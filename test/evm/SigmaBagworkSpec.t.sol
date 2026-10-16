@@ -120,9 +120,9 @@ contract SigmaBagworkSpecTest is BagworkSpec {
     /// readable only through an instance getter, which a `pure` function
     /// computing a constructor argument cannot have. Naming the constant in a
     /// trailing comment is NOT reading it, and the venue's fee schedule has
-    /// already moved under this file once (the creator leg became
-    /// CREATOR_FEE_BPS + REFERRAL_FEE_BPS and the unreferred slice stopped
-    /// folding to the treasury). A silently stale 130 here would not fail
+    /// already moved under this file twice (the creator leg became
+    /// CREATOR_FEE_BPS + REFERRAL_FEE_BPS, then the single gross 70 divided by
+    /// a per-launch split). A silently stale 130 here would not fail
     /// anything — the offset only has to be SOME residue-satisfying epsilon,
     /// so a wrong one still returns a number and every spec still passes while
     /// ALICE's base is no longer bps-exact and I10/I17 fail by one wei for a
@@ -147,20 +147,21 @@ contract SigmaBagworkSpecTest is BagworkSpec {
         revert("binding: no exactness offset within 10,000 wei of INIT_VQ");
     }
 
-    /// The other half of the mirror above. Also pins the four fee legs as a
+    /// The other half of the mirror above. Also pins the three fee legs as a
     /// SUM rather than one by one: this file has no business asserting what the
     /// creator's share is — SigmaGold.t.sol and FeeSplit.t.sol own that — but
     /// `_platformFeeCollected` adds the creator's and the treasury's claims to
     /// the two held legs and calls the total "the venue's 1.30%", and that
     /// sentence is only true while the legs still sum to TRADE_FEE_BPS.
     /// Re-derived from the curve's own constants, never re-pinned: the legs
-    /// moved to 60 + 10 / 20 / 40 under this branch and this assertion did not
-    /// have to move with them, which is the whole point of writing it as a sum.
+    /// moved to 60 + 10 / 20 / 40 and then to 70 / 20 / 40 under this branch,
+    /// and only the fee-split pivot's retirement of REFERRAL_FEE_BPS as a
+    /// constant made this line move — by dropping a term, not a number.
     function _assertCurveMirror() internal view {
         assertEq(curve.INIT_VIRTUAL_TOKEN(), MIRROR_INIT_VIRTUAL_TOKEN, "mirror: INIT_VIRTUAL_TOKEN moved");
         assertEq(uint256(curve.TRADE_FEE_BPS()), MIRROR_TRADE_FEE_BPS, "mirror: TRADE_FEE_BPS moved");
         assertEq(
-            uint256(curve.CREATOR_FEE_BPS()) + uint256(curve.REFERRAL_FEE_BPS()) + uint256(curve.LP_FEE_BPS())
+            uint256(curve.CREATOR_FEE_BPS()) + uint256(curve.LP_FEE_BPS())
                 + uint256(curve.TREASURY_FEE_BPS()),
             uint256(curve.TRADE_FEE_BPS()),
             "mirror: the fee legs no longer sum to the trade fee"

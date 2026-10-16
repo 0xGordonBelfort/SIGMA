@@ -81,6 +81,7 @@ import {
   mintTo,
 } from "@solana/spl-token";
 import { assert } from "chai";
+import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -111,7 +112,7 @@ const SNIPE_FEE_WINDOW_SECONDS = 3; // mirrors sigma-launchpad::SNIPE_FEE_WINDOW
 const QUOTE_DECIMALS = 9; // mirrors sigma-launchpad::QUOTE_DECIMALS_SUPPORTED
 
 // ── actors ──────────────────────────────────────────────────────────────────
-const authority = Keypair.generate(); // launchpad Config.authority when this file claims the singleton
+const authority = LAUNCHPAD_CONFIG_AUTHORITY; // launchpad Config.authority when this file claims the singleton — the ONE key every suite shares (tests/lib/launchpad-authority.ts)
 /** Sigma's wallet. `let`, not `const`: the `treasury` slot on buy/sell is pinned
  *  by `address = config.platform_treasury`, and in a FULL-SUITE run another file
  *  may have claimed the Config singleton first — so this is reconciled against
@@ -1019,22 +1020,32 @@ describe("launch referral — a quote market pays the partner in the pair asset"
 });
 
 /* ════════════════════════════════════════════════════════════════════════════
- * 4 · Gold — the hour drops the WHOLE creator leg, partner included
+ * 4 · A split market with a TEAM share and a HOLDERS share — 10/0/40
  *
- * §1.2 and §1.6 agree on this and it is the one combination the arithmetic
- * cannot settle on its own: the referral slice is part of the creator's leg, so
- * an hour in which that leg is never charged has no slice to pay out. Nobody is
- * paid — not the creator, not the holders, and not the partner. The failure
- * this closes is a partner being credited out of a leg the trader was told was
- * waived, which would be a real charge against a published 0.80%.
+ * The fee-split pivot (docs/fee-split-pivot-2026-10-11.md §6) retired
+ * `create_launch_gold`, and the referral-on-a-Gold-market this section used to
+ * measure went with it: every Gold-hooked mint is a `create_launch_split`, its
+ * TEAM WALLET is the partner — at the ratio the creator locked, not a fixed 10
+ * — and ["referral", mint] is NEVER consulted on a split market (`buy` reads
+ * `find_launch_referral` only when the split is None). So "a partner on a Gold
+ * market" is a 10/0/40 split: team 10/50 of the creator leg, holders 40/50,
+ * the dev nothing. Two things this section pinned have moved, deliberately:
+ *   · OUTSIDE the hour the lamports are the legacy figures (10,000,000 to the
+ *     team and 40,000,000 to the vault on 10 SOL) — RECOMPUTED from the ratio
+ *     here, never retyped, and the literal checked against the recomputation;
+ *   · INSIDE the hour the TEAM IS PAID. O4: the Golden Hour waives the HOLDERS
+ *     share only — "nobody is paid the creator leg" was the legacy Gold path's
+ *     rule, gone with the create that produced it. The buyer keeps the 40/50
+ *     and the team's 10/50 is charged in the hour exactly as outside it.
  *
- * It also exercises the thing the remaining-accounts design makes load-bearing:
- * the referral keys share one account slice with the Token-2022 hook's rows AND
- * with gold_config/gold_vault, which is where the launchpad already looks for
- * Gold (§10a). If two extra entries confused either reader, this is where it
- * would show.
+ * It still exercises the thing the remaining-accounts design makes
+ * load-bearing: the split and the team wallet share one account slice with
+ * the Token-2022 hook's rows AND with gold_config/gold_vault, which is where
+ * the launchpad already looks for Gold (§10a). If the extra entries confused
+ * any reader, this is where it would show — and the last spec adds the dead
+ * ["referral", mint] pair to that slice to prove it is inert.
  * ══════════════════════════════════════════════════════════════════════════ */
-describe("launch referral — a Gold market", () => {
+describe("launch referral — a split market: the team wallet beside the holders (10/0/40)", () => {
   // Read out of the IDL the build wrote, never pasted: tests/big-red.ts records
   // a declare_id! move that a hardcoded list could not see and that took out a
   // whole suite's before hook.
@@ -1046,12 +1057,23 @@ describe("launch referral — a Gold market", () => {
   const goldConfigPda = (mint: PublicKey) => goldPda([seed("gold"), mint.toBuffer()]);
   const goldVaultPda = (mint: PublicKey) => goldPda([seed("gold_vault"), mint.toBuffer()]);
   const goldMetasPda = (mint: PublicKey) => goldPda([seed("extra-account-metas"), mint.toBuffer()]);
+  /** ["split", mint] — the launch's locked three-way division of the creator leg. */
+  const splitPda = (mint: PublicKey) => pda([seed("split"), mint.toBuffer()]);
 
   const DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
+  const LEG_BPS = 50; // mirrors sigma-launchpad::LEG_BPS
   const SECONDS_PER_HOUR = 3_600; // mirrors sigma-gold::SECONDS_PER_HOUR
   const SECONDS_PER_DAY = 86_400; // mirrors sigma-gold::SECONDS_PER_DAY
-  const CU_LIMIT = 800_000; // local — launchpad → Token-2022 → gold hook is far past the 200k default
+  const CU_LIMIT = 800_000; // local — launchpad → Token-2022 → the composite gold hook is far past the 200k default
   const HOUR_MARGIN_SECONDS = 90; // local — never start an "inside the hour" spec this close to the top of the hour
+  /** The ratio under test: the team's 10, the holders' 40, the dev nothing. */
+  const SPLIT = { team: 10, dev: 0, holders: 40 }; // local — the "partner on a Gold market" of the pre-pivot section, as a split
+  /** `split_cuts`: team and holders floor as a ratio of the leg, the dev takes the remainder. */
+  const cutsOf = (creatorSlice: bigint) => {
+    const team = (creatorSlice * BigInt(SPLIT.team)) / BigInt(LEG_BPS);
+    const holders = (creatorSlice * BigInt(SPLIT.holders)) / BigInt(LEG_BPS);
+    return { team, holders, dev: creatorSlice - team - holders };
+  };
 
   const hourOf = (unix: number) =>
     Math.floor((((unix % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY) / SECONDS_PER_HOUR);
@@ -1082,11 +1104,13 @@ describe("launch referral — a Gold market", () => {
     throw new Error("the transaction's fee never became readable");
   }
 
-  /** A Gold launch: a Token-2022 mint carrying the sigma-gold transfer hook,
-   *  initialised client-side in the same transaction as `create_launch_gold`.
-   *  "Is Gold" is an immutable fact of the mint's hook extension — which is why
-   *  Gold can refuse missing accounts and the referral cannot. */
-  async function createLaunchGold(creator: Keypair, hourUtc: number): Promise<PublicKey> {
+  /** A 10/0/40 split launch: a Token-2022 mint carrying the sigma-gold hook,
+   *  initialised client-side in the same transaction as `create_launch_split`
+   *  — the ONE create for every new launch (`create_launch_gold` is retired).
+   *  The team wallet is an ARGUMENT, recorded in ["split", mint] for the life
+   *  of the market; no `set_launch_referral`. The two marketing accounts are
+   *  `null` (Anchor's None = the program id): marketing_bps 0. */
+  async function createLaunchSplit(creator: Keypair, hourUtc: number, teamWallet: PublicKey): Promise<PublicKey> {
     const mintKp = Keypair.generate();
     const mint = mintKp.publicKey;
     const space = getMintLen([ExtensionType.TransferHook]);
@@ -1102,7 +1126,7 @@ describe("launch referral — a Gold market", () => {
       createInitializeTransferHookInstruction(mint, PublicKey.default, GOLD_ID, TOKEN_2022_PROGRAM_ID),
       createInitializeMintInstruction(mint, DECIMALS, marketPda(mint), null, TOKEN_2022_PROGRAM_ID),
       await (launchpad.methods
-        .createLaunchGold({ fairLaunch: {} }, Array(32).fill(0), 0, hourUtc)
+        .createLaunchSplit({ fairLaunch: {} }, Array(32).fill(0), 0, hourUtc, teamWallet, SPLIT.team, SPLIT.dev, SPLIT.holders, 0, 0)
         .accountsPartial({
           config: lpConfig,
           market: marketPda(mint),
@@ -1114,6 +1138,9 @@ describe("launch referral — a Gold market", () => {
           goldConfig: goldConfigPda(mint),
           goldVault: goldVaultPda(mint),
           extraAccountMetaList: goldMetasPda(mint),
+          launchSplit: splitPda(mint),
+          marketingAllocation: null,
+          marketingVault: null,
           goldProgram: GOLD_ID,
           tokenProgram: TOKEN_2022_PROGRAM_ID,
           systemProgram: SystemProgram.programId,
@@ -1122,20 +1149,24 @@ describe("launch referral — a Gold market", () => {
         .instruction() as Promise<TransactionInstruction>),
     ];
     await send(ixs, [creator, mintKp]);
+    const s = await lpAccount.launchSplit.fetch(splitPda(mint), "confirmed");
+    assert.deepEqual([s.teamBps, s.devBps, s.holdersBps], [SPLIT.team, SPLIT.dev, SPLIT.holders], "fixture: the ratio the market was created with");
+    assert.equal(s.teamWallet.toBase58(), teamWallet.toBase58(), "fixture: the team wallet is the one the create named");
     return mint;
   }
 
-  /** A buy on a Gold market. The hook's own validation list supplies
-   *  gold_config and gold_vault among the six rows spl-token resolves, so the
-   *  launchpad finds Gold in exactly the slice this file then appends the
-   *  referral's two keys to — in that order, deliberately: if the referral keys
-   *  had to come first, or the hook's resolver tripped over them, this is the
-   *  spec that would fail. */
-  async function goldBuy(
+  /** A buy on a split market. The hook's own validation list supplies
+   *  gold_config and gold_vault among the rows spl-token resolves, so the
+   *  launchpad finds Gold in exactly the slice this file then appends
+   *  ["split", mint] (read-only) and the team wallet's own system account
+   *  (WRITABLE — keyed on team_bps > 0, O2) to — in that order, deliberately:
+   *  if the split had to come first, or the hook's resolver tripped over it,
+   *  this is the spec that would fail. `extra` rides after both. */
+  async function splitBuy(
     buyer: Keypair,
     mint: PublicKey,
     solIn: BN,
-    opts: { partner?: PublicKey } = {}
+    opts: { team: PublicKey; extra?: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] }
   ) {
     // ⚠️ "Idempotent" IS NOT "FREE". The helper still SENDS a transaction when
     // the account is already there, and the buyer pays its 5,000 lamport fee —
@@ -1173,23 +1204,22 @@ describe("launch referral — a Gold market", () => {
     await addExtraAccountMetasForExecute(
       connection, ix, GOLD_ID, vaultTokenPda(mint), mint, userToken, vaultAuthPda(mint), 0n, "confirmed"
     );
-    assert.equal(ix.keys.length, before + 6, "the hook's four extras plus the hook program and its validation account");
-    if (opts.partner) {
-      ix.keys.push({ pubkey: referralPda(mint), isSigner: false, isWritable: false });
-      ix.keys.push({ pubkey: opts.partner, isSigner: false, isWritable: true });
-    }
+    assert.equal(ix.keys.length, before + 7, "the composite hook's FIVE extras plus the hook program and its validation account");
+    ix.keys.push({ pubkey: splitPda(mint), isSigner: false, isWritable: false });
+    ix.keys.push({ pubkey: opts.team, isSigner: false, isWritable: true });
+    for (const k of opts.extra ?? []) ix.keys.push(k);
     const { fee } = await send([ix], [buyer]);
     return { userToken, txFee: fee };
   }
 
-  it("OUTSIDE the hour: the partner is paid 0.10% and the remaining 0.40% goes to the GOLD VAULT, not the creator", async () => {
+  it("OUTSIDE the hour: the team wallet is paid 10/50 of the creator leg and the GOLD VAULT 40/50 — the creator nothing; the legacy 10,000,000 / 40,000,000, recomputed from the ratio", async () => {
     const creator = Keypair.generate();
-    const partner = Keypair.generate();
+    const team = Keypair.generate();
     const buyer = Keypair.generate();
-    await Promise.all([fund(creator.publicKey, 10), fund(partner.publicKey, 1), fund(buyer.publicKey, 30)]);
+    await Promise.all([fund(creator.publicKey, 10), fund(team.publicKey, 1), fund(buyer.publicKey, 30)]);
 
-    const mint = await createLaunchGold(creator, farHour(await chainNow()));
-    await setLaunchReferral(creator, mint, partner.publicKey);
+    const mint = await createLaunchSplit(creator, farHour(await chainNow()), team.publicKey);
+    assert.isFalse(await exists(referralPda(mint)), "no ['referral', mint]: the team wallet lives in the split");
     await waitPastSnipeWindow(mint);
 
     // ⚠️ A WARM-UP BUY, BECAUSE THE BUYER'S OWN LAMPORTS ARE BEING MEASURED.
@@ -1199,23 +1229,27 @@ describe("launch referral — a Gold market", () => {
     // fee and not refundable. Measured on the first run as a 3,570,480 lamport
     // excess that looked exactly like an over-charge. The second buy creates
     // nothing, so its delta is the trade and the tx fee alone.
-    await goldBuy(buyer, mint, sol(0.1), { partner: partner.publicKey });
+    await splitBuy(buyer, mint, sol(0.1), { team: team.publicKey });
 
     const SOL_IN = sol(10);
     const vault = goldVaultPda(mint);
     const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const team0 = await lamportsOf(team.publicKey);
     const vault0 = await lamportsOf(vault);
     const buyer0 = await lamportsOf(buyer.publicKey);
     const r0 = await reserves(mint);
 
-    const { txFee } = await goldBuy(buyer, mint, SOL_IN, { partner: partner.publicKey });
+    const { txFee } = await splitBuy(buyer, mint, SOL_IN, { team: team.publicKey });
 
-    // The slice is taken FIRST; the destination's rule then applies to what is
-    // left, which on a Gold market is the holders' vault.
-    assert.equal(((await lamportsOf(partner.publicKey)) - partner0).toString(), "10000000", "the partner's 0.10%");
-    assert.equal(((await lamportsOf(vault)) - vault0).toString(), "40000000", "the holders' remaining 0.40%");
-    assert.equal((await lamportsOf(creator.publicKey)) - creator0, 0n, "a Gold creator is paid nothing, partner or not");
+    // Each cut is a RATIO of the creator leg, computed as `split_cuts` does —
+    // and on the one trade size that divides exactly they are the legacy
+    // section's literals, which is checked rather than assumed.
+    const legs = legsOf(feeOf(big(SOL_IN)));
+    const cuts = cutsOf(legs.creator);
+    assert.deepEqual([cuts.team, cuts.holders, cuts.dev].map(String), ["10000000", "40000000", "0"], "fixture: 10/50 and 40/50 of the 50,000,000 leg — the pre-pivot figures");
+    assert.equal((await lamportsOf(team.publicKey)) - team0, cuts.team, "the team's 10/50 of the creator leg");
+    assert.equal((await lamportsOf(vault)) - vault0, cuts.holders, "the holders' 40/50, into the Gold vault");
+    assert.equal((await lamportsOf(creator.publicKey)) - creator0, 0n, "a dev share of 0: the creator is paid nothing, team or not");
     const r1 = await reserves(mint);
     assert.equal((r1.protocol - r0.protocol).toString(), "60000000", "Sigma's 0.60%, same figure as every other market");
     assert.equal((r1.lp - r0.lp).toString(), "20000000");
@@ -1227,41 +1261,42 @@ describe("launch referral — a Gold market", () => {
     );
   });
 
-  it("INSIDE the hour: NOBODY is paid the creator leg — the partner's slice is dropped with it", async () => {
+  it("INSIDE the hour: the TEAM IS PAID its 10/50 — O4 waives the HOLDERS share only; the vault and the creator receive nothing; the buyer keeps the 40/50", async () => {
     const creator = Keypair.generate();
-    const partner = Keypair.generate();
+    const team = Keypair.generate();
     const buyer = Keypair.generate();
-    await Promise.all([fund(creator.publicKey, 10), fund(partner.publicKey, 1), fund(buyer.publicKey, 30)]);
+    await Promise.all([fund(creator.publicKey, 10), fund(team.publicKey, 1), fund(buyer.publicKey, 30)]);
 
     // Set the market's hour to the one the clock is already in, with enough of
-    // it left to launch, set the referral, clear the snipe window and buy.
-    const mint = await createLaunchGold(creator, await settledHour());
-    await setLaunchReferral(creator, mint, partner.publicKey);
+    // it left to launch, clear the snipe window and buy.
+    const mint = await createLaunchSplit(creator, await settledHour(), team.publicKey);
     await waitPastSnipeWindow(mint);
     // Rent-once accounts out of the way first — see the note in the spec above.
-    await goldBuy(buyer, mint, sol(0.1), { partner: partner.publicKey });
+    await splitBuy(buyer, mint, sol(0.1), { team: team.publicKey });
 
     const SOL_IN = sol(10);
     const vault = goldVaultPda(mint);
     const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const team0 = await lamportsOf(team.publicKey);
     const vault0 = await lamportsOf(vault);
     const buyer0 = await lamportsOf(buyer.publicKey);
     const r0 = await reserves(mint);
 
-    const { txFee } = await goldBuy(buyer, mint, SOL_IN, { partner: partner.publicKey });
+    const { txFee } = await splitBuy(buyer, mint, SOL_IN, { team: team.publicKey });
 
-    assert.equal((await lamportsOf(partner.publicKey)) - partner0, 0n, "⚠️ THE PARTNER MUST NOT BE PAID INSIDE THE HOUR");
-    assert.equal((await lamportsOf(vault)) - vault0, 0n, "and the holders are not paid either");
-    assert.equal((await lamportsOf(creator.publicKey)) - creator0, 0n, "and neither is the creator");
+    const cuts = cutsOf(legsOf(feeOf(big(SOL_IN))).creator);
+    assert.isTrue(cuts.team > 0n && cuts.holders > 0n, "fixture: both a team cut to pay and a holders cut to waive");
+    assert.equal((await lamportsOf(team.publicKey)) - team0, cuts.team, "⚠️ THE TEAM IS PAID INSIDE THE HOUR — its share is the partner's by contract, not Gold's to waive");
+    assert.equal((await lamportsOf(vault)) - vault0, 0n, "the holders are not paid: their share is what the hour waives");
+    assert.equal((await lamportsOf(creator.publicKey)) - creator0, 0n, "and the creator has no dev share");
 
-    // The leg was never CHARGED, not charged and then burnt: the buyer keeps it.
-    // 1.30% − 0.50% = 0.80%, which is §1.2's published figure for the hour.
-    const waived = (big(SOL_IN) * BigInt(CREATOR_FEE_BPS)) / BigInt(BPS);
+    // The holders' cut was never CHARGED, not charged and then burnt: the buyer
+    // keeps it. 1.30% − 0.40% = 0.90% on this ratio — the published 0.80% of
+    // the legacy Gold hour was the whole leg, which only a 0/0/50 split waives.
     assert.equal(
       (buyer0 - (await lamportsOf(buyer.publicKey)) - txFee).toString(),
-      (big(SOL_IN) - waived).toString(),
-      "the buyer paid 1.30% minus the whole creator leg — the partner's 10 bps included"
+      (big(SOL_IN) - cuts.holders).toString(),
+      "the buyer paid 1.30% minus the HOLDERS' cut — the team's 10/50 stays charged"
     );
 
     // ⚠️ AND THE OTHER TWO LEGS ARE UNCHANGED. Without this the spec above is
@@ -1269,6 +1304,35 @@ describe("launch referral — a Gold market", () => {
     const r1 = await reserves(mint);
     assert.equal((r1.protocol - r0.protocol).toString(), "60000000", "Sigma's 0.60% is charged in the hour too");
     assert.equal((r1.lp - r0.lp).toString(), "20000000", "and so is the liquidity leg's 0.20%");
+  });
+
+  it("['referral', mint] is NOT consulted on a split market: set_launch_referral names a second wallet, a buy carrying that pair beside the split still pays the recorded TEAM wallet 10/50 and the named wallet nothing", async () => {
+    const creator = Keypair.generate();
+    const team = Keypair.generate();
+    const nominee = Keypair.generate(); // named by set_launch_referral, never paid
+    const buyer = Keypair.generate();
+    await Promise.all([fund(creator.publicKey, 10), fund(team.publicKey, 1), fund(nominee.publicKey, 1), fund(buyer.publicKey, 30)]);
+
+    const mint = await createLaunchSplit(creator, farHour(await chainNow()), team.publicKey);
+    // The instruction itself still writes the row (it is one-shot and knows
+    // nothing of the split) — the money path is what ignores it.
+    await setLaunchReferral(creator, mint, nominee.publicKey);
+    assert.isTrue(await exists(referralPda(mint)), "fixture: the referral row exists beside the split");
+    await waitPastSnipeWindow(mint);
+    await splitBuy(buyer, mint, sol(0.1), { team: team.publicKey, extra: referralRemaining(mint, nominee.publicKey) });
+
+    const SOL_IN = sol(10);
+    const team0 = await lamportsOf(team.publicKey);
+    const nominee0 = await lamportsOf(nominee.publicKey);
+    const vault0 = await lamportsOf(goldVaultPda(mint));
+    const buyer0 = await lamportsOf(buyer.publicKey);
+    const { txFee } = await splitBuy(buyer, mint, SOL_IN, { team: team.publicKey, extra: referralRemaining(mint, nominee.publicKey) });
+
+    const cuts = cutsOf(legsOf(feeOf(big(SOL_IN))).creator);
+    assert.equal((await lamportsOf(team.publicKey)) - team0, cuts.team, "the split's team wallet, at the split's rate");
+    assert.equal((await lamportsOf(nominee.publicKey)) - nominee0, 0n, "the referral's wallet received nothing: the row is dead on a split market");
+    assert.equal((await lamportsOf(goldVaultPda(mint))) - vault0, cuts.holders, "the holders' 40/50, undisturbed by the extra pair in the slice");
+    assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)) - txFee, big(SOL_IN), "and the trader paid the same 1.30%: nothing was charged twice");
   });
 });
 

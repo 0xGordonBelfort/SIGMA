@@ -1,9 +1,26 @@
-// /api/launchpad/referral/check — may THIS wallet be a launch's referral
-// partner? (docs/TOKEN_CONTRACTS_SPEC.md §1.6, D9.)
+// /api/launchpad/referral/check — may THIS wallet be a launch's TEAM wallet?
+// (docs/TOKEN_CONTRACTS_SPEC.md §1.6, D9; the referral system IS the team
+// wallet since the fee-split pivot, docs/fee-split-pivot-2026-10-11.md F5.)
 //
 //   GET ?wallet=<base58 | 0x…>
 //     → 200 { ok: true,  username, badges }
 //     → 200 { ok: false, code, message }
+//
+//   GET ?handle=<@username>&chain=<solana | robinhood>      (pivot F6, step 4)
+//     → 200 { ok: true,  username, wallet, chain, badges }
+//     → 200 { ok: false, code, message }   code ∈ the three above + NO_WALLET_ON_CHAIN
+//
+// The handle mode is the `@` picker's click: it resolves a Sigma account to
+// the wallet it holds ON THE LAUNCH'S CHAIN through `resolveWallet(userId,
+// chain)` (src/lib/wallets/resolve.ts — the `Wallet` table first, the legacy
+// Solana columns as fallback; NEVER `User.ethereumAddress`, which is
+// self-typed and unverified, and never the whitelist resolver, which reads
+// Solana legacy columns only), then applies the SAME badge rule as the wallet
+// mode. The resolved wallet is what the form writes into its one team-wallet
+// string, so both write routes re-check exactly what a pasted wallet would be
+// re-checked for. A verified partner with no wallet row on that chain (they
+// have not signed in since the multi-chain work — the linker is client-driven)
+// is NO_WALLET_ON_CHAIN with the copy "ask them to sign in once" (O10).
 //
 // The create form calls this as the creator types, and the two WRITE routes
 // (/api/launchpad/metadata on Solana, /api/launchpad/evm/record on Robinhood)
@@ -59,6 +76,8 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { getBadgesForUser } from "@/lib/badges";
+import { resolveWallet } from "@/lib/wallets/resolve";
+import type { SigmaChain } from "@/lib/wallets/chains";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
 /** Solana addresses are base58, 32–44 chars (the same test the launchpad
@@ -77,7 +96,10 @@ export function isReferralWalletShape(wallet: string): boolean {
 export type ReferralRefusalCode =
   | "NO_PROFILE"
   | "NO_VERIFICATION_BADGE"
-  | "SELF_REFERRAL";
+  | "SELF_REFERRAL"
+  /** Handle mode only: the profile passes, but holds no wallet on the launch
+   *  chain yet (pivot O10). */
+  | "NO_WALLET_ON_CHAIN";
 
 /** One qualifying badge, flattened for the wire. Only the badges that MADE the
  *  wallet eligible are returned — a non-qualifying badge would otherwise be
@@ -90,6 +112,25 @@ export interface ReferralBadge {
 export type ReferralCheckResult =
   | { ok: true; username: string; badges: ReferralBadge[] }
   | { ok: false; code: ReferralRefusalCode; message: string };
+
+/** The handle mode's answer: the wallet the form writes into its team-wallet
+ *  field, on the chain the launch is on. */
+export type ReferralHandleResult =
+  | { ok: true; username: string; wallet: string; chain: SigmaChain; badges: ReferralBadge[] }
+  | { ok: false; code: ReferralRefusalCode; message: string };
+
+/** The two chains a launch can be created on today. */
+const LAUNCH_CHAINS = new Set<string>(["solana", "robinhood"]);
+function isLaunchChain(c: string): c is "solana" | "robinhood" {
+  return LAUNCH_CHAINS.has(c);
+}
+
+/** Handles are stored lowercase; a pasted "@Name" is the same account. */
+const HANDLE_REGEX = /^[a-z0-9_]{3,20}$/;
+export function normalizeHandleParam(raw: string): string | null {
+  const h = raw.trim().replace(/^@/, "").toLowerCase();
+  return HANDLE_REGEX.test(h) ? h : null;
+}
 
 /** Which badges count as a VERIFICATION badge (§1.6, D9). Four sources, and
  *  the shapes are `src/lib/badges.ts`'s own: the gold check rides on FOUNDER
@@ -198,6 +239,62 @@ export async function checkReferralWallet(args: {
   return { ok: true, username: owner.username, badges };
 }
 
+/**
+ * The handle mode's rule — the wallet mode's three refusals in the same
+ * order, then the chain: a profile by @handle, SELF_REFERRAL when it is the
+ * requester's own, the badge rule, and finally `resolveWallet(userId, chain)`
+ * for the address the launch will pay. NO_WALLET_ON_CHAIN is the one case the
+ * wallet mode cannot have: a verified partner who has not linked a wallet on
+ * this chain yet. Both write routes still re-run `checkReferralWallet` on the
+ * wallet this returns, so nothing is persisted on this function's word alone.
+ */
+export async function checkReferralHandle(args: {
+  handle: string;
+  chain: "solana" | "robinhood";
+  requesterUserId: string | null;
+}): Promise<ReferralHandleResult> {
+  const owner = await prisma.user.findUnique({
+    where: { username: args.handle },
+    select: { id: true, username: true },
+  });
+  if (!owner) {
+    return {
+      ok: false,
+      code: "NO_PROFILE",
+      message: `No Sigma account is called @${args.handle}.`,
+    };
+  }
+  if (args.requesterUserId && owner.id === args.requesterUserId) {
+    return {
+      ok: false,
+      code: "SELF_REFERRAL",
+      message:
+        "That is your own account. A team wallet has to be a different Sigma account — your dev share already pays you.",
+    };
+  }
+  const badges = qualifyingBadges(await getBadgesForUser(owner.id));
+  if (badges.length === 0) {
+    return {
+      ok: false,
+      code: "NO_VERIFICATION_BADGE",
+      message:
+        `@${owner.username} has no verification badge. A team wallet needs a gold check, ` +
+        `an organization badge, a team Δ or Matrix.`,
+    };
+  }
+  const resolved = await resolveWallet(owner.id, args.chain);
+  if (!resolved) {
+    return {
+      ok: false,
+      code: "NO_WALLET_ON_CHAIN",
+      message:
+        `@${owner.username} has no ${args.chain === "robinhood" ? "Robinhood" : "Solana"} wallet linked yet — ` +
+        `ask them to sign in to Sigma once, then pick them again, or paste their address.`,
+    };
+  }
+  return { ok: true, username: owner.username, wallet: resolved.address, chain: resolved.chain, badges };
+}
+
 export async function GET(req: Request) {
   // Signed in — see the AUTH note at the top. 401 rather than a refusal code:
   // "you are not logged in" is not a verdict on the wallet, and a form that
@@ -218,12 +315,34 @@ export async function GET(req: Request) {
   });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
-  const wallet = (new URL(req.url).searchParams.get("wallet") ?? "").trim();
+  const params = new URL(req.url).searchParams;
+  // ── The @handle mode (pivot F6): ?handle=&chain= ──
+  const rawHandle = params.get("handle");
+  if (rawHandle !== null) {
+    const handle = normalizeHandleParam(rawHandle);
+    const chain = (params.get("chain") ?? "").trim();
+    if (!handle) {
+      return NextResponse.json(
+        { error: "BAD_HANDLE", message: "Pass ?handle= a Sigma @handle (3–20 chars, a–z 0–9 _)." },
+        { status: 400 }
+      );
+    }
+    if (!isLaunchChain(chain)) {
+      return NextResponse.json(
+        { error: "BAD_CHAIN", message: "Pass ?chain=solana or ?chain=robinhood — the chain the launch pays on." },
+        { status: 400 }
+      );
+    }
+    const result = await checkReferralHandle({ handle, chain, requesterUserId: user.id });
+    return NextResponse.json(result);
+  }
+
+  const wallet = (params.get("wallet") ?? "").trim();
   if (!wallet || !isReferralWalletShape(wallet)) {
     return NextResponse.json(
       {
         error: "BAD_WALLET",
-        message: "Pass ?wallet= a Solana (base58) or Robinhood (0x…) address.",
+        message: "Pass ?wallet= a Solana (base58) or Robinhood (0x…) address, or ?handle=&chain= a Sigma account.",
       },
       { status: 400 }
     );

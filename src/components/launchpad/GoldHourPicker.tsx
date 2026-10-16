@@ -1,13 +1,15 @@
 "use client";
 
-// GoldHourPicker — the Gold contract's one fee-free hour, chosen at creation.
+// GoldHourPicker — the Golden Hour, chosen at creation.
 //
-// Gold's second mechanic (docs/TOKEN_CONTRACTS_SPEC.md §1.2): the creator picks
-// ONE UTC hour a day in which the creator leg is not charged at all — the
-// trader pays the 1.3% total minus the creator leg, and nobody receives that
-// leg, not the creator and not holders. The hour is stored and enforced in
-// UTC (`GoldConfig.hour_utc` on Solana, `goldHourUtc` on the EVM token and in
-// the database) because the program reads the cluster clock and the EVM twin
+// Since the fee-split pivot (docs/fee-split-pivot-2026-10-11.md §6.1, O4) the
+// hour waives the HOLDERS share only: the creator picks ONE UTC hour a day in
+// which the trader pays the total minus the holders' share, and the team
+// wallet and the dev are still paid theirs. It exists only for a launch whose
+// split gives holders a share — at holders 0 the create carries NO_GOLD_HOUR
+// (255) and this picker is not shown. The hour is stored and enforced in UTC
+// (`hour_utc` on Solana, `hourUtc` on the EVM token and `goldHourUtc` in the
+// database) because the program reads the cluster clock and the EVM twin
 // reads block.timestamp — neither knows where the creator lives.
 //
 // Why every option shows TWO clocks: a creator thinks in their own wall clock
@@ -61,9 +63,10 @@ export function GoldHourPicker({
   value,
   onChange,
   disabled = false,
-  /** What a trader pays in the hour, e.g. "0.80%" — the total minus the
-   *  creator leg on THIS chain. Passed in rather than computed here so the
-   *  picker never carries a fee constant of its own. */
+  /** What a trader pays in the hour — the total minus the HOLDERS share of
+   *  this launch's split on THIS chain (`goldHourTradeFeeLabelFor`). Passed
+   *  in rather than computed here so the picker never carries a fee constant
+   *  of its own. */
   traderFeeInHourLabel,
   /** The chain's total, e.g. "1.30%". */
   totalFeeLabel,
@@ -95,7 +98,7 @@ export function GoldHourPicker({
         htmlFor={id}
         className="block text-[11px] font-bold uppercase tracking-wide text-ink-400"
       >
-        Fee-free hour
+        Golden Hour
       </label>
       <select
         id={id}
@@ -115,10 +118,10 @@ export function GoldHourPicker({
         ))}
       </select>
       <p className="text-[11px] leading-snug text-ink-500">
-        Every day from {labelFor(safeValue)} to {labelFor(end)}, the creator leg isn&apos;t
-        charged: traders pay {traderFeeInHourLabel} instead of {totalFeeLabel}, and nobody
-        receives it. Sigma&apos;s and the liquidity legs are unchanged. You can move the hour
-        later from your dashboard.
+        Every day from {labelFor(safeValue)} to {labelFor(end)}, the holders&apos; share
+        isn&apos;t charged: traders pay {traderFeeInHourLabel} instead of {totalFeeLabel},
+        and your team wallet and dev share are still paid. Sigma&apos;s and the liquidity
+        legs are unchanged. You can move the hour later from your dashboard.
       </p>
     </div>
   );

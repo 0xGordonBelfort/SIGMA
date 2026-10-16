@@ -16,8 +16,13 @@
 // arithmetic (encode.ts claimableLamports, floored as math.rs floors), so the
 // number shown is the number `claim` pays. With the program id unset the
 // block says so in one line rather than inventing a figure. The copy states
-// the reflection as the creator's 0.5% leg, PART of the 1.3% total — never as
-// an addition to it.
+// the reflection as a share of the creator leg, PART of the 1.3% total —
+// never as an addition to it — and it is SPLIT-AWARE (fee-split pivot,
+// 2026-10-11): on a split launch the HOLDERS share of the leg reflects and
+// the hour waives that share only (team and dev are paid in the hour); on a
+// pre-pivot Gold launch (no split) the whole leg reflects and the hour waives
+// it all. Every figure is a fees.ts label built from the row's split, never
+// typed.
 
 import { useCallback, useEffect, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
@@ -25,7 +30,14 @@ import { TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/sp
 import { Coins, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
-import { CONTRACT_GLYPHS } from "@/lib/launchpad/badges";
+import { badgeChainFrom, goldHourFeeLabelFor } from "@/lib/launchpad/badges";
+import {
+  creatorFeeLabelFor,
+  holdersFeeLabelFor,
+  toFeeChain,
+  tradeFeeLabelFor,
+  type LaunchSplitBps,
+} from "@/lib/launchpad/fees";
 import { buildClaimInstruction, buildEnrollInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
 import { readGoldRewards, type GoldRewardsSnapshot } from "@/lib/gold/read";
@@ -37,11 +49,16 @@ export function GoldRewardsBlock({
   mint,
   ticker,
   chain,
+  split,
 }: {
   mint: string;
   ticker: string;
   /** The launch's chain; undefined on fixtures means Solana. */
   chain?: string;
+  /** The launch's locked fee split (the resolver's `split`), when the surface
+   *  has it. Decides what the copy says reflects — the holders share, or the
+   *  whole leg on a pre-pivot Gold launch (null / absent). */
+  split?: LaunchSplitBps | null;
 }) {
   const wallet = useSigmaWallet();
   const viewer = wallet.address ?? null;
@@ -111,8 +128,20 @@ export function GoldRewardsBlock({
   const inHour = isGoldHour(nowSecs, config.hourUtc);
   const untilSecs = secondsUntilGoldHour(nowSecs, config.hourUtc);
   const untilLabel = untilSecs === 0 ? "now" : `in ${Math.floor(untilSecs / 3600)}h ${Math.floor((untilSecs % 3600) / 60)}m`;
-  const glyph = CONTRACT_GLYPHS.gold;
+  // The block's own mark: Coins, amber — the Gold vault's hue. (Gold is no
+  // longer a contract badge of its own since the pivot — it is the holders
+  // destination of every split — so the glyph is drawn here, not read off
+  // CONTRACT_GLYPHS.)
+  const glyph = { icon: Coins, label: "Gold", cls: "text-amber-300", glow: "rgba(251,191,36,0.55)" };
   const Glyph = glyph.icon;
+  // The figures the copy prints, from the row's split: the holders share and
+  // the hour's price on a split launch; the whole creator leg and the legacy
+  // hour on a pre-pivot Gold launch.
+  const feeChain = toFeeChain(chain);
+  const badgeChain = badgeChainFrom(chain);
+  const reflectedLabel = split ? holdersFeeLabelFor(feeChain, split) : creatorFeeLabelFor(feeChain);
+  const totalLabel = tradeFeeLabelFor(feeChain);
+  const hourLabel = goldHourFeeLabelFor(badgeChain, split ?? null);
 
   const act = async (kind: "enroll" | "claim") => {
     if (!viewer) return;
@@ -185,9 +214,21 @@ export function GoldRewardsBlock({
       </div>
 
       <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
-        Every creator fee on ${ticker} — the 0.5% leg of the 1.3% total — reflects to enrolled holders,
-        pro-rata by balance, in SOL. During the creator&apos;s hour that leg isn&apos;t charged at all:
-        traders pay 0.8% and nobody receives the difference. Enrolling is opt-in and starts your
+        {split ? (
+          <>
+            The holders share of every creator fee on ${ticker} — {reflectedLabel} of the {totalLabel} total —
+            reflects to enrolled holders, pro-rata by balance, in SOL. During the creator&apos;s hour that share
+            isn&apos;t charged at all: traders pay {hourLabel}, the team wallet and the dev are paid as usual, and
+            nobody receives the difference.
+          </>
+        ) : (
+          <>
+            Every creator fee on ${ticker} — the {reflectedLabel} leg of the {totalLabel} total — reflects to enrolled
+            holders, pro-rata by balance, in SOL. During the creator&apos;s hour that leg isn&apos;t charged at all:
+            traders pay {hourLabel} and nobody receives the difference.
+          </>
+        )}{" "}
+        Enrolling is opt-in and starts your
         tracking from your current balance: once anyone is enrolled, you earn only from what lands
         after you join. Fees that land while no enrolled wallet holds a balance wait in the vault
         and go, in full, to the first enrolled wallet that does.

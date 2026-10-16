@@ -76,8 +76,10 @@ import {
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
   badgeChainFrom,
+  badgeInfoFor,
   chainPillFor,
   resolveTokenBadges,
+  splitFromFeatures,
   type BadgeGlyph,
 } from "@/lib/launchpad/badges";
 import { ChainPill } from "./ChainPill";
@@ -434,8 +436,15 @@ export function TokenTradingView({
           </div>
 
           {/* Rewards to holders — renders only for a Gold market (the chain
-              says so), with real Enroll / Claim; one import, one block. */}
-          <GoldRewardsBlock mint={launch.mint} ticker={launch.ticker} chain={launch.chain} />
+              says so), with real Enroll / Claim; one import, one block. The
+              row's locked split tells it which share reflects (the holders
+              share on a split launch; the whole leg on a pre-pivot Gold one). */}
+          <GoldRewardsBlock
+            mint={launch.mint}
+            ticker={launch.ticker}
+            chain={launch.chain}
+            split={splitFromFeatures(entry.features)}
+          />
 
           <BottomPanel
             entry={entry}
@@ -655,15 +664,16 @@ function TopBar({
   // Feature glyphs — mirror the Quick-Buy Q-cards (same single-teardrop
   // liquidity glyph + the shared FEATURE_INFO descriptions on hover).
   //
-  // The contract glyph is the badge resolver's ONE destination (Cashback ·
-  // Gold · Big Red — docs/TOKEN_CONTRACTS_SPEC.md §6.1), the same call every
-  // card surface makes, so this header can never show a different contract
-  // than the row that opened it. A PLAIN launch (all-false → null; Cashback
-  // only when the row's kind is Cashback) gets no contract tile at all — the
-  // creator keeps the leg, and a tile would promise a rebate or reflection
-  // the chain never pays. Marketing and the Tokenized Agent are orthogonal to
-  // the destination and show whenever the token has them; the pair marker is
-  // STOCK for an equity quote, USDC for a stable pair.
+  // The contract glyph is the badge resolver's ONE badge (Split · Big Red —
+  // docs/TOKEN_CONTRACTS_SPEC.md §6.1, T4), the same call every card surface
+  // makes, so this header can never show a different contract than the row
+  // that opened it. A legacy PLAIN launch (no split, no Gold, no Big Red →
+  // null) gets no contract tile at all — the creator keeps the leg, and a
+  // tile would promise a division, a reflection or a buyback the chain never
+  // pays. The Split tile's copy prints THIS row's three shares (badgeInfoFor).
+  // Marketing and the Tokenized Agent are orthogonal to the contract and show
+  // whenever the token has them; the pair marker is STOCK for an equity
+  // quote, USDC for a stable pair.
   const badges = resolveTokenBadges({
     ...entry.features,
     chain: badgeChainFrom(launch.chain),
@@ -707,7 +717,7 @@ function TopBar({
       ? [
           glyphTile(
             CONTRACT_GLYPHS[badges.contract],
-            FEATURE_INFO[CONTRACT_GLYPHS[badges.contract].label]
+            badgeInfoFor(badges.contract, badges.chain, badges.split)
           ),
         ]
       : []),

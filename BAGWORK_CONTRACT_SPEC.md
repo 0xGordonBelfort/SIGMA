@@ -1194,9 +1194,10 @@ on-chain dollar valuation (2026-09-29, §4.6); the floor's figure and its unit
 (2026-09-30: both chains, together, §7); feature off (2026-09-29, §2); the
 Solana transfer gap (2026-09-30, last: Sigma's own hook on Sigma's own
 launches, §7); the **Cashback-premise gate** (resolved 2026-10-05 — the gate is
-green with the contract in the tree and needed no update, §7; superseded
-2026-10-11 — §4c was rewritten when Cashback shipped as the creator leg
-redirected to the trader, and the word scan is gone); the **claim
+green with the contract in the tree and needed no update, §7; rewritten twice
+on 2026-10-11 — first when the rebate kind shipped, then when the fee-split
+pivot scrapped it: §4c now pins the SPLIT and scans every program, contract
+and client file for the retired word); the **claim
 fix** (2026-10-05: hold back the tax-on-the-tax, §3.1); and the **creation
 refusal on an unfloored quote** (2026-10-05, §4.6.1).
 
@@ -1298,25 +1299,27 @@ one thing the token must be told is A9's: which addresses are the venue's own
 reserves and the accumulator, set by the venue at creation and at graduation.
 
 One implementation step travelled with the contract and is not a decision: the
-**Cashback-premise gate**. `scripts/verify-fee-invariants.ts` §4c asserts that no
-program or contract implements cashback and treats that as the premise of every
-check below it. Bagwork is not Cashback — Cashback redirects the **creator's
-fee leg** to the trader who paid it, per trade; Bagwork reflects a
-**creator-set tax** that is not the platform fee — but both are money leaving
-a fee, and the gate scanned by word. Per CLAUDE.md, when the
-contract landed that gate was to be updated deliberately rather than read as a
-break.
+**Cashback-premise gate**, now the **fee-split gate**. `scripts/verify-fee-invariants.ts`
+§4c once asserted that no program or contract implemented a trader rebate and
+treated that as the premise of every check below it. Bagwork was never that
+kind — it reflects a **creator-set tax** that is not the platform fee — but
+both are money leaving a fee, and the gate scanned by word. Per CLAUDE.md, when
+the contract landed that gate was to be updated deliberately rather than read
+as a break.
 
 **Resolved, and it needed no update** (verified 2026-10-05). The gate's scan is
 `/cashback/i` over the program and contract files, and **no Bagwork file contains
 the word** — not `programs/sigma-bagwork`, not `SigmaBagworkToken.sol`, not
-`SigmaBagworkFactory.sol`. The premise is intact and the gate is green with the
-contract in the tree. Recorded as closed rather than deleted, because the reason
-it is closed is a naming accident and not a property anyone enforced: a future
-Bagwork file that reaches for the word "cashback" in a comment trips a gate about
-a different product. **Superseded 2026-10-11:** §4c no longer scans the word; it
-pins the exact set of files that implement Cashback (TOKEN_CONTRACTS_SPEC §0
-rule 6). A Bagwork file naming it would now fail for being on neither list.
+`SigmaBagworkFactory.sol`. Recorded as closed rather than deleted, because the
+reason it is closed is a naming accident and not a property anyone enforced: a
+future Bagwork file that reaches for the word in a comment trips a gate about a
+different product. **As of the fee-split pivot (2026-10-11):** the rebate kind
+is scrapped, nothing of it deployed, and §4c scans every program, contract and
+client file for the word AND pins the split — the creator leg divided team /
+dev / holders by ratio on every venue (`docs/fee-split-pivot-2026-10-11.md`
+§6). Bagwork's rows in that section are unchanged: a Bagwork mint carries its
+own two extensions, not the composite Gold hook, and the split's team / dev /
+holders shares divide the PLATFORM fee's creator leg, never Bagwork's tax.
 
 ---
 

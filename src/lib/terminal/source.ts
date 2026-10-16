@@ -164,14 +164,19 @@ export interface TerminalApiToken {
     comments: number;
   };
 
-  // product features (glowing icon row) — RAW flags off the TokenLaunch row,
+  // product features (glowing icon row) — RAW facts off the TokenLaunch row,
   // never hashed. One pure resolver (src/lib/launchpad/badges.ts) turns them
-  // into the badge set: `bigRed` if set, else `gold` if gold || goldenHour
-  // (the legacy standalone card), else Cashback only when `cashback` is set,
-  // else none — an all-false legacy row is plain and wears no contract glyph.
+  // into the badge set: `bigRed` if armed, else the Split glyph when the row
+  // carries its three split columns (or the legacy gold || goldenHour flag,
+  // read as the whole leg to holders), else none — a legacy row with neither
+  // is plain and wears no contract glyph.
   features: {
-    cashback: boolean;
-    /** Gold — the merged Holders + Golden Hour contract. */
+    /** The locked fee split, whole bps of the creator leg; absent on a row
+     *  from before the pivot (the legacy reading). */
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
+    /** LEGACY Gold — the pre-pivot whole-leg Holders + Golden Hour contract. */
     gold: boolean;
     bigRed: boolean;
     /** LEGACY standalone Golden Hour card; the resolver folds it into Gold. */

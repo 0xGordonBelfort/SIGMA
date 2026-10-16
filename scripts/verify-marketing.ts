@@ -104,6 +104,17 @@ async function main(): Promise<void> {
   // runs; the spec's devnet ids are used when the environment has none.
   process.env.NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID ||= "Aj6URzsSQHM5HtYfQBSBphPHs1SD4UphTgJzKdFEa7mQ";
   process.env.NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID ||= "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2";
+  // The marketing bolt-on rides sigma_gold's composite hook since the fee-split
+  // pivot (docs/fee-split-pivot-2026-10-11.md §6.2/§6.3): the claim and tax
+  // builders CPI into it and refuse to construct without its id, so the gate
+  // needs the deployed devnet id here too (the spec's own, like the two above).
+  process.env.NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID ||= "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz";
+  // The allocation, its vault, the claim rows and the authority are LAUNCHPAD
+  // PDAs (pivot §6.2) — every marketing builder derives under its id.
+  process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID ||= "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma";
+  // isSigmaConfigured() also wants the platform treasury (the launchpad's
+  // trade builders name it); any valid key does for a gate that never sends.
+  process.env.NEXT_PUBLIC_PLATFORM_TREASURY ||= "11111111111111111111111111111111";
   const { PublicKey, SystemProgram } = await import("@solana/web3.js");
   const { TOKEN_2022_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } = await import("@solana/spl-token");
   const tickerMatch = await import("../src/lib/marketing/tickerMatch");
@@ -113,6 +124,7 @@ async function main(): Promise<void> {
   const encode = await import("../src/lib/marketing/onchain/encode");
   const pda = await import("../src/lib/marketing/pda");
   const ph = await import("../src/lib/marketing/onchain/paperHandsMath");
+  const programs = await import("../src/lib/solana/programs");
   const tokenCrypto = await import("../src/lib/marketing/x/tokenCrypto");
   const oauth = await import("../src/lib/marketing/x/oauth");
   const api = await import("../src/lib/marketing/x/api");
@@ -368,46 +380,63 @@ async function main(): Promise<void> {
 
   /* ── 6. Borsh + layouts + account lists ────────────────────────────── */
   console.log("\n── 6. Borsh encoding, account layouts, account lists ──");
+  // ⚠️ WRAPPED, NOT TRUSTED TO STAY UP (fee-split pivot, 2026-10-11). The
+  // marketing bolt-on moved from sigma_marketing / sigma_paperhands onto the
+  // launchpad and sigma_gold's composite hook; the client encoders this
+  // section exercises are being rewritten against the new layouts (Stream
+  // C2), and a builder that no longer exists threw out of the whole gate —
+  // taking §6c's constant parity and §11's founder-copy pins down with it. A
+  // section that cannot run is a FAIL line, never a crash: the sections after
+  // it still have to say what they know.
+  try {
   for (const n of [0, 1, 3, 7]) {
     const proof = Array.from({ length: n }, (_, i) => new Uint8Array(32).fill(i + 1));
-    eq(encode.encodeClaim({ points: 1n, proof }).length, 8 + 8 + 4 + 32 * n, `claim with ${n} proof nodes = ${8 + 8 + 4 + 32 * n} bytes`);
+    eq(encode.encodeClaim({ points: 1n, proof }).length, 8 + 8 + 4 + 32 * n, `claim_marketing with ${n} proof nodes = ${8 + 8 + 4 + 32 * n} bytes`);
   }
-  eq(encode.encodePublishSnapshot({ root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }).length, 52, "publish_snapshot = 52 bytes");
-  eq(encode.encodeSweep().length, 8, "sweep = 8 bytes");
+  eq(encode.encodePublishSnapshot({ root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }).length, 52, "publish_marketing_snapshot = 52 bytes");
+  eq(encode.encodeSettle().length, 8, "settle_marketing = 8 bytes (the discriminator alone — permissionless, no argument)");
+  eq(encode.encodeSetMarketingAuthority(new PublicKey(Buffer.alloc(32, 7))).length, 40, "set_marketing_authority = 8 + 32 = 40 bytes");
   {
     const b = encode.encodePayPaperHandsTax(50n);
     eq(b.length, 16, "pay_paper_hands_tax = 8 + 8 = 16 bytes");
     eq(b.readBigUInt64LE(8), 50n, "…excess sits at offset 8, little-endian u64");
-    const expectedDisc = createHash("sha256").update("global:pay_paper_hands_tax").digest().subarray(0, 8);
-    eq(b.subarray(0, 8).toString("hex"), expectedDisc.toString("hex"), "…discriminator is sha256('global:pay_paper_hands_tax')[..8]");
+    const disc = (name: string) => createHash("sha256").update(`global:${name}`).digest().subarray(0, 8).toString("hex");
+    eq(b.subarray(0, 8).toString("hex"), disc("pay_paper_hands_tax"), "…discriminator is sha256('global:pay_paper_hands_tax')[..8]");
+    eq(encode.encodeSettle().toString("hex"), disc("settle_marketing"), "settle_marketing's discriminator is sha256('global:settle_marketing')[..8] — settle, not sweep");
+    eq(encode.encodeClaim({ points: 1n, proof: [] }).subarray(0, 8).toString("hex"), disc("claim_marketing"), "claim_marketing's discriminator is sha256('global:claim_marketing')[..8] — the launchpad's name, not sigma_marketing's `claim`");
   }
-  await throws(() => encode.encodePayPaperHandsTax(0n), "excess 0 refused client-side (program: NothingDue)", /NothingDue/);
-  await throws(() => encode.encodePublishSnapshot({ root: new Uint8Array(32), totalPoints: 1n, participantCount: 1 }), "zero root refused", /zeros/);
-  check(!("encodeCreateAllocation" in encode) && !("createAllocationKeys" in encode) && !("ixCreateAllocation" in encode), "no create_allocation builder survives (v2: the launchpad CPIs init_allocation)");
+  await throws(() => encode.encodePayPaperHandsTax(0n), "excess 0 refused client-side (program: MarketingNothingDue)", /NothingDue/);
+  check(!("encodeSweep" in encode) && !("sweepKeys" in encode) && !("ixSweep" in encode), "no sweep builder survives — the allocation SETTLES (both paths burn; nobody is paid)");
+  check(!("encodeCreateAllocation" in encode) && !("ixCreateAllocation" in encode) && !("ixInitializeConfig" in encode), "no create_allocation / initialize_config builder — the allocation is born inside create_launch_split, under the launchpad's existing config");
 
   // Layouts: offsets sum, and a synthetic account round-trips through the
-  // decoder — the byte positions are the contract with state.rs.
-  eq(encode.ALLOCATION_ACCOUNT_LEN, 182, "Allocation account is 8 + 174 = 182 bytes (spec §2.2.2)");
-  eq(encode.ALLOCATION_OFFSETS.bump + 1, encode.ALLOCATION_ACCOUNT_LEN, "Allocation: last field offset + 1 == account length (no gap, no overlap)");
+  // decoder — the byte positions are the contract with the launchpad's
+  // state.rs (MarketingAllocation / MarketingClaim / MarketingAuthority) and
+  // sigma-gold's (PaperHandsRow, the composite hook's row).
+  eq(encode.ALLOCATION_ACCOUNT_LEN, 178, "MarketingAllocation is 8 + 170 = 178 bytes (launchpad state.rs)");
+  eq(encode.ALLOCATION_OFFSETS.bump + 1, encode.ALLOCATION_ACCOUNT_LEN, "…last field offset + 1 == account length (no gap, no overlap)");
   eq(
     Object.keys(encode.ALLOCATION_OFFSETS),
-    ["mint", "founder", "allocationBps", "reserved", "launchAt", "claimEnd", "taxEnd", "walletCapBps", "thresholdWallets", "thresholdMet", "snapshotRoot", "totalPoints", "participantCount", "snapshotVersion", "snapshotAt", "totalClaimed", "claimantCount", "swept", "vaultBump", "bump"],
-    "Allocation field order is the spec's (claimEnd, taxEnd where vesting_secs/vest_end were)"
+    ["mint", "founder", "allocationBps", "reserved", "launchAt", "claimEnd", "windowSeconds", "walletCapBps", "thresholdWallets", "thresholdMet", "snapshotRoot", "totalPoints", "participantCount", "snapshotVersion", "snapshotAt", "totalClaimed", "claimantCount", "settled", "vaultBump", "bump"],
+    "…field order is state.rs's — window_seconds where tax_end was, settled where swept was (the tax period anchors on each WALLET's first claim now, in its ph row)"
   );
-  eq(encode.PAPERHANDS_ROW_ACCOUNT_LEN, 105, "PaperHandsRow account is 8 + 97 = 105 bytes (spec §2.1)");
+  eq(encode.CLAIM_ACCOUNT_LEN, 81, "MarketingClaim is 8 + 32 + 32 + 8 + 1 = 81 bytes");
+  eq(encode.MARKETING_AUTHORITY_ACCOUNT_LEN, 41, "MarketingAuthority is 8 + 32 + 1 = 41 bytes");
+  eq(encode.PAPERHANDS_ROW_ACCOUNT_LEN, 113, "PaperHandsRow (sigma-gold) is 8 + 105 = 113 bytes — first_claim_at joined the row");
   eq(encode.PAPERHANDS_ROW_OFFSETS.bump + 1, encode.PAPERHANDS_ROW_ACCOUNT_LEN, "PaperHandsRow: last field offset + 1 == account length");
+  eq(Object.keys(encode.PAPERHANDS_ROW_OFFSETS), ["mint", "wallet", "claimed", "firstClaimAt", "lastOutflowAt", "windowOutflow", "prepaidExcess", "bump"], "PaperHandsRow field order is sigma-gold state.rs's");
   const accountDisc = (name: string) => createHash("sha256").update(`account:${name}`).digest().subarray(0, 8);
   {
     const o = encode.ALLOCATION_OFFSETS;
     const b = Buffer.alloc(encode.ALLOCATION_ACCOUNT_LEN);
-    accountDisc("Allocation").copy(b, 0);
+    accountDisc("MarketingAllocation").copy(b, 0);
     Buffer.alloc(32, 0x11).copy(b, o.mint);
     Buffer.alloc(32, 0x22).copy(b, o.founder);
     b.writeUInt16LE(2000, o.allocationBps);
     b.writeBigUInt64LE(200_000_000_000_000n, o.reserved);
     b.writeBigInt64LE(1_800_000_000n, o.launchAt);
     b.writeBigInt64LE(1_800_604_800n, o.claimEnd);
-    b.writeBigInt64LE(1_800_604_800n, o.taxEnd);
+    b.writeUInt32LE(604_800, o.windowSeconds);
     b.writeUInt16LE(500, o.walletCapBps);
     b.writeUInt16LE(100, o.thresholdWallets);
     b[o.thresholdMet] = 1;
@@ -418,19 +447,21 @@ async function main(): Promise<void> {
     b.writeBigInt64LE(1_800_100_000n, o.snapshotAt);
     b.writeBigUInt64LE(12_345n, o.totalClaimed);
     b.writeUInt32LE(2, o.claimantCount);
-    b[o.swept] = 0;
+    b[o.settled] = 0;
     b[o.vaultBump] = 254;
     b[o.bump] = 255;
     const a = encode.decodeAllocation(b);
-    check(!!a, "synthetic Allocation decodes");
+    check(!!a, "synthetic MarketingAllocation decodes");
     if (a) {
       eq([a.mint, a.founder], [pk(0x11), pk(0x22)], "…mint/founder pubkeys at 8/40");
-      eq([a.allocationBps, a.reserved, a.launchAt, a.claimEnd, a.taxEnd], [2000, 200_000_000_000_000n, 1_800_000_000n, 1_800_604_800n, 1_800_604_800n], "…bps 2000, reserved 2e14 (20% of 1e15), launch/claim_end/tax_end");
-      eq([a.walletCapBps, a.thresholdWallets, a.thresholdMet], [500, 100, true], "…cap 500, threshold 100, met");
+      eq([a.allocationBps, a.reserved, a.launchAt, a.claimEnd, a.windowSeconds], [2000, 200_000_000_000_000n, 1_800_000_000n, 1_800_604_800n, 604_800], "…bps 2000, reserved 2e14 (20% of 1e15), launch_at, claim_end, window_seconds 7 d");
+      eq([a.walletCapBps, a.thresholdWallets, a.thresholdMet], [500, 100, true], "…cap 500, threshold 100 (20 % × five per percent), met");
       eq([a.snapshotRoot, a.totalPoints, a.participantCount, a.snapshotVersion, a.snapshotAt], ["ab".repeat(32), 600n, 3, 4, 1_800_100_000n], "…snapshot fields");
-      eq([a.totalClaimed, a.claimantCount, a.swept, a.vaultBump, a.bump], [12_345n, 2, false, 254, 255], "…claim counters, swept, bumps");
+      eq([a.totalClaimed, a.claimantCount, a.settled, a.vaultBump, a.bump], [12_345n, 2, false, 254, 255], "…claim counters, settled, bumps");
+      eq([a.swept, a.taxEnd], [a.settled, a.launchAt + BigInt(constants.TAX_PERIOD_SECS)], "…the v1 names the UI still reads are DERIVED: swept == settled, taxEnd == launch_at + 7 d (the binding per-wallet period lives in the ph row)");
     }
-    eq(encode.decodeAllocation(b.subarray(0, 178)), null, "a v1-length (178) buffer decodes to null, never to shifted fields");
+    eq(encode.decodeAllocation(b.subarray(0, 177)), null, "a 177-byte buffer decodes to null, never to shifted fields");
+    eq(encode.decodeAllocation(Buffer.concat([b, Buffer.alloc(4)])), null, "a v1-length (182) buffer decodes to null too — the decoder holds the exact size");
     const wrongDisc = Buffer.from(b);
     wrongDisc[0] ^= 1;
     eq(encode.decodeAllocation(wrongDisc), null, "wrong discriminator → null");
@@ -442,6 +473,7 @@ async function main(): Promise<void> {
     Buffer.alloc(32, 0x11).copy(b, o.mint);
     Buffer.alloc(32, 0x33).copy(b, o.wallet);
     b.writeBigUInt64LE(1000n, o.claimed);
+    b.writeBigInt64LE(1_799_999_000n, o.firstClaimAt);
     b.writeBigInt64LE(1_800_000_500n, o.lastOutflowAt);
     b.writeBigUInt64LE(150n, o.windowOutflow);
     b.writeBigUInt64LE(67n, o.prepaidExcess);
@@ -449,61 +481,92 @@ async function main(): Promise<void> {
     const r = encode.decodePaperHandsRow(b);
     check(!!r, "synthetic PaperHandsRow decodes");
     if (r) {
-      eq([r.mint, r.wallet, r.claimed, r.lastOutflowAt, r.windowOutflow, r.prepaidExcess, r.bump], [pk(0x11), pk(0x33), 1000n, 1_800_000_500n, 150n, 67n, 253], "…every field at its spec offset");
+      eq([r.mint, r.wallet, r.claimed, r.firstClaimAt, r.lastOutflowAt, r.windowOutflow, r.prepaidExcess, r.bump], [pk(0x11), pk(0x33), 1000n, 1_799_999_000n, 1_800_000_500n, 150n, 67n, 253], "…every field at its state.rs offset, first_claim_at included");
     }
-    eq(encode.decodePaperHandsRow(b.subarray(0, 104)), null, "104-byte buffer → null");
+    eq(encode.decodePaperHandsRow(b.subarray(0, 105)), null, "a v1-length (105) row → null, never a row with the clock fields shifted");
   }
 
-  // Account lists — the wire contract of §2.2.3, slot by slot.
+  // Account lists — the launchpad IDL's, slot by slot (named accounts only:
+  // the composite hook's five extras travel as remaining accounts the client
+  // appends at send time from the mint's validation list).
   const MINT = new PublicKey(Buffer.alloc(32, 2));
   const CLAIMANT = new PublicKey(Buffer.alloc(32, 3));
   const FOUNDER_PK = new PublicKey(Buffer.alloc(32, 5));
-  const roles = (keys: ReturnType<typeof encode.sweepKeys>) => keys.map((k) => `${k.isSigner ? "s" : "-"}${k.isWritable ? "w" : "-"}`).join(" ");
+  const TEAM_PK = new PublicKey(Buffer.alloc(32, 6));
+  const LAUNCHPAD_ID = programs.SIGMA_PROGRAM_ID;
+  const GOLD_ID = pda.paperhandsProgramId();
+  const market = programs.deriveSigmaMarket(MINT)[0];
+  const allocation = pda.allocationPda(MINT);
+  type AccountKey = import("../src/lib/marketing/onchain/encode").AccountKey;
+  const roles = (keys: AccountKey[]) => keys.map((k) => `${k.isSigner ? "s" : "-"}${k.isWritable ? "w" : "-"}`).join(" ");
   {
-    const keys = encode.claimKeys({ mint: MINT, claimant: CLAIMANT });
-    const allocation = pda.allocationPda(MINT);
-    eq(keys.length, 11, "claim = 11 named accounts (§2.2.3.4) — the hook's accounts travel as remaining accounts");
-    eq(roles(keys), "-w -w -- -w sw -w -w -- -- -- --", "claim slot roles: allocation w · claim w · mint · vault w · claimant sw · claimant_token w · row w · programs");
-    check(keys[0]!.pubkey.equals(allocation), "claim slot 0 is the allocation PDA");
-    check(keys[1]!.pubkey.equals(pda.claimPda(allocation, CLAIMANT)), "claim slot 1 is ['claim', allocation, claimant]");
-    check(keys[3]!.pubkey.equals(pda.vaultPda(MINT)), "claim slot 3 is the marketing vault");
-    check(keys[5]!.pubkey.equals(getAssociatedTokenAddressSync(MINT, CLAIMANT, true, TOKEN_2022_PROGRAM_ID)), "claim slot 5 is the claimant's Token-2022 ATA");
-    check(keys[6]!.pubkey.equals(pda.paperHandsRowPda(MINT, CLAIMANT)), "claim slot 6 is the CLAIMANT's ['ph', mint, claimant] row under the paper-hands program");
-    check(keys[7]!.pubkey.equals(pda.SIGMA_PAPERHANDS_PROGRAM_ID), "claim slot 7 is the paper-hands program");
-    check(keys[8]!.pubkey.equals(TOKEN_2022_PROGRAM_ID), "claim slot 8 defaults to Token-2022 (every marketing mint is hooked)");
-    check(keys[9]!.pubkey.equals(ASSOCIATED_TOKEN_PROGRAM_ID) && keys[10]!.pubkey.equals(SystemProgram.programId), "claim slots 9/10 are the ATA and System programs");
+    const keys = encode.ixClaim({ mint: MINT, claimant: CLAIMANT, points: 1n, proof: [] }).keys;
+    eq(keys.length, 12, "claim_marketing = 12 named accounts — the hook's extras travel as remaining accounts");
+    eq(roles(keys), "-w -- -w -- -w sw -w -w -- -- -- --", "claim slot roles: allocation w · market · claim w · mint · vault w · claimant sw · claimant_token w · row w · gold_program · token · ata · system");
+    check(keys[0]!.pubkey.equals(allocation), "claim slot 0 is the ['allocation', mint] ledger under the LAUNCHPAD");
+    check(keys[1]!.pubkey.equals(market), "claim slot 1 is the market PDA — it signs the vault → claimant transfer and the enroll_allocation CPI");
+    check(keys[2]!.pubkey.equals(pda.claimPda(allocation, CLAIMANT)), "claim slot 2 is ['mclaim', allocation, claimant]");
+    check(keys[4]!.pubkey.equals(pda.vaultPda(MINT)), "claim slot 4 is the ['marketing_vault', mint] vault");
+    check(keys[6]!.pubkey.equals(getAssociatedTokenAddressSync(MINT, CLAIMANT, true, TOKEN_2022_PROGRAM_ID)), "claim slot 6 is the claimant's Token-2022 ATA");
+    check(keys[7]!.pubkey.equals(pda.paperHandsRowPda(MINT, CLAIMANT)), "claim slot 7 is the CLAIMANT's ['ph', mint, claimant] row under sigma-GOLD");
+    check(keys[8]!.pubkey.equals(GOLD_ID), "claim slot 8 is the Gold program (the composite hook — enroll_allocation is CPI'd into it)");
+    check(keys[9]!.pubkey.equals(TOKEN_2022_PROGRAM_ID), "claim slot 9 defaults to Token-2022 (every split mint is hooked)");
+    check(keys[10]!.pubkey.equals(ASSOCIATED_TOKEN_PROGRAM_ID) && keys[11]!.pubkey.equals(SystemProgram.programId), "claim slots 10/11 are the ATA and System programs");
   }
   {
-    const keys = encode.sweepKeys({ mint: MINT, founder: FOUNDER_PK, caller: CLAIMANT });
-    eq(keys.length, 9, "sweep = 9 accounts (as v1, §2.2.3.5)");
-    eq(roles(keys), "-w -- -w -- -w sw -- -- --", "sweep slot roles");
-    check(keys[3]!.pubkey.equals(FOUNDER_PK), "sweep slot 3 is the founder wallet itself (the ATA program needs it)");
-    check(keys[4]!.pubkey.equals(getAssociatedTokenAddressSync(MINT, FOUNDER_PK, true, TOKEN_2022_PROGRAM_ID)), "sweep slot 4 is the founder's Token-2022 ATA");
+    const keys = encode.ixSettle({ mint: MINT }).keys;
+    eq(keys.length, 5, "settle_marketing = 5 accounts — permissionless, no payer, no remaining accounts (a burn is not a transfer, so the hook never runs)");
+    eq(roles(keys), "-w -- -w -w --", "settle slot roles: allocation w · market · mint w · vault w · token_program");
+    check(keys[0]!.pubkey.equals(allocation) && keys[1]!.pubkey.equals(market) && keys[2]!.pubkey.equals(MINT) && keys[3]!.pubkey.equals(pda.vaultPda(MINT)) && keys[4]!.pubkey.equals(TOKEN_2022_PROGRAM_ID), "settle slots: the ledger, the market (burn authority over the vault), the MINT (writable — supply falls), the vault, Token-2022");
   }
   {
-    const keys = encode.payPaperHandsTaxKeys({ mint: MINT, payer: CLAIMANT, founder: FOUNDER_PK });
-    const allocation = pda.allocationPda(MINT);
-    eq(keys.length, 12, "pay_paper_hands_tax = 12 named accounts (§2.2.3.6)");
-    eq(roles(keys), "-- -- -- sw -w -- -w -w -- -- -- --", "tax slot roles: allocation · mint · claim · payer sw · payer_token w · founder · founder_token w · row w · programs");
-    check(keys[0]!.pubkey.equals(allocation) && !keys[0]!.isWritable, "tax slot 0 is the allocation, read-only (it only signs the grant CPI)");
-    check(keys[2]!.pubkey.equals(pda.claimPda(allocation, CLAIMANT)), "tax slot 2 is the PAYER's claim (must exist → NotAClaimant)");
-    check(keys[4]!.pubkey.equals(getAssociatedTokenAddressSync(MINT, CLAIMANT, true, TOKEN_2022_PROGRAM_ID)), "tax slot 4 defaults to the payer's ATA");
+    const keys = encode.ixPayPaperHandsTax({ mint: MINT, payer: CLAIMANT, founder: FOUNDER_PK, teamWallet: null, excess: 1n }).keys;
+    eq(keys.length, 15, "pay_paper_hands_tax = 15 named accounts");
+    eq(roles(keys), "-- -- -- -w -- sw -w -- -w -- -w -- -- -- --", "tax slot roles: allocation · market · split · mint w · claim · payer sw · payer_token w · founder · founder_token w · team_token (None) · row w · programs");
+    check(keys[0]!.pubkey.equals(allocation) && !keys[0]!.isWritable, "tax slot 0 is the allocation, read-only (the founder is read off it)");
+    check(keys[1]!.pubkey.equals(market), "tax slot 1 is the market PDA — it signs the grant_excess CPI");
+    check(keys[2]!.pubkey.equals(programs.deriveLaunchSplit(MINT)[0]) && !keys[2]!.isWritable, "tax slot 2 is the ['split', mint] record — the tax follows the launch's split");
+    check(keys[3]!.pubkey.equals(MINT) && keys[3]!.isWritable, "tax slot 3 is the MINT, writable — the holders' leg of the tax is BURNED");
+    check(keys[4]!.pubkey.equals(pda.claimPda(allocation, CLAIMANT)), "tax slot 4 is the PAYER's claim (must exist → MarketingNotAClaimant)");
+    check(keys[6]!.pubkey.equals(getAssociatedTokenAddressSync(MINT, CLAIMANT, true, TOKEN_2022_PROGRAM_ID)), "tax slot 6 defaults to the payer's ATA");
     const custom = new PublicKey(Buffer.alloc(32, 9));
-    check(encode.payPaperHandsTaxKeys({ mint: MINT, payer: CLAIMANT, founder: FOUNDER_PK, payerToken: custom })[4]!.pubkey.equals(custom), "…or the token account the caller names");
-    check(keys[5]!.pubkey.equals(FOUNDER_PK) && keys[6]!.pubkey.equals(getAssociatedTokenAddressSync(MINT, FOUNDER_PK, true, TOKEN_2022_PROGRAM_ID)), "tax slots 5/6 are the founder and the founder's ATA");
-    check(keys[7]!.pubkey.equals(pda.paperHandsRowPda(MINT, CLAIMANT)), "tax slot 7 is the PAYER's row (grant_excess writes it)");
-    check(keys[8]!.pubkey.equals(pda.SIGMA_PAPERHANDS_PROGRAM_ID), "tax slot 8 is the paper-hands program");
+    check(encode.ixPayPaperHandsTax({ mint: MINT, payer: CLAIMANT, founder: FOUNDER_PK, teamWallet: null, payerToken: custom, excess: 1n }).keys[6]!.pubkey.equals(custom), "…or the token account the caller names (the tax leaves the account the sell will move from)");
+    check(keys[7]!.pubkey.equals(FOUNDER_PK) && keys[8]!.pubkey.equals(getAssociatedTokenAddressSync(MINT, FOUNDER_PK, true, TOKEN_2022_PROGRAM_ID)), "tax slots 7/8 are the founder and the founder's ATA (the dev leg)");
+    check(keys[9]!.pubkey.equals(LAUNCHPAD_ID) && !keys[9]!.isWritable, "tax slot 9 is Anchor None (the program id) when the launch has no team share");
+    const withTeam = encode.ixPayPaperHandsTax({ mint: MINT, payer: CLAIMANT, founder: FOUNDER_PK, teamWallet: TEAM_PK, excess: 1n }).keys;
+    check(withTeam[9]!.pubkey.equals(getAssociatedTokenAddressSync(MINT, TEAM_PK, true, TOKEN_2022_PROGRAM_ID)) && withTeam[9]!.isWritable, "…and the team wallet's ATA, writable, when it has one (split.team_bps > 0)");
+    check(keys[10]!.pubkey.equals(pda.paperHandsRowPda(MINT, CLAIMANT)) && keys[10]!.isWritable, "tax slot 10 is the PAYER's row (grant_excess writes it)");
+    check(keys[11]!.pubkey.equals(GOLD_ID), "tax slot 11 is the Gold program");
   }
   {
-    // PDA seeds — the two paper-hands derivations are under the HOOK program.
-    const metas = pda.extraAccountMetasPda(MINT);
-    const [want] = PublicKey.findProgramAddressSync([Buffer.from("extra-account-metas"), MINT.toBuffer()], pda.SIGMA_PAPERHANDS_PROGRAM_ID);
-    check(metas.equals(want), "extraAccountMetasPda = ['extra-account-metas', mint] under the paper-hands id");
-    const [wantRow] = PublicKey.findProgramAddressSync([Buffer.from("ph"), MINT.toBuffer(), CLAIMANT.toBuffer()], pda.SIGMA_PAPERHANDS_PROGRAM_ID);
-    check(pda.paperHandsRowPda(MINT, CLAIMANT).equals(wantRow), "paperHandsRowPda = ['ph', mint, wallet] under the paper-hands id");
-    check(!pda.paperHandsRowPda(MINT, CLAIMANT).equals(PublicKey.findProgramAddressSync([Buffer.from("ph"), MINT.toBuffer(), CLAIMANT.toBuffer()], pda.SIGMA_MARKETING_PROGRAM_ID)[0]), "…and NOT under the marketing id");
-    check(pda.isMarketingProgramConfigured() && pda.isPaperhandsProgramConfigured(), "both program ids resolve in this run (env or the spec's devnet ids)");
-    check(pda.paperhandsProgramId().equals(pda.SIGMA_PAPERHANDS_PROGRAM_ID), "paperhandsProgramId() returns the resolved id");
+    const keys = encode.ixPublishSnapshot({ authority: CLAIMANT, mint: MINT, root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }).keys;
+    eq(keys.length, 3, "publish_marketing_snapshot = 3 accounts");
+    eq(roles(keys), "-- s- -w", "publish slot roles: marketing_authority · authority s · allocation w");
+    check(keys[0]!.pubkey.equals(pda.marketingAuthorityPda()) && keys[2]!.pubkey.equals(allocation), "publish slots: the ['marketing_authority'] record, then the signer, then the ledger");
+  }
+  {
+    const keys = encode.ixSetMarketingAuthority({ authority: CLAIMANT, newAuthority: FOUNDER_PK }).keys;
+    eq(keys.length, 4, "set_marketing_authority = 4 accounts");
+    eq(roles(keys), "-- sw -w --", "set_marketing_authority slot roles: config · authority sw · marketing_authority w · system");
+    check(keys[0]!.pubkey.equals(programs.deriveSigmaConfig()[0]) && keys[2]!.pubkey.equals(pda.marketingAuthorityPda()), "…the launchpad's config gates it (its authority signs), and the record is init_if_needed");
+  }
+  {
+    // PDA seeds — the allocation side under the LAUNCHPAD, the hook side under GOLD.
+    const [wantAlloc] = PublicKey.findProgramAddressSync([Buffer.from("allocation"), MINT.toBuffer()], LAUNCHPAD_ID);
+    check(allocation.equals(wantAlloc), "allocationPda = ['allocation', mint] under the launchpad id");
+    const [wantVault] = PublicKey.findProgramAddressSync([Buffer.from("marketing_vault"), MINT.toBuffer()], LAUNCHPAD_ID);
+    check(pda.vaultPda(MINT).equals(wantVault), "vaultPda = ['marketing_vault', mint] under the launchpad id");
+    const [wantClaim] = PublicKey.findProgramAddressSync([Buffer.from("mclaim"), allocation.toBuffer(), CLAIMANT.toBuffer()], LAUNCHPAD_ID);
+    check(pda.claimPda(allocation, CLAIMANT).equals(wantClaim), "claimPda = ['mclaim', allocation, claimant] under the launchpad id");
+    const [wantMetas] = PublicKey.findProgramAddressSync([Buffer.from("extra-account-metas"), MINT.toBuffer()], GOLD_ID);
+    check(pda.extraAccountMetasPda(MINT).equals(wantMetas), "extraAccountMetasPda = ['extra-account-metas', mint] under the GOLD id (the composite hook's validation list)");
+    const [wantRow] = PublicKey.findProgramAddressSync([Buffer.from("ph"), MINT.toBuffer(), CLAIMANT.toBuffer()], GOLD_ID);
+    check(pda.paperHandsRowPda(MINT, CLAIMANT).equals(wantRow), "paperHandsRowPda = ['ph', mint, wallet] under the GOLD id");
+    check(!pda.paperHandsRowPda(MINT, CLAIMANT).equals(PublicKey.findProgramAddressSync([Buffer.from("ph"), MINT.toBuffer(), CLAIMANT.toBuffer()], LAUNCHPAD_ID)[0]), "…and NOT under the launchpad id");
+    check(pda.isMarketingProgramConfigured() && pda.isPaperhandsProgramConfigured(), "both successor ids resolve in this run");
+    check(pda.marketingProgramId().equals(LAUNCHPAD_ID), "marketingProgramId() IS the launchpad id");
+    check(pda.paperhandsProgramId().equals(GOLD_ID) && !GOLD_ID.equals(LAUNCHPAD_ID), "paperhandsProgramId() IS the Gold id, a different program");
+    check(!pda.RETIRED_SIGMA_MARKETING_PROGRAM_ID.equals(LAUNCHPAD_ID) && !pda.RETIRED_SIGMA_PAPERHANDS_PROGRAM_ID.equals(GOLD_ID), "the retired sigma_marketing / sigma_paperhands ids survive only under RETIRED_ names, and neither is a successor");
   }
   {
     // Every key list vs the built IDLs — count and per-slot signer/writable,
@@ -513,7 +576,7 @@ async function main(): Promise<void> {
     // not read as "compared fine".
     type Idl = {
       address: string;
-      instructions: Array<{ name: string; accounts: Array<{ name: string; signer?: boolean; writable?: boolean }> }>;
+      instructions: Array<{ name: string; accounts: Array<{ name: string; signer?: boolean; writable?: boolean; optional?: boolean }> }>;
       types?: Array<{ name: string; type: { kind: string; fields?: Array<{ name: string }> } }>;
     };
     const loadIdl = (file: string): Idl | null => {
@@ -526,94 +589,105 @@ async function main(): Promise<void> {
     const snake = (camel: string) => camel.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
     const idlFields = (idl: Idl, type: string) => idl.types?.find((t) => t.name === type)?.type.fields?.map((f) => f.name) ?? null;
 
-    const mkt = loadIdl("sigma_marketing.json");
-    check(!!mkt, "target/idl/sigma_marketing.json is present", "MISSING — run `anchor build` (stage C); the client-vs-program comparison below cannot run without it");
-    if (mkt) {
-      const built: Record<string, ReturnType<typeof encode.sweepKeys>> = {
-        initialize_config: encode.initializeConfigKeys(CLAIMANT),
-        set_authority: encode.adminConfigKeys(CLAIMANT),
-        set_paused: encode.adminConfigKeys(CLAIMANT),
-        publish_snapshot: encode.publishSnapshotKeys(CLAIMANT, MINT),
-        claim: encode.claimKeys({ mint: MINT, claimant: CLAIMANT }),
-        sweep: encode.sweepKeys({ mint: MINT, founder: FOUNDER_PK, caller: CLAIMANT }),
-        pay_paper_hands_tax: encode.payPaperHandsTaxKeys({ mint: MINT, payer: CLAIMANT, founder: FOUNDER_PK }),
+    const lpIdl = loadIdl("sigma_launchpad.json");
+    check(!!lpIdl, "target/idl/sigma_launchpad.json is present", "MISSING — run `anchor build`; the client-vs-program comparison below cannot run without it");
+    if (lpIdl) {
+      const lpId = new PublicKey(lpIdl.address);
+      const built: Record<string, AccountKey[]> = {
+        claim_marketing: encode.ixClaim({ mint: MINT, claimant: CLAIMANT, points: 1n, proof: [] }).keys,
+        settle_marketing: encode.ixSettle({ mint: MINT }).keys,
+        pay_paper_hands_tax: encode.ixPayPaperHandsTax({ mint: MINT, payer: CLAIMANT, founder: FOUNDER_PK, teamWallet: null, excess: 1n }).keys,
+        publish_marketing_snapshot: encode.ixPublishSnapshot({ authority: CLAIMANT, mint: MINT, root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }).keys,
+        set_marketing_authority: encode.ixSetMarketingAuthority({ authority: CLAIMANT, newAuthority: FOUNDER_PK }).keys,
       };
       for (const [name, keys] of Object.entries(built)) {
-        const spec = mkt.instructions.find((i) => i.name === name);
+        const spec = lpIdl.instructions.find((i) => i.name === name);
         if (!spec) {
-          check(false, `${name}: not in the IDL`, "the IDL on disk may still be v1 — rebuild (stage C)");
+          check(false, `${name}: not in the launchpad IDL`, "the IDL on disk predates the bolt-on — rebuild");
           continue;
         }
         eq(keys.length, spec.accounts.length, `${name}: ${spec.accounts.length} accounts, as the IDL declares (${spec.accounts.map((a) => a.name).join(" · ")})`);
         if (keys.length === spec.accounts.length) {
           const bad = spec.accounts
-            .map((a, i) => (!!a.signer !== keys[i]!.isSigner || !!a.writable !== keys[i]!.isWritable ? `${i}:${a.name}` : null))
+            .map((a, i) => {
+              const k = keys[i]!;
+              // An omitted optional is Anchor None — the program id, never writable.
+              const none = !!a.optional && k.pubkey.equals(lpId);
+              const roleOk = !!a.signer === k.isSigner && (none ? !k.isWritable : !!a.writable === k.isWritable);
+              return roleOk ? null : `${i}:${a.name}`;
+            })
             .filter((x): x is string => !!x);
           check(bad.length === 0, `${name}: every slot's signer/writable role matches the IDL`, bad.join(", "));
         }
       }
-      check(!mkt.instructions.some((i) => i.name === "create_allocation"), "IDL has no create_allocation (v2 removed the founder-funded path)");
-      check(mkt.instructions.some((i) => i.name === "init_allocation"), "IDL has init_allocation (CPI-only from the launchpad; no client builder by design)");
-      const fields = idlFields(mkt, "Allocation");
-      eq(fields, Object.keys(encode.ALLOCATION_OFFSETS).map(snake), "IDL `Allocation` field order == ALLOCATION_OFFSETS (the decoder's byte positions)");
-      eq(idlFields(mkt, "Claim"), ["allocation", "claimant", "claimed", "bump"], "IDL `Claim` field order == the decoder's");
+      check(!lpIdl.instructions.some((i) => i.name === "create_allocation" || i.name === "init_allocation"), "the launchpad IDL has no create_allocation / init_allocation — the allocation is born inside create_launch_split");
+      check(lpIdl.instructions.some((i) => i.name === "create_launch_marketing"), "…create_launch_marketing is still declared (the deployed slot; it refuses with MarketingRetiredUseSplit)");
+      eq(idlFields(lpIdl, "MarketingAllocation"), Object.keys(encode.ALLOCATION_OFFSETS).map(snake), "IDL `MarketingAllocation` field order == ALLOCATION_OFFSETS (the decoder's byte positions)");
+      eq(idlFields(lpIdl, "MarketingClaim"), ["allocation", "claimant", "claimed", "bump"], "IDL `MarketingClaim` field order == the decoder's");
+      eq(idlFields(lpIdl, "MarketingAuthority"), ["authority", "bump"], "IDL `MarketingAuthority` field order == the decoder's");
+      eq(lpIdl.address, LAUNCHPAD_ID.toBase58(), "launchpad IDL address == the id the client resolves (NEXT_PUBLIC_SIGMA_PROGRAM_ID)");
     }
 
-    const phIdl = loadIdl("sigma_paperhands.json");
-    check(
-      !!phIdl,
-      "target/idl/sigma_paperhands.json is present",
-      "MISSING — programs/sigma-paperhands has not been built in this tree. Run `anchor build` (stage C). " +
-        "The PaperHandsRow layout the sell path decodes cannot be checked against the program without it."
-    );
-    if (phIdl) {
-      eq(idlFields(phIdl, "PaperHandsRow"), Object.keys(encode.PAPERHANDS_ROW_OFFSETS).map(snake), "IDL `PaperHandsRow` field order == PAPERHANDS_ROW_OFFSETS");
-      for (const name of ["initialize_extra_account_metas", "enroll", "grant_excess", "execute"]) {
-        check(phIdl.instructions.some((i) => i.name === name), `paper-hands IDL declares ${name}`);
+    const goldIdl = loadIdl("sigma_gold.json");
+    check(!!goldIdl, "target/idl/sigma_gold.json is present", "MISSING — run `anchor build`. The PaperHandsRow layout the sell path decodes cannot be checked against the composite hook without it.");
+    if (goldIdl) {
+      eq(idlFields(goldIdl, "PaperHandsRow"), Object.keys(encode.PAPERHANDS_ROW_OFFSETS).map(snake), "gold IDL `PaperHandsRow` field order == PAPERHANDS_ROW_OFFSETS");
+      for (const name of ["enroll_allocation", "grant_excess", "execute"]) {
+        check(goldIdl.instructions.some((i) => i.name === name), `gold IDL declares ${name}`);
       }
-      eq(phIdl.address, process.env.NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID, "paper-hands IDL address == the id the client resolves (NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID / spec)");
+      eq(goldIdl.address, GOLD_ID.toBase58(), "gold IDL address == the id the client resolves (NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID)");
     }
+  }
+
+  } catch (e) {
+    check(false, "§6 threw — the marketing encoders or their layouts moved out from under this section; re-pin it", String(e instanceof Error ? e.stack ?? e.message : e));
   }
 
   /* ── 6b. Paper-hands worked vector ─────────────────────────────────── */
   console.log("\n── 6b. Paper-hands arithmetic — the §2.1 worked check through the TS mirror ──");
+  try {
   {
     const T0 = 1_800_000_000n;
-    const launchAt = T0 - 3600n; // an hour into the tax period
-    const taxEnd = ph.taxEndFor(launchAt);
-    eq(taxEnd, launchAt + BigInt(constants.TAX_PERIOD_SECS), "taxEndFor = launch_at + 7 days");
+    const firstClaimAt = T0 - 3600n; // an hour into THIS wallet's tax period
+    const taxEnd = ph.taxEndFor(firstClaimAt);
+    eq(taxEnd, firstClaimAt + BigInt(constants.TAX_PERIOD_SECS), "taxEndFor = first_claim_at + 7 days — the period is the WALLET's, from its first claim, not the launch's");
     eq(ph.freeAmount(1000n), 200n, "free(1000) = 200 (20%)");
     eq(ph.freeAmount(999n), 199n, "free(999) = 199 — floors, never rounds a base unit up");
     eq([ph.taxForExcess(1n), ph.taxForExcess(3n), ph.taxForExcess(100n), ph.taxForExcess(50n)], [1n, 1n, 33n, 17n], "tax ceil: 1 → 1, 3 → 1, 100 → 33, 50 → 17");
     eq(ph.taxForExcess(0n), 0n, "tax(0) = 0");
-    let row: import("../src/lib/marketing/onchain/paperHandsMath").PaperHandsWindow = { claimed: 1000n, lastOutflowAt: 0n, windowOutflow: 0n, prepaidExcess: 0n };
+    let row: import("../src/lib/marketing/onchain/paperHandsMath").PaperHandsWindow = { claimed: 1000n, firstClaimAt, lastOutflowAt: 0n, windowOutflow: 0n, prepaidExcess: 0n };
     // Exactly 20% passes; +1 is refused.
     eq(ph.applyOutflow(row, 200n, T0).ok, true, "exactly the free 200 passes");
     eq(ph.applyOutflow(row, 201n, T0), { ok: false, error: "PaperHandsTaxDue", needed: 1n, prepaid: 0n }, "201 is refused: needed 1, prepaid 0");
     // The worked row.
-    let r1 = ph.applyOutflow(row, 150n, T0);
+    const r1 = ph.applyOutflow(row, 150n, T0);
     check(r1.ok, "sell 150 → passes (150 ≤ 200)");
     if (!r1.ok) return;
     row = r1.row;
     eq([row.windowOutflow, row.lastOutflowAt], [150n, T0], "…outflow 150, window anchored at T0");
     const refused = ph.applyOutflow(row, 100n, T0 + 60n);
     eq(refused, { ok: false, error: "PaperHandsTaxDue", needed: 50n, prepaid: 0n }, "sell 100 more → PaperHandsTaxDue (needed 50, prepaid 0)");
-    const q = ph.quotePaperHandsTax({ row, taxEnd, amount: 100n, now: T0 + 60n });
-    eq(q, { applies: true, excess: 50n, tax: 17n, free: 200n, windowOutflow: 150n, prepaid: 0n, taxEnd }, "client quote: excess 50, tax ceil(50 × 0.33) = 17");
-    row = ph.grantExcess(row, q.excess, q.tax, T0 + 60n);
-    eq(row.prepaidExcess, 67n, "grant_excess(50, 17) → prepaid 67");
-    const taxMove = ph.applyOutflow(row, 17n, T0 + 60n);
-    check(taxMove.ok, "the 17-token tax transfer passes through the hook");
+    const q = ph.quotePaperHandsTax({ row, amount: 100n, now: T0 + 60n });
+    eq(q, { applies: true, excess: 50n, tax: 17n, free: 200n, windowOutflow: 150n, prepaid: 0n, taxEnd }, "client quote: excess 50, tax ceil(50 × 0.33) = 17, the period end read off the row");
+    // The tax follows the launch's split (team 10 / dev 20 / holders 20 of
+    // the 50-bps leg): the team's and the dev's legs are TRANSFERS and cross
+    // the hook; the holders' leg is BURNED and never does.
+    const legs = ph.splitTax(q.tax, { teamBps: 10, holdersBps: 20 });
+    eq(legs, { team: 3n, holders: 6n, dev: 8n, measured: 11n }, "17 by the split: team 17×10/50 = 3, holders 17×20/50 = 6, dev the remainder 8 (dust to the dev); measured = team + dev = 11");
+    row = ph.grantExcess(row, q.excess, legs.measured, T0 + 60n);
+    eq(row.prepaidExcess, 61n, "grant_excess(50, measured 11) → prepaid 61: the excess the sell will move plus the two tax transfers that cross the hook");
+    const taxMove = ph.applyOutflow(row, legs.measured, T0 + 60n);
+    check(taxMove.ok, "the 11 tokens of tax transfers pass through the hook");
     if (!taxMove.ok) return;
     row = taxMove.row;
-    eq(row.windowOutflow, 167n, "…outflow 167 (needed 0 — the tax itself is inside the allowance)");
+    eq(row.windowOutflow, 161n, "…outflow 161 (needed 0 — the tax transfers sit inside the allowance)");
     const sell = ph.applyOutflow(row, 100n, T0 + 61n);
     check(sell.ok, "the 100-token sell passes");
     if (!sell.ok) return;
     row = sell.row;
-    eq(row.windowOutflow, 267n, "…outflow 267, needed 67 ≤ prepaid 67 — exactly covered, nothing spare");
+    eq(row.windowOutflow, 261n, "…outflow 261, needed 61 ≤ prepaid 61 — exactly covered, nothing spare");
     eq(ph.applyOutflow(row, 1n, T0 + 62n).ok, false, "…and one more base unit is refused (the allowance is spent)");
-    eq(ph.quotePaperHandsTax({ row, taxEnd, amount: 30n, now: T0 + 62n }).excess, 30n, "a further 30 quotes excess 30 (prepaid already consumed)");
+    eq(ph.quotePaperHandsTax({ row, amount: 30n, now: T0 + 62n }).excess, 30n, "a further 30 quotes excess 30 (prepaid already consumed)");
     // 24 h reset: not at 23 h 59 m, yes at 24 h.
     check(!ph.windowExpired(row.lastOutflowAt, row.lastOutflowAt + 86_399n), "window still live at 23 h 59 m 59 s");
     check(ph.windowExpired(row.lastOutflowAt, row.lastOutflowAt + 86_400n), "window expired at exactly 24 h");
@@ -625,19 +699,23 @@ async function main(): Promise<void> {
     // Period end is inclusive: now == tax_end is free; the client says so too.
     eq(ph.taxPeriodOver(taxEnd, taxEnd), true, "now == tax_end → period over");
     eq(ph.taxPeriodOver(taxEnd, taxEnd - 1n), false, "one second before → still measured");
-    eq(ph.quotePaperHandsTax({ row, taxEnd, amount: 10_000n, now: taxEnd }).applies, false, "quote at tax_end: applies false");
-    eq(ph.quotePaperHandsTax({ row: null, taxEnd, amount: 10_000n, now: T0 }).applies, false, "no row (never claimed) → applies false");
+    eq(ph.periodOver(firstClaimAt, taxEnd), true, "periodOver(first_claim_at, now) agrees — the row carries the anchor, not the allocation");
+    eq(ph.quotePaperHandsTax({ row, amount: 10_000n, now: taxEnd }).applies, false, "quote at tax_end: applies false");
+    eq(ph.quotePaperHandsTax({ row: null, amount: 10_000n, now: T0 }), { applies: false, excess: 0n, tax: 0n, free: 0n, windowOutflow: 0n, prepaid: 0n, taxEnd: 0n }, "no row (never claimed) → applies false, no period");
     // Claimed growth mid-window raises the free amount.
     const grown = { ...row, claimed: 2000n };
     eq(ph.freeAmount(grown.claimed), 400n, "a re-claim to 2000 raises free to 400 mid-window");
-    eq(ph.applyOutflow(grown, 133n, T0 + 63n).ok, true, "…outflow 267 + 133 = 400 passes against the new free amount");
-    eq(ph.applyOutflow(grown, 200n, T0 + 63n).ok, true, "…and 200 passes too: the prepaid 67 is an allowance ABOVE free, so free 400 + 67 covers 467");
-    eq(ph.applyOutflow(grown, 201n, T0 + 63n), { ok: false, error: "PaperHandsTaxDue", needed: 68n, prepaid: 67n }, "…+1 is refused (needed 68 > prepaid 67)");
+    eq(ph.applyOutflow(grown, 139n, T0 + 63n).ok, true, "…outflow 261 + 139 = 400 passes against the new free amount");
+    eq(ph.applyOutflow(grown, 200n, T0 + 63n).ok, true, "…and 200 passes too: the prepaid 61 is an allowance ABOVE free, so free 400 + 61 covers 461");
+    eq(ph.applyOutflow(grown, 201n, T0 + 63n), { ok: false, error: "PaperHandsTaxDue", needed: 62n, prepaid: 61n }, "…+1 is refused (needed 62 > prepaid 61)");
     // The grant re-anchors an expired window so the tax lands inside it.
-    const stale = { claimed: 1000n, lastOutflowAt: T0 - 90_000n, windowOutflow: 500n, prepaidExcess: 300n };
+    const stale = { claimed: 1000n, firstClaimAt, lastOutflowAt: T0 - 90_000n, windowOutflow: 500n, prepaidExcess: 300n };
     const g = ph.grantExcess(stale, 10n, 4n, T0);
-    eq([g.windowOutflow, g.prepaidExcess, g.lastOutflowAt], [0n, 14n, T0], "grant on an expired window: reset first, then prepaid = excess + tax, clock = now");
-    await throws(() => ph.grantExcess(stale, 0n, 0n, T0), "grant of 0 excess throws (InvalidAmount)", /InvalidAmount/);
+    eq([g.windowOutflow, g.prepaidExcess, g.lastOutflowAt], [0n, 14n, T0], "grant on an expired window: reset first, then prepaid = excess + measured, clock = now");
+    await throws(() => ph.grantExcess(stale, 0n, 0n, T0), "grant of 0 excess throws (BadAmount)", /BadAmount/);
+  }
+  } catch (e) {
+    check(false, "§6b threw — the paper-hands TS mirror moved out from under this section; re-pin it", String(e instanceof Error ? e.stack ?? e.message : e));
   }
 
   /* ── 6c. Id + constant parity across crates and the app ────────────── */
@@ -687,31 +765,61 @@ async function main(): Promise<void> {
       if (!/^[0-9*+]+$/.test(expr)) return null;
       return expr.split("+").reduce((sum, term) => sum + term.split("*").reduce((p, f) => p * Number(f), 1), 0);
     };
-    const parity: Array<[string, string | null, string, number]> = [
-      ["sigma-paperhands", phConst, "TAX_PERIOD_SECONDS", constants.TAX_PERIOD_SECS],
-      ["sigma-marketing", mktConst, "TAX_PERIOD_SECONDS", constants.TAX_PERIOD_SECS],
-      ["sigma-paperhands", phConst, "WINDOW_SECONDS", constants.PAPERHANDS_WINDOW_SECS],
-      ["sigma-paperhands", phConst, "FREE_BPS", constants.PAPERHANDS_FREE_BPS],
-      ["sigma-paperhands", phConst, "TAX_BPS", constants.PAPERHANDS_TAX_BPS],
-      ["sigma-paperhands", phConst, "BPS", constants.BPS_DENOMINATOR],
-      ["sigma-marketing", mktConst, "BPS_DENOMINATOR", constants.BPS_DENOMINATOR],
-      ["sigma-marketing", mktConst, "MAX_ALLOCATION_BPS", constants.MAX_ALLOCATION_BPS],
-      ["sigma-marketing", mktConst, "CLAIM_WINDOW_SECONDS", constants.CLAIM_WINDOW_SECS],
-      ["sigma-marketing", mktConst, "CLAIM_GRACE_SECONDS", constants.CLAIM_GRACE_SECS],
-      ["sigma-marketing", mktConst, "DEFAULT_WALLET_CAP_BPS", constants.DEFAULT_WALLET_CAP_BPS],
-      ["sigma-marketing", mktConst, "DEFAULT_THRESHOLD_WALLETS", constants.DEFAULT_THRESHOLD_WALLETS],
+    // ── The LIVE sources (fee-split pivot, 2026-10-11): the launchpad's
+    // marketing bolt-on and sigma_gold's composite hook. sigma_marketing and
+    // sigma_paperhands are deployed and RETIRED (the launchpad's
+    // create_launch_marketing refuses with MarketingRetiredUseSplit); their
+    // ids are still pinned above because the deployed DEX admits their hook
+    // on legacy mints, but the NUMBERS the client mirrors are the launchpad's
+    // (programs/sigma-launchpad/src/constants.rs) and sigma_gold's
+    // (programs/sigma-gold/src/constants.rs) from here on. Each row names the
+    // Rust constant and the client mirror(s) that may carry it — the first
+    // defined one is compared; none defined is a hard fail, because an
+    // unmirrored number is one the form cannot refuse before a signature.
+    const lpConst = readOrNull("programs/sigma-launchpad/src/constants.rs");
+    const goldConst = readOrNull("programs/sigma-gold/src/constants.rs");
+    check(!!lpConst && !!goldConst, "programs/sigma-launchpad/src/constants.rs and programs/sigma-gold/src/constants.rs exist");
+    const c = constants as Record<string, unknown>;
+    const mirror = (names: string[]): [string, number] | null => {
+      for (const n of names) if (typeof c[n] === "number") return [n, c[n] as number];
+      return null;
+    };
+    const parity: Array<[string, string | null, string, string[]]> = [
+      ["sigma-launchpad", lpConst, "MARKETING_MIN_BPS", ["MARKETING_MIN_BPS", "MIN_ALLOCATION_BPS"]],
+      ["sigma-launchpad", lpConst, "MARKETING_MAX_BPS", ["MARKETING_MAX_BPS", "MAX_ALLOCATION_BPS"]],
+      ["sigma-launchpad", lpConst, "MARKETING_WALLETS_PER_PERCENT", ["MARKETING_WALLETS_PER_PERCENT", "WALLETS_PER_PERCENT", "THRESHOLD_WALLETS_PER_PERCENT"]],
+      ["sigma-launchpad", lpConst, "MARKETING_MIN_WINDOW_SECONDS", ["MARKETING_MIN_WINDOW_SECS", "MIN_CLAIM_WINDOW_SECS", "MIN_WINDOW_SECS"]],
+      ["sigma-launchpad", lpConst, "MARKETING_MAX_WINDOW_SECONDS", ["MARKETING_MAX_WINDOW_SECS", "MAX_CLAIM_WINDOW_SECS", "MAX_WINDOW_SECS"]],
+      ["sigma-launchpad", lpConst, "MARKETING_CLAIM_GRACE_SECONDS", ["MARKETING_CLAIM_GRACE_SECS", "CLAIM_GRACE_SECS"]],
+      ["sigma-launchpad", lpConst, "MARKETING_WALLET_CAP_BPS", ["MARKETING_WALLET_CAP_BPS", "DEFAULT_WALLET_CAP_BPS", "WALLET_CAP_BPS"]],
+      ["sigma-launchpad", lpConst, "PAPER_HANDS_TAX_BPS", ["PAPER_HANDS_TAX_BPS", "PAPERHANDS_TAX_BPS"]],
+      ["sigma-gold", goldConst, "FREE_BPS", ["PAPERHANDS_FREE_BPS", "PAPER_HANDS_FREE_BPS"]],
+      ["sigma-gold", goldConst, "TAX_BPS", ["PAPERHANDS_TAX_BPS", "PAPER_HANDS_TAX_BPS"]],
+      ["sigma-gold", goldConst, "WINDOW_SECONDS", ["PAPERHANDS_WINDOW_SECS", "PAPER_HANDS_WINDOW_SECS"]],
+      ["sigma-gold", goldConst, "TAX_PERIOD_SECONDS", ["TAX_PERIOD_SECS", "PAPERHANDS_TAX_PERIOD_SECS"]],
     ];
-    for (const [crate, src, name, ts] of parity) {
+    for (const [crate, src, name, clientNames] of parity) {
       const rs = rustConst(src, name);
-      check(rs !== null, `${crate} ${name} is readable`, src ? "pattern did not match — renamed, or not yet added (v2 rewrite in progress)" : "crate source missing");
-      if (rs !== null) check(rs === ts, `${crate} ${name} (${rs}) == constants.ts (${ts})`);
+      const m = mirror(clientNames);
+      check(rs !== null, `${crate} ${name} is readable`, src ? "pattern did not match — renamed, or not yet added" : "crate source missing");
+      check(!!m, `constants.ts mirrors ${crate}::${name} under one of ${clientNames.join(" / ")}`, "no mirror exported — the client cannot refuse an out-of-range value before a signature (Stream C2 adds it)");
+      if (rs !== null && m) check(rs === m[1], `${crate} ${name} (${rs}) == constants.ts ${m[0]} (${m[1]})`);
     }
-    const phPeriod = rustConst(phConst, "TAX_PERIOD_SECONDS");
-    const mktPeriod = rustConst(mktConst, "TAX_PERIOD_SECONDS");
-    if (phPeriod !== null && mktPeriod !== null) check(phPeriod === mktPeriod, "TAX_PERIOD_SECONDS is equal in both crates", `paper-hands ${phPeriod}, marketing ${mktPeriod}`);
-    check(!!mktConst && !/MIN_VESTING_SECONDS|MAX_VESTING_SECONDS/.test(mktConst), "sigma-marketing constants.rs carries no vesting constants (v2)", "MIN/MAX_VESTING_SECONDS still present — the v2 rewrite (R2) has not landed");
+    // The founder's pins, as numbers: 1–20 % in whole percents (100 ≤ bps ≤
+    // 2000), five wallets per percent, a 24 h–21 d window defaulting to 7 d,
+    // a 5 % per-wallet cap, the 33 % tax on the excess over the 20 % free
+    // move in a rolling 24 h window, measured for 7 d from the first claim.
+    const n = (name: string) => rustConst(lpConst, name);
+    check(n("MARKETING_MIN_BPS") === 100 && n("MARKETING_MAX_BPS") === 2000, "the allocation slider is 1–20 % of supply in whole percents (MARKETING_MIN_BPS 100, MARKETING_MAX_BPS 2000)");
+    check(n("MARKETING_WALLETS_PER_PERCENT") === 5, "the wallet threshold is five per percent (MARKETING_WALLETS_PER_PERCENT 5)");
+    check(n("MARKETING_MIN_WINDOW_SECONDS") === 86_400 && n("MARKETING_MAX_WINDOW_SECONDS") === 21 * 86_400, "the window is 24 hours to 21 days (MARKETING_MIN/MAX_WINDOW_SECONDS)");
+    check(n("MARKETING_CLAIM_GRACE_SECONDS") === 7 * 86_400 && n("MARKETING_WALLET_CAP_BPS") === 500, "claims stay open 7 days past the window; no wallet takes more than 5 % (MARKETING_CLAIM_GRACE_SECONDS, MARKETING_WALLET_CAP_BPS)");
+    check(n("PAPER_HANDS_TAX_BPS") === 3300 && rustConst(goldConst, "TAX_BPS") === 3300 && rustConst(goldConst, "FREE_BPS") === 2000 && rustConst(goldConst, "WINDOW_SECONDS") === 86_400 && rustConst(goldConst, "TAX_PERIOD_SECONDS") === 7 * 86_400,
+      "the paper-hands rule is 33 % of the excess over 20 % free per rolling 24 h, for 7 days — the same 3300 in the launchpad (the payer) and sigma_gold (the hook)");
+    const windowDefault = mirror(["MARKETING_DEFAULT_WINDOW_SECS", "DEFAULT_CLAIM_WINDOW_SECS", "CLAIM_WINDOW_SECS"]);
+    check(!!windowDefault && windowDefault[1] === 7 * 86_400, `the form's default window is 7 days (${windowDefault ? `${windowDefault[0]} = ${windowDefault[1]}` : "no default exported"}) — inside the 24 h–21 d bounds`);
     for (const [label, src] of [["sigma-paperhands", phLib], ["sigma-marketing", mktLib]] as const) {
-      if (src) check(!/cashback/i.test(src), `${label} lib.rs never says "cashback" (verify-fee-invariants §4c premise)`);
+      if (src) check(!/cashback/i.test(src), `${label} lib.rs (retired, still in the tree) never says "cashback" — verify-fee-invariants §4c scans every crate; this is the retired crates' own line`);
     }
   }
 
@@ -2191,18 +2299,45 @@ async function main(): Promise<void> {
       check(keeper.indexOf("mintTransferInfoFromAccount(mint, mintAcct)") < keeper.indexOf(".graduate()"), "keeper: the mint is read BEFORE graduate, so an unmigratable coin is never left Graduated");
       check(/foreign transfer hook/.test(keeper) && /hookProgram\.equals\(paperhandsProgramId\(\)\)/.test(keeper), "keeper: a mint hooked by another program is refused when the paper-hands id is configured");
     }
-    // Spec §0.4: the word never appears in the product's own copy. The lib
-    // has no UI strings, but error messages and comments travel into logs the
-    // founder reads, so the rule is applied to the whole directory.
+    // ── §0.4 FLIPPED (founder, docs/marketing-pivot-2026-10-11.md §4.1 P12):
+    // "airdrop" IS user-visible copy from here on, and the founder's exact
+    // creation-flow strings are PINNED rather than banned. This used to grep
+    // the word out of src/lib/marketing and src/app/api/marketing; the pivot
+    // reverses the rule deliberately. Stream C2 writes the strings into the
+    // create form and the marketing components; a string not there yet is a
+    // red line here — which is the point. JSX entities and line wraps are
+    // normalised before matching so a wrapped sentence still counts.
     {
-      const { execSync } = await import("node:child_process");
-      let hits = "";
-      try {
-        hits = execSync("grep -ril airdrop src/lib/marketing src/app/api/marketing", { cwd: ROOT, encoding: "utf8" });
-      } catch {
-        hits = ""; // grep exits 1 when nothing matches
+      const founderCopy: Array<[string, string]> = [
+        ["P2 allocation slider", "Airdrop allocation: 1–20% of supply."],
+        ["P3 threshold line", "Wallet threshold scales with allocation — five wallets per percent."],
+        ["P4 window picker", "Airdrop window: 24 hours to 21 days."],
+        ["P5 burn notice", "If the threshold isn't met by the deadline, the allocation burns instantly. No refund, no extension."],
+        ["P6 toggle copy", "Add a marketing allocation. A token vault unlocks as you hit your wallet threshold — if you don't reach it in your chosen window, the allocation burns automatically."],
+        ["P6 threshold warning", "Wallet threshold scales with your allocation — five wallets per percent. Each wallet must be a real account — no disposable addresses."],
+        ["P7 tax disclosure", "Selling more than 20% of your airdrop allocation in any 24-hour window triggers a 33% tax on the excess, paid back to the creator."],
+      ];
+      const normalise = (s: string) =>
+        s
+          .replace(/&apos;|&rsquo;|&#39;|’/g, "'")
+          .replace(/&mdash;/g, "—")
+          .replace(/&ndash;/g, "–")
+          .replace(/\{"\s*"\}/g, " ")
+          .replace(/\{`([^`]*)`\}/g, "$1")
+          .replace(/\s+/g, " ");
+      const { readdirSync } = await import("node:fs");
+      const copyFiles = [
+        "src/components/launchpad/LaunchCreateInline.tsx",
+        ...readdirSync(join(ROOT, "src/components/marketing")).filter((f) => /\.tsx?$/.test(f)).map((f) => `src/components/marketing/${f}`),
+      ];
+      const corpus = normalise(copyFiles.map((f) => readFileSync(join(ROOT, f), "utf8")).join("\n"));
+      for (const [label, text] of founderCopy) {
+        check(corpus.includes(normalise(text)), `${label} is the founder's exact string: “${text.slice(0, 60)}${text.length > 60 ? "…" : ""}”`, "not found in LaunchCreateInline.tsx or src/components/marketing/** (Stream C2 writes it)");
       }
-      check(hits.trim() === "", "no 'airdrop' anywhere under src/lib/marketing or src/app/api/marketing", hits);
+      // And the retired framing is gone from the same files: nothing "reverts
+      // to the founder" (both paths BURN now), and the 100-wallet / 7-day
+      // constants of the retired program are not typed into copy.
+      check(!/reverts? to the founder|return the vault to your wallet|nothing is burned/i.test(corpus), "and no marketing copy still says the allocation reverts to the founder — both paths burn (O11)");
     }
   }
 

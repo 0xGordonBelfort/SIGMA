@@ -1,6 +1,7 @@
 #!/usr/bin/env npx tsx
 // The badge system: one resolver, real flags, one chain pill, honest copy.
-// docs/TOKEN_CONTRACTS_SPEC.md §6.1 / §6.2.
+// docs/TOKEN_CONTRACTS_SPEC.md §6.1 / §6.2; the vocabulary after the fee-split
+// pivot is docs/fee-split-pivot-2026-10-11.md §6.1 T4.
 //
 // ── WHY A GATE ──
 // Before this pass five surfaces each carried their own glyph ladder and the
@@ -10,12 +11,13 @@
 // one render identically. So the rule is enforced, not remembered:
 //
 //   1. The resolver's rule is executed for every combination that matters —
-//      the three destinations, the legacy goldenHour fold, the orthogonal
-//      marketing/agent flags, an equity vs non-equity quote, both chains.
+//      a split present or absent (and partial), the legacy Gold flags, Big Red
+//      armed, the orthogonal marketing/agent flags, an equity vs non-equity
+//      quote, both chains.
 //   2. Static checks pin the data path: no `unit(mint, …)` feature roll under
-//      src/, serializeForCard carries `features`, every badge surface reads
-//      the badge module, the chain pill is mounted on the five surfaces, and
-//      no fee copy says "on top".
+//      src/, serializeForCard carries `features` with the three split
+//      columns, every badge surface reads the badge module, the chain pill is
+//      mounted on the five surfaces, and no fee copy says "on top".
 //
 // Usage: npx tsx scripts/verify-badges.ts        # or: npm run verify:badges
 
@@ -29,14 +31,28 @@ import {
   MARKETING_GLYPH,
   STOCK_GLYPH,
   badgeChainFrom,
+  badgeInfoFor,
   goldHourFeeLabelFor,
+  legacyGoldSplitFor,
   platformFeeLabelFor,
   resolveTokenBadges,
   sigmaFeeLabelFor,
+  splitBadgeInfo,
+  splitFromFeatures,
   type BadgeChain,
   type TokenBadgeInput,
 } from "../src/lib/launchpad/badges";
-import { TRADE_FEE_LABEL, tradeFeeLabelFor } from "../src/lib/launchpad/fees";
+import {
+  FEE_TIERS,
+  TRADE_FEE_LABEL,
+  bondingTierFor,
+  creatorLegBpsFor,
+  feeLabel,
+  goldHourTradeFeeLabelFor,
+  splitSummaryLabelFor,
+  tradeFeeLabelFor,
+  type LaunchSplitBps,
+} from "../src/lib/launchpad/fees";
 import { QUOTE_ASSETS } from "../src/lib/launchpad/quoteAssets";
 
 const ROOT = join(__dirname, "..");
@@ -58,33 +74,44 @@ console.log("\n── 1. resolveTokenBadges — every combination that matters �
   const nativeKey = QUOTE_ASSETS.find((a) => a.class === "native")?.key ?? null;
   check(!!equityKey && !!stableKey && !!nativeKey, `registry has an equity (${equityKey}), a stable (${stableKey}) and a native (${nativeKey}) row`);
 
+  // A valid split per chain — the founder's worked example on Solana (10 / 20
+  // / 20 of 50), its 70-bps twin on Robinhood. The resolver does not check
+  // the sum (the chain and the form do); it reads the three columns.
+  const SPLIT: Record<BadgeChain, LaunchSplitBps> = {
+    solana: { teamBps: 10, devBps: 20, holdersBps: 20 },
+    robinhood: { teamBps: 10, devBps: 40, holdersBps: 20 },
+  };
   for (const chain of CHAINS) {
-    // The three destinations, each alone.
-    check(resolveTokenBadges({ cashback: true, chain }).contract === "cashback", `[${chain}] cashback alone → cashback`);
-    check(resolveTokenBadges({ gold: true, chain }).contract === "gold", `[${chain}] gold alone → gold`);
-    check(resolveTokenBadges({ bigRed: true, chain }).contract === "bigRed", `[${chain}] bigRed alone → bigRed`);
-    // Nothing set — the legacy row, or a plain createLaunch market — is PLAIN:
-    // `contract` null, no glyph. Inverted deliberately 2026-10-11 (spec
-    // §1.1/§6.1): this used to pin "→ cashback (the plain default)", and once
-    // Cashback became a real fork (the creator leg paid back to the trader)
-    // that fallthrough promised a rebate the chain never pays on a row whose
-    // creator keeps the leg. Cashback is reported only when the kind IS
-    // Cashback.
-    check(resolveTokenBadges({ chain }).contract === null, `[${chain}] no flags → null (plain — no contract glyph, never Cashback)`);
+    const split = SPLIT[chain];
+    const leg = creatorLegBpsFor(chain);
+    // The split alone → the Split glyph, the split reported back verbatim.
+    const s = resolveTokenBadges({ ...split, chain });
+    check(s.contract === "split" && JSON.stringify(s.split) === JSON.stringify(split), `[${chain}] the three split columns → split, the split echoed`);
+    // Big Red armed → bigRed, with or without a split (and the split still reported).
+    check(resolveTokenBadges({ bigRed: true, chain }).contract === "bigRed", `[${chain}] bigRed alone → bigRed (a legacy Big Red row: no split)`);
+    const br = resolveTokenBadges({ ...split, bigRed: true, chain });
+    check(br.contract === "bigRed" && JSON.stringify(br.split) === JSON.stringify(split), `[${chain}] split + bigRed → bigRed wins the slot (the flagship; it redirects the dev share), the split still reported beside it`);
+    // Legacy Gold reads as the split it is on chain: the whole leg to holders.
+    const g = resolveTokenBadges({ gold: true, chain });
+    check(g.contract === "split" && JSON.stringify(g.split) === JSON.stringify({ teamBps: 0, devBps: 0, holdersBps: leg }), `[${chain}] legacy gold → split 0 / 0 / ${leg} (the whole leg to holders — what a pre-pivot Gold market pays)`);
+    check(resolveTokenBadges({ goldenHour: true, chain }).contract === "split", `[${chain}] legacy goldenHour → the same split reading`);
+    check(JSON.stringify(legacyGoldSplitFor(chain)) === JSON.stringify({ teamBps: 0, devBps: 0, holdersBps: leg }), `[${chain}] legacyGoldSplitFor is 0 / 0 / creatorLegBpsFor (${leg})`);
+    // A row with its own split AND a stale legacy gold flag: the columns win.
+    check(JSON.stringify(resolveTokenBadges({ ...split, gold: true, chain }).split) === JSON.stringify(split), `[${chain}] the row's own columns beat a stale legacy gold flag`);
+    // Nothing set — a legacy plain row — is PLAIN: contract null, split null, no glyph.
+    const plain = resolveTokenBadges({ chain });
+    check(plain.contract === null && plain.split === null, `[${chain}] no columns, no flags → null (a legacy plain row — no contract glyph, no split)`);
     check(
-      resolveTokenBadges({ cashback: false, gold: false, bigRed: false, goldenHour: false, chain }).contract === null,
-      `[${chain}] all three false → null (plain)`
+      resolveTokenBadges({ gold: false, bigRed: false, goldenHour: false, chain }).contract === null,
+      `[${chain}] all legacy flags false → null (plain)`
     );
-    // Legacy goldenHour folds into Gold.
-    check(resolveTokenBadges({ goldenHour: true, chain }).contract === "gold", `[${chain}] legacy goldenHour → gold`);
-    check(resolveTokenBadges({ goldenHour: true, cashback: true, chain }).contract === "gold", `[${chain}] goldenHour beats a stale cashback flag`);
-    // Display tiebreak on a malformed row: bigRed wins (the program refuses the pair).
-    check(resolveTokenBadges({ bigRed: true, gold: true, chain }).contract === "bigRed", `[${chain}] bigRed + gold → bigRed (tiebreak only; the chain refuses the pair)`);
-    check(resolveTokenBadges({ bigRed: true, goldenHour: true, cashback: true, chain }).contract === "bigRed", `[${chain}] bigRed over every other flag`);
+    // A PARTIAL split is not a split: one or two columns read as legacy.
+    check(resolveTokenBadges({ teamBps: 10, chain }).contract === null && resolveTokenBadges({ teamBps: 10, devBps: 20, chain }).contract === null, `[${chain}] one or two columns → null — a row is a split launch only with all three`);
+    check(resolveTokenBadges({ teamBps: null, devBps: null, holdersBps: null, chain }).contract === null, `[${chain}] three NULL columns (a pre-pivot row through the serializer) → null`);
     // Orthogonal flags never change the contract and are reported on their own.
-    const withExtras = resolveTokenBadges({ gold: true, marketing: true, tokenizedAgent: true, chain });
-    check(withExtras.contract === "gold" && withExtras.marketing && withExtras.agent, `[${chain}] marketing + agent ride beside the contract, never replace it (pure-function case only; Gold + Marketing is refused on Solana by D2a and Robinhood has no Marketing, §1.4)`);
-    const bare = resolveTokenBadges({ cashback: true, chain });
+    const withExtras = resolveTokenBadges({ ...split, marketing: true, tokenizedAgent: true, chain });
+    check(withExtras.contract === "split" && withExtras.marketing && withExtras.agent, `[${chain}] marketing + agent ride beside the contract, never replace it (a marketing allocation shares the split's composite hook, O1)`);
+    const bare = resolveTokenBadges({ ...split, chain });
     check(!bare.marketing && !bare.agent && !bare.stockPair, `[${chain}] absent flags are false, not undefined`);
     // Stock pair keys off the registry's equity class only.
     check(resolveTokenBadges({ chain, quoteAssetKey: equityKey }).stockPair === true, `[${chain}] equity quote → stockPair`);
@@ -95,19 +122,37 @@ console.log("\n── 1. resolveTokenBadges — every combination that matters �
     // The chain passes through untouched.
     check(resolveTokenBadges({ chain }).chain === chain, `[${chain}] chain passes through`);
   }
-  // Exhaustive: every 2^3 of the destination flags × legacy flag resolves to
-  // the rule, with no exception — and the all-false corner resolves to null,
-  // not to a default (2026-10-11).
+  // splitFromFeatures: the one reader every fee surface shares with the resolver.
+  check(
+    JSON.stringify(splitFromFeatures({ teamBps: 10, devBps: 20, holdersBps: 20 })) === JSON.stringify(SPLIT.solana) &&
+      splitFromFeatures({ teamBps: 10, devBps: 20 }) === null &&
+      splitFromFeatures({ teamBps: 10, devBps: 20, holdersBps: null }) === null &&
+      splitFromFeatures(null) === null &&
+      splitFromFeatures(undefined) === null,
+    "splitFromFeatures reads all three numbers or nothing — null for a partial, a NULL column, or no features at all"
+  );
+  // Exhaustive: every split state × legacy gold × goldenHour × bigRed resolves
+  // to the rule, with no exception — and the nothing-set corner resolves to
+  // null, not to a default.
+  const SPLIT_STATES: Array<LaunchSplitBps | null> = [
+    null,
+    { teamBps: 10, devBps: 20, holdersBps: 20 },
+    { teamBps: 0, devBps: 50, holdersBps: 0 },
+    { teamBps: 50, devBps: 0, holdersBps: 0 },
+    { teamBps: 0, devBps: 0, holdersBps: 50 },
+  ];
   let combos = 0;
-  for (const cashback of [false, true]) for (const gold of [false, true]) for (const bigRed of [false, true]) for (const goldenHour of [false, true]) {
-    const input: TokenBadgeInput = { cashback, gold, bigRed, goldenHour, chain: "solana" };
-    const expect = bigRed ? "bigRed" : gold || goldenHour ? "gold" : cashback ? "cashback" : null;
-    if (resolveTokenBadges(input).contract !== expect) {
-      check(false, `combination ${JSON.stringify(input)} → ${resolveTokenBadges(input).contract}, expected ${expect}`);
+  for (const split of SPLIT_STATES) for (const gold of [false, true]) for (const bigRed of [false, true]) for (const goldenHour of [false, true]) {
+    const input: TokenBadgeInput = { ...(split ?? {}), gold, bigRed, goldenHour, chain: "solana" };
+    const expect = bigRed ? "bigRed" : split || gold || goldenHour ? "split" : null;
+    const expectSplit = split ?? (gold || goldenHour ? legacyGoldSplitFor("solana") : null);
+    const got = resolveTokenBadges(input);
+    if (got.contract !== expect || JSON.stringify(got.split) !== JSON.stringify(expectSplit)) {
+      check(false, `combination ${JSON.stringify(input)} → ${got.contract} / ${JSON.stringify(got.split)}, expected ${expect} / ${JSON.stringify(expectSplit)}`);
     }
     combos++;
   }
-  check(combos === 16, `all ${combos} destination/legacy combinations follow the rule`);
+  check(combos === 40, `all ${combos} split/legacy/bigRed combinations follow the rule`);
   // badgeChainFrom: the only non-Solana answer is Robinhood.
   check(badgeChainFrom("robinhood") === "robinhood" && badgeChainFrom("solana") === "solana", "badgeChainFrom maps the two Sigma chains");
   check(badgeChainFrom(undefined) === "solana" && badgeChainFrom(null) === "solana", "and a fixture with no chain is a Solana row");
@@ -116,10 +161,9 @@ console.log("\n── 1. resolveTokenBadges — every combination that matters �
 /* ── 2. The glyph set and its copy ─────────────────────────────────────── */
 console.log("\n── 2. One glyph per badge, and copy that never says \"on top\" ──");
 {
-  check(CONTRACT_GLYPHS.cashback.icon.displayName === "HandCoins" || /HandCoins/.test(String(CONTRACT_GLYPHS.cashback.icon.displayName ?? "")), `Cashback is HandCoins (${CONTRACT_GLYPHS.cashback.icon.displayName})`);
-  check(CONTRACT_GLYPHS.gold.icon.displayName === "Coins", `Gold is Coins — gold-toned, not the retired AlarmClock (${CONTRACT_GLYPHS.gold.icon.displayName})`);
-  check(CONTRACT_GLYPHS.gold.tone === "gold", "and Gold's tone is gold");
+  check(CONTRACT_GLYPHS.split.icon.displayName === "Split" && CONTRACT_GLYPHS.split.tone === "gold", `Split is lucide Split, amber (${CONTRACT_GLYPHS.split.icon.displayName}, ${CONTRACT_GLYPHS.split.tone})`);
   check(CONTRACT_GLYPHS.bigRed.icon.displayName === "Target" && CONTRACT_GLYPHS.bigRed.tone === "rose", "Big Red is Target, rose");
+  check(Object.keys(CONTRACT_GLYPHS).sort().join(",") === "bigRed,split", `the contract glyph set is exactly split + bigRed (${Object.keys(CONTRACT_GLYPHS).join(", ")}) — Cashback's HandCoins and Gold's Coins left with their kinds`);
   check(MARKETING_GLYPH.icon.displayName === "Megaphone" && MARKETING_GLYPH.tone === "blue", "Marketing is Megaphone, blue");
   check(AGENT_GLYPH.icon.displayName === "Bot", "Agent is Bot");
   // lucide 0.451 ships CandlestickChart as an alias of ChartCandlestick (the
@@ -134,17 +178,41 @@ console.log("\n── 2. One glyph per badge, and copy that never says \"on top\
   }
   // The copy is EXECUTED here, so these pin the rendered sentence — with its
   // percentages derived from fees.ts, which verify-usd-surfaces §8a requires.
-  check(/route to traders/i.test(BADGE_INFO.cashback) && /paid back to the trader/i.test(BADGE_INFO.cashback) && BADGE_INFO.cashback.includes(TRADE_FEE_LABEL), `Cashback copy: creator fees route to traders — paid back to the trader who paid them; only the ${TRADE_FEE_LABEL} total applies`);
+  check(
+    /divided at creation/i.test(BADGE_INFO.split) && /team wallet/i.test(BADGE_INFO.split) && /\bdev\b/i.test(BADGE_INFO.split) && /holders/i.test(BADGE_INFO.split) && /locked/i.test(BADGE_INFO.split) && BADGE_INFO.split.includes(TRADE_FEE_LABEL),
+    `Split generic copy: the creator fee divided at creation between the team wallet, the dev and holders — locked; only the ${TRADE_FEE_LABEL} total applies`
+  );
+  check(/dev share/i.test(BADGE_INFO.bigRed) && /buyback/i.test(BADGE_INFO.bigRed), "Big Red copy: the DEV share funds the buyback pot (O3 — team and holders paid as usual)");
+  check(/burns/i.test(BADGE_INFO.marketing) && !/reverts? to the founder/i.test(BADGE_INFO.marketing), "Marketing copy: an unmet threshold BURNS the allocation (O11) — nothing reverts to the founder");
   check(tradeFeeLabelFor("solana") === TRADE_FEE_LABEL && tradeFeeLabelFor("robinhood") === TRADE_FEE_LABEL, `and the one total label is honest for both chains (${TRADE_FEE_LABEL})`);
-  check(/reflect to holders/i.test(BADGE_INFO.gold) && /0\.80%/.test(BADGE_INFO.gold) && /0\.60%/.test(BADGE_INFO.gold), "Gold copy: reflections to holders, and the hour prices 0.80% / 0.60%");
-  check(goldHourFeeLabelFor("solana") === "0.80%" && goldHourFeeLabelFor("robinhood") === "0.60%", `Gold's hour: ${goldHourFeeLabelFor("solana")} Solana / ${goldHourFeeLabelFor("robinhood")} Robinhood (spec §1.2: 1.3% − creator leg)`);
+  // The ROW-AWARE Split copy: built from the split, never typed.
+  const s = { teamBps: 10, devBps: 20, holdersBps: 20 };
+  const rowInfo = splitBadgeInfo("solana", s);
+  check(
+    rowInfo.startsWith(`Creator fee split: ${splitSummaryLabelFor("solana", s)}`) && /locked at creation/i.test(rowInfo) && rowInfo.includes(goldHourTradeFeeLabelFor("solana", s)) && rowInfo.includes(TRADE_FEE_LABEL),
+    `the row's Split popover prints its three shares (${splitSummaryLabelFor("solana", s)}), the hour's price (${goldHourTradeFeeLabelFor("solana", s)}) and the total`
+  );
+  const noHolders = splitBadgeInfo("solana", { teamBps: 10, devBps: 40, holdersBps: 0 });
+  check(!/hour/i.test(noHolders) && noHolders.includes(TRADE_FEE_LABEL), "and a split with holders 0 mentions NO hour — such a launch has none");
+  check(badgeInfoFor("split", "solana", s) === rowInfo && badgeInfoFor("split", "solana", null) === BADGE_INFO.split && badgeInfoFor("bigRed", "solana", s) === BADGE_INFO.bigRed, "badgeInfoFor picks the row-aware sentence for a split with its row, the generic table otherwise");
+  // The hour's price, holders-dependent (O4): total − the HOLDERS share with a
+  // split; the legacy whole-leg hour (lp + Sigma) for a pre-pivot Gold row.
   for (const c of ["solana", "robinhood"] as const) {
+    const t = bondingTierFor(c);
+    const split = c === "solana" ? s : { teamBps: 10, devBps: 40, holdersBps: 20 };
+    check(
+      goldHourFeeLabelFor(c, split) === feeLabel(t.totalBps - split.holdersBps) && goldHourFeeLabelFor(c, split) === goldHourTradeFeeLabelFor(c, split),
+      `[${c}] the hour prices the total less the HOLDERS share with a split (${goldHourFeeLabelFor(c, split)})`
+    );
+    check(goldHourFeeLabelFor(c, { teamBps: 0, devBps: creatorLegBpsFor(c), holdersBps: 0 }) === tradeFeeLabelFor(c), `[${c}] and the full total when holders is 0 — no hour`);
+    check(goldHourFeeLabelFor(c) === feeLabel(t.split.lp + t.split.house), `[${c}] and without a split the LEGACY whole-leg hour: lp + Sigma (${goldHourFeeLabelFor(c)}) — a pre-pivot Gold market`);
     check(sigmaFeeLabelFor(c) === platformFeeLabelFor(c), `[${c}] the hour's Sigma-take rule equals fees.ts platformFeeLabelFor (${sigmaFeeLabelFor(c)})`);
   }
   // No typed percentage in the module's copy — only labels.
   const badgesSrc = stripComments(read("src/lib/launchpad/badges.ts"));
   check(!/\b\d+(\.\d+)?%/.test(badgesSrc.replace(/20\/80 to 80\/20/g, "")), "badges.ts types no percentage of its own (every rate is a fees.ts label)");
-  check(!/airdrop/i.test(Object.values(BADGE_INFO).join(" ")), "and the word \"airdrop\" appears in no badge copy");
+  check(!/airdrop/i.test(Object.values(BADGE_INFO).join(" ")), "and the word \"airdrop\" appears in no badge copy (the marketing card carries the founder's airdrop copy; the badge popover does not)");
+  check(/export type TokenContractBadge = "split" \| "bigRed";/.test(badgesSrc) && !/cashback/i.test(badgesSrc), "and the vocabulary is `split | bigRed` with the retired kind not named anywhere in the module");
 }
 
 /* ── 3. Static: the data path ──────────────────────────────────────────── */
@@ -163,7 +231,7 @@ const SRC = walk("src", /\.(ts|tsx)$/);
 {
   // The literal the spec names, anywhere.
   const rolls = SRC.filter((f) => /unit\(mint,\s*2[1-5]1\)/.test(stripComments(read(f))));
-  check(rolls.length === 0, "no `unit(mint, 2x1)` feature roll survives (the five salts that seeded cashback/bigRed/goldenHour/agent/pairUsdc)", rolls.join(", "));
+  check(rolls.length === 0, "no `unit(mint, 2x1)` feature roll survives (the five salts that seeded the retired kind/bigRed/goldenHour/agent/pairUsdc)", rolls.join(", "));
   // And no `features: { … }` literal anywhere calls a hash/unit/rnd function.
   const hashedFeatureBlocks: string[] = [];
   for (const f of SRC) {
@@ -175,19 +243,24 @@ const SRC = walk("src", /\.(ts|tsx)$/);
     }
   }
   check(hashedFeatureBlocks.length === 0, "no `features: {…}` literal under src/ derives a flag from a hash", hashedFeatureBlocks.join("\n        "));
-  // terminalData's fold reads the launch object.
+  // terminalData's fold reads the launch object — the three split columns included.
   const td = stripComments(read("src/components/launchpad/terminalData.ts"));
   check(/features:\s*featuresFromLaunch\(launch\)/.test(td), "terminalData folds features FROM THE LAUNCH OBJECT (featuresFromLaunch)");
   check(!/features:\s*\{[^}]*unit\(/.test(td), "and its features literal has no unit() roll");
-  // The screener fixture universe rolls none either.
+  check(/teamBps: typeof f\?\.teamBps === "number" \? f\.teamBps : undefined/.test(td) && /holdersBps: typeof f\?\.holdersBps === "number"/.test(td), "and it carries the split columns as numbers-or-absent — never a default of zeros (a split that pays nobody)");
+  // The screener fixture universe rolls none either; its Sigma fixtures carry
+  // the ONE constant demo split rather than a rolled one.
   const dsd = stripComments(read("src/components/launchpad/dexScreenerData.ts"));
   check(!/hash\(t \+ ":contract"\)/.test(dsd) && !/hash\(t \+ ":usdc"\)/.test(dsd), "dexScreenerData rolls no contract perk or USDC pair off the ticker hash");
   check(/resolveTokenBadges\(/.test(dsd), "and its rows' features come from the resolver (featuresFor)");
-  check(/contract: TokenContractBadge \| null/.test(dsd), "and the row's contract union is the resolver's (cashback | gold | bigRed) — goldenHour retired");
-  // serializeForCard returns features.
+  check(/contract: TokenContractBadge \| null/.test(dsd) && /split: LaunchSplitBps \| null/.test(dsd), "and the row's contract union is the resolver's (split | bigRed) with the resolver's split beside it");
+  check(/export const DEMO_FIXTURE_SPLIT = \{ teamBps: 10, devBps: 20, holdersBps: 20 \} as const;/.test(dsd) && /features: \{ \.\.\.DEMO_FIXTURE_SPLIT \}/.test(dsd), "and every fixture Sigma row carries the founder's ONE worked split (10 / 20 / 20), never a rolled one");
+  // serializeForCard returns features with the split columns.
   const ser = stripComments(read("src/lib/launchpad/serialize.ts"));
   check(/features:\s*\{/.test(ser) && /quoteAssetKey:/.test(ser), "serializeForCard returns `features` and `quoteAssetKey`");
-  check(/gold: row\.gold/.test(ser) && /goldenHour: row\.goldenHour/.test(ser), "and reads gold AND the legacy goldenHour off the row");
+  check(/teamBps: splitColumn\(row, "teamBps"\)/.test(ser) && /devBps: splitColumn\(row, "devBps"\)/.test(ser) && /holdersBps: splitColumn\(row, "holdersBps"\)/.test(ser), "and stamps the three split columns off the TokenLaunch row (splitColumn — numbers or absent)");
+  check(/gold: row\.gold/.test(ser) && /goldenHour: row\.goldenHour/.test(ser), "and still reads the legacy gold AND goldenHour flags off the row");
+  check(!/cashback/i.test(ser), "and no longer serializes the retired flag (the column stays in the schema, dead)");
   // The LIVE board mapper folds the pair key into the entry's features. §1
   // above hands `quoteAssetKey` straight to the pure resolver, which proves
   // the rule but not the data path: /api/terminal/board serializes the key
@@ -200,9 +273,10 @@ const SRC = walk("src", /\.(ts|tsx)$/);
     "mapApiTokenToEntry folds api.quoteAssetKey into entry.features (the board row's STOCK chip has data)"
   );
   check(!/features:\s*\{\s*\.\.\.api\.features\s*\}/.test(mapper), "and no bare `{ ...api.features }` spread survives in the live mapper");
-  // And the board route puts the key on the wire where the mapper reads it.
+  // And the board route puts the key and the split columns on the wire where the mapper reads them.
   const board = stripComments(read("src/app/api/terminal/board/route.ts"));
   check(/quoteAssetKey:\s*row\.quoteAssetKey/.test(board), "/api/terminal/board serializes quoteAssetKey off the TokenLaunch row");
+  check(/teamBps: splitColumn\(row, "teamBps"\)/.test(board) && /holdersBps: splitColumn\(row, "holdersBps"\)/.test(board), "and the three split columns, through the same reader the serializer uses");
   // `features.marketing` is the PRESENCE of the MarketingCampaign relation
   // (serialize.ts), so it can only be true where the Prisma read includes it.
   // The screener join (useDexRows → /live) and the cold ?token= deep link
@@ -244,31 +318,48 @@ console.log("\n── 4. Every badge surface reads the one resolver module ─�
     const imports = /from "@\/lib\/launchpad\/badges"/.test(src);
     check(imports && s.needs.test(src), `${s.file} imports the badge module (${s.needs.source})`);
   }
-  // And none of them keeps a private ladder on the raw flags or the retired
-  // clock glyph.
+  // And none of them keeps a private ladder on the raw flags, the retired
+  // clock glyph, or the retired kind.
   const LADDER = /features\.goldenHour\s*\?/;
   for (const s of SURFACES) {
     const src = stripComments(read(s.file));
     check(!LADDER.test(src), `${s.file} has no private goldenHour-first ladder`);
     check(!/\bAlarmClock\b/.test(src), `${s.file} no longer draws the Golden Hour clock`);
+    check(!/cashback/i.test(src), `${s.file} does not name the retired kind`);
   }
-  // The dashboard chips: one destination chip from the resolver, and an
-  // HONEST plain state for an all-false row. Flipped deliberately 2026-10-11:
-  // this used to pin the absence of any empty state ("a plain launch is a
-  // Cashback launch"), which is the reading the resolver pass retired — a
-  // plain launch pays its creator and promises nothing, so the chip must say
-  // "Plain", gated on the resolver's null, and never fall through to a kind.
-  // "No add-ons" stays forbidden for a different reason: the add-ons (Degen,
-  // Whitelist, Agent, Stock pair) are orthogonal to the destination, so a
-  // plain launch may well have some.
+  // The fee surfaces divide the leg by the SAME split the resolver reads —
+  // never a re-derivation from the raw row — and the Split tile's copy is
+  // the row's own (badgeInfoFor), never the generic sentence.
+  const row = stripComments(read("src/components/launchpad/TerminalTokenRow.tsx"));
+  check(/\{ hasReferrer: true, split: splitFromFeatures\(features\) \}/.test(row), "TerminalTokenRow prices the trade with the row's split (splitFromFeatures) — the popover rows and the glyph agree");
+  check(/desc=\{badgeInfoFor\(badges\.contract, badges\.chain, badges\.split\)\}/.test(row), "and its contract glyph's popover is row-aware (badgeInfoFor)");
+  const dex = stripComments(read("src/components/launchpad/DexScreener.tsx"));
+  check(/\{ hasReferrer: true, split: row\.features\.split \}/.test(dex), "DexScreener prices the trade with the joined row's split");
+  check(/badgeInfoFor\(contract, badgeChainFrom\(row\.chain\), row\.features\.split\)/.test(dex), "and its contract tile's popover is row-aware (badgeInfoFor)");
+  const ttv = stripComments(read("src/components/launchpad/TokenTradingView.tsx"));
+  check(/badgeInfoFor\(badges\.contract, badges\.chain, badges\.split\)/.test(ttv), "TokenTradingView's contract tile copy is row-aware (badgeInfoFor)");
+  check(/split=\{splitFromFeatures\(entry\.features\)\}/.test(ttv), "and it hands the row's split to GoldRewardsBlock, so the rewards copy prices the HOLDERS share");
+  const rail = stripComments(read("src/components/launchpad/TrendingCueRail.tsx"));
+  check(/\(entryBadges\(e\)\.split\?\.holdersBps \?\? 0\) > 0/.test(rail), "the Gold rail is every launch whose split pays holders a share (holdersBps > 0), read through the resolver");
+  // The dashboard chips: one contract chip from the resolver, and an HONEST
+  // plain state for a legacy row with nothing set. "No add-ons" stays
+  // forbidden for a different reason: the add-ons (Degen, Whitelist, Agent,
+  // Stock pair) are orthogonal to the contract, so a plain launch may well
+  // have some.
   const dash = stripComments(read("src/components/dashboard/DashboardPanels.tsx"));
-  check(!/No add-ons/.test(dash), "the dashboard chips have no \"No add-ons\" state — the add-ons are orthogonal to the (possibly absent) destination");
-  check(/CONTRACT_GLYPHS\[badges\.contract\]\.label/.test(dash), "and the destination chip's label is the resolver's");
+  check(!/No add-ons/.test(dash), "the dashboard chips have no \"No add-ons\" state — the add-ons are orthogonal to the (possibly absent) contract");
+  check(/CONTRACT_GLYPHS\[badges\.contract\]\.label/.test(dash), "and the contract chip's label is the resolver's");
   check(
     /badges\.contract\s*\?\s*CONTRACT_GLYPHS\[badges\.contract\]\.label\s*:\s*"Plain"/.test(dash),
-    "and an all-false row renders the honest \"Plain\" chip — gated on the resolver's null, never a Cashback fallthrough"
+    "and a legacy row with nothing set renders the honest \"Plain\" chip — gated on the resolver's null, never a fallthrough to a kind"
   );
+  check(/teamBps: features\.teamBps,\s*devBps: features\.devBps,\s*holdersBps: features\.holdersBps,/.test(dash), "and the chips hand the three split columns to the resolver");
+  check(/const goldSplit = splitFromFeatures\(launch\.features\);/.test(dash) && /holdersFeeLabelFor\(launch\.chain, goldSplit\)/.test(dash) && /goldHourFeeLabelFor\(launch\.chain, goldSplit\)/.test(dash), "and the Gold panel's copy prices the HOLDERS share and the hour from the row's split (legacy whole-leg copy only without one)");
   check(!/\bairdrop\b/i.test(dash), "and the dashboard chips never say \"airdrop\"");
+  // GoldRewardsBlock: split-aware copy, no typed rate.
+  const gold = stripComments(read("src/components/gold/GoldRewardsBlock.tsx"));
+  check(/split \? holdersFeeLabelFor\(feeChain, split\) : creatorFeeLabelFor\(feeChain\)/.test(gold) && /goldHourFeeLabelFor\(badgeChain, split \?\? null\)/.test(gold), "GoldRewardsBlock prices what reflects and the hour from the row's split, falling back to the legacy whole leg");
+  check(!/\b0\.[58]%/.test(gold) && !/\b1\.3%/.test(gold), "and types no rate of its own (the 0.5% / 0.8% / 1.3% literals are gone)");
 }
 
 /* ── 5. Static: the chain pill on the five surfaces ────────────────────── */
@@ -320,6 +411,7 @@ console.log("\n── 5. The chain pill — bottom-right of the token graphic on
   const adaptersSrc = stripComments(read("src/components/cuecards/adapters.ts"));
   check(/isExternalPairChain/.test(adaptersSrc) && !/function isExternalPairChain\(/.test(adaptersSrc) && /pairChain: l\.chain/.test(adaptersSrc), "the cue-card adapter uses the shared isExternalPairChain and carries pairChain onto the VM");
   check(/vm\.chain \?\? vm\.pairChain \?\? "solana"/.test(cue), "toQuotedLaunch keeps an external pair external — a quoted Ethereum pair never becomes a Solana row");
+  check(/teamBps: feat\.teamBps,\s*devBps: feat\.devBps,\s*holdersBps: feat\.holdersBps,/.test(adaptersSrc), "and the adapter carries the three split columns onto the VM, so a quoted card wears the same Split glyph");
 }
 
 /* ── 6. Static: fee copy never says "on top" ───────────────────────────── */
@@ -336,6 +428,7 @@ console.log("\n── 6. No user-visible fee copy says \"on top\" ──");
     "src/components/launchpad/TerminalTokenRow.tsx",
     "src/components/dashboard/DashboardPanels.tsx",
     "src/lib/launchpad/badges.ts",
+    "src/components/gold/GoldRewardsBlock.tsx",
   ];
   for (const f of SCOPE) {
     const bad = stripComments(read(f))
@@ -350,11 +443,13 @@ console.log("\n── 6. No user-visible fee copy says \"on top\" ──");
   const infoEnd = row.indexOf("};", infoStart);
   const info = infoStart < 0 ? "" : row.slice(infoStart, infoEnd);
   check(info.length > 0, "TerminalTokenRow FEATURE_INFO was found");
-  check(/Cashback:\s*BADGE_INFO\.cashback/.test(info), "FEATURE_INFO.Cashback is BADGE_INFO.cashback (one source: creator fees route to traders)");
-  check(/Gold:\s*BADGE_INFO\.gold/.test(info), "FEATURE_INFO.Gold is BADGE_INFO.gold (one source: all creator fees reflect to holders)");
+  check(/Split:\s*BADGE_INFO\.split/.test(info), "FEATURE_INFO.Split is BADGE_INFO.split (one source: the creator fee divided team / dev / holders)");
+  check(!/Cashback:/.test(info) && !/\bGold:/.test(info), "and it carries no Cashback or Gold entry — neither is a kind any more (Gold is the holders destination of every split)");
   check(/"Big Red":\s*BADGE_INFO\.bigRed/.test(info) && /"Marketing Allocation":\s*BADGE_INFO\.marketing/.test(info), "and Big Red / Marketing read the same table");
-  check(!/"Golden Hour":/.test(info), "FEATURE_INFO carries no standalone \"Golden Hour\" entry (merged into Gold)");
+  check(!/"Golden Hour":/.test(info), "FEATURE_INFO carries no standalone \"Golden Hour\" entry");
   check(!/on top/i.test(info) && !/Not active|not available/i.test(info), "and FEATURE_INFO never says \"on top\" or \"not available\"");
+  // The breakdown rows read the split's names.
+  check(/\{ key: "dev", label: "Dev", bps: r\.dev/.test(row) && /key: "holders",\s*label: "Holders"/.test(row) && /key: "team",/.test(row) && !/key: "cashback"/.test(row), "the fee breakdown's creator-leg rows are Dev / Holders / Team wallet — the split's names — and the retired rebate row is gone");
 }
 
 console.log("");

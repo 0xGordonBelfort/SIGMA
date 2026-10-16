@@ -43,36 +43,50 @@ export interface XPublicMetrics {
   quote_count?: number;
 }
 
-/* ── On-chain accounts (programs/sigma-marketing/src/state.rs) ───────── */
+/* ── On-chain accounts — launchpad-owned since the fee-split pivot
+ *    (programs/sigma-launchpad/src/marketing/state.rs; the row is
+ *    programs/sigma-gold/src/state.rs; docs/fee-split-pivot-2026-10-11.md
+ *    §6.2, §6.3) ─────────────────────────────────────────────────────── */
 
-/** Decode of the `Config` singleton (PDA ["config"]). */
-export interface MarketingConfigAccount {
+/** Decode of the `MarketingAuthority` singleton (PDA ["marketing_authority"]):
+ *  the one wallet that may publish snapshots. Replaces the retired
+ *  sigma-marketing `Config` — no pause flag: new allocations are created by
+ *  the launchpad's create, which has its own pause. */
+export interface MarketingAuthorityAccount {
   authority: string;
-  paused: boolean;
   bump: number;
 }
 
 /**
- * Decode of an `Allocation` (PDA ["allocation", mint]) — spec §2.2.2 field
- * order. Base58 pubkeys and bigint for every u64/i64 so a 1e14-base-unit
- * reserve survives untouched; the u16/u32 fields are plain numbers.
+ * Decode of a `MarketingAllocation` (PDA ["allocation", mint] under the
+ * LAUNCHPAD) — Stream M §2 field order. Base58 pubkeys and bigint for every
+ * u64/i64 so a 2e14-base-unit reserve survives untouched; the u16/u32 fields
+ * are plain numbers.
  */
 export interface AllocationAccount {
   mint: string;
-  /** The launch creator — the only account sweep and the paper-hands tax pay. */
+  /** The launch creator — where the DEV leg of the paper-hands tax goes; it
+   *  can never claim (MarketingFounderCannotClaim). */
   founder: string;
   allocationBps: number;
   /** TOTAL_SUPPLY × bps / 10_000, minted into the vault by the launchpad. */
   reserved: bigint;
   launchAt: bigint;
-  /** launch_at + CLAIM_WINDOW_SECONDS: the threshold deadline and the publish cutoff. */
+  /** launch_at + window_seconds: the threshold deadline and the publish cutoff. */
   claimEnd: bigint;
-  /** launch_at + TAX_PERIOD_SECONDS: the hook stops measuring here. */
+  /** The creator's airdrop window, 86_400..=1_814_400 seconds (P4). */
+  windowSeconds: number;
+  /** LEGACY, DERIVED: launch_at + TAX_PERIOD_SECS. The hook no longer reads
+   *  an allocation-wide tax end — the 7-day period anchors on EACH WALLET's
+   *  first claim (`PaperHandsRow.firstClaimAt`, O11). Kept so the campaigns
+   *  route and the poll's discovery write keep a figure to show; nothing on
+   *  the sell path quotes from it. */
   taxEnd: bigint;
   walletCapBps: number;
+  /** (bps / 100) × 5 — five real wallets per percent (P3). */
   thresholdWallets: number;
   thresholdMet: boolean;
-  /** 64 hex chars; all zeros until the first publish_snapshot. */
+  /** 64 hex chars; all zeros until the first publish_marketing_snapshot. */
   snapshotRoot: string;
   totalPoints: bigint;
   participantCount: number;
@@ -80,12 +94,18 @@ export interface AllocationAccount {
   snapshotAt: bigint;
   totalClaimed: bigint;
   claimantCount: number;
+  /** The vault's remainder was BURNED (`settle_marketing`) — both the unmet
+   *  and the met-after-grace paths burn (O11). */
+  settled: boolean;
+  /** LEGACY ALIAS of `settled`, for readers that still spell it the retired
+   *  program's way. Never diverges from `settled`. */
   swept: boolean;
   vaultBump: number;
   bump: number;
 }
 
-/** Decode of a `Claim` (PDA ["claim", allocation, claimant]). */
+/** Decode of a `MarketingClaim` (PDA ["mclaim", allocation, claimant] under
+ *  the LAUNCHPAD). */
 export interface ClaimAccount {
   allocation: string;
   claimant: string;
@@ -93,17 +113,20 @@ export interface ClaimAccount {
   bump: number;
 }
 
-/* ── programs/sigma-paperhands/src/state.rs ──────────────────────────── */
+/* ── programs/sigma-gold/src/state.rs — the composite hook's row ─────── */
 
 /**
- * Decode of a `PaperHandsRow` (PDA ["ph", mint, wallet] under the paper-hands
- * program) — spec §2.1. Absent ⇒ the wallet never claimed ⇒ never measured.
+ * Decode of a `PaperHandsRow` (PDA ["ph", mint, wallet] under sigma-GOLD).
+ * Absent ⇒ the wallet never claimed ⇒ never measured.
  */
 export interface PaperHandsRowAccount {
   mint: string;
   wallet: string;
   /** Cumulative allocation claimed — the base the free 20% is measured on. */
   claimed: bigint;
+  /** Unix seconds of the wallet's FIRST claim; the 7-day tax period runs
+   *  from here (O11), not from launch. Set once by enroll_allocation. */
+  firstClaimAt: bigint;
   /** The rolling clock; 0 = no window yet. */
   lastOutflowAt: bigint;
   /** Outflow inside the live window, tax payments included. */

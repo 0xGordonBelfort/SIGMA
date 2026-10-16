@@ -38,10 +38,10 @@ contract SigmaBigRedTest is Test {
     address internal constant CREATOR = address(0xC0FFEE);
     address internal constant BUYER = address(0xB0B);
     address internal constant STRANGER = address(0x57);
-    /// The launch referral partner, for the Big-Red-plus-referral section.
+    /// The team wallet, for the Big-Red-plus-team-share section.
     address internal constant PARTNER = address(0xBEEF);
-    /// A second creator, so a referred vault market and an unreferred control
-    /// can be compared through `claimable` without their legs summing into one
+    /// A second creator, so a split vault market and an all-dev control can be
+    /// compared through `claimable` without their legs summing into one
     /// balance.
     address internal constant CONTROL_CREATOR = address(0xDECAF);
 
@@ -77,16 +77,32 @@ contract SigmaBigRedTest is Test {
         return _launchAs(CREATOR, buybackBps, trigger);
     }
 
-    /// The same, under a named creator — the referred/unreferred comparison in
-    /// section 2b needs two markets whose creator legs stay separable.
+    /// The same, under a named creator — the split/all-dev comparison in
+    /// section 2b needs two markets whose creator legs stay separable. The
+    /// all-dev split: the vault takes the whole leg, as before the pivot.
     function _launchAs(address creator, uint16 buybackBps, uint256 trigger)
         internal
         returns (address token, SigmaBigRed vault)
     {
         vm.prank(creator);
-        token = curve.createLaunch("BigRed", "BRED", buybackBps, trigger, 0);
+        token = curve.createLaunchSplit(
+            "BigRed", "BRED", 0, 255, address(0), 0, 70, 0, buybackBps, trigger
+        );
         vault = _vaultOf(token);
         vm.warp(vm.getBlockTimestamp() + 10); // past the snipe window
+    }
+
+    /// A vault market with a TEAM WALLET: 10 / 60 / 0, so the vault takes the
+    /// dev 60 and PARTNER the team 10 (O3: the vault redirects the dev share
+    /// only).
+    function _launchWithTeam(address creator, uint16 buybackBps)
+        internal
+        returns (address token, SigmaBigRed vault)
+    {
+        vm.prank(creator);
+        token = curve.createLaunchSplit("BigRed", "BRED", 0, 255, PARTNER, 10, 60, 0, buybackBps, 0);
+        vault = _vaultOf(token);
+        vm.warp(vm.getBlockTimestamp() + 10);
     }
 
     /// Slot 8 of the same 18-element tuple: `protocolFeeReserve`, Sigma's leg,
@@ -98,40 +114,40 @@ contract SigmaBigRedTest is Test {
     /* ── the legs, derived from the curve's own constants ────────────────── */
     //
     // ⚠️ NO FEE FIGURE IS SPELLED OUT AS A LITERAL HERE. The absolute pins live
-    // in FeeSplit.t.sol's test_assert_four_term, which is the one anchor for the
-    // whole EVM suite; a second set of literals in this file would be a second
-    // thing to re-type when a constant moves, and the two would eventually
-    // disagree. FLOOR EACH LEG SEPARATELY — `_routeFee` cuts creator, lp and
-    // referral as three independent floored divisions of the same fee, so the
-    // gross creator leg is `_creatorNet + _slice` and never `fee * 70 / 130`.
+    // in FeeSplit.t.sol's test_assert_three_term, which is the one anchor for
+    // the whole EVM suite; a second set of literals in this file would be a
+    // second thing to re-type when a constant moves, and the two would
+    // eventually disagree. THE SHARES ARE CUT FROM THE LEG, NOT THE FEE —
+    // `_routeFee` floors the leg from the fee once and then floors team and
+    // holders from the leg, the dev taking the remainder.
 
     function _fee(uint256 amount) internal view returns (uint256) {
         return (amount * curve.TRADE_FEE_BPS()) / curve.BPS_DENOMINATOR();
     }
 
-    /// The creator's own share, already NET of the referral slice.
-    function _creatorNet(uint256 fee) internal view returns (uint256) {
+    /// The whole creator leg, 70 bps of the fee — what the vault takes on an
+    /// all-dev market.
+    function _wholeLeg(uint256 fee) internal view returns (uint256) {
         return (fee * curve.CREATOR_FEE_BPS()) / curve.TRADE_FEE_BPS();
     }
 
-    /// The slice carved OUT OF the creator's leg — never out of Sigma's.
-    function _slice(uint256 fee) internal view returns (uint256) {
-        return (fee * curve.REFERRAL_FEE_BPS()) / curve.TRADE_FEE_BPS();
+    /// `bps` of the leg — a team or holders share.
+    function _share(uint256 fee, uint16 bps) internal view returns (uint256) {
+        return (_wholeLeg(fee) * bps) / curve.CREATOR_FEE_BPS();
+    }
+
+    /// The dev share of a 10 / 60 / 0 market: the leg less the team's 10.
+    function _devOf10_60(uint256 fee) internal view returns (uint256) {
+        return _wholeLeg(fee) - _share(fee, 10);
     }
 
     function _lp(uint256 fee) internal view returns (uint256) {
         return (fee * curve.LP_FEE_BPS()) / curve.TRADE_FEE_BPS();
     }
 
-    /// The GROSS creator leg — what the vault takes when nobody was named, and
-    /// what a referred vault market splits with the partner.
-    function _wholeLeg(uint256 fee) internal view returns (uint256) {
-        return _creatorNet(fee) + _slice(fee);
-    }
-
     /// Sigma's leg as the REMAINDER `_routeFee` actually books.
     function _sigmaLeg(uint256 fee) internal view returns (uint256) {
-        return fee - _creatorNet(fee) - _lp(fee) - _slice(fee);
+        return fee - _wholeLeg(fee) - _lp(fee);
     }
 
     /// Graduate, deploy a pool, migrate (authority flow), point the vault at it,
@@ -174,7 +190,7 @@ contract SigmaBigRedTest is Test {
 
     function test_CreateViaFactory_PinsImmutables() public {
         (address token, SigmaBigRed vault) = _launch(5000, 1 ether);
-        assertTrue(address(vault) != address(0), "createLaunch with a split must attach a vault");
+        assertTrue(address(vault) != address(0), "createLaunchSplit with a buyback split must attach a vault");
         assertEq(vault.creator(), CREATOR);
         assertEq(vault.token(), token);
         assertEq(vault.curve(), address(curve));
@@ -187,14 +203,14 @@ contract SigmaBigRedTest is Test {
 
     function test_CreateWithoutSplit_AttachesNoVault() public {
         vm.prank(CREATOR);
-        address token = curve.createLaunch("Plain", "PLN", 0, 0, 0);
+        address token = curve.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
         assertEq(address(_vaultOf(token)), address(0), "0 bps is the request for no Big Red");
     }
 
     function test_CreateRefusesSplitAboveDenominator() public {
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.FeeTooHigh.selector);
-        curve.createLaunch("X", "X", 10_001, 0, 0);
+        curve.createLaunchSplit("X", "X", 0, 255, address(0), 0, 70, 0, 10_001, 0);
     }
 
     function test_CreateRefusesWhenFactoryUnset() public {
@@ -203,7 +219,7 @@ contract SigmaBigRedTest is Test {
         );
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
-        bare.createLaunch("X", "X", 5000, 0, 0);
+        bare.createLaunchSplit("X", "X", 0, 255, address(0), 0, 70, 0, 5000, 0);
     }
 
     /* ── 2. the fee stream and pull() ────────────────────────────────────── */
@@ -211,18 +227,11 @@ contract SigmaBigRedTest is Test {
     /// The creator leg is credited to the VAULT, not the creator — a redirect
     /// of the creator's own share — and pull() sweeps it in. Permissionless.
     ///
-    /// ⚠️ THE LEG IS THE WHOLE 70, NOT THE CREATOR'S 60. This market has no
-    /// launch referral partner (`setLaunchReferral` is never called here), so
-    /// the 10 bps slice folds back into the leg it was carved from and the
-    /// vault takes CREATOR_FEE_BPS + REFERRAL_FEE_BPS (spec §1.6). It used to
-    /// pin CREATOR_FEE_BPS alone, from the retired fold that handed the
-    /// undelegated slice to the TREASURY remainder instead.
-    ///
-    /// TWO FLOORS, NOT ONE 70/130: _routeFee cuts creatorCut and referralCut
-    /// from the fee separately and only then folds them, so the sum of the two
-    /// floors is the figure to the wei — `fee * 70 / 130` would be one wei high
-    /// at some amounts. Derived from the constants either way, so a leg that
-    /// moves again fails here rather than being re-typed.
+    /// ⚠️ THE LEG IS THE WHOLE 70. This market's split is all-dev (0 / 70 / 0),
+    /// so the vault — the dev share's recipient — takes the entire creator leg
+    /// (fee-split pivot O3: the vault redirects the DEV share, which here is
+    /// everything). Derived from the constants, so a leg that moves again
+    /// fails here rather than being re-typed.
     function test_CreatorLegAccruesToVault_AndPull() public {
         (address token, SigmaBigRed vault) = _launch(5000, 0);
         // Typed, not a bare literal: `1 ether * uint16` takes the literal's
@@ -260,38 +269,33 @@ contract SigmaBigRedTest is Test {
         assertEq(address(vault).balance - before, owed);
     }
 
-    /* ── 2b. Big Red AND a launch referral on the same market ────────────── */
+    /* ── 2b. Big Red AND a team wallet on the same market ────────────────── */
     //
-    // §1.6 ordering, in one sentence: THE SLICE IS TAKEN FIRST, AND ONLY THE
-    // REMAINING CREATOR LEG FOLLOWS THE LEG'S DESTINATION RULE. So on a market
-    // that has both, the partner takes its 10 bps and the VAULT takes the
-    // creator's 60 — the creator delegated that 10 before choosing where the
-    // rest of the leg goes, and the vault is a redirect of the creator's own
-    // share, not a claim on the partner's.
+    // The pivot's rule, in one sentence (O3): THE VAULT REDIRECTS THE DEV SHARE
+    // ONLY. So on a 10 / 60 / 0 market with a vault, the team wallet takes its
+    // 10 bps of the leg and the VAULT takes the creator's 60 — the team share is
+    // the partner's by contract, and the vault is a redirect of the creator's
+    // own share, not a claim on the partner's.
     //
     // ⚠️ WHY THIS LIVES HERE AND NOT IN LaunchReferral.t.sol. That suite already
-    // pins the ACCRUAL split on a vault market (test_BigRed_SliceToThePartner_
-    // RemainderToTheVault) and is the right home for it. What it cannot reach is
-    // whether the two payees can actually TAKE the money: it builds its curve
-    // with `poolFactory_ = address(0)` and imports no SigmaBigRed, so it has no
-    // vault handle to call `pull()` on. These three add the half that needs the
-    // vault — the sweep off the curve, the wei-identical treasury control, and
-    // the sell path — directly beside the unreferred twin above, so the pair
-    // reads as one statement about the same 70 bps.
+    // pins the ACCRUAL split on a vault market and is the right home for it.
+    // What it cannot reach is whether the two payees can actually TAKE the
+    // money: it builds its curve with `poolFactory_ = address(0)` and imports
+    // no SigmaBigRed, so it has no vault handle to call `pull()` on. These
+    // three add the half that needs the vault — the sweep off the curve, the
+    // wei-identical treasury control, and the sell path — directly beside the
+    // all-dev twin above, so the pair reads as one statement about the same 70.
     //
     // ⚠️ CREATION-TIME ONLY, BECAUSE THE EVM HAS NO OTHER DOOR. Solana can turn
     // a vault on after the fact with `configure_big_red`; on this curve the
-    // vault is attached by `createLaunch` alone (the factory call at
-    // SigmaBondingCurve.sol:730) and there is no setter, so "a market with both"
-    // can only mean one launched with a split and referred afterwards. If a
-    // post-hoc attach is ever added, it needs its own case here: the ordering
-    // above is the thing that could silently invert.
+    // vault is attached by `createLaunchSplit` alone and there is no setter, and
+    // the split is written in the same call, so "a market with both" is one
+    // launched with both. If a post-hoc attach is ever added, it needs its own
+    // case here.
 
     /// The split, and then the sweep: both payees get their share OFF the curve.
     function test_BigRedWithPartner_VaultTakesRemainder_PartnerTakesSlice() public {
-        (address token, SigmaBigRed vault) = _launch(5000, 0);
-        vm.prank(CREATOR);
-        curve.setLaunchReferral(token, PARTNER);
+        (address token, SigmaBigRed vault) = _launchWithTeam(CREATOR, 5000);
 
         uint256 spend = 1 ether; // typed, not a bare literal — see the twin above
         vm.prank(BUYER);
@@ -300,10 +304,10 @@ contract SigmaBigRedTest is Test {
 
         assertEq(
             curve.claimable(address(vault)),
-            _creatorNet(fee),
-            "the vault takes the creator leg NET of the delegated slice"
+            _devOf10_60(fee),
+            "the vault takes the DEV share of the leg"
         );
-        assertEq(curve.claimable(PARTNER), _slice(fee), "the partner takes its own slice");
+        assertEq(curve.claimable(PARTNER), _share(fee, 10), "the team wallet takes its own share");
         assertEq(curve.claimable(CREATOR), 0, "the creator is paid directly on neither leg");
         assertEq(_protoReserve(token), _sigmaLeg(fee), "and Sigma's leg is not involved");
 
@@ -322,12 +326,12 @@ contract SigmaBigRedTest is Test {
         // partner's own). Neither had been exercised on a market carrying both.
         vm.prank(STRANGER);
         vault.pull();
-        assertEq(address(vault).balance, _creatorNet(fee), "pull() moved the vault's 60 in");
+        assertEq(address(vault).balance, _devOf10_60(fee), "pull() moved the vault's 60 in");
         assertEq(curve.claimable(address(vault)), 0, "and cleared the vault's balance");
 
         vm.prank(PARTNER);
         curve.claim();
-        assertEq(PARTNER.balance, _slice(fee), "the partner claimed its 10, to the wei");
+        assertEq(PARTNER.balance, _share(fee, 10), "the partner claimed its 10, to the wei");
         assertEq(curve.claimable(PARTNER), 0, "and its balance is cleared");
     }
 
@@ -339,9 +343,7 @@ contract SigmaBigRedTest is Test {
     /// that leaked a wei into the remainder would pass every single-market
     /// assertion above.
     function test_BigRedWithPartner_SigmaAndLpIdenticalToUnreferredVault() public {
-        (address referred, SigmaBigRed referredVault) = _launch(5000, 0);
-        vm.prank(CREATOR);
-        curve.setLaunchReferral(referred, PARTNER);
+        (address referred, SigmaBigRed referredVault) = _launchWithTeam(CREATOR, 5000);
         (address control, SigmaBigRed controlVault) = _launchAs(CONTROL_CREATOR, 5000, 0);
 
         uint256 spend = 1 ether;
@@ -370,14 +372,12 @@ contract SigmaBigRedTest is Test {
         assertGt(curve.claimable(PARTNER), 0, "fixture: the partner was actually paid");
     }
 
-    /// The sell path routes through the same `_routeFee`, so the ordering must
-    /// hold there too. Guards against a read of `referralWallet` or of
-    /// `m.bigRed` in buy alone — which would compile, pass both tests above, and
-    /// silently hand the vault the partner's slice on every sell.
+    /// The sell path routes through the same `_routeFee`, so the rule must
+    /// hold there too. Guards against a read of the split or of `m.bigRed` in
+    /// buy alone — which would compile, pass both tests above, and silently
+    /// hand the vault the partner's share on every sell.
     function test_BigRedWithPartner_HoldsOnTheSellPath() public {
-        (address token, SigmaBigRed vault) = _launch(5000, 0);
-        vm.prank(CREATOR);
-        curve.setLaunchReferral(token, PARTNER);
+        (address token, SigmaBigRed vault) = _launchWithTeam(CREATOR, 5000);
 
         vm.prank(BUYER);
         curve.buy{value: 1 ether}(token, 0, address(0));
@@ -399,13 +399,13 @@ contract SigmaBigRedTest is Test {
 
         assertEq(
             curve.claimable(address(vault)) - vaultBefore,
-            _creatorNet(sellFee),
-            "the sell's remainder went to the vault"
+            _devOf10_60(sellFee),
+            "the sell's dev share went to the vault"
         );
         assertEq(
             curve.claimable(PARTNER) - partnerBefore,
-            _slice(sellFee),
-            "and the sell's slice to the partner"
+            _share(sellFee, 10),
+            "and the sell's team share to the partner"
         );
         assertEq(curve.claimable(CREATOR), 0, "the creator still takes nothing directly");
     }

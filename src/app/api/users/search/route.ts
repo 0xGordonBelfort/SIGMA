@@ -1,8 +1,23 @@
-// User search by username or displayName (case-insensitive prefix/contains)
+// User search by username or displayName (case-insensitive prefix/contains).
+//
+// PUBLIC, and since the fee-split pivot also the PICKLIST behind the create
+// form's team-wallet `@` mode (docs/fee-split-pivot-2026-10-11.md F6, §4 step
+// 4), which adds a debounced caller per keystroke. Two rules follow:
+//   • it returns NO wallets — pairing a handle with an address is the
+//     enumeration surface the whitelist buy-gate had to stop exposing, and
+//     that pairing stays behind the session-gated
+//     /api/launchpad/referral/check?handle= (see its AUTH note);
+//   • a per-IP ceiling, in check-handle's shape: a flood ceiling far above any
+//     human aggregate (one picker emits ~40 requests/min at a 200 ms
+//     debounce), not a tight quota, so an honest typist never sees a 429 while
+//     a scripted walk of the user table is bounded.
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
+
+const SEARCH_LIMIT = { max: 300, windowMs: 60_000 };
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -19,6 +34,14 @@ export async function GET(req: Request) {
   if (q.length < 1) return NextResponse.json({ users: [] });
 
   const me = await getCurrentUser();
+
+  // Bucket by user when we have one, else by client IP. `unknown` is the
+  // shared fallback bucket for callers with no forwarded IP (local dev).
+  const bucketKey = me
+    ? `users:search:user:${me.id}`
+    : `users:search:ip:${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"}`;
+  const gate = rateLimit(bucketKey, SEARCH_LIMIT);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const users = await prisma.user.findMany({
     where: {

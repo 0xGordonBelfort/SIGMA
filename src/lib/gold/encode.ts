@@ -80,6 +80,39 @@ export const HOLDER_STATE_OFFSETS = {
   bump: 72,
 } as const;
 
+/* ── PaperHandsRow — the composite hook's claimant row (pivot §6.3, Stream G) ──
+ * 8 + 32 + 32 + 8 + 8 + 8 + 8 + 8 + 1 = 113 bytes, state.rs field order:
+ * mint · wallet · claimed · first_claim_at · last_outflow_at · window_outflow ·
+ * prepaid_excess · bump. `first_claim_at` is the 7-day tax period's anchor
+ * (O11: from the wallet's FIRST claim, set once by enroll_allocation). */
+export const PAPERHANDS_ROW_ACCOUNT_LEN = 113;
+export const PAPERHANDS_ROW_OFFSETS = {
+  mint: 8,
+  wallet: 40,
+  claimed: 72,
+  firstClaimAt: 80, // i64
+  lastOutflowAt: 88, // i64
+  windowOutflow: 96,
+  prepaidExcess: 104,
+  bump: 112,
+} as const;
+/** sha256("account:PaperHandsRow")[..8] — the IDL's and Stream G's figure. */
+export const PAPERHANDS_ROW_DISCRIMINATOR = Uint8Array.from([140, 56, 121, 173, 249, 65, 151, 235]);
+
+export interface PaperHandsRowAccount {
+  mint: PublicKey;
+  wallet: PublicKey;
+  /** Cumulative allocation claimed — the 20% free amount's base. */
+  claimed: bigint;
+  /** Unix seconds of the first claim; the tax period runs 7 d from here. */
+  firstClaimAt: bigint;
+  /** 0 = no window yet. */
+  lastOutflowAt: bigint;
+  windowOutflow: bigint;
+  prepaidExcess: bigint;
+  bump: number;
+}
+
 export interface GoldConfigAccount {
   mint: PublicKey;
   creator: PublicKey;
@@ -129,6 +162,25 @@ export function decodeGoldConfig(data: Buffer | Uint8Array): GoldConfigAccount |
     holders: b.readUInt32LE(o.holders),
     bump: b[o.bump]!,
     vaultBump: b[o.vaultBump]!,
+  };
+}
+
+/** A paper-hands row, or null for a wrong-length / wrong-type buffer. The
+ *  ABSENCE of the account is the "never claimed" signal and is the caller's. */
+export function decodePaperHandsRow(data: Buffer | Uint8Array): PaperHandsRowAccount | null {
+  const b = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  if (b.length !== PAPERHANDS_ROW_ACCOUNT_LEN) return null;
+  for (let i = 0; i < 8; i++) if (b[i] !== PAPERHANDS_ROW_DISCRIMINATOR[i]) return null;
+  const o = PAPERHANDS_ROW_OFFSETS;
+  return {
+    mint: new PublicKey(b.subarray(o.mint, o.mint + 32)),
+    wallet: new PublicKey(b.subarray(o.wallet, o.wallet + 32)),
+    claimed: b.readBigUInt64LE(o.claimed),
+    firstClaimAt: b.readBigInt64LE(o.firstClaimAt),
+    lastOutflowAt: b.readBigInt64LE(o.lastOutflowAt),
+    windowOutflow: b.readBigUInt64LE(o.windowOutflow),
+    prepaidExcess: b.readBigUInt64LE(o.prepaidExcess),
+    bump: b[o.bump]!,
   };
 }
 

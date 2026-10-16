@@ -72,3 +72,79 @@ pub struct HolderState {
     pub pending: u64,
     pub bump: u8,
 }
+
+/// PDA ["ph", mint, wallet] — the paper-hands row (fee-split pivot §6.3,
+/// ported from sigma-paperhands). Created by `enroll_allocation` (the
+/// launchpad's `claim_marketing` CPI; the claimant pays) on the wallet's first
+/// claim from the launch's marketing allocation; never created by the hook.
+/// Absent ⇒ the wallet never claimed ⇒ never measured: the hook passes every
+/// outflow from a wallet with no row, which is how regular curve and AMM
+/// buyers stay untouched without a venue check.
+///
+/// APPENDED after `HolderState`; `GoldConfig` (151 B) and `HolderState`
+/// (73 B) are unchanged — the DEX and the app client read them by offset.
+/// Discriminator `sha256("account:PaperHandsRow")[..8]` =
+/// `[140, 56, 121, 173, 249, 65, 151, 235]` — the same bytes the retired
+/// sigma-paperhands program used, since the struct name is the same; the
+/// test below pins it.
+#[account]
+#[derive(InitSpace)]
+pub struct PaperHandsRow {
+    pub mint: Pubkey,
+    pub wallet: Pubkey,
+    /// Cumulative allocation claimed — the base the free 20% is taken of.
+    /// Only ever grows (`enroll_allocation` on a re-claim raises it).
+    pub claimed: u64,
+    /// When the row was created = the wallet's first claim. The tax period is
+    /// `TAX_PERIOD_SECONDS` from here (O11), not from launch: a late claimant
+    /// is measured for its own 7 days.
+    pub first_claim_at: i64,
+    /// The rolling clock: 0 = no window yet. Re-anchored by every outflow and
+    /// by every grant, so a 24 h quiet spell resets the window.
+    pub last_outflow_at: i64,
+    /// Outflow inside the live window, tax payments included — the tax leaves
+    /// the wallet through the same hook, so it is counted and prepaid for.
+    pub window_outflow: u64,
+    /// Allowance bought in the live window: Σ(excess + tax) over its grants.
+    pub prepaid_excess: u64,
+    pub bump: u8,
+}
+
+/* ── Layout pins: the three accounts' sizes and the new row's discriminator.
+ *    GoldConfig and HolderState are read BY OFFSET by the DEX and the app
+ *    client, so their sizes are wire; PaperHandsRow's discriminator is what
+ *    the pivot contract names and what the client will key on. ──────────── */
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anchor_lang::Discriminator;
+
+    #[test]
+    fn gold_config_is_151_bytes_and_unchanged() {
+        assert_eq!(8 + GoldConfig::INIT_SPACE, 151);
+    }
+
+    #[test]
+    fn holder_state_is_73_bytes_and_unchanged() {
+        assert_eq!(8 + HolderState::INIT_SPACE, 73);
+    }
+
+    #[test]
+    fn paper_hands_row_is_113_bytes() {
+        // 8 + 32 mint + 32 wallet + 8 claimed + 8 first_claim_at
+        //   + 8 last_outflow_at + 8 window_outflow + 8 prepaid_excess + 1 bump
+        assert_eq!(8 + PaperHandsRow::INIT_SPACE, 113);
+    }
+
+    #[test]
+    fn paper_hands_row_discriminator_is_the_contracts() {
+        assert_eq!(PaperHandsRow::DISCRIMINATOR, &[140, 56, 121, 173, 249, 65, 151, 235]);
+    }
+
+    #[test]
+    fn the_two_deployed_discriminators_did_not_move() {
+        // From the deployed IDL (target/idl-baseline/f6a5597a…/sigma_gold.json).
+        assert_eq!(GoldConfig::DISCRIMINATOR, &[133, 168, 47, 77, 130, 154, 152, 41]);
+        assert_eq!(HolderState::DISCRIMINATOR, &[222, 82, 176, 75, 3, 75, 155, 184]);
+    }
+}

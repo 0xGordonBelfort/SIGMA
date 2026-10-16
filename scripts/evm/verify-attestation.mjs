@@ -284,9 +284,16 @@ try {
     // purpose, in a reviewed diff. A new harness has to be given one.
     // Counted in CALL SITES since S3#7, which a comment cannot inflate; the text
     // counts these replaced were 102 and 68.
+    // ⚠️ harness-fee-split moved 75 -> 93 with the fee-split pivot (2026-10-11),
+    // deliberately: the five Cashback checks were deleted with the kind, and the
+    // SPLIT section that replaced them pins the pool's split read, the hour's
+    // holders-only reversal and seed()'s no-rewrite rule (eight checks) and
+    // creates a 10 / 20 / 40 launch BY EXECUTION, reading all three shares back
+    // (fifteen more). It is a MINIMUM: a harness that loses checks must say so
+    // here, in a commit, not drift under the floor.
     const RECORDED_MIN_CHECKS = {
       "scripts/evm/harness-bigred-latch.mjs": 102,
-      "scripts/evm/harness-fee-split.mjs": 75,
+      "scripts/evm/harness-fee-split.mjs": 93,
     };
     const recorded = RECORDED_MIN_CHECKS[h.rel];
     check(recorded !== undefined, `  ${h.rel} has a recorded minimum call-site count`);

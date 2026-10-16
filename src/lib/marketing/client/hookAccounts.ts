@@ -1,5 +1,16 @@
-// The paper-hands transfer hook's accounts, for every client transfer of a
-// hooked launch mint — spec §7.2.
+// What a client must know about a launch mint before moving it — its token
+// program, its hook, its decimals — plus the LEGACY paper-hands resolver.
+//
+// ⚠️ RETARGETED BY THE FEE-SPLIT PIVOT (docs/fee-split-pivot-2026-10-11.md
+// §6.3). Every NEW launch mint carries the sigma-GOLD composite hook, whose
+// accounts are derived locally in src/lib/gold/hookAccounts.ts; `hooked`
+// below still means the RETIRED sigma-paperhands hook, so the venues' two
+// branches (`if (hooked) … else if (isGoldHookProgram) …`) keep their
+// meaning and a gold mint is never sent through the RPC resolver that fails
+// on a same-tx ATA. No paper-hands-hooked mint exists on devnet
+// (create_launch_marketing never deployed), so that branch is honest dead
+// code. `isSigmaHookedMint` is the predicate a surface wants when it only
+// needs to know "does Sigma's rule measure this mint?" — either hook.
 //
 // ISOMORPHIC (`@solana/web3.js` + `@solana/spl-token` only; no window, no
 // React): useSigma, useSigmaDex, the marketing claim and the sell-path tax
@@ -33,11 +44,22 @@ import {
   getTransferHook,
   unpackMint,
 } from "@solana/spl-token";
-import {
-  PaperhandsProgramNotConfiguredError,
-  isPaperhandsProgramConfigured,
-  paperhandsProgramId,
-} from "@/lib/marketing/pda";
+import { RETIRED_SIGMA_PAPERHANDS_PROGRAM_ID } from "@/lib/marketing/pda";
+import { SIGMA_GOLD_PROGRAM_ID } from "@/lib/gold/pda";
+
+/** The retired paper-hands id, when the env still names one. */
+function retiredPaperhandsId(): PublicKey | null {
+  return RETIRED_SIGMA_PAPERHANDS_PROGRAM_ID.equals(PublicKey.default) ? null : RETIRED_SIGMA_PAPERHANDS_PROGRAM_ID;
+}
+
+/** The legacy resolver's refusal when the retired id is not even configured. */
+class RetiredPaperhandsNotConfiguredError extends Error {
+  code = "PAPERHANDS_NOT_DEPLOYED" as const;
+  constructor() {
+    super("The retired sigma-paperhands program is not configured on this cluster.");
+    this.name = "RetiredPaperhandsNotConfiguredError";
+  }
+}
 
 /* ── What a client needs to know about a mint before moving it ───────── */
 
@@ -45,9 +67,11 @@ export interface MintTransferInfo {
   /** The program that owns the mint: TOKEN_PROGRAM_ID or TOKEN_2022_PROGRAM_ID.
    *  Every ATA derivation and every `token_program` slot must use this. */
   tokenProgram: PublicKey;
-  /** True when the mint carries the TransferHook extension pointing at
-   *  Sigma's paper-hands program. False for legacy mints, hook-less
-   *  Token-2022 mints, and mints hooked by any OTHER program. */
+  /** True when the mint carries the TransferHook extension pointing at the
+   *  RETIRED sigma-paperhands program (a pre-pivot marketing mint — none
+   *  exists on devnet). False for legacy mints, hook-less Token-2022 mints,
+   *  GOLD-hooked mints (see `hookProgram` / isGoldHookProgram), and mints
+   *  hooked by any OTHER program. */
   hooked: boolean;
   /** The hook program on the mint, whatever it is, or null. Exposed so a
    *  caller can refuse a foreign hook explicitly instead of sending a
@@ -103,8 +127,8 @@ export function mintTransferInfoFromAccount(
   const state = unpackMint(mint, info, TOKEN_2022_PROGRAM_ID);
   const hook = getTransferHook(state);
   const hookProgram = hook && !hook.programId.equals(PublicKey.default) ? hook.programId : null;
-  const hooked =
-    hookProgram !== null && isPaperhandsProgramConfigured() && hookProgram.equals(paperhandsProgramId());
+  const retired = retiredPaperhandsId();
+  const hooked = hookProgram !== null && retired !== null && hookProgram.equals(retired);
   return { tokenProgram: TOKEN_2022_PROGRAM_ID, hooked, hookProgram, decimals: state.decimals };
 }
 
@@ -128,8 +152,10 @@ export async function readMintTransferInfo(
   return decoded;
 }
 
-/** True when `mint` carries Sigma's paper-hands hook. False for a legacy
- *  mint, a hook-less Token-2022 mint, or a mint that does not exist. */
+/** True when `mint` carries the RETIRED paper-hands hook. False for a legacy
+ *  mint, a hook-less or gold-hooked Token-2022 mint, or a mint that does not
+ *  exist. Surfaces that ask "does Sigma's paper-hands rule measure this
+ *  mint?" want `isSigmaHookedMint` below instead. */
 export async function isPaperHandsMint(connection: Connection, mint: PublicKey): Promise<boolean> {
   try {
     return (await readMintTransferInfo(connection, mint)).hooked;
@@ -139,11 +165,35 @@ export async function isPaperHandsMint(connection: Connection, mint: PublicKey):
   }
 }
 
+/** True when `info` describes a mint Sigma's hook rules run on: the GOLD
+ *  composite hook (every launch since the pivot) or the retired paper-hands
+ *  hook. The one predicate a tax line or a sell path needs. */
+export function isSigmaHookedInfo(info: MintTransferInfo): boolean {
+  if (info.hooked) return true;
+  return (
+    info.hookProgram !== null &&
+    !SIGMA_GOLD_PROGRAM_ID.equals(PublicKey.default) &&
+    info.hookProgram.equals(SIGMA_GOLD_PROGRAM_ID)
+  );
+}
+
+/** `isSigmaHookedInfo` over a chain read; false for a mint that does not exist. */
+export async function isSigmaHookedMint(connection: Connection, mint: PublicKey): Promise<boolean> {
+  try {
+    return isSigmaHookedInfo(await readMintTransferInfo(connection, mint));
+  } catch (e) {
+    if (e instanceof MintNotFoundError) return false;
+    throw e;
+  }
+}
+
 /* ── Appending the hook's accounts ───────────────────────────────────── */
 
 /**
- * Resolve and append the paper-hands hook's accounts to `ix` for the transfer
- * `source → destination` authorised by `owner`, in place, and return `ix`.
+ * LEGACY — the RETIRED paper-hands hook only. Resolve and append its accounts
+ * to `ix` for the transfer `source → destination` authorised by `owner`, in
+ * place, and return `ix`. A gold-hooked mint takes
+ * src/lib/gold/hookAccounts.ts's local derivation instead.
  *
  * Reads the validation account over RPC (`addExtraAccountMetasForExecute`)
  * so the list is whatever the hook program declared, not a copy kept here.
@@ -163,12 +213,13 @@ export async function appendHookAccounts(
   destination: PublicKey,
   owner: PublicKey
 ): Promise<TransactionInstruction> {
-  if (!isPaperhandsProgramConfigured()) throw new PaperhandsProgramNotConfiguredError();
+  const retired = retiredPaperhandsId();
+  if (!retired) throw new RetiredPaperhandsNotConfiguredError();
   const before = ix.keys.length;
   await addExtraAccountMetasForExecute(
     connection,
     ix,
-    paperhandsProgramId(),
+    retired,
     source,
     mint,
     destination,

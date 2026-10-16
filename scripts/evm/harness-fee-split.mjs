@@ -53,36 +53,38 @@ const formatWei = (w) => `${Number(w) / 1e18} ETH`;
 
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
-// The referrer word every buy below passes. address(0) means NO TEAM WALLET,
-// so the 0.10% slice folds back into the leg it was carved from — the
-// CREATOR's — see _routeFee. What this file measures is therefore the
-// NO-REFERRER split: creator 70/130, lp 20/130, treasury 40/130.
+// The referrer word every buy below passes. It is RETIRED AND IGNORED by the
+// curve: the partner is the team wallet in the market's split, written in the
+// create, and nothing a trader passes reaches _routeFee. address(0) is what
+// every current caller passes; any other word would change nothing.
+//
+// What the first market below measures is the ALL-DEV split (0 / 70 / 0): the
+// creator leg whole to the creator, lp 20/130, treasury 40/130 — the figures
+// this file has measured since before the referral was a leg at all. The
+// "SPLIT" section further down creates a 10 / 20 / 40 market and measures all
+// three shares BY EXECUTION.
 //
 // ⚠️ THIS USED TO SAY THE SLICE FOLDED INTO THE TREASURY LEG, AND THAT THE
 // MEASURED SPLIT WAS 60/20/50. That was the implemented behaviour and it was
-// the defect: the 10 bps comes out of the CREATOR's leg (70 -> 60 when a team
-// wallet is named), so folding it to Sigma handed the treasury 10 bps it never
-// funded and left the creator 10 short of the 70 the model promises. Sigma
-// takes exactly its constant 40 in every referrer state and never more.
-//
-// So the figures are back to 70/20/40 — the same numbers this file measured
-// before the referral was a leg at all, for a different reason than it
-// measured them then: not because the fold returns Sigma's own 10, but because
-// an unreferred creator is never charged for a delegation that did not happen.
-//
-// address(0) is also the ONLY branch this file exercises. A self-referral folds
-// identically — same arm, same destination — and a NAMED team wallet is the
-// only state that splits the 70; nothing here executes either path.
-// test/evm/FeeSplit.t.sol and test/evm/PoolUnreferredSplit.t.sol cover them.
+// the defect. Then it said the 10 bps folded back into the CREATOR's leg
+// (60 + 10 = 70) when no team wallet was named. The fee-split pivot
+// (docs/fee-split-pivot-2026-10-11.md §6.6) retired the 10 as a constant: the
+// leg is the single gross 70 and the team share is whatever the creator fixed
+// per launch. Sigma takes exactly its constant 40 whatever the split says.
 const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
 
 const SEL = {
-  // ⚠️ FIVE PARAMETERS SINCE E3. The selector is a hash of the whole signature, so
-  // the four-arg spelling below did not "call createLaunch with a missing argument"
-  // — it named a function that does not exist, the call hit the fallback and
-  // reverted with no data. verify-attestation caught it as a harness that exits
-  // non-zero; nothing about the revert said "wrong arity".
-  createLaunch: sel("createLaunch(string,string,uint16,uint256,uint32)"),
+  // ⚠️ TEN PARAMETERS SINCE THE FEE-SPLIT PIVOT, AND ONE CREATE. The selector
+  // is a hash of the whole signature, so a stale spelling does not "call the
+  // create with a missing argument" — it names a function that does not
+  // exist, the call hits the fallback and reverts with no data (E3's
+  // delaySeconds break taught this file that). `createLaunch` itself is
+  // retired, undeployed: every launch is a split launch now.
+  createLaunchSplit: sel(
+    "createLaunchSplit(string,string,uint32,uint8,address,uint16,uint16,uint16,uint16,uint256)"
+  ),
+  splits: sel("splits(address)"),
+  setGoldFactory: sel("setGoldFactory(address)"),
   buy: sel("buy(address,uint256,address)"),
   graduate: sel("graduate(address)"),
   claimable: sel("claimable(address)"),
@@ -95,10 +97,10 @@ const SEL = {
   quoteBuy: sel("quoteBuy(address,uint256)"),
 };
 
-/** ABI-encode createLaunch(string,string,uint16,uint256,uint32) — two dynamic head
- *  slots followed by THREE static ones, so the dynamic offsets start at 5*32.
- *  E3 added delaySeconds; HEAD moved with it, because an offset computed from the
- *  old 4*32 would point into the middle of the head and decode garbage lengths. */
+/** ABI-encode createLaunchSplit(string,string,uint32,uint8,address,uint16,uint16,
+ *  uint16,uint16,uint256) — two dynamic head slots followed by EIGHT static ones,
+ *  so the dynamic offsets start at 10*32. An offset computed from the old 5*32
+ *  would point into the middle of the head and decode garbage lengths. */
 /** Selector -> custom-error name, so a check can assert WHICH guard fired.
  *  "it reverted" is not the same claim as "it reverted for the reason this
  *  section is about" — see the NotActive check below. */
@@ -113,6 +115,12 @@ const ERR = {
   [sel("NotAuthorized()")]: "NotAuthorized",
   [sel("TransferFailed()")]: "TransferFailed",
   [sel("ZeroAmount()")]: "ZeroAmount",
+  [sel("ZeroAddress()")]: "ZeroAddress",
+  [sel("SplitSumMismatch()")]: "SplitSumMismatch",
+  [sel("SplitTeamWalletRequired()")]: "SplitTeamWalletRequired",
+  [sel("SplitHourInvalid()")]: "SplitHourInvalid",
+  [sel("BigRedNothingToRedirect()")]: "BigRedNothingToRedirect",
+  [sel("NotAuthority()")]: "NotAuthority",
 };
 
 const revertName = (r) => {
@@ -121,24 +129,50 @@ const revertName = (r) => {
   return ERR[rv.slice(0, 10)] ?? `unknown(${rv.slice(0, 10) || "no data"})`;
 };
 
-function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap, delaySeconds = 0) {
+const NO_GOLD_HOUR = 255;
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+
+function encodeCreateLaunchSplit(name, symbol, split) {
+  const {
+    delaySeconds = 0,
+    hourUtc = NO_GOLD_HOUR,
+    teamWallet = ZERO_ADDRESS,
+    teamBps = 0,
+    devBps = 70,
+    holdersBps = 0,
+    buybackBps = 0,
+    autoTriggerMcap = 0,
+  } = split;
   const nameBytes = Buffer.from(name, "utf8");
   const symBytes = Buffer.from(symbol, "utf8");
-  const HEAD = 5 * 32; // two dynamic offsets + buybackBps + autoTriggerMcap + delaySeconds
+  // two dynamic offsets + delay + hour + wallet + team + dev + holders + buyback + trigger
+  const HEAD = 10 * 32;
   const nameOff = HEAD;
   const symOff = HEAD + 32 + Math.ceil(nameBytes.length / 32) * 32;
   const enc = (b) =>
     encUint(b.length) + Buffer.concat([b, Buffer.alloc((32 - (b.length % 32)) % 32)]).toString("hex");
   return (
-    SEL.createLaunch +
+    SEL.createLaunchSplit +
     encUint(nameOff) +
     encUint(symOff) +
+    encUint(delaySeconds) +
+    encUint(hourUtc) +
+    encAddr(teamWallet) +
+    encUint(teamBps) +
+    encUint(devBps) +
+    encUint(holdersBps) +
     encUint(buybackBps) +
     encUint(autoTriggerMcap) +
-    encUint(delaySeconds) +
     enc(nameBytes) +
     enc(symBytes)
   );
+}
+
+/** The all-dev launch (0 / 70 / 0, no hour): what every pre-pivot call site of
+ *  this file created, spelled as a split. Kept so those sites read as what
+ *  they measure — a market whose creator keeps the whole leg. */
+function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap, delaySeconds = 0) {
+  return encodeCreateLaunchSplit(name, symbol, { delaySeconds, buybackBps, autoTriggerMcap });
 }
 
 // ⚠️ THE "0x0" FALLBACK WAS DEAD CODE IN EVERY DECODER. bytesToHex returns the
@@ -254,16 +288,17 @@ async function main() {
     return r;
   };
 
-  console.log("\n── Creating a launch (no Big Red) ──");
+  console.log("\n── Creating a launch (all-dev split, no Big Red) ──");
   const created = await call(
     DEPLOYER,
     curve,
     // No Big Red: the factory is address(0) in this harness, and asking for a
-    // vault would (correctly) revert.
+    // vault would (correctly) revert. The all-dev split: the creator keeps the
+    // whole leg, which is what this first section measures.
     encodeCreateLaunch("Harness", "HARN", 0, 0)
   );
   if (created.execResult.exceptionError) {
-    console.error("createLaunch reverted:", created.execResult.exceptionError);
+    console.error("createLaunchSplit reverted:", revertName(created));
     process.exit(1);
   }
   const token = "0x" + bytesToHex(created.execResult.returnValue).slice(-40);
@@ -294,29 +329,25 @@ async function main() {
   // the contract rather than restating it, and a wrong creator figure cannot be
   // masked by a compensating treasury constant — there isn't one.
   //
-  // ⚠️ THE CREATOR LEG IS THE GROSS 70, AND IT IS TWO FLOORS.
-  // This market has no launch referral partner (`setLaunchReferral` is never
-  // called in this harness), so §1.6's fold puts the 10 bps slice back into the
-  // leg it was carved from: the creator is credited CREATOR_FEE_BPS +
-  // REFERRAL_FEE_BPS. It read `(fee * 60n) / 130n` — the creator NET of a slice
-  // that nobody was named to receive — which was the arithmetic of the RETIRED
-  // fold, where an unnamed slice went to the treasury REMAINDER and made the
-  // protocol leg 50/130 instead of its own 40.
-  //
-  // Two divisions, not `(fee * 70n) / 130n`: _routeFee cuts creatorCut and
-  // referralCut from the fee separately and only then folds them, so the sum of
-  // the two floors is the figure to the wei, and the single floor would be a wei
-  // high at some fee sizes.
+  // ⚠️ THE CREATOR LEG IS THE GROSS 70, ONE FLOOR, AND THIS MARKET IS ALL-DEV.
+  // _routeFee floors the leg from the fee once (`fee × 70 / 130`), then cuts
+  // team and holders as shares OF THAT LEG and gives the dev the remainder. On
+  // a 0 / 70 / 0 split both shares are zero, so the creator is credited the
+  // whole leg. This read `(fee * 60n) / 130n + (fee * 10n) / 130n` — the
+  // §1.6 spelling, two floors for a 60 constant plus a 10 bps slice constant
+  // — and before that `(fee * 60n) / 130n` alone, the retired fold that sent
+  // the unnamed slice to the treasury REMAINDER and made the protocol leg
+  // 50/130. The pivot retired the slice constant; the leg is one number.
   const afterTax = BUY - (BUY * 9900n) / 10000n;
   const fee = (afterTax * 130n) / 10000n;
-  const expectedCreator = (fee * 60n) / 130n + (fee * 10n) / 130n;
+  const expectedCreator = (fee * 70n) / 130n;
   const expectedLp = (fee * 20n) / 130n;
   const expectedTreasuryFromFee = fee - expectedCreator - expectedLp;
   const snipeTax = BUY - afterTax;
 
   check(
     creatorOwed === expectedCreator,
-    `creator credited exactly the gross 70/130 of the fee — its 60 plus the unnamed 10 (${creatorOwed} wei)`,
+    `creator credited exactly the gross 70/130 of the fee — the whole leg on an all-dev split (${creatorOwed} wei)`,
     `expected ${expectedCreator}`
   );
   // ⚠️ THE LP-RESERVE RULE, ASSERTED BY EXECUTION.
@@ -356,16 +387,15 @@ async function main() {
     `the LP leg is HELD on chain at exactly 20/130 of the fee (${onChainLp} wei)`,
     `expected ${expectedLp}`
   );
-  // ⚠️ 40/130, NOT 50/130. The message said "its own 40 plus the 10 the folded
-  // referral hands it", which described the fold §1.6 retired: an unnamed slice
-  // used to land in this remainder. It never does now — the slice folds into the
-  // creator leg instead — so Sigma's portion is its own 40 whether a partner was
-  // named or not. That identity is the whole point of the §1.6 model, and this
-  // is the on-chain check that holds it: the remainder cannot quietly grow by a
-  // leg that belongs to someone else.
+  // ⚠️ 40/130, NOT 50/130. The message once said "its own 40 plus the 10 the
+  // folded referral hands it", which described a retired fold: an unnamed
+  // slice used to land in this remainder. Nothing does now — the split divides
+  // the CREATOR leg and the treasury is `fee - creatorLeg - lpCut` whatever the
+  // split says. This is the on-chain check that holds it: the remainder cannot
+  // quietly grow by a share that belongs to someone else.
   check(
     onChainProtocol === expectedTreasuryFromFee,
-    `the protocol leg is HELD on chain at exactly 40/130 — Sigma's own 40, which the referral never touches (${onChainProtocol} wei)`,
+    `the protocol leg is HELD on chain at exactly 40/130 — Sigma's own 40, which the split never touches (${onChainProtocol} wei)`,
     `expected ${expectedTreasuryFromFee}`
   );
   // An INDEPENDENT 40, not derived from the three constants above, so a drift
@@ -631,24 +661,26 @@ async function main() {
   // would have passed.
   const pc = (n) => Number(evmPool.match(new RegExp(`uint16 public constant ${n} = (\\d+)`))?.[1]);
   // 1.30%, matching the curve's TRADE_FEE_BPS rather than sitting 5 bps under
-  // it. The settled split this venue declares, which the four-term sum below
-  // pins: creator 60 bps, LP 20 bps, referral 10 bps, house 40 bps — 130 bps in
-  // total. The referral leg is carved out of the CREATOR's leg and never out of
-  // Sigma's: HOUSE_FEE_BPS is 40 on both sides of graduation and has never
-  // moved to fund it, while CREATOR_FEE_BPS went from 70 to 60 to do exactly
-  // that. So the total is identical before and after graduation, a trader pays
-  // the same rate either side — and this pin is what stops the pool's total
-  // drifting back apart from the curve's.
+  // it. The settled split this venue declares, which the three-term sum below
+  // pins: creator 70 bps, LP 20 bps, house 40 bps — 130 bps in total. The
+  // creator's 70 is the GROSS leg the launch's split divides (team / dev /
+  // holders, locked at creation); nothing is carved out of Sigma's leg:
+  // HOUSE_FEE_BPS is 40 on both sides of graduation. So the total is identical
+  // before and after graduation, a trader pays the same rate either side — and
+  // this pin is what stops the pool's total drifting back apart from the curve's.
   check(pc("SWAP_FEE_BPS") === 130, `Robinhood pool charges 1.30% (${pc("SWAP_FEE_BPS")} bps)`);
-  // FOUR legs, not three. The fourth is the 10 bps referral leg, and it was
-  // carved OUT of the CREATOR's leg: that leg went from 70 to 60 while Sigma's
-  // leg stayed at 40 bps, so the total never moved — which means a three-term
-  // sum here would now come up exactly 10 bps short and read as a broken
-  // schedule rather than a new leg.
+  // THREE legs: 70 + 20 + 40. It was four while the partner's 10 bps was its
+  // own REFERRAL_FEE_BPS constant beside a 60; the fee-split pivot made the
+  // partner's share a per-launch ratio of the 70, so there is no fourth term —
+  // and a REFERRAL_FEE_BPS reappearing here is the retired model returning.
   check(
-    pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("REFERRAL_FEE_BPS") + pc("HOUSE_FEE_BPS") ===
-      pc("SWAP_FEE_BPS"),
+    pc("CREATOR_FEE_BPS") + pc("LP_FEE_BPS") + pc("HOUSE_FEE_BPS") === pc("SWAP_FEE_BPS"),
     "and its legs sum to that total"
+  );
+  check(pc("CREATOR_FEE_BPS") === 70, `the creator leg is the gross 70 (${pc("CREATOR_FEE_BPS")} bps)`);
+  check(
+    !/REFERRAL_FEE_BPS/.test(evmPool),
+    "and the retired REFERRAL_FEE_BPS does not appear in the pool at all"
   );
   // ⚠️ AND THE CHARGE ITSELF, PINNED. The sum above pins the declared legs to
   // the declared total, and a second schedule declared BESIDE them leaves both
@@ -664,19 +696,25 @@ async function main() {
   );
   // ⚠️ AND THE SPLIT. The charge is pinned above; how it is ROUTED was not, and
   // the closure report named the leg-sum as the backstop for a second schedule.
-  // It cannot be one: it reads five constant names and is arithmetically blind
+  // It cannot be one: it reads four constant names and is arithmetically blind
   // to `_routeFee` returning a different LP cut behind a depth test. The legs are
   // pinned statement by statement. Exact on purpose: a reformat fails loudly
   // here, which is cheaper than a second schedule passing.
   //
-  // There ARE two branches in the body now — the referral FOLD, and the credit
-  // that skips a zero leg — and neither reads a rate. That distinction is the
-  // whole point of pinning the body line by line rather than counting branches:
-  // a branch that SELECTED a bps constant would change these exact statements
-  // and fail here, while the fold, which only moves a cut already computed
-  // from REFERRAL_FEE_BPS, is spelled out and accounted for.
+  // THE BODY UNDER THE PIVOT (docs/fee-split-pivot-2026-10-11.md §6.6): the
+  // leg floored from the fee ONCE, lp floored, house the remainder of the FEE;
+  // then team and holders floored as shares OF THE LEG from the split the swap
+  // resolved, dev the remainder of the LEG; four credits — the team wallet, the
+  // Gold token, the dev recipient, house — and one accumulator site. There are
+  // two branches, the `> 0` credit guards, and neither reads a rate: a branch
+  // that SELECTED a bps constant would change these exact statements and fail
+  // here. The rates are the three constants and the two shares the caller
+  // passed in, and the shares come from `_launchSplit` — the curve's record —
+  // never from a swapper's word.
   const routeBody = (
-    evmPool.match(/function _routeFee\(uint256 fee, address referrer\) private returns \(uint256 lpCut\) \{([\s\S]*?)\n    \}/)?.[1] ?? ""
+    evmPool.match(
+      /function _routeFee\(uint256 fee, address teamWallet, uint16 teamBps, uint16 holdersBps\)\s*private\s*returns \(uint256 lpCut\)\s*\{([\s\S]*?)\n    \}/
+    )?.[1] ?? ""
   )
     .split("\n")
     .map((l) => l.trim())
@@ -685,42 +723,23 @@ async function main() {
     JSON.stringify(routeBody) ===
       JSON.stringify([
         "if (fee == 0) return 0;",
-        "uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;",
+        "uint256 creatorLeg = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;",
         "lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;",
-        "uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;",
-        // ⚠️ ONE ARM AGAIN, AND THAT MERGE IS THE FIX — NOT A LOOSENING.
-        // This pinned a two-arm shape that sent the two unpayable cases to
-        // DIFFERENT parties: `if (referrer == msg.sender)` folded the slice
-        // back into the creator cut, while `else if (referrer == address(0))`
-        // merely zeroed it and let the house remainder below absorb it. The
-        // referral is carved out of the CREATOR's 70, so that second arm made
-        // Sigma's realised leg 50 bps on the unreferred path — every trade on
-        // every pool whose creator has not named a team wallet — and left the
-        // creator 10 short of the 70 the model promises.
-        //
-        // Both cases now fold to the creator, in one arm, and the pin is
-        // STRICTER for it: the two statements below are the only thing that
-        // may happen to `referralCut`, so the fold's destination is pinned as
-        // exactly as its rate. A `referralCut = 0;` with nothing added to
-        // `creatorCut` — the old leak, in either arm's spelling — no longer
-        // matches this array and fails here. The pin stays exact on purpose:
-        // loosening the comparison to tolerate either shape would retire the
-        // guarantee this check exists for, that no OTHER rate and no other
-        // DESTINATION can appear in _routeFee, which a leg-sum check alone has
-        // already been shown not to catch.
-        "if (referrer == msg.sender || referrer == address(0)) {",
-        "creatorCut += referralCut;",
-        "referralCut = 0;",
+        "uint256 houseCut = fee - creatorLeg - lpCut;",
+        "uint256 teamCut = (creatorLeg * teamBps) / CREATOR_FEE_BPS;",
+        "uint256 holdersCut = (creatorLeg * holdersBps) / CREATOR_FEE_BPS;",
+        "uint256 devCut = creatorLeg - teamCut - holdersCut;",
+        "if (teamCut > 0) {",
+        "claimable[teamWallet] += teamCut;",
         "}",
-        "uint256 houseCut = fee - creatorCut - lpCut - referralCut;",
-        "claimable[creatorLegRecipient] += creatorCut;",
+        "if (holdersCut > 0) {",
+        "claimable[goldToken] += holdersCut;",
+        "}",
+        "claimable[creatorLegRecipient] += devCut;",
         "claimable[treasury] += houseCut;",
-        "if (referralCut > 0) {",
-        "claimable[referrer] += referralCut;",
-        "}",
-        "totalClaimable += creatorCut + houseCut + referralCut;",
+        "totalClaimable += creatorLeg + houseCut;",
       ]),
-    "and _routeFee splits the fee into exactly the four declared legs, house taking the remainder — no other rate",
+    "and _routeFee divides the fee into the three declared legs, house the remainder, and the leg by the split, dev the remainder — no other rate",
     JSON.stringify(routeBody)
   );
   // ⚠️ ANY VISIBILITY, OR NONE, AND ANY WIDTH. Both declaration nets below
@@ -760,16 +779,13 @@ async function main() {
   // every leg is measured against — and reported five schedules where there is
   // one. A net widened without being told what it is looking FOR fails on
   // correct code, which is how a gate teaches the next author to delete it.
-  // FIVE since the referral leg landed: SWAP, CREATOR, LP, REFERRAL, HOUSE. It
-  // is a fourth LEG of the one schedule, not a second schedule — the sum check
-  // above is what tells those two apart, and it still pins them to 130.
-  // STILL FIVE AFTER CASHBACK (2026-10-11). Cashback adds NO rate: it is a
-  // binary fork at creation that redirects the resolved creator leg to the
-  // trader, so a sixth rate-named declaration here would be exactly the second
-  // schedule this check exists to refuse. The pins under "CASHBACK" below hold
-  // the redirect to a move of that one leg, after the splitter.
+  // FOUR since the fee-split pivot: SWAP, CREATOR, LP, HOUSE. It was five with
+  // REFERRAL_FEE_BPS; the partner's share is a per-launch ratio of the leg now,
+  // read from the curve and never declared here — so a fifth rate-named
+  // declaration is either the retired slice returning or the second schedule
+  // this check exists to refuse. The split's own shares are not constants.
   check(
-    feeDecls.length === 5,
+    feeDecls.length === 4,
     `there is exactly ONE fee schedule in the pool — ${feeDecls.length} rate-named declaration(s) of any type or mutability`,
     `found: ${JSON.stringify(feeDecls)}`
   );
@@ -797,7 +813,7 @@ async function main() {
   //   • no bps identifier may be read behind ANY conditional.
   const bpsDecls = scopeDecls.filter((d) => /BPS|Bps|bps/.test(d.name)).map((d) => d.text);
   check(
-    bpsDecls.length === 6,
+    bpsDecls.length === 5,
     `every bps-valued constant is accounted for — ${bpsDecls.length} declaration(s)`,
     `found: ${JSON.stringify(bpsDecls)}`
   );
@@ -810,48 +826,154 @@ async function main() {
     "nor assigned inside a conditional — the schedule cannot fork on anything"
   );
 
-  // ── CASHBACK: THE CREATOR LEG, REDIRECTED AFTER THE PINNED SPLITTER ──────
-  // The founder's design (2026-10-11): Cashback is a binary fork locked at
-  // creation — the creator either keeps their leg or redirects it to traders.
-  // On a Cashback pool the CREATOR leg (the 70, or the 60 beside a named
-  // partner's 10) goes to the trader who paid it; Sigma's 40, the LP's 20 and
-  // the 130 total are a plain pool's. So the pins are: no rate constant exists
-  // for it (above); _routeFee never sees it; seed() stages the leg under the
-  // pool's own address (the one `creatorLegRecipient =` write, counted by
-  // verify-bigred C4, is untouched because the PARAMETER is rewritten); the
-  // move runs after the splitter in BOTH swaps, moves exactly the staged
-  // figure with no division, and never touches totalClaimable; and the
-  // treasury can never be pointed at the staging slot.
+  // ── THE SPLIT: WHERE THE POOL GETS ITS SHARES, AND HOW THE HOUR LEAVES THEM ──
+  // The founder's pivot (2026-10-11): the creator leg is divided three ways at
+  // creation and the pool reads that record from the curve. So the pins are:
+  // the shares come from ONE staticcall of `splits(address)` on the launchpad;
+  // the decode cannot revert and fails closed into the dev share; seed() writes
+  // the dev recipient AS HANDED (no parameter rewrite — the holders have their
+  // own field); the hour reverses ONLY the holders credit; and the waived
+  // figure is the splitter's own holders cut, by the same two floors.
   check(
-    !/CASHBACK|cashback/.test(routeBody),
-    "the pinned splitter never sees Cashback — the creator leg is redirected AFTER _routeFee, between two keys of one total"
+    !/isGoldHour|goldToken\.staticcall|_launchSplit\(\)/.test(routeBody.join("\n")),
+    "the pinned splitter never resolves the split or the hour itself — both are handed to it"
+  );
+  const launchSplitBody =
+    evmPool.match(/function _launchSplit\(\)[\s\S]*?\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  check(
+    /launchpad\.staticcall\(abi\.encodeWithSignature\("splits\(address\)", token\)\)/.test(launchSplitBody),
+    "the split is read from the LAUNCHPAD by staticcall of splits(address) — the curve's record, never a swapper's word"
   );
   check(
-    (evmPool.match(/if \(cashback\) creatorLegRecipient_ = address\(this\);/g) ?? []).length === 1 &&
-      !/creatorLegRecipient\s*=\s*address\(this\)/.test(evmPool),
-    "and seed() stages the leg under the pool itself by rewriting the PARAMETER — the one recipient write is unchanged"
-  );
-  const rebateBody =
-    evmPool.match(/function _rebateCashbackLeg\(\) private returns \(uint256 r\) \{([\s\S]*?)\n    \}/)?.[1] ?? "";
-  check(
-    rebateBody.length > 0 &&
-      /if \(!cashback\) return 0;/.test(rebateBody) &&
-      /r = claimable\[address\(this\)\];/.test(rebateBody) &&
-      /claimable\[address\(this\)\] = 0;/.test(rebateBody) &&
-      /claimable\[msg\.sender\] \+= r;/.test(rebateBody) &&
-      !/totalClaimable/.test(rebateBody) &&
-      !/[*\/]/.test(rebateBody.replace(/\/\/.*$/gm, "")),
-    "and the move is exactly the staged figure — no division, no multiplication, totalClaimable untouched"
+    /if \(!ok \|\| ret\.length < 160\) return \(address\(0\), 0, 0\);/.test(launchSplitBody) &&
+      /abi\.decode\(ret, \(uint256, uint256, uint256, uint256, uint256\)\)/.test(launchSplitBody),
+    "and fails CLOSED to all-dev on a launchpad that does not answer, decoding plain words so no returndata can revert a swap"
   );
   check(
-    (evmPool.match(/uint256 waived = _takeBackGoldLeg\(fee, paidReferrer\);\s*_rebateCashbackLeg\(\);/g) ?? []).length === 2,
-    "and both swaps run it right after the Gold take-back, so the two kinds' hooks are adjacent and one is always a no-op"
+    /if \(teamWallet == address\(0\)\) teamBps = 0;/.test(launchSplitBody) &&
+      /if \(goldToken == address\(0\)\) holdersBps = 0;/.test(launchSplitBody),
+    "and folds a share with no payee — a team share without a wallet, a holders share with no Gold token — into the dev share rather than credit address(0)"
   );
   check(
-    /if \(treasury_ == address\(this\)\) revert ZeroAmount\(\);/.test(evmPool),
-    "and setTreasury refuses the staging slot — Sigma's leg can never be routed through it to traders"
+    (evmPool.match(/creatorLegRecipient_\s*=(?!=)/g) ?? []).length === 0 &&
+      (evmPool.match(/creatorLegRecipient\s*=(?!=)/g) ?? []).length === 1,
+    "seed() writes the dev recipient AS HANDED — one write, no rewrite of the parameter to the Gold token or anything else"
+  );
+  const takeBackBody =
+    evmPool.match(/function _takeBackGoldLeg\(uint256 fee, uint16 holdersBps\)[\s\S]*?\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  check(
+    takeBackBody.length > 0 &&
+      /waived = _goldWaived\(fee, holdersBps\);/.test(takeBackBody) &&
+      /claimable\[goldToken\] -= waived;/.test(takeBackBody) &&
+      /totalClaimable -= waived;/.test(takeBackBody) &&
+      !/teamWallet|creatorLegRecipient|treasury/.test(takeBackBody),
+    "the hour reverses ONLY the holders credit — the team wallet, the dev recipient and house are never debited"
+  );
+  const goldWaivedBody =
+    evmPool.match(/function _goldWaived\(uint256 fee, uint16 holdersBps\)[\s\S]*?\{([\s\S]*?)\n    \}/)?.[1] ?? "";
+  check(
+    /return \(\(\(fee \* CREATOR_FEE_BPS\) \/ SWAP_FEE_BPS\) \* holdersBps\) \/ CREATOR_FEE_BPS;/.test(goldWaivedBody),
+    "and the waived figure is the splitter's own holders cut — leg floored from the fee, then the share floored from the leg"
+  );
+  check(
+    (evmPool.match(/uint256 waived = _takeBackGoldLeg\(fee, holdersBps\);/g) ?? []).length === 2 &&
+      (evmPool.match(/uint256 lpCut = _routeFee\(fee, teamWallet, teamBps, holdersBps\);/g) ?? []).length === 2 &&
+      (evmPool.match(/= _launchSplit\(\);/g) ?? []).length === 5,
+    "both swaps resolve the split ONCE and hand the same shares to the splitter and the reversal; both quote views and launchTeamWallet() read it too"
+  );
+  check(
+    !/cashback|Cashback|_rebateCashbackLeg|KindConflict/.test(stripComments(evmPool)),
+    "and Cashback is gone from the pool — no staging slot, no rebate, no kind conflict"
   );
 
+  // ── A 10 / 20 / 40 SPLIT, BY EXECUTION ──
+  // Everything above is SOURCE. This creates a market whose leg is divided three
+  // ways — team 10, dev 20, holders 40 of 70 — on the compiled curve, buys
+  // against it past the snipe window, and reads the three shares back from the
+  // ledger. A holders share needs the Gold factory, so one is deployed and
+  // bound here; the team wallet is a fresh address nobody else in this run uses.
+  {
+    console.log("\n── A 10 / 20 / 40 split, BY EXECUTION ──");
+    const TEAM = Address.fromString("0x5000000000000000000000000000000000000005");
+    const goldDeploy = await vm.evm.runCall({
+      caller: DEPLOYER,
+      to: undefined,
+      data: hexToBytes(artifact("SigmaGoldFactory").bytecode),
+      gasLimit: 30_000_000n,
+      value: 0n,
+    });
+    check(!goldDeploy.execResult.exceptionError, "a Gold factory deploys");
+    const goldFactory = goldDeploy.createdAddress.toString();
+    const bound = await call(DEPLOYER, curve, SEL.setGoldFactory + encAddr(goldFactory), 0n, 100);
+    check(!bound.execResult.exceptionError, "and the authority binds it to the curve (setGoldFactory)", revertName(bound));
+
+    const FAR_HOUR = (Math.floor(100 / 3600) + 12) % 24; // an hour the t=100 buy is NOT in
+    const split = await call(
+      DEPLOYER,
+      curve,
+      encodeCreateLaunchSplit("Split", "SPLT", {
+        hourUtc: FAR_HOUR,
+        teamWallet: TEAM.toString(),
+        teamBps: 10,
+        devBps: 20,
+        holdersBps: 40,
+      }),
+      0n,
+      100
+    );
+    check(!split.execResult.exceptionError, "a 10 / 20 / 40 launch is created", revertName(split));
+    const splitToken = "0x" + bytesToHex(split.execResult.returnValue).slice(-40);
+
+    // The record, read back through the getter the client and the pool use.
+    const rec = await call(DEPLOYER, curve, SEL.splits + encAddr(splitToken), 0n, 100);
+    const recWords = bytesToHex(rec.execResult.returnValue).slice(2).match(/.{64}/g) ?? [];
+    check(
+      recWords.length === 5 &&
+        "0x" + recWords[0].slice(-40) === TEAM.toString().toLowerCase() &&
+        BigInt("0x" + recWords[1]) === 10n &&
+        BigInt("0x" + recWords[2]) === 20n &&
+        BigInt("0x" + recWords[3]) === 40n &&
+        BigInt("0x" + recWords[4]) === BigInt(FAR_HOUR),
+      "splits(token) returns the record as written — five words: wallet, team, dev, holders, hour",
+      JSON.stringify(recWords)
+    );
+
+    // t = 200: a hundred seconds after THIS market's open, so the snipe tax is
+    // 0 — created and traded in the same second, the 99% opening tax would eat
+    // every figure below by a factor of a hundred.
+    const creatorBefore = await readClaimable(DEPLOYER.toString());
+    const b = await call(BUYER, curve, SEL.buy + encAddr(splitToken) + encUint(0) + NO_REFERRER, BUY, 200);
+    check(!b.execResult.exceptionError, "a 1 ETH buy past the snipe window succeeds", revertName(b));
+    const splitFee = (BUY * 130n) / 10000n; // no tax at t=200
+    const leg = (splitFee * 70n) / 130n;
+    const expTeam = (leg * 10n) / 70n;
+    const expHolders = (leg * 40n) / 70n;
+    const expDev = leg - expTeam - expHolders;
+    const teamOwed = await readClaimable(TEAM.toString());
+    const holdersOwed = await readClaimable(splitToken);
+    const devOwed = (await readClaimable(DEPLOYER.toString())) - creatorBefore;
+    check(teamOwed === expTeam, `the team wallet is credited 10 of the 70 — leg × 10 / 70 (${teamOwed} wei)`, `expected ${expTeam}`);
+    check(holdersOwed === expHolders, `the Gold token is credited 40 of the 70 — leg × 40 / 70 (${holdersOwed} wei)`, `expected ${expHolders}`);
+    check(devOwed === expDev, `the creator is credited the dev remainder, 20 of the 70 (${devOwed} wei)`, `expected ${expDev}`);
+    check(teamOwed + holdersOwed + devOwed === leg, "and the three shares reconstitute the leg to the wei");
+    const readMarketFieldOf = async (tk, idx) => {
+      const r = await call(DEPLOYER, curve, SEL.markets + encAddr(tk), 0n, 200);
+      const hex = bytesToHex(r.execResult.returnValue).slice(2);
+      return BigInt("0x" + hex.slice(idx * 64, (idx + 1) * 64));
+    };
+    const splitLp = await readMarketFieldOf(splitToken, 7);
+    const splitProtocol = await readMarketFieldOf(splitToken, 8);
+    check(splitLp === (splitFee * 20n) / 130n, `the LP leg is HELD at 20/130, untouched by the split (${splitLp} wei)`);
+    check(
+      splitProtocol === splitFee - leg - splitLp,
+      `and the protocol leg is HELD at exactly fee − leg − lp — Sigma's own 40, whatever the split (${splitProtocol} wei)`,
+      `expected ${splitFee - leg - splitLp}`
+    );
+    check(
+      teamOwed > 0n && holdersOwed > 0n && devOwed > 0n,
+      "all three shares are non-zero, so the equalities above are not vacuous"
+    );
+  }
   // ── A CLAMPED BUY MUST NOT BE TAXED ON WHAT IT GETS BACK ──
   // The snipe tax was cut from the full msg.value while the clamp re-cut `fee`
   // from the amount actually charged, and the refund returned only the
@@ -1061,10 +1183,10 @@ async function main() {
     failures === 0
       ? `\nAttested against bytecode compiled by THIS run (solc ${SOLC_VERSION}),\n` +
           "verified byte-for-byte against the sources on disk.\n" +
-          "  • Robinhood 60/20/10/40 flat — and with no team wallet passed, as\n" +
-          "    everywhere in this run, the 10 bps folds back into the leg it\n" +
-          "    was carved from, the CREATOR's, so it is measured as 70/20/40.\n" +
-          "    Treasury is its own 40 in every referrer state and never the\n" +
+          "  • Robinhood 70/20/40 flat — the 70 divided team / dev / holders by\n" +
+          "    each launch's own split: an all-dev market measured as the whole\n" +
+          "    leg to the creator, and a 10/20/40 market measured share by\n" +
+          "    share. Treasury is its own 40 under every split and never the\n" +
           "    50 this banner used to report. Graduation at 4.2 ETH (Pons) —\n" +
           "    BY EXECUTION in @ethereumjs/vm. The curve was driven to\n" +
           "    graduation and the resulting balances read back from it.\n" +

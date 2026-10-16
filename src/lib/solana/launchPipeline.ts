@@ -30,10 +30,19 @@ import { Keypair } from "@solana/web3.js";
 import type { UseSigmaApi } from "./useSigma";
 import { TxError } from "./useSigma";
 import { buildWhitelistRoot, toHex } from "@/lib/launchpad/merkleWhitelist";
-import { isMarketingProgramConfigured, isPaperhandsProgramConfigured } from "@/lib/marketing/pda";
 import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
 import { bigRedTargetLamportsForMcap } from "@/lib/launchpad/bigRed";
 import { BIG_RED_BUYBACK_BPS_MAX, BIG_RED_BUYBACK_BPS_MIN } from "./programs";
+// The split's ONE input rule (docs/fee-split-pivot-2026-10-11.md §6.7) — the
+// form, this pipeline, the builder and both write routes all call it, so a
+// refusal here is the refusal the chain would make, before a mint is consumed.
+import {
+  NO_GOLD_HOUR,
+  isPairMarket,
+  validateLaunchSplit,
+  type LaunchSplitInput,
+  type MarketingInput,
+} from "./launchSplit";
 
 // Re-exported for the create form, which deliberately does not import
 // @solana/web3.js (programs.ts does) and must render the same bounds the
@@ -48,12 +57,9 @@ export type LaunchPipelineStep =
   | "writing-metadata"
   | "signing-tx"
   /** Big Red only: the configure_big_red SECOND transaction, after the launch
-   *  confirmed and before the metadata write (spec §1.3). */
+   *  confirmed and before the metadata write (spec §1.3). The team wallet
+   *  needs no second transaction any more — it rides in the create (pivot). */
   | "configuring-big-red"
-  /** Referral partner only: the set_launch_referral transaction, in the same
-   *  post-launch slot as configure_big_red (spec §1.6). Both can apply to one
-   *  launch — they are different destinations for different parts of the fee. */
-  | "setting-referral"
   | "complete";
 
 export interface LaunchPipelineInput {
@@ -87,32 +93,36 @@ export interface LaunchPipelineInput {
    *  The on-chain create itself is unchanged until the program gains a
    *  Degen-aware path. */
   degenMode: boolean;
-  /** Creator feature toggles from the Create New Coin cue cards.
-   *  Persisted on the metadata row. `cashback` / `gold` / `bigRedButton` are
-   *  the D1 destination radio — exactly one is true — and each changes the
-   *  on-chain create: `cashback` → `create_launch_cashback` (2026-10-11);
-   *  `gold` → `create_launch_gold`; `bigRedButton` → a `configure_big_red`
-   *  second transaction after the launch confirms. */
+  /** Creator feature toggles from the Create New Coin cue cards, persisted
+   *  on the metadata row. The old destination radio (the retired kind / gold /
+   *  bigRedButton) is gone with the fee-split pivot: every launch divides its
+   *  creator leg through `split` below, and Big Red is `bigRed`'s presence. */
   features: LaunchFeatureFlags;
-  /** Gold's fee-free hour, UTC 0–23. Required when `features.gold`; sent on
-   *  chain in create_launch_gold and persisted as `goldHourUtc`. */
-  goldHourUtc?: number;
-  /** Big Red config — present only when features.bigRedButton is true.
+  /** THE SPLIT (pivot §6.2): whole bps summing to 50 — team / dev / holders.
+   *  Sent on chain in create_launch_split, locked, and persisted as
+   *  teamBps / devBps / holdersBps. */
+  split: LaunchSplitInput;
+  /** The team wallet (the referral system became this, F5), already passed
+   *  by the form's live check. REQUIRED when split.teamBps > 0; null
+   *  otherwise. Sent in the create (no second transaction) and persisted as
+   *  `referralWallet`, which the route RE-CHECKS (D9) before persisting. */
+  teamWallet: string | null;
+  /** The Golden Hour, UTC 0–23, in which the HOLDERS share is waived (O4).
+   *  Consulted only when split.holdersBps > 0; NO_GOLD_HOUR is sent otherwise. */
+  hourUtc: number;
+  /** The marketing bolt-on (marketing-pivot P1–P4), or null for none: whole
+   *  percents as bps (100..2000) and the creator's window (24 h..21 d). Rides
+   *  the SAME create as two optional accounts — the composite hook. */
+  marketing: MarketingInput | null;
+  /** Big Red config — present when the creator ARMED Big Red at creation.
    *  Sent to configure_big_red right after the launch and persisted so the
-   *  dashboard and the keeper can read it back. */
+   *  dashboard and the keeper can read it back. Needs split.devBps > 0 (O3). */
   bigRed?: BigRedConfig;
   /** The Pairing step's selection — a `quoteAssets.ts` registry key,
    *  persisted so the stock badge has data (spec §5, D6). The create
    *  instruction takes no quote mint today, so this is a record of the
    *  choice, not an on-chain argument. */
   quoteAssetKey?: string;
-  /** The launch referral partner's wallet (spec §1.6), already passed by the
-   *  form's live check. Two things happen with it, in this order: a
-   *  `set_launch_referral` transaction right after the launch confirms, and
-   *  the metadata write, which RE-RUNS the badge check server-side before
-   *  persisting it. Undefined = no partner, and the creator keeps their whole
-   *  0.50% leg. */
-  referralWallet?: string;
   /** Whitelist-Only Bonding Curve config — present only when
    *  features.whitelistBondingCurve is true (Presale/PUMP_MAX only).
    *  Persisted so the buy gate + auto-graduate cron can read it. */
@@ -130,14 +140,6 @@ export interface LaunchPipelineInput {
    *  and Sigma surfaces refuse buys until it passes (app-layer policy —
    *  the program has no time logic). 0/undefined = opens immediately. */
   launchTimerHours?: number;
-  /** Marketing allocation, in bps of the curve supply (1–2000; 0/undefined =
-   *  none). Solana only (spec §3). When set, the on-chain create is
-   *  `create_launch_marketing` on a hooked Token-2022 mint instead of
-   *  `create_launch`: the launchpad mints TOTAL_SUPPLY × bps / 10_000 into
-   *  the marketing vault at creation, so nothing is funded later. The same
-   *  value goes to /api/launchpad/metadata, which registers the
-   *  MarketingCampaign row the leaderboard and the poll read. */
-  marketingAllocationBps?: number;
 }
 
 export interface AgentPersonaConfig {
@@ -151,18 +153,7 @@ export interface AgentPersonaConfig {
 
 export interface LaunchFeatureFlags {
   tokenizedAgent: boolean;
-  /** The Cashback kind (spec §1.1): the creator's leg paid back to the
-   *  trader who paid it, locked at creation. Live on Robinhood and, since
-   *  2026-10-11, on the Solana curve: the on-chain create is
-   *  `create_launch_cashback`, which inits the ["cashback", mint] config whose
-   *  existence IS the kind. This flag must mirror the instruction sent — the
-   *  metadata row records what the chain did, not a wish. */
-  cashback: boolean;
-  /** Creator leg reflected to enrolled holders, one fee-free hour a day
-   *  (spec §1.2). Solana: a Token-2022 mint with the sigma-gold hook. */
-  gold: boolean;
   pairUsdc: boolean;
-  bigRedButton: boolean;
   /** Presale-only: gate bonding-curve buys to a creator-set @handle
    *  allowlist. */
   whitelistBondingCurve: boolean;
@@ -218,13 +209,10 @@ export interface LaunchPipelineResult {
    *  thrown. On failure the vault is not yet armed and nothing accrues to it
    *  until the creator configures it from the dashboard; the form says so. */
   bigRed?: { signature: string } | { error: string; code: string };
-  /** Referral partner only: the set_launch_referral transaction's outcome,
-   *  same contract again. On failure the launch is live with NO partner and
-   *  the creator keeps the whole leg — nothing is lost or misrouted, and the
-   *  instruction has no lifecycle gate (deliberately) so it can be re-sent.
-   *  The form must say that rather than report a failed launch. */
-  referral?: { signature: string } | { error: string; code: string };
 }
+
+// `isPairMarket` lives in ./launchSplit (isomorphic) — re-exported for the form.
+export { isPairMarket };
 
 /** Media kind a launch asset can be, as detected server-side by the upload
  *  route from the file's MIME type. Drives the stored *MediaType columns. */
@@ -247,123 +235,40 @@ export async function runFairLaunchPipeline(
     });
   }
 
-  // ── Marketing allocation: refuse BEFORE a grinded mint is consumed ──
-  // A marketing launch names the marketing and paper-hands programs as
-  // accounts and derives PDAs under both, so neither may be the unconfigured
-  // sentinel. Checked here, ahead of step 1, because claiming a mint from the
-  // pool is not free to undo and the wallet prompt would otherwise be the
-  // first place the founder learns the feature is switched off here.
-  const marketingBps = input.marketingAllocationBps ?? 0;
-  if (marketingBps > 0) {
-    if (!isMarketingProgramConfigured()) {
-      throw new PipelineError({
-        step: "claiming-mint",
-        code: "MARKETING_NOT_DEPLOYED",
-        message:
-          "Marketing allocations are not available on this cluster yet: the " +
-          "sigma-marketing program is not configured (NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID). " +
-          "Turn the Marketing Allocation card off to launch without one.",
-      });
-    }
-    if (!isPaperhandsProgramConfigured()) {
-      throw new PipelineError({
-        step: "claiming-mint",
-        code: "PAPERHANDS_NOT_DEPLOYED",
-        message:
-          "Marketing allocations are not available on this cluster yet: the " +
-          "sigma-paperhands program is not configured (NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID). " +
-          "Turn the Marketing Allocation card off to launch without one.",
-      });
-    }
+  // ── THE SPLIT, the hour, the pair and the marketing bolt-on: refuse what
+  //    the chain would refuse, BEFORE a grinded mint is consumed ──
+  // One rule (validateLaunchSplit), the same one the form ran live and the
+  // metadata route runs again before persisting: team + dev + holders must
+  // equal 50 (SPLIT_SUM); a team share needs a wallet that is not the
+  // creator's, and a wallet needs a share (SPLIT_TEAM_WALLET_REQUIRED);
+  // holders > 0 needs an hour 0–23 and holders == 0 needs none (SPLIT_HOUR);
+  // a pair market cannot carry a holders share yet (SPLIT_HOLDERS_ON_PAIR,
+  // O6); a fixed-raise presale has nothing to reflect (SPLIT_PRESALE_FIXED);
+  // the marketing allocation is whole percents 1–20 (MARKETING_BPS) over a
+  // window of 24 h–21 d (MARKETING_WINDOW). Checked here, ahead of step 1,
+  // because claiming a mint from the pool is not free to undo and the wallet
+  // prompt would otherwise be the first place the creator learns of it. The
+  // Gold program's "not configured on this cluster" refusal lives in
+  // useSigma.createSplitLaunch, which owns that program id.
+  const split = input.split;
+  const teamWallet = input.teamWallet?.trim() || null;
+  const marketing = input.marketing && input.marketing.bps > 0 ? input.marketing : null;
+  const hourUtc = split.holdersBps > 0 ? input.hourUtc : NO_GOLD_HOUR;
+  const pairMarket = isPairMarket(input.quoteAssetKey);
+  const presaleFixed = input.kind === "PUMP_MAX" && !input.whitelist?.handles?.length;
+  const refusal = validateLaunchSplit({
+    chain: "solana",
+    split,
+    teamWallet,
+    creatorWallet: sigma.walletAddress,
+    hourUtc,
+    pairMarket,
+    presaleFixed,
+    marketing,
+  });
+  if (refusal) {
+    throw new PipelineError({ step: "claiming-mint", code: refusal.code, message: refusal.message });
   }
-
-  // ── Gold: refuse what the chain would refuse, before a mint is consumed ──
-  // A Gold mint carries the sigma-gold transfer hook and a marketing mint the
-  // paper-hands one; a Token-2022 mint has exactly one, so the launchpad
-  // refuses the pair (spec D2a) — and so does the form, which disables each
-  // card while the other is on. Checked here too because the form is not the
-  // only possible caller and the chain's refusal would land after the wallet
-  // prompt. The hour bound is the program's own (`hour_utc <= 23`, BadHour).
-  // The gold program's "not configured on this cluster" refusal lives in
-  // useSigma.createGoldLaunch, which owns that program id, and throws a
-  // TxError before signing — surfaced through the signing-tx catch below.
-  const isGold = input.features.gold;
-  if (isGold) {
-    if (marketingBps > 0) {
-      throw new PipelineError({
-        step: "claiming-mint",
-        code: "GOLD_WITH_MARKETING",
-        message:
-          "Gold and Marketing Allocation can't share a launch on Solana — a mint carries " +
-          "one transfer hook and each needs its own. Turn one of them off.",
-      });
-    }
-    const h = input.goldHourUtc;
-    if (typeof h !== "number" || !Number.isInteger(h) || h < 0 || h > 23) {
-      throw new PipelineError({
-        step: "claiming-mint",
-        code: "GOLD_HOUR_INVALID",
-        message: "Pick the hour of the day (UTC 0–23) when Gold charges no creator fee.",
-      });
-    }
-  }
-
-  // ── Cashback: refuse what the chain would refuse, before a mint is consumed ──
-  // (spec §1.1, 2026-10-11.) `create_launch_cashback` inits a plain legacy SPL
-  // mint and the ["cashback", mint] config beside the market; the kind is a
-  // DESTINATION for the creator leg, so it is one-of with Gold and Big Red
-  // (D1 — the metadata route refuses MULTIPLE_DESTINATIONS too, but after the
-  // coin is on chain, the wrong side of the wallet prompt; and the program
-  // would refuse the Big Red second transaction as CashbackMarket, leaving a
-  // live coin with a destination it did not get). A marketing allocation needs
-  // the hooked `create_launch_marketing` wire, which has no Cashback twin, so
-  // the pair is refused exactly as Gold + Marketing is. And a fixed-raise
-  // presale charges no trade fee, so there is no creator leg to pay back: the
-  // program refuses it (CashbackPresaleFixedUnsupported, 6063), and so does
-  // this module — with a sentence rather than a failed signature. The hook
-  // refuses it again (CASHBACK_FIXED_RAISE) for any caller that is not this
-  // pipeline.
-  const isCashback = input.features.cashback;
-  if (isCashback) {
-    if (isGold || input.features.bigRedButton) {
-      throw new PipelineError({
-        step: "claiming-mint",
-        code: "MULTIPLE_DESTINATIONS",
-        message:
-          "The creator fee goes to exactly one place. Cashback, Gold and Big Red are one-of — " +
-          "pick one destination.",
-      });
-    }
-    if (marketingBps > 0) {
-      throw new PipelineError({
-        step: "claiming-mint",
-        code: "CASHBACK_WITH_MARKETING",
-        message:
-          "Cashback and Marketing Allocation can't share a launch on Solana yet — a marketing " +
-          "launch needs the hooked create, which has no Cashback form. Turn one of them off.",
-      });
-    }
-    if (input.kind === "PUMP_MAX" && !input.whitelist?.handles?.length) {
-      throw new PipelineError({
-        step: "claiming-mint",
-        code: "CASHBACK_FIXED_RAISE",
-        message:
-          "A Cashback launch pays the creator's trade fee back to traders, and a fixed-raise " +
-          "presale charges no trade fee. Use Cashback with a Fair Launch or a whitelist presale.",
-      });
-    }
-  }
-
-  // ── The referral partner, resolved up front (spec §1.6) ──
-  // Trimmed once here so the set transaction and the metadata write send the
-  // same string, and so a field the creator typed and then cleared reads as no
-  // partner rather than as the empty address. Shape and the BADGE rule are the
-  // server's call — the form checked both live against
-  // /api/launchpad/referral/check and the metadata route re-checks before
-  // persisting; `set_launch_referral` refuses a self-referral and the zero
-  // pubkey on chain. This module deliberately re-validates NEITHER: a
-  // duplicate of a product rule here is a second answer to it.
-  const referralWallet = input.referralWallet?.trim() || undefined;
 
   // ── Big Red: the second transaction's arguments, resolved up front ──
   // configure_big_red(enabled, buyback_bps, target_sol) is sent right after
@@ -380,9 +285,21 @@ export async function runFairLaunchPipeline(
   // reserves figure that cap means (`bigRedTargetLamportsForMcap`, which
   // records why the spot rate alone armed a $1M target at ≈ $284M). No rate
   // → no honest conversion → refuse and say so; MANUAL needs none (target 0).
-  const bigRed = input.features.bigRedButton ? input.bigRed : undefined;
+  const bigRed = input.bigRed;
   let bigRedTargetLamports = 0n;
   if (bigRed) {
+    // Big Red redirects the DEV share only (O3): with dev 0 bps the program
+    // refuses configure_big_red (BigRedNothingToRedirect, 6067) — after the
+    // launch landed, the wrong side of the mint. Refused here instead.
+    if (split.devBps === 0) {
+      throw new PipelineError({
+        step: "claiming-mint",
+        code: "BIG_RED_NOTHING_TO_REDIRECT",
+        message:
+          "Big Red redirects your dev share, and this split gives the dev 0 bps — there is nothing to redirect. " +
+          "Give the dev a share, or leave Big Red off.",
+      });
+    }
     // The product's 20–80 (spec §1.3, D5), checked again here because this
     // module is the last stop before configure_big_red and the form is not
     // its only possible caller.
@@ -421,8 +338,8 @@ export async function runFairLaunchPipeline(
         solUsd,
         // The minted supply is the cap's denominator: a marketing launch
         // mints TOTAL_SUPPLY × bps / 10_000 more, so the same cap is fewer
-        // lamports per token. 0 on the plain create_launch path.
-        marketingAllocationBps: input.marketingAllocationBps ?? 0,
+        // lamports per token. 0 without an allocation.
+        marketingAllocationBps: marketing?.bps ?? 0,
       });
       if (converted === null || converted <= 0n) {
         throw new PipelineError({
@@ -537,67 +454,26 @@ export async function runFairLaunchPipeline(
   // LaunchCreateInline passes `launchTimerHours * 3600` to both chains.
   const delaySeconds = Math.round((input.launchTimerHours ?? 0) * 3600);
   try {
-    if (isGold) {
-      // ── THE GOLD PATH (spec §1.2, §3) ──
-      // create_launch_gold on a fresh Token-2022 mint carrying the sigma-gold
-      // transfer hook (authority None), the gold config + vault PDAs created
-      // by CPI with the hour pinned. Same kind / root / timer mapping as the
-      // other two paths; the first buy follows createMarketingLaunch's
-      // contract (a second transaction when requested, reported in
-      // `result.firstBuy`, never thrown). The hour was validated above.
-      result = await sigma.createGoldLaunch(mintKeypair, {
-        kind: input.kind,
-        whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
-        delaySeconds,
-        firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
-        hourUtc: input.goldHourUtc as number,
-      });
-    } else if (marketingBps > 0) {
-      // ── THE MARKETING PATH (spec §7.1) ──
-      // One transaction: create the Token-2022 mint with the paper-hands
-      // hook, initialise it with the market PDA as authority, then
-      // create_launch_marketing, which mints the curve's supply AND the
-      // allocation and revokes the authority. The mint keypair from the
-      // grinded pool signs the createAccount, so the vanity address is kept.
-      // Kind, root and timer map exactly as the plain path below; the first
-      // buy does NOT ride in this transaction (it would not fit the packet)
-      // and comes back in `result.firstBuy` as its own outcome.
-      result = await sigma.createMarketingLaunch(mintKeypair, {
-        kind: input.kind,
-        whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
-        delaySeconds,
-        firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
-        marketingBps,
-      });
-    } else if (isCashback) {
-      // ── THE CASHBACK PATH (spec §1.1, 2026-10-11) ──
-      // create_launch_cashback: the plain create_launch wire — the mint
-      // keypair from the grinded pool signs the `init`, legacy token program
-      // — plus the ["cashback", mint] config whose existence locks the kind.
-      // Kind, root and timer map exactly as the plain path below; the first
-      // buy is ATOMIC like createFairLaunch's (a plain mint fits the packet)
-      // and carries the config, so the creator's own buy is paid back too.
-      // Not gold, not marketing: both were refused up front, and the
-      // metadata write below sends `features.cashback` as the chain did it.
-      result = await sigma.createCashbackLaunch(mintKeypair, {
-        kind: input.kind,
-        whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
-        delaySeconds,
-        firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
-      });
-    } else if (input.kind === "FAIR_LAUNCH") {
-      result = await sigma.createFairLaunch(
-        mintKeypair,
-        input.firstBuySol,
-        delaySeconds
-      );
-    } else {
-      result = await sigma.createPumpMax(
-        mintKeypair,
-        whitelistRoot,
-        delaySeconds
-      );
-    }
+    // ── THE ONE CREATE (pivot §6.2, §6.7) ──
+    // create_launch_split on a fresh Token-2022 mint carrying the composite
+    // sigma-gold transfer hook (authority None): the split and the team
+    // wallet written in the same transaction as the mint (locked — the first
+    // trade already routes by them), the Gold config + vault created by CPI
+    // with the hour pinned, and the marketing allocation minted into its
+    // vault when asked. Kind, root and timer map as the legacy creators did;
+    // the first buy is a second transaction, reported in `result.firstBuy`,
+    // never thrown. Every argument was validated above.
+    result = await sigma.createSplitLaunch(mintKeypair, {
+      kind: input.kind,
+      whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
+      delaySeconds,
+      firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
+      split,
+      teamWallet,
+      hourUtc,
+      marketing,
+      pairMarket,
+    });
   } catch (e) {
     if (e instanceof TxError) {
       throw new PipelineError({
@@ -648,42 +524,9 @@ export async function runFairLaunchPipeline(
     }
   }
 
-  // ── Step 3c: the referral partner — set_launch_referral (spec §1.6) ──
-  // A THIRD transaction, in the same post-launch slot as configure_big_red and
-  // alongside it when both apply: they are not alternatives, they are two
-  // parts of the same creator leg (the partner's 10 bps comes off the top, and
-  // what remains follows the destination — the Big Red vault here).
-  // Creator-signed, after the launch, because `has_one = creator` needs a
-  // Market that exists.
-  //
-  // NOT thrown on failure, by the same rule as `firstBuy` and `bigRed`: the
-  // coin is on chain and the creator's rent has moved, so a throw here would
-  // report a failed launch that succeeded and invite a retry that cannot
-  // re-create an `init`ed mint. The honest consequence of a failure is narrow
-  // and benign — the launch trades with no partner and the creator receives
-  // the whole 0.50% leg — and `set_launch_referral` carries NO lifecycle gate
-  // precisely so it can be re-sent later.
-  //
-  // ⚠️ THE METADATA WRITE BELOW STILL SENDS `referralWallet`. The route
-  // re-runs the badge check and persists it, which is right even when this
-  // transaction failed: the row is what the creator asked for and what a
-  // re-send will make true, and the chain's LaunchReferralSet event is the
-  // other half an indexer can reconcile against (the event exists for exactly
-  // this two-writer window). A row with no wallet would instead lose the
-  // creator's choice entirely.
-  let referralOutcome: LaunchPipelineResult["referral"];
-  if (referralWallet) {
-    onStep?.("setting-referral");
-    try {
-      const set = await sigma.setLaunchReferral(mintPubkey, referralWallet);
-      referralOutcome = { signature: set.signature };
-    } catch (e) {
-      referralOutcome =
-        e instanceof TxError
-          ? { error: e.message, code: e.code }
-          : { error: (e as Error).message, code: "UNKNOWN" };
-    }
-  }
+  // (The team wallet needs no step 3c any more: since the pivot it rides in
+  // create_launch_split itself, locked in the same transaction as the mint.
+  // set_launch_referral stays on chain for legacy markets and is not sent.)
 
   // ── Step 4: metadata write, AFTER the chain confirmed ─────
   // CHAIN-FIRST (founder 2026-08-30). This POST used to run BEFORE the
@@ -716,7 +559,7 @@ export async function runFairLaunchPipeline(
   let metadataFailed: string | null = null;
   // The one 200 body the loop ever consumes (it breaks on the first ok), so
   // this is the route's verdict on the campaign registration, or null.
-  let marketing: MarketingRegistration | null = null;
+  let marketingRegistration: MarketingRegistration | null = null;
   const META_ATTEMPTS = 3;
   const META_BACKOFF_MS = 1200;
   for (let attempt = 0; attempt < META_ATTEMPTS; attempt++) {
@@ -725,7 +568,7 @@ export async function runFairLaunchPipeline(
     }
     try {
       onStep?.("writing-metadata");
-      marketing = await postMetadataOnce();
+      marketingRegistration = await postMetadataOnce();
       metadataFailed = null;
       break;
     } catch (e) {
@@ -777,17 +620,24 @@ export async function runFairLaunchPipeline(
       websiteUrl: input.socials.website,
       degenMode: input.degenMode,
       features: input.features,
-      goldHourUtc: isGold ? input.goldHourUtc : undefined,
+      // The split as SIGNED into create_launch_split; the route re-validates
+      // the sum and the wallet rule and persists teamBps / devBps / holdersBps.
+      split,
+      // The team wallet, re-checked by the route (D9) before it is persisted
+      // as `referralWallet`.
+      teamWallet,
+      // The Golden Hour only when holders have a share — persisted as
+      // `goldHourUtc`, null otherwise (the chain holds NO_GOLD_HOUR).
+      goldHourUtc: split.holdersBps > 0 ? hourUtc : undefined,
       bigRed,
       quoteAssetKey: input.quoteAssetKey,
-      // Sent whether or not the set transaction above landed — see the note
-      // there. The route re-runs the badge check before it persists this.
-      referralWallet,
       whitelist: input.whitelist,
       agent: input.agent,
       communityMinHoldRaw: input.communityMinHoldRaw,
       launchTimerHours: input.launchTimerHours,
-      marketingAllocationBps: input.marketingAllocationBps,
+      // The marketing campaign the route registers beside the row — the
+      // same bps and window create_launch_split minted and stamped.
+      marketing,
       // The open time AS THE CHAIN STAMPED IT. The route prefers this over its
       // own `Date.now() + hours` derivation — see /api/launchpad/metadata.
       tradingStartsAt: result.tradingStartsAt ?? undefined,
@@ -808,10 +658,9 @@ export async function runFairLaunchPipeline(
     imageUrl,
     bannerUrl,
     metadataFailed,
-    marketing,
+    marketing: marketingRegistration,
     ...(result.firstBuy ? { firstBuy: result.firstBuy } : {}),
     ...(bigRedOutcome ? { bigRed: bigRedOutcome } : {}),
-    ...(referralOutcome ? { referral: referralOutcome } : {}),
   };
 }
 
@@ -924,18 +773,19 @@ interface MetadataPayload {
   websiteUrl?: string;
   degenMode: boolean;
   features: LaunchFeatureFlags;
+  split: LaunchSplitInput;
+  /** The team wallet (the referral system became it). The route re-runs the
+   *  badge check and refuses the whole write if it fails, so this is never
+   *  persisted on the form's word alone. */
+  teamWallet: string | null;
   goldHourUtc?: number;
   bigRed?: BigRedConfig;
   quoteAssetKey?: string;
-  /** The referral partner (spec §1.6). The route re-runs the badge check and
-   *  refuses the whole write if it fails, so this is never persisted on the
-   *  form's word alone. */
-  referralWallet?: string;
   whitelist?: WhitelistConfig;
   agent?: AgentPersonaConfig;
   communityMinHoldRaw?: string;
   launchTimerHours?: number;
-  marketingAllocationBps?: number;
+  marketing: MarketingInput | null;
   /** `Market.trading_starts_at`, unix seconds, as the PROGRAM stamped it.
    *  Omitted when the read-back failed, which the route must treat as unknown
    *  rather than re-derive from `launchTimerHours`. */
@@ -966,22 +816,26 @@ interface MetadataWire {
   websiteUrl: string | undefined;
   degenMode: boolean | undefined;
   tokenizedAgent: boolean | undefined;
-  /** The D1 destination, as three flags of which exactly one is true. The
-   *  legacy `goldenHour` column is read-only now and is not sent: a new
-   *  launch's hour lives in `goldHourUtc` under `gold` (spec §5). */
-  cashback: boolean | undefined;
-  gold: boolean | undefined;
+  /** The fee split (pivot §6.7), whole bps summing to 50 — the route validates
+   *  the sum and the wallet rule again and persists all three. */
+  teamBps: number;
+  devBps: number;
+  holdersBps: number;
+  /** The Golden Hour, only when holders have a share; the legacy `goldenHour`
+   *  column is read-only and is not sent. */
   goldHourUtc: number | undefined;
   pairUsdc: boolean | undefined;
+  /** ARMED at creation: configure_big_red was sent as the second transaction. */
   bigRedButton: boolean | undefined;
   bigRedMode: string | undefined;
   bigRedTargetMcapUsd: number | undefined;
-  /** 2000–8000 when Big Red is the destination — the split configure_big_red
-   *  was sent; the dashboard reads the chain, this is the row's copy. */
+  /** 2000–8000 when Big Red was armed — the split configure_big_red was
+   *  sent; the dashboard reads the chain, this is the row's copy. */
   bigRedBuybackBps: number | undefined;
   /** The Pairing step's registry key, so the stock badge has data (D6). */
   quoteAssetKey: string | undefined;
-  /** The referral partner's wallet (§1.6), re-checked by the route. */
+  /** The team wallet (§1.6 / F5), re-checked by the route; persisted as
+   *  `referralWallet`. */
   referralWallet: string | undefined;
   whitelistBondingCurve: boolean | undefined;
   whitelistHandles: string[] | undefined;
@@ -992,7 +846,9 @@ interface MetadataWire {
   agentRevenueSharePct: number | undefined;
   communityMinHoldRaw: string | undefined;
   launchTimerHours: number | undefined;
+  /** The marketing campaign (0 = none) and the creator's window in seconds. */
   marketingAllocationBps: number | undefined;
+  marketingWindowSeconds: number | undefined;
   /** `Market.trading_starts_at`, unix seconds, as the program stamped it. */
   tradingStartsAt: number | undefined;
   createTxSig: string | undefined;
@@ -1019,16 +875,17 @@ async function postMetadata(payload: MetadataPayload): Promise<MarketingRegistra
         websiteUrl: payload.websiteUrl,
         degenMode: payload.degenMode,
         tokenizedAgent: payload.features.tokenizedAgent,
-        cashback: payload.features.cashback,
-        gold: payload.features.gold,
+        teamBps: payload.split.teamBps,
+        devBps: payload.split.devBps,
+        holdersBps: payload.split.holdersBps,
         goldHourUtc: payload.goldHourUtc,
         pairUsdc: payload.features.pairUsdc,
-        bigRedButton: payload.features.bigRedButton,
+        bigRedButton: !!payload.bigRed,
         bigRedMode: payload.bigRed?.mode,
         bigRedTargetMcapUsd: payload.bigRed?.targetMcapUsd ?? undefined,
         bigRedBuybackBps: payload.bigRed?.buybackBps,
         quoteAssetKey: payload.quoteAssetKey,
-        referralWallet: payload.referralWallet,
+        referralWallet: payload.teamWallet ?? undefined,
         whitelistBondingCurve: payload.features.whitelistBondingCurve,
         whitelistHandles: payload.whitelist?.handles,
         customGraduationAt: payload.whitelist?.customGraduationAt ?? undefined,
@@ -1038,7 +895,8 @@ async function postMetadata(payload: MetadataPayload): Promise<MarketingRegistra
         agentRevenueSharePct: payload.agent?.revenueSharePct,
         communityMinHoldRaw: payload.communityMinHoldRaw,
         launchTimerHours: payload.launchTimerHours,
-        marketingAllocationBps: payload.marketingAllocationBps,
+        marketingAllocationBps: payload.marketing?.bps ?? 0,
+        marketingWindowSeconds: payload.marketing?.windowSeconds,
         // ⚠️ AND THIS IS THE THIRD SITE THE NOTE BELOW IS ABOUT. `tradingStartsAt`
         // is declared on MetadataPayload and passed by the caller; without it
         // named HERE the fetch would drop it and the route would fall back to
@@ -1198,8 +1056,6 @@ export function describeStep(step: LaunchPipelineStep): string {
       return "Sign the on-chain create transaction…";
     case "configuring-big-red":
       return "Sign the Big Red configuration…";
-    case "setting-referral":
-      return "Sign the team wallet…";
     case "complete":
       return "Launch confirmed on-chain.";
   }

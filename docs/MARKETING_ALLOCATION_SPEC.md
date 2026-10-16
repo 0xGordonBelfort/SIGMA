@@ -1,19 +1,37 @@
 # Marketing Allocation + X Engagement Leaderboard — build spec (v2)
 
-> **2026-10-11 — the founder's pivot is on the table, not yet built.** The
-> mechanic below is what is BUILT. The founder's new mechanic (a 1–20%
-> whole-percent airdrop allocation in a vault, a wallet threshold of five per
-> percent, a creator-chosen 24 h–21 d window defaulting to 7 d, automatic
-> burn when the threshold is not reached, the 33% / 20%-of-allocation / any-
-> 24-hour-window paper-hands tax paid to the creator's launch-time team/dev
-> split, the vault and ledger as a launchpad bolt-on rather than a program of
-> their own, on the curve, the DEX and the 404, with the founder's exact
-> creation-flow copy — "airdrop" now user-visible, reversing §0.4) is read
-> against this document clause by clause in
-> `docs/marketing-pivot-2026-10-11.md` — thirteen points pinned, four open
-> (whether the threshold gates trading or only the vault; where the tax
-> period anchors under a 21-day window; the met path; the founder's wallet).
-> Nothing in this spec changes until the founder answers §4.2 there.
+> **2026-10-11 — BUILT as the bolt-on on the launchpad** (working tree,
+> awaiting the founder's extend + redeploy) — see
+> [`docs/fee-split-pivot-2026-10-11.md`](fee-split-pivot-2026-10-11.md) §6.2
+> (the module, its accounts, instructions and errors) and
+> [`docs/marketing-pivot-2026-10-11.md`](marketing-pivot-2026-10-11.md) §4.1
+> (the thirteen pinned points and the founder's exact creation-flow copy).
+> The mechanic as built: a 1–20 % whole-percent **airdrop allocation**
+> (`marketing_bps`, 100–2000 step 100) minted into a launchpad-owned vault by
+> `create_launch_split` — the ONE create — on the same mint, which wears
+> sigma_gold's composite hook (holder tracking + the paper-hands rule, O1);
+> a wallet threshold of **five real wallets per percent**; a creator-chosen
+> **window of 24 h–21 d, default 7 d**; **the vault BURNS** when the threshold
+> is not met by the deadline AND the met path's remainder burns after the
+> 7-day grace (O11 — no refund, no extension, nothing reverts to the founder);
+> the **paper-hands tax** — 33 % of the amount by which a claimant's outflows
+> exceed 20 % of their ledger entry in any rolling 24-hour window, for 7 days
+> from the wallet's FIRST CLAIM (O11), enforced in the hook, prepaid by
+> `pay_paper_hands_tax(excess)` and routed **three ways by the launch's
+> split** (O5): team × `team_bps/50` to the team wallet's ATA, dev to the
+> founder's ATA, the HOLDERS' share **BURNED** (a token-denominated reflection
+> — every holder's share of supply rises). **The hook's grant prepays `excess
+> + team + dev` — exactly what the hook measures leaving the payer — while the
+> holders' leg is burned from the payer's account and is NOT a hooked outflow,
+> so it is unmeasured by design.** The threshold gates CLAIMS only, never
+> trading; the founder's wallet never counts toward it and cannot claim.
+> "Airdrop" is user-visible copy from here on (§0.4 is REVERSED). The two
+> programs this document specifies — `sigma_marketing` and `sigma_paperhands`
+> — are deployed and RETIRED: the launchpad no longer links them,
+> `create_launch_marketing` refuses with 6090 `MarketingRetiredUseSplit`, and
+> their crates stay in the tree until the founder removes them. §§1–2 below
+> are the v2 record, annotated where the build departed; §11 carries the four
+> answers.
 
 Branch: `feat/marketing-allocation`. Nothing is committed until review passes.
 
@@ -53,12 +71,18 @@ comment.
    `db push`, no row writes. `prisma generate` / `validate` are fine.
 3. **No commits, no pushes, no `git add`.** Never read `.env*` except `.env.example`.
 4. **Honest UI.** No invented data; empty states are honest; `DEMO_MODE` only
-   behind the flag. The word **"airdrop" never appears in user-visible copy**
-   (Diamond points are the visible reward). The founder's own phrase "airdrop
-   claim" is written as "allocation claim" everywhere in the product.
-5. Marketing and paper-hands never implement a rebate; `scripts/verify-fee-invariants.ts §4c`
-   pins the set of files that implement Cashback (EVM only, 2026-10-11 — the creator
-   leg redirected to the trader; TOKEN_CONTRACTS_SPEC §1.1) and no `.rs` is on it.
+   behind the flag. ~~The word "airdrop" never appears in user-visible copy~~
+   **REVERSED 2026-10-11 (founder, marketing-pivot §4.1 P12): "airdrop" IS
+   the product's word.** The creation flow carries the founder's exact
+   strings — 'Airdrop allocation: 1–20% of supply.', 'Airdrop window: 24 hours
+   to 21 days.', the toggle copy, the threshold warning, the burn notice, the
+   tax disclosure — and `verify-marketing` §11 PINS them (it used to grep the
+   word out). Diamond points remain a separate, visible reward.
+5. Marketing and paper-hands never implement a rebate — and since the
+   fee-split pivot no code does: the rebate kind (Cashback) is scrapped, and
+   `scripts/verify-fee-invariants.ts §4c` scans every program, contract and
+   client file for the word while pinning the split (TOKEN_CONTRACTS_SPEC
+   §0 rule 6, §1.1). The paper-hands TAX is routed by that same split (O5).
 6. Toolchain: `export PATH="$HOME/.cargo/bin:$HOME/.avm/bin:$HOME/.local/share/solana/install/active_release/bin:$HOME/.foundry/bin:$PATH"`.
    Anchor 0.31.1, Agave 4.0.0, cargo 1.98. `anchor build` builds `programs/*`.
 7. Comments explain *why*, house voice, no padding.
@@ -75,6 +99,34 @@ comment.
    reorder was stale.)*
 
 ## 1. Product (v2)
+
+> **As built under the fee-split pivot (2026-10-11) — the rules that replaced
+> the bullets below** (`docs/fee-split-pivot` §6.1 O5/O11, §6.2; `docs/
+> marketing-pivot` §4.1):
+> - **Slider** 1–20 % of supply, whole percents (`marketing_bps` 100–2000, step
+>   100; `MarketingBpsOutOfRange` 6043) — still an EXTRA share of the curve
+>   supply, minted into the vault by `create_launch_split` (the toggle rides the
+>   one create; no separate instruction).
+> - **Threshold** = five real wallets per percent (`threshold_wallets = (bps /
+>   100) × 5`: 1 % → 5, 20 % → 100), counted from the published snapshot's
+>   `participant_count`, the founder's wallet excluded (O11). It gates CLAIMS
+>   only — trading is never gated.
+> - **Window** chosen at creation, 24 h–21 d (`MarketingWindowOutOfRange` 6072),
+>   default 7 d in the form; claims stay open 7 d past it (grace).
+> - **Both paths BURN** (O11): threshold not met by the deadline → the whole
+>   vault burns at `settle_marketing`, no refund, no extension; threshold met →
+>   the unclaimed remainder burns after the grace. Nothing reverts to the
+>   founder.
+> - **The tax** — 33 % of the excess over 20 % of the wallet's claimed amount
+>   in any rolling 24-hour window, for 7 days from the wallet's FIRST CLAIM
+>   (the hook's `PaperHandsRow.first_claim_at`, O11) — is routed **three ways
+>   by the launch's split** (O5): `team = tax × team_bps / 50` → the team
+>   wallet's ATA, `dev = tax − team − holders` → the founder's ATA, `holders =
+>   tax × holders_bps / 50` → **BURNED**. The grant (`grant_excess(excess,
+>   tax)`, CPI first) prepays `excess + team + dev` — what the hook measures
+>   leaving the payer; the holders' burn is not a hooked outflow and is
+>   unmeasured by design.
+> - **Venues:** the curve, the DEX and (on its branch) the 404; NFTs are out.
 
 - At creation the founder picks **Marketing Allocation** and a slider 1–20%
   (`marketing_bps`, ≤ 2000). `create_launch_marketing` mints the full
@@ -119,6 +171,31 @@ comment.
   deltas only).
 
 ## 2. Solana programs
+
+> **RETIRED as separate programs (fee-split pivot, 2026-10-11).** The two
+> crates below — `sigma_marketing` (`Aj6URz…`) and `sigma_paperhands`
+> (`NJYbRM…`) — are DEPLOYED on devnet and RETIRED: the launchpad no longer
+> links or CPIs them, `create_launch_marketing` keeps its wire and refuses with
+> **6090 `MarketingRetiredUseSplit`**, and the crates stay in the tree until
+> the founder removes them (the deployed DEX still admits the paperhands hook
+> id on legacy mints). The mechanic lives in the launchpad's
+> `programs/sigma-launchpad/src/marketing/{mod,state,math,merkle}.rs` —
+> `MarketingAllocation ["allocation", mint]` (178 B), the vault
+> `["marketing_vault", mint]` (authority = the MARKET PDA), `MarketingClaim
+> ["mclaim", allocation, claimant]` (81 B), `MarketingAuthority
+> ["marketing_authority"]`; instructions `set_marketing_authority`,
+> `publish_marketing_snapshot`, `claim_marketing`, `settle_marketing`,
+> `pay_paper_hands_tax`; errors 6072–6089 — and the paper-hands RULE lives in
+> sigma_gold's composite hook (`PaperHandsRow ["ph", mint, wallet]`,
+> `enroll_allocation`, `grant_excess`, extra 9). The "A → Token-2022 → A"
+> re-entry reasoning below still holds: the launchpad owns the vault and
+> moves tokens, sigma_gold is the hook, and the two never re-enter.
+> Constants: launchpad `MARKETING_MIN_BPS 100`, `MARKETING_MAX_BPS 2000`,
+> `MARKETING_WALLETS_PER_PERCENT 5`, `MARKETING_MIN/MAX_WINDOW_SECONDS` 86_400 /
+> 1_814_400, `MARKETING_CLAIM_GRACE_SECONDS 604_800`, `MARKETING_WALLET_CAP_BPS
+> 500`, `PAPER_HANDS_TAX_BPS 3300`; sigma_gold `FREE_BPS 2000`, `TAX_BPS 3300`,
+> `WINDOW_SECONDS 86_400`, `TAX_PERIOD_SECONDS 604_800` — `verify-marketing`
+> §6c pins the client mirrors against them.
 
 Three crates. Dependency direction (no cycles):
 `sigma-launchpad → sigma-marketing → sigma-paperhands`, `sigma-launchpad → sigma-paperhands`,
@@ -882,6 +959,25 @@ before `graduate`; legacy mints unchanged), and the three programs in
 5. **Daily poll ceiling raised to ≈1,000 accounts** via hourly continuation
    runs from 7 to 11 PM Eastern (§5.9); the day's snapshot publishes only when
    every eligible account has been read. Beyond that, a worker.
+
+**The four questions of the pivot (`docs/marketing-pivot-2026-10-11.md` §4.2),
+locked 2026-10-11 (`docs/fee-split-pivot` §6.1 O11):**
+
+6. **The threshold gates claims only, never trading** — `claim_marketing`
+   refuses `MarketingThresholdNotMet`; the curve and the DEX never read the
+   allocation.
+7. **The 7-day tax period anchors on the wallet's FIRST CLAIM**, not on launch
+   — `PaperHandsRow.first_claim_at`, set once by `enroll_allocation`; a
+   21-day window therefore never outlives a claimant's measured week. (This
+   supersedes answer 2 above: "claims after day 7 are never taxed" was the
+   launch-anchored rule.)
+8. **The met path's remainder burns too** — after the 7-day grace,
+   `settle_marketing` burns whatever is unclaimed; nothing reverts to the
+   founder on either path. (Supersedes "No burn" in §1 and answer 3's "returns
+   to it with the rest at `sweep`".)
+9. **The founder's wallet does not count toward the threshold** (excluded
+   server-side from `participant_count`) and still cannot claim
+   (`MarketingFounderCannotClaim`).
 
 ## 11a. Still open (not decisions the build needed)
 

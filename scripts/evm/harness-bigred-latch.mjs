@@ -43,22 +43,20 @@ const encUint = (v) => pad32(BigInt(v).toString(16));
 const encAddr = (a) => pad32(a.replace(/^0x/, "").toLowerCase());
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
-// Every trade below names NO referrer. The referral leg is CARVED OUT of the
-// CREATOR's leg, not added on top, and a zero-address referrer folds it back
-// into THE CREATOR'S leg — so these calls still move the same 130 bps total,
-// with treasury collecting its own whole 40 bps and the creator their whole 70.
+// Every trade below passes a zero referrer word, and the word is RETIRED AND
+// IGNORED on both venues: since the fee-split pivot the partner is the team
+// wallet in the market's split, written in the create, and nothing a trader
+// passes reaches _routeFee. The market below is created with the ALL-DEV split
+// (0 / 70 / 0), so the whole 70 bps creator leg goes to its dev recipient —
+// here Big Red's vault, via creatorLegRecipient — and the treasury collects its
+// own whole 40 under that split as under any other.
 //
-// ⚠️ THIS SAID THE SLICE IS CARVED OUT OF "the house cut" AND THAT address(0)
-// "folds it back into that cut". That is the retired four-leg model, in which
-// Sigma's realised leg depended on whether a caller typed an address.
-// SigmaBondingCurve._routeFee does `creatorCut += referralCut; referralCut = 0`
-// on `partner == address(0)` and only then takes the treasury remainder, so the
-// treasury is 40 bps in EVERY referrer state and the creator — here, Big Red's
-// vault via creatorLegRecipient — is the party the fold credits. Getting this
-// backwards matters in exactly this file: a reader would expect the ZERO
-// ADDRESS to enrich the treasury and under-read the vault's claimable by 10 bps.
+// ⚠️ THIS PREAMBLE HAS DESCRIBED TWO RETIRED MODELS IN TURN — a slice "carved
+// out of the house cut" that address(0) folded back to Sigma, then a 10 bps
+// REFERRAL_FEE_BPS folded into the creator's 60 when nobody was named. Neither
+// exists now; the leg is one gross 70 divided by a per-launch record.
 //
-// Nothing below actually depends on that split: this file is about Big Red's
+// Nothing below actually depends on the split: this file is about Big Red's
 // latch, and the claimable assertions here are either snapshot-relative or run
 // before the first swap. The note is here so the zero word reads as deliberate
 // rather than as a referrer somebody forgot to pass. Big Red's own _swap passes
@@ -66,12 +64,14 @@ const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
 
 const SEL = {
-  // ⚠️ FIVE PARAMETERS SINCE E3. A selector hashes the WHOLE signature, so the
-  // four-arg spelling did not call createLaunch with an argument missing — it named
-  // a function that does not exist, hit the fallback, and reverted with no data.
-  // verify-attestation caught it as a harness exiting non-zero; the revert itself
-  // said only "unknown(0x)".
-  createLaunch: sel("createLaunch(string,string,uint16,uint256,uint32)"),
+  // ⚠️ TEN PARAMETERS SINCE THE FEE-SPLIT PIVOT, AND ONE CREATE. A selector
+  // hashes the WHOLE signature, so a stale spelling does not call the create
+  // with an argument missing — it names a function that does not exist, hits
+  // the fallback, and reverts with no data (E3's delaySeconds break taught this
+  // file that). `createLaunch` is retired, undeployed.
+  createLaunchSplit: sel(
+    "createLaunchSplit(string,string,uint32,uint8,address,uint16,uint16,uint16,uint16,uint256)"
+  ),
   markets: sel("markets(address)"),
   buy: sel("buy(address,uint256,address)"),
   graduate: sel("graduate(address)"),
@@ -128,21 +128,29 @@ const ERR = {
   [sel("NothingToClaim()")]: "NothingToClaim",
 };
 
+/** The ALL-DEV split launch (0 / 70 / 0, no hour, no team wallet) with a Big
+ *  Red vault: createLaunchSplit(string,string,uint32,uint8,address,uint16,
+ *  uint16,uint16,uint16,uint256). Two dynamic head slots then EIGHT static
+ *  ones, so the dynamic offsets start at 10*32 — an offset computed from the
+ *  old 5*32 points into the head and decodes garbage. */
 function encodeCreateLaunch(name, symbol, buybackBps, autoTriggerMcap, delaySeconds = 0) {
   const nb = Buffer.from(name, "utf8");
   const sb = Buffer.from(symbol, "utf8");
-  // 5*32 since E3: two dynamic offsets + buybackBps + autoTriggerMcap + delaySeconds.
-  // An offset still computed from 4*32 points into the head and decodes garbage.
-  const HEAD = 5 * 32;
+  const HEAD = 10 * 32;
   const enc = (b) =>
     encUint(b.length) + Buffer.concat([b, Buffer.alloc((32 - (b.length % 32)) % 32)]).toString("hex");
   return (
-    SEL.createLaunch +
+    SEL.createLaunchSplit +
     encUint(HEAD) +
     encUint(HEAD + 32 + Math.ceil(nb.length / 32) * 32) +
+    encUint(delaySeconds) +
+    encUint(255) + // NO_GOLD_HOUR: no holders share, no hour
+    encAddr("0x0000000000000000000000000000000000000000") + // no team wallet
+    encUint(0) + // teamBps
+    encUint(70) + // devBps — the whole leg, to the vault
+    encUint(0) + // holdersBps
     encUint(buybackBps) +
     encUint(autoTriggerMcap) +
-    encUint(delaySeconds) +
     enc(nb) +
     enc(sb)
   );
@@ -269,7 +277,7 @@ async function main() {
   // curve and graduation never arrives. The buys below run at t=100.
   const created = await call(CREATOR, curve, encodeCreateLaunch("BigRed", "BRED", 5000, 1), 0n, 0);
   if (created.execResult.exceptionError) {
-    console.error("createLaunch reverted:", revertName(created));
+    console.error("createLaunchSplit reverted:", revertName(created));
     process.exit(1);
   }
   const token = "0x" + bytesToHex(created.execResult.returnValue).slice(-40);

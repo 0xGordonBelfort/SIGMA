@@ -498,46 +498,45 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
   }
 }
 
-console.log("\n── 5e. Cashback is the default destination, not a refusal ──");
+console.log("\n── 5e. The creator leg is DIVIDED by three sliders summing to the leg — no destination radio ──");
 {
-  // ⚠️ DELIBERATELY INVERTED (docs/TOKEN_CONTRACTS_SPEC.md §1.1, §6.2). This
-  // section used to pin a REFUSAL: the create flow threw on `cashback` because
-  // computeTradeFeesForTier once re-labelled the creator leg "cashback to
-  // traders" while split_trade_fee paid the creator in full. The display lie
-  // is long fixed (verify:fees §4c pins which contracts pay the rebate — the
-  // creator leg, to the trader who paid it, on EVM, the Solana launchpad and
-  // the Solana DEX), and Cashback is the destination radio's DEFAULT (D1: Cashback ·
-  // Gold · Big Red, exactly one) — a binary fork locked at creation, so the
-  // default is an irreversible redirect, not a plain launch. A refusal of the
-  // default would refuse the kind the founder made the default.
+  // ⚠️ INVERTED AGAIN, DELIBERATELY (docs/fee-split-pivot-2026-10-11.md §6.7).
+  // This section pinned a refusal, then the opposite — a one-of destination
+  // radio (`FeeDestination`) whose DEFAULT was the retired rebate kind. The
+  // founder scrapped that kind and the whole one-of model with it: the
+  // creator leg is not sent to ONE place any more, it is DIVIDED at creation
+  // across the team wallet, the dev and holders by three whole-bps sliders
+  // whose sum must equal the chain's leg (50 Solana / 70 EVM), gated LIVE in
+  // the form and AGAIN at submit, through the one rule in fees.ts
+  // (`splitSumIsValid` / `creatorLegBpsFor`). Stream C2 builds the form; this
+  // pins its shape, and is red until that lands — which is the point.
   const form = strip(read("src/components/launchpad/LaunchCreateInline.tsx"));
   check(
-    /useState<FeeDestination>\(\s*"cashback"\s*\)/.test(form),
-    "the destination radio's initial state is \"cashback\" — the plain default"
+    !/type FeeDestination\b/.test(form) && !/setDestination\(/.test(form) && !/cashback/i.test(form),
+    "the destination radio is GONE — no FeeDestination union, no setDestination, and the retired kind is not named"
   );
   check(
-    /type FeeDestination = "cashback" \| "gold" \| "bigRed"/.test(form),
-    "and the destination is one of exactly three (D1)"
+    /teamBps/.test(form) && /devBps/.test(form) && /holdersBps/.test(form),
+    "and the form carries the three shares — teamBps, devBps, holdersBps"
   );
-  // The refusal is GONE from the submit path — the thing §5e used to assert.
+  const rangeInputs = (form.match(/type="range"/g) ?? []).length;
+  check(
+    rangeInputs >= 3,
+    `and at least three range inputs exist for them (${rangeInputs} found — the Big Red and Marketing sliders may add to the count, never subtract)`
+  );
+  check(
+    /creatorLegBpsFor\(/.test(form) || /splitSumIsValid\(/.test(form),
+    "and the slider bounds / sum gate read the chain's leg from fees.ts (creatorLegBpsFor / splitSumIsValid), never a typed 50 or 70"
+  );
+  // The sum gate twice: once LIVE (the `valid` / disabled state) and once in
+  // the submit handler, so a stale button state cannot let an invalid split
+  // through to a signature.
+  const sumGates = (form.match(/splitSumIsValid\(/g) ?? []).length;
+  check(sumGates >= 2, `and the sum rule is applied at least twice — live and at submit (${sumGates} call(s) to splitSumIsValid)`);
   const subStart = form.search(/(async )?function handleSubmit|const handleSubmit/);
-  const body = subStart < 0 ? "" : form.slice(subStart, subStart + 8000);
+  const body = subStart < 0 ? "" : form.slice(subStart, subStart + 12000);
   check(subStart >= 0, "the submit handler was located");
-  check(
-    !/if \(cashback\) \{[\s\S]{0,300}?setError\(/.test(body),
-    "and it no longer refuses cashback — the default destination submits"
-  );
-  check(
-    !/unsupported\.push\("Cashback"\)/.test(form),
-    "with no chain-specific refusal copy left behind"
-  );
-  // Picking a destination turns the others off — one-of, not three toggles.
-  check(
-    /setDestination\("cashback"\)/.test(form) &&
-      /setDestination\("gold"\)/.test(form) &&
-      /setDestination\("bigRed"\)/.test(form),
-    "and each card sets the ONE destination rather than its own boolean"
-  );
+  check(/splitSumIsValid\(/.test(body), "and the submit handler itself refuses a split that does not sum to the leg");
 }
 
 console.log("\n── 5c. The permissionless migrate path is discoverable ──");

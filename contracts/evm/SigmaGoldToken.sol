@@ -4,48 +4,51 @@ pragma solidity 0.8.26;
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
-/// A venue that holds this token's creator leg in a pull balance — the bonding
-/// curve during bonding, the AMM pool after graduation. Both expose the same
-/// two calls, which is what lets one `_pull()` sweep either.
+/// A venue that holds this token's holders share in a pull balance — the
+/// bonding curve during bonding, the AMM pool after graduation. Both expose the
+/// same two calls, which is what lets one `_pull()` sweep either.
 interface ISigmaGoldVenue {
     function claimable(address who) external view returns (uint256);
     function claim() external;
 }
 
 /// @title SigmaGoldToken
-/// @notice The Gold launch token on an EVM chain: the ERC-20 whose creator fee
-///         leg reflects back to its own holders, in the fee currency (ETH),
-///         constantly — with one creator-chosen UTC hour a day in which that leg
-///         is not charged at all. The EVM twin of `programs/sigma-gold`.
+/// @notice The Gold launch token on an EVM chain: the ERC-20 whose HOLDERS
+///         SHARE of the creator fee leg reflects back to its own holders, in
+///         the fee currency (ETH), constantly — with one creator-chosen UTC
+///         hour a day in which that share is not charged at all. The EVM twin
+///         of `programs/sigma-gold`.
 ///
 /// ============================================================================
 /// WHAT IT IS, AND WHAT IT IS NOT
 /// ============================================================================
-/// It is a REDIRECT of the creator's own leg — 0.70% on Robinhood (spec §0.1),
-/// with the 0.10% referral slice carved OUT OF IT when a referrer is named —
-/// from the creator's wallet to the holders of the token. Outside the hour the
-/// holders receive what the creator would have: the 0.60% beside a paid
-/// referrer, or the whole 0.70% when the slice folds back. BOTH unpayable
-/// cases fold back now — a self-referral AND no referrer at all — so the
-/// holders of an undelegated Gold market receive the whole 0.70%, and the
-/// treasury is its own 0.40% in every one of those states.
+/// It is a REDIRECT of PART of the creator's own leg — `holdersBps` of the
+/// 0.70% on Robinhood, as the launch's split fixed it at creation
+/// (docs/fee-split-pivot-2026-10-11.md §6.6: the creator divides the leg
+/// three ways, team / dev / holders, summing to 70 bps) — from the creator's
+/// wallet to the holders of the token. The curve deploys this token when and
+/// only when `holdersBps > 0`; a launch that reflects the whole leg sets
+/// `holdersBps = 70`, and the team wallet and the dev are paid their shares
+/// beside it, in and out of the hour alike.
 ///
-/// ⚠️ THIS SAID THE UNREFERRED SLICE FOLDS TO THE TREASURY "TODAY". That was
-/// the implemented behaviour and it was the defect: the slice is carved out of
-/// the CREATOR's leg, so sending it to Sigma took 0.50% on the unreferred path
-/// — every trade on a market whose creator has not named a team wallet — and
-/// paid the holders 0.60% where this header promised 0.70%. Both venues now
-/// fold it back into the leg it was cut from; see SigmaPool._routeFee and the
-/// curve's launch-referral split. It is NOT an extra fee on traders
-/// and NOT a claim on the treasury's or the LP's share: SigmaBondingCurve and
-/// SigmaPool credit `claimable[token]` where they would have credited
-/// `claimable[creator]`, and nothing else moves. A trader pays 1.30% either
-/// way — except inside the hour, when they pay 1.30% − 0.70% = 0.60% (§1.2,
-/// D3): the hour waives the WHOLE creator leg, the referral slice carved from
-/// it included (§1.6), and nobody receives it — not the creator, not the
-/// holders, not the referrer. The venues' `_goldWaived` is that one figure,
-/// so a header that said "0.60% leg" here while they waived 70 was the kind
-/// of drift this file exists to prevent.
+/// It is NOT an extra fee on traders and NOT a claim on the treasury's or the
+/// LP's share: SigmaBondingCurve and SigmaPool credit `claimable[token]` the
+/// holders cut where a plain launch would have credited `claimable[creator]`,
+/// and nothing else moves. A trader pays 1.30% either way — except inside the
+/// hour, when the HOLDERS share is waived back to them (decision O4: "Gold
+/// waives what Gold receives"): the discount is `holdersBps` of the leg, 0.70%
+/// on a 0/0/70 launch and less on any other, and the team wallet and the dev
+/// are still paid. The venues' `_goldWaived` is that one figure, computed by
+/// the same two floors as their splitters, so the refund equals the cut to
+/// the wei.
+///
+/// ⚠️ THIS HEADER USED TO SAY THE WHOLE 0.70% — "the creator's 60 plus the
+/// 10 bps referral slice folded back", waived in full inside the hour, nobody
+/// paid. That was the pre-pivot model, where Gold took the entire leg and the
+/// hour was a discount of a fixed 70 bps. Under the split the leg is divided
+/// at creation and the hour waives only Gold's part of it; a header promising
+/// 0.60% in the hour on every Gold launch would now overstate the discount on
+/// every launch with a team or dev share.
 ///
 /// Reflections are paid in ETH, never in this token. A reward denominated in
 /// the thing whose price the reward's recipients control is not a reward.
@@ -72,13 +75,17 @@ interface ISigmaGoldVenue {
 /// over holders anywhere, which is what makes this affordable inside the
 /// curve's `transfer` on every buy.
 ///
-/// `eligibleSupply` is what the venues do NOT hold. The curve's unsold supply
-/// and the pool's reserve are the market's own inventory, not holdings, and if
-/// they shared in the reflection the venue would be paying itself out of what
-/// the holders are owed. Venues are excluded by address: the curve is pinned at
-/// construction (the factory's caller), the pool is introduced once by the
-/// curve at graduation (`setPool`, one-shot like SigmaBigRed's). A Big Red
-/// vault never appears here because Gold and Big Red are one-of (spec D1).
+/// `eligibleSupply` is what the venues do NOT hold. The curve's unsold supply,
+/// the pool's reserve and the Big Red vault's buybacks are the market's own
+/// inventory, not holdings, and if they shared in the reflection the venue
+/// would be paying itself out of what the holders are owed — or, for the
+/// vault, be owed reflections it has no `claim()` to collect, stranding them.
+/// Venues are excluded by address: the curve is pinned at construction (the
+/// factory's caller), the pool is introduced once by the curve at graduation
+/// (`setPool`, one-shot like SigmaBigRed's), and the vault once by the curve
+/// at creation (`setBigRed`) when the launch asked for Big Red beside a
+/// holders share — the split made the two combinable, where D1 had kept them
+/// one-of.
 ///
 /// ============================================================================
 /// WHY THERE IS NO `enroll` HERE WHEN SOLANA HAS ONE (D4 on that chain)
@@ -127,13 +134,20 @@ contract SigmaGoldToken is ERC20 {
     address public immutable creator;
 
     // ── Config ──────────────────────────────────────────────────────────────
-    /// @notice The UTC hour (0–23) during which the creator leg is not charged
-    ///         on any venue. `[hour:00, hour+1:00)`. Set at creation, changeable
-    ///         by the creator — the only thing about this token that can change.
+    /// @notice The UTC hour (0–23) during which the holders share is not
+    ///         charged on any venue. `[hour:00, hour+1:00)`. Set at creation,
+    ///         changeable by the creator — the only thing about this token that
+    ///         can change.
     uint8 public goldHourUtc;
     /// @notice The AMM pool after graduation. Venue #2. Zero until the curve
     ///         migrates — the curve IS the liquidity until then.
     address public pool;
+    /// @notice The market's Big Red vault, or address(0). Venue #3: it buys
+    ///         this token with the creator's DEV share and holds what it
+    ///         bought, and it cannot call `claim()` here — so its balance is
+    ///         inventory, not a holding. Told once by the curve at creation,
+    ///         before any trade can move tokens through it.
+    address public bigRed;
 
     // ── Accumulator ─────────────────────────────────────────────────────────
     uint256 public accPerShare;
@@ -162,6 +176,7 @@ contract SigmaGoldToken is ERC20 {
     // ── Events ──────────────────────────────────────────────────────────────
     event GoldHourSet(uint8 hourUtc);
     event PoolSet(address indexed pool);
+    event BigRedSet(address indexed bigRed);
     event Pulled(uint256 fromCurve, uint256 fromPool);
     event Reflected(uint256 amount, uint256 accPerShare, uint256 eligibleSupply);
     event Claimed(address indexed wallet, uint256 amount);
@@ -209,7 +224,7 @@ contract SigmaGoldToken is ERC20 {
         return (timestamp / 1 hours) % 24 == hourUtc;
     }
 
-    /// @notice Is the creator leg waived right now?
+    /// @notice Is the holders share waived right now?
     function isGoldHour() external view returns (bool) {
         return isGoldHourAt(block.timestamp, goldHourUtc);
     }
@@ -238,6 +253,21 @@ contract SigmaGoldToken is ERC20 {
         _retire(pool_);
         pool = pool_;
         emit PoolSet(pool_);
+    }
+
+    /// @notice Told once, by the curve, at creation — the launch asked for a
+    ///         Big Red vault beside its holders share. Introduced BEFORE the
+    ///         first trade, so nothing the vault ever buys enters eligibility:
+    ///         a contract that cannot call claim() must not be left owed. Same
+    ///         guards as `setPool`, same one-shot, and `_retire` for the same
+    ///         reason even though a fresh vault holds nothing yet.
+    function setBigRed(address bigRed_) external {
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (bigRed != address(0)) revert AlreadySet();
+        if (bigRed_ == address(0)) revert ZeroAddress();
+        _retire(bigRed_);
+        bigRed = bigRed_;
+        emit BigRedSet(bigRed_);
     }
 
     /* ── Income ──────────────────────────────────────────────────────────── */
@@ -298,9 +328,9 @@ contract SigmaGoldToken is ERC20 {
         return owed;
     }
 
-    /// @notice The creator leg sitting at the venues, not yet pulled here. The
-    ///         honest "pending" figure for a UI: claimable() alone understates
-    ///         until someone pulls.
+    /// @notice The holders share sitting at the venues, not yet pulled here.
+    ///         The honest "pending" figure for a UI: claimable() alone
+    ///         understates until someone pulls.
     function unpulled() external view returns (uint256) {
         uint256 owed = ISigmaGoldVenue(launchpad).claimable(address(this));
         address p = pool;
@@ -422,7 +452,7 @@ contract SigmaGoldToken is ERC20 {
     }
 
     function _isVenue(address a) private view returns (bool) {
-        return a == address(0) || a == launchpad || a == pool;
+        return a == address(0) || a == launchpad || a == pool || a == bigRed;
     }
 
     /// @dev Where every pull lands, and where a donation to the holders lands.

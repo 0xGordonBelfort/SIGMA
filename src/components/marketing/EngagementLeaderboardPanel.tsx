@@ -53,7 +53,7 @@ import { isMarketingProgramConfigured } from "@/lib/marketing/pda";
 import type { MarketingCampaignStatus } from "@/lib/marketing/types";
 import { CLAIM_GRACE_SECS } from "@/lib/marketing/constants";
 import {
-  buildSweepInstruction,
+  buildSettleInstruction,
   claimAllocation,
   describeClaimGate,
   estimateClaimPayout,
@@ -1153,7 +1153,7 @@ function SweepAffordance({
       // marketing mint is Token-2022, and the wrong program fails the
       // instruction with an unrelated-looking Anchor error.
       const tokenProgram = await resolveMintTokenProgram(connection, mintKey);
-      const ix = await buildSweepInstruction({ connection, mint: mintKey, caller: new PublicKey(wallet), tokenProgram });
+      const ix = await buildSettleInstruction({ connection, mint: mintKey, tokenProgram });
       if (!ix) throw new Error(`No allocation was found on chain for $${ticker}.`);
       const sig = await sendMarketingTx([ix], wallet);
       if (!alive.current) return;

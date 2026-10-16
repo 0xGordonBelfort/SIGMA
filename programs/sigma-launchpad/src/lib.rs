@@ -73,11 +73,13 @@ pub mod constants;
 pub mod curve;
 pub mod errors;
 pub mod events;
+pub mod marketing;
 pub mod state;
 
 use constants::*;
 use errors::LaunchpadError;
 use events::*;
+use marketing::*;
 use state::*;
 
 declare_id!("NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"); // devnet deploy keypair
@@ -422,79 +424,104 @@ fn find_launch_referral<'a, 'info>(
     Ok(Some(dest))
 }
 
-/* ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ──────────────── */
+/* ── Fee split (docs/fee-split-pivot-2026-10-11.md §6.2) — APPENDED ──────── */
 
-/// Is this a Cashback market? The kind is the EXISTENCE of ["cashback", mint]
-/// on this program, which rides in the remaining accounts exactly as the
-/// launch referral does — the Market layout is frozen and every trading
-/// instruction's account list is wire. Verified by discriminator, stored mint
-/// and re-derived address, so a stranger's account cannot pose as it.
-///
-/// Omission is the trader's own loss and nobody else's: a Cashback trade sent
-/// without its config pays the creator the leg as a plain market would, and
-/// the only party short is the one who left the account out. The official
-/// client always passes it. This is the honest-client contract
-/// `find_launch_referral` already keeps, with the harm pointed at the omitter.
-fn find_cashback_config(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<bool> {
+/// Is this a SPLIT market? The fact is the EXISTENCE of ["split", mint] on this
+/// program, which rides in the remaining accounts exactly as the launch
+/// referral and the Gold config do — the Market layout is frozen and every
+/// trading instruction's account list is wire. Verified by discriminator,
+/// stored mint and re-derived address, so a stranger's account cannot pose as
+/// it. `None` is a LEGACY market (created before the split existed, or by the
+/// deployed `create_launch` / `create_launch_gold`), which trades exactly as it
+/// always has: the fixed 10-bps team wallet, the Gold whole-leg route, Big
+/// Red, the creator. The honest client always passes the split when there is
+/// one — and on a split market with a team share, the trade is REFUSED without
+/// the team wallet (`find_team_destination`): the split is locked, and a lock a
+/// third-party client could route around would not be one.
+fn find_launch_split(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<Option<LaunchSplit>> {
     for ai in remaining {
         if ai.owner != &crate::ID || ai.data_is_empty() {
             continue;
         }
-        let cfg: CashbackConfig = {
+        let s: LaunchSplit = {
             let data = ai.try_borrow_data()?;
             let mut slice: &[u8] = &data;
-            match CashbackConfig::try_deserialize(&mut slice) {
-                Ok(c) => c,
+            match LaunchSplit::try_deserialize(&mut slice) {
+                Ok(s) => s,
                 // Every other account this program owns rides other
                 // instructions' remaining accounts; a discriminator mismatch
                 // is "not this", not an error.
                 Err(_) => continue,
             }
         };
-        if cfg.mint != *market_mint {
+        if s.mint != *market_mint {
             continue;
         }
         let expected = Pubkey::create_program_address(
-            &[CASHBACK_SEED, market_mint.as_ref(), &[cfg.bump]],
+            &[SPLIT_SEED, market_mint.as_ref(), &[s.bump]],
             &crate::ID,
         )
-        .map_err(|_| LaunchpadError::CashbackConfigMismatch)?;
-        require_keys_eq!(*ai.key, expected, LaunchpadError::CashbackConfigMismatch);
-        return Ok(true);
+        .map_err(|_| LaunchpadError::SplitConfigMismatch)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::SplitConfigMismatch);
+        return Ok(Some(s));
     }
-    Ok(false)
+    Ok(None)
 }
 
-/// `configure_big_red` cannot name the config without moving its wire, so the
-/// client appends it and a Cashback market is refused — the `refuse_gold_mint_if_passed`
-/// contract. Omission buys the caller an inert flag and nothing else: the money
-/// path keeps the kind on every trade regardless, because the Cashback branch
-/// decides the leg BEFORE the Big Red vault is ever demanded — a flag flipped on
-/// by omission can neither redirect the leg nor brick an honest trade.
-fn refuse_cashback_market_if_passed(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<()> {
-    if find_cashback_config(market_mint, remaining)? {
-        return Err(LaunchpadError::CashbackMarket.into());
-    }
-    Ok(())
+/// The three cuts of a split market's creator leg. Each share is a RATIO of
+/// the leg (`share / LEG_BPS`), never an absolute number of bps, so the same
+/// split divides the curve's 50-bps leg here and the DEX's 5-bps large-tier
+/// leg there; team and holders floor, the dev takes the remainder — dust goes
+/// to the dev, never to Sigma and never into thin air.
+struct SplitCuts {
+    team: u64,
+    dev: u64,
+    holders: u64,
+}
+fn split_cuts(creator_slice: u64, s: &LaunchSplit) -> Result<SplitCuts> {
+    let team = big_red::mul_div(creator_slice, s.team_bps as u64, LEG_BPS as u64)?;
+    let holders = big_red::mul_div(creator_slice, s.holders_bps as u64, LEG_BPS as u64)?;
+    let dev = creator_slice
+        .checked_sub(team)
+        .and_then(|v| v.checked_sub(holders))
+        .ok_or(LaunchpadError::MathOverflow)?;
+    Ok(SplitCuts { team, dev, holders })
 }
 
-/// Is the launch's referral STATE on the wire — the canonical ["referral", mint]
-/// address among the remaining accounts, empty or not? On a Cashback market this
-/// is the condition for the cashback itself (founder, 2026-10-11: the referral is
-/// optional and a trade is never refused over it). The referral's own omission
-/// contract — "leave the partner out and the slice folds to the creator, so the
-/// caller gains nothing" — would INVERT if the cashback applied regardless: the
-/// creator's remainder is the TRADER's, so a trader who left the partner out would
-/// pocket the partner's 10. Instead, a Cashback trade that does not show the
-/// referral state is simply a PLAIN trade: the creator is paid the whole leg,
-/// exactly as on any market whose partner was left out, and the trader forfeits
-/// the rebate — their own loss, nobody else's. Shown and empty: no partner, the
-/// whole leg is the trader's. Shown and initialised: `find_launch_referral` has
-/// found it and demands the partner's destination (or refuses the trade, the §1.6
-/// behaviour every kind has). The honest client always shows it.
-fn referral_state_shown(market_mint: &Pubkey, remaining: &[AccountInfo]) -> bool {
-    let (referral, _) = Pubkey::find_program_address(&[REFERRAL_SEED, market_mint.as_ref()], &crate::ID);
-    remaining.iter().any(|ai| *ai.key == referral)
+/// Where a split market's TEAM share goes — REQUIRED whenever `team_bps > 0`.
+/// On a SOL market the partner's own system-owned, writable account; on a pair
+/// market a token account of the market's quote mint whose authority is the
+/// partner (matched by content, exactly as `find_launch_referral` matches it).
+/// Absent or unwritable, the trade is refused (`TeamWalletMissing`): unlike the
+/// legacy referral, whose omission folded the slice to the creator, a locked
+/// split has no fold — the partner's cut is the partner's on every trade.
+fn find_team_destination<'a, 'info>(
+    s: &LaunchSplit,
+    quote: Option<(&Pubkey, &Pubkey)>,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<&'a AccountInfo<'info>> {
+    let team = s.team_wallet;
+    let dest = match quote {
+        None => remaining
+            .iter()
+            .find(|ai| *ai.key == team && ai.owner == &system_program::ID),
+        Some((quote_mint, quote_program)) => remaining.iter().find(|ai| {
+            if ai.owner != quote_program || ai.data_is_empty() {
+                return false;
+            }
+            let Ok(data) = ai.try_borrow_data() else {
+                return false;
+            };
+            let mut slice: &[u8] = &data;
+            match TokenAccount::try_deserialize(&mut slice) {
+                Ok(ta) => ta.mint == *quote_mint && ta.owner == team,
+                Err(_) => false,
+            }
+        }),
+    };
+    let dest = dest.ok_or(LaunchpadError::TeamWalletMissing)?;
+    require!(dest.is_writable, LaunchpadError::TeamWalletMissing);
+    Ok(dest)
 }
 
 /* ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ────────────────────────── */
@@ -1004,6 +1031,14 @@ pub mod sigma_launchpad {
         delay_seconds: u32,
         marketing_bps: u16,
     ) -> Result<()> {
+        // RETIRED (docs/fee-split-pivot-2026-10-11.md §6.2, 2026-10-11): the
+        // marketing bolt-on rides `create_launch_split` on the composite hook;
+        // this instruction minted a paperhands-hooked mint, a second mint shape
+        // the pivot removed. The wire stays (it is deployed); the behaviour is
+        // a refusal before any account is written.
+        if true {
+            return Err(LaunchpadError::MarketingRetiredUseSplit.into());
+        }
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         require!(
             (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
@@ -1173,6 +1208,15 @@ pub mod sigma_launchpad {
         delay_seconds: u32,
         hour_utc: u8,
     ) -> Result<()> {
+        // RETIRED (docs/fee-split-pivot-2026-10-11.md §6.2, 2026-10-11): a
+        // holders-only launch is `create_launch_split` with 0/0/50; keeping a
+        // second Gold-hooked shape would let a client mint a market whose
+        // creator leg has no split on the wire. The wire stays (deployed); the
+        // body refuses before any account is written. sigma_gold owned no
+        // account on devnet when this landed, so no market is stranded.
+        if true {
+            return Err(LaunchpadError::GoldRetiredUseSplit.into());
+        }
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         require!(
             (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
@@ -1302,6 +1346,284 @@ pub mod sigma_launchpad {
         });
         emit!(GoldLaunched { mint: mint_key, creator: m.creator, hour_utc });
         Ok(())
+    }
+
+    /* ── Fee split (docs/fee-split-pivot-2026-10-11.md §6.2) — APPENDED ───── */
+
+    /// Create a launch with its creator leg DIVIDED at creation — the ONE
+    /// create for every launch since the fee-split pivot (founder,
+    /// 2026-10-11). `team_bps + dev_bps + holders_bps` must equal the 50-bps
+    /// creator leg in whole bps; the division is written to ["split", mint]
+    /// once and never again: no setter, no admin key, no governance. The team
+    /// wallet IS the referral, at the team rate; the dev is `Market.creator`;
+    /// the holders are paid through Gold — so every launch is a Gold-hooked
+    /// Token-2022 mint (ONE mint shape, the composite hook that also enforces
+    /// the paper-hands rule), `holders_bps == 0` included, with `hour_utc =
+    /// 255` encoding "no Golden Hour" exactly then. Sigma's leg and the LP leg
+    /// are untouched by any of it.
+    ///
+    /// The marketing bolt-on rides the same create: `marketing_bps > 0`
+    /// (whole percents, 1–20%) mints that share of the curve supply on top of
+    /// it into the ["marketing_vault", mint] token account and opens the
+    /// ["allocation", mint] ledger with a creator-chosen window (24 h–21 d)
+    /// and a wallet threshold of five per percent; 0 leaves both accounts
+    /// uncreated (the client passes the program id in their slots).
+    ///
+    /// Same shape as `create_launch_gold`, for the same reasons: the client
+    /// initialises the mint with the hook in this transaction; the market PDA
+    /// signs the Gold CPI; the supply is minted and the authority revoked
+    /// here. A deployed `create_launch_gold` / `create_launch` market has no
+    /// split and keeps trading as a LEGACY market.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_launch_split(
+        ctx: Context<CreateLaunchSplit>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        hour_utc: u8,
+        team_wallet: Pubkey,
+        team_bps: u16,
+        dev_bps: u16,
+        holders_bps: u16,
+        marketing_bps: u16,
+        marketing_window_seconds: u32,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
+        // The split: whole bps summing to the leg; a team share needs a real
+        // wallet that is not the creator; the hour exists iff holders do.
+        let sum = (team_bps as u32) + (dev_bps as u32) + (holders_bps as u32);
+        require!(sum == LEG_BPS as u32, LaunchpadError::SplitSumMismatch);
+        if team_bps > 0 {
+            require!(
+                team_wallet != Pubkey::default() && team_wallet != ctx.accounts.creator.key(),
+                LaunchpadError::SplitTeamWalletRequired
+            );
+        }
+        if holders_bps > 0 {
+            require!(hour_utc <= 23, LaunchpadError::SplitHourInvalid);
+        } else {
+            require!(hour_utc == NO_GOLD_HOUR, LaunchpadError::SplitHourInvalid);
+        }
+        // A fixed-raise presale charges no trade fee: nothing to reflect to
+        // holders, and no leg for the marketing tax to ride — both must be 0.
+        if matches!(mode, LaunchMode::PresaleFixed) {
+            require!(holders_bps == 0 && marketing_bps == 0, LaunchpadError::SplitPresaleFixedUnsupported);
+        }
+        require!(
+            ctx.accounts.token_program.key() == anchor_spl::token_2022::ID,
+            LaunchpadError::SplitMintExtensions
+        );
+        let mint_key = ctx.accounts.mint.key();
+        {
+            let mint = &ctx.accounts.mint;
+            require!(
+                mint.supply == 0
+                    && mint.decimals == TOKEN_DECIMALS
+                    && mint.mint_authority == COption::Some(ctx.accounts.market.key())
+                    && mint.freeze_authority.is_none(),
+                LaunchpadError::SplitMintNotFresh
+            );
+        }
+        {
+            // Exactly [TransferHook → sigma_gold, authority None]: the one hook
+            // every launch wears. A second extension or a mutable hook
+            // authority would put unaudited code on the value path.
+            let mint_ai = ctx.accounts.mint.to_account_info();
+            let data = mint_ai.try_borrow_data()?;
+            let st = StateWithExtensions::<
+                anchor_spl::token_interface::spl_token_2022::state::Mint,
+            >::unpack(&data)?;
+            let types = st.get_extension_types()?;
+            require!(
+                types.len() == 1 && types[0] == ExtensionType::TransferHook,
+                LaunchpadError::SplitMintExtensions
+            );
+            let hook = st
+                .get_extension::<TransferHook>()
+                .map_err(|_| LaunchpadError::SplitMintExtensions)?;
+            require!(
+                Option::<Pubkey>::from(hook.program_id) == Some(sigma_gold::ID)
+                    && Option::<Pubkey>::from(hook.authority).is_none(),
+                LaunchpadError::SplitMintExtensions
+            );
+        }
+        // The marketing bolt-on's arguments and accounts agree: both present,
+        // or neither.
+        let marketing_on = marketing_bps > 0;
+        require!(
+            ctx.accounts.marketing_allocation.is_some() == marketing_on
+                && ctx.accounts.marketing_vault.is_some() == marketing_on,
+            LaunchpadError::MarketingAllocationMissing
+        );
+
+        let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+
+        // 1. Open the Gold config (the hour, or 255), fund its vault's rent
+        //    floor and write the composite hook's validation account. The
+        //    market PDA signs — the Gold program accepts no other opener.
+        sigma_gold::cpi::initialize(
+            CpiContext::new_with_signer(
+                ctx.accounts.gold_program.to_account_info(),
+                sigma_gold::cpi::accounts::Initialize {
+                    market: ctx.accounts.market.to_account_info(),
+                    payer: ctx.accounts.creator.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    config: ctx.accounts.gold_config.to_account_info(),
+                    vault: ctx.accounts.gold_vault.to_account_info(),
+                    extra_account_meta_list: ctx.accounts.extra_account_meta_list.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            hour_utc,
+        )?;
+
+        // 2. The split — once, for the life of the token.
+        {
+            let s = &mut ctx.accounts.launch_split;
+            s.mint = mint_key;
+            s.team_wallet = if team_bps > 0 { team_wallet } else { Pubkey::default() };
+            s.team_bps = team_bps;
+            s.dev_bps = dev_bps;
+            s.holders_bps = holders_bps;
+            s.bump = ctx.bumps.launch_split;
+        }
+
+        // 3. The curve's supply, exactly as `create_launch` mints it. Mint-to
+        //    is not a transfer, so the hook does not run.
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            TOTAL_SUPPLY,
+        )?;
+
+        // 4. The marketing allocation: the ledger, then the bucket minted on
+        //    top of the curve supply into the vault the market PDA controls.
+        let now = Clock::get()?.unix_timestamp;
+        let mut marketing_reserved: u64 = 0;
+        if marketing_on {
+            let alloc = ctx.accounts.marketing_allocation.as_mut().ok_or(LaunchpadError::MarketingAllocationMissing)?;
+            let vault = ctx.accounts.marketing_vault.as_ref().ok_or(LaunchpadError::MarketingAllocationMissing)?;
+            marketing_reserved = marketing::reserved_for(marketing_bps)?;
+            let alloc_bump = ctx.bumps.marketing_allocation.ok_or(LaunchpadError::MarketingAllocationMissing)?;
+            let vault_bump = ctx.bumps.marketing_vault.ok_or(LaunchpadError::MarketingAllocationMissing)?;
+            marketing::init_allocation(
+                &mut ***alloc,
+                mint_key,
+                ctx.accounts.creator.key(),
+                marketing_bps,
+                marketing_reserved,
+                marketing_window_seconds,
+                now,
+                alloc_bump,
+                vault_bump,
+            )?;
+            token_interface::mint_to(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.to_account_info(),
+                    MintTo {
+                        mint: ctx.accounts.mint.to_account_info(),
+                        to: vault.to_account_info(),
+                        authority: ctx.accounts.market.to_account_info(),
+                    },
+                    &[market_seeds],
+                ),
+                marketing_reserved,
+            )?;
+        }
+
+        // 5. Revoke mint authority → fixed supply forever.
+        token_interface::set_authority(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SetAuthority {
+                    current_authority: ctx.accounts.market.to_account_info(),
+                    account_or_mint: ctx.accounts.mint.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            AuthorityType::MintTokens,
+            None,
+        )?;
+
+        open_market(
+            &mut ctx.accounts.market,
+            &mut ctx.accounts.big_red_state,
+            &ctx.accounts.config,
+            mint_key,
+            ctx.accounts.creator.key(),
+            mode,
+            whitelist_root,
+            delay_seconds,
+            ctx.bumps.vault,
+            ctx.bumps.market,
+            ctx.bumps.big_red_state,
+        )?;
+
+        let cfg_mut = &mut ctx.accounts.config;
+        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+        let m = &ctx.accounts.market;
+        emit!(MarketCreated {
+            mint: mint_key,
+            creator: m.creator,
+            launch_mode: mode,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+        });
+        emit!(LaunchSplitSet {
+            mint: mint_key,
+            creator: m.creator,
+            team_wallet: ctx.accounts.launch_split.team_wallet,
+            team_bps,
+            dev_bps,
+            holders_bps,
+            hour_utc,
+        });
+        // `marketing::init_allocation` emitted MarketingAllocated itself.
+        Ok(())
+    }
+
+    /* ── Marketing bolt-on (docs/marketing-pivot-2026-10-11.md) — the handlers
+       live in `marketing/`; these are the program's one-line doors. ───── */
+
+    pub fn set_marketing_authority(ctx: Context<SetMarketingAuthority>, new_authority: Pubkey) -> Result<()> {
+        marketing::set_marketing_authority(ctx, new_authority)
+    }
+    pub fn publish_marketing_snapshot(
+        ctx: Context<PublishMarketingSnapshot>,
+        root: [u8; 32],
+        total_points: u64,
+        participant_count: u32,
+    ) -> Result<()> {
+        marketing::publish_marketing_snapshot(ctx, root, total_points, participant_count)
+    }
+    pub fn claim_marketing<'info>(
+        ctx: Context<'_, '_, '_, 'info, ClaimMarketing<'info>>,
+        points: u64,
+        proof: Vec<[u8; 32]>,
+    ) -> Result<()> {
+        marketing::claim_marketing(ctx, points, proof)
+    }
+    pub fn settle_marketing(ctx: Context<SettleMarketing>) -> Result<()> {
+        marketing::settle_marketing(ctx)
+    }
+    pub fn pay_paper_hands_tax<'info>(
+        ctx: Context<'_, '_, '_, 'info, PayPaperHandsTax<'info>>,
+        excess: u64,
+    ) -> Result<()> {
+        marketing::pay_paper_hands_tax(ctx, excess)
     }
 
     /// Create a BAGWORK launch (BAGWORK_CONTRACT_SPEC.md): the same curve, the
@@ -1888,27 +2210,106 @@ pub mod sigma_launchpad {
             &ctx.accounts.market.mint,
             ctx.remaining_accounts,
         )?;
+        // The fee split (docs/fee-split-pivot-2026-10-11.md): ["split", mint]
+        // rides in the remaining accounts too. Some → the creator leg is
+        // divided team / dev / holders by the launch's locked ratios, below;
+        // None → the LEGACY path, byte for byte what deployed markets trade on.
+        let split = find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        // Every Gold-hooked mint is a SPLIT launch (the Gold create is retired
+        // and sigma_gold owned no account when the pivot landed), so a hooked
+        // mint whose split is not on the wire is REFUSED — otherwise omitting
+        // the split would route the whole leg to the holders and short the
+        // team and the dev, which is exactly the routing-around O2 forbids.
+        require!(split.is_some() || gold.is_none(), LaunchpadError::SplitMissing);
         // Launch referral (spec §1.6): ["referral", mint] and the partner's
         // wallet ride in the remaining accounts too, and None is the common
         // case. Read beside Gold and for the same reason — the leg's
-        // destinations have to be settled before a lamport moves.
-        let referral_dest =
-            find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?;
-        // Cashback (spec §1.1): ["cashback", mint] rides in the remaining
-        // accounts too, and false is the common case. A Cashback market is a
-        // plain SPL mint, so `gold` is None whenever this is true — the two
-        // kinds are exclusive by construction, not by a check.
-        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?
-            && referral_state_shown(&ctx.accounts.market.mint, ctx.remaining_accounts);
+        // destinations have to be settled before a lamport moves. A split
+        // market never reads it: its team wallet IS the referral, at its rate.
+        let referral_dest = if split.is_none() {
+            find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?
+        } else {
+            None
+        };
         // The creator leg the trader KEPT: non-zero only inside a Gold
         // market's hour, when nobody is paid it. Reported in the TradeEvent
-        // so `sol_amount` stays "what was actually taken".
+        // so `sol_amount` stays "what was actually taken". On a split market
+        // the hour waives the HOLDERS share only (O4) — team and dev are paid.
         let mut creator_leg_waived: u64 = 0;
-        // The creator leg the trader was PAID BACK on a Cashback market — the
-        // creator's remainder after a named partner's slice. Same accounting
-        // as the waiver: it never left the buyer, so it is not "taken".
-        let mut cashback_rebate: u64 = 0;
-        if fee > 0 {
+        // What a split market paid, for the SplitPaid event: (team, dev, holders).
+        let mut split_paid: Option<(u64, u64, u64)> = None;
+        if fee > 0 && creator_slice > 0 {
+            if let Some(s) = split.as_ref() {
+                // ── SPLIT MARKET: three cuts by ratio, each to its own place. ──
+                let cuts = split_cuts(creator_slice, s)?;
+                let now = Clock::get()?.unix_timestamp;
+                let mut holders_paid: u64 = 0;
+                if cuts.holders > 0 {
+                    // The holders' share needs the Gold route; a split with a
+                    // holders share is a Gold-hooked mint whose config and
+                    // vault ride with the hook's accounts on every trade.
+                    let g = gold.as_ref().ok_or(LaunchpadError::GoldAccountsMissing)?;
+                    if sigma_gold::math::is_gold_hour(now, g.hour_utc) {
+                        // Waived: the lamports never leave the buyer.
+                        creator_leg_waived = cuts.holders;
+                    } else {
+                        system_program::transfer(
+                            CpiContext::new(
+                                ctx.accounts.system_program.to_account_info(),
+                                system_program::Transfer {
+                                    from: ctx.accounts.user.to_account_info(),
+                                    to: g.vault.clone(),
+                                },
+                            ),
+                            cuts.holders,
+                        )?;
+                        holders_paid = cuts.holders;
+                    }
+                }
+                if s.team_bps > 0 {
+                    // Keyed on the SHARE, not the lamport figure — the DEX does
+                    // the same — so a trade too small to carry a team lamport
+                    // still has to show the team wallet (O2).
+                    let dest = find_team_destination(s, None, ctx.remaining_accounts)?;
+                    if cuts.team > 0 {
+                        system_program::transfer(
+                            CpiContext::new(
+                                ctx.accounts.system_program.to_account_info(),
+                                system_program::Transfer {
+                                    from: ctx.accounts.user.to_account_info(),
+                                    to: dest.clone(),
+                                },
+                            ),
+                            cuts.team,
+                        )?;
+                    }
+                }
+                if cuts.dev > 0 {
+                    // Big Red redirects the DEV share only (O3): the team's is
+                    // the partner's by contract, the holders' is Gold's.
+                    let dest = if ctx.accounts.big_red_state.enabled {
+                        ctx.accounts
+                            .big_red_vault
+                            .as_ref()
+                            .ok_or(LaunchpadError::BigRedVaultMissing)?
+                            .to_account_info()
+                    } else {
+                        ctx.accounts.creator.to_account_info()
+                    };
+                    system_program::transfer(
+                        CpiContext::new(
+                            ctx.accounts.system_program.to_account_info(),
+                            system_program::Transfer {
+                                from: ctx.accounts.user.to_account_info(),
+                                to: dest,
+                            },
+                        ),
+                        cuts.dev,
+                    )?;
+                }
+                split_paid = Some((cuts.team, cuts.dev, holders_paid));
+            } else {
+            // ── LEGACY MARKET (no split): exactly the deployed behaviour. ──
             // Big Red V2: when enabled, the creator's OWN leg is redirected into
             // the launch's ["bigred", mint] vault instead of their wallet. It
             // never comes out of the treasury's share — a redirect, not an
@@ -1969,26 +2370,12 @@ pub mod sigma_launchpad {
                             referral_cut,
                         )?;
                     }
-                    // CASHBACK (spec §1.1): the creator's remainder is the
-                    // TRADER'S. On a buy that means it is simply not charged —
-                    // the lamports never leave the buyer, exactly as the Gold
-                    // hour leaves them — while the partner's slice above was
-                    // still paid (§1.6: the slice is taken first, the kind's
-                    // rule applies to the rest). Sigma's and the LP legs rode
-                    // into the market PDA with `to_market` and are untouched.
-                    // Decided BEFORE Big Red, and before its vault is demanded:
-                    // the kind is locked at creation, so a flag flipped on
-                    // afterwards has nothing to redirect — and nothing to brick.
-                    if cashback {
-                        cashback_rebate = creator_cut;
-                    } else if creator_cut > 0 {
+                    if creator_cut > 0 {
                         // Where the creator's own remainder goes. Resolved only
-                        // when it is used: on a Cashback market the leg has no
-                        // destination, and demanding the Big Red vault for a leg
-                        // that never reaches it would let a flag flipped on by
-                        // omission refuse every honest trade. A failure here
-                        // still unwinds the partner's transfer above — the
-                        // transaction is one.
+                        // when it is used, so a Big Red flag flipped on for a
+                        // market whose leg never reaches the vault cannot brick
+                        // an honest trade. A failure here still unwinds the
+                        // partner's transfer above — the transaction is one.
                         let creator_dest = if let Some(g) = gold.as_ref() {
                             g.vault.clone()
                         } else if ctx.accounts.big_red_state.enabled {
@@ -2017,6 +2404,7 @@ pub mod sigma_launchpad {
                         )?;
                     }
                 }
+            }
             }
             // treasury_cut is NOT transferred — it rode into the market PDA
             // above and accrues in protocol_fee_reserve until graduation.
@@ -2063,9 +2451,6 @@ pub mod sigma_launchpad {
             .protocol_fee_reserve
             .checked_add(treasury_cut)
             .ok_or(LaunchpadError::MathOverflow)?;
-        if cashback_rebate > 0 {
-            emit!(CashbackAccrued { mint: m.mint, trader: ctx.accounts.user.key(), amount: cashback_rebate });
-        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -2073,12 +2458,10 @@ pub mod sigma_launchpad {
             // What was ACTUALLY taken, not what was offered. On a clamped
             // graduating buy these differ, and the indexer reads this field
             // straight into raisedLamports/volume. Inside a Gold market's
-            // hour the creator leg was never taken, so it is not counted —
-            // and neither is the leg a Cashback market never charged.
+            // hour the creator leg was never taken, so it is not counted.
             sol_amount: sol_for_curve
                 .checked_add(fee)
                 .and_then(|v| v.checked_sub(creator_leg_waived))
-                .and_then(|v| v.checked_sub(cashback_rebate))
                 .ok_or(LaunchpadError::MathOverflow)?,
             token_amount: tokens_out,
             virtual_sol: m.virtual_sol,
@@ -2089,6 +2472,9 @@ pub mod sigma_launchpad {
             // the tax is neither. EVM's Trade event splits them the same way.
             snipe_fee,
         });
+        if let Some((team, dev, holders)) = split_paid {
+            emit!(SplitPaid { mint: m.mint, trader: ctx.accounts.user.key(), is_buy: true, team, dev, holders, waived: creator_leg_waived });
+        }
         Ok(())
     }
 
@@ -2266,18 +2652,59 @@ pub mod sigma_launchpad {
             &ctx.accounts.market.mint,
             ctx.remaining_accounts,
         )?;
+        // The fee split — see `buy`. Some → three cuts debited from the
+        // market; None → the legacy path. A hooked mint must show its split
+        // (`SplitMissing`) — see `buy`.
+        let split = find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        require!(split.is_some() || gold.is_none(), LaunchpadError::SplitMissing);
         // Launch referral (spec §1.6) — see `buy`. Same accounts, same None in
         // the common case; the only difference is that the payer here is the
-        // curve, not the trader.
-        let referral_dest =
-            find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?;
-        // Cashback (spec §1.1) — see `buy`. On a sell the leg is paid OUT with
-        // the proceeds, the Gold-hour shape, to the seller instead of the creator.
-        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?
-            && referral_state_shown(&ctx.accounts.market.mint, ctx.remaining_accounts);
+        // curve, not the trader. Never read on a split market.
+        let referral_dest = if split.is_none() {
+            find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?
+        } else {
+            None
+        };
         let mut creator_leg_waived: u64 = 0;
-        let mut cashback_rebate: u64 = 0;
-        if fee > 0 {
+        let mut split_paid: Option<(u64, u64, u64)> = None;
+        if fee > 0 && creator_slice > 0 {
+            if let Some(s) = split.as_ref() {
+                // ── SPLIT MARKET — see `buy`. The holders cut, inside the
+                // hour, goes BACK to the seller with their proceeds. ──
+                let cuts = split_cuts(creator_slice, s)?;
+                let now = Clock::get()?.unix_timestamp;
+                let mut holders_paid: u64 = 0;
+                if cuts.holders > 0 {
+                    let g = gold.as_ref().ok_or(LaunchpadError::GoldAccountsMissing)?;
+                    if sigma_gold::math::is_gold_hour(now, g.hour_utc) {
+                        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), cuts.holders)?;
+                        creator_leg_waived = cuts.holders;
+                    } else {
+                        debit_market(&ctx.accounts.market, g.vault, cuts.holders)?;
+                        holders_paid = cuts.holders;
+                    }
+                }
+                if s.team_bps > 0 {
+                    let dest = find_team_destination(s, None, ctx.remaining_accounts)?;
+                    if cuts.team > 0 {
+                        debit_market(&ctx.accounts.market, dest, cuts.team)?;
+                    }
+                }
+                if cuts.dev > 0 {
+                    let dest = if ctx.accounts.big_red_state.enabled {
+                        ctx.accounts
+                            .big_red_vault
+                            .as_ref()
+                            .ok_or(LaunchpadError::BigRedVaultMissing)?
+                            .to_account_info()
+                    } else {
+                        ctx.accounts.creator.clone()
+                    };
+                    debit_market(&ctx.accounts.market, &dest, cuts.dev)?;
+                }
+                split_paid = Some((cuts.team, cuts.dev, holders_paid));
+            } else {
+            // ── LEGACY MARKET (no split): exactly the deployed behaviour. ──
             if creator_slice > 0 {
                 // The partner's slice comes out of this leg and is taken first;
                 // the destination rule below then applies to the remainder. See
@@ -2304,15 +2731,7 @@ pub mod sigma_launchpad {
                             referral_cut,
                         )?;
                     }
-                    // CASHBACK (spec §1.1): the creator's remainder goes back to
-                    // the seller with their proceeds — the partner's slice above
-                    // was still paid (§1.6), and Sigma's and the LP legs are held
-                    // exactly as on a plain market. Decided before the Big Red
-                    // vault is demanded — see `buy`.
-                    if cashback {
-                        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), creator_cut)?;
-                        cashback_rebate = creator_cut;
-                    } else if creator_cut > 0 {
+                    if creator_cut > 0 {
                         let creator_dest = if let Some(g) = gold.as_ref() {
                             g.vault.clone()
                         } else if ctx.accounts.big_red_state.enabled {
@@ -2329,6 +2748,7 @@ pub mod sigma_launchpad {
                         debit_market(&ctx.accounts.market, &creator_dest, creator_cut)?;
                     }
                 }
+            }
             }
             // Not debited: HELD in protocol_fee_reserve until graduation.
             // lp_cut is deliberately NOT debited: it stays in the Market PDA as
@@ -2349,19 +2769,14 @@ pub mod sigma_launchpad {
             .protocol_fee_reserve
             .checked_add(treasury_cut)
             .ok_or(LaunchpadError::MathOverflow)?;
-        if cashback_rebate > 0 {
-            emit!(CashbackAccrued { mint: m.mint, trader: ctx.accounts.user.key(), amount: cashback_rebate });
-        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
             is_buy: false,
             // What the seller actually received: inside a Gold market's hour
-            // the creator leg came back to them with the proceeds — and on a
-            // Cashback market it always does.
+            // the creator leg came back to them with the proceeds.
             sol_amount: sol_out
                 .checked_add(creator_leg_waived)
-                .and_then(|v| v.checked_add(cashback_rebate))
                 .ok_or(LaunchpadError::MathOverflow)?,
             // What the curve ABSORBED — equal to tokens_in for a plain mint,
             // net of the Bagwork tax for a Bagwork one. Reporting tokens_in
@@ -2374,6 +2789,9 @@ pub mod sigma_launchpad {
             // of the snipe rather than the snipers.
             snipe_fee: 0,
         });
+        if let Some((team, dev, holders)) = split_paid {
+            emit!(SplitPaid { mint: m.mint, trader: ctx.accounts.user.key(), is_buy: false, team, dev, holders, waived: creator_leg_waived });
+        }
         Ok(())
     }
 
@@ -2765,17 +3183,20 @@ pub mod sigma_launchpad {
         // struct cannot name the mint without moving its wire, so the client
         // passes it as a remaining account and a Gold mint is refused.
         if enabled {
-            refuse_gold_mint_if_passed(
-                &ctx.accounts.market.mint,
-                ctx.remaining_accounts,
-                LaunchpadError::GoldMarket,
-            )?;
-            // Cashback and Big Red are exclusive for the same reason (D1): the
-            // creator leg is the trader's for the life of a Cashback market, so
-            // Big Red would only ever buy an inert config. The kind is a PDA
-            // fact, not a mint fact, so the client appends ["cashback", mint]
-            // and the probe refuses it; the money path wins either way.
-            refuse_cashback_market_if_passed(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+            // A SPLIT market (every launch since the fee-split pivot) is a
+            // Gold-hooked mint whose creator leg is divided team / dev /
+            // holders: Big Red redirects the DEV share, so it needs one (O3).
+            // The Gold refusal below is for LEGACY Gold markets, whose whole
+            // leg already has a destination. The client appends the mint and,
+            // when the market has one, the ["split", mint] config.
+            match find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)? {
+                Some(s) => require!(s.dev_bps > 0, LaunchpadError::BigRedNothingToRedirect),
+                None => refuse_gold_mint_if_passed(
+                    &ctx.accounts.market.mint,
+                    ctx.remaining_accounts,
+                    LaunchpadError::GoldMarket,
+                )?,
+            }
         }
         // The AUTO trigger is a terminal one-shot. Once it has fired, refuse a new
         // non-zero target_sol so configure can't advertise an AUTO threshold that
@@ -3511,11 +3932,17 @@ pub mod sigma_launchpad {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
         // Gold is SOL-denominated in this release (spec §3: SOL markets fully,
         // quote markets a clear refusal): the reflection vault holds lamports
-        // and the hour rule is wired into `buy`/`sell`. A Gold mint on the
-        // quote path is refused before anything moves.
+        // and the hour rule is wired into `buy`/`sell`. A LEGACY Gold mint on
+        // the quote path is refused before anything moves. A SPLIT market is
+        // Gold-hooked by construction and may pair exactly when it gives the
+        // holders nothing (O6) — `init_quote_config` refused it otherwise, and
+        // the arm below refuses a holders cut again, belt and braces.
+        let split = find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        // A hooked mint is a split launch and must show its split (SplitMissing);
+        // a split may pair exactly when it gives the holders nothing (O6).
         require!(
-            !mint_hooked_by(&ctx.accounts.mint.to_account_info(), &GOLD_PROGRAM_ID)?,
-            LaunchpadError::GoldQuoteMarketUnsupported
+            split.is_some() || !mint_hooked_by(&ctx.accounts.mint.to_account_info(), &GOLD_PROGRAM_ID)?,
+            LaunchpadError::SplitMissing
         );
         refuse_unfloored_bagwork_trade(
             &ctx.accounts.mint.to_account_info(),
@@ -3668,11 +4095,6 @@ pub mod sigma_launchpad {
             qdec,
         )?;
 
-        // Cashback (spec §1.1) — the same remaining-accounts probe as `buy`; on
-        // a pair market the leg that is not charged stays in `user_quote`.
-        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?
-            && referral_state_shown(&ctx.accounts.market.mint, ctx.remaining_accounts);
-        let mut cashback_rebate: u64 = 0;
         // ── The creator leg. THE ONLY LEG THAT LEAVES DURING BONDING. ──
         // Big Red enabled: into ["bigred_vault", mint], the creator's buyback
         // pot in the pair asset. Disabled: straight to the creator's own quote
@@ -3684,46 +4106,72 @@ pub mod sigma_launchpad {
         // remaining accounts. No Gold branch here: a Gold market is refused a
         // quote asset outright (`GoldQuoteMarketUnsupported`, above), so the
         // waived-hour case cannot arise on this path.
+        let mut split_paid: Option<(u64, u64, u64)> = None;
         if creator_slice > 0 {
-            let referral_dest = find_launch_referral(
-                &ctx.accounts.market.mint,
-                Some((
-                    &ctx.accounts.quote_mint.key(),
-                    &ctx.accounts.quote_token_program.key(),
-                )),
-                ctx.remaining_accounts,
-            )?;
-            let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
-            let creator_cut = creator_slice
-                .checked_sub(referral_cut)
-                .ok_or(LaunchpadError::MathOverflow)?;
+            // The dev's destination — Big Red's quote vault or the creator's
+            // own quote account — is the same on both paths.
             let dest = if ctx.accounts.big_red_state.enabled {
                 ctx.accounts.big_red_quote_vault.to_account_info()
             } else {
                 ctx.accounts.creator_quote.to_account_info()
             };
-            if referral_cut > 0 {
+            // The two cuts a pair market pays: (team, dev). On a split market
+            // the holders cut is 0 by construction (SplitHoldersOnQuoteMarket).
+            let (team_cut, dev_cut, team_dest): (u64, u64, Option<AccountInfo>) = if let Some(s) = split.as_ref() {
+                let cuts = split_cuts(creator_slice, s)?;
+                require!(cuts.holders == 0, LaunchpadError::SplitHoldersOnQuoteMarket);
+                let td = if s.team_bps > 0 {
+                    Some(
+                        find_team_destination(
+                            s,
+                            Some((&ctx.accounts.quote_mint.key(), &ctx.accounts.quote_token_program.key())),
+                            ctx.remaining_accounts,
+                        )?
+                        .clone(),
+                    )
+                } else {
+                    None
+                };
+                split_paid = Some((cuts.team, cuts.dev, 0));
+                (cuts.team, cuts.dev, td)
+            } else {
+                // LEGACY: the fixed 10-bps team wallet, folded to the creator
+                // when absent.
+                let referral_dest = find_launch_referral(
+                    &ctx.accounts.market.mint,
+                    Some((
+                        &ctx.accounts.quote_mint.key(),
+                        &ctx.accounts.quote_token_program.key(),
+                    )),
+                    ctx.remaining_accounts,
+                )?;
+                let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+                let creator_cut = creator_slice
+                    .checked_sub(referral_cut)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+                let rd = if referral_cut > 0 {
+                    Some(referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?.clone())
+                } else {
+                    None
+                };
+                (referral_cut, creator_cut, rd)
+            };
+            if team_cut > 0 {
                 token_interface::transfer_checked(
                     CpiContext::new(
                         ctx.accounts.quote_token_program.to_account_info(),
                         TransferChecked {
                             from: ctx.accounts.user_quote.to_account_info(),
                             mint: ctx.accounts.quote_mint.to_account_info(),
-                            to: referral_dest
-                                .ok_or(LaunchpadError::ReferralWalletMismatch)?
-                                .clone(),
+                            to: team_dest.ok_or(LaunchpadError::TeamWalletMissing)?,
                             authority: ctx.accounts.user.to_account_info(),
                         },
                     ),
-                    referral_cut,
+                    team_cut,
                     qdec,
                 )?;
             }
-            // CASHBACK (spec §1.1): not charged — the units never leave the
-            // buyer's quote account; the partner's slice above was still paid.
-            if cashback {
-                cashback_rebate = creator_cut;
-            } else if creator_cut > 0 {
+            if dev_cut > 0 {
                 token_interface::transfer_checked(
                     CpiContext::new(
                         ctx.accounts.quote_token_program.to_account_info(),
@@ -3734,7 +4182,7 @@ pub mod sigma_launchpad {
                             authority: ctx.accounts.user.to_account_info(),
                         },
                     ),
-                    creator_cut,
+                    dev_cut,
                     qdec,
                 )?;
             }
@@ -3774,24 +4222,20 @@ pub mod sigma_launchpad {
             .ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
-        if cashback_rebate > 0 {
-            emit!(CashbackAccrued { mint: m.mint, trader: ctx.accounts.user.key(), amount: cashback_rebate });
-        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
             is_buy: true,
-            // Net of the leg a Cashback market never charged — see `buy`.
-            sol_amount: quote_for_curve
-                .checked_add(fee)
-                .and_then(|v| v.checked_sub(cashback_rebate))
-                .ok_or(LaunchpadError::MathOverflow)?,
+            sol_amount: quote_for_curve.checked_add(fee).ok_or(LaunchpadError::MathOverflow)?,
             token_amount: tokens_out,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
             snipe_fee,
         });
+        if let Some((team, dev, holders)) = split_paid {
+            emit!(SplitPaid { mint: m.mint, trader: ctx.accounts.user.key(), is_buy: true, team, dev, holders, waived: 0 });
+        }
         Ok(())
     }
 
@@ -3814,10 +4258,14 @@ pub mod sigma_launchpad {
         min_quote_out: u64,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
-        // Same refusal as buy_v2: Gold is SOL-only in this release.
+        // Same refusal as buy_v2: a LEGACY Gold mint is SOL-only; a split
+        // market pairs when its holders share is 0.
+        let split = find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        // A hooked mint is a split launch and must show its split (SplitMissing);
+        // a split may pair exactly when it gives the holders nothing (O6).
         require!(
-            !mint_hooked_by(&ctx.accounts.mint.to_account_info(), &GOLD_PROGRAM_ID)?,
-            LaunchpadError::GoldQuoteMarketUnsupported
+            split.is_some() || !mint_hooked_by(&ctx.accounts.mint.to_account_info(), &GOLD_PROGRAM_ID)?,
+            LaunchpadError::SplitMissing
         );
         // And the same unfloored-Bagwork refusal, in BOTH directions. A gate on
         // the buy alone would leave an existing bag sellable into a market the
@@ -3924,60 +4372,74 @@ pub mod sigma_launchpad {
             )?;
         }
 
-        // Cashback (spec §1.1) — see `sell`: the leg is paid out to the seller
-        // from the quote vault with the same Market-PDA-signed transfer.
-        let cashback = find_cashback_config(&ctx.accounts.market.mint, ctx.remaining_accounts)?
-            && referral_state_shown(&ctx.accounts.market.mint, ctx.remaining_accounts);
-        let mut cashback_rebate: u64 = 0;
         // The creator leg — again the ONLY leg that leaves during bonding, and
         // again into the creator's own custody on both branches.
         //
         // Launch referral (spec §1.6) — see `buy_v2`. The payer is the curve's
         // quote vault rather than the seller, so the partner's slice is signed
         // by the Market PDA like every other outgoing quote transfer here.
+        let mut split_paid: Option<(u64, u64, u64)> = None;
         if creator_slice > 0 {
-            let referral_dest = find_launch_referral(
-                &ctx.accounts.market.mint,
-                Some((
-                    &ctx.accounts.quote_mint.key(),
-                    &ctx.accounts.quote_token_program.key(),
-                )),
-                ctx.remaining_accounts,
-            )?;
-            let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
-            let creator_cut = creator_slice
-                .checked_sub(referral_cut)
-                .ok_or(LaunchpadError::MathOverflow)?;
             let dest = if ctx.accounts.big_red_state.enabled {
                 ctx.accounts.big_red_quote_vault.to_account_info()
             } else {
                 ctx.accounts.creator_quote.to_account_info()
             };
-            if referral_cut > 0 {
+            // (team, dev, team destination) — see `buy_v2`.
+            let (team_cut, dev_cut, team_dest): (u64, u64, Option<AccountInfo>) = if let Some(s) = split.as_ref() {
+                let cuts = split_cuts(creator_slice, s)?;
+                require!(cuts.holders == 0, LaunchpadError::SplitHoldersOnQuoteMarket);
+                let td = if s.team_bps > 0 {
+                    Some(
+                        find_team_destination(
+                            s,
+                            Some((&ctx.accounts.quote_mint.key(), &ctx.accounts.quote_token_program.key())),
+                            ctx.remaining_accounts,
+                        )?
+                        .clone(),
+                    )
+                } else {
+                    None
+                };
+                split_paid = Some((cuts.team, cuts.dev, 0));
+                (cuts.team, cuts.dev, td)
+            } else {
+                let referral_dest = find_launch_referral(
+                    &ctx.accounts.market.mint,
+                    Some((
+                        &ctx.accounts.quote_mint.key(),
+                        &ctx.accounts.quote_token_program.key(),
+                    )),
+                    ctx.remaining_accounts,
+                )?;
+                let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+                let creator_cut = creator_slice
+                    .checked_sub(referral_cut)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+                let rd = if referral_cut > 0 {
+                    Some(referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?.clone())
+                } else {
+                    None
+                };
+                (referral_cut, creator_cut, rd)
+            };
+            if team_cut > 0 {
                 token_interface::transfer_checked(
                     CpiContext::new_with_signer(
                         ctx.accounts.quote_token_program.to_account_info(),
                         TransferChecked {
                             from: ctx.accounts.quote_vault.to_account_info(),
                             mint: ctx.accounts.quote_mint.to_account_info(),
-                            to: referral_dest
-                                .ok_or(LaunchpadError::ReferralWalletMismatch)?
-                                .clone(),
+                            to: team_dest.ok_or(LaunchpadError::TeamWalletMissing)?,
                             authority: ctx.accounts.market.to_account_info(),
                         },
                         &[market_seeds],
                     ),
-                    referral_cut,
+                    team_cut,
                     qdec,
                 )?;
             }
-            // CASHBACK (spec §1.1): the creator's remainder is paid to the
-            // seller's quote account instead; the partner's slice above stands.
-            let dest = if cashback { ctx.accounts.user_quote.to_account_info() } else { dest };
-            if cashback {
-                cashback_rebate = creator_cut;
-            }
-            if creator_cut > 0 {
+            if dev_cut > 0 {
                 token_interface::transfer_checked(
                     CpiContext::new_with_signer(
                         ctx.accounts.quote_token_program.to_account_info(),
@@ -3989,7 +4451,7 @@ pub mod sigma_launchpad {
                         },
                         &[market_seeds],
                     ),
-                    creator_cut,
+                    dev_cut,
                     qdec,
                 )?;
             }
@@ -4003,9 +4465,6 @@ pub mod sigma_launchpad {
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
-        if cashback_rebate > 0 {
-            emit!(CashbackAccrued { mint: m.mint, trader: ctx.accounts.user.key(), amount: cashback_rebate });
-        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -4018,6 +4477,9 @@ pub mod sigma_launchpad {
             real_sol_reserves: m.real_sol_reserves,
             snipe_fee: 0,
         });
+        if let Some((team, dev, holders)) = split_paid {
+            emit!(SplitPaid { mint: m.mint, trader: ctx.accounts.user.key(), is_buy: false, team, dev, holders, waived: 0 });
+        }
         Ok(())
     }
 
@@ -4059,11 +4521,18 @@ pub mod sigma_launchpad {
         // mint, so the client passes it as a remaining account and a Gold mint
         // is refused here, before a QuoteConfig exists that buy_v2/sell_v2
         // would then refuse on every trade.
-        refuse_gold_mint_if_passed(
-            &m.mint,
-            ctx.remaining_accounts,
-            LaunchpadError::GoldQuoteMarketUnsupported,
-        )?;
+        // A SPLIT market is Gold-hooked by construction, so the Gold refusal
+        // is only for LEGACY Gold mints; a split may pair against a quote
+        // asset exactly when it gives the holders nothing (O6) — the holders'
+        // vault is SOL-denominated until Gold admits the pair asset.
+        match find_launch_split(&m.mint, ctx.remaining_accounts)? {
+            Some(s) => require!(s.holders_bps == 0, LaunchpadError::SplitHoldersOnQuoteMarket),
+            None => refuse_gold_mint_if_passed(
+                &m.mint,
+                ctx.remaining_accounts,
+                LaunchpadError::GoldQuoteMarketUnsupported,
+            )?,
+        }
         // ⚠️ FAIRLAUNCH ONLY, BECAUSE THE OTHER MODES HAVE NO BUY PATH AT ALL.
         // buy_v2's own docblock already settled the policy — "FAIRLAUNCH ONLY,
         // DELIBERATELY … whether a quote-denominated presale should exist is a
@@ -4271,97 +4740,6 @@ pub mod sigma_launchpad {
         Ok(())
     }
 
-    /* ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ──────────── */
-
-    /// Create a CASHBACK launch: a plain SPL mint on the same curve, exactly as
-    /// `create_launch` mints one, plus the ["cashback", mint] config whose
-    /// existence is the kind. From the first trade the creator's leg is paid
-    /// back to the trader who paid it — not charged on a buy, paid out with
-    /// the proceeds on a sell — while Sigma's and the LP legs are a plain
-    /// market's to the lamport. A binary fork, locked for the life of the
-    /// token: there is no setter and no closer. Never a fixed-raise presale
-    /// (no trade fee, nothing to pay back); `configure_big_red` refuses the
-    /// kind, and a hooked mint cannot reach this path at all (`init` mints it).
-    pub fn create_launch_cashback(
-        ctx: Context<CreateLaunchCashback>,
-        mode: LaunchMode,
-        whitelist_root: [u8; 32],
-        delay_seconds: u32,
-    ) -> Result<()> {
-        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
-        require!(
-            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
-            LaunchpadError::DelayTooLong
-        );
-        require!(
-            !matches!(mode, LaunchMode::PresaleFixed),
-            LaunchpadError::CashbackPresaleFixedUnsupported
-        );
-
-        // The curve's supply, exactly as `create_launch` mints it, then the
-        // mint authority revoked for a fixed supply forever.
-        let mint_key = ctx.accounts.mint.key();
-        let market_seeds: &[&[u8]] =
-            &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
-        token_interface::mint_to(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                MintTo {
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.vault_token.to_account_info(),
-                    authority: ctx.accounts.market.to_account_info(),
-                },
-                &[market_seeds],
-            ),
-            TOTAL_SUPPLY,
-        )?;
-        token_interface::set_authority(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                SetAuthority {
-                    current_authority: ctx.accounts.market.to_account_info(),
-                    account_or_mint: ctx.accounts.mint.to_account_info(),
-                },
-                &[market_seeds],
-            ),
-            AuthorityType::MintTokens,
-            None,
-        )?;
-
-        open_market(
-            &mut ctx.accounts.market,
-            &mut ctx.accounts.big_red_state,
-            &ctx.accounts.config,
-            mint_key,
-            ctx.accounts.creator.key(),
-            mode,
-            whitelist_root,
-            delay_seconds,
-            ctx.bumps.vault,
-            ctx.bumps.market,
-            ctx.bumps.big_red_state,
-        )?;
-
-        let cfg_mut = &mut ctx.accounts.config;
-        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
-
-        // The kind, written once. `init` on the account is what makes it a
-        // fork rather than a setting: nothing in this program writes it again.
-        let cb = &mut ctx.accounts.cashback_config;
-        cb.mint = mint_key;
-        cb.bump = ctx.bumps.cashback_config;
-
-        let m = &ctx.accounts.market;
-        emit!(MarketCreated {
-            mint: mint_key,
-            creator: m.creator,
-            launch_mode: mode,
-            virtual_sol: m.virtual_sol,
-            virtual_token: m.virtual_token,
-        });
-        emit!(CashbackLaunched { mint: mint_key, creator: m.creator });
-        Ok(())
-    }
 }
 
 /// The quote asset's mint must not be able to move value behind the curve's
@@ -4775,6 +5153,117 @@ pub struct CreateLaunchGold<'info> {
         seeds::program = sigma_gold::ID,
     )]
     pub extra_account_meta_list: UncheckedAccount<'info>,
+    pub gold_program: Program<'info, SigmaGold>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+/* ── Fee split accounts (docs/fee-split-pivot-2026-10-11.md §6.2) — APPENDED ── */
+
+/// `create_launch_split` — the `CreateLaunchGold` list VERBATIM, then the
+/// split, then the marketing bolt-on's two OPTIONAL accounts (the program id
+/// in their slots when `marketing_bps == 0`). Typed accounts are Boxed for the
+/// same 4 KB-frame reason as CreateLaunchGold; boxing changes nothing on the
+/// wire.
+#[derive(Accounts)]
+pub struct CreateLaunchSplit<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The Token-2022 mint the client initialized in this transaction with the
+    /// composite (sigma_gold) hook; authority = the market PDA, revoked in the
+    /// handler after the mint. Not `init`: Anchor cannot express the extension.
+    #[account(mut)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+        token::token_program = token_program,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    /// Armed later only when the split gives the dev a share (O3).
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["gold", mint] on sigma_gold — created by the CPI.
+    #[account(
+        mut,
+        seeds = [GOLD_CONFIG_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_config: UncheckedAccount<'info>,
+    /// CHECK: ["gold_vault", mint] on sigma_gold — the holders' vault, a
+    /// system-owned PDA the CPI makes rent-exempt.
+    #[account(
+        mut,
+        seeds = [GOLD_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_vault: UncheckedAccount<'info>,
+    /// CHECK: ["extra-account-metas", mint] on sigma_gold — the composite
+    /// hook's validation account, created by the CPI.
+    #[account(
+        mut,
+        seeds = [sigma_gold::constants::EXTRA_ACCOUNT_METAS_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    /// The locked division of the creator leg.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + LaunchSplit::INIT_SPACE,
+        seeds = [SPLIT_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub launch_split: Box<Account<'info, LaunchSplit>>,
+    /// The marketing ledger — present exactly when `marketing_bps > 0`.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + marketing::MarketingAllocation::INIT_SPACE,
+        seeds = [MARKETING_ALLOCATION_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub marketing_allocation: Option<Box<Account<'info, marketing::MarketingAllocation>>>,
+    /// The airdrop bucket — authority = the MARKET PDA, which signs every
+    /// claim transfer and the settle burn. Present exactly when the ledger is.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [MARKETING_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = market,
+        token::token_program = token_program,
+    )]
+    pub marketing_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     pub gold_program: Program<'info, SigmaGold>,
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
@@ -5495,74 +5984,6 @@ pub struct ConfigureBigRed<'info> {
     #[account(mut)]
     pub creator: Signer<'info>,
     pub system_program: Program<'info, System>,
-}
-
-/* ── Cashback accounts (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ─────── */
-
-/// `create_launch_cashback` — the `create_launch` prefix VERBATIM (the mint
-/// `init`ed and signing, as a plain launch's is), then the one new account,
-/// then the programs. Typed accounts are Boxed for the same 4 KB-frame reason
-/// as CreateLaunchGold; boxing changes nothing on the wire.
-#[derive(Accounts)]
-pub struct CreateLaunchCashback<'info> {
-    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Box<Account<'info, Config>>,
-    #[account(
-        init,
-        payer = creator,
-        space = 8 + Market::INIT_SPACE,
-        seeds = [MARKET_SEED, mint.key().as_ref()],
-        bump
-    )]
-    pub market: Box<Account<'info, Market>>,
-    /// New SPL mint (client supplies a fresh keypair). Authority = market PDA,
-    /// revoked after the supply is minted. A plain mint by construction: no
-    /// hook, so never Gold, never Bagwork.
-    #[account(
-        init,
-        payer = creator,
-        mint::decimals = TOKEN_DECIMALS,
-        mint::authority = market,
-    )]
-    pub mint: Box<InterfaceAccount<'info, Mint>>,
-    /// Vault token account holding the full supply. Authority = Vault PDA.
-    #[account(
-        init,
-        payer = creator,
-        seeds = [VAULT_SEED, mint.key().as_ref()],
-        bump,
-        token::mint = mint,
-        token::authority = vault,
-    )]
-    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
-    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
-    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
-    pub vault: UncheckedAccount<'info>,
-    #[account(mut)]
-    pub creator: Signer<'info>,
-    /// Big Red config + latch, created for every launch — see CreateLaunch.
-    /// Inert on a Cashback market (D1), but its presence is what buy/sell require.
-    #[account(
-        init,
-        payer = creator,
-        space = 8 + BigRedState::INIT_SPACE,
-        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
-        bump
-    )]
-    pub big_red_state: Box<Account<'info, BigRedState>>,
-    /// ["cashback", mint] — the kind. `init`, not `init_if_needed`: created in
-    /// the same transaction as the market, once, and never written again.
-    #[account(
-        init,
-        payer = creator,
-        space = 8 + CashbackConfig::INIT_SPACE,
-        seeds = [CASHBACK_SEED, mint.key().as_ref()],
-        bump
-    )]
-    pub cashback_config: Box<Account<'info, CashbackConfig>>,
-    pub token_program: Interface<'info, TokenInterface>,
-    pub system_program: Program<'info, System>,
-    pub rent: Sysvar<'info, Rent>,
 }
 
 #[derive(Accounts)]
@@ -6290,5 +6711,76 @@ mod unfloored_bagwork_trade_tests {
                 }
             ),
         }
+    }
+
+    /* ── Fee split (docs/fee-split-pivot-2026-10-11.md §6.2) ───────────── */
+
+    fn split(team: u16, dev: u16, holders: u16) -> LaunchSplit {
+        LaunchSplit { mint: Pubkey::default(), team_wallet: Pubkey::default(), team_bps: team, dev_bps: dev, holders_bps: holders, bump: 255 }
+    }
+
+    /// The founder's example — 0.1 to the team, 0.2 to the dev, 0.2 to holders —
+    /// on the 10 SOL trade whose 50-bps leg is 50,000,000 lamports: the cuts
+    /// are the published figures to the lamport and sum to the whole leg.
+    #[test]
+    fn split_cuts_divide_the_leg_by_ratio_to_the_lamport() {
+        let c = split_cuts(50_000_000, &split(10, 20, 20)).unwrap();
+        assert_eq!((c.team, c.dev, c.holders), (10_000_000, 20_000_000, 20_000_000));
+        assert_eq!(c.team + c.dev + c.holders, 50_000_000);
+    }
+
+    /// Sigma's leg and the LP leg are computed from the FULL fee by
+    /// split_trade_fee and never touched by the division — only the creator
+    /// slice is divided.
+    #[test]
+    fn a_split_moves_nothing_but_the_creator_slice() {
+        let legs = split_trade_fee(130_000_000).unwrap();
+        let c = split_cuts(legs.creator, &split(25, 25, 0)).unwrap();
+        assert_eq!(legs.treasury, 60_000_000);
+        assert_eq!(legs.lp, 20_000_000);
+        assert_eq!(c.team + c.dev + c.holders, legs.creator);
+        assert_eq!((c.team, c.dev, c.holders), (25_000_000, 25_000_000, 0));
+    }
+
+    /// Dust goes to the DEV: team and holders floor, the dev takes the
+    /// remainder, so the three always sum to the slice and nothing vanishes.
+    #[test]
+    fn split_dust_lands_on_the_dev_and_the_sum_is_exact() {
+        for slice in [1u64, 3, 7, 49, 51, 999, 1_000_001] {
+            for s in [split(10, 20, 20), split(1, 48, 1), split(49, 1, 0), split(0, 0, 50), split(0, 50, 0), split(50, 0, 0)] {
+                let c = split_cuts(slice, &s).unwrap();
+                assert_eq!(c.team + c.dev + c.holders, slice, "slice {slice}, split {:?}", (s.team_bps, s.dev_bps, s.holders_bps));
+                assert_eq!(c.team, slice * s.team_bps as u64 / 50);
+                assert_eq!(c.holders, slice * s.holders_bps as u64 / 50);
+            }
+        }
+    }
+
+    /// A zero share pays nobody: no team wallet needed, no Gold route needed.
+    #[test]
+    fn zero_shares_are_zero_cuts() {
+        let c = split_cuts(50_000_000, &split(0, 50, 0)).unwrap();
+        assert_eq!((c.team, c.dev, c.holders), (0, 50_000_000, 0));
+        let c = split_cuts(50_000_000, &split(0, 0, 50)).unwrap();
+        assert_eq!((c.team, c.dev, c.holders), (0, 0, 50_000_000));
+    }
+
+    /// The account the DEX reads by offset: 79 bytes, the fields where the
+    /// contract says (mint @8, team_wallet @40, team_bps @72, dev_bps @74,
+    /// holders_bps @76, bump @78), and Anchor's discriminator for the name.
+    #[test]
+    fn launch_split_layout_is_the_wire_the_dex_pins() {
+        assert_eq!(8 + LaunchSplit::INIT_SPACE, 79);
+        let s = LaunchSplit { mint: Pubkey::new_unique(), team_wallet: Pubkey::new_unique(), team_bps: 10, dev_bps: 20, holders_bps: 20, bump: 251 };
+        let mut buf = Vec::new();
+        s.try_serialize(&mut buf).unwrap();
+        assert_eq!(buf.len(), 79);
+        assert_eq!(&buf[..8], &[22, 202, 94, 61, 172, 64, 92, 193]);
+        assert_eq!(&buf[8..40], s.mint.as_ref());
+        assert_eq!(&buf[40..72], s.team_wallet.as_ref());
+        assert_eq!(u16::from_le_bytes([buf[72], buf[73]]), 10);
+        assert_eq!(u16::from_le_bytes([buf[74], buf[75]]), 20);
+        assert_eq!(u16::from_le_bytes([buf[76], buf[77]]), 20);
+        assert_eq!(buf[78], 251);
     }
 }

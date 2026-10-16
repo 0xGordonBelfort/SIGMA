@@ -223,9 +223,11 @@ The create flow shows an **enabled** toggle
 > *(hover)* Launches your coin paired against USDC instead of SOL, so its price
 > is quoted in dollars and isn't affected by SOL's volatility.
 
-Its sibling "Cash back" card is selectable (since 2026-10-11 a real launch kind:
-the creator's fee leg is redirected to the trader who paid it; Sigma's leg and
-the LP's untouched — TOKEN_CONTRACTS_SPEC §1.1). This one is not.
+Its sibling cards are live controls (since the fee-split pivot of 2026-10-11
+the creator leg is divided team / dev / holders by three sliders summing to
+the leg — `docs/fee-split-pivot-2026-10-11.md` §6; on a pair market the
+holders slider is 0 and disabled, O6, because the holders vault is
+SOL-denominated until Gold admits the pair asset). This one is not.
 
 ### 3.2 It is wrong in four independent ways
 

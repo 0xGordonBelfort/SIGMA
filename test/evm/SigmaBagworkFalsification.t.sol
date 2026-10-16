@@ -419,7 +419,7 @@ contract SigmaBagworkFalsificationTest is Test {
 
     function test_plainLaunch_hasNoBagworkBehaviour() public {
         vm.prank(CREATOR);
-        address plain = curve.createLaunch("Plain", "PLN", 0, 0, 0);
+        address plain = curve.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
         vm.warp(vm.getBlockTimestamp() + 3);
         assertFalse(curve.isBagwork(plain));
         address a = actors[0];

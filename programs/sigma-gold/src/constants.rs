@@ -1,4 +1,5 @@
-//! Seeds, the launchpad pin, and the accumulator's scale.
+//! Seeds, the launchpad pin, the accumulator's scale, and the paper-hands
+//! rule's numbers (ported from sigma-paperhands, fee-split pivot §6.3).
 
 use anchor_lang::prelude::*;
 
@@ -47,3 +48,27 @@ pub const SECONDS_PER_HOUR: i64 = 3_600;
 pub const SECONDS_PER_DAY: i64 = 86_400;
 /// `hour_utc` is 0..=23.
 pub const MAX_HOUR_UTC: u8 = 23;
+/// "No hour": the value `initialize` records for a launch whose split gives
+/// holders nothing (`holders_bps == 0`, pivot O4) — the hook still runs on
+/// every transfer of the mint, but there is no hour to waive because there is
+/// no holders share to waive. `is_gold_hour` never fires for it. Only
+/// `initialize` accepts it; `set_gold_hour` keeps 0..=23.
+pub const NO_HOUR_UTC: u8 = 255;
+
+// ── The paper-hands rule (pivot §6.3, ported from sigma-paperhands) ─────────
+/// PDA ["ph", mint, wallet] — one constant-size row per wallet that has
+/// CLAIMED from the launch's marketing allocation. Absent ⇒ never claimed ⇒
+/// never measured: the hook passes every outflow from a wallet with no row,
+/// which is how regular curve and AMM buyers stay untouched with no venue
+/// check. Extra 9 of the validation list.
+pub const PH_SEED: &[u8] = b"ph";
+/// Measured from the row's `first_claim_at` (O11: 7 d from the wallet's
+/// FIRST claim, not from launch).
+pub const TAX_PERIOD_SECONDS: i64 = 7 * 86_400;
+/// Rolling, re-anchored by every outflow and every grant (the Bagwork A8 reading).
+pub const WINDOW_SECONDS: i64 = 86_400;
+/// The free 20% of the wallet's claimed amount per window.
+pub const FREE_BPS: u64 = 2_000;
+/// 33% of the excess, rounded up so a one-unit excess still pays.
+pub const TAX_BPS: u64 = 3_300;
+pub const BPS: u64 = 10_000;

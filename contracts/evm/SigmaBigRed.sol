@@ -37,11 +37,17 @@ interface ISigmaPoolFull {
 /// ============================================================================
 /// WHAT IT IS, AND WHAT IT IS NOT
 /// ============================================================================
-/// It is a REDIRECT of the creator's own 0.70% fee leg into an automated
-/// buyback. It is NOT an extra fee on traders and NOT a claim on the treasury's
-/// share — SigmaBondingCurve credits `claimable[market.bigRed]` instead of
-/// `claimable[market.creator]`, and nothing else changes. A trader pays 1.30%
-/// either way.
+/// It is a REDIRECT of the DEV SHARE of the creator's 0.70% fee leg into an
+/// automated buyback — `devBps` of the leg, as the launch's split fixed it at
+/// creation (docs/fee-split-pivot-2026-10-11.md, decision O3: the vault takes
+/// the dev share ONLY; the team wallet's share is the partner's by contract
+/// and the holders' share is the Gold token's). It is NOT an extra fee on
+/// traders and NOT a claim on the treasury's, the team wallet's or the
+/// holders' shares — SigmaBondingCurve credits the dev share to
+/// `claimable[market.bigRed]` instead of `claimable[market.creator]`, and
+/// nothing else changes. A trader pays 1.30% either way. A launch with
+/// `devBps == 0` cannot attach a vault at all (`BigRedNothingToRedirect`):
+/// there would be nothing to redirect.
 ///
 /// THE BOUGHT TOKENS ARE NOT BURNED. They are held here and withdrawable by the
 /// creator. Burning would make the buyback a donation to every other holder;
@@ -360,59 +366,36 @@ contract SigmaBigRed {
         // address(0) — the buyback names no team wallet, which is the honest
         // declaration: there is no partner to pay on a vault's own trade. It
         // is also, since D8, the only thing this argument can be: inert.
+        // swapQuoteForToken leaves the slot UNNAMED and resolves the market's
+        // split itself — `_launchSplit`, a staticcall to `splits(token)` on
+        // the curve. Nothing this vault passes reaches _routeFee, so
+        // address(0) causes nothing; Big Red's own address would be discarded
+        // just the same.
         //
-        // ⚠️ THIS SAID address(0) "THEREFORE CREDITS creatorLegRecipient" AND
-        // THAT THE VAULT "ALREADY RECEIVES THE WHOLE 70 BPS LEG HERE". Both
-        // were true of the pool that honoured a per-swap referrer, and D8
-        // retired that argument in the same change that wrote these lines:
-        // swapQuoteForToken leaves the slot UNNAMED (SigmaPool.sol:495) and
-        // resolves the payee itself — _resolvedReferrer -> _launchTeamWallet ->
-        // a staticcall to `referralWallet(token)` on the curve
-        // (SigmaPool.sol:516, :1034, :985; SigmaBondingCurve.sol:447). Nothing
-        // this vault passes reaches _routeFee, so address(0) causes nothing.
+        // So what the vault takes on its OWN swap depends on the curve, not on
+        // this argument, and it is the same thing it takes on every swap: the
+        // DEV SHARE of the creator leg — `devBps` of the 70, as the launch's
+        // split fixed it (fee-split pivot O3) — credited to
+        // `creatorLegRecipient`, which migrate() set to this contract when it
+        // seeded the pool. The team wallet takes its `teamBps` and the Gold
+        // token its `holdersBps` beside it, out of the same leg, and house
+        // takes its own 40 and no more. The vault is a redirect of the
+        // creator's own share and never a claim on the partner's or the
+        // holders'; a launch with `devBps == 0` cannot have a vault at all.
         //
-        // The fold itself is unchanged and still correct: _routeFee folds BOTH
-        // unpayable arms — msg.sender and address(0) — into the CREATOR cut,
-        // because the slice is carved out of the creator's 70 and never out of
-        // Sigma's 40, so when it cannot be paid it belongs back in the leg it
-        // came from. What changed is WHAT TRIPS IT: the market's own record,
-        // not this call.
-        //
-        // So what the vault takes depends on the curve, not on this argument:
-        //   · no launch referral recorded — every market whose creator has not
-        //     delegated — the resolved payee is address(0), the fold fires, and
-        //     the vault takes the whole 70 as creatorLegRecipient, which
-        //     migrate() set to this contract when it seeded the pool
-        //     (SigmaBondingCurve.sol:1438).
-        //   · a partner recorded through setLaunchReferral — no fold: the
-        //     partner takes its 10 bps and the vault takes the creator's 60.
-        //     The slice is delegated out of the creator's leg BEFORE the leg's
-        //     destination rule applies, so the vault is a redirect of the
-        //     creator's own share and never a claim on the partner's.
-        //
-        // Nothing is sent to house by this argument, and nothing by the other
-        // branch either: house takes its own 40 and no more, and the trader
-        // pays 1.30%, in both states. address(0) stays because it states the
-        // fact — this buyback names no team wallet — in a slot that is now
-        // inert; Big Red's own address would be discarded just the same.
-        //
-        // WHERE EACH HALF IS PINNED, AND WHERE IT IS NOT.
-        // test_CreatorLegAccruesToVault_AndPull pins the undelegated whole leg
-        // against _wholeLeg and test_PoolLegAccruesToVault_AndClaimFromPool
-        // pins the redirect surviving into the pool;
-        // test_BigRedWithPartner_VaultTakesRemainder_PartnerTakesSlice pins the
-        // 60/10 split and both sweeps; and ReferralSurvivesGraduation's
-        // test_TeamWallet_SurvivesGraduation pins a POOL swap paying the
-        // recorded wallet while discarding the one the swapper supplied. The
-        // three Big Red cases are all CURVE-side, and the pool case carries no
-        // vault — so no test yet drives a vault market that ALSO has a partner
-        // through a pool swap, which is precisely the arm this function takes.
+        // WHERE THIS IS PINNED. test_CreatorLegAccruesToVault_AndPull pins
+        // the all-dev case on the curve against the whole leg and
+        // test_PoolLegAccruesToVault_AndClaimFromPool pins the redirect
+        // surviving into the pool; the 2b section of SigmaBigRed.t.sol pins a
+        // vault beside a team wallet (dev to the vault, team to the wallet,
+        // both sweeps, the sell path); ReferralSurvivesGraduation.t.sol drives
+        // a vault market WITH a team wallet through a POOL swap — the arm this
+        // function takes — and a Gold-plus-vault market through its hour.
         //
         // The settled model, for the reader who got here from the old text:
         // 1.3% total, never on top. EVM pool — creator 70 · LP 20 · Sigma 40,
-        // with the 10 bps team-wallet slice carved from the creator's leg. No
-        // team wallet means the creator keeps the full 70. Sigma's take is
-        // identical either way.
+        // the 70 divided team / dev / holders by the launch's own split.
+        // Sigma's take is identical whatever the split says.
         //
         // This interface is a LOCAL redeclaration — solc never checks it
         // against SigmaPool, so a stale arity here compiles clean and reverts

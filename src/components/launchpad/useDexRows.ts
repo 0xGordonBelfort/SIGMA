@@ -19,10 +19,11 @@
 // 5m/1h/6h/24h change, 24h transaction count, pair age, chain, logo.
 // NOT real, and deliberately not invented:
 //   holders  — DexScreener does not report it. NULL, renders an em dash.
-//   features — Cashback / Gold / Big Red / Marketing / Agent are SIGMA launch
+//   features — the fee Split / Big Red / Marketing / Agent are SIGMA launch
 //              contracts. They are REAL only for a token Sigma launched, so
 //              the rows are JOINED to TokenLaunch by mint (below); an external
-//              pair has none — flags false, `contract` null — never seeded.
+//              pair has none — flags false, `contract` and `split` null —
+//              never seeded.
 //   diamonds/hearts — Sigma engagement counters. Zero is the TRUTH for a
 //              token nobody has hearted on Sigma; it is not a stand-in.
 //

@@ -58,8 +58,12 @@ export interface TokenCueCardVM {
     goldenHour: boolean;
     bigRed: boolean;
     tokenizedAgent: boolean;
-    cashback: boolean;
     pairUsdc: boolean;
+    /** The locked fee split (whole bps of the creator leg); absent on a
+     *  pre-pivot row. The resolver reads all three present as the Split glyph. */
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
     gold?: boolean;
     marketing?: boolean;
     /** Registry key of the paired asset — the stock chip keys off it. */

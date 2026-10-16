@@ -72,7 +72,7 @@
     "verify:client-ordinals": "tsx scripts/verify-client-ordinals.ts",
     "test:anchor": "bash scripts/test-localnet.sh",
     "test:anchor:firing": "BIGRED_FIRING=1 bash scripts/test-localnet.sh",
-    "test:anchor:marketing-graduation": "MARKETING_GRADUATION=1 bash scripts/test-localnet.sh tests/marketing-allocation.test.ts",
+    "test:anchor:marketing-graduation": "MARKETING_GRADUATION=1 bash scripts/test-localnet.sh tests/marketing-bolt-on.ts",
     "test:anchor:gold": "bash scripts/test-localnet.sh tests/gold.ts",
     "test:anchor:types": "tsc --noEmit -p tsconfig.test.json",
     "smoke:client": "tsx scripts/client-smoke-e2e.ts",

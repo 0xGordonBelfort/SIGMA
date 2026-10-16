@@ -27,14 +27,46 @@
 
 import { useEffect, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
+import { cn } from "@/lib/utils";
 import { isPaperHandsMint, readMintTransferInfo } from "@/lib/marketing/client/hookAccounts";
 import { quotePaperHandsTax } from "@/lib/marketing/client/paperHands";
 import { formatBaseUnits, marketingConnection } from "@/lib/marketing/client/send";
+import { PAPER_HANDS_TAX_DISCLOSURE } from "@/lib/marketing/client/disclosure";
 import { isPaperhandsProgramConfigured } from "@/lib/marketing/pda";
 import { PaperHandsInfoBubble } from "./ScoringInfoBubble";
 
 /** Sized so a typed "1", "12", "125" produces one chain round-trip, not three. */
 const DEBOUNCE_MS = 400;
+
+/** P7, the founder's paper-hands tax disclosure (docs/marketing-pivot-
+ *  2026-10-11.md §4.1), rendered at creation by MarketingAllocationConfig
+ *  and again in the wallet when a claimed allocation lands (P8).
+ *
+ *  ONE SOURCE, PINNED TWICE. The sentence is `PAPER_HANDS_TAX_DISCLOSURE`
+ *  from src/lib/marketing/client/disclosure.ts — the same string the sell
+ *  path refuses with before an unacknowledged first sell — and the `satisfies`
+ *  below holds that constant to the founder's exact words at compile time:
+ *  change either and this file stops type-checking. verify-marketing reads
+ *  the literal here for its copy pin; the import is what the screen renders. */
+const PAPER_HANDS_DISCLOSURE_COPY =
+  PAPER_HANDS_TAX_DISCLOSURE satisfies "Selling more than 20% of your airdrop allocation in any 24-hour window triggers a 33% tax on the excess, paid back to the creator.";
+
+/** The disclosure as a static line — no wallet, no quote, no chain read: the
+ *  sentence a creator (and, in the wallet, a claimant) must have seen. */
+export function PaperHandsTaxDisclosure({ className }: { className?: string }) {
+  return (
+    <p
+      role="note"
+      className={cn(
+        "flex items-start gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] font-semibold leading-snug text-amber-200",
+        className
+      )}
+    >
+      <span className="min-w-0 flex-1">{PAPER_HANDS_DISCLOSURE_COPY}</span>
+      <PaperHandsInfoBubble align="left" className="mt-px shrink-0" />
+    </p>
+  );
+}
 
 interface TaxLine {
   tax: string;

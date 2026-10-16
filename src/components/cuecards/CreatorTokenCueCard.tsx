@@ -112,9 +112,12 @@ export function toQuotedLaunch(
     chain: presale ? "solana" : (vm.chain ?? vm.pairChain ?? "solana"),
     // The RAW flags the card was given, carried through so the embedded
     // Q-card resolves the SAME badge set as the card it was quoted from.
-    // Absent flags are false — the resolver reads that as Cashback (D1).
+    // Absent flags are false and an absent split stays absent — the resolver
+    // reads a row with neither as PLAIN (T4); a presale carries nothing yet.
     features: {
-      cashback: Boolean(!presale && vm.features?.cashback),
+      teamBps: presale ? undefined : vm.features?.teamBps,
+      devBps: presale ? undefined : vm.features?.devBps,
+      holdersBps: presale ? undefined : vm.features?.holdersBps,
       gold: Boolean(!presale && vm.features?.gold),
       bigRed: Boolean(!presale && vm.features?.bigRed),
       goldenHour: Boolean(!presale && vm.features?.goldenHour),
@@ -131,10 +134,10 @@ export function toQuotedLaunch(
 
 /** Round 22 — the contract glyph slot, following the r16 board convention
  *  (TerminalTokenRow tier 3 renders the same pair): at most ONE launch-
- *  contract icon — the badge resolver's `contract` (Big Red, else Gold incl.
- *  a legacy goldenHour row, else Cashback only when the row's kind is
- *  Cashback, else none: all-false → plain, the slot stays empty;
- *  docs/TOKEN_CONTRACTS_SPEC.md §6.1) — plus the PAIR marker alongside (the
+ *  contract icon — the badge resolver's `contract` (Big Red when armed, else
+ *  the Split glyph when the row carries its split or the legacy Gold flag,
+ *  else none: a legacy plain row, the slot stays empty;
+ *  docs/TOKEN_CONTRACTS_SPEC.md §6.1, T4) — plus the PAIR marker alongside (the
  *  STOCK chip for an equity quote,
  *  the USDC glyph for a stable; it's a pair flag, not a launch type). Compact
  *  13px bare glyphs in the board's tone colors + glow.
@@ -163,13 +166,12 @@ export function CueFeatureGlyphs({
   size?: number;
 }) {
   if (!features) return null;
-  // Slot 1 — the resolver's ONE contract, or nothing. A row with no kind set
-  // is PLAIN (all-false → plain): its creator keeps the leg, so the slot
-  // stays empty rather than wearing a Cashback glyph that would promise a
-  // rebate the chain never pays; Cashback shows only when the row's kind is
-  // Cashback. The chain is irrelevant to which glyph shows and only the flags
-  // reach this component, so the resolver is given the card's chain when it
-  // has one and Solana otherwise.
+  // Slot 1 — the resolver's ONE contract, or nothing. A legacy row with no
+  // split, no Gold and no Big Red is PLAIN: its creator keeps the leg, so the
+  // slot stays empty rather than wearing a glyph that would promise a
+  // division, a reflection or a buyback the chain never pays. The chain
+  // decides which leg the split divides (50 / 70), so the resolver is given
+  // the card's chain when it has one and Solana otherwise.
   const badges = resolveTokenBadges({
     ...features,
     chain: chain ?? "solana",

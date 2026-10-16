@@ -136,7 +136,7 @@ pub enum LaunchpadError {
     #[msg("launch delay exceeds MAX_LAUNCH_DELAY_SECONDS (24 hours)")]
     DelayTooLong,
     // ── Marketing allocation (docs/MARKETING_ALLOCATION_SPEC.md §2.3) — APPENDED ──
-    #[msg("marketing_bps must be 1..=2000: the slider is 0.01% to 20% of the curve supply")]
+    #[msg("the airdrop allocation is whole percents of the curve supply, 1% to 20% — marketing_bps 100..=2000 in steps of 100")]
     MarketingBpsOutOfRange,
     #[msg("the marketing launch mint is not fresh: it needs supply 0, 6 decimals, mint authority = this market PDA and no freeze authority")]
     MarketingMintNotFresh,
@@ -186,14 +186,77 @@ pub enum LaunchpadError {
     BagworkQuoteHasNoFloor,
     #[msg("the accumulator vault holds less than this claim's grossed-up payout, so the harvest crank has not run: the tax is still withheld inside the accounts that received the taxed transfers, where no claim can reach it. Run harvest_withheld_tokens_to_mint over the holding accounts, then sigma_bagwork::withdraw_withheld_to_vault, then claim again — this is a LAG, not a shortfall, and nothing on the claim path can clear it because withdraw_withheld_to_vault needs the mint writable and ClaimReflections cannot carry it")]
     BagworkAccumulatorShort,
-    // ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED AFTER `BagworkAccumulatorShort`. ──
-    // Ordinals 62, 63 and 64 — codes 6062, 6063 and 6064. Read off the enum, not
-    // asserted; verify-deployed-idl-parity §B requires every new code to follow
-    // the deployed roster, and src/lib/solana/describeTxError.ts carries the rows.
-    #[msg("this is a Cashback market: the creator leg is paid back to the trader who paid it for the life of the launch, so Big Red has nothing to redirect (D1: one destination per launch)")]
-    CashbackMarket,
-    #[msg("a fixed-raise presale cannot be a Cashback launch: it charges no trade fee, so there is no creator leg to pay back")]
-    CashbackPresaleFixedUnsupported,
-    #[msg("an account posing as this market's ['cashback', mint] config does not derive from its stored bump: pass the real config or none")]
-    CashbackConfigMismatch,
+    // ── Fee split (docs/fee-split-pivot-2026-10-11.md §6.5) — APPENDED AFTER `BagworkAccumulatorShort`. ──
+    // Ordinals 62–71, codes 6062–6071, read off the enum; verify-deployed-idl-parity
+    // §B requires every new code to follow the deployed roster.
+    #[msg("the split must divide the whole creator leg: team + dev + holders must equal 50 bps, in whole bps")]
+    SplitSumMismatch,
+    #[msg("a team share needs a team wallet: name one that is not the creator, or set the team share to 0")]
+    SplitTeamWalletRequired,
+    #[msg("the Golden Hour must be 0–23 when holders have a share, and 255 (none) when they do not")]
+    SplitHourInvalid,
+    #[msg("this market pays a team wallet on every trade: pass the team wallet's account (the ['split', mint] config names it) — the split is locked and cannot be routed around")]
+    TeamWalletMissing,
+    #[msg("a split with a holders share cannot trade against a pair asset yet: the holders vault is SOL-denominated — set holders to 0 on a pair market")]
+    SplitHoldersOnQuoteMarket,
+    #[msg("Big Red redirects the dev share and this split gives the dev 0 bps: there is nothing to redirect")]
+    BigRedNothingToRedirect,
+    #[msg("the mint must be fresh: zero supply, 6 decimals, mint authority = the market, no freeze authority")]
+    SplitMintNotFresh,
+    #[msg("the mint must carry exactly one extension — TransferHook → sigma_gold with no authority — the composite hook every launch wears")]
+    SplitMintExtensions,
+    #[msg("a fixed-raise presale charges no trade fee, so it has no leg to divide and nothing to reflect: holders and marketing must be 0 on one")]
+    SplitPresaleFixedUnsupported,
+    #[msg("an account posing as this market's ['split', mint] config does not derive from its stored bump: pass the real config")]
+    SplitConfigMismatch,
+    // ── fee-split errors (6062–6071) — Stream L appends above this line ──
+    // ── marketing bolt-on errors (6072+) — Stream M appends below this line ──
+    // Ordinals 72–89, codes 6072–6089, in the order docs/fee-split-pivot-2026-10-11.md
+    // §6.5 lists them. Ported from sigma_marketing's roster (6005–6020) with the
+    // pivot's renames (sweep → settle, ClaimWindowClosed → ClaimsClosed) and the
+    // per-launch window's bound first. APPEND ONLY below `MarketingAllocationMissing`.
+    #[msg("the airdrop window must be 24 hours to 21 days (86_400..=1_814_400 seconds)")]
+    MarketingWindowOutOfRange,
+    #[msg("the airdrop window has closed: no snapshot can be published after claim_end — the threshold verdict is final")]
+    MarketingSnapshotClosed,
+    #[msg("a snapshot needs a non-zero root, total points and participant count")]
+    MarketingInvalidSnapshot,
+    #[msg("no snapshot has been published for this allocation yet: claims open once the marketing authority publishes one that meets the wallet threshold")]
+    MarketingNoSnapshot,
+    #[msg("the wallet threshold has not been met: claims open only once a snapshot counts five real wallets per percent of the allocation")]
+    MarketingThresholdNotMet,
+    #[msg("claims have closed: the window and its 7-day grace have both passed — the remainder burns at settle")]
+    MarketingClaimsClosed,
+    #[msg("the merkle proof does not match the published snapshot for this wallet and points")]
+    MarketingInvalidProof,
+    #[msg("points must be non-zero and at most the snapshot's total")]
+    MarketingInvalidPoints,
+    #[msg("nothing to claim: this wallet has already taken its whole entitlement under the current snapshot")]
+    MarketingNothingToClaim,
+    #[msg("the payout would exceed the allocation or what the vault holds")]
+    MarketingInsolvent,
+    #[msg("this allocation has already been settled: its remainder was burned")]
+    MarketingAlreadySettled,
+    #[msg("settle is not allowed yet: the vault burns at claim_end when the threshold was never met, or 7 days after it when it was")]
+    MarketingSettleNotYetAllowed,
+    #[msg("only a wallet that has claimed from this allocation can owe the paper-hands tax")]
+    MarketingNotAClaimant,
+    #[msg("no paper-hands tax is due: the excess is zero")]
+    MarketingNothingDue,
+    #[msg("the founder cannot claim from its own airdrop allocation")]
+    MarketingFounderCannotClaim,
+    #[msg("a replacement snapshot cannot shrink total_points: it is the denominator of every entitlement")]
+    MarketingSnapshotNotMonotonic,
+    #[msg("only the marketing authority may publish snapshots, and only the launchpad config authority may set it")]
+    MarketingUnauthorized,
+    #[msg("this launch has a marketing allocation: pass its ['allocation', mint] account and ['marketing_vault', mint] vault")]
+    MarketingAllocationMissing,
+    // ── 6090 — appended after the marketing bolt-on's roster. ──
+    #[msg("create_launch_marketing is retired: launch with create_launch_split and set marketing_bps there — the allocation rides the same composite hook as every launch")]
+    MarketingRetiredUseSplit,
+    // ── 6091, 6092 — appended after the retirement of the marketing create. ──
+    #[msg("create_launch_gold is retired: a holders-only launch is create_launch_split with team 0 / dev 0 / holders 50 and an hour — every launch is a split now")]
+    GoldRetiredUseSplit,
+    #[msg("this mint is a split launch: pass its ['split', mint] record with the trade — omitting it would route the creator leg around the locked split")]
+    SplitMissing,
 }

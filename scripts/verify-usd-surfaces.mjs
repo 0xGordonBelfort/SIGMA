@@ -2095,14 +2095,17 @@ console.log("\n── 8d. Every stated fee figure reconciles with the contracts'
   // Engines 1 and 2 need no vocabulary at all. Engine 3 needs no verb.
 
   // ── A. THE FOUR SOURCES OF TRUTH ──────────────────────────────────────
-  // ⚠️ THE TWO ENCODINGS ARE DIFFERENT AND BOTH ARE CORRECT. The launchpad
-  // declares its creator leg GROSS — `CREATOR_FEE_BPS = 50` already contains
+  // ⚠️ THE ENCODINGS DIFFER AND ALL ARE CORRECT. The launchpad declares its
+  // creator leg GROSS — `CREATOR_FEE_BPS = 50` already contains the LEGACY
   // `REFERRAL_FEE_BPS = 10`, which is why its own const_assert sums only
-  // creator + lp + treasury. Both AMMs and the EVM curve declare it NET —
-  // `STD_CREATOR 40 + STD_REFERRAL 10`, `CREATOR_FEE_BPS 60` ("70 less the 10
-  // it funds") — and sum all four. A reconciliation that assumed one shape
-  // would call the other chain a liar, so the encoding is declared PER SOURCE
-  // here and the gross/net pair is derived from it.
+  // creator + lp + treasury. The Solana AMM declares it NET — `STD_CREATOR 40
+  // + STD_REFERRAL 10` — and sums all four. Both EVM contracts declare the
+  // GROSS 70 with NO slice constant at all (fee-split pivot, 2026-10-11): the
+  // team share is a per-launch ratio of the 70 read from the launch's split
+  // record, so there is no fixed figure to declare. A reconciliation that
+  // assumed one shape would call the others liars, so the encoding is
+  // declared PER SOURCE here and the gross/net pair is derived from it; a
+  // sliceless venue has `net === gross` and a slice of 0.
   const FEE_SOURCES = {
     "solana-curve": {
       file: "programs/sigma-launchpad/src/constants.rs", lang: "rs", declaredAs: "gross", chain: "solana",
@@ -2113,12 +2116,12 @@ console.log("\n── 8d. Every stated fee figure reconciles with the contracts'
       names: { total: "DEFAULT_FEE_BPS", creator: "STD_CREATOR_FEE_BPS", slice: "STD_REFERRAL_FEE_BPS", lp: "STD_LP_FEE_BPS", sigma: "STD_HOUSE_FEE_BPS" },
     },
     "evm-curve": {
-      file: "contracts/evm/SigmaBondingCurve.sol", lang: "sol", declaredAs: "net", chain: "evm",
-      names: { total: "TRADE_FEE_BPS", creator: "CREATOR_FEE_BPS", slice: "REFERRAL_FEE_BPS", lp: "LP_FEE_BPS", sigma: "TREASURY_FEE_BPS" },
+      file: "contracts/evm/SigmaBondingCurve.sol", lang: "sol", declaredAs: "gross", chain: "evm",
+      names: { total: "TRADE_FEE_BPS", creator: "CREATOR_FEE_BPS", lp: "LP_FEE_BPS", sigma: "TREASURY_FEE_BPS" },
     },
     "evm-amm": {
-      file: "contracts/evm/SigmaPool.sol", lang: "sol", declaredAs: "net", chain: "evm",
-      names: { total: "SWAP_FEE_BPS", creator: "CREATOR_FEE_BPS", slice: "REFERRAL_FEE_BPS", lp: "LP_FEE_BPS", sigma: "HOUSE_FEE_BPS" },
+      file: "contracts/evm/SigmaPool.sol", lang: "sol", declaredAs: "gross", chain: "evm",
+      names: { total: "SWAP_FEE_BPS", creator: "CREATOR_FEE_BPS", lp: "LP_FEE_BPS", sigma: "HOUSE_FEE_BPS" },
     },
   };
   // ⚠️ DECLARATION SYNTAX ONLY, AND THE FIRST VERSION OF THIS PARSER PROVED WHY.
@@ -2142,6 +2145,13 @@ console.log("\n── 8d. Every stated fee figure reconciles with the contracts'
     const src = read(s.file);
     const raw = {};
     for (const [role, name] of Object.entries(s.names)) raw[role] = declaredConst(src, s.lang, name, s.file);
+    // A venue with no slice constant (both EVM contracts since the pivot) has
+    // slice 0 and net === gross — and the gate ASSERTS the absence, so a
+    // REFERRAL_FEE_BPS quietly re-declared there is caught rather than read.
+    if (!("slice" in s.names)) {
+      check(!DECL_RE[s.lang]("REFERRAL_FEE_BPS").test(src), `${key}: declares NO REFERRAL_FEE_BPS — the team share is a per-launch ratio of the gross leg, not a constant (fee-split pivot)`);
+      raw.slice = 0;
+    }
     const gross = s.declaredAs === "gross" ? raw.creator : raw.creator + raw.slice;
     VENUES[key] = { key, chain: s.chain, declaredAs: s.declaredAs, from: s.file,
       total: raw.total, gross, net: gross - raw.slice, slice: raw.slice, lp: raw.lp, sigma: raw.sigma };
@@ -2189,12 +2199,18 @@ console.log("\n── 8d. Every stated fee figure reconciles with the contracts'
       `${chain}: curve and AMM declare the SAME split — ${a.total} total, creator ${a.gross} (slice ${a.slice}), lp ${a.lp}, Sigma ${a.sigma} — so a team wallet survives graduation into the same arithmetic`
     );
   }
-  // The settled model, restated FROM the parse rather than beside it.
+  // The settled model, restated FROM the parse rather than beside it. Sigma's
+  // leg is a constant per chain; the LEGACY fixed slice survives only on
+  // Solana (deployed — every pre-pivot market still pays it), and the EVM
+  // venues declare none: a split launch's team share is a ratio of the gross
+  // leg on EVERY venue, which is the arithmetic reason no share can reach
+  // Sigma — the leg it is carved from never includes Sigma's.
   check(
     VENUES["solana-curve"].sigma === VENUES["solana-amm"].sigma &&
       VENUES["evm-curve"].sigma === VENUES["evm-amm"].sigma &&
-      VENUES["solana-curve"].slice === VENUES["evm-curve"].slice,
-    `and Sigma's leg is a CONSTANT per chain (${VENUES["solana-curve"].sigma} Solana / ${VENUES["evm-curve"].sigma} EVM) with the same ${VENUES["evm-curve"].slice} bps slice on both — the arithmetic reason an undelegated slice cannot reach Sigma`
+      VENUES["solana-curve"].slice === VENUES["solana-amm"].slice &&
+      VENUES["evm-curve"].slice === 0 && VENUES["evm-amm"].slice === 0,
+    `and Sigma's leg is a CONSTANT per chain (${VENUES["solana-curve"].sigma} Solana / ${VENUES["evm-curve"].sigma} EVM); Solana's legacy slice is ${VENUES["solana-curve"].slice} bps on both its venues and the EVM venues declare none — the split divides the gross leg everywhere`
   );
 
   /** Every figure a venue legally states for a role. The creator admits BOTH
@@ -2703,12 +2719,18 @@ console.log("\n── 8d. Every stated fee figure reconciles with the contracts'
       src: `  const STD = { total: 130, creator: 40, referral: 10, house: 60, lp: 20 };`,
     },
     {
+      // ⚠️ `referral: 0` since the fee-split pivot (2026-10-11): the EVM
+      // contracts declare no fixed slice — the team share is a per-launch
+      // ratio of the gross 70 — and the tier table says so.
       why: "EVM, creator leg stated GROSS (the tier table's shape)",
-      src: `  dex_evm: {\n    totalBps: 130,\n    split: { creator: 70, referral: 10, house: 40, lp: 20 },\n  },`,
+      src: `  dex_evm: {\n    totalBps: 130,\n    split: { creator: 70, referral: 0, house: 40, lp: 20 },\n  },`,
     },
     {
-      why: "EVM, creator leg stated NET (SigmaPool's own shape)",
-      src: `  // SigmaPool: 0.60 creator / 0.10 referral / 0.20 LP / 0.40 house = 1.30%.`,
+      // SigmaPool has no NET encoding any more — three legs, the creator's
+      // GROSS 70 divided by the launch's split. The pool's own shape IS the
+      // gross one, stated without a slice.
+      why: "EVM, the pool's own three-leg declaration (no fixed slice)",
+      src: `  // SigmaPool: 0.70 creator / 0.20 LP / 0.40 house = 1.30%.`,
     },
     {
       why: "past the $15M cliff, where the referral is a real 0",

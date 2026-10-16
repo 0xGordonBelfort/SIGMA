@@ -796,9 +796,12 @@ check(
     "and that call names the MARKET's own creator/bigRed, never the caller"
   );
 }
+// `devCut`, not the whole leg (fee-split pivot O3): the recipient the curve
+// hands over is the DEV share's — the team wallet and the Gold token are
+// credited their shares beside it, from the split the pool reads itself.
 check(
-  /claimable\[creatorLegRecipient\] \+= creatorCut;/.test(pool),
-  "and the pool pays that recipient, not an operator-supplied address"
+  /claimable\[creatorLegRecipient\] \+= devCut;/.test(pool),
+  "and the pool pays the DEV share to that recipient, not an operator-supplied address"
 );
 // ⚠️ AND NOTHING MAY RE-POINT IT. The check above reads the CONSUMER of
 // creatorLegRecipient and says nothing about its writers. The field is a plain
@@ -815,16 +818,19 @@ check(
     `creatorLegRecipient is assigned EXACTLY once (found ${writes})`,
     "a second writer is a re-point of every market's creator fee stream"
   );
-  // The PARAMETER may be rewritten before that one write — Gold's token and
-  // Cashback's staging slot (2026-10-11) — and only those two, as literals: a
-  // third rewrite is a re-point by another spelling, which the count above
-  // cannot see.
+  // ⚠️ AND THE PARAMETER IS NOT REWRITTEN BEFORE THAT WRITE. It used to be,
+  // twice — to the Gold token on a Gold pool, to the pool itself on a Cashback
+  // pool — so a one-recipient splitter could credit "the leg" to one slot. The
+  // fee-split pivot (2026-10-11) gave the pool THREE recipients: the holders'
+  // is `goldToken`'s own field and the team's is the split's wallet, so this
+  // slot is the DEV share's and is written as the curve handed it. A rewrite
+  // reappearing here is a re-point by another spelling — on a 0/35/35 launch,
+  // the Gold rewrite alone would hand the dev share to the holders — which the
+  // write count above cannot see.
   const paramRewrites = [...pool.matchAll(/creatorLegRecipient_\s*=(?!=)/g)].length;
   check(
-    paramRewrites === 2 &&
-      /if \(goldToken != address\(0\)\) creatorLegRecipient_ = goldToken;/.test(pool) &&
-      /if \(cashback\) creatorLegRecipient_ = address\(this\);/.test(pool),
-    `and its parameter is rewritten exactly twice before it — Gold's token and Cashback's staging slot, as literals (found ${paramRewrites})`
+    paramRewrites === 0,
+    `and its parameter is never rewritten before it — the dev recipient is written as handed (found ${paramRewrites} rewrite(s))`
   );
   const seedFn =
     pool.match(

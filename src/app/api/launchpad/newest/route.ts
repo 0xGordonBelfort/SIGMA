@@ -146,9 +146,10 @@ export async function GET(req: Request) {
           ? liveCreatorIds.has(row.createdById)
           : false,
         bondPct: realBondPct(row),
-        // serializeForCard now carries the REAL contract flags itself
-        // (cashback / gold / bigRed / goldenHour / tokenizedAgent / marketing),
-        // so this route no longer re-reads them. `pairUsdc` rides along as a
+        // serializeForCard now carries the REAL contract facts itself (the
+        // teamBps / devBps / holdersBps split, bigRed, the legacy gold /
+        // goldenHour flags, tokenizedAgent, marketing), so this route no
+        // longer re-reads them. `pairUsdc` rides along as a
         // SUPERSET for the timeline adapter that still renders the USDC chip
         // off it; the pair's truth is `quoteAssetKey` on the card.
         features: { ...card.features, pairUsdc: row.pairUsdc },

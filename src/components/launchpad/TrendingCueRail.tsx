@@ -257,14 +257,15 @@ function computeRail(
         .sort((a, b) => b.launch.volumeUsd24h - a.launch.volumeUsd24h)
         .slice(0, 10);
     // The contract categories read the ONE badge resolver, not the raw
-    // booleans: a legacy `goldenHour` row is a Gold token here exactly as
-    // it is on its card, and a row carrying nothing is PLAIN — `contract`
-    // null, no glyph, so it is in none of these rails (all-false → plain;
-    // Cashback only when the row's kind is Cashback), by the same rule
-    // everywhere (spec §6.1).
+    // booleans: the "golden" rail is every launch whose locked split pays
+    // HOLDERS a share (`split.holdersBps > 0` — through Gold, the one holders
+    // destination; a legacy Gold row reads as the whole leg to holders and
+    // qualifies too), and a legacy row carrying nothing is PLAIN — `contract`
+    // null, no glyph, so it is in none of these rails — by the same rule
+    // everywhere (spec §6.1, T4).
     case "golden":
       return all
-        .filter((e) => entryBadges(e).contract === "gold")
+        .filter((e) => (entryBadges(e).split?.holdersBps ?? 0) > 0)
         .sort((a, b) => momentum(b) - momentum(a))
         .slice(0, 10);
     case "bigred":

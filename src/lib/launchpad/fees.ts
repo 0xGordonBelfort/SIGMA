@@ -47,11 +47,15 @@
 // ║       └─ House/Sigma  0.60%  ( 60 bps)  NEVER touched by the referral   ║
 // ║     The three legs — creator, liquidity, house — sum to the total. The   ║
 // ║     referral is INSIDE the creator's leg and is not a fourth leg.       ║
+// ║     The 0.10% slice is the LEGACY partner rule (markets created before  ║
+// ║     2026-10-11); a SPLIT launch divides the whole creator leg team /    ║
+// ║     dev / holders by its own locked ratios — see FEE SPLIT below.       ║
 // ║     FLAT FOREVER, NO CLIFF. The $15M tier below is post-graduation only. ║
 // ║                                                                          ║
 // ║  1b) BONDING CURVE (ROBINHOOD / EVM)   Total 1.30%  (130 bps)           ║
 // ║       ├─ Creator     0.70%  ( 70 bps)  paid in ETH, never the token;    ║
-// ║       │    └─ Referral 0.10% ( 10 bps) the same slice, same rule        ║
+// ║       │                                NO fixed slice: the team share   ║
+// ║       │                                is the launch's split (below)    ║
 // ║       ├─ Liquidity   0.20%  ( 20 bps)                                   ║
 // ║       └─ House/Sigma  0.40%  ( 40 bps)  whole — it funds no referral    ║
 // ║     Enforced in contracts/evm/SigmaBondingCurve.sol, NOT from this file. ║
@@ -72,10 +76,10 @@
 // ║     unreferred swap folded the slice into Sigma's — quoting creator      ║
 // ║     0.40% / Sigma 0.70% where sigma-dex pays 0.50% / 0.60%.             ║
 // ║     b2) ROBINHOOD / EVM AMM         Total 1.30%  (130 bps)              ║
-// ║       ├─ Creator     0.70%  ( 70 bps)  incl. the same optional 0.10%    ║
+// ║       ├─ Creator     0.70%  ( 70 bps)  divided by the launch's split    ║
 // ║       ├─ House/Sigma  0.40%  ( 40 bps)  whole, attributed or not        ║
 // ║       └─ Liquidity   0.20%  ( 20 bps)                                   ║
-// ║     Same correction, same 10 bps — contracts/evm/SigmaPool.sol.         ║
+// ║     No fixed slice on EVM at all — contracts/evm/SigmaPool.sol.         ║
 // ║     b) $15M+ market cap              Total 0.30%  ( 30 bps)            ║
 // ║       ├─ Creator     0.05%  (  5 bps)                                   ║
 // ║       ├─ Referral    0.00%  (  0 bps)                                   ║
@@ -83,12 +87,21 @@
 // ║       └─ Liquidity   0.20%  ( 20 bps)                                   ║
 // ╠═══════════════════════════════════════════════════════════════════════╣
 // ║  Referral — TWO DIFFERENT MECHANISMS, AND THE STAGE DECIDES WHICH.     ║
+// ║  ⚠️ LEGACY PATH. Everything in this block is the FIXED 10-bps rule a   ║
+// ║  market created before the fee-split pivot trades on. On a SPLIT       ║
+// ║  launch the team wallet IS the referral partner, at the TEAM share the ║
+// ║  creator set at creation (`LaunchSplitBps.teamBps`), and the chain     ║
+// ║  REFUSES a trade that hides the team wallet (TeamWalletMissing) rather ║
+// ║  than folding the share to the creator. The LaunchReferral PDA is not  ║
+// ║  consulted on a split market.                                          ║
 // ║                                                                          ║
 // ║  BONDING STAGE: the LAUNCH REFERRAL (docs/TOKEN_CONTRACTS_SPEC.md      ║
 // ║  §1.6). At creation the creator may name ONE partner wallet for the     ║
 // ║  life of the curve; 0.10% of every trade is then paid to that wallet    ║
-// ║  INSTEAD of the creator (creator 0.40 + partner 0.10 on Solana, 0.60    ║
-// ║  + 0.10 on Robinhood). No partner → the creator receives the whole      ║
+// ║  INSTEAD of the creator (creator 0.40 + partner 0.10 on Solana — the    ║
+// ║  deployed launchpad; the EVM contracts were undeployed and the pivot    ║
+// ║  retired their fixed slice outright, so no EVM market ever paid one).   ║
+// ║  No partner → the creator receives the whole                           ║
 // ║  cut. It is a DELEGATION OF THE CREATOR'S OWN LEG: the liquidity and    ║
 // ║  Sigma legs are identical with and without a partner, and the trader    ║
 // ║  pays the same 1.30% either way. Never describe it as "on top".         ║
@@ -112,25 +125,27 @@
 // ║  creator to return anything to. Every tier still states which — see    ║
 // ║  `FeeTier.referralInsideCreator`.                                      ║
 // ║                                                                          ║
-// ║  Cashback: A BINARY FORK AT CREATION, LOCKED FOREVER (founder,         ║
-// ║  2026-10-11). The creator either keeps their leg or redirects it to    ║
-// ║  traders. On a Cashback launch the creator's leg of every trade        ║
-// ║  (CREATOR_FEE_BPS, plus the referral slice when no partner is named)   ║
-// ║  is redirected to the trader who paid it, on the curve and after       ║
-// ║  graduation. Sigma's leg and the LP leg are untouched and the total    ║
-// ║  never moves, so the breakdown shows creator 0 and a Cashback row      ║
-// ║  equal to the creator leg, and the rows still sum to the total.        ║
-// ║  Implemented on EVM in SigmaBondingCurve._routeFee (isCashback) and    ║
-// ║  SigmaPool._rebateCashbackLeg (undeployed), pull-claimable; and on the ║
-// ║  Solana CURVE (2026-10-11): create_launch_cashback locks the kind as   ║
-// ║  the ["cashback", mint] PDA, and buy/sell/buy_v2/sell_v2 pay the leg   ║
-// ║  back push-shaped - not charged on a buy, paid out with a sell - when  ║
-// ║  that PDA rides in the remaining accounts; and on the Solana DEX (the  ║
-// ║  same day): sigma_dex's swap reads the same PDA from its remaining     ║
-// ║  accounts and pays the leg back on both directions, on SOL and quote   ║
-// ║  pools alike. verify:fees section 4c pins the shape on every venue:    ║
-// ║  the creator leg moves, Sigma's and the LP's do not, and no rate is    ║
-// ║  added.                                                                ║
+// ║  FEE SPLIT — THE CREATOR LEG, DIVIDED AT CREATION (founder, 2026-10-11, ║
+// ║  docs/fee-split-pivot-2026-10-11.md §6). The retired rebate kind is   ║
+// ║  GONE — nothing of it was deployed, and every symbol left with it. On  ║
+// ║  every new launch the creator leg is divided across THREE destinations ║
+// ║  — the TEAM wallet (the launch referral partner, at the rate the       ║
+// ║  creator set), the DEV (the creator; Big Red redirects this share) and ║
+// ║  HOLDERS (Gold, the one holders destination) — by three whole-bps      ║
+// ║  sliders that must sum to the leg: 50 on Solana, 70 on the EVM curve   ║
+// ║  and pool (the EVM 404's leg is 50 — D17 — built on its own branch).   ║
+// ║  Locked at creation: no setter, no admin key. On every venue each      ║
+// ║  share is applied as a RATIO of THAT tier's creator leg — cut = leg ×  ║
+// ║  share / LEG — so one split divides the curve's 50, the standard AMM's ║
+// ║  50 and the large tier's 5 alike; team and holders floor, the dev      ║
+// ║  takes the remainder (dust to the dev). Sigma's leg and the LP leg are ║
+// ║  untouched and the total never moves. The Golden Hour waives the       ║
+// ║  HOLDERS share only (O4): team and dev are paid in the hour, and a     ║
+// ║  launch with holders 0 has no hour (255). A market with no split —     ║
+// ║  every launch before the pivot — trades the LEGACY path: the whole leg ║
+// ║  to the creator, less the fixed 10-bps slice when a partner was named. ║
+// ║  Model: `LaunchSplitBps`, `splitCutsForTier`, `computeTradeFeesForTier`║
+// ║  ({ split, goldHour }); verify:fees §4c pins the shape on every venue. ║
 // ║                                                                          ║
 // ║  ⚠️ ON-CHAIN ENFORCEMENT: the deployed Anchor programs charge/split the ║
 // ║  fee using their own Rust constants. The Rust constants in              ║
@@ -163,12 +178,15 @@ export const CLIFF_MARKET_CAP_USD = DEX_LARGE_TIER_MARKET_CAP_USD;
  *  is expressed in these terms.
  *
  *  ⚠️ WHAT SUMS TO THE TOTAL DEPENDS ON `FeeTier.referralInsideCreator`.
- *  On a tier with that flag — every tier that HAS a creator: both bonding
- *  tiers and both AMM tiers — `referral` is a SLICE OF `creator`, so
- *  `creator + house + lp === totalBps` and adding `referral` to that sum
- *  double-counts 10 bps. On a tier without it (`nonplatform_*`, where there is
- *  no creator) it is a fourth leg and all four sum to the total. Read the
- *  flag; never assume either shape.
+ *  On a tier with that flag — the two SOLANA tiers that have a creator and a
+ *  deployed legacy slice: the curve and the standard AMM — `referral` is a
+ *  SLICE OF `creator`, so `creator + house + lp === totalBps` and adding
+ *  `referral` to that sum double-counts 10 bps. On a tier without it, either
+ *  `referral` is 0 (the EVM tiers — the fixed slice never existed there; the
+ *  split's team share replaced it before any EVM market was deployed — and
+ *  `dex_large`) or it is a fourth leg of its own (`nonplatform_*`, where there
+ *  is no creator) and all four sum to the total. Read the flag; never assume
+ *  either shape.
  *
  *  This said the flagged shape was "both BONDING tiers" and the four-leg shape
  *  was "the DEX's per-trade referrer" — see the flag's own docblock for why
@@ -178,12 +196,14 @@ export interface FeeSplitBps {
    *  leg, including the `referral` slice they may delegate out of it — the
    *  figure a creator is quoted before they choose to delegate any of it. */
   creator: number;
-  /** The referral slice — the creator's optional TEAM WALLET, carved out of
-   *  `creator` and left with the creator when none is named. The bonding tiers
-   *  name it once at creation (§1.6); the AMM tiers attribute per trade (D8).
-   *  Either way it is part of `creator` and never touches `house`. On a tier
-   *  with no creator (`nonplatform_*`) it is a leg of its own and folds into
-   *  `house` when unattributed. */
+  /** The LEGACY referral slice — the fixed 10 bps a pre-pivot market pays its
+   *  optional TEAM WALLET, carved out of `creator` and left with the creator
+   *  when none is named. The bonding tiers name it once at creation (§1.6); the
+   *  AMM tiers read the same PDA after graduation. Either way it is part of
+   *  `creator` and never touches `house`. On a tier with no creator
+   *  (`nonplatform_*`) it is a leg of its own and folds into `house` when
+   *  unattributed. A SPLIT launch (2026-10-11) never reads this field: its team
+   *  share is `LaunchSplitBps.teamBps`, applied as a ratio of `creator`. */
   referral: number;
   /** House — the Sigma platform. */
   house: number;
@@ -250,21 +270,30 @@ export interface FeeTier {
    *  both worlds. Absent/false is a leg of its own: four legs summing to the
    *  total, the slice folding into `house` when unattributed.
    *
-   *  ⚠️ IT IS NOT A BONDING-ONLY FLAG ANY MORE, AND THAT WAS THE WHOLE DEFECT.
-   *  This said "the LAUNCH REFERRAL (§1.6), which both bonding tiers use", and
-   *  that the DEX tiers were the absent/false case. Both AMMs now carve the
-   *  slice out of the CREATOR's leg and return it to the creator when no team
-   *  wallet is named — sigma-dex's `STD_CREATOR 40 + STD_REFERRAL 10` and
-   *  SigmaPool's `CREATOR 60 + REFERRAL 10` are the creator's 50 and 70
-   *  divided, not a creator leg plus a house-funded extra. So all four trading
-   *  tiers that HAVE a creator carry the flag, and the fold survives only
-   *  where there is no creator to fold back to (`nonplatform_*`, where
-   *  `creator` is 0 and Sigma is routing someone else's pair).
+   *  ⚠️ IT IS NOT A BONDING-ONLY FLAG, AND THAT WAS THE WHOLE DEFECT. This
+   *  said "the LAUNCH REFERRAL (§1.6), which both bonding tiers use", and that
+   *  the DEX tiers were the absent/false case. The Solana AMM carves the slice
+   *  out of the CREATOR's leg and returns it to the creator when no team
+   *  wallet is named — sigma-dex's `STD_CREATOR 40 + STD_REFERRAL 10` is the
+   *  creator's 50 divided, not a creator leg plus a house-funded extra. So
+   *  both SOLANA tiers that have a creator carry the flag, and the fold
+   *  survives only where there is no creator to fold back to (`nonplatform_*`,
+   *  where `creator` is 0 and Sigma is routing someone else's pair).
+   *
+   *  ⚠️ THE EVM TIERS LOST THEIR FLAG WITH THE FEE-SPLIT PIVOT (2026-10-11),
+   *  AND THAT IS NOT DRIFT. Both EVM contracts were undeployed when the pivot
+   *  landed, so it retired their fixed REFERRAL_FEE_BPS outright: the team
+   *  share on EVM is a per-launch ratio of the gross 70 (`splits[token]`), and
+   *  no EVM market ever paid a fixed 10. Their `referral` is therefore a real
+   *  0 — like `dex_large` — and the flag would claim a slice inside a leg that
+   *  has none. Solana keeps its slice because the launchpad and the DEX are
+   *  DEPLOYED and every pre-pivot market still pays it.
    *
    *  The MECHANISM still differs by stage — bonding names one partner for the
-   *  life of the curve (§1.6), the AMM attributes per trade (D8) — but this
-   *  flag is about the MONEY: whose leg the slice comes out of, and whether
-   *  Sigma's leg moves with attribution. On every venue above, it does not.
+   *  life of the curve (§1.6), the AMM reads the same PDA after graduation —
+   *  but this flag is about the MONEY: whose leg the slice comes out of, and
+   *  whether Sigma's leg moves with attribution. On every venue above, it does
+   *  not.
    *
    *  `dex_large` deliberately has no flag: its `referral` is a real 0, so the
    *  fold is a no-op either way and setting it would claim a slice inside a
@@ -353,77 +382,57 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // chains that pay differently, so the tier is the fix and the chain-aware
   // helpers below are how surfaces reach it.
   //
-  // A REAL REFERRAL SLICE, CARVED OUT OF THE CREATOR'S LEG. This block used to
-  // say the EVM split had no such carve-out and that `referral: 0` was "a real
-  // zero, not an unfilled placeholder". That is no longer true: the curve
-  // declares REFERRAL_FEE_BPS = 10 and pays it out of the creator's 70.
+  // NO FIXED REFERRAL SLICE ON EVM — `referral: 0` IS A REAL ZERO (fee-split
+  // pivot, 2026-10-11). This row went 0 → 10 → 0: it first said the EVM curve
+  // had no carve-out; then the contract grew REFERRAL_FEE_BPS = 10 (§1.6) and
+  // the row followed; then the pivot retired that constant outright — the
+  // contract was undeployed, so nothing had to stay for a live market — and
+  // made the team share a per-launch ratio of the gross 70 (`splits[token]`,
+  // `_shareOfLeg`). No EVM market ever paid a fixed 10, so the row says 0 and
+  // carries no `referralInsideCreator`: there is no slice to be inside the leg.
   //
-  // ⚠️ THIS BLOCK SAID THE OPPOSITE — "carved out of treasury (40 -> 30)" —
-  // three lines above a row whose house is 40. That was the model the contract
-  // replaced, and its own header carries the same repudiation. Sigma's portion
-  // is never touched by the referral on any contract (spec §0.1); a 30 written
-  // here would have been copied into the next fee surface as Sigma's number.
+  // ⚠️ THIS BLOCK ONCE SAID "carved out of treasury (40 -> 30)" three lines
+  // above a row whose house is 40. That was the model the contract replaced.
+  // Sigma's portion is never touched by any share on any contract (spec §0.1);
+  // a 30 written here would have been copied into the next fee surface as
+  // Sigma's number.
   //
-  // ⚠️ `creator` IS 70 HERE, NOT 60, AND THAT IS THE §1.6 CHANGE.
-  // Under the retired PER-TRADE referrer the creator really did receive only
-  // 60 on every referred trade and the slice went to whichever address the
-  // TRADER named — so 60 was the creator's honest expectation. The launch
-  // referral makes the partner the CREATOR's one-time choice: name nobody (the
-  // overwhelmingly common case) and the whole 70 is theirs. A row that still
-  // said 60 would understate a Robinhood creator's own leg by 10 bps on every
-  // disclosure, which is the same class of defect this tier was added to fix.
-  // The contract keeps its two constants (CREATOR 60 + REFERRAL 10 = this 70);
-  // `referralInsideCreator` is how one row describes both.
-  //
-  // Where the slice lands when there is no partner is the contract's call
-  // (_routeFee): it folds into the CREATOR's cut, never into Sigma's — the
-  // one behaviour §1.6 changed on this chain beyond retiring the per-trade
-  // `referrer` parameter (kept in the ABI, ignored on the curve; SigmaPool
-  // keeps its own).
+  // `creator` IS THE GROSS 70 — the contract's own CREATOR_FEE_BPS now, the
+  // same encoding as the launchpad — and it is the figure a creator is quoted
+  // before they divide it. The division (team / dev / holders) is the
+  // launch's split, applied by `splitCutsForTier`; this row holds the leg.
   //
   // Enforced on chain by contracts/evm/SigmaBondingCurve.sol, whose constructor
-  // asserts its own constants sum to 130. This table mirrors that contract;
+  // asserts its three constants sum to 130. This table mirrors that contract;
   // it does not drive it.
   bonding_evm: {
     id: "bonding_evm",
     stage: "bonding",
     label: "Bonding curve · Robinhood",
     totalBps: 130, // 1.30%
-    split: { creator: 70, referral: 10, house: 40, lp: 20 },
-    referralInsideCreator: true,
+    split: { creator: 70, referral: 0, house: 40, lp: 20 },
   },
   // ── POST-GRADUATION AMM, ROBINHOOD / EVM ──
-  // 0.60 creator / 0.20 lp / 0.10 referral / 0.40 house = 1.30%. Total, LP share
-  // AND referral leg are now IDENTICAL to dex_standard — which is what a trader
-  // and an LP actually compare; only the creator/house division differs.
+  // 0.70 creator / 0.20 lp / 0.40 house = 1.30%. Total and LP share are
+  // IDENTICAL to dex_standard — which is what a trader and an LP actually
+  // compare; only the creator/house division differs, and the creator leg is
+  // divided by the launch's split exactly as on the curve.
   //
-  // This block used to say Solana's referral leg was "folded into house here
-  // because there is no referral programme on EVM to pay it to", and that
-  // leaving a leg nothing pays would be a fiction. Both claims have inverted:
-  // SigmaPool pays the referrer on chain, and the fiction would now be the
-  // claim that it does not. The leg is carved OUT of the CREATOR's leg (70 ->
-  // 60); house is whole at 40 — SigmaPool's HOUSE_FEE_BPS, "Sigma's leg, whole".
+  // NO FIXED REFERRAL SLICE — `referral: 0` IS A REAL ZERO, for the reason the
+  // bonding_evm block gives: the pool was undeployed, the pivot retired its
+  // REFERRAL_FEE_BPS, and `_routeFee(fee, teamWallet, teamBps, holdersBps)`
+  // divides the gross 70 by the split it reads from the launchpad's record.
+  // House is whole at 40 — SigmaPool's HOUSE_FEE_BPS, "Sigma's leg, whole" —
+  // and no share of the split can reach it: every share comes out of the 70.
   //
-  // ⚠️ THIS SAID "carved OUT of house", AND THAT A SELF-REFERRAL FOLDS TO HOUSE.
-  // Both wrong, per SigmaPool._routeFee: a trader naming themselves returns the
-  // slice to the creator it was carved from (so there is nothing to gain), and
-  // only address(0) — no referrer at all — lands in house via the remainder.
+  // ⚠️ THIS BLOCK ONCE SAID the slice was "carved OUT of house" and that a
+  // self-referral folded to house; later that the row should read the NET 60
+  // with a slice beside it. All retired: the contract's own CREATOR_FEE_BPS is
+  // the gross 70 now, there is no slice, and the popover quotes creator 0.70%
+  // / Sigma 0.40% on every path because that is what the pool pays.
   //
-  // ⚠️ `creator` IS 70 HERE, NOT 60, AND IT IS THE GROSS CUT — same correction
-  // bonding_evm already carries, now applied to the pool it mirrors. The row
-  // read 60 with the slice BESIDE it, which is the contract's own encoding
-  // (CREATOR_FEE_BPS 60 + REFERRAL_FEE_BPS 10) but NOT the shape this table
-  // publishes. Under that shape an unreferred swap folded the slice into HOUSE,
-  // so the fee popover quoted creator 0.60% / Sigma 0.50% on the overwhelmingly
-  // common path while SigmaPool._routeFee pays creator 0.70% / Sigma 0.40%.
-  // `referralInsideCreator` is how one row describes both numbers, and it is
-  // the same flag, with the same meaning, as the two bonding tiers above:
-  // creator + house + lp === totalBps, and HOUSE IS 40 EITHER WAY.
-  //
-  // Enforced by contracts/evm/SigmaPool.sol, whose constructor asserts its four
-  // numbers (the NET creator 60 among them) sum to 130. This table mirrors the
-  // contract, not vice versa — it just states the creator's leg gross, because
-  // the gross figure is the one a creator is quoted.
+  // Enforced by contracts/evm/SigmaPool.sol, whose constructor asserts its
+  // three numbers sum to 130. This table mirrors the contract, not vice versa.
   //
   // NO LARGE-CAP CLIFF ENTRY. The $15M tier is Solana-only today: the EVM pool
   // has no large_cap flag and charges one rate at every size. When that
@@ -433,9 +442,8 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     stage: "dex",
     label: "AMM · Robinhood",
     totalBps: 130, // 1.30%
-    split: { creator: 70, referral: 10, house: 40, lp: 20 },
+    split: { creator: 70, referral: 0, house: 40, lp: 20 },
     minMarketCapUsd: GRADUATION_MARKET_CAP_USD,
-    referralInsideCreator: true,
   },
   // ── POST-GRADUATION AMM, SOLANA (TIER 1, $69K–$15M) ──
   // 0.50 creator (0.10 of it delegable) / 0.20 LP / 0.60 house = 1.30%.
@@ -536,8 +544,10 @@ export const TRADE_FEE_BPS = FEE_TIERS.bonding.totalBps; // 130 · 1.30%
 /** The creator's WHOLE bonding leg, including the 10 bps they may delegate to
  *  a launch referral partner. Mirrors the launchpad's CREATOR_FEE_BPS. */
 export const CREATOR_FEE_BPS = FEE_TIERS.bonding.split.creator; // 50 · 0.50%
-/** The launch referral slice — part of CREATOR_FEE_BPS above, never beside it
- *  (§1.6). Mirrors the launchpad's REFERRAL_FEE_BPS. */
+/** The LEGACY launch referral slice — part of CREATOR_FEE_BPS above, never
+ *  beside it (§1.6). Mirrors the launchpad's REFERRAL_FEE_BPS, which only a
+ *  market with no `LaunchSplit` still pays; a split launch pays its team wallet
+ *  `teamBps` of the leg instead. */
 export const REFERRAL_FEE_BPS = FEE_TIERS.bonding.split.referral; // 10 · 0.10%
 /** Sigma's bonding leg. Mirrors the launchpad's TREASURY_FEE_BPS, which went
  *  50 → 60 with §1.6 WITHOUT changing Sigma's take: it was 50 plus the 10 it
@@ -577,10 +587,6 @@ export const DEX_REFERRAL_FEE_BPS = FEE_TIERS.dex_standard.split.referral; // 10
 /** Sigma's Tier-1 AMM leg — STD_HOUSE_FEE_BPS, whole, attributed or not. */
 export const DEX_HOUSE_FEE_BPS = FEE_TIERS.dex_standard.split.house; // 60 · 0.60%
 export const DEX_LP_FEE_BPS = FEE_TIERS.dex_standard.split.lp; // 20 · 0.20%
-/** @deprecated Cashback is not a RATE: on a Cashback pool the creator leg itself
- *  is redirected to the trader (SigmaPool.setCashback / _rebateCashbackLeg). Kept
- *  at 0 for the old shape; nothing reads it. */
-export const DEX_CASHBACK_FEE_BPS = 0;
 /** @deprecated use DEX_REFERRAL_FEE_BPS. */
 export const DEX_AFFILIATE_FEE_BPS = DEX_REFERRAL_FEE_BPS; // 10
 export const DEX_PLATFORM_NET_FEE_BPS = DEX_HOUSE_FEE_BPS; // 60 · 0.60%
@@ -625,11 +631,12 @@ export const DEX_CREATOR_FEE_LABEL = feeLabel(DEX_CREATOR_FEE_BPS); // "0.50%"
 export const DEX_AFFILIATE_FEE_LABEL = feeLabel(DEX_REFERRAL_FEE_BPS); // "0.10%"
 export const DEX_LARGE_TRADE_FEE_LABEL = feeLabel(DEX_LARGE_TRADE_FEE_BPS); // "0.30%"
 
-/* The old per-toggle helpers (`creatorFeeBps` / `traderCashbackBps`) are gone:
- * they switched on the Solana constant with no chain axis and had no callers.
- * The one rule is computeTradeFeesForTier — tier-aware: every platform tier
- * (both EVM tiers, the Solana curve and both Solana DEX tiers) pays the rebate
- * since the sigma_dex append (2026-10-11); the non-platform tiers never do. */
+/* The old per-toggle helpers (`creatorFeeBps` and the retired kind's rebate helper) are gone,
+  * and so is the rebate kind they described (the fee-split pivot, 2026-10-11).
+ * The one rule is computeTradeFeesForTier — tier-aware: hand it the launch's
+ * split and it divides THAT tier's creator leg by ratio on every platform tier
+ * (both EVM tiers, the Solana curve and both Solana DEX tiers); a non-platform
+ * tier has no creator leg, so there is nothing to divide. */
 
 /* ── Lifecycle / tier resolution ─────────────────────────────────────── */
 
@@ -781,34 +788,39 @@ export function bondingTierFor(chain?: FeeChain | null): FeeTier {
  * CREATOR_FEE_LABEL / HOUSE_FEE_LABEL constants below are the SOLANA numbers
  * and are correct only for a Solana launch. */
 
-/** The creator's WHOLE leg: "0.50%" on Solana, "0.70%" on Robinhood.
+/** The creator's WHOLE leg: "0.50%" on Solana, "0.70%" on Robinhood — the
+ *  figure the split divides (`creatorLegBpsFor`).
  *
- *  ⚠️ IT INCLUDES THE 10 BPS THEY MAY DELEGATE (§1.6), and that is the honest
- *  number for this label: naming a partner is the creator's own choice, made
- *  once at creation, and most launches name nobody — so a label net of the
- *  slice would understate what the median creator is paid. A surface that
- *  needs the split prints `creatorNetFeeLabelFor` + `referralFeeLabelFor`
- *  beside it; the create form's referral field does exactly that.
+ *  ⚠️ IT IS THE GROSS LEG, and that is the honest number for this label: how
+ *  a creator divides it (team / dev / holders) is their own choice, made once
+ *  at creation, so a label net of any share would understate what the leg is.
+ *  A surface that needs the division prints `teamFeeLabelFor` /
+ *  `devFeeLabelFor` / `holdersFeeLabelFor` beside it from the row's split.
  *
  *  This said "0.60% on Robinhood" while the per-trade referrer was live,
  *  which was correct then — see the bonding_evm block. */
 export function creatorFeeLabelFor(chain?: FeeChain | null): string {
   return feeLabel(bondingTierFor(chain).split.creator);
 }
-/** The launch referral slice: "0.10%" on both chains (§1.6). Zero on a tier
- *  that has no launch referral, so a caller cannot print the DEX's per-trade
- *  leg as if a creator had delegated it. */
+/** LEGACY — the fixed launch referral slice a PRE-PIVOT market pays: "0.10%"
+ *  on Solana (§1.6), "0.00%" on Robinhood, whose contracts never deployed a
+ *  fixed slice. A split launch's partner rate is per launch: print
+ *  `teamFeeLabelFor(chain, split)` instead; this helper describes only Solana
+ *  markets created before 2026-10-11. */
 export function referralFeeLabelFor(chain?: FeeChain | null): string {
   return feeLabel(launchReferralBpsFor(chain));
 }
-/** The launch referral slice in bps — 10 while the tier carries one, else 0. */
+/** LEGACY — the fixed launch referral slice in bps — 10 while the tier carries
+ *  one, else 0. The pre-pivot rule; a split launch reads `teamBps`. */
 export function launchReferralBpsFor(chain?: FeeChain | null): number {
   const t = bondingTierFor(chain);
   return t.referralInsideCreator ? t.split.referral : 0;
 }
-/** What the CREATOR keeps once a partner is named: "0.40%" on Solana, "0.60%"
- *  on Robinhood. Only meaningful beside `referralFeeLabelFor` — the pair is
- *  the creator's own leg divided, never a new fee. */
+/** LEGACY — what the CREATOR of a pre-pivot market keeps once a partner is
+ *  named: "0.40%" on Solana; on Robinhood the whole "0.70%", since no fixed
+ *  slice ever existed there. Only meaningful beside `referralFeeLabelFor` —
+ *  the pair is the creator's own leg divided, never a new fee. A split launch
+ *  prints `devFeeLabelFor(chain, split)` instead. */
 export function creatorNetFeeLabelFor(chain?: FeeChain | null): string {
   return feeLabel(
     bondingTierFor(chain).split.creator - launchReferralBpsFor(chain)
@@ -845,37 +857,179 @@ export function tradeFeeLabelFor(chain?: FeeChain | null): string {
   return feeLabel(bondingTierFor(chain).totalBps);
 }
 
+/* ── The per-launch fee split (docs/fee-split-pivot-2026-10-11.md §6) ────
+ * The founder's pivot: the creator leg is divided at creation across the
+ * team wallet, the dev and holders by three whole-bps sliders summing to the
+ * leg, and the division is LOCKED — no setter, no admin key. The chain stores
+ * the three figures as entered (Solana: the `LaunchSplit` PDA ["split", mint],
+ * team_bps / dev_bps / holders_bps; EVM: `splits[token]`) and applies each as
+ * a RATIO of the venue's creator leg, so the same split divides the curve's
+ * 50, the standard AMM's 50 and the large tier's 5 (T1). Everything below is
+ * the TypeScript mirror of that arithmetic: the form validates with it before
+ * a signature, the popovers quote with it, and verify:fees §4c executes it
+ * against every tier. */
+
+/** How a launch divides its CREATOR leg: whole bps of the 130, summing to the
+ *  chain's creator leg (`creatorLegBpsFor`). Mirrors the launchpad's
+ *  `LaunchSplit` and the curve's `LaunchSplit` struct field for field. Each
+ *  share is a RATIO of the tier's creator leg, never an absolute number of bps
+ *  — see `splitCutsForTier`. */
+export interface LaunchSplitBps {
+  /** To the team wallet — the launch referral partner, at this rate. A team
+   *  share needs a wallet (`team_bps > 0 ⇒ team_wallet`, O7) and a trade on
+   *  such a market is REFUSED without it (`TeamWalletMissing`, O2). */
+  teamBps: number;
+  /** To the creator — or to the Big Red vault when Big Red is armed (O3: Big
+   *  Red redirects the dev share only). The remainder after team and holders
+   *  floor, so rounding dust lands here. */
+  devBps: number;
+  /** To holders through Gold, the one holders destination (F7). Waived inside
+   *  the Golden Hour (O4) — the trader keeps it; team and dev are still paid.
+   *  0 ⇒ no hour (`hour_utc = 255`), and 0 on a pair market (O6). */
+  holdersBps: number;
+}
+
+/** The denominator every share is a ratio OF: the chain's creator leg, read
+ *  from the bonding tier — 50 on Solana (the launchpad's `LEG_BPS`, the DEX's
+ *  `SPLIT_LEG_BPS`), 70 on the EVM curve and pool (`CREATOR_FEE_BPS`). The
+ *  sliders' sum must equal this figure.
+ *
+ *  THE EVM 404 IS NOT HERE ON PURPOSE. Its creator leg is 50, not 70 (D17,
+ *  founder 2026-10-11), so its sliders sum to 50 — but the 404 contract lives
+ *  on its own branch and this file has no 404 tier to read the figure from.
+ *  When that branch is picked up, the constant belongs beside this function
+ *  as a tier, never as a literal in a surface. */
+export function creatorLegBpsFor(chain?: FeeChain | null): number {
+  return bondingTierFor(chain).split.creator;
+}
+
+/** Which chain's leg a tier divides. The EVM tiers are the `_evm` ids; every
+ *  other tier is Solana's schedule (the cross-chain tier has no creator leg,
+ *  so the answer is moot there). */
+export function feeChainOfTier(tier: FeeTier): FeeChain {
+  return tier.id.endsWith("_evm") ? "robinhood" : "solana";
+}
+
+/** The sum rule, exactly as the programs check it (`SplitSumMismatch` on the
+ *  launchpad, `SplitSumMismatch()` on the curve): three whole, non-negative
+ *  bps that add up to the chain's creator leg. Zeros are allowed on any share
+ *  (O8) — a creator who keeps everything sets dev = leg. Anything else is
+ *  rejected before a signature is asked for. */
+export function splitSumIsValid(split: LaunchSplitBps, chain?: FeeChain | null): boolean {
+  const shares = [split.teamBps, split.devBps, split.holdersBps];
+  if (!shares.every((s) => Number.isInteger(s) && s >= 0)) return false;
+  return shares.reduce((a, b) => a + b, 0) === creatorLegBpsFor(chain);
+}
+
+/** What a market with NO split pays, stated as a split: the whole leg to the
+ *  dev — a legacy row's creator leg is the creator's (less the fixed slice when
+ *  a partner was named, which this shape does not model; see FeeSplitBps.
+ *  referral). The display fallback for every pre-pivot row, so a breakdown can
+ *  always show team / dev / holders. */
+export function legacySplitFor(chain?: FeeChain | null): LaunchSplitBps {
+  return { teamBps: 0, devBps: creatorLegBpsFor(chain), holdersBps: 0 };
+}
+
+/** The three cuts of a tier's creator leg, in bps of the trade notional. */
+export interface SplitCutsBps {
+  team: number;
+  dev: number;
+  holders: number;
+}
+
+/** Divide THIS tier's creator leg by the launch's split — the ratio rule the
+ *  programs apply (`split_cuts` on both Solana venues, `_shareOfLeg` on the
+ *  curve, `_routeFee` on the pool): `team = leg × teamBps / LEG`, `holders =
+ *  leg × holdersBps / LEG`, both floored, `dev = leg − team − holders` so the
+ *  three sum to the leg exactly and the dust goes to the dev. `leg` is the
+ *  tier's GROSS creator leg (50 / 70 / 5 — `FeeSplitBps.creator`) and LEG the
+ *  chain's denominator, so a 10/20/20 split on the large tier's 5 bps is
+ *  1 / 2 / 2 and a 25/25/0 split is 2 / 3 / 0 — never a figure the slider
+ *  typed. A tier with no creator leg (`nonplatform_*`, `cross_chain`) yields
+ *  three zeros: there is nothing to divide. */
+export function splitCutsForTier(tier: FeeTier, split: LaunchSplitBps): SplitCutsBps {
+  const leg = tier.split.creator;
+  const denominator = creatorLegBpsFor(feeChainOfTier(tier));
+  const team = Math.floor((leg * split.teamBps) / denominator);
+  const holders = Math.floor((leg * split.holdersBps) / denominator);
+  return { team, holders, dev: leg - team - holders };
+}
+
+/** The TEAM share as the label a surface prints — at the bonding stage, where
+ *  the leg IS the denominator, this is the slider's own figure ("0.10%").
+ *  These three replace the whole-leg assumption `referralFeeLabelFor` /
+ *  `creatorNetFeeLabelFor` carried: the partner's rate is per launch now. */
+export function teamFeeLabelFor(chain: FeeChain | null | undefined, split: LaunchSplitBps): string {
+  return feeLabel(splitCutsForTier(bondingTierFor(chain), split).team);
+}
+/** The DEV share — what the creator keeps (or Big Red redirects). */
+export function devFeeLabelFor(chain: FeeChain | null | undefined, split: LaunchSplitBps): string {
+  return feeLabel(splitCutsForTier(bondingTierFor(chain), split).dev);
+}
+/** The HOLDERS share — what reflects through Gold, and what the hour waives. */
+export function holdersFeeLabelFor(chain: FeeChain | null | undefined, split: LaunchSplitBps): string {
+  return feeLabel(splitCutsForTier(bondingTierFor(chain), split).holders);
+}
+/** The three shares in one line, built from the row — "team 0.10% · dev 0.20%
+ *  · holders 0.20%" — for the Split badge's popover. Every figure is a label
+ *  derived from the split, never typed (verify-usd-surfaces §8a). */
+export function splitSummaryLabelFor(chain: FeeChain | null | undefined, split: LaunchSplitBps): string {
+  return `team ${teamFeeLabelFor(chain, split)} · dev ${devFeeLabelFor(chain, split)} · holders ${holdersFeeLabelFor(chain, split)}`;
+}
+/** What a trade costs INSIDE the Golden Hour on a split launch: the total less
+ *  the HOLDERS share only (O4 — Gold waives what Gold receives; team and dev
+ *  are paid in the hour). Depends on the row's `holdersBps`: "1.10%" for a
+ *  holders share of 0.20%, and the full total when holders is 0 — such a launch
+ *  has no hour at all. Replaces the whole-leg "0.80% / 0.60%" figure the
+ *  legacy Gold hour priced. */
+export function goldHourTradeFeeLabelFor(chain: FeeChain | null | undefined, split: LaunchSplitBps): string {
+  const t = bondingTierFor(chain);
+  return feeLabel(t.totalBps - splitCutsForTier(t, split).holders);
+}
+
 /* ── Fee computation ─────────────────────────────────────────────────── */
 
 /** A trade's fee split, in basis points, broken out by recipient. Every
- *  field is a share of the trade notional; they sum to `totalBps`. */
+ *  field is a share of the trade notional; `creator + referral + holders +
+ *  house + lp === totalBps` on every tier, split or legacy.
+ *
+ *  TWO VIEWS OF ONE LEG. `team` / `dev` / `holders` are the split's three
+ *  cuts, always populated. `creator` and `referral` are the SAME money under
+ *  the names the deployed events use — on a split market sigma_dex reports
+ *  `SwapEvent.creator_fee = dev` and `referral_fee = team`, and this mirrors
+ *  that exactly: `creator === dev`, `referral === team`. On a legacy row
+ *  (no split) `dev` is the creator's net leg and `team` the fixed slice, so
+ *  the two views agree there too. Read whichever pair the surface speaks. */
 export interface FeeRecipientsBps {
-  /** Token creator. Paid on every trade, on both chains — unless the launch
-   *  is Cashback, a fork locked at creation that redirects this whole leg to
-   *  the trader who paid it (`cashback` below carries it then, and this is 0).
-   *  Sigma's leg and the LP leg never move. */
+  /** The DEV share of the creator leg (== `dev`): the creator, or the Big Red
+   *  vault when Big Red is armed. On a legacy row the creator's leg net of the
+   *  fixed slice. Sigma's leg and the LP leg never move with it. */
   creator: number;
-  /** The referral, as ACTUALLY PAID on this trade — unlike FeeSplitBps.referral
-   *  this is never inside `creator`. On every tier that has a creator (bonding
-   *  AND both AMMs) it was taken out of the creator's leg above and is 0 when
-   *  nobody is named, leaving the creator whole; on `nonplatform_*` it is its
-   *  own leg and is 0 when unattributed, having folded into `house`. Every
-   *  field here sums to `totalBps` in both cases. */
+  /** The TEAM share of the creator leg (== `team`), as ACTUALLY PAID on this
+   *  trade — unlike FeeSplitBps.referral this is never inside `creator`. On a
+   *  legacy row it is the fixed slice when a partner is named and 0 when not,
+   *  leaving the creator whole; on `nonplatform_*` it is its own leg and is 0
+   *  when unattributed, having folded into `house`. */
   referral: number;
   /** House — the Sigma platform. On every tier that has a creator it is the
-   *  same number with and without a referral, on both chains and at both
-   *  stages: the team-wallet slice never touches Sigma's leg. This said
-   *  "on a bonding tier", which read as a licence for the AMM to differ. */
+   *  same number with and without a partner, with any split and with none,
+   *  on both chains and at both stages: nothing in the creator leg ever
+   *  touches Sigma's. */
   house: number;
-  /** Liquidity providers. Same correction as FeeSplitBps.lp above: not
-   *  DEX-only, the bonding tiers carry 20 bps. */
+  /** Liquidity providers. Not DEX-only: the bonding tiers carry 20 bps. */
   lp: number;
-  /** The creator leg, when the launch is Cashback and the chain pays it:
-   *  EVM (SigmaBondingCurve / SigmaPool) and the Solana CURVE (the launchpad's
-   *  create_launch_cashback + the trade handlers, 2026-10-11) and both Solana
-   *  DEX tiers (the sigma_dex append, the same day); 0 on every other kind.
-   *  See the CASHBACK note in computeTradeFeesForTier. */
-  cashback: number;
+  /** The split's team cut — `leg × teamBps / LEG`, floored. */
+  team: number;
+  /** The split's dev cut — the remainder after team and holders (dust here). */
+  dev: number;
+  /** The split's holders cut — `leg × holdersBps / LEG`, floored — paid into
+   *  the Gold vault, or WAIVED inside the hour (`waived` says how much). 0 on
+   *  a legacy row: no pre-pivot market this model knows reflects to holders. */
+  holders: number;
+  /** What the trader KEEPS of the rows above — the holders cut, inside the
+   *  Golden Hour on a split launch; 0 otherwise. The rows still sum to the
+   *  total; the trader's effective fee is `totalBps − waived`. */
+  waived: number;
 }
 
 export interface TradeFeeBreakdown {
@@ -886,52 +1040,61 @@ export interface TradeFeeBreakdown {
   totalBps: number;
   /** Per-recipient split, in bps — sums to `totalBps`. */
   recipients: FeeRecipientsBps;
-  /** Whether a referral share was carved out (vs. folded into the House). */
+  /** Whether a partner is paid on this trade: the split's `teamBps > 0`, or
+   *  on a legacy row whether the fixed slice was carved out. */
   hasReferrer: boolean;
-  /** Whether the Cashback redirect was applied to this breakdown — the launch
-   *  is Cashback AND the tier is one whose chain pays it (both EVM tiers and
-   *  the Solana curve; not the Solana DEX tiers yet). */
-  cashbackEnabled: boolean;
+  /** The split the breakdown applied, or null on the legacy path (no split,
+   *  or a tier with no creator leg to divide). */
+  split: LaunchSplitBps | null;
+  /** Whether the Golden Hour waived the holders cut in this breakdown. */
+  goldHour: boolean;
 }
 
 export interface ComputeTradeFeesOptions {
-  /** Is there a referral to pay?
+  /** LEGACY PATH ONLY — is there a fixed-slice partner to pay?
    *
    *  Every tier with a creator (`referralInsideCreator` — both bonding tiers,
    *  both AMM tiers): a team wallet is named, so the slice comes out of the
    *  creator's leg instead of staying with them. The House is the same either
-   *  way — pass `false` for the unnamed case, which is most trades.
+   *  way — pass `false` for the unnamed case.
    *
    *  `nonplatform_*`: the trade is attributed to a referrer, so the referral
    *  leg goes to them instead of folding into the House.
    *
-   *  ⚠️ THIS DESCRIBED THE DEX TIERS AS THE FOLDING CASE. They are not, on
-   *  either chain — see `FeeTier.referralInsideCreator`.
+   *  Ignored when `split` is given: a split market's partner is the team
+   *  wallet at `teamBps`, and the chain refuses a trade that omits it.
    *
    *  Defaults to true so the canonical published split is shown. */
   hasReferrer?: boolean;
-  /** Whether the launch is the Cashback kind (locked at creation). On EVM
-   *  tiers, curve AND pool, and on every Solana platform tier (curve and both
-   *  DEX tiers) it moves the whole creator leg to `cashback`; the non-platform
-   *  tiers move nothing (see computeTradeFeesForTier). Default false. */
-  cashbackEnabled?: boolean;
+  /** The launch's locked split (its `LaunchSplit` / `splits[token]`). Divides
+   *  this tier's creator leg by ratio into team / dev / holders. null or
+   *  absent = the LEGACY path (a market created before the pivot). */
+  split?: LaunchSplitBps | null;
+  /** Inside the launch's Golden Hour. With a split, the HOLDERS cut is waived
+   *  (O4) and reported in `recipients.waived`; team and dev are paid as
+   *  outside the hour. Without a split it is ignored: this model never priced
+   *  the legacy Gold whole-leg hour (badges.ts carries that legacy label). */
+  goldHour?: boolean;
   /** Graduated tokens: market cap (USD) used to pick the DEX tier. Ignored
    *  on the bonding curve. */
   marketCapUsd?: number | null;
 }
 
-/** Compute the full fee split for a trade at a given tier. Applies whichever
- *  referral rule the tier carries (see `FeeTier.referralInsideCreator`). On a
- *  Cashback launch the creator leg is redirected to the trader — exactly that
- *  leg, on every platform tier (both EVM tiers, the Solana curve and both
- *  Solana DEX tiers — `cashbackPaidOnTier`); never on a non-platform tier. */
+/** Compute the full fee split for a trade at a given tier. With a `split` the
+ *  tier's creator leg is divided by ratio into team / dev / holders — the
+ *  programs' `split_cuts` and the curve's `_shareOfLeg`, on every platform
+ *  tier (both EVM tiers, the Solana curve and both Solana DEX tiers; a tier
+ *  with no creator leg has nothing to divide and takes the legacy path).
+ *  Without one, the legacy fixed-slice rule the tier carries (see
+ *  `FeeTier.referralInsideCreator`). Sigma's leg and the LP leg are the same
+ *  figures on both paths. */
 export function computeTradeFeesForTier(
   tier: FeeTier,
-  { hasReferrer = true, cashbackEnabled = false }: ComputeTradeFeesOptions = {}
+  { hasReferrer = true, split = null, goldHour = false }: ComputeTradeFeesOptions = {}
 ): TradeFeeBreakdown {
   const s = tier.split;
 
-  // ── TWO RULES, AND THE TIER SAYS WHICH ──
+  // ── TWO LEGACY RULES, AND THE TIER SAYS WHICH ──
   // Slice inside the creator (`referralInsideCreator` — both bonding tiers AND
   // both AMM tiers): the slice is part of the CREATOR's leg, so it moves
   // between the creator and their team wallet and the House never sees it.
@@ -950,60 +1113,63 @@ export function computeTradeFeesForTier(
   // pay. Fixing it here instead — by special-casing a list of tier ids — is
   // what the flag exists to prevent (see its docblock).
   const insideCreator = tier.referralInsideCreator === true;
-  const referral = hasReferrer ? s.referral : 0;
-  let house = insideCreator ? s.house : hasReferrer ? s.house : s.house + s.referral;
 
-  // ── CASHBACK: THE CREATOR LEG, REDIRECTED TO THE TRADER ──
-  // A binary fork at creation, locked forever (founder, 2026-10-11). On a
-  // Cashback launch the contracts credit the creator's leg to the trader who
-  // paid it — SigmaBondingCurve._routeFee under `isCashback`, and
-  // SigmaPool._rebateCashbackLeg after the pinned splitter — so the breakdown
-  // moves exactly that leg from the Creator row to the Cashback row. Sigma's
-  // leg (`house`) and `lp` are untouched, the referral slice is taken first
-  // as on every kind (§1.6), and the rows still sum to the total.
-  //
-  // This block used to zero the creator leg and re-label it "Cashback" when
-  // NO program paid it, then swung to "moves nothing" when the refusal was
-  // lifted. Both were right for their day; the contract exists now.
-  //
-  // WHICH TIERS PAY IT, AS OF 2026-10-11 — the literal verify:fees §4c pins.
-  //   bonding_evm, dex_evm — live: SigmaBondingCurve._routeFee / SigmaPool.
-  //   bonding              — LIVE NOW, the Solana launchpad curve. The append
-  //                          landed: create_launch_cashback locks the kind as
-  //                          the ["cashback", mint] PDA, and buy / sell /
-  //                          buy_v2 / sell_v2 pay the creator leg back to the
-  //                          trader — not charged on a buy, paid out with a
-  //                          sell — when the client appends that PDA
-  //                          (lib.rs find_cashback_config; the house client
-  //                          always does).
-  //   dex_standard, dex_large — LIVE NOW too (same day): sigma_dex's swap
-  //                          reads the same ["cashback", mint] PDA from its
-  //                          remaining accounts (lib.rs find_cashback_config)
-  //                          and pays `fees.creator` back to the trader on
-  //                          both directions — on the LARGE tier that is the
-  //                          5 bps the tier gives the creator, which is why
-  //                          the row is derived, never typed.
-  //   every other tier     — never: no creator leg to redirect.
-  const cashbackPaidOnTier =
-    tier.id === "bonding_evm" ||
-    tier.id === "dex_evm" ||
-    tier.id === "bonding" ||
-    tier.id === "dex_standard" ||
-    tier.id === "dex_large";
-  const cashbackApplies = cashbackEnabled && cashbackPaidOnTier;
+  // ── THE SPLIT: THE CREATOR LEG, DIVIDED BY RATIO (2026-10-11) ──
+  // On a split market the three cuts are `splitCutsForTier` — the same
+  // floor-floor-remainder the launchpad, the DEX and both EVM contracts
+  // compute — and the legacy slice is never read: the team wallet IS the
+  // partner, at its own rate. `creator` / `referral` carry dev / team under
+  // the deployed events' names (sigma_dex: creator_fee = dev, referral_fee =
+  // team). House is `s.house` whole — a creator-bearing tier never folds —
+  // and the rows still sum to the total. Inside the hour the HOLDERS cut is
+  // what the trader keeps; the row stays so the popover can say "waived".
+  // Only a tier WITH a creator leg can be divided; the non-platform and
+  // cross-chain tiers have `creator: 0` and fall through to the legacy rule
+  // with `split: null`, because there is nothing for a split to divide.
+  if (split && s.creator > 0) {
+    const cuts = splitCutsForTier(tier, split);
+    const waived = goldHour ? cuts.holders : 0;
+    const recipients: FeeRecipientsBps = {
+      creator: cuts.dev,
+      referral: cuts.team,
+      house: s.house,
+      lp: s.lp,
+      team: cuts.team,
+      dev: cuts.dev,
+      holders: cuts.holders,
+      waived,
+    };
+    return {
+      stage: tier.stage,
+      tier,
+      totalBps: tier.totalBps,
+      recipients,
+      hasReferrer: cuts.team > 0,
+      split,
+      goldHour: waived > 0,
+    };
+  }
+
+  // ── THE LEGACY PATH: a market created before the pivot, or a tier with no
+  // creator leg. The whole leg to the creator, less the fixed slice when a
+  // partner is named; the slice folds to the House only where there is no
+  // creator to return it to.
+  const referral = hasReferrer ? s.referral : 0;
+  const house = insideCreator ? s.house : hasReferrer ? s.house : s.house + s.referral;
   // On a launch-referral tier the partner's slice comes OUT of this number, so
   // the rows still add up to the total; on a per-trade-referrer tier the
   // creator's leg is untouched by attribution.
   const creatorLeg = insideCreator ? s.creator - referral : s.creator;
-  const creator = cashbackApplies ? 0 : creatorLeg;
-  const cashback = cashbackApplies ? creatorLeg : 0;
 
   const recipients: FeeRecipientsBps = {
-    creator,
+    creator: creatorLeg,
     referral,
     house,
     lp: s.lp,
-    cashback,
+    team: referral,
+    dev: creatorLeg,
+    holders: 0,
+    waived: 0,
   };
 
   return {
@@ -1012,7 +1178,8 @@ export function computeTradeFeesForTier(
     totalBps: tier.totalBps,
     recipients,
     hasReferrer,
-    cashbackEnabled: cashbackApplies,
+    split: null,
+    goldHour: false,
   };
 }
 
@@ -1075,8 +1242,9 @@ export function lpAprPct(
 }
 
 /** Break a notional trade amount into per-recipient fee AMOUNTS plus the
- *  total and the net the trader effectively pays (total − cashback, since
- *  cashback is returned to them). Units match `notional`. */
+ *  total and the net the trader effectively pays (total − waived: the holders
+ *  cut the Golden Hour hands back to them on a split launch; the total
+ *  otherwise). Units match `notional`. */
 export function computeTradeFeeAmounts(
   notional: number,
   breakdown: TradeFeeBreakdown
@@ -1088,7 +1256,10 @@ export function computeTradeFeeAmounts(
     referral: number;
     house: number;
     lp: number;
-    cashback: number;
+    team: number;
+    dev: number;
+    holders: number;
+    waived: number;
   };
 } {
   const r = breakdown.recipients;
@@ -1097,10 +1268,13 @@ export function computeTradeFeeAmounts(
     referral: applyBps(notional, r.referral),
     house: applyBps(notional, r.house),
     lp: applyBps(notional, r.lp),
-    cashback: applyBps(notional, r.cashback),
+    team: applyBps(notional, r.team),
+    dev: applyBps(notional, r.dev),
+    holders: applyBps(notional, r.holders),
+    waived: applyBps(notional, r.waived),
   };
   const total = applyBps(notional, breakdown.totalBps);
-  return { total, net: total - recipients.cashback, recipients };
+  return { total, net: total - recipients.waived, recipients };
 }
 
 

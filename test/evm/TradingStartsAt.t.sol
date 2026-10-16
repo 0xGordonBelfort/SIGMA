@@ -50,7 +50,7 @@ contract TradingStartsAtTest is Test {
 
     function _launch(uint32 delaySeconds) internal returns (address token) {
         vm.prank(CREATOR);
-        token = curve.createLaunch("Test", "TST", 0, 0, delaySeconds);
+        token = curve.createLaunchSplit("Test", "TST", delaySeconds, 255, address(0), 0, 70, 0, 0, 0);
     }
 
     // ── 1. before the gate ────────────────────────────────────────────────────
@@ -102,18 +102,18 @@ contract TradingStartsAtTest is Test {
     }
 
     // ── 4. E1 does not get to bypass the gate ─────────────────────────────────
-    /// launchAndBuy's creator exemption is from the snipe TAX, not from the clock.
+    /// launchAndBuySplit's creator exemption is from the snipe TAX, not from the clock.
     /// A creator buying in the creation block of a delayed launch is buying before
     /// the market is open, and that must fail like anyone else's buy — otherwise the
     /// delay is advisory for exactly the party who set it.
     ///
-    /// And because launchAndBuy is one call, the revert undoes the launch too, which
+    /// And because launchAndBuySplit is one call, the revert undoes the launch too, which
     /// is asserted rather than assumed: an orphaned market would have spent its name.
     function test_LaunchAndBuyRespectsTheGate() public {
         uint256 before = curve.launchCount();
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.launchAndBuy{value: BUY}("A", "A", 0, 0, 0, DELAY);
+        curve.launchAndBuySplit{value: BUY}("A", "A", DELAY, 255, address(0), 0, 70, 0, 0, 0, 0);
         assertEq(curve.launchCount(), before, "the launch survived a gate-blocked buy");
     }
 
@@ -121,7 +121,7 @@ contract TradingStartsAtTest is Test {
     /// and not launchAndBuy being broken.
     function test_LaunchAndBuyWithZeroDelayStillWorks() public {
         vm.prank(CREATOR);
-        address token = curve.launchAndBuy{value: BUY}("A", "A", 0, 0, 0, 0);
+        address token = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 0);
         assertGt(IERC20(token).balanceOf(CREATOR), 0);
     }
 
@@ -181,7 +181,7 @@ contract TradingStartsAtTest is Test {
     function test_RefusesDelayAboveTheCap() public {
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.DelayTooLong.selector);
-        curve.createLaunch("A", "A", 0, 0, uint32(24 hours) + 1);
+        curve.createLaunchSplit("A", "A", uint32(24 hours) + 1, 255, address(0), 0, 70, 0, 0, 0);
     }
 
     function test_AcceptsDelayAtExactlyTheCap() public {

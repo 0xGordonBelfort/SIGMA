@@ -1,4 +1,7 @@
-// sigma-marketing on Solana — the server's reader and publisher.
+// The marketing allocation on Solana — the server's reader and publisher,
+// against the LAUNCHPAD since the fee-split pivot (sigma-marketing is retired;
+// the allocation is ["allocation", mint] under the launchpad and the row is
+// sigma-gold's ["ph", mint, wallet] — src/lib/marketing/pda.ts).
 //
 // SERVER-ONLY: `publishSnapshot` signs with MARKETING_AUTHORITY_SECRET_KEY,
 // which must never reach a bundle. The wire format (borsh, account order,
@@ -252,8 +255,15 @@ export async function findPublishSnapshotSignature(
     if (s.err) continue;
     const tx = await connection.getTransaction(s.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
     // Anchor logs "Instruction: <Name>" per handler, so this is the cheapest
-    // discriminator we have without re-decoding the message.
-    if (tx?.meta?.logMessages?.some((l) => l.includes("Instruction: PublishSnapshot"))) return s.signature;
+    // discriminator we have without re-decoding the message. The launchpad's
+    // handler is `publish_marketing_snapshot`; the retired program's
+    // "PublishSnapshot" is matched too so a pre-pivot row still reconciles.
+    if (
+      tx?.meta?.logMessages?.some(
+        (l) => l.includes("Instruction: PublishMarketingSnapshot") || l.includes("Instruction: PublishSnapshot")
+      )
+    )
+      return s.signature;
   }
   return null;
 }

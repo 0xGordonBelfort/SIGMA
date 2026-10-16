@@ -14,6 +14,9 @@ import {
   checkReferralWallet,
   isReferralWalletShape,
 } from "@/app/api/launchpad/referral/check/route";
+// The split's ONE input rule (docs/fee-split-pivot-2026-10-11.md §6.7) — the
+// same function the form, the EVM hook and the Solana metadata route run.
+import { NO_GOLD_HOUR, SPLIT_LEG_BPS_EVM, validateLaunchSplit } from "@/lib/solana/launchSplit";
 
 // Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
 // §1.3, D5): the 20/80 → 80/20 slider in whole-percent steps. Same three
@@ -142,24 +145,19 @@ const Body = z.object({
     .optional()
     .default(0),
 
-  // ── The creator-fee feature set (docs/TOKEN_CONTRACTS_SPEC.md §5) ──
-  // This route recorded NO feature flags before this pass: a Robinhood Gold
-  // or Big Red launch was indexed as a plain token and its badges, dashboard
-  // panel and fee copy all read false. Same shapes as the Solana metadata
-  // route; the semantic rules (one destination, gold needs its hour) run
-  // after parse below, where they can answer with the same codes.
-  /** The creator-fee DESTINATION, one of three (D1). At most one true; none
-   *  → none (resolver pass, 2026-10-11, spec §1.1): Cashback is a binary fork
-   *  that redirects the creator leg to the trader, so a plain `createLaunch`
-   *  is recorded with all three false and the resolver reads it as PLAIN —
-   *  no contract glyph; Cashback only when the row's kind is Cashback. The
-   *  flag mirrors what the client sent beside its receipt; reading it off the
-   *  receipt itself (CashbackLaunched / isCashback(token)) is a verification
-   *  the record route does not yet perform. */
-  cashback: z.boolean().optional().default(false),
-  gold: z.boolean().optional().default(false),
-  /** Gold's hour (UTC, 0–23) in which the creator leg is not charged. */
+  // ── THE FEE SPLIT (pivot §6.6, §6.7) — whole bps summing to the GROSS 70 ──
+  // The three shares createLaunchSplit wrote into `splits[token]`, locked.
+  // All three REQUIRED: a body without them is a pre-pivot client, and a row
+  // with no split would read as a legacy market for a token that is not one.
+  // The semantic rules (the sum, the wallet rule, the hour rule) run after
+  // parse below through the shared validator, with the same codes as Solana.
+  teamBps: z.number().int().min(0).max(SPLIT_LEG_BPS_EVM),
+  devBps: z.number().int().min(0).max(SPLIT_LEG_BPS_EVM),
+  holdersBps: z.number().int().min(0).max(SPLIT_LEG_BPS_EVM),
+  /** The Golden Hour (UTC, 0–23) in which the HOLDERS share is waived.
+   *  Required iff holdersBps > 0 (NO_GOLD_HOUR on chain otherwise). */
   goldHourUtc: z.number().int().min(0).max(23).optional(),
+  /** ARMED at creation: createLaunchSplit deployed the vault (needs devBps > 0). */
   bigRedButton: z.boolean().optional().default(false),
   bigRedMode: z.enum(["TARGET_MCAP", "MANUAL"]).optional(),
   bigRedTargetMcapUsd: z.number().finite().positive().optional(),
@@ -184,11 +182,12 @@ const Body = z.object({
       message: "quoteAssetKey must be a robinhood quote-asset registry key",
     })
     .optional(),
-  /** The launch referral partner (spec §1.6): 10 of the creator's own 70 bps
-   *  on this chain goes to it on every curve trade. Shape-checked here and
-   *  then re-checked against the badge rule below — the same function the
-   *  create form's live check and the Solana metadata route call, so one rule
-   *  has one implementation for both chains. */
+  /** The TEAM wallet (the referral system became it, pivot F5): `teamBps` of
+   *  the creator leg on this chain goes to it on every trade. Shape-checked
+   *  here and then re-checked against the badge rule below — the same
+   *  function the create form's live check and the Solana metadata route
+   *  call, so one rule has one implementation for both chains. Required iff
+   *  teamBps > 0. */
   referralWallet: z
     .string()
     .refine(isReferralWalletShape, {
@@ -218,43 +217,42 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "MARKETING_SOLANA_ONLY" }, { status: 400 });
   }
 
-  // ── ONE creator-fee destination (D1): Cashback · Gold · Big Red ──
-  // Same rule and same codes as the Solana metadata route, so a shared client
-  // branches on one contract. The creator leg (0.7% here) goes to exactly one
-  // place; two true flags would have two surfaces each claiming the same money.
-  // D2a (Gold ⟂ Marketing) needs no check on this route: a non-zero allocation
-  // was already refused above, so Gold can never meet one here.
-  const goldOn = body.gold;
+  // ── THE FEE SPLIT (pivot §6.7), re-validated for the record ──
+  // The curve already refused anything the rule refuses (SplitSumMismatch,
+  // SplitTeamWalletRequired, SelfReferral, SplitHourInvalid,
+  // BigRedNothingToRedirect), so by now the market exists with these figures
+  // locked in `splits[token]`. Re-running the SAME rule here makes the row
+  // the chain's twin rather than the form's claim. Same codes as Solana.
+  const split = { teamBps: body.teamBps, devBps: body.devBps, holdersBps: body.holdersBps };
+  const goldOn = split.holdersBps > 0;
+  const hourUtc = goldOn ? (body.goldHourUtc ?? -1) : NO_GOLD_HOUR;
+  const splitRefusal = validateLaunchSplit({
+    chain: "robinhood",
+    split,
+    teamWallet: body.referralWallet ?? null,
+    creatorWallet: body.creatorAddress,
+    hourUtc,
+    // Every Robinhood market is priced in the chain's native coin (its
+    // reserves are msg.value); the curve has no fixed-raise mode and no
+    // marketing bolt-on (that reaches the EVM side through the 404).
+    pairMarket: false,
+    presaleFixed: false,
+    marketing: null,
+  });
+  if (splitRefusal) {
+    return NextResponse.json({ error: splitRefusal.code, message: splitRefusal.message }, { status: 400 });
+  }
   const bigRedOn = body.bigRedButton;
-  const destinations = [body.cashback, goldOn, bigRedOn].filter(Boolean).length;
-  if (destinations > 1) {
+  if (bigRedOn && split.devBps === 0) {
     return NextResponse.json(
       {
-        error: "MULTIPLE_DESTINATIONS",
-        message:
-          "Pick one destination for the creator fee: Cashback, Gold or Big Red. At most one of cashback, gold and bigRedButton may be true.",
+        error: "BIG_RED_NOTHING_TO_REDIRECT",
+        message: "Big Red redirects the dev share, and this split gives the dev 0 bps — there is nothing to redirect.",
       },
       { status: 400 }
     );
   }
-  // None chosen → none persisted (2026-10-11). This used to force `true` for
-  // a destination-less body, which recorded a plain `createLaunch` — whose
-  // creator keeps the leg — as a Cashback launch that promises the trader a
-  // rebate. The row carries the pick as made; all-false is plain.
-  const cashbackOn = body.cashback;
-  // Gold's hour is a createGoldLaunch ARGUMENT, so a Gold launch always has one
-  // and `gold` without it is malformed. Off → null, like the Big Red target
-  // outside its mode.
-  if (goldOn && body.goldHourUtc == null) {
-    return NextResponse.json(
-      {
-        error: "VALIDATION_FAILED",
-        issues: ["goldHourUtc is required when gold is on and must be an integer hour 0..23 (UTC)"],
-      },
-      { status: 400 }
-    );
-  }
-  const goldHourUtc = goldOn ? (body.goldHourUtc as number) : null;
+  const goldHourUtc: number | null = goldOn ? hourUtc : null;
   // Big Red config, kept only while the toggle is on. Mode defaults to MANUAL;
   // the target is kept only in TARGET_MCAP mode; the split stays null when the
   // client sent none (a bundle that predates the slider) — never 5000.
@@ -265,18 +263,18 @@ export async function POST(req: Request) {
       : null;
   const bigRedBuybackBps = bigRedOn && body.bigRedBuybackBps != null ? body.bigRedBuybackBps : null;
 
-  // ── The launch referral partner, RE-VERIFIED (spec §1.6, D9) ──
+  // ── The team wallet, RE-VERIFIED (spec §1.6, D9; pivot F5) ──
   // Same rule, same function, same refusal codes as the Solana metadata route:
   // the wallet must hold a Sigma profile with a verification badge, and it may
   // not be the creator's own. Refused rather than dropped — a row that says
-  // "no partner" while `setLaunchReferral` has named one on chain is two
-  // writers disagreeing about who receives 10 bps of every trade.
+  // "no team wallet" while `splits[token]` names one on chain is two writers
+  // disagreeing about who receives `teamBps` of every trade.
   //
   // THE MARKET IS ALREADY ON CHAIN when this runs, so a refusal withholds the
   // LISTING, not the launch — the same shape as MARKETING_SOLANA_ONLY above,
   // and the client's catch already surfaces the contract address rather than
-  // reporting a failed launch. `setLaunchReferral` on the curve is a separate
-  // creator-only call the creator can make or re-make afterwards.
+  // reporting a failed launch. The split itself is immutable; a refused
+  // listing is re-POSTed, never re-split.
   let referralWallet: string | null = null;
   if (body.referralWallet) {
     const verdict = await checkReferralWallet({
@@ -381,10 +379,14 @@ export async function POST(req: Request) {
           : null,
       status: "LIVE",
       kind: "FAIR_LAUNCH",
-      // The creator-fee feature set, settled above. `goldenHour` is NOT
-      // written — legacy, read-only (the Solana route says the same). The
-      // pair key is the registry's own spelling, not the client's.
-      cashback: cashbackOn,
+      // The split (pivot §6.7), validated above and locked on chain. `gold`
+      // is DERIVED (holders > 0) so legacy readers keep their meaning;
+      // the retired kind's column is never written again (dead); `goldenHour` is NOT
+      // written — legacy, read-only. The pair key is the registry's own
+      // spelling, not the client's.
+      teamBps: split.teamBps,
+      devBps: split.devBps,
+      holdersBps: split.holdersBps,
       gold: goldOn,
       goldHourUtc,
       bigRedButton: bigRedOn,
@@ -393,8 +395,7 @@ export async function POST(req: Request) {
       bigRedBuybackBps,
       tokenizedAgent: body.tokenizedAgent,
       quoteAssetKey: body.quoteAssetKey ? (quoteAssetByKey(body.quoteAssetKey)?.key ?? null) : null,
-      // Verified above (§1.6). Null when the creator named nobody, which is
-      // when they keep their whole 0.70% leg on this chain.
+      // Verified above (§1.6 / F5). Null when the team has no share.
       referralWallet,
       // Every launch gets its community/chat room at creation, exactly as the
       // Solana path does via its own nested create. Doing it here rather than

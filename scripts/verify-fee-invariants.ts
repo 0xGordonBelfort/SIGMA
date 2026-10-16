@@ -31,12 +31,23 @@ import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
 import { CHAINS } from "../src/lib/marketTokens/dexscreener";
 import {
+  bondingTierFor,
   computeCrossChainFeeMicroUsd,
   computeTradeFeesForTier,
   creatorFeeLabelFor,
+  creatorLegBpsFor,
   creatorNetFeeLabelFor,
+  devFeeLabelFor,
+  feeChainOfTier,
+  goldHourTradeFeeLabelFor,
+  holdersFeeLabelFor,
   launchReferralBpsFor,
+  legacySplitFor,
   referralFeeLabelFor,
+  splitCutsForTier,
+  splitSumIsValid,
+  splitSummaryLabelFor,
+  teamFeeLabelFor,
   CROSS_CHAIN_BANDS,
   FEE_TIERS,
   feeLabel,
@@ -46,7 +57,9 @@ import {
   resolveFeeTier,
   toFeeChain,
   type FeeTier,
+  type LaunchSplitBps,
 } from "../src/lib/launchpad/fees";
+import { resolveTokenBadges, splitBadgeInfo } from "../src/lib/launchpad/badges";
 
 const ROOT = join(__dirname, "..");
 // ⚠️ WAS POINTED AT THE FORK. programs/sigma-launchpad-bigred is not deployed
@@ -163,18 +176,32 @@ function main() {
   {
     const flagged = Object.values(FEE_TIERS).filter((t) => t.referralInsideCreator === true);
     const unflagged = Object.values(FEE_TIERS).filter((t) => t.referralInsideCreator !== true);
+    // ⚠️ 4/4 BECAME 2/6 WITH THE FEE-SPLIT PIVOT (2026-10-11), DELIBERATELY.
+    // The two EVM tiers carried the flag while their contracts declared a
+    // fixed REFERRAL_FEE_BPS. Those contracts were undeployed, the pivot
+    // retired the constant outright, and the team share on EVM is a per-launch
+    // ratio of the gross 70 — so no EVM market ever paid a fixed slice and the
+    // mirror's `referral` there is a real 0 with no flag (§1b's own rule). The
+    // two SOLANA tiers with a creator keep theirs: the launchpad and the DEX
+    // are deployed and every pre-pivot market still pays the 10.
     check(
-      flagged.length === 4 && unflagged.length === 4,
+      flagged.length === 2 && unflagged.length === 6,
       `1b is discriminating: ${flagged.length} tiers carve from the creator ` +
         `(${flagged.map((t) => t.id).join(", ")}), ${unflagged.length} do not ` +
         `(${unflagged.map((t) => t.id).join(", ")})`
     );
-    // And specifically that BOTH AMM tiers are on the carve-out side, named.
-    // The regression this pass fixed is exactly these two being absent.
-    for (const id of ["dex_evm", "dex_standard"] as const) {
+    // And specifically that the Solana AMM is on the carve-out side, named —
+    // the regression the 2026-10-03 pass fixed was exactly it being absent.
+    check(
+      FEE_TIERS.dex_standard.referralInsideCreator === true,
+      "  and dex_standard is on the carve-out side — the AMM slice comes out of the CREATOR, not the House"
+    );
+    // And that the EVM tiers carry NO fixed slice — a real 0, no flag — because
+    // the fee-split pivot retired it before any EVM market existed.
+    for (const id of ["bonding_evm", "dex_evm"] as const) {
       check(
-        FEE_TIERS[id].referralInsideCreator === true,
-        `  and ${id} is on the carve-out side — the AMM slice comes out of the CREATOR, not the House`
+        FEE_TIERS[id].split.referral === 0 && FEE_TIERS[id].referralInsideCreator !== true,
+        `  and ${id} carries no fixed slice (referral 0, unflagged) — the team share on EVM is the launch's split, a ratio of the gross ${FEE_TIERS[id].split.creator}`
       );
     }
   }
@@ -220,9 +247,14 @@ function main() {
     // Robinhood creator receives the WHOLE 70 (`_routeFee` folds the slice back
     // into their cut), so a 0.60% creator label understated the default case by
     // 10 bps — which is the exact failure this tier was added to prevent, one
-    // chain over. `creator` is the gross cut on both chains now, with the slice
-    // inside it; §3d ties both numbers to the contract's own constants.
-    bonding_evm: { total: 130, creator: 70, referral: 10, house: 40, lp: 20 },
+    // chain over. `creator` is the gross cut on both chains now.
+    //
+    // ⚠️ AND `referral` WENT 10 → 0 WITH THE FEE-SPLIT PIVOT (2026-10-11). The
+    // contract was undeployed, so the pivot retired REFERRAL_FEE_BPS outright:
+    // the team share on EVM is a per-launch ratio of the gross 70, read from
+    // `splits[token]`, and no EVM market ever paid a fixed 10. A real 0, like
+    // dex_large's; §2b and §4c pin the retirement against the contract.
+    bonding_evm: { total: 130, creator: 70, referral: 0, house: 40, lp: 20 },
     // Robinhood AMM. Same total, same LP share AND the same referral leg as
     // dex_standard — the EVM referral is real on chain (SigmaPool.sol credits
     // claimable[referrer] per swap). It is carved out of the CREATOR's leg,
@@ -248,7 +280,11 @@ function main() {
     // the difference to Sigma. `creator` is the GROSS cut on all four tiers
     // that have one now; §3 and §3b tie each one to the program constant that
     // enforces it, in whichever encoding that program uses.
-    dex_evm: { total: 130, creator: 70, referral: 10, house: 40, lp: 20 },
+    //
+    // ⚠️ `referral` 10 → 0 with the fee-split pivot (2026-10-11), as on
+    // bonding_evm: SigmaPool's fixed REFERRAL_FEE_BPS is retired and
+    // `_routeFee` divides the gross 70 by the launch's split instead.
+    dex_evm: { total: 130, creator: 70, referral: 0, house: 40, lp: 20 },
     dex_standard: { total: 130, creator: 50, referral: 10, house: 60, lp: 20 },
     dex_large: { total: 30, creator: 5, referral: 0, house: 5, lp: 20 },
   } as const;
@@ -410,11 +446,17 @@ function main() {
         total: 130,
         tier: FEE_TIERS.bonding,
       },
+      // ⚠️ NO FIXED SLICE ON EVM (fee-split pivot, 2026-10-11): the contracts
+      // were undeployed, REFERRAL_FEE_BPS is retired, and the team share is a
+      // per-launch ratio of the gross 70. The legacy arithmetic below still
+      // runs for this chain with slice 0 — which makes every "delegated"
+      // figure equal the gross — and the checks that only make sense with a
+      // slice are gated on `slice > 0`.
       robinhood: {
         label: "SigmaBondingCurve",
         creatorCut: 70,
-        slice: 10,
-        creatorWhenDelegated: 60,
+        slice: 0,
+        creatorWhenDelegated: 70,
         sigma: 40,
         lp: 20,
         total: 130,
@@ -422,6 +464,17 @@ function main() {
       },
     } as const;
 
+    // ⚠️ THE EVM SLICE IS THE MIRROR'S, NOT THE CONTRACT'S (fee-split pivot,
+    // 2026-10-11). Both EVM contracts were undeployed, so the pivot changed
+    // them outright: CREATOR_FEE_BPS became the GROSS 70 — the launchpad's
+    // encoding — and the fixed REFERRAL_FEE_BPS was RETIRED, because a split
+    // launch's team share is a per-launch ratio of the 70 and no EVM market
+    // ever traded the fixed slice. fees.ts keeps `bonding_evm.split.referral`
+    // as the LEGACY slice so the pre-pivot arithmetic below still describes
+    // one model on both chains; on Robinhood that figure has no chain
+    // constant to be compared with, and §4c pins the retirement instead. On
+    // Solana the slice is DEPLOYED (every pre-pivot market still pays it) and
+    // is read from the program as before.
     const DECLARED = {
       solana: {
         total: rustConst(LAUNCHPAD_RS, "TRADE_FEE_BPS"),
@@ -433,11 +486,15 @@ function main() {
       robinhood: {
         total: solConst(CURVE_SOL, "TRADE_FEE_BPS"),
         creator: solConst(CURVE_SOL, "CREATOR_FEE_BPS"),
-        referral: solConst(CURVE_SOL, "REFERRAL_FEE_BPS"),
+        referral: FEE_TIERS.bonding_evm.split.referral,
         lp: solConst(CURVE_SOL, "LP_FEE_BPS"),
         treasury: solConst(CURVE_SOL, "TREASURY_FEE_BPS"),
       },
     };
+    check(
+      solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null,
+      "SigmaBondingCurve declares NO REFERRAL_FEE_BPS — retired with the split: the team share is a per-launch ratio of the gross 70, not a constant leg"
+    );
 
     for (const chain of ["solana", "robinhood"] as const) {
       const m = MODEL[chain];
@@ -474,32 +531,43 @@ function main() {
         `  ${chain}: the creator's whole cut is ${grossCreator} == ${m.creatorCut} bps (total − lp − sigma)`
       );
 
-      // THE SLICE, AND THAT IT IS REAL. `> 0` is the non-vacuity: a zeroed
-      // referral satisfies every identity in this section and pays nobody.
+      // THE SLICE, AND THAT IT IS REAL WHERE IT EXISTS. On Solana `> 0` is the
+      // non-vacuity: a zeroed referral satisfies every identity in this section
+      // and pays nobody. On EVM the slice is a real 0 by the pivot — asserted
+      // as such, so a fixed slice cannot quietly return.
       check(referral === m.slice, `  ${chain}: the partner's slice is ${referral} == ${m.slice} bps`);
-      check(
-        referral > 0,
-        `  ${chain}: and it is NOT zero — a 0 bps slice satisfies every identity here and pays no partner`
-      );
+      if (m.slice > 0) {
+        check(
+          referral > 0,
+          `  ${chain}: and it is NOT zero — a 0 bps slice satisfies every identity here and pays no partner`
+        );
+      } else {
+        check(
+          referral === 0,
+          `  ${chain}: and it is ZERO — no fixed slice exists on this chain; the team share is the launch's split`
+        );
+      }
       check(
         referral < grossCreator,
         `  ${chain}: the slice FITS INSIDE the creator's cut (${referral} < ${grossCreator}) — "creator − referral" cannot underflow`
       );
 
-      // ⚠️ THE TWO CHAINS ENCODE THE CARVE-OUT DIFFERENTLY, AND THAT IS NOT
+      // ⚠️ THE TWO CHAINS ENCODED THE CARVE-OUT DIFFERENTLY, AND THAT WAS NOT
       // DRIFT. The launchpad's CREATOR_FEE_BPS is the GROSS 50 with the slice
       // inside it (the program subtracts at the point of payment); the curve's
-      // is the NET 60 with REFERRAL_FEE_BPS declared beside it (the contract
-      // folds the slice back when nobody is named). Both describe a creator
-      // owed `grossCreator`, so demand exactly ONE of the two readings — a
-      // CREATOR_FEE_BPS coherent with neither means some leg is short by the
-      // slice, which is the pre-2026-10-03 state of the launchpad.
+      // WAS the NET 60 with REFERRAL_FEE_BPS declared beside it — until the
+      // pivot retired the slice and made CREATOR_FEE_BPS the gross 70 too. Both
+      // describe a creator owed `grossCreator`, so demand exactly ONE of the
+      // two readings where a slice exists — a CREATOR_FEE_BPS coherent with
+      // neither means some leg is short by the slice, which is the pre-
+      // 2026-10-03 state of the launchpad. With no slice the two readings are
+      // one: the constant must simply BE the gross.
       const sliceInsideCreatorConst = creatorConst === grossCreator;
       const creatorConstNetOfSlice = creatorConst + referral === grossCreator;
       check(
-        sliceInsideCreatorConst !== creatorConstNetOfSlice,
+        referral === 0 ? sliceInsideCreatorConst : sliceInsideCreatorConst !== creatorConstNetOfSlice,
         `  ${chain}: CREATOR_FEE_BPS=${creatorConst} is coherent with exactly one encoding ` +
-          `(${sliceInsideCreatorConst ? "slice INSIDE it" : creatorConstNetOfSlice ? "declared NET of it" : "NEITHER"})`,
+          `(${referral === 0 ? "the GROSS leg — no slice to encode" : sliceInsideCreatorConst ? "slice INSIDE it" : creatorConstNetOfSlice ? "declared NET of it" : "NEITHER"})`,
         `${creatorConst} is neither ${grossCreator} nor ${grossCreator - referral}. The creator is ` +
           `owed ${grossCreator} bps (total − lp − sigma) and the slice is ${referral}, so some ` +
           `recipient is short or over by the difference on every trade.`
@@ -526,8 +594,10 @@ function main() {
         `  ${chain}: fees.ts ${t.id} creator ${t.split.creator} == the GROSS cut ${grossCreator} — what a creator is quoted before they delegate`
       );
       check(
-        t.referralInsideCreator === true,
-        `  ${chain}: fees.ts ${t.id} marks the slice as INSIDE the creator's leg, not a fifth recipient`
+        (t.referralInsideCreator === true) === (m.slice > 0),
+        m.slice > 0
+          ? `  ${chain}: fees.ts ${t.id} marks the slice as INSIDE the creator's leg, not a fifth recipient`
+          : `  ${chain}: fees.ts ${t.id} carries NO carve-out flag — there is no fixed slice on this chain`
       );
       check(
         t.split.referral === referral,
@@ -571,8 +641,10 @@ function main() {
         `  ${chain}: creatorNetFeeLabelFor -> ${creatorNetFeeLabelFor(chain)} == ${feeLabel(grossCreator - referral)} (what the creator keeps once they delegate)`
       );
       check(
-        creatorNetFeeLabelFor(chain) !== creatorFeeLabelFor(chain),
-        `  ${chain}: and the two creator labels are DIFFERENT strings — a surface that mixed them up would quote the delegated figure to every creator`
+        (creatorNetFeeLabelFor(chain) !== creatorFeeLabelFor(chain)) === (m.slice > 0),
+        m.slice > 0
+          ? `  ${chain}: and the two creator labels are DIFFERENT strings — a surface that mixed them up would quote the delegated figure to every creator`
+          : `  ${chain}: and the two creator labels are the SAME string (${creatorFeeLabelFor(chain)}) — nothing is delegated by constant on this chain`
       );
 
       // THE TREASURY LEG IS IDENTICAL WITH AND WITHOUT A REFERRAL — executed on
@@ -605,8 +677,8 @@ function main() {
       for (const [world, br] of [["delegated", referred], ["undelegated", unreferred]] as const) {
         const r = br.recipients;
         check(
-          r.creator + r.referral + r.house + r.lp + r.cashback === total,
-          `  ${chain}: and the ${world} breakdown still sums to the trader's ${total} bps`
+          r.creator + r.referral + r.holders + r.house + r.lp === total && r.holders === 0 && r.waived === 0,
+          `  ${chain}: and the ${world} breakdown still sums to the trader's ${total} bps (a legacy row: no holders cut, nothing waived)`
         );
       }
     }
@@ -802,32 +874,32 @@ function main() {
       `  └ and all four take it OUT OF the creator's leg (${fromCreator.length}/4 subtract it from the creator's slice)`
     );
 
-    // ── BY SOURCE: the EVM curve's treasury is the remainder, both ways ──
-    // The contract computes creator, lp and referral, then `treasury = fee − the
-    // three`. When nobody is named the slice is FOLDED into the creator and
-    // zeroed, so the remainder is arithmetically the same wei either way — that
-    // pair of statements IS the "identical with and without" property on this
-    // chain, which is why both halves are pinned.
+    // ── BY SOURCE: the EVM curve's treasury is the remainder of the FEE ──
+    // The contract computes the creator LEG and lp, then `treasury = fee − the
+    // two`; the leg is divided team / dev / holders AFTER that line (§4c pins
+    // the division), so no share — named or not, 0 or the whole leg — can
+    // reach the remainder. That statement IS the "identical with and without"
+    // property on this chain, which is why the single write is pinned.
     {
       const curveSrc = stripComments(readFileSync(CURVE_SOL, "utf8"), ".sol");
-      const remainder = curveSrc.match(/treasuryCut\s*=\s*fee\s*-\s*creatorCut\s*-\s*lpCut\s*-\s*referralCut\s*;/g) ?? [];
+      const remainder = curveSrc.match(/treasuryCut\s*=\s*fee\s*-\s*creatorLeg\s*-\s*lpCut\s*;/g) ?? [];
       check(
         remainder.length === 1,
-        `BY SOURCE: SigmaBondingCurve takes the treasury as the remainder after creator+lp+referral (${remainder.length} site)`
+        `BY SOURCE: SigmaBondingCurve takes the treasury as the remainder after the creator LEG + lp (${remainder.length} site) — before the leg is divided`
       );
       // ⚠️ COMPOUND ASSIGNMENTS COUNT. This matched `treasuryCut =` only, so a
       // `treasuryCut -= x;` would have passed it while the sentence it prints
       // was false. Widened to every assignment operator; the count stays ONE.
-      // Cashback (2026-10-11) redirects the CREATOR leg and never touches this
+      // The split (2026-10-11) divides the CREATOR leg and never touches this
       // remainder, which is exactly what the single write proves.
       const anyTreasuryWrite = curveSrc.match(/\btreasuryCut\b\s*[-+*/]?=(?!=)/g) ?? [];
       check(
         anyTreasuryWrite.length === 1,
-        `  └ and that remainder is the ONLY write to treasuryCut (${anyTreasuryWrite.length}, compound assignments included) — nothing re-cuts Sigma's leg afterwards, Cashback included`
+        `  └ and that remainder is the ONLY write to treasuryCut (${anyTreasuryWrite.length}, compound assignments included) — nothing re-cuts Sigma's leg afterwards, no share of the split included`
       );
       check(
-        /creatorCut\s*\+=\s*referralCut\s*;/.test(curveSrc) && /referralCut\s*=\s*0\s*;/.test(curveSrc),
-        "  └ and an undelegated slice FOLDS into the creator's cut and is zeroed — so the remainder is the same wei with or without a partner"
+        /devCut\s*=\s*creatorLeg\s*-\s*teamCut\s*-\s*holdersCut\s*;/.test(curveSrc) && !/referralCut/.test(curveSrc),
+        "  └ and the leg is divided INSIDE itself — the dev share is the leg less team and holders — with no referral term left anywhere in the contract"
       );
     }
   }
@@ -871,7 +943,6 @@ function main() {
         total: solConst(CURVE_SOL, "TRADE_FEE_BPS"),
         creator: solConst(CURVE_SOL, "CREATOR_FEE_BPS"),
         lp: solConst(CURVE_SOL, "LP_FEE_BPS"),
-        referral: solConst(CURVE_SOL, "REFERRAL_FEE_BPS"),
         house: solConst(CURVE_SOL, "TREASURY_FEE_BPS"),
       };
       for (const [leg, onChain] of Object.entries(evmChain)) {
@@ -882,36 +953,40 @@ function main() {
         t.totalBps === evmChain.total,
         `bonding_evm total ${t.totalBps} == SigmaBondingCurve TRADE_FEE_BPS ${evmChain.total}`
       );
-      // ⚠️ AGAINST THE CREATOR'S WHOLE CUT, NOT CREATOR_FEE_BPS (§1.6, 2026-10-03).
-      // The contract declares the creator NET of the referral slice (60) and
-      // REFERRAL_FEE_BPS beside it (10); `_routeFee` folds the slice back into
-      // the creator's cut when nobody is named, so an undelegated Robinhood
-      // creator receives the whole 70. fees.ts publishes that 70 — the figure
-      // §0.1 locks and the one a creator must be quoted before they delegate —
-      // so this compares against `total − lp − treasury` and §3d is what ties
-      // the two declared constants to it.
+      // ⚠️ THE CONTRACT DECLARES THE GROSS 70 NOW (fee-split pivot, 2026-10-11).
+      // It used to declare the creator NET of a fixed referral slice (60) with
+      // REFERRAL_FEE_BPS beside it (10), and this compared against `total −
+      // lp − treasury` to stay independent of that encoding. The pivot retired
+      // the fixed slice — the team share is a per-launch ratio of the leg — so
+      // CREATOR_FEE_BPS IS the whole leg, the same encoding as the launchpad,
+      // and both readings are pinned: the declared constant and the remainder.
       check(
-        t.split.creator === (evmChain.total ?? -1) - (evmChain.lp ?? 0) - (evmChain.house ?? 0),
-        `bonding_evm creator ${t.split.creator} == the contract's whole creator cut ` +
-          `(TRADE ${evmChain.total} − LP ${evmChain.lp} − TREASURY ${evmChain.house})`
+        t.split.creator === evmChain.creator &&
+          t.split.creator === (evmChain.total ?? -1) - (evmChain.lp ?? 0) - (evmChain.house ?? 0),
+        `bonding_evm creator ${t.split.creator} == CREATOR_FEE_BPS ${evmChain.creator} == the whole creator cut ` +
+          `(TRADE ${evmChain.total} − LP ${evmChain.lp} − TREASURY ${evmChain.house}) — GROSS, the split's denominator`
       );
       check(t.split.lp === evmChain.lp, `bonding_evm lp ${t.split.lp} == LP_FEE_BPS ${evmChain.lp}`);
       check(
         t.split.house === evmChain.house,
         `bonding_evm house ${t.split.house} == TREASURY_FEE_BPS ${evmChain.house}`
       );
-      // ⚠️ PINNED AS AN ABSENCE, THEN AS A VALUE, AND THE VALUE STILL HOLDS —
-      // but it is no longer a LEG on either side. It first asserted the
-      // contract declared no REFERRAL_FEE_BPS at all; the contract grew one and
-      // the check was inverted. §1.6 now puts the same 10 bps INSIDE the
-      // creator's cut on both chains, so the figures still pair exactly while
-      // the arithmetic around them changed: `creator` above is the gross 70 and
-      // the slice is not a term in the sum. §3d is what ties the two constants
-      // to each other and to that cut.
+      // ⚠️ PINNED AS AN ABSENCE, THEN AS A VALUE, THEN AS AN ABSENCE AGAIN.
+      // It first asserted the contract declared no REFERRAL_FEE_BPS; the
+      // contract grew one (§1.6) and the check was inverted; the pivot retired
+      // it and the check inverts back — for a different reason than the first
+      // time. There is no fixed slice on this chain any more: the sum is THREE
+      // terms (asserted in the constructor), and the mirror's `referral: 10`
+      // is the LEGACY figure a pre-pivot market would have paid, kept so
+      // `referralInsideCreator` (derived by §1b from the mirror's own numbers)
+      // describes one model on both chains.
+      const curveConstructor = stripComments(readFileSync(CURVE_SOL, "utf8"), ".sol");
       check(
-        t.split.referral === evmChain.referral && t.referralInsideCreator === true,
-        `bonding_evm referral ${t.split.referral} == REFERRAL_FEE_BPS ${evmChain.referral}, ` +
-          `and marked as a slice of the creator's cut (${t.referralInsideCreator === true})`
+        solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null &&
+          /CREATOR_FEE_BPS \+ LP_FEE_BPS \+ TREASURY_FEE_BPS != TRADE_FEE_BPS/.test(curveConstructor) &&
+          t.split.referral === 0 &&
+          t.referralInsideCreator !== true,
+        `bonding_evm: the contract declares no REFERRAL_FEE_BPS and sums THREE legs (70 + 20 + 40 == 130) — the team share is a per-launch ratio of the 70, and the mirror says the same (referral ${t.split.referral}, no carve-out flag)`
       );
     }
 
@@ -1122,7 +1197,6 @@ function main() {
       total: solConst(POOL_SOL, "SWAP_FEE_BPS"),
       creator: solConst(POOL_SOL, "CREATOR_FEE_BPS"),
       lp: solConst(POOL_SOL, "LP_FEE_BPS"),
-      referral: solConst(POOL_SOL, "REFERRAL_FEE_BPS"),
       house: solConst(POOL_SOL, "HOUSE_FEE_BPS"),
     };
     for (const [k, v] of Object.entries(onChain)) {
@@ -1131,16 +1205,15 @@ function main() {
     }
     const t = FEE_TIERS.dex_evm;
     check(onChain.total === t.totalBps, `dex_evm total ${t.totalBps} == SigmaPool SWAP_FEE_BPS ${onChain.total}`);
-    // ⚠️ CREATOR_FEE_BPS IS STATED **NET** OF THE SLICE (60, "70 less the 10 it
-    // funds" in the contract's own comment), and the mirror states the GROSS
-    // 70. This read `onChain.creator === t.split.creator`, which forced
-    // dex_evm to publish the delegated figure — so an unreferred swap folded
-    // the slice into house and the popover quoted Sigma 0.50% against a
-    // HOUSE_FEE_BPS of 40. Pair the two contract constants against the one
-    // mirror number instead, which pins the gross without loosening anything.
+    // ⚠️ CREATOR_FEE_BPS IS THE GROSS 70 NOW (fee-split pivot, 2026-10-11).
+    // The pool used to state the creator NET of a fixed slice (60, "70 less
+    // the 10 it funds") with REFERRAL_FEE_BPS beside it, and this paired the
+    // two constants against the mirror's gross. The pivot retired the fixed
+    // slice — `_routeFee` divides the 70 by the launch's split (§4c) — so the
+    // declared constant IS the gross and the pairing is direct.
     check(
-      (onChain.creator ?? -1) + (onChain.referral ?? -1) === t.split.creator,
-      `  creator ${t.split.creator} == CREATOR_FEE_BPS ${onChain.creator} + REFERRAL_FEE_BPS ${onChain.referral} — the GROSS cut`
+      onChain.creator === t.split.creator,
+      `  creator ${t.split.creator} == CREATOR_FEE_BPS ${onChain.creator} — the GROSS cut, the split's denominator`
     );
     check(
       (onChain.total ?? -1) - (onChain.house ?? -1) - (onChain.lp ?? -1) === t.split.creator,
@@ -1151,22 +1224,24 @@ function main() {
       onChain.house === t.split.house,
       // "net of the referral carve-out" said the opposite of the contract's own
       // comment ("Sigma's leg, whole"). Nothing is carved out of house.
-      `  house ${t.split.house} == HOUSE_FEE_BPS ${onChain.house} (whole — the carve-out is out of the CREATOR)`
+      `  house ${t.split.house} == HOUSE_FEE_BPS ${onChain.house} (whole — every share comes out of the CREATOR leg)`
     );
-    // ⚠️ INVERTED, like its sibling in 2b. This asserted the EVM pool had NO
-    // referral leg. SigmaPool declares REFERRAL_FEE_BPS and credits the
-    // referrer in _routeFee, so the absence is now the falsehood.
+    // ⚠️ INVERTED TWICE, like its sibling in 2b: no fixed slice, then one, then
+    // none again. SigmaPool declares no REFERRAL_FEE_BPS; the team share is a
+    // per-launch ratio read from the launchpad's split record, and the three
+    // legs sum to the total in the constructor.
     check(
-      t.split.referral === onChain.referral,
-      `  and dex_evm referral ${t.split.referral} == REFERRAL_FEE_BPS ${onChain.referral}`
+      solConst(POOL_SOL, "REFERRAL_FEE_BPS") === null &&
+        /CREATOR_FEE_BPS \+ LP_FEE_BPS \+ HOUSE_FEE_BPS != SWAP_FEE_BPS/.test(stripComments(readFileSync(POOL_SOL, "utf8"), ".sol")),
+      `  and the pool declares no REFERRAL_FEE_BPS — the team share is a ratio of the 70 — and sums THREE legs (the mirror agrees: referral ${t.split.referral})`
     );
     check(
-      (onChain.creator ?? -1) +
-        (onChain.lp ?? -1) +
-        (onChain.referral ?? -1) +
-        (onChain.house ?? -1) ===
-        (onChain.total ?? -2),
-      "  and the contract's own four legs sum to its total"
+      t.split.referral === 0 && t.referralInsideCreator !== true,
+      "  and dex_evm's mirror row carries no fixed slice either — a real 0, no carve-out flag"
+    );
+    check(
+      (onChain.creator ?? -1) + (onChain.lp ?? -1) + (onChain.house ?? -1) === (onChain.total ?? -2),
+      "  and the contract's own three legs sum to its total"
     );
   }
 
@@ -1266,566 +1341,446 @@ function main() {
     `platformFeeLabelFor: solana ${platformFeeLabelFor("solana")} / robinhood ${platformFeeLabelFor("robinhood")}`
   );
 
-  // ── 4c. CASHBACK IS THE CREATOR LEG, PAID BACK TO THE TRADER — ON EVERY VENUE ──
+  // ── 4c. THE FEE SPLIT — THE CREATOR LEG, DIVIDED AT CREATION, ON EVERY VENUE ──
   // History, because every version of this section was a different promise:
-  // the fee breakdown first zeroed the creator leg and re-labelled it
-  // "Cashback" while NO program paid one (the trader was told 0.50% came back,
-  // the Creator row vanished, and on chain the 0.50% went to the creator);
-  // then (2026-10-03) the toggle was held INERT and this section pinned that no
-  // program or contract implemented cashback at all; then (2026-10-10/11) the
-  // founder made Cashback a real launch kind — a binary fork locked at
-  // creation that redirects the CREATOR leg to the trader who paid it, Sigma's
-  // leg and the LP leg untouched, no rate of its own — and it shipped on all
-  // four venues: SigmaBondingCurve / SigmaPool (EVM, undeployed), the Solana
-  // launchpad (create_launch_cashback + the ["cashback", mint] PDA read from
-  // remaining accounts by buy / sell / buy_v2 / sell_v2) and the Solana DEX
-  // (swap reads the same PDA). What this section pins now is the SHAPE —
-  // exactly which files implement it, that the leg moved is the resolved
-  // creator cut and nothing else, that the breakdown moves exactly that leg on
-  // exactly the tiers whose chain pays it — and the product truths that
-  // survived every version: the card is selectable and the radio's default,
-  // the route refuses more than one destination, the copy says where the leg
-  // goes. Nothing below is deleted when the truth moves; it is inverted.
-  console.log("");
+  // it first pinned that NOTHING implemented a trader rebate; then (2026-10-10/
+  // 11) that the rebate kind was real and lived in exactly eleven files; then
+  // the founder scrapped that kind the same day (docs/fee-split-pivot-2026-10-11.md
+  // — "redundant: Pump.fun already shipped it") and replaced the whole idea of
+  // ONE destination for the creator leg with a per-launch DIVISION of it: team
+  // wallet / dev / holders, three whole-bps sliders summing to the chain's leg
+  // (50 Solana, 70 EVM), locked at creation, applied on every venue as a RATIO
+  // of that venue's creator leg. What this section pins now is THAT shape —
+  // the retired kind is gone from every program, contract and client file; the
+  // two Solana programs and the two EVM contracts divide the leg by the same
+  // floor-floor-remainder arithmetic from the same locked record; fees.ts
+  // executes the same arithmetic on every tier; the write path validates the
+  // sum; the badge vocabulary is `split | bigRed`. Nothing below is deleted
+  // when the truth moves; it is inverted, and this paragraph says why.
+  console.log("\n── 4c. The fee split: the creator leg divided team / dev / holders, by ratio, on every venue ──");
   {
-    // The fact the whole fix rests on. If a program ever DOES implement
-    // cashback this check fails first, which is the right order: the display
-    // may only promise what something pays.
-    // ⚠️ EVERY PROGRAM AND CONTRACT — THE MESSAGE CLAIMS ALL OF THEM.
-    // This read five named files while asserting a property of "every program
-    // and contract". The repo holds 37 .rs files across 6 programs and 7 .sol
-    // contracts: a cashback leg added to sigma-dex's math.rs, or to
-    // SigmaBigRed.sol, left the premise printing OK and every §4c check below
-    // went on asserting that nothing pays it.
-    const walkFiles = (dir: string, ext: RegExp): string[] => {
+    const walkFiles = (dir: string, ext: RegExp, skipDir: (name: string) => boolean = () => false): string[] => {
       const out: string[] = [];
       for (const e of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
         const rel = `${dir}/${e.name}`;
         if (e.isDirectory()) {
-          if (e.name === "target" || e.name === "node_modules") continue;
-          out.push(...walkFiles(rel, ext));
+          if (e.name === "target" || e.name === "node_modules" || e.name === ".next" || skipDir(e.name)) continue;
+          out.push(...walkFiles(rel, ext, skipDir));
         } else if (ext.test(e.name)) out.push(rel);
       }
       return out;
     };
+    // ── The retired kind is GONE — every program, contract and client file ──
+    // Not a style rule: the kind was built on four venues this week and never
+    // deployed, and the pivot's F1 is that it leaves "program, contracts,
+    // client, copy, gates, tests, docs". A surviving `cashback` symbol is a
+    // half-removed feature a trader can still be promised. Two files are
+    // exempt by name because they are HISTORY, not code: the closeout
+    // records under docs/closeout (not walked) and the audit findings log.
     const rustFiles = walkFiles("programs", /\.rs$/);
     const solFiles = walkFiles("contracts/evm", /\.sol$/);
-    const programFiles = [...rustFiles, ...solFiles];
-    // ⚠️ NON-VACUITY WITHOUT A MAGIC NUMBER. This was `>= 40`, a hard-coded
-    // floor that happened to sit just above the file count of the day — and
-    // deleting ONE crate takes it under. Phase C of docs/custom-pairs-plan.md
-    // deletes programs/sigma-launchpad-bigred (7 .rs files), which drops the
-    // total from 45 to 38 and fails this check while nothing is actually wrong.
-    //
-    // Worse, this gate is INVISIBLE to the search that found the other four
-    // fork-crate readers: it never names the crate, it walks a directory and
-    // counts. A grep for "sigma-launchpad-bigred" cannot find it.
-    //
-    // The property this is really asserting is that the walk did not silently
-    // return nothing — so assert THAT, structurally: every crate that exists
-    // contributed at least one file, and the Solidity side did too. That stays
-    // true when a crate is added or removed, and still fails loudly if a walk
-    // breaks.
+    const srcFiles = walkFiles("src", /\.(ts|tsx|mjs)$/).filter((f) => f !== "src/app/audit/findings.ts");
     const crates = readdirSync(join(ROOT, "programs"), { withFileTypes: true })
       .filter((e) => e.isDirectory() && e.name !== "target" && e.name !== "node_modules")
       .map((e) => e.name);
-    const emptyCrates = crates.filter(
-      (c) => !rustFiles.some((f) => f.startsWith(`programs/${c}/`))
-    );
+    const emptyCrates = crates.filter((c) => !rustFiles.some((f) => f.startsWith(`programs/${c}/`)));
     check(
-      crates.length > 0 && emptyCrates.length === 0 && solFiles.length > 0,
-      `the premise reads every program and contract source (${crates.length} crate(s), ` +
-        `${rustFiles.length} .rs + ${solFiles.length} .sol)`,
+      crates.length > 0 && emptyCrates.length === 0 && solFiles.length > 0 && srcFiles.length > 100,
+      `the scan reads every program, contract and client source (${crates.length} crate(s), ${rustFiles.length} .rs + ${solFiles.length} .sol + ${srcFiles.length} src files)`,
       emptyCrates.length ? `crates contributing no files: ${emptyCrates.join(", ")}` : undefined
     );
-    // ⚠️ THE PREMISE FLIPPED ON 2026-10-10 AND SETTLED ON 2026-10-11, DELIBERATELY. This asserted that
-    // NOTHING implemented cashback, and the founder decided Cashback is a real
-    // launch kind — a binary fork locked at creation: the creator either keeps
-    // their leg or redirects it to traders (2026-10-11). On a Cashback market
-    // the CREATOR leg (EVM: the 70, or the 60 beside a named partner's 10;
-    // Solana: the 50, or the 40 beside the 10) is paid back to the trader who
-    // paid it; Sigma's leg, the LP's 20 and the 130 total are untouched. So
-    // what the client checks below rely on is no longer "cashback does not
-    // exist" but "cashback never touches Sigma's leg, the LP's leg or the
-    // total, and adds no rate of its own" — pinned here against the contract
-    // AND program source rather than assumed.
-    //
-    // ⚠️ AND THE SOLANA LAUNCHPAD HALF LANDED (2026-10-11, the same day's later
-    // pass). This pinned the launchpad as "still absent so it cannot land
-    // unreviewed"; it has now landed, reviewed: `create_launch_cashback` inits
-    // ["cashback", mint] (CashbackConfig — its EXISTENCE is the kind, the
-    // LaunchReferral shape), and buy / sell / buy_v2 / sell_v2 read it off the
-    // remaining accounts (`find_cashback_config`) and pay the creator leg back
-    // PUSH-shaped: not charged on a buy, paid out with the proceeds on a sell.
-    // The five launchpad files that now say "cashback" are named one by one,
-    // so a sixth — math.rs, or any file in another crate — fails here first.
-    // And the DEX (same day): sigma_dex's swap reads the same PDA by offset —
-    // its four files are named too, so a fifth fails here first. Every crate
-    // that is NOT on this list (gold, marketing, paperhands, bagwork, the
-    // escrows) stays absent by the same count.
-    const paying = programFiles.filter((f) => /cashback/i.test(readFileSync(join(ROOT, f), "utf8")));
-    const EVM_CASHBACK = ["contracts/evm/SigmaBondingCurve.sol", "contracts/evm/SigmaPool.sol"];
-    const LAUNCHPAD_CASHBACK = [
-      "programs/sigma-launchpad/src/lib.rs",
-      "programs/sigma-launchpad/src/constants.rs",
-      "programs/sigma-launchpad/src/state.rs",
-      "programs/sigma-launchpad/src/errors.rs",
-      "programs/sigma-launchpad/src/events.rs",
+    const stillSaying = [...rustFiles, ...solFiles, ...srcFiles].filter((f) =>
+      /cashback/i.test(readFileSync(join(ROOT, f), "utf8"))
+    );
+    check(
+      stillSaying.length === 0,
+      "no file under programs/, contracts/evm/ or src/ says \"cashback\" any more (comments included — the kind left with its name; docs/closeout and src/app/audit/findings.ts are history and exempt)",
+      `still saying it: ${stillSaying.join(", ")}`
+    );
+
+    // ── Solana launchpad: the record, the ratio, the team wallet, the four sites ──
+    // The split is a sibling PDA read from the REMAINING accounts (the Market
+    // layout is frozen and the trade wire is deployed), divided by `split_cuts`
+    // — team and holders floored as `leg × share / LEG_BPS`, the dev the
+    // remainder — and a market with a team share REFUSES a trade that hides
+    // the team wallet (O2). All four trade handlers read it the same way.
+    const lpLib = stripComments(readFileSync(join(ROOT, "programs/sigma-launchpad/src/lib.rs"), "utf8"), ".rs");
+    const lpConsts = stripComments(readFileSync(LAUNCHPAD_RS, "utf8"), ".rs");
+    check(
+      /fn find_launch_split\(market_mint: &Pubkey, remaining: &\[AccountInfo\]\) -> Result<Option<LaunchSplit>>/.test(lpLib),
+      "the launchpad finds the split BY CONTENT in the remaining accounts (fn find_launch_split → Option<LaunchSplit>) — no named slot moved on the deployed trade wire"
+    );
+    check(
+      /fn split_cuts\(creator_slice: u64, s: &LaunchSplit\) -> Result<SplitCuts>/.test(lpLib) &&
+        /mul_div\(creator_slice, s\.team_bps as u64, LEG_BPS as u64\)/.test(lpLib) &&
+        /mul_div\(creator_slice, s\.holders_bps as u64, LEG_BPS as u64\)/.test(lpLib) &&
+        /let dev = creator_slice\s*\.checked_sub\(team\)\s*\.and_then\(\|v\| v\.checked_sub\(holders\)\)/.test(lpLib),
+      "and divides the RESOLVED creator slice by RATIO (fn split_cuts): team and holders are `slice × share / LEG_BPS`, floored; the dev is the remainder — dust to the dev, never to Sigma"
+    );
+    check(
+      /fn find_team_destination</.test(lpLib) &&
+        /dest\.ok_or\(LaunchpadError::TeamWalletMissing\)/.test(lpLib) &&
+        /require!\(dest\.is_writable, LaunchpadError::TeamWalletMissing\)/.test(lpLib),
+      "and a market with a team share REFUSES a trade without the team wallet's writable account (fn find_team_destination → TeamWalletMissing) — the locked split cannot be routed around"
+    );
+    const splitSites = lpLib.match(/let split = find_launch_split\(&ctx\.accounts\.market\.mint, ctx\.remaining_accounts\)\?;/g) ?? [];
+    check(
+      splitSites.length === 4,
+      `and all four trade handlers read it the same way (${splitSites.length}/4 \`let split = find_launch_split(…)\` — buy, sell, buy_v2, sell_v2)`
+    );
+    check(
+      /let sum = \(team_bps as u32\) \+ \(dev_bps as u32\) \+ \(holders_bps as u32\);\s*require!\(sum == LEG_BPS as u32, LaunchpadError::SplitSumMismatch\);/.test(lpLib),
+      "create_launch_split refuses a split that does not sum to the leg (SplitSumMismatch) — whole bps, on chain, before a mint is consumed"
+    );
+    check(
+      /pub const LEG_BPS: u16 = CREATOR_FEE_BPS;/.test(lpConsts) && rustConst(LAUNCHPAD_RS, "CREATOR_FEE_BPS") === 50,
+      `LEG_BPS — the denominator every share is a ratio OF — is the launchpad's own CREATOR_FEE_BPS (${rustConst(LAUNCHPAD_RS, "CREATOR_FEE_BPS")}), not a second number`
+    );
+    check(
+      /pub const NO_GOLD_HOUR: u8 = 255;/.test(lpConsts) &&
+        /require!\(hour_utc == NO_GOLD_HOUR, LaunchpadError::SplitHourInvalid\)/.test(lpLib),
+      "and a launch with holders 0 has NO hour: hour_utc must be 255 (NO_GOLD_HOUR) — the Golden Hour waives the holders share only (O4)"
+    );
+    check(
+      !/(?:TEAM|DEV|HOLDERS)_(?:FEE_)?BPS\s*:\s*u16/.test(lpConsts),
+      "and the launchpad adds NO rate of its own for any share — the three figures live in the LaunchSplit record, never in a constant"
+    );
+    // The error roster, read off the enum in order: the ten split codes follow
+    // the deployed tail (BagworkAccumulatorShort, 6061) exactly as §6.5 lists
+    // them, the marketing bolt-on's eighteen after, then 6090. verify-deployed-
+    // idl-parity §B proves the ORDINALS against the chain; this pins the NAMES.
+    const variantsOf = (src: string): string[] =>
+      stripComments(src, ".rs")
+        .split("\n")
+        .map((l) => /^\s*([A-Z][A-Za-z0-9]*),\s*$/.exec(l)?.[1])
+        .filter((v): v is string => !!v);
+    const lpErrors = variantsOf(readFileSync(join(ROOT, "programs/sigma-launchpad/src/errors.rs"), "utf8"));
+    const SPLIT_ERRORS = [
+      "SplitSumMismatch", "SplitTeamWalletRequired", "SplitHourInvalid", "TeamWalletMissing",
+      "SplitHoldersOnQuoteMarket", "BigRedNothingToRedirect", "SplitMintNotFresh", "SplitMintExtensions",
+      "SplitPresaleFixedUnsupported", "SplitConfigMismatch",
     ];
-    const DEX_CASHBACK = [
-      "programs/sigma-dex/src/lib.rs",
-      "programs/sigma-dex/src/constants.rs",
-      "programs/sigma-dex/src/errors.rs",
-      "programs/sigma-dex/src/events.rs",
+    const MARKETING_ERRORS = [
+      "MarketingWindowOutOfRange", "MarketingSnapshotClosed", "MarketingInvalidSnapshot", "MarketingNoSnapshot",
+      "MarketingThresholdNotMet", "MarketingClaimsClosed", "MarketingInvalidProof", "MarketingInvalidPoints",
+      "MarketingNothingToClaim", "MarketingInsolvent", "MarketingAlreadySettled", "MarketingSettleNotYetAllowed",
+      "MarketingNotAClaimant", "MarketingNothingDue", "MarketingFounderCannotClaim", "MarketingSnapshotNotMonotonic",
+      "MarketingUnauthorized", "MarketingAllocationMissing",
     ];
-    const PAYING_EXPECTED = [...EVM_CASHBACK, ...LAUNCHPAD_CASHBACK, ...DEX_CASHBACK];
+    // After the roster: 6090 retires create_launch_marketing, 6091 retires
+    // create_launch_gold (a holders-only launch is a 0 / 0 / 50 split — every
+    // Gold-hooked mint is a split launch), 6092 refuses a hooked mint that
+    // trades without its split (omission is REFUSED, never routed — the only
+    // omission that still folds is the legacy plain-mint referral).
+    const RETIREMENTS = ["MarketingRetiredUseSplit", "GoldRetiredUseSplit", "SplitMissing"];
+    const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
+    const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
-      paying.length === PAYING_EXPECTED.length && PAYING_EXPECTED.every((f) => paying.includes(f)),
-      "cashback is implemented in exactly the two EVM contracts, the five sigma-launchpad files and the four sigma-dex files (lib, constants, errors, events) — nowhere else",
-      `found: ${paying.join(", ")}`
-    );
-    // ── The DEX's shape (2026-10-11), pinned like the launchpad's below ──
-    // The kind is read BY OFFSET from the launchpad's PDA (the DEX cannot depend
-    // on the launchpad crate), under the stored bump; the rebate is
-    // `fees.creator` as compute_fees resolved it, on both directions; the
-    // creator is paid nothing and the event says 0; no rate constant exists.
-    const dexLib = stripComments(readFileSync(join(ROOT, DEX_CASHBACK[0]), "utf8"));
-    const dexConst = stripComments(readFileSync(join(ROOT, DEX_CASHBACK[1]), "utf8"));
-    check(
-      /fn read_cashback_config\(ai: &AccountInfo, mint: &Pubkey\) -> Result<Option<u8>>/.test(dexLib) &&
-        /fn find_cashback_config\(mint: &Pubkey, remaining: &\[AccountInfo\]\) -> Result<bool>/.test(dexLib) &&
-        /let cashback = has_creator\s*&& find_cashback_config\(&ctx\.accounts\.token_mint\.key\(\), ctx\.remaining_accounts\)\?\s*&& referral_state_honoured\(&ctx\.accounts\.token_mint\.key\(\), referrer_kind, ctx\.remaining_accounts\);/.test(dexLib),
-      "the DEX finds the launchpad's ['cashback', mint] in the swap's remaining accounts, by offset and stored bump, only on a creator-bearing pool — and pays the cashback only when the referral STATE is shown and honoured"
-    );
-    // THE REFERRAL STATE IS THE CONDITION, NEVER A REFUSAL (founder, 2026-10-11:
-    // the referral is optional). A Cashback trade that hides the launch's
-    // ["referral", mint] address is a PLAIN trade — creator paid, rebate
-    // forfeited — so hiding the partner can never pay the trader the partner's
-    // slice. No error may be raised over it on either program.
-    check(
-      /fn referral_state_honoured\(mint: &Pubkey, referrer_kind: Referrer, remaining: &\[AccountInfo\]\) -> bool/.test(dexLib) &&
-        /Some\(ai\) => ai\.data_is_empty\(\) \|\| referrer_kind == Referrer::Payable,/.test(dexLib) &&
-        !/CashbackReferralProofMissing/.test(dexLib + dexConst),
-      "the DEX's referral state: the address on the wire and, if initialised, the partner Payable — a bool, not an error"
+      tailAt === 61 && JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), then MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092 — in §6.5's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+      `appended: ${lpTail.join(", ")}`
     );
     check(
-      (dexLib.match(/if cashback \{\s*cashback_rebate = fees\.creator;\s*\}/g) ?? []).length === 2 &&
-        (dexLib.match(/\} else if cashback \{\s*fees\.creator = 0;\s*\} else \{/g) ?? []).length === 2,
-      "and on BOTH swap directions the rebate is the RESOLVED creator cut, the creator is paid nothing, and the event reports 0 to the creator"
+      /return Err\(LaunchpadError::GoldRetiredUseSplit\.into\(\)\)/.test(lpLib) &&
+        /return Err\(LaunchpadError::MarketingRetiredUseSplit\.into\(\)\)/.test(lpLib),
+      "create_launch_gold and create_launch_marketing are RETIRED on the wire — their bodies refuse (GoldRetiredUseSplit / MarketingRetiredUseSplit): every new launch is create_launch_split"
     );
     check(
-      /pub const LAUNCHPAD_CASHBACK_SEED: &\[u8\] = b"cashback";/.test(dexConst) &&
-        /pub const CASHBACK_CONFIG_LEN: usize = 41;/.test(dexConst) &&
-        !/CASHBACK_[A-Z_]*BPS/.test(dexConst + dexLib),
-      "and the DEX mirrors the launchpad's seed and the 41-byte layout, with no Cashback rate constant of its own"
+      (lpLib.match(/require!\(split\.is_some\(\) \|\| gold\.is_none\(\), LaunchpadError::SplitMissing\)/g) ?? []).length === 2 &&
+        (lpLib.match(/LaunchpadError::SplitMissing/g) ?? []).length >= 4,
+      "and a Gold-hooked mint that trades WITHOUT its split is refused on every handler (SplitMissing) — omission is never routed around the locked split"
     );
-    // ── The Rust side's shape, pinned like the EVM's below ──
-    // The rebate is the RESOLVED creator cut — the same `creator_cut` a plain
-    // market would hand the creator, after the partner's slice — under a
-    // plain `if cashback {` in each of the four trade handlers; the kind is
-    // found by content in the remaining accounts, never by a named slot (the
-    // trade wire is deployed); and no CASHBACK_*_BPS exists, so no rate was
-    // added. split_trade_fee's treasury expression (fee − creator − lp) is
-    // already pinned in §3d and is NOT re-pinned here — do not break it.
-    {
-      // §3d's LIB_RS is block-scoped to its own section; the path is the same.
-      const lpLib = stripComments(readFileSync(join(ROOT, "programs/sigma-launchpad/src/lib.rs"), "utf8"), ".rs");
-      const lpConsts = stripComments(readFileSync(LAUNCHPAD_RS, "utf8"), ".rs");
-      check(
-        /fn find_cashback_config\(/.test(lpLib) &&
-        /fn referral_state_shown\(market_mint: &Pubkey, remaining: &\[AccountInfo\]\) -> bool/.test(lpLib) &&
-        (lpLib.match(/let cashback = find_cashback_config\(&ctx\.accounts\.market\.mint, ctx\.remaining_accounts\)\?\s*&& referral_state_shown\(&ctx\.accounts\.market\.mint, ctx\.remaining_accounts\);/g) ?? []).length === 4 &&
-        !/CashbackReferralProofMissing/.test(lpLib),
-        "the launchpad finds the Cashback kind BY CONTENT in the remaining accounts (fn find_cashback_config) — no named slot moved on the deployed trade wire — and conditions the cashback on the referral STATE being shown (fn referral_state_shown, all four trade handlers), never refusing over it"
-      );
-      const handlerBody = (name: string): string => {
-        const at = lpLib.search(new RegExp(`pub fn ${name}\\s*[<(]`));
-        if (at < 0) return "";
-        const rest = lpLib.slice(at + 1);
-        const next = rest.search(/\n\s*pub fn /);
-        return next < 0 ? lpLib.slice(at) : lpLib.slice(at, at + 1 + next);
-      };
-      for (const h of ["buy", "sell", "buy_v2", "sell_v2"]) {
-        const body = handlerBody(h);
-        check(
-          body.length > 0 &&
-            /if cashback \{\s*(?:debit_market\([^;]*;\s*)?cashback_rebate = creator_cut;/.test(body),
-          `${h}: under \`if cashback {\` the rebate IS the resolved creator cut (cashback_rebate = creator_cut) — the partner's slice already taken, Sigma's and the LP's legs untouched`,
-          body.length === 0 ? `pub fn ${h} not found in lib.rs` : undefined
-        );
-      }
-      check(
-        !/CASHBACK_[A-Z_]*BPS/.test(lpConsts) && /pub const CASHBACK_SEED/.test(lpConsts),
-        "and the launchpad adds NO rate of its own — no CASHBACK_*_BPS constant; CASHBACK_SEED (the PDA seed) is Cashback's only constant"
-      );
-    }
-    const curveSol = stripComments(readFileSync(join(ROOT, EVM_CASHBACK[0]), "utf8"));
-    const poolSol = stripComments(readFileSync(join(ROOT, EVM_CASHBACK[1]), "utf8"));
+    const lpEvents = stripComments(readFileSync(join(ROOT, "programs/sigma-launchpad/src/events.rs"), "utf8"), ".rs");
     check(
-      !/CASHBACK_FEE_BPS|CASHBACK_BPS|cashbackBps/.test(curveSol + poolSol),
-      "and it adds NO rate of its own — the rebate is the resolved creator leg, never a second schedule"
+      /pub struct LaunchSplitSet \{[\s\S]*?pub team_wallet: Pubkey,\s*pub team_bps: u16,\s*pub dev_bps: u16,\s*pub holders_bps: u16,\s*pub hour_utc: u8,/.test(lpEvents) &&
+        /pub struct SplitPaid \{[\s\S]*?pub team: u64,\s*pub dev: u64,\s*pub holders: u64,\s*pub waived: u64,/.test(lpEvents),
+      "and the launchpad emits LaunchSplitSet { team_wallet, team_bps, dev_bps, holders_bps, hour_utc } at creation and SplitPaid { team, dev, holders, waived } on every split trade — the indexer learns the division from the log"
+    );
+
+    // ── Solana DEX: the same record by offset, the same ratio, the gross leg ──
+    const dexLib = stripComments(readFileSync(join(ROOT, "programs/sigma-dex/src/lib.rs"), "utf8"), ".rs");
+    const dexConst = stripComments(readFileSync(DEX_RS, "utf8"), ".rs");
+    check(
+      /fn find_launch_split\(mint: &Pubkey, remaining: &\[AccountInfo\]\) -> Result<Option<Split>>/.test(dexLib) &&
+        /fn apply_split\(fees: &mut FeeAmounts, sol_leg: u64, tier: &FeeSplit, s: &Split\) -> Result<SplitCuts>/.test(dexLib) &&
+        /fn resolve_split_team</.test(dexLib),
+      "the DEX finds the launchpad's ['split', mint] in the swap's remaining accounts by offset (fn find_launch_split), re-carves the fee by it (fn apply_split) and pays the team wallet or refuses (fn resolve_split_team)"
     );
     check(
-      /\} else if \(isCashback\[m\.token\]\) \{\s*if \(creatorCut > 0\) \{\s*claimable\[msg\.sender\] \+= creatorCut;/.test(curveSol) &&
-        /claimable\[m\.bigRed == address\(0\) \? m\.creator : m\.bigRed\] \+= creatorCut;/.test(curveSol) &&
+      /let gross = bps_of\(sol_leg, tier\.creator \+ tier\.referral\)\?;\s*let cuts = split_cuts\(gross, s\)\?;\s*fees\.creator = cuts\.dev;\s*fees\.referral = cuts\.team;/.test(dexLib),
+      "and the leg it divides is the tier's GROSS creator leg (creator + referral: 50 on the standard tier, 5 on the large tier), with the dev cut in the creator slot and the team cut in the referral slot — the event names the deployed wire already has"
+    );
+    check(
+      /\(gross as u128\) \* \(bps as u128\) \/ \(SPLIT_LEG_BPS as u128\)/.test(dexLib) &&
+        /let dev = gross\s*\.checked_sub\(team\)\s*\.and_then\(\|v\| v\.checked_sub\(holders\)\)/.test(dexLib),
+      "and divides it by the SAME ratio rule (fn split_cuts): team and holders floored over SPLIT_LEG_BPS, the dev the remainder"
+    );
+    check(
+      /pub const SPLIT_LEG_BPS: u16 = 50;/.test(dexConst) &&
+        /STD_CREATOR_FEE_BPS \+ STD_REFERRAL_FEE_BPS == SPLIT_LEG_BPS/.test(dexConst) &&
+        rustConst(DEX_RS, "SPLIT_LEG_BPS") === rustConst(LAUNCHPAD_RS, "CREATOR_FEE_BPS"),
+      `SPLIT_LEG_BPS (${rustConst(DEX_RS, "SPLIT_LEG_BPS")}) == the launchpad's LEG_BPS, asserted at compile time to equal the standard tier's 40 + 10 — one denominator on both Solana venues`
+    );
+    check(
+      !/(?:TEAM|DEV|HOLDERS)_(?:FEE_)?BPS\s*:\s*u16/.test(dexConst),
+      "and the DEX adds NO rate of its own either — SPLIT_LEG_BPS and the read-by-offset layout are its only split constants"
+    );
+    const dexErrors = variantsOf(readFileSync(join(ROOT, "programs/sigma-dex/src/errors.rs"), "utf8"));
+    check(
+      JSON.stringify(dexErrors.slice(-4)) === JSON.stringify(["GoldQuotePoolUnsupported", "TeamWalletMissing", "SplitConfigMismatch", "SplitMissing"]),
+      `the DEX's error roster ends GoldQuotePoolUnsupported (6025), TeamWalletMissing (6026), SplitConfigMismatch (6027), SplitMissing (6028) — the split codes appended after the deployed tail (${dexErrors.length} variants)`
+    );
+    check(
+      /require!\(gold\.is_none\(\), DexError::SplitMissing\)/.test(dexLib),
+      "and the DEX refuses a swap on a Gold-hooked mint that shows no split (SplitMissing) — a hooked mint IS a split launch"
+    );
+    const dexEvents = stripComments(readFileSync(join(ROOT, "programs/sigma-dex/src/events.rs"), "utf8"), ".rs");
+    check(
+      /pub struct SplitPaid \{[\s\S]*?pub team: u64,\s*pub dev: u64,\s*pub holders: u64,\s*pub waived: u64,/.test(dexEvents),
+      "and the DEX emits SplitPaid { team, dev, holders, waived } beside SwapEvent on every split swap"
+    );
+
+    // ── EVM: the same division from the same locked record, 70 gross ──
+    // Both contracts are undeployed, so the pivot changed their constants
+    // outright: CREATOR_FEE_BPS is the GROSS 70 (the launchpad's encoding), the
+    // fixed REFERRAL_FEE_BPS is retired — the team share is a ratio of the 70 —
+    // and the legs sum in THREE terms. §2b and §3b pin the figures; this pins
+    // the division.
+    const curveSol = stripComments(readFileSync(CURVE_SOL, "utf8"), ".sol");
+    const poolSol = stripComments(readFileSync(join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8"), ".sol");
+    check(
+      solConst(CURVE_SOL, "CREATOR_FEE_BPS") === 70 && solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null,
+      "SigmaBondingCurve declares the GROSS creator leg (CREATOR_FEE_BPS 70) and NO fixed referral constant — the team share is a per-launch ratio of the 70"
+    );
+    check(
+      /mapping\(address => LaunchSplit\) public splits;/.test(curveSol) &&
+        /function createLaunchSplit\(/.test(curveSol) &&
+        /if \(uint256\(s\.teamBps\) \+ s\.devBps \+ s\.holdersBps != CREATOR_FEE_BPS\) revert SplitSumMismatch\(\);/.test(curveSol),
+      "and records the split per token (splits[token]) from createLaunchSplit, refusing a sum that is not the leg (SplitSumMismatch)"
+    );
+    check(
+      /uint256 creatorLeg = \(fee \* CREATOR_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 lpCut = \(fee \* LP_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 treasuryCut = fee - creatorLeg - lpCut;/.test(curveSol) &&
+        /uint256 teamCut = _shareOfLeg\(creatorLeg, s\.teamBps\);\s*uint256 holdersCut = _shareOfLeg\(creatorLeg, s\.holdersBps\);\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(curveSol) &&
+        /claimable\[s\.teamWallet\] \+= teamCut;/.test(curveSol) &&
+        /claimable\[m\.token\] \+= holdersCut;/.test(curveSol) &&
+        /claimable\[m\.bigRed == address\(0\) \? m\.creator : m\.bigRed\] \+= devCut;/.test(curveSol) &&
         /m\.protocolFeeReserve \+= treasuryCut;/.test(curveSol),
-      "and the curve redirects the RESOLVED creator leg to msg.sender under isCashback — the plain creator line and the treasury remainder are verbatim"
+      "and _routeFee divides the leg by the same floor-floor-remainder rule — team to the locked wallet, holders to the Gold token, the dev to the creator or the Big Red vault (O3) — with Sigma's treasury the remainder of the FEE, untouched by any share"
     );
-    const poolSplitter =
-      poolSol.match(
-        /function _routeFee\(uint256 fee, address referrer\) private returns \(uint256 lpCut\) \{([\s\S]*?)\n    \}/
-      )?.[1] ?? "CASHBACK";
     check(
-      /if \(cashback\) creatorLegRecipient_ = address\(this\);/.test(poolSol) &&
-        /r = claimable\[address\(this\)\];\s*if \(r == 0\) return 0;\s*claimable\[address\(this\)\] = 0;\s*claimable\[msg\.sender\] \+= r;/.test(poolSol) &&
-        !/CASHBACK|cashback/.test(poolSplitter),
-      "and the pool stages the leg under its own address and moves it to the trader AFTER a splitter that never sees it"
+      /function _shareOfLeg\(uint256 creatorLeg, uint16 share\)[\s\S]{0,200}?\(creatorLeg \* share\) \/ CREATOR_FEE_BPS/.test(curveSol),
+      "and _shareOfLeg is `leg × share / CREATOR_FEE_BPS` — the ratio, with the chain's own leg as the denominator"
     );
-    const feesSrc2 = stripComments(readFileSync(join(ROOT, "src/lib/launchpad/fees.ts"), "utf8"));
-    // ⚠️ THE LITERAL WIDENED TWICE ON 2026-10-11: `tierIsEvm` (bonding_evm |
-    // dex_evm) became `cashbackPaidOnTier` with the Solana curve, then with the
-    // Solana DEX — every platform tier whose venue pays the rebate, and only
-    // those. The non-platform tiers have no creator leg to redirect and stay
-    // out; the premise check above is what says which venues pay.
     check(
-      /const cashbackPaidOnTier =\s*tier\.id === "bonding_evm" \|\|\s*tier\.id === "dex_evm" \|\|\s*tier\.id === "bonding" \|\|\s*tier\.id === "dex_standard" \|\|\s*tier\.id === "dex_large";\s*const cashbackApplies = cashbackEnabled && cashbackPaidOnTier;/.test(
-        feesSrc2
-      ) && /const creator = cashbackApplies \? 0 : creatorLeg;\s*const cashback = cashbackApplies \? creatorLeg : 0;/.test(feesSrc2),
-      "and the fee breakdown moves exactly the creator leg to the Cashback row on every platform tier — bonding_evm, dex_evm, bonding, dex_standard, dex_large — and on no other"
+      solConst(join(ROOT, "contracts/evm/SigmaPool.sol"), "CREATOR_FEE_BPS") === 70 &&
+        solConst(join(ROOT, "contracts/evm/SigmaPool.sol"), "REFERRAL_FEE_BPS") === null &&
+        /function _routeFee\(uint256 fee, address teamWallet, uint16 teamBps, uint16 holdersBps\)/.test(poolSol) &&
+        /uint256 teamCut = \(creatorLeg \* teamBps\) \/ CREATOR_FEE_BPS;\s*uint256 holdersCut = \(creatorLeg \* holdersBps\) \/ CREATOR_FEE_BPS;\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(poolSol) &&
+        /claimable\[goldToken\] \+= holdersCut;/.test(poolSol) &&
+        /claimable\[creatorLegRecipient\] \+= devCut;/.test(poolSol),
+      "SigmaPool reads the split (team wallet, teamBps, holdersBps) and divides its 70 the same way — team, holders to the Gold token, the dev to the creator-leg recipient; HOUSE_FEE_BPS whole"
     );
-    // The creator leg must survive the toggle. Executed, not grepped: this is
-    // the number the popover prints.
-    //
-    // ⚠️ AGAINST THE SAME BREAKDOWN WITH THE TOGGLE OFF, NOT AGAINST
-    // `split.creator` (§1.6, 2026-10-03). This compared the toggled creator leg
-    // to the tier's creator constant, which stopped being the same question the
-    // moment a referral could be delegated out of that leg: the default
-    // `hasReferrer: true` now reports the creator's NET 40, so the check failed
-    // on correct source and the only way to "fix" it by renumbering would have
-    // been to pin 40 — asserting the toggle does nothing while quietly also
-    // asserting every launch has a partner. The property is that CASHBACK moves
-    // nothing, so hold the referral world fixed and vary only the toggle. Both
-    // worlds, because the toggle must be inert in each.
-    // ⚠️ THE PROPERTY FLIPPED WITH THE PREMISE (2026-10-11). This held the
-    // toggle INERT because nothing paid it. Then: on the EVM tiers the fork
-    // moved EXACTLY the creator leg and on the Solana tiers nothing, because
-    // the launchpad append was pending.
-    // ⚠️ AND WIDENED TWICE THE SAME DAY, as the launchpad and then the DEX
-    // appends landed: every platform tier now moves exactly the creator leg —
-    // creator 0, cashback == the creator leg the same trade would otherwise
-    // pay (50, or 40 beside a partner's 10; 5 on the LARGE tier), referral /
-    // house / lp identical — and the NON-platform tiers (an external pair, a
-    // cross-chain route) move nothing, because they have no creator leg to
-    // redirect. Both worlds, both kinds of partner, executed.
-    for (const hasReferrer of [false, true]) {
-      for (const t of [FEE_TIERS.bonding_evm, FEE_TIERS.dex_evm, FEE_TIERS.bonding, FEE_TIERS.dex_standard, FEE_TIERS.dex_large]) {
-        const on = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: true });
-        const off = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: false });
-        const chain = t.id.endsWith("_evm") ? "EVM" : "Solana";
-        check(
-          on.recipients.creator === 0 &&
-            on.recipients.cashback === off.recipients.creator &&
-            on.recipients.cashback > 0 &&
-            on.recipients.referral === off.recipients.referral &&
-            on.recipients.house === off.recipients.house &&
-            on.recipients.lp === off.recipients.lp &&
-            on.cashbackEnabled === true,
-          `${chain} ${t.id}: Cashback moves EXACTLY the creator leg (partner ${hasReferrer ? "named" : "not named"}: creator ${off.recipients.creator} -> cashback ${on.recipients.cashback} bps; house ${on.recipients.house}, lp ${on.recipients.lp} unchanged)`,
-          `on=${JSON.stringify(on.recipients)} off=${JSON.stringify(off.recipients)}`
-        );
-      }
-      for (const t of [FEE_TIERS.nonplatform_solana, FEE_TIERS.nonplatform_evm, FEE_TIERS.cross_chain]) {
-        const on = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: true });
-        const off = computeTradeFeesForTier(t, { hasReferrer, cashbackEnabled: false });
-        check(
-          JSON.stringify(on.recipients) === JSON.stringify(off.recipients) &&
-            on.recipients.cashback === 0 &&
-            on.cashbackEnabled === false,
-          `${t.id}: the toggle moves NOTHING on a tier with no creator leg (partner ${hasReferrer ? "named" : "not named"})`,
-          `on=${JSON.stringify(on.recipients)} off=${JSON.stringify(off.recipients)}`
-        );
-      }
+    check(
+      /function _goldWaived\(uint256 fee, uint16 holdersBps\)[\s\S]{0,600}?return \(\(\(fee \* CREATOR_FEE_BPS\) \/ SWAP_FEE_BPS\) \* holdersBps\) \/ CREATOR_FEE_BPS;/.test(poolSol) &&
+        /function _goldWaived\(address token, uint256 fee\)/.test(curveSol),
+      "and the Golden Hour waives the HOLDERS cut only on both EVM venues (_goldWaived reads holdersBps) — team and dev are paid in the hour (O4)"
+    );
+
+    // ── fees.ts: the mirror executes the same arithmetic on every tier ──
+    // Not grepped — EXECUTED, because this is the number every popover
+    // prints. For every platform tier: a valid split's three cuts sum to that
+    // tier's creator leg exactly; Sigma's leg and the LP leg are identical to
+    // the no-split figures; the rows still sum to the total; the dev/creator
+    // and team/referral views agree (the DEX event names); the hour waives the
+    // holders cut and nothing else. The large tier's 5-bps leg is the case that
+    // proves the RATIO: 10/20/20 of 5 is 1/2/2 and 25/25/0 is 2/3/0 — the
+    // dust to the dev — never the slider's own figures.
+    const SPLITS: Record<"solana" | "robinhood", LaunchSplitBps> = {
+      solana: { teamBps: 10, devBps: 20, holdersBps: 20 },
+      robinhood: { teamBps: 10, devBps: 40, holdersBps: 20 },
+    };
+    for (const chain of ["solana", "robinhood"] as const) {
+      check(
+        creatorLegBpsFor(chain) === bondingTierFor(chain).split.creator &&
+          creatorLegBpsFor(chain) === (chain === "solana" ? rustConst(LAUNCHPAD_RS, "CREATOR_FEE_BPS") : solConst(CURVE_SOL, "CREATOR_FEE_BPS")),
+        `${chain}: creatorLegBpsFor -> ${creatorLegBpsFor(chain)} == the chain's own creator leg (the denominator the sliders sum to)`
+      );
+      check(splitSumIsValid(SPLITS[chain], chain), `${chain}: ${JSON.stringify(SPLITS[chain])} sums to the leg — valid`);
+      const leg = creatorLegBpsFor(chain);
+      check(
+        splitSumIsValid({ teamBps: 0, devBps: leg, holdersBps: 0 }, chain) &&
+          splitSumIsValid({ teamBps: leg, devBps: 0, holdersBps: 0 }, chain) &&
+          splitSumIsValid({ teamBps: 0, devBps: 0, holdersBps: leg }, chain),
+        `${chain}: zeros are allowed on any share (O8) — dev = leg, team = leg and holders = leg are each valid`
+      );
+      check(
+        !splitSumIsValid({ teamBps: 10, devBps: 20, holdersBps: leg - 29 }, chain) &&
+          !splitSumIsValid({ teamBps: 10, devBps: 20, holdersBps: leg - 31 }, chain) &&
+          !splitSumIsValid({ teamBps: 10.5, devBps: 19.5, holdersBps: leg - 30 }, chain) &&
+          !splitSumIsValid({ teamBps: -10, devBps: leg, holdersBps: 10 }, chain),
+        `${chain}: one bp over, one under, a fraction and a negative share are each REFUSED — whole bps summing to exactly ${leg}`
+      );
+      const legacy = legacySplitFor(chain);
+      check(
+        legacy.teamBps === 0 && legacy.devBps === leg && legacy.holdersBps === 0,
+        `${chain}: legacySplitFor is the whole leg to the dev (0 / ${leg} / 0) — a pre-pivot row's creator leg is the creator's`
+      );
     }
-    // The Solana curve's whole leg, accounted for — the EVM twin of this check
-    // is just below; the 50 is the launchpad's CREATOR_FEE_BPS via the tier.
+    check(
+      !splitSumIsValid(SPLITS.solana, "robinhood") && !splitSumIsValid(SPLITS.robinhood, "solana"),
+      "and a split valid on one chain is refused on the other — the sum is the CHAIN's leg, never a shared number"
+    );
+    const PLATFORM_TIERS = [FEE_TIERS.bonding, FEE_TIERS.dex_standard, FEE_TIERS.dex_large, FEE_TIERS.bonding_evm, FEE_TIERS.dex_evm];
+    for (const t of PLATFORM_TIERS) {
+      const chain = feeChainOfTier(t);
+      const split = SPLITS[chain];
+      const cuts = splitCutsForTier(t, split);
+      const on = computeTradeFeesForTier(t, { split });
+      const off = computeTradeFeesForTier(t, { hasReferrer: false });
+      const hour = computeTradeFeesForTier(t, { split, goldHour: true });
+      const r = on.recipients;
+      check(
+        cuts.team + cuts.dev + cuts.holders === t.split.creator &&
+          cuts.team === Math.floor((t.split.creator * split.teamBps) / creatorLegBpsFor(chain)) &&
+          cuts.holders === Math.floor((t.split.creator * split.holdersBps) / creatorLegBpsFor(chain)),
+        `${t.id}: the split divides THIS tier's ${t.split.creator}-bps leg by ratio — team ${cuts.team} + dev ${cuts.dev} + holders ${cuts.holders} == ${t.split.creator}, team and holders floored, the dev the remainder`
+      );
+      check(
+        r.team === cuts.team && r.dev === cuts.dev && r.holders === cuts.holders &&
+          r.house === off.recipients.house && r.lp === off.recipients.lp,
+        `${t.id}: the breakdown carries those three cuts and Sigma ${r.house} / LP ${r.lp} are IDENTICAL to the no-split figures (${off.recipients.house} / ${off.recipients.lp})`,
+        `on=${JSON.stringify(r)} off=${JSON.stringify(off.recipients)}`
+      );
+      check(
+        r.creator === r.dev && r.referral === r.team,
+        `${t.id}: and the legacy-named rows agree with the split's — creator == dev (${r.creator}), referral == team (${r.referral}) — the names sigma_dex's SwapEvent uses`
+      );
+      check(
+        r.creator + r.referral + r.holders + r.house + r.lp === t.totalBps && r.waived === 0 && on.split === split && on.hasReferrer === (split.teamBps > 0),
+        `${t.id}: the rows still sum to the trader's ${t.totalBps} bps, nothing waived outside the hour, the split reported back`
+      );
+      check(
+        hour.recipients.waived === cuts.holders && hour.goldHour === cuts.holders > 0 &&
+          hour.recipients.team === r.team && hour.recipients.dev === r.dev && hour.recipients.house === r.house && hour.recipients.lp === r.lp,
+        `${t.id}: inside the hour the HOLDERS cut (${cuts.holders}) is what the trader keeps — team, dev, Sigma and LP unchanged (O4)`
+      );
+    }
     {
-      const sol = computeTradeFeesForTier(FEE_TIERS.bonding, { hasReferrer: true, cashbackEnabled: true });
+      const l = FEE_TIERS.dex_large;
+      const a = splitCutsForTier(l, { teamBps: 10, devBps: 20, holdersBps: 20 });
+      const b = splitCutsForTier(l, { teamBps: 25, devBps: 25, holdersBps: 0 });
+      const c = splitCutsForTier(l, { teamBps: 0, devBps: 50, holdersBps: 0 });
       check(
-        sol.recipients.cashback + sol.recipients.referral === FEE_TIERS.bonding.split.creator && sol.recipients.creator === 0,
-        `and the creator's whole leg is accounted for on the Solana curve — ${sol.recipients.cashback} to the trader + ${sol.recipients.referral} to the partner == ${FEE_TIERS.bonding.split.creator} bps, creator 0`
-      );
-      check(
-        sol.recipients.creator + sol.recipients.referral + sol.recipients.house + sol.recipients.lp + sol.recipients.cashback === sol.totalBps,
-        `and the Solana rows still sum to the total (${sol.totalBps} bps) — nothing on top`
+        a.team === 1 && a.dev === 2 && a.holders === 2 && b.team === 2 && b.dev === 3 && b.holders === 0 && c.dev === 5,
+        `dex_large (a 5-bps leg): 10/20/20 → ${a.team}/${a.dev}/${a.holders}, 25/25/0 → ${b.team}/${b.dev}/${b.holders} (the dust to the dev), 0/50/0 → all ${c.dev} to the dev — the RATIO, never the slider's figures`
       );
     }
-    const withToggle = computeTradeFeesForTier(FEE_TIERS.bonding_evm, {
-      hasReferrer: true,
-      cashbackEnabled: true,
-    });
+    for (const t of [FEE_TIERS.nonplatform_solana, FEE_TIERS.nonplatform_evm, FEE_TIERS.cross_chain]) {
+      const on = computeTradeFeesForTier(t, { split: SPLITS[feeChainOfTier(t)], goldHour: true });
+      const off = computeTradeFeesForTier(t);
+      check(
+        JSON.stringify(on.recipients) === JSON.stringify(off.recipients) && on.split === null && on.recipients.holders === 0 && on.recipients.waived === 0,
+        `${t.id}: a split divides NOTHING on a tier with no creator leg — identical to the no-split breakdown, split reported null`
+      );
+    }
+    {
+      const s = SPLITS.solana;
+      check(
+        teamFeeLabelFor("solana", s) === feeLabel(s.teamBps) &&
+          devFeeLabelFor("solana", s) === feeLabel(s.devBps) &&
+          holdersFeeLabelFor("solana", s) === feeLabel(s.holdersBps) &&
+          splitSummaryLabelFor("solana", s) === `team ${feeLabel(s.teamBps)} · dev ${feeLabel(s.devBps)} · holders ${feeLabel(s.holdersBps)}`,
+        `the share labels at the bonding stage are the sliders' own figures (${splitSummaryLabelFor("solana", s)}) — derived through the tier, never typed`
+      );
+      check(
+        goldHourTradeFeeLabelFor("solana", s) === feeLabel(FEE_TIERS.bonding.totalBps - s.holdersBps) &&
+          goldHourTradeFeeLabelFor("solana", { teamBps: 0, devBps: 50, holdersBps: 0 }) === feeLabel(FEE_TIERS.bonding.totalBps),
+        `and the hour's price is the total less the HOLDERS share (${goldHourTradeFeeLabelFor("solana", s)}); with holders 0 it is the full total — no hour`
+      );
+    }
+
+    // ── The write path validates the sum and no longer knows the retired flag ──
+    // Stream C2 owns both routes; this pins what §6.7 requires of them: the
+    // body carries no `cashback`, and the three shares are summed against the
+    // chain's leg (through fees.ts's rule or an explicit sum) before anything
+    // is persisted. Red until that lands — which is the point.
+    const metaRoute = stripComments(readFileSync(join(ROOT, "src/app/api/launchpad/metadata/route.ts"), "utf8"));
+    const evmRecordRoute = stripComments(readFileSync(join(ROOT, "src/app/api/launchpad/evm/record/route.ts"), "utf8"));
+    // The routes validate through ONE rule — validateLaunchSplit in
+    // src/lib/solana/launchSplit.ts, the same rule the form and the EVM hook
+    // apply — so the sum check they are credited with has to be IN that rule:
+    // a route calling it counts only while the validator itself still refuses
+    // team + dev + holders ≠ leg (SPLIT_SUM_MISMATCH). A direct splitSumIsValid
+    // call or a literal three-term sum in the route counts on its own.
+    const validatorSrc = stripComments(readFileSync(join(ROOT, "src/lib/solana/launchSplit.ts"), "utf8"));
+    const validatorSums =
+      /export function validateLaunchSplit\(/.test(validatorSrc) &&
+      /teamBps\s*\+\s*devBps\s*\+\s*holdersBps\s*!==\s*leg/.test(validatorSrc) &&
+      /code:\s*"SPLIT_SUM"/.test(validatorSrc);
+    check(validatorSums, "validateLaunchSplit (launchSplit.ts) refuses a split whose team + dev + holders is not the leg (SPLIT_SUM)");
+    const sumsTheSplit = (src: string) =>
+      /splitSumIsValid\(/.test(src) ||
+      /teamBps\s*\+\s*(?:\w+\.)?devBps\s*\+\s*(?:\w+\.)?holdersBps/.test(src) ||
+      (validatorSums && /validateLaunchSplit\(\{/.test(src));
     check(
-      withToggle.recipients.cashback + withToggle.recipients.referral ===
-        FEE_TIERS.bonding_evm.split.creator && withToggle.recipients.creator === 0,
-      `and the creator's whole leg is accounted for on EVM — ${withToggle.recipients.cashback} to the trader + ${withToggle.recipients.referral} to the partner == ${FEE_TIERS.bonding_evm.split.creator} bps, creator 0`
-    );
-    check(
-      withToggle.recipients.creator +
-        withToggle.recipients.referral +
-        withToggle.recipients.house +
-        withToggle.recipients.lp +
-        withToggle.recipients.cashback ===
-        withToggle.totalBps,
-      `and the rows still sum to the total (${withToggle.totalBps} bps) — nothing on top`
-    );
-    // ── The write path ACCEPTS the flag now (spec §1.1) ──
-    // This used to pin a refusal: `if (body.cashback) { issues.push(…) }` in
-    // the metadata route, found by brace balance. The refusal is retired by
-    // docs/TOKEN_CONTRACTS_SPEC.md §1.1 — Cashback is the DEFAULT kind, the
-    // creator leg redirected to the trader who paid it (live on both chains
-    // since 2026-10-11) — so the route records the flag like any other kind and
-    // refuses only a body that names MORE than one (the creator leg goes to
-    // exactly one place, D1). Both halves are pinned: the old refusal is gone,
-    // the one-of rule is present.
-    const metaRoute = stripComments(
-      readFileSync(join(ROOT, "src/app/api/launchpad/metadata/route.ts"), "utf8")
-    );
-    check(
-      !/if \(body\.cashback\) \{/.test(metaRoute),
-      "the metadata route no longer carries a `cashback` refusal branch"
-    );
-    check(
-      /MULTIPLE_DESTINATIONS/.test(metaRoute) &&
-        /\[!!body\.cashback, goldOn, bigRedOn\]\.filter\(Boolean\)\.length/.test(metaRoute),
-      "and refuses MORE than one destination — Cashback, Gold and Big Red are one-of"
-    );
-    // ── Neither write route defaults Cashback ON (resolver pass, 2026-10-11) ──
-    // Both routes carried `cashbackOn = destinations === 0 ? true : …`, which
-    // recorded every destination-less body as a Cashback launch. With Cashback
-    // a real fork (the creator leg paid back to the trader) that default wrote
-    // a rebate promise onto a row whose creator keeps the leg; the resolver
-    // now reads all-false as PLAIN, so the column must carry the pick as made
-    // (spec §1.1). The create form always names one, so this bites only the
-    // bodies that never picked — which are exactly the ones not to upgrade.
-    check(
-      !/destinations === 0 \? true/.test(metaRoute),
-      "the metadata route no longer defaults cashback ON when no destination is named (none persists none)"
-    );
-    const evmRecordRoute = stripComments(
-      readFileSync(join(ROOT, "src/app/api/launchpad/evm/record/route.ts"), "utf8")
+      !/body\.cashback/.test(metaRoute) && !/\[!!body\.cashback, goldOn, bigRedOn\]/.test(metaRoute),
+      "the metadata route no longer reads a `cashback` flag off the body, and the one-of destination count is gone with it"
     );
     check(
-      !/destinations === 0 \? true/.test(evmRecordRoute),
-      "and neither does the EVM record route — a plain createLaunch is recorded plain"
-    );
-    // The popover copy is where a trader reads what a trade costs them.
-    // ⚠️ POSITIVE PINS, AS BEFORE — a blocklist of phrases loses to the next
-    // phrasing. The copy must say where the creator leg GOES (to traders —
-    // paid back to the trader who paid it) and name the total it comes out of
-    // (1.3%); it must not say the feature
-    // is inactive (it is the default), must not say anything is streamed to
-    // holders (that is Gold), and must never say "on top" (spec §0.1).
-    // The sentence lives ONCE, in the badge module (src/lib/launchpad/badges.ts
-    // BADGE_INFO), and TerminalTokenRow's FEATURE_INFO maps to it — so the pin
-    // reads the template where it is written and checks the row points at it.
-    // The percentage must be the fees.ts LABEL, not a typed figure
-    // (verify-usd-surfaces §8a).
-    const badgesSrc = stripComments(
-      readFileSync(join(ROOT, "src/lib/launchpad/badges.ts"), "utf8")
-    );
-    const info = /cashback:\s*`([^`]*)`/.exec(badgesSrc)?.[1] ?? "";
-    check(info.length > 0, "the Cashback popover copy was found (BADGE_INFO.cashback)");
-    check(
-      /route to traders/i.test(info) && /paid back to the trader/i.test(info) && /\$\{TRADE_FEE_LABEL\}/.test(info),
-      "and it says creator fees route to TRADERS — paid back to the trader who paid them — out of the (fees.ts-labelled) total",
-      info.slice(0, 120)
+      /teamBps/.test(metaRoute) && /devBps/.test(metaRoute) && /holdersBps/.test(metaRoute) && sumsTheSplit(metaRoute),
+      "and validates the split's sum against the leg (splitSumIsValid, or team + dev + holders) before it persists the three columns"
     );
     check(
-      !/Not active|not available|streamed/i.test(info),
-      "and no longer calls the default destination inactive or a stream to holders",
-      info.slice(0, 120)
+      !/cashback/.test(evmRecordRoute) && /teamBps/.test(evmRecordRoute) && sumsTheSplit(evmRecordRoute),
+      "and the EVM record route does the same — no `cashback`, the sum validated"
     );
-    check(!/on top/i.test(info), "and never says \"on top\" about the creator's cut");
-    const rowSrc = stripComments(
-      readFileSync(join(ROOT, "src/components/launchpad/TerminalTokenRow.tsx"), "utf8")
+
+    // ── The badge vocabulary is `split | bigRed`, and the Split copy is built from the row ──
+    const badgesSrc = stripComments(readFileSync(join(ROOT, "src/lib/launchpad/badges.ts"), "utf8"));
+    check(
+      /export type TokenContractBadge = "split" \| "bigRed";/.test(badgesSrc),
+      "TokenContractBadge is `split | bigRed` (T4) — one glyph for every split launch, Big Red when armed, nothing else is a kind"
+    );
+    const splitRow = resolveTokenBadges({ teamBps: 10, devBps: 20, holdersBps: 20, chain: "solana" });
+    check(
+      splitRow.contract === "split" && JSON.stringify(splitRow.split) === JSON.stringify(SPLITS.solana),
+      "a row carrying its three columns resolves to `split` and reports the split back"
+    );
+    const info = splitBadgeInfo("solana", SPLITS.solana);
+    check(
+      info.includes(splitSummaryLabelFor("solana", SPLITS.solana)) && info.includes(goldHourTradeFeeLabelFor("solana", SPLITS.solana)) && /locked at creation/i.test(info) && !/on top/i.test(info),
+      "and the Split popover is BUILT FROM THE ROW — the three share labels and the hour's price — locked at creation, never \"on top\""
     );
     check(
-      /Cashback:\s*BADGE_INFO\.cashback/.test(rowSrc),
-      "and TerminalTokenRow's FEATURE_INFO.Cashback is that sentence, not a private copy"
+      !/\b\d+(\.\d+)?%/.test(stripComments(badgesSrc).replace(/20\/80 to 80\/20/g, "")),
+      "and badges.ts types no percentage of its own — every figure in the Split copy is a fees.ts label"
     );
-    // The create form: the card is SELECTABLE and the DEFAULT. This used to pin
-    // `disabled` + `on={false}` on the card (the feature was refused at the
-    // control, not only at submit). Inverted deliberately: the card is the
-    // destination radio's default option, so it must be live and must be the
-    // state the radio starts in.
-    const form = stripComments(
-      readFileSync(join(ROOT, "src/components/launchpad/LaunchCreateInline.tsx"), "utf8")
-    );
-    // ⚠️ BOUNDED TO THE CARD, NOT 600 CHARACTERS FORWARD (the lesson stands):
-    // slice from this card's title to where the NEXT card begins, so the span
-    // is exactly one element and cannot borrow an attribute from a neighbour.
-    const cashStart = form.indexOf('title="Cash back"');
-    const nextCard = form.indexOf("<FeatureToggleCard", cashStart);
-    const cashCard =
-      cashStart < 0 ? "" : form.slice(cashStart, nextCard > cashStart ? nextCard : cashStart + 1200);
-    check(cashCard.length > 0, "the Cash back destination card was found");
-    // ⚠️ THE ATTRIBUTE, NOT THE WORD (the lesson stands): the attribute sits
-    // alone on its line; prose never does.
-    check(
-      !/^\s*disabled\s*$/m.test(cashCard),
-      "the Cash back card is SELECTABLE — no `disabled` attribute"
-    );
-    check(
-      !/on=\{false\}/.test(cashCard) && /on=\{cashback\}/.test(cashCard),
-      "and its state is the live destination (`on={cashback}`), not pinned off"
-    );
-    check(
-      /onToggle=\{\(\) => setDestination\("cashback"\)\}/.test(cashCard),
-      "and picking it sets the ONE destination (D1 radio), not a standalone boolean"
-    );
-    // The card's subtitle, read from the card (positive, scoped — as before).
-    const subtitle = /subtitle="([^"]*)"/.exec(cashCard)?.[1] ?? "";
-    check(subtitle.length > 0, "the Cash back card's subtitle was found");
-    check(
-      /route to traders/i.test(subtitle),
-      "and it says creator fees route to traders",
-      subtitle
-    );
-    check(
-      !/not available|no program pays|disabled/i.test(cashCard),
-      "and the card no longer calls the feature unavailable"
-    );
-    check(!/on top/i.test(cashCard), "and the card never says \"on top\"");
-    // ⚠️ THE CREATE PATH, PINNED (2026-10-11). The card promises traders the
-    // creator leg; the promise is kept only if a Cash back pick reaches
-    // createCashbackLaunch. A ternary collapsed back to `gold ? Gold :
-    // createLaunch` mints a PLAIN market that pays its creator while the badge
-    // says otherwise — and every contract test stays green, because the
-    // contracts are right. So the form's dispatch, the hook it calls and the
-    // signature the curve declares are pinned together.
-    const formSrc = stripComments(
-      readFileSync(join(ROOT, "src/components/launchpad/LaunchCreateInline.tsx"), "utf8")
-    );
-    check(
-      /const res = gold\s*\?\s*await evmLaunch\.createGoldLaunch\([\s\S]*?\)\s*:\s*cashback\s*\?\s*await evmLaunch\.createCashbackLaunch\(name\.trim\(\), ticker\.toUpperCase\(\), delaySeconds\)\s*:\s*await evmLaunch\.createLaunch\(/.test(
-        formSrc
-      ),
-      "submitRobinhood sends a Cash back pick to createCashbackLaunch — never through createLaunch"
-    );
-    const hookSrc = stripComments(readFileSync(join(ROOT, "src/lib/evm/useEvmLaunch.ts"), "utf8"));
-    check(
-      /name: "createCashbackLaunch",\s*stateMutability: "nonpayable",\s*inputs: \[\s*\{ name: "name_", type: "string" \},\s*\{ name: "symbol_", type: "string" \},\s*\{ name: "delaySeconds", type: "uint32" \},\s*\]/.test(
-        hookSrc
-      ) &&
-        /functionName: "createCashbackLaunch",\s*args: \[name, symbol, delaySeconds\]/.test(hookSrc) &&
-        /return \{ createLaunch, createCashbackLaunch, createGoldLaunch, setLaunchReferral \};/.test(hookSrc),
-      "and useEvmLaunch encodes createCashbackLaunch(string,string,uint32) — the selector the curve declares — and exports it"
-    );
-    const curveForPath = stripComments(readFileSync(join(ROOT, "contracts/evm/SigmaBondingCurve.sol"), "utf8"));
-    check(
-      /function createCashbackLaunch\(string calldata name_, string calldata symbol_, uint32 delaySeconds\)/.test(curveForPath),
-      "and the curve declares exactly that signature"
-    );
-    // DEFAULT ON: the destination radio starts at Cashback.
-    check(
-      /useState<FeeDestination>\(\s*"cashback"\s*\)/.test(form),
-      "and the destination radio's initial state is \"cashback\" — default on"
-    );
-    // The form still owns a Marketing card; "minted on top of the curve supply"
-    // is about SUPPLY and is allowed (spec §6.2). Fee lines are not: any "on
-    // top" on a line that also talks about a fee or a percentage is a claim
-    // about the creator's cut, and that claim is false.
-    const feeOnTop = form
-      .split("\n")
-      .filter((ln) => /on top/i.test(ln) && /fee|%|creator/i.test(ln) && !/supply/i.test(ln));
-    check(
-      feeOnTop.length === 0,
-      "and no fee line in the create form says \"on top\"",
-      feeOnTop.map((l) => l.trim().slice(0, 100)).join(" | ")
-    );
-    // The master vocabulary block is the one most likely to be copied from.
-    // ⚠️ RAW, NOT STRIPPED. The vocabulary block IS a comment, so checking it
-    // against stripComments'd source tests text that has already been deleted —
-    // the check passed no matter what the block said. This is the same mistake
-    // the "one-wei shortfall stated" check made earlier this session: a claim
-    // about prose cannot be verified against source with the prose removed.
+
+    // ── The source-of-truth paragraph states the new shape ──
+    // RAW, not stripped: the paragraph IS a comment. Delimited by the box's
+    // next blank rule, never by a character count (the lesson stands).
     const feesRawSrc = readFileSync(join(ROOT, "src/lib/launchpad/fees.ts"), "utf8");
-    // ⚠️ THE PARAGRAPH, AND THE POSITIVE CLAIM.
-    // Two wrong versions before this one. The first sliced
-    // `0 .. indexOf("THE CLIFF")` — copied from the curve-parity gate, where
-    // that span IS the block in question; here "THE CLIFF" is at line 25 and
-    // the cashback paragraph at line 75, so it ended fifty lines short and
-    // passed whatever the paragraph said. The second banned "0.45%" file-wide
-    // and failed on CORRECT source: 0.45% is a legitimate example in the
-    // formatter docs at :384, and the corrected paragraph QUOTES the old wrong
-    // text in order to repudiate it. A blocklist over prose that discusses its
-    // own history cannot work — assert what the block must SAY.
-    // ⚠️ THE SECTION, DELIMITED — NOT 1000 CHARACTERS OF IT. The third version
-    // of this scope was `slice(cashIdx, cashIdx + 1000)`. Measured: the section
-    // runs 780 characters from the `Cashback` line to the next blank box rule, so
-    // the slice OVER-read by 220 into the on-chain-enforcement section. Over-
-    // reading is the safe direction for the negation below — it can only catch
-    // more — but the number is a standing bet on the prose's length, and this file
-    // is the one that declares itself the source of truth, so the paragraph is the
-    // most likely in the repo to grow. At 1000 characters the negation silently
-    // stops covering the tail, which is where a reintroduced claim would sit.
-    //
-    // A box section ends at its next blank rule. That is the real delimiter, so
-    // use it, and when there is no rule after the heading, fail rather than
-    // guess: unterminated is its own outcome, not a short paragraph.
-    const cashIdx = feesRawSrc.indexOf("Cashback");
-    const cashLineStart = cashIdx < 0 ? -1 : feesRawSrc.lastIndexOf("\n", cashIdx) + 1;
-    const cashRule =
-      cashIdx < 0
+    const splitIdx = feesRawSrc.indexOf("FEE SPLIT —");
+    const splitLineStart = splitIdx < 0 ? -1 : feesRawSrc.lastIndexOf("\n", splitIdx) + 1;
+    const splitRule =
+      splitIdx < 0
         ? -1
         : (() => {
             const re = /\n\s*\/\/\s*║\s+║/g;
-            re.lastIndex = cashIdx;
+            re.lastIndex = splitIdx;
             return re.exec(feesRawSrc)?.index ?? -1;
           })();
-    const cashPara = cashIdx < 0 || cashRule < 0 ? "" : feesRawSrc.slice(cashLineStart, cashRule);
-    check(cashPara.length > 0, "fees.ts's cashback paragraph was found");
+    const splitPara = splitIdx < 0 || splitRule < 0 ? "" : feesRawSrc.slice(splitLineStart, splitRule);
+    check(splitPara.length > 0 && splitRule > 0, "fees.ts's FEE SPLIT paragraph was found and is delimited by a following box rule");
     check(
-      cashIdx < 0 || cashRule > 0,
-      "and its section is delimited by a following rule — not truncated at a character count",
-      "the `Cashback` heading has no blank box rule after it; the section could not be bounded, " +
-        "so the claims below would have been judged on a guess"
-    );
-    // ⚠️ INVERTED WITH THE PREMISE (2026-10-11). This required "NOT IMPLEMENTED"
-    // and banned the redirect being described as live. The redirect IS live on
-    // EVM, and the paragraph must say exactly what moves: the creator's leg, to
-    // the trader — and what does not: Sigma's leg and the LP leg. It must never
-    // describe the rebate as coming out of Sigma's leg (the design that was
-    // considered and rejected the same day).
-    check(
-      !/NOT IMPLEMENTED/.test(cashPara),
-      "and no longer says cashback is not implemented"
+      /divided across THREE destinations/.test(splitPara) && /TEAM wallet/.test(splitPara) && /DEV/.test(splitPara) && /HOLDERS/.test(splitPara) &&
+        /applied as a RATIO/.test(splitPara) && /Sigma's leg and the LP leg are\s*║?\s*(?:\/\/\s*║\s*)?untouched/.test(splitPara) && /Locked at creation/.test(splitPara),
+      "and it states the shape outright: the creator leg divided across THREE destinations — team wallet, dev, holders — applied as a RATIO, locked at creation, Sigma's leg and the LP leg untouched",
+      splitPara.slice(0, 200)
     );
     check(
-      /redirected to the trader/i.test(cashPara) && /Sigma'?s leg and the LP leg are untouched/i.test(cashPara),
-      "and states the shape outright: the creator's leg is redirected to the trader; Sigma's leg and the LP leg are untouched",
-      cashPara.slice(0, 160)
-    );
-    check(
-      !/(?:slice of|out of|from|funded by) Sigma'?s (?:leg|share|40|60)/i.test(cashPara) && /creator'?s leg/i.test(cashPara),
-      "and never describes the rebate as carved from Sigma's leg — it is the creator's leg",
-      (cashPara.match(/.{0,60}Sigma'?s (?:leg|share).{0,30}/i) ?? [""])[0].trim()
-    );
-    // ⚠️ THE WHOLE FILE, NOT A 1000-CHARACTER WINDOW. The window closed around
-    // line 100, and the two sentences the next author of a fee surface reads —
-    // computeTradeFeesForTier's own docblock and its option's docstring — still
-    // said "creator → cashback when on" and "redirects the creator's share to
-    // traders", present tense, three lines above code that does neither.
-    // The whole file, as before — but the claim to forbid changed sides: no
-    // docblock may say the toggle "moves nothing" or that "no program pays"
-    // cashback any more, and none may say the rebate comes out of Sigma's leg.
-    const staleClaims =
-      feesRawSrc.match(
-        /cashback toggle moves nothing|no program pays cashback|nothing implements cashback|(?:slice of|out of|funded from) Sigma'?s (?:leg|share)/gi
-      ) ?? [];
-    check(
-      staleClaims.length === 0,
-      "and no docblock anywhere in fees.ts still says the redirect is inert, unpaid, or Sigma-funded",
-      staleClaims.join(" | ")
+      !/redirected to the trader/i.test(feesRawSrc) && !/paid back to the trader/i.test(feesRawSrc),
+      "and no docblock anywhere in fees.ts still describes the creator leg as redirected or paid back to the trader — that kind is gone"
     );
   }
 

@@ -27,7 +27,14 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
+import {
+  CLAIM_WINDOW_DEFAULT_SECS,
+  CLAIM_WINDOW_MAX_SECS,
+  CLAIM_WINDOW_MIN_SECS,
+  MAX_ALLOCATION_BPS,
+  MIN_ALLOCATION_BPS,
+  thresholdWalletsForBps,
+} from "@/lib/marketing/constants";
 import { SIGMA_CHAINS, caip2For, type SigmaChain } from "@/lib/wallets/chains";
 
 /* ── Ticker normalisation ────────────────────────────────────────────── */
@@ -49,6 +56,8 @@ export function normalizeTicker(raw: string | null | undefined): string | null {
 export type RegisterCampaignReason =
   | "TICKER_TAKEN"
   | "INVALID_BPS"
+  /** The creator's window is outside 24 h..21 d (pivot P4). */
+  | "INVALID_WINDOW"
   /** Not in the spec's list: an empty or malformed ticker cannot become a
    *  campaign key, and reporting it as TICKER_TAKEN would be a lie. */
   | "INVALID_TICKER"
@@ -73,7 +82,11 @@ export interface RegisterCampaignInput {
   chain: SigmaChain | string;
   /** Solana mint or EVM token address; null when not yet known. */
   mint?: string | null;
+  /** Whole percents as bps: 100..2000 step 100 (pivot P2). */
   allocationBps: number;
+  /** The creator's airdrop window, 86_400..=1_814_400 seconds (P4); the
+   *  program's default (7 d) when omitted — an older client's body. */
+  windowSeconds?: number | null;
   createdById?: string | null;
 }
 
@@ -103,8 +116,12 @@ export async function registerMarketingCampaign(
   input: RegisterCampaignInput
 ): Promise<RegisterCampaignResult> {
   const bps = input.allocationBps;
-  if (!Number.isInteger(bps) || bps < 1 || bps > MAX_ALLOCATION_BPS) {
+  if (!Number.isInteger(bps) || bps < MIN_ALLOCATION_BPS || bps > MAX_ALLOCATION_BPS || bps % 100 !== 0) {
     return { registered: false, reason: "INVALID_BPS" };
+  }
+  const windowSeconds = input.windowSeconds ?? CLAIM_WINDOW_DEFAULT_SECS;
+  if (!Number.isInteger(windowSeconds) || windowSeconds < CLAIM_WINDOW_MIN_SECS || windowSeconds > CLAIM_WINDOW_MAX_SECS) {
+    return { registered: false, reason: "INVALID_WINDOW" };
   }
   const ticker = normalizeTicker(input.ticker);
   if (!ticker) return { registered: false, reason: "INVALID_TICKER" };
@@ -128,6 +145,12 @@ export async function registerMarketingCampaign(
         chain,
         mint: input.mint?.trim() || null,
         allocationBps: bps,
+        // The two creator-chosen figures of the pivot, mirrored per row so the
+        // board can quote them before the allocation is read: the window as
+        // chosen (P4) and the threshold DERIVED from the bps — five wallets
+        // per percent (P3), the program's own formula, never a founder input.
+        claimWindowSecs: windowSeconds,
+        thresholdWallets: thresholdWalletsForBps(bps),
         createdById: input.createdById ?? null,
       },
     });

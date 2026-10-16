@@ -1,10 +1,10 @@
 {
-  "validatedAt": "2026-10-11T09:04:44Z",
+  "validatedAt": "2026-10-16T08:31:00Z",
   "fullSuite": true,
   "firingSuites": true,
   "graduationSuites": true,
-  "passingSpecs": 276,
-  "pendingSpecs": 19,
+  "passingSpecs": 265,
+  "pendingSpecs": 20,
   "programs": {
     "sigma_launchpad": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma",
     "sigma_dex": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma",

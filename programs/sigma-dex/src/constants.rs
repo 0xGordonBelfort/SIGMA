@@ -341,22 +341,52 @@ pub const BAGWORK_CONFIG_SEED: &[u8] = b"bagwork";
 pub const BAGWORK_MAX_TAX_BPS: u16 = 300;
 
 // ──────────────────────────────────────────────────────────────────────────
-// Cashback — docs/TOKEN_CONTRACTS_SPEC.md §1.1. APPENDED.
+// The per-launch FEE SPLIT — docs/fee-split-pivot-2026-10-11.md §6.2 / §6.4.
+// APPENDED. (The launch kind whose mirror sat here was scrapped by that pivot
+// before it ever reached the DEX wire: the deployed IDL ends at error 6025.)
 // ──────────────────────────────────────────────────────────────────────────
+//
+// A launch created through `create_launch_split` records, once and
+// immutably, how its creator leg is divided three ways — TEAM / DEV /
+// HOLDERS — as whole bps of the Solana leg's 50. The DEX reads that record
+// exactly the way it reads `LaunchReferral` above (by offset, no crate
+// dependency, the LAUNCHPAD is the only program that can have written it) and
+// carves the pool's creator leg by the same ratio; a pool whose launch has no
+// such record is a LEGACY pool and trades exactly as before.
 
-/// Mirror of the launchpad's `CASHBACK_SEED` — ["cashback", mint], its own
-/// PDA whose EXISTENCE is the kind: the creator either kept their leg or
-/// redirected it to traders, decided once at creation. Keep in lockstep with
-/// sigma-launchpad/src/constants.rs (`CASHBACK_SEED = b"cashback"`), exactly
-/// like `LAUNCHPAD_REFERRAL_SEED` above.
-pub const LAUNCHPAD_CASHBACK_SEED: &[u8] = b"cashback";
+/// Mirror of the launchpad's `SPLIT_SEED` — ["split", mint], its own PDA.
+/// Keep in lockstep with sigma-launchpad/src/constants.rs
+/// (`SPLIT_SEED = b"split"`), exactly like `LAUNCHPAD_REFERRAL_SEED` above.
+pub const LAUNCHPAD_SPLIT_SEED: &[u8] = b"split";
 
-/// sha256("account:CashbackConfig")[..8] — Anchor's discriminator for that
-/// struct. Pinned by `cashback_config_discriminator_is_anchors` in the unit
+/// sha256("account:LaunchSplit")[..8] — Anchor's discriminator for that
+/// struct. Pinned by `launch_split_discriminator_is_anchors` in the unit
 /// tests, the same way the LaunchReferral and Gold ones are.
-pub const CASHBACK_CONFIG_DISCRIMINATOR: [u8; 8] = [114, 202, 118, 114, 155, 61, 164, 154];
-/// 8 (discriminator) + 32 (`mint`) + 1 (`bump`) — sigma-launchpad/src/state.rs
-/// `CashbackConfig`, read by offset for the same reason `LaunchReferral` is.
-pub const CASHBACK_CONFIG_LEN: usize = 41;
-pub const CASHBACK_CONFIG_MINT_OFFSET: usize = 8;
-pub const CASHBACK_CONFIG_BUMP_OFFSET: usize = 8 + 32;
+pub const LAUNCH_SPLIT_DISCRIMINATOR: [u8; 8] = [22, 202, 94, 61, 172, 64, 92, 193];
+/// 8 (discriminator) + 32 (`mint`) + 32 (`team_wallet`) + 2 (`team_bps`) +
+/// 2 (`dev_bps`) + 2 (`holders_bps`) + 1 (`bump`) — the launchpad's
+/// `LaunchSplit`, every field fixed-width, read by offset for the same reason
+/// `LaunchReferral` is.
+pub const LAUNCH_SPLIT_LEN: usize = 79;
+pub const LAUNCH_SPLIT_MINT_OFFSET: usize = 8;
+pub const LAUNCH_SPLIT_TEAM_WALLET_OFFSET: usize = 8 + 32;
+pub const LAUNCH_SPLIT_TEAM_BPS_OFFSET: usize = 8 + 32 + 32;
+pub const LAUNCH_SPLIT_DEV_BPS_OFFSET: usize = LAUNCH_SPLIT_TEAM_BPS_OFFSET + 2;
+pub const LAUNCH_SPLIT_HOLDERS_BPS_OFFSET: usize = LAUNCH_SPLIT_DEV_BPS_OFFSET + 2;
+pub const LAUNCH_SPLIT_BUMP_OFFSET: usize = LAUNCH_SPLIT_HOLDERS_BPS_OFFSET + 2;
+
+/// The denominator of a split — the launchpad's `LEG_BPS = CREATOR_FEE_BPS =
+/// 50`, which `create_launch_split` requires `team + dev + holders` to sum to.
+///
+/// ⚠️ A RATIO OF THE LEG, NEVER AN ABSOLUTE RATE. On this AMM the creator leg
+/// is 50 bps only on the STANDARD tier; the LARGE tier's is 5
+/// (`LARGE_CREATOR_FEE_BPS + LARGE_REFERRAL_FEE_BPS`). So `team_bps` etc. are
+/// always applied as `cut = gross_leg × bps / SPLIT_LEG_BPS`, where the gross
+/// leg is whatever this tier's `creator + referral` bps of the SOL leg come to
+/// — charging them as bps of the trade would take 50 bps out of a 30-bps
+/// total above $15M.
+pub const SPLIT_LEG_BPS: u16 = 50;
+const _: () = assert!(
+    STD_CREATOR_FEE_BPS + STD_REFERRAL_FEE_BPS == SPLIT_LEG_BPS,
+    "the standard tier's gross creator leg IS the split denominator"
+);

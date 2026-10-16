@@ -64,8 +64,10 @@ import {
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
   badgeChainFrom,
+  badgeInfoFor,
   chainPillFor,
   resolveTokenBadges,
+  splitFromFeatures,
   type BadgeGlyph,
 } from "@/lib/launchpad/badges";
 import { ChainPill } from "./ChainPill";
@@ -431,16 +433,19 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // routinely returns the Robinhood tiers, which this enumeration did not
   // mention at all. A reader checking the popover against these numbers would
   // find them disagreeing on every Robinhood row and conclude the UI was wrong.
-  // (It also still described the Cashback redirect as live; nothing implements
-  // cashback on either chain — see the CASHBACK note in fees.ts.)
+  // (It also once described a trader-rebate redirect; that kind is gone — the
+  // creator leg is DIVIDED by the row's locked split instead, see the FEE
+  // SPLIT block in fees.ts. The bullets below state the GROSS creator leg each
+  // tier pays; the split divides that leg by ratio.)
   //   • Bonding curve ("new"/"mid"), SOLANA → 1.30%  (0.50 creator ·
   //     0.20 LP · 0.60 house; the 0.10 referral is a SLICE OF the creator's
   //     0.50, so the three legs are what sum to 1.30).
   //   • Bonding curve, ROBINHOOD → 1.30%  (0.70 creator · 0.20 LP ·
-  //     0.40 house; the 0.10 referral is a slice of the creator's 0.70).
+  //     0.40 house; no fixed referral slice on EVM — the team share is the
+  //     launch's split).
   //   • Graduated, ROBINHOOD → DEX 1.30%  (0.70 creator · 0.20 LP ·
-  //     0.40 house; the 0.10 referral is a slice of the creator's 0.70) —
-  //     same split as its curve, no MC tiering.
+  //     0.40 house; no fixed referral slice on EVM either) — same split as
+  //     its curve, no MC tiering.
   //   • Graduated, $69K–$15M MC → DEX 1.30%  (0.50 creator · 0.20 LP ·
   //     0.60 house; the 0.10 referral is a slice of the creator's 0.50).
   //   • Graduated, $15M+ MC → DEX 0.30%  (0.05 creator · 0.05 house ·
@@ -488,9 +493,14 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // bullet, binds it to its tier, and rejects ANY fee figure in the block that
   // is not one of that bullet's own tier's legs — so a wrong figure fails even
   // when the right figure survives next door.
+  // The row's locked split divides the tier's creator leg (fee-split pivot,
+  // 2026-10-11): team / dev / holders by ratio, read off the SAME features the
+  // badge resolver reads (`splitFromFeatures`), so the popover's rows and the
+  // Split glyph's shares cannot disagree. A legacy row (no split) takes the
+  // legacy path — the whole leg to the creator, the fixed slice beside it.
   const tradeFee: TradeFeeBreakdown = getTokenTradeFees(
     { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd, chain: toFeeChain(launch.chain) },
-    { hasReferrer: true, cashbackEnabled: features.cashback }
+    { hasReferrer: true, split: splitFromFeatures(features) }
   );
   // Mock entries only: true when the row comes from the deterministic dev
   // dataset (mock source mode + present in the generated pool). Live-sourced
@@ -683,15 +693,16 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // Round 16 (user): the corner shows ONE launch-contract icon — which
   // smart contract the token launched on — instead of the old every-flag
   // row. The ONE is now the resolver's `contract` (docs/TOKEN_CONTRACTS_SPEC.md
-  // §6.1): Big Red, else Gold (a legacy goldenHour row reads as Gold), else
-  // Cashback ONLY when the row's kind is Cashback, else none — a plain launch
-  // (all-false) wears NO contract glyph, because its creator keeps the leg and
-  // a glyph would promise a rebate the chain never pays. So a row wears at
-  // most one contract glyph; nothing is derived from a precedence ladder here. The
-  // Marketing megaphone and the Agent bot are ORTHOGONAL to the destination
-  // (a Cashback or Big Red token on Solana can carry an allocation; Gold
-  // cannot, D2a, and Robinhood has no Marketing, §1.4), so they render beside
-  // it rather than hiding behind it as the old ladder made the agent do. The pair
+  // §6.1, T4): Big Red when armed, else the Split glyph when the row carries
+  // its locked split (a legacy Gold row reads as the whole leg to holders),
+  // else none — a legacy plain launch wears NO contract glyph, because its
+  // creator keeps the leg and a glyph would promise a division the chain never
+  // pays. So a row wears at most one contract glyph; nothing is derived from a
+  // precedence ladder here. The Marketing megaphone and the Agent bot are
+  // ORTHOGONAL to the contract (a Marketing allocation rides the same composite
+  // hook as the split's holders share; Robinhood has no Marketing, §1.4), so
+  // they render beside it rather than hiding behind it as the old ladder made
+  // the agent do. The pair
   // marker (STOCK chip for an equity quote, USDC for a stable) stays a PAIR
   // marker, not a launch type.
   const badges = resolveTokenBadges({
@@ -1317,11 +1328,14 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                 dense && "flex-row-reverse"
               )}
             >
-              {contractGlyph ? (
+              {contractGlyph && badges.contract ? (
                 <FeatureIcon
                   tone={contractGlyph.tone}
                   label={contractGlyph.label}
                   icon={<contractGlyph.icon size={18} />}
+                  // Row-aware: the Split popover prints THIS row's three
+                  // shares (badgeInfoFor), never the generic sentence.
+                  desc={badgeInfoFor(badges.contract, badges.chain, badges.split)}
                 />
               ) : null}
               {sideGlyphs.map((g) => (
@@ -2101,10 +2115,17 @@ function FeeBreakdown({
 }) {
   const r = fee.recipients;
   const stageLabel = fee.tier.label;
+  // The creator leg's rows read the SPLIT's names — team / dev / holders —
+  // whether or not this row has one (fee-split pivot, 2026-10-11): on a split
+  // launch they are the three locked shares divided from this tier's leg by
+  // ratio; on a legacy row `dev` is the creator's leg and `team` the fixed
+  // slice, so the same rows describe both. "Dev" is the creator's own share
+  // (or the Big Red pot when armed); "Holders" reflects through Gold and is
+  // the share the hour waives (the note says so when it is).
   const rows = (
     [
       { key: "house", label: "Sigma", bps: r.house, tone: "text-green-300" },
-      { key: "creator", label: "Creator", bps: r.creator, tone: "text-sky-300" },
+      { key: "dev", label: "Dev", bps: r.dev, tone: "text-sky-300" },
       {
         key: "lp",
         label: "Liquidity",
@@ -2112,41 +2133,31 @@ function FeeBreakdown({
         tone: "text-emerald-300",
       },
       {
-        key: "cashback",
-        label: "Cashback",
-        note: "→ you",
-        bps: r.cashback,
+        key: "holders",
+        label: "Holders",
+        note: r.waived > 0 ? "→ waived this hour" : undefined,
+        bps: r.holders,
         tone: "text-amber-300",
       },
       {
-        key: "referral",
-        // ⚠️ THE LABEL READS THE FLAG, AND THE FLAG NOW COVERS THE DEX TOO —
-        // SO A GRADUATED ROW SAYS "TEAM WALLET".
-        //
-        // This comment used to justify the opposite outcome: "On a DEX tier it
-        // is still the per-trade referrer (D8): someone else's attribution, a
-        // leg beside the creator's, folding to house when unattributed.
-        // Calling that one 'Team wallet' would be wrong." The first half
-        // described the old client fold, not the chain — sigma-dex and
-        // SigmaPool both carve the slice out of the CREATOR's leg and return
-        // it to the creator when nobody is named — so the premise is gone and
-        // with it the reason to call a DEX row anything else. The ATTRIBUTION
-        // is still per-trade (D8); whose money it is was never in question.
-        //
-        // "Team wallet" is the founder's user-visible name for it (2026-10-03)
-        // and it is what the create form calls the field a creator fills in,
-        // so a creator now reads one word for one slice of their own leg on
-        // every venue — curve and AMM, Solana and Robinhood.
+        key: "team",
+        // THE LABEL READS THE FLAG: on every tier WITH a creator leg (both
+        // bonding tiers, both AMMs — `referralInsideCreator`) the share is the
+        // creator's TEAM WALLET: the partner the creator named at creation, at
+        // the rate the split locked (a legacy row: the fixed slice). "Team
+        // wallet" is the founder's user-visible name for it (2026-10-03) and
+        // what the create form calls the field, so a creator reads one word
+        // for one share of their own leg on every venue — curve and AMM,
+        // Solana and Robinhood.
         //
         // THE ELSE BRANCH IS STILL REACHABLE AND STILL CORRECT: `nonplatform_*`
         // has no creator leg (`creator: 0`), so its slice really is a third
         // party's per-trade attribution on a pair Sigma did not launch, and it
         // really does fold to house unattributed. "Team wallet" there would
         // name a creator who does not exist. Hence the flag rather than a
-        // hardcoded string. `key` stays "referral" — it is a React key and a
-        // recipient id, not copy.
+        // hardcoded string.
         label: fee.tier.referralInsideCreator ? "Team wallet" : "Referral",
-        bps: r.referral,
+        bps: r.team,
         tone: "text-fuchsia-300",
       },
     ] as { key: string; label: string; note?: string; bps: number; tone: string }[]
@@ -2202,13 +2213,12 @@ function FeeBreakdown({
  *  and that the total never changes — never "on top" (spec §0.1). The
  *  sentences are BADGE_INFO's, one source for every surface, with every
  *  percentage derived from fees.ts (verify-usd-surfaces §8a: no typed rate on
- *  a fee surface). Cashback used to read "Not active … nothing is streamed":
- *  true while the card was refused, wrong since it became the selectable
- *  default — and since 2026-10-11 Cashback is a real fork: the creator leg is
- *  redirected to the trader who paid it (spec §1.1), and the copy says so. */
+ *  a fee surface). "Split" here is the GENERIC sentence; a row that has its
+ *  split in hand passes `badgeInfoFor(...)` as the icon's `desc` so the
+ *  popover prints that row's three shares (fee-split pivot, 2026-10-11).
+ *  The rebate kind and Gold left this table with their kinds. */
 export const FEATURE_INFO: Record<string, string> = {
-  Cashback: BADGE_INFO.cashback,
-  Gold: BADGE_INFO.gold,
+  Split: BADGE_INFO.split,
   "Big Red": BADGE_INFO.bigRed,
   "Marketing Allocation": BADGE_INFO.marketing,
   "Tokenized Agent": BADGE_INFO.agent,
@@ -2221,10 +2231,14 @@ export function FeatureIcon({
   icon,
   label,
   tone,
+  desc: descOverride,
 }: {
   icon: React.ReactNode;
   label: string;
   tone: "green" | "rose" | "yellow" | "gold" | "blue" | "neutral";
+  /** Row-aware popover copy (the Split glyph's three shares). Falls back to
+   *  FEATURE_INFO[label] — the generic sentence — when absent. */
+  desc?: string;
 }) {
   const map = {
     green: { fg: "text-green-300", glow: "rgba(74,222,128,0.55)" },
@@ -2236,7 +2250,7 @@ export function FeatureIcon({
     blue: { fg: "text-sky-300", glow: "rgba(56,189,248,0.55)" },
     neutral: { fg: "text-ink-100", glow: "rgba(255,255,255,0.35)" },
   }[tone];
-  const desc = FEATURE_INFO[label] ?? label;
+  const desc = descOverride ?? FEATURE_INFO[label] ?? label;
   // No bordered tile — the glyphs sit bare with just their colored glow.
   // (The boxed ring/border was removed per design; size + color + glow
   // are unchanged so the icons read exactly as before, minus the outline.)

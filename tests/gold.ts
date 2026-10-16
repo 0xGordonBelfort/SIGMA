@@ -1,18 +1,49 @@
 /**
- * Sigma Gold — localnet integration tests (docs/TOKEN_CONTRACTS_SPEC.md §3).
- * Programs under test: sigma-launchpad (`create_launch_gold`, the hour/vault
- * routing appended inside buy/sell's creator-leg branches, the Gold refusals
- * in configure_big_red / init_quote_config), sigma-gold (the Token-2022
- * transfer hook, enroll/claim/sync/set_gold_hour) and sigma-dex (the gold
- * hook admitted by the guard, the same routing on `swap`).
+ * Sigma Gold — localnet integration tests (docs/TOKEN_CONTRACTS_SPEC.md §3, on
+ * the fee-split contract docs/fee-split-pivot-2026-10-11.md §6).
+ * Programs under test: sigma-launchpad (`create_launch_split` at the
+ * holders-only ratio 0/0/50 — `create_launch_gold` is RETIRED — the split
+ * routing inside buy/sell's creator-leg branch, the split-aware probes in
+ * configure_big_red / init_quote_config), sigma-gold (the COMPOSITE Token-2022
+ * transfer hook, enroll/claim/sync/set_gold_hour) and sigma-dex (the gold hook
+ * admitted by the guard, the same split routing on `swap`).
  *
  * ── HOW TO RUN ──────────────────────────────────────────────────────────────
  *   LOCALNET_PORT=18899 SKIP_BUILD=1 bash scripts/test-localnet.sh tests/gold.ts
  *
+ * ── THE FIXTURE IS A 0/0/50 SPLIT ───────────────────────────────────────────
+ * Since the pivot every Gold-hooked mint IS a split launch: the holders-only
+ * market this file has always measured is `create_launch_split(team 0, dev 0,
+ * holders 50, hour h)` on the composite hook, and every trade on it shows the
+ * `["split", mint]` row or is refused (`SplitMissing` 6092 on the curve, 6028
+ * on the AMM). With the whole leg the holders', the CURVE figures below are
+ * the lamports the retired Gold create produced: the vault takes the whole
+ * 0.50% and the hour waives the whole 0.50%. ON THE AMM THE HOUR NOW WAIVES THE
+ * WHOLE 0.50% TOO — the legacy path waived the creator's own 40 and sent the
+ * unreferred 10 to the vault; a split pool has no referral leg at all, its
+ * GROSS 50-bps leg (ONE floor of 40 + 10, `apply_split`) is divided by the
+ * ratio, and the holders' cut — all of it, here — is what the hour waives
+ * (O4). The pre-pivot AMM figures survive only as the LEGACY path of a
+ * plain-mint pool, pinned in tests/fee-split.ts.
+ *
+ * ── THE REMAINING-ACCOUNTS CONTRACT THIS FILE SENDS ─────────────────────────
+ * Curve `buy`/`sell` and DEX `swap`: the composite hook's accounts (spl-token's
+ * standard resolver: FIVE extras + the hook program + its validation account)
+ * and `["split", mint]` read-only; with team_bps 0 nothing else. A hooked mint
+ * whose Gold accounts are absent is refused `GoldAccountsMissing` — the probe
+ * runs BEFORE the split check, so that is the error whether or not the split
+ * is on the wire; a hooked mint whose split is absent (hook accounts present)
+ * is refused `SplitMissing`. `configure_big_red` / `init_quote_config`: the
+ * mint AND the split (with the mint alone the probe sees a Gold mint and the
+ * LEGACY refusal fires — pinned here as the legacy arm). `migrate`,
+ * sigma-gold's own enroll/claim/sync and a plain `transfer_checked` never read
+ * the split (no `find_launch_split` in those handlers): the hook's accounts
+ * alone, and this file sends exactly that.
+ *
  * ── WHAT IS PROVEN HERE AND NOWHERE ELSE ───────────────────────────────────
  * The money path. Outside the creator's hour every curve buy and sell, and
- * every AMM swap after graduation, moves the 0.5% (curve) / 0.4% (AMM)
- * creator leg into the Gold vault TO THE LAMPORT and the creator's wallet
+ * every AMM swap after graduation, moves the 0.5% creator leg (the gross 50
+ * on the AMM) into the Gold vault TO THE LAMPORT and the creator's wallet
  * does not move. Inside the hour the same trades leave the vault untouched
  * and the trader keeps the leg — a buyer is debited `sol_in − leg`, a seller
  * is credited `proceeds + leg`. The hook is live on the real value path: the
@@ -65,11 +96,12 @@ import {
   getMintLen,
 } from "@solana/spl-token";
 import { assert } from "chai";
+import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
 import * as fs from "fs";
 import * as path from "path";
 
 // One commitment for every read, write and preflight — see
-// tests/marketing-allocation.test.ts for the measured reason.
+// tests/marketing-bolt-on.ts for the measured reason.
 const envProvider = anchor.AnchorProvider.env();
 const provider = new anchor.AnchorProvider(
   new Connection(envProvider.connection.rpcEndpoint, "confirmed"),
@@ -105,12 +137,15 @@ const TOTAL_SUPPLY = 1_000_000_000_000_000; // mirrors sigma-launchpad::TOTAL_SU
 const DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 const TRADE_FEE_BPS = 130; // mirrors sigma-launchpad::TRADE_FEE_BPS
 const CREATOR_FEE_BPS = 50; // mirrors sigma-launchpad::CREATOR_FEE_BPS
+const LEG_BPS = 50; // mirrors sigma-launchpad::LEG_BPS
+const NO_GOLD_HOUR = 255; // mirrors sigma-launchpad::NO_GOLD_HOUR
 const BPS_DENOMINATOR = 10_000; // mirrors sigma-launchpad::BPS_DENOMINATOR
 const SNIPE_FEE_WINDOW_SECONDS = 3; // mirrors sigma-launchpad::SNIPE_FEE_WINDOW_SECONDS
 const DEFAULT_DEX_FEE_BPS = 130; // mirrors sigma-dex::DEFAULT_FEE_BPS
 const STD_CREATOR_FEE_BPS = 40; // mirrors sigma-dex::STD_CREATOR_FEE_BPS
 const STD_REFERRAL_FEE_BPS = 10; // mirrors sigma-dex::STD_REFERRAL_FEE_BPS
 const STD_HOUSE_FEE_BPS = 60; // mirrors sigma-dex::STD_HOUSE_FEE_BPS
+const SPLIT_LEG_BPS = 50; // mirrors sigma-dex::SPLIT_LEG_BPS
 const SECONDS_PER_DAY = 86_400; // mirrors sigma-gold::SECONDS_PER_DAY
 const SECONDS_PER_HOUR = 3_600; // mirrors sigma-gold::SECONDS_PER_HOUR
 const MAX_HOUR_UTC = 23; // mirrors sigma-gold::MAX_HOUR_UTC
@@ -120,9 +155,11 @@ const ACC_PRECISION = 1n << 64n; // local — sigma-gold::ACC_PRECISION is `1u12
 const BUY_LAMPORTS = 1_000_000_000; // local — 1 SOL per curve buy
 const BIG_BUY_LAMPORTS = 2_000_000_000; // local — 2 SOL: the reflection that splits pro-rata
 const GRADUATION_BUY_LAMPORTS = 10_000_000_000; // local — 10 SOL per step toward the 85 SOL threshold
-const AMM_BUY_LAMPORTS = 500_000_000; // local — 0.5 SOL on the AMM
-const CU_LIMIT = 800_000; // local — launchpad → Token-2022 → gold hook (sync + two rows) is past the 200k default
+const AMM_BUY_LAMPORTS = 500_000_000; // local — 0.5 SOL on the AMM: fee 6,500,000 → gross creator leg 2,500,000 · house 3,000,000 · lp 1,000,000
+const CU_LIMIT = 1_000_000; // local — launchpad → Token-2022 → gold hook (sync + two rows) is past the 200k default; the one marketing-bearing create (Gold CPI + allocation + vault + two mints) is the budget tests/marketing-bolt-on.ts runs at
 const HOUR_BOUNDARY_MARGIN_SECONDS = 75; // local — if the clock is this close to the top of the hour, wait for the next one before an "inside the hour" spec
+const MARKETING_BPS = 1_000; // local — the 10% slider, for the one launch here that carries the airdrop beside Gold
+const CAMPAIGN_WINDOW_SECONDS = 604_800; // local — the 7-day window the creation flow defaults to
 
 /* ── PDA helpers (must mirror src/lib/gold/pda.ts and the programs' seeds) ── */
 const seed = (s: string) => Buffer.from(s);
@@ -132,7 +169,7 @@ const goldConfigPda = (mint: PublicKey) => pda([seed("gold"), mint.toBuffer()], 
 const goldVaultPda = (mint: PublicKey) => pda([seed("gold_vault"), mint.toBuffer()], GOLD_ID)[0];
 const holderPda = (mint: PublicKey, owner: PublicKey) => pda([seed("holder"), mint.toBuffer(), owner.toBuffer()], GOLD_ID)[0];
 const goldExtraMetasPda = (mint: PublicKey) => pda([seed("extra-account-metas"), mint.toBuffer()], GOLD_ID)[0];
-// sigma-launchpad — same seeds as tests/big-red.ts
+// sigma-launchpad — same seeds as tests/big-red.ts and tests/fee-split.ts
 const lpConfigPda = pda([seed("config")], LAUNCHPAD_ID)[0];
 const marketPda = (mint: PublicKey) => pda([seed("market"), mint.toBuffer()], LAUNCHPAD_ID)[0];
 const lpVaultTokenPda = (mint: PublicKey) => pda([seed("vault"), mint.toBuffer()], LAUNCHPAD_ID)[0];
@@ -143,6 +180,11 @@ const quoteConfigPda = (mint: PublicKey) => pda([seed("quote"), mint.toBuffer()]
 const quoteVaultPda = (mint: PublicKey) => pda([seed("quote_vault"), mint.toBuffer()], LAUNCHPAD_ID)[0];
 const bigRedQuoteVaultPda = (mint: PublicKey) => pda([seed("bigred_vault"), mint.toBuffer()], LAUNCHPAD_ID)[0];
 const contributionPda = (market: PublicKey, user: PublicKey) => pda([seed("contribution"), market.toBuffer(), user.toBuffer()], LAUNCHPAD_ID)[0];
+/** ["split", mint] — the launch's locked three-way division of the creator leg (0/0/50 here). */
+const splitPda = (mint: PublicKey) => pda([seed("split"), mint.toBuffer()], LAUNCHPAD_ID)[0];
+/** The marketing bolt-on's rows — launchpad-owned, launchpad seeds (tests/marketing-bolt-on.ts drives them). */
+const allocationPda = (mint: PublicKey) => pda([seed("allocation"), mint.toBuffer()], LAUNCHPAD_ID)[0];
+const marketingVaultPda = (mint: PublicKey) => pda([seed("marketing_vault"), mint.toBuffer()], LAUNCHPAD_ID)[0];
 // sigma-dex
 const dexConfigPda = pda([seed("config")], DEX_ID)[0];
 const poolPda = (mint: PublicKey) => pda([seed("pool"), mint.toBuffer()], DEX_ID)[0];
@@ -150,7 +192,7 @@ const lpMintPda = (mint: PublicKey) => pda([seed("lp_mint"), mint.toBuffer()], D
 const poolQuotePda = (mint: PublicKey) => pda([seed("pool_quote"), mint.toBuffer()], DEX_ID)[0];
 
 /* ── actors ── */
-const authority = Keypair.generate(); // launchpad / DEX Config.authority when this file inits them
+const authority = LAUNCHPAD_CONFIG_AUTHORITY; // launchpad / DEX Config.authority when this file inits them — the ONE key every suite shares (tests/lib/launchpad-authority.ts)
 const creator = Keypair.generate(); // launches the Gold coin; the only signer of set_gold_hour; must never be paid a leg
 const h1 = Keypair.generate(); // enrolled holder
 const h2 = Keypair.generate(); // enrolled holder
@@ -227,36 +269,94 @@ async function expectFail(p: Promise<unknown>, needle: string, why = "") {
   assert.fail(`expected a failure naming "${needle}"${why ? ` (${why})` : ""}, but the tx succeeded`);
 }
 
-/** Append the gold hook's accounts through spl-token's STANDARD resolver —
- *  an independent check on the validation list `initialize` wrote (the app
- *  client derives the same six locally, src/lib/gold/hookAccounts.ts). */
+/* ── events: what the programs REPORTED, decoded with their own coders ── */
+function lpEvents(logs: string[]): { name: string; data: any }[] {
+  const parser = new anchor.EventParser(launchpad.programId, launchpad.coder);
+  return [...parser.parseLogs(logs)].map((e) => ({ name: e.name, data: e.data }));
+}
+/** Anchor's EventParser has reported names in both spellings across versions. */
+const named = (evs: { name: string; data: any }[], snake: string, camel: string) =>
+  evs.filter((e) => e.name === snake || e.name === camel);
+/** The one SplitPaid the launchpad emitted on a curve trade, its four figures as bigints. */
+function splitPaidOf(logs: string[]) {
+  const sp = named(lpEvents(logs), "SplitPaid", "splitPaid");
+  assert.lengthOf(sp, 1, "exactly one SplitPaid");
+  const d = sp[0].data;
+  return { isBuy: d.isBuy as boolean, team: big(d.team), dev: big(d.dev), holders: big(d.holders), waived: big(d.waived) };
+}
+/** The DEX's events, decoded with the DEX's coder. Other programs' `Program
+ *  data:` lines in the same transaction carry discriminators this coder does
+ *  not know and decode to null, so the match is by discriminator. Names are
+ *  matched case-insensitively and each field read by either spelling, for the
+ *  reason measured in tests/marketing-bolt-on.ts: `Program` camel-cases the IDL. */
+function dexEvents(logs: string[]): { name: string; data: any }[] {
+  return logs
+    .filter((l) => l.startsWith("Program data: "))
+    .map((l) => dex.coder.events.decode(l.slice("Program data: ".length)))
+    .filter((e): e is NonNullable<typeof e> => !!e)
+    .map((e) => ({ name: e.name, data: e.data }));
+}
+const dexField = (d: any, snake: string): bigint => big(d[snake] ?? d[snake.replace(/_([a-z])/g, (_, c) => c.toUpperCase())]);
+function swapEventOf(logs: string[]) {
+  const ev = dexEvents(logs).find((e) => e.name.toLowerCase() === "swapevent");
+  assert.ok(ev, `SwapEvent was emitted — ${logs.length} log lines, tail:\n${logs.slice(-6).join("\n")}`);
+  const d = ev!.data;
+  return {
+    amountIn: dexField(d, "amount_in"),
+    amountOut: dexField(d, "amount_out"),
+    creatorFee: dexField(d, "creator_fee"),
+    referralFee: dexField(d, "referral_fee"),
+    houseFee: dexField(d, "house_fee"),
+    lpFee: dexField(d, "lp_fee"),
+  };
+}
+function dexSplitPaidOf(logs: string[]) {
+  const ev = dexEvents(logs).find((e) => e.name.toLowerCase() === "splitpaid");
+  assert.ok(ev, "the DEX's SplitPaid emitted");
+  const d = ev!.data;
+  return { team: dexField(d, "team"), dev: dexField(d, "dev"), holders: dexField(d, "holders"), waived: dexField(d, "waived") };
+}
+
+/** Append the composite gold hook's accounts through spl-token's STANDARD
+ *  resolver — an independent check on the validation list `initialize` wrote
+ *  (the app client derives the same locally, src/lib/gold/hookAccounts.ts).
+ *  The composite hook (docs/fee-split-pivot-2026-10-11.md §6.3) added a FIFTH
+ *  extra, ["ph", mint, source owner] — the paper-hands row, tolerated absent. */
 async function withGoldHook(ix: TransactionInstruction, mint: PublicKey, source: PublicKey, destination: PublicKey, owner: PublicKey) {
   const before = ix.keys.length;
   await addExtraAccountMetasForExecute(connection, ix, GOLD_ID, source, mint, destination, owner, 0n, "confirmed");
-  assert.equal(ix.keys.length, before + 6, "four extras + the hook program + the validation account");
+  assert.equal(ix.keys.length, before + 7, "FIVE extras (gold config, gold vault, two holder rows, the source owner's paper-hands row) + the hook program + the validation account");
   return ix;
 }
+/* ── the remaining accounts a trade appends after the hook's ── */
+type Meta = { pubkey: PublicKey; isSigner: boolean; isWritable: boolean };
+/** ["split", mint], read-only — REQUIRED on every trade of a hooked mint. */
+const splitKey = (mint: PublicKey): Meta => ({ pubkey: splitPda(mint), isSigner: false, isWritable: false });
+const mintKey = (mint: PublicKey): Meta => ({ pubkey: mint, isSigner: false, isWritable: false });
 
-/* ── fee math, mirrored from split_trade_fee / curve::fee_cut ── */
+/* ── fee math, mirrored from split_trade_fee / curve::fee_cut / split_cuts ── */
 const feeOf = (base: bigint) => (base * BigInt(TRADE_FEE_BPS)) / BigInt(BPS_DENOMINATOR);
 const creatorLegOf = (fee: bigint) => (fee * BigInt(CREATOR_FEE_BPS)) / BigInt(TRADE_FEE_BPS);
+type Split = { team: number; dev: number; holders: number };
+/** The holders-only launch: the whole creator leg to the vault, nobody else a share. */
+const HOLDERS_ONLY: Split = { team: 0, dev: 0, holders: 50 };
+/** `split_cuts`: team and holders floor as a ratio of the leg, the dev takes the
+ *  remainder. At 0/0/50 the holders' cut IS the leg — asserted, not assumed. */
+function cutsOf(creatorSlice: bigint, s: Split) {
+  const team = (creatorSlice * BigInt(s.team)) / BigInt(LEG_BPS);
+  const holders = (creatorSlice * BigInt(s.holders)) / BigInt(LEG_BPS);
+  return { team, holders, dev: creatorSlice - team - holders };
+}
 const dexBps = (solLeg: bigint, bps: number) => (solLeg * BigInt(bps)) / BigInt(BPS_DENOMINATOR);
-/** The creator's OWN slice on a STANDARD pool — `split.creator`, net of the
- *  team-wallet slice carved out of it. This is exactly what `gold_hour_waiver`
- *  waives and nothing else (spec §3: "the creator leg is Tier-1's
- *  `STD_CREATOR_FEE_BPS`; referral unchanged"), so it is the figure every
- *  in-hour assertion nets from, in EVERY referrer state. */
-const dexCreatorLegOf = (solLeg: bigint) => dexBps(solLeg, STD_CREATOR_FEE_BPS);
-/** The WHOLE creator leg a Gold pool's vault is owed: the creator's own slice
- *  PLUS the team-wallet slice, because `compute_fees` folds the referral leg
- *  back into `creator` in every state but a payable referrer —
- *  `if referrer != Referrer::Payable { creator += referral; referral = 0 }`.
- *
- *  ⚠️ TWO FLOORS, NOT `dexBps(leg, 40 + 10)`. The program calls `bps_of` once
- *  per leg and adds the two floored results, so a single 50-bps floor is a
- *  DIFFERENT number by up to a lamport whenever flooring bites. Mirroring the
- *  two calls is what keeps this from rotting the next time a leg moves. */
-const dexCreatorFullLegOf = (solLeg: bigint) => dexBps(solLeg, STD_CREATOR_FEE_BPS) + dexBps(solLeg, STD_REFERRAL_FEE_BPS);
+/** A SPLIT pool's GROSS creator leg: ONE floor of 40 + 10 (`apply_split`) —
+ *  where the LEGACY path floors the two legs separately and can land one
+ *  lamport lower. On a 0/0/50 pool the whole of it is the holders'. */
+const dexGrossLegOf = (solLeg: bigint) => dexBps(solLeg, STD_CREATOR_FEE_BPS + STD_REFERRAL_FEE_BPS);
+function dexCutsOf(gross: bigint, s: Split) {
+  const team = (gross * BigInt(s.team)) / BigInt(SPLIT_LEG_BPS);
+  const holders = (gross * BigInt(s.holders)) / BigInt(SPLIT_LEG_BPS);
+  return { team, holders, dev: gross - team - holders };
+}
 
 /* ── the accumulator, mirrored from math.rs (what src/lib/gold/encode.ts quotes) ── */
 type Cfg = { accPerShare: bigint; eligibleSupply: bigint; accounted: bigint; totalReflected: bigint; holders: number; hourUtc: number };
@@ -292,6 +392,7 @@ async function hookedMintIxs(payer: PublicKey, mint: PublicKey, mintAuthority: P
   return ixs;
 }
 
+/** The RETIRED create, wire intact: the one spec that calls it expects 6091. */
 function createLaunchGoldIx(mint: PublicKey, launcher: PublicKey, hourUtc: number, tokenProgram = TOKEN_2022_PROGRAM_ID) {
   return launchpad.methods
     .createLaunchGold({ fairLaunch: {} }, Array(32).fill(0), 0, hourUtc)
@@ -314,15 +415,67 @@ function createLaunchGoldIx(mint: PublicKey, launcher: PublicKey, hourUtc: numbe
     .instruction() as Promise<TransactionInstruction>;
 }
 
-/** The whole launch transaction: mint account, hook, mint init, then
- *  `create_launch_gold`. Returns the mint. */
-async function createLaunchGold(launcher: Keypair, hourUtc: number): Promise<PublicKey> {
+type CreateArgs = Split & {
+  teamWallet?: PublicKey;
+  hourUtc: number;
+  mode?: any;
+  marketingBps?: number;
+  windowSeconds?: number;
+};
+/** `create_launch_split` — the ONE create for every new launch (tests/fee-split.ts's
+ *  helper). The two marketing accounts are OPTIONAL: `null` (Anchor's None = the
+ *  program id) when marketing_bps is 0, the launchpad's allocation row and vault
+ *  when it is not. */
+function createLaunchSplitIx(mint: PublicKey, launcher: PublicKey, a: CreateArgs, o: { tokenProgram?: PublicKey } = {}) {
+  const marketingOn = (a.marketingBps ?? 0) > 0;
+  return launchpad.methods
+    .createLaunchSplit(
+      a.mode ?? { fairLaunch: {} },
+      Array(32).fill(0),
+      0,
+      a.hourUtc,
+      a.teamWallet ?? PublicKey.default,
+      a.team,
+      a.dev,
+      a.holders,
+      a.marketingBps ?? 0,
+      a.windowSeconds ?? 0
+    )
+    .accountsPartial({
+      config: lpConfigPda,
+      market: marketPda(mint),
+      mint,
+      vaultToken: lpVaultTokenPda(mint),
+      vault: lpVaultAuthPda(mint),
+      creator: launcher,
+      bigRedState: bigRedStatePda(mint),
+      goldConfig: goldConfigPda(mint),
+      goldVault: goldVaultPda(mint),
+      extraAccountMetaList: goldExtraMetasPda(mint),
+      launchSplit: splitPda(mint),
+      marketingAllocation: marketingOn ? allocationPda(mint) : null,
+      marketingVault: marketingOn ? marketingVaultPda(mint) : null,
+      goldProgram: GOLD_ID,
+      tokenProgram: o.tokenProgram ?? TOKEN_2022_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
+    })
+    .instruction() as Promise<TransactionInstruction>;
+}
+/** The whole launch transaction: mint account, hook, mint init, then the create. */
+async function createLaunchSplit(launcher: Keypair, a: CreateArgs, o: { hook?: PublicKey | null } = {}) {
   const mintKp = Keypair.generate();
   const mint = mintKp.publicKey;
-  const ixs = await hookedMintIxs(launcher.publicKey, mint, marketPda(mint));
-  ixs.push(await createLaunchGoldIx(mint, launcher.publicKey, hourUtc));
-  await send(ixs, [launcher, mintKp]);
-  return mint;
+  const ixs = await hookedMintIxs(launcher.publicKey, mint, marketPda(mint), o);
+  ixs.push(await createLaunchSplitIx(mint, launcher.publicKey, a));
+  const { logs } = await send(ixs, [launcher, mintKp]);
+  return { mint, logs };
+}
+/** THE fixture: a holders-only launch — `create_launch_split(0/0/50, hour)` on
+ *  a gold-hooked mint, no team wallet (the default key), no marketing. What
+ *  `create_launch_gold(hour)` produced before it was retired. */
+async function launchHoldersOnly(launcher: Keypair, hourUtc: number) {
+  return createLaunchSplit(launcher, { ...HOLDERS_ONLY, hourUtc });
 }
 
 async function waitPastSnipeWindow(mint: PublicKey) {
@@ -345,15 +498,16 @@ async function settledHour(): Promise<number> {
 /** An hour the clock cannot reach during this suite. */
 const farHour = (now: number) => (hourOf(now) + 12) % 24;
 
-/** One curve buy, gold accounts appended (or not: `hook: false` is the
- *  negative half of the "the venue requires them" proof). Returns the
- *  buyer's ATA and the fee the tx paid. */
 /** The buyer's ATA, created in its own transaction (paid by the buyer) so a
  *  spec can read balances AFTER it exists and assert a buy to the lamport. */
 async function ensureAta(owner: Keypair, mint: PublicKey) {
   return createAssociatedTokenAccountIdempotent(connection, owner, mint, owner.publicKey, { commitment: "confirmed" }, TOKEN_2022_PROGRAM_ID);
 }
-async function curveBuy(buyer: Keypair, mint: PublicKey, lamportsIn: number, o: { hook?: boolean } = {}) {
+/** One curve buy: the hook's accounts and the split appended (`hook: false` /
+ *  `split: false` are the negative halves of the "the venue requires them"
+ *  proofs). Returns the buyer's ATA, the fee the tx paid and its logs. */
+type TradeOpts = { hook?: boolean; split?: boolean };
+async function curveBuy(buyer: Keypair, mint: PublicKey, lamportsIn: number, o: TradeOpts = {}) {
   const userToken = await ensureAta(buyer, mint);
   const market = marketPda(mint);
   const { creator: mktCreator } = await lpAccount.market.fetch(market);
@@ -379,11 +533,12 @@ async function curveBuy(buyer: Keypair, mint: PublicKey, lamportsIn: number, o: 
     })
     .instruction();
   if (o.hook !== false) await withGoldHook(ix, mint, lpVaultTokenPda(mint), userToken, lpVaultAuthPda(mint));
-  const { fee } = await send([ix], [buyer]);
-  return { userToken, fee };
+  if (o.split !== false) ix.keys.push(splitKey(mint));
+  const { fee, logs } = await send([ix], [buyer]);
+  return { userToken, fee, logs };
 }
 
-async function curveSell(seller: Keypair, mint: PublicKey, tokens: bigint) {
+async function curveSell(seller: Keypair, mint: PublicKey, tokens: bigint, o: TradeOpts = {}) {
   const userToken = ata(mint, seller.publicKey);
   const market = marketPda(mint);
   const { creator: mktCreator } = await lpAccount.market.fetch(market);
@@ -405,12 +560,13 @@ async function curveSell(seller: Keypair, mint: PublicKey, tokens: bigint) {
       quoteConfig: quoteConfigPda(mint),
     })
     .instruction();
-  await withGoldHook(ix, mint, userToken, lpVaultTokenPda(mint), seller.publicKey);
+  if (o.hook !== false) await withGoldHook(ix, mint, userToken, lpVaultTokenPda(mint), seller.publicKey);
+  if (o.split !== false) ix.keys.push(splitKey(mint));
   return send([ix], [seller]);
 }
 
 /** A plain Token-2022 transfer — NOT through any venue; spl-token resolves
- *  the hook's accounts itself. */
+ *  the hook's accounts itself. No split: the hook never reads it. */
 async function plainTransfer(mint: PublicKey, from: Keypair, source: PublicKey, destination: PublicKey, tokens: bigint) {
   const ix = await createTransferCheckedWithTransferHookInstruction(
     connection, source, mint, destination, from.publicKey, tokens, DECIMALS, [], "confirmed", TOKEN_2022_PROGRAM_ID
@@ -460,7 +616,7 @@ const syncIx = (mint: PublicKey) =>
 
 /* ═══════════════════════════════════════════════════════════════════════════ */
 
-describe("sigma-gold — holder reflections and the creator's hour", () => {
+describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 split launch", () => {
   let mint: PublicKey;
   let FAR_HOUR: number;
 
@@ -478,7 +634,7 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
     ]);
     RENT_FLOOR = BigInt(await connection.getMinimumBalanceForRentExemption(0));
     // Singletons gated on the upgrade authority — claimed only when nobody
-    // has (tests/marketing-allocation.test.ts does the same).
+    // has (tests/fee-split.ts and tests/marketing-bolt-on.ts do the same).
     if (!(await exists(lpConfigPda))) {
       await launchpad.methods
         .initializeConfig(authority.publicKey, Keypair.generate().publicKey, TRADE_FEE_BPS, 0)
@@ -494,11 +650,26 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
     FAR_HOUR = farHour(await chainNow());
   });
 
-  /* ── create_launch_gold ─────────────────────────────────────────────────── */
+  /* ── create_launch_split at 0/0/50 ──────────────────────────────────────── */
 
-  describe("create_launch_gold", () => {
-    it("launches on a gold-hooked Token-2022 mint: config, rent-exempt vault, validation list, the full supply on the curve", async () => {
-      mint = await createLaunchGold(creator, FAR_HOUR);
+  describe("create_launch_split 0/0/50 — the holders-only launch (create_launch_gold is RETIRED)", () => {
+    /** A create_launch_split that must be refused: no market, no Gold config afterwards. */
+    async function refusedSplit(a: CreateArgs, needle: string, o: { hook?: PublicKey | null } = {}) {
+      const kp = Keypair.generate();
+      const ixs = await hookedMintIxs(creator.publicKey, kp.publicKey, marketPda(kp.publicKey), o);
+      ixs.push(await createLaunchSplitIx(kp.publicKey, creator.publicKey, a));
+      await expectFail(send(ixs, [creator, kp]), needle);
+      assert.isFalse(await exists(marketPda(kp.publicKey)), "no market was opened");
+      assert.isFalse(await exists(goldConfigPda(kp.publicKey)), "no Gold config was opened");
+    }
+
+    it("launches on a gold-hooked Token-2022 mint: ['split', mint] reads 0/0/50 with the default team wallet; Gold config at hour h, rent-exempt vault, validation list, the full supply on the curve; LaunchSplitSet", async () => {
+      const r = await launchHoldersOnly(creator, FAR_HOUR);
+      mint = r.mint;
+      const s = await lpAccount.launchSplit.fetch(splitPda(mint));
+      assert.equal(s.mint.toBase58(), mint.toBase58());
+      assert.deepEqual([s.teamBps, s.devBps, s.holdersBps], [0, 0, 50], "the whole leg is the holders'");
+      assert.isTrue(s.teamWallet.equals(PublicKey.default), "no team: the default key is stored");
       const c = await goldAccount.goldConfig.fetch(goldConfigPda(mint));
       assert.equal(c.mint.toBase58(), mint.toBase58());
       assert.equal(c.creator.toBase58(), creator.publicKey.toBase58(), "the launch creator is the hour's owner");
@@ -518,41 +689,67 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       assert.isFalse(brs.enabled, "Big Red state exists (buy/sell require it) and is off");
       const market = await lpAccount.market.fetch(marketPda(mint));
       assert.equal(market.creator.toBase58(), creator.publicKey.toBase58());
+      const set = named(lpEvents(r.logs), "LaunchSplitSet", "launchSplitSet");
+      assert.lengthOf(set, 1, "the split, as its own event");
+      assert.deepEqual([set[0].data.teamBps, set[0].data.devBps, set[0].data.holdersBps, set[0].data.hourUtc], [0, 0, 50, FAR_HOUR]);
+      assert.lengthOf(named(lpEvents(r.logs), "MarketingAllocated", "marketingAllocated"), 0, "no marketing on this launch");
     });
 
-    it("refuses hour 24 (GoldHourOutOfRange)", async () => {
-      const kp = Keypair.generate();
-      const ixs = await hookedMintIxs(creator.publicKey, kp.publicKey, marketPda(kp.publicKey));
-      ixs.push(await createLaunchGoldIx(kp.publicKey, creator.publicKey, MAX_HOUR_UTC + 1));
-      await expectFail(send(ixs, [creator, kp]), "GoldHourOutOfRange");
+    it("create_launch_gold is RETIRED: GoldRetiredUseSplit (6091) before any account is written — a valid hour and hour 24 alike", async () => {
+      for (const hour of [FAR_HOUR, MAX_HOUR_UTC + 1]) {
+        const kp = Keypair.generate();
+        const ixs = await hookedMintIxs(creator.publicKey, kp.publicKey, marketPda(kp.publicKey));
+        ixs.push(await createLaunchGoldIx(kp.publicKey, creator.publicKey, hour));
+        await expectFail(send(ixs, [creator, kp]), "GoldRetiredUseSplit", `hour ${hour}: the retirement fires before the hour is read`);
+        assert.isFalse(await exists(marketPda(kp.publicKey)), "no market was opened");
+        assert.isFalse(await exists(goldConfigPda(kp.publicKey)), "no Gold config was opened");
+      }
     });
 
-    it("refuses a mint hooked by paper-hands (GoldMintExtensions) — one hook per mint, Gold ⟂ Marketing", async () => {
-      const kp = Keypair.generate();
-      const ixs = await hookedMintIxs(creator.publicKey, kp.publicKey, marketPda(kp.publicKey), { hook: PAPERHANDS_ID });
-      ixs.push(await createLaunchGoldIx(kp.publicKey, creator.publicKey, 0));
-      await expectFail(send(ixs, [creator, kp]), "GoldMintExtensions");
+    it("the hour exists iff holders do (O4): 0/0/50 with hour 24, and with 255 → SplitHourInvalid", async () => {
+      await refusedSplit({ ...HOLDERS_ONLY, hourUtc: MAX_HOUR_UTC + 1 }, "SplitHourInvalid");
+      await refusedSplit({ ...HOLDERS_ONLY, hourUtc: NO_GOLD_HOUR }, "SplitHourInvalid");
     });
 
-    it("refuses a hook-less Token-2022 mint (GoldMintExtensions)", async () => {
-      const kp = Keypair.generate();
-      const ixs = await hookedMintIxs(creator.publicKey, kp.publicKey, marketPda(kp.publicKey), { hook: null });
-      ixs.push(await createLaunchGoldIx(kp.publicKey, creator.publicKey, 0));
-      await expectFail(send(ixs, [creator, kp]), "GoldMintExtensions");
+    it("refuses a mint hooked by paper-hands (SplitMintExtensions) — ONE mint shape, hooked by sigma_gold alone", async () => {
+      await refusedSplit({ ...HOLDERS_ONLY, hourUtc: FAR_HOUR }, "SplitMintExtensions", { hook: PAPERHANDS_ID });
     });
 
-    it("refuses the legacy token program (GoldMintExtensions)", async () => {
+    it("refuses a hook-less Token-2022 mint (SplitMintExtensions)", async () => {
+      await refusedSplit({ ...HOLDERS_ONLY, hourUtc: FAR_HOUR }, "SplitMintExtensions", { hook: null });
+    });
+
+    it("refuses the legacy token program (SplitMintExtensions)", async () => {
       const kp = Keypair.generate();
       const lamportsNeeded = await connection.getMinimumBalanceForRentExemption(MINT_SIZE);
       const ixs = [
         SystemProgram.createAccount({ fromPubkey: creator.publicKey, newAccountPubkey: kp.publicKey, space: MINT_SIZE, lamports: lamportsNeeded, programId: TOKEN_PROGRAM_ID }),
         createInitializeMintInstruction(kp.publicKey, DECIMALS, marketPda(kp.publicKey), null, TOKEN_PROGRAM_ID),
-        await createLaunchGoldIx(kp.publicKey, creator.publicKey, 0, TOKEN_PROGRAM_ID),
+        await createLaunchSplitIx(kp.publicKey, creator.publicKey, { ...HOLDERS_ONLY, hourUtc: FAR_HOUR }, { tokenProgram: TOKEN_PROGRAM_ID }),
       ];
-      await expectFail(send(ixs, [creator, kp]), "GoldMintExtensions");
+      await expectFail(send(ixs, [creator, kp]), "SplitMintExtensions");
+      assert.isFalse(await exists(marketPda(kp.publicKey)));
     });
 
-    it("create_launch_marketing refuses a gold-hooked mint (MarketingMintExtensions): both programs refuse the pair", async () => {
+    it("Gold and the airdrop share the ONE hook: a 0/0/50 split WITH marketing_bps 1000 is ACCEPTED — the MarketingAllocation and its vault exist beside the GoldConfig, 10% of the supply minted ON TOP of the curve's", async () => {
+      const { mint: m, logs } = await createLaunchSplit(creator, { ...HOLDERS_ONLY, hourUtc: FAR_HOUR, marketingBps: MARKETING_BPS, windowSeconds: CAMPAIGN_WINDOW_SECONDS });
+      assert.isTrue(await exists(goldConfigPda(m)), "the Gold config");
+      const info = await connection.getAccountInfo(allocationPda(m), "confirmed");
+      assert.ok(info && info.owner.equals(LAUNCHPAD_ID), "the allocation row, launchpad-owned, beside it");
+      const a = await lpAccount.marketingAllocation.fetch(allocationPda(m));
+      assert.equal(a.mint.toBase58(), m.toBase58());
+      assert.equal(a.allocationBps, MARKETING_BPS);
+      const reserved = (BigInt(TOTAL_SUPPLY) * BigInt(MARKETING_BPS)) / BigInt(BPS_DENOMINATOR);
+      assert.equal(big(a.reserved), reserved);
+      assert.equal(await bal(marketingVaultPda(m)), reserved, "the marketing vault holds the reserve");
+      assert.equal(await bal(lpVaultTokenPda(m)), BigInt(TOTAL_SUPPLY), "the curve's supply is untouched: the reserve is minted on top");
+      assert.deepEqual((({ teamBps, devBps, holdersBps }) => [teamBps, devBps, holdersBps])(await lpAccount.launchSplit.fetch(splitPda(m))), [0, 0, 50]);
+      const evs = lpEvents(logs);
+      assert.lengthOf(named(evs, "MarketingAllocated", "marketingAllocated"), 1);
+      assert.lengthOf(named(evs, "LaunchSplitSet", "launchSplitSet"), 1);
+    });
+
+    it("create_launch_marketing — the OLD marketing create — is RETIRED (MarketingRetiredUseSplit): the marketing bolt-on rides create_launch_split on this same hook now", async () => {
       const kp = Keypair.generate();
       const ixs = await hookedMintIxs(creator.publicKey, kp.publicKey, marketPda(kp.publicKey));
       const marketingIdl = loadIdl("sigma_marketing");
@@ -580,7 +777,7 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
           })
           .instruction()
       );
-      await expectFail(send(ixs, [creator, kp]), "MarketingMintExtensions");
+      await expectFail(send(ixs, [creator, kp]), "MarketingRetiredUseSplit");
     });
 
     it("sigma-gold `initialize` is CPI-only: a direct call cannot produce the market PDA's signature", async () => {
@@ -614,25 +811,37 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       await waitPastSnipeWindow(mint);
     });
 
-    it("a buy without the gold accounts is refused GoldAccountsMissing — before any lamport moves", async () => {
+    it("a buy without the gold accounts is refused GoldAccountsMissing — before any lamport moves, the split on the wire or not (the probe runs first)", async () => {
       const vault0 = await lamports(goldVaultPda(mint));
       await expectFail(curveBuy(h1, mint, BUY_LAMPORTS, { hook: false }), "GoldAccountsMissing");
+      await expectFail(curveBuy(h1, mint, BUY_LAMPORTS, { hook: false, split: false }), "GoldAccountsMissing", "no split either: the Gold probe is the first refusal");
       assert.equal(await lamports(goldVaultPda(mint)), vault0);
     });
 
-    it("a buy routes the 0.5% creator leg to the Gold vault to the lamport; the creator receives nothing", async () => {
+    it("a buy WITHOUT ['split', mint] (the hook's accounts present) is refused SplitMissing (6092): a Gold-hooked mint is a split launch, and the whole-leg route cannot be reached by omission", async () => {
+      const vault0 = await lamports(goldVaultPda(mint));
+      const creator0 = await lamports(creator.publicKey);
+      await expectFail(curveBuy(h1, mint, BUY_LAMPORTS, { split: false }), "SplitMissing");
+      await expectFail(curveBuy(h1, mint, BUY_LAMPORTS, { split: false }), "6092");
+      assert.equal(await lamports(goldVaultPda(mint)), vault0, "a refusal moves nothing");
+      assert.equal(await lamports(creator.publicKey), creator0);
+    });
+
+    it("a buy routes the 0.5% creator leg — the holders' 50/50 of it — to the Gold vault to the lamport; the creator receives nothing; SplitPaid says team 0 · dev 0 · holders = leg", async () => {
       await ensureAta(h1, mint);
       const vault0 = await lamports(goldVaultPda(mint));
       const creator0 = await lamports(creator.publicKey);
       const buyer0 = await lamports(h1.publicKey);
       const contribution0 = await lamports(contributionPda(marketPda(mint), h1.publicKey));
       const m0 = await lpAccount.market.fetch(marketPda(mint));
-      const { fee: txFee } = await curveBuy(h1, mint, BUY_LAMPORTS);
+      const { fee: txFee, logs } = await curveBuy(h1, mint, BUY_LAMPORTS);
       const m1 = await lpAccount.market.fetch(marketPda(mint));
       const solForCurve = big(m1.realSolReserves) - big(m0.realSolReserves);
       const fee = feeOf(BigInt(BUY_LAMPORTS));
       assert.equal(solForCurve, BigInt(BUY_LAMPORTS) - fee, "past the snipe window the fee is 1.30% of sol_in");
       const leg = creatorLegOf(fee);
+      const cuts = cutsOf(leg, HOLDERS_ONLY);
+      assert.deepEqual([cuts.team, cuts.dev, cuts.holders], [0n, 0n, leg], "0/0/50: the holders' cut IS the leg");
       assert.equal((await lamports(goldVaultPda(mint))) - vault0, leg, "the vault grew by exactly the creator leg");
       assert.equal(await lamports(creator.publicKey), creator0, "the creator's wallet did not move");
       // The buyer paid the whole sol_in, the tx fee, the first-buy Contribution
@@ -641,6 +850,9 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       const contributionRent = (await lamports(contributionPda(marketPda(mint), h1.publicKey))) - contribution0;
       assert.isTrue(contributionRent > 0n, "the first buy created the Contribution row");
       assert.equal(buyer0 - (await lamports(h1.publicKey)), BigInt(BUY_LAMPORTS) + txFee + contributionRent + 5_000n, "the buyer paid sol_in in full outside the hour");
+      const sp = splitPaidOf(logs);
+      assert.isTrue(sp.isBuy);
+      assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, leg, 0n], "SplitPaid carries the three cuts and nothing waived");
       legs += leg;
     });
 
@@ -653,7 +865,7 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
     });
 
     it("enroll two holders: the first takes the waiting income on the next sync, the second starts at the index after it", async () => {
-      const { fee: _f } = await curveBuy(h2, mint, BUY_LAMPORTS);
+      await curveBuy(h2, mint, BUY_LAMPORTS);
       legs += creatorLegOf(feeOf(BigInt(BUY_LAMPORTS)));
       const b1 = await bal(ata(mint, h1.publicKey));
       const b2 = await bal(ata(mint, h2.publicKey));
@@ -726,14 +938,16 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       assert.isFalse(await exists(holderPda(mint, rando.publicKey)), "the un-enrolled buyer has no row: it earns nothing and the hook created nothing");
     });
 
-    it("a sell routes the creator leg to the vault; the seller receives the proceeds net of the whole 1.30%", async () => {
+    it("a sell routes the creator leg to the vault; the seller receives the proceeds net of the whole 1.30%; without the split the sell is refused SplitMissing", async () => {
       const r2Before = await fetchHolder(mint, h2.publicKey);
       const tokens = r2Before.trackedBalance / 2n;
       const vault0 = await lamports(goldVaultPda(mint));
+      await expectFail(curveSell(h2, mint, tokens, { split: false }), "SplitMissing", "the sell refuses the omission the same way the buy does");
+      assert.equal(await lamports(goldVaultPda(mint)), vault0, "a refusal moves nothing");
       const seller0 = await lamports(h2.publicKey);
       const creator0 = await lamports(creator.publicKey);
       const m0 = await lpAccount.market.fetch(marketPda(mint));
-      const { fee: txFee } = await curveSell(h2, mint, tokens);
+      const { fee: txFee, logs } = await curveSell(h2, mint, tokens);
       const m1 = await lpAccount.market.fetch(marketPda(mint));
       const gross = big(m0.realSolReserves) - big(m1.realSolReserves);
       const fee = feeOf(gross);
@@ -741,6 +955,9 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       assert.equal((await lamports(goldVaultPda(mint))) - vault0, leg, "the sell's creator leg reached the vault");
       assert.equal((await lamports(h2.publicKey)) - seller0 + txFee, gross - fee, "the seller received gross − fee");
       assert.equal(await lamports(creator.publicKey), creator0);
+      const sp = splitPaidOf(logs);
+      assert.isFalse(sp.isBuy);
+      assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, leg, 0n]);
       const r2 = await fetchHolder(mint, h2.publicKey);
       assert.equal(r2.trackedBalance, r2Before.trackedBalance - tokens, "the hook moved the sold balance out of h2's tracked balance");
       assert.equal((await fetchCfg(mint)).eligibleSupply, (await fetchHolder(mint, h1.publicKey)).trackedBalance + r2.trackedBalance, "eligible supply is Σ tracked");
@@ -813,7 +1030,7 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       assert.equal(r1b.pending, 0n);
       const c1 = await fetchCfg(mint);
       assert.equal(c1.accounted, available(await lamports(goldVaultPda(mint))), "accounted fell with the vault: no phantom income on the next sync");
-      assert.isTrue(available(await lamports(goldVaultPda(mint))) >= RENT_FLOOR - RENT_FLOOR, "the rent floor is untouched");
+      assert.isTrue((await lamports(goldVaultPda(mint))) >= RENT_FLOOR, "the rent floor is untouched");
       await expectFail(claim(mint, h1), "NothingToClaim");
       // An explicit sync folds nothing new.
       await syncIx(mint);
@@ -831,7 +1048,7 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
 
   /* ── inside the hour: the leg is not charged ────────────────────────────── */
 
-  describe("inside the hour — the creator leg is not charged, and nobody is paid it", () => {
+  describe("inside the hour — the holders' share is the whole leg, and the hour waives it: nobody is paid", () => {
     before(async () => {
       const hour = await settledHour();
       await setGoldHour(mint, creator, hour);
@@ -841,14 +1058,14 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       await setGoldHour(mint, creator, FAR_HOUR);
     });
 
-    it("a buy inside the hour: the vault is unchanged, the creator receives nothing, the buyer kept the leg", async () => {
+    it("a buy inside the hour: the vault is unchanged, the creator receives nothing, the buyer kept the leg; SplitPaid.waived is the leg", async () => {
       await ensureAta(rando, mint);
       const vault0 = await lamports(goldVaultPda(mint));
       const creator0 = await lamports(creator.publicKey);
       const buyer0 = await lamports(rando.publicKey);
       const contribution0 = await lamports(contributionPda(marketPda(mint), rando.publicKey));
       const c0 = await fetchCfg(mint);
-      const { fee: txFee } = await curveBuy(rando, mint, BUY_LAMPORTS);
+      const { fee: txFee, logs } = await curveBuy(rando, mint, BUY_LAMPORTS);
       const leg = creatorLegOf(feeOf(BigInt(BUY_LAMPORTS)));
       assert.equal(await lamports(goldVaultPda(mint)), vault0, "nothing reached the vault");
       assert.equal(await lamports(creator.publicKey), creator0, "nothing reached the creator");
@@ -857,6 +1074,8 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       const contributionRent = (await lamports(contributionPda(marketPda(mint), rando.publicKey))) - contribution0;
       assert.equal(buyer0 - (await lamports(rando.publicKey)), BigInt(BUY_LAMPORTS) - leg + txFee + contributionRent + 5_000n, "the buyer was debited sol_in minus the creator leg — 0.8%, not 1.3%");
       assert.equal((await fetchCfg(mint)).accounted, c0.accounted, "nothing to fold");
+      const sp = splitPaidOf(logs);
+      assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, 0n, leg], "the holders' cut — the whole leg — was waived");
     });
 
     it("a sell inside the hour: the seller receives the proceeds PLUS the creator leg; the vault is unchanged", async () => {
@@ -865,22 +1084,23 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       const vault0 = await lamports(goldVaultPda(mint));
       const seller0 = await lamports(h2.publicKey);
       const m0 = await lpAccount.market.fetch(marketPda(mint));
-      const { fee: txFee } = await curveSell(h2, mint, tokens);
+      const { fee: txFee, logs } = await curveSell(h2, mint, tokens);
       const m1 = await lpAccount.market.fetch(marketPda(mint));
       const gross = big(m0.realSolReserves) - big(m1.realSolReserves);
       const fee = feeOf(gross);
       const leg = creatorLegOf(fee);
       assert.equal(await lamports(goldVaultPda(mint)), vault0);
       assert.equal((await lamports(h2.publicKey)) - seller0 + txFee, gross - fee + leg, "gross − fee + the waived leg");
+      assert.equal(splitPaidOf(logs).waived, leg);
     });
 
     it("PENDING: a trade at exactly hour+1:00:00 is charged the leg again — the boundary second needs a movable clock; pinned in math.rs hour_window_is_half_open_on_the_wall_clock");
     it("PENDING: the window wraps 23→0 at midnight — pinned in math.rs hour_window_wraps_at_midnight and the DEX's gold_hour_window_is_half_open_and_wraps");
   });
 
-  /* ── exclusivity with Big Red and the quote path ────────────────────────── */
+  /* ── Big Red and the quote path on a holders-only split ────────────────── */
 
-  describe("Gold is exclusive with Big Red and with a quote asset", () => {
+  describe("a holders-only split has no dev share for Big Red to redirect and no pair asset to take", () => {
     const configureBigRedIx = () =>
       launchpad.methods
         .configureBigRed(true, 5_000, new BN(0))
@@ -892,22 +1112,21 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
           systemProgram: SystemProgram.programId,
         });
 
-    it("configure_big_red(enabled) with the mint passed is refused GoldMarket", async () => {
-      await expectFail(
-        configureBigRedIx().remainingAccounts([{ pubkey: mint, isSigner: false, isWritable: false }]).signers([creator]).rpc(),
-        "GoldMarket"
-      );
+    it("configure_big_red(enabled): the mint alone → GoldMarket (the LEGACY probe, no split on the wire); the mint AND the split → BigRedNothingToRedirect (dev_bps 0); the flag stays off", async () => {
+      await expectFail(configureBigRedIx().remainingAccounts([mintKey(mint)]).signers([creator]).rpc(), "GoldMarket", "with the mint alone the probe sees a Gold mint");
+      await expectFail(configureBigRedIx().remainingAccounts([mintKey(mint), splitKey(mint)]).signers([creator]).rpc(), "BigRedNothingToRedirect", "0/0/50: nothing for Big Red to take");
       assert.isFalse((await lpAccount.bigRedState.fetch(bigRedStatePda(mint))).enabled);
     });
 
-    it("configure_big_red WITHOUT the mint enables an inert Big Red: the next buy still routes the leg to the Gold vault", async () => {
+    it("configure_big_red with NOTHING passed enables an inert Big Red: the dev cut it would redirect is 0, so the next buy still routes the whole leg to the Gold vault", async () => {
       await configureBigRedIx().signers([creator]).rpc();
       assert.isTrue((await lpAccount.bigRedState.fetch(bigRedStatePda(mint))).enabled, "the flag is on — the struct cannot see the mint without a wire change");
       const br0 = await lamports(bigRedVaultPda(mint));
       const vault0 = await lamports(goldVaultPda(mint));
-      await curveBuy(h1, mint, BUY_LAMPORTS);
-      assert.equal(await lamports(bigRedVaultPda(mint)), br0, "Big Red's vault did not accrue: Gold took the leg first (D1)");
+      const { logs } = await curveBuy(h1, mint, BUY_LAMPORTS);
+      assert.equal(await lamports(bigRedVaultPda(mint)), br0, "Big Red's vault did not accrue: the dev share is 0 (O3 — Big Red redirects the dev share only)");
       assert.equal((await lamports(goldVaultPda(mint))) - vault0, creatorLegOf(feeOf(BigInt(BUY_LAMPORTS))));
+      assert.equal(splitPaidOf(logs).dev, 0n);
       // Back off, so the graduation below does not run with a flag nobody meant.
       await launchpad.methods
         .configureBigRed(false, 0, new BN(0))
@@ -916,7 +1135,7 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
         .rpc();
     });
 
-    it("init_quote_config with the mint passed is refused GoldQuoteMarketUnsupported (Gold is SOL-only in this release)", async () => {
+    it("init_quote_config: the mint alone → GoldQuoteMarketUnsupported (the LEGACY probe); the split → SplitHoldersOnQuoteMarket (O6 — a holders share cannot pair); no quote config either way", async () => {
       // A 9-decimal pair asset, the only scale init_quote_config admits.
       const quoteMint = Keypair.generate();
       const lamportsNeeded = await connection.getMinimumBalanceForRentExemption(MINT_SIZE);
@@ -927,7 +1146,7 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
         ],
         [creator, quoteMint]
       );
-      await expectFail(
+      const initQuoteConfig = () =>
         launchpad.methods
           .initQuoteConfig()
           .accountsPartial({
@@ -940,26 +1159,23 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
             creator: creator.publicKey,
             quoteTokenProgram: TOKEN_PROGRAM_ID,
             systemProgram: SystemProgram.programId,
-          })
-          .remainingAccounts([{ pubkey: mint, isSigner: false, isWritable: false }])
-          .signers([creator])
-          .rpc(),
-        "GoldQuoteMarketUnsupported"
-      );
+          });
+      await expectFail(initQuoteConfig().remainingAccounts([mintKey(mint)]).signers([creator]).rpc(), "GoldQuoteMarketUnsupported", "the mint alone");
+      await expectFail(initQuoteConfig().remainingAccounts([splitKey(mint)]).signers([creator]).rpc(), "SplitHoldersOnQuoteMarket", "the split: holders 50 > 0");
+      await expectFail(initQuoteConfig().remainingAccounts([mintKey(mint), splitKey(mint)]).signers([creator]).rpc(), "SplitHoldersOnQuoteMarket", "both — the split wins the probe");
       assert.isFalse(await exists(quoteConfigPda(mint)));
     });
   });
 
   /* ── graduation → migrate → AMM ─────────────────────────────────────────── */
 
-  describe("graduation → migrate → the DEX routes the creator leg the same way", () => {
-    /** `referrer` is the DEX's per-trade referrer account (D8). `null` is the
-     *  `Referrer::None` arm and the user's own key is `Referrer::SelfReferral`
-     *  — and `compute_fees` treats them the SAME, folding the 10 bps into the
-     *  creator leg before the hour rule runs (`referrer != Referrer::Payable`).
-     *  So the unreferred and self-referred specs below are numerically
-     *  identical by construction, which is what makes self-referral worthless. */
-    async function ammSwap(user: Keypair, amountIn: bigint, solToToken: boolean, o: { hook?: boolean; referrer?: PublicKey } = {}) {
+  describe("graduation → migrate → the DEX divides the same gross leg the same way", () => {
+    /** `referrer` is the DEX's NAMED `Swap::referrer` slot. On a split pool
+     *  `resolve_split_team` is the only reader of it: with team_bps 0 it pays
+     *  nobody and reads nothing, so a nominee — the trader's own key included —
+     *  is ignored outright, and the self-referred specs below are numerically
+     *  identical to the unreferred ones by construction. */
+    async function ammSwap(user: Keypair, amountIn: bigint, solToToken: boolean, o: TradeOpts & { referrer?: PublicKey } = {}) {
       const pool = poolPda(mint);
       const poolToken = ata(mint, pool);
       const userToken = ata(mint, user.publicKey);
@@ -993,33 +1209,11 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
         if (solToToken) await withGoldHook(ix, mint, poolToken, userToken, pool);
         else await withGoldHook(ix, mint, userToken, poolToken, user.publicKey);
       }
+      if (o.split !== false) ix.keys.push(splitKey(mint));
       return send([ix], [user]);
     }
     /** `math::swap_out`: out = out_res × in / (in_res + in), floored. */
     const swapOut = (inRes: bigint, outRes: bigint, amountIn: bigint) => (outRes * amountIn) / (inRes + amountIn);
-    /** The SwapEvent the DEX emitted in `logs`, decoded with the DEX's coder.
-     *  Other programs' `Program data:` lines in the same transaction carry
-     *  discriminators this coder does not know and decode to null, so the
-     *  match is by discriminator. The name is matched case-insensitively and
-     *  each field read by either spelling, for the reason measured in
-     *  tests/marketing-allocation.test.ts: `Program` camel-cases the IDL. */
-    function swapEventOf(logs: string[]) {
-      const found = logs
-        .filter((l) => l.startsWith("Program data: "))
-        .map((l) => dex.coder.events.decode(l.slice("Program data: ".length)))
-        .find((e) => e?.name.toLowerCase() === "swapevent");
-      assert.ok(found, `SwapEvent was emitted — ${logs.length} log lines, tail:\n${logs.slice(-6).join("\n")}`);
-      const d = found!.data as any;
-      const f = (snake: string): bigint => big(d[snake] ?? d[snake.replace(/_([a-z])/g, (_, c) => c.toUpperCase())]);
-      return {
-        amountIn: f("amount_in"),
-        amountOut: f("amount_out"),
-        creatorFee: f("creator_fee"),
-        referralFee: f("referral_fee"),
-        houseFee: f("house_fee"),
-        lpFee: f("lp_fee"),
-      };
-    }
 
     it("hooked buys carry the curve to the graduation threshold, every leg into the vault", async () => {
       const cfg = await lpAccount.config.fetch(lpConfigPda);
@@ -1035,8 +1229,6 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
         // On the graduating (clamped) buy the fee is re-based onto the
         // charged amount: derive it from what the curve took.
         const solForCurve = big(after.realSolReserves) - big(before.realSolReserves);
-        const charged = solForCurve * 10_000n;
-        void charged;
         const feeBase = (solForCurve * BigInt(BPS_DENOMINATOR) + BigInt(BPS_DENOMINATOR - TRADE_FEE_BPS) - 1n) / BigInt(BPS_DENOMINATOR - TRADE_FEE_BPS);
         legs += creatorLegOf(feeOf(feeBase));
       }
@@ -1047,7 +1239,7 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       assert.equal((await fetchCfg(mint)).accounted, available(await lamports(goldVaultPda(mint))), "every leg was folded by the hook as it landed");
     });
 
-    it("graduate → init_pool → migrate: the DEX guard admits the gold hook and seed_pool receives every reserved token", async () => {
+    it("graduate → init_pool → migrate: the DEX guard admits the gold hook and seed_pool receives every reserved token; ['split', mint] outlives the curve", async () => {
       const market = marketPda(mint);
       const { platformTreasury } = await lpAccount.config.fetch(lpConfigPda);
       await launchpad.methods
@@ -1083,6 +1275,8 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
           rent: SYSVAR_RENT_PUBKEY,
         })
         .rpc();
+      // The migrate's vault → pool transfer is hooked; `migrate` routes no fee
+      // and never reads the split, so only the hook's accounts ride.
       const ix: TransactionInstruction = await launchpad.methods
         .migrate()
         .accountsPartial({
@@ -1111,21 +1305,28 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       const p = await dexAccount.pool.fetch(pool);
       assert.isTrue(p.graduated, "the pool is live");
       assert.equal(big(p.tokenReserves), lpTokens, "every reserved token reached the pool");
-      assert.equal(p.creator.toBase58(), creator.publicKey.toBase58());
+      assert.equal(p.creator.toBase58(), creator.publicKey.toBase58(), "a creator-bearing (standard tier) pool");
       assert.isTrue((await lpAccount.market.fetch(market)).migrated);
+      assert.isTrue(await exists(splitPda(mint)), "['split', mint] outlives the curve: the AMM reads the same row");
     });
 
-    it("an AMM swap without the gold accounts is refused GoldAccountsMissing", async () => {
+    it("an AMM swap without the gold accounts is refused GoldAccountsMissing; without ['split', mint] it is refused SplitMissing (6028) — the DEX follows the launchpad's rule", async () => {
       await createAssociatedTokenAccountIdempotent(connection, rando, mint, rando.publicKey, { commitment: "confirmed" }, TOKEN_2022_PROGRAM_ID);
+      const vault0 = await lamports(goldVaultPda(mint));
       await expectFail(ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true, { hook: false }), "GoldAccountsMissing");
+      await expectFail(ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true, { split: false }), "SplitMissing", "hook accounts only");
+      await expectFail(ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true, { split: false }), "6028");
+      assert.equal(await lamports(goldVaultPda(mint)), vault0, "a refusal moves nothing");
     });
 
-    // ⚠️ THE UNREFERRED LEG IS THE WHOLE 0.50%, AND IT USED TO BE 0.40%.
-    // `compute_fees` folded an absent referrer's 10 bps to HOUSE, which handed
-    // Sigma 70 bps where its constant is 60 and left a Gold pool's holders 40
-    // where the creator leg is 50. It folds to the creator leg now, and on a
-    // Gold pool that leg IS the vault — so the vault is owed both slices.
-    it("an AMM buy outside the hour routes the WHOLE 0.50% creator leg to the Gold vault; the pool creator receives nothing", async () => {
+    // ⚠️ THE LEG IS THE SPLIT POOL'S GROSS 50, ONE FLOOR — AND IT IS ALL THE HOLDERS'.
+    // The legacy path folded an absent referrer's 10 bps into the creator leg
+    // and floored 40 and 10 separately; a split pool has no referral leg at all:
+    // `apply_split` takes ONE floor of 40 + 10 and divides it by the ratio, so
+    // on 0/0/50 the whole gross is the holders'. `SwapEvent.creator_fee` is the
+    // DEV cut (0) and `referral_fee` the TEAM cut (0); the holders' figure is in
+    // SplitPaid, and the event's books close with it.
+    it("an AMM buy outside the hour: the GROSS 0.50% creator leg — the holders' 50/50 — to the Gold vault; the pool creator receives nothing; SwapEvent.creator_fee = dev = 0, referral_fee = team = 0; SplitPaid.holders is the leg", async () => {
       assert.notEqual(hourOf(await chainNow()), (await fetchCfg(mint)).hourUtc, "the market's hour is far from the clock");
       const vault0 = await lamports(goldVaultPda(mint));
       const creator0 = await lamports(creator.publicKey);
@@ -1133,22 +1334,29 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
       const { logs } = await ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true);
       const p1 = await dexAccount.pool.fetch(poolPda(mint));
       const amountIn = BigInt(AMM_BUY_LAMPORTS);
-      const leg = dexCreatorFullLegOf(amountIn);
-      assert.equal((await lamports(goldVaultPda(mint))) - vault0, leg, "the AMM's whole creator leg reached the vault");
+      const gross = dexGrossLegOf(amountIn);
+      const cuts = dexCutsOf(gross, HOLDERS_ONLY);
+      assert.equal(gross.toString(), "2500000", "fixture: 0.50% of 0.5 SOL");
+      assert.deepEqual([cuts.team, cuts.dev, cuts.holders], [0n, 0n, gross]);
+      assert.equal((await lamports(goldVaultPda(mint))) - vault0, gross, "the AMM's whole gross creator leg reached the vault");
       assert.equal(await lamports(creator.publicKey), creator0);
-      // Outside the hour nothing is waived, so the event reports the full
-      // amount_in and the leg it routed — the baseline the in-hour specs net from.
       const ev = swapEventOf(logs);
       assert.equal(ev.amountIn, amountIn, "SwapEvent.amount_in is the whole amount_in outside the hour");
-      assert.equal(ev.creatorFee, leg, "SwapEvent.creator_fee is the whole leg that reached the vault");
-      // The fold left `referral` at zero, so the pool keeps amount_in less the
-      // creator leg (50) and House (60) — Sigma takes its constant, never more.
-      const toPool = amountIn - leg - dexBps(amountIn, STD_HOUSE_FEE_BPS);
+      assert.equal(ev.creatorFee, 0n, "SwapEvent.creator_fee is the DEV cut: 0");
+      assert.equal(ev.referralFee, 0n, "SwapEvent.referral_fee is the TEAM cut: 0");
+      assert.equal(ev.houseFee, dexBps(amountIn, STD_HOUSE_FEE_BPS), "House's 60, untouched by the split");
+      assert.equal(ev.lpFee, dexBps(amountIn, DEFAULT_DEX_FEE_BPS) - gross - ev.houseFee, "the LP leg re-absorbs the remainder: total − gross − house");
+      const sp = dexSplitPaidOf(logs);
+      assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, gross, 0n]);
+      // The event's books close with SplitPaid.holders: amount_in − Σ fee fields − holders = the principal the fill was priced on.
+      assert.equal(ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee - sp.holders, amountIn - dexBps(amountIn, DEFAULT_DEX_FEE_BPS));
+      // The pool keeps amount_in less the gross leg and House — Sigma takes its constant, never more.
+      const toPool = amountIn - gross - dexBps(amountIn, STD_HOUSE_FEE_BPS);
       assert.equal(big(p1.solReserves) - big(p0.solReserves), toPool, "the reserves saw the same lamports as on any pool");
       assert.equal((await fetchCfg(mint)).accounted, available(await lamports(goldVaultPda(mint))), "the hook folded the AMM leg as it landed");
     });
 
-    describe("inside the hour on the AMM", () => {
+    describe("inside the hour on the AMM — the holders' cut is the whole gross leg, and the hour waives all of it", () => {
       before(async () => {
         await setGoldHour(mint, creator, await settledHour());
       });
@@ -1156,126 +1364,118 @@ describe("sigma-gold — holder reflections and the creator's hour", () => {
         await setGoldHour(mint, creator, FAR_HOUR);
       });
 
-      // ⚠️ THE HOUR WAIVES 0.40%, AND THE VAULT IS NO LONGER UNCHANGED.
-      // The hour waives the creator's OWN slice — `gold_hour_waiver` is
-      // `split.creator` of the SOL leg, capped at what is charged — and the
-      // team-wallet slice the unreferred fold just added to the leg is NOT
-      // part of it (spec §3: "referral unchanged"). So the buyer keeps 40 bps
-      // and the remaining 10 reaches the holders, exactly where the same trade
-      // sends it outside the hour. This spec asserted a motionless vault while
-      // the absent referrer's 10 bps went to House; that slice is the
-      // creator leg's now, and on a Gold pool the creator leg is the vault.
-      //
-      // This makes the unreferred path NUMERICALLY IDENTICAL to the
-      // self-referral specs below — same debit, same vault credit, same
-      // event — which is the point of the fold: your own address buys nothing.
-      it("an AMM buy inside the hour: the buyer keeps the 0.40% and the undelegated 0.10% reaches the vault", async () => {
+      // ⚠️ THE HOUR WAIVES THE WHOLE 0.50% ON THE AMM NOW, AND THE VAULT IS UNTOUCHED.
+      // The legacy Gold pool waived the creator's OWN 40 (`gold_hour_waiver`)
+      // and sent the unreferred fold's 10 to the vault. A split pool waives
+      // the HOLDERS cut (`waived_in_hour`, O4: Gold waives what Gold receives)
+      // — on 0/0/50 that is the whole gross leg, so the buyer keeps 50 bps
+      // and nothing reaches the vault. The 40 + 10 figures are the legacy
+      // path's and live on only for plain-mint pools (tests/fee-split.ts).
+      it("an AMM buy inside the hour: the buyer keeps the WHOLE 0.50%; the vault is untouched; SwapEvent.amount_in nets the waiver; SplitPaid.waived = 2,500,000", async () => {
         const vault0 = await lamports(goldVaultPda(mint));
         const buyer0 = await lamports(rando.publicKey);
         const p0 = await dexAccount.pool.fetch(poolPda(mint));
         const { fee: txFee, logs } = await ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true);
         const p1 = await dexAccount.pool.fetch(poolPda(mint));
         const amountIn = BigInt(AMM_BUY_LAMPORTS);
-        // What the hour did NOT waive: the whole leg less the creator's own slice.
-        const toVault = dexCreatorFullLegOf(amountIn) - dexCreatorLegOf(amountIn);
-        assert.equal((await lamports(goldVaultPda(mint))) - vault0, toVault, "the team-wallet slice the hour does not waive reached the holders");
-        assert.equal(buyer0 - (await lamports(rando.publicKey)), amountIn - dexCreatorLegOf(amountIn) + txFee, "debited amount_in minus the creator's own leg");
+        const gross = dexGrossLegOf(amountIn);
+        assert.equal(await lamports(goldVaultPda(mint)), vault0, "Gold waives what Gold receives: the vault saw nothing");
+        assert.equal(buyer0 - (await lamports(rando.publicKey)), amountIn - gross + txFee, "debited amount_in minus the whole gross leg");
         // The event reports what the buyer MOVED, as the launchpad's
         // TradeEvent and both EVM venues do: the indexer sums this field into
         // volume and prices the fill from it, and the waived leg never
         // changed hands. The event's own books then balance — amount_in less
-        // the four fee legs is the principal that priced the fill.
+        // the four fee legs (and the 0 holders paid) is the principal that
+        // priced the fill.
         const ev = swapEventOf(logs);
-        assert.equal(ev.amountIn, amountIn - dexCreatorLegOf(amountIn), "SwapEvent.amount_in is net of the waived 0.40%, not of the slice that was charged");
-        assert.equal(ev.creatorFee, toVault, "SwapEvent.creator_fee is the unwaived slice that reached the vault");
+        assert.equal(ev.amountIn, amountIn - gross, "SwapEvent.amount_in is net of the waived 0.50%");
+        assert.equal(ev.creatorFee, 0n);
+        assert.equal(ev.referralFee, 0n);
+        const sp = dexSplitPaidOf(logs);
+        assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, 0n, gross]);
         assert.equal(
-          ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee,
+          ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee - sp.holders,
           amountIn - dexBps(amountIn, DEFAULT_DEX_FEE_BPS),
           "amount_in − Σ fee fields is the principal the fill was priced on"
         );
-        // And the pool saw amount_in less the creator leg and House, whatever
-        // the hour did — a waived slice never leaves the buyer, so it was never
+        // And the pool saw amount_in less the gross leg and House, whatever
+        // the hour did — a waived cut never leaves the buyer, so it was never
         // the reserves' to begin with.
-        const toPool = amountIn - dexCreatorFullLegOf(amountIn) - dexBps(amountIn, STD_HOUSE_FEE_BPS);
-        assert.equal(big(p1.solReserves) - big(p0.solReserves), toPool, "the reserves saw the same lamports as any other referrer state");
+        const toPool = amountIn - gross - dexBps(amountIn, STD_HOUSE_FEE_BPS);
+        assert.equal(big(p1.solReserves) - big(p0.solReserves), toPool, "the reserves saw the same lamports as outside the hour");
       });
 
-      // The sell-side twin of the buy above, and it moved for the same reason:
-      // the hour waives the seller's own 0.40% out of the proceeds, and the
-      // 0.10% the unreferred fold added to the leg is paid to the holders
-      // rather than handed back.
-      it("an AMM sell inside the hour: the seller receives trader_net PLUS the 0.40%, the undelegated 0.10% to the vault", async () => {
+      it("an AMM sell inside the hour: the seller receives trader_net PLUS the whole 0.50% (= SwapEvent.amount_out); the vault is untouched", async () => {
         const tokens = (await bal(ata(mint, rando.publicKey))) / 2n;
         const p0 = await dexAccount.pool.fetch(poolPda(mint));
         const outGross = swapOut(big(p0.tokenReserves), big(p0.solReserves), tokens);
         const total = dexBps(outGross, DEFAULT_DEX_FEE_BPS);
-        const leg = dexCreatorLegOf(outGross);
-        const toVault = dexCreatorFullLegOf(outGross) - leg;
+        const gross = dexGrossLegOf(outGross);
         const vault0 = await lamports(goldVaultPda(mint));
         const seller0 = await lamports(rando.publicKey);
-        const { fee: txFee } = await ammSwap(rando, tokens, false);
-        assert.equal((await lamports(goldVaultPda(mint))) - vault0, toVault, "the team-wallet slice the hour does not waive reached the holders");
-        assert.equal((await lamports(rando.publicKey)) - seller0 + txFee, outGross - total + leg, "out_gross − total fee + the waived creator slice, not the fold too");
+        const { fee: txFee, logs } = await ammSwap(rando, tokens, false);
+        assert.equal(await lamports(goldVaultPda(mint)), vault0);
+        assert.equal((await lamports(rando.publicKey)) - seller0 + txFee, outGross - total + gross, "out_gross − total fee + the waived gross leg");
+        const ev = swapEventOf(logs);
+        assert.equal(ev.amountOut, outGross - total + gross, "SwapEvent.amount_out is what the seller received, the waiver included");
+        const sp = dexSplitPaidOf(logs);
+        assert.deepEqual([sp.holders, sp.waived], [0n, gross]);
       });
 
-      // The hour rule composed with the DEX's self-referral fold. Outside the
-      // hour a trader who passes their own address has the 10 bps folded into
-      // the creator leg, and on a Gold pool that whole leg lands in the vault
-      // — the `Referrer` enum's promise that self-referral buys nothing. The
-      // hour waives the creator's OWN 40 bps and nothing else (spec §3:
-      // "referral unchanged"), so inside it the same trader is debited exactly
-      // what a trader with no referrer is, and the folded 10 bps still reaches
-      // the holders. This used to waive all 50, making your own address the
-      // cheapest referrer state by 10 bps taken from the vault.
-      //
-      // Since the unreferred fold was reversed these two specs assert the SAME
-      // NUMBERS as the two unreferred ones above, down to the lamport — `None`
-      // and `SelfReferral` are one arm of `compute_fees`. That redundancy is
-      // the property, not duplication to collapse: each spec reaches it by a
-      // different account list, so they fail independently if the arms diverge.
-      it("an AMM buy inside the hour by a self-referrer: debited amount_in − 0.40% like anyone, the folded 0.10% to the vault", async () => {
+      // The hour rule composed with the named `referrer` slot. On a split pool
+      // `resolve_split_team` is the slot's only reader and, with team_bps 0,
+      // reads nothing — the trader's own key in it is simply ignored. So these
+      // two specs assert the SAME NUMBERS as the two unreferred ones above,
+      // down to the lamport: that redundancy is the property, not duplication
+      // to collapse — each reaches it by a different account list.
+      it("an AMM buy inside the hour by a self-referrer: the nominee is IGNORED on a split pool — the same debit, the same waiver, the same event as unreferred", async () => {
         const vault0 = await lamports(goldVaultPda(mint));
         const buyer0 = await lamports(rando.publicKey);
         const p0 = await dexAccount.pool.fetch(poolPda(mint));
         const { fee: txFee, logs } = await ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true, { referrer: rando.publicKey });
         const p1 = await dexAccount.pool.fetch(poolPda(mint));
         const amountIn = BigInt(AMM_BUY_LAMPORTS);
-        assert.equal((await lamports(goldVaultPda(mint))) - vault0, dexBps(amountIn, STD_REFERRAL_FEE_BPS), "the folded referral leg reached the vault, not the buyer");
-        assert.equal(buyer0 - (await lamports(rando.publicKey)), amountIn - dexCreatorLegOf(amountIn) + txFee, "self-referral bought nothing: the same 0.40% back as no referrer");
-        // The event nets exactly what the hour waived — the 40, never the
-        // folded 10 — and reports the fold as the creator leg it rode in on.
+        const gross = dexGrossLegOf(amountIn);
+        assert.equal(await lamports(goldVaultPda(mint)), vault0, "nothing reached the vault: the whole holders' cut was waived");
+        assert.equal(buyer0 - (await lamports(rando.publicKey)), amountIn - gross + txFee, "self-referral bought nothing: the same 0.50% back as no referrer");
         const ev = swapEventOf(logs);
-        assert.equal(ev.amountIn, amountIn - dexCreatorLegOf(amountIn), "SwapEvent.amount_in nets the waived 0.40%, not the fold");
-        assert.equal(ev.creatorFee, dexBps(amountIn, STD_REFERRAL_FEE_BPS), "SwapEvent.creator_fee is the folded 0.10% that reached the vault");
-        // The fold moved 10 bps from House to the creator leg; the pool's
-        // share is the same amount_in − 110 bps as with no referrer.
-        const toPool = amountIn - dexCreatorLegOf(amountIn) - dexBps(amountIn, STD_HOUSE_FEE_BPS) - dexBps(amountIn, STD_REFERRAL_FEE_BPS);
+        assert.equal(ev.amountIn, amountIn - gross);
+        assert.equal(ev.referralFee, 0n, "no team cut: the slot's nominee is not a team wallet");
+        assert.equal(dexSplitPaidOf(logs).waived, gross);
+        const toPool = amountIn - gross - dexBps(amountIn, STD_HOUSE_FEE_BPS);
         assert.equal(big(p1.solReserves) - big(p0.solReserves), toPool, "the reserves saw the same lamports as any other referrer state");
       });
 
-      it("an AMM sell inside the hour by a self-referrer: proceeds + exactly the 0.40%, the folded 0.10% to the vault", async () => {
+      it("an AMM sell inside the hour by a self-referrer: proceeds + exactly the whole 0.50%, the vault untouched", async () => {
         const tokens = (await bal(ata(mint, rando.publicKey))) / 2n;
         const p0 = await dexAccount.pool.fetch(poolPda(mint));
         const outGross = swapOut(big(p0.tokenReserves), big(p0.solReserves), tokens);
         const total = dexBps(outGross, DEFAULT_DEX_FEE_BPS);
-        const leg = dexCreatorLegOf(outGross);
+        const gross = dexGrossLegOf(outGross);
         const vault0 = await lamports(goldVaultPda(mint));
         const seller0 = await lamports(rando.publicKey);
         const { fee: txFee } = await ammSwap(rando, tokens, false, { referrer: rando.publicKey });
-        assert.equal((await lamports(goldVaultPda(mint))) - vault0, dexBps(outGross, STD_REFERRAL_FEE_BPS), "the folded referral leg reached the vault");
-        assert.equal((await lamports(rando.publicKey)) - seller0 + txFee, outGross - total + leg, "out_gross − total fee + the creator's own leg, not the fold too");
+        assert.equal(await lamports(goldVaultPda(mint)), vault0);
+        assert.equal((await lamports(rando.publicKey)) - seller0 + txFee, outGross - total + gross, "out_gross − total fee + the waived gross leg");
       });
     });
 
-    it("an AMM sell outside the hour routes the WHOLE creator leg to the vault", async () => {
+    it("an AMM sell outside the hour routes the WHOLE gross 0.50% to the vault (one floor of 40 + 10); SwapEvent and SplitPaid agree", async () => {
       const tokens = (await bal(ata(mint, rando.publicKey))) / 2n;
       const p0 = await dexAccount.pool.fetch(poolPda(mint));
       const outGross = swapOut(big(p0.tokenReserves), big(p0.solReserves), tokens);
+      const gross = dexGrossLegOf(outGross);
       const vault0 = await lamports(goldVaultPda(mint));
-      await ammSwap(rando, tokens, false);
-      // Both slices, as on the buy: nothing is waived outside the hour and the
-      // fold leaves no referral leg for anyone else to be paid.
-      assert.equal((await lamports(goldVaultPda(mint))) - vault0, dexCreatorFullLegOf(outGross));
+      const seller0 = await lamports(rando.publicKey);
+      const { fee: txFee, logs } = await ammSwap(rando, tokens, false);
+      assert.equal((await lamports(goldVaultPda(mint))) - vault0, gross, "the whole gross leg, nothing waived outside the hour");
+      const ev = swapEventOf(logs);
+      assert.equal(ev.creatorFee, 0n);
+      assert.equal(ev.referralFee, 0n);
+      assert.equal((await lamports(rando.publicKey)) - seller0 + txFee, ev.amountOut, "the seller received SwapEvent.amount_out");
+      assert.equal(ev.amountOut, outGross - dexBps(outGross, DEFAULT_DEX_FEE_BPS), "out_gross − the whole fee");
+      const sp = dexSplitPaidOf(logs);
+      assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, gross, 0n]);
     });
   });
 });

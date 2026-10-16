@@ -5,8 +5,11 @@
 // path's tax quote and the on-chain encoders, so nothing here may pull in
 // Prisma, node:crypto or anything server-only.
 //
-// The program-side numbers mirror programs/sigma-marketing/src/constants.rs and
-// programs/sigma-paperhands/src/constants.rs. The programs are the authority:
+// The program-side numbers mirror programs/sigma-launchpad/src/marketing
+// (the allocation, launchpad-owned since the fee-split pivot) and
+// programs/sigma-gold/src/paperhands.rs (the composite hook's paper-hands
+// rule). sigma-marketing and sigma-paperhands are RETIRED. The programs are
+// the authority:
 // they refuse out-of-range arguments and out-of-window transfers on chain, and
 // these copies exist so the client can refuse — or quote a tax — BEFORE asking
 // the user to sign (a rejected simulation is a worse UX than a disabled button
@@ -26,30 +29,48 @@ export const X_TIER_WEIGHTS = { quote: 4, reply: 3, repost: 2, like: 1 } as cons
  *  a fraction. 1000 keeps three decimals, more than the split ever produces. */
 export const SCORE_SCALE = 1000;
 
-/** mirrors sigma_marketing::MAX_ALLOCATION_BPS — the founder's slider stops at 20%. */
+/** The founder's slider stops at 20% (MarketingBpsOutOfRange above 2000). */
 export const MAX_ALLOCATION_BPS = 2000;
-/** mirrors sigma_marketing::BPS_DENOMINATOR (and sigma_paperhands::BPS). */
+/** Whole percents only: 1% steps of 100 bps, from 1% (P2). */
+export const MIN_ALLOCATION_BPS = 100;
+export const ALLOCATION_BPS_STEP = 100;
 export const BPS_DENOMINATOR = 10_000;
 
-// Program CONSTANTS in v2, not create-time arguments: the launchpad's
-// `create_launch_marketing` CPIs `init_allocation` with only the bps, and the
-// program stamps these defaults. A campaign that wants different numbers needs
-// a program change, which is deliberate — the leaderboard copy quotes them.
-/** mirrors sigma_marketing::DEFAULT_WALLET_CAP_BPS — no wallet takes more than 5% of the bucket. */
+/** wallet_cap_bps — no wallet takes more than 5% of the bucket (a program
+ *  constant stamped at init; the leaderboard copy quotes it). */
 export const DEFAULT_WALLET_CAP_BPS = 500;
-/** mirrors sigma_marketing::DEFAULT_THRESHOLD_WALLETS — unique wallets with points before claims open. */
+/** Five real wallets per percent of the allocation (P3): the threshold is
+ *  `(bps / 100) × 5`, computed at init — 1% → 5 … 20% → 100. */
+export const THRESHOLD_WALLETS_PER_PERCENT = 5;
+/** LEGACY: the flat 100 the retired program stamped (= the 20% case). Only
+ *  the MarketingCampaign column default still carries it; every live reader
+ *  derives the figure from the bps (`thresholdWalletsForBps`). */
 export const DEFAULT_THRESHOLD_WALLETS = 100;
+export function thresholdWalletsForBps(allocationBps: number): number {
+  if (!Number.isInteger(allocationBps) || allocationBps <= 0) return 0;
+  return Math.floor(allocationBps / ALLOCATION_BPS_STEP) * THRESHOLD_WALLETS_PER_PERCENT;
+}
 
-/** mirrors sigma_marketing::CLAIM_WINDOW_SECONDS — the threshold must be met
- *  before `launch_at + this`; publish_snapshot is refused after it. */
-export const CLAIM_WINDOW_SECS = 7 * 86_400;
-/** mirrors sigma_marketing::CLAIM_GRACE_SECONDS — with the threshold met,
- *  claims stay payable this long after claim_end; then sweep may run. */
+/** The airdrop window is CREATOR-CHOSEN now (P4): 24 hours to 21 days, default
+ *  7 days — `MarketingAllocation.window_seconds`, `claim_end = launch_at +
+ *  window`. MarketingWindowOutOfRange outside the bounds. */
+export const CLAIM_WINDOW_MIN_SECS = 86_400;
+export const CLAIM_WINDOW_MAX_SECS = 21 * 86_400;
+export const CLAIM_WINDOW_DEFAULT_SECS = 7 * 86_400;
+/** LEGACY name for the default window, kept for the one DB column default
+ *  (`MarketingCampaign.claimWindowSecs`) that still spells it this way. */
+export const CLAIM_WINDOW_SECS = CLAIM_WINDOW_DEFAULT_SECS;
+/** The gate's names for the window bounds (mirrors sigma-launchpad::MARKETING_MIN/MAX_WINDOW_SECONDS). */
+export const MARKETING_MIN_WINDOW_SECS = CLAIM_WINDOW_MIN_SECS;
+export const MARKETING_MAX_WINDOW_SECS = CLAIM_WINDOW_MAX_SECS;
+/** CLAIM_GRACE_SECONDS — with the threshold met, claims stay payable this
+ *  long after claim_end; then anyone may settle (burn the remainder). */
 export const CLAIM_GRACE_SECS = 7 * 86_400;
 
-// ── Paper-hands tax (programs/sigma-paperhands) ──
-/** mirrors TAX_PERIOD_SECONDS in BOTH crates — the hook measures outflows only
- *  until `launch_at + this` (inclusive end: `now == tax_end` is free). */
+// ── Paper-hands tax (programs/sigma-gold/src/paperhands.rs — the composite hook) ──
+/** TAX_PERIOD_SECONDS — the hook measures a claimant's outflows for this long
+ *  after the wallet's FIRST CLAIM (`PaperHandsRow.first_claim_at`, O11);
+ *  inclusive end: `now == first_claim_at + this` is free. */
 export const TAX_PERIOD_SECS = 7 * 86_400;
 /** mirrors sigma_paperhands::WINDOW_SECONDS — rolling, re-anchored by every
  *  outflow; a window with no outflow for this long resets. */

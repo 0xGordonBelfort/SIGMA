@@ -175,6 +175,7 @@ import {
   harvestWithheldTokensToMint,
 } from "@solana/spl-token";
 import { assert } from "chai";
+import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
 import { readFileSync } from "fs";
 import { join } from "path";
 
@@ -375,7 +376,7 @@ const SNIPE_WINDOW_WAIT_MS = 4_200; // local — wall-clock, not a program const
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ── Actors ──────────────────────────────────────────────────────────────────
-const keeper = Keypair.generate();
+const keeper = LAUNCHPAD_CONFIG_AUTHORITY; // the launchpad Config.authority this file claims with — the ONE key every suite shares (tests/lib/launchpad-authority.ts)
 /**
  * ⚠️ `let`, NOT `const`, AND THAT IS A FULL-RUN BUG FIX RATHER THAN A STYLE
  * CHANGE — IT BECAME REACHABLE THE MOMENT THIS SUITE STOPPED BEING SKIPPED.

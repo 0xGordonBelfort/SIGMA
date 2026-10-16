@@ -1,7 +1,7 @@
 [package]
 name = "sigma-gold"
 version = "0.1.0"
-description = "Sigma Gold — the Token-2022 transfer hook on a Gold launch mint: the creator's fee leg reflects to enrolled holders pro-rata by tracked balance, and for one UTC hour a day the creator leg is not charged at all (docs/TOKEN_CONTRACTS_SPEC.md §3)"
+description = "Sigma Gold — the ONE Token-2022 transfer hook on every Sigma launch mint: the HOLDERS SHARE of the creator's fee leg reflects to enrolled holders pro-rata by tracked balance, for one UTC hour a day that share is not charged at all, and the paper-hands rule (20% of a marketing-allocation claim free per rolling day for 7 days, 33% prepaid tax on the excess) is enforced on every outflow (docs/TOKEN_CONTRACTS_SPEC.md §3; docs/fee-split-pivot-2026-10-11.md §6.3)"
 edition = "2021"
 
 [lib]

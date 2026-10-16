@@ -17,6 +17,7 @@ import type { TerminalBucket } from "@/components/launchpad/terminalData";
 import type { Prisma } from "@prisma/client";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { splitColumn } from "@/lib/launchpad/serialize";
 
 export const dynamic = "force-dynamic";
 
@@ -168,10 +169,16 @@ function serializeBoardToken(
     risk: { insiderPct: 0, snipers: 0, bundlePct: 0 },
     engagement: { hearts: 0, diamonds: 0, views: 0, retweets: 0, comments: 0 },
 
-    // RAW flags off the row, never hashed. The "none of the three destinations
-    // → Cashback" default is the badge resolver's to derive, not this route's.
+    // RAW facts off the row, never hashed. Which glyph a row wears — the Split
+    // glyph for the three split columns, Big Red when armed, none for a legacy
+    // row — is the badge resolver's to derive, not this route's. The split
+    // columns are read structurally (serialize.ts splitColumn) so this route
+    // compiles whether or not the Prisma client has been regenerated with
+    // them; absent reads as the legacy row it is.
     features: {
-      cashback: row.cashback,
+      teamBps: splitColumn(row, "teamBps"),
+      devBps: splitColumn(row, "devBps"),
+      holdersBps: splitColumn(row, "holdersBps"),
       gold: row.gold,
       bigRed: row.bigRedButton,
       // Legacy standalone card — the resolver reads it as Gold.

@@ -90,7 +90,6 @@ const CREATOR_LAUNCHES: {
       whitelist: false,
       goldenHour: false,
       gold: true,
-      cashback: false,
       tokenizedAgent: true,
       bigRed: true,
     },
@@ -106,15 +105,13 @@ const CREATOR_LAUNCHES: {
     ticker: "MICHI",
     colorRgb: "224,168,90",
     raisedSol: 85, // = its graduationSol
-    // ONE kind per row (2026-10-11): this carried cashback AND bigRed, a pair
-    // the chain and both write routes refuse. Big Red is the row's story (the
-    // pot below), so Cashback is dropped — the resolver's tiebreak hid it
-    // anyway, but a fixture should not rehearse a launch that cannot exist.
+    // A pre-pivot Big Red fixture: no split columns (a legacy row), Big Red
+    // armed — the resolver wears Big Red. Big Red is the row's story (the pot
+    // below); a fixture should not rehearse a launch that cannot exist.
     features: {
       degenMode: true,
       whitelist: false,
       goldenHour: false,
-      cashback: false,
       tokenizedAgent: true,
       bigRed: true,
     },
@@ -132,16 +129,14 @@ const CREATOR_LAUNCHES: {
     // Same defect as GOAT/MICHI above, one row further down: 98.4 against an
     // 85 target rendered "98.4 / 85.00 ◎ raised" at a clamped 100%.
     raisedSol: 85, // = its graduationSol
-    // ONE kind per row (2026-10-11): this carried gold AND cashback, a pair
-    // the chain and both write routes refuse. Gold is kept (the resolver
-    // showed Gold anyway); Cashback is dropped so the fixture is a launch
-    // that can exist.
+    // A pre-pivot Gold fixture: the legacy `gold` flag and no split columns —
+    // the resolver reads it as the whole leg to holders (0 / 0 / leg) and
+    // wears the Split glyph, which is what that market is on chain.
     features: {
       degenMode: false,
       whitelist: false,
       goldenHour: false,
       gold: true,
-      cashback: false,
       tokenizedAgent: false,
       bigRed: false,
     },
@@ -161,7 +156,6 @@ const CREATOR_LAUNCHES: {
       degenMode: false,
       whitelist: true,
       goldenHour: false,
-      cashback: false,
       tokenizedAgent: true,
       bigRed: false,
     },
@@ -181,7 +175,6 @@ const CREATOR_LAUNCHES: {
       degenMode: true,
       whitelist: false,
       goldenHour: false,
-      cashback: false,
       tokenizedAgent: false,
       bigRed: false,
     },
@@ -414,7 +407,6 @@ const LEGACY_SAMPLE: DashboardData = {
         whitelist: false,
         goldenHour: false,
         gold: true,
-        cashback: false,
         tokenizedAgent: true,
         bigRed: true,
       },
@@ -445,7 +437,9 @@ const LEGACY_SAMPLE: DashboardData = {
         degenMode: true,
         whitelist: false,
         goldenHour: false,
-        cashback: true,
+        teamBps: 10,
+        devBps: 20,
+        holdersBps: 20,
         tokenizedAgent: false,
         bigRed: false,
       },
@@ -476,7 +470,6 @@ const LEGACY_SAMPLE: DashboardData = {
         degenMode: false,
         whitelist: true,
         goldenHour: false,
-        cashback: false,
         tokenizedAgent: false,
         bigRed: false,
       },

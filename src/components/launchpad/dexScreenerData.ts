@@ -7,6 +7,7 @@
 // flag (no such flag exists in the real data, so we invent it ~60/40 here).
 
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import type { LaunchSplitBps } from "@/lib/launchpad/fees";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
 import {
@@ -136,21 +137,32 @@ function launchChainFor(chain: DexChain): FakeSigmaLaunch["chain"] {
   return chain;
 }
 
+/** The founder's worked example of a locked split (docs/fee-split-pivot
+ *  §1b: "0.1 to the team wallet, 0.2 to the dev, 0.2 to holders is valid") —
+ *  the ONE split every DEMO fixture row carries, so the demo board shows the
+ *  Split glyph a real launch wears without any fixture inventing its own
+ *  figures. Whole bps of the Solana leg: 10 + 20 + 20 == 50. Fixture-only;
+ *  real rows carry their own columns. */
+export const DEMO_FIXTURE_SPLIT = { teamBps: 10, devBps: 20, holdersBps: 20 } as const;
+
 /**
  * What the screener knows about a token Sigma LAUNCHED — the TokenLaunch
  * row's contract flags, joined to the market row by mint (spec §6.1). The
  * market-tokens route is "NEVER TokenLaunch", so these come from a second,
  * cheap lookup (useDexRows reads /api/launchpad/live) and are joined client
  * side. Flags are optional: a payload that predates a flag reads it as false,
- * and all-false is PLAIN — the resolver reports `contract: null`, no glyph;
- * Cashback only when the row's kind is Cashback.
+ * a payload with no split columns reads as a legacy row, and a legacy row
+ * with no Gold and no Big Red is PLAIN — the resolver reports `contract:
+ * null`, no glyph.
  */
 export type SigmaLaunchFacts = {
   mint: string;
   chain?: string | null;
   quoteAssetKey?: string | null;
   features?: {
-    cashback?: boolean;
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
     gold?: boolean;
     bigRed?: boolean;
     goldenHour?: boolean;
@@ -161,14 +173,14 @@ export type SigmaLaunchFacts = {
 };
 
 /** The row's badge set from its launch facts. External pairs (no facts)
- *  carry no Sigma perks — `contract: null`, every flag false — because an
- *  external pair has no creator leg for a destination to route. A Sigma row
- *  can be `contract: null` too: a PLAIN launch (all-false → plain) keeps the
- *  leg with its creator, and the resolver reports Cashback only when the
- *  row's kind is Cashback. */
+ *  carry no Sigma perks — `contract: null`, `split: null`, every flag false —
+ *  because an external pair has no creator leg to divide. A Sigma row can be
+ *  `contract: null` too: a legacy PLAIN launch (no split, no Gold, no Big
+ *  Red) keeps the leg with its creator. The resolver's `split` rides along so
+ *  the fee popover divides the leg by the SAME figures the glyph prints. */
 function featuresFor(facts: SigmaLaunchFacts | null, chain: string): DexRow["features"] {
   if (!facts) {
-    return { contract: null, marketing: false, agent: false, stockPair: false, pairUsdc: false };
+    return { contract: null, split: null, marketing: false, agent: false, stockPair: false, pairUsdc: false };
   }
   const b = resolveTokenBadges({
     ...facts.features,
@@ -177,6 +189,7 @@ function featuresFor(facts: SigmaLaunchFacts | null, chain: string): DexRow["fea
   });
   return {
     contract: b.contract,
+    split: b.split,
     marketing: b.marketing,
     agent: b.agent,
     stockPair: b.stockPair,
@@ -217,8 +230,8 @@ export function marketTokenToDexRow(
   // a launch's badges from `row.launch` rather than from `row.features`:
   // the row click (terminalEntryFromLaunch → the Terminal entryCache) and
   // the ⋮ Quote post (launchToTokenCueVM → the composer preview). Built
-  // without them, a Gold, STRCX-paired Sigma row previewed as plain
-  // Cashback with no STOCK chip while the row beside it showed Gold + STOCK.
+  // without them, a split, STRCX-paired Sigma row previewed as plain with no
+  // STOCK chip while the row beside it showed the Split glyph + STOCK.
   const launch: FakeSigmaLaunch & {
     features?: SigmaLaunchFacts["features"];
     quoteAssetKey?: string | null;
@@ -328,17 +341,19 @@ export interface DexRow {
   diamonds: number;
   hearts: number;
   /** The badge resolver's answer for this row (docs/TOKEN_CONTRACTS_SPEC.md
-   *  §6.1). `contract` is the ONE creator-leg destination — Cashback · Gold ·
-   *  Big Red — so the icon grid's contract square keeps its clean fixed
-   *  shape; null for an external pair (no creator leg) and for a PLAIN Sigma
-   *  launch (all-false → plain, the creator keeps the leg; Cashback only when
-   *  the row's kind is Cashback), both of which draw the placeholder. The
-   *  retired "goldenHour" member reads as `gold` through the resolver, and
-   *  "agent" left the union because an agent is not where fees go — it is
-   *  the `agent` flag beside `marketing` and the STOCK `stockPair`, all
-   *  orthogonal to the destination. */
+   *  §6.1, T4). `contract` is the ONE contract glyph — Split · Big Red — so
+   *  the icon grid's contract square keeps its clean fixed shape; null for an
+   *  external pair (no creator leg) and for a legacy PLAIN Sigma launch (no
+   *  split, no Gold, no Big Red: the creator keeps the leg), both of which
+   *  draw the placeholder. `split` is the row's locked division of the leg
+   *  (or the legacy Gold reading, 0 / 0 / leg), carried so the fee popover
+   *  and the glyph's popover read one figure. The retired "goldenHour" member
+   *  reads through the resolver, and "agent" left the union because an agent
+   *  is not where fees go — it is the `agent` flag beside `marketing` and the
+   *  STOCK `stockPair`, all orthogonal to the contract. */
   features: {
     contract: TokenContractBadge | null;
+    split: LaunchSplitBps | null;
     marketing: boolean;
     agent: boolean;
     stockPair: boolean;
@@ -532,11 +547,19 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   // ⚠️ NO HASHED FEATURES. This rolled a contract perk off `hash(ticker)`
   // and a USDC pair off another, so a fixture token wore a Golden Hour clock
   // because its ticker hashed to 0 mod 6. Real flags only (spec §0.5): a
-  // fixture Sigma row carries NO flags, which the resolver reads as the plain
-  // Cashback destination — the truth for a launch that chose nothing — and
-  // pairs with the native coin. An external fixture pair has no perks at all.
+  // fixture Sigma row carries the founder's own worked example of the locked
+  // split (team 10 / dev 20 / holders 20 of the 50-bps leg — the figures from
+  // the pivot text, the SAME on every fixture row, never rolled) so the demo
+  // board wears the Split glyph every new launch wears, and pairs with the
+  // native coin. An external fixture pair has no perks at all.
   const features: DexRow["features"] = featuresFor(
-    isSigma ? { mint: canon?.mint ?? `${t.toLowerCase()}sigmadex`, chain } : null,
+    isSigma
+      ? {
+          mint: canon?.mint ?? `${t.toLowerCase()}sigmadex`,
+          chain,
+          features: { ...DEMO_FIXTURE_SPLIT },
+        }
+      : null,
     chain
   );
 

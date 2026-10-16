@@ -21,6 +21,7 @@ import { FounderBlacklistSection } from "./FounderBlacklistSection";
 import { CreatorRevenueSections } from "./CreatorRevenueSections";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { splitColumn } from "@/lib/launchpad/serialize";
 
 export const dynamic = "force-dynamic";
 
@@ -57,7 +58,6 @@ function loadLaunches(userId: string) {
       degenMode: true,
       whitelistBondingCurve: true,
       goldenHour: true,
-      cashback: true,
       tokenizedAgent: true,
       bigRedButton: true,
       bigRedMode: true,
@@ -106,14 +106,22 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
     holderCount: row.holderCount,
     graduationPct,
     chain,
-    // RAW flags off the row; the chips call the badge resolver for the one
-    // contract glyph (bigRed, else gold || goldenHour, else Cashback only
-    // when `cashback` is set, else none — all-false → plain, no glyph).
+    // RAW facts off the row; the chips call the badge resolver for the one
+    // contract glyph (bigRed when armed, else Split when the row carries its
+    // split or the legacy gold || goldenHour flag, else none — a legacy row
+    // with neither → "Plain"). The split columns are read structurally
+    // (serialize.ts splitColumn): they land in prisma/schema.prisma by
+    // hand-applied SQL, and this page compiles whichever side lands first.
+    // ⚠️ They are NOT in the `select` above yet — add `teamBps: true,
+    // devBps: true, holdersBps: true` there once the Prisma client knows the
+    // columns, or this page reads every launch as legacy.
     features: {
       degenMode: row.degenMode,
       whitelist: row.whitelistBondingCurve,
       goldenHour: row.goldenHour,
-      cashback: row.cashback,
+      teamBps: splitColumn(row, "teamBps"),
+      devBps: splitColumn(row, "devBps"),
+      holdersBps: splitColumn(row, "holdersBps"),
       tokenizedAgent: row.tokenizedAgent,
       bigRed: row.bigRedButton,
       gold: row.gold,

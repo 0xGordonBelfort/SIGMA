@@ -26,12 +26,16 @@
 //   • Ticker regex (^[A-Z0-9]{3,6}$) — same as the form.
 //   • Name length 2..32, tagline ≥4, description ≤400.
 //   • Optional URL validation for socials (must parse as URL).
-//   • ONE creator-fee destination (docs/TOKEN_CONTRACTS_SPEC.md §1, D1):
-//     at most one of cashback / gold / bigRedButton, none → none (a plain
-//     launch; the row stores exactly what the creator picked);
-//     gold needs goldHourUtc 0..23 and is refused beside a marketing
-//     allocation (D2a); bigRedBuybackBps 2000..8000 step 100;
-//     quoteAssetKey must be a Solana row of the quote-asset registry.
+//   • THE FEE SPLIT (docs/fee-split-pivot-2026-10-11.md §6.7): teamBps +
+//     devBps + holdersBps must equal 50 (the Solana creator leg) in whole
+//     bps; a team share needs a team wallet (referralWallet) and a wallet a
+//     share; holders > 0 needs goldHourUtc 0..23 and holders == 0 needs
+//     none; a pair market cannot carry a holders share; a fixed-raise presale
+//     has nothing to reflect; the marketing allocation is whole percents 1–20
+//     over a window of 24 h–21 d — ONE rule (validateLaunchSplit), the same
+//     the form and the pipeline ran, re-run here before the row is written;
+//     bigRedBuybackBps 2000..8000 step 100; quoteAssetKey must be a Solana
+//     row of the quote-asset registry.
 //
 // We allow the same user to retry a failed launch with the same
 // mint by upserting on the mint — but only when the existing row
@@ -58,6 +62,9 @@ import {
   checkReferralWallet,
   isReferralWalletShape,
 } from "@/app/api/launchpad/referral/check/route";
+// The split's ONE input rule (pivot §6.7) and the pair test the pipeline uses.
+import { NO_GOLD_HOUR, isPairMarket, validateLaunchSplit } from "@/lib/solana/launchSplit";
+import { CLAIM_WINDOW_DEFAULT_SECS } from "@/lib/marketing/constants";
 import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
 import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
 
@@ -123,22 +130,20 @@ interface MetadataPostBody {
    *  gates a downstream mechanic we build separately; stored as-is so
    *  the choice is captured at creation. All default false. */
   tokenizedAgent?: boolean;
-  /** ── The creator-fee DESTINATION, one of three (spec §1, D1) ──
-   *  `cashback` (the creator's leg redirected to the trader who paid it — a
-   *  binary fork locked at creation; createCashbackLaunch on Robinhood,
-   *  create_launch_cashback on Solana), `gold`
-   *  (reflections to holders + the daily hour), `bigRedButton` (the
-   *  fee-funded buyback). At most ONE may be true; none true persists
-   *  cashback — ⚠️ superseded 2026-10-11 (spec §1.1): none must persist none,
-   *  and the flag must mirror the instruction actually sent. Pending client
-   *  pass. */
-  cashback?: boolean;
-  gold?: boolean;
-  /** Gold's hour (UTC, 0–23) in which the creator leg is not charged.
-   *  Required when `gold` is on — it is a create_launch_gold argument, so a
-   *  client that knows to send `gold` knows the hour. Ignored otherwise. */
+  /** ── THE FEE SPLIT (pivot §6.2, §6.7) — whole bps summing to 50 ──
+   *  The three shares create_launch_split locked on chain. All three are
+   *  REQUIRED: a body without them is a pre-pivot client, and a row with no
+   *  split would read as a legacy market for a coin that is not one. */
+  teamBps?: number;
+  devBps?: number;
+  holdersBps?: number;
+  /** The Golden Hour (UTC, 0–23) in which the HOLDERS share is waived (O4).
+   *  Required when holdersBps > 0 — it is a create_launch_split argument —
+   *  and must be ABSENT when holdersBps == 0 (the chain holds NO_GOLD_HOUR). */
   goldHourUtc?: number;
   pairUsdc?: boolean;
+  /** ARMED at creation: configure_big_red was sent as the second
+   *  transaction. Needs devBps > 0 (O3: Big Red redirects the dev share). */
   bigRedButton?: boolean;
   /** LEGACY. The standalone Golden Hour card merged into Gold; the column
    *  is read-only now and this field is accepted for parse-compatibility
@@ -162,11 +167,11 @@ interface MetadataPostBody {
    *  records no pair (null) — never defaulted, so a legacy client's launch
    *  does not get a pair it did not state. */
   quoteAssetKey?: string;
-  /** The launch referral partner's wallet (spec §1.6): 10 of the creator's own
-   *  50 bps goes to it on every curve trade. RE-CHECKED HERE against the same
-   *  rule the create form's live check applies (checkReferralWallet) before it
-   *  is persisted — the form's verdict is advisory, this one is the record.
-   *  Absent/empty = no partner, and the creator keeps their whole leg. */
+  /** The TEAM wallet (the referral system became it, pivot F5): `teamBps` of
+   *  the creator leg goes to it on every trade. RE-CHECKED HERE against the
+   *  same rule the create form's live check applies (checkReferralWallet)
+   *  before it is persisted — the form's verdict is advisory, this one is the
+   *  record. Required iff teamBps > 0. */
   referralWallet?: string;
   /** Whitelist-Only Bonding Curve (Presale/PUMP_MAX only). When on, only
    *  wallets linked to one of `whitelistHandles` may buy on the curve.
@@ -188,14 +193,19 @@ interface MetadataPostBody {
    *  at the derivation. */
   tradingStartsAt?: number;
   /** Marketing allocation to REGISTER for this ticker, in bps of the curve
-   *  supply (0 or 100..2000). Registration only: a MarketingCampaign row is
-   *  written on first save so pre-launch X posts count. The tokens
-   *  themselves are minted into the campaign vault by the launchpad's
-   *  create_launch_marketing in the launch transaction (spec §1) — nothing
-   *  is carved out of the curve and the founder never funds anything; this
-   *  route only records the number so the poll can adopt the on-chain
-   *  Allocation when it appears. Absent/0 = none. */
+   *  supply (0 or 100..2000 in steps of 100 — whole percents, P2).
+   *  Registration only: a MarketingCampaign row is written on first save so
+   *  pre-launch X posts count. The tokens themselves are minted into the
+   *  campaign vault by the launchpad's create_launch_split in the launch
+   *  transaction — nothing is carved out of the curve and the founder never
+   *  funds anything; this route only records the number so the poll can adopt
+   *  the on-chain allocation when it appears. Absent/0 = none. */
   marketingAllocationBps?: number;
+  /** The creator's airdrop window in SECONDS (86_400..=1_814_400, P4) — the
+   *  same figure create_launch_split stamped as claim_end − launch_at.
+   *  Required when marketingAllocationBps > 0; the program's 7-day default
+   *  stands in for an older client that omits it. */
+  marketingWindowSeconds?: number;
   /** Tokenized Agent persona — only read when tokenizedAgent is true.
    *  Launch metadata is frozen once the row leaves PENDING, so this
    *  write is the persona's only chance to be captured. Each field is
@@ -459,13 +469,25 @@ export async function POST(req: Request) {
       !Number.isInteger(b) ||
       b < 0 ||
       b > MAX_ALLOCATION_BPS ||
-      (b > 0 && b < 100)
+      (b > 0 && (b < 100 || b % 100 !== 0))
     ) {
       issues.push(
-        `marketingAllocationBps must be 0 or an integer in 100..${MAX_ALLOCATION_BPS}`
+        `marketingAllocationBps must be 0 or a whole percent in 100..${MAX_ALLOCATION_BPS} (steps of 100)`
       );
     } else {
       marketingAllocationBps = b;
+    }
+  }
+  // The creator's window (P4). Bounds are checked by the split rule below;
+  // an older client that sends an allocation without a window gets the
+  // program's default, which is what create_launch_split stamped for it.
+  let marketingWindowSeconds: number = CLAIM_WINDOW_DEFAULT_SECS;
+  if (body.marketingWindowSeconds != null) {
+    const w = body.marketingWindowSeconds;
+    if (typeof w !== "number" || !Number.isInteger(w)) {
+      issues.push("marketingWindowSeconds must be an integer number of seconds");
+    } else {
+      marketingWindowSeconds = w;
     }
   }
 
@@ -503,79 +525,62 @@ export async function POST(req: Request) {
     }
   }
 
-  // ── The creator-fee destination: ONE of Cashback · Gold · Big Red (D1) ──
-  //
-  // Cashback is ACCEPTED here now. This route once refused `cashback: true`
-  // because no program paid a rebate and persisting the flag showed traders
-  // one. Since 2026-10-11 (docs/TOKEN_CONTRACTS_SPEC.md §1.1) a program does:
-  // Cashback is a binary fork locked at creation that redirects the creator's
-  // leg to the trader who paid it — SigmaBondingCurve `isCashback` /
-  // createCashbackLaunch and SigmaPool `setCashback` on Robinhood, the
-  // launchpad's create_launch_cashback and the DEX's swap on Solana — both
-  // chains pay it. `cashbackOn` below is the body's flag
-  // and nothing else (resolver pass, 2026-10-11): a body that names no
-  // destination persists none, because a row stored as Cashback promises the
-  // trader a rebate, and a plain launch pays its creator instead. The create
-  // form always sends exactly one (its radio defaults to Cashback), so the
-  // only bodies this changes are the ones that never picked — which are the
-  // ones that must not be upgraded on their behalf.
-  //
-  // What IS refused is more than one destination: the creator leg (0.5% on
-  // Solana) goes to exactly one place, and two true flags would have two
-  // surfaces each claiming the same money. A bare code rather than an
-  // `issues` entry, because it is a structural conflict a client should branch
-  // on, like MARKETING_SOLANA_ONLY on the EVM record route.
-  const goldOn = !!body.gold;
+  // ── THE FEE SPLIT (pivot §6.7), re-validated for the record ──
+  // The chain already refused anything the rule refuses (SplitSumMismatch and
+  // friends), so by the time this POST runs the market exists with these
+  // three figures locked. Re-running the SAME rule here is what makes the row
+  // the chain's twin rather than the form's claim: a hand-built POST cannot
+  // record a split the program would not have accepted, and the three new
+  // columns never hold a sum that is not a leg. All three are REQUIRED — a
+  // body without them is a pre-pivot client, and a row written without a
+  // split would read as a LEGACY market for a coin that is not one.
   const bigRedOn = !!body.bigRedButton;
-  const destinations = [!!body.cashback, goldOn, bigRedOn].filter(Boolean).length;
-  if (destinations > 1) {
+  const splitFields = [body.teamBps, body.devBps, body.holdersBps];
+  if (!splitFields.every((v) => typeof v === "number" && Number.isInteger(v) && v >= 0)) {
     return NextResponse.json(
       {
-        error: "MULTIPLE_DESTINATIONS",
+        error: "SPLIT_SUM",
         message:
-          "Pick one destination for the creator fee: Cashback, Gold or Big Red. At most one of cashback, gold and bigRedButton may be true.",
+          "teamBps, devBps and holdersBps are required (whole bps summing to 50): every launch since the fee-split pivot divides its creator leg.",
       },
       { status: 400 }
     );
   }
-  // None chosen → none persisted. This used to force `true` here so a row
-  // "stated its destination outright" — which made every destination-less
-  // body a Cashback launch on the row while the chain paid the creator. The
-  // resolver now reads all-false as PLAIN (no contract glyph; Cashback only
-  // when the row's kind is Cashback), so the column must carry the pick as
-  // made, not a default made for it.
-  const cashbackOn = !!body.cashback;
-
-  // ── Gold ⟂ Marketing Allocation on Solana (D2a) ──
-  // One transfer hook per mint: Gold needs sigma-gold on the mint, Marketing
-  // needs sigma-paperhands, and the launchpad refuses a mint carrying the
-  // wrong one. So a body asking for both describes a launch that cannot exist
-  // on chain, and recording it would promise two mechanics the mint cannot
-  // carry. Refused BEFORE the hour/split checks: nothing else about the
-  // request is recordable as asked.
-  if (goldOn && marketingAllocationBps > 0) {
+  const split = {
+    teamBps: body.teamBps as number,
+    devBps: body.devBps as number,
+    holdersBps: body.holdersBps as number,
+  };
+  const goldOn = split.holdersBps > 0;
+  const hourUtc = goldOn ? (typeof body.goldHourUtc === "number" ? body.goldHourUtc : -1) : NO_GOLD_HOUR;
+  const splitRefusal = validateLaunchSplit({
+    chain: "solana",
+    split,
+    teamWallet: typeof body.referralWallet === "string" ? body.referralWallet : null,
+    // The creator-equals-team-wallet case is the badge check's SELF_REFERRAL
+    // below (by PROFILE, which is stronger than by address) and the chain's
+    // own SplitTeamWalletRequired; this route has no creator address yet.
+    creatorWallet: null,
+    hourUtc,
+    pairMarket: isPairMarket(typeof body.quoteAssetKey === "string" ? body.quoteAssetKey : null),
+    presaleFixed: body.kind === "PUMP_MAX" && !wantsWhitelist,
+    marketing: marketingAllocationBps > 0 ? { bps: marketingAllocationBps, windowSeconds: marketingWindowSeconds } : null,
+  });
+  if (splitRefusal) {
+    return NextResponse.json({ error: splitRefusal.code, message: splitRefusal.message }, { status: 400 });
+  }
+  if (bigRedOn && split.devBps === 0) {
     return NextResponse.json(
       {
-        error: "GOLD_WITH_MARKETING",
-        message:
-          "Gold and Marketing Allocation are mutually exclusive on Solana (one transfer hook per mint). Pick one.",
+        error: "BIG_RED_NOTHING_TO_REDIRECT",
+        message: "Big Red redirects the dev share, and this split gives the dev 0 bps — there is nothing to redirect.",
       },
       { status: 400 }
     );
   }
-
-  // Gold's hour is a create_launch_gold ARGUMENT, so a Gold launch always has
-  // one and a body that says `gold` without it is malformed, not merely
-  // incomplete. Off → null, exactly like bigRedTargetMcapUsd outside its mode.
-  let goldHourUtc: number | null = null;
-  if (goldOn) {
-    const h = body.goldHourUtc;
-    if (typeof h !== "number" || !Number.isInteger(h) || h < 0 || h > 23) {
-      issues.push("goldHourUtc is required when gold is on and must be an integer hour 0..23 (UTC)");
-    } else {
-      goldHourUtc = h;
-    }
-  }
+  // The Golden Hour, persisted only when holders have a share (the chain
+  // holds NO_GOLD_HOUR otherwise, and the column stays null for it).
+  const goldHourUtc: number | null = goldOn ? hourUtc : null;
 
   // Big Red's split: validated when Big Red is on AND the client sent one;
   // absent stays null (a bundle that predates the slider), never a silent
@@ -925,11 +930,13 @@ export async function POST(req: Request) {
           agentDepositAddress,
           ...agentPersona,
           ...seededBuyback,
-          // The ONE destination (D1) — settled above; exactly one is true.
-          // `goldenHour` is deliberately NOT written: the column is legacy,
-          // read-only, and a stale bundle's flag is dropped (see the body
-          // type). Nothing on chain ever read it.
-          cashback: cashbackOn,
+          // The split (pivot §6.7), validated above and locked on chain.
+          // `gold` is DERIVED (holders > 0) so legacy readers keep their
+          // meaning; the retired kind's column is never written again (dead);
+          // `goldenHour` is deliberately NOT written: legacy, read-only.
+          teamBps: split.teamBps,
+          devBps: split.devBps,
+          holdersBps: split.holdersBps,
           gold: goldOn,
           goldHourUtc,
           pairUsdc: !!body.pairUsdc,
@@ -938,9 +945,8 @@ export async function POST(req: Request) {
           bigRedTargetMcapUsd,
           bigRedBuybackBps,
           quoteAssetKey,
-          // The launch referral partner, verified above (§1.6). Null when the
-          // creator named nobody — the common case, and the one in which they
-          // keep their whole creator leg.
+          // The team wallet, verified above (§1.6 / F5). Null when the team
+          // has no share.
           referralWallet,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
@@ -979,11 +985,11 @@ export async function POST(req: Request) {
           agentDepositAddress,
           ...agentPersona,
           ...seededBuyback,
-          // The ONE destination (D1) — settled above; exactly one is true.
-          // `goldenHour` is deliberately NOT written: the column is legacy,
-          // read-only, and a stale bundle's flag is dropped (see the body
-          // type). Nothing on chain ever read it.
-          cashback: cashbackOn,
+          // The split (pivot §6.7) — a PENDING retry is a full resave; the
+          // chain's copy is locked, so a retry cannot record a different one.
+          teamBps: split.teamBps,
+          devBps: split.devBps,
+          holdersBps: split.holdersBps,
           gold: goldOn,
           goldHourUtc,
           pairUsdc: !!body.pairUsdc,
@@ -1081,6 +1087,9 @@ export async function POST(req: Request) {
           chain: "solana",
           mint: row.mint,
           allocationBps: marketingAllocationBps,
+          // The creator's window (P4); the threshold is derived from the bps
+          // inside (five wallets per percent, P3) — no new column for it.
+          windowSeconds: marketingWindowSeconds,
           createdById: user.id,
         });
         marketing = r.registered ? { registered: true } : { registered: false, reason: r.reason };
@@ -1194,10 +1203,14 @@ function serializeLaunch(
     degenState: row.degenState,
     tokenizedAgent: row.tokenizedAgent,
     agentName: row.agentName,
-    cashback: row.cashback,
     pairUsdc: row.pairUsdc,
     bigRedButton: row.bigRedButton,
     goldenHour: row.goldenHour,
+    // The fee split (pivot §6.7). Public: ["split", mint] is readable on chain
+    // by anyone and every trade routes by it. Null on a legacy row.
+    teamBps: row.teamBps,
+    devBps: row.devBps,
+    holdersBps: row.holdersBps,
     // The token-side contract fields (spec §5). Public because every one is
     // the token's identity or is readable on chain anyway: `gold` and the hour
     // are what the Gold hook enforces for every trader, the split is

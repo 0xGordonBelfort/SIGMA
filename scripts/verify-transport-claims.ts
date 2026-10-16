@@ -302,9 +302,9 @@ console.log("\n── 5. Big Red survives the quote vault ──");
   //       pay SOL so the creator fee is always lamports
   //   v3  back to v1, because the premise was false and the upstream docs say
   //       so outright:
-  //         custom-pairs FAQ — "Trading fees, Creator Fees, and Cashback
-  //         Rewards on a coin are collected and paid in the asset it is
-  //         paired with."
+  //         custom-pairs FAQ — trading fees and creator fees on a coin are
+  //         collected and paid in the asset it is paired with (the FAQ's
+  //         wording once named a third, since-retired fee kind beside them).
   //         BUY.md — buy_v2 takes a `quote_mint`; `max_sol_cost` is the
   //         "Maximum QUOTE amount ... including fees to the protocol and
   //         creator"; SOL pairs pass wrapped SOL.

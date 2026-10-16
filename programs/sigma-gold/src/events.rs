@@ -30,3 +30,24 @@ pub struct GoldSynced {
     pub eligible_supply: u64,
     pub total_reflected: u64,
 }
+
+// ── Appended by the fee-split pivot (§6.3): the paper-hands rule ───────────
+
+/// `enroll_allocation`: a marketing-allocation claimant's row was created or
+/// its cumulative `claimed` raised.
+#[event]
+pub struct RowEnrolled {
+    pub mint: Pubkey,
+    pub wallet: Pubkey,
+    pub claimed: u64,
+}
+
+/// `grant_excess`: allowance for `excess` (plus the `tax` that follows it out
+/// through the hook) was bought into the wallet's live window.
+#[event]
+pub struct ExcessGranted {
+    pub mint: Pubkey,
+    pub wallet: Pubkey,
+    pub excess: u64,
+    pub tax: u64,
+}

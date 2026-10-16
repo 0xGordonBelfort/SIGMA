@@ -1,12 +1,15 @@
-// sigma-marketing `claim` — the leaderboard panel's Claim button (v2).
+// The launchpad's `claim_marketing` — the leaderboard panel's Claim button
+// (docs/fee-split-pivot-2026-10-11.md §6.2; sigma-marketing is retired).
 //
 // CLIENT-ONLY. The flow is: fetch the viewer's leaf + proof from
 // /api/marketing/proof (the server built the tree; the browser never hashes),
-// read the Allocation and the viewer's Claim account to say HOW MUCH is
-// claimable right now (spec §2.2.3.4, reproduced in bigint so the button is
-// honest before a wallet prompt), then build the instruction from the shared
-// encoder, append the paper-hands hook's accounts for the vault → claimant
-// transfer, and send it through the wallet bridge.
+// read the MarketingAllocation and the viewer's MarketingClaim to say HOW MUCH
+// is claimable right now (reproduced in bigint so the button is honest before
+// a wallet prompt), then build the instruction from the shared encoder, append
+// the COMPOSITE Gold hook's extras for the vault → claimant transfer (source
+// owner = the MARKET PDA, derived locally — no RPC), and send it through the
+// wallet bridge. The end of a window is `settle_marketing`, which BURNS the
+// remainder on both paths (O11) — there is no sweep to the founder any more.
 //
 // v2: NO VESTING. A participant's whole entitlement is payable at once, so
 // the estimate is `entitlement − claimed`; a later snapshot that raises the
@@ -18,12 +21,12 @@
 // first and named, so a refused click has a reason instead of an Anchor code.
 
 import { Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { ixClaim, ixSweep, decodeAllocation, decodeClaim } from "@/lib/marketing/onchain/encode";
-import { allocationPda, claimPda, isMarketingProgramConfigured, vaultPda } from "@/lib/marketing/pda";
+import { ixClaim, ixSettle, decodeAllocation, decodeClaim } from "@/lib/marketing/onchain/encode";
+import { allocationPda, claimPda, isMarketingProgramConfigured } from "@/lib/marketing/pda";
 import { BPS_DENOMINATOR, CLAIM_GRACE_SECS } from "@/lib/marketing/constants";
 import type { AllocationAccount, SnapshotProof } from "@/lib/marketing/types";
-import { appendHookAccounts } from "@/lib/marketing/client/hookAccounts";
+import { appendGoldHookAccounts } from "@/lib/gold/hookAccounts";
+import { deriveSigmaMarket } from "@/lib/solana/programs";
 import {
   MarketingNoWalletError,
   MarketingTxError,
@@ -151,7 +154,8 @@ export async function readClaimState(
 /* ── §2.2.3.4 math, bigint ───────────────────────────────────────────── */
 
 export type ClaimGate =
-  | "SWEPT"
+  /** The allocation was settled — its remainder burned. */
+  | "SETTLED"
   | "NO_SNAPSHOT"
   | "THRESHOLD_NOT_MET"
   | "WINDOW_CLOSED"
@@ -202,12 +206,12 @@ export function estimateClaimPayout(
 ): ClaimEstimate {
   const a = state.allocation;
   const none = (gate: ClaimGate): ClaimEstimate => ({ gate, payout: 0n, entitlement: 0n });
-  if (a.swept) return none("SWEPT");
+  if (a.settled) return none("SETTLED");
   if (a.snapshotVersion === 0) return none("NO_SNAPSHOT");
   if (!a.thresholdMet) return none("THRESHOLD_NOT_MET");
   const now = BigInt(nowSec);
   // Claims stay open through the window plus the grace (the program's
-  // ClaimWindowClosed is `now >= claim_end + CLAIM_GRACE_SECONDS`).
+  // MarketingClaimsClosed is `now >= claim_end + CLAIM_GRACE_SECONDS`).
   if (now >= a.claimEnd + BigInt(CLAIM_GRACE_SECS)) return none("WINDOW_CLOSED");
   if (points <= 0n) return none("NOTHING_TO_CLAIM");
   if (proofRoot !== undefined && !sameRoot(proofRoot, a.snapshotRoot)) return none("SNAPSHOT_MISMATCH");
@@ -228,8 +232,8 @@ export function estimateClaimPayout(
 /** The user-facing sentence for a non-OK gate. */
 export function describeClaimGate(gate: ClaimGate): string {
   switch (gate) {
-    case "SWEPT":
-      return "This allocation has closed and its remainder went back to the founder.";
+    case "SETTLED":
+      return "This allocation has closed and its remainder was burned.";
     case "NO_SNAPSHOT":
       // "From", not "at": the poll starts at 7 PM ET and continues hourly
       // through 11 PM while linked accounts are still unread, and the day's
@@ -267,20 +271,21 @@ export interface ClaimAllocationResult {
 }
 
 /**
- * The `claim` instruction with the hook's accounts appended for the
- * vault → claimant_token transfer. The source owner is the allocation PDA,
- * which has no paper-hands row, so the hook passes; the accounts are still
- * required because Token-2022 invokes the hook on every transfer of the mint
- * and the marketing program forwards whatever remaining accounts it got.
+ * The `claim_marketing` instruction with the composite hook's extras appended
+ * for the vault → claimant_token transfer. The source owner is the MARKET PDA
+ * (the vault's authority), which has no paper-hands row, so the hook passes
+ * that half; the accounts are still required because Token-2022 invokes the
+ * hook on every transfer of the mint and the launchpad forwards whatever
+ * remaining accounts it got. Derived locally — the claimant's ATA may be
+ * created inside the instruction (`init_if_needed`).
  */
-export async function buildClaimInstruction(a: {
-  connection: Connection;
+export function buildClaimInstruction(a: {
   mint: PublicKey;
   claimant: PublicKey;
   tokenProgram: PublicKey;
   points: bigint;
   proof: Uint8Array[];
-}): Promise<TransactionInstruction> {
+}): TransactionInstruction {
   const ix = ixClaim({
     mint: a.mint,
     claimant: a.claimant,
@@ -288,8 +293,7 @@ export async function buildClaimInstruction(a: {
     points: a.points,
     proof: a.proof,
   });
-  const claimantToken = getAssociatedTokenAddressSync(a.mint, a.claimant, true, a.tokenProgram);
-  return appendHookAccounts(a.connection, ix, a.mint, vaultPda(a.mint), claimantToken, allocationPda(a.mint));
+  return appendGoldHookAccounts(ix, a.mint, deriveSigmaMarket(a.mint)[0], a.claimant);
 }
 
 /**
@@ -316,8 +320,7 @@ export async function claimAllocation(args: ClaimAllocationArgs): Promise<ClaimA
   const est = estimateClaimPayout(state, points, undefined, args.proof.root);
   if (est.gate !== "OK") throw new MarketingTxError({ message: describeClaimGate(est.gate), code: est.gate });
 
-  const ix = await buildClaimInstruction({
-    connection,
+  const ix = buildClaimInstruction({
     mint,
     claimant,
     tokenProgram: state.tokenProgram,
@@ -328,21 +331,18 @@ export async function claimAllocation(args: ClaimAllocationArgs): Promise<ClaimA
   return { signature, expectedPayout: est.payout };
 }
 
-/* ── Sweep ───────────────────────────────────────────────────────────── */
+/* ── Settle ──────────────────────────────────────────────────────────── */
 
 /**
- * The permissionless `sweep` with the hook's accounts for the
- * vault → founder_token transfer. `founder` is read from the decoded
- * Allocation here, never taken from the caller: the program pins the
- * destination to `allocation.founder`, and deriving the ATA from anything
- * else would build an instruction the chain is certain to refuse.
- * Returns null when no Allocation exists for `mint`.
+ * The permissionless `settle_marketing`: BURNS the vault's whole remaining
+ * balance once the window closed unmet, or the 7-day grace after a met
+ * window has run out (MarketingSettleNotYetAllowed before; both paths burn —
+ * O11, "no refund, no extension"). No hook accounts: a burn is not a
+ * transfer. Returns null when no allocation exists for `mint`.
  */
-export async function buildSweepInstruction(a: {
+export async function buildSettleInstruction(a: {
   connection: Connection;
   mint: PublicKey;
-  /** Whoever pays the founder-ATA rent if it does not exist yet. */
-  caller: PublicKey;
   tokenProgram: PublicKey;
 }): Promise<TransactionInstruction | null> {
   const info = await a.connection.getAccountInfo(allocationPda(a.mint), "confirmed");
@@ -351,8 +351,5 @@ export async function buildSweepInstruction(a: {
   if (!allocation) {
     throw new MarketingTxError({ message: "Allocation account has an unexpected layout.", code: "BAD_ACCOUNT" });
   }
-  const founder = new PublicKey(allocation.founder);
-  const ix = ixSweep({ mint: a.mint, founder, caller: a.caller, tokenProgram: a.tokenProgram });
-  const founderToken = getAssociatedTokenAddressSync(a.mint, founder, true, a.tokenProgram);
-  return appendHookAccounts(a.connection, ix, a.mint, vaultPda(a.mint), founderToken, allocationPda(a.mint));
+  return ixSettle({ mint: a.mint, tokenProgram: a.tokenProgram });
 }

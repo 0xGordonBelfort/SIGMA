@@ -1,17 +1,19 @@
 # Token-side contracts — the five, their badges, and the creation flow
 
-> **2026-10-11 — the fee-split pivot is on the table, not yet built.** The
-> founder: Cashback is scrapped as a launch kind; the creator leg (50 bps
-> Solana, 70 EVM, 50 on the EVM 404) is divided at creation across team
-> wallet / dev wallet / holders by three whole-bps sliders that must sum to
-> the leg, locked forever, with Gold as the single holders destination and
-> the team wallet replacing the fixed 10-bps referral; the team-wallet input
-> takes an address or an @handle; the marketing bolt-on attaches to it. The
-> D1 one-of model below (Cashback · Gold · Big Red) is what is BUILT.
-> `docs/fee-split-pivot-2026-10-11.md` reads the pivot against the code —
-> nine points pinned, eleven open (the hook slot is the crux: Gold is a
-> Token-2022 hook, Marketing is the other hook, one hook per mint). Nothing
-> below changes until the founder answers §3.2 there.
+> **2026-10-11 — the fee-split pivot is BUILT (working tree, awaiting the
+> founder's redeploy).** The creator leg (50 bps Solana, 70 EVM, 50 on the
+> EVM 404) is divided at creation across team wallet / dev wallet / holders
+> by three whole-bps sliders that must sum to the leg, locked forever; Gold
+> is the holders destination AND the one composite hook every launch wears
+> (holder tracking + the marketing paper-hands rule); the team wallet
+> replaces the fixed 10-bps referral at the rate the creator set; Big Red
+> redirects the dev share; the marketing bolt-on lives on the launchpad.
+> The former one-of model (Cashback · Gold · Big Red) is RETIRED: Cashback
+> is scrapped (nothing of it deployed), `create_launch_gold` and
+> `create_launch_marketing` refuse on the wire (6091 / 6090), and every new
+> launch is `create_launch_split`. `docs/fee-split-pivot-2026-10-11.md` §6 is
+> the locked contract; §1.1 below summarises it. Older sections that still
+> describe the one-of model are marked where they are superseded.
 
 **Status: BUILD CONTRACT (2026-10-03), branch `feat/marketing-allocation`, nothing
 committed until the loop is complete and verified.** This document is the
@@ -49,17 +51,17 @@ by this pass except where §4 below says so).
 5. **Honest UI.** Real flags only; no hash-derived feature, no invented figure;
    empty states are honest; `DEMO_MODE` fixtures only behind the flag. The word
    "airdrop" never appears in user-visible copy.
-6. ~~"cashback" must not appear in any `.rs` or `.sol`~~ **Superseded
-   2026-10-11 (founder): Cashback is a real launch KIND — a binary fork at
-   creation that redirects the CREATOR leg to the trader.** `scripts/
-   verify-fee-invariants.ts §4c` no longer bans the word; it pins the shape
-   instead — exactly the two EVM contracts implement it and no Rust program
-   yet; NO rate constant of its own (the rebate is the resolved creator leg,
-   never a second schedule); the curve credits `claimable[msg.sender] +=
-   creatorCut` under `isCashback` with the plain creator line and the treasury
-   remainder verbatim; the pool stages the leg under its own address in
-   `seed()` and moves it to the trader AFTER a splitter that never sees it
-   (§1.1).
+6. **The creator leg is DIVIDED, never redirected to one place** (fee-split
+   pivot, founder 2026-10-11 — `docs/fee-split-pivot-2026-10-11.md` §6). Every
+   new launch records a `LaunchSplit` (team / dev / holders, whole bps summing
+   to the chain's leg) at creation, locked; every venue applies each share as
+   a RATIO of its own creator leg, with no rate constant of its own beyond the
+   denominator (`LEG_BPS` / `SPLIT_LEG_BPS` 50, `CREATOR_FEE_BPS` 70); Sigma's
+   leg and the LP leg never move; a hooked mint that trades without its split
+   is refused (`SplitMissing`). The rebate kind that stood here (Cashback) is
+   scrapped — nothing of it deployed — and the word must not appear in any
+   `.rs`, `.sol` or `src/` file again: `scripts/verify-fee-invariants.ts §4c`
+   scans for it and pins the split's shape on every venue (§1.1).
 7. Toolchain: `export PATH="$HOME/.cargo/bin:$HOME/.avm/bin:$HOME/.local/share/solana/install/active_release/bin:$HOME/.foundry/bin:$PATH"`.
    Localnet always on `LOCALNET_PORT=18899`. Comments explain *why*, house voice.
 8. **Bagwork is NOT merged in this pass.** It stays on `claude/bagwork-spec`
@@ -67,118 +69,150 @@ by this pass except where §4 below says so).
 
 ## 1. The five contracts — settled semantics
 
-The creator's leg (0.5 Solana / 0.7 Robinhood) has exactly ONE destination per
-launch, chosen at creation and locked for the life of the token (**D1,
-one-of**): **Cashback** (default — to the trader who paid it) · **Gold** (to
-holders) · **Big Red** (to the vault). Sigma's leg and the LP leg are never
-moved by any of the three (founder, 2026-10-11). Marketing Allocation
-(Solana only) combines with **Big Red only**: Cashback and Gold are each
-created by their own instruction (`create_launch_cashback`,
-`create_launch_gold`) and `create_launch_marketing` carries neither, so the
-form disables the Marketing card under Cashback or Gold and the pipeline
-refuses the pair before a mint is consumed.
-Bagwork is a separate contract on a separate branch.
+**D1 (as of the fee-split pivot, 2026-10-11): the creator's leg (0.5 Solana /
+0.7 Robinhood; 0.5 on the EVM 404) is DIVIDED at creation across three
+destinations — the team wallet, the dev wallet and holders — by three whole-bps
+sliders summing to the leg, locked for the life of the token.** Gold is the
+holders destination (the holders share reflects through it; the Golden Hour
+waives that share only, O4); Big Red is the dev share's redirect (O3); the
+team wallet is the launch referral partner at the rate the slider set (§1.6).
+A trade that hides the team wallet is refused (O2), as is one that hides the
+split on a hooked mint; a pair market carries holders 0 until Gold admits the
+pair asset (O6). Sigma's leg and the LP leg are never moved by any share (T3).
+Marketing Allocation (Solana only) rides the SAME composite hook as the
+holders share (O1), so it combines with any split — it is a toggle on the one
+create, not a kind. The one-of model this paragraph used to state (Cashback ·
+Gold · Big Red, each its own instruction) is retired: Cashback is scrapped,
+`create_launch_gold` / `create_launch_marketing` refuse on the wire, every new
+launch is `create_launch_split`. Bagwork is a separate contract on a separate
+branch.
 
-### 1.1 Cashback — the creator's leg, back to the trader
-**A binary fork at creation, locked forever: the creator either keeps their
-leg or redirects it to traders** (founder, 2026-10-11 — the same shape as
-Pump.fun's). On a Cashback launch the creator's leg — 50 bps on Solana, 70 on
-Robinhood (60 + the 10 bps referral slice) — is credited to the **trader who
-paid it**, on every trade, pull-claimable; the creator is paid nothing as
-creator. **Sigma keeps its 60/40 and the LP's 20 stays with the LP**, to the
-wei; only Sigma's 1.3% total applies, no tax on buys or sells beyond it. A
-named launch referral (§1.6) is taken first, as on every kind: partner 10,
-trader 60 on Robinhood (40 on Solana). There is **no Cashback rate**: the
-rebate is the resolved creator leg itself, never a second schedule.
+### 1.1 Fee split — the creator leg, divided at creation (both chains)
 
-**Built (EVM, undeployed):** `SigmaBondingCurve` — `isCashback` mapping,
-`createCashbackLaunch` / `launchAndBuyCashback` (no Big Red parameter, so
-`Market.bigRed` is `address(0)` for life), the `else if (isCashback[m.token])`
-arm of `_routeFee` crediting the resolved `creatorCut` to `msg.sender` with
-`lpCut` and the treasury remainder untouched, `CashbackLaunched` /
-`CashbackAccrued`; `SigmaPool` — `setCashback()` (launchpad-only, pre-seed,
-one-shot, `KindConflict` with Gold both ways), `seed()` installing
-`address(this)` as the creator-leg recipient — a staging slot nothing can
-claim — and `_rebateCashbackLeg()` moving that credit to the trader right
-after the byte-pinned `_routeFee` (`totalClaimable` unchanged),
-`setTreasury` refusing the slot, `CashbackSet` / `CashbackAccrued`.
-`test/evm/SigmaCashback.t.sol`
-(28, two of them fuzz). **Solana launchpad (deployed, append-only): built
-2026-10-11 as appends** — `create_launch_cashback` (the `create_launch` prefix
-verbatim plus `cashback_config`), the sibling `CashbackConfig` ["cashback",
-mint] whose existence is the kind, `find_cashback_config` reading it from the
-REMAINING accounts of `buy` / `sell` / `buy_v2` / `sell_v2` (no named slot
-moved, no `Market` field), the push shape of the Gold-hour waiver — on a buy
-the leg is never charged, on a sell it rides out with the proceeds, in SOL and
-in the pair asset alike — the partner's 10 taken first (§1.6), `configure_big_red`
-refusing the kind through the same probe (`CashbackMarket` 6062), errors
-6062–6064 and events `CashbackLaunched` / `CashbackAccrued` at the tails.
-`verify-deployed-idl-parity` §B green (every pre-existing definition
-wire-identical, `+1 appended (CashbackConfig)`), §C red by design until the
-founder redeploys (`sigma_launchpad.so` 1,188,232 → 1,262,344 B, 88 KB of
-programdata headroom). `tests/cashback.ts` (localnet). Omission of the
-CONFIG is the omitter's own loss: a trade sent without it pays the creator as
-a plain market would — pinned by a spec. **The referral state is the CONDITION for the
-cashback, never a refusal** (founder, 2026-10-11: "the referral is optional
-… the launchpad and DEX should honor that, not refuse the trade"): the
-referral's own omission contract — "leave the partner out and the slice folds
-to the creator, so the caller gains nothing" (§1.6) — would invert on a
-Cashback market, where the creator's remainder is the trader's; a trader who
-left the partner's accounts out would pocket the partner's 10. So the cashback
-applies only when the canonical `["referral", mint]` address rides in the
-remaining accounts, empty or not: empty shows "no partner" and the whole leg is
-the trader's; initialised means the partner's destination is demanded as on
-any referred trade (`ReferralWalletMismatch` if half-presented on the curve —
-the §1.6 behaviour every kind has; on the DEX a half-presented partner is not
-`Payable` and the swap is plain). A Cashback trade that does not show the
-state is a PLAIN trade — the creator is paid the whole leg, exactly as on any
-market whose partner was left out, and the trader forfeits the rebate: their
-own loss, nobody else's. Nothing is refused over it. `referral_state_shown`
-(launchpad) / `referral_state_honoured` (DEX). `configure_big_red` appends the
-config alone: it pays nobody. The clients (`cashbackKeys(mint,
-referralPresented)`) show the state exactly when no partner pair is already on
-the wire; `useSigmaDex.swap` now reads the team wallet and presents it (it
-never had, so a partner went unpaid on every app AMM swap — fixed in the same
-pass). The creator's destination (Gold vault / Big Red vault / creator) is
-resolved only in the non-Cashback arm, so an enabled-by-omission Big Red flag
-can neither redirect the leg nor demand a vault an honest Cashback trade never
-passes. Known edge, consistent with the curve's own §1.6 behaviour (founder:
-leave it): a recorded partner wallet that is not system-owned makes Cashback
-swaps on the DEX plain, as it already refuses every trade on the curve.
-**sigma_dex (post-graduation swaps):
-appended the same day** — `swap` reads the same PDA by offset from its
-remaining accounts (`read_cashback_config` / `find_cashback_config`, the
-`LaunchReferral` template, `LAUNCHPAD_CASHBACK_SEED`, 41-byte layout, error
-6026 `CashbackConfigMismatch`, event `CashbackAccrued`), pays `fees.creator`
-back to the trader on both directions — not charged on a buy, paid out with
-the proceeds on a sell — on SOL and quote pools alike, house and LP a plain
-pool's; `SwapEvent.creator_fee` reads 0. §B green (`+1 appended
-(CashbackAccrued)`, 6026 after the baseline), §C red by design until the
-founder redeploys both programs. `tests/cashback.ts` carries the AMM specs
-(15 in all). `fees.ts` shows the redirect on every platform tier. **Client
-(2026-10-11):** `launchPipeline` sends `create_launch_cashback` for the Cashback
-kind (`useSigma.createCashbackLaunch`, builder + `verify-client-ordinals` case),
-`useSigma.buy` / `sell` and `useSigmaDex.swap` append the config PDA when it
-exists (`readCashbackConfig` / `cashbackKeys`), `configureBigRed` appends it on
-enable and refuses before signing (`CASHBACK_MARKET`), `describeTxError` carries
-6062–6064; the Robinhood path calls `createCashbackLaunch`.
+**Normative for the build: [`docs/fee-split-pivot-2026-10-11.md`](fee-split-pivot-2026-10-11.md) §6 — the locked contract — and §6.1's decisions.** This section is the summary; where the two disagree, that document wins.
 
-Product consequences: the create card stays selectable and the radio's
-default (D1); a token whose kind is Cashback shows the Cashback glyph; the
-Robinhood create path calls `createCashbackLaunch`, not `createLaunch` (wired
-2026-10-11); the fee breakdown shows creator 0 / cashback = the creator leg on
-a Cashback launch (`fees.ts`). **A row with `cashback=false, gold=false,
-bigRedButton=false` is PLAIN, not Cashback** — a plain launch pays no rebate,
-so displaying it as Cashback would promise one (rule 5); the badge resolver
-and both write routes (`cashbackOn = destinations === 0 ? true : …`) encoded
-the old none→Cashback reading — **done 2026-10-11:** the resolver returns
-`contract: null` for an all-false row (no glyph on any surface, a "Plain" chip
-on the dashboard) and both routes persist `cashback = body.cashback`, none
-stays none (`verify-badges` §1/§4, `verify-fee-invariants` §4c pin it).
+**The Cashback launch kind that stood here was scrapped by the founder on
+2026-10-11** ("redundant: Pump.fun already shipped a deprecated Cashback Coin"),
+before anything of it deployed. Every symbol, test, gate pin and copy string
+left with it; `verify-fee-invariants` §4c now scans every program, contract and
+client file for the word. Nothing below is a destination the creator PICKS —
+every launch is a split.
 
-### 1.2 Gold — the merged Holders + Golden Hour contract (both chains)
-- **All creator fees reflect back to holders, constantly, forever.** The
-  reflection comes out of the creator's portion only (0.5 / 0.7); Sigma's and
+- **The split.** At creation the creator divides the creator leg — 50 bps on
+  Solana, 70 on the EVM curve and pool (the EVM 404's leg is 50, D17, built on
+  its own branch) — across THREE destinations by three whole-bps sliders that
+  must sum to the leg: **team wallet** (the launch referral partner, at this
+  rate — §1.6), **dev** (the creator; Big Red redirects this share, §1.3),
+  **holders** (through Gold, the one holders destination — §1.2). 0.1 / 0.2 /
+  0.2 of 0.5 is valid; anything that does not sum to the leg is refused in the
+  form (`splitSumIsValid`) and on chain (`SplitSumMismatch` 6062 /
+  `SplitSumMismatch()`). Zeros are allowed on any share (O8); `team_bps > 0`
+  requires the wallet in the create (O7, `SplitTeamWalletRequired` 6063);
+  `holders_bps > 0` requires an hour 0–23 and `holders_bps == 0` requires
+  `hour_utc = 255` — no hour (O4, `SplitHourInvalid` 6064); a pair market
+  carries holders 0 until Gold admits the pair asset (O6,
+  `SplitHoldersOnQuoteMarket` 6066).
+- **Locked.** Immutable after launch: no setter, no admin key, no governance
+  (F4). The lock is the product — the partner knows the cut before they agree,
+  holders know what they are getting.
+- **Applied as a RATIO of each venue's creator leg (T1).** The chain stores the
+  three figures as entered and computes `cut = leg × share / LEG` on every
+  venue — the curve's 50, the standard AMM's 50 and the large tier's 5 alike;
+  team and holders floor, the dev takes the remainder (dust to the dev, never
+  to Sigma). Sigma's leg and the LP leg are computed from the full fee exactly
+  as before and never move (T3). The trader pays the same 1.3% total.
+- **Omission is refused, never routed.** A split market whose team share is
+  >0 refuses a trade that does not present the team wallet (`TeamWalletMissing`
+  6065 / DEX 6026, O2), and a Gold-hooked mint — which every new launch is —
+  refuses a trade that does not present its split at all (`SplitMissing` 6092 /
+  DEX 6028). The ONLY omission that still folds is the LEGACY plain-mint
+  referral (§1.6): a pre-pivot `create_launch` market with a `LaunchReferral`
+  pays the creator the slice when the partner's accounts are left out.
+- **The Golden Hour waives the HOLDERS share only** (O4): inside the hour the
+  holders cut is not charged on a buy and returned to the seller; team and dev
+  are paid in the hour; a launch with holders 0 has no hour.
+- **Built (Solana, deployed programs — appends; 2026-10-11, Streams L and D):**
+  `LaunchSplit ["split", mint]` (79 B, team_wallet / team_bps / dev_bps /
+  holders_bps), written by the ONE create for every new launch,
+  `create_launch_split(mode, root, delay, hour_utc, team_wallet, team_bps,
+  dev_bps, holders_bps, marketing_bps, marketing_window_seconds)`, in the same
+  transaction as the Gold-hooked mint; `find_launch_split` reads it from the
+  REMAINING accounts of `buy` / `sell` / `buy_v2` / `sell_v2` (no named slot
+  moved), `split_cuts` divides by ratio, `find_team_destination` demands the
+  team wallet; `configure_big_red` refuses `dev_bps == 0`
+  (`BigRedNothingToRedirect` 6067); events `LaunchSplitSet` and `SplitPaid`;
+  errors 6062–6071 then the marketing bolt-on's 6072–6089, and 6090
+  `MarketingRetiredUseSplit` / 6091 `GoldRetiredUseSplit` / 6092 `SplitMissing`
+  — `create_launch_marketing` and `create_launch_gold` are RETIRED on the wire
+  (their bodies refuse). The DEX reads the same PDA by offset
+  (`LAUNCH_SPLIT_*` offsets, `SPLIT_LEG_BPS 50`), `apply_split` re-carves the
+  GROSS creator leg (40 + 10 standard, 5 large), `resolve_split_team` pays the
+  team wallet or refuses, `SwapEvent.creator_fee = dev` / `referral_fee =
+  team`, `SplitPaid` beside it; errors 6026–6028. **`verify-deployed-idl-parity`
+  §B green on both; §C red by design until the founder extends and redeploys
+  (`sigma_launchpad.so` 1,422,168 B against 1,350,784 B of programdata — extend
+  262144; `sigma_gold.so` 341,624 B against 303,496 B — extend 131072).**
+- **Built (EVM, undeployed — changed outright; Stream E):**
+  `SigmaBondingCurve.createLaunchSplit(name, symbol, delaySeconds, hourUtc,
+  teamWallet, teamBps, devBps, holdersBps, bigRedBuybackBps,
+  bigRedAutoTriggerMcap)` with `require(team + dev + holders ==
+  CREATOR_FEE_BPS)` where `CREATOR_FEE_BPS` is the GROSS 70 and the fixed
+  `REFERRAL_FEE_BPS` is retired (the constructor sums THREE legs, 70 + 20 +
+  40); `splits[token]`; `_routeFee` three cuts (`_shareOfLeg`), treasury the
+  remainder of the fee; `_goldWaived` the holders cut only. `SigmaPool` reads
+  the split by staticcall (`splits(address)`) and credits three recipients from
+  its own gross 70; `HOUSE_FEE_BPS` 40 whole; no `REFERRAL_FEE_BPS`.
+- **Client (Stream C1 / C2):** `fees.ts` — `LaunchSplitBps`,
+  `creatorLegBpsFor`, `splitSumIsValid`, `splitCutsForTier`,
+  `computeTradeFeesForTier(tier, { split, goldHour })` returning team / dev /
+  holders / house / lp / waived, the share labels; `badges.ts` —
+  `TokenContractBadge = "split" | "bigRed"`, the Split glyph's popover built
+  from the row's three shares; `serializeForCard` stamps `teamBps` /
+  `devBps` / `holdersBps`; the create form's three sliders with the sum gate
+  live and at submit; the metadata and EVM record routes validate the sum and
+  persist the three columns. `fees.ts`'s `bonding_evm` / `dex_evm` rows carry
+  `referral: 0` with no carve-out flag: no EVM market ever paid a fixed slice.
+
+Product consequences: a split launch wears the Split glyph whose popover prints
+its three shares ("Creator fee split: team 0.10% · dev 0.20% · holders 0.20% —
+locked at creation"), Big Red when armed; the fee breakdown shows Dev / Holders
+/ Team wallet rows divided from the tier's leg; **a legacy row with no split, no
+Gold and no Big Red is PLAIN** (`contract: null`, no glyph, the dashboard's
+"Plain" chip) — the only rows that can be plain are pre-pivot ones.
+
+
+### 1.2 Gold — the holders share, the Golden Hour, and the one composite hook (both chains)
+
+> **As built under the fee-split pivot (2026-10-11 — `docs/fee-split-pivot`
+> §6.1 O1/O4, §6.3).** Gold is no longer a launch KIND a creator picks; it is
+> the HOLDERS destination of every split and the ONE transfer hook every new
+> launch wears. Read the bullets below with these corrections:
+> - **The holders SHARE reflects, not the whole leg.** `holders_bps` of the
+>   creator leg (0 / 0 / 50 is "holders-only" — what the retired
+>   `create_launch_gold` used to mean; it is RETIRED on the wire, 6091
+>   `GoldRetiredUseSplit`, and a holders-only launch is simply that split).
+>   Every Gold-hooked mint is a split launch; the "legacy Gold market" has no
+>   live instance (sigma_gold owned zero accounts at the pivot), so the only
+>   legacy path is the pre-pivot plain-mint `create_launch` +
+>   `set_launch_referral` market.
+> - **The hour waives the HOLDERS share only** (O4) — team and dev are paid in
+>   the hour; the trader's discount is launch-specific (`total − holders`);
+>   `hour_utc = 255` is "no hour" and is REQUIRED when `holders_bps == 0`
+>   (`initialize(255)` accepted; `is_gold_hour` never fires for it).
+> - **One composite hook under the existing `sigma_gold` id** (O1): holder
+>   tracking as before PLUS the marketing paper-hands rule, folded in — the
+>   extra-account-meta list is the union (`["gold", mint]`, `["gold_vault",
+>   mint]`, `["holder", mint, source]`, `["holder", mint, destination]`,
+>   `["ph", mint, source]`), five extras on every hooked transfer. Every new
+>   launch is hooked, even with holders 0 (one mint shape). The "one hook per
+>   mint ⇒ Gold ⟂ Marketing" limitation (D2a) is therefore RETIRED. §3 has the
+>   program as built.
+> - Reflections still come out of the creator's portion only; Sigma's and the
+>   liquidity legs are untouched.
+
+- **All creator fees reflect back to holders, constantly, forever.** ~~The
+  reflection comes out of the creator's portion only (0.5 / 0.7)~~ — the
+  HOLDERS SHARE of the creator's portion (above); Sigma's and
   the liquidity legs are untouched. Reflections are paid in the market's fee
   currency (SOL or the quote asset on Solana; ETH/quote on Robinhood), never in
   the launch token.
@@ -278,15 +312,21 @@ system (§6.1) and the spec wording check is re-run.
 
 ### 1.6 Launch referral — the creator's 0.1%, delegated at creation (both chains)
 
-> **2026-10-11 — a creator-chosen team/dev split is on the table, not yet
-> built.** The founder: "a slider on the creation flow lets the creator set
-> 50/50 or whatever split they want, locked at launch, paid automatically on
-> every trade." The fixed 10 bps below is what is BUILT and DEPLOYED
-> (`LaunchReferral` is live and read by offset). The slider is read against it
-> in `docs/referral-split-2026-10-11.md` — four points pinned, seven open
-> (range, default, units, EVM scope, Cashback interaction, the Gold-hour
-> waiver, legacy accounts). Nothing below changes until the founder answers
-> §4.2 there.
+> **2026-10-11 — the team wallet IS the split's team share (fee-split pivot,
+> BUILT).** The referral system became the team wallet: the partner's address
+> is `LaunchSplit.team_wallet`, the TEAM slider is its rate (F5), set once in
+> `create_launch_split` and locked; `team_bps > 0` requires the wallet in the
+> create (O7) and a trade that does not present it is REFUSED
+> (`TeamWalletMissing`, O2) — there is no fold on a split market. The @handle
+> search (F6) fills the same field. **The fixed 10 bps below is the LEGACY
+> path**: what a market created before the pivot (`create_launch` +
+> `set_launch_referral`, a plain mint) pays, with its omission contract (leave
+> the partner out → the slice folds to the creator) — the ONLY omission that
+> still folds anywhere. `set_launch_referral` stays on chain for those
+> markets and is no longer sent by the app. On EVM the fixed slice never
+> deployed and the pivot retired `REFERRAL_FEE_BPS` outright; fees.ts's EVM
+> rows carry `referral: 0`. The D9 badge rule applies to the team wallet
+> unchanged.
 - **What it is.** At creation the creator may name ONE referral wallet. While
   the token trades on the bonding curve, 0.1% of every trade (10 bps of the
   1.3%) goes to that wallet INSTEAD of the creator: creator 0.4 + referral 0.1
@@ -453,10 +493,10 @@ The shipped predicate, the id gate and the measured sites are listed in §10c.
 
 | Contract | Solana | Robinhood EVM | Ethereum mainnet |
 |---|---|---|---|
-| Cashback | launchpad + DEX appends built 2026-10-11 (`create_launch_cashback`, `CashbackConfig`, remaining-accounts probe on all four curve paths and on `swap`; §B green on both, §C awaits the founder's redeploy) | `SigmaBondingCurve` `isCashback` + `createCashbackLaunch` and `SigmaPool` `setCashback` (built 2026-10-11) | contract is chain-agnostic; **not deployed** |
-| Gold | `sigma-gold` hook **deployed on devnet** (2026-10-11 RPC read: slot 507482423, zero programdata headroom, zero accounts; outside the parity gate's `PROGRAMDATA` and the fingerprint lockfile) + launchpad/DEX Gold appends **live on chain** | NEW `SigmaGoldToken` + factory + curve/pool appends (undeployed) | contract is chain-agnostic; **not deployed** |
+| Fee split (§1.1) | launchpad `create_launch_split` + `LaunchSplit` PDA, all four trade handlers, `configure_big_red` / `init_quote_config` branch on it; DEX `swap` reads it by offset — built 2026-10-11, §B green on both, §C awaits the founder's extend + redeploy | `SigmaBondingCurve.createLaunchSplit` + `splits[token]`, `SigmaPool` by staticcall; `CREATOR_FEE_BPS` the gross 70, no `REFERRAL_FEE_BPS` (built 2026-10-11, undeployed) | the 404's leg is 50 (D17), its split sums to 50 — on its own branch; **not deployed** |
+| Gold (the holders share + the composite hook) | `sigma-gold` **deployed on devnet** (zero accounts at the pivot) — built as the ONE composite hook (holder tracking + paper-hands; `enroll_allocation`, `grant_excess`, `PaperHandsRow`; 341,624 B, needs `solana program extend` before redeploy); `create_launch_gold` RETIRED (6091) — holders are `holders_bps` of every split | `SigmaGoldToken` + factory; the curve deploys it when `holdersBps > 0`; `_goldWaived` the holders cut only (undeployed) | contract is chain-agnostic; **not deployed** |
 | Big Red | deployed; client + cron wired here | contract exists; tests + client here; deploy is the founder's | contract is chain-agnostic; **not deployed** |
-| Marketing Allocation | built (uncommitted) | deferred by design | deferred by design |
+| Marketing Allocation | the BOLT-ON on the launchpad (`programs/sigma-launchpad/src/marketing/`), riding sigma_gold's composite hook; `sigma_marketing` / `sigma_paperhands` deployed and RETIRED (`create_launch_marketing` refuses, 6090) — `docs/MARKETING_ALLOCATION_SPEC.md` | deferred by design | deferred by design |
 | Bagwork | built on its branch | built on its branch | contract is chain-agnostic; **not deployed** |
 | 404 sell-rate limiter | design only (`SELL_RATE_LIMITER_SPEC.md`) | design only (same spec) | design only (same spec) |
 
@@ -507,6 +547,35 @@ The shipped predicate, the id gate and the measured sites are listed in §10c.
 > venue or the quote asset reaches the rule, on any of the three chains.
 
 ## 3. Programs — Gold on Solana (`programs/sigma-gold`, new)
+
+> **As built under the fee-split pivot (2026-10-11, Stream G — `docs/fee-split-pivot`
+> §6.3 and its "Built" note).** sigma_gold is the ONE composite hook every new
+> launch wears (O1), deployed on devnet with zero accounts, wire of the six
+> instructions kept and TWO appended (CPI-only, the launchpad MARKET PDA
+> signs): `enroll_allocation(claimed_total)` — creates / raises the wallet's
+> `PaperHandsRow ["ph", mint, wallet]` (113 B: mint, wallet, claimed,
+> first_claim_at, last_outflow_at, window_outflow, prepaid_excess, bump;
+> `first_claim_at` set once — the tax period anchors there, O11) — and
+> `grant_excess(excess, tax)`. `initialize(hour_utc)` accepts 255 = no hour.
+> The extra-account-meta list is the COMPOSITE list — extras 5 `["gold",
+> mint]`, 6 `["gold_vault", mint]`, 7 / 8 the source / destination
+> `HolderState`, **9 `["ph", mint, source owner]`** (tolerated absent; read
+> from `remaining_accounts[0]` inside `execute` so the deployed instruction's
+> account list is unchanged). `execute` = the holder tracking below, THEN the
+> paper-hands rule when the source owner's row exists (skip after
+> `TAX_PERIOD_SECONDS` or on a self-move into an `ImmutableOwner` destination;
+> else `apply_outflow` → `PaperHandsTaxDue` when the free 20 % is exceeded
+> without a prepaid grant). Constants `FREE_BPS 2_000`, `TAX_BPS 3_300`,
+> `WINDOW_SECONDS 86_400`, `TAX_PERIOD_SECONDS 7 × 86_400`. Errors appended:
+> `PaperHandsTaxDue` 6007, `BadRow` 6008, `BadAmount` 6009. The launchpad
+> append this section specifies (`create_launch_gold`) is RETIRED on the wire
+> (6091): every new launch is `create_launch_split`, which CPIs `initialize`
+> and routes the HOLDERS SHARE — not the whole leg — to the Gold vault; the
+> hour waives that share only. The "Marketing + Gold mint refused by both
+> programs" test below is inverted: a Marketing allocation rides this hook.
+> `cargo test -p sigma-gold --lib` 39; `.so` 341,624 B against 303,496 B of
+> programdata — `solana program extend 9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz 131072`
+> before any deploy.
 
 Crate `sigma-gold`, Anchor 0.31.1, `spl-transfer-hook-interface 0.9.0`,
 `spl-tlv-account-resolution 0.9.0` (the paper-hands crate is the template for
@@ -598,9 +667,9 @@ Gates: `scripts/verify-caller-accounts.ts` IDL_NAMES += `sigma_gold`;
 `verify-client-ordinals` for the new builders; `verify-test-constants`
 mirrors; `verify-launchpad-id-parity` cross-pins (`LAUNCHPAD_PROGRAM_ID` in
 sigma-gold, `GOLD_PROGRAM_ID` in the DEX and launchpad); `verify-rust-units`
-adds the crate; `verify:fees` §4c keeps asserting sigma-gold never names
-Cashback (Gold and Cashback are exclusive kinds; §4c no longer bans the word
-repo-wide — it pins the two files that implement it).
+adds the crate; `verify:fees` §4c scans every crate, contract and client file
+for the retired rebate kind's name (it is gone) and pins the split's shape on
+every venue.
 
 ## 4. Contracts — Gold on EVM (`contracts/evm`, new + appends)
 
@@ -639,28 +708,43 @@ registry key of the paired asset — `src/lib/launchpad/quoteAssets.ts`; today
 NO column records the pair, so the stock badge has no data without it). Keep
 `goldenHour` as a legacy column (read-only; new writes set `gold`). Written by
 `/api/launchpad/metadata` (Solana) and `/api/launchpad/evm/record` (Robinhood —
-which today persists NO feature flags: it gains `cashback, gold, goldHourUtc,
+which today persists NO feature flags: it gains `gold, goldHourUtc,
 bigRedButton, bigRedMode, bigRedTargetMcapUsd, bigRedBuybackBps, tokenizedAgent,
 quoteAssetKey`). Read back by `serializeForCard`, `/api/terminal/board`,
-`/api/launchpad/newest`, the dashboard.
+`/api/launchpad/newest`, the dashboard. **Fee-split pivot (2026-10-11, O9):**
+three more columns, `teamBps` / `devBps` / `holdersBps` (`Int?`; the team
+wallet is `referralWallet`), by the hand-applied SQL file
+`prisma/sql/2026-10-11-fee-split.sql` — never `prisma db push`; both write
+routes validate the sum and persist them. `cashback` stays, DEAD. `gold` is
+now the LEGACY whole-leg flag (new launches express holders through
+`holdersBps`).
 
 ## 6. Badges, pills, and the creation flow
 
 ### 6.1 One resolver, real flags only
-`src/lib/launchpad/badges.ts` (new, pure, isomorphic): `resolveTokenBadges(x)`
-→ `{ contract: "cashback" | "gold" | "bigRed", marketing: boolean,
-agent: boolean, stockPair: boolean, chain: "solana" | "robinhood" }` from a
-`TokenBadgeInput` (`cashback, gold, bigRedButton, goldenHour (legacy → gold),
-marketingAllocation (MarketingCampaign relation present), tokenizedAgent,
-quoteAssetKey, chain`). Rule: `contract` = `bigRed` if `bigRedButton`, else
-`gold` if `gold || goldenHour`, else `cashback` (the plain default, D1).
-**Superseded 2026-10-11 (§1.1), and done the same day: the rule is now
-`cashback` only when the row's kind IS Cashback, else `null` — an all-false
-row is PLAIN (`TokenBadges.contract: TokenContractBadge | null`) and no
-surface draws a contract glyph for it — a plain launch pays its creator and
-rebates nothing.** The
-glyph set: Cashback `HandCoins` green, Gold (gold-toned, replaces the Golden
-Hour clock), Big Red `Target` rose, Marketing `Megaphone` blue, Agent `Bot`,
+`src/lib/launchpad/badges.ts` (pure, isomorphic): `resolveTokenBadges(x)`
+→ `{ contract: "split" | "bigRed" | null, split: LaunchSplitBps | null,
+marketing: boolean, agent: boolean, stockPair: boolean, chain: "solana" |
+"robinhood" }` from a `TokenBadgeInput` (`teamBps / devBps / holdersBps` — the
+three split columns, numbers — `bigRed`, the LEGACY `gold` / `goldenHour`,
+`marketing` (MarketingCampaign relation present), `tokenizedAgent`,
+`quoteAssetKey`, `chain`). **Rule (T4, fee-split pivot 2026-10-11):**
+`contract` = `bigRed` if Big Red is armed (a display tiebreak — it is the
+flagship and it redirects the dev share; the split is still reported beside
+it), else `split` if the row carries all three split columns OR the legacy
+`gold || goldenHour` flag (read as the split it is on chain: 0 / 0 / leg, the
+whole leg to holders), else `null` — a LEGACY row with neither is PLAIN and no
+surface draws a contract glyph for it. One Split glyph for every split launch;
+its popover prints THAT row's three shares (`splitBadgeInfo(chain, split)` →
+"Creator fee split: team 0.10% · dev 0.20% · holders 0.20% — locked at
+creation …"), built from the row, never a typed percentage; `BADGE_INFO.split`
+is the generic sentence for surfaces without the row. `splitFromFeatures` is
+the one reader every fee surface shares with the resolver, so the popover's
+rows and the glyph's shares cannot disagree. The earlier rules (`cashback` as
+the plain default; then `cashback` only when the row's kind is Cashback) are
+retired with that kind. The
+glyph set: Split lucide `Split` amber, Big Red `Target` rose (Cashback's
+HandCoins and Gold's Coins left with their kinds), Marketing `Megaphone` blue, Agent `Bot`,
 Stock-pair: ONE generic stock badge (not 190 symbols) — a small "STOCK" chip
 with a candlestick glyph, shown when the paired asset's registry class is
 `equity`. **Chain pill: bottom-right corner of the token graphic on every
@@ -705,29 +789,39 @@ resolver; the chain pill component is mounted on the five surfaces; no
 user-visible fee copy contains "on top" (the Marketing "minted on top of the
 curve supply" phrasing is about supply, not fees, and is allowed — scope the
 check to files under `src/lib/launchpad/fees.ts`, the create form's fee lines,
-`TerminalTokenRow` FEATURE_INFO and the dashboard fee copy). Existing gates
-updated deliberately: `verify-fee-invariants.ts §4c` (premise since
-2026-10-11: the creator leg is redirected to the trader, Sigma's leg and the
-LP's are untouched, no rate of its own — see rule 6; the card is selectable
-and default on; the copy says creator fees route to TRADERS; the breakdown
-moves exactly the creator leg to the cashback row; the metadata-route refusal
-check is gone), `verify-indexer.mjs §5e` (the refusal is gone — asserts
-`cashback` is the default destination).
+`TerminalTokenRow` FEATURE_INFO and the dashboard fee copy). **As rewritten
+for the fee-split pivot (2026-10-11):** `verify-badges.ts` executes the
+`split | bigRed | null` sweep (40 combinations: five split states × the legacy
+flags × Big Red; partial columns are not a split), pins the Split glyph and its
+row-built copy, the holders-dependent hour label (`goldHourFeeLabelFor(chain,
+split)` = total − holders; the legacy whole-leg label only without a split),
+the three columns through serializeForCard / the board route / the adapters,
+every fee surface pricing with the resolver's split, and keeps the "Plain" chip
+pin. `verify-fee-invariants.ts §4c` pins the split on every venue (rule 6).
+`verify-indexer.mjs §5e` pins the create form's three sliders and the sum gate
+(`splitSumIsValid` live and at submit) with no destination radio.
 
 ### 6.3 The creation flow (`LaunchCreateInline.tsx`)
-- **Destination radio, D1:** Cashback (default) · Gold · Big Red — picking one
-  turns the others off; each keeps its own config panel (Gold: hour picker;
-  Big Red: mode, target, split slider 20–80). Copy for each states where the
-  creator leg goes — Cashback: to the trader who paid it, locked at creation
-  (§1.1) — and that the 1.3% total never changes. The old Golden Hour
-  card is REMOVED (merged into Gold); the Cash back card's `disabled`/`on={false}`
-  go away.
+- **Three sliders, no destination radio (fee-split pivot, 2026-10-11 —
+  `docs/fee-split-pivot` §6.7):** team wallet / dev / holders, whole bps, min
+  0, max the chain's leg (`creatorLegBpsFor`: 50 Solana / 70 EVM), with the
+  sum gate (`splitSumIsValid`) LIVE in the form's `valid` state and AGAIN in
+  the submit handler; the team-wallet field (raw address or `@handle` search)
+  is required when team > 0; the `GoldHourPicker` shows iff holders > 0 (255
+  otherwise); on a pair market the holders slider is 0 and disabled (O6); Big
+  Red is a post-launch arming toggle (it redirects the dev share and refuses
+  when dev = 0). Copy states the division and that the 1.3% total never
+  changes. The one-of radio (Cashback · Gold · Big Red) and its cards are
+  REMOVED.
 - **Gold hour picker:** a 24-option select showing the creator's local wall
   clock with the UTC hour beside it; stored as `goldHourUtc`; sent on chain in
-  `create_launch_gold` / `createGoldLaunch`; the dashboard **Save window**
+  `create_launch_split` / `createLaunchSplit`; the dashboard **Save window**
   calls `set_gold_hour` / `setGoldHour` (creator signs) and updates the DB.
-- **Marketing Allocation:** unchanged card; on Solana it is disabled with a
-  badge "Not with Gold" while Gold is selected (D2a) and vice-versa.
+- **Marketing Allocation:** the card is a toggle on the same create (it rides
+  the composite hook, O1 — "Not with Gold" is RETIRED): the 1–20 % whole-percent
+  slider, the window picker 24 h–21 d default 7 d, the five-wallets-per-percent
+  threshold line, the founder's copy verbatim (`docs/marketing-pivot` §4.1 P2,
+  P4, P5, P6, P7 — `verify-marketing` pins the strings).
 - **Robinhood:** Gold and Big Red selectable (both have EVM contracts; the
   submit path refuses with an honest message while the EVM launchpad address
   env is unset, as the Marketing card does today for its program ids);
@@ -814,20 +908,36 @@ Then one commit on `feat/marketing-allocation`, no push.
 
 ## 9. Decisions taken here for the founder to confirm
 
-D1 one destination per launch for the creator leg, locked at creation (Cashback → the trader | Gold → holders | Big Red → the vault; §1.1); D2 Gold reflections
-need a transfer hook, so D2a Gold ⟂ Marketing Allocation on Solana; D3 hour
-window drops the creator leg from what the trader PAYS (0.8% / 0.6% in that
-hour), referral/liquidity/Sigma unchanged; D4 opt-in enrollment, un-enrolled
+D1 — **superseded 2026-10-11 by the fee-split pivot:** the creator leg is
+DIVIDED at creation (team wallet / dev / holders, three whole-bps sliders
+summing to the leg, locked; §1.1) rather than sent to one destination; D2 Gold
+reflections need a transfer hook — **D2a is RETIRED**: sigma_gold is the ONE
+composite hook (holder tracking + paper-hands), so Marketing rides it on any
+split (O1); D3 — **superseded (O4):** the hour drops the HOLDERS share only
+from what the trader pays (`total − holders`, launch-specific; no hour when
+holders = 0), team / dev / liquidity / Sigma unchanged; D4 opt-in enrollment, un-enrolled
 holders earn nothing; D5 Big Red split range 20–80 with the split persisted
 and configured on chain in a second transaction at launch; D6 the stock badge
 keys off the quote registry's `equity` class and needs the new `quoteAssetKey`
 column; D7 Bagwork not merged; D8 the launch referral applies on the bonding
 curve only — the AMM keeps its own per-trade (FOMO-style) referral mechanism
-untouched; D9 the badge requirement (gold / organizational / team delta /
-matrix) is enforced server-side at check and write time, the chain stores the
-wallet. Any of these can be flipped before the commit.
+untouched (closed 2026-10-04: the AMM reads the same record; under the pivot
+the record is the split's team wallet and rate, on both venues); D9 the badge
+requirement (gold / organizational / team delta / matrix) is enforced
+server-side at check and write time, the chain stores the wallet — unchanged
+for the team wallet. Any of these can be flipped before the commit.
 
 ## 10a. As built (2026-10-03) — where the build departed from the text above, all deliberate
+
+> **Read with the fee-split pivot (2026-10-11) in mind.** Every mention below
+> of the Cashback kind, the none→Cashback default, the one-of destination
+> radio, `create_launch_gold` / `createGoldLaunch` as a kind, "Gold ⟂
+> Marketing" and the whole-leg hour describes the 2026-10-03 build and is
+> superseded by §1.1 / §1.2 / §6 as rewritten: Cashback is scrapped (nothing of
+> it deployed, no code names it), the leg is divided by three sliders, Gold is
+> the holders share and the composite hook, `create_launch_gold` and
+> `create_launch_marketing` refuse on the wire, the hour waives the holders
+> share only. The paragraphs are kept as the record of that build.
 
 Six build owners, a gate pass (41 gates green, tsc clean, Rust units 83, forge
 91, deployed-IDL parity 17/17 launchpad and 9/9 DEX pre-existing instructions

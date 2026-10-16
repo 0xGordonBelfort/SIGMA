@@ -1,24 +1,36 @@
-//! The arithmetic, pure so the host tests can pin it. `now` is an argument
-//! everywhere because the integration suite has no clock control: the hour
-//! window is proven here on the boundaries and the handlers only feed it.
+//! The holders-share arithmetic (the hour and the accumulator), pure so the
+//! host tests can pin it. `now` is an argument everywhere because the
+//! integration suite has no clock control: the hour window is proven here on
+//! the boundaries and the handlers only feed it. The paper-hands rule's
+//! arithmetic is its own module, `paperhands.rs`.
 //!
-//! Every function the HOOK reaches is saturating, never erroring: `execute`
-//! must not refuse a transfer (spec §3), and an arithmetic edge that cannot
-//! be reached with a 1e15 supply and a 5e17-lamport SOL supply is still not
-//! a reason to brick someone's send. The handlers a wallet signs (`enroll`,
-//! `claim`, `sync`) use the same functions.
+//! Every function in THIS module that the HOOK reaches is saturating, never
+//! erroring: the holder tracking must not refuse a transfer (spec §3), and an
+//! arithmetic edge that cannot be reached with a 1e15 supply and a
+//! 5e17-lamport SOL supply is still not a reason to brick someone's send. The
+//! handlers a wallet signs (`enroll`, `claim`, `sync`) use the same functions.
+//! (The hook's paper-hands half DOES refuse, by design — `PaperHandsTaxDue` —
+//! and that is the one error `execute` can return past `NotTransferring`.)
 
-use crate::constants::{ACC_PRECISION, MAX_HOUR_UTC, SECONDS_PER_DAY, SECONDS_PER_HOUR};
+use crate::constants::{ACC_PRECISION, MAX_HOUR_UTC, NO_HOUR_UTC, SECONDS_PER_DAY, SECONDS_PER_HOUR};
 use crate::state::{GoldConfig, HolderState};
 
 /// `[hour:00:00, hour+1:00:00)` UTC, by wall clock. `rem_euclid` keeps a
 /// pre-1970 clock (never on a validator, but the type allows it) in range.
+/// `NO_HOUR_UTC` (255) — and any other value above 23 — never fires.
 pub fn is_gold_hour(now: i64, hour_utc: u8) -> bool {
     if hour_utc > MAX_HOUR_UTC {
         return false;
     }
     let secs_today = now.rem_euclid(SECONDS_PER_DAY);
     (secs_today / SECONDS_PER_HOUR) as u8 == hour_utc
+}
+
+/// What `initialize` accepts: a real hour, or `NO_HOUR_UTC` for a launch whose
+/// split gives holders nothing (pivot O4). `set_gold_hour` is stricter (a
+/// real hour only) and does not use this.
+pub fn is_valid_initial_hour(hour_utc: u8) -> bool {
+    hour_utc <= MAX_HOUR_UTC || hour_utc == NO_HOUR_UTC
 }
 
 /// The vault's spendable lamports: everything above the rent floor that
@@ -192,6 +204,33 @@ mod tests {
         // -1 is 23:59:59 on 1969-12-31 by rem_euclid, not a panic.
         assert!(is_gold_hour(-1, 23));
         assert!(is_gold_hour(i64::MIN, ((i64::MIN.rem_euclid(86_400)) / 3_600) as u8));
+    }
+
+    /// Pivot O4: a launch with `holders_bps == 0` records 255 and has no hour.
+    /// Checked at every hour boundary of a day, not one sample, because the
+    /// venues read `is_gold_hour` live on every trade.
+    #[test]
+    fn no_hour_255_never_fires_at_any_hour_of_the_day() {
+        assert_eq!(NO_HOUR_UTC, 255);
+        for h in 0..24i64 {
+            let t = DAY_START + h * H;
+            assert!(!is_gold_hour(t, NO_HOUR_UTC), "{h}:00:00 with no hour set");
+            assert!(!is_gold_hour(t + H - 1, NO_HOUR_UTC), "{h}:59:59 with no hour set");
+            assert!(is_gold_hour(t, h as u8), "…while the real hour {h} still fires");
+        }
+    }
+
+    /// What `initialize(hour_utc)` admits: 0..=23 and exactly 255; `BadHour`
+    /// for 24..=254.
+    #[test]
+    fn initialize_accepts_a_real_hour_or_255_only() {
+        for h in 0..=23u8 {
+            assert!(is_valid_initial_hour(h), "hour {h} is valid");
+        }
+        assert!(is_valid_initial_hour(255), "255 = no hour is valid at initialize");
+        for h in 24..=254u8 {
+            assert!(!is_valid_initial_hour(h), "hour {h} is BadHour");
+        }
     }
 
     #[test]

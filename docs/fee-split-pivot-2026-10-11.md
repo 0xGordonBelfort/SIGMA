@@ -398,3 +398,417 @@ DEX → EVM; `verify:deployed-idl-parity --record`; the stamp.
   and `TerminalTokenRow.tsx`).
 - `TerminalTokenRow.tsx` and `DexScreener.tsx` comments say nothing on Solana
   pays Cashback; the programs do — moot once Cashback is removed.
+
+
+## 6. The locked build contract (founder: "Pick. Lock every recommendation and start at step 0.")
+
+Everything below is decided. It is the contract the build is written to; a
+change to it is a change to this section first. File ownership is noted so
+the parallel work streams never touch the same file.
+
+### 6.1 Decisions as locked
+
+O1 (a) one composite hook under the existing `sigma_gold` id, one mint shape
+for every new launch (hooked even when `holders_bps == 0`); O2 (b) a trade
+on a market with `team_bps > 0` is REFUSED unless the team wallet's accounts
+are on the wire (`TeamWalletMissing`); O3 (a) Big Red redirects the dev
+share only, `configure_big_red` refuses when `dev_bps == 0`; O4 (b) the
+Golden Hour waives the HOLDERS share only, `hour_utc = 255` encodes "no
+hour" and is REQUIRED when `holders_bps == 0`, 0–23 required when
+`holders_bps > 0`; O5 three-way tax — team and dev in tokens to their ATAs,
+the holders' share of a TOKEN-denominated tax is BURNED (Gold reflects
+lamports, not tokens; a burn is the token-denominated reflection: every
+holder's share of supply rises pro-rata — the one interpretation this lock
+needed, flagged to the founder); O6 (a) `init_quote_config` refuses a split
+with `holders_bps > 0` (`SplitHoldersOnQuoteMarket`); O7 `team_bps > 0`
+requires the wallet in the create; O8 zeros allowed; O9 three columns by
+hand-applied SQL file, not applied by the build; no handle column; O10 ship
+with `NO_WALLET_ON_CHAIN`; O11 vault-only (the threshold gates claims, never
+trading), tax period 7 d from the wallet's first claim, the met-path
+remainder burns too, the founder's wallet does not count toward the
+threshold. T1–T4 as written. Marketing P1–P13 as written.
+
+### 6.2 Solana launchpad (`programs/sigma-launchpad`, deployed — appends; behaviour changes on live handlers only where stated)
+
+**New account** `LaunchSplit`, PDA `["split", mint]` (`SPLIT_SEED`), 79 bytes,
+discriminator `[22, 202, 94, 61, 172, 64, 92, 193]` (`sha256("account:LaunchSplit")[..8]`):
+`mint: Pubkey @8 · team_wallet: Pubkey @40 · team_bps: u16 @72 · dev_bps: u16 @74 · holders_bps: u16 @76 · bump: u8 @78`.
+Immutable: no setter exists. `LEG_BPS = CREATOR_FEE_BPS = 50` is the
+denominator everywhere on Solana.
+
+**New instruction** `create_launch_split(mode, whitelist_root, delay_seconds,
+hour_utc: u8, team_wallet: Pubkey, team_bps: u16, dev_bps: u16,
+holders_bps: u16, marketing_bps: u16, marketing_window_seconds: u32)` — the
+ONE create for every new launch. Checks, in order: not paused; delay ≤
+`MAX_LAUNCH_DELAY_SECONDS`; `team_bps + dev_bps + holders_bps ==
+CREATOR_FEE_BPS` (`SplitSumMismatch`); `team_bps > 0 ⇒ team_wallet !=
+default && team_wallet != creator` (`SplitTeamWalletRequired`); `holders_bps
+> 0 ⇒ hour_utc ≤ 23` and `holders_bps == 0 ⇒ hour_utc == 255`
+(`SplitHourInvalid`); mode != PresaleFixed when `holders_bps > 0 ||
+marketing_bps > 0` (no trade fee, nothing to reflect; `SplitMintExtensions`
+reused for the kind refusal is wrong — use `GoldMintExtensions`'s sibling:
+`SplitPresaleFixedUnsupported`); the mint is Token-2022, fresh, decimals 6,
+authority = market, no freeze, EXACTLY one extension `TransferHook →
+sigma_gold::ID, authority None` (`SplitMintNotFresh`, `SplitMintExtensions`);
+`marketing_bps == 0 || (100 ≤ marketing_bps ≤ 2000 && marketing_bps % 100 ==
+0)` (`MarketingBpsOutOfRange`, existing 6043); `marketing_bps > 0 ⇒ 86_400 ≤
+window ≤ 1_814_400` (`MarketingWindowOutOfRange`). Then: CPI
+`sigma_gold::initialize(hour_utc)` (market PDA signs; the composite list is
+written there); write `LaunchSplit`; if `marketing_bps > 0`: init the
+`MarketingAllocation` + its vault (optional accounts, `init`), `reserved =
+TOTAL_SUPPLY × bps / 10_000`, `threshold_wallets = (bps / 100) × 5`,
+`claim_end = now + window`, mint `reserved` into the vault; mint
+`TOTAL_SUPPLY` to the curve vault; revoke mint authority; `open_market`.
+Events: `MarketCreated`, `LaunchSplitSet { mint, creator, team_wallet,
+team_bps, dev_bps, holders_bps, hour_utc }`, and `MarketingAllocated { mint,
+allocation_bps, reserved, window_seconds, threshold_wallets, claim_end }`
+when marketing is on. Accounts: the `CreateLaunchGold` list (config, market,
+mint, vault_token, vault, creator, big_red_state, gold_config, gold_vault,
+extra_account_meta_list, gold_program, token_program, system_program, rent)
+plus `launch_split` (init) and `Option<marketing_allocation>` (init) +
+`Option<marketing_vault>` (init, token account, authority = the MARKET
+PDA — one signer for the Gold CPIs and the vault moves) + `associated_token_program` if needed.
+
+**Routing on `buy` / `sell` / `buy_v2` / `sell_v2`** — `find_launch_split(mint,
+remaining) -> Result<Option<LaunchSplit>>` (owner = this program,
+`try_deserialize`, mint match, address re-derived from the stored bump →
+`SplitConfigMismatch` on a posing account). `None` → the LEGACY path exactly
+as today minus Cashback (fixed 10-bps `LaunchReferral` slice, Gold whole-leg
+route, Big Red, creator) — deployed markets keep trading unchanged. `Some(s)`:
+`team_cut = creator_slice × team_bps / 50`, `holders_cut = creator_slice ×
+holders_bps / 50`, `dev_cut = creator_slice − team_cut − holders_cut` (dust to
+the dev). If `team_bps > 0`: the team destination MUST be on the wire — on a
+SOL market the system-owned writable account whose key == `team_wallet`, on a
+pair market a token account of the quote mint owned by `team_wallet` (the
+`find_launch_referral` destination rule, generalised) — else
+`TeamWalletMissing`; the `LaunchReferral` PDA is NOT consulted on a split
+market. If `holders_bps > 0`: `find_gold_route` is REQUIRED
+(`GoldAccountsMissing`) and the holders cut goes to the Gold vault — or, inside
+the hour (`is_gold_hour(now, hour)`), is WAIVED: not charged on a buy,
+returned to the seller on a sell; team and dev are paid in the hour. The dev
+cut → `creator`, or the Big Red vault when `big_red_state.enabled`
+(`BigRedVaultMissing` if absent, as today). `TradeEvent.sol_amount` reports
+what actually moved. Sigma's leg and the LP leg are computed from the full fee
+exactly as today.
+
+**`init_quote_config`**: with a split present, refuse `holders_bps > 0`
+(`SplitHoldersOnQuoteMarket`); the Gold-hooked-mint refusal
+(`GoldQuoteMarketUnsupported`) applies only to legacy Gold mints (no split).
+`buy_v2`/`sell_v2`'s `GoldQuoteMarketUnsupported` likewise fires only when a
+Gold-hooked mint has NO split.
+
+**`configure_big_red`**: with a split present, enabling requires `dev_bps > 0`
+(`BigRedNothingToRedirect`); the Gold refusal (`GoldMarket` via
+`refuse_gold_mint_if_passed`) applies only when there is NO split (legacy);
+the Cashback probe is deleted. The remaining-accounts contract: the mint, plus
+the `["split", mint]` PDA when the market has one.
+
+**Cashback removed** per the inventory (§4 step 2): every symbol, the four
+arms, errors 6062–6064, both events, `CASHBACK_SEED`, `CashbackConfig`.
+
+**Marketing bolt-on (module `programs/sigma-launchpad/src/marketing.rs`,
+owned by its build stream; thin wrappers in `lib.rs`)** — accounts (all
+launchpad-owned): `MarketingAllocation ["allocation", mint]` { mint, founder,
+allocation_bps: u16, reserved: u64, launch_at: i64, claim_end: i64,
+window_seconds: u32, wallet_cap_bps: u16 (500), threshold_wallets: u16,
+threshold_met: bool, snapshot_root: [u8;32], total_points: u64,
+participant_count: u32, snapshot_version: u32, snapshot_at: i64,
+total_claimed: u64, claimant_count: u32, settled: bool, vault_bump: u8, bump:
+u8 } (discriminator `[66, 95, 177, 36, 105, 45, 65, 157]`); vault
+`["marketing_vault", mint]` token account, authority = the MARKET PDA (built: one
+signer for the sigma_gold CPIs and the vault transfers/burn);
+`MarketingClaim ["mclaim", allocation, claimant]` { allocation, claimant,
+claimed: u64, bump } (`[35, 129, 154, 98, 226, 23, 90, 19]`);
+`MarketingAuthority ["marketing_authority"]` { authority: Pubkey, bump } set
+once by the launchpad `Config.authority` (`set_marketing_authority`).
+Instructions: `publish_marketing_snapshot(root, total_points,
+participant_count)` — signer = `MarketingAuthority.authority`; only while
+`now < claim_end` (`MarketingSnapshotClosed`); `total_points` monotonic
+(`MarketingSnapshotNotMonotonic`); `threshold_met |= participant_count >=
+threshold_wallets`; the founder's wallet is excluded from the count
+server-side (O11). `claim_marketing(points, proof)` — claimant signs and
+pays rent; requires `snapshot_version > 0` (`MarketingNoSnapshot`),
+`threshold_met` (`MarketingThresholdNotMet`), `now < claim_end +
+CLAIM_GRACE_SECONDS` (7 d; `MarketingClaimsClosed`), `claimant != founder`
+(`MarketingFounderCannotClaim`), merkle proof over `(wallet, points)` with
+the marketing program's leaf/node prefixes (`MarketingInvalidProof`);
+`entitlement = min(reserved × points / total_points, reserved × 500 /
+10_000)`; pays `entitlement − claim.claimed` (`MarketingNothingToClaim`);
+CPI `sigma_gold::enroll_allocation(claimed_total)` (market PDA signs,
+claimant pays the row) THEN the hooked transfer vault → claimant ATA
+(`transfer_launch_token` with the hook extras). `settle_marketing()` —
+permissionless; allowed when `(now >= claim_end && !threshold_met) || now >=
+claim_end + grace` (`MarketingSettleNotYetAllowed`), once
+(`MarketingAlreadySettled`); BURNS the vault's whole remaining balance
+(`token_interface::burn`, the market PDA signs) — both paths burn (O11);
+event `MarketingSettled { mint, burned, threshold_met }`.
+`pay_paper_hands_tax(excess)` — payer signs; requires a `MarketingClaim`
+(`MarketingNotAClaimant`); `tax = ceil(excess × 3_300 / 10_000)`; CPI
+`sigma_gold::grant_excess(excess, tax)` (market PDA signs) FIRST, then the
+tax leaves the payer's token account three ways by the launch's split:
+`team = tax × team_bps / 50` → the team wallet's ATA, `holders = tax ×
+holders_bps / 50` → BURNED, `dev = tax − team − holders` → the founder's ATA
+(all hooked transfers/burn from the payer's account); event
+`PaperHandsTaxPaid { mint, wallet, excess, tax, team, dev, burned }`. Errors
+appended after the split's (see 6.5). Math and merkle ported from
+`sigma-marketing` with their unit tests.
+
+**Built (Streams L + M, 2026-10-11) — deviations recorded:** `create_launch_split`
+is in with the account list above (the two marketing accounts optional — the
+program id in their slots when `marketing_bps == 0`; `MarketingAllocationMissing`
+6089 when the args and the slots disagree); the four trade handlers route by the
+split with the legacy path untouched and `SplitPaid { mint, trader, is_buy, team,
+dev, holders, waived }` after `TradeEvent`; `configure_big_red` and
+`init_quote_config` branch on the split as written. The deployed
+`create_launch_marketing` is RETIRED: its wire stays, its body refuses with
+**6090 `MarketingRetiredUseSplit`** (a paperhands-hooked mint would be a second
+mint shape). **Tightened after the localnet suite (2026-10-11): `create_launch_gold`
+is RETIRED too — 6091 `GoldRetiredUseSplit` (a holders-only launch is
+0/0/50) — so every Gold-hooked mint IS a split launch, and the four trade
+handlers, `buy_v2`/`sell_v2` included, REFUSE a hooked mint whose split is not on
+the wire — 6092 `SplitMissing` (the DEX: 6028) — because omitting the split
+would have routed the whole leg to the holders and shorted the team and the
+dev, the routing-around O2 forbids. The team wallet is required whenever
+`team_bps > 0`, even when the cut floors to 0 (the DEX's rule). The
+paper-hands grant prepays `excess + team + dev` — what the hook will measure —
+not `excess + tax`: the holders' leg is a burn the hook never sees and prepaying
+it left `tax × holders / 50` of untaxed allowance on the row.** The marketing module: `MarketingAllocation` is 178 bytes
+(`claim_end @90`, `threshold_wallets @104`, `settled @175`), `MarketingClaim` 81,
+`MarketingAuthority` 41 (discriminator `[164, 58, 212, 178, 197, 232, 9, 143]`);
+`MARKETING_CLAIM_SEED = b"mclaim"` (the client's claim PDA changes from the old
+program's "claim"); `claim_marketing` and `publish_marketing_snapshot` also
+refuse once `settled`; `pay_paper_hands_tax` has no period check (the period is
+the hook's, anchored on the row's `first_claim_at`), takes the team ATA as an
+optional account required iff `team_bps > 0` (`TeamWalletMissing` reused), and
+the holders' burn is not a hooked outflow; `MarketingSnapshotPublished` carries
+no root; `MarketingClaimed.claimed_total` is the wallet's cumulative. Unit
+tests: launchpad 62 (18 legacy + 5 split + 39 marketing), DEX 68, sigma_gold 39.
+§B: launchpad 22/22 + 6 appended, errors 62/62 + 29 (6062–6090). **Sizes:
+`sigma_launchpad.so` 1,422,168 B against 1,350,784 B of programdata (−71,384 B)
+and `sigma_gold.so` 341,624 B against 303,496 B (−38,128 B) — the founder
+extends BOTH before deploying: `solana program extend
+NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma 262144` and `solana program extend
+9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz 131072`; raise `PROGRAMDATA` then.**
+The DEX fits (574,256 of 759,344 B).
+
+### 6.3 sigma_gold (`programs/sigma-gold`, deployed with zero accounts — wire of the six instructions kept; behaviour + appends)
+
+`initialize(hour_utc)` accepts `255` = no hour (`BadHour` otherwise above 23
+and not 255); `is_gold_hour` returns false for 255 (already tolerant). The
+extra-account-meta list becomes the COMPOSITE list: 5 `["gold", mint]`, 6
+`["gold_vault", mint]`, 7 `["holder", mint, source owner]`, 8 `["holder",
+mint, destination owner]`, 9 `["ph", mint, source owner]` (`PH_SEED =
+b"ph"`, tolerated absent) — `size_of(5)`. New account `PaperHandsRow ["ph",
+mint, wallet]` { mint, wallet, claimed: u64, first_claim_at: i64,
+last_outflow_at: i64, window_outflow: u64, prepaid_excess: u64, bump }
+(`[140, 56, 121, 173, 249, 65, 151, 235]`). New instructions (CPI-only: the
+launchpad MARKET PDA `["market", mint]` under `LAUNCHPAD_PROGRAM_ID` signs,
+as `initialize` already requires): `enroll_allocation(claimed_total)` —
+creates the row on first call (payer = the claimant, passed as `payer`),
+`claimed` only grows, `first_claim_at` set once; `grant_excess(excess, tax)`
+— `apply_grant`. `execute` = Gold's holder tracking as today, THEN, when the
+source owner's row exists (extra 9 non-empty, owner = this program): skip if
+`period_over(first_claim_at, now)` (`TAX_PERIOD_SECONDS` 7 d) or a self-move
+into an `ImmutableOwner` destination; else `apply_outflow(row, amount, now,
+free_amount(claimed))` → `PaperHandsTaxDue` when `needed > prepaid_excess`.
+Constants `FREE_BPS 2_000`, `TAX_BPS 3_300`, `WINDOW_SECONDS 86_400`,
+`TAX_PERIOD_SECONDS 7 × 86_400`; math ported from `sigma-paperhands` with its
+tests (`window_resets_at_24h_and_not_at_23h59m`,
+`the_window_runs_from_the_last_outflow_not_the_first`, the free-amount and
+ceil-tax vectors). `GoldConfig` (151) and `HolderState` (73) unchanged.
+Errors appended after `MathOverflow`: `PaperHandsTaxDue`, `BadRow`,
+`BadAmount`. `sigma_marketing` and `sigma_paperhands` are not built against
+any more by the launchpad (their crate deps and `use` lines go); the crates
+stay in the tree, deployed and retired, until the founder removes them.
+
+**Built (Stream G, 2026-10-11) — deviations recorded:** extra 9 (the
+source owner's `["ph", mint, owner]` row) is read from
+`ctx.remaining_accounts[0]` inside `execute`, NOT as a tenth named account —
+a named field would change the deployed instruction's account list and fail
+§B; Token-2022 resolves and verifies the extra against the on-chain list
+either way, and presence/writability are checked explicitly. `set_gold_hour`
+stays 0–23 (a 255-market's hour is never consulted). `enroll_allocation`
+keeps `claimed_total > 0`; `payer` is not bound to `wallet` (who pays rent is
+a business decision, not a contract constant). `PaperHandsRow` is 113 bytes
+(`first_claim_at @80`). The .so is 341,624 B against 303,496 B of programdata:
+**`solana program extend 9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz 131072`
+from the deploy wallet before any deploy**; raise `PROGRAMDATA.sigma_gold`
+then.
+
+### 6.4 sigma_dex (`programs/sigma-dex`, deployed — appends)
+
+`find_launch_split(mint, remaining) -> Result<Option<SplitByOffset>>`: owner =
+`LAUNCHPAD_PROGRAM_ID`, `LAUNCH_SPLIT_DISCRIMINATOR [22, 202, 94, 61, 172,
+64, 92, 193]`, `LAUNCH_SPLIT_LEN 79`, `MINT_OFFSET 8`, `TEAM_WALLET_OFFSET
+40`, `TEAM_BPS_OFFSET 72`, `DEV_BPS_OFFSET 74`, `HOLDERS_BPS_OFFSET 76`,
+`BUMP_OFFSET 78`; address re-derived from the stored bump
+(`SplitConfigMismatch`). In `swap`, when a split is present on a
+creator-bearing pool: the GROSS creator leg is `bps_of(amount, split.creator
++ split.referral)` (standard 40 + 10 = 50, large 5 + 0 = 5, Tier 2 has no
+creator and no split); `team = gross × team_bps / 50`, `holders = gross ×
+holders_bps / 50`, `dev = gross − team − holders`; `team_bps > 0` requires
+the team wallet's system-owned WRITABLE account among the remaining accounts
+or in the named `referrer` slot (`TeamWalletMissing`), paid directly — the
+`resolve_referral` fold never applies to a split pool; `holders_bps > 0`
+requires the Gold route (`GoldAccountsMissing`), the holders cut to the
+vault or WAIVED in the hour (buy: not charged; sell: added to the payout);
+dev → `creator` (the rent fold applies to the dev leg as to the creator leg
+today). `SwapEvent.creator_fee` = dev, `referral_fee` = team; a new event
+`SplitPaid { pool, mint, trader, team, dev, holders, waived }`. No split →
+the legacy path exactly as today minus Cashback. Quote pools: a split with
+`holders_bps > 0` cannot exist on one (the launchpad refuses it), so
+`GoldQuotePoolUnsupported` stays for legacy Gold. Cashback removed (6026
+freed). Errors appended after 6025: `TeamWalletMissing` 6026,
+`SplitConfigMismatch` 6027.
+
+**Built (Stream D, 2026-10-11) — deviations recorded:** `find_launch_split`
+also re-checks `team + dev + holders == 50` (`SplitConfigMismatch` on a record
+that cannot exist). The split pool's gross is ONE floor of 50 bps where the
+legacy path floors 40 and 10 separately, so for some amounts the LP leg is one
+lamport lower than legacy and the trader total and house are identical
+(pinned across eleven amounts). A split pool whose `holders_bps == 0` still
+needs the Gold config and vault on the wire — the mint is hooked and the hook
+needs them anyway; the route is simply unused. On a split pool the named
+`creator` / `creator_quote` slots carry the DEV cut and `referrer` /
+`referrer_quote` carry the TEAM cut; the Gold vault carries holders;
+`SwapEvent.creator_fee` = dev, `referral_fee` = team; `SplitPaid { pool, mint,
+trader, team, dev, holders, waived }` follows it. The .so is 574,256 B against
+759,344 B of programdata (fits).
+
+### 6.5 Error codes (launchpad, after 6061 — Cashback's 6062–6064 are deleted)
+
+6062 `SplitSumMismatch` · 6063 `SplitTeamWalletRequired` · 6064
+`SplitHourInvalid` · 6065 `TeamWalletMissing` · 6066
+`SplitHoldersOnQuoteMarket` · 6067 `BigRedNothingToRedirect` · 6068
+`SplitMintNotFresh` · 6069 `SplitMintExtensions` · 6070
+`SplitPresaleFixedUnsupported` · 6071 `SplitConfigMismatch` · 6072
+`MarketingWindowOutOfRange` · 6073 `MarketingSnapshotClosed` · 6074
+`MarketingInvalidSnapshot` · 6075 `MarketingNoSnapshot` · 6076
+`MarketingThresholdNotMet` · 6077 `MarketingClaimsClosed` · 6078
+`MarketingInvalidProof` · 6079 `MarketingInvalidPoints` · 6080
+`MarketingNothingToClaim` · 6081 `MarketingInsolvent` · 6082
+`MarketingAlreadySettled` · 6083 `MarketingSettleNotYetAllowed` · 6084
+`MarketingNotAClaimant` · 6085 `MarketingNothingDue` · 6086
+`MarketingFounderCannotClaim` · 6087 `MarketingSnapshotNotMonotonic` · 6088
+`MarketingUnauthorized` · 6089 `MarketingAllocationMissing`.
+
+### 6.6 EVM (`contracts/evm`, undeployed — free)
+
+`SigmaBondingCurve`: Cashback removed; `createLaunchSplit(name, symbol,
+delaySeconds, hourUtc, teamWallet, teamBps, devBps, holdersBps,
+bigRedBuybackBps, bigRedAutoTriggerMcap)` with `require(team + dev + holders
+== CREATOR_FEE_BPS)` where `CREATOR_FEE_BPS` becomes the GROSS 70
+(`REFERRAL_FEE_BPS` retired from the sum; the four-term pins move to
+130 = 70 + 20 + 40), `teamWallet != 0 iff teamBps > 0`, `hourUtc ≤ 23 iff
+holdersBps > 0` else 255; the Gold token is deployed when `holdersBps > 0`,
+the plain token otherwise (EVM has no hook-slot problem; two token shapes are
+fine), the Big Red vault when `buybackBps > 0`; a `splits[token]` struct
+mapping (not a `Market` field); `_routeFee` three cuts — team → `claimable[teamWallet]`,
+holders → `claimable[token]` (the Gold token pulls), dev → `claimable[bigRed ?: creator]`;
+treasury the remainder; `_goldWaived` = the holders cut only, inside the hour;
+`setLaunchReferral` / `createGoldLaunch` / `createCashbackLaunch` retired
+(undeployed). `SigmaPool`: reads the split by staticcall where it read
+`referralWallet`, credits three recipients, `_goldWaived` holders-only;
+`setGoldToken` stays for pools whose token is Gold. The 404 contract is on
+its own branch: its leg is 50 (D17) and its split and marketing bolt-on are
+built when that branch is picked up. Contract size: `forge build --sizes`
+must stay under 24 576 B on both; if `SigmaBondingCurve` does not fit,
+`createLaunchSplit` moves to a `SigmaLaunchKinds` helper the curve
+delegatecalls — decide by measurement, not guess.
+
+**Built (Stream E, 2026-10-11) — deviations recorded:** `createLaunchSplit(name,
+symbol, delaySeconds, hourUtc, teamWallet, teamBps, devBps, holdersBps,
+bigRedBuybackBps, bigRedAutoTriggerMcap)` plus its atomic twin
+`launchAndBuySplit(…, minTokensOut)`; `splits(address)` returns five words
+(teamWallet, teamBps, devBps, holdersBps, hourUtc); event `LaunchSplitSet`
+beside `MarketCreated`; `CREATOR_FEE_BPS` is the gross 70, `REFERRAL_FEE_BPS`
+retired, the constructor asserts 70 + 20 + 40 = 130; `NO_GOLD_HOUR = 255`;
+errors `SplitSumMismatch`, `SplitTeamWalletRequired`, `SelfReferral`,
+`SplitHourInvalid`, `BigRedNothingToRedirect` (the Big Red vault is attached in
+the create on the EVM, so O3's refusal lives there). `createLaunch`,
+`launchAndBuy`, `createGoldLaunch`, `launchAndBuyGold`, the Cashback creators,
+`setLaunchReferral`, `referralWallet`, `isGold`, `isCashback` are gone (all
+undeployed); `createBagworkLaunch` records the all-dev split so every market has
+a record. `SigmaPool.seed()` no longer rewrites `creatorLegRecipient_` at all:
+the dev share goes to the recipient as handed, the holders share to
+`goldToken`'s own field, the team share to the team wallet — `launchSplit()` is
+the pool's read; a team share with no wallet or a holders share with no Gold
+token folds to the dev (fail-closed into claimable money). Gold + Big Red are
+COMBINABLE on the EVM, so `SigmaGoldToken.setBigRed` (launchpad-only, one-shot)
+introduces the vault as venue #3 — otherwise its buybacks would accrue
+reflections it could never claim. `splits[token].hourUtc` is the creation
+record; the LIVE hour is the Gold token's `goldHourUtc` (creator-movable, as
+before). Sizes: curve 18,530 B, pool 8,307 B (both shrank). Forge 229/229 across
+13 suites; harness-fee-split rewritten (93 checks — `RECORDED_MIN_CHECKS` raised,
+not lowered); verify-curve-parity §7 is red by design until the client ABI
+literal names `createLaunchSplit` / `launchAndBuySplit` / `splits`.
+
+### 6.7 Client (`src/`)
+
+`fees.ts`: the fee model gains a per-launch split {teamBps, devBps,
+holdersBps} and the breakdown rows team / dev / holders; `cashback*`
+removed; label helpers take the split. `programs.ts`:
+`deriveLaunchSplit`, `readLaunchSplit` (cached), `buildCreateLaunchSplitInstruction`,
+`launchSplitKeys(mint, split, teamWallet, quote?)` (the split PDA + the team
+wallet's destination when `teamBps > 0` + the Gold accounts when `holdersBps
+> 0`), the Cashback section deleted; the trade builders take `split`.
+`useSigma.createSplitLaunch` (model `createGoldLaunch`; the mint is created
+with the sigma_gold hook in the same tx), `buy`/`sell` read the split and
+append its keys; `useSigmaDex.swap` the same; `configureBigRed` mirrors
+`BigRedNothingToRedirect`; `useEvmLaunch` ABI literal for
+`createLaunchSplit`. `launchPipeline`: one dispatch; refusals `SPLIT_SUM`,
+`SPLIT_TEAM_WALLET_REQUIRED`, `SPLIT_HOUR`, `SPLIT_HOLDERS_ON_PAIR`,
+`MARKETING_WINDOW`; `features.cashback/gold/bigRedButton` → `split`,
+`teamWallet`, `hourUtc`, `marketing: { bps, windowSeconds }`. Routes:
+metadata and EVM record validate the sum and the wallet rule server-side and
+persist `teamBps/devBps/holdersBps` (SQL file `prisma/sql/2026-10-11-fee-split.sql`,
+not applied by the build), `referralWallet` = the team wallet. `badges.ts`:
+`TokenContractBadge = "split" | "bigRed"` ("split" renders the glyph whose
+popover prints team / dev / holders; `bigRed` when armed; legacy rows with
+none → null/"Plain"); glyph consumers follow. The form: three integer
+sliders (whole bps, `min 0`, `max 50 | 70`, sum gate live and at submit), the
+team-wallet field with the `@` mode, `GoldHourPicker` shown iff `holdersBps >
+0`, Big Red as the post-launch arming toggle, the Marketing card (1–20%
+whole-percent slider, the window picker 24 h–21 d default 7 d, the five-per-
+percent threshold line, the founder's copy verbatim — P6, P7, the burn
+notice, the airdrop copy), `describeTxError` rows for 6062–6089 and DEX
+6026–6027. `@handle`: `?handle=&chain=` on the referral check route through
+`resolveWallet`, `NO_WALLET_ON_CHAIN`, typeahead on `/api/users/search` with
+a per-IP ceiling, the `@` mode in `ReferralPartnerField`. The wallet
+disclosure acknowledgement before the first sell of a claimed allocation
+(P8). verify-marketing's §0.4 "airdrop" grep flips to PIN the founder's
+strings.
+
+**Built (client + gates, 2026-10-16).** Everything above landed; what the
+build changed beyond it, so the next reader is not surprised: the `useEvmLaunch`
+ABI literal declares `createLaunchSplit`, `splits` and the two events and
+NOTHING the curve retired (the `createLaunch` entry and hook callback are gone;
+the form calls `createSplitLaunch`); verify-curve-parity §7 reads a `public`
+mapping's compiler-written getter as the function it is (`splits(address)`),
+which is what turned its red-by-design lines green. `src/lib/gold/launch.ts`
+(the retired `create_launch_gold` builder) is deleted — nothing may build an
+instruction that only refuses. The gates were re-pinned rather than loosened:
+verify-client-ordinals §2 carries `create_launch_split` in both optional
+branches, the split as 3-or-4 trailing accounts on buy/sell, the launchpad's
+five marketing instructions (through the module's own names AND the `ix*`
+wrappers), and §2f asserts launchSplitKeys' CONTENT plus every
+`validateLaunchSplit` refusal before a signature; verify-gold §1 holds the hook
+at seven metas (the source owner's `["ph"]` row is the fifth extra), the error
+rosters at ten / 6024–6028, `[0, 2, 0]` validation seeds, and §8 pins the trade
+paths' `readLaunchSplit` → `split` → `launchSplitKeys` chain; verify-marketing
+§6/§6b mirror the 178 / 81 / 41 / 113-byte layouts, `settle` not sweep, the
+launchpad-and-gold PDA split, and the worked tax vector by the split (17 → team
+3 / holders 6 burned / dev 8, measured 11); verify-fee-invariants credits the
+routes' sum check through the ONE rule (`validateLaunchSplit`, whose `SPLIT_SUM`
+branch it also pins). `ScoringInfoBubble` says both paths burn (O11).
+`npm run test:anchor:marketing-graduation` targets `tests/marketing-bolt-on.ts`.
+
+### 6.8 File ownership for the parallel build
+
+- Stream L (launchpad core): `programs/sigma-launchpad/src/{lib,state,constants,errors,events}.rs` except the marketing module.
+- Stream M (marketing bolt-on): `programs/sigma-launchpad/src/marketing.rs` (+ `marketing_math.rs`, `merkle.rs` ported), its wrappers added to `lib.rs` by Stream L from M's exported signatures; M appends its error variants AFTER the marker `// ── marketing bolt-on errors (6072+) ──` in `errors.rs` and its events after `// ── marketing bolt-on events ──` in `events.rs`.
+- Stream G (composite hook): `programs/sigma-gold/**`.
+- Stream D (DEX): `programs/sigma-dex/**`.
+- Stream E (EVM): `contracts/evm/**`, `test/evm/**`, `scripts/evm/**`, `scripts/verify-bigred.mjs`'s EVM pins.
+- Stream C (client + gates + docs): `src/**`, `scripts/verify-*.ts|mjs`, `docs/**`, `prisma/sql/**`, after the program IDLs are built.
+- Stream T (localnet tests): `tests/**`, after the program IDLs are built.

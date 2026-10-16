@@ -64,6 +64,10 @@ export const GOLD_CONFIG_SEED = Buffer.from("gold");
 export const GOLD_VAULT_SEED = Buffer.from("gold_vault");
 export const GOLD_HOLDER_SEED = Buffer.from("holder");
 export const GOLD_EXTRA_ACCOUNT_METAS_SEED = Buffer.from("extra-account-metas");
+/** PH_SEED — the paper-hands row the composite hook measures a claimant's
+ *  outflows against (docs/fee-split-pivot-2026-10-11.md §6.3). Under the GOLD
+ *  program since the pivot: sigma_paperhands is retired. */
+export const GOLD_PH_SEED = Buffer.from("ph");
 
 /* ── PDAs ────────────────────────────────────────────────────────────── */
 
@@ -94,6 +98,22 @@ export function holderStatePdaWithBump(mint: PublicKey, wallet: PublicKey): [Pub
 }
 export function holderStatePda(mint: PublicKey, wallet: PublicKey): PublicKey {
   return holderStatePdaWithBump(mint, wallet)[0];
+}
+
+/** ["ph", mint, wallet] — one wallet's paper-hands row (PaperHandsRow,
+ *  113 bytes): created by the launchpad's `claim_marketing` through
+ *  `sigma_gold::enroll_allocation`, read by `execute` as the composite
+ *  list's fifth extra, written by `grant_excess`. Absent ⇒ never claimed ⇒
+ *  never taxed — which is the account the sell path reads to decide whether
+ *  a tax quote applies at all. */
+export function paperHandsRowPdaWithBump(mint: PublicKey, wallet: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [GOLD_PH_SEED, mint.toBuffer(), wallet.toBuffer()],
+    SIGMA_GOLD_PROGRAM_ID
+  );
+}
+export function paperHandsRowPda(mint: PublicKey, wallet: PublicKey): PublicKey {
+  return paperHandsRowPdaWithBump(mint, wallet)[0];
 }
 
 /** ["extra-account-metas", mint] — the hook's validation account. */

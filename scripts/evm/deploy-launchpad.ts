@@ -406,7 +406,7 @@ async function main() {
     }
     console.log(`✓ Gold factory bound: ${goldFactoryEnv}`);
   } else {
-    console.log("\n  Gold factory not bound (NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM unset) — createGoldLaunch reverts until setGoldFactory is called.");
+    console.log("\n  Gold factory not bound (NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM unset) — a createLaunchSplit with a holders share reverts until setGoldFactory is called.");
   }
 
   console.log(`\n  Set this in your env so the app can find it:`);

@@ -22,11 +22,11 @@ import { Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   BPS_DENOMINATOR,
-  DEFAULT_THRESHOLD_WALLETS,
   DEFAULT_WALLET_CAP_BPS,
   PAPERHANDS_FREE_BPS,
   PAPERHANDS_TAX_BPS,
   TAX_PERIOD_SECS,
+  THRESHOLD_WALLETS_PER_PERCENT,
   X_TIER_WEIGHTS,
 } from "@/lib/marketing/constants";
 
@@ -148,10 +148,15 @@ export function ScoringInfoBubble({
         <li>
           Your share = your points ÷ all points × the campaign vault, capped at {CAP_PCT}% per wallet.
         </li>
+        {/* O11 (docs/fee-split-pivot-2026-10-11.md §6): the threshold scales
+            with the allocation, and BOTH paths burn — an unmet threshold burns
+            the whole allocation at the deadline; a met one burns whatever goes
+            unclaimed once claims close. Nothing returns to the founder, ever. */}
         <li>
-          Claims open once {DEFAULT_THRESHOLD_WALLETS} wallets are on the board; if they never are,
-          or tokens go unclaimed, the founder can return the vault to their wallet after the window
-          closes. Nothing is burned.
+          Claims open once the wallet threshold is met — {THRESHOLD_WALLETS_PER_PERCENT} wallets per
+          percent of supply allocated. If it isn&apos;t met by the deadline, the allocation burns
+          instantly; whatever goes unclaimed after claims close burns too. Nothing returns to the
+          founder.
         </li>
         <li>{FOUNDER_RULE}</li>
         <li>{PAPER_HANDS_RULE}</li>

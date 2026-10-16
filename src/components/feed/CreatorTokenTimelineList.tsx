@@ -206,8 +206,10 @@ type TimelineLaunch = FakeSigmaLaunch & {
     goldenHour: boolean;
     bigRed: boolean;
     tokenizedAgent: boolean;
-    cashback: boolean;
     pairUsdc: boolean;
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
     gold?: boolean;
     marketing?: boolean;
   };
@@ -228,11 +230,14 @@ function normalizeFeatures(
     chain: badgeChainFrom(row.chain),
   });
   return {
-    cashback: badges.contract === "cashback",
-    gold: badges.contract === "gold",
+    // The resolver's split, written back as the three columns the card's glyph
+    // slot reads — a legacy Gold row leaves here as the split it is on chain
+    // (0 / 0 / leg), so no reader downstream can prefer the retired flags.
+    teamBps: badges.split?.teamBps,
+    devBps: badges.split?.devBps,
+    holdersBps: badges.split?.holdersBps,
+    gold: false,
     bigRed: badges.contract === "bigRed",
-    // Folded into `gold` above — never re-emitted, so no reader downstream
-    // can prefer the retired flag.
     goldenHour: false,
     marketing: badges.marketing,
     tokenizedAgent: badges.agent,
@@ -466,8 +471,9 @@ export function CreatorTokenTimelineList({
           bondIsReal: bondReal,
           // The route's REAL flags, NORMALISED through the one badge resolver
           // (docs/TOKEN_CONTRACTS_SPEC.md §6.1) so this list cannot drift from
-          // the card: a legacy `goldenHour` row leaves here as `gold`, a row
-          // with nothing set as `cashback`, exactly what the card will draw.
+          // the card: a legacy `goldenHour` row leaves here as the split
+          // 0 / 0 / leg, a row with nothing set with no split at all (plain),
+          // exactly what the card will draw.
           features: normalizeFeatures(row, base),
           chain: badgeChainFrom(row.chain),
         };

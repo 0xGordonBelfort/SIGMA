@@ -6,7 +6,7 @@
 //
 // ── WHAT IT PROVES ──
 //   1. Ordinals: every Gold client builder (enroll / claim / set_gold_hour /
-//      sync in src/lib/gold/encode.ts, create_launch_gold in launch.ts) emits
+//      sync in src/lib/gold/encode.ts, create_launch_split in solana/programs.ts) emits
 //      exactly the IDL's account list — count, position, signer and writable
 //      flags, and the derivable PDAs at the right slots — and its data starts
 //      with the IDL's discriminator. Anchor matches positionally; a slot out of
@@ -76,7 +76,6 @@ async function main(): Promise<void> {
   const { TOKEN_2022_PROGRAM_ID } = await import("@solana/spl-token");
   const pda = await import("../src/lib/gold/pda");
   const encode = await import("../src/lib/gold/encode");
-  const launch = await import("../src/lib/gold/launch");
   const hook = await import("../src/lib/gold/hookAccounts");
   const programs = await import("../src/lib/solana/programs");
 
@@ -105,8 +104,8 @@ async function main(): Promise<void> {
     eq(goldIdl.address, goldDeclared, "the IDL's address is the declare_id");
     eq(
       goldIdl.instructions.map((i) => i.name).sort(),
-      ["claim", "enroll", "execute", "initialize", "set_gold_hour", "sync"],
-      "six instructions: initialize (CPI-only), set_gold_hour, enroll, execute (the hook), claim, sync"
+      ["claim", "enroll", "enroll_allocation", "execute", "grant_excess", "initialize", "set_gold_hour", "sync"],
+      "eight instructions: initialize (CPI-only), set_gold_hour, enroll, execute (the composite hook), claim, sync, and the paper-hands pair enroll_allocation / grant_excess (CPI-only — the launchpad's market PDA signs)"
     );
     const ixByName = (name: string) => goldIdl.instructions.find((i) => i.name === name)!;
     /** Compare a built instruction with an IDL instruction: count, flags per
@@ -188,55 +187,76 @@ async function main(): Promise<void> {
     const srcOwner = Keypair.generate().publicKey;
     const dstOwner = Keypair.generate().publicKey;
     const metas = hook.goldHookAccountMetas(MINT, srcOwner, dstOwner);
-    eq(metas.length, 6, "goldHookAccountMetas: four extras + the hook program + the validation account");
+    eq(metas.length, 7, "goldHookAccountMetas: FIVE extras (the Gold four + the source owner's paper-hands row) + the hook program + the validation account");
     check(metas[0]!.pubkey.equals(pda.goldConfigPda(MINT)) && metas[0]!.isWritable, "…[0] config, writable (the hook syncs into it)");
     check(metas[1]!.pubkey.equals(pda.goldVaultPda(MINT)) && metas[1]!.isWritable, "…[1] vault, WRITABLE (the venue credits it in the same tx)");
     check(metas[2]!.pubkey.equals(pda.holderStatePda(MINT, srcOwner)) && metas[2]!.isWritable, "…[2] the source owner's row, writable");
     check(metas[3]!.pubkey.equals(pda.holderStatePda(MINT, dstOwner)) && metas[3]!.isWritable, "…[3] the destination owner's row, writable");
-    check(metas[4]!.pubkey.equals(pda.goldProgramId()) && !metas[4]!.isWritable, "…[4] the hook program");
-    check(metas[5]!.pubkey.equals(pda.extraAccountMetasPda(MINT)) && !metas[5]!.isWritable, "…[5] the validation account");
+    check(metas[4]!.pubkey.equals(pda.paperHandsRowPda(MINT, srcOwner)) && metas[4]!.isWritable, "…[4] the SOURCE owner's ['ph', mint, owner] row, writable (the rule measures outflows; a wallet with no row is not a claimant and the hook passes it)");
+    check(metas[5]!.pubkey.equals(pda.goldProgramId()) && !metas[5]!.isWritable, "…[5] the hook program");
+    check(metas[6]!.pubkey.equals(pda.extraAccountMetasPda(MINT)) && !metas[6]!.isWritable, "…[6] the validation account");
     {
       // appendGoldHookAccounts merges an already-present key instead of duplicating it.
       const ix = encode.buildSyncInstruction({ mint: MINT }); // names config (writable) and vault (readonly)
       const before = ix.keys.length;
       hook.appendGoldHookAccounts(ix, MINT, srcOwner, dstOwner);
-      eq(ix.keys.length, before + 4, "appendGoldHookAccounts: keys already named are merged, not duplicated");
+      eq(ix.keys.length, before + 5, "appendGoldHookAccounts: keys already named are merged, not duplicated (five of the seven are new here)");
       check(ix.keys[1]!.isWritable, "…and a merged key gains the writable flag the hook needs (vault)");
     }
     // Errors — the names the suite and describeTxError key on.
     eq(
       (goldIdl.errors ?? []).map((e) => `${e.code} ${e.name}`),
-      ["6000 Unauthorized", "6001 NotTransferring", "6002 BadHour", "6003 MintNotHooked", "6004 AlreadyEnrolled", "6005 NothingToClaim", "6006 MathOverflow"],
-      "sigma-gold errors are the spec §3 seven, in order"
+      ["6000 Unauthorized", "6001 NotTransferring", "6002 BadHour", "6003 MintNotHooked", "6004 AlreadyEnrolled", "6005 NothingToClaim", "6006 MathOverflow", "6007 PaperHandsTaxDue", "6008 BadRow", "6009 BadAmount"],
+      "sigma-gold errors are the spec §3 seven, then the paper-hands three APPENDED (6007 PaperHandsTaxDue, 6008 BadRow, 6009 BadAmount) — Rule 2, nothing renumbered"
     );
   }
   if (lpIdl) {
-    const g = lpIdl.instructions.find((i) => i.name === "create_launch_gold");
-    check(!!g, "sigma_launchpad IDL has create_launch_gold");
+    // create_launch_gold is RETIRED (GoldRetiredUseSplit, 6091): the Gold rule
+    // — the holders share and its hour — is one leg of create_launch_split,
+    // THE create since the pivot (docs/fee-split-pivot-2026-10-11.md §6.6).
+    // The deployed slot stays declared (Rule 2) and refuses before it writes.
+    const retired = lpIdl.instructions.find((i) => i.name === "create_launch_gold");
+    check(!!retired, "sigma_launchpad IDL still declares create_launch_gold (the deployed slot, kept by Rule 2)");
+    const lpLibSrc = read("programs/sigma-launchpad/src/lib.rs");
+    const retiredBody = lpLibSrc ? lpLibSrc.slice(lpLibSrc.indexOf("pub fn create_launch_gold("), lpLibSrc.indexOf("pub fn create_launch_split(")) : "";
+    check(retiredBody.length > 0 && /GoldRetiredUseSplit/.test(retiredBody), "…and its handler refuses with GoldRetiredUseSplit");
+    const g = lpIdl.instructions.find((i) => i.name === "create_launch_split");
+    check(!!g, "sigma_launchpad IDL has create_launch_split");
     if (g) {
-      const built = launch.buildCreateLaunchGoldInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0, hourUtc: 9 });
-      eq(built.keys.length, g.accounts.length, `create_launch_gold: ${g.accounts.length} named accounts`);
-      eq(launch.CREATE_LAUNCH_GOLD_ACCOUNT_COUNT, g.accounts.length, "…CREATE_LAUNCH_GOLD_ACCOUNT_COUNT is the IDL's count");
+      const built = programs.buildCreateLaunchSplitInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0, hourUtc: 9, teamWallet: null, teamBps: 0, devBps: 30, holdersBps: 20, marketingBps: 0, marketingWindowSeconds: 0 });
+      eq(built.keys.length, g.accounts.length, `create_launch_split: ${g.accounts.length} named accounts`);
+      eq(programs.CREATE_LAUNCH_SPLIT_ACCOUNT_COUNT, g.accounts.length, "…CREATE_LAUNCH_SPLIT_ACCOUNT_COUNT is the IDL's count");
+      const lpId = new PublicKey(lpIdl.address);
       g.accounts.forEach((a, i) => {
         const k = built.keys[i];
         if (!k) return;
-        check(k.isSigner === !!a.signer && k.isWritable === !!a.writable, `create_launch_gold[${i}] ${a.name}: signer=${!!a.signer} writable=${!!a.writable}`, `builder says signer=${k.isSigner} writable=${k.isWritable}`);
+        // An omitted optional (marketing off) is Anchor None: the program id, never writable.
+        const none = !!(a as { optional?: boolean }).optional && k.pubkey.equals(lpId);
+        check(k.isSigner === !!a.signer && (none ? !k.isWritable : k.isWritable === !!a.writable), `create_launch_split[${i}] ${a.name}: signer=${!!a.signer} writable=${none ? "None (program id)" : !!a.writable}`, `builder says signer=${k.isSigner} writable=${k.isWritable}`);
       });
       const names = g.accounts.map((a) => a.name);
       const slot = (n: string) => built.keys[names.indexOf(n)]!.pubkey;
       check(slot("gold_config").equals(pda.goldConfigPda(MINT)), "…gold_config is ['gold', mint] under the Gold program");
       check(slot("gold_vault").equals(pda.goldVaultPda(MINT)), "…gold_vault is ['gold_vault', mint]");
       check(slot("extra_account_meta_list").equals(pda.extraAccountMetasPda(MINT)), "…extra_account_meta_list is the Gold program's validation PDA");
+      check(slot("launch_split").equals(programs.deriveLaunchSplit(MINT)[0]), "…launch_split is ['split', mint] under the launchpad");
+      check(slot("marketing_allocation").equals(lpId) && slot("marketing_vault").equals(lpId), "…marketing_allocation and marketing_vault are None (the program id) when marketing_bps is 0");
       check(slot("gold_program").equals(pda.goldProgramId()), "…gold_program is the Gold program id");
-      check(slot("token_program").equals(TOKEN_2022_PROGRAM_ID), "…token_program is pinned to Token-2022");
+      check(slot("token_program").equals(TOKEN_2022_PROGRAM_ID), "…token_program is pinned to Token-2022 (every split mint carries the composite hook)");
       check(!built.keys[names.indexOf("mint")]!.isSigner, "…the mint does NOT sign (created client-side earlier in the tx)");
-      check(Buffer.from(built.data).subarray(0, 8).equals(Buffer.from(g.discriminator)), "…data starts with the IDL discriminator");
-      eq(built.data.length, 8 + 1 + 32 + 4 + 1, "…8 + 1 + 32 + 4 + 1 = 46 data bytes");
-      eq(Buffer.from(built.data)[45], 9, "…hour_utc is the last byte");
-      eq(g.args.map((a) => a.name), ["mode", "whitelist_root", "delay_seconds", "hour_utc"], "…args are (mode, whitelist_root, delay_seconds, hour_utc)");
-      // The create_launch prefix is byte-identical in shape to create_launch_marketing's.
-      const mk = lpIdl.instructions.find((i) => i.name === "create_launch_marketing")!;
-      eq(names.slice(0, 7), mk.accounts.slice(0, 7).map((a) => a.name), "…the first seven accounts are the marketing launch's prefix");
+      const data = Buffer.from(built.data);
+      check(data.subarray(0, 8).equals(Buffer.from(g.discriminator)), "…data starts with the IDL discriminator");
+      eq(data.length, programs.CREATE_LAUNCH_SPLIT_DATA_BYTES, "…8 + 1 + 32 + 4 + 1 + 32 + 2 + 2 + 2 + 2 + 4 = 90 data bytes");
+      eq(data.length, 90, "…and that constant is 90");
+      eq(data[45], 9, "…hour_utc is the byte after the delay (offset 45)");
+      eq([data.readUInt16LE(78), data.readUInt16LE(80), data.readUInt16LE(82)], [0, 30, 20], "…team / dev / holders sit after the 32-byte team wallet (offsets 78 / 80 / 82)");
+      eq(g.args.map((a) => a.name), ["mode", "whitelist_root", "delay_seconds", "hour_utc", "team_wallet", "team_bps", "dev_bps", "holders_bps", "marketing_bps", "marketing_window_seconds"], "…args are the split's ten");
+      if (retired) {
+        eq(names.slice(0, 7), retired.accounts.slice(0, 7).map((a) => a.name), "…the first seven accounts are the retired Gold create's prefix (config · market · mint · vault_token · vault · creator · big_red_state)");
+      }
+      const withMarketing = programs.buildCreateLaunchSplitInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0, hourUtc: 255, teamWallet: null, teamBps: 0, devBps: 50, holdersBps: 0, marketingBps: 2000, marketingWindowSeconds: 7 * 86_400 });
+      check(!withMarketing.keys[names.indexOf("marketing_allocation")]!.pubkey.equals(lpId) && withMarketing.keys[names.indexOf("marketing_allocation")]!.isWritable && withMarketing.keys[names.indexOf("marketing_vault")]!.isWritable, "…and with a marketing allocation both optional slots carry the real PDAs, writable (created here)");
+      eq([Buffer.from(withMarketing.data).readUInt16LE(84), Buffer.from(withMarketing.data).readUInt32LE(86)], [2000, 7 * 86_400], "…marketing_bps and marketing_window_seconds close the data (offsets 84 / 86)");
     }
     // ⚠️ THE EXPECTATION IS THE SIX GOLD CODES, NOT "EVERYTHING FROM 6046 UP".
     // An open-ended filter against a closed list makes this gate fail on the
@@ -257,10 +277,10 @@ async function main(): Promise<void> {
   if (dexIdl) {
     eq(
       (dexIdl.errors ?? []).filter((e) => e.code >= 6024).map((e) => `${e.code} ${e.name}`),
-      // Cashback's one DEX error (2026-10-11) follows the two Gold ones — the
+      // The fee-split pivot's three (2026-10-11) follow the two Gold ones — the
       // roster stays exact so the NEXT append has to be written here too.
-      ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 CashbackConfigMismatch"],
-      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), and Cashback's after them"
+      ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 TeamWalletMissing", "6027 SplitConfigMismatch", "6028 SplitMissing"],
+      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), and the split's three after them"
     );
     check(dexIdl.instructions.find((i) => i.name === "swap")!.accounts.length === 19, "swap keeps its 19 named accounts: the gold config and vault ride in remaining accounts, no slot moved");
   }
@@ -455,14 +475,18 @@ async function main(): Promise<void> {
     const m = goldLib ? /VAULT_SEED\.to_vec\(\) \}, Seed::AccountKey \{ index: 1 \}\],\s*false,\s*(true|false),/.exec(goldLib) : null;
     eq(m?.[1] ?? null, "true", "the validation list declares the vault WRITABLE — the launchpad and DEX credit it in the same transaction");
     const holders = goldLib ? [...goldLib.matchAll(/Seed::AccountData \{ account_index: (\d), data_index: 32, length: 32 \}/g)].map((x) => Number(x[1])) : [];
-    eq(holders, [0, 2], "the two holder rows are seeded on the SOURCE (0) and DESTINATION (2) owners' bytes 32..64");
+    eq(holders, [0, 2, 0], "the two holder rows are seeded on the SOURCE (0) and DESTINATION (2) owners' bytes 32..64 — and the paper-hands row on the SOURCE owner again (its outflows are what the rule measures)");
   }
   check(!!goldLib && /if src_owner == dst_owner \{/.test(goldLib), "a self-transfer is checkpointed once, balances unchanged");
   check(!!goldLib && !/init_if_needed[\s\S]{0,400}pub struct Execute/.test(goldLib.slice(goldLib.indexOf("pub struct Execute"))), "the hook creates no account (Execute has no init)");
   check(!!lpLib && /fn find_gold_route/.test(lpLib) && /fn mint_hooked_by/.test(lpLib), "launchpad: find_gold_route + mint_hooked_by exist");
   check(!!dexLib && /fn find_gold_route/.test(dexLib) && /fn mint_hooked_by_gold/.test(dexLib), "DEX: find_gold_route + mint_hooked_by_gold exist");
   check(!!dexLib && /program == Some\(PAPERHANDS_PROGRAM_ID\) \|\| program == Some\(GOLD_PROGRAM_ID\)/.test(dexLib), "DEX guard admits paper-hands OR gold, authority None");
-  check(!!lpLib && /GoldQuoteMarketUnsupported/.test(lpLib.slice(lpLib.indexOf("pub fn buy_v2"), lpLib.indexOf("pub fn sell_v2"))) && /GoldQuoteMarketUnsupported/.test(lpLib.slice(lpLib.indexOf("pub fn sell_v2"), lpLib.indexOf("pub fn init_quote_config"))), "buy_v2 and sell_v2 refuse a Gold mint (SOL-only release)");
+  for (const err of ["SplitHoldersOnQuoteMarket", "SplitMissing"]) {
+    const buyV2 = lpLib ? lpLib.slice(lpLib.indexOf("pub fn buy_v2"), lpLib.indexOf("pub fn sell_v2")) : "";
+    const sellV2 = lpLib ? lpLib.slice(lpLib.indexOf("pub fn sell_v2"), lpLib.indexOf("pub fn ", lpLib.indexOf("pub fn sell_v2") + 10)) : "";
+    check(buyV2.includes(err) && sellV2.includes(err), `buy_v2 and sell_v2 refuse with ${err} (${err === "SplitMissing" ? "a hooked mint traded without its split — never routed around" : "a holders share on a quote market"})`);
+  }
   {
     // create_launch is byte-identical: its handler and struct are untouched by the Gold pass.
     const cl = lpLib ? lpLib.slice(lpLib.indexOf("pub fn create_launch("), lpLib.indexOf("pub fn create_launch_marketing(")) : "";
@@ -560,36 +584,44 @@ async function main(): Promise<void> {
   }
   check(!!dex && dex.includes('from "@/lib/gold/hookAccounts"'), "useSigmaDex imports the Gold hook module");
 
-  /* ── 8. The trade paths read the Cashback kind and present the referral state ── */
-  // Cashback (spec §1.1) rides REMAINING accounts like the referral, so
-  // verify-client-ordinals §2 cannot see a hook that stopped reading the kind;
-  // §2f pins what the BUILDERS append, this pins that the hooks ASK them to.
-  // And the referral STATE is the condition for the cashback (never a
-  // refusal): a hook presenting the config without the referral address trades
-  // PLAIN and forfeits the rebate it promised, as does one presenting neither.
-  // Text-level, like §7, with §7's `between`.
-  console.log("\n── 8. Every app trade path reads the Cashback kind and presents the referral state ──");
-  const cbPaths: [string, string | null, string, string, string[]][] = [
+  /* ── 8. The trade paths read the split and append it, with the Gold pair ── */
+  // The split (pivot §6.3) rides REMAINING accounts like the referral did, so
+  // verify-client-ordinals §2 cannot see a hook that stopped reading it, and
+  // the program REFUSES a hooked mint traded without it (SplitMissing) rather
+  // than routing around — a path that dropped the read would fail every trade
+  // on every split market, loudly, but only on chain. Text-level, like §7,
+  // with §7's `between`: each path reads the record and hands it to the
+  // builder; launchSplitKeys is the one helper that turns it into accounts —
+  // the record, the team destination (when the team has a share), and the
+  // Gold config + vault (the venue credits the holders' leg in the same tx).
+  console.log("\n── 8. Every app trade path reads the split and appends launchSplitKeys ──");
+  const splitPaths: [string, string | null, string, string, string[]][] = [
     ["useSigma.buy", sigma, "const buy = useCallback(", "const sell = useCallback(",
-      ["readLaunchReferral(connection, mint),", "readCashbackConfig(connection, mint),", "referralWallet,", "cashback,"]],
+      ["readLaunchReferral(connection, mint),", "readLaunchSplit(connection, mint),", "referralWallet,", "split,"]],
     ["useSigma.sell", sigma, "const sell = useCallback(", "const claimPresale = useCallback(",
-      ["readLaunchReferral(connection, mint),", "readCashbackConfig(connection, mint),", "referralWallet,", "cashback,"]],
+      ["readLaunchReferral(connection, mint),", "readLaunchSplit(connection, mint),", "referralWallet,", "split,"]],
     ["useSigmaDex.swap", dex, "const swap = useCallback(", "const addLiquidity = useCallback(",
-      ["readLaunchReferral(connection, mint),", "readCashbackConfig(connection, mint),", "const referrer = team ?? nominee;",
-        "...launchReferralKeys(mint, team),", "...(isCashback ? cashbackKeys(mint, !!team) : []),"]],
+      ["readLaunchReferral(connection, mint),", "readLaunchSplit(connection, mint),",
+        "const referrer = split ? (split.teamBps > 0 ? split.teamWallet : null) : (team ?? nominee);",
+        "const extra = split ? launchSplitKeys(mint, split) : launchReferralKeys(mint, team);"]],
   ];
-  for (const [label, src, from, to, calls] of cbPaths) {
+  for (const [label, src, from, to, calls] of splitPaths) {
     const body = between(src, from, to);
     check(body.length > 0, `${label}: the callback sits where the gate expects it`);
     for (const call of calls) check(body.includes(call), `${label}: ${call}`);
   }
   const programsTs = read("src/lib/solana/programs.ts");
-  check(!!programsTs && programsTs.split("cashbackKeys(args.mint, !!args.referralWallet)").length === 3,
-    "programs.ts: buildBuyInstruction and buildSellInstruction append cashbackKeys(mint, !!referralWallet) — the proof rides exactly when no partner pair does");
-  check(!!programsTs && programsTs.includes("...cashbackKeys(args.mint, true)]"),
-    "programs.ts: configure_big_red appends the config alone — it pays nobody, so it proves nothing");
-  check(between(programsTs, "export function cashbackKeys(", "\n}").includes("if (!referralPresented) keys.push(META(deriveLaunchReferral(mint)[0], false));"),
-    'cashbackKeys: the proof is the canonical ["referral", mint] address, read-only, unsigned');
+  check(!!programsTs && programsTs.split("...(args.split ? launchSplitKeys(args.mint, args.split) : [])").length === 3,
+    "programs.ts: buildBuyInstruction and buildSellInstruction append launchSplitKeys(mint, split) exactly when a split was read — the legacy plain-mint referral fold is the only path without one");
+  const lsk = between(programsTs, "export function launchSplitKeys(", "\n}");
+  check(lsk.includes("const keys: AccountMeta[] = [META(deriveLaunchSplit(mint)[0], false)];"),
+    'launchSplitKeys: the ["split", mint] record first, read-only, unsigned');
+  check(lsk.includes("if (split.teamBps > 0) {") && lsk.includes("keys.push(META(destination, true));"),
+    "…the team destination (the wallet, or its quote ATA on a pair market), WRITABLE, only when the team has a share — TeamWalletMissing is the program's answer to its absence");
+  check(lsk.includes("if (isGoldProgramConfigured()) {") && lsk.includes("keys.push(META(goldConfigPda(mint), true), META(goldVaultPda(mint), true));"),
+    "…then the Gold config and vault, both WRITABLE (the venue credits the holders' leg and the hook syncs in the same tx)");
+  check(!!programsTs && programsTs.includes("META(deriveLaunchSplit(args.mint)[0], false)]"),
+    "programs.ts: configure_big_red appends the mint and the split record — its only sight of the dev share (BigRedNothingToRedirect when it is 0)");
 
   console.log(failures === 0 ? "\nverify-gold: all checks passed.\n" : `\nverify-gold: ${failures} check(s) FAILED.\n`);
   process.exit(failures === 0 ? 0 : 1);

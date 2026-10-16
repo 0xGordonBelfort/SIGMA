@@ -405,27 +405,35 @@ pub struct LaunchReferral {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Cashback — docs/TOKEN_CONTRACTS_SPEC.md §1.1. APPENDED.
+// Fee split — docs/fee-split-pivot-2026-10-11.md §6.2. APPENDED.
 // ──────────────────────────────────────────────────────────────────────────
 
-/// ["cashback", mint] — the Cashback kind, as a sibling PDA whose existence is
-/// the fact (the `LaunchReferral` / `NativeQuoteLock` shape). Created by
-/// `create_launch_cashback` in the same transaction as the market and never
-/// written again: the creator either keeps their leg or redirects it to the
-/// traders, decided once. On every trade of this market the creator's leg —
-/// the whole 50 bps, or the 40 beside a named partner's 10 — is paid back to
-/// the trader who paid it: not charged on a buy, paid out with the proceeds
-/// on a sell. Sigma's 60 and the LP's 20 are a plain market's to the lamport.
+/// ["split", mint] — how a launch divides its CREATOR leg (50 bps on Solana)
+/// across the team wallet, the dev wallet (`Market.creator`) and the holders
+/// (the Gold vault), in whole bps that sum to `CREATOR_FEE_BPS`. Written once
+/// by `create_launch_split` in the same transaction as the market and never
+/// again: there is no setter, no admin key, no governance — "the locked split
+/// is the trust signal" (founder, 2026-10-11). A sibling PDA, never a Market
+/// field (the Market layout is frozen; live markets read it by offset).
 ///
-/// Read on the trade path from the remaining accounts (`find_cashback_config`),
-/// never from a named slot: every trading instruction's account list is wire.
+/// Read on every trade from the remaining accounts (`find_launch_split`) by
+/// this program and, by offset, by sigma-dex — FIELD ORDER IS THE WIRE
+/// (mint @8 · team_wallet @40 · team_bps @72 · dev_bps @74 · holders_bps @76
+/// · bump @78; 79 bytes). Append only; never reorder. A market with no split
+/// is a LEGACY market and trades exactly as before this account existed.
 #[account]
 #[derive(InitSpace)]
-pub struct CashbackConfig {
-    /// The launch mint this belongs to. Redundant with the seed and kept so a
-    /// decoded account is self-describing, and load-bearing on the trade
-    /// path, where the venue re-checks it against `market.mint` and re-derives
-    /// the address from `bump` before it treats the market as Cashback.
+pub struct LaunchSplit {
+    /// The launch mint. Redundant with the seed and kept so a decoded account
+    /// is self-describing; re-checked against `market.mint` on the trade path.
     pub mint: Pubkey,
+    /// The partner. `Pubkey::default()` when `team_bps == 0`; otherwise a real
+    /// wallet that is not the creator (`SplitTeamWalletRequired`).
+    pub team_wallet: Pubkey,
+    /// bps of the 130, each a share of the creator leg: team + dev + holders
+    /// == CREATOR_FEE_BPS, enforced at creation (`SplitSumMismatch`).
+    pub team_bps: u16,
+    pub dev_bps: u16,
+    pub holders_bps: u16,
     pub bump: u8,
 }

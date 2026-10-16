@@ -1,27 +1,48 @@
-// sigma-marketing + sigma-paperhands program ids and PDA derivation.
+// The marketing bolt-on's program ids and PDA derivation — RETARGETED by the
+// fee-split pivot (docs/fee-split-pivot-2026-10-11.md §6.2, §6.3).
 //
-// ISOMORPHIC (`@solana/web3.js` only): the claim button, the sell path's tax
-// prepay and the poll all derive the same addresses, so this is the one place
-// the seeds are spelled. Mirrors src/lib/bagwork/escrow.ts's program-id
-// pattern — resolve via pickProgramId (no devnet→mainnet fallback, see
-// src/lib/solana/programIds.ts), fall back to PublicKey.default as the
-// "unconfigured" sentinel so the module always evaluates, and gate every
-// builder behind the is*Configured() checks.
+// sigma_marketing and sigma_paperhands are RETIRED. The allocation, its
+// vault, the claim rows and the snapshot authority are launchpad-owned PDAs
+// now (`programs.ts` derives them under SIGMA_PROGRAM_ID), and the paper-hands
+// row is a sigma-gold account (the composite hook measures against it;
+// `gold/pda.ts` derives it). Every name below keeps answering the question it
+// answered before — "where is the allocation?", "is the marketing program
+// configured?" — for its SUCCESSOR, so the claim button, the sell path's tax
+// prepay and the poll follow without a rename; the two retired ids stay
+// exported, clearly named, for the one thing that still needs them: telling
+// a legacy paper-hands-hooked mint apart from a foreign hook
+// (src/lib/marketing/client/hookAccounts.ts). No such mint exists on devnet
+// (create_launch_marketing never deployed), so that branch is dead code
+// kept honest rather than a live path.
 //
-// Seeds mirror programs/sigma-marketing/src/constants.rs and
-// programs/sigma-paperhands/src/constants.rs exactly. The vault seed is
-// "marketing_vault", not "vault": the launchpad and bounty-escrow both use
-// "vault" and although PDAs are per-program the distinct word keeps a grep for
-// the marketing vault unambiguous across the repo.
+// ISOMORPHIC (`@solana/web3.js` only). The launchpad id is read through
+// programs.ts at CALL time, never at module load, so the import cycle
+// programs → gold/hookAccounts → client/hookAccounts → this file → programs
+// touches nothing during evaluation.
 
 import { PublicKey } from "@solana/web3.js";
 import { pickProgramId } from "@/lib/solana/programIds";
+import {
+  SIGMA_PROGRAM_ID,
+  deriveMarketingAllocation,
+  deriveMarketingAuthority,
+  deriveMarketingClaim,
+  deriveMarketingVault,
+  isSigmaConfigured,
+} from "@/lib/solana/programs";
+import {
+  GOLD_PH_SEED,
+  extraAccountMetasPda as goldExtraAccountMetasPda,
+  goldProgramId,
+  isGoldProgramConfigured,
+  paperHandsRowPda as goldPaperHandsRowPda,
+} from "@/lib/gold/pda";
 
-/* ── Program ids ─────────────────────────────────────────────────────── */
+/* ── The RETIRED program ids ─────────────────────────────────────────── */
 
 /** Parse without throwing: `new PublicKey("")` throws synchronously at module
  *  load, which would take down every page importing a marketing component on
- *  a deployment that simply has not configured the program yet. */
+ *  a deployment that simply has not configured the program. */
 function parseOrSentinel(raw: string | null): PublicKey {
   if (!raw) return PublicKey.default;
   try {
@@ -32,7 +53,10 @@ function parseOrSentinel(raw: string | null): PublicKey {
   }
 }
 
-export const SIGMA_MARKETING_PROGRAM_ID = parseOrSentinel(
+/** sigma_marketing — RETIRED (pivot P10 / §6.2). Deployed on devnet, owns no
+ *  live allocation, called by nothing in this tree. Kept only so a reader of
+ *  the env can see it is no longer the program the client speaks to. */
+export const RETIRED_SIGMA_MARKETING_PROGRAM_ID = parseOrSentinel(
   pickProgramId(
     "NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID",
     process.env.NEXT_PUBLIC_SIGMA_MARKETING_PROGRAM_ID,
@@ -40,10 +64,10 @@ export const SIGMA_MARKETING_PROGRAM_ID = parseOrSentinel(
   )
 );
 
-/** The transfer hook on every marketing-allocation launch mint. Resolved the
- *  same way; it is a separate program because the vault owner cannot be the
- *  mint's hook (Solana forbids A → Token-2022 → A re-entry, spec §2). */
-export const SIGMA_PAPERHANDS_PROGRAM_ID = parseOrSentinel(
+/** sigma_paperhands — RETIRED. The paper-hands rule lives in sigma-gold's
+ *  composite `execute` now (§6.3). Still read by the legacy-hook detector so
+ *  a mint hooked by it is told apart from a FOREIGN hook. */
+export const RETIRED_SIGMA_PAPERHANDS_PROGRAM_ID = parseOrSentinel(
   pickProgramId(
     "NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID",
     process.env.NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID,
@@ -51,31 +75,34 @@ export const SIGMA_PAPERHANDS_PROGRAM_ID = parseOrSentinel(
   )
 );
 
-/** The marketing program id for the current cluster, or PublicKey.default
- *  when unset. Check isMarketingProgramConfigured() before deriving for a tx. */
+/* ── The successors, under the old names ─────────────────────────────── */
+
+/** The program that owns the marketing allocation: the LAUNCHPAD. */
 export function marketingProgramId(): PublicKey {
-  return SIGMA_MARKETING_PROGRAM_ID;
+  return SIGMA_PROGRAM_ID;
 }
 
-/** The paper-hands hook program id, or PublicKey.default when unset. */
+/** The program that runs the paper-hands rule: sigma-GOLD (the composite hook). */
 export function paperhandsProgramId(): PublicKey {
-  return SIGMA_PAPERHANDS_PROGRAM_ID;
+  return goldProgramId();
 }
 
-/** True once a real marketing program id is configured for this cluster. */
+/** True once the launchpad id is configured — the allocation lives there. */
 export function isMarketingProgramConfigured(): boolean {
-  return !SIGMA_MARKETING_PROGRAM_ID.equals(PublicKey.default);
+  return isSigmaConfigured();
 }
 
-/** True once a real paper-hands program id is configured. Claims, sweeps and
- *  the tax all carry the hook's accounts, so a marketing tx needs BOTH ids. */
+/** True once the Gold program id is configured — the composite hook, the
+ *  claimant rows and every hooked marketing transfer need it. */
 export function isPaperhandsProgramConfigured(): boolean {
-  return !SIGMA_PAPERHANDS_PROGRAM_ID.equals(PublicKey.default);
+  return isGoldProgramConfigured();
 }
 
 export class MarketingProgramNotConfiguredError extends Error {
   code = "MARKETING_NOT_DEPLOYED" as const;
-  constructor(msg = "The sigma-marketing program is not deployed on this cluster.") {
+  constructor(
+    msg = "The launchpad program is not configured on this cluster (NEXT_PUBLIC_SIGMA_PROGRAM_ID), so the marketing allocation cannot be reached."
+  ) {
     super(msg);
     this.name = "MarketingProgramNotConfiguredError";
   }
@@ -83,94 +110,65 @@ export class MarketingProgramNotConfiguredError extends Error {
 
 export class PaperhandsProgramNotConfiguredError extends Error {
   code = "PAPERHANDS_NOT_DEPLOYED" as const;
-  constructor(msg = "The sigma-paperhands program is not deployed on this cluster.") {
+  constructor(
+    msg = "The sigma-gold program is not configured on this cluster (NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID), so the composite hook's accounts cannot be derived."
+  ) {
     super(msg);
     this.name = "PaperhandsProgramNotConfiguredError";
   }
 }
 
-/* ── Seeds ───────────────────────────────────────────────────────────── */
+/* ── Seeds (programs/sigma-launchpad/src/constants.rs; sigma-gold's PH_SEED) ── */
 
-// programs/sigma-marketing/src/constants.rs
-export const CONFIG_SEED = Buffer.from("config");
 export const ALLOCATION_SEED = Buffer.from("allocation");
 export const VAULT_SEED = Buffer.from("marketing_vault");
-export const CLAIM_SEED = Buffer.from("claim");
-// programs/sigma-paperhands/src/constants.rs
+/** "mclaim", NOT the retired program's "claim" — the client's derivation
+ *  changed with the owner (Stream M §2). */
+export const CLAIM_SEED = Buffer.from("mclaim");
+export const MARKETING_AUTHORITY_SEED = Buffer.from("marketing_authority");
 export const EXTRA_ACCOUNT_METAS_SEED = Buffer.from("extra-account-metas");
-export const PAPERHANDS_ROW_SEED = Buffer.from("ph");
+export const PAPERHANDS_ROW_SEED = GOLD_PH_SEED;
 
-/** The BPF upgradeable loader — owner of every upgradeable program's
- *  ProgramData account. Spelled out because @solana/web3.js does not export it
- *  (same as src/lib/escrow/programs.ts). */
-const BPF_LOADER_UPGRADEABLE = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+/* ── Marketing PDAs (launchpad-owned) ────────────────────────────────── */
 
-/* ── Marketing PDAs ──────────────────────────────────────────────────── */
-
-/** The Config singleton: ["config"]. */
-export function configPda(): PublicKey {
-  return PublicKey.findProgramAddressSync([CONFIG_SEED], SIGMA_MARKETING_PROGRAM_ID)[0];
-}
-
-/** One allocation per mint: ["allocation", mint]. Created by the launchpad's
- *  `create_launch_marketing` CPI in the launch transaction itself, so its
- *  existence says "this coin launched with a marketing allocation". */
+/** One allocation per mint: ["allocation", mint] under the LAUNCHPAD. Created
+ *  by `create_launch_split` in the launch transaction when marketing_bps > 0,
+ *  so its existence says "this coin launched with a marketing allocation". */
 export function allocationPda(mint: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [ALLOCATION_SEED, mint.toBuffer()],
-    SIGMA_MARKETING_PROGRAM_ID
-  )[0];
+  return deriveMarketingAllocation(mint)[0];
 }
 
 /** The token vault holding `reserved`: ["marketing_vault", mint], authority =
- *  the allocation PDA. The launchpad mints straight into it at creation. */
+ *  the MARKET PDA. The launchpad mints straight into it at creation. */
 export function vaultPda(mint: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [VAULT_SEED, mint.toBuffer()],
-    SIGMA_MARKETING_PROGRAM_ID
-  )[0];
+  return deriveMarketingVault(mint)[0];
 }
 
-/** Per-(allocation, claimant) running total: ["claim", allocation, claimant].
+/** Per-(allocation, claimant) running total: ["mclaim", allocation, claimant].
  *  Takes the ALLOCATION address, not the mint, matching the program's seeds. */
 export function claimPda(allocation: PublicKey, claimant: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [CLAIM_SEED, allocation.toBuffer(), claimant.toBuffer()],
-    SIGMA_MARKETING_PROGRAM_ID
-  )[0];
+  return deriveMarketingClaim(allocation, claimant)[0];
 }
 
-/** The program's own ProgramData account: PDA of [program_id] under the BPF
- *  upgradeable loader. initialize_config reads its upgrade_authority_address
- *  to prove the payer is the program's upgrade authority. */
-export function programDataPda(): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [SIGMA_MARKETING_PROGRAM_ID.toBuffer()],
-    BPF_LOADER_UPGRADEABLE
-  )[0];
+/** ["marketing_authority"] — the snapshot publisher. */
+export function marketingAuthorityPda(): PublicKey {
+  return deriveMarketingAuthority()[0];
 }
 
-/* ── Paper-hands PDAs ────────────────────────────────────────────────── */
+/* ── Paper-hands PDAs (sigma-gold-owned) ─────────────────────────────── */
 
 /** The transfer-hook interface's validation account for `mint`:
- *  ["extra-account-metas", mint] under the PAPER-HANDS program. Slot 4 of
- *  every Execute; `addExtraAccountMetasForExecute` reads it to resolve the
- *  hook's extra accounts, and the marketing program's `init_allocation` has
- *  it created. */
+ *  ["extra-account-metas", mint] under sigma-GOLD. Slot 4 of every Execute;
+ *  `create_launch_split`'s CPI into `sigma_gold::initialize` writes the
+ *  composite five-extra list there. */
 export function extraAccountMetasPda(mint: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [EXTRA_ACCOUNT_METAS_SEED, mint.toBuffer()],
-    SIGMA_PAPERHANDS_PROGRAM_ID
-  )[0];
+  return goldExtraAccountMetasPda(mint);
 }
 
-/** One wallet's measurement row: ["ph", mint, wallet] under the paper-hands
- *  program. Absent until the wallet's first claim (`enroll`), and a wallet
- *  with no row is never taxed — so this is the account the sell path reads
- *  to decide whether a tax quote applies at all. */
+/** One wallet's measurement row: ["ph", mint, wallet] under sigma-GOLD.
+ *  Absent until the wallet's first claim (`claim_marketing` → CPI
+ *  `enroll_allocation`), and a wallet with no row is never taxed — so this is
+ *  the account the sell path reads to decide whether a tax quote applies. */
 export function paperHandsRowPda(mint: PublicKey, wallet: PublicKey): PublicKey {
-  return PublicKey.findProgramAddressSync(
-    [PAPERHANDS_ROW_SEED, mint.toBuffer(), wallet.toBuffer()],
-    SIGMA_PAPERHANDS_PROGRAM_ID
-  )[0];
+  return goldPaperHandsRowPda(mint, wallet);
 }

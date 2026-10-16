@@ -159,29 +159,98 @@ pub struct ReflectionsClaimed {
     pub amount: u64,
 }
 
-// ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED ─────────────────
+// ── fee-split events — Stream L ──
 
-/// Emitted once per Cashback launch, beside the usual `MarketCreated`. The kind
-/// is a sibling PDA rather than a Market field, so this log line is how the
-/// indexer learns it without a second account read — and it is the chain's
-/// half of a fact the metadata row also records from the form.
+/// Emitted once per split launch beside `MarketCreated`: the locked division
+/// of the creator leg, so the indexer learns it from the log without a second
+/// account read. Immutable thereafter — there is no setter to emit again.
 #[event]
-pub struct CashbackLaunched {
+pub struct LaunchSplitSet {
     pub mint: Pubkey,
     pub creator: Pubkey,
+    pub team_wallet: Pubkey,
+    pub team_bps: u16,
+    pub dev_bps: u16,
+    pub holders_bps: u16,
+    /// 0–23, or 255 for no Golden Hour (holders_bps == 0).
+    pub hour_utc: u8,
 }
 
-/// Emitted on every trade of a Cashback market that paid the trader back the
-/// creator leg. `TradeEvent.sol_amount` is already net of it (the Gold-hour
-/// precedent: "what was actually taken"); this carries the figure itself, per
-/// trader, so "given back in cashback" is countable from the log stream rather
-/// than reconstructed as gross minus net.
+/// Emitted on every trade of a split market: the three cuts as paid, and the
+/// holders cut the Golden Hour waived (kept by the buyer / returned to the
+/// seller). `TradeEvent.sol_amount` is already net of `waived`.
 #[event]
-pub struct CashbackAccrued {
+pub struct SplitPaid {
     pub mint: Pubkey,
     pub trader: Pubkey,
-    /// In the market's quote denomination — lamports on a SOL market, base
-    /// units of the pair asset on a quote market. The 40 beside a named
-    /// partner's 10, the whole 50 otherwise.
+    pub is_buy: bool,
+    pub team: u64,
+    pub dev: u64,
+    pub holders: u64,
+    pub waived: u64,
+}
+
+
+// ── marketing bolt-on events — Stream M appends below this line ──
+
+/// Emitted once per marketing launch beside `MarketCreated` and
+/// `LaunchSplitSet`, by `marketing::init_allocation` (the create must not
+/// emit it a second time). `reserved` is the bucket minted into the marketing
+/// vault: TOTAL_SUPPLY × allocation_bps / 10_000.
+#[event]
+pub struct MarketingAllocated {
+    pub mint: Pubkey,
+    pub allocation_bps: u16,
+    pub reserved: u64,
+    pub window_seconds: u32,
+    pub threshold_wallets: u16,
+    pub claim_end: i64,
+}
+
+/// A snapshot published or replaced. `threshold_met` is the LATCHED value
+/// after this publish, not whether this one met it.
+#[event]
+pub struct MarketingSnapshotPublished {
+    pub mint: Pubkey,
+    pub version: u32,
+    pub total_points: u64,
+    pub participant_count: u32,
+    pub threshold_met: bool,
+}
+
+/// One claim paid. `amount` is the delta moved this time; `claimed_total` is
+/// the wallet's cumulative claim — the figure `enroll_allocation` was told,
+/// the base of the hook's free 20%.
+#[event]
+pub struct MarketingClaimed {
+    pub mint: Pubkey,
+    pub claimant: Pubkey,
     pub amount: u64,
+    pub claimed_total: u64,
+}
+
+/// The book closed and the remainder burned — on BOTH paths (O11).
+#[event]
+pub struct MarketingSettled {
+    pub mint: Pubkey,
+    pub burned: u64,
+    pub threshold_met: bool,
+}
+
+/// A paper-hands tax prepaid and split three ways by the launch's
+/// `LaunchSplit`: `team + dev + burned == tax`.
+#[event]
+pub struct PaperHandsTaxPaid {
+    pub mint: Pubkey,
+    pub wallet: Pubkey,
+    pub excess: u64,
+    pub tax: u64,
+    pub team: u64,
+    pub dev: u64,
+    pub burned: u64,
+}
+
+#[event]
+pub struct MarketingAuthoritySet {
+    pub authority: Pubkey,
 }

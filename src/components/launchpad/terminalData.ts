@@ -87,14 +87,18 @@ export interface TerminalEntry {
    *  `features`, or a fixture that sets them explicitly) — NEVER hashed
    *  from the mint. Surfaces hand this object to resolveTokenBadges
    *  (src/lib/launchpad/badges.ts) rather than reading the booleans; the
-   *  default for an absent flag is false, and all-false reads as PLAIN — no
-   *  contract glyph; Cashback only when the row's kind is Cashback
-   *  (docs/TOKEN_CONTRACTS_SPEC.md §1.1, D1).
+   *  default for an absent flag is false, and a row with no split, no legacy
+   *  Gold and no Big Red reads as PLAIN — no contract glyph
+   *  (docs/fee-split-pivot-2026-10-11.md §6, T4).
    *  `gold` / `marketing` / `quoteAssetKey` are optional only so the live
    *  board mapper (src/lib/terminal/source.ts) — which spreads the API's
    *  five-key shape — keeps typechecking until the board route carries them. */
   features: {
-    cashback: boolean;
+    /** The locked fee split, whole bps of the creator leg; absent on a
+     *  pre-pivot row. All three present ⇒ the Split glyph. */
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
     bigRed: boolean;
     /** Legacy standalone Golden Hour card — the resolver reads it as Gold. */
     goldenHour: boolean;
@@ -338,10 +342,9 @@ function buildEntry(
     // flags the DB actually held, so the board, the cue card and the trading
     // view disagreed about which contract a token launched on. The flags come
     // off the launch object now (serializeForCard carries them; a fixture
-    // sets them explicitly) and default to FALSE — which the badge resolver
-    // reads as PLAIN, no contract glyph: the truth for a row that never chose
-    // Cashback, Gold or Big Red (spec §1.1; Cashback only when the row's kind
-    // is Cashback).
+    // sets them explicitly) and default to FALSE / absent — which the badge
+    // resolver reads as PLAIN, no contract glyph: the truth for a legacy row
+    // that recorded no split, no Gold and no Big Red (T4).
     features: featuresFromLaunch(launch),
     twitterUrl: launch.socials?.twitter,
   };
@@ -353,7 +356,9 @@ function buildEntry(
  *  LaunchCardData so a fixture row with no flags still typechecks. */
 type LaunchWithFlags = FakeSigmaLaunch & {
   features?: {
-    cashback?: boolean;
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
     gold?: boolean;
     bigRed?: boolean;
     goldenHour?: boolean;
@@ -365,13 +370,17 @@ type LaunchWithFlags = FakeSigmaLaunch & {
 };
 
 /** Fold the launch's real flags into the entry's feature object. Every
- *  absent flag is false; `tokenizedAgent` also honours the fixture-era
- *  top-level field the base FakeSigmaLaunch type still carries. */
+ *  absent flag is false and an absent split stays absent (the legacy
+ *  reading — never a default of zeros, which would be a split that pays
+ *  nobody); `tokenizedAgent` also honours the fixture-era top-level field the
+ *  base FakeSigmaLaunch type still carries. */
 export function featuresFromLaunch(launch: FakeSigmaLaunch): TerminalEntry["features"] {
   const l = launch as LaunchWithFlags;
   const f = l.features;
   return {
-    cashback: Boolean(f?.cashback),
+    teamBps: typeof f?.teamBps === "number" ? f.teamBps : undefined,
+    devBps: typeof f?.devBps === "number" ? f.devBps : undefined,
+    holdersBps: typeof f?.holdersBps === "number" ? f.holdersBps : undefined,
     bigRed: Boolean(f?.bigRed),
     goldenHour: Boolean(f?.goldenHour),
     gold: Boolean(f?.gold),

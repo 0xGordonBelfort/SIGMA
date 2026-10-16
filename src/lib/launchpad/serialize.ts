@@ -83,13 +83,14 @@ export interface LaunchCardData {
    *  the ONE field they stamp and every surface follows. */
   chain: LaunchChain;
   /** The launch's token-side contract flags, READ FROM THE ROW — never
-   *  hashed from the mint (docs/TOKEN_CONTRACTS_SPEC.md §6.1). RAW flags:
-   *  `cashback`/`gold`/`bigRed` are the three D1 destinations as stored,
-   *  `goldenHour` is the legacy standalone card (the resolver reads it as
-   *  Gold), `marketing` is the MarketingCampaign relation's presence. The
-   *  "none of the three → Cashback" default is DERIVED by the one pure
-   *  resolver in src/lib/launchpad/badges.ts, not here and not in the DB, so
-   *  surfaces call the resolver rather than reading these booleans. */
+   *  hashed from the mint (docs/TOKEN_CONTRACTS_SPEC.md §6.1). RAW facts:
+   *  `teamBps` / `devBps` / `holdersBps` are the locked fee split as stored
+   *  (absent on a pre-pivot row), `bigRed` is Big Red armed, `gold` /
+   *  `goldenHour` are the LEGACY whole-leg Gold flags, `marketing` is the
+   *  MarketingCampaign relation's presence. Which glyph a row wears is
+   *  DERIVED by the one pure resolver in src/lib/launchpad/badges.ts, not
+   *  here and not in the DB, so surfaces call the resolver rather than
+   *  reading these fields. */
   features: LaunchCardFeatures;
   /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts),
    *  e.g. "solana:sol" / "solana:strcx". null on rows that predate the
@@ -109,7 +110,16 @@ export interface LaunchCardData {
 /** The raw contract flags a card carries. Shape shared with the badge
  *  resolver's input (TokenBadgeInput) so a surface can spread it straight in. */
 export interface LaunchCardFeatures {
-  cashback: boolean;
+  /** The locked fee split (docs/fee-split-pivot-2026-10-11.md §6): whole bps
+   *  of the chain's creator leg, team + dev + holders == 50 Solana / 70 EVM.
+   *  Optional: a row written before the pivot has none and reads as legacy;
+   *  a row with all three is a split launch. Numbers off the TokenLaunch
+   *  columns of the same names. */
+  teamBps?: number;
+  devBps?: number;
+  holdersBps?: number;
+  /** LEGACY Gold (pre-pivot: the whole creator leg to holders). New launches
+   *  express holders through `holdersBps`. */
   gold: boolean;
   bigRed: boolean;
   /** Legacy standalone Golden Hour card — read-only, folded into Gold by the
@@ -220,14 +230,23 @@ export function serializeForCard(row: CardLaunchRow): LaunchCardData {
     // rail. The column defaults to "solana", so every pre-existing row
     // serializes exactly as before.
     chain: (row.chain === "robinhood" ? "robinhood" : "solana") as LaunchChain,
-    // Raw flags off the row. The three destinations are stored as three
-    // booleans and this is deliberately NOT where any destination reading
-    // lives (spec §1.1: one pure resolver, never a DB rewrite), so a legacy
-    // row serializes exactly what it holds and the resolver decides — an
-    // all-false row is plain (no contract glyph), and Cashback is reported
-    // only when the row's kind is Cashback.
+    // Raw facts off the row. This is deliberately NOT where any contract
+    // reading lives (one pure resolver, never a DB rewrite), so a legacy row
+    // serializes exactly what it holds and the resolver decides — a row with
+    // no split, no Gold and no Big Red is plain (no contract glyph); a row
+    // with the three split columns is a split launch.
+    //
+    // The split columns are read STRUCTURALLY rather than off the generated
+    // `TokenLaunch` type: Stream C2 adds `teamBps` / `devBps` / `holdersBps`
+    // to prisma/schema.prisma (hand-applied SQL, never `db push`), and this
+    // file must compile whichever side lands first. A row from before the
+    // columns, or a client generated before them, reads them as absent — the
+    // legacy reading — which is the truth for such a row. The retired rebate
+    // column stays in the schema, dead: nothing reads it any more.
     features: {
-      cashback: row.cashback,
+      teamBps: splitColumn(row, "teamBps"),
+      devBps: splitColumn(row, "devBps"),
+      holdersBps: splitColumn(row, "holdersBps"),
       gold: row.gold,
       bigRed: row.bigRedButton,
       goldenHour: row.goldenHour,
@@ -243,6 +262,18 @@ export function serializeForCard(row: CardLaunchRow): LaunchCardData {
     bigRedBuybackBps: row.bigRedBuybackBps,
     goldHourUtc: row.goldHourUtc,
   };
+}
+
+/** One of the three fee-split columns off a row, as a number or undefined
+ *  (NULL in the database, or a row/client from before the columns existed —
+ *  both the legacy reading). Structural on purpose; see the `features` note
+ *  in serializeForCard. */
+export function splitColumn(
+  row: object,
+  key: "teamBps" | "devBps" | "holdersBps"
+): number | undefined {
+  const v = (row as Record<string, unknown>)[key];
+  return typeof v === "number" ? v : undefined;
 }
 
 /** Narrow a stored media-type string to the renderer union, or undefined

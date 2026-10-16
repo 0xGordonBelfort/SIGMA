@@ -111,6 +111,7 @@ import {
   harvestWithheldTokensToMint,
 } from "@solana/spl-token";
 import { assert } from "chai";
+import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
 import { readFileSync } from "fs";
 import { join } from "path";
 
@@ -242,7 +243,7 @@ const FLOOR_SOL_IN_WHOLE_SOL = FLOOR_SOL / LAMPORTS_PER_SOL;
 const SNIPE_WINDOW_WAIT_MS = 4_200; // local — wall-clock, not a program constant
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-const keeper = Keypair.generate();
+const keeper = LAUNCHPAD_CONFIG_AUTHORITY; // the launchpad Config.authority this file claims with — the ONE key every suite shares (tests/lib/launchpad-authority.ts)
 /**
  * ⚠️ FOLLOW WHOEVER OWNS THE CONFIG, DO NOT ASSUME IT IS US.
  * The launchpad config is a SINGLETON claimed by whichever suite gets there

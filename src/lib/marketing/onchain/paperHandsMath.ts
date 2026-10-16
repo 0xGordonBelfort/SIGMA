@@ -10,8 +10,12 @@
 //     tests pin, so the two sides cannot drift without a gate failing.
 //
 // Every function is a straight transcription of the Rust pure function of the
-// same name in programs/sigma-paperhands (window_expired, free_amount,
-// needed_excess, tax_for_excess, apply_outflow). Rounding is the contract:
+// same name in programs/sigma-gold/src/paperhands.rs — the composite hook,
+// ported one-for-one from the retired sigma-paperhands (window_expired,
+// free_amount, needed_excess, tax_for_excess, apply_outflow, period_over).
+// The one semantic change of the pivot (O11): the 7-day period anchors on the
+// WALLET's first claim (`PaperHandsRow.first_claim_at`), not on launch_at.
+// Rounding is the contract:
 // the free amount FLOORS (the hook never gives a base unit away) and the tax
 // CEILS (the founder is never short a base unit) — an off-by-one in either
 // direction here would quote a tax the chain still refuses.
@@ -34,6 +38,8 @@ const PERIOD = BigInt(TAX_PERIOD_SECS);
 export interface PaperHandsWindow {
   /** Cumulative allocation claimed — the 20% base. */
   claimed: bigint;
+  /** Unix seconds of the wallet's first claim — the period's anchor (O11). */
+  firstClaimAt: bigint;
   /** 0 = no window yet. */
   lastOutflowAt: bigint;
   windowOutflow: bigint;
@@ -65,16 +71,21 @@ export function taxForExcess(excess: bigint): bigint {
   return (excess * TAX_BPS + (BPS - 1n)) / BPS;
 }
 
-/** The end of the measured period: launch_at + TAX_PERIOD_SECONDS. The hook
- *  reads it from the Allocation (`tax_end`); this exists for callers that
- *  only have `launch_at`. */
-export function taxEndFor(launchAt: bigint): bigint {
-  return launchAt + PERIOD;
+/** The end of a WALLET's measured period: first_claim_at + TAX_PERIOD_SECONDS
+ *  (O11). The hook computes it from the row (`period_over`); a wallet with no
+ *  row has no period. */
+export function taxEndFor(firstClaimAt: bigint): bigint {
+  return firstClaimAt + PERIOD;
 }
 
-/** `now >= tax_end` — the period is over, inclusive at the boundary. */
+/** `now >= first_claim_at + period` — over, inclusive at the boundary. */
 export function taxPeriodOver(taxEnd: bigint, now: bigint): boolean {
   return now >= taxEnd;
+}
+
+/** `period_over(first_claim_at, now)` as the hook spells it. */
+export function periodOver(firstClaimAt: bigint, now: bigint): boolean {
+  return taxPeriodOver(taxEndFor(firstClaimAt), now);
 }
 
 /** The window as `execute` would see it at `now`: reset when expired,
@@ -108,26 +119,39 @@ export function applyOutflow(row: PaperHandsWindow, amount: bigint, now: bigint)
   };
 }
 
+/** The three-way tax (pivot O5), the launchpad's `split_tax` mirrored: the
+ *  team's leg `tax × teamBps / 50` and the holders' leg `tax × holdersBps /
+ *  50` floor; the dev's is the remainder. The holders' leg is BURNED — no
+ *  hook sees it leave — so the MEASURED legs are team + dev. */
+export function splitTax(
+  tax: bigint,
+  split: { teamBps: number; holdersBps: number }
+): { team: bigint; holders: bigint; dev: bigint; measured: bigint } {
+  const team = (tax * BigInt(split.teamBps)) / 50n;
+  const holders = (tax * BigInt(split.holdersBps)) / 50n;
+  const dev = tax - team - holders;
+  return { team, holders, dev, measured: team + dev };
+}
+
 /**
- * `grant_excess(excess, tax)`: the marketing program's CPI before it moves
- * the tax. Opens (or resets) the window so the tax transfer that follows
- * lands inside it, then adds `excess + tax` to the allowance — the tax
- * transfer is itself an outflow the hook measures, which is why the grant
- * covers both.
+ * `grant_excess(excess, measured)`: the launchpad's CPI into the hook before
+ * it moves the tax. Opens (or resets) the window so the tax transfers that
+ * follow land inside it, then adds `excess + measured` to the allowance —
+ * where `measured` is the part of the tax the hook will SEE leave the payer
+ * (team + dev; the holders' leg is burned, which no hook measures). With no
+ * split (a legacy allocation) `measured` is the whole tax.
  */
-export function grantExcess(row: PaperHandsWindow, excess: bigint, tax: bigint, now: bigint): PaperHandsWindow {
-  if (excess <= 0n) throw new Error("grantExcess: excess must be > 0 (InvalidAmount)");
+export function grantExcess(row: PaperHandsWindow, excess: bigint, measured: bigint, now: bigint): PaperHandsWindow {
+  if (excess <= 0n) throw new Error("grantExcess: excess must be > 0 (BadAmount)");
   const w = windowExpired(row.lastOutflowAt, now)
     ? { ...row, windowOutflow: 0n, prepaidExcess: 0n, lastOutflowAt: now }
     : { ...row };
-  return { ...w, prepaidExcess: w.prepaidExcess + excess + tax };
+  return { ...w, prepaidExcess: w.prepaidExcess + excess + measured };
 }
 
 export interface PaperHandsQuoteInput {
   /** The wallet's row, or null when it has none (never claimed → never measured). */
   row: PaperHandsWindow | null;
-  /** Allocation.tax_end. */
-  taxEnd: bigint;
   /** Base units about to leave the wallet. */
   amount: bigint;
   /** Unix seconds. */
@@ -146,6 +170,7 @@ export interface PaperHandsQuote {
   /** The window's outflow as the hook will see it (post-reset). */
   windowOutflow: bigint;
   prepaid: bigint;
+  /** The wallet's period end (first_claim_at + 7 d), or 0 with no row. */
   taxEnd: bigint;
 }
 
@@ -165,9 +190,9 @@ export function quotePaperHandsTax(a: PaperHandsQuoteInput): PaperHandsQuote {
     free: 0n,
     windowOutflow: 0n,
     prepaid: 0n,
-    taxEnd: a.taxEnd,
+    taxEnd: a.row ? taxEndFor(a.row.firstClaimAt) : 0n,
   };
-  if (!a.row || taxPeriodOver(a.taxEnd, a.now)) return none;
+  if (!a.row || periodOver(a.row.firstClaimAt, a.now)) return none;
   const w = effectiveWindow(a.row, a.now);
   const free = freeAmount(w.claimed);
   const needed = neededExcess(w.windowOutflow, a.amount, free);
@@ -179,6 +204,6 @@ export function quotePaperHandsTax(a: PaperHandsQuoteInput): PaperHandsQuote {
     free,
     windowOutflow: w.windowOutflow,
     prepaid: w.prepaidExcess,
-    taxEnd: a.taxEnd,
+    taxEnd: taxEndFor(a.row.firstClaimAt),
   };
 }

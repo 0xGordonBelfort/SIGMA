@@ -80,6 +80,8 @@ import {
   BADGE_INFO,
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
+  badgeChainFrom,
+  badgeInfoFor,
   type TokenContractBadge,
 } from "@/lib/launchpad/badges";
 import { ChainPill } from "./ChainPill";
@@ -787,27 +789,22 @@ function SigmaProfileCard({
 /* ── 3×2 icon grid (reuses the Create Token modal icon vocabulary) ──
    top: graduation status · contract perk · pair type
    bottom: X · Telegram · Website — each with a rich hover preview         */
-/** The contract square's tile per destination — the badge system's glyph
+/** The contract square's tile per badge — the badge system's glyph
  *  (src/lib/launchpad/badges.ts) in the grid's ring-tile treatment, and the
  *  badge system's copy. ⚠️ This table used to say Cash back "routes the
  *  creator fee back to traders" (no program ever did) and that a Tokenized
  *  agent means "automated buybacks and burns" (that is Big Red's job). Copy
  *  on a trading row is a money claim; it is now the ONE sentence per badge
- *  the resolver module owns. */
+ *  the resolver module owns — and for the Split glyph the row's OWN shares
+ *  (`badgeInfoFor` at the render site), never the generic sentence here. */
 const CONTRACT_META: Record<
   TokenContractBadge,
   { icon: LucideIcon; title: string; desc: string; cls: string }
 > = {
-  cashback: {
-    icon: CONTRACT_GLYPHS.cashback.icon,
-    title: CONTRACT_GLYPHS.cashback.label,
-    desc: BADGE_INFO.cashback,
-    cls: "bg-green-500/15 text-green-300 ring-green-400/40",
-  },
-  gold: {
-    icon: CONTRACT_GLYPHS.gold.icon,
-    title: CONTRACT_GLYPHS.gold.label,
-    desc: BADGE_INFO.gold,
+  split: {
+    icon: CONTRACT_GLYPHS.split.icon,
+    title: CONTRACT_GLYPHS.split.label,
+    desc: BADGE_INFO.split,
     cls: "bg-amber-400/15 text-amber-300 ring-amber-400/40",
   },
   bigRed: {
@@ -938,10 +935,10 @@ function RowIconGrid({
           aria-hidden
         />
       )}
-      {/* smart-contract destination — the row's kind when it names one;
-          light-gray placeholder square on an external pair AND on a plain
-          Sigma launch (all-false → plain, no contract glyph; Cashback only
-          when the row's kind is Cashback) */}
+      {/* smart contract — the row's badge when it has one (Split, or Big Red
+          when armed); light-gray placeholder square on an external pair AND
+          on a legacy plain Sigma launch (no split, no Gold, no Big Red → no
+          contract glyph) */}
       {c && ContractIcon ? (
         <span className="group/contract relative inline-flex">
           <span className={cn(GRID_BADGE, c.cls)}>
@@ -950,7 +947,8 @@ function RowIconGrid({
           <DexPopover className="left-0 top-[calc(100%+6px)]">
             <TipText
               title={extras.length ? `${c.title} · ${extras.join(" · ")}` : c.title}
-              sub={c.desc}
+              // Row-aware: the Split tile prints THIS row's three shares.
+              sub={contract ? badgeInfoFor(contract, badgeChainFrom(row.chain), row.features.split) : c.desc}
               width="w-64"
             />
           </DexPopover>
@@ -1743,12 +1741,11 @@ function DexRowItem({
 
   // Lifecycle-aware trading fee — identical model to the Quick-Trade row so the
   // shared fee popover (FeeHoverPopover) shows the exact same breakdown. Keys
-  // off the row's own bucket + market cap. (`cashbackEnabled` moves the whole
-  // creator leg to the Cashback row on Robinhood rows whose kind is Cashback,
-  // nothing on Solana until the launchpad append lands — see fees.ts. It is
-  // keyed on the badge resolver, which reports Cashback only when the row's
-  // kind is Cashback; an all-false legacy row is plain — `contract` null — so
-  // its popover prices the creator leg to the creator, spec §1.1.)
+  // off the row's own bucket + market cap. The row's locked split (the badge
+  // resolver's `split`, joined from the TokenLaunch row) divides the tier's
+  // creator leg into team / dev / holders by ratio — see fees.ts; a legacy
+  // row (`split` null) prices the whole leg to the creator, and an external
+  // pair has no leg at all.
   // ⚠️ isPlatformLaunch IS THE WHOLE POINT ON THIS SCREEN.
   // Every row from /api/market-tokens is an EXTERNAL pair (isSigma:false), and
   // without this flag they all resolved to Sigma's PLATFORM bonding tier: the
@@ -1763,7 +1760,7 @@ function DexRowItem({
       chain: toFeeChain(row.chain),
       isPlatformLaunch: row.isSigma,
     },
-    { hasReferrer: true, cashbackEnabled: row.features.contract === "cashback" }
+    { hasReferrer: true, split: row.features.split }
   );
 
   // Heart → reward (flutters a heart, bursts diamonds, flies +1 to the footer

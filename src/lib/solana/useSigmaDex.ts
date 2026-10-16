@@ -41,22 +41,17 @@ import { logsFromSendError, parseProgramErrorFromLogs } from "./txErrorLogs";
 // on both venues. Legacy pools take none of these branches and their
 // transactions are unchanged.
 import { appendHookAccounts } from "@/lib/marketing/client/hookAccounts";
-// A Gold pool's token carries the sigma-gold hook instead (spec §3): its
-// accounts are four PDAs derived from the mint and the two OWNERS (the pool
-// PDA and the trader), and the DEX reads the Gold config and vault out of
-// that same list to route the creator leg on `swap` (find_gold_route) — a
-// Gold swap sent without them is refused GoldAccountsMissing. No tax prepay
-// on a Gold outflow: Gold and Marketing Allocation are exclusive on one mint
-// (D2a), so there is no marketing row for the hook to measure.
+// Every launch mint since the fee-split pivot carries the COMPOSITE sigma-gold
+// hook (docs/fee-split-pivot-2026-10-11.md §6.3, §6.4): its accounts are
+// five PDAs derived from the mint and the two OWNERS (the pool PDA and the
+// trader), and the DEX reads the Gold config and vault out of that same list
+// to route the holders cut on `swap` (find_gold_route). The hook runs the
+// paper-hands rule too, so a SELL from a claimant prepays like the curve's.
 import { appendGoldHookAccounts, isGoldHookProgram } from "@/lib/gold/hookAccounts";
-// Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1): the launchpad client's two
-// helpers, reused as-is — the DEX reads the SAME launchpad PDA.
-import {
-  cashbackKeys,
-  launchReferralKeys,
-  readCashbackConfig,
-  readLaunchReferral,
-} from "@/lib/solana/programs";
+// The split (pivot §6.4): the DEX reads the launchpad's ["split", mint] record
+// by offset from the swap's remaining accounts — the launchpad client's own
+// helpers, reused as-is. Legacy pools still read the ["referral", mint] PDA.
+import { launchReferralKeys, launchSplitKeys, readLaunchReferral, readLaunchSplit } from "@/lib/solana/programs";
 import {
   priorityFeeSolToMicroLamportsPerCu,
   type TradeExecutionOverrides,
@@ -357,21 +352,20 @@ export function useSigmaDex(): UseSigmaDexApi {
       // CREATOR, which is whose leg the slice comes out of.
       const nominee =
         opts.referrer && !opts.referrer.equals(userPk) ? opts.referrer : null;
-      // ⚠️ THE TEAM WALLET IS THE MARKET'S, NOT THE CALLER'S (spec §1.6 D8), and
-      // the program honours it only when the launchpad's ["referral", mint] PDA
-      // rides in the remaining accounts — which this client never sent, so a
-      // partner a creator named at launch went unpaid on every AMM swap from
-      // the app while the creator kept the slice. Read it here (one cached
-      // read, as useSigma.buy does) and honour it: the named slot carries the
-      // wallet, the PDA goes below. On a Cashback pool this is also the
-      // referral STATE the program pays the cashback against — hidden, the
-      // swap is plain and the trader forfeits the rebate (the creator's
-      // remainder is theirs only when the partner's slice is visibly settled).
-      const [team, isCashback] = await Promise.all([
+      // ⚠️ THE TEAM WALLET IS THE MARKET'S, NOT THE CALLER'S (spec §1.6 D8;
+      // pivot §6.4). On a SPLIT pool the named `referrer` slot carries the
+      // TEAM wallet when the team has a share (`creator` carries the DEV cut,
+      // the Gold vault the holders') and a nominee whose key is not the team
+      // wallet is ignored by the program — so the nominee is dropped here
+      // rather than sent to be ignored. With team 0 bps the slot is None. On a
+      // LEGACY pool the program honours the ["referral", mint] PDA's wallet
+      // when it rides in the remaining accounts (one cached read, as
+      // useSigma.buy does), else the caller's nominee.
+      const [team, split] = await Promise.all([
         readLaunchReferral(connection, mint),
-        readCashbackConfig(connection, mint),
+        readLaunchSplit(connection, mint),
       ]);
-      const referrer = team ?? nominee;
+      const referrer = split ? (split.teamBps > 0 ? split.teamWallet : null) : (team ?? nominee);
 
       let minOut = opts.minOut;
       if (minOut === undefined) {
@@ -410,14 +404,26 @@ export function useSigmaDex(): UseSigmaDexApi {
       });
       let paperHandsTax: SigmaTxResult["paperHandsTax"];
       const prepayIxs: TransactionInstruction[] = [];
+      // ── THE SPLIT'S KEYS, ON EVERY TRADE OF A SPLIT POOL (pivot §6.4) ──
+      // The ["split", mint] record (read-only), the team wallet (writable —
+      // already in the referrer slot above, so merged, never doubled) and the
+      // Gold config + vault. Omitting the record is REFUSED (SplitMissing,
+      // 6028): the split cannot be routed around. On a legacy pool: the
+      // partner's PDA + wallet whenever the launch has one — the program pays
+      // the slice only if it can see both.
+      const extra = split ? launchSplitKeys(mint, split) : launchReferralKeys(mint, team);
+      for (const k of extra) {
+        const existing = swapIx.keys.find((m) => m.pubkey.equals(k.pubkey));
+        if (existing) existing.isWritable = existing.isWritable || k.isWritable;
+        else swapIx.keys.push(k);
+      }
       if (mintInfo.hooked) {
-        // BUY moves pool_token → user_token signed by the pool PDA (the
-        // source owner, which has no row, so the hook passes); SELL moves
-        // user_token → pool_token signed by the trader, whose row — if they
-        // claimed from the marketing allocation — the hook measures, so the
-        // SELL prepays exactly as useSigma.sell does (one helper, one rule):
-        // `pay_paper_hands_tax` goes BEFORE the swap, and an unaffordable
-        // sell-all is refused by name before the wallet prompt.
+        // LEGACY paper-hands hook (no such mint exists on devnet): BUY moves
+        // pool_token → user_token signed by the pool PDA (the source owner,
+        // which has no row, so the hook passes); SELL moves user_token →
+        // pool_token signed by the trader, whose row — if they claimed from
+        // the marketing allocation — the hook measures, so the SELL prepays
+        // exactly as useSigma.sell does (one helper, one rule).
         const [poolPda] = deriveDexPool(mint);
         const poolToken = deriveDexPoolVault(mint, poolPda, mintInfo.tokenProgram);
         if (solToToken) {
@@ -429,36 +435,37 @@ export function useSigmaDex(): UseSigmaDexApi {
             userToken,
             amount: amountIn,
             tokenProgram: mintInfo.tokenProgram,
+            requireDisclosureAck: true,
           });
           prepayIxs.push(...prepay.ixs);
           paperHandsTax = prepay.paperHandsTax;
           await appendHookAccounts(connection, swapIx, mint, userToken, poolToken, userPk);
         }
       } else if (isGoldHookProgram(mintInfo.hookProgram)) {
-        // BUY: pool_token → user_token (the pool PDA → the trader); SELL:
-        // the reverse. Owners, not token accounts — the rows key on them.
+        // THE COMPOSITE HOOK (every launch since the pivot). BUY: pool_token →
+        // user_token (the pool PDA → the trader), an inflow — no quote. SELL:
+        // the reverse, an outflow the hook measures against the trader's
+        // paper-hands row — so the SELL prepays exactly as useSigma.sell does
+        // (`pay_paper_hands_tax` BEFORE the swap, an unaffordable sell-all
+        // refused by name, the P8 disclosure gate on a claimant's first sell).
+        // Owners, not token accounts — the rows key on them. The config and
+        // vault launchSplitKeys named above are merged, never doubled.
         const [poolPda] = deriveDexPool(mint);
-        if (solToToken) appendGoldHookAccounts(swapIx, mint, poolPda, userPk);
-        else appendGoldHookAccounts(swapIx, mint, userPk, poolPda);
-      }
-      // Cashback (spec §1.1): on a Cashback pool the creator leg is paid back
-      // to the trader, and sigma_dex learns the kind from the launchpad's
-      // ["cashback", mint] PDA in the swap's remaining accounts
-      // (find_cashback_config). Appended OUTSIDE the two hook branches above —
-      // a Cashback mint is a plain SPL mint, so neither fires for it, and
-      // verify-gold §7 counts those branches — and only when the PDA exists:
-      // an omitted config pays the creator, which is the trader's own loss and
-      // nobody else's, so the honest client never omits it.
-      const extra = [
-        // The partner's PDA + wallet whenever the launch has one — the program
-        // pays the slice only if it can see both.
-        ...launchReferralKeys(mint, team),
-        // The kind's config, plus the referral STATE when no partner keys sit
-        // above; nothing on a market that is not Cashback.
-        ...(isCashback ? cashbackKeys(mint, !!team) : []),
-      ];
-      for (const k of extra) {
-        if (!swapIx.keys.some((m) => m.pubkey.equals(k.pubkey))) swapIx.keys.push(k);
+        if (solToToken) {
+          appendGoldHookAccounts(swapIx, mint, poolPda, userPk);
+        } else {
+          const prepay = await buildPaperHandsPrepay(connection, {
+            mint,
+            user: userPk,
+            userToken,
+            amount: amountIn,
+            tokenProgram: mintInfo.tokenProgram,
+            requireDisclosureAck: true,
+          });
+          prepayIxs.push(...prepay.ixs);
+          paperHandsTax = prepay.paperHandsTax;
+          appendGoldHookAccounts(swapIx, mint, userPk, poolPda);
+        }
       }
       const ixs: TransactionInstruction[] = [
         // Idempotent — needed so a BUY can receive tokens; no-op for a SELL.
@@ -531,8 +538,19 @@ export function useSigmaDex(): UseSigmaDexApi {
         paperHandsTax = prepay.paperHandsTax;
         await appendHookAccounts(connection, addIx, mint, userToken, poolToken, userPk);
       } else if (isGoldHookProgram(mintInfo.hookProgram)) {
-        // user_token → pool_token: the provider → the pool PDA.
+        // user_token → pool_token: the provider → the pool PDA — an OUTFLOW
+        // the composite hook measures, so a claimant prepays on the bound
+        // exactly as above (no disclosure gate: a deposit is not a sell).
         const [poolPda] = deriveDexPool(mint);
+        const prepay = await buildPaperHandsPrepay(connection, {
+          mint,
+          user: userPk,
+          userToken,
+          amount: maxTokenIn,
+          tokenProgram: mintInfo.tokenProgram,
+        });
+        prepayIxs.push(...prepay.ixs);
+        paperHandsTax = prepay.paperHandsTax;
         appendGoldHookAccounts(addIx, mint, userPk, poolPda);
       }
       const ixs: TransactionInstruction[] = [

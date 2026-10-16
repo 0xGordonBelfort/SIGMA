@@ -13,19 +13,25 @@ export type LaunchKind = "FAIR_LAUNCH" | "PUMP_MAX";
 
 /** The creator opt-in feature flags persisted on a launch (read-only post-launch).
  *
- *  RAW flags off the TokenLaunch row — never hashed. The three creator-fee
- *  destinations (docs/TOKEN_CONTRACTS_SPEC.md §1, D1) are `cashback` / `gold`
- *  / `bigRed`; the badge resolver (src/lib/launchpad/badges.ts) picks the one
- *  glyph (bigRed, else gold || goldenHour → Gold, else Cashback only when
- *  `cashback` is set, else none — all-false → plain, no contract glyph) and
- *  the chips call it rather than reading the booleans. */
+ *  RAW facts off the TokenLaunch row — never hashed. The creator leg is
+ *  DIVIDED by the locked split `teamBps` / `devBps` / `holdersBps`
+ *  (docs/fee-split-pivot-2026-10-11.md §6); Big Red redirects the dev share;
+ *  `gold` / `goldenHour` are the LEGACY whole-leg Gold flags. The badge
+ *  resolver (src/lib/launchpad/badges.ts) picks the one glyph (bigRed when
+ *  armed, else Split when the row carries a split or the legacy Gold flag,
+ *  else none — a legacy row with neither → "Plain") and the chips call it
+ *  rather than reading the fields. */
 export interface LaunchFeatures {
   degenMode: boolean;
   whitelist: boolean;
   /** LEGACY standalone Golden Hour card — read-only; the resolver reads it as
-   *  Gold so pre-pass rows keep their meaning. */
+   *  the whole leg to holders so pre-pass rows keep their meaning. */
   goldenHour: boolean;
-  cashback: boolean;
+  /** The locked fee split, whole bps of the chain's creator leg. Absent on a
+   *  row from before the pivot (and on the DEMO fixtures that predate it). */
+  teamBps?: number;
+  devBps?: number;
+  holdersBps?: number;
   tokenizedAgent: boolean;
   bigRed: boolean;
   /** Gold — the merged Holders + Golden Hour contract. OPTIONAL only because

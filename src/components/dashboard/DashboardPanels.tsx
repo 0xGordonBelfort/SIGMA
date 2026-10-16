@@ -13,7 +13,7 @@
 // through useSigma / useEvmBigRed — see the panel's own header for the rules.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
-import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL, creatorFeeLabelFor, tradeFeeLabelFor } from "@/lib/launchpad/fees";
+import { CREATOR_FEE_LABEL, DEX_CREATOR_FEE_LABEL, creatorFeeLabelFor, holdersFeeLabelFor, tradeFeeLabelFor } from "@/lib/launchpad/fees";
 // ── Gold panel (docs/TOKEN_CONTRACTS_SPEC.md §1.2) — chain reads + the real Save window ──
 import { buildSetGoldHourInstruction, isGoldHour, secondsUntilGoldHour } from "@/lib/gold/encode";
 import { isGoldProgramConfigured } from "@/lib/gold/pda";
@@ -70,6 +70,7 @@ import {
   CONTRACT_GLYPHS,
   MARKETING_GLYPH,
   goldHourFeeLabelFor,
+  splitFromFeatures,
   resolveTokenBadges,
 } from "@/lib/launchpad/badges";
 // The pair asset's symbol for a quote market's figures — resolved from the
@@ -136,12 +137,12 @@ function StatusBadge({ phase }: { phase: LaunchPhase }) {
   );
 }
 
-/** The launch-time add-ons that are NOT a creator-leg destination. The
- *  destination itself (Cashback · Gold · Big Red) is one chip, resolved below
- *  by the one badge resolver — never read off the raw booleans here, so a
- *  legacy `goldenHour` row reads "Gold" and a row with nothing set reads
- *  "Plain" (all-false → plain, no contract glyph on its card; Cashback only
- *  when the row's kind is Cashback — docs/TOKEN_CONTRACTS_SPEC.md §6.1). */
+/** The launch-time add-ons that are NOT the contract. The contract itself
+ *  (Split · Big Red) is one chip, resolved below by the one badge resolver —
+ *  never read off the raw fields here, so a legacy `goldenHour` row reads
+ *  "Split" (the whole leg to holders) and a legacy row with nothing set reads
+ *  "Plain" (no contract glyph on its card — docs/TOKEN_CONTRACTS_SPEC.md
+ *  §6.1, T4). */
 const ADDON_LABELS: { key: keyof LaunchFeatures; label: string }[] = [
   { key: "degenMode", label: "Degen" },
   { key: "whitelist", label: "Whitelist" },
@@ -157,7 +158,9 @@ function FeatureChips({
   quoteAssetKey?: string | null;
 }) {
   const badges = resolveTokenBadges({
-    cashback: features.cashback,
+    teamBps: features.teamBps,
+    devBps: features.devBps,
+    holdersBps: features.holdersBps,
     gold: features.gold,
     goldenHour: features.goldenHour,
     bigRed: features.bigRed,
@@ -166,14 +169,14 @@ function FeatureChips({
     quoteAssetKey,
     chain,
   });
-  // The destination chip is the resolver's kind, or "Plain" when the row
-  // names none (all-false → plain; Cashback only when the row's kind is
-  // Cashback). "Plain" is a positive statement — the creator keeps the leg
-  // and no rebate, reflection or buyback is promised — on the one surface
-  // where the creator reads their own launch, so an empty slot could not be
-  // mistaken for a chip that failed to load. The add-ons below are
-  // orthogonal to the destination, so a plain launch still lists its Degen /
-  // Whitelist / Agent / Stock-pair chips beside it.
+  // The contract chip is the resolver's glyph, or "Plain" when the row is a
+  // legacy one with no split, no Gold and no Big Red. "Plain" is a positive
+  // statement — the creator keeps the leg and no division, reflection or
+  // buyback is promised — on the one surface where the creator reads their
+  // own launch, so an empty slot could not be mistaken for a chip that
+  // failed to load. The add-ons below are orthogonal to the contract, so a
+  // plain launch still lists its Degen / Whitelist / Agent / Stock-pair chips
+  // beside it.
   const chips: { key: string; label: string }[] = [
     {
       key: "contract",
@@ -1882,6 +1885,10 @@ export function GoldPanel({
   preview?: boolean;
 }) {
   const flaggedGold = Boolean(launch.features.gold || launch.features.goldenHour);
+  // The launch's locked split, when the row carries one (fee-split pivot):
+  // the copy below prices the HOLDERS share and the hour's waiver from it. A
+  // pre-pivot Gold launch has none and reads the legacy whole-leg copy.
+  const goldSplit = splitFromFeatures(launch.features);
   const configured = isGoldProgramConfigured();
   const solana = launch.chain === "solana";
   // undefined = loading; null = no GoldConfig on chain for this mint.
@@ -2045,10 +2052,26 @@ export function GoldPanel({
           {/* Every figure here is a fees.ts label, never typed: this panel renders
               Robinhood launches too (0.7 creator leg, 0.6 in the hour), and
               verify-usd-surfaces §8a refuses a typed rate on a fee surface. */}
-          Every creator fee on ${launch.ticker} — the {creatorFeeLabelFor(launch.chain)} leg of the{" "}
-          {tradeFeeLabelFor(launch.chain)} total — reflects to enrolled holders in {solana ? "SOL" : "ETH"}.
-          One hour every day the creator leg <b className="text-ink-200">isn&apos;t charged at all</b>: traders
-          pay {goldHourFeeLabelFor(launch.chain)}, and nobody receives the difference. Pick when.
+          {/* Split-aware (2026-10-11): on a split launch the HOLDERS share of the
+              leg reflects and the hour waives that share only; a legacy Gold
+              launch (no split) reflects the whole leg and the hour waives it
+              all. Both figures come from the row's split, never typed. */}
+          {goldSplit ? (
+            <>
+              The holders share of every creator fee on ${launch.ticker} — {holdersFeeLabelFor(launch.chain, goldSplit)} of
+              the {tradeFeeLabelFor(launch.chain)} total — reflects to enrolled holders in {solana ? "SOL" : "ETH"}. One
+              hour every day that share <b className="text-ink-200">isn&apos;t charged at all</b>: traders pay{" "}
+              {goldHourFeeLabelFor(launch.chain, goldSplit)}, the team wallet and you are paid as usual, and nobody
+              receives the difference. Pick when.
+            </>
+          ) : (
+            <>
+              Every creator fee on ${launch.ticker} — the {creatorFeeLabelFor(launch.chain)} leg of the{" "}
+              {tradeFeeLabelFor(launch.chain)} total — reflects to enrolled holders in {solana ? "SOL" : "ETH"}.
+              One hour every day the creator leg <b className="text-ink-200">isn&apos;t charged at all</b>: traders
+              pay {goldHourFeeLabelFor(launch.chain)}, and nobody receives the difference. Pick when.
+            </>
+          )}
         </p>
 
         <div className="mt-5 grid gap-3 sm:grid-cols-3">

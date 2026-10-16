@@ -350,17 +350,52 @@ const _: () = assert!(
 pub const REFERRAL_SEED: &[u8] = b"referral";
 
 // ──────────────────────────────────────────────────────────────────────────
-// Cashback — docs/TOKEN_CONTRACTS_SPEC.md §1.1. APPENDED.
+// Fee split — docs/fee-split-pivot-2026-10-11.md §6.2. APPENDED.
 // ──────────────────────────────────────────────────────────────────────────
 
-/// PDA seed for `CashbackConfig` — ["cashback", mint], this program's own
-/// account. Its EXISTENCE is the whole flag, exactly as `LaunchReferral`'s is:
-/// no field on `Market` (a frozen layout three live markets and one client
-/// decoder read by offset), a sibling PDA created once by
-/// `create_launch_cashback` and never written again. The kind is a binary fork
-/// locked at creation — there is no setter and no closer, which is what
-/// "locked forever" means on the wire.
-pub const CASHBACK_SEED: &[u8] = b"cashback";
+/// PDA seed for `LaunchSplit` — ["split", mint], this program's own account.
+pub const SPLIT_SEED: &[u8] = b"split";
+/// The denominator every split share is a fraction of: the creator leg
+/// itself. `team_bps + dev_bps + holders_bps == LEG_BPS` at creation, and on
+/// every venue `cut = creator_leg × share / LEG_BPS` — a RATIO of that venue's
+/// leg, so the same split applies to the DEX's 5-bps large-tier leg.
+pub const LEG_BPS: u16 = CREATOR_FEE_BPS;
+/// `hour_utc` sentinel for "this launch has no Golden Hour" — required when
+/// `holders_bps == 0`, refused when it is not. sigma-gold's `is_gold_hour`
+/// never fires for it.
+pub const NO_GOLD_HOUR: u8 = 255;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Marketing bolt-on — docs/marketing-pivot-2026-10-11.md, built on the
+// launchpad (docs/fee-split-pivot-2026-10-11.md §6.2). APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// ["allocation", mint] — this program's own `MarketingAllocation`.
+pub const MARKETING_ALLOCATION_SEED: &[u8] = b"allocation";
+/// ["marketing_vault", mint] — the token account holding the airdrop
+/// allocation, authority = the allocation PDA.
+pub const MARKETING_VAULT_SEED: &[u8] = b"marketing_vault";
+/// ["mclaim", allocation, claimant] — one wallet's running claim tally.
+pub const MARKETING_CLAIM_SEED: &[u8] = b"mclaim";
+/// ["marketing_authority"] — the snapshot publisher, set by `Config.authority`.
+pub const MARKETING_AUTHORITY_SEED: &[u8] = b"marketing_authority";
+/// The allocation slider: whole percents of the curve supply, 1%–20%.
+pub const MARKETING_MIN_BPS: u16 = 100;
+pub const MARKETING_MAX_BPS: u16 = 2_000;
+/// "Five wallets per percent" (founder): threshold = (bps / 100) × 5.
+pub const MARKETING_WALLETS_PER_PERCENT: u16 = 5;
+/// The creator-chosen airdrop window, 24 hours to 21 days (founder).
+pub const MARKETING_MIN_WINDOW_SECONDS: u32 = 86_400;
+pub const MARKETING_MAX_WINDOW_SECONDS: u32 = 21 * 86_400;
+/// Claims stay payable through the window AND this grace after it; the
+/// remainder burns at the grace's end (the met path burns too — O11).
+pub const MARKETING_CLAIM_GRACE_SECONDS: i64 = 7 * 86_400;
+/// Per-wallet cap as a share of the allocation (5%).
+pub const MARKETING_WALLET_CAP_BPS: u16 = 500;
+/// The paper-hands tax: 33% of the amount by which selling exceeds 20% of
+/// the wallet's claimed allocation in any rolling 24-hour window — the rule
+/// the composite hook (sigma-gold) enforces; this program only collects it.
+pub const PAPER_HANDS_TAX_BPS: u64 = 3_300;
 
 // ──────────────────────────────────────────────────────────────────────────
 // Bagwork — BAGWORK_CONTRACT_SPEC.md. The rules live in programs/sigma-bagwork;

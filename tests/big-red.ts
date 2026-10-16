@@ -80,6 +80,7 @@ import {
   mintTo,
 } from "@solana/spl-token";
 import { assert } from "chai";
+import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
 
 // Run the firing suites only when sigma_dex is deployed alongside (see header).
 const RUN_FIRING = process.env.BIGRED_FIRING === "1";
@@ -123,7 +124,7 @@ const BPS = 10_000; // mirrors sigma-launchpad::BPS_DENOMINATOR
 const MIN_MANUAL_REFIRE = 100_000_000; // 0.1 SOL — mirrors MIN_BIGRED_MANUAL_REFIRE_LAMPORTS
 
 // Shared actors.
-const keeper = Keypair.generate(); // == launchpad config.authority (keeper path)
+const keeper = LAUNCHPAD_CONFIG_AUTHORITY; // == launchpad config.authority (keeper path) — the ONE key every suite shares (tests/lib/launchpad-authority.ts)
 const treasury = Keypair.generate().publicKey;
 const dexTreasury = Keypair.generate().publicKey;
 

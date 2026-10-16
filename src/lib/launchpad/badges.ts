@@ -3,40 +3,44 @@
 //
 // ── WHY ONE RESOLVER ──
 // Before this file, five surfaces each carried their own precedence ladder
-// (goldenHour > bigRed > tokenizedAgent > cashback) and the Terminal board
+// (goldenHour > bigRed > tokenizedAgent > the retired rebate kind) and the Terminal board
 // HASHED three of the flags from the mint — so a token could wear a Golden
 // Hour clock on the board, a Big Red target on its cue card, and nothing on
 // its trading view. The flags are now REAL (read from the row), and the
 // question "which glyph does this token wear" is answered here, once, so the
 // surfaces cannot disagree.
 //
-// ── D1: THE CREATOR LEG HAS AT MOST ONE DESTINATION ──
-// Cashback (to the trader who paid it — a binary fork locked at creation,
-// 2026-10-11) · Gold · Big Red · or NONE. A row with none of the three set —
-// every launch written before the token-contracts pass, and any plain
-// `createLaunch` market whose creator keeps the leg — is PLAIN: its creator is
-// paid and nothing is rebated, so it wears NO contract glyph (`contract:
-// null`). It used to fall through to Cashback here, and once the Cashback copy
-// said "paid back to the trader who paid it" that fallthrough promised a
-// rebate the chain never pays (docs/TOKEN_CONTRACTS_SPEC.md §1.1/§6.1,
-// resolver pass 2026-10-11). Cashback is reported ONLY when the row's kind is
-// Cashback (`cashback: true`). The derivation lives here, not in a DB rewrite
-// and not on the wire: `cashback: false` on a legacy row is still stored as
-// false, and the write routes persist exactly what the creator picked — none
-// stays none.
+// ── T4: THE VOCABULARY AFTER THE FEE-SPLIT PIVOT (2026-10-11) ──
+// The creator leg is no longer routed to ONE of three kinds; every new launch
+// DIVIDES it — team wallet / dev / holders, three whole-bps shares locked at
+// creation (docs/fee-split-pivot-2026-10-11.md §6, T4). So the contract badge
+// is one of exactly two things:
+//   • `split`  — the row carries a split (`teamBps` / `devBps` / `holdersBps`
+//                on its features, stamped from the TokenLaunch columns by
+//                serializeForCard). ONE glyph for every split launch; the
+//                popover prints the row's three shares (`splitBadgeInfo`), never
+//                a typed percentage. A pre-pivot GOLD row (`gold` /
+//                `goldenHour`) resolves here too, as the split it is on chain:
+//                the WHOLE leg to holders — 0 / 0 / leg (`legacyGoldSplitFor`).
+//                "Plain" for it would say the creator keeps the leg, which is
+//                false for a Gold-hooked market.
+//   • `bigRed` — Big Red is ARMED on the row. It redirects the DEV share only
+//                (O3), and it is still the flagship, so it wins the slot over
+//                `split` as a display tiebreak; the row's split is still
+//                reported beside it in `TokenBadges.split`.
+//   • null     — a LEGACY row with neither: created before the pivot, no Gold,
+//                no Big Red. Its creator keeps the leg and nothing is promised,
+//                so it wears NO contract glyph (the dashboard's honest "Plain"
+//                chip). The retired rebate kind is GONE: it was never deployed, and no row can
+//                carry it any more.
 //
-// Legacy `goldenHour` (the retired standalone card) reads as Gold — the hour
-// window is one half of the merged Gold contract, so the badge is the same.
-//
-// Marketing Allocation and Tokenized Agent are ORTHOGONAL to the destination
-// — a Cashback or Big Red token on Solana can carry a Marketing allocation, a
-// Cashback token can be agent-backed — so they are separate booleans, never a
-// rung on the contract ladder where they would hide behind the destination
-// glyph. Orthogonal is not "any pair": a Gold token cannot carry Marketing
-// (one hook per mint, D2a) and Robinhood has no Marketing at all (§1.4). The
-// resolver still passes the flag through unconditionally (§6.1) because those
-// refusals live in the create form and the programs — a display helper that
-// second-guessed them would hide a malformed row instead of showing it.
+// Marketing Allocation and Tokenized Agent are ORTHOGONAL to the contract —
+// a Marketing allocation rides the same composite hook as the split's holders
+// share (O1), and any launch can be agent-backed — so they are separate
+// booleans, never a rung on the contract ladder where they would hide behind
+// the glyph. The resolver passes them through unconditionally (§6.1) because
+// the refusals live in the create form and the programs — a display helper
+// that second-guessed them would hide a malformed row instead of showing it.
 //
 // ISOMORPHIC: imported by server routes, client components and the gate
 // (scripts/verify-badges.ts). No React, no DOM — the glyph map is lucide
@@ -45,9 +49,8 @@
 import {
   Bot,
   CandlestickChart,
-  Coins,
-  HandCoins,
   Megaphone,
+  Split,
   Target,
   type LucideIcon,
 } from "lucide-react";
@@ -55,27 +58,42 @@ import { isEquityQuote } from "@/lib/launchpad/quoteClass";
 import {
   TRADE_FEE_LABEL,
   bondingTierFor,
+  creatorLegBpsFor,
   feeLabel,
+  goldHourTradeFeeLabelFor,
   platformFeeLabelFor,
+  splitSummaryLabelFor,
+  type LaunchSplitBps,
 } from "@/lib/launchpad/fees";
 
 /** The two chains that run a Sigma curve — the badge vocabulary, not every
  *  chain the app can price. Mirrors `FeeChain` (fees.ts) on purpose. */
 export type BadgeChain = "solana" | "robinhood";
 
-/** The three D1 destinations for the creator leg. */
-export type TokenContractBadge = "cashback" | "gold" | "bigRed";
+/** The contract badge after the pivot (T4): the Split glyph, or Big Red when
+ *  armed. Nothing else is a kind any more. */
+export type TokenContractBadge = "split" | "bigRed";
 
 /** What a surface knows about a launch. Every flag is optional so the SAME
  *  input type serves a full `LaunchCardData.features` spread, a Terminal
  *  entry's features, and a fixture that sets two keys — an absent flag is
  *  false, which is the honest default for a row that never set it. */
 export interface TokenBadgeInput {
-  cashback?: boolean;
+  /** The locked split, in whole bps of the chain's creator leg — the three
+   *  TokenLaunch columns, stamped by serializeForCard. All three present ⇒
+   *  the row is a split launch. Numbers, never booleans. */
+  teamBps?: number | null;
+  devBps?: number | null;
+  holdersBps?: number | null;
+  /** LEGACY Gold (pre-pivot: the whole creator leg to holders). Read as the
+   *  split 0 / 0 / leg. New writes never set it — a new launch's holders share
+   *  is `holdersBps`. */
   gold?: boolean;
   /** Legacy standalone Golden Hour card (TokenLaunch.goldenHour, read-only).
-   *  Folded into Gold here — new writes set `gold`. */
+   *  Folded into the legacy Gold reading above. */
   goldenHour?: boolean;
+  /** Big Red ARMED. The row's `bigRedButton` as stamped; the chain's
+   *  `BigRedState.enabled` is the authority a dashboard reads live. */
   bigRed?: boolean;
   /** A MarketingCampaign relation is attached (Solana only by design). */
   marketing?: boolean;
@@ -86,12 +104,16 @@ export interface TokenBadgeInput {
   chain: BadgeChain;
 }
 
-/** The resolved badge set a surface renders. `contract` is null for a PLAIN
- *  launch — none of the three kinds set, the creator keeps the leg — and a
- *  surface renders NO contract glyph for it (all-false → plain; Cashback only
- *  when the row's kind is Cashback). */
+/** The resolved badge set a surface renders. `contract` is null for a LEGACY
+ *  PLAIN launch — no split, no Gold, no Big Red; the creator keeps the leg —
+ *  and a surface renders NO contract glyph for it. */
 export interface TokenBadges {
   contract: TokenContractBadge | null;
+  /** The split the row carries, or the legacy Gold reading (0 / 0 / leg), or
+   *  null for a legacy plain row. Reported beside `contract` so a Big Red row
+   *  still shows its shares, and so every fee surface divides the leg by the
+   *  SAME figures the glyph's popover prints. */
+  split: LaunchSplitBps | null;
   marketing: boolean;
   agent: boolean;
   /** The paired asset's registry class is `equity` — the ONE generic "STOCK"
@@ -100,26 +122,44 @@ export interface TokenBadges {
   chain: BadgeChain;
 }
 
+/** The split a row carries, read off its features: all three bps present and
+ *  numeric. Null when any is absent — a row written before the columns, or a
+ *  fixture that set none. Exported so a fee surface reads the SAME figures the
+ *  resolver does rather than re-deriving them from the raw row. */
+export function splitFromFeatures(
+  f: Pick<TokenBadgeInput, "teamBps" | "devBps" | "holdersBps"> | null | undefined
+): LaunchSplitBps | null {
+  if (!f) return null;
+  const { teamBps, devBps, holdersBps } = f;
+  if (typeof teamBps !== "number" || typeof devBps !== "number" || typeof holdersBps !== "number") return null;
+  return { teamBps, devBps, holdersBps };
+}
+
+/** What a PRE-PIVOT Gold market is, stated as a split: the whole creator leg
+ *  to holders, nothing to a team wallet, nothing to the dev — exactly how the
+ *  deployed `create_launch_gold` market routes its leg on chain (the legacy
+ *  path `find_gold_route` takes when there is no `LaunchSplit`). */
+export function legacyGoldSplitFor(chain: BadgeChain): LaunchSplitBps {
+  return { teamBps: 0, devBps: 0, holdersBps: creatorLegBpsFor(chain) };
+}
+
 /**
- * The rule: `bigRed` if bigRed, else `gold` if gold || goldenHour, else
- * `cashback` ONLY if cashback, else null (plain — no contract glyph). Big Red
- * wins over Gold wins over Cashback only as a DISPLAY tiebreak for a row that
- * somehow carries two — the create form and both write routes refuse the pair
- * (`MULTIPLE_DESTINATIONS`, `GoldMarket`), so those branches exist for
- * malformed legacy data, not for a real launch. There is no fallthrough: a
- * row that names no kind is reported as none, because reporting it as
- * Cashback would promise a rebate the chain never pays.
+ * The rule: `bigRed` if armed, else `split` if the row carries a split OR is
+ * a legacy Gold row (read as 0 / 0 / leg), else null (a legacy plain row — no
+ * contract glyph). Big Red wins the slot as a DISPLAY tiebreak: it is the
+ * flagship, it redirects the dev share and the row's split is still reported
+ * in `split` beside it. There is no fallthrough to a kind: a legacy row that
+ * names nothing is reported as none, because any glyph would promise a
+ * redirect, a reflection or a buyback the chain never pays for it.
  */
 export function resolveTokenBadges(input: TokenBadgeInput): TokenBadges {
-  const contract: TokenContractBadge | null = input.bigRed
-    ? "bigRed"
-    : input.gold || input.goldenHour
-      ? "gold"
-      : input.cashback
-        ? "cashback"
-        : null;
+  const split =
+    splitFromFeatures(input) ??
+    (input.gold || input.goldenHour ? legacyGoldSplitFor(input.chain) : null);
+  const contract: TokenContractBadge | null = input.bigRed ? "bigRed" : split ? "split" : null;
   return {
     contract,
+    split,
     marketing: Boolean(input.marketing),
     agent: Boolean(input.tokenizedAgent),
     stockPair: isEquityQuote(input.quoteAssetKey),
@@ -172,21 +212,14 @@ export interface BadgeGlyph {
   glow: string;
 }
 
-/** Cashback HandCoins green · Gold Coins gold-toned · Big Red Target rose. */
+/** Split — lucide `Split` (one path dividing into branches: the leg into its
+ *  three destinations), amber like the Gold vault the holders share lands in ·
+ *  Big Red — `Target`, rose. The retired rebate kind's HandCoins and Gold's Coins left with
+ *  their kinds. */
 export const CONTRACT_GLYPHS: Record<TokenContractBadge, BadgeGlyph> = {
-  cashback: {
-    icon: HandCoins,
-    label: "Cashback",
-    tone: "green",
-    cls: "text-green-300",
-    glow: "rgba(74,222,128,0.55)",
-  },
-  gold: {
-    // Coins, not the old AlarmClock: the hour window is one half of the
-    // merged Gold contract, and a clock said "timer" where the product says
-    // "reflections to holders". Gold-toned everywhere this renders.
-    icon: Coins,
-    label: "Gold",
+  split: {
+    icon: Split,
+    label: "Split",
     tone: "gold",
     cls: "text-amber-300",
     glow: "rgba(251,191,36,0.55)",
@@ -233,25 +266,28 @@ export const STOCK_GLYPH: BadgeGlyph = {
  * ⚠️ THIS USED TO ADD SOLANA'S REFERRAL LEG, and that premise is repealed. It
  * was true while the curve had nowhere to send the 10 bps and split_trade_fee
  * parked it in the treasury: Sigma took 60 under two names. The launch referral
- * (docs/TOKEN_CONTRACTS_SPEC.md §1.6) gives those 10 bps a real destination and
- * carves them OUT OF THE CREATOR, so the house leg is now the honest 60 on its
- * own — adding the referral double-counts it, reads Sigma as 0.70%, and prices
- * Gold's hour at 0.90% in the create form instead of §1.2's 0.80%.
- * scripts/verify-badges.ts pins `feeLabel(sigmaBpsFor(c)) === platformFeeLabelFor(c)`
- * so this cannot drift from the label the create form prints.
+ * (docs/TOKEN_CONTRACTS_SPEC.md §1.6) gave those 10 bps a real destination and
+ * carved them OUT OF THE CREATOR, so the house leg is the honest 60 on its own.
+ * Nothing in the creator leg — the legacy slice, or a split's three shares —
+ * ever touches it. scripts/verify-badges.ts pins
+ * `feeLabel(sigmaBpsFor(c)) === platformFeeLabelFor(c)` so this cannot drift
+ * from the label the create form prints.
  */
 function sigmaBpsFor(chain: BadgeChain): number {
   return bondingTierFor(chain).split.house;
 }
 
 /**
- * What a trade costs inside Gold's hour: the total minus the creator leg —
- * which is exactly the liquidity leg plus Sigma's take, the two legs the hour
- * never touches (spec §1.2, D3). "0.80%" on Solana, "0.60%" on Robinhood,
- * DERIVED from the tier table rather than typed, so verify-usd-surfaces §8a
- * (no typed percentage on a fee surface) holds and a tier change re-prices it.
+ * What a trade costs inside the Golden Hour. With the row's split: the total
+ * less the HOLDERS share only (O4 — Gold waives what Gold receives; team and
+ * dev are paid in the hour), so it depends on `holdersBps` and equals the full
+ * total when holders is 0 (no hour). Without a split — a PRE-PIVOT Gold market
+ * — the legacy whole-leg hour: the liquidity leg plus Sigma's take, "0.80%" on
+ * Solana / "0.60%" on Robinhood. DERIVED from the tier table either way, never
+ * typed, so verify-usd-surfaces §8a holds and a tier change re-prices it.
  */
-export function goldHourFeeLabelFor(chain: BadgeChain): string {
+export function goldHourFeeLabelFor(chain: BadgeChain, split?: LaunchSplitBps | null): string {
+  if (split) return goldHourTradeFeeLabelFor(chain, split);
   const t = bondingTierFor(chain);
   return feeLabel(t.split.lp + sigmaBpsFor(chain));
 }
@@ -265,22 +301,50 @@ export function goldHourFeeLabelFor(chain: BadgeChain): string {
  * leg OF the total, not an addition to it (spec §0.1). Every percentage is a
  * fees.ts label (TRADE_FEE_LABEL is 1.30% on both chains — verify:fees pins
  * the two tiers' totals equal), never a typed figure.
+ *
+ * `split` here is the GENERIC sentence — a Record of strings cannot read a
+ * row. A surface that HAS the row prints `splitBadgeInfo(chain, split)`, which
+ * puts the row's three shares in the sentence; `badgeInfoFor` picks between
+ * the two.
  */
 export const BADGE_INFO: Record<
   TokenContractBadge | "marketing" | "agent" | "stockPair",
   string
 > = {
-  cashback: `Creator fees route to traders — the creator's leg of every trade is paid back to the trader who paid it, locked at creation, on both chains; only the ${TRADE_FEE_LABEL} total fee applies — no tax on buys or sells beyond it.`,
-  gold: `All creator fees reflect to holders; one hour a day the creator leg is dropped so trading costs ${goldHourFeeLabelFor("solana")} on Solana / ${goldHourFeeLabelFor("robinhood")} on Robinhood. The ${TRADE_FEE_LABEL} total never rises.`,
+  split: `The creator fee is divided at creation between the team wallet, the dev and holders — three whole-bps shares, locked, no setter. Holders are paid through Gold; one hour a day their share is waived and the trader keeps it. The ${TRADE_FEE_LABEL} total never rises.`,
   bigRed:
-    "The creator leg funds a buyback pot: a buyback leg buys on the chart, then a liquidity leg thickens the pool, split 20/80 to 80/20 as the creator set it. Fires at a target market cap or by hand from the dashboard.",
+    "The dev share of the creator fee funds a buyback pot: a buyback leg buys on the chart, then a liquidity leg thickens the pool, split 20/80 to 80/20 as the creator set it. Fires at a target market cap or by hand from the dashboard; the team and holders shares are paid as usual.",
   marketing:
-    "An extra share of the curve supply is minted into a vault for the marketers on the leaderboard; unclaimed allocation reverts to the founder. Solana only.",
+    "An extra share of the curve supply is minted into a vault for the marketers on the leaderboard; if the wallet threshold is not met in the window, the allocation burns. Solana only.",
   agent:
     "Backed by an autonomous AI agent whose actions and revenue are tied on-chain to this token.",
   stockPair:
     "Paired against a tokenised stock: buyers pay the stock token and creator fees accrue in it.",
 };
+
+/** The Split popover for a ROW: its three shares, built from the split and
+ *  never typed — "Creator fee split: team 0.10% · dev 0.20% · holders 0.20%
+ *  — locked at creation. Inside the hour trading costs 1.10%; the 1.30% total
+ *  never rises." The hour clause appears only when holders have a share. */
+export function splitBadgeInfo(chain: BadgeChain, split: LaunchSplitBps): string {
+  const hour =
+    split.holdersBps > 0
+      ? ` Inside the creator's hour the holders share is waived and trading costs ${goldHourFeeLabelFor(chain, split)};`
+      : "";
+  const total = `${hour ? " the" : " The"} ${TRADE_FEE_LABEL} total never rises.`;
+  return `Creator fee split: ${splitSummaryLabelFor(chain, split)} — locked at creation, no setter.${hour}${total}`;
+}
+
+/** The popover sentence for a resolved badge: the row-aware split copy when
+ *  the row's split is in hand, the generic table otherwise. */
+export function badgeInfoFor(
+  badge: TokenContractBadge,
+  chain: BadgeChain,
+  split?: LaunchSplitBps | null
+): string {
+  if (badge === "split" && split) return splitBadgeInfo(chain, split);
+  return BADGE_INFO[badge];
+}
 
 /** Exposed for the gate: the Sigma-take rule above, as the label fees.ts prints. */
 export function sigmaFeeLabelFor(chain: BadgeChain): string {

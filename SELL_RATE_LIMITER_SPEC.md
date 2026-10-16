@@ -1866,7 +1866,7 @@ the limiter's own row:
 
 | Contract | Solana | Robinhood EVM | Ethereum mainnet |
 |---|---|---|---|
-| Cashback | launchpad + DEX appends built 2026-10-11 (creator leg → trader; `create_launch_cashback` + `CashbackConfig`, read by `swap` too) | `SigmaBondingCurve` `isCashback` + `SigmaPool` `setCashback` (creator leg → trader; built 2026-10-11) | contract is chain-agnostic; **not deployed** |
+| Fee split (team / dev / holders, locked at creation — `docs/fee-split-pivot-2026-10-11.md` §6) | launchpad `create_launch_split` + `LaunchSplit` PDA, read by all four trade handlers and by the DEX `swap` by offset; built 2026-10-11, awaits the founder's redeploy | `SigmaBondingCurve.createLaunchSplit` + `splits[token]`, `SigmaPool._routeFee` by staticcall (built 2026-10-11, undeployed) | the 404's leg is 50 (D17) and its split sums to 50 — built on its own branch; **not deployed** |
 | Gold | `sigma-gold` hook + appends | `SigmaGoldToken` + factory + appends | contract is chain-agnostic; **not deployed** |
 | Big Red | deployed (devnet) | contract exists; deploy is the founder's | contract is chain-agnostic; **not deployed** |
 | Marketing Allocation | built (uncommitted) | deferred by design | deferred by design |
@@ -1997,18 +1997,18 @@ it there. The real inventory, read from the gate sources (two of them executed):
 | `scripts/evm/compile.mjs:155-170` | Two contracts may not share a name anywhere under `contracts/evm`: *"Artifacts are keyed by contract name, so one would silently overwrite the other and the attestation would verify the survivor against itself."* | one `Sigma404Limiter`, nowhere else |
 
 **⚠️ And the one that fails for a reason nobody would guess:**
-`verify-fee-invariants`' cashback premise (`:1294-1306`, `:1334-1337`) walks
-**every `.rs` under `programs/` and every `.sol` under `contracts/evm`** and
-greps `/cashback/i` on **raw source — comments included**, unlike `rustConst()`
-at `:76` which strips them. So **the word "cashback" in a comment in the limiter
-is enough to fail `verify:all`.** This spec may discuss Cashback; the code may
-not name it. **Superseded 2026-10-11:** Cashback shipped on EVM as the creator
-leg redirected to the trader (TOKEN_CONTRACTS_SPEC §1.1) and §4c now pins the
-set of files that implement it — the two EVM contracts and, since the same
-day, the launchpad's five `.rs` files (`create_launch_cashback` /
-`CashbackConfig`) and the DEX's four (`swap` reads the PDA by offset). A limiter file
-naming "cashback" would still fail, for a sharper reason: it is not on that
-list, and must not be — the limiter redirects nothing.
+`verify-fee-invariants` §4c walks **every `.rs` under `programs/`, every `.sol`
+under `contracts/evm` and every file under `src/`** and greps `/cashback/i` on
+**raw source — comments included**, unlike `rustConst()` which strips them. So
+**the word "cashback" in a comment in the limiter is enough to fail
+`verify:all`.** This spec may discuss the retired kind as history; the code may
+not name it. **Rewritten 2026-10-11 with the fee-split pivot:** the rebate kind
+was scrapped before anything of it deployed, and §4c now pins the SPLIT on
+every venue (the launchpad's `find_launch_split` / `split_cuts`, the DEX's
+`apply_split`, both EVM `_routeFee`s, fees.ts's ratio arithmetic executed over
+every tier, the error rosters, the write routes' sum check) and that the word
+is gone everywhere. The limiter's own leg is 50 (D17) and its split sums to 50
+when that branch is picked up; it redirects nothing of its own.
 
 **Things that SILENTLY SKIP a new program — the worse failure mode:**
 
@@ -2073,11 +2073,12 @@ measured, not read.
 ### 10.5 A cross-contract invariant the 404 creates, and neither contract is wrong
 
 **The 404 is the first launch kind whose creator leg differs in SIZE rather than
-in destination.** §15.2 states the old invariant plainly: Cashback, Gold and Big
-Red *"change only **where** the creator's leg goes, never its size"* (confirmed
-2026-10-11: Cashback sends it to the trader who paid it, Gold to holders, Big
-Red to the vault — none changes its size). A 404's leg
-is **50 bps gross** on both chains (D17), against 70 on a plain Robinhood launch.
+in division.** §15.2 states the old invariant plainly: the contracts *"change
+only **where** the creator's leg goes, never its size"* (confirmed 2026-10-11
+under the fee-split pivot: the split divides the leg team / dev / holders, Gold
+takes the holders share, Big Red redirects the dev share — none changes its
+size). A 404's leg is **50 bps gross** on both chains (D17), against 70 on a
+plain Robinhood launch — so its three sliders sum to 50, not 70.
 
 **So the invariant to record is about arithmetic, not about any one contract:**
 
@@ -2461,8 +2462,8 @@ In order, and nothing here is started.
    third `forge-test.mjs` coverage guard; `verify-caller-accounts`' `IDL_NAMES`;
    the three `Anchor.toml` pin lists; and **the word "cashback" must not appear
    in the limiter's source, comments included** (since 2026-10-11 the sharper
-   form: the limiter is not on §4c's list of files that implement Cashback and
-   redirects no leg). — ☑️ **one item shorter than
+   form: §4c scans every program, contract and client file for it — the kind
+   is gone — and the limiter redirects no leg of its own). — ☑️ **one item shorter than
    revision 2**: the 404 section in `verify-quote-registry` §§11/12 is no longer
    needed, because this program never reads a quote descriptor (§9.1.4).
 8. **Two disclosures that are not refusals, and must be on the swap surface at
@@ -2577,8 +2578,9 @@ tier *and* an EVM twin, and the 404's Solana numbers already exist.
 
 `FeeStageInput` accepts exactly five keying fields — `graduated`, `bucket`,
 `marketCapUsd`, `chain`, `isPlatformLaunch` (`fees.ts:650-667`) — and
-`resolveFeeTier` reads only those. The three launch kinds that exist (Cashback,
-Gold, Big Red) change only **where the creator's leg goes**, never its size.
+`resolveFeeTier` reads only those. The fee split and Big Red (the contracts
+that exist since the 2026-10-11 pivot) change only **how the creator's leg is
+divided and where its shares go**, never its size.
 **There is no field a 404 launch could set to get a different schedule.**
 `FeeTierId` is a closed union of eight ids.
 
@@ -2705,7 +2707,7 @@ creator 60 gross.
    > creator's leg, and `solanaTierIds` by whether it is a Solana platform tier.
    > **Do not compute the new values from the counts printed here** — this
    > document has written that count wrong before, and D24 and D35 both add ids. This is
-   `CLAUDE.md`'s Cashback situation (*"it needs updating deliberately rather
+   `CLAUDE.md`'s fee-split situation (*"it needs updating deliberately rather
    than being read as a break"*), and the edits are **never a change to the
    Robinhood numbers**, which the fence forbids.
 

@@ -44,7 +44,7 @@ contract SigmaBagworkGasTest is Test {
         vm.prank(CREATOR);
         bag = SigmaBagworkToken(curve.createBagworkLaunch("Bagwork", "BAG", 0, 0, 300, 0));
         vm.prank(CREATOR);
-        plain = SigmaLaunchToken(curve.createLaunch("Plain", "PLN", 0, 0, 0));
+        plain = SigmaLaunchToken(curve.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0));
         vm.warp(vm.getBlockTimestamp() + 3);
     }
 

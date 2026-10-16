@@ -1,14 +1,33 @@
-//! Sigma Gold — the Token-2022 transfer hook on a Gold launch mint
-//! (docs/TOKEN_CONTRACTS_SPEC.md §1.2, §3).
+//! Sigma Gold — the ONE Token-2022 transfer hook on every Sigma launch mint
+//! (docs/TOKEN_CONTRACTS_SPEC.md §1.2, §3; docs/fee-split-pivot-2026-10-11.md §6.3).
 //!
-//! All of the creator's fee leg reflects back to holders, constantly, forever:
-//! the launchpad (on the curve) and the DEX (after graduation) route the 0.5%
-//! creator leg into this market's vault instead of the creator's wallet, and
-//! every enrolled holder earns a pro-rata share by TRACKED balance through one
-//! accumulator (`acc_per_share`, 2^64-scaled — the house precedent). One hour
-//! a day, chosen by the creator in UTC, the creator leg is not charged at all:
-//! the trader pays 0.8% and nobody receives the other 0.5% — not the creator,
-//! not holders. Sigma's and the liquidity legs never change.
+//! A COMPOSITE hook: two rules, one program, one validation list.
+//!
+//! 1. HOLDER TRACKING (Gold). The HOLDERS SHARE of the creator's fee leg —
+//!    `holders_bps` of the 50-bps leg, fixed per launch in the launchpad's
+//!    `LaunchSplit` (team / dev / holders) — reflects back to holders,
+//!    constantly, forever: the launchpad (on the curve) and the DEX (after
+//!    graduation) route that share into this market's vault instead of the
+//!    creator's wallet, and every enrolled holder earns a pro-rata share by
+//!    TRACKED balance through one accumulator (`acc_per_share`, 2^64-scaled —
+//!    the house precedent). One hour a day, chosen by the creator in UTC, the
+//!    holders share is not charged at all: the trader pays that much less and
+//!    nobody receives it — not the creator, not holders; team and dev are paid
+//!    in the hour. A launch whose split gives holders nothing records
+//!    `hour_utc = 255` (no hour) and STILL carries this hook — one mint shape
+//!    for every launch (pivot O1) — with the holder half inert. Sigma's and
+//!    the liquidity legs never change.
+//!
+//! 2. THE PAPER-HANDS RULE (ported from the retired sigma-paperhands program).
+//!    For 7 days after a wallet's FIRST claim from the launch's marketing
+//!    allocation (O11), that wallet may move 20% of its claimed amount out per
+//!    rolling 24 h free; anything beyond that in the window is excess, taxed
+//!    33%. The tax is PREPAID through the launchpad (`pay_paper_hands_tax` →
+//!    `grant_excess` here) because a hook can refuse a transfer and write its
+//!    own PDAs but cannot move tokens. Every outflow of the mint — a sell on
+//!    the curve, a sell on the AMM, a plain transfer — passes `execute` with
+//!    no venue check: the rule follows the wallet, not the pool. A wallet with
+//!    no row never claimed and is never measured.
 //!
 //! ── WHY A HOOK ──
 //!   Pro-rata needs balances this program can trust. Token-2022 invokes a
@@ -16,11 +35,24 @@
 //!   token accounts in hand, so `execute` below checkpoints the two owners'
 //!   rows and moves `tracked_balance` between them — which is how a buyer who
 //!   sells on the AMM stops earning and the wallet that bought from them
-//!   starts, without either venue knowing this program exists. The hook
-//!   REFUSES NOTHING and CREATES NOTHING: an owner with no row is simply
-//!   untracked (opt-in eligibility, spec D4). One hook per mint is a
-//!   Token-2022 fact, which is why Gold and Marketing Allocation (the
-//!   paper-hands hook) are mutually exclusive on Solana (D2a).
+//!   starts, without either venue knowing this program exists. The holder
+//!   half REFUSES NOTHING and CREATES NOTHING: an owner with no row is simply
+//!   untracked (opt-in eligibility, spec D4). The paper-hands half refuses
+//!   exactly one thing — an outflow whose excess is not prepaid
+//!   (`PaperHandsTaxDue`) — and creates nothing either. One hook per mint is a
+//!   Token-2022 fact, which is why both rules live in ONE program under the
+//!   deployed `sigma_gold` id instead of two: the venues' `GOLD_PROGRAM_ID`
+//!   pins and the DEX's hook admission keep working, and a marketing
+//!   allocation no longer costs a launch its holders.
+//!
+//! ── THE WIRE ──
+//!   The six instructions that were deployed (`initialize`, `set_gold_hour`,
+//!   `enroll`, `execute`, `claim`, `sync`) keep their accounts and args
+//!   byte-for-byte (scripts/verify-deployed-idl-parity.ts §B). The paper-hands
+//!   instructions (`enroll_allocation`, `grant_excess`), the `PaperHandsRow`
+//!   account, three errors and two events are APPENDED. The validation list
+//!   `initialize` writes grew from four extras to five; `execute` reads the
+//!   fifth from `remaining_accounts`, so its named account list did not move.
 //!
 //! ── WHY NO CPI ON THE HOT PATH ──
 //!   The venues only move lamports into the vault. This program notices the
@@ -44,6 +76,7 @@ use anchor_lang::system_program;
 use anchor_spl::associated_token::AssociatedToken;
 use anchor_spl::token_interface::spl_token_2022::{
     extension::{
+        immutable_owner::ImmutableOwner,
         transfer_hook::{TransferHook, TransferHookAccount},
         BaseStateWithExtensions, StateWithExtensions,
     },
@@ -57,6 +90,7 @@ pub mod constants;
 pub mod errors;
 pub mod events;
 pub mod math;
+pub mod paperhands;
 pub mod state;
 
 use constants::*;
@@ -70,15 +104,20 @@ declare_id!("9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz");
 pub mod sigma_gold {
     use super::*;
 
-    /// Told by the launchpad at creation: `create_launch_gold` CPIs this with
-    /// the market PDA signing, before it mints the supply. Writes the
-    /// GoldConfig, funds the vault's rent floor from the creator, and writes
-    /// the hook's validation account — what Token-2022 appends to every
+    /// Told by the launchpad at creation: `create_launch_gold` (deployed) and
+    /// `create_launch_split` (the pivot's one create) CPI this with the market
+    /// PDA signing, before the supply is minted. Writes the GoldConfig, funds
+    /// the vault's rent floor from the creator, and writes the hook's
+    /// COMPOSITE validation account — what Token-2022 appends to every
     /// transfer of the mint. The mint must already carry THIS program as its
     /// hook with the authority burned: a repointable hook would let someone
     /// else's code take over the value path after launch.
+    ///
+    /// `hour_utc` is 0..=23, or `NO_HOUR_UTC` (255) for a launch whose split
+    /// gives holders nothing (pivot O4); 24..=254 is `BadHour`. The wire
+    /// (accounts and the one `u8`) is the deployed one, unchanged.
     pub fn initialize(ctx: Context<Initialize>, hour_utc: u8) -> Result<()> {
-        require!(hour_utc <= MAX_HOUR_UTC, GoldError::BadHour);
+        require!(math::is_valid_initial_hour(hour_utc), GoldError::BadHour);
         require_gold_hooked_mint(&ctx.accounts.mint.to_account_info())?;
         let mint_key = ctx.accounts.mint.key();
 
@@ -120,6 +159,9 @@ pub mod sigma_gold {
         // token accounts' owner bytes (32..64 of a token account), so the
         // client needs no RPC to resolve them and the launchpad / DEX find
         // the config and vault in the same remaining accounts the hook needs.
+        // THE COMPOSITE LIST (pivot §6.3): Gold's four, then the paper-hands
+        // row as the fifth. Order is load-bearing — `Execute` names the first
+        // four and reads the fifth from `remaining_accounts[0]`.
         let metas = [
             // 5: ["gold", mint] — the config. Writable: sync and checkpoints write it.
             ExtraAccountMeta::new_with_seeds(
@@ -152,6 +194,20 @@ pub mod sigma_gold {
                     Seed::Literal { bytes: HOLDER_SEED.to_vec() },
                     Seed::AccountKey { index: 1 },
                     Seed::AccountData { account_index: 2, data_index: 32, length: 32 },
+                ],
+                false,
+                true,
+            )?,
+            // 9: ["ph", mint, source owner] — the paper-hands row, tolerated
+            // absent (no row ⇒ never claimed ⇒ never measured). Writable: the
+            // hook writes the window into it. Only the SOURCE owner's row:
+            // the rule measures outflows, and an inflow to a claimant is not
+            // one.
+            ExtraAccountMeta::new_with_seeds(
+                &[
+                    Seed::Literal { bytes: PH_SEED.to_vec() },
+                    Seed::AccountKey { index: 1 },
+                    Seed::AccountData { account_index: 0, data_index: 32, length: 32 },
                 ],
                 false,
                 true,
@@ -226,45 +282,101 @@ pub mod sigma_gold {
     }
 
     /// THE HOOK. Token-2022 invokes this after moving the tokens, with the
-    /// accounts the validation list names. Folds any new income, then
-    /// checkpoints whichever of the two owners is enrolled and moves the
-    /// tracked balance. Never refuses, never creates: a missing or foreign
-    /// row is an untracked owner.
+    /// accounts the validation list names. Two halves, in this order:
+    ///
+    /// 1. Gold's holder tracking, exactly as deployed: fold any new income,
+    ///    then checkpoint whichever of the two owners is enrolled and move the
+    ///    tracked balance. Never refuses, never creates: a missing or foreign
+    ///    row is an untracked owner.
+    /// 2. The paper-hands rule, when the SOURCE owner has a row (extra 9,
+    ///    non-empty and ours): pass if the wallet's 7-day period is over or
+    ///    this is a self-move into an `ImmutableOwner` account; otherwise
+    ///    account for the outflow and REFUSE with `PaperHandsTaxDue` when the
+    ///    window's excess is not prepaid. A refusal fails the transfer, so
+    ///    half 1's writes are rolled back with it.
     #[interface(spl_transfer_hook_interface::execute)]
     pub fn execute(ctx: Context<Execute>, amount: u64) -> Result<()> {
         // Only inside a real transfer: Token-2022 flags both accounts while it
         // calls us, and nothing else can set that flag.
         require_transferring(&ctx.accounts.source_token.to_account_info())?;
 
-        let c = &mut ctx.accounts.config;
-        sync_config(c, &ctx.accounts.vault.to_account_info())?;
-
         let src_owner = ctx.accounts.source_token.owner;
         let dst_owner = ctx.accounts.destination_token.owner;
-        let src_ai = ctx.accounts.source_holder.to_account_info();
-        let dst_ai = ctx.accounts.destination_holder.to_account_info();
 
-        if src_owner == dst_owner {
-            // A wallet moving between its own accounts: the owner's holdings
-            // did not change, so checkpoint once (the index may have moved)
-            // and leave the balances. Both resolved rows are the same account.
-            if let Some(mut h) = load_holder(&src_ai, &src_owner)? {
-                math::checkpoint(c, &mut h);
-                store_holder(&src_ai, &h)?;
+        // ── 1. Holder tracking (the deployed behaviour, verbatim) ──────────
+        {
+            let c = &mut ctx.accounts.config;
+            sync_config(c, &ctx.accounts.vault.to_account_info())?;
+            let src_ai = ctx.accounts.source_holder.to_account_info();
+            let dst_ai = ctx.accounts.destination_holder.to_account_info();
+
+            if src_owner == dst_owner {
+                // A wallet moving between its own accounts: the owner's
+                // holdings did not change, so checkpoint once (the index may
+                // have moved) and leave the balances. Both resolved rows are
+                // the same account.
+                if let Some(mut h) = load_holder(&src_ai, &src_owner)? {
+                    math::checkpoint(c, &mut h);
+                    store_holder(&src_ai, &h)?;
+                }
+            } else {
+                let mut src = load_holder(&src_ai, &src_owner)?;
+                let mut dst = load_holder(&dst_ai, &dst_owner)?;
+                math::apply_transfer(c, src.as_mut(), dst.as_mut(), amount);
+                if let Some(h) = src {
+                    store_holder(&src_ai, &h)?;
+                }
+                if let Some(h) = dst {
+                    store_holder(&dst_ai, &h)?;
+                }
             }
+        }
+
+        // ── 2. The paper-hands rule ────────────────────────────────────────
+        // Extra 9, ["ph", mint, source owner], is the first account past the
+        // named list (see `Execute` for why it is not a field). No row ⇒
+        // never claimed ⇒ never measured — the common path: every curve buy
+        // (source: the curve vault) and every AMM trade (source: the pool)
+        // exits here. A list without a fifth extra (none exists on chain)
+        // exits the same way.
+        let Some(row_ai) = ctx.remaining_accounts.first() else {
+            return Ok(());
+        };
+        if row_ai.data_is_empty() || row_ai.owner != &crate::ID {
             return Ok(());
         }
-
-        let mut src = load_holder(&src_ai, &src_owner)?;
-        let mut dst = load_holder(&dst_ai, &dst_owner)?;
-        math::apply_transfer(c, src.as_mut(), dst.as_mut(), amount);
-        if let Some(h) = src {
-            store_holder(&src_ai, &h)?;
+        let mut row = load_row(row_ai)?;
+        // Token-2022 derived the address from ["ph", mint, source owner], so
+        // both hold for every row this program wrote; fail closed otherwise.
+        require!(
+            row.mint == ctx.accounts.mint.key() && row.wallet == src_owner,
+            GoldError::BadRow
+        );
+        let now = Clock::get()?.unix_timestamp;
+        if paperhands::period_over(row.first_claim_at, now) {
+            // The row is left as is: a stale window is harmless once nothing
+            // reads it again.
+            return Ok(());
         }
-        if let Some(h) = dst {
-            store_holder(&dst_ai, &h)?;
+        // A claimant moving between its own accounts is not an outflow — but
+        // only when the destination can never change hands. Token-2022
+        // refuses SetAuthority(AccountOwner) solely for accounts carrying
+        // ImmutableOwner (ATAs always do); a plain account without it could be
+        // handed to a fresh key with no transfer and no hook, so a self-move
+        // into one is a handover in two steps and is measured like any other
+        // outflow.
+        if src_owner == dst_owner
+            && has_immutable_owner(&ctx.accounts.destination_token.to_account_info())?
+        {
+            return Ok(());
         }
-        Ok(())
+        // The list marks extra 9 writable (Anchor would check this for a named
+        // `mut` field; here it is explicit). A read-only pass could only come
+        // from a list this program did not write.
+        require!(row_ai.is_writable, GoldError::BadRow);
+        let free = paperhands::free_amount(row.claimed);
+        paperhands::apply_outflow(&mut row, amount, now, free)?;
+        store_row(row_ai, &row)
     }
 
     /// Pay what the wallet has earned, out of the vault, signed by the
@@ -300,6 +412,62 @@ pub mod sigma_gold {
     /// is for a reader who wants `total_reflected` current with no trade.
     pub fn sync(ctx: Context<Sync>) -> Result<()> {
         sync_config(&mut ctx.accounts.config, &ctx.accounts.vault.to_account_info())?;
+        Ok(())
+    }
+
+    // ── Appended by the fee-split pivot (§6.3): the paper-hands rule. Both
+    //    are CPI-only — the launchpad's Market PDA signs, exactly as
+    //    `initialize` requires — and both sit AFTER the six deployed
+    //    instructions; never reorder. ──────────────────────────────────────
+
+    /// Record a marketing-allocation claimant. The launchpad's
+    /// `claim_marketing` CPIs this after each payout with the wallet's
+    /// CUMULATIVE claimed total, the market PDA signing and the claimant's
+    /// own signature carrying through as `payer`. A first claim creates the
+    /// row and stamps `first_claim_at` — the tax period runs 7 days from here
+    /// (O11); a re-claim only raises `claimed` — the live window's tallies
+    /// are the wallet's own history and stay.
+    pub fn enroll_allocation(ctx: Context<EnrollAllocation>, claimed_total: u64) -> Result<()> {
+        let row = &mut ctx.accounts.row;
+        // `claimed` is the base of the free 20%: it may only grow. A fresh row
+        // reads 0 here, so this also refuses enrolling a wallet that has
+        // claimed nothing (free would be 0 and every outflow taxed).
+        require!(claimed_total > 0 && claimed_total >= row.claimed, GoldError::BadAmount);
+        let mint_key = ctx.accounts.mint.key();
+        let wallet_key = ctx.accounts.wallet.key();
+        if row.wallet == Pubkey::default() {
+            // Fresh (`init_if_needed` zero-fills): identity, bump and the
+            // period's anchor are written exactly once.
+            row.mint = mint_key;
+            row.wallet = wallet_key;
+            row.bump = ctx.bumps.row;
+            row.first_claim_at = Clock::get()?.unix_timestamp;
+        } else {
+            // The seeds already bind both; the check makes a posing account a
+            // named refusal instead of a silent re-key.
+            require!(row.mint == mint_key && row.wallet == wallet_key, GoldError::BadRow);
+        }
+        row.claimed = claimed_total;
+        emit!(RowEnrolled { mint: mint_key, wallet: wallet_key, claimed: claimed_total });
+        Ok(())
+    }
+
+    /// Buy allowance. The launchpad's `pay_paper_hands_tax` CPIs this FIRST,
+    /// then moves the tax out of the payer's account (three ways by the
+    /// launch's split), so the tax transfer and the sell it covers both land
+    /// inside the window this grant anchors. The row must exist: a wallet
+    /// that never claimed has nothing to buy allowance against (`BadRow`).
+    pub fn grant_excess(ctx: Context<GrantExcess>, excess: u64, tax: u64) -> Result<()> {
+        let row_ai = ctx.accounts.row.to_account_info();
+        require!(!row_ai.data_is_empty() && row_ai.owner == &crate::ID, GoldError::BadRow);
+        let mint_key = ctx.accounts.mint.key();
+        let wallet_key = ctx.accounts.wallet.key();
+        let mut row = load_row(&row_ai)?;
+        require!(row.mint == mint_key && row.wallet == wallet_key, GoldError::BadRow);
+        let now = Clock::get()?.unix_timestamp;
+        paperhands::apply_grant(&mut row, excess, tax, now)?;
+        store_row(&row_ai, &row)?;
+        emit!(ExcessGranted { mint: mint_key, wallet: wallet_key, excess, tax });
         Ok(())
     }
 }
@@ -369,6 +537,32 @@ fn store_holder(ai: &AccountInfo, h: &HolderState) -> Result<()> {
     let mut data = ai.try_borrow_mut_data()?;
     let mut slice: &mut [u8] = &mut data;
     h.try_serialize(&mut slice)?;
+    Ok(())
+}
+
+/// Whether a token account carries `ImmutableOwner` — the one extension
+/// that makes Token-2022 refuse `SetAuthority(AccountOwner)` on it.
+fn has_immutable_owner(token_account: &AccountInfo) -> Result<bool> {
+    let data = token_account.try_borrow_data()?;
+    let st = StateWithExtensions::<Token2022Account>::unpack(&data)?;
+    Ok(st.get_extension::<ImmutableOwner>().is_ok())
+}
+
+/// A paper-hands row this program wrote. The caller has already ruled out an
+/// empty or foreign account; the discriminator check inside
+/// `try_deserialize` rules out anything else we own (a `HolderState` cannot
+/// sit at a ["ph", …] address — different seeds — but fail closed anyway).
+/// Mint and wallet are the caller's checks, with the named `BadRow`.
+fn load_row(ai: &AccountInfo) -> Result<PaperHandsRow> {
+    let data = ai.try_borrow_data()?;
+    let mut slice: &[u8] = &data;
+    Ok(PaperHandsRow::try_deserialize(&mut slice)?)
+}
+
+fn store_row(ai: &AccountInfo, row: &PaperHandsRow) -> Result<()> {
+    let mut data = ai.try_borrow_mut_data()?;
+    let mut slice: &mut [u8] = &mut data;
+    row.try_serialize(&mut slice)?;
     Ok(())
 }
 
@@ -452,8 +646,19 @@ pub struct Enroll<'info> {
     pub system_program: Program<'info, System>,
 }
 
-/// Execute's account list: the interface's five, then this program's four in
-/// the order `initialize` wrote them.
+/// Execute's NAMED account list: the interface's five, then the first four of
+/// this program's five extras in the order `initialize` wrote them.
+///
+/// The FIFTH extra — 9: ["ph", mint, source owner], the paper-hands row — is
+/// deliberately NOT a field: it arrives in `ctx.remaining_accounts[0]`. The
+/// deployed `execute` definition (these nine accounts) is pinned byte-for-
+/// byte by scripts/verify-deployed-idl-parity.ts §B, and Anchor hands every
+/// account past the named list to `remaining_accounts` untouched, so the
+/// hook reads extra 9 there under the same "empty ⇒ absent" rule the holder
+/// rows use (and checks the writable flag itself — see `execute`). Token-2022
+/// resolves and verifies extra 9 against the validation list before it
+/// invokes this program, exactly as it does the other four; a client that
+/// builds the list by hand (`goldHookAccountMetas`) must now derive five.
 #[derive(Accounts)]
 pub struct Execute<'info> {
     #[account(token::mint = mint)]
@@ -506,4 +711,65 @@ pub struct Sync<'info> {
     pub config: Account<'info, GoldConfig>,
     #[account(seeds = [VAULT_SEED, config.mint.as_ref()], bump = config.vault_bump)]
     pub vault: SystemAccount<'info>,
+}
+
+/* ── Appended by the fee-split pivot (§6.3) ───────────────────────────────── */
+
+/// `enroll_allocation`'s accounts. CPI-only by construction: `market` must be
+/// the launchpad's signing Market PDA for this mint.
+#[derive(Accounts)]
+pub struct EnrollAllocation<'info> {
+    /// The launchpad's Market PDA for this mint, signing through the
+    /// `claim_marketing` CPI: only the venue records a claimant here.
+    #[account(
+        seeds = [LAUNCHPAD_MARKET_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = LAUNCHPAD_PROGRAM_ID,
+    )]
+    pub market: Signer<'info>,
+    /// Pays the row's rent on its first creation — today the claimant itself,
+    /// whose signature carries through the CPI chain. Who pays is the
+    /// launchpad's call per trade, NOT a rule of this program: the payer is
+    /// not bound to `wallet` so a sponsored row stays possible without a
+    /// redeploy (CLAUDE.md: gas policy is a business decision, never a
+    /// contract constant).
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    /// CHECK: the wallet being enrolled — the claimant. Key only; it is the
+    /// row's seed and its `wallet` field. The market signature is what
+    /// authorises naming it.
+    pub wallet: UncheckedAccount<'info>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(
+        init_if_needed,
+        payer = payer,
+        space = 8 + PaperHandsRow::INIT_SPACE,
+        seeds = [PH_SEED, mint.key().as_ref(), wallet.key().as_ref()],
+        bump
+    )]
+    pub row: Box<Account<'info, PaperHandsRow>>,
+    pub system_program: Program<'info, System>,
+}
+
+/// `grant_excess`'s accounts. CPI-only by construction, as above.
+#[derive(Accounts)]
+pub struct GrantExcess<'info> {
+    /// The launchpad's Market PDA for this mint, signing through the
+    /// `pay_paper_hands_tax` CPI.
+    #[account(
+        seeds = [LAUNCHPAD_MARKET_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = LAUNCHPAD_PROGRAM_ID,
+    )]
+    pub market: Signer<'info>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// CHECK: the wallet whose window is being granted — key only; it seeds
+    /// `row` below and must match the row's `wallet` field.
+    pub wallet: UncheckedAccount<'info>,
+    /// CHECK: ["ph", mint, wallet] — address-bound by the seeds, but
+    /// UNCHECKED so a missing row reads as the named `BadRow` rather than
+    /// Anchor's generic not-initialised; ownership, discriminator, mint and
+    /// wallet are verified in the handler.
+    #[account(mut, seeds = [PH_SEED, mint.key().as_ref(), wallet.key().as_ref()], bump)]
+    pub row: UncheckedAccount<'info>,
 }

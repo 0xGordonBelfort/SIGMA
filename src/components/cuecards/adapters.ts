@@ -40,9 +40,9 @@ import type {
  *  token has no Sigma mint and no creator leg, so its card carries NO chain
  *  pill (TokenCueCardVM.chain: "absent renders no pill rather than guessing
  *  Solana") and NO contract glyphs: badgeChainFrom's Solana fallback and the
- *  resolver's Cashback default are both Sigma-launch answers, and on a Base
- *  pair the first drew the wrong chain while the second made a Sigma fee
- *  claim on a token Sigma never launched. A fixture with no chain is NOT
+ *  resolver's reading of a launch's flags are both Sigma-launch answers, and
+ *  on a Base pair the first drew the wrong chain while the second made a
+ *  Sigma fee claim on a token Sigma never launched. A fixture with no chain is NOT
  *  external — it stays a Solana row (the serializer stamps real rows; the
  *  fixture tables predate Robinhood). */
 // `isExternalPairChain` lives in badges.ts since 2026-10-11 — ONE list of the
@@ -58,8 +58,8 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
   // SAME terminalEntryFromLaunch fold the board uses, so a token's icons
   // agree everywhere. The fold reads REAL flags off the launch object (it
   // used to hash them from the mint); the card hands them to the badge
-  // resolver, which reads all-false as PLAIN — no contract glyph; Cashback
-  // only when the row's kind is Cashback (spec §6.1).
+  // resolver, which reads a row with no split, no Gold and no Big Red as
+  // PLAIN — no contract glyph (spec §6.1, T4).
   const feat = terminalEntryFromLaunch(l).features;
   const bondPctRaw = bondingCurvePct(l);
   return {
@@ -101,7 +101,9 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
           goldenHour: feat.goldenHour,
           bigRed: feat.bigRed,
           tokenizedAgent: feat.tokenizedAgent,
-          cashback: feat.cashback,
+          teamBps: feat.teamBps,
+          devBps: feat.devBps,
+          holdersBps: feat.holdersBps,
           pairUsdc: feat.pairUsdc,
           gold: feat.gold,
           marketing: feat.marketing,

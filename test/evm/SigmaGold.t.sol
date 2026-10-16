@@ -9,55 +9,31 @@ import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
-/// Gold on the EVM (spec §4): the creator leg reflects to holders, and inside the
-/// creator's UTC hour it is not charged at all.
+/// Gold on the EVM (spec §4, under the fee-split pivot): the HOLDERS SHARE of
+/// the creator leg reflects to holders, and inside the creator's UTC hour that
+/// share is not charged at all. A launch is Gold when its split has
+/// `holdersBps > 0`; this suite's Gold fixture is the 0 / 0 / 70 split — the
+/// whole leg reflects, the pre-pivot Gold launch expressed as a split — and the
+/// team-wallet cases are 10 / 0 / 60.
 ///
 /// ⚠️ EVERY FIGURE HERE IS DERIVED FROM THE SAME INTEGER ARITHMETIC THE CONTRACTS
 /// RUN, AND ASSERTED TO THE WEI. "Roughly 70 bps came back" would pass a contract
-/// that waived the wrong leg by a rounding term; `fee * 60 / 130 + fee * 10 / 130`
+/// that waived the wrong share by a rounding term; `leg × holdersBps / 70`
 /// either matches the balance delta exactly or the routing is wrong somewhere.
 ///
-/// ⚠️ THE HOUR WAIVES THE WHOLE CREATOR LEG — 70 bps, NOT 60. This suite pinned
-/// `fee - waived == SPEND * 70 / 10_000` ("the buyer's effective fee is 70 bps")
-/// and a referrer PAID inside the hour, while badges.ts, the create form and the
-/// dashboard all promised 0.60%: both gates green on opposite numbers. On
-/// Robinhood the creator leg is 0.7 with the 10 bps referral carved out of it
-/// (spec §0.1), and the hour drops "the whole creator leg including the referral
-/// slice — nobody is paid" (§1.6), so the trader pays 0.60% (§1.2, D3). `_hourLeg`
-/// below is that figure, and every in-hour assertion reads it.
+/// ⚠️ THE HOUR WAIVES THE HOLDERS SHARE ONLY (O4, 2026-10-11). This suite used
+/// to pin the whole 70 waived — "nobody is paid" — and a named partner NOT paid
+/// inside the hour. Under the split that would take the partner's LOCKED share
+/// away one hour a day, so the rule is "Gold waives what Gold receives": the
+/// team wallet and the dev are paid inside the hour exactly as outside, and the
+/// trader's discount is `holdersBps` of the leg. On the 0/0/70 fixture that is
+/// still the whole 70 — `_hourLeg` — so every in-hour figure on that fixture is
+/// unchanged; the team-wallet cases are where the rule shows, and they assert
+/// the partner PAID in the hour.
 ///
-/// ⚠️ OUTSIDE THE HOUR AND UNREFERRED, THE TOKEN HOLDS THE WHOLE 70 — the move
-/// the block above predicted, now made. This suite used to pin the pre-§1.6 fold:
-/// with `referrer == address(0)` the curve folded the undelegated 10 bps into the
-/// TREASURY remainder, so the token held the creator's 60 and treasury booked 50
-/// ("40 plus the folded 10"). §1.6 retires that: undelegated, the slice stays with
-/// the leg it was carved from — the token holds CREATOR_FEE_BPS + REFERRAL_FEE_BPS
-/// and treasury its own 40, identical with a partner or without one — and the
-/// curve's per-trade `referrer` argument is IGNORED in favour of
-/// `Market.referralWallet`, named once by the creator through `setLaunchReferral`.
-/// So the outside-hour unreferred cases read `_creatorLegGross`
-/// (test_OutsideHour_CreatorLegToToken_ToTheWei,
-/// test_OutsideHour_SellRoutesTheLegToToken, test_SetGoldHour_…, the plain-market
-/// control), and the three referral tests drive `setLaunchReferral` instead of a
-/// trade argument that cannot route anything. The in-hour figures did not move:
-/// `_hourLeg` was already the whole 70, which is exactly the creator leg §1.6
-/// defines, so `_goldWaived` needed no second edit.
-///
-/// ⚠️ AND THE POOL NO LONGER KEEPS A PER-TRADE REFERRAL EITHER. This block used
-/// to end "The pool keeps its per-trade referral (§1.6, D8), so every
-/// `test_Pool_*` figure stands" — that was the D8 residual, now closed. On a
-/// Sigma-launched market the AMM honours ONLY the team wallet recorded at
-/// creation, so the two pool referral tests drive `setLaunchReferral` like the
-/// curve's three, and the swap's third argument appears only as a word that
-/// must change nothing. The in-hour figures again did not move: the hour waives
-/// the whole creator leg however that leg is divided.
-///
-/// ⚠️ NO FEE FIGURE HERE IS HAND-TYPED, AND THE GROSS LEG IS TWO FLOORS. _routeFee
-/// cuts creatorCut and referralCut from the fee separately and only then folds
-/// them, so the leg is `fee*60/130 + fee*10/130`, which is one wei below
-/// `fee*70/130` at some amounts. `_creatorLegGross` is that sum, from the
-/// contract's own constants: a leg that moves again fails here instead of being
-/// re-pinned to a fresh literal.
+/// ⚠️ NO FEE FIGURE HERE IS HAND-TYPED. `_creatorLegGross` is `fee × 70 / 130`
+/// from the contract's own constant (ONE floor now — the leg is one constant,
+/// not 60 + 10), and a share is `leg × bps / 70` as `_routeFee` cuts it.
 ///
 /// ⚠️ USE vm.getBlockTimestamp(), NEVER block.timestamp, IN A TEST THAT WARPS.
 /// This repo builds with via_ir and the IR pipeline hoists `block.timestamp` out of
@@ -119,18 +95,33 @@ contract SigmaGoldTest is Test {
 
     /* ── fixtures ────────────────────────────────────────────────────────── */
 
-    /// A Gold market with the snipe tax warped out of the way. The warp is 10
-    /// seconds, far inside the hour T0 sits in, so `nowHour` stays "now".
+    /// A Gold market — the 0 / 0 / 70 split — with the snipe tax warped out of
+    /// the way. The warp is 10 seconds, far inside the hour T0 sits in, so
+    /// `nowHour` stays "now".
     function _gold(uint8 hour) internal returns (address token) {
         vm.prank(CREATOR);
-        token = curve.createGoldLaunch("Gold", "GLD", 0, hour);
+        token = curve.createLaunchSplit("Gold", "GLD", 0, hour, address(0), 0, 0, 70, 0, 0);
         vm.warp(vm.getBlockTimestamp() + 10);
     }
 
+    /// A Gold market WITH a team wallet: 10 / 0 / 60 — REFERRER takes 10 bps of
+    /// the leg and the holders 60.
+    function _goldWithTeam(uint8 hour) internal returns (address token) {
+        vm.prank(CREATOR);
+        token = curve.createLaunchSplit("Gold", "GLD", 0, hour, REFERRER, 10, 0, 60, 0, 0);
+        vm.warp(vm.getBlockTimestamp() + 10);
+    }
+
+    /// The all-dev plain market: 0 / 70 / 0, no hour.
     function _plain() internal returns (address token) {
         vm.prank(CREATOR);
-        token = curve.createLaunch("Plain", "PLN", 0, 0, 0);
+        token = curve.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
         vm.warp(vm.getBlockTimestamp() + 10);
+    }
+
+    /// `holdersBps` of a market's split — the Gold bit, as a number.
+    function _holdersBps(address token) internal view returns (uint16 h) {
+        ( , , , h, ) = curve.splits(token);
     }
 
     function _buy(address who, address token, uint256 amount, address referrer) internal {
@@ -162,58 +153,39 @@ contract SigmaGoldTest is Test {
         return (amount * curve.TRADE_FEE_BPS()) / curve.BPS_DENOMINATOR();
     }
 
-    function _creatorLeg(uint256 fee) internal view returns (uint256) {
+    /// The WHOLE creator leg — 70 bps of the fee, the 0.7 of spec §0.1. ONE
+    /// floor: the leg is a single constant now, not 60 + a 10 bps slice.
+    function _creatorLegGross(uint256 fee) internal view returns (uint256) {
         return (fee * curve.CREATOR_FEE_BPS()) / curve.TRADE_FEE_BPS();
     }
 
-    function _referralLeg(uint256 fee) internal view returns (uint256) {
-        return (fee * curve.REFERRAL_FEE_BPS()) / curve.TRADE_FEE_BPS();
+    /// `bps` of the leg — a team or holders share, as `_routeFee` cuts it.
+    function _share(uint256 fee, uint16 bps) internal view returns (uint256) {
+        return (_creatorLegGross(fee) * bps) / curve.CREATOR_FEE_BPS();
     }
 
-    /// The WHOLE creator leg: the creator's 60 and the 10 bps referral carved
-    /// from it — the 0.7 of spec §0.1. Two floors, as _routeFee cuts them
-    /// before folding, so it equals creatorCut + referralCut to the wei where
-    /// `fee * 70 / 130` would be one wei high at some amounts.
-    ///
-    /// This is what an UNREFERRED market pays its creator (or the token, or the
-    /// vault): with `referralWallet == address(0)` the slice folds back into
-    /// the leg it was carved from (§1.6). With a partner named the same total
-    /// is split — `_creatorLeg` to the creator, `_referralLeg` to the partner —
-    /// and Sigma's 40 is untouched either way.
-    function _creatorLegGross(uint256 fee) internal view returns (uint256) {
-        return _creatorLeg(fee) + _referralLeg(fee);
-    }
-
-    /// What the hour waives: the whole creator leg, partner's slice included
-    /// (§1.6, "nobody is paid"). The same figure as `_creatorLegGross` by
-    /// construction — which is the point: the hour gives the trader back
-    /// exactly the leg it refused to charge, referred or not.
+    /// What the hour waives on the 0 / 0 / 70 fixture: the holders share, which
+    /// there IS the whole leg. The same figure as `_creatorLegGross` by
+    /// construction (`leg × 70 / 70`); on a 10 / 0 / 60 market the waived
+    /// figure is `_share(fee, 60)` and the team's 10 is still paid.
     function _hourLeg(uint256 fee) internal view returns (uint256) {
-        return _creatorLegGross(fee);
+        return _share(fee, 70);
     }
 
-    /// The pool's twin of _creatorLegGross, from the POOL's own constants: the
-    /// creator's 60 and the 10 bps referral carved from it. Two floors, exactly
-    /// as SigmaPool._routeFee cuts them before folding, so this equals
-    /// `creatorCut + referralCut` to the wei where `fee * 70 / 130` would be one
-    /// wei high at some amounts.
-    ///
-    /// This is what an UNREFERRED pool swap credits the creator leg's recipient
-    /// — the creator, the Big Red vault, or on a Gold market the token. The
-    /// splitter folds the slice back into the leg it was carved from when
-    /// `referrer` is address(0) or the trader themselves; Sigma's 40 is
-    /// untouched either way.
+    /// The pool's twin of _creatorLegGross, from the POOL's own constants.
     function _poolCreatorLegGross(SigmaPool pool, uint256 fee) internal view returns (uint256) {
-        return (fee * pool.CREATOR_FEE_BPS()) / pool.SWAP_FEE_BPS()
-            + (fee * pool.REFERRAL_FEE_BPS()) / pool.SWAP_FEE_BPS();
+        return (fee * pool.CREATOR_FEE_BPS()) / pool.SWAP_FEE_BPS();
     }
 
-    /// The pool's twin of _hourLeg: the whole creator leg, slice included. The
-    /// same figure as _poolCreatorLegGross by construction, for the same reason
-    /// it is on the curve — the hour hands back exactly the leg it refused to
-    /// charge, referred or not.
+    /// `bps` of the pool's leg, as SigmaPool._routeFee cuts it.
+    function _poolShare(SigmaPool pool, uint256 fee, uint16 bps) internal view returns (uint256) {
+        return (_poolCreatorLegGross(pool, fee) * bps) / pool.CREATOR_FEE_BPS();
+    }
+
+    /// The pool's twin of _hourLeg: the holders share on the 0/0/70 fixture,
+    /// which is the whole leg.
     function _poolHourLeg(SigmaPool pool, uint256 fee) internal view returns (uint256) {
-        return _poolCreatorLegGross(pool, fee);
+        return _poolShare(pool, fee, 70);
     }
 
     function _lpLeg(uint256 fee) internal view returns (uint256) {
@@ -290,23 +262,30 @@ contract SigmaGoldTest is Test {
         );
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
-        fresh.createGoldLaunch("G", "G", 0, 1);
+        fresh.createLaunchSplit("G", "G", 0, 1, address(0), 0, 0, 70, 0, 0);
         assertEq(fresh.launchCount(), 0, "a refused Gold launch must not leave a plain market behind");
     }
 
+    /// A holders share needs an hour 0–23; the sentinel and anything above 23
+    /// are refused by the split's hour rule (the curve's own `BadHour` retired
+    /// with `createGoldLaunch`; the token still has its own for setGoldHour).
     function test_CreateGoldLaunch_RefusesBadHour() public {
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.BadHour.selector);
-        curve.createGoldLaunch("G", "G", 0, 24);
+        vm.expectRevert(SigmaBondingCurve.SplitHourInvalid.selector);
+        curve.createLaunchSplit("G", "G", 0, 24, address(0), 0, 0, 70, 0, 0);
+        vm.prank(CREATOR);
+        vm.expectRevert(SigmaBondingCurve.SplitHourInvalid.selector);
+        curve.createLaunchSplit("G", "G", 0, 255, address(0), 0, 0, 70, 0, 0);
     }
 
     /// The Gold market is the SAME market as a plain one — curve shape, supply
-    /// on the curve, open time — with the Gold bit set and no Big Red vault.
+    /// on the curve, open time — with a holders share in its split and (here)
+    /// no Big Red vault.
     function test_CreateGoldLaunch_SameMarketShapeAsPlain() public {
         vm.prank(CREATOR);
-        address plain = curve.createLaunch("P", "P", 0, 0, 0);
+        address plain = curve.createLaunchSplit("P", "P", 0, 255, address(0), 0, 70, 0, 0, 0);
         vm.prank(CREATOR);
-        address gold = curve.createGoldLaunch("G", "G", 0, farHour);
+        address gold = curve.createLaunchSplit("G", "G", 0, farHour, address(0), 0, 0, 70, 0, 0);
 
         (uint256 vq1, uint256 vt1, uint256 rq1, uint256 rt1, , , address br1) = _market(plain);
         (uint256 vq2, uint256 vt2, uint256 rq2, uint256 rt2, , , address br2) = _market(gold);
@@ -315,10 +294,10 @@ contract SigmaGoldTest is Test {
         assertEq(rq1, rq2, "real quote");
         assertEq(rt1, rt2, "real tokens on the curve");
         assertEq(br1, address(0));
-        assertEq(br2, address(0), "a Gold market never has a Big Red vault (D1)");
+        assertEq(br2, address(0), "no vault was asked for");
 
-        assertTrue(curve.isGold(gold));
-        assertFalse(curve.isGold(plain));
+        assertEq(uint256(_holdersBps(gold)), 70, "the Gold bit is the holders share");
+        assertEq(uint256(_holdersBps(plain)), 0);
         assertEq(IERC20(gold).balanceOf(address(curve)), curve.TOTAL_SUPPLY(), "whole supply on the curve");
 
         SigmaGoldToken t = SigmaGoldToken(payable(gold));
@@ -331,8 +310,10 @@ contract SigmaGoldTest is Test {
 
     function test_LaunchAndBuyGold_CreatesBuysAndIsUntaxed() public {
         vm.prank(CREATOR);
-        address atomic = curve.launchAndBuyGold{value: 0.1 ether}("A", "A", 0, 0, farHour);
-        assertTrue(curve.isGold(atomic));
+        address atomic = curve.launchAndBuySplit{value: 0.1 ether}(
+            "A", "A", 0, farHour, address(0), 0, 0, 70, 0, 0, 0
+        );
+        assertEq(uint256(_holdersBps(atomic)), 70);
         uint256 atomicTokens = IERC20(atomic).balanceOf(CREATOR);
         assertGt(atomicTokens, 0, "the creator holds nothing, so no buy happened inside the call");
 
@@ -448,70 +429,61 @@ contract SigmaGoldTest is Test {
         );
     }
 
-    /// A named PARTNER is NOT paid inside the hour: the referral slice is
-    /// carved from the creator leg, and the hour drops the whole leg including
-    /// that slice — nobody is paid (spec §1.6). The buyer gets the whole 70
-    /// back, and treasury takes exactly what it takes with no partner at all:
-    /// its own 40, to the wei.
+    /// A TEAM WALLET IS PAID INSIDE THE HOUR (O4). On a 10 / 0 / 60 market the
+    /// hour waives the HOLDERS' 60 of 70 back to the buyer; the team wallet is
+    /// paid its 10 exactly as outside the hour, and treasury takes exactly what
+    /// it takes on any market: its own 40, to the wei.
     ///
-    /// The partner is named through `setLaunchReferral`, not handed to buy():
-    /// the per-trade `referrer` argument is ignored (§1.6), so a test that only
-    /// passed REFERRER to the trade would be green on an unreferred market and
-    /// prove nothing about a partner.
-    function test_NamedReferrer_NotPaidInsideTheHour() public {
-        address token = _gold(nowHour);
-        vm.prank(CREATOR);
-        curve.setLaunchReferral(token, REFERRER);
+    /// ⚠️ THIS USED TO ASSERT THE PARTNER NOT PAID. Under the pre-pivot rule
+    /// the hour waived the whole leg "including the referral slice — nobody is
+    /// paid"; under a split that would take a locked share away one hour a
+    /// day, so the hour is Gold's promise about what GOLD receives.
+    function test_TeamWallet_PaidInsideTheHour_HoldersShareWaived() public {
+        address token = _goldWithTeam(nowHour);
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, address(0));
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(REFERRER), 0, "the partner is not paid in the hour");
-        assertEq(before - ALICE.balance, SPEND - _hourLeg(fee), "the buyer got the whole 70 back");
-        assertEq(curve.claimable(token), 0, "and neither were the holders");
-        assertEq(curve.claimable(CREATOR), 0, "nor the creator");
+        assertEq(curve.claimable(REFERRER), _share(fee, 10), "the team wallet IS paid in the hour");
+        assertEq(before - ALICE.balance, SPEND - _share(fee, 60), "the buyer got the holders' 60 back");
+        assertEq(curve.claimable(token), 0, "the holders get nothing in the hour");
+        assertEq(curve.claimable(CREATOR), 0, "no dev share on this split");
         (, , , , uint256 lpRes, uint256 protoRes,) = _market(token);
         assertEq(lpRes, _lpLeg(fee));
         assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury: its own 40");
     }
 
-    /// OUTSIDE the hour a named partner on a Gold market is paid its 10 bps,
-    /// and the token gets the creator's 60 — the slice is carved OUT OF the
-    /// leg, so the two together are the same 70 the unreferred market reflects
-    /// whole, and treasury's 40 is the same to the wei in both.
-    function test_NamedReferrer_PaidOutsideTheHour() public {
-        address token = _gold(farHour);
-        vm.prank(CREATOR);
-        curve.setLaunchReferral(token, REFERRER);
+    /// OUTSIDE the hour a team wallet on a Gold market is paid its 10 bps of
+    /// the leg, and the token gets the holders' 60 — the two together are the
+    /// same 70 the 0/0/70 market reflects whole, and treasury's 40 is the same
+    /// to the wei in both.
+    function test_TeamWallet_PaidOutsideTheHour() public {
+        address token = _goldWithTeam(farHour);
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, address(0));
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(REFERRER), _referralLeg(fee), "partner paid the 10 bps slice");
-        assertEq(curve.claimable(token), _creatorLeg(fee), "the holders get the creator's 60");
+        assertEq(curve.claimable(REFERRER), _share(fee, 10), "team wallet paid its 10 of 70");
+        assertEq(curve.claimable(token), _share(fee, 60), "the holders get their 60 of 70");
         assertEq(
             curve.claimable(token) + curve.claimable(REFERRER),
             _creatorLegGross(fee),
-            "the two together are the same 70 an unreferred market reflects whole"
+            "the two together are the same 70 a 0/0/70 market reflects whole"
         );
         assertEq(before - ALICE.balance, SPEND, "the buyer paid the full 1.30%");
         (, , , , , uint256 protoRes,) = _market(token);
-        assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury: its own 40, with a partner named");
+        assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury: its own 40, with a team wallet");
     }
 
-    /// A CREATOR CANNOT NAME THEMSELVES. The retired per-trade referral let a
-    /// trader pass their own address and the curve returned the slice to the
-    /// creator; §1.6 replaced it with a one-shot partner the creator names, and
-    /// `SelfReferral` refuses the degenerate case outright rather than paying it
-    /// back through a second code path. Inside the hour the whole 70 is waived
-    /// either way, so nobody keeps anything — not the trader as a rebate, not
-    /// the holders, not the creator.
+    /// A CREATOR CANNOT NAME THEMSELVES as the team wallet: `SelfReferral`
+    /// refuses the create outright. And a trader passing their own address to
+    /// buy() inside the hour gets exactly the holders share back like anyone
+    /// else — not a rebate, and nothing kept by anyone on a 0/0/70 market.
     function test_SelfReferralInsideHour_SameSeventyAsAnyone_NothingKept() public {
-        address token = _gold(nowHour);
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.SelfReferral.selector);
-        curve.setLaunchReferral(token, CREATOR);
-        // Still unset, so the slice stays folded into the leg the hour waives.
-        assertEq(curve.referralWallet(token), address(0), "the refusal left the partner unset");
+        curve.createLaunchSplit("G", "G", 0, nowHour, CREATOR, 10, 0, 60, 0, 0);
+        assertEq(curve.launchCount(), 0, "the refusal left no market behind");
 
+        address token = _gold(nowHour);
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, ALICE);
         uint256 fee = _fee(SPEND);
@@ -521,14 +493,14 @@ contract SigmaGoldTest is Test {
         assertEq(curve.claimable(CREATOR), 0);
     }
 
-    /// And outside the hour the unnamed slice reflects to the holders with the
-    /// leg it was carved from — never to the trader who passed their own
-    /// address to buy(), and never to the treasury (the fold §1.6 retired).
+    /// And outside the hour the whole leg reflects to the holders on a 0/0/70
+    /// market — never to the trader who passed their own address to buy(), and
+    /// never to the treasury.
     function test_SelfReferralOutsideHour_WholeLegToHolders() public {
         address token = _gold(farHour);
         _buy(ALICE, token, SPEND, ALICE);
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(token), _creatorLegGross(fee), "60 plus the unnamed 10");
+        assertEq(curve.claimable(token), _creatorLegGross(fee), "the whole 70");
         assertEq(curve.claimable(ALICE), 0);
         (, , , , , uint256 protoRes,) = _market(token);
         assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury took none of it");
@@ -545,7 +517,7 @@ contract SigmaGoldTest is Test {
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, address(0));
         assertEq(before - ALICE.balance, SPEND);
-        // Unreferred, so the creator takes the whole 70 — the control for the
+        // All-dev, so the creator takes the whole 70 — the control for the
         // Gold cases above, and the same figure FeeSplit.t.sol pins.
         assertEq(curve.claimable(CREATOR), _creatorLegGross(fee), "the creator is paid on a plain market");
     }
@@ -928,11 +900,17 @@ contract SigmaGoldTest is Test {
 
     /* ── 6. after graduation: the pool ────────────────────────────────────── */
 
+    /// ⚠️ THE DEV RECIPIENT IS THE CREATOR, NOT THE TOKEN. seed() used to
+    /// rewrite `creatorLegRecipient` to the Gold token so the one-recipient
+    /// splitter could credit "the leg" there. Under the split the holders'
+    /// recipient is `goldToken`'s own field and `creatorLegRecipient` is the
+    /// DEV share's — the creator here (0/0/70 has no dev share, so it is never
+    /// credited, but a 0/35/35 launch's would be).
     function test_Migrate_IntroducesBothSides() public {
         address token = _gold(farHour);
         SigmaPool pool = _graduate(token);
         assertEq(pool.goldToken(), token, "the pool knows it is a Gold pool");
-        assertEq(pool.creatorLegRecipient(), token, "and the creator leg's recipient is the token");
+        assertEq(pool.creatorLegRecipient(), CREATOR, "and the DEV recipient is the creator, as handed");
         assertEq(SigmaGoldToken(payable(token)).pool(), address(pool));
         assertTrue(pool.seeded());
     }
@@ -973,15 +951,10 @@ contract SigmaGoldTest is Test {
         seededPool.setGoldToken(seededToken);
     }
 
-    /// OUTSIDE the hour the pool credits the creator leg to the token, which
-    /// pulls it; the swap fee is the full 1.30%.
-    ///
-    /// The swap below passes address(0), so the leg the token receives is the
-    /// GROSS 0.70% — the creator's 60 plus the 10 bps slice folded back into it
-    /// by `_routeFee`, because there is no team wallet to pay it to. This used
-    /// to assert the net 60 and leak the other 10 into house; that was the
-    /// defect, not the pin. Derived from the pool's own constants so a constant
-    /// change fails here rather than being re-stated.
+    /// OUTSIDE the hour the pool credits the holders share — the whole leg on
+    /// this 0/0/70 fixture — to the token, which pulls it; the swap fee is the
+    /// full 1.30%. Derived from the pool's own constants so a constant change
+    /// fails here rather than being re-stated.
     function test_Pool_OutsideHour_RoutesLegToToken() public {
         address token = _gold(farHour);
         SigmaGoldToken t = SigmaGoldToken(payable(token));
@@ -1011,10 +984,10 @@ contract SigmaGoldTest is Test {
         assertGe(address(pool).balance, pool.reserveQuote() + pool.totalClaimable(), "pool solvent");
     }
 
-    /// INSIDE the hour the pool refunds the creator leg - the creator's 60 and
-    /// the referral 10 carved from it - to the buyer in the same call and pays
-    /// the seller the leg with the net, to the wei; house and LP are what they
-    /// always are; the token is credited nothing.
+    /// INSIDE the hour the pool refunds the holders share — the whole leg on
+    /// this 0/0/70 fixture — to the buyer in the same call and pays the seller
+    /// the share with the net, to the wei; house and LP are what they always
+    /// are; the token is credited nothing.
     function test_Pool_InsideHour_WaivesTheLeg_BothDirections() public {
         address token = _gold(nowHour);
         SigmaGoldToken t = SigmaGoldToken(payable(token));
@@ -1048,8 +1021,7 @@ contract SigmaGoldTest is Test {
             fee - waived - lpCut,
             "house is the only new claim"
         );
-        // The slice house pockets when nobody is named is the trader's in the
-        // hour: house takes exactly its own 40, as it does with a named referrer.
+        // House takes exactly its own 40 inside the hour, as on any swap.
         assertEq(pool.claimable(TREASURY) - houseBefore, fee - waived - lpCut, "house: its own 40, to the wei");
         assertGe(address(pool).balance, pool.reserveQuote() + pool.totalClaimable(), "pool solvent after the refund");
 
@@ -1086,19 +1058,11 @@ contract SigmaGoldTest is Test {
         assertEq(before - ALICE.balance, SPEND - _poolHourLeg(pool, fee));
     }
 
-    /// Inside the hour NOBODY is paid the slice, whatever the swapper passes:
-    /// a named address, their own, or nothing (the address(0) arm is the test
-    /// above). In all three the buyer gets the same 70 back.
-    ///
-    /// ⚠️ SINCE D8 THESE ARMS ARE DRIVEN BY THE MARKET, NOT BY THE ARGUMENT,
-    /// AND THIS MARKET IS UNDELEGATED — so all three resolve to address(0) and
-    /// the three swaps are now three spellings of one path. They are kept
-    /// because _takeBackGoldLeg must debit the party the pinned splitter
-    /// credited, and a swap that passes a NON-ZERO word is the shape that
-    /// underflows and reverts if the resolved referrer ever reaches one of
-    /// those two and the raw argument reaches the other. The delegated in-hour
-    /// arm — a team wallet that is NOT paid inside the hour either — is
-    /// test_Pool_InsideHour_DelegatedPartnerIsNotPaidEither below.
+    /// Inside the hour the word a swapper passes pays nobody: a named address,
+    /// their own, or nothing (the address(0) arm is the test above). In all
+    /// three the buyer gets the same 70 back on this 0/0/70 market, and the
+    /// word is paid nothing. The team-wallet arm — a wallet that IS paid inside
+    /// the hour — is test_Pool_InsideHour_TeamWalletIsPaid_HoldersWaived below.
     function test_Pool_InsideHour_ReferrerNotPaid_SelfReferralKeepsNothing() public {
         address token = _gold(nowHour);
         SigmaPool pool = _graduate(token);
@@ -1113,7 +1077,7 @@ contract SigmaGoldTest is Test {
         vm.prank(ALICE);
         pool.swapQuoteForToken{value: SPEND}(0, REFERRER);
         assertEq(before - ALICE.balance, SPEND - waived, "named: the buyer got the whole 70 back");
-        assertEq(pool.claimable(REFERRER), 0, "named: the referrer is not paid in the hour");
+        assertEq(pool.claimable(REFERRER), 0, "named: a word the swapper passed is paid nothing");
         assertEq(pool.claimable(token), 0, "named: nothing for the holders");
         assertEq(pool.claimable(TREASURY) - houseBefore, fee - waived - lpCut, "named: house takes its own 40");
 
@@ -1124,77 +1088,72 @@ contract SigmaGoldTest is Test {
         pool.swapQuoteForToken{value: SPEND}(0, BOB);
         assertEq(before - BOB.balance, SPEND - waived, "self: the same 70 as anyone else");
         assertEq(pool.claimable(BOB), 0, "self: no rebate");
-        assertEq(pool.claimable(token), 0, "self: the folded slice did not stay with the holders");
+        assertEq(pool.claimable(token), 0, "self: nothing for the holders in the hour");
         assertEq(pool.claimable(TREASURY) - houseBefore, fee - waived - lpCut, "self: house takes its own 40");
         assertGe(address(pool).balance, pool.reserveQuote() + pool.totalClaimable(), "pool solvent");
     }
 
-    /// A DELEGATED GOLD MARKET, INSIDE THE HOUR — the arm that reverts if the
-    /// resolved referrer and the raw argument are ever both in the path.
+    /// A GOLD MARKET WITH A TEAM WALLET, INSIDE THE HOUR, ON THE POOL (O4): the
+    /// hour waives the HOLDERS' 60 of 70 back to the buyer; the team wallet is
+    /// paid its 10 on the in-hour swap exactly as outside; the token is
+    /// credited nothing; house keeps its own 40.
     ///
-    /// The hour waives the WHOLE creator leg, the slice included, so the team
-    /// wallet is not paid either and the buyer gets all 70 back. That requires
-    /// `_takeBackGoldLeg` to debit the SAME party `_routeFee` credited: here
-    /// the splitter credits the team wallet its 10 bps, so the reversal must
-    /// debit the team wallet. Hand the raw argument to one and the resolved
-    /// address to the other and this swap UNDERFLOWS — `claimable[REFERRER]`
-    /// was never credited the slice, and a Solidity 0.8 subtraction reverts —
-    /// so every in-hour swap on every delegated Gold market fails. A previous
-    /// pass shipped exactly that shape with address(0) and `treasury`.
+    /// ⚠️ THIS USED TO ASSERT THE TEAM WALLET NOT PAID, and existed to catch a
+    /// debit of the "waived" slice from the wrong party. Under the split there
+    /// is ONE debit, from the ONE party credited the holders share (the token),
+    /// so that mismatch cannot be expressed; what this now pins is that the
+    /// partner's locked share is not taken away by a timer.
     ///
-    /// Driven with a THIRD address in the swap argument, so neither the
-    /// delegated wallet nor the trader is accidentally the value under test.
-    function test_Pool_InsideHour_DelegatedPartnerIsNotPaidEither() public {
-        address token = _gold(nowHour);
-        vm.prank(CREATOR);
-        curve.setLaunchReferral(token, REFERRER);
+    /// Driven with a THIRD address in the swap argument, so neither the team
+    /// wallet nor the trader is accidentally the value under test.
+    function test_Pool_InsideHour_TeamWalletIsPaid_HoldersWaived() public {
+        address token = _goldWithTeam(nowHour);
         SigmaPool pool = _graduate(token);
         assertTrue(SigmaGoldToken(payable(token)).isGoldHour());
-        assertEq(pool.launchTeamWallet(), REFERRER, "fixture: the pool sees the delegation");
+        assertEq(pool.launchTeamWallet(), REFERRER, "fixture: the pool sees the team wallet");
 
         uint256 fee = (SPEND * pool.SWAP_FEE_BPS()) / pool.BPS_DENOMINATOR();
-        uint256 waived = _poolHourLeg(pool, fee);
+        uint256 waived = _poolShare(pool, fee, 60);
         uint256 lpCut = (fee * pool.LP_FEE_BPS()) / pool.SWAP_FEE_BPS();
         uint256 houseBefore = pool.claimable(TREASURY);
+        uint256 teamBefore = pool.claimable(REFERRER);
         uint256 before = ALICE.balance;
 
         vm.prank(ALICE);
         pool.swapQuoteForToken{value: SPEND}(0, STRANGER);
 
-        assertEq(before - ALICE.balance, SPEND - waived, "the buyer got the whole 70 back");
-        assertEq(pool.claimable(REFERRER), 0, "the team wallet is not paid inside the hour");
-        assertEq(pool.claimable(STRANGER), 0, "nor is the address the swapper named");
+        assertEq(before - ALICE.balance, SPEND - waived, "the buyer got the holders' 60 of 70 back");
+        assertEq(pool.claimable(REFERRER) - teamBefore, _poolShare(pool, fee, 10), "the team wallet IS paid inside the hour");
+        assertEq(pool.claimable(STRANGER), 0, "the address the swapper named is paid nothing");
         assertEq(pool.claimable(token), 0, "and nothing stayed with the holders");
+        // House is the remainder of the FULL fee: the waived holders share
+        // and the paid team share both came out of the creator leg.
         assertEq(
-            pool.claimable(TREASURY) - houseBefore, fee - waived - lpCut, "house takes its own 40"
+            pool.claimable(TREASURY) - houseBefore,
+            fee - _poolCreatorLegGross(pool, fee) - lpCut,
+            "house takes its own 40"
         );
         assertGe(
             address(pool).balance, pool.reserveQuote() + pool.totalClaimable(), "pool solvent"
         );
     }
 
-    /// OUTSIDE the hour the pool's referral leg is untouched by Gold (D8): the
-    /// market's team wallet is paid its 10 bps and the token gets the 60, so
-    /// the slice comes out of the holders' reflection and not out of Sigma.
+    /// OUTSIDE the hour the pool pays the market's team wallet its 10 bps of
+    /// the leg and the token the holders' 60, so the team share comes out of
+    /// the holders' reflection and not out of Sigma.
     ///
-    /// ⚠️ THE PARTNER IS NAMED THROUGH setLaunchReferral, NOT HANDED TO THE
-    /// SWAP — the same correction the curve's three referral tests above
-    /// already carry, now true on the pool as well. This test used to pass
-    /// REFERRER as the swap's third argument, which is what made it green while
-    /// the pool honoured any caller's word: on an UNDELEGATED Gold market a
-    /// stranger could point the slice at themselves and take it out of the
-    /// holders' leg, every swap. The second swap below is that attempt, and it
-    /// changes nothing.
+    /// ⚠️ THE TEAM WALLET IS IN THE SPLIT, NOT HANDED TO THE SWAP. This test
+    /// used to pass REFERRER as the swap's third argument, which is what made
+    /// it green while the pool honoured any caller's word. The second swap
+    /// below is that attempt, and it changes nothing.
     function test_Pool_OutsideHour_ReferrerPaid() public {
-        address token = _gold(farHour);
-        vm.prank(CREATOR);
-        curve.setLaunchReferral(token, REFERRER);
+        address token = _goldWithTeam(farHour);
         SigmaPool pool = _graduate(token);
-        assertEq(pool.launchTeamWallet(), REFERRER, "the pool reads the market's partner");
+        assertEq(pool.launchTeamWallet(), REFERRER, "the pool reads the market's team wallet");
 
         uint256 fee = (SPEND * pool.SWAP_FEE_BPS()) / pool.BPS_DENOMINATOR();
-        uint256 slice = (fee * pool.REFERRAL_FEE_BPS()) / pool.SWAP_FEE_BPS();
-        uint256 net = (fee * pool.CREATOR_FEE_BPS()) / pool.SWAP_FEE_BPS();
+        uint256 slice = _poolShare(pool, fee, 10);
+        uint256 net = _poolShare(pool, fee, 60);
         uint256 tokenBefore = pool.claimable(token);
         vm.prank(ALICE);
         pool.swapQuoteForToken{value: SPEND}(0, REFERRER);
@@ -1238,12 +1197,15 @@ contract SigmaGoldTest is Test {
 
     /* ── 7. the constants did not move ────────────────────────────────────── */
 
+    /// 130 / 70 / 20 / 40 — THREE legs. The 70 is the gross creator leg the
+    /// split divides; the retired REFERRAL_FEE_BPS is not a constant on either
+    /// contract, and the compile fails if it comes back here by name.
     function test_FeeConstantsUntouched() public view {
         assertEq(uint256(curve.TRADE_FEE_BPS()), 130);
-        assertEq(uint256(curve.CREATOR_FEE_BPS()), 60);
+        assertEq(uint256(curve.CREATOR_FEE_BPS()), 70);
         assertEq(uint256(curve.LP_FEE_BPS()), 20);
-        assertEq(uint256(curve.REFERRAL_FEE_BPS()), 10);
         assertEq(uint256(curve.TREASURY_FEE_BPS()), 40);
+        assertEq(uint256(curve.NO_GOLD_HOUR()), 255);
     }
 
     /* ── 8. gas ───────────────────────────────────────────────────────────── */
@@ -1254,16 +1216,16 @@ contract SigmaGoldTest is Test {
     function test_Gas_CreateGoldVsPlain() public {
         vm.prank(CREATOR);
         uint256 g0 = gasleft();
-        curve.createLaunch("P", "P", 0, 0, 0);
+        curve.createLaunchSplit("P", "P", 0, 255, address(0), 0, 70, 0, 0, 0);
         uint256 plain = g0 - gasleft();
 
         vm.prank(CREATOR);
         g0 = gasleft();
-        curve.createGoldLaunch("G", "G", 0, farHour);
+        curve.createLaunchSplit("G", "G", 0, farHour, address(0), 0, 0, 70, 0, 0);
         uint256 gold = g0 - gasleft();
 
-        emit log_named_uint("createLaunch gas", plain);
-        emit log_named_uint("createGoldLaunch gas", gold);
+        emit log_named_uint("createLaunchSplit (plain, 0/70/0) gas", plain);
+        emit log_named_uint("createLaunchSplit (Gold, 0/0/70) gas", gold);
         assertGt(gold, 0);
         assertGt(plain, 0);
     }

@@ -31,31 +31,39 @@
 //   PUMP_MAX    → blue accent, "3 SOL fee · 1000 SOL graduation",
 //                 plus a required non-refundable ack near submit.
 //
-// Contracts (the cue cards — docs/TOKEN_CONTRACTS_SPEC.md §6.3):
+// Contracts (the cue cards — docs/fee-split-pivot-2026-10-11.md §6.7, which
+// replaced the one-of destination radio of docs/TOKEN_CONTRACTS_SPEC.md §6.3):
 //   • Tokenized Agent  — Automated buybacks and burns (expands into
 //                        the agent config: name / personality /
 //                        skills + .md upload / revenue share %)
-//   • Destination (D1, ONE of three) — where the creator leg of the 1.3%
-//                        total goes. The 1.3% never changes; only its
-//                        creator leg is routed:
-//       Cash back      — to the trader who paid it (the default; a binary
-//                        fork locked at creation — createCashbackLaunch)
-//       Gold           — reflected to enrolled holders, with one UTC
-//                        hour a day in which the leg isn't charged
-//                        (GoldHourPicker; was the separate Golden Hour
-//                        card, now merged here)
-//       Big Red        — into a buyback vault with a 20–80 buyback /
-//                        liquidity split, configured on chain right
-//                        after launch (configure_big_red / the curve)
-//   • Pairing          — 155 chain-verified quote assets (PairPicker). Was a
-//                        "Pair with USDC" toggle that reached no instruction.
-//                        The selected key is persisted so the stock badge
-//                        has data.
-//   • Marketing Allocation — An extra 1–20% of the curve supply minted
-//                        into a campaign vault for X engagement rewards
-//                        (Solana only; docs/MARKETING_ALLOCATION_SPEC.md).
-//                        One transfer hook per mint, so it is exclusive
-//                        with Gold on Solana (D2a) — each disables the other.
+//   • THE SPLIT        — the creator leg of the 1.3% total is DIVIDED at
+//                        creation across the team wallet, the dev (you) and
+//                        holders by three whole-bps sliders whose sum must
+//                        equal the chain's leg (`creatorLegBpsFor`: 50 on
+//                        Solana, 70 on Robinhood — never typed here). Locked
+//                        on chain, no setter. Zeros are allowed on any share
+//                        (O8). The 1.3% never changes; Sigma's leg and the
+//                        liquidity leg are never touched.
+//       Team wallet    — REQUIRED iff the team share > 0 (O7): a verified
+//                        Sigma account's wallet on the launch's chain, pasted
+//                        or picked by @handle (`ReferralPartnerField`).
+//       Golden Hour    — shown iff the holders share > 0 (O4): one UTC hour a
+//                        day in which the HOLDERS share only is waived
+//                        (`GoldHourPicker`); `hourUtc = NO_GOLD_HOUR` otherwise.
+//       Big Red        — a post-launch ARMING toggle, not a destination: it
+//                        redirects the DEV share into a buyback vault with a
+//                        20–80 buyback / liquidity split (O3 — refused when
+//                        the dev share is 0). Solana: configure_big_red right
+//                        after the launch; Robinhood: inside createLaunchSplit.
+//   • Pairing          — 155 chain-verified quote assets (PairPicker). The
+//                        selected key is persisted so the stock badge has
+//                        data. A pair asset forces holders to 0 (O6).
+//   • Marketing Allocation — the bolt-on (docs/marketing-pivot-2026-10-11.md
+//                        §4.1): an airdrop allocation of 1–20% of supply minted
+//                        into a vault, a wallet threshold of five per percent,
+//                        a window of 24 h–21 d, the paper-hands tax. Solana
+//                        only on this curve; exclusive with nothing but a
+//                        fixed presale (which charges no trade fee).
 //   • Degen Mode       — "Coming soon": card rendered disabled; the
 //                        backend webhook scaffold waits for our agent
 //
@@ -65,12 +73,12 @@
 // visible, state shared because it lives up here. The rail is desktop-only;
 // a decision the creator has to make may not be.
 //
-// The on-chain submit path is the same runFairLaunchPipeline call; with
-// Marketing Allocation on it builds create_launch_marketing instead of
-// create_launch, with Gold it builds create_launch_gold, and with Big Red it
-// follows the launch with a second configure_big_red transaction. Every
-// feature boolean rides along in the onSubmit callback payload so the page
-// can build per-feature logic next.
+// The on-chain submit path is ONE dispatch per chain: runFairLaunchPipeline
+// (create_launch_split, with the split, the team wallet, the hour and the
+// marketing bolt-on in the same transaction, then configure_big_red when Big
+// Red is armed) on Solana, and useEvmLaunch's split create on Robinhood. The
+// split rides along in the onSubmit callback payload so the page can build
+// per-feature logic next.
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -85,7 +93,6 @@ import {
   FileText,
   Flame,
   Globe2,
-  HandCoins,
   Handshake,
   Image as ImageIcon,
   Info,
@@ -93,6 +100,7 @@ import {
   Megaphone,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Target,
   Twitter,
@@ -113,16 +121,37 @@ import {
   runFairLaunchPipeline,
   type LaunchPipelineStep,
 } from "@/lib/solana/launchPipeline";
-import { bigRedTargetDepthUsd } from "@/lib/launchpad/bigRed";
+// The split's ONE input rule and its vocabulary (docs/fee-split-pivot-2026-10-11.md
+// §6.7): the same `validateLaunchSplit` the pipeline, the EVM hook and both
+// write routes run, so the refusal this form shows is the refusal the chain
+// would make. Isomorphic and dependency-free — no web3.js rides in with it.
 import {
-  creatorFeeLabelFor,
-  creatorNetFeeLabelFor,
+  NO_GOLD_HOUR,
+  isPairMarket,
+  isValidMarketingBps,
+  isValidMarketingWindow,
+  MARKETING_WINDOW_DEFAULT_SECONDS,
+  validateLaunchSplit,
+  type LaunchSplitInput,
+  type MarketingInput,
+} from "@/lib/solana/launchSplit";
+import { bigRedTargetDepthUsd } from "@/lib/launchpad/bigRed";
+// Every percentage on this screen is a LABEL derived from the tier table and
+// the split (verify-usd-surfaces §8a: a rendered rate is derived, never typed).
+// `creatorLegBpsFor` is the sliders' ceiling and the sum they must reach —
+// 50 on Solana, 70 on Robinhood — and is never written as a number here.
+import {
+  creatorLegBpsFor,
+  devFeeLabelFor,
+  feeLabel,
+  goldHourTradeFeeLabelFor,
+  holdersFeeLabelFor,
   platformFeeLabelFor,
-  referralFeeLabelFor,
+  splitSumIsValid,
+  teamFeeLabelFor,
   tradeFeeLabelFor,
 } from "@/lib/launchpad/fees";
-import { goldHourFeeLabelFor } from "@/lib/launchpad/badges";
-import { EvmLaunchError, useEvmLaunch } from "@/lib/evm/useEvmLaunch";
+import { useEvmLaunch } from "@/lib/evm/useEvmLaunch";
 import {
   GoldHourPicker,
   defaultGoldHourUtc,
@@ -136,7 +165,8 @@ import {
 import { LaunchPreview } from "./LaunchPreview";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { MarketingAllocationConfig } from "@/components/marketing/MarketingAllocationConfig";
-import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
+import { Avatar } from "@/components/ui/Avatar";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 
 export interface LaunchCreateSubmitPayload {
   mint: string;
@@ -154,22 +184,31 @@ export interface LaunchCreateSubmitPayload {
   /** Product toggles captured from the contracts cue cards. The page
    *  receives them so per-feature logic can be built next. `degen` is
    *  "Coming soon" (disabled in the UI) so it is always false here until we
-   *  re-enable it. `cashback` / `gold` / `bigRedButton` are the D1
-   *  destination radio — exactly one is true. */
+   *  re-enable it. The old one-of destination flags are gone with the
+   *  fee-split pivot: `split` below is how the creator leg is divided. */
   features: {
     degen: boolean;
     tokenizedAgent: boolean;
-    cashback: boolean;
-    gold: boolean;
     pairUsdc: boolean;
-    bigRedButton: boolean;
     whitelistBondingCurve: boolean;
   };
-  /** Gold's fee-free hour (UTC, 0–23) — present only when features.gold. */
-  goldHourUtc?: number;
-  /** Big Red trigger config — present only when bigRedButton is on.
-   *  `targetMcapUsd` is set only in TARGET_MCAP mode (null in MANUAL);
-   *  `buybackBps` is the buyback / liquidity split, 2000–8000. */
+  /** THE SPLIT (pivot §6.7): whole bps of the creator leg to the team wallet
+   *  / the dev / holders, summing to `creatorLegBpsFor(chain)`. Locked on
+   *  chain in the create, no setter. */
+  split: LaunchSplitInput;
+  /** The team wallet — the address `split.teamBps` is paid to, which passed
+   *  the badge rule live. Null when the team share is 0. */
+  teamWallet: string | null;
+  /** The Golden Hour (UTC 0–23) in which the HOLDERS share is waived, or
+   *  NO_GOLD_HOUR (255) when the holders share is 0 (O4). */
+  hourUtc: number;
+  /** The marketing bolt-on as sent — whole percents as bps (100..2000) and
+   *  the window in seconds (86 400..1 814 400) — or null when off. */
+  marketing: MarketingInput | null;
+  /** Big Red arming config — present only when Big Red was armed (needs
+   *  `split.devBps > 0`, O3). `targetMcapUsd` is set only in TARGET_MCAP mode
+   *  (null in MANUAL); `buybackBps` is the buyback / liquidity split,
+   *  2000–8000. */
   bigRed?: {
     mode: "TARGET_MCAP" | "MANUAL";
     targetMcapUsd: number | null;
@@ -177,10 +216,6 @@ export interface LaunchCreateSubmitPayload {
   };
   /** The Pairing step's selection — a `quoteAssets.ts` registry key. */
   quoteAssetKey: string;
-  /** The referral partner's wallet (spec §1.6), when the creator named one and
-   *  it passed the verification check. Undefined = none, and the creator keeps
-   *  their whole creator leg. */
-  referralWallet?: string;
   /** Whitelist-Only Bonding Curve config — present only when
    *  whitelistBondingCurve is on (Presale only). `handles` are the
    *  allowed @handles (no leading @); `customGraduationAt` is an
@@ -239,11 +274,9 @@ const TOKEN_RAW_PER_WHOLE = 1_000_000n;
 // Launch-timer choices, in hours (0 = none; 24 = hard cap).
 const LAUNCH_TIMER_CHOICES = [0, 1, 3, 6, 12, 24] as const;
 
-/** Where the creator leg of the 1.3% total goes — D1, one of three. */
-type FeeDestination = "cashback" | "gold" | "bigRed";
-
-// Referral-partner address SHAPES, per chain (spec §1.6). A format test and
-// nothing more: whether the wallet may be named is the server's badge rule
+// Team-wallet address SHAPES, per chain (spec §1.6; the referral system IS
+// the team wallet since the pivot, F5). A format test and nothing more:
+// whether the wallet may be named is the server's badge rule
 // (/api/launchpad/referral/check), and whether it exists is the chain's. What
 // this decides is only that the address can be paid on the chain the creator
 // picked — a Solana wallet on a Robinhood launch is not a refusal of the
@@ -269,6 +302,30 @@ function referralShapeMatchesChain(
 // on Robinhood it is immutable once set.
 /** The slider opens on an even split, in PERCENT (the control's unit). */
 const BIG_RED_BUYBACK_DEFAULT_PCT = "50";
+
+/** The marketing allocation the slider opens on: 5% of supply, as bps. Inside
+ *  the founder's 1–20% (MARKETING_BPS_MIN..MAX) — `isValidMarketingBps` is the
+ *  gate, this is only the thumb's first position. */
+const MARKETING_BPS_DEFAULT = 500;
+
+/** One row of GET /api/users/search — the `@` picker's picklist. The route
+ *  returns NO wallets on purpose (its header): the address is resolved per
+ *  pick by the session-gated referral check, never listed. */
+type HandlePick = {
+  id: string;
+  username: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  badges: UserBadge[];
+};
+
+/** The split a launch opens on: the whole creator leg to the dev, nothing to
+ *  the team wallet or holders — the shape a legacy market pays, and the one
+ *  that needs no wallet and no hour. Re-derived whenever the chain changes,
+ *  because the leg does (50 → 70). */
+function defaultSplitFor(chain: "solana" | "robinhood"): LaunchSplitInput {
+  return { teamBps: 0, devBps: creatorLegBpsFor(chain), holdersBps: 0 };
+}
 
 export function LaunchCreateInline({
   kind,
@@ -328,31 +385,17 @@ export function LaunchCreateInline({
     if (chainOption && !chainOption.available) setLaunchChain("solana");
   }, [chainOption]);
 
-  // ⚠️ CHAIN-AWARE, NOT MODULE CONSTANTS. The bare CREATOR_FEE_LABEL /
-  // PLATFORM_FEE_LABEL are the SOLANA numbers; rendering them on a screen that
-  // can pick Robinhood understates the creator by 20 bps on their own launch —
-  // the exact defect the bonding_evm tier was added to remove. Deriving them
-  // from `launchChain` is what makes the tier reach the user.
-  const creatorFeeLabel = creatorFeeLabelFor(launchChain);
+  // ⚠️ CHAIN-AWARE, NOT MODULE CONSTANTS. The bare PLATFORM_FEE_LABEL and its
+  // siblings are the SOLANA numbers; rendering them on a screen that can pick
+  // Robinhood misstates the creator's own launch — the exact defect the
+  // bonding_evm tier was added to remove. Deriving them from `launchChain` is
+  // what makes the tier reach the user.
   const platformFeeLabel = platformFeeLabelFor(launchChain);
   const tradeFeeLabel = tradeFeeLabelFor(launchChain);
-  // The referral partner's slice and what the creator keeps beside it — the
-  // two halves of ONE leg (0.10% + 0.40% on Solana, 0.10% + 0.60% on
-  // Robinhood), both read from the tier table so the pair always adds up to
-  // `creatorFeeLabel` above. The field's copy says "of your creator fee", and
-  // these are the numbers that make that literal rather than approximate.
-  const referralFeeLabel = referralFeeLabelFor(launchChain);
-  const creatorNetFeeLabel = creatorNetFeeLabelFor(launchChain);
-  // What a trader pays inside Gold's fee-free hour: the total minus the
-  // creator leg (docs/TOKEN_CONTRACTS_SPEC.md §1.2 — 0.80% Solana, 0.60%
-  // Robinhood; on Robinhood the leg is the creator's 60 AND the 10 bps
-  // referral carved from it, and the hour drops both — §1.6). ONE WRITER:
-  // badges.ts goldHourFeeLabelFor is the figure the badge popover and the
-  // dashboard print, derived from the tier table and pinned by
-  // scripts/verify-badges.ts. This form used to re-derive it privately;
-  // two derivations of one money claim can only drift apart, one pinned
-  // writer cannot — and a trading surface's percentage is a money claim.
-  const goldHourTraderFeeLabel = goldHourFeeLabelFor(launchChain);
+  /** The creator leg the three sliders divide — 50 bps on Solana, 70 on
+   *  Robinhood — read from the tier table, never typed. The sliders' `max`
+   *  and the sum they must reach. */
+  const leg = creatorLegBpsFor(launchChain);
 
   // Robinhood runs a different program. These options exist only in the Solana
   // launchpad, and the EVM path does not carry them — so they are DISABLED
@@ -363,12 +406,12 @@ export function LaunchCreateInline({
   const inputFocus = `focus:ring-2 ${A.ring} ${A.border}`;
 
   // A "curve token" has a live bonding curve generating trading fees, so
-  // the fee destination (Cash back / Gold / Big Red) makes sense. True for
-  // any Fair Launch (open curve) and for a Presale only once the creator
+  // dividing the creator leg (the split, the hour, Big Red) makes sense. True
+  // for any Fair Launch (open curve) and for a Presale only once the creator
   // turns on Whitelist — which converts the fixed presale into a gated
   // bonding-curve token. A plain fixed presale has no curve fees, so the
-  // destination radio stays hidden there (and configure_big_red refuses a
-  // PresaleFixed market on chain for the same reason).
+  // split section stays hidden there (and the program refuses a holders share
+  // or a marketing allocation on a PresaleFixed market: SPLIT_PRESALE_FIXED).
 
   // ── Core identity ─────────────────────────────────────────────
   const [name, setName] = useState("");
@@ -394,25 +437,37 @@ export function LaunchCreateInline({
   // us to connect our own agent before we re-enable it.
   const DEGEN_COMING_SOON = true;
   const degen = false;
-  // ── THE DESTINATION RADIO (D1) ────────────────────────────────────────────
-  // The creator leg has exactly ONE destination per launch, chosen here:
-  // Cash back (the default — the creator leg is paid back to the trader who
-  // paid it, locked at creation), Gold (reflected to holders, one fee-free
-  // hour a day) or Big
-  // Red (a buyback vault). These used to be three independent booleans, two
-  // of which ("cashback", "goldenHour") reached no instruction and one of
-  // which was refused at submit; a radio makes the exclusivity structural
-  // rather than something a submit handler has to police. The three flags the
-  // payload carries are DERIVED from it, so they cannot disagree.
-  const [destination, setDestination] = useState<FeeDestination>("cashback");
-  const cashback = destination === "cashback";
-  const gold = destination === "gold";
-  const bigRedButton = destination === "bigRed";
-  /** Gold's fee-free hour, UTC 0–23. Defaults to the next whole UTC hour so a
-   *  creator who never opens the picker gets a window that starts within the
-   *  hour. Sent on chain in create_launch_gold / createGoldLaunch and
-   *  persisted as `goldHourUtc`; changeable later from the dashboard. */
+  // ── THE SPLIT (pivot §6.7) ────────────────────────────────────────────────
+  // The creator leg is DIVIDED, not routed: three whole-bps shares — the team
+  // wallet, the dev (the creator), holders through Gold — that must sum to
+  // the chain's leg. The old one-of destination radio is gone with the kind
+  // it defaulted to; every launch divides its leg, and "all of it to me" is
+  // simply team 0 / dev leg / holders 0, the shape this opens on. Each share
+  // may be 0 (O8). The sum is gated LIVE (`valid`) and AGAIN at submit
+  // through `splitSumIsValid`, and the whole input rule (`validateLaunchSplit`)
+  // runs before any signature is asked for.
+  const [split, setSplit] = useState<LaunchSplitInput>(() => defaultSplitFor("solana"));
+  // The leg changes with the chain (50 → 70), so a split dragged on one chain
+  // cannot sum on the other: re-derive the default rather than carry an
+  // invalid sum across. Runs on mount too, which sets the same default.
+  useEffect(() => {
+    setSplit(defaultSplitFor(launchChain));
+  }, [launchChain]);
+  /** The Golden Hour, UTC 0–23, in which the HOLDERS share only is waived
+   *  (O4). Consulted only while `split.holdersBps > 0`; the create is sent
+   *  NO_GOLD_HOUR otherwise. Defaults to the next whole UTC hour so a creator
+   *  who never opens the picker gets a window that starts within the hour.
+   *  Persisted as `goldHourUtc`; changeable later from the dashboard. */
   const [goldHourUtc, setGoldHourUtc] = useState<number>(() => defaultGoldHourUtc());
+  /** Big Red, ARMED or not — a post-launch toggle, not a destination. Armed,
+   *  the DEV share is redirected into the buyback vault (O3); it needs
+   *  `split.devBps > 0`, which the effect below enforces on the state itself
+   *  so the wire can read this flag literally. The name is the wire's
+   *  (`bigRedButton` on both write routes). */
+  const [bigRedButton, setBigRedButton] = useState(false);
+  useEffect(() => {
+    if (split.devBps === 0) setBigRedButton(false);
+  }, [split.devBps]);
   // ── THE QUOTE ASSET, AS A KEY RATHER THAN A BOOLEAN ──────────────────────
   // This was `useState(false)` behind a toggle captioned "Launches your coin
   // paired against USDC instead of SOL, so its price is quoted in dollars". It
@@ -428,7 +483,22 @@ export function LaunchCreateInline({
   // DERIVED from the real selection rather than being a creator-toggled claim:
   // false because USDC is not selectable, not because a switch was left alone.
   const pairUsdc = quoteAssetKey === "solana:usdc";
-  // Big Red sub-config (only used when the destination is Big Red).
+  /** O6: a holders share cannot ride on a PAIR market yet (the holders vault
+   *  is denominated in the chain's native coin). The registry's `class` is
+   *  the authority (`isPairMarket`); the Robinhood curve prices every market
+   *  in its native coin by construction, so the Solana pick does not apply
+   *  there. While true the holders slider is disabled at 0 and the dev share
+   *  absorbs whatever holders had, so the sum still holds. */
+  const pairMarket = !isRobinhood && isPairMarket(quoteAssetKey);
+  useEffect(() => {
+    if (!pairMarket) return;
+    setSplit((s) =>
+      s.holdersBps === 0
+        ? s
+        : { teamBps: s.teamBps, devBps: s.devBps + s.holdersBps, holdersBps: 0 }
+    );
+  }, [pairMarket]);
+  // Big Red sub-config (only used while Big Red is armed).
   const [bigRedMode, setBigRedMode] = useState<"TARGET_MCAP" | "MANUAL">(
     "MANUAL"
   );
@@ -446,65 +516,73 @@ export function LaunchCreateInline({
    * 20–80 (spec §1.3): the share of each firing spent buying the coin back on
    * the chart; the rest thickens the pool right after. Opens on 50. */
   const [bigRedBuybackPct, setBigRedBuybackPct] = useState(BIG_RED_BUYBACK_DEFAULT_PCT);
-  /** Marketing allocation — the launchpad mints an EXTRA `marketingBps` of
-   *  the curve supply into the campaign vault at creation (spec §1); the
-   *  founder never funds anything. 500 = the 5% the slider opens on. Sent as
-   *  0 when the toggle is off, and ALWAYS 0 on Robinhood: the EVM twin is
-   *  deferred and the record route refuses a positive value there. */
+  /** Marketing allocation (docs/marketing-pivot-2026-10-11.md §4.1): enabled,
+   *  the launchpad mints the billion plus an airdrop allocation of 1–20% of
+   *  supply into a vault, with a wallet threshold of five per percent and a
+   *  window of the creator's choosing (24 h–21 d, default 7 d). The founder
+   *  never funds anything. Sent as `marketing: { bps, windowSeconds }`, or
+   *  null when off — and ALWAYS null on Robinhood: the bolt-on reaches the
+   *  EVM side through the 404 contract, not this curve (pivot §6.6). */
   const [marketingAllocation, setMarketingAllocation] = useState(false);
-  const [marketingBps, setMarketingBps] = useState(500);
-  /** Marketing Allocation as it will actually be SENT. Off on Robinhood (no
-   *  EVM twin) and off while Gold is the destination: a Gold mint carries the
-   *  sigma-gold transfer hook and a marketing mint the paper-hands one, and a
-   *  Token-2022 mint has exactly one (D2a). The card and the Gold card each
-   *  disable the other, so the only way both read on is a toggle left on from
-   *  a Solana draft, a switch to Robinhood (where Gold is not blocked), Gold
-   *  picked there, and a switch back — in which case Gold wins, the card shows
-   *  "Not with Gold", and 0 bps goes over the wire. Every reader below uses
-   *  THIS, never the raw toggle. */
-  // Marketing rides the hooked `create_launch_marketing`; Cashback is its own
-  // plain-mint instruction and Gold its own hooked one — no instruction carries
-  // two, so Marketing combines with Big Red only (spec §1, 2026-10-11).
-  const marketingOn = marketingAllocation && !isRobinhood && !gold && !cashback;
+  const [marketingBps, setMarketingBps] = useState(MARKETING_BPS_DEFAULT);
+  const [marketingWindowSeconds, setMarketingWindowSeconds] = useState(
+    MARKETING_WINDOW_DEFAULT_SECONDS
+  );
+  // `marketingOn` — the allocation as it will actually be SENT — is derived
+  // below `isCurveToken`, which it depends on.
 
-  // ── THE REFERRAL PARTNER (spec §1.6) ─────────────────────────────────────
-  // ONE wallet, named at creation, paid 0.10% of every curve trade OUT OF THE
-  // CREATOR'S OWN LEG for the life of the curve. Not an extra fee: the total
-  // is unchanged and the creator receives the rest of their leg. Immutable on
-  // chain once set (`set_launch_referral` is one-shot, no setter, no close),
-  // which is why the check below has to pass before submit rather than being
-  // a hint — a typo here cannot be corrected afterwards.
+  // ── THE TEAM WALLET (spec §1.6; the referral system became it, pivot F5) ─
+  // ONE wallet, named at creation, paid `split.teamBps` of every trade OUT OF
+  // THE CREATOR'S OWN LEG for the life of the market. Not an extra fee: the
+  // total is unchanged and the creator receives the rest of their leg.
+  // REQUIRED iff the team share > 0 (O7) and locked in the create (no second
+  // transaction, no setter), which is why the check below has to pass before
+  // submit rather than being a hint — a typo here cannot be corrected
+  // afterwards. ONE string: a pasted address, or the address the `@` picker
+  // resolved — every consumer downstream reads an address and nothing else.
   const [referralInput, setReferralInput] = useState("");
-  /** The server's verdict on the wallet CURRENTLY in the input.
+  /** The server's verdict on the string CURRENTLY in the input.
    *
    *  `wallet` is stamped into the state so a verdict can never be read against
    *  a different string than it was computed for: the fetch is async and the
    *  creator keeps typing, so a bare status flag would show a green check from
    *  the previous address while a new one is in the box. Every consumer
-   *  compares `wallet` to the trimmed input. */
+   *  compares `wallet` to the trimmed input. In `@` mode the stamped string is
+   *  the "@handle" the pick was made from, and `code` carries the handle
+   *  route's refusal (NO_PROFILE / NO_VERIFICATION_BADGE / SELF_REFERRAL /
+   *  NO_WALLET_ON_CHAIN) beside the server's sentence. */
   const [referralCheck, setReferralCheck] = useState<{
     wallet: string;
     status: "checking" | "ok" | "refused" | "error";
     username?: string;
     badges?: { kind: string; label: string }[];
     message?: string;
+    code?: string;
   } | null>(null);
   const referralWallet = referralInput.trim();
+  /** The `@` mode: the typed value names a Sigma account rather than an
+   *  address. The picker below resolves it to the wallet the account holds on
+   *  THIS chain and writes that address into the same string, so the mode is
+   *  transient — nothing downstream ever sees a handle. */
+  const handleMode = referralWallet.startsWith("@");
+  const handleQuery = handleMode ? referralWallet.slice(1).trim() : "";
   /** ⚠️ THE WALLET HAS TO BE ON THE LAUNCH'S CHAIN, and that is OURS to check
    *  rather than the server's. The check endpoint accepts both address shapes
    *  on purpose — §1.6 is a both-chains rule and a verified partner may have
    *  linked either wallet — so a Solana address pasted into a Robinhood launch
-   *  passes the badge rule and then cannot be paid: `setLaunchReferral` takes
-   *  an `address`, and the Solana twin takes a Pubkey. Only this screen knows
+   *  passes the badge rule and then cannot be paid: the curve takes an
+   *  `address`, and the Solana twin takes a Pubkey. Only this screen knows
    *  which chain the creator picked, so it says so here, in the field, rather
-   *  than letting the mismatch surface as a wallet error after submit. */
+   *  than letting the mismatch surface as a wallet error after submit. (The
+   *  `@` mode asks the server for the wallet ON this chain, so it never has
+   *  this problem.) */
   const referralChainProblem =
-    referralWallet && !referralShapeMatchesChain(referralWallet, launchChain)
+    referralWallet && !handleMode && !referralShapeMatchesChain(referralWallet, launchChain)
       ? launchChain === "robinhood"
-        ? "A Robinhood launch pays its team wallet on Robinhood — paste an 0x… address."
-        : "A Solana launch pays its team wallet on Solana — paste a base58 wallet address."
+        ? "A Robinhood launch pays its team wallet on Robinhood — paste an 0x… address, or type @ to pick a Sigma account."
+        : "A Solana launch pays its team wallet on Solana — paste a base58 wallet address, or type @ to pick a Sigma account."
       : null;
-  /** The verdict for THIS wallet: the chain problem above when there is one
+  /** The verdict for THIS string: the chain problem above when there is one
    *  (no request is made for an address that cannot be paid), else the
    *  server's answer, and null while one is being fetched or while the stored
    *  answer belongs to a different string (see the note above). */
@@ -513,6 +591,7 @@ export function LaunchCreateInline({
     username?: string;
     badges?: { kind: string; label: string }[];
     message?: string;
+    code?: string;
   } | null = referralChainProblem
     ? { status: "refused", message: referralChainProblem }
     : referralCheck && referralCheck.wallet === referralWallet
@@ -525,10 +604,11 @@ export function LaunchCreateInline({
   // server will do, not a client-side approximation of it.
   useEffect(() => {
     const wallet = referralWallet;
-    // Nothing typed, or an address this chain cannot pay — the field already
-    // says why, and a request would only produce a verdict the chain check
-    // overrides.
-    if (!wallet || referralChainProblem) {
+    // Nothing typed, a handle being picked, or an address this chain cannot
+    // pay — the field already says why, and a request would only produce a
+    // verdict the chain check overrides. (A pick's refusal is stamped AFTER
+    // this ran for the "@…" string, and survives until the string changes.)
+    if (!wallet || handleMode || referralChainProblem) {
       setReferralCheck(null);
       return;
     }
@@ -577,6 +657,7 @@ export function LaunchCreateInline({
               wallet,
               status: "refused",
               message: body.message ?? "That wallet can't be a team wallet.",
+              code: body.code,
             });
           }
         })
@@ -594,7 +675,105 @@ export function LaunchCreateInline({
       alive = false;
       clearTimeout(timer);
     };
-  }, [referralWallet, referralChainProblem]);
+  }, [referralWallet, handleMode, referralChainProblem]);
+
+  // ── The `@` picker (pivot F6): typeahead on /api/users/search ────────────
+  // The DM recipient picker's pattern (NewMessageModal): 200 ms after the
+  // last keystroke, one request, the newest answer wins. State lives HERE,
+  // not in the field, because the contracts tree is mounted twice — a search
+  // owned by the leaf would run twice and could show two different lists.
+  const [handleResults, setHandleResults] = useState<HandlePick[]>([]);
+  const [handleSearching, setHandleSearching] = useState(false);
+  /** The username whose wallet is being resolved right now (one pick at a
+   *  time; the row shows a spinner). */
+  const [pickingHandle, setPickingHandle] = useState<string | null>(null);
+  useEffect(() => {
+    if (!handleQuery) {
+      setHandleResults([]);
+      setHandleSearching(false);
+      return;
+    }
+    let alive = true;
+    setHandleSearching(true);
+    const timer = setTimeout(() => {
+      fetch(`/api/users/search?q=${encodeURIComponent(handleQuery)}&limit=8`, {
+        cache: "no-store",
+        credentials: "same-origin",
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { users?: HandlePick[] } | null) => {
+          if (alive) setHandleResults(d?.users ?? []);
+        })
+        .catch(() => {
+          if (alive) setHandleResults([]);
+        })
+        .finally(() => {
+          if (alive) setHandleSearching(false);
+        });
+    }, 200);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [handleQuery]);
+
+  /** A row was clicked: resolve the account to its wallet ON THE LAUNCH'S
+   *  CHAIN through the session-gated handle mode of the referral check (the
+   *  same badge rule as a pasted wallet, plus NO_WALLET_ON_CHAIN), and write
+   *  the address into the ONE input string. The wallet-mode check above then
+   *  re-runs on that address exactly as if it had been pasted — one verdict
+   *  path, so the green check always means what the write routes will
+   *  re-verify. A refusal is stamped against the "@…" string the pick was
+   *  made from, so it shows until the creator types again. */
+  async function pickHandle(username: string) {
+    const typed = referralInput.trim();
+    setPickingHandle(username);
+    try {
+      const r = await fetch(
+        `/api/launchpad/referral/check?handle=${encodeURIComponent(username)}&chain=${launchChain}`,
+        { cache: "no-store", credentials: "same-origin" }
+      );
+      const body = (await r.json().catch(() => null)) as {
+        ok?: boolean;
+        username?: string;
+        wallet?: string;
+        badges?: { kind: string; label: string }[];
+        code?: string;
+        message?: string;
+      } | null;
+      if (!r.ok || !body) {
+        setReferralCheck({
+          wallet: typed,
+          status: "error",
+          message:
+            body?.message ??
+            (r.status === 401
+              ? "Sign in to pick a team wallet by @handle."
+              : "Couldn't resolve that account. Try again in a moment."),
+        });
+        return;
+      }
+      if (body.ok && body.wallet) {
+        setHandleResults([]);
+        setReferralInput(body.wallet);
+      } else {
+        setReferralCheck({
+          wallet: typed,
+          status: "refused",
+          message: body.message ?? `@${username} can't be a team wallet.`,
+          code: body.code,
+        });
+      }
+    } catch {
+      setReferralCheck({
+        wallet: typed,
+        status: "error",
+        message: "Couldn't resolve that account. Try again in a moment.",
+      });
+    } finally {
+      setPickingHandle(null);
+    }
+  }
 
   // ── Whitelist-Only Bonding Curve (Presale only) ──────────────
   const [whitelistCurve, setWhitelistCurve] = useState(false);
@@ -607,6 +786,15 @@ export function LaunchCreateInline({
   // See the note by `isPresale` above. Fair launch is always a curve; a
   // presale only becomes one when Whitelist is enabled.
   const isCurveToken = !isPresale || whitelistCurve;
+  /** Marketing Allocation as it will actually be SENT. Off on Robinhood (the
+   *  bolt-on reaches the EVM side through the 404 contract, not this curve)
+   *  and off on a fixed presale, which charges no trade fee and so has nothing
+   *  to reflect (SPLIT_PRESALE_FIXED). Since the composite hook (pivot O1) it
+   *  is exclusive with NOTHING else: a holders share and an allocation ride
+   *  the same mint. Every reader below uses THIS, never the raw toggle, so a
+   *  toggle left on from a Solana draft cannot reach the Robinhood record
+   *  route as a request. */
+  const marketingOn = marketingAllocation && !isRobinhood && isCurveToken;
 
   // ── Tokenized agent (expandable) ─────────────────────────────
   const [agentEnabled, setAgentEnabled] = useState(false);
@@ -649,25 +837,21 @@ export function LaunchCreateInline({
      *  null/undefined = unknown (no 200 body was read); the pane then says
      *  nothing rather than guess either way. */
     marketing?: { registered: boolean; reason?: string } | null;
-    /** Did the form SEND marketingAllocationBps > 0? The pane's "not
-     *  registered" warning is gated on this, not on the toggle state: a
-     *  toggle left on from a Solana draft survives a switch to Robinhood,
-     *  where the card renders off and submitRobinhood sends 0 — the route's
-     *  SOLANA_ONLY answer there is not a verdict on anything asked for. */
+    /** Did the form SEND a marketing allocation? The pane's "not registered"
+     *  warning is gated on this, not on the toggle state: a toggle left on
+     *  from a Solana draft survives a switch to Robinhood, where the card
+     *  renders off and submitRobinhood sends 0 — the route's SOLANA_ONLY
+     *  answer there is not a verdict on anything asked for. */
     marketingRequested: boolean;
     /** Solana Big Red: the configure_big_red SECOND transaction's outcome.
      *  The launch above it landed either way; a failure here means the vault
      *  is not yet armed and the dashboard's Configure is the fix — the pane
      *  must say that rather than report a failed launch. Absent when Big Red
-     *  was not the destination or the launch was on Robinhood (where the
-     *  curve configures it inside the create). */
+     *  was not armed or the launch was on Robinhood (where the curve deploys
+     *  the vault inside the create). The team wallet needs no such report: it
+     *  rides in the create itself on both chains, so it cannot land apart
+     *  from the launch. */
     bigRed?: { signature: string } | { error: string; code: string } | null;
-    /** The referral partner's own transaction (§1.6) — `set_launch_referral`
-     *  on Solana, `setLaunchReferral` on Robinhood. The launch landed either
-     *  way; a failure means the market trades with NO partner and the creator
-     *  keeps their whole leg, which the pane says rather than reporting a
-     *  failed launch. Absent when no partner was named. */
-    referral?: { signature: string } | { error: string; code: string } | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -701,18 +885,22 @@ export function LaunchCreateInline({
     []
   );
 
-  // The fee destination only applies to a curve token. When a presale isn't
-  // (yet) a curve — i.e. Whitelist is off — fall back to the plain default
-  // so a hidden card can't smuggle Gold or Big Red into the submit payload.
+  // The split only applies to a curve token. When a presale isn't (yet) a
+  // curve — i.e. Whitelist is off — fall back to the default division (the
+  // whole leg to the dev: no wallet, no hour, nothing to reflect) and disarm
+  // Big Red, so a hidden section can't smuggle a holders share or a vault
+  // into the submit payload of a market that charges no trade fee.
   useEffect(() => {
-    if (!isCurveToken) setDestination("cashback");
-  }, [isCurveToken]);
+    if (!isCurveToken) {
+      setSplit(defaultSplitFor(launchChain));
+      setBigRedButton(false);
+    }
+  }, [isCurveToken, launchChain]);
 
-  // The referral partner is paid out of CURVE trade fees, so a launch with no
-  // curve has nothing to delegate. Cleared rather than merely hidden: a hidden
-  // field that still rides in the submit payload would send a
-  // set_launch_referral for a market whose trades never pay it, and the row
-  // would advertise a partner who earns nothing.
+  // The team wallet is paid out of CURVE trade fees, so a launch with no curve
+  // has nothing to delegate. Cleared rather than merely hidden: a hidden field
+  // that still rides in the submit payload would name a partner whose trades
+  // never pay it, and the row would advertise a partner who earns nothing.
   useEffect(() => {
     if (!isCurveToken) setReferralInput("");
   }, [isCurveToken]);
@@ -822,14 +1010,37 @@ export function LaunchCreateInline({
     whitelistHandles.length > 0 ||
     isValidHandle(normalizeHandle(whitelistInput));
 
-  // ── THE REFERRAL PARTNER MUST HAVE PASSED, OR BE EMPTY (spec §1.6) ──
-  // Empty is the default and needs nothing. A wallet in the box must carry a
-  // verdict of `ok` FOR THAT EXACT STRING — "checking", a refusal, an
-  // unreachable check and a half-typed address are all "not yet", because the
-  // partner cannot be changed after launch and the write routes refuse the
-  // same wallet anyway (which, after the chain-first create, would mean a live
-  // market whose metadata write was rejected).
-  const referralValid = !referralWallet || referralVerdict?.status === "ok";
+  // ── THE SPLIT MUST SUM TO THE LEG, LIVE (pivot §6.7) ──
+  // The one sum rule, from fees.ts — the same `splitSumIsValid` the submit
+  // handler runs again, so a stale button state cannot let an invalid split
+  // through to a signature. The sum line in the sliders prints the same
+  // verdict beside the numbers.
+  const splitValid = splitSumIsValid(split, launchChain);
+  /** O7: a team share needs a wallet. The field is required exactly when the
+   *  team slider is above 0; below it the wallet is neither sent nor gated. */
+  const teamWalletRequired = split.teamBps > 0;
+  // ── THE TEAM WALLET MUST HAVE PASSED WHEN IT IS REQUIRED (spec §1.6) ──
+  // A wallet in the box must carry a verdict of `ok` FOR THAT EXACT STRING —
+  // "checking", a refusal, an unreachable check, a half-typed address and an
+  // unpicked "@handle" are all "not yet", because the partner cannot be
+  // changed after launch and the write routes refuse the same wallet anyway
+  // (which, after the chain-first create, would mean a live market whose
+  // metadata write was rejected).
+  const referralValid =
+    !teamWalletRequired ||
+    (!!referralWallet && !handleMode && referralVerdict?.status === "ok");
+  /** O4: a holders share needs an hour in 0–23; without one there is no hour
+   *  to pick (NO_GOLD_HOUR is sent). */
+  const hourValid = split.holdersBps === 0 || isGoldHourUtc(goldHourUtc);
+  /** O6: no holders share on a pair market. The effect above keeps this true;
+   *  gated here too so the state, not the control, is what is trusted. */
+  const holdersOnPairValid = !(pairMarket && split.holdersBps > 0);
+  /** O3: Big Red redirects the dev share — nothing to redirect at 0. */
+  const bigRedValid = !bigRedButton || split.devBps > 0;
+  /** The founder's bounds (P2, P4): 1–20% in whole percents, 24 h–21 d. */
+  const marketingValid =
+    !marketingOn ||
+    (isValidMarketingBps(marketingBps) && isValidMarketingWindow(marketingWindowSeconds));
 
   const valid =
     nameValid &&
@@ -838,7 +1049,12 @@ export function LaunchCreateInline({
     descriptionValid &&
     agentValid &&
     whitelistValid &&
+    splitValid &&
     referralValid &&
+    hourValid &&
+    holdersOnPairValid &&
+    bigRedValid &&
+    marketingValid &&
     communityMinHoldValid &&
     // ⚠️ GATED BEFORE THE CHAIN, NOT AFTER IT. Both images are required by
     // POST /api/launchpad/metadata — but that POST runs AFTER the mint has
@@ -908,11 +1124,9 @@ export function LaunchCreateInline({
       const uploadedBannerUrl = await uploadOne(bannerFile, "banner");
 
       setEvmStep(
-        gold
-          ? "Deploying your Gold market on Robinhood…"
-          : cashback
-            ? "Deploying your Cash back market on Robinhood…"
-            : "Deploying your market on Robinhood…"
+        split.holdersBps > 0
+          ? "Deploying your market and its Gold token on Robinhood…"
+          : "Deploying your market on Robinhood…"
       );
       // The timer, to the CONTRACT. It was previously sent only to the record
       // route, which stamped a launchOpensAt the chain knew nothing about — the
@@ -920,64 +1134,34 @@ export function LaunchCreateInline({
       // fact. The contract now stamps tradingStartsAt and refuses every swap
       // before it; this is the value it stamps from.
       const delaySeconds = launchTimerHours * 3600;
-      // The destination picks the CREATE. Gold is its own entry point
-      // (createGoldLaunch deploys a SigmaGoldToken through the gold factory
-      // and pins the hour); Cash back is its own too (createCashbackLaunch
-      // marks the market isCashback, so the creator's leg is credited to the
-      // trader who paid it from the first trade and keeps flowing after
-      // graduation — migrate tells the pool); Big Red rides along in
-      // createLaunch in the SAME transaction: the curve deploys the vault and
-      // pins Market.bigRed. ⚠️ A Cash back pick MUST NOT fall through to
-      // createLaunch — that is a plain market that pays its creator, and the
-      // card would have promised traders a rebate the contract never pays. One
-      // wallet, one transaction every way. All refuse before signing while
-      // NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is unset.
-      const res = gold
-        ? await evmLaunch.createGoldLaunch(
-            name.trim(),
-            ticker.toUpperCase(),
-            delaySeconds,
-            goldHourUtc
-          )
-        : cashback
-          ? await evmLaunch.createCashbackLaunch(name.trim(), ticker.toUpperCase(), delaySeconds)
-          : await evmLaunch.createLaunch(
-            name.trim(),
-            ticker.toUpperCase(),
-            {
-              buybackBps: bigRedButton ? bigRedBuybackBps : 0,
-              // Manual only on this chain — see the refusal above.
-              autoTriggerMcapWei: 0n,
-            },
-            delaySeconds
-          );
-      // ── The referral partner, as its own transaction (§1.6) ──
-      // AFTER the create (the curve's creator check needs a market) and
-      // BEFORE the record write, so the row and the chain are written in the
-      // same order as on Solana. NOT thrown: the market is live and taking
-      // trades either way, and a failure here means it trades with no partner
-      // while the creator keeps their whole leg — nothing is lost or
-      // misrouted. Reported in the success pane instead, exactly as Solana's
-      // configure_big_red failure is.
-      let referralOutcome:
-        | { signature: string }
-        | { error: string; code: string }
-        | null = null;
-      if (referralWallet) {
-        setEvmStep("Sign the team wallet…");
-        try {
-          const set = await evmLaunch.setLaunchReferral(
-            res.token,
-            referralWallet as `0x${string}`
-          );
-          referralOutcome = { signature: set.txHash };
-        } catch (err) {
-          referralOutcome = {
-            error: err instanceof Error ? err.message : "Setting the team wallet failed.",
-            code: err instanceof EvmLaunchError ? err.code : "UNKNOWN",
-          };
-        }
-      }
+      // ONE create since the pivot (§6.6): the split, the team wallet, the
+      // hour and Big Red in the SAME transaction. The curve deploys the Gold
+      // token when holders have a share (the plain token otherwise), writes
+      // `splits[token]` once (no setter), deploys the Big Red vault when the
+      // buyback share is non-zero and pins Market.bigRed. The team wallet
+      // needs no second transaction any more — nothing can land apart from
+      // the launch. The hook runs `validateLaunchSplit` against the creator's
+      // own wallet before encoding, so no revert is reached with their gas;
+      // it refuses before signing while NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is
+      // unset. ⚠️ The arming expression is the one verify-bigred C1 pins —
+      // Big Red's OWN field, never another feature's.
+      const teamWallet = split.teamBps > 0 ? referralWallet : null;
+      const hourUtc = split.holdersBps > 0 ? goldHourUtc : NO_GOLD_HOUR;
+      const res = await evmLaunch.createSplitLaunch({
+        name: name.trim(),
+        symbol: ticker.toUpperCase(),
+        delaySeconds,
+        hourUtc,
+        teamWallet: teamWallet as `0x${string}` | null,
+        teamBps: split.teamBps,
+        devBps: split.devBps,
+        holdersBps: split.holdersBps,
+        bigRed: {
+          buybackBps: bigRedButton ? bigRedBuybackBps : 0,
+          // Manual only on this chain — see the refusal in handleSubmit.
+          autoTriggerMcapWei: 0n,
+        },
+      });
 
       setEvmStep("Recording your launch…");
       const saved = await fetch("/api/launchpad/evm/record", {
@@ -1003,20 +1187,23 @@ export function LaunchCreateInline({
           imageUrl: uploadedImageUrl,
           bannerUrl: uploadedBannerUrl,
           launchTimerHours,
-          // Always 0 here: Marketing Allocation is Solana only (the card is
-          // disabled on Robinhood, spec §7.4) and the record route answers
-          // 400 MARKETING_SOLANA_ONLY to anything else. A toggle left on from
-          // a Solana draft must not turn a successful Robinhood launch into a
-          // failed record.
+          // Always 0 here: the marketing bolt-on reaches the EVM side through
+          // the 404 contract, not this curve (the card is disabled on
+          // Robinhood) and the record route answers 400 MARKETING_SOLANA_ONLY
+          // to anything else. A toggle left on from a Solana draft must not
+          // turn a successful Robinhood launch into a failed record.
           marketingAllocationBps: 0,
-          // ── THE FEATURE SET (docs/TOKEN_CONTRACTS_SPEC.md §5) ──
-          // This route used to persist NO flags at all, so a Robinhood token
-          // launched with Big Red rendered as a plain token on every surface.
-          // Same names and shapes as the Solana metadata route, derived from
-          // the destination radio so exactly one of the three is true.
-          cashback,
-          gold,
-          goldHourUtc: gold ? goldHourUtc : undefined,
+          // ── THE SPLIT, as signed into createLaunchSplit (pivot §6.6) ──
+          // The route re-validates the sum and the wallet rule through the
+          // same `validateLaunchSplit` and reads `splits(token)` back, so
+          // what is recorded is what was deployed.
+          teamBps: split.teamBps,
+          devBps: split.devBps,
+          holdersBps: split.holdersBps,
+          // The Golden Hour, only with a holders share — the chain holds
+          // NO_GOLD_HOUR otherwise and the column stays null.
+          goldHourUtc: split.holdersBps > 0 ? goldHourUtc : undefined,
+          // Big Red: armed at creation, the curve deployed the vault.
           bigRedButton,
           // Manual only on this chain (refused above), so there is never a
           // USD target to record here.
@@ -1031,10 +1218,11 @@ export function LaunchCreateInline({
           // are msg.value), so the registry key is the native one. The
           // Pairing step's Solana selection does not apply to this chain.
           quoteAssetKey: "robinhood:native",
-          // The referral partner (§1.6). The route re-runs the badge check
-          // before it persists this, exactly as the Solana metadata route
-          // does — one rule, one implementation, both chains.
-          referralWallet: referralWallet || undefined,
+          // The team wallet (`referralWallet` on the wire, F5). The route
+          // re-runs the badge check before it persists this, exactly as the
+          // Solana metadata route does — one rule, one implementation, both
+          // chains.
+          referralWallet: teamWallet ?? undefined,
         }),
       });
       if (!saved.ok) {
@@ -1062,10 +1250,9 @@ export function LaunchCreateInline({
         marketing: recorded?.marketing ?? null,
         // Mirrors the hardcoded `marketingAllocationBps: 0` above.
         marketingRequested: false,
-        referral: referralOutcome,
       });
       setEvmStep(null);
-      } catch (err) {
+    } catch (err) {
       setError(err instanceof Error ? err.message : "Robinhood launch failed.");
       setEvmStep(null);
     } finally {
@@ -1105,34 +1292,74 @@ export function LaunchCreateInline({
     // meant a deployment without the Solana env — or a user with only an EVM
     // wallet — could never create a Robinhood token, and the error message
     // named Solana env vars that had nothing to do with what they picked.
-    //
-    // Cash back is NOT refused here any more. It is a launch kind the
-    // contracts honour (D1, docs/TOKEN_CONTRACTS_SPEC.md §1.1): a binary fork
-    // locked at creation that redirects the creator leg to the trader who paid
-    // it; submitRobinhood sends it to createCashbackLaunch, and Sigma's leg
-    // and the LP leg are untouched. The old refusal guarded copy that promised
-    // a rebate no program paid; the programs exist now on both chains
-    // (createCashbackLaunch on Robinhood, create_launch_cashback on Solana).
 
-    // Marketing allocation bounds — the same 1–20% create_launch_marketing
-    // enforces on chain, checked here so a bad value is refused where the
-    // founder can still change it. `marketingOn` already folds in "Solana
-    // only" and "not with Gold" (D2a), so neither chain nor destination can
-    // smuggle a stale toggle past this.
-    if (marketingOn && !(marketingBps >= 100 && marketingBps <= MAX_ALLOCATION_BPS)) {
-      setError("Marketing allocation must be between 1% and 20% of the curve supply.");
+    // ── THE SPLIT, AGAIN, AT SUBMIT (pivot §6.7) ──
+    // The sum rule a second time — `valid` gated the button on it live, but a
+    // replayed submit or a scripted click does not read the button — then the
+    // WHOLE input rule the chain applies (the sum, the wallet rule, the hour,
+    // the pair, the fixed presale, the marketing bounds), in the program's
+    // order, through the one function the pipeline, the EVM hook and both
+    // write routes run. A refusal here is the refusal the chain would make,
+    // before a mint is consumed or a wallet prompt is shown. `presaleFixed`
+    // is the pipeline's own reading: a presale with no whitelist handles.
+    if (!splitSumIsValid(split, launchChain)) {
+      setError(
+        `Team ${split.teamBps} + Dev ${split.devBps} + Holders ${split.holdersBps} = ${
+          split.teamBps + split.devBps + split.holdersBps
+        } of ${leg} bps — the three shares must add up to exactly ${leg}.`
+      );
       return;
+    }
+    const teamWallet = split.teamBps > 0 ? referralWallet : null;
+    const hourUtc = split.holdersBps > 0 ? goldHourUtc : NO_GOLD_HOUR;
+    const marketing: MarketingInput | null = marketingOn
+      ? { bps: marketingBps, windowSeconds: marketingWindowSeconds }
+      : null;
+    const pendingHandle = normalizeHandle(whitelistInput);
+    const allHandles =
+      pendingHandle && isValidHandle(pendingHandle)
+        ? Array.from(new Set([...whitelistHandles, pendingHandle]))
+        : whitelistHandles;
+    const presaleFixed = isPresale && !(whitelistCurve && allHandles.length > 0);
+    {
+      const refusal = validateLaunchSplit({
+        chain: launchChain,
+        split,
+        teamWallet,
+        // The curve refuses the creator's own wallet as the team wallet (the
+        // dev share already pays them). Solana's is known here; the EVM hook
+        // checks its own embedded wallet before encoding.
+        creatorWallet: isRobinhood ? null : sigma.walletAddress,
+        hourUtc,
+        pairMarket,
+        presaleFixed,
+        marketing,
+      });
+      if (refusal) {
+        setError(refusal.message);
+        return;
+      }
     }
 
     // ── BIG RED'S CONFIG, BEFORE EITHER CHAIN ──
-    // The split is written on chain on BOTH chains now: Robinhood's curve
-    // takes it as the `immutable buybackBps` inside createLaunch, and Solana
-    // sends it in configure_big_red right after the launch (spec §1.3). A bad
-    // value is not a validation nit — on Robinhood it is permanent — so refuse
-    // rather than round it into something the creator did not choose. The
-    // range control cannot produce an out-of-range value; this guards the
-    // state, not the control (a `disabled` or `min`/`max` attribute is a DOM
-    // affordance, not a gate).
+    // O3: Big Red redirects the DEV share only — a split that gives the dev
+    // 0 bps has nothing to redirect, and both chains refuse it
+    // (BigRedNothingToRedirect). The effect on `split.devBps` disarms the
+    // toggle; this guards the state in case a submit races it.
+    if (bigRedButton && split.devBps === 0) {
+      setError(
+        "Big Red redirects your dev share, and this split gives the dev 0 bps — there is nothing to redirect. Give the dev a share, or leave Big Red off."
+      );
+      return;
+    }
+    // The buyback split is written on chain on BOTH chains: Robinhood's curve
+    // takes it as the `immutable buybackBps` inside createLaunchSplit, and
+    // Solana sends it in configure_big_red right after the launch (spec
+    // §1.3). A bad value is not a validation nit — on Robinhood it is
+    // permanent — so refuse rather than round it into something the creator
+    // did not choose. The range control cannot produce an out-of-range value;
+    // this guards the state, not the control (a `disabled` or `min`/`max`
+    // attribute is a DOM affordance, not a gate).
     if (bigRedButton && !(bigRedBuybackBps >= BIG_RED_BUYBACK_BPS_MIN && bigRedBuybackBps <= BIG_RED_BUYBACK_BPS_MAX)) {
       setError("Big Red's buyback share must be between 20% and 80%.");
       return;
@@ -1146,18 +1373,13 @@ export function LaunchCreateInline({
       setError("Enter a target market cap for Big Red, or switch it to Manual trigger.");
       return;
     }
-    // The program's own bound (hour_utc <= 23, else BadHour), checked where
-    // the creator can still fix it.
-    if (gold && !isGoldHourUtc(goldHourUtc)) {
-      setError("Pick the hour of the day when Gold charges no creator fee.");
-      return;
-    }
 
     if (isRobinhood) {
       // Refuse rather than drop. submitRobinhood() carries only the fields the
       // EVM contract has; a presale or a Tokenized Agent picked here would
-      // vanish at submit and the creator would never be told. Gold, Big Red
-      // and Cash back are all supported — each has an EVM contract.
+      // vanish at submit and the creator would never be told. The split, the
+      // team wallet, the Golden Hour and Big Red are all supported — the one
+      // create carries them.
       const unsupported: string[] = [];
       if (isPresale) unsupported.push("presale mode");
       // Big Red IS supported on Robinhood — the curve deploys the vault in the
@@ -1207,9 +1429,9 @@ export function LaunchCreateInline({
     setCurrentStep(null);
 
 
-    // Normalize Big Red config once — present only when Big Red is the
-    // destination; targetMcapUsd is set only in TARGET_MCAP mode (validated
-    // positive above), else null (MANUAL never carries a target). The split
+    // Normalize Big Red config once — present only when Big Red is ARMED;
+    // targetMcapUsd is set only in TARGET_MCAP mode (validated positive
+    // above), else null (MANUAL never carries a target). The buyback split
     // rides with it: the pipeline sends all three to configure_big_red and
     // the metadata route persists `bigRedBuybackBps`.
     const bigRedConfig = bigRedButton
@@ -1222,15 +1444,11 @@ export function LaunchCreateInline({
       : undefined;
 
     // Whitelist config — Presale only, and only when on with at least
-    // one handle. A typed-but-not-yet-added handle in the input is
-    // folded in here so a creator who forgot to press Enter isn't
-    // silently dropped. customGraduationAt → ISO (end of the chosen day)
-    // when set and parseable, else null (use the 30-day cap).
-    const pendingHandle = normalizeHandle(whitelistInput);
-    const allHandles =
-      pendingHandle && isValidHandle(pendingHandle)
-        ? Array.from(new Set([...whitelistHandles, pendingHandle]))
-        : whitelistHandles;
+    // one handle. A typed-but-not-yet-added handle in the input was folded
+    // into `allHandles` above (the same reading `presaleFixed` used) so a
+    // creator who forgot to press Enter isn't silently dropped.
+    // customGraduationAt → ISO (end of the chosen day) when set and
+    // parseable, else null (use the 30-day cap).
     const customGradIso =
       customGradDate && !Number.isNaN(new Date(customGradDate).getTime())
         ? new Date(`${customGradDate}T23:59:59`).toISOString()
@@ -1279,34 +1497,35 @@ export function LaunchCreateInline({
           degenMode: degen,
           features: {
             tokenizedAgent: agentEnabled,
-            cashback,
-            gold,
             pairUsdc,
-            bigRedButton,
             whitelistBondingCurve: !!whitelistConfig,
           },
-          // Gold's hour rides only with Gold; the pipeline sends it in
-          // create_launch_gold and the metadata route persists it.
-          goldHourUtc: gold ? goldHourUtc : undefined,
+          // ── THE SPLIT (pivot §6.2) — signed into create_launch_split and
+          // locked, with the team wallet's accounts when the team has a
+          // share, the Gold accounts when holders do, and the marketing
+          // vault when the bolt-on is on: ONE dispatch, one transaction.
+          split,
+          // The team wallet (§1.6, F5). `valid` already requires a PASSING
+          // verdict for this exact string whenever the team share is above
+          // 0, and the metadata route re-runs the same check before
+          // persisting — so the form never sends a wallet it was told to
+          // refuse, and the server never trusts the form. Null at team 0.
+          teamWallet,
+          // The Golden Hour — consulted only with a holders share; the
+          // pipeline sends NO_GOLD_HOUR otherwise (O4).
+          hourUtc,
+          // The marketing bolt-on (P1–P4): whole percents as bps and the
+          // creator's window in seconds, or null. `marketingOn` is already
+          // false on Robinhood and on a fixed presale.
+          marketing,
           bigRed: bigRedConfig,
           whitelist: whitelistConfig,
           agent: agentConfig,
           communityMinHoldRaw,
           launchTimerHours: launchTimerHours > 0 ? launchTimerHours : undefined,
-          // >0 switches the pipeline onto create_launch_marketing (a hooked
-          // Token-2022 mint, the vault minted in the same tx) and is also
-          // forwarded to the metadata route to register the campaign. 0 is
-          // the plain create_launch path, byte-for-byte as before. `marketingOn`
-          // is already 0 under Gold (D2a) and on Robinhood.
-          marketingAllocationBps: marketingOn ? marketingBps : 0,
           // The Pairing step's selection, persisted so the stock badge has
           // data (spec §5, D6). Validated against the registry above.
           quoteAssetKey,
-          // The referral partner (§1.6). `valid` already requires a PASSING
-          // verdict for this exact string, and the metadata route re-runs the
-          // same check before persisting — so the form never sends a wallet it
-          // was told to refuse, and the server never trusts the form.
-          referralWallet: referralWallet || undefined,
         },
         sigma,
         setCurrentStep
@@ -1324,12 +1543,9 @@ export function LaunchCreateInline({
         marketing: result.marketing ?? null,
         // The same expression the pipeline call above sent, read once here
         // so the pane judges what went over the wire, not live form state.
-        marketingRequested: marketingOn && marketingBps > 0,
-        // configure_big_red's own outcome, when Big Red was the destination.
+        marketingRequested: marketing !== null,
+        // configure_big_red's own outcome, when Big Red was armed.
         bigRed: result.bigRed ?? null,
-        // set_launch_referral's own outcome, when a partner was named. Same
-        // contract: the launch landed either way.
-        referral: result.referral ?? null,
       });
 
       if (onSubmit) {
@@ -1350,16 +1566,15 @@ export function LaunchCreateInline({
             features: {
               degen,
               tokenizedAgent: agentEnabled,
-              cashback,
-              gold,
               pairUsdc,
-              bigRedButton,
               whitelistBondingCurve: !!whitelistConfig,
             },
-            goldHourUtc: gold ? goldHourUtc : undefined,
+            split,
+            teamWallet,
+            hourUtc,
+            marketing,
             bigRed: bigRedConfig,
             quoteAssetKey,
-            referralWallet: referralWallet || undefined,
             whitelist: whitelistConfig,
             // Degen is "Coming soon" (disabled), so there's no window yet.
             degenUntil: null,
@@ -1387,6 +1602,20 @@ export function LaunchCreateInline({
       setCurrentStep(null);
     }
   }
+
+  /** The Step 1 fee sentence, from the split: "0.10% to your team wallet ·
+   *  0.20% to you · 0.20% to holders · 0.60% to Sigma". Every figure is a
+   *  label from fees.ts's split helpers, which divide THIS chain's leg by the
+   *  sliders' ratio; zero shares are omitted so the sentence states only what
+   *  is paid. */
+  const splitFeeCopy = (() => {
+    const parts: string[] = [];
+    if (split.teamBps > 0) parts.push(`${teamFeeLabelFor(launchChain, split)} to your team wallet`);
+    if (split.devBps > 0) parts.push(`${devFeeLabelFor(launchChain, split)} to you`);
+    if (split.holdersBps > 0) parts.push(`${holdersFeeLabelFor(launchChain, split)} to holders`);
+    parts.push(`${platformFeeLabel} to Sigma`);
+    return parts.join(" · ");
+  })();
 
   // ── The contracts cue cards — ONE element tree, mounted twice ───────────
   // Rendered under the preview in the xl+ right rail AND inside the form as
@@ -1424,7 +1653,7 @@ export function LaunchCreateInline({
                 </p>
                 <p>
                   Turning this on makes your presale a bonding-curve
-                  token, which unlocks the creator-fee destination below.
+                  token, which unlocks the creator-fee split below.
                 </p>
                 <p>
                   It auto-graduates after a maximum of{" "}
@@ -1465,145 +1694,148 @@ export function LaunchCreateInline({
           accent={A}
         />
 
-        {/* ── THE DESTINATION RADIO (D1) — only for a curve token (any Fair
+        {/* ── THE SPLIT (pivot §6.7) — only for a curve token (any Fair
             Launch, or a Presale once Whitelist is on). A fixed presale has no
-            curve fees, so there is nothing to route there. Exactly one of the
-            three is selected; the Switch is replaced by a radio mark so the
-            cards read as a choice, not three independent toggles. */}
+            curve fees, so there is nothing to divide there. Three sliders,
+            the team wallet (required iff the team has a share), the Golden
+            Hour (shown iff holders have one) and Big Red as a post-launch
+            arming toggle (needs a dev share). */}
         {isCurveToken && (
-          <div
-            className="space-y-2"
-            role="radiogroup"
-            aria-label="Where your creator fees go"
-          >
+          <div className="space-y-2">
             <div className="flex items-center gap-2 px-0.5 pt-1">
               <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-400">
-                Creator fee destination
+                Creator fee split
               </span>
               <span className="flex-1 h-px bg-ink-800" />
-              <span className="text-[10.5px] font-semibold text-ink-500">pick one</span>
+              <span className="text-[10.5px] font-semibold text-ink-500">locked at launch</span>
             </div>
-            {/* The total is the total. Every option below only decides where
-                the creator leg of it goes; the liquidity and Sigma legs are
-                never touched by any of them. Stated once, up front, so no
-                card has to repeat the arithmetic — and none can misstate it. */}
+            {/* The total is the total. The sliders only divide the creator
+                leg of it; the liquidity and Sigma legs are never touched by
+                any of them. Stated once, up front, so no control has to
+                repeat the arithmetic — and none can misstate it. */}
             <p className="px-0.5 text-[11px] leading-snug text-ink-500">
-              The {tradeFeeLabel} total trading fee never changes. This decides where its{" "}
-              {creatorFeeLabel} creator leg goes.
+              The {tradeFeeLabel} total trading fee never changes. This divides its{" "}
+              {feeLabel(leg)} creator leg between your team wallet, you and your holders, in
+              whole basis points that must add up to {leg}. Sigma&apos;s share and the
+              liquidity leg are untouched, and the division can&apos;t be changed after
+              launch.
             </p>
 
-            <FeatureToggleCard
-              variant="radio"
-              icon={<HandCoins size={18} />}
-              tone="green"
-              title="Cash back"
-              subtitle="Creator fees route to traders."
-              info={
-                <div className="space-y-1.5">
-                  <p>
-                    Creator fees route to traders: your {creatorFeeLabel} creator leg of
-                    every trade is paid back to the trader who paid it, on the curve and
-                    after graduation — on Solana with every trade (not charged on a buy,
-                    paid out with a sell), on Robinhood claimable any time. Only the{" "}
-                    {tradeFeeLabel} total fee applies; no tax on buys or sells beyond it.
-                  </p>
-                  <p>
-                    A binary fork, locked at creation — a Cash back token never switches
-                    back to paying you. Sigma&apos;s share and the liquidity leg are
-                    unchanged. Not combinable with a Marketing Allocation, which rides
-                    its own instruction.
-                  </p>
-                </div>
-              }
-              on={cashback}
-              onToggle={() => setDestination("cashback")}
+            <SplitSliders
+              split={split}
+              setSplit={setSplit}
+              leg={leg}
+              chain={launchChain}
+              pairMarket={pairMarket}
               accent={A}
             />
 
-            {/* Gold — the merged Holders + Golden Hour contract (spec §1.2).
-                Solana: a Token-2022 mint with the sigma-gold transfer hook,
-                which is why it is exclusive with Marketing Allocation there
-                (one hook per mint, D2a): while Marketing is on, this card is
-                disabled and says so; while Gold is picked, Marketing's is. */}
+            {/* ── THE TEAM WALLET (spec §1.6, pivot F5/O7) ──────────────────
+                Under the sliders because it is where the team share goes:
+                required exactly when that share is above 0, a note otherwise.
+                Pasted, or picked by @handle and resolved to the wallet the
+                account holds on THIS chain. */}
+            <ReferralPartnerField
+              value={referralInput}
+              setValue={setReferralInput}
+              verdict={referralVerdict}
+              accent={A}
+              required={teamWalletRequired}
+              teamFeeLabel={teamFeeLabelFor(launchChain, split)}
+              devFeeLabel={devFeeLabelFor(launchChain, split)}
+              handleMode={handleMode}
+              handleQuery={handleQuery}
+              handleResults={handleResults}
+              handleSearching={handleSearching}
+              pickingHandle={pickingHandle}
+              onPickHandle={pickHandle}
+            />
+
+            {/* ── THE GOLDEN HOUR (O4) — iff holders have a share. The hour
+                waives the HOLDERS share only: team and dev are paid in it.
+                Hidden at holders 0, when NO_GOLD_HOUR is sent instead. */}
+            {split.holdersBps > 0 && (
+              <div className="rounded-2xl border border-amber-400/30 bg-ink-900/40 px-4 py-3.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-amber-300">
+                    <Crown size={16} />
+                  </span>
+                  <span className="text-[12.5px] font-bold text-ink-100">Golden Hour</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
+                  Your holders&apos; {holdersFeeLabelFor(launchChain, split)} is reflected to
+                  them through Gold on every trade. Pick one hour a day in which that
+                  holders share only is waived — traders pay{" "}
+                  {goldHourTradeFeeLabelFor(launchChain, split)} instead of {tradeFeeLabel}{" "}
+                  in it, and your team wallet and dev share are still paid.
+                </p>
+                <GoldHourPicker
+                  value={goldHourUtc}
+                  onChange={setGoldHourUtc}
+                  traderFeeInHourLabel={goldHourTradeFeeLabelFor(launchChain, split)}
+                  totalFeeLabel={tradeFeeLabel}
+                  className="mt-3"
+                />
+              </div>
+            )}
+
+            {/* ── BIG RED — a post-launch ARMING toggle (O3), not a
+                destination. It redirects the DEV share into the vault; the
+                team wallet and holders are paid exactly as the sliders say.
+                Disabled, with a note, while the dev share is 0: there is
+                nothing to redirect, and both chains refuse the arming. */}
             <FeatureToggleCard
-              variant="radio"
-              icon={<Crown size={18} />}
-              tone="gold"
-              title="Gold"
-              subtitle="Creator fees reflect to holders, with one fee-free hour a day."
-              disabled={marketingOn}
-              badge={marketingOn ? "Not with Marketing" : undefined}
+              icon={<Target size={18} />}
+              tone="rose"
+              title="Big Red"
+              subtitle="Redirect your dev share into a buyback vault after launch."
+              disabled={split.devBps === 0}
+              badge={split.devBps === 0 ? "Needs a dev share" : undefined}
               info={
-                marketingOn ? (
+                split.devBps === 0 ? (
                   <p>
-                    One transfer hook per mint: Gold tracks holder balances with its own
-                    hook and Marketing Allocation enforces its paper-hands rule with
-                    another, and a Solana mint carries exactly one. Turn Marketing
-                    Allocation off to pick Gold.
+                    Big Red redirects your dev share after launch, and this split gives the
+                    dev 0 bps — there is nothing to redirect. Give yourself a share on the
+                    slider above to arm it.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
                     <p>
-                      All of your {creatorFeeLabel} creator leg is reflected to enrolled
-                      holders, pro-rata by balance, constantly — paid in the market&apos;s
-                      fee currency, never in your token. Holders earn from the moment
-                      they enroll on the token page; the {tradeFeeLabel} total is
-                      unchanged.
+                      Big Red redirects your dev share after launch: your{" "}
+                      {devFeeLabelFor(launchChain, split)} of every trade accrues in a vault
+                      instead of your wallet. Each firing has two legs, in order: the
+                      buyback leg buys your coin on the chart against the pool, then the
+                      liquidity leg thickens the pool right after through Sigma&apos;s DEX,
+                      so sellers face a deeper book. You control the bought tokens; the LP
+                      position is yours and shows in your dashboard. Your team wallet and
+                      holders are paid exactly as above.
                     </p>
                     <p>
-                      You also pick one hour a day in which the creator leg isn&apos;t
-                      charged at all: traders pay {goldHourTraderFeeLabel} in that hour
-                      and nobody receives the leg. Sigma&apos;s and the liquidity legs
-                      never change. The hour can be moved later from your dashboard.
+                      <span className="font-bold text-ink-200">Target market cap</span>{" "}
+                      — set a market cap; at launch it is stored as the pool depth
+                      that cap means at graduation-depth liquidity, and the first
+                      time the pool reaches it the vault fires once. Liquidity added
+                      later deepens the pool, so the fire lands at about your cap.
+                    </p>
+                    <p>
+                      <span className="font-bold text-ink-200">Manual trigger</span> —
+                      press Big Red whenever you want, with whatever has accrued.
                     </p>
                   </div>
                 )
               }
-              on={gold}
-              onToggle={() => setDestination("gold")}
-              accent={A}
-            >
-              <GoldHourPicker
-                value={goldHourUtc}
-                onChange={setGoldHourUtc}
-                traderFeeInHourLabel={goldHourTraderFeeLabel}
-                totalFeeLabel={tradeFeeLabel}
-              />
-            </FeatureToggleCard>
-
-            <FeatureToggleCard
-              variant="radio"
-              icon={<Target size={18} />}
-              tone="rose"
-              title="Big Red"
-              subtitle="Creator fees fund a buyback and deeper liquidity."
-              info={
-                <div className="space-y-1.5">
-                  <p>
-                    Your {creatorFeeLabel} creator leg accrues in a vault instead of
-                    your wallet. Each firing has two legs, in order: the buyback leg
-                    buys your coin on the chart against the pool, then the liquidity
-                    leg thickens the pool right after through Sigma&apos;s DEX, so
-                    sellers face a deeper book. You control the bought tokens; the LP
-                    position is yours and shows in your dashboard.
-                  </p>
-                  <p>
-                    <span className="font-bold text-ink-200">Target market cap</span>{" "}
-                    — set a market cap; at launch it is stored as the pool depth
-                    that cap means at graduation-depth liquidity, and the first
-                    time the pool reaches it the vault fires once. Liquidity added
-                    later deepens the pool, so the fire lands at about your cap.
-                  </p>
-                  <p>
-                    <span className="font-bold text-ink-200">Manual trigger</span> —
-                    press Big Red whenever you want, with whatever has accrued.
-                  </p>
-                </div>
-              }
               on={bigRedButton}
-              onToggle={() => setDestination("bigRed")}
+              onToggle={() => setBigRedButton((v) => !v)}
               accent={A}
             >
+              <p className="mb-3 text-[11px] leading-snug text-ink-400">
+                Big Red redirects your dev share after launch —{" "}
+                {devFeeLabelFor(launchChain, split)} of every trade goes to the vault instead
+                of you. Armed on chain{" "}
+                {isRobinhood
+                  ? "inside the create transaction."
+                  : "right after your launch, in a second transaction you sign."}
+              </p>
               <BigRedConfig
                 mode={bigRedMode}
                 setMode={setBigRedMode}
@@ -1621,92 +1853,59 @@ export function LaunchCreateInline({
                 isRobinhood={isRobinhood}
               />
             </FeatureToggleCard>
-
-            {/* ── THE REFERRAL PARTNER (spec §1.6) ───────────────────────────
-                Under the destination radio, and INSIDE it, because it splits
-                the same leg the radio routes: the partner's 0.10% comes off
-                the top and whatever remains follows the destination above.
-                It works with all three — including Gold, whose fee-free hour
-                drops the WHOLE leg, the partner's share with it. */}
-            <ReferralPartnerField
-              value={referralInput}
-              setValue={setReferralInput}
-              verdict={referralVerdict}
-              accent={A}
-              referralFeeLabel={referralFeeLabel}
-              creatorNetFeeLabel={creatorNetFeeLabel}
-              creatorFeeLabel={creatorFeeLabel}
-            />
           </div>
         )}
 
-        {/* Marketing Allocation — the launchpad's create_launch_marketing
-            mints the curve's full supply exactly as create_launch does,
-            then mints an EXTRA slice into the campaign vault and revokes
-            the mint authority (spec §1). Nothing is carved out of the
-            curve and the founder never funds anything.
+        {/* Marketing Allocation — the bolt-on (docs/marketing-pivot-2026-10-11.md
+            §4.1, P1–P13). Enabled, create_launch_split mints the billion plus
+            the airdrop allocation into a vault, in the SAME transaction as
+            the split; nothing is carved out of the curve and the founder
+            never funds anything. The toggle's line, the slider copy, the
+            threshold line, the window copy, the warning, the burn notice and
+            the tax disclosure are the founder's exact strings — verify-
+            marketing pins each one.
 
-            NOT fee-gated, so it sits outside the isCurveToken fragment:
-            the extra mint needs only a fresh Token-2022 mint, which every
-            Solana launch kind has.
+            Exclusive with nothing but a fixed presale (no trade fee, nothing
+            to reflect): since the composite hook, a holders share and an
+            allocation ride the same mint.
 
-            Solana only. The hook that enforces the paper-hands rule is a
-            Token-2022 transfer hook; the EVM twin is deferred, so on
-            Robinhood the card is the house "not yet" shape — disabled,
-            badged, saying why — and submitRobinhood sends 0. The same
-            hook is why it is exclusive with Gold (D2a): a mint carries one
-            hook, and Gold needs its own. */}
+            Solana only on this curve: the bolt-on reaches the EVM side
+            through the 404 contract (pivot §6.6), so on Robinhood the card is
+            the house "not yet" shape — disabled, badged, saying why — and
+            submitRobinhood sends 0. */}
         <FeatureToggleCard
           icon={<Megaphone size={18} />}
           tone="blue"
           title="Marketing Allocation"
-          subtitle="Mint up to 20% extra into a vault for X engagement rewards."
-          disabled={isRobinhood || gold || cashback}
-          badge={
-            isRobinhood
-              ? "Solana only"
-              : gold
-                ? "Not with Gold"
-                : cashback
-                  ? "Not with Cash back"
-                  : undefined
-          }
+          subtitle="Add a marketing allocation. A token vault unlocks as you hit your wallet threshold — if you don't reach it in your chosen window, the allocation burns automatically."
+          disabled={isRobinhood || !isCurveToken}
+          badge={isRobinhood ? "Solana only" : !isCurveToken ? "Needs a curve" : undefined}
           info={
             isRobinhood ? (
-              <p>The EVM twin is deferred.</p>
-            ) : gold ? (
               <p>
-                One transfer hook per mint: Marketing Allocation enforces its paper-hands
-                rule with a hook of its own, and Gold already uses the mint&apos;s one
-                hook to track holders. Pick Big Red as the destination to add a Marketing
-                Allocation.
+                On Robinhood the marketing allocation comes with the 404 contract, not
+                this curve. Launch on Solana to add one here.
               </p>
-            ) : cashback ? (
+            ) : !isCurveToken ? (
               <p>
-                One instruction per launch: Cash back is created by its own
-                create_launch_cashback and Marketing Allocation by create_launch_marketing,
-                and neither carries the other. Pick Big Red as the destination to add a
-                Marketing Allocation.
+                A fixed presale charges no trade fee, so it has nothing to reflect and no
+                paper-hands tax to route. Turn on Whitelist Only Bonding Curve, or launch a
+                Fair Launch, to add a marketing allocation.
               </p>
             ) : (
               <div className="space-y-2">
                 <p>
-                  An extra share of the curve supply is minted into a campaign
-                  vault at launch; the curve still receives its full supply.
-                  People who post about your ticker on X share the vault, scored
-                  daily at 7 PM Eastern (quotes, replies, reposts and likes,
-                  weighted in that order), capped at 5% per wallet.
+                  Enabled, the launchpad mints the billion plus your airdrop allocation into
+                  a vault at launch. The vault unlocks for claims once your wallet threshold
+                  is met inside your window; if it isn&apos;t, the allocation burns — no
+                  manual trigger, and whatever goes unclaimed after a met campaign burns
+                  too.
                 </p>
                 <p>
-                  Claims open once 100 wallets are on the board within 7 days
-                  of launch. If they never are, or tokens go unclaimed, you can
-                  return the vault to your wallet from the campaign&apos;s
-                  leaderboard after the window closes — nothing is burned.
-                </p>
-                <p>
-                  For 7 days after launch, a claimant who sells more than 20%
-                  of their claim in a day pays a 33% tax on the excess, in your
-                  token, straight to your wallet.
+                  Claimants who sell more than their free share of the allocation in any
+                  24-hour window pay the paper-hands tax, which routes to your team wallet
+                  and dev share by the same split you chose above — one rule for all
+                  creator-bound money.
                 </p>
               </div>
             )
@@ -1718,8 +1917,9 @@ export function LaunchCreateInline({
           <MarketingAllocationConfig
             bps={marketingBps}
             setBps={setMarketingBps}
+            windowSeconds={marketingWindowSeconds}
+            setWindowSeconds={setMarketingWindowSeconds}
             accent={A}
-            ticker={ticker}
           />
         </FeatureToggleCard>
 
@@ -1744,7 +1944,7 @@ export function LaunchCreateInline({
         )}
 
         {/* Hint shown on a fixed presale (Whitelist off) so the creator
-            understands why the fee destination isn't here yet. */}
+            understands why the split isn't here yet. */}
         {isPresale && !whitelistCurve && (
           <div className="flex items-start gap-2.5 rounded-2xl border border-blue-400/25 bg-blue-500/[0.06] px-4 py-3">
             <Info size={14} className="mt-0.5 shrink-0 text-blue-300" />
@@ -1753,8 +1953,8 @@ export function LaunchCreateInline({
               <span className="font-bold text-white">
                 Whitelist Only Bonding Curve
               </span>{" "}
-              to make this a bonding-curve token and choose where its creator
-              fees go — Cash back, Gold or Big Red.
+              to make this a bonding-curve token and divide its creator fee
+              between your team wallet, you and your holders.
             </p>
           </div>
         )}
@@ -1767,14 +1967,20 @@ export function LaunchCreateInline({
       isPresale,
       isCurveToken,
       isRobinhood,
+      launchChain,
       whitelistCurve,
       whitelistHandles,
       whitelistInput,
       customGradDate,
       agentEnabled,
-      destination,
-      cashback,
-      gold,
+      // The split and everything derived from it: the sliders, the labels
+      // beside them, the hour's figure, Big Red's note. A missing dep here
+      // freezes a readout in the rail mount while the thumb moves in the
+      // form mount — the exact defect bigRedBuybackPct once had.
+      split,
+      leg,
+      pairMarket,
+      teamWalletRequired,
       bigRedButton,
       bigRedMode,
       bigRedTargetMcap,
@@ -1783,18 +1989,18 @@ export function LaunchCreateInline({
       marketingAllocation,
       marketingOn,
       marketingBps,
-      ticker,
-      creatorFeeLabel,
+      marketingWindowSeconds,
       tradeFeeLabel,
-      goldHourTraderFeeLabel,
       createSolUsd,
-      // The referral field renders from all three: a missing dep here would
-      // freeze the live verdict in the rail mount while the form mount
-      // updated — the same defect bigRedBuybackPct had.
+      // The team-wallet field renders from all of these: the typed string,
+      // the live verdict, and the @ picker's list and its in-flight states.
       referralInput,
       referralVerdict,
-      referralFeeLabel,
-      creatorNetFeeLabel,
+      handleMode,
+      handleQuery,
+      handleResults,
+      handleSearching,
+      pickingHandle,
     ]
   );
 
@@ -1939,25 +2145,20 @@ export function LaunchCreateInline({
                   );
                 })}
               </div>
-              {/* The fee copy is per-chain and comes from the server with the
-                  option, so a Robinhood creator is never shown Solana's split. */}
-              {chainOption && chainOption.fees.total ? (
-                <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
-                  {chainOption.fees.total} trading fee —{" "}
-                  <span className="font-bold text-ink-300">
-                    {chainOption.fees.creator}{" "}
-                    {cashback ? "to the trader who paid it (Cash back)" : "to you"}
-                  </span>
-                  , {chainOption.fees.platform} to Sigma.
-                  {chainOption.chain === "robinhood"
-                    ? cashback
-                      ? " Paid in ETH to the trader, never in your own token."
-                      : " Your share is paid in ETH, never in your own token."
-                    : cashback
-                      ? " Paid back to the trader with every trade."
-                      : ""}
-                </p>
-              ) : null}
+              {/* The fee copy is per-chain AND per-split: every figure is a
+                  label derived from the tier table and the sliders (fees.ts's
+                  split helpers), so a Robinhood creator is never shown
+                  Solana's leg and a divided leg is never described as all
+                  "to you". Zero shares are omitted — the sentence states only
+                  what is paid; Sigma's share is read from the tier, never
+                  typed. */}
+              <p className="mt-2 text-[11px] leading-relaxed text-ink-500">
+                {tradeFeeLabel} trading fee —{" "}
+                <span className="font-bold text-ink-300">{splitFeeCopy}</span>.
+                {isRobinhood
+                  ? " Every share is paid in the chain's native coin, never in your own token."
+                  : ""}
+              </p>
               {chainOptions
                 ?.filter((c) => !c.available && c.reason)
                 .map((c) => (
@@ -2517,17 +2718,17 @@ export function LaunchCreateInline({
         {/* ── Step 4 · Contracts — BELOW xl ONLY ─────────────────────────
             The same `contractsTree` the right rail mounts at xl and up. The
             rail is `hidden xl:block`, so on a laptop or a phone every card in
-            it — the fee destination, Gold's hour, Big Red's split, Marketing
-            Allocation — simply did not exist; the creator launched with the
-            defaults and was never shown them. One element tree, two mounts,
-            never both visible: `block xl:hidden` here mirrors the rail's
-            `hidden xl:block`. State lives above both, so they cannot fork.
-            Nothing else in the form moves. */}
+            it — the split, the team wallet, the Golden Hour, Big Red's split,
+            Marketing Allocation — simply did not exist; the creator launched
+            with the defaults and was never shown them. One element tree, two
+            mounts, never both visible: `block xl:hidden` here mirrors the
+            rail's `hidden xl:block`. State lives above both, so they cannot
+            fork. Nothing else in the form moves. */}
         <div className="block xl:hidden">
           <FormSection
             step={4}
             title="Contracts"
-            subtitle="Where your creator fees go, and what rides along with your coin."
+            subtitle="How your creator fee is divided, and what rides along with your coin."
             accent={A}
           >
             {contractsTree}
@@ -2627,18 +2828,6 @@ export function LaunchCreateInline({
                 Your coin is live, but Big Red wasn&apos;t configured on chain
                 {success.bigRed.code ? ` (${success.bigRed.code})` : ""}: {success.bigRed.error}{" "}
                 You can arm it from your dashboard — nothing accrues to the vault until then.
-              </div>
-            )}
-            {/* The referral partner is its own transaction too (§1.6), on both
-                chains. A failure is NARROW and benign — the market trades with
-                no partner and the creator keeps their whole leg — and the
-                instruction has no lifecycle gate, so it can be re-sent. Say
-                exactly that; never report a failed launch. */}
-            {success.referral && "error" in success.referral && (
-              <div className="text-[11px] leading-relaxed text-amber-200">
-                Your coin is live, but the team wallet wasn&apos;t set on chain
-                {success.referral.code ? ` (${success.referral.code})` : ""}: {success.referral.error}{" "}
-                Nothing was lost — your full creator fee is coming to you until a team wallet is set.
               </div>
             )}
             {success.marketingRequested && success.marketing && success.marketing.registered === false && (
@@ -3088,12 +3277,14 @@ function FeatureToggleCard({
   accent,
   disabled = false,
   badge,
-  variant = "toggle",
   children,
 }: {
   icon: React.ReactNode;
   tone: "green" | "blue" | "yellow" | "rose" | "gold";
   title: string;
+  /** The toggle's own line. NOT clamped: the Marketing card's is the
+   *  founder's full sentence (marketing-pivot P6), and a creator must be able
+   *  to read the whole of what they are switching on. */
   subtitle: string;
   disclaimer?: string;
   /** Longer explanation revealed by the (i) affordance. When omitted,
@@ -3108,18 +3299,14 @@ function FeatureToggleCard({
   /** Small pill shown where the switch normally sits — used with
    *  `disabled` to label a not-yet-live feature. */
   badge?: string;
-  /** "toggle" (default) is an independent on/off switch. "radio" is one
-   *  option of a one-of group (the fee destination, D1): the switch becomes
-   *  a radio mark, `on` means selected, and the card reports itself to
-   *  assistive tech as a radio inside the parent's radiogroup. Clicking a
-   *  selected radio keeps it selected — the setter is idempotent. */
-  variant?: "toggle" | "radio";
   /** Config panel rendered below the toggle row when the feature is
    *  on (e.g. Big Red's mode selector). */
   children?: React.ReactNode;
 }) {
+  // Every card is an independent on/off switch. The one-of "radio" variant
+  // this carried for the retired destination group is gone with it (pivot
+  // §6.7): the creator leg is divided by sliders now, not routed by a pick.
   const [infoOpen, setInfoOpen] = useState(false);
-  const isRadio = variant === "radio";
   const iconDisc = disabled
     ? "bg-ink-800 border-ink-700 text-ink-500"
     : tone === "green"
@@ -3155,9 +3342,7 @@ function FeatureToggleCard({
         type="button"
         onClick={disabled ? undefined : onToggle}
         disabled={disabled}
-        role={isRadio ? "radio" : undefined}
-        aria-checked={isRadio && !disabled ? on : undefined}
-        aria-pressed={!isRadio && !disabled ? on : undefined}
+        aria-pressed={!disabled ? on : undefined}
         className={cn(
           "group/feat w-full flex items-center gap-3.5 rounded-2xl px-4 py-3.5 text-left",
           "transition-colors duration-200",
@@ -3219,7 +3404,7 @@ function FeatureToggleCard({
               </span>
             )}
           </div>
-          <div className="text-[12.5px] text-ink-400 leading-snug mt-1 line-clamp-2">
+          <div className="text-[12.5px] text-ink-400 leading-snug mt-1">
             {subtitle}
           </div>
           {disclaimer && (
@@ -3234,8 +3419,6 @@ function FeatureToggleCard({
               {badge}
             </span>
           ) : null
-        ) : isRadio ? (
-          <RadioMark on={on} accent={accent} />
         ) : (
           <Switch on={on} accent={accent} />
         )}
@@ -3258,22 +3441,197 @@ function FeatureToggleCard({
   );
 }
 
-/** "Team wallet (optional)" — the launch referral field (spec §1.6).
+/** The three sliders of the split (pivot §6.7): team wallet / you (dev) /
+ *  holders, each 0..`leg` in whole bps, with the live sum line.
+ *
+ *  Independent on purpose: the founder's contract is three integer sliders
+ *  whose SUM is gated, so the line beside them says "= 49 of 50 — must equal
+ *  50" rather than a thumb silently dragging another. The one convenience is
+ *  the "give the rest to you" button, which sets the dev share to whatever
+ *  the other two leave — the dev is where rounding dust lands on chain too.
+ *
+ *  Its own component for the same reason as BigRedSplitControl: `useId`. The
+ *  contracts tree is mounted twice (rail at xl, Step 4 below), and a literal
+ *  id would be duplicated in the DOM with the label pointing at whichever
+ *  input the browser found first — the hidden one half the time.
+ *
+ *  Every percentage printed here is a label from fees.ts's split helpers —
+ *  the chain's leg divided by the slider's ratio — never a typed rate; and
+ *  `leg` arrives from `creatorLegBpsFor`, never as a number written here. */
+function SplitSliders({
+  split,
+  setSplit,
+  leg,
+  chain,
+  pairMarket,
+  accent,
+}: {
+  split: LaunchSplitInput;
+  setSplit: (s: LaunchSplitInput) => void;
+  /** `creatorLegBpsFor(chain)` — the sliders' ceiling and the sum to reach. */
+  leg: number;
+  chain: "solana" | "robinhood";
+  /** O6: a pair market cannot carry a holders share — the holders slider is
+   *  held at 0 and disabled, and says so. */
+  pairMarket: boolean;
+  accent: Accent;
+}) {
+  const teamId = useId();
+  const devId = useId();
+  const holdersId = useId();
+  const sum = split.teamBps + split.devBps + split.holdersBps;
+  const ok = splitSumIsValid(split, chain);
+  const remainder = leg - split.teamBps - split.holdersBps;
+  const teamPct = teamFeeLabelFor(chain, split);
+  const devPct = devFeeLabelFor(chain, split);
+  const holdersPct = holdersFeeLabelFor(chain, split);
+  const set = (key: keyof LaunchSplitInput, n: number) => setSplit({ ...split, [key]: n });
+  // The label row above each slider: the share's name, its rate as a label
+  // and its whole-bps figure.
+  const readout = (id: string, label: string, pct: string, bps: number) => (
+    <div className="flex items-center justify-between gap-2">
+      <label htmlFor={id} className="text-[11px] font-bold uppercase tracking-wide text-ink-400">
+        {label}
+      </label>
+      <span className="text-[12px] font-bold tabular-nums text-ink-200">
+        {pct}
+        <span className="ml-1.5 text-[10.5px] font-semibold text-ink-500">{bps} bps</span>
+      </span>
+    </div>
+  );
+  const track = "mt-1 h-1.5 w-full appearance-none rounded-md bg-ink-700";
+  // Three literal range inputs, deliberately not a map: each share is its
+  // own named control (verify-indexer §5e counts them), bound to its own
+  // field of the split.
+  return (
+    <div className="rounded-2xl border border-ink-700/70 bg-ink-900/40 px-4 py-3.5 space-y-3">
+      <div className="flex items-center gap-2">
+        <span className="text-ink-300">
+          <SlidersHorizontal size={16} />
+        </span>
+        <span className="text-[12.5px] font-bold text-ink-100">Divide the creator leg</span>
+        <span className="ml-auto text-[10.5px] font-semibold tabular-nums text-ink-500">
+          whole bps · {leg} total
+        </span>
+      </div>
+
+      <div>
+        {readout(teamId, "Team wallet", teamPct, split.teamBps)}
+        <input
+          id={teamId}
+          type="range"
+          min={0}
+          max={leg}
+          step={1}
+          value={split.teamBps}
+          onChange={(e) => set("teamBps", Number(e.target.value))}
+          aria-valuemin={0}
+          aria-valuemax={leg}
+          aria-valuenow={split.teamBps}
+          aria-valuetext={`${split.teamBps} bps — ${teamPct} of every trade to the team wallet`}
+          className={cn(track, "cursor-pointer")}
+          style={{ accentColor: `rgb(${accent.rgb})` }}
+        />
+        <p className="mt-1 text-[10.5px] leading-snug text-ink-500">
+          A partner&apos;s share, paid to the verified Sigma wallet you name below.
+        </p>
+      </div>
+
+      <div>
+        {readout(devId, "You (dev)", devPct, split.devBps)}
+        <input
+          id={devId}
+          type="range"
+          min={0}
+          max={leg}
+          step={1}
+          value={split.devBps}
+          onChange={(e) => set("devBps", Number(e.target.value))}
+          aria-valuemin={0}
+          aria-valuemax={leg}
+          aria-valuenow={split.devBps}
+          aria-valuetext={`${split.devBps} bps — ${devPct} of every trade to you`}
+          className={cn(track, "cursor-pointer")}
+          style={{ accentColor: `rgb(${accent.rgb})` }}
+        />
+        <p className="mt-1 text-[10.5px] leading-snug text-ink-500">
+          Your share — or Big Red&apos;s vault, when you arm it below.
+        </p>
+      </div>
+
+      <div>
+        {readout(holdersId, "Holders", holdersPct, split.holdersBps)}
+        <input
+          id={holdersId}
+          type="range"
+          min={0}
+          max={leg}
+          step={1}
+          value={split.holdersBps}
+          disabled={pairMarket}
+          onChange={(e) => set("holdersBps", Number(e.target.value))}
+          aria-valuemin={0}
+          aria-valuemax={leg}
+          aria-valuenow={split.holdersBps}
+          aria-valuetext={`${split.holdersBps} bps — ${holdersPct} of every trade to holders`}
+          className={cn(track, pairMarket ? "cursor-not-allowed opacity-50" : "cursor-pointer")}
+          style={{ accentColor: `rgb(${accent.rgb})` }}
+        />
+        <p className="mt-1 text-[10.5px] leading-snug text-ink-500">
+          {pairMarket
+            ? "A holders share can't ride on a pair market yet — the holders vault is denominated in the chain's native coin. Holders is held at 0 here; pair with the native coin to reflect to holders."
+            : "Reflected to your holders through Gold, pro-rata by balance — and waived in the Golden Hour you pick below."}
+        </p>
+      </div>
+      {/* The sum line — the same rule `valid` and the submit handler run,
+          printed beside the numbers so the creator sees why the button is
+          off before they reach it. */}
+      <p
+        role="status"
+        className={cn(
+          "flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold tabular-nums",
+          ok ? "text-emerald-300" : "text-rose-300"
+        )}
+      >
+        <span>
+          Team {split.teamBps} + Dev {split.devBps} + Holders {split.holdersBps} = {sum} of {leg}
+          {ok ? " bps ✓" : ` — must equal ${leg}`}
+        </span>
+        {!ok && remainder >= 0 && (
+          <button
+            type="button"
+            onClick={() => set("devBps", remainder)}
+            className="rounded-md border border-ink-600 px-1.5 py-0.5 text-[10.5px] font-bold text-ink-200 hover:border-ink-500 hover:text-white transition-colors"
+          >
+            Give the rest to you ({remainder} bps)
+          </button>
+        )}
+      </p>
+    </div>
+  );
+}
+
+/** "Team wallet" — the launch referral field (spec §1.6), required iff the
+ *  team share is above 0 (pivot O7).
  *
  *  ⚠️ THE USER-VISIBLE NAME IS "TEAM WALLET"; THE WIRE IS STILL "referral".
  *  Founder rename 2026-10-03: a creator reads this as their own internal
- *  allocation, like a dev wallet. The on-chain instruction
- *  (`set_launch_referral`), the PDA, the event, the TokenLaunch.referralWallet
- *  column and /api/launchpad/referral/check keep their names — renaming any of
- *  them would break deployed-IDL parity and the API contract for zero user
- *  benefit. So identifiers here stay `referral*` ON PURPOSE; only the words a
- *  creator reads changed. Do not "finish" the rename by touching the wire.
+ *  allocation, like a dev wallet. The TokenLaunch.referralWallet column and
+ *  /api/launchpad/referral/check keep their names — renaming either would
+ *  break the API contract for zero user benefit. So identifiers here stay
+ *  `referral*` ON PURPOSE; only the words a creator reads changed. Do not
+ *  "finish" the rename by touching the wire.
  *
- *  A creator pastes a wallet; the parent checks it live against
+ *  Two ways in, ONE string out. A creator pastes a wallet, or types `@` and
+ *  picks a Sigma account from the typeahead (the DM recipient picker's
+ *  pattern); the pick resolves to the wallet that account holds on the
+ *  launch's chain and is written into the same input, so everything
+ *  downstream reads an address. The parent checks the string live against
  *  /api/launchpad/referral/check and passes the verdict down. This component
  *  only RENDERS that verdict — it never decides eligibility, so the words a
- *  creator reads are the server's own `message` and the badge rule has exactly
- *  one implementation.
+ *  creator reads are the server's own `message` (NO_PROFILE,
+ *  NO_VERIFICATION_BADGE, SELF_REFERRAL, NO_WALLET_ON_CHAIN — "ask them to
+ *  sign in to Sigma once") and the badge rule has exactly one implementation.
  *
  *  Its own component for the same reason as BigRedSplitControl: `useId`. The
  *  contracts tree is mounted twice (rail at xl, Step 4 below), and a literal
@@ -3282,22 +3640,27 @@ function FeatureToggleCard({
  *
  *  ⚠️ THE COPY IS LOAD-BEARING AND IS NEVER "ON TOP". The partner is paid OUT
  *  OF the creator's own leg: the trader's total does not move, Sigma's leg
- *  does not move, and the liquidity leg does not move. Every sentence here
- *  says "of your creator fee" and prints the split (`0.10%` + what the creator
- *  keeps) from the tier table, so the arithmetic is visible rather than
- *  asserted. */
+ *  does not move, and the liquidity leg does not move. Every figure printed
+ *  here is the slider's own share as a label from fees.ts, so the arithmetic
+ *  is visible rather than asserted. */
 function ReferralPartnerField({
   value,
   setValue,
   verdict,
   accent,
-  referralFeeLabel,
-  creatorNetFeeLabel,
-  creatorFeeLabel,
+  required,
+  teamFeeLabel,
+  devFeeLabel,
+  handleMode,
+  handleQuery,
+  handleResults,
+  handleSearching,
+  pickingHandle,
+  onPickHandle,
 }: {
   value: string;
   setValue: (v: string) => void;
-  /** The server's answer for the wallet CURRENTLY in the box, or null while
+  /** The server's answer for the string CURRENTLY in the box, or null while
    *  one has not been fetched for it yet. The parent guarantees the pairing —
    *  this component never has to wonder which address a verdict is about. */
   verdict: {
@@ -3305,93 +3668,193 @@ function ReferralPartnerField({
     username?: string;
     badges?: { kind: string; label: string }[];
     message?: string;
+    code?: string;
   } | null;
   accent: Accent;
-  referralFeeLabel: string;
-  creatorNetFeeLabel: string;
-  creatorFeeLabel: string;
+  /** `split.teamBps > 0` — the field is required exactly then; otherwise it
+   *  renders as a note and nothing typed in it is sent. */
+  required: boolean;
+  /** The team share as a label ("0.10%") and what stays with the creator. */
+  teamFeeLabel: string;
+  devFeeLabel: string;
+  /** The `@` mode and its typeahead, owned by the parent (one search for the
+   *  two mounts). */
+  handleMode: boolean;
+  handleQuery: string;
+  handleResults: HandlePick[];
+  handleSearching: boolean;
+  pickingHandle: string | null;
+  onPickHandle: (username: string) => void;
 }) {
   const id = useId();
+  const listId = useId();
   const refused = verdict?.status === "refused" || verdict?.status === "error";
   return (
-    <div className="rounded-2xl border border-ink-700/70 bg-ink-900/40 px-4 py-3.5">
+    <div
+      className={cn(
+        "rounded-2xl border border-ink-700/70 bg-ink-900/40 px-4 py-3.5",
+        !required && "opacity-70"
+      )}
+    >
       <div className="flex items-center gap-2">
         <span className="text-ink-300">
           <Handshake size={16} />
         </span>
-        <label
-          htmlFor={id}
-          className="text-[12.5px] font-bold text-ink-100"
-        >
+        <label htmlFor={id} className="text-[12.5px] font-bold text-ink-100">
           Team wallet{" "}
-          <span className="font-semibold text-ink-500">(optional)</span>
+          <span className="font-semibold text-ink-500">
+            {required ? "(required — the team has a share)" : "(no team share)"}
+          </span>
         </label>
       </div>
 
-      <input
-        id={id}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        placeholder="Paste a wallet address"
-        autoCapitalize="none"
-        autoCorrect="off"
-        spellCheck={false}
-        aria-invalid={refused || undefined}
-        className={cn(
-          "mt-2 w-full rounded-xl border bg-ink-950/60 px-3 py-2 text-[13px] text-white placeholder:text-ink-600 outline-none transition-colors font-mono",
-          refused
-            ? "border-rose-500/60 focus:border-rose-400"
-            : "border-ink-700/80 focus:border-ink-500"
-        )}
-      />
+      {!required ? (
+        <p className="mt-2 text-[11px] leading-relaxed text-ink-400">
+          Give the team a share on the slider above to name the wallet it is paid to. With
+          the team at 0 bps no wallet is needed, and none is sent.
+        </p>
+      ) : (
+        <>
+          <input
+            id={id}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder="Paste a wallet address, or type @ to pick a Sigma account"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            aria-invalid={refused || undefined}
+            aria-autocomplete={handleMode ? "list" : undefined}
+            aria-controls={handleMode ? listId : undefined}
+            aria-expanded={handleMode ? handleResults.length > 0 : undefined}
+            className={cn(
+              "mt-2 w-full rounded-xl border bg-ink-950/60 px-3 py-2 text-[13px] text-white placeholder:text-ink-600 outline-none transition-colors",
+              !handleMode && "font-mono",
+              refused
+                ? "border-rose-500/60 focus:border-rose-400"
+                : "border-ink-700/80 focus:border-ink-500"
+            )}
+          />
 
-      {/* The verdict. One line, the server's words, and a shape per state —
-          "we could not check" is NOT shown as a refusal (see the parent). */}
-      {verdict?.status === "checking" && (
-        <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-ink-400">
-          <Loader2 size={12} className="animate-spin" />
-          Checking that wallet…
-        </div>
-      )}
-      {verdict?.status === "ok" && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px]">
-          <ShieldCheck size={12} className="text-emerald-400" />
-          <span className="font-bold text-emerald-300">@{verdict.username}</span>
-          {(verdict.badges ?? []).map((b) => (
-            <span
-              key={`${b.kind}:${b.label}`}
-              className="inline-flex items-center rounded-full border border-emerald-400/30 bg-emerald-500/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-emerald-200"
+          {/* The `@` picklist. Rows carry what the search route returns —
+              avatar, @username, display name, badges — and NO wallet: the
+              address is resolved per pick by the session-gated check, on
+              the launch's chain, and written into the input above. */}
+          {handleMode && (
+            <div
+              id={listId}
+              role="listbox"
+              aria-label="Sigma accounts"
+              className="mt-2 overflow-hidden rounded-xl border border-ink-700/80 bg-ink-950/60"
             >
-              {b.label}
-            </span>
-          ))}
-          <span className="text-ink-400">
-            gets {referralFeeLabel} of every curve trade; you keep{" "}
-            {creatorNetFeeLabel}.
-          </span>
-        </div>
-      )}
-      {refused && (
-        <div className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-rose-200">
-          <AlertTriangle size={12} className="mt-0.5 shrink-0 text-rose-400" />
-          <span>{verdict?.message}</span>
-        </div>
-      )}
+              {handleQuery.length === 0 ? (
+                <div className="px-3 py-2 text-[11.5px] text-ink-500">
+                  Type a @handle to search Sigma accounts.
+                </div>
+              ) : handleSearching && handleResults.length === 0 ? (
+                <div className="flex items-center gap-1.5 px-3 py-2 text-[11.5px] text-ink-400">
+                  <Loader2 size={12} className="animate-spin" />
+                  Searching…
+                </div>
+              ) : handleResults.length === 0 ? (
+                <div className="px-3 py-2 text-[11.5px] text-ink-500">
+                  No Sigma account matches “@{handleQuery}”.
+                </div>
+              ) : (
+                handleResults.map((u) => {
+                  const picking = pickingHandle === u.username;
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      disabled={pickingHandle !== null}
+                      onClick={() => onPickHandle(u.username)}
+                      className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition hover:bg-white/[0.05] disabled:opacity-60"
+                    >
+                      <Avatar src={u.avatarUrl} alt={u.username} size={28} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-[12.5px] font-bold text-white">
+                            @{u.username}
+                          </span>
+                          <BadgeRow badges={u.badges} size={12} max={3} />
+                        </span>
+                        {u.displayName && (
+                          <span className="block truncate text-[11px] text-ink-400">
+                            {u.displayName}
+                          </span>
+                        )}
+                      </span>
+                      {picking ? (
+                        <Loader2 size={12} className="shrink-0 animate-spin text-ink-300" />
+                      ) : (
+                        <span className="shrink-0 text-[10.5px] font-bold text-ink-400">
+                          Use wallet
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
 
-      <div
-        className="mt-2.5 rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed"
-        style={{
-          borderColor: `rgba(${accent.rgb},0.35)`,
-          background: `rgba(${accent.rgb},0.07)`,
-          color: "rgb(203,213,225)",
-        }}
-      >
-        {referralFeeLabel} of your creator fee goes to this team wallet on every
-        curve trade. Leave empty to keep it. Your {creatorFeeLabel} leg becomes{" "}
-        {creatorNetFeeLabel} to you and {referralFeeLabel} to the team wallet —
-        the total trading fee and every other leg are unchanged. The wallet needs
-        a verified Sigma profile, and cannot be changed after launch.
-      </div>
+          {/* The verdict. One line, the server's words, and a shape per state —
+              "we could not check" is NOT shown as a refusal (see the parent). */}
+          {verdict?.status === "checking" && (
+            <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-ink-400">
+              <Loader2 size={12} className="animate-spin" />
+              Checking that wallet…
+            </div>
+          )}
+          {verdict?.status === "ok" && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px]">
+              <ShieldCheck size={12} className="text-emerald-400" />
+              <span className="font-bold text-emerald-300">@{verdict.username}</span>
+              {(verdict.badges ?? []).map((b) => (
+                <span
+                  key={`${b.kind}:${b.label}`}
+                  className="inline-flex items-center rounded-full border border-emerald-400/30 bg-emerald-500/[0.08] px-2 py-0.5 text-[10.5px] font-semibold text-emerald-200"
+                >
+                  {b.label}
+                </span>
+              ))}
+              <span className="text-ink-400">
+                gets {teamFeeLabel} of every trade; {devFeeLabel} stays with you.
+              </span>
+            </div>
+          )}
+          {refused && (
+            <div className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-rose-200">
+              <AlertTriangle size={12} className="mt-0.5 shrink-0 text-rose-400" />
+              <span>
+                {verdict?.message}
+                {verdict?.code ? (
+                  <span className="ml-1.5 font-mono text-[10px] text-rose-300/80">
+                    {verdict.code}
+                  </span>
+                ) : null}
+              </span>
+            </div>
+          )}
+
+          <div
+            className="mt-2.5 rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed"
+            style={{
+              borderColor: `rgba(${accent.rgb},0.35)`,
+              background: `rgba(${accent.rgb},0.07)`,
+              color: "rgb(203,213,225)",
+            }}
+          >
+            {teamFeeLabel} of your creator fee goes to this team wallet on every trade, for
+            the life of the market — the total trading fee and every other leg are
+            unchanged. The wallet needs a verified Sigma profile with a wallet on this
+            chain, and cannot be changed after launch.
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -3727,30 +4190,6 @@ function WhitelistCurveConfig({
         </span>
       </label>
     </div>
-  );
-}
-
-/** The radio variant's mark: a square frame with a filled inner square when
- *  selected. Square on purpose (house branding — see
- *  scripts/verify-square-branding.ts): a circle here would be the one round
- *  control in a column of square cards. Decorative; the button carries
- *  role="radio" / aria-checked. */
-function RadioMark({ on, accent }: { on: boolean; accent: Accent }) {
-  return (
-    <span
-      className={cn(
-        "shrink-0 h-[20px] w-[20px] rounded-md border inline-flex items-center justify-center transition-colors duration-200",
-        on ? "border-white/60 bg-ink-900" : "border-ink-600 bg-ink-900/60"
-      )}
-      aria-hidden
-    >
-      {on && (
-        <span
-          className="h-[10px] w-[10px] rounded-sm"
-          style={{ background: `rgb(${accent.rgb})` }}
-        />
-      )}
-    </span>
   );
 }
 

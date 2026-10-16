@@ -55,7 +55,14 @@ pub enum DexError {
     GoldAccountsMissing,
     #[msg("a Gold pool is SOL-denominated in this release: a quote-denominated Gold pool is not supported")]
     GoldQuotePoolUnsupported,
-    // ── Cashback (docs/TOKEN_CONTRACTS_SPEC.md §1.1) — APPENDED (6026) ──
-    #[msg("an account posing as this launch's ['cashback', mint] config does not derive from its stored bump: pass the real config or none")]
-    CashbackConfigMismatch,
+    // ── The per-launch fee split (docs/fee-split-pivot-2026-10-11.md §6.4) —
+    //    APPENDED after 6025. 6026 was taken for one commit by a launch kind
+    //    the pivot scrapped before it was ever deployed; the pivot freed it. ──
+    #[msg("this launch pays a team cut: pass the team wallet's system-owned, writable account (remaining accounts or the referrer slot) with the swap")]
+    TeamWalletMissing,
+    #[msg("an account posing as this launch's ['split', mint] record does not derive from its stored bump: pass the real record or none")]
+    SplitConfigMismatch,
+    // 6028.
+    #[msg("this pool's mint is a split launch: pass its ['split', mint] record with the swap — omitting it would route the creator leg around the locked split")]
+    SplitMissing,
 }

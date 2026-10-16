@@ -2862,33 +2862,37 @@ model TokenLaunch {
   // time; each one gates a downstream mechanic we build separately.
   // All default false so existing rows + non-opted launches stay off.
   tokenizedAgent Boolean @default(false) // automated buybacks + burns
-  cashback       Boolean @default(false) // Cashback kind: the creator's fee leg redirected to the trader who paid it, locked at creation
+  cashback       Boolean @default(false) // DEAD (fee-split pivot, 2026-10-11): the retired rebate kind's flag. Never written, never read; stays so no migration is needed. No production row is true.
   pairUsdc       Boolean @default(false) // create with USDC liquidity
   bigRedButton   Boolean @default(false) // Big Red — fee-funded buyback
   goldenHour     Boolean @default(false) // 1h/day zero creator rewards
 
-  // ── Token-side contracts (docs/TOKEN_CONTRACTS_SPEC.md §1, §5) ──
-  // The creator's fee leg has exactly ONE destination per launch, chosen at
-  // creation and locked (D1): Cashback (to the trader who paid it) · Gold (to
-  // holders) · Big Red (to the vault). The three columns `cashback` / `gold` /
-  // `bigRedButton` are therefore mutually exclusive for every row written
-  // after this pass — the two routes that write them refuse more than one.
-  // Legacy rows with all three false are PLAIN — the creator kept the leg and
-  // no rebate is paid, so they must not read as Cashback (the resolver reads
-  // them as plain, no contract glyph, and neither write route defaults the
-  // column on — resolver pass done 2026-10-11, TOKEN_CONTRACTS_SPEC §1.1).
-  // Never rewritten.
+  // ── Token-side contracts (docs/TOKEN_CONTRACTS_SPEC.md §1, §5; the fee-split
+  // pivot, docs/fee-split-pivot-2026-10-11.md §6) ──
+  // The creator's fee leg is DIVIDED at creation — team wallet / dev / holders,
+  // three whole-bps shares summing to the chain's leg (50 Solana / 70 EVM),
+  // locked forever — recorded in `teamBps` / `devBps` / `holdersBps` (added by
+  // hand-applied SQL, prisma/sql/2026-10-11-fee-split.sql; the team wallet is
+  // `referralWallet`). Big Red (`bigRedButton`) redirects the DEV share; holders
+  // are paid through Gold, the one holders destination. A row with the three
+  // columns is a split launch and wears the Split glyph; a row without them is
+  // a LEGACY pre-pivot row — PLAIN when `gold` and `bigRedButton` are false
+  // (the creator kept the leg; no contract glyph, the dashboard's "Plain"
+  // chip). `cashback` above is DEAD: the one-of destination model it belonged
+  // to was retired with the pivot. Never rewritten.
   //
-  /// Gold — the merged Holders + Golden Hour contract: every creator fee
-  /// reflects to enrolled holders, and one UTC hour a day the creator leg is
-  /// not charged at all. `goldenHour` above is the LEGACY flag for the old
-  /// standalone card; it is read-only now (new writes set `gold`) and the
-  /// resolver reads it as Gold so pre-pass rows keep their meaning.
+  /// LEGACY Gold flag — the pre-pivot whole-leg Holders + Golden Hour kind
+  /// (`create_launch_gold`, RETIRED on chain 2026-10-11: 6091). New launches
+  /// express holders through `holdersBps`; the resolver reads this flag as
+  /// the split 0 / 0 / leg so a pre-pivot row keeps its meaning. `goldenHour`
+  /// above is the older standalone card's flag, read the same way.
   gold           Boolean @default(false)
-  /// The creator's chosen hour (UTC, 0–23) in which the creator leg drops.
+  /// The creator's chosen hour (UTC, 0–23) in which the HOLDERS share of the
+  /// creator leg is not charged (the Golden Hour waives that share only, O4).
   /// Set at creation, changeable by the creator afterwards via
   /// `set_gold_hour` / `setGoldHour` — the chain is the authority and this
-  /// column mirrors it. Null whenever `gold` is false.
+  /// column mirrors it. Null when the launch has no hour (`holdersBps` 0 —
+  /// the chain stores 255 — or a legacy row that is not Gold).
   goldHourUtc    Int?
   /// Big Red's buyback/liquidity split in bps of the pot (2000–8000, step
   /// 100; 5000 = even). Persisted so the dashboard can show the split the
@@ -2904,17 +2908,24 @@ model TokenLaunch {
   /// data. Null on rows that predate it; readers treat null as the chain's
   /// native coin for DISPLAY only and never backfill.
   quoteAssetKey  String?
-  /// The launch referral partner (spec §1.6): the ONE wallet the creator
-  /// named at creation to receive 0.1% of every curve trade OUT OF THE
-  /// CREATOR'S OWN CUT (creator 0.4 + referral 0.1 on Solana; 0.6 + 0.1 on
-  /// Robinhood). Sigma's and the liquidity legs never change. Null = no
-  /// referral, the creator keeps the whole cut — which is every row today:
-  /// the column lands with this pass's one migration so the referral
-  /// workflow that follows it (spec §7, "referral") can write it without
-  /// re-opening the schema or the UNAPPLIED SQL file. That workflow owns the
-  /// write and the badge check (D9) that must precede it; nothing writes
-  /// this column until then.
+  /// The TEAM wallet (docs/fee-split-pivot-2026-10-11.md F5: the referral
+  /// system became the team wallet). The ONE wallet the creator named at
+  /// creation to receive `teamBps` of the creator leg on every trade, OUT OF
+  /// THE CREATOR'S OWN CUT; Sigma's and the liquidity legs never change. Both
+  /// write routes re-run the badge check (D9) before persisting it. Null = no
+  /// team share (teamBps 0), or a legacy row.
   referralWallet String?
+
+  // ── The fee split (pivot §6.1 O9, §6.7) — HAND-APPLIED SQL ONLY ──
+  // prisma/sql/2026-10-11-fee-split.sql adds the three columns; the build
+  // applies nothing (never `prisma db push` on SIGMA's database). Whole bps,
+  // summing to the chain's creator leg (50 Solana, 70 Robinhood), locked at
+  // creation on chain (`LaunchSplit` / `splits(token)`): team → referralWallet,
+  // dev → the creator, holders → Gold's vault (with `goldHourUtc` as the
+  // waiver hour). Null on every pre-pivot row — a legacy market.
+  teamBps    Int?
+  devBps     Int?
+  holdersBps Int?
 
   // ── Big Red config (only meaningful when bigRedButton = true) ──
   // How the fee-funded buyback fires:
