@@ -246,8 +246,9 @@ model User {
   // its own table, so the spec's DB-enforced one-X-per-Sigma rule holds
   // inside each and not across them, and a user who linked through
   // /api/x/connect has no XAccountLink row for the grind scorer to read.
-  // Both tables are live in the database, so neither is dropped here; the
-  // founder picks the keeper and the loser leaves by hand-applied SQL.
+  // Both tables are live in the database. The founder picks the keeper; the
+  // loser is RETIRED IN PLACE — code stops reading it. Nothing is ever
+  // dropped (additive-only rule, 2026-10-16).
   xAccountLink        XAccountLink?
 
   // ── Tester programme back-relations ──
