@@ -21,6 +21,8 @@ import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
+import { DockHeroHeader } from "@/components/dock/DockSemiExpanded";
+import { CommunityArt } from "@/components/communities/CommunityArt";
 import type { GrindBoardRow } from "@/lib/grind/types";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import {
@@ -59,8 +61,7 @@ export function CommunityPage({
   viewerHandle,
   devWallet,
   creatorLive = false,
-  preLaunchTag,
-  preLaunchBoard,
+  preLaunch,
   marketCapUsd,
   change24hPct,
   demo = false,
@@ -75,10 +76,21 @@ export function CommunityPage({
   allowed: boolean;
   /** PRE-LAUNCH ROOM (founder 2026-10-16). Present only for the Pre-launch
    *  cohort, whose tokens have no curve, no price and no chart — so the dock
-   *  hosts THIS hashtag's grind leaderboard instead of the trading modal.
-   *  Absent on every real community, which keeps its chart. */
-  preLaunchTag?: string;
-  preLaunchBoard?: GrindBoardRow[];
+   *  hosts THIS hashtag's grind leaderboard instead of the trading modal,
+   *  under the trading modal's OWN header. Absent on every real community,
+   *  which keeps its chart.
+   *
+   *  One object rather than five loose props: they are meaningless apart,
+   *  and the presence of this field is what the dock branches on. */
+  preLaunch?: {
+    tag: string;
+    board: GrindBoardRow[];
+    /** Creator bio → the header's blurb line. */
+    bio: string | null;
+    /** Procedural art recipe for the header's staggered graphic. */
+    motif: string;
+    hue: number;
+  };
   hasWallet: boolean;
   balanceRaw: string;
   joined: boolean;
@@ -155,7 +167,7 @@ export function CommunityPage({
     // needs the buy panel, so withholding it from them was backwards.
     // A pre-launch has no launch row to fetch; skipping also stops the 404
     // from setting entry:null, which would demote the panel to chat.
-    if (!canDock || hasDockChart || preLaunchBoard) return;
+    if (!canDock || hasDockChart || preLaunch) return;
     if (realChart?.mint === mint) return;
     let cancelled = false;
     (async () => {
@@ -371,14 +383,54 @@ export function CommunityPage({
     // PRE-LAUNCH → the grind board IS the chart slot. Same metrics view the
     // Pre-launch tab used to show in its rail, crowns and all; it simply
     // lives in the dock now, which is what a card click opens.
-    if (preLaunchBoard && preLaunchTag) {
+    if (preLaunch) {
       setDockExtended(true);
       setDockOverride(
         <GrindLeaderboard
           key={`grind-${mint}`}
-          tag={preLaunchTag}
-          rows={preLaunchBoard}
+          tag={preLaunch.tag}
+          rows={preLaunch.board}
           preview
+          /* THE TRADING MODAL'S OWN HEADER, not a lookalike (founder
+             2026-10-16). DockHeroHeader was exported for this; its slots
+             already map onto what a pre-launch needs — band, staggered art,
+             title + handle on one eye line, bio underneath.
+
+             No `banner` URL: a pre-launch has no banner column, so the band
+             renders its tinted gradient alone — the same path a prediction
+             market takes, and the reason that prop is nullable.
+
+             No `headerRight` either: supplying it would suppress the media
+             band entirely, and the band IS the banner being asked for. */
+          hero={
+            <DockHeroHeader
+              tone="token"
+              banner={null}
+              art={
+                <CommunityArt
+                  ticker={ticker}
+                  motif={preLaunch.motif}
+                  hue={preLaunch.hue}
+                  imageUrl={imageUrl}
+                  tag="hero"
+                />
+              }
+              title={name}
+              meta={
+                <>
+                  ${ticker} · @{creator.handle}
+                </>
+              }
+              blurb={preLaunch.bio}
+              // The ⤢ goes back to the board of ALL pre-launches rather than
+              // being a dead control: there is no fuller view of one
+              // project's grind, but there is a view of every project's.
+              onExpand={() =>
+                router.push("/communities?tab=prelaunch", { scroll: false })
+              }
+              onClose={() => setPanelMode("chat")}
+            />
+          }
         />
       );
       return () => setDockOverride(null);

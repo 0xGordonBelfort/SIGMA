@@ -63,5 +63,7 @@ export type GrindProjectVM = {
    *  the project's own board, so the rail and the board can never tell
    *  different stories about the same project. */
   totalPoints: number;
+  /** Creator bio — the header's blurb line (founder 2026-10-16). */
+  bio: string | null;
   board: GrindBoardRow[];
 };

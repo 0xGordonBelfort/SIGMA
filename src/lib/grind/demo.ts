@@ -346,6 +346,7 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
     // DERIVED from the board, never hand-set: the rail's number and the
     // board's rows are then the same claim, and tuning the weights moves
     // both together.
+    bio: persona?.bio ?? null,
     totalPoints: Math.round(
       board.reduce((n, r) => n + r.score, 0)
     ),

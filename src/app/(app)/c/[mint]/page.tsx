@@ -102,8 +102,13 @@ export default async function TokenCommunityPage({
           change24hPct={0}
           // The dock hosts THIS pre-launch's grind board instead of the
           // trading modal — same metrics view, crowns and all.
-          preLaunchTag={preLaunch.hashtag}
-          preLaunchBoard={preLaunch.board}
+          preLaunch={{
+            tag: preLaunch.hashtag,
+            board: preLaunch.board,
+            bio: preLaunch.bio,
+            motif: preLaunch.card.motif,
+            hue: preLaunch.card.hue,
+          }}
           demo
         />
       );
