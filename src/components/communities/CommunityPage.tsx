@@ -4,7 +4,6 @@ import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Diamond, Lock, Users } from "lucide-react";
-import { Card } from "@/components/ui/Card";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatCompact, formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
@@ -140,7 +139,11 @@ export function CommunityPage({
     entry: TerminalEntry | null;
   } | null>(null);
   useEffect(() => {
-    if (!allowed || !canDock || hasDockChart) return;
+    // ⚠️ NOT GATED ON `allowed` ANY MORE (founder 2026-10-16: "both locked
+    // and unlocked cards expand the docking station with the semi-expanded
+    // trading modal immediately"). A locked viewer is precisely the one who
+    // needs the buy panel, so withholding it from them was backwards.
+    if (!canDock || hasDockChart) return;
     if (realChart?.mint === mint) return;
     let cancelled = false;
     (async () => {
@@ -307,7 +310,8 @@ export function CommunityPage({
     isAdmin,
   ]);
   useEffect(() => {
-    if (!allowed || !canDock) return;
+    // Same change as above: the trading panel docks for locked viewers too.
+    if (!canDock) return;
     if (panelMode === "chat") {
       // Clear the CONTENT only — the station stays open on its module
       // stack (founder 2026-08-18: ✕ ≠ close the dock).
@@ -464,90 +468,20 @@ export function CommunityPage({
     s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
 
   // ── Non-holder → token-gate wall (unchanged — the gate IS the product). ──
-  if (!allowed) {
-    return (
-      <div className="mx-auto max-w-[1600px]">
-        <Link
-          href="/communities"
-          className="mb-4 inline-flex items-center gap-1.5 text-sm text-ink-400 transition hover:text-white"
-        >
-          <ArrowLeft size={16} /> All communities
-        </Link>
-        <div className="mb-6 flex items-center gap-3">
-          <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-ink-900 text-ink-400 ring-1 ring-inset ring-white/10">
-            {imageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
-            ) : (
-              <Users size={22} />
-            )}
-          </span>
-          <div className="min-w-0">
-            <h1 className="truncate text-2xl font-extrabold leading-tight text-white">
-              {name} <span className="font-semibold text-ink-400">${ticker}</span>
-            </h1>
-            <p className="text-sm text-ink-400">
-              Community · {members.toLocaleString()} member
-              {members === 1 ? "" : "s"}
-            </p>
-          </div>
-        </div>
+  /* ⚠️ THE GATE WALL IS GONE (founder 2026-10-16). A locked viewer used to
+     get a dead-end card here — lock glyph, "This community is token-gated",
+     no room, no trading panel. Now they get the ROOM: the chat renders
+     blurred and un-joinable beside the docked buy panel, with a disclaimer
+     saying what unlocks it. Seeing that a conversation exists, and being one
+     purchase away from it, is the point.
 
-        <Card className="mx-auto max-w-md p-8 text-center">
-          <span className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-ink-900 text-ink-300 ring-1 ring-inset ring-white/10">
-            <Lock size={22} />
-          </span>
-          <h2 className="mb-1 text-lg font-bold text-white">
-            This community is token-gated
-          </h2>
-          <p className="mx-auto mb-5 max-w-sm text-sm text-ink-400">
-            {hasWallet
-              ? `You don’t hold enough $${ticker} to enter the ${name} community yet.`
-              : `Connect a wallet that holds $${ticker} to enter the ${name} community.`}
-          </p>
-          <dl className="space-y-2.5 rounded-xl border border-ink-700 bg-ink-900/60 p-4 text-left text-sm">
-            <div className="flex items-center justify-between gap-3">
-              <dt className="text-ink-400">Required</dt>
-              <dd className="font-semibold text-white">{requirement}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <dt className="text-ink-400">Token address</dt>
-              <dd className="font-mono text-ink-300" title={gateMint}>
-                {short(gateMint)}
-              </dd>
-            </div>
-            {hasWallet && (
-              <div className="flex items-center justify-between gap-3 border-t border-ink-700/70 pt-2.5">
-                <dt className="text-ink-400">You hold</dt>
-                <dd className="font-semibold text-white">
-                  {formatTokenAmount(balanceRaw)} ${ticker}
-                </dd>
-              </div>
-            )}
-          </dl>
-
-          {isMember && (
-            <button
-              type="button"
-              onClick={toggleMembership}
-              disabled={busy}
-              className="mt-4 text-sm font-semibold text-ink-400 underline-offset-2 transition hover:text-white hover:underline disabled:opacity-60"
-            >
-              {busy ? "Leaving…" : "You’re still a member — leave community"}
-            </button>
-          )}
-        </Card>
-        {error && (
-          <div
-            role="alert"
-            className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-200"
-          >
-            {error}
-          </div>
-        )}
-      </div>
-    );
-  }
+     WHAT MAKES THIS SAFE IS THE SERVER, NOT THE BLUR.
+     /api/rooms/[roomKey]/messages gates `c-<mint>` reads on "joined OR
+     gate-pass" and answers 403 otherwise; the chat store treats that 403
+     exactly like "no backend" and falls back to its client-side SEEDED
+     history. So a locked viewer never receives a real message — what blurs
+     is procedurally generated filler. Relax that route and this blur stops
+     being a teaser and becomes a leak. See the gateLock note in ChatRoom. */
 
   // ── Holder → the full-screen room. ──
   const up = change24hPct >= 0;
@@ -695,6 +629,10 @@ export function CommunityPage({
         cast={cast}
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
+        /* Locked → blurred + un-joinable + the disclaimer. Unlocked → null,
+           so the chat is merely grayed until they join: readable, just not
+           typeable. The two states the founder asked for, one prop apart. */
+        gateLock={allowed ? null : { ticker }}
         isAdmin={isAdmin}
         panelTabs={{
           // Live on every surface — selectPanel decides dock vs the
