@@ -10,6 +10,7 @@ import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { CARD_GRID_CLASS, CARD_GRID_HOST_CLASS } from "./cardGrid";
+import { RAIL_LIST_CLASS, RAIL_ROW_CLASS } from "./railChrome";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useRouter } from "next/navigation";
@@ -40,6 +41,7 @@ import {
 } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
 import { PreLaunchTab, GrindPeek } from "@/components/grind/PreLaunchTab";
+import { demoGrindProjects } from "@/lib/grind/demo";
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
@@ -268,6 +270,17 @@ export function CommunitiesView({
      grid first got its heart: the button rendered, the click landed, and
      nothing moved. Absent on the real route, where grindProjects is
      undefined and this reduces to the communities list. */
+  /* Resolved ONCE and used by both the engagement baselines and the tab, so
+     the two can never disagree about which projects exist. They did disagree
+     once: baselines read `grindProjects ?? []` while the tab had moved on to
+     the DEMO_MODE cohort, which made every pre-launch heart a silent no-op
+     (useCardEngagement.onHeart opens `const base = baseline(id); if (!base)
+     return;` — no count, no animation, no error). */
+  const preLaunchProjects = useMemo(
+    () => grindProjects ?? demoGrindProjects(),
+    [grindProjects]
+  );
+
   const baselines = useMemo(
     () => [
       ...communities.map((c) => ({
@@ -275,13 +288,13 @@ export function CommunitiesView({
         hearts: c.hearts,
         diamonds: c.diamonds,
       })),
-      ...(grindProjects ?? []).map((p) => ({
+      ...preLaunchProjects.map((p) => ({
         id: p.card.mint,
         hearts: p.card.hearts,
         diamonds: p.card.diamonds,
       })),
     ],
-    [communities, grindProjects]
+    [communities, preLaunchProjects]
   );
   const {
     heartsOf,
@@ -645,8 +658,15 @@ export function CommunitiesView({
              the grid constant alone could not have fixed that. */
           <div className="px-1 sm:px-6 min-[1440px]:px-10">
           <PreLaunchTab
-            projects={grindProjects ?? []}
-            preview={!!grindProjects}
+            /* Host fixture (/preview, flag-off) OR the DEMO_MODE cohort
+               (beta). Empty in real production, which is the honest state
+               until the X pull has credits. */
+            projects={preLaunchProjects}
+            /* Sample EITHER WAY — these rows are a fixture in both paths, so
+               the board carries its chip on beta too rather than only on
+               /preview. Marking only the preview would have let beta read
+               the same invented standings as real. */
+            preview
             /* The card is THIS component's own CommunityGridCard, fed a real
                CommunityCardVM — not a lookalike rebuilt inside the tab.
                Selection rides the card's existing onNavigate seam, the same
@@ -883,11 +903,8 @@ export function CommunitiesView({
   );
 }
 
-// Right-rail rows: vertical list ≥1080px, 232px snap-carousel pills below.
-const RAIL_LIST_CLASS =
-  "no-scrollbar flex snap-x gap-2 overflow-x-auto p-1 pb-2 min-[1080px]:flex-col min-[1080px]:snap-none min-[1080px]:gap-0 min-[1080px]:overflow-visible min-[1080px]:p-0";
-const RAIL_ROW_CLASS =
-  "flex w-[232px] shrink-0 snap-start items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.02] p-2 transition max-[1079px]:hover:-translate-y-0.5 max-[1079px]:hover:border-white/20 max-[1079px]:hover:bg-white/5 min-[1080px]:w-auto min-[1080px]:border-0 min-[1080px]:bg-transparent min-[1080px]:px-2.5 min-[1080px]:py-[7px] min-[1080px]:hover:translate-x-0.5 min-[1080px]:hover:bg-white/[0.04]";
+// Right-rail chrome now lives in ./railChrome so the Pre-launch rail can
+// use the SAME strings rather than a copy that drifts.
 
 // ── Top Communities panel — ONE implementation for both seats: the page
 //    right rail (dock closed) and the Docking Station (dockOverride while

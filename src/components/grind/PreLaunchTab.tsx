@@ -26,6 +26,15 @@
 import { useState, type ReactNode } from "react";
 import { Hash, Search } from "lucide-react";
 import { GrindLeaderboard } from "./GrindLeaderboard";
+import { CommunityArt } from "@/components/communities/CommunityArt";
+import {
+  MC_GLOW,
+  RAIL_HEADER_CLASS,
+  RAIL_LIST_CLASS,
+  RAIL_PANEL_CLASS,
+  RAIL_ROW_CLASS,
+} from "@/components/communities/railChrome";
+import { formatCount } from "@/lib/streams/format";
 import { windowLabel } from "@/lib/grind/marketing";
 import {
   CARD_GRID_CLASS,
@@ -90,7 +99,18 @@ export function PreLaunchTab({
       </div>
       </div>
 
-      <aside aria-label="Grind leaderboard" className="min-w-0">
+      <aside aria-label="Pre-launch rail" className="flex min-w-0 flex-col gap-4">
+        {/* "Best Pre-launches" takes the seat Top Communities holds on the
+            other tab, and uses the SAME chrome constants rather than a copy
+            (founder 2026-10-16: "same layout as the communities one"). The
+            selected project's grind board sits under it, so picking a card
+            still answers "who is grinding THIS one" without displacing the
+            tab-wide ranking. */}
+        <BestPreLaunchesPanel
+          projects={projects}
+          selectedId={selected?.id ?? null}
+          onSelect={setSelectedId}
+        />
         {selected ? (
           <GrindLeaderboard
             tag={selected.hashtag}
@@ -208,5 +228,94 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
         </span>
       </span>
     </span>
+  );
+}
+
+
+/* ── Best Pre-launches — the Pre-launch tab's right rail.
+      Ranked by ATTENTION, which for a token that does not trade yet is the
+      only honest signal available: there is no market cap to sort on (the
+      cards show an em dash for exactly that reason), so the ranking is the
+      size of the grind cohort. ── */
+function BestPreLaunchesPanel({
+  projects,
+  selectedId,
+  onSelect,
+}: {
+  projects: GrindProjectVM[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const ranked = [...projects].sort((a, b) => b.grinders - a.grinders);
+
+  return (
+    <section className={RAIL_PANEL_CLASS}>
+      <div className={RAIL_HEADER_CLASS}>
+        <span className="text-[13px] font-extrabold tracking-tight text-white">
+          Best Pre-launches
+        </span>
+        <span className="ml-auto text-[10.5px] font-semibold text-[#6f776f]">
+          by attention
+        </span>
+      </div>
+      <ol className={RAIL_LIST_CLASS}>
+        {ranked.map((p, i) => (
+          <li
+            key={p.id}
+            className={cn(
+              RAIL_ROW_CLASS,
+              selectedId === p.id && "min-[1080px]:bg-white/[0.06]"
+            )}
+          >
+            <span
+              className={cn(
+                "w-[18px] shrink-0 text-center text-[11.5px] font-bold tabular-nums",
+                i < 3 ? "text-green-300" : "text-[#6f776f]"
+              )}
+              style={i < 3 ? MC_GLOW : undefined}
+            >
+              {i + 1}
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelect(p.id)}
+              aria-label={`Show the #${p.hashtag} grind leaderboard`}
+              className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[5px] bg-black ring-1 ring-[#232723] transition hover:ring-green-400/60"
+            >
+              <CommunityArt
+                ticker={p.ticker}
+                motif={p.card.motif}
+                hue={p.card.hue}
+                imageUrl={p.card.imageUrl}
+                tag="lb"
+              />
+            </button>
+            <span className="min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => onSelect(p.id)}
+                className="block max-w-full truncate text-left text-[12.5px] font-bold text-white transition hover:text-green-300"
+              >
+                {p.name}
+              </button>
+              <span className="mt-px block truncate text-[10.5px] font-semibold tabular-nums text-[#6f776f]">
+                @{p.card.creator.handle} · #{p.hashtag}
+              </span>
+            </span>
+            <span className="shrink-0 text-right tabular-nums">
+              <span
+                className="block text-[12px] font-extrabold text-green-300"
+                style={MC_GLOW}
+              >
+                {formatCount(p.grinders)}
+              </span>
+              <span className="mt-px block text-[10px] font-extrabold text-[#6f776f]">
+                grinding
+              </span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

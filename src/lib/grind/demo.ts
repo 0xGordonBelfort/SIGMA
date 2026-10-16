@@ -1,11 +1,20 @@
 // Grind leaderboard — PREVIEW-ONLY demo data.
 //
-// ⚠️ NEVER IMPORT THIS FROM A REAL PAGE. Same contract as
-// lib/syndicates/demo.ts's PREVIEW_SYNDICATES: the /preview route passes it
-// in as a prop, and the real surface renders whatever the database holds —
-// which is nothing until credits are purchased (spec §1.0a). A leaderboard
-// that invents grinders would be claiming people earned allocation they did
-// not.
+// ⚠️ THE CONTRACT CHANGED 2026-10-16, and it now matches lib/syndicates/demo
+// EXACTLY — which is the point, because that module already solved this:
+//   • demoGrindProjects()      → DEMO_MODE only. Beta runs with the flag on,
+//                                so the cards render there for review.
+//   • PREVIEW_GRIND_PROJECTS   → the dev /preview route passes it directly,
+//                                so design review works with the flag off.
+//
+// An earlier version of this comment said "NEVER IMPORT THIS FROM A REAL
+// PAGE", on the reasoning that a leaderboard inventing grinders would claim
+// people earned allocation they did not. That reasoning still holds and is
+// why the DEMO_MODE gate is the mechanism rather than an unconditional
+// export: with the flag OFF — i.e. real production — these rows do not
+// exist, and the tab renders its honest empty state. The sample chip stays
+// on the board wherever they DO render, so nothing here is ever presented as
+// a real standing.
 //
 // People are NEVER invented here. The cast comes from lib/mock-content.ts's
 // PERSONAS, per the demoMessages coherence rule — new demo people get added
@@ -19,6 +28,7 @@
 // numbers would make it decorative — and would let the weights drift from
 // what the board appears to justify.
 
+import { DEMO_MODE } from "@/lib/demoMode";
 import { PERSONAS } from "@/lib/mock-content";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import type { UserBadge } from "@/components/org/BadgeIcon";
@@ -335,3 +345,9 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
     board: buildBoard(p.id, p.boardSize),
   };
 });
+
+/** The demo cohort for the REAL /communities route — DEMO_MODE only, the
+ *  same contract as demoSyndicates(). Empty with the flag off. */
+export function demoGrindProjects(): GrindProjectVM[] {
+  return DEMO_MODE ? PREVIEW_GRIND_PROJECTS : [];
+}
