@@ -14,7 +14,6 @@
 // so ink-800 renders warm charcoal on the real page and cool zinc on the page
 // used to review this design. Literal hex renders identically on both.
 
-import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeIcon } from "@/components/org/BadgeIcon";
@@ -43,37 +42,17 @@ export function GrindLeaderboard({
   tag,
   rows,
   preview = false,
-  hero,
 }: {
   tag: string;
   rows: GrindBoardRow[];
   /** Marks the board as sample data. Never set this on a real surface. */
   preview?: boolean;
-  /** Optional header ABOVE the rows — the pre-launch dock passes the trading
-   *  modal's own DockHeroHeader (banner band, staggered art, title + handle,
-   *  bio), so the two docked surfaces share one header instead of growing
-   *  two. When present it owns the identity, so this component drops its own
-   *  "#tag" title block and keeps only the sample chip. */
-  hero?: ReactNode;
 }) {
   const top = rows[0]?.score ?? 0;
 
   return (
     <div className="rounded-2xl border border-[#232723] bg-[#151815] p-4">
-      {hero}
-      <div
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-2",
-          hero && "mt-3"
-        )}
-      >
-        {hero ? (
-          // The hero already said who this is; repeating the name here cost
-          // an eye line and read as a second header.
-          <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
-            Grind leaderboard · #{tag}
-          </div>
-        ) : (
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
             Grind leaderboard
@@ -82,7 +61,6 @@ export function GrindLeaderboard({
             #{tag}
           </div>
         </div>
-        )}
         {preview ? (
           <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
             Preview — sample data

@@ -23,6 +23,7 @@ import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
 import { DockFollowSubscribeButton } from "@/components/dock/DockSemiExpanded";
 import { SemiBannerHeader } from "@/components/dock/semiShared";
+import { DOCK_FRAME_H } from "@/components/dock/DockSemiExpanded";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import type { GrindBoardRow } from "@/lib/grind/types";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
@@ -387,40 +388,37 @@ export function CommunityPage({
     if (preLaunch) {
       setDockExtended(true);
       setDockOverride(
-        <GrindLeaderboard
-          key={`grind-${mint}`}
-          tag={preLaunch.tag}
-          rows={preLaunch.board}
-          preview
-          /* THE TRADING MODAL'S OWN HEADER, not a lookalike (founder
-             2026-10-16). DockHeroHeader was exported for this; its slots
-             already map onto what a pre-launch needs — band, staggered art,
-             title + handle on one eye line, bio underneath.
+        /* ⚠️ THE DOCK-VIEW FRAME, COPIED FROM THE LIVE CALL SITE — this is
+           what makes the header's WIDTH AND PLACEMENT match rather than just
+           its markup (founder 2026-10-16: "pixel-identical above the fold").
 
-             No `banner` URL: a pre-launch has no banner column, so the band
-             renders its tinted gradient alone — the same path a prediction
-             market takes, and the reason that prop is nullable.
+           The previous pass used the right component but nested it inside
+           GrindLeaderboard's own `rounded-2xl border p-4` card, so the banner
+           was inset 16px a side and narrower than the real one. The header
+           was correct; its CONTAINER was not.
 
-             No `headerRight` either: supplying it would suppress the media
-             band entirely, and the band IS the banner being asked for. */
-          hero={
-            <>
+           These two wrappers are DockTokenSemiRedesign's, verbatim
+           (DockSemiExpanded:6526-6549) — and DockMarketSemiRedesign:1011 uses
+           the identical pair, so it is the shared dock-view frame, not one
+           surface's quirk. SemiBannerHeader supplies its own px-2; anything
+           that adds padding above it breaks the match. */
+        <div
+          className={cn(
+            "relative flex min-h-0 flex-col gap-1.5 py-1.5",
+            DOCK_FRAME_H
+          )}
+          data-testid="dock-semi-prelaunch"
+        >
+          <div className="relative shrink-0">
             <SemiBannerHeader
-              /* ⚠️ THE REAL HEADER, READ OUT OF THE LIVE CALL SITE.
-                 An earlier pass used DockHeroHeader, which LOOKS right and
-                 is dead: DockSemiExpanded's own line 185 says it and four
-                 siblings "are all UNREACHABLE — nothing in the repo renders
-                 any of them", superseded by the locked 2026-08-22 semi
-                 redesign in semiShared.tsx. This is the component
-                 DockTokenSemiView actually mounts, called with the same
-                 structure — banner box, 96px art half-over it, title row,
-                 meta line, right cluster. */
               bannerUrl={null}
               bannerIsVideo={false}
-              onShare={() => setError("Sample pre-launch — sharing opens with the real launch.")}
+              onShare={() =>
+                setError("Sample pre-launch — sharing opens with the real launch.")
+              }
               shareLabel={`Share #${preLaunch.tag}`}
-              /* MODAL RULES, same reading as a pre-sale: there is no fully
-                 expanded view of a pre-launch, so no ⤢ renders. */
+              /* No ⤢: the same reading a pre-sale takes — there is no fully
+                 expanded view of a pre-launch, so none renders. */
               onExpand={undefined}
               onClose={() => setPanelMode("chat")}
               isLive={false}
@@ -469,32 +467,38 @@ export function CommunityPage({
                     followers: 0,
                     following: 0,
                   }}
-                  // null = unresolved, which the prop documents: no badge
-                  // probe exists for a synthesized pre-launch creator.
                   probe={null}
                   following={plFollowing}
                   onFollowingChange={setPlFollowing}
-                  showToast={(n) =>
-                    setError(typeof n === "string" ? n : null)
-                  }
+                  showToast={(n) => setError(typeof n === "string" ? n : null)}
                 />
               }
             />
-            {/* BIO LINE — "if it exists" (founder 2026-10-16). It sits under
-                the header BLOCK rather than inside it because
-                SemiBannerHeader has no blurb slot: the live token header
-                puts its description in a drawer, not on the banner. Adding a
-                prop to the locked shared header to carry one line would be
-                editing a component five other surfaces mount; rendering it
-                here changes nothing for them. */}
-            {preLaunch.bio ? (
-              <p className="mt-2 px-2 text-[11.5px] leading-snug text-ink-400">
-                {preLaunch.bio}
-              </p>
-            ) : null}
-            </>
-          }
-        />
+          </div>
+
+          {/* Bio under the header BLOCK — SemiBannerHeader has no blurb slot
+              (the live token header puts its description in a drawer), and
+              adding one to a locked component five surfaces mount, to carry
+              one line, is the worse trade. px-2 matches the header's own
+              gutter so the line sits flush under it. */}
+          {preLaunch.bio ? (
+            <p className="shrink-0 px-2 text-[11.5px] leading-snug text-ink-400">
+              {preLaunch.bio}
+            </p>
+          ) : null}
+
+          {/* Everything else — the leaderboard — below the header block, in
+              the frame's scrolling remainder, exactly where the trading
+              modal puts its tab strip and lists. */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-2">
+            <GrindLeaderboard
+              key={`grind-${mint}`}
+              tag={preLaunch.tag}
+              rows={preLaunch.board}
+              preview
+            />
+          </div>
+        </div>
       );
       return () => setDockOverride(null);
     }
