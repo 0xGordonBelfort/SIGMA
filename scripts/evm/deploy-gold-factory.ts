@@ -8,8 +8,10 @@
  * Same shape as deploy-launchpad.ts: a deploy is irreversible and costs real
  * gas on a mainnet L2, so the default has to be the safe one.
  *
- *   npx tsx scripts/evm/deploy-gold-factory.ts            # dry run: plan, probe, print
- *   npx tsx scripts/evm/deploy-gold-factory.ts --execute  # deploys
+ *   npx tsx scripts/evm/deploy-gold-factory.ts                      # dry run: plan, probe, print (mainnet)
+ *   npx tsx scripts/evm/deploy-gold-factory.ts --testnet            # the same against the Robinhood testnet (46630)
+ *   npx tsx scripts/evm/deploy-gold-factory.ts --testnet --execute  # deploys there with faucet ETH
+ *   npx tsx scripts/evm/deploy-gold-factory.ts --execute            # deploys to MAINNET — real ETH, irreversible
  *
  * Required env (execute only):
  *   EVM_DEPLOYER_PRIVATE_KEY   0x-prefixed 32-byte key, funded with ETH on the chain
@@ -34,10 +36,11 @@
 import { createPublicClient, createWalletClient, http, formatEther } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { attestedArtifact } from "./attestedArtifact";
-import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
+import { targetChain } from "./robinhoodTarget";
 
 const EXECUTE = process.argv.includes("--execute");
 const REPLACE = process.argv.includes("--replace");
+const robinhoodChain = targetChain();
 const ENV_NAME = "NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM";
 
 function die(msg: string): never {

@@ -6,8 +6,10 @@
  * is passed. A deploy is irreversible and costs real gas on a mainnet L2, so the
  * default has to be the safe one.
  *
- *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487            # dry run
- *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --execute  # deploys
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487                      # dry run (mainnet)
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --testnet            # dry run against the testnet (46630)
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --testnet --execute  # deploys there with faucet ETH
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --execute            # deploys to MAINNET — real ETH
  *
  * Required env:
  *   EVM_DEPLOYER_PRIVATE_KEY   0x-prefixed 32-byte key, funded with ETH on 4663
@@ -36,7 +38,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import fs from "node:fs";
 import path from "node:path";
 
-import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
+import { targetChain } from "./robinhoodTarget";
 import { FEE_TIERS } from "../../src/lib/launchpad/fees";
 
 /* ── THE SPLIT THIS DEPLOY PRINTS IS READ, NEVER TYPED ──
@@ -95,6 +97,9 @@ function arg(name: string): string | undefined {
   return i === -1 ? undefined : process.argv[i + 1];
 }
 const EXECUTE = process.argv.includes("--execute");
+// Mainnet 4663 by default; `--testnet` targets 46630 (scripts/evm/robinhoodTarget.ts).
+// The chain-id probe below refuses a node that is not the one selected.
+const robinhoodChain = targetChain();
 
 function die(msg: string): never {
   console.error(`\n✗ ${msg}\n`);
