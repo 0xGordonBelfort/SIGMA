@@ -333,6 +333,20 @@ async function main() {
     `  Gold factory       ${goldFactoryEnv ?? "(unset — Gold unavailable)"}${goldFactoryEnv ? "   (set after deploy via setGoldFactory, one-shot)" : ""}`
   );
 
+  // ── The node must BE chain 4663 ── The RPC is evmRpcUrl("robinhood"):
+  // ROBINHOOD_RPC_URL when set, the mainnet default otherwise. The code probes
+  // above describe whatever that URL serves; a curve deployed to the wrong
+  // network with these immutables is unrecoverable. Read-only, so it runs on
+  // the dry path too and the operator sees it before deciding to execute.
+  {
+    const { createPublicClient: mkProbe, http: httpProbe } = await import("viem");
+    const nodeChainId = await mkProbe({ chain: robinhoodChain, transport: httpProbe() }).getChainId();
+    if (nodeChainId !== robinhoodChain.id) {
+      die(`The RPC serves chain ${nodeChainId}, not ${robinhoodChain.id} (${robinhoodChain.name}). Check ROBINHOOD_RPC_URL.`);
+    }
+    console.log(`  node chain id      ${nodeChainId} (matches the registry)`);
+  }
+
   if (!EXECUTE) {
     console.log("\n  DRY RUN — nothing was sent. Re-run with --execute to deploy.\n");
     return;

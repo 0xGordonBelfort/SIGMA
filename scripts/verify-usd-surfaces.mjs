@@ -1625,6 +1625,9 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
     "scripts/evm/deploy-launchpad.ts",
     "scripts/evm/deploy-pool.ts",
     "scripts/evm/deploy-nft-collection.ts",
+    "scripts/evm/deploy-pool-factory.ts",
+    "scripts/evm/deploy-bigred-factory.ts",
+    "scripts/evm/deploy-gold-factory.ts",
   ]) {
     const src = stripComments(read(f));
     // ⚠️ PINNING THE EXACT SOURCE STRING — quotes, spacing and semicolon — means
@@ -1777,6 +1780,9 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
     "scripts/evm/deploy-launchpad.ts",
     "scripts/evm/deploy-pool.ts",
     "scripts/evm/deploy-nft-collection.ts",
+    "scripts/evm/deploy-pool-factory.ts",
+    "scripts/evm/deploy-bigred-factory.ts",
+    "scripts/evm/deploy-gold-factory.ts",
   ]) {
     const src = stripComments(read(f));
     // ⚠️ THE VALUE DEPLOYED, NOT THE TOKEN'S PRESENCE. This checked that the
@@ -1794,6 +1800,12 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
       "scripts/evm/deploy-launchpad.ts": "SigmaBondingCurve",
       "scripts/evm/deploy-pool.ts": "SigmaPool",
       "scripts/evm/deploy-nft-collection.ts": "SigmaNFTCollection",
+      // The three factories deploy-launchpad.ts binds (2026-10-16) — the
+      // curve's fourth, bagworkFactory, has no deploy script yet. Each script
+      // deploys exactly its factory and nothing else.
+      "scripts/evm/deploy-pool-factory.ts": "SigmaPoolFactory",
+      "scripts/evm/deploy-bigred-factory.ts": "SigmaBigRedFactory",
+      "scripts/evm/deploy-gold-factory.ts": "SigmaGoldFactory",
     };
     const attested = /const \w+ = await attestedArtifact\(\s*["'](\w+)["']\s*\)/.exec(src)?.[1];
     check(
