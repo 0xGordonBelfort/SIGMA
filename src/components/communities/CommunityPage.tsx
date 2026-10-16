@@ -437,7 +437,7 @@ export function CommunityPage({
                     aria-hidden
                     className="pointer-events-none absolute inset-x-0 bottom-0 h-[68%] bg-gradient-to-t from-[#151815]/95 via-[#151815]/45 to-transparent"
                   />
-                  <span className="pointer-events-none absolute bottom-2 left-[112px] right-3 flex items-baseline gap-2">
+                  <span className="pointer-events-none absolute bottom-2 left-[117px] right-3 flex items-baseline gap-2">
                     <span className="truncate text-[17px] font-extrabold leading-tight tracking-[-0.01em] text-white">
                       {name}
                     </span>
@@ -480,31 +480,40 @@ export function CommunityPage({
                  The creator moved into `right`, because that is the slot
                  already pinned to this row's right edge beside the controls
                  — see semiShared's layout: avatar | title+meta | right. */
-              title={null}
+              /* CREATOR BESIDE THE TOKEN GRAPHIC, not pinned to the far
+                 right (founder 2026-10-16: "too far right"). `title` is the
+                 column immediately after the avatar — gap-3, 12px — so this
+                 sits as close to the graphic as the name above it does,
+                 while still sharing the controls' eye line: semiShared's
+                 band is one flex row, avatar | title+meta | right.
+
+                 The banner overlay's left is tuned to this column's x below,
+                 so the name and the @handle stack flush rather than being
+                 two different indents. */
+              title={
+                <>
+                  {creator.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={creator.avatarUrl}
+                      alt=""
+                      aria-hidden
+                      loading="lazy"
+                      decoding="async"
+                      className="h-8 w-8 shrink-0 rounded-[7px] bg-ink-900 object-cover"
+                    />
+                  ) : null}
+                  <span className="truncate text-[13.5px] font-bold text-amber-300">
+                    @{creator.handle}
+                  </span>
+                  {preLaunch.creatorBadges.length > 0 && (
+                    <BadgeRow badges={preLaunch.creatorBadges} size={14} />
+                  )}
+                </>
+              }
               meta={null}
               right={
                 <>
-                  {/* CREATOR ON THE CONTROLS' EYELINE, right-aligned — the
-                      graphic at 32px, up ~23% from 26px. */}
-                  <span className="flex min-w-0 items-center gap-1.5 pr-1">
-                    {creator.avatarUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={creator.avatarUrl}
-                        alt=""
-                        aria-hidden
-                        loading="lazy"
-                        decoding="async"
-                        className="h-8 w-8 shrink-0 rounded-[7px] bg-ink-900 object-cover"
-                      />
-                    ) : null}
-                    <span className="truncate text-[13.5px] font-bold text-amber-300">
-                      @{creator.handle}
-                    </span>
-                    {preLaunch.creatorBadges.length > 0 && (
-                      <BadgeRow badges={preLaunch.creatorBadges} size={14} />
-                    )}
-                  </span>
                   {/* Bell LEFT of Follow — the token modal's round-33
                       pairing, same component, same order. */}
                   <SemiReminderBell
@@ -539,7 +548,13 @@ export function CommunityPage({
               one line, is the worse trade. px-2 matches the header's own
               gutter so the line sits flush under it. */}
           {preLaunch.bio ? (
-            <p className="shrink-0 px-2 text-[11.5px] leading-snug text-ink-400">
+            <p
+              /* AT LEAST THREE LINES (founder 2026-10-16). min-h reserves
+                 them so a short bio does not let the board jump up and a
+                 long one is not clipped to two; line-clamp-3 caps the other
+                 end so an essay cannot push the leaderboard off the frame. */
+              className="line-clamp-3 min-h-[3.9em] shrink-0 px-2 text-[11.5px] leading-[1.3] text-ink-400"
+            >
               {preLaunch.bio}
             </p>
           ) : null}

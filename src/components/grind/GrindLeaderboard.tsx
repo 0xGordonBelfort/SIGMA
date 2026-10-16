@@ -77,11 +77,16 @@ export function GrindLeaderboard({
             goes for a figure. */}
         {totalPoints != null || grinders != null ? (
           <span className="text-right">
-            <span className="block text-[13px] font-extrabold tabular-nums text-green-300">
-              {(totalPoints ?? 0).toLocaleString()} pts
-            </span>
-            <span className="mt-px block text-[10px] font-semibold tabular-nums text-[#6f776f]">
+            {/* GRINDING ABOVE POINTS (founder 2026-10-16) — the cohort is the
+                context, the total is the payoff, so the eye lands on the
+                figure last. */}
+            <span className="block text-[10px] font-semibold tabular-nums text-[#6f776f]">
               {(grinders ?? 0).toLocaleString()} grinding
+            </span>
+            {/* White, not green: green reads as a gain here, and this is a
+                standing, not a move. */}
+            <span className="mt-px block text-[13px] font-extrabold tabular-nums text-white">
+              {(totalPoints ?? 0).toLocaleString()} pts
             </span>
           </span>
         ) : preview ? (
