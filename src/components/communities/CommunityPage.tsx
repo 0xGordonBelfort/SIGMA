@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Diamond, Info, Lock, Users } from "lucide-react";
+import { ArrowLeft, Diamond, Info, Lock, Search, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatCompact, formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
@@ -607,15 +607,52 @@ export function CommunityPage({
               one line, is the worse trade. px-2 matches the header's own
               gutter so the line sits flush under it. */}
           {preLaunch.bio ? (
-            <p
-              /* AT LEAST THREE LINES (founder 2026-10-16). min-h reserves
-                 them so a short bio does not let the board jump up and a
-                 long one is not clipped to two; line-clamp-3 caps the other
-                 end so an essay cannot push the leaderboard off the frame. */
-              className="line-clamp-3 mt-[1.3em] min-h-[3.9em] shrink-0 px-2 text-[11.5px] leading-[1.3] text-ink-400"
-            >
-              {preLaunch.bio}
-            </p>
+            /* ⚠️ FIXED HEIGHT, NOT min-h (founder 2026-10-16: "don't let the
+               truncation or the icon shift the layout or spacing below it").
+               h-[2.6em] is exactly two lines at this leading, so a one-line
+               bio, a three-line bio and no bio at all all occupy the same
+               band and the board below never moves.
+
+               The magnifier is ABSOLUTELY positioned for the same reason —
+               an inline icon would re-flow the clamp and could push a third
+               line into existence. The gradient beside it fades to
+               rgb(21,24,21), which is what the dock panel actually paints
+               behind this (measured, not assumed), so the clamped text runs
+               under it cleanly instead of colliding with the glyph. */
+            /* ⚠️ THE TYPE SCALE LIVES ON THE WRAPPER, not just the <p>.
+               `em` resolves against the element's OWN font-size, so h-[2.6em]
+               on an unstyled div measured against the inherited 16px and
+               reserved 42px for 30px of text — 12px of dead space under a
+               bio that is supposed to sit flush. Declaring the size here
+               makes 2.6em mean exactly two of ITS lines, and the <p>
+               inherits it. */
+            <div className="group/bio relative mt-[1.3em] h-[2.6em] shrink-0 px-2 text-[11.5px] leading-[1.3]">
+              <p className="line-clamp-2 text-ink-400">
+                {preLaunch.bio}
+              </p>
+              <span className="pointer-events-none absolute bottom-0 right-2 flex h-[1.3em] items-center">
+                <span className="h-full w-7 bg-gradient-to-r from-transparent to-[#151815]" />
+                <span className="flex h-full items-center bg-[#151815] pl-0.5">
+                  <button
+                    type="button"
+                    aria-label="Read the full bio"
+                    className="pointer-events-auto grid h-[1.15em] w-[1.15em] place-items-center rounded text-green-400 transition-colors hover:text-green-300"
+                  >
+                    <Search size={11} strokeWidth={2.75} />
+                  </button>
+                </span>
+              </span>
+
+              {/* The full bio. Opens below, over the board — the board
+                  scrolls and this is transient, where covering the header
+                  would hide the identity you are reading about. */}
+              <span
+                role="tooltip"
+                className="pointer-events-none absolute right-2 top-[2.9em] z-30 w-[260px] rounded-xl border border-[#232723] bg-[#151815] p-2.5 text-[11.5px] leading-snug text-[#c7cec7] opacity-0 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] transition-opacity group-focus-within/bio:opacity-100 group-hover/bio:opacity-100"
+              >
+                {preLaunch.bio}
+              </span>
+            </div>
           ) : null}
 
           {/* Everything else — the leaderboard — below the header block, in
