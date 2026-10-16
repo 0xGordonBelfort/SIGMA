@@ -108,6 +108,9 @@ export default async function TokenCommunityPage({
             bio: preLaunch.bio,
             motif: preLaunch.card.motif,
             hue: preLaunch.card.hue,
+            creatorBadges: preLaunch.creatorBadges,
+            grinders: preLaunch.grinders,
+            totalPoints: preLaunch.totalPoints,
           }}
           demo
         />

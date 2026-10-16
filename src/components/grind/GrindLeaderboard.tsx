@@ -15,6 +15,7 @@
 // used to review this design. Literal hex renders identically on both.
 
 import { cn } from "@/lib/utils";
+import { Info } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeIcon } from "@/components/org/BadgeIcon";
 import { PodiumRank } from "@/components/ui/PodiumRank";
@@ -143,12 +144,28 @@ export function GrindLeaderboard({
               </span>
             ))}
           </div>
-          <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
-            Per-unit weights, with the volume tiers log-compressed — ten times
-            the views earns a little more, not ten times more. A post tagging
-            more than one project splits its points evenly. Refreshed every 24
-            hours.
-          </p>
+          {/* ⚠️ THE EXPLAINER IS A HOVER BUBBLE NOW (founder 2026-10-16:
+              "the posts-and-comments breakdown at the bottom is getting
+              clipped"). Four lines of prose at the very bottom of a
+              fixed-height dock frame is the one block guaranteed to fall off
+              the end; the legend above it is the part that has to stay
+              visible, since it is what the tier colours mean.
+
+              A <details>, not a CSS-only tooltip: it opens on click as well
+              as hover, so touch and keyboard reach it too — the same reason
+              GrindPeek is not pure group-hover. */}
+          <details className="group/why mt-1.5">
+            <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[10.5px] font-bold text-[#6f776f] transition-colors hover:text-[#c7cec7] [&::-webkit-details-marker]:hidden">
+              <Info size={11} strokeWidth={2.5} />
+              How points are counted
+            </summary>
+            <p className="mt-1.5 rounded-xl border border-[#232723] bg-[#0e100e] p-2.5 text-[11px] leading-snug text-[#8d968d]">
+              Per-unit weights, with the volume tiers log-compressed — ten
+              times the views earns a little more, not ten times more. A post
+              tagging more than one project splits its points evenly.
+              Refreshed every 24 hours.
+            </p>
+          </details>
         </div>
       ) : null}
     </div>

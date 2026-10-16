@@ -24,6 +24,8 @@ import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
 import { DockFollowSubscribeButton } from "@/components/dock/DockSemiExpanded";
 import { SemiBannerHeader } from "@/components/dock/semiShared";
 import { DOCK_FRAME_H } from "@/components/dock/DockSemiExpanded";
+import { SemiReminderBell } from "@/components/dock/semiShared";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import type { GrindBoardRow } from "@/lib/grind/types";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
@@ -92,6 +94,9 @@ export function CommunityPage({
     /** Procedural art recipe for the header's staggered graphic. */
     motif: string;
     hue: number;
+    creatorBadges: UserBadge[];
+    grinders: number;
+    totalPoints: number;
   };
   hasWallet: boolean;
   balanceRaw: string;
@@ -413,6 +418,35 @@ export function CommunityPage({
             <SemiBannerHeader
               bannerUrl={null}
               bannerIsVideo={false}
+              /* NAME ON THE BANNER'S BOTTOM EYELINE (founder 2026-10-16),
+                 in the slot built for exactly this: bannerOverlay renders
+                 INSIDE the banner box, over the media and UNDER the
+                 controls, so the share and ✕ stay clickable above it.
+
+                 The scrim is DockMarketSemiRedesign's recipe verbatim — a
+                 bottom-up gradient — and it is what stops a bright banner
+                 washing out white text. It is pointer-events-none so it
+                 never eats a click meant for the banner.
+
+                 left-[112px] clears the 96px avatar plus both gutters: the
+                 avatar sits half-over this same edge, and the name must
+                 start to its right rather than behind it. */
+              bannerOverlay={
+                <>
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-[68%] bg-gradient-to-t from-[#151815]/95 via-[#151815]/45 to-transparent"
+                  />
+                  <span className="pointer-events-none absolute bottom-2 left-[112px] right-3 flex items-baseline gap-2">
+                    <span className="truncate text-[17px] font-extrabold leading-tight tracking-[-0.01em] text-white">
+                      {name}
+                    </span>
+                    <span className="shrink-0 text-[12.5px] font-extrabold text-ink-300">
+                      ${ticker}
+                    </span>
+                  </span>
+                </>
+              }
               onShare={() =>
                 setError("Sample pre-launch — sharing opens with the real launch.")
               }
@@ -435,11 +469,13 @@ export function CommunityPage({
                   />
                 </span>
               }
-              title={<span className="truncate">{name}</span>}
-              meta={
+              /* The name and ticker moved onto the banner, which frees this
+                 row — right of the big graphic — for the CREATOR. Avatar
+                 upsized 15px → 26px (founder: "a bit larger"), @handle, then
+                 whatever affiliate / delta / verification badges they carry,
+                 via the same BadgeRow every other surface renders. */
+              title={
                 <>
-                  <span className="shrink-0 text-ink-200">${ticker}</span>
-                  <span className="shrink-0 text-ink-600">·</span>
                   {creator.avatarUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -448,15 +484,40 @@ export function CommunityPage({
                       aria-hidden
                       loading="lazy"
                       decoding="async"
-                      className="h-[15px] w-[15px] shrink-0 rounded-[3px] bg-ink-900 object-cover"
+                      className="h-[26px] w-[26px] shrink-0 rounded-[6px] bg-ink-900 object-cover"
                     />
                   ) : null}
-                  <span className="truncate text-amber-300">
+                  <span className="truncate text-[13.5px] font-bold text-amber-300">
                     @{creator.handle}
+                  </span>
+                  {preLaunch.creatorBadges.length > 0 && (
+                    <BadgeRow badges={preLaunch.creatorBadges} size={14} />
+                  )}
+                </>
+              }
+              /* The meta line keeps a real fact rather than sitting empty —
+                 an empty row still costs its eye line. */
+              meta={
+                <>
+                  <span className="shrink-0 text-ink-300">
+                    {preLaunch.totalPoints.toLocaleString()} pts
+                  </span>
+                  <span className="shrink-0 text-ink-600">·</span>
+                  <span className="shrink-0 text-ink-400">
+                    {preLaunch.grinders.toLocaleString()} grinding
                   </span>
                 </>
               }
               right={
+                <>
+                  {/* Bell LEFT of Follow — the token modal's round-33
+                      pairing, same component, same order. */}
+                  <SemiReminderBell
+                    remind={plRemind}
+                    onToggle={() => setPlRemind((v) => !v)}
+                    subject={`@${creator.handle}`}
+                    testid="dock-semi-prelaunch-bell"
+                  />
                 <DockFollowSubscribeButton
                   creator={{
                     wallet: "",
@@ -472,6 +533,7 @@ export function CommunityPage({
                   onFollowingChange={setPlFollowing}
                   showToast={(n) => setError(typeof n === "string" ? n : null)}
                 />
+                </>
               }
             />
           </div>
@@ -540,6 +602,9 @@ export function CommunityPage({
   // The header's Follow⇄Subscribe button owns one follow truth, lifted here
   // the same way DockTokenSemiView lifts it (its round-18 note).
   const [plFollowing, setPlFollowing] = useState(false);
+  // Alerts bell — the header's own control, same state shape the token
+  // modal's bell uses.
+  const [plRemind, setPlRemind] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

@@ -347,6 +347,7 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
     // board's rows are then the same claim, and tuning the weights moves
     // both together.
     bio: persona?.bio ?? null,
+    creatorBadges: (persona?.badges ?? []) as UserBadge[],
     totalPoints: Math.round(
       board.reduce((n, r) => n + r.score, 0)
     ),

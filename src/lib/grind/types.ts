@@ -65,5 +65,8 @@ export type GrindProjectVM = {
   totalPoints: number;
   /** Creator bio — the header's blurb line (founder 2026-10-16). */
   bio: string | null;
+  /** Creator's affiliate / delta / verification badges for the header's
+   *  identity row. Same UserBadge[] every other surface renders. */
+  creatorBadges: UserBadge[];
   board: GrindBoardRow[];
 };
