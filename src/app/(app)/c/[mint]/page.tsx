@@ -84,7 +84,7 @@ export default async function TokenCommunityPage({
           imageUrl={null}
           gateMint={preLaunch.card.mint}
           minHoldRaw="0"
-          memberCount={preLaunch.grinders}
+          memberCount={preLaunch.participants}
           // Open: the whole point of a pre-launch room is that you can be in
           // it BEFORE you hold anything. The gate arrives with the token.
           allowed
@@ -110,7 +110,7 @@ export default async function TokenCommunityPage({
             motif: preLaunch.card.motif,
             hue: preLaunch.card.hue,
             creatorBadges: preLaunch.creatorBadges,
-            grinders: preLaunch.grinders,
+            participants: preLaunch.participants,
             totalPoints: preLaunch.totalPoints,
             // Server-computed so the countdown hydrates without a mismatch.
             closesAt: new Date(

@@ -72,10 +72,11 @@ type PageTab = "communities" | "frats" | "prelaunch";
 function parsePageTab(v: string | null): PageTab {
   // Legacy deep links from the Syndicates era land on the unified tab.
   if (v === "frats" || v === "syndicates") return "frats";
-  // "grinding" was this tab's name for a day (founder renamed it to
-  // Pre-launch 2026-10-15). Kept as an alias on the same grammar as
-  // syndicates->frats above: a shared link should not 404 into Communities.
-  if (v === "prelaunch" || v === "grinding") return "prelaunch";
+  // The one-day "grinding" alias is gone with the rest of that naming
+  // (founder 2026-10-16). It only ever covered links shared inside a single
+  // day, none of which are public — unlike syndicates->frats above, which
+  // protects a real rebrand's worth of them.
+  if (v === "prelaunch") return "prelaunch";
   return "communities";
 }
 

@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Diamond, Lock, Users } from "lucide-react";
+import { ArrowLeft, Diamond, Info, Lock, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatCompact, formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
@@ -25,7 +25,8 @@ import { GrindCountdown } from "@/components/grind/GrindCountdown";
 import { DockFollowSubscribeButton } from "@/components/dock/DockSemiExpanded";
 import { SemiBannerHeader } from "@/components/dock/semiShared";
 import { DOCK_FRAME_H } from "@/components/dock/DockSemiExpanded";
-import { SemiReminderBell } from "@/components/dock/semiShared";
+import { SemiReminderBell, SEMI_TOGGLE_OFF } from "@/components/dock/semiShared";
+import { GRIND_WEIGHTS } from "@/lib/grind/scoring";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import type { GrindBoardRow } from "@/lib/grind/types";
@@ -96,7 +97,7 @@ export function CommunityPage({
     motif: string;
     hue: number;
     creatorBadges: UserBadge[];
-    grinders: number;
+    participants: number;
     totalPoints: number;
     /** ISO deadline for the grind window — computed on the server so the
      *  countdown's first client paint matches the markup it hydrates. */
@@ -519,6 +520,59 @@ export function CommunityPage({
               meta={null}
               right={
                 <>
+                  {/* ⚠️ THE POINTS BREAKDOWN LIVES HERE NOW (founder
+                      2026-10-16), left of the bell and wearing its exact
+                      chrome — h-7 w-7, SEMI_TOGGLE_OFF — so the two read as
+                      one set of controls rather than a control and a
+                      decoration.
+
+                      group-hover opens it, and focus-within keeps it
+                      reachable without a pointer. It is a <span> wrapper, not
+                      a nested button: a button inside a button is invalid and
+                      would also swallow the bell's own click target. */}
+                  <span className="group/info relative inline-flex">
+                    <button
+                      type="button"
+                      aria-label="How points are counted"
+                      className={cn(
+                        "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
+                        SEMI_TOGGLE_OFF
+                      )}
+                    >
+                      <Info size={14} />
+                    </button>
+                    <span
+                      role="tooltip"
+                      className="pointer-events-none absolute right-0 top-9 z-30 w-[232px] rounded-xl border border-[#232723] bg-[#151815] p-2.5 text-left opacity-0 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] transition-opacity group-hover/info:opacity-100 group-focus-within/info:opacity-100"
+                    >
+                      <span className="block text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+                        How points are counted
+                      </span>
+                      <span className="mt-1.5 grid gap-1">
+                        {[
+                          ["Posts", GRIND_WEIGHTS.post],
+                          ["Comments", GRIND_WEIGHTS.reply],
+                          ["Views", GRIND_WEIGHTS.view],
+                          ["Likes", GRIND_WEIGHTS.like],
+                        ].map(([label, w]) => (
+                          <span
+                            key={String(label)}
+                            className="flex items-baseline justify-between gap-3 text-[11.5px]"
+                          >
+                            <span className="text-[#c7cec7]">{label}</span>
+                            <span className="tabular-nums font-bold text-white">
+                              ×{w}
+                            </span>
+                          </span>
+                        ))}
+                      </span>
+                      <span className="mt-2 block border-t border-[#232723] pt-2 text-[10.5px] leading-snug text-[#6f776f]">
+                        Volume tiers are log-compressed — ten times the views
+                        earns a little more, not ten times more. A post tagging
+                        more than one project splits its points evenly.
+                      </span>
+                    </span>
+                  </span>
                   {/* Bell LEFT of Follow — the token modal's round-33
                       pairing, same component, same order. */}
                   <SemiReminderBell
@@ -567,13 +621,15 @@ export function CommunityPage({
           {/* Everything else — the leaderboard — below the header block, in
               the frame's scrolling remainder, exactly where the trading
               modal puts its tab strip and lists. */}
-          <div className="min-h-0 flex-1 overflow-y-auto px-2">
+          {/* The board owns its own scrolling now, so this just hands it the
+              remaining height. pb-2 is the cushion at the bottom. */}
+          <div className="min-h-0 flex-1 px-2 pb-2">
             <GrindLeaderboard
               key={`grind-${mint}`}
               tag={preLaunch.tag}
               rows={preLaunch.board}
               totalPoints={preLaunch.totalPoints}
-              grinders={preLaunch.grinders}
+              participants={preLaunch.participants}
             />
           </div>
         </div>

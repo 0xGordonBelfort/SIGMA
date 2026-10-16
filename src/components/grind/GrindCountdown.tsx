@@ -36,8 +36,8 @@ export function GrindCountdown({
       data-testid="chat-header-grind-countdown"
       title={
         closed
-          ? "The grind window has closed"
-          : `${text} left of this pre-launch's ${windowLabel} grind window`
+          ? "The airdrop window has closed"
+          : `${text} left of this pre-launch's ${windowLabel} airdrop window`
       }
       className={cn(
         "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-bold tabular-nums transition-colors",

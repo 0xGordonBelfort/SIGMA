@@ -62,7 +62,7 @@ export function PreLaunchTab({
       <div className="mt-5 flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#232723] bg-[#0e100e]/40 py-16 text-center">
         <Hash size={30} className="text-[#6f776f]" />
         <p className="max-w-sm text-sm text-[#8d968d]">
-          No pre-launch grinds running yet. Tokens that switch on the marketing
+          No pre-launch airdrops running yet. Tokens that switch on the marketing
           allocation appear here before they go live, with their leaderboard.
         </p>
       </div>
@@ -144,7 +144,7 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
           setOpen((v) => !v);
         }}
         aria-expanded={open}
-        aria-label={`${p.name} — pre-launch grind details`}
+        aria-label={`${p.name} — pre-launch airdrop details`}
         /* The ⋮'s geometry verbatim, in green. Green is the app's "you can
            act on this" colour, and with the selection border gone this icon
            is the card's ONLY affordance signal. */
@@ -276,7 +276,7 @@ function TopPreLaunchesPanel({ projects }: { projects: GrindProjectVM[] }) {
                 {formatCount(p.totalPoints)}
               </span>
               <span className="mt-px block text-[10px] font-extrabold text-[#6f776f]">
-                {formatCount(p.grinders)} grinding
+                {formatCount(p.participants)} in airdrop
               </span>
             </span>
           </li>

@@ -8,7 +8,7 @@
 //                                so design review works with the flag off.
 //
 // An earlier version of this comment said "NEVER IMPORT THIS FROM A REAL
-// PAGE", on the reasoning that a leaderboard inventing grinders would claim
+// PAGE", on the reasoning that a leaderboard inventing participants would claim
 // people earned allocation they did not. That reasoning still holds and is
 // why the DEMO_MODE gate is the mechanism rather than an unconditional
 // export: with the flag OFF — i.e. real production — these rows do not
@@ -342,7 +342,7 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
     walletsQualified: p.qualified,
     windowHours: p.windowHours,
     hoursLeft: p.hoursLeft,
-    grinders: card.memberCount,
+    participants: card.memberCount,
     // DERIVED from the board, never hand-set: the rail's number and the
     // board's rows are then the same claim, and tuning the weights moves
     // both together.
