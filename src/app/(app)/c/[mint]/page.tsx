@@ -16,6 +16,7 @@ import { DEMO_MODE } from "@/lib/demoMode";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
 import { demoExtrasFor } from "@/lib/communities/demo";
 import { demoGrindProjects } from "@/lib/grind/demo";
+import { windowLabel } from "@/lib/grind/marketing";
 import { getPersonaByHandle } from "@/lib/mock-content";
 
 export const dynamic = "force-dynamic";
@@ -111,6 +112,11 @@ export default async function TokenCommunityPage({
             creatorBadges: preLaunch.creatorBadges,
             grinders: preLaunch.grinders,
             totalPoints: preLaunch.totalPoints,
+            // Server-computed so the countdown hydrates without a mismatch.
+            closesAt: new Date(
+              Date.now() + preLaunch.hoursLeft * 3_600_000
+            ).toISOString(),
+            windowLabel: windowLabel(preLaunch.windowHours),
           }}
           demo
         />

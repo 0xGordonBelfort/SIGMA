@@ -577,6 +577,7 @@ export function ChatRoom({
   composerDisabled = false,
   composerHint,
   gateLock,
+  headerLead,
   viewerHandle,
   joinGate,
   isAdmin = false,
@@ -624,6 +625,10 @@ export function ChatRoom({
   /** Admin chrome: only the room admin pins, moderates messages and
    *  kicks/bans users. */
   isAdmin?: boolean;
+  /** Rendered on the header's control eye line, immediately LEFT of the +
+   *  (founder 2026-10-16). The host owns what it is; the pre-launch room
+   *  passes its grind-window countdown. Absent everywhere else. */
+  headerLead?: ReactNode;
   /** Chat / Chart / Leaderboard buttons beside the pinned bubble — the
    *  host room owns what each mode docks. */
   panelTabs?: {
@@ -1722,6 +1727,7 @@ export function ChatRoom({
           )}
           {panelTabs && (
             <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
+              {headerLead}
               <span className="relative">
               <button
                 type="button"

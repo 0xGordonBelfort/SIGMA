@@ -21,6 +21,7 @@ import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
+import { GrindCountdown } from "@/components/grind/GrindCountdown";
 import { DockFollowSubscribeButton } from "@/components/dock/DockSemiExpanded";
 import { SemiBannerHeader } from "@/components/dock/semiShared";
 import { DOCK_FRAME_H } from "@/components/dock/DockSemiExpanded";
@@ -97,6 +98,11 @@ export function CommunityPage({
     creatorBadges: UserBadge[];
     grinders: number;
     totalPoints: number;
+    /** ISO deadline for the grind window — computed on the server so the
+     *  countdown's first client paint matches the markup it hydrates. */
+    closesAt: string;
+    /** "24h" / "7d" / "21d" — the window the creator chose. */
+    windowLabel: string;
   };
   hasWallet: boolean;
   balanceRaw: string;
@@ -890,6 +896,17 @@ export function CommunityPage({
         cast={cast}
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
+        /* The grind window, ticking on the header's own eye line left of the
+           + — whatever the creator picked when they bolted the marketing
+           mechanic on (24h at the short end, 21d at the long one). */
+        headerLead={
+          preLaunch ? (
+            <GrindCountdown
+              closesAt={preLaunch.closesAt}
+              windowLabel={preLaunch.windowLabel}
+            />
+          ) : undefined
+        }
         /* Locked → blurred + un-joinable + the disclaimer. Unlocked → null,
            so the chat is merely grayed until they join: readable, just not
            typeable. The two states the founder asked for, one prop apart. */
