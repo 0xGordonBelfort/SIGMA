@@ -230,9 +230,10 @@ export function CommunityPage({
       router.push(`/launchpad?tab=dex&v2=${mint}`, { scroll: false });
       return;
     }
-    // An explicit pick ends the auto-restore below: from here the viewer's
-    // choice stands, even if the dock comes and goes.
+    // An explicit pick ends BOTH automatic moves below: from here the
+    // viewer's choice stands, even if the dock comes and goes.
     autoDemoted.current = false;
+    userPicked.current = true;
     setPanelMode(mode);
   };
   // The "chart" default only holds where a dock exists to host it —
@@ -255,7 +256,41 @@ export function CommunityPage({
      explicit pick in selectPanel clears the flag, so a viewer who chose chat
      is never yanked back to the chart. */
   const autoDemoted = useRef(false);
+  /** Set by selectPanel — an explicit choice outranks every auto-move. */
+  const userPicked = useRef(false);
   useEffect(() => {
+    /* A pre-launch opens on "leaderboard", so without this it would throw
+       the centered sheet over the chat the moment a narrow viewport loaded —
+       a modal nobody asked for. Demoted to chat instead; the board is one
+       tap away on the toggle, and when it opens it is still the new design
+       (see the sheet's own note).
+
+       ⚠️ GATED ON userPicked, AND THAT GATE IS THE WHOLE FEATURE. Without
+       it this fires again the instant the viewer TAPS Leaderboard — the tap
+       sets the mode, the effect reverts it, and the board becomes
+       unreachable on exactly the viewport this was meant to protect.
+       Caught by clicking it; the sheet never opened. */
+    if (
+      !userPicked.current &&
+      panelMode === "leaderboard" &&
+      !canDock &&
+      preLaunch
+    ) {
+      autoDemoted.current = true;
+      setPanelMode("chat");
+      return;
+    }
+    if (
+      !userPicked.current &&
+      autoDemoted.current &&
+      canDock &&
+      panelMode === "chat" &&
+      preLaunch
+    ) {
+      autoDemoted.current = false;
+      setPanelMode("leaderboard");
+      return;
+    }
     if (panelMode === "chart" && !canDock) {
       autoDemoted.current = true;
       setPanelMode("chat");
@@ -265,7 +300,7 @@ export function CommunityPage({
       autoDemoted.current = false;
       setPanelMode("chart");
     }
-  }, [canDock, panelMode]);
+  }, [canDock, panelMode, preLaunch]);
   // Admin chrome: the creator moderates their room; demo/dev lets the
   // beta walkthrough exercise the controls.
   // Header ♥/◆ counters + the explosion flight targets (the ◆ counter
@@ -378,45 +413,21 @@ export function CommunityPage({
     devWallet,
     isAdmin,
   ]);
-  useEffect(() => {
-    // Same change as above: the trading panel docks for locked viewers too.
-    if (!canDock) return;
-    if (panelMode === "chat") {
-      // Clear the CONTENT only — the station stays open on its module
-      // stack (founder 2026-08-18: ✕ ≠ close the dock).
-      setDockOverride(null);
-      return;
-    }
-    if (panelMode === "leaderboard") {
-      /* ⚠️ PRE-LAUNCH OWNS THIS SLOT, not the chart slot (founder
-         2026-10-16). A pre-launch token has no chart, so the airdrop board
-         is its LEADERBOARD — it was living in the chart branch only because
-         that was the slot the dock opened on. Now the toggle reads honestly:
-         leaderboard shows the board, and the chart option does not exist
-         until the token is live, at which point this fork stops matching and
-         the room reverts to RoomLeaderboardPanel + the trading modal with no
-         further change. */
-      if (preLaunch) {
-      setDockExtended(true);
-      setDockOverride(
-        /* ⚠️ THE DOCK-VIEW FRAME, COPIED FROM THE LIVE CALL SITE — this is
-           what makes the header's WIDTH AND PLACEMENT match rather than just
-           its markup (founder 2026-10-16: "pixel-identical above the fold").
-
-           The previous pass used the right component but nested it inside
-           GrindLeaderboard's own `rounded-2xl border p-4` card, so the banner
-           was inset 16px a side and narrower than the real one. The header
-           was correct; its CONTAINER was not.
-
-           These two wrappers are DockTokenSemiRedesign's, verbatim
-           (DockSemiExpanded:6526-6549) — and DockMarketSemiRedesign:1011 uses
-           the identical pair, so it is the shared dock-view frame, not one
-           surface's quirk. SemiBannerHeader supplies its own px-2; anything
-           that adds padding above it breaks the match. */
-        <div
+  /* ⚠️ ONE BUILDER, TWO SEATS (founder 2026-10-16: the pre-launch board
+     "must never fall back to the old leaderboard design when the dock
+     shrinks or the viewport narrows"). The dock hosts it when there is a
+     dock; the centered sheet hosts it when there is not. Both call this, so
+     neither can drift onto RoomLeaderboardPanel — which is the OLD design
+     and, just as importantly, carries the live-token extras: the
+     buys/sells activity toggle, callouts, the dev-wallet footer and its
+     Solscan link. None of those mean anything before a token trades, and
+     the narrow-viewport sheet was the one path that still showed them. */
+  const preLaunchFrame = (heightClass: string) =>
+    preLaunch ? (
+      <div
           className={cn(
             "relative flex min-h-0 flex-col gap-1.5 py-1.5",
-            DOCK_FRAME_H
+            heightClass
           )}
           data-testid="dock-semi-prelaunch"
         >
@@ -670,9 +681,31 @@ export function CommunityPage({
             />
           </div>
         </div>
-      );
-      return () => setDockOverride(null);
+    ) : null;
+
+  useEffect(() => {
+    // Same change as above: the trading panel docks for locked viewers too.
+    if (!canDock) return;
+    if (panelMode === "chat") {
+      // Clear the CONTENT only — the station stays open on its module
+      // stack (founder 2026-08-18: ✕ ≠ close the dock).
+      setDockOverride(null);
+      return;
     }
+    if (panelMode === "leaderboard") {
+      /* ⚠️ PRE-LAUNCH OWNS THIS SLOT, not the chart slot (founder
+         2026-10-16). A pre-launch token has no chart, so the airdrop board
+         is its LEADERBOARD — it was living in the chart branch only because
+         that was the slot the dock opened on. Now the toggle reads honestly:
+         leaderboard shows the board, and the chart option does not exist
+         until the token is live, at which point this fork stops matching and
+         the room reverts to RoomLeaderboardPanel + the trading modal with no
+         further change. */
+      if (preLaunch) {
+        setDockExtended(true);
+        setDockOverride(preLaunchFrame(DOCK_FRAME_H));
+        return () => setDockOverride(null);
+      }
       setDockExtended(true);
       setDockOverride(
         <RoomLeaderboardPanel
@@ -1055,11 +1088,23 @@ export function CommunityPage({
             aria-label={`${name} leaderboard`}
             className="relative h-[min(88vh,640px)] w-full max-w-md overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-900/85 backdrop-blur-md"
           >
-            <RoomLeaderboardPanel
-              key={`lb-sheet-${mint}`}
-              {...leaderboardProps}
-              onClose={() => setPanelMode("chat")}
-            />
+            {/* ⚠️ A PRE-LAUNCH KEEPS ITS OWN BOARD HERE TOO. This sheet was
+                the one path that still fell back to RoomLeaderboardPanel
+                when the dock could not host — and that panel is not just the
+                old design, it carries the LIVE-TOKEN extras: the buys/sells
+                activity toggle, callouts, the dev-wallet footer and its
+                Solscan link. A token that has not traded has no buys, no
+                sells and no dev wallet worth linking, so showing them on a
+                narrow viewport was inventing a token's history. */}
+            {preLaunch ? (
+              preLaunchFrame("h-full")
+            ) : (
+              <RoomLeaderboardPanel
+                key={`lb-sheet-${mint}`}
+                {...leaderboardProps}
+                onClose={() => setPanelMode("chat")}
+              />
+            )}
           </div>
         </div>
       )}

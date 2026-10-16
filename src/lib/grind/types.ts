@@ -58,6 +58,11 @@ export type GrindProjectVM = {
   windowHours: number;
   hoursLeft: number;
   participants: number;
+  /** Once the token is LIVE it leaves the Pre-launch tab and is found under
+   *  Communities instead. Nothing moves — the room, chat, members, hashtag
+   *  and board are all keyed on the mint, which does not change at launch;
+   *  only which list matches it does. */
+  live: boolean;
   /** COMBINED TOTAL POINTS across everyone grinding this hashtag — the
    *  figure the Top Pre-launches rail ranks on (founder 2026-10-16). Sum of
    *  the project's own board, so the rail and the board can never tell
