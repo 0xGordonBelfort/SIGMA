@@ -15,6 +15,7 @@ import { CommunityPage } from "@/components/communities/CommunityPage";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
 import { demoExtrasFor } from "@/lib/communities/demo";
+import { demoGrindProjects } from "@/lib/grind/demo";
 import { getPersonaByHandle } from "@/lib/mock-content";
 
 export const dynamic = "force-dynamic";
@@ -56,6 +57,58 @@ export default async function TokenCommunityPage({
     const demoLaunch = DEMO_MODE
       ? [...demoFairLaunches(), ...demoPresales()].find((l) => l.mint === mint)
       : undefined;
+
+    /* PRE-LAUNCH ROOMS (founder 2026-10-16: "clicking a pre-launch card
+       should open its back-channel chat with the dock showing that
+       pre-launch's leaderboard inside it"). These mints are the Pre-launch
+       tab's own cohort — they are NOT in demoFairLaunches/demoPresales, so
+       without this branch every pre-launch card 404s, which is exactly the
+       click-through failure the comment above describes.
+
+       Resolved here rather than by widening the launch cohort: a pre-launch
+       is not a launch. It has no curve, no price and no chart, which is
+       precisely why its dock hosts a LEADERBOARD instead of the trading
+       modal. */
+    const preLaunch = DEMO_MODE
+      ? demoGrindProjects().find((g) => g.card.mint === mint)
+      : undefined;
+
+    if (preLaunch) {
+      const plViewer = await getCurrentUser();
+      return (
+        <CommunityPage
+          mint={preLaunch.card.mint}
+          name={preLaunch.name}
+          ticker={preLaunch.ticker}
+          imageUrl={null}
+          gateMint={preLaunch.card.mint}
+          minHoldRaw="0"
+          memberCount={preLaunch.grinders}
+          // Open: the whole point of a pre-launch room is that you can be in
+          // it BEFORE you hold anything. The gate arrives with the token.
+          allowed
+          hasWallet
+          balanceRaw="0"
+          joined={false}
+          viewerHandle={plViewer?.username ?? null}
+          devWallet={null}
+          creatorLive={false}
+          creator={{
+            handle: preLaunch.card.creator.handle,
+            avatarUrl: preLaunch.card.creator.avatarUrl,
+            isReal: false,
+          }}
+          marketCapUsd={null}
+          change24hPct={0}
+          // The dock hosts THIS pre-launch's grind board instead of the
+          // trading modal — same metrics view, crowns and all.
+          preLaunchTag={preLaunch.hashtag}
+          preLaunchBoard={preLaunch.board}
+          demo
+        />
+      );
+    }
+
     if (!demoLaunch) notFound();
     // Creator identity + metrics for the room header — same resolution the
     // discovery cards use (the persona cast resolves real /profile pages).

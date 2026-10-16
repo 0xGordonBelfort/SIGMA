@@ -299,6 +299,7 @@ const CREATORS = ["shippingdaily", "kirawave", "leofounder", "junodelta"];
 
 export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
   const persona = PERSONAS.find((x) => x.username === CREATORS[i % CREATORS.length]);
+  const board = buildBoard(p.id, p.boardSize);
   const card: CommunityCardVM = {
     mint: `prelaunch-${p.id}`,
     name: p.name,
@@ -342,7 +343,13 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
     windowHours: p.windowHours,
     hoursLeft: p.hoursLeft,
     grinders: card.memberCount,
-    board: buildBoard(p.id, p.boardSize),
+    // DERIVED from the board, never hand-set: the rail's number and the
+    // board's rows are then the same claim, and tuning the weights moves
+    // both together.
+    totalPoints: Math.round(
+      board.reduce((n, r) => n + r.score, 0)
+    ),
+    board,
   };
 });
 

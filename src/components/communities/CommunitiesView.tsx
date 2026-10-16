@@ -672,7 +672,7 @@ export function CommunitiesView({
                Selection rides the card's existing onNavigate seam, the same
                one peekGatedChart uses to preventDefault() instead of
                navigating, so nothing about the card changes. */
-            renderCard={(proj, _isSelected, onSelect) => (
+            renderCard={(proj) => (
               <div
                 key={proj.id}
                 /* ⚠️ relative + hover/focus z-lift, and it is LOAD-BEARING.
@@ -696,10 +696,11 @@ export function CommunitiesView({
               >
                 <CommunityGridCard
                   c={proj.card}
-                  onNavigate={(_c, e) => {
-                    e.preventDefault();
-                    onSelect();
-                  }}
+                  /* NO preventDefault — the card is a real Link and clicking
+                     it now OPENS THE ROOM (founder 2026-10-16). It used to
+                     swallow the click to drive a rail selection; that rail is
+                     gone, and the room's dock hosts the grind board instead. */
+                  onNavigate={() => {}}
                   hearts={heartsOf(proj.card.mint, proj.card.hearts)}
                   hearted={isHearted(proj.card.mint)}
                   onHeart={onHeart}

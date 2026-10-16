@@ -58,5 +58,10 @@ export type GrindProjectVM = {
   windowHours: number;
   hoursLeft: number;
   grinders: number;
+  /** COMBINED TOTAL POINTS across everyone grinding this hashtag — the
+   *  figure the Top Pre-launches rail ranks on (founder 2026-10-16). Sum of
+   *  the project's own board, so the rail and the board can never tell
+   *  different stories about the same project. */
+  totalPoints: number;
   board: GrindBoardRow[];
 };

@@ -20,6 +20,8 @@ import type { ChatAuthorVM } from "@/lib/chat/store";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
+import type { GrindBoardRow } from "@/lib/grind/types";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import {
   terminalEntryFromLaunch,
@@ -57,6 +59,8 @@ export function CommunityPage({
   viewerHandle,
   devWallet,
   creatorLive = false,
+  preLaunchTag,
+  preLaunchBoard,
   marketCapUsd,
   change24hPct,
   demo = false,
@@ -69,6 +73,12 @@ export function CommunityPage({
   minHoldRaw: string;
   memberCount: number;
   allowed: boolean;
+  /** PRE-LAUNCH ROOM (founder 2026-10-16). Present only for the Pre-launch
+   *  cohort, whose tokens have no curve, no price and no chart — so the dock
+   *  hosts THIS hashtag's grind leaderboard instead of the trading modal.
+   *  Absent on every real community, which keeps its chart. */
+  preLaunchTag?: string;
+  preLaunchBoard?: GrindBoardRow[];
   hasWallet: boolean;
   balanceRaw: string;
   joined: boolean;
@@ -143,7 +153,9 @@ export function CommunityPage({
     // and unlocked cards expand the docking station with the semi-expanded
     // trading modal immediately"). A locked viewer is precisely the one who
     // needs the buy panel, so withholding it from them was backwards.
-    if (!canDock || hasDockChart) return;
+    // A pre-launch has no launch row to fetch; skipping also stops the 404
+    // from setting entry:null, which would demote the panel to chat.
+    if (!canDock || hasDockChart || preLaunchBoard) return;
     if (realChart?.mint === mint) return;
     let cancelled = false;
     (async () => {
@@ -352,6 +364,21 @@ export function CommunityPage({
           key={`lb-${mint}`}
           {...leaderboardProps}
           onClose={() => setPanelMode("chat")}
+        />
+      );
+      return () => setDockOverride(null);
+    }
+    // PRE-LAUNCH → the grind board IS the chart slot. Same metrics view the
+    // Pre-launch tab used to show in its rail, crowns and all; it simply
+    // lives in the dock now, which is what a card click opens.
+    if (preLaunchBoard && preLaunchTag) {
+      setDockExtended(true);
+      setDockOverride(
+        <GrindLeaderboard
+          key={`grind-${mint}`}
+          tag={preLaunchTag}
+          rows={preLaunchBoard}
+          preview
         />
       );
       return () => setDockOverride(null);

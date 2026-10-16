@@ -24,8 +24,8 @@
 // neighbours on the real page and looks the same where it gets reviewed.
 
 import { useState, type ReactNode } from "react";
+import Link from "next/link";
 import { Hash, Search } from "lucide-react";
-import { GrindLeaderboard } from "./GrindLeaderboard";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import {
   MC_GLOW,
@@ -50,22 +50,11 @@ export function PreLaunchTab({
 }: {
   projects: GrindProjectVM[];
   preview?: boolean;
-  /** Supplied by the host so the card stays the host's own component.
-   *  `onSelect` rides CommunityGridCard's existing `onNavigate` hook — the
-   *  same seam the gated "peek chart in dock" path uses to preventDefault()
-   *  instead of navigating — so selecting a project needs no change to the
-   *  card and no second click target. */
-  renderCard: (
-    project: GrindProjectVM,
-    selected: boolean,
-    onSelect: () => void
-  ) => ReactNode;
+  /** Supplied by the host so the card stays the host's own component —
+   *  CommunityGridCard, fed a real CommunityCardVM. Clicking it navigates to
+   *  the project's room, where the dock carries its grind board. */
+  renderCard: (project: GrindProjectVM) => ReactNode;
 }) {
-  const [selectedId, setSelectedId] = useState<string | null>(
-    projects[0]?.id ?? null
-  );
-  const selected = projects.find((p) => p.id === selectedId) ?? projects[0] ?? null;
-
   if (projects.length === 0) {
     // The honest empty state this file's own grammar calls for: name what is
     // missing rather than implying nobody is grinding.
@@ -93,31 +82,19 @@ export function PreLaunchTab({
     <div className="mt-5 grid items-start gap-5 min-[1080px]:grid-cols-[minmax(0,1fr)_320px] min-[1080px]:gap-8">
       <div className={CARD_GRID_HOST_CLASS}>
       <div className={CARD_GRID_CLASS}>
-        {projects.map((p) =>
-          renderCard(p, selected?.id === p.id, () => setSelectedId(p.id))
-        )}
+        {projects.map((p) => renderCard(p))}
       </div>
       </div>
 
       <aside aria-label="Pre-launch rail" className="flex min-w-0 flex-col gap-4">
-        {/* "Best Pre-launches" takes the seat Top Communities holds on the
-            other tab, and uses the SAME chrome constants rather than a copy
-            (founder 2026-10-16: "same layout as the communities one"). The
-            selected project's grind board sits under it, so picking a card
-            still answers "who is grinding THIS one" without displacing the
-            tab-wide ranking. */}
-        <BestPreLaunchesPanel
-          projects={projects}
-          selectedId={selected?.id ?? null}
-          onSelect={setSelectedId}
-        />
-        {selected ? (
-          <GrindLeaderboard
-            tag={selected.hashtag}
-            rows={selected.board}
-            preview={preview}
-          />
-        ) : null}
+        {/* ONE RAIL ONLY (founder 2026-10-16). "Top Pre-launches" takes the
+            seat Top Communities holds on the other tab, using the SAME chrome
+            constants rather than a copy. The per-project grind board used to
+            stack beneath it; it moved into the DOCK, where clicking a card
+            now opens that pre-launch's room with its own leaderboard docked
+            — so the rail ranks projects and the dock ranks people, instead of
+            two boards competing for the same column. */}
+        <TopPreLaunchesPanel projects={projects} />
       </aside>
     </div>
   );
@@ -232,40 +209,31 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
 }
 
 
-/* ── Best Pre-launches — the Pre-launch tab's right rail.
-      Ranked by ATTENTION, which for a token that does not trade yet is the
-      only honest signal available: there is no market cap to sort on (the
-      cards show an em dash for exactly that reason), so the ranking is the
-      size of the grind cohort. ── */
-function BestPreLaunchesPanel({
-  projects,
-  selectedId,
-  onSelect,
-}: {
-  projects: GrindProjectVM[];
-  selectedId: string | null;
-  onSelect: (id: string) => void;
-}) {
-  const ranked = [...projects].sort((a, b) => b.grinders - a.grinders);
+/* ── Top Pre-launches — the Pre-launch tab's ONLY rail.
+      Ranked by COMBINED TOTAL POINTS across everyone grinding that hashtag
+      (founder 2026-10-16) — not head-count, and not market cap, which does
+      not exist for a token that has yet to trade (the cards show an em dash
+      for exactly that reason). This rail ranks PROJECTS; the per-project
+      board, which ranks PEOPLE and keeps the tilted gold/silver/bronze
+      crowns, lives in the dock. ── */
+function TopPreLaunchesPanel({ projects }: { projects: GrindProjectVM[] }) {
+  const ranked = [...projects].sort((a, b) => b.totalPoints - a.totalPoints);
 
   return (
     <section className={RAIL_PANEL_CLASS}>
       <div className={RAIL_HEADER_CLASS}>
         <span className="text-[13px] font-extrabold tracking-tight text-white">
-          Best Pre-launches
+          Top Pre-launches
         </span>
         <span className="ml-auto text-[10.5px] font-semibold text-[#6f776f]">
-          by attention
+          by total points
         </span>
       </div>
       <ol className={RAIL_LIST_CLASS}>
         {ranked.map((p, i) => (
           <li
             key={p.id}
-            className={cn(
-              RAIL_ROW_CLASS,
-              selectedId === p.id && "min-[1080px]:bg-white/[0.06]"
-            )}
+            className={RAIL_ROW_CLASS}
           >
             <span
               className={cn(
@@ -276,10 +244,9 @@ function BestPreLaunchesPanel({
             >
               {i + 1}
             </span>
-            <button
-              type="button"
-              onClick={() => onSelect(p.id)}
-              aria-label={`Show the #${p.hashtag} grind leaderboard`}
+            <Link
+              href={`/c/${p.card.mint}`}
+              aria-label={`${p.name} pre-launch room`}
               className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[5px] bg-black ring-1 ring-[#232723] transition hover:ring-green-400/60"
             >
               <CommunityArt
@@ -289,15 +256,14 @@ function BestPreLaunchesPanel({
                 imageUrl={p.card.imageUrl}
                 tag="lb"
               />
-            </button>
+            </Link>
             <span className="min-w-0 flex-1">
-              <button
-                type="button"
-                onClick={() => onSelect(p.id)}
+              <Link
+                href={`/c/${p.card.mint}`}
                 className="block max-w-full truncate text-left text-[12.5px] font-bold text-white transition hover:text-green-300"
               >
                 {p.name}
-              </button>
+              </Link>
               <span className="mt-px block truncate text-[10.5px] font-semibold tabular-nums text-[#6f776f]">
                 @{p.card.creator.handle} · #{p.hashtag}
               </span>
@@ -307,10 +273,10 @@ function BestPreLaunchesPanel({
                 className="block text-[12px] font-extrabold text-green-300"
                 style={MC_GLOW}
               >
-                {formatCount(p.grinders)}
+                {formatCount(p.totalPoints)}
               </span>
               <span className="mt-px block text-[10px] font-extrabold text-[#6f776f]">
-                grinding
+                {formatCount(p.grinders)} grinding
               </span>
             </span>
           </li>
