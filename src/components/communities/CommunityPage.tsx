@@ -21,7 +21,8 @@ import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
-import { DockHeroHeader } from "@/components/dock/DockSemiExpanded";
+import { DockFollowSubscribeButton } from "@/components/dock/DockSemiExpanded";
+import { SemiBannerHeader } from "@/components/dock/semiShared";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import type { GrindBoardRow } from "@/lib/grind/types";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
@@ -403,33 +404,95 @@ export function CommunityPage({
              No `headerRight` either: supplying it would suppress the media
              band entirely, and the band IS the banner being asked for. */
           hero={
-            <DockHeroHeader
-              tone="token"
-              banner={null}
-              art={
-                <CommunityArt
-                  ticker={ticker}
-                  motif={preLaunch.motif}
-                  hue={preLaunch.hue}
-                  imageUrl={imageUrl}
-                  tag="hero"
-                />
+            <>
+            <SemiBannerHeader
+              /* ⚠️ THE REAL HEADER, READ OUT OF THE LIVE CALL SITE.
+                 An earlier pass used DockHeroHeader, which LOOKS right and
+                 is dead: DockSemiExpanded's own line 185 says it and four
+                 siblings "are all UNREACHABLE — nothing in the repo renders
+                 any of them", superseded by the locked 2026-08-22 semi
+                 redesign in semiShared.tsx. This is the component
+                 DockTokenSemiView actually mounts, called with the same
+                 structure — banner box, 96px art half-over it, title row,
+                 meta line, right cluster. */
+              bannerUrl={null}
+              bannerIsVideo={false}
+              onShare={() => setError("Sample pre-launch — sharing opens with the real launch.")}
+              shareLabel={`Share #${preLaunch.tag}`}
+              /* MODAL RULES, same reading as a pre-sale: there is no fully
+                 expanded view of a pre-launch, so no ⤢ renders. */
+              onExpand={undefined}
+              onClose={() => setPanelMode("chat")}
+              isLive={false}
+              liveLabel=""
+              onLive={() => {}}
+              avatar={
+                <span className="block h-24 w-24 overflow-hidden rounded-2xl bg-black">
+                  <CommunityArt
+                    ticker={ticker}
+                    motif={preLaunch.motif}
+                    hue={preLaunch.hue}
+                    imageUrl={imageUrl}
+                    tag="hero"
+                  />
+                </span>
               }
-              title={name}
+              title={<span className="truncate">{name}</span>}
               meta={
                 <>
-                  ${ticker} · @{creator.handle}
+                  <span className="shrink-0 text-ink-200">${ticker}</span>
+                  <span className="shrink-0 text-ink-600">·</span>
+                  {creator.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={creator.avatarUrl}
+                      alt=""
+                      aria-hidden
+                      loading="lazy"
+                      decoding="async"
+                      className="h-[15px] w-[15px] shrink-0 rounded-[3px] bg-ink-900 object-cover"
+                    />
+                  ) : null}
+                  <span className="truncate text-amber-300">
+                    @{creator.handle}
+                  </span>
                 </>
               }
-              blurb={preLaunch.bio}
-              // The ⤢ goes back to the board of ALL pre-launches rather than
-              // being a dead control: there is no fuller view of one
-              // project's grind, but there is a view of every project's.
-              onExpand={() =>
-                router.push("/communities?tab=prelaunch", { scroll: false })
+              right={
+                <DockFollowSubscribeButton
+                  creator={{
+                    wallet: "",
+                    handle: creator.handle,
+                    displayName: creator.handle,
+                    avatarUrl: creator.avatarUrl,
+                    bannerUrl: null,
+                    followers: 0,
+                    following: 0,
+                  }}
+                  // null = unresolved, which the prop documents: no badge
+                  // probe exists for a synthesized pre-launch creator.
+                  probe={null}
+                  following={plFollowing}
+                  onFollowingChange={setPlFollowing}
+                  showToast={(n) =>
+                    setError(typeof n === "string" ? n : null)
+                  }
+                />
               }
-              onClose={() => setPanelMode("chat")}
             />
+            {/* BIO LINE — "if it exists" (founder 2026-10-16). It sits under
+                the header BLOCK rather than inside it because
+                SemiBannerHeader has no blurb slot: the live token header
+                puts its description in a drawer, not on the banner. Adding a
+                prop to the locked shared header to carry one line would be
+                editing a component five other surfaces mount; rendering it
+                here changes nothing for them. */}
+            {preLaunch.bio ? (
+              <p className="mt-2 px-2 text-[11.5px] leading-snug text-ink-400">
+                {preLaunch.bio}
+              </p>
+            ) : null}
+            </>
           }
         />
       );
@@ -470,6 +533,9 @@ export function CommunityPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed, canDock, mint, panelMode, leaderboardProps, hasDockChart, realChart]);
   const [members, setMembers] = useState(memberCount);
+  // The header's Follow⇄Subscribe button owns one follow truth, lifted here
+  // the same way DockTokenSemiView lifts it (its round-18 note).
+  const [plFollowing, setPlFollowing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

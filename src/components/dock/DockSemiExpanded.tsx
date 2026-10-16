@@ -809,13 +809,7 @@ const HERO_TONES = {
   },
 } as const;
 
-/* ⚠️ EXPORTED 2026-10-16 so the pre-launch leaderboard dock can REUSE this
-   header rather than grow a lookalike (founder: "don't rebuild it — pull the
-   existing component from the trading modal dock and adapt it"). Its shape
-   already matches what that surface needs: banner band, overlapping art,
-   title + meta on one eye line, blurb underneath. Nothing about the trading
-   surfaces changed — this is an export, not an edit. */
-export function DockHeroHeader({
+function DockHeroHeader({
   tone,
   /** Wide graphic for the band. Pre-sales carry launch.bannerUrl; a
    *  prediction market has no banner column, so it renders the tinted
