@@ -188,14 +188,41 @@ export function CommunityPage({
       router.push(`/launchpad?tab=dex&v2=${mint}`, { scroll: false });
       return;
     }
+    // An explicit pick ends the auto-restore below: from here the viewer's
+    // choice stands, even if the dock comes and goes.
+    autoDemoted.current = false;
     setPanelMode(mode);
   };
   // The "chart" default only holds where a dock exists to host it —
   // narrow viewports and provider-less benches land on plain chat
   // instead (a mid-session shrink snaps back the same way; the dock
   // effect's cleanup already clears the override).
+  /* ⚠️ THIS DEMOTION USED TO BE A ONE-WAY LATCH, and it is why the dock
+     showed the generic module stack instead of the token's own panel
+     (founder 2026-10-16: "every card click docks its own token").
+
+     canDock is `wideDesktop && providerPresent`, and wideDesktop is a media
+     query that reads FALSE on the first client render before it resolves.
+     So on a perfectly wide desktop the sequence was: panelMode "chart" →
+     this effect fires with canDock still false → demoted to "chat" → canDock
+     flips true a tick later → and nothing restored it. The dock stayed on
+     its module stack (LIVE TOKENS) forever, which looked like the token
+     panel failing to resolve when in fact it was never asked for.
+
+     Now the demotion is remembered and reversed when the dock arrives. An
+     explicit pick in selectPanel clears the flag, so a viewer who chose chat
+     is never yanked back to the chart. */
+  const autoDemoted = useRef(false);
   useEffect(() => {
-    if (panelMode === "chart" && !canDock) setPanelMode("chat");
+    if (panelMode === "chart" && !canDock) {
+      autoDemoted.current = true;
+      setPanelMode("chat");
+      return;
+    }
+    if (autoDemoted.current && canDock && panelMode === "chat") {
+      autoDemoted.current = false;
+      setPanelMode("chart");
+    }
   }, [canDock, panelMode]);
   // Admin chrome: the creator moderates their room; demo/dev lets the
   // beta walkthrough exercise the controls.
