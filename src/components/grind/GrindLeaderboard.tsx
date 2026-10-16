@@ -65,10 +65,10 @@ export function GrindLeaderboard({
     <div className="rounded-2xl border border-[#232723] bg-[#151815] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+          <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
             Airdrop leaderboard
           </div>
-          <div className="mt-0.5 text-[15px] font-extrabold text-[#e8ece8]">
+          <div className="mt-0.5 text-[18px] font-extrabold text-[#e8ece8]">
             #{tag}
           </div>
         </div>
@@ -80,12 +80,12 @@ export function GrindLeaderboard({
             {/* GRINDING ABOVE POINTS (founder 2026-10-16) — the cohort is the
                 context, the total is the payoff, so the eye lands on the
                 figure last. */}
-            <span className="block text-[10px] font-semibold tabular-nums text-[#6f776f]">
+            <span className="block text-[11.5px] font-semibold tabular-nums text-[#6f776f]">
               {(grinders ?? 0).toLocaleString()} grinding
             </span>
             {/* White, not green: green reads as a gain here, and this is a
                 standing, not a move. */}
-            <span className="mt-px block text-[13px] font-extrabold tabular-nums text-white">
+            <span className="mt-px block text-[17px] font-extrabold tabular-nums text-white">
               {(totalPoints ?? 0).toLocaleString()} pts
             </span>
           </span>

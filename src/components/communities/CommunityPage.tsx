@@ -150,7 +150,11 @@ export function CommunityPage({
   // Chat / Chart / Leaderboard (founder 2026-08-18) — Chart is the room
   // default (the station opens on the token's chart), Leaderboard swaps
   // the dock to the community's holder board, Chat retracts the station.
-  const [panelMode, setPanelMode] = useState<RoomPanelMode>("chart");
+  /* A pre-launch opens on its LEADERBOARD; everything else opens on the
+     chart, as before. The default follows what the surface actually has. */
+  const [panelMode, setPanelMode] = useState<RoomPanelMode>(
+    preLaunch ? "leaderboard" : "chart"
+  );
   // Demo-cohort mints resolve their chart synchronously from the
   // terminal registry; anything else needs the API fetch below.
   const hasDockChart = useMemo(
@@ -377,20 +381,15 @@ export function CommunityPage({
       return;
     }
     if (panelMode === "leaderboard") {
-      setDockExtended(true);
-      setDockOverride(
-        <RoomLeaderboardPanel
-          key={`lb-${mint}`}
-          {...leaderboardProps}
-          onClose={() => setPanelMode("chat")}
-        />
-      );
-      return () => setDockOverride(null);
-    }
-    // PRE-LAUNCH → the grind board IS the chart slot. Same metrics view the
-    // Pre-launch tab used to show in its rail, crowns and all; it simply
-    // lives in the dock now, which is what a card click opens.
-    if (preLaunch) {
+      /* ⚠️ PRE-LAUNCH OWNS THIS SLOT, not the chart slot (founder
+         2026-10-16). A pre-launch token has no chart, so the airdrop board
+         is its LEADERBOARD — it was living in the chart branch only because
+         that was the slot the dock opened on. Now the toggle reads honestly:
+         leaderboard shows the board, and the chart option does not exist
+         until the token is live, at which point this fork stops matching and
+         the room reverts to RoomLeaderboardPanel + the trading modal with no
+         further change. */
+      if (preLaunch) {
       setDockExtended(true);
       setDockOverride(
         /* ⚠️ THE DOCK-VIEW FRAME, COPIED FROM THE LIVE CALL SITE — this is
@@ -553,7 +552,7 @@ export function CommunityPage({
                  them so a short bio does not let the board jump up and a
                  long one is not clipped to two; line-clamp-3 caps the other
                  end so an essay cannot push the leaderboard off the frame. */
-              className="line-clamp-3 min-h-[3.9em] shrink-0 px-2 text-[11.5px] leading-[1.3] text-ink-400"
+              className="line-clamp-3 mt-[1.3em] min-h-[3.9em] shrink-0 px-2 text-[11.5px] leading-[1.3] text-ink-400"
             >
               {preLaunch.bio}
             </p>
@@ -572,6 +571,16 @@ export function CommunityPage({
             />
           </div>
         </div>
+      );
+      return () => setDockOverride(null);
+    }
+      setDockExtended(true);
+      setDockOverride(
+        <RoomLeaderboardPanel
+          key={`lb-${mint}`}
+          {...leaderboardProps}
+          onClose={() => setPanelMode("chat")}
+        />
       );
       return () => setDockOverride(null);
     }
@@ -889,7 +898,9 @@ export function CommunityPage({
         panelTabs={{
           // Live on every surface — selectPanel decides dock vs the
           // route-away / centered-sheet fallbacks (dead tabs were the bug).
-          options: ["chart", "leaderboard"],
+          /* No chart tab while pre-launch — a toggle to a view that cannot
+             exist is a dead control. It returns when the token goes live. */
+          options: preLaunch ? ["leaderboard"] : ["chart", "leaderboard"],
           active: panelMode,
           onSelect: selectPanel,
         }}
