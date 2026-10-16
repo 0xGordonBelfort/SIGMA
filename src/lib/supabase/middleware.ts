@@ -88,7 +88,23 @@ export async function updateSession(request: NextRequest) {
   // out when it sees this flag.
   const wantsSwitch = request.nextUrl.searchParams.get("switch") === "1";
 
-  if (isProtected && !user) {
+  /* DEV-ONLY twin of the mock session in src/lib/auth.ts — see the long
+     note there. The (app) layout's own gate is satisfied by that bypass, but
+     THIS redirect runs first and is keyed on the Supabase cookie, so without
+     a matching guard /feed, /streams, /profile and /settings still bounce to
+     sign-in while /communities and /c/[mint] sail through. That split is
+     worse than either answer on its own: the flow under review includes
+     clicking a poster's name in chat, which lands on /profile.
+
+     Same two guards, same reason. NODE_ENV is statically replaced in a
+     production build, so this is dead code on beta — verified by grepping
+     the compiled .next/server output for the opt-in name and finding
+     nothing. */
+  const devPreviewSession =
+    process.env.NODE_ENV === "development" &&
+    process.env.SIGMA_DEV_PREVIEW_SESSION === "1";
+
+  if (isProtected && !user && !devPreviewSession) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     // Fresh query: the clone carried the protected URL's own params onto
