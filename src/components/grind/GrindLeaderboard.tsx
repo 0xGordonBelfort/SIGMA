@@ -205,7 +205,7 @@ export function GrindLeaderboard({
             <label className="relative block min-w-0 flex-1">
               <Search
                 size={13}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#6f776f]"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#6f776f]"
                 aria-hidden
               />
               <input
@@ -214,12 +214,17 @@ export function GrindLeaderboard({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search airdrop by handle"
                 aria-label="Search this airdrop leaderboard by handle"
-                className="h-8 w-full rounded-xl border border-[#232723] bg-[#0e100e] pl-7 pr-2.5 text-[12px] text-[#e8ece8] placeholder:text-[#5b635b] focus:border-green-400/50 focus:outline-none"
+                /* h-10, and FLAT: the field used to be #0e100e inside a
+                   #151815 card — a darker well that read as a second surface
+                   stacked on the first. Same warm charcoal as the card now,
+                   with the border doing the separating, which is the
+                   treatment the rest of this app uses. */
+                className="h-10 w-full rounded-xl border border-[#232723] bg-[#151815] pl-8 pr-2.5 text-[12.5px] text-[#e8ece8] placeholder:text-[#5b635b] focus:border-green-400/50 focus:outline-none"
               />
             </label>
             <span
               aria-live="polite"
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[#232723] bg-[#0e100e] px-2.5 text-[12px] font-bold tabular-nums"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-[#232723] bg-[#151815] px-3 text-[12.5px] font-bold tabular-nums"
             >
               {found ? (
                 <>
