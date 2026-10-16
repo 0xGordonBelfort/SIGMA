@@ -43,11 +43,21 @@ export function GrindLeaderboard({
   tag,
   rows,
   preview = false,
+  totalPoints,
+  grinders,
 }: {
   tag: string;
   rows: GrindBoardRow[];
-  /** Marks the board as sample data. Never set this on a real surface. */
+  /** Marks the board as sample data. Never set this on a real surface.
+   *
+   *  ⚠️ The dock no longer passes this: the founder replaced that chip with
+   *  the live totals below (2026-10-16), so a board rendered there carries
+   *  no sample marker. The /preview route still sets it. */
   preview?: boolean;
+  /** Combined points across everyone grinding this hashtag, and the size of
+   *  that cohort. Shown where the preview chip used to sit. */
+  totalPoints?: number;
+  grinders?: number;
 }) {
   const top = rows[0]?.score ?? 0;
 
@@ -56,13 +66,25 @@ export function GrindLeaderboard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
-            Grind leaderboard
+            Airdrop leaderboard
           </div>
           <div className="mt-0.5 text-[15px] font-extrabold text-[#e8ece8]">
             #{tag}
           </div>
         </div>
-        {preview ? (
+        {/* The totals took the chip's seat (founder 2026-10-16). Right-
+            aligned on the title's eye line, which is where the eye already
+            goes for a figure. */}
+        {totalPoints != null || grinders != null ? (
+          <span className="text-right">
+            <span className="block text-[13px] font-extrabold tabular-nums text-green-300">
+              {(totalPoints ?? 0).toLocaleString()} pts
+            </span>
+            <span className="mt-px block text-[10px] font-semibold tabular-nums text-[#6f776f]">
+              {(grinders ?? 0).toLocaleString()} grinding
+            </span>
+          </span>
+        ) : preview ? (
           <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
             Preview — sample data
           </span>

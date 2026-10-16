@@ -469,47 +469,42 @@ export function CommunityPage({
                   />
                 </span>
               }
-              /* The name and ticker moved onto the banner, which frees this
-                 row — right of the big graphic — for the CREATOR. Avatar
-                 upsized 15px → 26px (founder: "a bit larger"), @handle, then
-                 whatever affiliate / delta / verification badges they carry,
-                 via the same BadgeRow every other surface renders. */
-              title={
-                <>
-                  {creator.avatarUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={creator.avatarUrl}
-                      alt=""
-                      aria-hidden
-                      loading="lazy"
-                      decoding="async"
-                      className="h-[26px] w-[26px] shrink-0 rounded-[6px] bg-ink-900 object-cover"
-                    />
-                  ) : null}
-                  <span className="truncate text-[13.5px] font-bold text-amber-300">
-                    @{creator.handle}
-                  </span>
-                  {preLaunch.creatorBadges.length > 0 && (
-                    <BadgeRow badges={preLaunch.creatorBadges} size={14} />
-                  )}
-                </>
-              }
-              /* The meta line keeps a real fact rather than sitting empty —
-                 an empty row still costs its eye line. */
-              meta={
-                <>
-                  <span className="shrink-0 text-ink-300">
-                    {preLaunch.totalPoints.toLocaleString()} pts
-                  </span>
-                  <span className="shrink-0 text-ink-600">·</span>
-                  <span className="shrink-0 text-ink-400">
-                    {preLaunch.grinders.toLocaleString()} grinding
-                  </span>
-                </>
-              }
+              /* ⚠️ title AND meta ARE BOTH NULL (founder 2026-10-16).
+                 The name and ticker live on the banner now, and the metrics
+                 row under the creator was dropped — so these two rows have
+                 nothing to carry. Passing null collapses them to zero height
+                 (an element with no content gets no line box), which is why
+                 the big graphic now sits against the header's own padding
+                 rather than against an empty eye line.
+
+                 The creator moved into `right`, because that is the slot
+                 already pinned to this row's right edge beside the controls
+                 — see semiShared's layout: avatar | title+meta | right. */
+              title={null}
+              meta={null}
               right={
                 <>
+                  {/* CREATOR ON THE CONTROLS' EYELINE, right-aligned — the
+                      graphic at 32px, up ~23% from 26px. */}
+                  <span className="flex min-w-0 items-center gap-1.5 pr-1">
+                    {creator.avatarUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={creator.avatarUrl}
+                        alt=""
+                        aria-hidden
+                        loading="lazy"
+                        decoding="async"
+                        className="h-8 w-8 shrink-0 rounded-[7px] bg-ink-900 object-cover"
+                      />
+                    ) : null}
+                    <span className="truncate text-[13.5px] font-bold text-amber-300">
+                      @{creator.handle}
+                    </span>
+                    {preLaunch.creatorBadges.length > 0 && (
+                      <BadgeRow badges={preLaunch.creatorBadges} size={14} />
+                    )}
+                  </span>
                   {/* Bell LEFT of Follow — the token modal's round-33
                       pairing, same component, same order. */}
                   <SemiReminderBell
@@ -557,7 +552,8 @@ export function CommunityPage({
               key={`grind-${mint}`}
               tag={preLaunch.tag}
               rows={preLaunch.board}
-              preview
+              totalPoints={preLaunch.totalPoints}
+              grinders={preLaunch.grinders}
             />
           </div>
         </div>
