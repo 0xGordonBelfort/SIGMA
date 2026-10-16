@@ -237,7 +237,9 @@ export function RoomLeaderboardPanel({
       )}
       {/* Contained list — side borders + padding so rows never drift to
           the panel edges; scrolls independently above the footer. */}
-      <div className="mx-2.5 my-2 max-h-[524px] min-h-0 flex-1 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
+      {/* No container bubble either: rows sit on the panel's own ground, so
+          there is ONE surface here instead of three (panel → box → row). */}
+      <div className="mx-2.5 my-2 max-h-[524px] min-h-0 flex-1 overflow-hidden rounded-xl">
       <ol className="h-full space-y-1.5 overflow-y-auto p-2">
         {listRows.map((r, i) => {
           const medal = i < 3 ? MEDAL_TONES[i] : null;
@@ -248,7 +250,11 @@ export function RoomLeaderboardPanel({
               // wallet sub, then the rank slot, so keys stay unique.
               key={r.handle || r.sub || `row-${i}`}
               // The DEX drawer's callout-bubble charcoal (founder pick).
-              className="flex items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] py-2.5 pl-2.5 pr-3.5 transition-colors hover:border-ink-700 hover:bg-white/[0.05]"
+              /* FLAT ROWS (founder 2026-10-16) — the airdrop board's
+                 grammar: no per-row border, no row tint, a hover ground and
+                 nothing else. The border + bg-white/[0.02] made every row a
+                 bubble stacked inside another bubble. */
+              className="flex items-center gap-3 rounded-xl py-2.5 pl-2.5 pr-3.5 transition-colors hover:bg-white/[0.05]"
             >
               {medal ? (
                 // The Syndicates board's crown rank cell, verbatim.
@@ -380,7 +386,7 @@ export function RoomLeaderboardPanel({
       {/* Bottom window — Call (default, inline composer) / Calls /
           Buys & Sells (founder direction change 2026-08-18). */}
       {activity && (
-        <div className="mx-2.5 mb-2 shrink-0 overflow-hidden rounded-xl border border-ink-700/70 bg-ink-900/40">
+        <div className="mx-2.5 mb-2 shrink-0 overflow-hidden rounded-xl">
           <div className="flex items-center gap-1 border-b border-white/[0.06] p-1.5">
             {(
               [
@@ -470,7 +476,7 @@ export function RoomLeaderboardPanel({
               ).map((a) => (
                 <li
                   key={a.id}
-                  className="flex items-center gap-2 rounded-lg border border-ink-800/70 bg-white/[0.02] px-2.5 py-1.5"
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-white/[0.05]"
                 >
                   {a.kind === "call" ? (
                     <span className="grid h-5 w-5 shrink-0 place-items-center rounded-md bg-green-500/10 text-green-300">
