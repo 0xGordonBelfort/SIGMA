@@ -107,8 +107,13 @@ export function AppShell({
   embeddedWalletAddress,
   referralUrl,
   showFollowFounderPrompt,
+  pathnameOverride,
   children,
 }: {
+  /** DEV-ONLY. Lets /preview tell the shell which real route it is standing
+   *  in for, so width/banner decisions keyed on the pathname behave as they
+   *  do in production. Omitted everywhere else. */
+  pathnameOverride?: string;
   username: string;
   userId: string;
   isAdmin?: boolean;
@@ -190,7 +195,12 @@ export function AppShell({
   // /feed renders its own combined Sigma + Tabs sticky row inside
   // FeedTabs, so MobileTopBar self-suppresses there. Mirror that here:
   // skip the 64px top padding on /feed so the page doesn't gap.
-  const pathname = usePathname();
+  /* pathnameOverride lands here too, not just on the width decision: the
+     dock and fixed-pane branches are route-keyed as well, and a preview that
+     was full-width but non-dock would be a THIRD layout that exists nowhere
+     in production. One substitution, every route-keyed decision consistent. */
+  const realPath = usePathname();
+  const pathname = pathnameOverride ?? realPath;
   const suppressMobileTopBar = pathname === "/feed";
   // Docking Station pages (feed-style surfaces) get the desktop
   // three-column treatment: nav | reading-width main | 520px dock.
@@ -346,6 +356,7 @@ export function AppShell({
                         isDockPage={isDockPage}
                         fixedPanes={isFixedPane}
                         onOpenDrawer={() => setDrawerOpen(true)}
+                        pathnameOverride={pathnameOverride}
                       >
                         {children}
                       </MainColumn>
@@ -473,10 +484,13 @@ function MainColumn({
   isDockPage,
   fixedPanes,
   onOpenDrawer,
+  pathnameOverride,
   children,
 }: {
   suppressMobileTopBar: boolean;
   showFollowFounderPrompt?: boolean;
+  /** DEV-ONLY, threaded from AppShell — see its own prop. */
+  pathnameOverride?: string;
   /** Dock pages cap the content at an X-like reading width once the
    *  520px Docking Station column is visible (≥1200px) — the full-
    *  width feed read as too stretched next to the dock. Non-dock
@@ -492,7 +506,15 @@ function MainColumn({
   onOpenDrawer: () => void;
   children: React.ReactNode;
 }) {
-  const bannerPathname = usePathname();
+  /* ⚠️ THE PREVIEW ROUTE NEEDS TO SAY WHICH PAGE IT IS IMPERSONATING.
+     This pathname drives isFullWidthDockPath, and /communities is in the
+     full-width set while /preview is not — so mounting this shell at
+     /preview?view=communities handed the Communities hub the X-style 680px
+     reading cap and rendered a 4-up grid at ~50px a card. Exactly the
+     "scrunched layout" FULL_WIDTH_DOCK_EXACT was written for, arriving by a
+     different door. Production passes nothing and keeps usePathname(). */
+  const realPathname = usePathname();
+  const bannerPathname = pathnameOverride ?? realPathname;
   const content = (
     <>
       {/* Not on /messages: its shell is a 100vh−60px fixed-height pane pair

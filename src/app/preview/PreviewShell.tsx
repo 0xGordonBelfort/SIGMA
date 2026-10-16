@@ -25,9 +25,8 @@ import { cn } from "@/lib/utils";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { CommunitiesView } from "@/components/communities/CommunitiesView";
 import { PREVIEW_SYNDICATES } from "@/lib/syndicates/demo";
-import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
-import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
-import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
+import { AppShell } from "@/components/nav/AppShell";
+import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import {
   LiveSpacesDrawer,
   type LiveSpaceBubbleData,
@@ -216,28 +215,52 @@ function PreviewSwitcher({
   );
 }
 
-/** Communities view — the REAL CommunitiesView under the same provider stack
- *  AppShell gives it (rewards bus, platform top bar, two-tone palette). */
+/** Communities view — the REAL CommunitiesView inside the REAL AppShell.
+ *
+ *  ⚠️ IT USED TO HAND-ROLL THE CHROME, AND THAT IS WHY THE LEFT NAV WAS
+ *  MISSING (founder 2026-10-16). This mounted DiamondRewardsProvider +
+ *  TopBarProvider + TwoToneTheme + ShellTopBar directly — a partial copy of
+ *  what AppShell provides, assembled back when this lived at its own
+ *  /communities-preview route. The copy reproduced the rewards bus, the top
+ *  bar and the palette, but not LeftSidebar, so the page was reviewed
+ *  without the one piece of chrome every real (app) route carries, and the
+ *  grid was judged at a width it never actually gets.
+ *
+ *  Mounting the shell also hands CommunitiesView a REAL Docking Station
+ *  instead of its no-provider fallback (`providerPresent`), which is what
+ *  the dock-open branch of its grid is written against.
+ *
+ *  Safe despite rule 1 at the top of this file: EXACTLY ONE view mounts at a
+ *  time, so this shell never coexists with Profile's or For You's. Same
+ *  pattern as ForYouPreviewClient, fixture viewer props included. */
 function CommunitiesPreview({
   communities,
 }: {
   communities: CommunityCardVM[];
 }) {
   return (
-    <DiamondRewardsProvider>
-      <TopBarProvider>
-        <div className="min-h-screen bg-ink-900 px-4 pt-14 pb-6 sm:px-7">
-          <TwoToneTheme />
-          <ShellTopBar />
-          <CommunitiesView
-            communities={communities}
-            grindProjects={PREVIEW_GRIND_PROJECTS}
-            railColumns={PREVIEW_COLUMNS}
-            syndicates={PREVIEW_SYNDICATES}
-          />
-        </div>
-      </TopBarProvider>
-    </DiamondRewardsProvider>
+    <TerminalModeProvider>
+      <AppShell
+        username="degen"
+        userId="preview-user"
+        displayName="Degen"
+        avatarUrl={null}
+        points={12480}
+        viewerBadges={[]}
+        linkedAccounts={[]}
+        /* Stand in for the REAL route: /communities is in the full-width
+           dock set, /preview is not, and without this the hub renders inside
+           the 680px feed column at ~50px a card. */
+        pathnameOverride="/communities"
+      >
+        <CommunitiesView
+          communities={communities}
+          grindProjects={PREVIEW_GRIND_PROJECTS}
+          railColumns={PREVIEW_COLUMNS}
+          syndicates={PREVIEW_SYNDICATES}
+        />
+      </AppShell>
+    </TerminalModeProvider>
   );
 }
 

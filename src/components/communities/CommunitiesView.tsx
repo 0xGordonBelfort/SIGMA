@@ -9,6 +9,7 @@ import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { CARD_GRID_CLASS, CARD_GRID_HOST_CLASS } from "./cardGrid";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useRouter } from "next/navigation";
@@ -637,6 +638,12 @@ export function CommunitiesView({
                 allocation before they go live. Cue cards left, the selected project's
                 leaderboard right. Empty on the real route until credits
                 land; see the grindProjects prop. ── */
+          /* The SAME side cushion the communities band gets below the
+             carousel — "ONLY the carousel is full bleed", per the note on
+             that wrapper. Without it this tab ran 48px wider than the other,
+             which is half of why the two tabs' cards were different sizes;
+             the grid constant alone could not have fixed that. */
+          <div className="px-1 sm:px-6 min-[1440px]:px-10">
           <PreLaunchTab
             projects={grindProjects ?? []}
             preview={!!grindProjects}
@@ -684,6 +691,7 @@ export function CommunitiesView({
               </div>
             )}
           />
+          </div>
         ) : (
           <>
         {/* Founder 2026-08-18: ONLY the carousel is full bleed — everything
@@ -765,6 +773,7 @@ export function CommunitiesView({
               : "gap-5 min-[1080px]:gap-8 min-[1080px]:grid-cols-[minmax(0,1fr)_320px]"
           )}
         >
+        <div className={CARD_GRID_HOST_CLASS}>
           {empty ? (
             <EmptyState
               title="No communities yet"
@@ -797,9 +806,14 @@ export function CommunitiesView({
                     // surfaces match by construction. Centered, cushion
                     // on both sides, never edge-to-edge.
                     cn("mx-auto w-full max-w-[680px]", CUE_GRID_3COL_CLASS)
-                  : // Dock CLOSED — a FIXED 4-wide ceiling (auto-fill was
-                    // flowing 5 at wide widths, founder complaint).
-                    "grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 min-[1240px]:grid-cols-4"
+                  : // Dock CLOSED — the SHARED grid (see cardGrid.ts). Still
+                    // ceilinged at 4 (auto-fill flowed 5 at wide widths, an
+                    // old founder complaint), but the steps are now measured
+                    // against the CONTENT width rather than the window, so
+                    // the count follows the nav expanding and the rail
+                    // appearing. The Pre-launch tab uses the same constant,
+                    // which is what keeps the two tabs the same size.
+                    CARD_GRID_CLASS
               )}
             >
               {visible.map((c) => (
@@ -816,6 +830,7 @@ export function CommunitiesView({
               ))}
             </div>
           )}
+        </div>
 
           {/* Right rail — Top Communities leaderboard; while the dock is
               OPEN the panel lives THERE instead (dockOverride below), so

@@ -27,6 +27,10 @@ import { useState, type ReactNode } from "react";
 import { Hash, Search } from "lucide-react";
 import { GrindLeaderboard } from "./GrindLeaderboard";
 import { windowLabel } from "@/lib/grind/marketing";
+import {
+  CARD_GRID_CLASS,
+  CARD_GRID_HOST_CLASS,
+} from "@/components/communities/cardGrid";
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { cn } from "@/lib/utils";
 
@@ -68,11 +72,22 @@ export function PreLaunchTab({
   }
 
   return (
-    <div className="mt-5 grid grid-cols-1 items-start gap-4 min-[1080px]:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
-      <div className="grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 min-[1240px]:grid-cols-3">
+    /* ⚠️ THE OUTER TRACKS MATCH THE COMMUNITIES BAND EXACTLY, and the grid
+       itself is the SHARED constant — not a copy of it (founder 2026-10-16:
+       the two tabs showed different card sizes, four smaller on Communities
+       and three larger here). Three things differed and all three moved the
+       card width: the rail was minmax(320px,380px) against Communities'
+       fixed 320px, the gap was 4 against 5/8, and the grid stopped at 3
+       columns. Copying the strings would have fixed it until the next time
+       one side was retuned; importing the constant is what actually keeps
+       them in tandem. */
+    <div className="mt-5 grid items-start gap-5 min-[1080px]:grid-cols-[minmax(0,1fr)_320px] min-[1080px]:gap-8">
+      <div className={CARD_GRID_HOST_CLASS}>
+      <div className={CARD_GRID_CLASS}>
         {projects.map((p) =>
           renderCard(p, selected?.id === p.id, () => setSelectedId(p.id))
         )}
+      </div>
       </div>
 
       <aside aria-label="Grind leaderboard" className="min-w-0">
