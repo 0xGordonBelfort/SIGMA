@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Hash, Lock, Plus, Search, Swords, Users } from "lucide-react";
+import { Hash, Heart, Lock, Plus, Search, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
@@ -260,14 +260,27 @@ export function CommunitiesView({
   // subject the launch cue cards use, so one token's heart holds its window
   // across both surfaces (see src/lib/heartCooldown.ts on keying a subject
   // consistently everywhere it can be rewarded).
+  /* ⚠️ PRE-LAUNCH CARDS MUST BE IN HERE TOO. useCardEngagement.onHeart opens
+     with `const base = baseline(id); if (!base) return;`, so a card whose
+     mint is not registered swallows every tap SILENTLY — no count, no
+     animation, no error. That is exactly what happened when the Pre-launch
+     grid first got its heart: the button rendered, the click landed, and
+     nothing moved. Absent on the real route, where grindProjects is
+     undefined and this reduces to the communities list. */
   const baselines = useMemo(
-    () =>
-      communities.map((c) => ({
+    () => [
+      ...communities.map((c) => ({
         id: c.mint,
         hearts: c.hearts,
         diamonds: c.diamonds,
       })),
-    [communities]
+      ...(grindProjects ?? []).map((p) => ({
+        id: p.card.mint,
+        hearts: p.card.hearts,
+        diamonds: p.card.diamonds,
+      })),
+    ],
+    [communities, grindProjects]
   );
   const {
     heartsOf,
@@ -661,7 +674,6 @@ export function CommunitiesView({
                     onSelect();
                   }}
                   hearts={heartsOf(proj.card.mint, proj.card.hearts)}
-                  diamonds={diamondsOf(proj.card.mint, proj.card.diamonds)}
                   hearted={isHearted(proj.card.mint)}
                   onHeart={onHeart}
                   onToast={showToast}
@@ -796,7 +808,6 @@ export function CommunitiesView({
                   c={c}
                   onNavigate={peekGatedChart}
                   hearts={heartsOf(c.mint, c.hearts)}
-                  diamonds={diamondsOf(c.mint, c.diamonds)}
                   hearted={isHearted(c.mint)}
                   onHeart={onHeart}
                   onToast={showToast}
@@ -950,7 +961,6 @@ function TopCommunitiesPanel({
 function CommunityGridCard({
   c,
   hearts,
-  diamonds,
   hearted,
   onHeart,
   onToast,
@@ -972,7 +982,6 @@ function CommunityGridCard({
    *  path preventDefault()s instead of navigating (founder 2026-08-18). */
   onNavigate: (c: CommunityCardVM, e: React.MouseEvent) => void;
   hearts: number;
-  diamonds: number;
   hearted: boolean;
   onHeart: (
     mint: string,
@@ -983,6 +992,30 @@ function CommunityGridCard({
   onDemoProfile: (handle: string) => void;
 }) {
   const avatarRef = useRef<HTMLSpanElement>(null);
+  const heartBtnRef = useRef<HTMLButtonElement>(null);
+
+  /* The heart that rides the art (founder 2026-10-16). Identical bus call to
+     the one the metrics row used to make, so the burst, the ♥ float, the
+     creator diamond and the footer diamond are the EXISTING animation — see
+     rewardFromHeart in components/rewards/DiamondRewards.
+     ⚠️ diamondRect IS NULL ON PURPOSE. With the ◆ chip gone there is no
+     card-level counter to fly to, and the bus documents omission as "that
+     flight is skipped" — passing the heart's own rect instead would loop the
+     diamond back onto itself. The footer flight (your +1, bottom-left) and
+     the creator flight (their +1) both still run. */
+  const tapHeart = (e: React.MouseEvent) => {
+    // The art is a stretched Link — never bubble into navigation.
+    e.preventDefault();
+    e.stopPropagation();
+    onHeart(
+      c.mint,
+      {
+        heartRect: heartBtnRef.current?.getBoundingClientRect() ?? null,
+        diamondRect: null,
+      },
+      avatarRef.current?.getBoundingClientRect() ?? null
+    );
+  };
   const up = c.change24hPct >= 0;
   // CueAgeStamp derives age from a timestamp; the VM carries whole days.
   const createdAtIso = new Date(
@@ -1001,7 +1034,11 @@ function CommunityGridCard({
       className="group relative min-w-0 text-left transition-transform duration-200 ease-out will-change-transform hover:-translate-y-[3px]"
     >
       {/* 1:1 borderless art (cue thumb grammar) + LIVE pill, gate lock,
-          corner spark. */}
+          corner spark — and the hover heart, which is a SIBLING of the Link
+          rather than a child: a <button> inside an <a> is invalid HTML, and
+          nesting it would also make every heart tap a navigation the handler
+          has to cancel. */}
+      <div className="relative">
       <Link
         href={`/c/${c.mint}`}
         aria-label={`${c.name} community`}
@@ -1031,6 +1068,42 @@ function CommunityGridCard({
           </span>
         )}
       </Link>
+
+      {/* ♥ ON THE ART, revealed WITH the chart (founder 2026-10-16).
+          CommunitySpark sits scrunched in the corner at rest and expands
+          across the bottom half on card hover; this rides the same
+          group-hover so the two arrive together. focus-visible keeps it
+          reachable by keyboard, where there is no hover at all. */}
+      <button
+        type="button"
+        ref={heartBtnRef}
+        onClick={tapHeart}
+        aria-pressed={hearted}
+        aria-label={`Heart ${c.name} to earn a diamond`}
+        title={`${hearts.toLocaleString()} hearts · tap to earn a diamond`}
+        className={cn(
+          "absolute bottom-2 right-2 z-10 inline-flex items-center gap-[5px] rounded-lg bg-black/65 px-2 py-1 text-[12px] font-bold tabular-nums ring-1 ring-inset backdrop-blur-md",
+          "opacity-0 transition-all duration-200 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/70 group-hover:opacity-100",
+          "hover:scale-105 active:scale-90",
+          hearted
+            ? "text-rose-200 ring-rose-300/35"
+            : "text-rose-300 ring-white/15 hover:text-rose-200"
+        )}
+      >
+        <Heart
+          size={12}
+          fill="currentColor"
+          strokeWidth={0}
+          className={cn(
+            "shrink-0 transition-transform duration-150",
+            hearted && "scale-110"
+          )}
+        />
+        <span key={hearts} className="sigma-count-pop">
+          {formatCount(hearts)}
+        </span>
+      </button>
+      </div>
 
       {/* title row — 15px/700 + vertical ⋮ */}
       <div className="mt-2.5 flex min-w-0 items-center gap-1.5 px-0.5">
@@ -1109,19 +1182,14 @@ function CommunityGridCard({
         </div>
       )}
 
-      {/* metrics row — SQUARE card: ♥ bottom-left · ◆ bottom-right (the
-          cue grid order, founder 2026-08-03). */}
-      <CueCardReactions
-        order="heart-first"
-        id={c.mint}
-        hearts={hearts}
-        diamonds={diamonds}
-        hearted={hearted}
-        onHeart={(id, rects) =>
-          onHeart(id, rects, avatarRef.current?.getBoundingClientRect() ?? null)
-        }
-        className="mt-2.5 px-0.5"
-      />
+      {/* ⚠️ NO ♥/◆ METRICS ROW (founder 2026-10-16). The hearts chip that
+          sat bottom-left and the diamonds chip bottom-right are both gone;
+          the heart moved onto the art, revealed with the chart. The shared
+          CueCardReactions component is UNTOUCHED — ten other surfaces still
+          mount it, so this is a call site removed, not a component changed.
+          Note: a comment in JSX CHILDREN must be brace-wrapped, the mirror of
+          a ternary BRANCH where the braces are what breaks it. Both forms
+          fail as parse errors, not lint warnings. */}
     </article>
   );
 }

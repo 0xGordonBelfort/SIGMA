@@ -8,7 +8,10 @@
 
 function CardSkeleton() {
   // Mirrors CommunityGridCard's vertical rhythm: 1:1 art, title row, ticker
-  // line, MC line, creator row, ♥/◆ metrics row.
+  // line, MC line, creator row. NO ♥/◆ metrics row since 2026-10-16 — the
+  // heart moved onto the art, so a skeleton row here would reserve height
+  // the real card no longer uses and reintroduce the layout shift this file
+  // exists to prevent.
   return (
     <div className="min-w-0">
       <div className="aspect-square rounded-xl bg-ink-800" />
@@ -24,10 +27,6 @@ function CardSkeleton() {
       <div className="mt-2.5 flex items-center gap-2">
         <div className="h-6 w-6 rounded-full bg-ink-800" />
         <div className="h-2.5 w-24 rounded-full bg-ink-800" />
-      </div>
-      <div className="mt-3 flex items-center justify-between">
-        <div className="h-3 w-14 rounded-full bg-ink-800" />
-        <div className="h-3 w-14 rounded-full bg-ink-800" />
       </div>
     </div>
   );
