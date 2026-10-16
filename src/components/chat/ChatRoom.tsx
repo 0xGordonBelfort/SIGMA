@@ -1808,7 +1808,11 @@ export function ChatRoom({
         </div>
       )}
 
-      {/* ── Feed — full-bleed space wallpaper, narrow content column. ── */}
+      {/* ── Feed — full-bleed space wallpaper, narrow content column.
+             Wrapped so the un-joined blackout can sit OVER it: the feed
+             itself scrolls, so an overlay inside would scroll away with the
+             messages. ── */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         data-chat-scroll
@@ -1878,6 +1882,27 @@ export function ChatRoom({
           </span>
         </div>
       )}
+
+      {/* ⚠️ THE UN-JOINED BLACKOUT (founder 2026-10-16): "the chat sits
+          semi-gradient blacked out until they join — they can see it, but
+          can't type."
+
+          pointer-events-none IS THE WHOLE CONTRACT. The viewer must still be
+          able to scroll and read the room before deciding to join; this only
+          dims. Typing was already blocked by `locked` on the composer — the
+          long-standing join gate — so this layer adds the VISIBLE half of a
+          rule the composer was already enforcing invisibly.
+
+          Denser at the bottom: the gradient deepens toward the composer, so
+          the Join button sits at the darkest point and reads as the way
+          through rather than as one more disabled control. */}
+      {locked && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-[5] bg-gradient-to-b from-black/30 via-black/55 to-black/80"
+        />
+      )}
+      </div>
 
       {/* ── Composer — compact centered rectangle + paperclip attach menu. ── */}
       <style>{`
