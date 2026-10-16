@@ -131,6 +131,24 @@ export function useCenterDockOpen(): {
       openInDock(
         <DockTakeoverFrame label="Token" bare seamless onClose={drop}>
           <DockTokenSemiView
+            /* ⚠️ FAVOURITES AND TRADING USE DIFFERENT IDENTITIES HERE, and
+               that is deliberate. `toLaunch()` passes the BARE address as
+               `mint` because a `chain:address` string is a malformed pubkey
+               and broke sigma.buy() (see the 2026-08-28 note at the top).
+               But `sigma:dex-favorites` is shared with the DEX screener and
+               the For You board, and both key an external row by
+               `chain:address` — so the star has to write THAT, or it writes
+               an identity nothing else can read and the token silently never
+               appears on the watchlist it just confirmed adding.
+               `token.key` is already that composite. */
+            favoriteKey={token.key}
+            /* Authoritative, not derived from the mint's shape: the semi's
+               isAggregatedSubject() fallback tests `mint.includes(":")`, and
+               every row arriving through this hook carries a BARE mint, so
+               that test is false for exactly the rows that ARE aggregated.
+               A `sample:` key is the fixture cohort, which is not a real
+               Sigma launch either. */
+            aggregated={!token.key.startsWith("sample:")}
             token={tv2}
             presale={false}
             onClose={drop}
@@ -154,7 +172,14 @@ export function useCenterDockOpen(): {
         return;
       }
       setDockedKey(token.key);
-      openTokenSemi(toLaunch(token));
+      // The modal branch needs the SAME two identities the dock branch gets
+      // (see the DockTokenSemiView mount above). Below 1200px this is the
+      // only path, so omitting them here would have left the watchlist bug
+      // live on exactly the widths that use it.
+      openTokenSemi(toLaunch(token), {
+        favoriteKey: token.key,
+        aggregated: !token.key.startsWith("sample:"),
+      });
     },
     [dockAvailable, dockSemiView, handOffLiveRoom, openTokenSemi]
   );

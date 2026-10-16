@@ -582,7 +582,7 @@ export function FratRoom({
         >
           <ArrowLeft size={17} />
         </Link>
-        <span className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[9px] bg-black ring-1 ring-ink-700">
+        <span className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[6px] bg-black ring-1 ring-ink-700">
           <CommunityArt
             ticker={s.artSeed}
             motif={s.motif}

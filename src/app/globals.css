@@ -52,8 +52,113 @@ body {
 
 /* Square avatar styling — rounded corners, not full circle */
 .avatar-square {
-  border-radius: 12px;
+  /* Sharpened with the app-wide corner scale, founder 2026-10-08 (12→8,
+     the same ~0.65 tailwind.config.ts applies to every other radius). */
+  border-radius: 8px;
   overflow: hidden;
+}
+
+/* ── Big Red arcade cap ──────────────────────────────────────────────────
+   The founder's brief: "a chunky, raised, nostalgic digital arcade button."
+
+   WHY THIS IS CSS AND NOT TAILWIND ARBITRARY VALUES. The raise is five
+   stacked shadows plus a pressed variant plus a disabled variant. Inlining
+   that in JSX would add a fifth source of radius/shadow literals to a repo
+   that already has four (tailwind scale, .avatar-square, the ratio helpers,
+   arbitrary literals) — which is exactly how the corner-radius scale drifted
+   before.
+
+   Anatomy, outermost in:
+     · a hairline rim that grounds the cap on the charcoal plate
+     · a 6px barrel the cap sits on — this is what reads as "chunky"
+     · an ambient drop shadow for the lift off the card
+     · an inner top gloss and inner bottom shade, which give the dome its
+       curvature without needing a gradient image
+
+   ⚠️ IT SHIPS DISABLED AND THAT IS DELIBERATE. The Big Red program is not
+   wired to the app (DashboardView's own header says "captured-intent only…
+   No funds move here", and loadCreatorHub hardcodes potNative: 0). The
+   disabled state therefore has to be legible as inert WITHOUT reading a
+   tooltip: it sits half-pressed and desaturated, so a cap that looks live
+   over a program that does not exist is not something this can ship. */
+.arcade-cap {
+  --cap: #fb3b3b;
+  --barrel: #7a1414;
+  --rim: #2a0a0a;
+  position: relative;
+  border-radius: 14px;
+  background: var(--cap);
+  box-shadow:
+    0 0 0 1px var(--rim),
+    0 6px 0 0 var(--barrel),
+    0 12px 20px -8px rgba(0, 0, 0, 0.8),
+    inset 0 2px 0 0 rgba(255, 255, 255, 0.34),
+    inset 0 -3px 0 0 rgba(0, 0, 0, 0.26);
+  transition:
+    transform 120ms ease-out,
+    box-shadow 120ms ease-out,
+    filter 120ms ease-out;
+}
+
+.arcade-cap:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 1px var(--rim),
+    0 7px 0 0 var(--barrel),
+    0 14px 22px -8px rgba(0, 0, 0, 0.82),
+    inset 0 2px 0 0 rgba(255, 255, 255, 0.4),
+    inset 0 -3px 0 0 rgba(0, 0, 0, 0.26);
+}
+
+/* Sinks onto the barrel. Transform-only, so a press never reflows the card. */
+.arcade-cap:active:not(:disabled) {
+  transform: translateY(5px);
+  box-shadow:
+    0 0 0 1px var(--rim),
+    0 1px 0 0 var(--barrel),
+    0 3px 8px -4px rgba(0, 0, 0, 0.7),
+    inset 0 3px 7px 0 rgba(0, 0, 0, 0.42);
+}
+
+/* DashboardPanels has no focus-visible styling at all, so the ring is defined
+   here rather than inherited. The dark spacer keeps the white ring legible
+   against the red cap. */
+.arcade-cap:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 1px var(--rim),
+    0 6px 0 0 var(--barrel),
+    inset 0 2px 0 0 rgba(255, 255, 255, 0.34),
+    0 0 0 3px #0b0d0b,
+    0 0 0 5px #ffffff;
+}
+
+/* Inert, but still recognisably the red arcade cap the brief asked for.
+   An earlier saturate(.45) brightness(.72) read as "broken grey button"
+   rather than "not wired yet", which loses the design the founder is
+   actually reviewing. The half-pressed sit, the not-allowed cursor, the
+   "Wiring pending" chip and the title attribute carry the honesty; the
+   filter only takes the gloss off. */
+.arcade-cap:disabled {
+  transform: translateY(3px);
+  cursor: not-allowed;
+  filter: saturate(0.78) brightness(0.88);
+  box-shadow:
+    0 0 0 1px var(--rim),
+    0 3px 0 0 var(--barrel),
+    inset 0 2px 0 0 rgba(255, 255, 255, 0.12),
+    inset 0 -2px 0 0 rgba(0, 0, 0, 0.3);
+}
+
+/* Per-animation, like every other reduced-motion block in this file — there is
+   no catch-all here and adding one would change thirteen unrelated surfaces. */
+@media (prefers-reduced-motion: reduce) {
+  .arcade-cap,
+  .arcade-cap:hover:not(:disabled),
+  .arcade-cap:active:not(:disabled) {
+    transition: none;
+    transform: none;
+  }
 }
 
 /* Scrollbar styling for chat */
@@ -1711,4 +1816,22 @@ body {
       transform: none;
     }
   }
+}
+
+/* ── Semi-expanded modal drawers: one flat surface ─────────────────────
+   Founder 2026-10-08, applied to all three semi modals (token, prediction
+   market, NFT). SemiDrawer itself now paints the dock shell's own tone, but
+   the bodies it hosts carry recessed wells of their own —
+   RoomLeaderboardPanel's list box and its rows — which is the same two-tone
+   one layer deeper. Neutralised here rather than inside those components,
+   which render on surfaces that still want the recess. */
+.semi-drawer-flat [class~="bg-ink-900/40"],
+.semi-drawer-flat [class~="bg-ink-900/60"],
+.semi-drawer-flat [class~="bg-ink-900/70"],
+.semi-drawer-flat [class~="bg-white/[0.02]"] {
+  /* !important is required, not sloppy: TwoToneTheme sets these very
+     selectors with !important (it remaps bg-ink-900/40 to
+     rgba(14,16,14,.6)), so a plain declaration here loses to it and the
+     well stays two-tone. Same specificity war, one level later. */
+  background-color: transparent !important;
 }

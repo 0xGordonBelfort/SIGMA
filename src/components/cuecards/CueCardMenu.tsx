@@ -38,13 +38,13 @@ import type { LaunchCardData } from "@/lib/launchpad/serialize";
 // 24px, but a bare 24px target sitting beside the card title link is too
 // small to hit reliably on a phone.
 const TRIGGER_CLASS =
-  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[7px] bg-white/[0.03] text-ink-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-white/10 hover:text-white hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)] active:scale-90";
+  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[5px] bg-white/[0.03] text-ink-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-white/10 hover:text-white hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)] active:scale-90";
 
 /** The same trigger with NO inset ring (founder 2026-08-24: the
  *  prediction cue card's ⋮ drops its border; token/presale cards keep
  *  the ringed face). */
 const TRIGGER_CLASS_BORDERLESS =
-  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[7px] bg-white/[0.03] text-ink-400 transition hover:-translate-y-px hover:bg-white/10 hover:text-white active:scale-90";
+  "relative before:absolute before:-inset-2 before:content-[''] grid h-6 w-6 shrink-0 place-items-center rounded-[5px] bg-white/[0.03] text-ink-400 transition hover:-translate-y-px hover:bg-white/10 hover:text-white active:scale-90";
 
 export interface CueCardShare {
   title: string;

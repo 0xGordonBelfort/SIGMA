@@ -20,6 +20,7 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 
+import { CreateConsole } from "@/components/create/CreateConsole";
 import { CreateCollectionModal } from "@/components/collections/CreateCollectionModal";
 import { CreateAuctionModal } from "@/components/auctions/CreateAuctionModal";
 import { PostBountyModal } from "@/components/bagwork/PostBountyModal";
@@ -41,11 +42,13 @@ type Surface = {
 };
 
 const SURFACES: Surface[] = [
+  { key: "console", label: "Create Console (merged)", group: "Asked for", mode: "mounted",
+    blurb: "NEW, and now the ONLY entry the left nav's Create Token opens: Coins / NFTs / Hybrids (404) as one center-page console, chain-gated. The two rows below are the surfaces it replaced — kept here because they are still reachable at /launchpad?create=coin and /diamonds?create=collection." },
   { key: "token", label: "Create Token", group: "Asked for", mode: "mounted",
-    blurb: "Launchpad bonding-curve composer (FAIR_LAUNCH). Full form; submit needs a connected Sigma wallet." },
+    blurb: "Launchpad bonding-curve composer (FAIR_LAUNCH). Full form; submit needs a connected Sigma wallet. SUPERSEDED as the nav entry by the console above." },
   { key: "presale", label: "Create Presale", group: "Asked for", mode: "mounted",
     blurb: "The same composer in PUMP_MAX mode — presale is a kind, not a separate surface." },
-  { key: "prediction", label: "Create Prediction Market", group: "Asked for", mode: "mounted",
+  { key: "prediction", label: "Create Thesis Market", group: "Asked for", mode: "mounted",
     blurb: "On-chain parimutuel escrow composer. This is the path a real user's create reaches." },
   { key: "collection", label: "Create NFT Collection", group: "Asked for", mode: "mounted",
     blurb: "NEW. Writes a real Collection row via POST /api/collections. On-chain leg is flag-gated and off." },
@@ -172,6 +175,20 @@ export function CreateSurfacesPreview() {
             </div>
 
             {/* ── mounted surfaces ── */}
+            {open === "console" && (
+              <div className="fixed inset-0 z-[200] overflow-y-auto bg-[#0e100e] p-6">
+                <button
+                  type="button"
+                  onClick={() => setOpen(null)}
+                  className="mb-4 inline-flex h-9 items-center rounded-xl border border-ink-600 px-3 text-[12.5px] font-bold text-ink-300 hover:text-white"
+                >
+                  ← Close
+                </button>
+                {/* `embedded` only suppresses the page ground — this harness
+                    paints its own above. The console keeps its own column. */}
+                <CreateConsole embedded />
+              </div>
+            )}
             {open === "collection" && (
               <CreateCollectionModal onClose={() => setOpen(null)} />
             )}

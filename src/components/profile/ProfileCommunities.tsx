@@ -119,7 +119,7 @@ export function ProfileCommunities({
         Communities
       </div>
       <div
-        className="flex items-center gap-2"
+        className="flex items-stretch gap-2"
         data-testid="profile-community-bubbles"
       >
         {shown.map((c) => (
@@ -127,7 +127,7 @@ export function ProfileCommunities({
             key={c.mint}
             href={`/c/${c.mint}`}
             title={`${c.name} · ${compactCount(c.memberCount)} members · by @${c.creatorHandle}`}
-            className="group flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] p-1.5 transition hover:-translate-y-px hover:border-green-400/40 hover:bg-white/[0.06]"
+            className="group flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-xl border border-white/10 bg-white/[0.03] p-1.5 transition hover:-translate-y-px hover:border-green-400/40 hover:bg-white/[0.06]"
           >
             <CommunityBubbleAvatar c={c} />
             <span className="min-w-0 flex-1">
@@ -158,7 +158,10 @@ export function ProfileCommunities({
         ))}
 
         {/* ⇄ — swaps which pair of communities shows (wrapping window).
-            Only meaningful when there are more than two to rotate to. */}
+            Only meaningful when there are more than two to rotate to.
+            FULL CARD HEIGHT (founder 2026-10-06): the row is items-stretch
+            and the button takes its height from the cards beside it rather
+            than sitting as a smaller square on their centre line. */}
         {n > 2 && (
           <button
             type="button"
@@ -166,7 +169,7 @@ export function ProfileCommunities({
             title={`Show other communities (${n} total)`}
             aria-label={`Show other communities (${n} total)`}
             data-testid="profile-community-swap"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white active:scale-95 active:border-green-300 active:bg-green-400/20 active:text-green-300"
+            className="inline-flex w-9 shrink-0 items-center justify-center self-stretch rounded-xl border border-white/10 bg-white/[0.06] text-ink-300 transition hover:bg-white/10 hover:text-white active:border-green-300 active:bg-green-400/20 active:text-green-300"
           >
             <ArrowLeftRight size={14} />
           </button>

@@ -15,7 +15,7 @@
 // ── THE BRANDING RULE, IN ONE PLACE ──
 // Profile pictures, token logos and liquidity-pool graphics are SQUARE. Never a
 // circle, never a pill. The radius is `rounded-avatar` — a token that already
-// existed in tailwind.config.ts (`borderRadius: { avatar: "12px" }`, commented
+// existed in tailwind.config.ts (`borderRadius: { avatar: "8px" }`, commented
 // "Square-ish rounded corners for avatars/cards") and had ZERO usages in the
 // tree. It was defined and never adopted; this is the adoption.
 //

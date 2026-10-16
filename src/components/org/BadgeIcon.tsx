@@ -74,6 +74,18 @@ export interface UserBadge {
   goldCheck?: boolean;
 }
 
+/** X's proportions (founder 2026-10-06): the CHECK marks — the gold shield
+ *  and the matrix seal — are the full `size`, which call sites set to one em
+ *  of the name they sit beside (the glyphs carry their own padding, so their
+ *  drawn mass lands on the text's cap height). Everything that renders as a
+ *  TILE — the Δ family and org art — is a rounded square a notch smaller, so
+ *  a square never out-weighs the check next to it. */
+const TILE_RATIO = 0.86;
+const tileSize = (size: number) => Math.round(size * TILE_RATIO);
+/** Corner radius for those tiles: square-rounded, never a circle. */
+// 0.17, was 0.26 (founder 2026-10-08 corner pass — see tailwind.config.ts).
+const tileRadius = (px: number) => Math.max(2, Math.round(px * 0.17));
+
 export function BadgeIcon({
   badge,
   size = 14,
@@ -81,6 +93,7 @@ export function BadgeIcon({
   badge: UserBadge;
   size?: number;
 }) {
+  const tile = tileSize(size);
   // Matrix subscriber ($18/mo personal sub) — the hollow matrix-green seal,
   // same silhouette family as the nav's org checkmark but stroke-only so it
   // reads distinctly "green tier" next to the solid gold VerifiedCheck.
@@ -99,24 +112,37 @@ export function BadgeIcon({
   // the org's custom image tile (retained for members) when one exists.
   if (badge.kind === "DELTA") {
     const deltaTitle = `${badge.orgName} team`;
-    if (!badge.badgeUrl) return <DeltaGlyph size={size} title={deltaTitle} />;
+    // The Δ sits IN a small rounded square (founder 2026-10-06) rather than
+    // floating as a bare triangle: beside a check, a frameless glyph reads
+    // as a different class of mark. The triangle inside keeps the extents
+    // DeltaGlyph's own note tuned, so the two still agree.
+    const deltaTile = (
+      <span
+        title={deltaTitle}
+        className="inline-flex items-center justify-center align-middle bg-ink-800 ring-1 ring-white/10 shrink-0"
+        style={{ width: tile, height: tile, borderRadius: tileRadius(tile) }}
+      >
+        <DeltaGlyph size={Math.round(tile * 0.82)} title={deltaTitle} />
+      </span>
+    );
+    if (!badge.badgeUrl) return deltaTile;
     return (
       <span className="inline-flex items-center gap-0.5 align-middle">
-        <DeltaGlyph size={size} title={deltaTitle} />
+        {deltaTile}
         <span
           title={badge.orgName}
           className="inline-flex items-center justify-center align-middle bg-ink-800 overflow-hidden ring-1 ring-white/10 shrink-0"
           style={{
-            width: size,
-            height: size,
-            borderRadius: Math.max(2, size * 0.2),
+            width: tile,
+            height: tile,
+            borderRadius: tileRadius(tile),
           }}
         >
           <Image
             src={badge.badgeUrl}
             alt={badge.orgName}
-            width={size}
-            height={size}
+            width={tile}
+            height={tile}
             className="object-cover w-full h-full"
           />
         </span>
@@ -134,23 +160,23 @@ export function BadgeIcon({
     if (!badge.badgeUrl) {
       // SigmaBadge already ships its own single ring + shrink-0 + inline-flex
       // alignment — never wrap it in another bordered box (see its docstring).
-      return <SigmaBadge size={size} title={badge.orgName} />;
+      return <SigmaBadge size={tile} title={badge.orgName} />;
     }
     return (
       <span
         title={badge.orgName}
         className="inline-flex items-center justify-center align-middle bg-ink-800 overflow-hidden ring-1 ring-white/10 shrink-0"
         style={{
-          width: size,
-          height: size,
-          borderRadius: Math.max(2, size * 0.2),
+          width: tile,
+          height: tile,
+          borderRadius: tileRadius(tile),
         }}
       >
         <Image
           src={badge.badgeUrl}
           alt={badge.orgName}
-          width={size}
-          height={size}
+          width={tile}
+          height={tile}
           className="object-cover w-full h-full"
         />
       </span>
@@ -175,7 +201,7 @@ export function BadgeIcon({
           title={badge.orgName}
           className="inline-flex items-center align-middle shrink-0"
         >
-          <SigmaMark size={size} title={badge.orgName} />
+          <SigmaMark size={tile} title={badge.orgName} />
         </span>
       );
     }
@@ -193,10 +219,10 @@ export function BadgeIcon({
         title={badge.orgName}
         className="inline-flex items-center justify-center align-middle text-white font-extrabold overflow-hidden ring-1 ring-white/15"
         style={{
-          width: size,
-          height: size,
-          borderRadius: Math.max(2, size * 0.2),
-          fontSize: Math.max(8, Math.round(size * 0.62)),
+          width: tile,
+          height: tile,
+          borderRadius: tileRadius(tile),
+          fontSize: Math.max(8, Math.round(tile * 0.62)),
           lineHeight: 1,
           backgroundImage:
             "linear-gradient(135deg, #1d4ed8 0%, #3b82f6 50%, #1e40af 100%)",
@@ -218,16 +244,16 @@ export function BadgeIcon({
         // clean over the inner Image.
         className="inline-flex items-center justify-center align-middle bg-ink-800 overflow-hidden ring-1 ring-white/10 shrink-0"
         style={{
-          width: size,
-          height: size,
-          borderRadius: Math.max(2, size * 0.2),
+          width: tile,
+          height: tile,
+          borderRadius: tileRadius(tile),
         }}
       >
         <Image
           src={badge.badgeUrl}
           alt={badge.orgName}
-          width={size}
-          height={size}
+          width={tile}
+          height={tile}
           className="object-cover w-full h-full"
         />
       </span>

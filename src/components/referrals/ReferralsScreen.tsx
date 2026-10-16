@@ -36,6 +36,11 @@ import { cn } from "@/lib/utils";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
+  useBadgesLauncher,
+  preloadBadgesStorefront,
+} from "@/components/dock/BadgesDockView";
+
+import {
   REFERRAL_SUB_PCT_MATRIX,
   REFERRAL_SUB_PCT_FOUNDER,
   REFERRAL_UNLOCK_LABEL,
@@ -177,13 +182,13 @@ export function ReferralsScreen({
         </p>
         {programAccess && referralUrl ? (
           <div className="mt-3 flex gap-2">
-            <div className="flex-1 h-10 rounded-full bg-ink-800 border border-ink-600 px-4 flex items-center font-mono text-[12px] text-ink-200 truncate">
+            <div className="flex-1 h-10 rounded-xl bg-[#151815] border border-[#232723] px-4 flex items-center font-mono text-[12px] text-ink-200 truncate">
               {referralUrl}
             </div>
             <button
               type="button"
               onClick={copy}
-              className="h-10 px-4 rounded-full bg-green-500 hover:bg-green-400 text-black text-sm font-extrabold inline-flex items-center gap-1.5 transition"
+              className="h-10 px-4 rounded-xl bg-green-500 hover:bg-green-400 text-black text-sm font-extrabold inline-flex items-center gap-1.5 transition"
             >
               {copied ? <Check size={14} /> : <Copy size={14} />}
               {copied ? "Copied" : "Copy"}
@@ -193,7 +198,7 @@ export function ReferralsScreen({
           /* Locked — no link is issued, so no copy control is rendered
              (a disabled button copying nothing would be a dead control).
              Everything already earned still shows below. */
-          <div className="mt-3 flex items-start gap-2.5 rounded-2xl border border-ink-600 bg-ink-800/60 px-3.5 py-3">
+          <div className="mt-3 flex items-start gap-2.5 rounded-2xl border border-[#232723] bg-[#151815] px-3.5 py-3">
             <Lock size={15} className="mt-0.5 shrink-0 text-ink-400" />
             <p className="text-[12px] text-ink-300 leading-relaxed">
               Your referral link is locked. {REFERRAL_UNLOCK_LABEL}. Anything
@@ -220,7 +225,7 @@ export function ReferralsScreen({
             muted + PAUSED and says why. The accrued figures below stay
             untouched — lapse is perk-only and /api/affiliates/claim is
             deliberately ungated. */}
-        <div className="rounded-2xl border border-ink-700 bg-ink-900/40 p-4">
+        <div className="rounded-2xl border border-[#232723] bg-[#151815] p-4">
           <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400 font-bold inline-flex items-center gap-1.5">
             {programAccess ? (
               <BadgeCheck size={12} className="text-green-400" />
@@ -262,13 +267,13 @@ export function ReferralsScreen({
             </p>
           )}
         </div>
-        <div className="rounded-2xl border border-ink-700 bg-ink-900/40 p-4">
+        <div className="rounded-2xl border border-[#232723] bg-[#151815] p-4">
           <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400 font-bold inline-flex items-center gap-1.5">
             <Coins size={12} className="text-amber-300" />
             Token trading (DEX)
           </div>
           {tokenState === "loading" ? (
-            <div className="mt-2 h-7 w-28 rounded bg-ink-800 animate-pulse" />
+            <div className="mt-2 h-7 w-28 rounded bg-[#1e221e] animate-pulse" />
           ) : tokenState === "error" ? (
             <p className="mt-2 text-[12px] text-ink-400">
               Couldn&apos;t load — refresh to retry.
@@ -322,7 +327,7 @@ export function ReferralsScreen({
               <Link
                 key={r.key}
                 href={`/profile/${r.username}`}
-                className="flex items-center gap-3 rounded-2xl border border-ink-700 bg-ink-900/40 hover:bg-ink-800/60 transition px-3 py-2.5"
+                className="flex items-center gap-3 rounded-2xl border border-[#232723] bg-[#151815] hover:bg-[#1e221e] transition px-3 py-2.5"
               >
                 <Avatar src={r.avatarUrl} alt={r.username} size={34} />
                 <div className="flex-1 min-w-0">
@@ -376,7 +381,7 @@ export function ReferralsScreen({
             {[0, 1].map((i) => (
               <div
                 key={i}
-                className="h-[54px] rounded-2xl border border-ink-700 bg-ink-900/40 animate-pulse"
+                className="h-[54px] rounded-2xl border border-[#232723] bg-[#151815] animate-pulse"
               />
             ))}
           </div>
@@ -390,7 +395,7 @@ export function ReferralsScreen({
               <Link
                 key={r.username}
                 href={`/profile/${r.username}`}
-                className="flex items-center gap-3 rounded-2xl border border-ink-700 bg-ink-900/40 hover:bg-ink-800/60 transition px-3 py-2.5"
+                className="flex items-center gap-3 rounded-2xl border border-[#232723] bg-[#151815] hover:bg-[#1e221e] transition px-3 py-2.5"
               >
                 <Avatar src={r.avatarUrl} alt={r.username} size={34} />
                 <div className="flex-1 min-w-0">
@@ -614,13 +619,124 @@ function ClaimCard({
           {state.message}
         </p>
       )}
+    <VerificationCards />
     </div>
   );
 }
 
+
+/* ══════════════════════════════════════════════════════════════════════
+   VERIFICATION
+   ══════════════════════════════════════════════════════════════════════ */
+
+/** The three badge tiers, as a cue-card row.
+ *
+ *  ⚠️ IT REUSES THE LEFT NAV'S FLOW RATHER THAN RE-IMPLEMENTING IT.
+ *  `useBadgesLauncher` is the same hook the nav's Organizations tile calls,
+ *  and it carries the platform's ORB-TO-DOCK rule with it: the storefront
+ *  takes over the Docking Station where one exists (>=1200px on a dock route)
+ *  and falls back to the floating modal everywhere else. A second purchase
+ *  surface here would have to re-earn all of that and would drift from it.
+ *
+ *  ⚠️ DELTA IS DIMMED BECAUSE IT IS CONDITIONAL, NOT BECAUSE IT IS UNBUILT.
+ *  A Delta seat is $9/mo and only available to a holder of an organizational
+ *  badge — plus $9 per employee or team member. Selecting it without the org
+ *  badge is not a thing the storefront can honour, so the card states the
+ *  precondition instead of opening a flow that would refuse. */
+/** ⚠️ A LITERAL, AND IT HAS TO BE ONE HERE. The canonical figure is
+ *  `SUBSCRIPTION_PRICE_USD` in lib/stripe.ts, but that module is server-side
+ *  (it reads `process.env.SUBSCRIPTION_PRICE_USD`, which is NOT NEXT_PUBLIC_
+ *  and so resolves to the 18 default in any browser bundle) and importing it
+ *  into a client component would pull the Stripe SDK with it. If the price
+ *  ever moves, it moves in lib/stripe.ts and here. */
+const MATRIX_PRICE_USD = 18;
+
+function VerificationCards() {
+  const badges = useBadgesLauncher();
+  const TIERS: {
+    key: string;
+    name: string;
+    price: string;
+    line: string;
+    available: boolean;
+  }[] = [
+    {
+      key: "matrix",
+      name: "Matrix",
+      price: `$${MATRIX_PRICE_USD}/mo`,
+      line: "Personal verification, and the badge the referral program pays on.",
+      available: true,
+    },
+    {
+      key: "gold",
+      name: "Gold · organizational",
+      price: "$99/mo",
+      line: "Verifies an organization. $9 per seat on top.",
+      available: true,
+    },
+    {
+      key: "delta",
+      name: "Team Delta",
+      price: "$9/mo",
+      line: "Per seat, and only once you hold an organizational badge.",
+      available: false,
+    },
+  ];
+
+  return (
+    <section className="mt-8">
+      <div className="mb-3 flex flex-wrap items-center gap-2.5">
+        <BadgeCheck size={18} className="text-ink-400" />
+        <h3 className="text-lg font-bold text-white">Get verified</h3>
+      </div>
+      <div className="grid gap-2.5 sm:grid-cols-3">
+        {TIERS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            disabled={!t.available}
+            onClick={badges.open}
+            onMouseEnter={preloadBadgesStorefront}
+            onFocus={preloadBadgesStorefront}
+            className={cn(
+              "flex flex-col rounded-2xl border p-4 text-left transition-colors",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+              t.available
+                ? "border-[#232723] bg-[#151815] hover:border-[#3a413a]"
+                : "cursor-not-allowed border-[#232723] bg-[#151815] opacity-50"
+            )}
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[13.5px] font-bold text-white">
+                {t.name}
+              </span>
+              <span className="shrink-0 text-[12.5px] font-bold tabular-nums text-ink-300">
+                {t.price}
+              </span>
+            </div>
+            <p className="mt-1.5 text-[11.5px] leading-snug text-ink-400">
+              {t.line}
+            </p>
+            <span
+              className={cn(
+                "mt-3 text-[11.5px] font-bold",
+                t.available ? "text-green-400" : "text-ink-500"
+              )}
+            >
+              {t.available ? "Start verification →" : "Needs an org badge"}
+            </span>
+          </button>
+        ))}
+      </div>
+      {badges.modal}
+    </section>
+  );
+}
+
+
 function EmptyRow({ text }: { text: string }) {
   return (
-    <div className="rounded-2xl border border-dashed border-ink-700 bg-ink-900/20 px-4 py-6 text-center text-[12px] text-ink-400">
+    <div className="rounded-2xl border border-dashed border-[#232723] bg-[#151815] px-4 py-6 text-center text-[12px] text-ink-400">
       <Users size={18} className="mx-auto mb-2 text-ink-500" />
       {text}
     </div>

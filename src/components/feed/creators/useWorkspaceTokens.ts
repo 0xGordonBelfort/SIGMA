@@ -38,6 +38,20 @@ export type BoardToken = {
   volume24hUsd: number | null;
   liquidityUsd: number | null;
   change24hPct: number | null;
+  /** When the PAIR was created on its venue, ISO-8601, or null.
+   *
+   *  REAL and it always was: MarketToken.pairCreatedAt is written by the
+   *  DexScreener sweep and /api/market-tokens has served it since it was
+   *  written (route.ts:94). This mapper simply used to throw it away — the
+   *  field was absent from `ApiToken` below, so the "New pairs" ordering the
+   *  founder asked for in 2026-10-09 had no source for no reason. Nothing
+   *  upstream changed to make it available; it was already there.
+   *
+   *  Null is COMMON, not exceptional — DexScreener omits it for plenty of
+   *  pairs. The New pairs view therefore drops null rows rather than sorting
+   *  them to one end, because a pair with no creation time is not "old" and
+   *  is not "new": it is unknown, and the board does not guess. */
+  pairCreatedAt: string | null;
   /** Came from the fixture fallback, NOT from live market data. */
   sample: boolean;
 };
@@ -107,6 +121,12 @@ function fallbackRows(): BoardToken[] {
     volume24hUsd: l.volumeUsd24h ?? null,
     liquidityUsd: null,
     change24hPct: l.change24h ?? null,
+    // FakeSigmaLaunch carries `launchedAt`, which is when the LAUNCH opened
+    // on Sigma — not when a pair was created on an external venue. Mapping
+    // one onto the other would put fixture launch dates into a column that
+    // claims to describe DEX pair creation, so the fallback declares null and
+    // the New pairs view correctly shows nothing while the sweep is down.
+    pairCreatedAt: null,
     sample: true,
   }));
 }
@@ -123,6 +143,9 @@ type ApiToken = {
   volume24hUsd: number | null;
   liquidityUsd: number | null;
   change24hPct: number | null;
+  /** ISO-8601 or null. Served by /api/market-tokens (route.ts:94); this
+   *  declaration is what was missing, not the data. */
+  pairCreatedAt: string | null;
 };
 
 async function load() {
@@ -157,6 +180,11 @@ async function load() {
       volume24hUsd: t.volume24hUsd,
       liquidityUsd: t.liquidityUsd,
       change24hPct: t.change24hPct,
+      // `?? null` rather than a bare read: an older cached response (or any
+      // future caller that drops the field) must land as null, not undefined,
+      // because the New pairs view tests for a parseable date and `undefined`
+      // would widen the field's type for every consumer of BoardToken.
+      pairCreatedAt: t.pairCreatedAt ?? null,
       sample: false,
     }));
 
@@ -172,6 +200,16 @@ async function load() {
     // So the board collapses by ticker too, keeping the LARGEST market cap —
     // the same tie-break the per-chain dedupe uses, and the one that answers
     // "which cbBTC did you mean?" the way a reader expects.
+    //
+    // ⚠️ CONSEQUENCE FOR THE "NEW PAIRS" VIEW (2026-10-09). The tie-break is
+    // market cap, NOT pairCreatedAt — so when one ticker trades on two
+    // chains, New pairs shows the creation time of the BIGGER market, which
+    // may be the older of the two pairs. That is deliberate rather than
+    // overlooked: changing the tie-break per view would make the same ticker
+    // resolve to different rows on different chips, and two rows that differ
+    // only by their figures is exactly what the collapse exists to remove.
+    // The board is "the newest pair among the markets we show", and the
+    // alternative is a second, chip-specific dedupe nobody can keep in step.
     const byTicker = new Map<string, BoardToken>();
     for (const r of rows) {
       const k = r.symbol.toUpperCase();

@@ -40,7 +40,7 @@ import { PredictionBuyForm } from "@/components/prediction-markets/PredictionBuy
 type Tab = "predictions" | "presale";
 
 const TAB_OPTIONS: Array<{ id: Tab; label: string }> = [
-  { id: "predictions", label: "Predictions" },
+  { id: "predictions", label: "Thesis Markets" },
   { id: "presale", label: "Presale" },
 ];
 

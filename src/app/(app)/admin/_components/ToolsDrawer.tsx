@@ -7,7 +7,7 @@
 // away via the header's "Tools" button.
 //
 // Shell pattern matches the CreateMarketDrawer (portal sheet,
-// rounded-t-[28px], gradient hairline header, backdrop blur, ESC
+// rounded-t-[18px], gradient hairline header, backdrop blur, ESC
 // + backdrop dismiss, body scroll lock). Bigger max-w (640) than
 // the form drawer because each tool is itself a small UI block,
 // not a single form field.
@@ -149,7 +149,7 @@ export function ToolsDrawer({ open, onClose }: ToolsDrawerProps) {
         aria-modal="true"
         aria-label="Founder tools"
         className={cn(
-          "fixed inset-x-0 bottom-0 z-[310] rounded-t-[28px] bg-ink-800",
+          "fixed inset-x-0 bottom-0 z-[310] rounded-t-[18px] bg-ink-800",
           "flex flex-col max-h-[90dvh] mx-auto max-w-[640px]",
           "transition-transform duration-300 ease-out",
           open ? "translate-y-0" : "translate-y-full"

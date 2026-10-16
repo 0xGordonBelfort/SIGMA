@@ -161,7 +161,7 @@ export function CueCardStar({
         inline
           ? // House title-row chip — the SAME recipe CueCardMenu's ⋮
             // trigger wears, so title + ★ read as one control pair.
-            "shrink-0 rounded-[7px] bg-white/[0.03] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-white/10 hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)] active:scale-90"
+            "shrink-0 rounded-[5px] bg-white/[0.03] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-white/10 hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)] active:scale-90"
           : cn(
               "absolute z-10 rounded-md bg-black/60 backdrop-blur-sm",
               positionClass ??

@@ -27,13 +27,16 @@ export async function GET() {
   // No row → defaults. A row with an empty array is respected — the
   // user deliberately cleared their dock. Stored ids are re-filtered
   // against the current registry so a retired module id can't render.
-  const modules = Array.isArray(row?.modules)
-    ? [...new Set(row.modules.filter(isDockModuleId))].slice(
-        0,
-        MAX_DOCK_MODULES
-      )
+  const stored = row?.modules;
+  const saved = Array.isArray(stored);
+  const modules = saved
+    ? [...new Set(stored.filter(isDockModuleId))].slice(0, MAX_DOCK_MODULES)
     : DEFAULT_DOCK_MODULES;
-  return NextResponse.json({ modules });
+  // `saved` distinguishes "this is the viewer's own stack" from "nobody has
+  // chosen, here are the defaults". The dock needs that: a page with its own
+  // default (profiles and the feed — SWAPS_DEFAULT_DOCK) must keep it rather than be
+  // overwritten by the app-wide list a no-row GET returns.
+  return NextResponse.json({ modules, saved });
 }
 
 const PutSchema = z.object({

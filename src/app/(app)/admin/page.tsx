@@ -451,7 +451,7 @@ export default async function FounderDashboard() {
         <PointsPlaybook />
       </CollapsibleCard>
 
-      {/* ── Prediction markets ──────────────────────────────
+      {/* ── Thesis markets ──────────────────────────────
           MOUNTED 2026-08-30. This component existed, fetched its own data,
           and was imported by NOTHING — so the approve/reject surface behind
           /api/admin/prediction-markets/[id] was unreachable and the
@@ -469,7 +469,7 @@ export default async function FounderDashboard() {
           Genuine pre-moderation needs the create path itself to be gated,
           which is a product decision, not a wiring one. */}
       <CollapsibleCard
-        title="Prediction markets"
+        title="Thesis markets"
         subtitle="Review, edit and reject markets. On-chain markets are live from creation — this is post-hoc moderation, not an approval gate."
         accent="brand"
       >

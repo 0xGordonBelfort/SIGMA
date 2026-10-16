@@ -301,12 +301,12 @@ const CARD_AVATAR_PX = 24;
 
 /** The 📣 trigger sits in the same strip as CueCardMenu's ⋮ and has to read
  *  as its sibling, so it mirrors that trigger's geometry + chrome exactly
- *  (h-6 w-6, rounded-[7px], inset hairline, lift-on-hover). CueCardMenu's
+ *  (h-6 w-6, rounded-[5px], inset hairline, lift-on-hover). CueCardMenu's
  *  own TRIGGER_CLASS is module-private, so the string is repeated here
  *  rather than the button being re-implemented as a fork of the menu; the
  *  only deviation is the green hover, the app-wide callout colour. */
 const CALL_TRIGGER_CLASS =
-  "grid h-6 w-6 shrink-0 place-items-center rounded-[7px] bg-white/[0.03] text-ink-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-green-400/15 hover:text-green-300 hover:shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)] active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70";
+  "grid h-6 w-6 shrink-0 place-items-center rounded-[5px] bg-white/[0.03] text-ink-400 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] transition hover:-translate-y-px hover:bg-green-400/15 hover:text-green-300 hover:shadow-[inset_0_0_0_1px_rgba(74,222,128,0.35)] active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400/70";
 
 export interface CreatorTokenTimelineListProps {
   /** Rows to request (1–50, server-clamped). Default 30. */
@@ -970,7 +970,7 @@ export function CreatorTokenTimelineList({
                       >
                         {creatorWalletShort}
                       </span>
-                      <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
+                      <span className="shrink-0 rounded-[3px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
                         creator
                       </span>
                     </span>
@@ -1108,7 +1108,7 @@ function CallTrigger({
         // without this a tap on the countdown fell through to the wrapper and
         // docked the token — the one thing the user was NOT reaching for.
         onClick={(e) => e.stopPropagation()}
-        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[7px] bg-white/[0.03] px-1.5 text-[10px] font-bold tabular-nums text-ink-500 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]"
+        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[5px] bg-white/[0.03] px-1.5 text-[10px] font-bold tabular-nums text-ink-500 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]"
       >
         <Megaphone size={12} />
         {formatCalloutCooldown(cooldownMs)}

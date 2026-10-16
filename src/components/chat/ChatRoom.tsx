@@ -31,18 +31,19 @@ import React, {
 import {
   AlertTriangle,
   Clapperboard,
+  Headphones,
   Heart,
   ImagePlus,
-  Loader2,
-  Headphones,
   LineChart,
   Link2,
+  Loader2,
+  Lock,
   MoreHorizontal,
   MoreVertical,
   Paperclip,
-  Plus,
   Pin,
   PinOff,
+  Plus,
   Send,
   Trash2,
   User,
@@ -503,7 +504,7 @@ function MessageRow({
             }}
             aria-label="Message actions"
             className={cn(
-              "grid h-6 w-6 place-items-center rounded-[7px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
+              "grid h-6 w-6 place-items-center rounded-[5px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
               (m.pinned || menuOpen === "actions") && "text-green-300 opacity-100"
             )}
           >
@@ -575,6 +576,8 @@ export function ChatRoom({
   cast,
   composerDisabled = false,
   composerHint,
+  gateLock,
+  headerLead,
   viewerHandle,
   joinGate,
   isAdmin = false,
@@ -605,9 +608,27 @@ export function ChatRoom({
     busy?: boolean;
     onJoin: () => Promise<boolean>;
   };
+  /** TOKEN-GATE LOCK (founder 2026-10-16). The viewer can see that a room
+   *  exists but cannot READ it or join until they hold the token: the feed
+   *  blurs on top of the un-joined gray-out, Join is disabled, and a small
+   *  disclaimer says why.
+   *
+   *  ⚠️ THE BLUR IS NOT THE SECURITY BOUNDARY, and must never be treated as
+   *  one. /api/rooms/[roomKey]/messages already gates `c-<mint>` reads on
+   *  "joined OR gate-pass" and answers 403 otherwise, and the store treats a
+   *  403 exactly like "no backend" — so a locked viewer never receives a
+   *  real message at all. What blurs here is the client-side SEEDED history,
+   *  which is procedurally generated filler. If that server gate were ever
+   *  relaxed, this blur would become a privacy hole rather than a teaser:
+   *  CSS is a picture, and devtools removes it in one click. */
+  gateLock?: { ticker: string } | null;
   /** Admin chrome: only the room admin pins, moderates messages and
    *  kicks/bans users. */
   isAdmin?: boolean;
+  /** Rendered on the header's control eye line, immediately LEFT of the +
+   *  (founder 2026-10-16). The host owns what it is; the pre-launch room
+   *  passes its grind-window countdown. Absent everywhere else. */
+  headerLead?: ReactNode;
   /** Chat / Chart / Leaderboard buttons beside the pinned bubble — the
    *  host room owns what each mode docks. */
   panelTabs?: {
@@ -1271,6 +1292,10 @@ export function ChatRoom({
   };
 
   const locked = joinGate != null && !joinGate.joined;
+  /* Gated viewers are un-joinABLE, not merely un-joined: they must buy
+     first. `locked` already blocks typing; this blocks the Join button too
+     and turns on the blur. */
+  const gateBlocked = gateLock != null && !joinGate?.joined;
   const handleJoin = async () => {
     if (!joinGate || joinGate.busy) return;
     const ok = await joinGate.onJoin();
@@ -1473,7 +1498,7 @@ export function ChatRoom({
                     )
                   )}
                 </span>
-                <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-ink-800 text-[15px] ring-1 ring-inset ring-ink-700">
+                <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[5px] bg-ink-800 text-[15px] ring-1 ring-inset ring-ink-700">
                   {tokenPin.imageUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -1702,6 +1727,7 @@ export function ChatRoom({
           )}
           {panelTabs && (
             <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
+              {headerLead}
               <span className="relative">
               <button
                 type="button"
@@ -1808,11 +1834,22 @@ export function ChatRoom({
         </div>
       )}
 
-      {/* ── Feed — full-bleed space wallpaper, narrow content column. ── */}
+      {/* ── Feed — full-bleed space wallpaper, narrow content column.
+             Wrapped so the un-joined blackout can sit OVER it: the feed
+             itself scrolls, so an overlay inside would scroll away with the
+             messages. ── */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         data-chat-scroll
-        className="flex-1 overflow-y-auto bg-ink-900 px-4 py-4"
+        className={cn(
+          "flex-1 overflow-y-auto bg-ink-900 px-4 py-4",
+          // Blur rides the CONTENT, not the wrapper, so the gray-out layer
+          // and the disclaimer above it stay crisp and readable.
+          // select-none because blurred-but-selectable text is copyable, and
+          // a reader who copies it has defeated the whole treatment.
+          gateBlocked && "select-none blur-[5px]"
+        )}
         style={{ backgroundImage: SPACE_TILE_URI, backgroundSize: "260px 260px" }}
       >
         {messages === null ? (
@@ -1879,6 +1916,27 @@ export function ChatRoom({
         </div>
       )}
 
+      {/* ⚠️ THE UN-JOINED BLACKOUT (founder 2026-10-16): "the chat sits
+          semi-gradient blacked out until they join — they can see it, but
+          can't type."
+
+          pointer-events-none IS THE WHOLE CONTRACT. The viewer must still be
+          able to scroll and read the room before deciding to join; this only
+          dims. Typing was already blocked by `locked` on the composer — the
+          long-standing join gate — so this layer adds the VISIBLE half of a
+          rule the composer was already enforcing invisibly.
+
+          Denser at the bottom: the gradient deepens toward the composer, so
+          the Join button sits at the darkest point and reads as the way
+          through rather than as one more disabled control. */}
+      {locked && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-[5] bg-gradient-to-b from-black/30 via-black/55 to-black/80"
+        />
+      )}
+      </div>
+
       {/* ── Composer — compact centered rectangle + paperclip attach menu. ── */}
       <style>{`
         @keyframes sigma-chat-heart-float {
@@ -1933,6 +1991,22 @@ export function ChatRoom({
             </p>
           )}
           {composerHint}
+          {/* ⚠️ THE DISCLAIMER THAT MAKES THE LOCK HONEST (founder
+              2026-10-16). A disabled Join button with a blurred feed above
+              it is a dead end unless it says WHY and what unlocks it. Sits
+              in the composer band — the same place the viewer's eye already
+              is when they discover they cannot type. */}
+          {gateBlocked && (
+            <div className={cn("flex items-start gap-2 rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-2.5 py-1.5", COMPOSER_COLUMN)}>
+              <Lock size={12} className="mt-[3px] shrink-0 text-amber-300" />
+              <p className="text-[11.5px] leading-snug text-amber-200/90">
+                This chat is token-gated. Hold{" "}
+                <span className="font-bold">${gateLock?.ticker}</span> to join
+                and read it — you can buy from the trading panel without
+                leaving this page.
+              </p>
+            </div>
+          )}
           <div className="relative flex items-center gap-1.5">
             <input
               ref={fileRef}
@@ -2012,12 +2086,35 @@ export function ChatRoom({
               <button
                 type="button"
                 onClick={() => void handleJoin()}
-                disabled={joinGate?.busy}
-                aria-label={`Join ${roomName}`}
-                className="flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-green-500 px-8 text-[13px] font-bold text-black transition hover:bg-green-400 active:scale-[0.98] disabled:opacity-60"
+                /* Gated → NOT joinable. The server already refuses
+                   (/api/communities/[mint]/join answers "you no longer hold
+                   enough $TICKER"), so this is the honest face of a rule
+                   that was being enforced only after the click. */
+                disabled={joinGate?.busy || gateBlocked}
+                aria-label={
+                  gateBlocked
+                    ? `Hold $${gateLock?.ticker} to join ${roomName}`
+                    : `Join ${roomName}`
+                }
+                title={
+                  gateBlocked
+                    ? `Buy $${gateLock?.ticker} to unlock this chat`
+                    : undefined
+                }
+                className={cn(
+                  "flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl px-8 text-[13px] font-bold transition active:scale-[0.98] disabled:opacity-60",
+                  gateBlocked
+                    ? "cursor-not-allowed bg-ink-700 text-ink-400"
+                    : "bg-green-500 text-black hover:bg-green-400"
+                )}
               >
                 {joinGate?.busy ? (
                   <Loader2 size={14} className="animate-spin" />
+                ) : gateBlocked ? (
+                  <>
+                    <Lock size={13} strokeWidth={2.5} />
+                    Join
+                  </>
                 ) : (
                   "Join"
                 )}

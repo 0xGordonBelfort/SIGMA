@@ -36,7 +36,7 @@ export interface LaunchFeatures {
   bigRed: boolean;
   /** Gold — the merged Holders + Golden Hour contract. OPTIONAL only because
    *  the DEMO fixtures in lib/dashboard/demo.ts predate the field; the server
-   *  fill (dashboard/page.tsx) always sets it. undefined reads as false. */
+   *  fill (lib/dashboard/loadCreatorHub.ts) always sets it. undefined reads as false. */
   gold?: boolean;
   /** A MarketingCampaign row is attached to the launch. Optional for the same
    *  fixture reason; the server fill always sets it. */
@@ -96,6 +96,11 @@ export interface CreatorLaunchVM {
   name: string;
   /** "r,g,b" tint for the fallback avatar. */
   colorRgb: string;
+  /** TokenLaunch.imageUrl — the logo the creator uploaded at launch. null for
+   *  most launches; TokenArt falls back to a NEUTRAL square rather than a
+   *  generated colour, so `colorRgb` is no longer what draws the graphic.
+   *  (colorRgb is kept: other surfaces still tint with it.) */
+  logoUrl: string | null;
   phase: LaunchPhase;
   kind: LaunchKind;
   priceUsd: number | null;

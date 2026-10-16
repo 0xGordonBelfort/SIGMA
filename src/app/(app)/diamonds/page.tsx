@@ -9,6 +9,18 @@ import { getDiamondMarketData } from "@/lib/diamonds/diamondMarketData";
 import { getCurrentUser } from "@/lib/auth";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
 import { canPostBounty } from "@/lib/bagwork/entitlement";
+// ── Bag Work moved in here as a tab (founder 2026-10-11) ──
+// These three loaders are `import "server-only"`, and getHighestOpenBounties /
+// getRecentPayouts have no API route at all — so the Bag Work board's data
+// CANNOT be fetched from the client panel, even as a fallback. It is loaded
+// here, in the marketplace's own shell, and handed down as props.
+import { getBounties } from "@/lib/bagwork/getBounties";
+import {
+  getTopBountyEarners,
+  getHighestOpenBounties,
+  getRecentPayouts,
+} from "@/lib/bagwork/leaderboard";
+import type { BagWorkEligibility } from "@/lib/bagwork/types";
 import { isAdminUser } from "@/lib/admin";
 import { resolveVaultCharge, VAULT_CHARGE_FREE } from "@/lib/diamonds/server/vaultCost";
 
@@ -16,6 +28,16 @@ export const dynamic = "force-dynamic";
 
 export default async function DiamondsPage() {
   const [data, user] = await Promise.all([getDiamondMarketData(), getCurrentUser()]);
+  // The Bag Work board, in parallel. Loaded unconditionally alongside the
+  // market data rather than behind `tab === "bagwork"`: this is a server
+  // component and has no idea which tab the client will show, and the ?tab=
+  // param is a client-side concern here.
+  const [bagBoard, earners, highestOpen, recentPayouts] = await Promise.all([
+    getBounties(user?.id ?? null),
+    getTopBountyEarners(8),
+    getHighestOpenBounties(3),
+    getRecentPayouts(5),
+  ]);
   // Green Diamonds ("Diamond Reward points") are now a real persisted balance. Show the
   // authenticated viewer's real balance; fall back to the demo/empty value otherwise (the
   // Vault scan endpoint is auth-gated anyway, so an unauthed viewer can't spend).
@@ -24,7 +46,15 @@ export default async function DiamondsPage() {
   const balance = user ? Number(user.greenDiamonds) : data.balance;
   // Auctions creation shares the bounty-posting gate: active subscription
   // (Matrix / Gold org / team Δ) or founder bypass.
-  const canCreateAuctions = user ? (await canPostBounty(user.id).catch(() => ({ ok: false }))).ok : false;
+  // Keep the WHOLE gate object, not just `.ok` — the Bag Work tab needs the
+  // reason to explain itself, and canPostBounty is already being called here,
+  // so this costs zero extra queries.
+  const bountyGate: BagWorkEligibility = user
+    ? await canPostBounty(user.id).catch(
+        () => ({ ok: false, reason: "UNAUTHENTICATED" }) as BagWorkEligibility
+      )
+    : { ok: false, reason: "UNAUTHENTICATED" };
+  const canCreateAuctions = bountyGate.ok;
   const canLootAuctions = isAdminUser(user);
   // The Vault's scan-in price is TIERED by the viewer's badge (500 gold check / 1,000
   // Δ-or-Matrix / 2,000 free). Resolve it on the SERVER, from the same badge source the scan
@@ -40,6 +70,14 @@ export default async function DiamondsPage() {
       viewerId={user?.id ?? null}
       vaultCost={vaultCharge.cost}
       vaultCostTier={vaultCharge.tier}
+      bagwork={{
+        available: bagBoard.available,
+        mine: bagBoard.mine,
+        earners,
+        highestOpen,
+        recentPayouts,
+        eligibility: bountyGate,
+      }}
     />
   );
 }

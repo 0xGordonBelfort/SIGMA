@@ -102,65 +102,6 @@ import {
   type DexSubTab,
 } from "./dexScreenerData";
 
-/** The far-left chain PLATE of a DEX row. The founder-uploaded plate under
- *  public/chains when the chain has one; otherwise an honest stand-in for THAT
- *  chain — Ethereum's own mark (the wallet menu's, ChainLogos.tsx) or a
- *  neutral tile with the chain's initial — never another chain's plate.
- *  Until 2026-10-11 a chain with no plate borrowed Solana's, so every
- *  Ethereum and Hyperliquid pair (Pepe on Ethereum, say) wore a Solana
- *  graphic under a "Trades on Ethereum" title; the comment that justified it
- *  ("this board's own rows are Solana by construction") predated the real
- *  multi-chain feed (useDexRows). The two plates still missing from
- *  public/chains are Ethereum and Hyperliquid — design's upload, recorded in
- *  TOKEN_CONTRACTS_SPEC §6.1. Sizing is the founder's 2026-08-24 rule: the
- *  BRIGHT tiles (Base, Robinhood) sit 7% smaller, dark tiles fill the slot. */
-function DexChainPlate({
-  chain,
-  rounded,
-  bright,
-}: {
-  chain: DexRow["chain"];
-  rounded: "rounded-md" | "rounded-lg";
-  /** The −7% box for a bright tile ("h-[28px] w-[28px]" / "h-[41px] w-[41px]"). */
-  bright: string;
-}) {
-  const meta = dexChainMeta(chain);
-  const title = `Trades on ${meta.label}`;
-  const box = cn(
-    "pointer-events-none absolute inset-0 m-auto ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0",
-    rounded,
-    chain === "base" || chain === "robinhood" ? bright : "h-full w-full"
-  );
-  if (meta.src) {
-    return (
-      <img
-        src={meta.src}
-        alt={title}
-        title={title}
-        data-testid="dex-row-chain"
-        data-chain={chain}
-        className={cn(box, "object-cover")}
-      />
-    );
-  }
-  return (
-    <span
-      role="img"
-      aria-label={title}
-      title={title}
-      data-testid="dex-row-chain"
-      data-chain={chain}
-      data-plate="stand-in"
-      className={cn(box, "flex items-center justify-center bg-ink-700 text-ink-100")}
-    >
-      {chain === "ethereum" ? (
-        <EthereumChainLogo size={rounded === "rounded-lg" ? 26 : 18} />
-      ) : (
-        <span className="text-[13px] font-black leading-none">{meta.label.slice(0, 1)}</span>
-      )}
-    </span>
-  );
-}
 
 /* ── view state types ── */
 /** Global time range driving the Volume column + the second-nav Volume/TXNS
@@ -387,8 +328,9 @@ function changeForWindow(row: DexRow, window: VolWindow): number | null {
   }
 }
 
-/** Green sparkline matching the Quick Trade cue-card style (rgb(74,222,128)
- *  stroke + soft glow, optional area gradient). */
+/** Green sparkline matching the Board cue-card style — the tab renamed
+ *  from "Quick Trade" on 2026-10-09 — i.e. an rgb(74,222,128) stroke with a
+ *  soft glow and an optional area gradient. */
 function Sparkline({
   series,
   w,
@@ -668,7 +610,7 @@ function creatorProfile(handle: string): { name: string; bio: string } {
   );
 }
 
-/** Sigma Profile card — the creator-profile popover used on the Quick Trade
+/** Sigma Profile card — the creator-profile popover used on the Board
  *  cue cards (gradient banner keyed to the handle, avatar, name + @handle +
  *  badges, bio, followers/following, Follow), adapted for the DEX tags. It is
  *  the TOKEN CREATOR's profile, not the platform. */
@@ -817,9 +759,9 @@ const CONTRACT_META: Record<
 
 
 const GRID_BADGE =
-  "inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] ring-1 ring-inset";
+  "inline-flex h-[18px] w-[18px] items-center justify-center rounded-[3px] ring-1 ring-inset";
 const GRID_LINK =
-  "group relative inline-flex h-[18px] w-[18px] items-center justify-center rounded-[5px] bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25";
+  "group relative inline-flex h-[18px] w-[18px] items-center justify-center rounded-[3px] bg-white/[0.03] text-ink-400 ring-1 ring-inset ring-white/10 transition hover:bg-white/10 hover:text-white hover:ring-white/25";
 
 function RowIconGrid({
   row,
@@ -863,7 +805,7 @@ function RowIconGrid({
           it never covers the Market Cap / Price columns. Reflects the selected
           time range. */}
       <span className="group/chart relative inline-flex">
-        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[5px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
+        <span className="inline-flex h-[18px] w-[18px] items-center justify-center overflow-hidden rounded-[3px] bg-green-500/15 ring-1 ring-inset ring-green-400/40">
           <Sparkline series={series} w={12} h={8} gid={`mini-${launch.mint}-${volWindow}`} />
         </span>
         <span
@@ -931,7 +873,7 @@ function RowIconGrid({
         </span>
       ) : (
         <span
-          className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+          className="h-[18px] w-[18px] rounded-[3px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
           aria-hidden
         />
       )}
@@ -955,7 +897,7 @@ function RowIconGrid({
         </span>
       ) : (
         <span
-          className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+          className="h-[18px] w-[18px] rounded-[3px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
           aria-hidden
         />
       )}
@@ -1041,7 +983,7 @@ function RowIconGrid({
       </button>
       {/* Creator profile — for tokens created on Sigma this shows the CREATOR's
           avatar + a hover card with their Sigma profile (name, bio, stats),
-          like the Quick Trade cue cards. External tokens keep a placeholder. */}
+          like the Board cue cards. External tokens keep a placeholder. */}
       {row.isSigma ? (
         <span
           className="group/sigma relative inline-flex cursor-pointer"
@@ -1050,7 +992,7 @@ function RowIconGrid({
           <CreatorPfp
             handle={launch.creator}
             size={18}
-            rounded="rounded-[5px]"
+            rounded="rounded-[3px]"
           />
           <span
             aria-hidden
@@ -1066,7 +1008,7 @@ function RowIconGrid({
         </span>
       ) : (
         <span
-          className="h-[18px] w-[18px] rounded-[5px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+          className="h-[18px] w-[18px] rounded-[3px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
           aria-hidden
         />
       )}
@@ -1264,6 +1206,113 @@ const SUBTAB_ICON: Record<DexSubTab, LucideIcon> = {
 // Round 20: BuyAmountSelector + the second-bar Instant Buy cluster were
 // removed — the header ⚡ Trade Settings panel (sigma:quickbuy) is the
 // single Quick Buy home; rows read that store.
+
+/* ── FAR-LEFT CHAIN PLATE ─────────────────────────────────────────────
+ *
+ * The row's leading square: "this pair trades on chain X".
+ *
+ * ⚠️ THE BUG THIS REPLACES (2026-10-09). Both call sites rendered
+ *     `src={dexChainMeta(row.chain).src ?? "/chains/solana.jpg"}`
+ * and `public/chains/` only holds base · bnb · robinhood · solana. The
+ * registry declares `ethereum` and `hyperevm` with `src: ""`, which
+ * dexChainMeta() deliberately converts to null — so that null hit the `??`
+ * and every Ethereum and HyperEVM row (LINK and PEPE are seeded on the
+ * ethereum sweep) wore SOLANA'S LOGO. That is not a cosmetic miss: a reader
+ * picks a chain off this tile and routes a trade with it.
+ *
+ * The fix is to brand NOTHING when there is no asset, rather than to brand
+ * it wrong:
+ *   • asset present  → the founder-uploaded plate, exactly as before
+ *     (including the 2026-08-24 −7% sizing on the two bright tiles).
+ *   • ethereum       → the inline currentColor EthereumChainLogo from
+ *     components/wallet/ChainLogos — correct, and no binary asset needed.
+ *   • anything else  → a neutral ink tile carrying the chain's INITIAL.
+ *     Honest and chain-agnostic; "H" for Hyperliquid claims nothing.
+ * There is no ethereum or hyperliquid image under public/chains and binary
+ * assets cannot be authored here, so an asset-shaped fix is not available.
+ *
+ * The row still conveys the chain three other ways — data-chain, the
+ * `title`, and the accessible name — so an unbranded tile costs a reader a
+ * logo, never the truth.
+ *
+ * NOTE (standing founder decision, untouched): TokenRow.tsx:43 records "NO
+ * CHAIN BADGE, BY FOUNDER DECISION (2026-08-28)" — the For You / Live Tokens
+ * card style deliberately hides the chain. This plate is NOT that badge: the
+ * screener has always led with a chain square (founder 2026-08-24) and this
+ * change only stops it lying. Nothing here argues for a badge on TokenRow.
+ */
+function DexChainPlate({
+  chain,
+  compact,
+}: {
+  chain: string;
+  compact?: boolean;
+}) {
+  const meta = dexChainMeta(chain);
+  const title = `Trades on ${meta.label}`;
+  // Founder 2026-08-24: the two BRIGHT tiles sit ~7% smaller (their
+  // luminance reads larger at equal pixels); dark tiles keep the full slot.
+  const bright = chain === "base" || chain === "robinhood";
+  const sizeCls = bright
+    ? compact
+      ? "h-[28px] w-[28px]"
+      : "h-[41px] w-[41px]"
+    : "h-full w-full";
+  // Matches the slot's own corner (compact 32px → md/4px, full 46px → lg/5px).
+  const radiusCls = compact ? "rounded-md" : "rounded-lg";
+  // Shared with the <img> below so the hover swap to the watchlist star is
+  // identical whether the plate is a photo or a drawn mark.
+  const baseCls =
+    "pointer-events-none absolute inset-0 m-auto ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0";
+
+  if (meta.src) {
+    return (
+      <img
+        src={meta.src}
+        alt={title}
+        title={title}
+        data-testid="dex-row-chain"
+        data-chain={chain}
+        className={cn(baseCls, radiusCls, "object-cover", sizeCls)}
+      />
+    );
+  }
+
+  return (
+    <span
+      role="img"
+      aria-label={title}
+      title={title}
+      data-testid="dex-row-chain"
+      data-chain={chain}
+      className={cn(
+        baseCls,
+        radiusCls,
+        // Neutral, unbranded: the surface step the rest of the row uses.
+        "flex items-center justify-center bg-ink-700 text-ink-200",
+        sizeCls
+      )}
+    >
+      {chain === "ethereum" ? (
+        // currentColor inline SVG — inherits text-ink-200, no asset.
+        <EthereumChainLogo size={compact ? 15 : 22} />
+      ) : (
+        <span
+          className={cn(
+            "font-black uppercase leading-none",
+            compact ? "text-[13px]" : "text-[17px]"
+          )}
+          aria-hidden
+        >
+          {/* meta.label for a KNOWN chain ("Hyperliquid" → H); for a chain
+              outside the union dexChainMeta returns the raw key as the
+              label, so this still yields a letter rather than a blank. */}
+          {(meta.label || chain).slice(0, 1)}
+        </span>
+      )}
+    </span>
+  );
+}
 
 /* ── square-rounded token image (adapted from LiquiditySection PairAvatars) ── */
 /** DEX-row profile graphic with hover overlays — mirrors the carousel cards:
@@ -1613,7 +1662,7 @@ function GlobeBadge({ size }: { size: number }) {
       }
     >
       <span
-        className="inline-flex shrink-0 items-center justify-center rounded-[5px] bg-blue-500/10 ring-1 ring-inset ring-blue-400/50"
+        className="inline-flex shrink-0 items-center justify-center rounded-[3px] bg-blue-500/10 ring-1 ring-inset ring-blue-400/50"
         style={{ width: size, height: size }}
         aria-label="External / aggregated token"
       >
@@ -1950,9 +1999,12 @@ function DexRowItem({
             {/* ── FAR-LEFT SQUARE (founder 2026-08-24): chain icon at rest,
                 avatar-sized, so the row leads with two squares (chain ·
                 token); the watchlist ☆ swaps in on row hover — same
-                toggle, same diamond earn. ── */}
+                toggle, same diamond earn.
+                The plate itself is DexChainPlate (see its header): chains
+                with no uploaded asset render an unbranded mark rather than
+                borrowing Solana's logo, which is what used to happen. ── */}
             <span className="group/chain relative h-[32px] w-[32px] shrink-0">
-              <DexChainPlate chain={row.chain} rounded="rounded-md" bright="h-[28px] w-[28px]" />
+              <DexChainPlate chain={row.chain} compact />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
                 <button
                   type="button"
@@ -2021,9 +2073,12 @@ function DexRowItem({
                 icon, avatar-sized, so the row leads with two square
                 graphics side-by-side (chain · token). Hovering the row
                 swaps in the watchlist RankStar — same component, same
-                rank digit, same diamond flight — in the same square. ── */}
+                rank digit, same diamond flight — in the same square.
+                The plate itself is DexChainPlate (see its header): chains
+                with no uploaded asset render an unbranded mark rather than
+                borrowing Solana's logo, which is what used to happen. ── */}
             <span className="group/chain relative h-[46px] w-[46px] shrink-0">
-              <DexChainPlate chain={row.chain} rounded="rounded-lg" bright="h-[41px] w-[41px]" />
+              <DexChainPlate chain={row.chain} />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
                 <RankStar rank={rank} starred={starred} onActivate={onStar} />
               </span>

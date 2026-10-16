@@ -47,7 +47,7 @@ export default function LandingPage() {
           <span className="text-[20px] font-bold tracking-[-0.02em]">Sigma</span>
           <span
             aria-label="Sigma"
-            className="flex h-10 w-10 items-center justify-center rounded-[11px] border-[2.5px] border-white bg-transparent text-[22px] font-extrabold leading-none shadow-[0_0_9px_rgba(74,222,128,0.5)]"
+            className="flex h-10 w-10 items-center justify-center rounded-[7px] border-[2.5px] border-white bg-transparent text-[22px] font-extrabold leading-none shadow-[0_0_9px_rgba(74,222,128,0.5)]"
           >
             Σ
           </span>
@@ -69,7 +69,7 @@ export default function LandingPage() {
           </p>
 
           {/* Signup card (Vault-style panel) */}
-          <div className="relative w-full max-w-[400px] rounded-[18px] border border-[#4ade80]/[0.18] bg-[#141418]/[0.78] p-[20px]">
+          <div className="relative w-full max-w-[400px] rounded-[12px] border border-[#4ade80]/[0.18] bg-[#141418]/[0.78] p-[20px]">
             <span className="pointer-events-none absolute left-2 top-2 h-[13px] w-[13px] border-l-2 border-t-2 border-[#4ade80]/[0.55]" />
             <span className="pointer-events-none absolute right-2 top-2 h-[13px] w-[13px] border-r-2 border-t-2 border-[#4ade80]/[0.55]" />
             <span className="pointer-events-none absolute bottom-2 left-2 h-[13px] w-[13px] border-b-2 border-l-2 border-[#4ade80]/[0.55]" />
@@ -81,7 +81,7 @@ export default function LandingPage() {
             <div className="flex flex-col gap-[9px]">
               <Link
                 href="/signup"
-                className="flex h-[46px] items-center justify-center rounded-[12px] border border-[#22c55e] bg-[#22c55e] text-[14px] font-extrabold text-[#06210f] transition will-change-transform hover:-translate-y-px hover:bg-[#2ecf6d]"
+                className="flex h-[46px] items-center justify-center rounded-[8px] border border-[#22c55e] bg-[#22c55e] text-[14px] font-extrabold text-[#06210f] transition will-change-transform hover:-translate-y-px hover:bg-[#2ecf6d]"
               >
                 Create account
               </Link>
@@ -93,7 +93,7 @@ export default function LandingPage() {
             <span className="text-[13px] text-[#8B98A5]">Already have an account?</span>
             <Link
               href="/login"
-              className="flex h-[38px] items-center justify-center rounded-[11px] border border-[#43434B] bg-transparent px-5 text-[13px] font-bold text-[#86efac] transition hover:-translate-y-px hover:bg-white/[0.04]"
+              className="flex h-[38px] items-center justify-center rounded-[7px] border border-[#43434B] bg-transparent px-5 text-[13px] font-bold text-[#86efac] transition hover:-translate-y-px hover:bg-white/[0.04]"
             >
               Sign in
             </Link>

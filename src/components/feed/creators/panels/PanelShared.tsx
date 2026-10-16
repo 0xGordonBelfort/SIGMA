@@ -65,13 +65,31 @@ export function PanelNotice({
 /** Shown ABOVE fixture rows. The founder asked for fixtures as a fallback
  *  when the market API is down; this banner is the condition on that —
  *  sample numbers that look like live market data are worse than an empty
- *  panel, so the fallback always announces itself. */
-export function SampleDataBanner({ onRetry }: { onRetry?: () => void }) {
+ *  panel, so the fallback always announces itself.
+ *
+ *  TWO BOARDS WEAR IT FOR TWO DIFFERENT REASONS, which is why `label` is a
+ *  prop rather than a constant:
+ *    Memes  — live data exists and the feed is DOWN, so the fixture is a
+ *             fallback and there is something to Retry. That is the default.
+ *    Stocks — there is no equity feed to be down yet (founder 2026-10-09:
+ *             "Stocks ships as chrome with mock data … until the Pyth API is
+ *             piped in"), so "market feed unavailable" would be the wrong
+ *             story and there is nothing to retry. It passes its own words
+ *             and no onRetry.
+ *  The amber plate and the flask stay identical on purpose: one visual for
+ *  "do not act on these numbers", however they got here. */
+export function SampleDataBanner({
+  onRetry,
+  label = "Sample data — market feed unavailable",
+}: {
+  onRetry?: () => void;
+  label?: string;
+}) {
   return (
     <div className="mx-1 mb-1 flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] px-2.5 py-1.5">
       <span className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
         <FlaskConical size={11} />
-        Sample data — market feed unavailable
+        {label}
       </span>
       {onRetry && (
         <button

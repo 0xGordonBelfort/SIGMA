@@ -52,7 +52,7 @@ const CREATOR_SUBS: CreatorSubsState = {
 export default function DashboardPreviewPage() {
   if (process.env.NODE_ENV !== "development") notFound();
   return (
-    <div className="min-h-screen bg-ink-900 px-6 py-8 font-sans text-white antialiased">
+    <div className="min-h-screen bg-[#0e100e] px-6 py-8 font-sans text-white antialiased">
       <DashboardView
         data={getDashboardDemo()}
         membershipDemo={MEMBERSHIP}
@@ -61,7 +61,19 @@ export default function DashboardPreviewPage() {
       {/* The creator-revenue band the real /dashboard shell appends below the
           tab panel (earnings over time / referrals / subscribers / payouts).
           DEMO_MODE-only — renders nothing with the flag off. */}
-      <CreatorRevenueSections />
+      {/* Fed the demo launches so the whitelist block is reviewable here —
+          with no launches it correctly renders its empty state, which shows
+          nothing of the picker or the curated list. */}
+      <CreatorRevenueSections
+        launches={getDashboardDemo()
+          .launches.filter((l) => l.kind === "PUMP_MAX")
+          .map((l) => ({
+            mint: l.mint,
+            name: l.name,
+            symbol: l.ticker,
+            kind: "presale" as const,
+          }))}
+      />
     </div>
   );
 }

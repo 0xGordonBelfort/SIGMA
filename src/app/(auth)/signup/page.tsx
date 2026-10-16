@@ -300,7 +300,7 @@ function OAuthButtons() {
         type="button"
         onClick={() => start("google")}
         disabled={busy !== null}
-        className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[12px] border border-ink-600 bg-white text-[14px] font-bold text-[#1f1f1f] transition hover:-translate-y-px hover:bg-white/90 disabled:opacity-60"
+        className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[8px] border border-ink-600 bg-white text-[14px] font-bold text-[#1f1f1f] transition hover:-translate-y-px hover:bg-white/90 disabled:opacity-60"
       >
         <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true">
           <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.6 30.2 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.8 6.1C12.3 13.2 17.7 9.5 24 9.5z" />
@@ -317,7 +317,7 @@ function OAuthButtons() {
         type="button"
         onClick={() => start("apple")}
         disabled={busy !== null}
-        className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[12px] border border-ink-600 bg-black text-[14px] font-bold text-white transition hover:-translate-y-px hover:bg-black/80 disabled:opacity-60"
+        className="flex h-[46px] w-full items-center justify-center gap-2.5 rounded-[8px] border border-ink-600 bg-black text-[14px] font-bold text-white transition hover:-translate-y-px hover:bg-black/80 disabled:opacity-60"
       >
         <svg width="16" height="18" viewBox="0 0 14 17" fill="currentColor" aria-hidden="true">
           <path d="M11.6 9c0-1.7 1.4-2.6 1.5-2.6-.8-1.2-2-1.4-2.5-1.4-1.1-.1-2.1.6-2.6.6-.5 0-1.4-.6-2.3-.6-1.2 0-2.3.7-2.9 1.8-1.2 2.1-.3 5.3.9 7 .6.8 1.3 1.8 2.2 1.8.9 0 1.2-.6 2.3-.6 1 0 1.3.6 2.3.5 1 0 1.6-.8 2.2-1.7.7-1 1-1.9 1-2 0 0-1.9-.7-1.9-2.8zM9.8 3.4c.5-.6.8-1.4.7-2.3-.7 0-1.6.5-2.1 1.1-.5.5-.9 1.4-.7 2.2.8.1 1.6-.4 2.1-1z" />

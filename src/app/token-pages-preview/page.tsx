@@ -19,7 +19,7 @@ const PAGES = [
   },
   {
     href: "/token-pages-preview/markets",
-    title: "Prediction Markets",
+    title: "Thesis Markets",
     body: "Open YES/NO markets — real PredictionMarket rows; odds LCD wears the winning side's color.",
   },
   {
@@ -34,7 +34,7 @@ const PAGES = [
   },
   {
     href: "/token-pages-preview/terminal-markets",
-    title: "REAL Prediction Markets layout (no-auth mount)",
+    title: "REAL Thesis Markets layout (no-auth mount)",
     body: "The exact /prediction-markets component — cue-card grid mode + banner mode + expanded-modal bet flow.",
   },
 ];

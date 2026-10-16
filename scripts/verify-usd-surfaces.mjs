@@ -2819,7 +2819,10 @@ console.log("\n── 11. Withheld USD columns are not silently zeroed on new su
   // cannot tell a new file from a moved line, and it goes green again the moment
   // somebody deletes an unrelated site.
   const F215_FILES = [
-    "src/app/(app)/dashboard/page.tsx",
+    // Was src/app/(app)/dashboard/page.tsx until main's 2026-10-09 move of the
+    // creator-hub read into lib/dashboard/loadCreatorHub.ts (so /portfolio can
+    // mount the same hub). The coercion moved with it, unchanged.
+    "src/lib/dashboard/loadCreatorHub.ts",
     "src/app/(app)/c/[mint]/page.tsx",
     "src/app/api/terminal/board/route.ts",
     "src/app/api/portfolio/holdings/route.ts",

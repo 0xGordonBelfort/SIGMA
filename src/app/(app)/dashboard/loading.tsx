@@ -7,7 +7,7 @@
 // the real "Create token" link, copied 1:1 like streams' Go Live so it's
 // pinned AND clickable during the load), the 4-tile KPI grid, the
 // section-tab pill strip, then a launches-panel placeholder — all in the
-// page's real max-w-[1600px] column so nothing shifts on swap.
+// page's real max-w-[1280px] column so nothing shifts on swap.
 //
 // Pure presentational JSX, no client JS — ships in the initial chunk.
 import Link from "next/link";
@@ -17,10 +17,10 @@ import { LayoutDashboard, Plus } from "lucide-react";
  *  (rounded-2xl bg-ink-900/60 p-3.5, label / value / sub stack). */
 function KpiTileSkeleton() {
   return (
-    <div className="rounded-2xl bg-ink-900/60 p-3.5">
-      <div className="h-2.5 w-24 rounded-full bg-ink-800" />
-      <div className="mt-2 h-5 w-20 rounded-lg bg-ink-800" />
-      <div className="mt-1.5 h-2.5 w-28 rounded-full bg-ink-800" />
+    <div className="rounded-xl border border-[#232723] bg-[#151815] p-3">
+      <div className="h-2.5 w-24 rounded-full bg-[#1e221e]" />
+      <div className="mt-2 h-5 w-20 rounded-lg bg-[#1e221e]" />
+      <div className="mt-1.5 h-2.5 w-28 rounded-full bg-[#1e221e]" />
     </div>
   );
 }
@@ -29,25 +29,28 @@ function KpiTileSkeleton() {
  *  trailing action ghost, matching the overview panel's launch cards. */
 function LaunchRowSkeleton() {
   return (
-    <div className="flex items-center gap-3 rounded-2xl bg-ink-900/60 p-3.5">
-      <div className="h-10 w-10 shrink-0 rounded-full bg-ink-800" />
+    <div className="flex items-center gap-2.5 rounded-xl border border-[#232723] bg-[#151815] p-3">
+      <div className="avatar-square h-10 w-10 shrink-0 bg-[#1e221e]" />
       <div className="min-w-0 flex-1 space-y-1.5">
-        <div className="h-3 w-32 rounded-full bg-ink-800" />
-        <div className="h-2.5 w-48 rounded-full bg-ink-800" />
+        <div className="h-3 w-32 rounded-full bg-[#1e221e]" />
+        <div className="h-2.5 w-48 rounded-full bg-[#1e221e]" />
       </div>
-      <div className="h-8 w-20 shrink-0 rounded-xl bg-ink-800" />
+      <div className="h-8 w-20 shrink-0 rounded-xl bg-[#1e221e]" />
     </div>
   );
 }
 
 export default function DashboardLoading() {
   return (
-    <div className="mx-auto max-w-[1600px]">
+    // Ground mirrors the real view (#0e100e, the left nav's colour). Change
+    // both together or the page changes colour on swap.
+    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4">
+      <div className="mx-auto max-w-[1280px]">
       {/* ── Header row: copied 1:1 from DashboardView (icon disc + title +
           Create token link) so it stays pinned when the real page lands. ── */}
-      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+          <span className="avatar-square grid h-9 w-9 place-items-center bg-green-400/15 text-green-300">
             <LayoutDashboard size={20} />
           </span>
           <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
@@ -63,34 +66,52 @@ export default function DashboardLoading() {
       </div>
 
       {/* ── KPI tiles — same 2/4 responsive grid. ── */}
-      <div className="mb-6 grid grid-cols-2 gap-2.5 lg:grid-cols-4 animate-pulse">
+      <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4 animate-pulse">
         {Array.from({ length: 4 }).map((_, i) => (
           <KpiTileSkeleton key={i} />
         ))}
       </div>
 
-      {/* ── Section tabs — same pill-strip shell as DashboardTabs
-          (Overview / Tokens / Liquidity / Big Red / Earnings / Tools). ── */}
-      <div className="mb-6">
-        <div className="inline-flex items-center gap-1 rounded-2xl border border-ink-700 bg-ink-850 p-1 animate-pulse">
-          <div className="h-9 w-24 rounded-xl bg-ink-700" />
-          <div className="h-9 w-20 rounded-xl bg-ink-800" />
-          <div className="h-9 w-24 rounded-xl bg-ink-800" />
-          <div className="h-9 w-24 rounded-xl bg-ink-800" />
-          <div className="h-9 w-24 rounded-xl bg-ink-800" />
-          <div className="h-9 w-16 rounded-xl bg-ink-800" />
+      {/* ── Section tabs — same pill-strip shell as DashboardTabs.
+          TEN pills, in DashboardTabs' real order and labelled widths:
+          Overview · My launches · Membership · Pools · Big Red ·
+          Golden Hour · Earnings · Engagement · Contracts · Tools.
+          ⚠️ This had SIX for a long time (round 31 added Membership,
+          Golden Hour and Engagement — the strip visibly grew on every swap.
+          Hand-mirrored, so it only stays right if changed WITH
+          DashboardTabs; the 2026-10-09 merge renamed two labels
+          (Tokens → My launches, Liquidity → Pools) and the widths here
+          follow them. ── */}
+      <div className="mb-3">
+        <div className="inline-flex items-center gap-1 overflow-x-auto rounded-xl border border-[#232723] bg-[#151815] p-1 animate-pulse">
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-20 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-28 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-24 shrink-0 rounded-xl bg-[#1e221e]" />
+          <div className="h-9 w-16 shrink-0 rounded-xl bg-[#1e221e]" />
         </div>
       </div>
 
       {/* ── Active-panel placeholder — launches list silhouette. ── */}
       <div className="space-y-3 animate-pulse">
-        <div className="h-6 w-40 rounded-full bg-ink-800" />
+        <div className="h-6 w-40 rounded-full bg-[#1e221e]" />
         {Array.from({ length: 4 }).map((_, i) => (
           <LaunchRowSkeleton key={i} />
         ))}
       </div>
 
-      <span className="sr-only">Loading your creator dashboard…</span>
+      {/* role="status" — a bare sr-only span is in the accessibility tree but
+          nothing announces it, so this told the people it was written for
+          nothing at all. */}
+      <span role="status" className="sr-only">
+        Loading your creator dashboard…
+      </span>
+      </div>
     </div>
   );
 }

@@ -2429,8 +2429,8 @@ function ReactionCamLayer({
       // enforce branding. See scripts/verify-square-branding.ts.
       ? { width: 110, height: 110, borderRadius: 9999 }
       : layout === "card"
-        ? { width: 168, height: 94, borderRadius: 14 }
-        : { width: 240, height: 240, borderRadius: 28 };
+        ? { width: 168, height: 94, borderRadius: 9 }
+        : { width: 240, height: 240, borderRadius: 18 };
 
   const inner = (
     <div

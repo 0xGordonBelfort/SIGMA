@@ -759,7 +759,7 @@ export const reviewCardBaseSpecs: BaseCardSpec[] = [
   // ── Other ───────────────────────────────────────────────────────────
   {
     id: "bounty-card",
-    context: "Bag Work bounty board (/bagwork, BagWorkPageLayout). Live: /bagwork.",
+    context: "Bag Work bounty board (/diamonds?tab=bagwork, BagWorkPageLayout). Live: /diamonds?tab=bagwork.",
     label: "BountyCard (Bag Work board)",
     category: "Other",
     aspectRatio: "w-full board card; auto height; target container ~380px",

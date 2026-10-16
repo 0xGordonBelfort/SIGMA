@@ -2612,7 +2612,7 @@ function StageHandle({
         {sigmaDelta && (
           <span
             className={cn(
-              "inline-flex items-center justify-center px-[2px] rounded-[3px] font-black leading-none text-black",
+              "inline-flex items-center justify-center px-[2px] rounded-[2px] font-black leading-none text-black",
               compact ? "h-[11px] min-w-[11px] text-[8px]" : "h-[13px] min-w-[13px] text-[9px]"
             )}
             style={{

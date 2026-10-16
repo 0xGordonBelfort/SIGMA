@@ -197,6 +197,8 @@ function canonicalLaunches(): CreatorLaunchVM[] {
     return [
       {
         mint: row.mint,
+        // Real fixture artwork where the canonical cohort has it.
+        logoUrl: row.imageUrl ?? null,
         ticker: row.ticker,
         name: row.name,
         colorRgb: c.colorRgb,
@@ -371,7 +373,7 @@ export function getCreatorRevenueDemo(): CreatorRevenueVM | null {
         { id: "po-1", dateLabel: "31 Jul", source: "Super Chat settlement", amountUsd: 2_140, asset: "USDC", status: "Processing" },
         { id: "po-2", dateLabel: "24 Jul", source: "Creator subscriptions", amountUsd: SUB_NET_MONTHLY_USD, asset: "USDC", status: "Settled" },
         { id: "po-3", dateLabel: "19 Jul", source: "DEX creator fees", amountUsd: 1_884, asset: "USDC", status: "Settled" },
-        { id: "po-4", dateLabel: "12 Jul", source: "Prediction market fees", amountUsd: 612, asset: "USDC", status: "Settled" },
+        { id: "po-4", dateLabel: "12 Jul", source: "Thesis market fees", amountUsd: 612, asset: "USDC", status: "Settled" },
         { id: "po-5", dateLabel: "5 Jul", source: "Referral payout", amountUsd: REF_MONTHLY_USD, asset: "USDC", status: "Settled" },
         { id: "po-6", dateLabel: "28 Jun", source: "Super Chat settlement", amountUsd: 1_760, asset: "USDC", status: "Settled" },
         { id: "po-7", dateLabel: "24 Jun", source: "Creator subscriptions", amountUsd: SUB_NET_MONTHLY_USD, asset: "USDC", status: "Settled" },
@@ -393,6 +395,8 @@ const LEGACY_SAMPLE: DashboardData = {
       ticker: "WOJAK",
       name: "Wojak",
       colorRgb: "59,109,17",
+      // No fixture artwork for the legacy sample — neutral fallback.
+      logoUrl: null,
       phase: "graduated",
       kind: "FAIR_LAUNCH",
       priceUsd: 0.00792,
@@ -424,6 +428,8 @@ const LEGACY_SAMPLE: DashboardData = {
       ticker: "SIGMA",
       name: "Sigma",
       colorRgb: "24,95,165",
+      // No fixture artwork for the legacy sample — neutral fallback.
+      logoUrl: null,
       phase: "live",
       kind: "PUMP_MAX",
       priceUsd: 0.01523,
@@ -457,6 +463,8 @@ const LEGACY_SAMPLE: DashboardData = {
       ticker: "PUMP",
       name: "Pump",
       colorRgb: "153,53,86",
+      // No fixture artwork for the legacy sample — neutral fallback.
+      logoUrl: null,
       phase: "presale",
       kind: "PUMP_MAX",
       priceUsd: null,

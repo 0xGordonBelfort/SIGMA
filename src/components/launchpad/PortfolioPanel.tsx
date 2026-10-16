@@ -15,15 +15,21 @@
 //     transfer (SOL or USDC) that signs through the SAME window-scoped
 //     SigmaWalletBridge signer the trade paths use. This component
 //     never sees a private key — it only opens the modal.
-// IN-PANEL TABS + FULL PAGES (round 31): the primary "Dashboard" and
-// "Referrals" buttons both NAVIGATE — to /dashboard and /referrals —
-// and each keeps a small "Quick view in panel" link underneath that
-// opens the compact in-panel view instead (PanelDashboardTab /
-// PanelReferralsTab, both REAL data). Each tab header keeps a
-// ChevronLeft back affordance plus an "Open full page" link. The tab
-// components mount lazily on first open (never on hover of the wallet
-// view) and stay mounted-but-hidden afterwards so their fetched data
-// is cached for the life of the panel.
+// BUTTONS (2026-10-09): the panel's one primary CTA is "Referrals",
+// which NAVIGATES to /referrals. The "Dashboard" button that used to sit
+// above it is GONE by founder instruction — the left-nav row now reads
+// "Dashboard" and owns that destination, so a second nearby control
+// pointing at a different page was a collision, not a shortcut.
+// /dashboard still resolves as a direct URL; it just has no entry here.
+//
+// ⚠️ THE "QUICK VIEW IN PANEL" LINKS THIS COMMENT USED TO DESCRIBE DO NOT
+// EXIST. Round 31 turned both buttons into plain navigates and removed
+// them, but left the prose — and the in-panel tab machinery — behind. The
+// result is that `openTab()` has NO call site, so `visited` never flips
+// and PanelReferralsTab below can never mount. The dashboard half of that
+// dead pair was deleted with its button; the referrals half is LEFT AND
+// FLAGGED rather than quietly removed, because restoring an entry point
+// is a product decision, not a cleanup.
 // The Membership tab/button was REMOVED from this panel in round 31 —
 // membership management now lives on the full /dashboard page
 // (PanelMembershipTab is reused there as the Membership section).
@@ -42,8 +48,6 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Gift,
-  LayoutDashboard,
   Repeat,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -58,12 +62,12 @@ import {
   WalletIdentityHeader,
   type WalletMe,
 } from "@/components/wallet/WalletIdentityHeader";
-import { PanelDashboardTab } from "@/components/wallet/PanelDashboardTab";
 import { PanelReferralsTab } from "@/components/wallet/PanelReferralsTab";
 
 /** Which in-panel view is showing. "wallet" is the classic panel;
- *  "dashboard" / "referrals" are the compact in-panel tabs. */
-type PanelView = "wallet" | "dashboard" | "referrals";
+ *  "referrals" is the compact in-panel tab (currently unreachable — see
+ *  the openTab note in the file header). */
+type PanelView = "wallet" | "referrals";
 
 /** Solana base58 — the same shape the server's isValidSolana() enforces.
  *  Used to keep an EVM (0x…) address out of the copyable address chip. */
@@ -91,10 +95,26 @@ export function PortfolioPanel({
   className,
   address,
   referralUrl,
-  showDashboard = false,
   me = null,
   accountMenu,
+  onNavigate,
 }: {
+  /** Called when a link in this panel NAVIGATES, so the owner can close it.
+   *
+   *  ⚠️ WITHOUT THIS THE PANEL'S LINKS READ AS DEAD BUTTONS, which is exactly
+   *  how the Dashboard one was reported. It is `position: fixed`, z-120 and
+   *  320px wide, and its owner (AccountSwitcherFooter) is a SIBLING of the
+   *  routed children inside AppShell — so an in-group navigation never
+   *  unmounts it. The route changes underneath while the panel stays painted
+   *  over the top-left of the new page, with the pointer still inside it so
+   *  the 160ms mouse-leave timer never fires. Nothing appears to happen.
+   *
+   *  The file already had this reflex for its three account-action BUTTONS
+   *  (`closePortfolioThen`, AccountSwitcherFooter) and the gear menu has it
+   *  for every item (`onSelect`). The two navigating LINKS were the only menu
+   *  items in the nav with no close path. Optional, so the Terminal top-right
+   *  mount — which does not own a `portfolioOpen` — can keep ignoring it. */
+  onNavigate?: () => void;
   /** Positioning + any extra classes for the floating panel. The caller
    *  owns where it anchors (e.g. open down/right vs up/left). */
   className?: string;
@@ -105,11 +125,6 @@ export function PortfolioPanel({
   /** Full referral link; truncated for display, copied in full. When
    *  absent the bubble shows an em dash with copy disabled. */
   referralUrl?: string | null;
-  /** When true, render the "Dashboard" link (→ /dashboard) above the
-   *  Referrals CTA. Only the left-nav footer wallet panel passes this;
-   *  the Sigma Terminal top-right portfolio popover omits it so the
-   *  Dashboard shortcut stays scoped to the nav wallet menu. */
-  showDashboard?: boolean;
   /** Viewer identity for the header card. Resolved by the CALLER and
    *  passed down rather than fetched here: this panel unmounts on close
    *  and its footer trigger opens on HOVER, so fetching inside would
@@ -132,10 +147,9 @@ export function PortfolioPanel({
   // then stays mounted (display:none) when the user flips back, so its
   // data is cached in state and never refetched while the panel lives.
   const [view, setView] = useState<PanelView>("wallet");
-  const [visited, setVisited] = useState<{
-    dashboard: boolean;
-    referrals: boolean;
-  }>({ dashboard: false, referrals: false });
+  const [visited, setVisited] = useState<{ referrals: boolean }>({
+    referrals: false,
+  });
   // Anti-self-close guard for the footer mount: that popover is
   // bottom-anchored and closes ~160ms after mouseleave, so if a tab view
   // renders SHORTER than the wallet view (empty dashboard ≈ 190px, a
@@ -147,7 +161,7 @@ export function PortfolioPanel({
   // min-height so the panel never shrinks out from under the pointer.
   const walletViewRef = useRef<HTMLDivElement | null>(null);
   const [tabMinHeight, setTabMinHeight] = useState<number | null>(null);
-  const openTab = (v: "dashboard" | "referrals") => {
+  const openTab = (v: "referrals") => {
     const h = walletViewRef.current?.offsetHeight;
     if (h && h > 0) setTabMinHeight(h);
     setVisited((p) => (p[v] ? p : { ...p, [v]: true }));
@@ -247,7 +261,16 @@ export function PortfolioPanel({
         // overflow-hidden is REQUIRED once the identity header is present:
         // its banner is full-bleed (-mx-4 -mt-4) and would otherwise square
         // off the panel's rounded-2xl top corners.
-        "z-[120] w-[320px] overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
+        // ⚠️ LITERAL #151815, NOT bg-ink-800 (founder flip, 2026-10-10).
+        // The dashboard ground moved DOWN to the left nav's #0e100e, and this
+        // bubble took the charcoal the dashboard used to wear — so the page
+        // and the nav share one ground and the bubble is the thing that
+        // floats above it. On an (app) route bg-ink-800 already resolved to
+        // #151815 via TwoToneTheme, so this is a no-op there; it is pinned
+        // because this panel ALSO mounts on the Sigma Terminal and the
+        // -preview routes, which never mount TwoToneTheme and would
+        // otherwise paint it #242429 — a step lighter than the page.
+        "z-[120] w-[320px] overflow-hidden rounded-2xl border border-[#232723] bg-[#151815] p-4 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.85)]",
         className
       )}
     >
@@ -418,41 +441,28 @@ export function PortfolioPanel({
         />
       </div>
 
-      {/* Dashboard — NAVIGATES to the full /dashboard Creator Dashboard
-          (round 31, matching the Referrals button's navigate-first
-          pattern); the compact in-panel view survives behind the small
-          "quick view" link below. Same secondary (ghost) treatment so
-          the green Referrals button stays the primary action. Footer-
-          only (gated on `showDashboard`) — the Terminal top-right
-          popover omits it. */}
-      {showDashboard && (
-        <>
-          <Link
-            href="/dashboard"
-            aria-label="Dashboard"
-            className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.05] border border-ink-700 hover:bg-white/[0.09] hover:border-green-400/40 text-white font-bold text-[14px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px"
-          >
-            <LayoutDashboard size={18} strokeWidth={2.25} />
-            <span>Dashboard</span>
-          </Link>
-        </>
-      )}
+      {/* ⚠️ THE DASHBOARD BUTTON WAS HERE AND IS GONE BY INSTRUCTION
+          (founder, 2026-10-09). It navigated to /dashboard; the left-nav
+          row now reads "Dashboard" and owns that destination, so a second
+          control one click away pointing somewhere ELSE was the collision
+          this removal settles. /dashboard still works as a direct URL — it
+          simply has no entry point in the nav or in this panel.
 
-      {/* Referrals CTA — pinned at the bottom of the dropdown; NAVIGATES
-          to the dedicated /referrals screen (recurring badge earnings,
-          token referrals, claim). The in-panel tab survives behind the
-          small "quick view" link below as a compact summary. Matches
-          the left-nav "+ Create" button's proportions + brand treatment
-          (full width, h-11, rounded-xl, solid green, black extrabold
-          label, green glow + hover lift). */}
-      <Link
-        href="/referrals"
-        aria-label="Referrals"
-        className="mt-3 w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out active:scale-[0.98] hover:-translate-y-px shadow-[0_10px_28px_-12px_rgba(74,222,128,0.7)]"
-      >
-        <Gift size={18} strokeWidth={2.75} />
-        <span>Referrals</span>
-      </Link>
+          The Referrals CTA below is UNCHANGED and stays: it is the panel's
+          primary action and carries its own `mt-3`, so deleting the block
+          that used to sit above it is spacing-neutral — no wrapper, no
+          class adjustment. Do not "tidy" that margin. */}
+
+      {/* ⚠️ THE REFERRALS CTA IS GONE (founder 2026-10-13). Referrals moved
+          into the dashboard as its own REWARDS TAB — /portfolio, third tab
+          beside Holdings and Creator — so a button here would be a second
+          door to a screen that now has a home in the nav.
+
+          NOTHING ELSE IN THIS PANEL CHANGED, and that was the instruction:
+          the wallet balance, deposit, withdraw, buy crypto, history and the
+          referral address with its clipboard all stay exactly as they were.
+          The referral ADDRESS is not the referrals BUTTON — do not take it
+          with this. */}
 
       {/* Account actions — only rendered when the caller supplies them
           (the left-nav footer wallet dropdown). Divided off from the
@@ -463,26 +473,24 @@ export function PortfolioPanel({
       )}
       </div>
 
-      {/* ── DASHBOARD TAB ───────────────────────────────────────────
-          Mounted on first open (lazy fetch), then kept alive hidden so
-          the loaded rows are cached. Footer mount only (showDashboard). */}
-      {showDashboard && visited.dashboard && (
-        <div
-          className={cn(view !== "dashboard" && "hidden")}
-          style={tabMinHeight != null ? { minHeight: tabMinHeight } : undefined}
-        >
-          <PanelTabHeader
-            title="Dashboard"
-            href="/dashboard"
-            onBack={() => setView("wallet")}
-          />
-          {/* EMBEDDED wallet only — never `shownAddress`: the footer's
-              displayed address prefers a linked external wallet (even an
-              0x… Ethereum one), but DEX liquidity is added by the embedded
-              SigmaWalletBridge signer, so LP reads must target it. */}
-          <PanelDashboardTab walletAddress={wallet.address ?? null} />
-        </div>
-      )}
+      {/* ⚠️ THE IN-PANEL DASHBOARD TAB WAS HERE AND IS ALSO GONE — and it
+          was ALREADY UNREACHABLE before this change, which is why removing
+          the button took it with no loss.
+
+          Its gate was `showDashboard && visited.dashboard`. `visited` only
+          ever flips through `openTab()`, and `openTab` HAS NO CALL SITE
+          anywhere in the repo — the comments above still promise a small
+          "quick view" link that stopped existing when round 31 turned both
+          buttons into navigates. So this block could not render, and the
+          comment claiming it "survives behind the quick view link" was
+          describing a control that was gone.
+
+          ⚠️ THE REFERRALS TAB BELOW IS DEAD FOR THE SAME REASON and is
+          LEFT IN PLACE DELIBERATELY: the founder scoped this change to the
+          Dashboard button, and the referrals path is theirs to decide. It
+          is flagged, not fixed. `openTab`, `visited`, `tabMinHeight` and
+          `walletViewRef` are kept for it rather than deleted, so whoever
+          restores a quick-view entry point gets the machinery intact. */}
 
       {/* ── REFERRALS TAB — available from BOTH mounts. ───────────── */}
       {visited.referrals && (
@@ -510,7 +518,7 @@ export function PortfolioPanel({
 
 /** Header row for the in-panel tab views: a ChevronLeft back affordance
  *  to the wallet view, the tab title, and an "Open full page" link out
- *  to the tab's full-size route (/dashboard or /referrals). */
+ *  to the tab's full-size route (/referrals — the only tab left). */
 function PanelTabHeader({
   title,
   href,

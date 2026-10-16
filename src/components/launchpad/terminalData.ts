@@ -108,6 +108,12 @@ export interface TerminalEntry {
     marketing?: boolean;
     /** Registry key of the paired asset (quoteAssets.ts) — the STOCK chip. */
     quoteAssetKey?: string | null;
+    /** Pegged to an NFT collection — what the marketplace's "Trending NFTs"
+     *  rail and the 404 Collections section rank over (founder 2026-10-07).
+     *  OPTIONAL because the peg does not exist in the launch data model yet:
+     *  only the mock entries below derive one, so a live board reports
+     *  nothing and those surfaces rank empty rather than guessing. */
+    nftPegged?: boolean;
   };
   /** Creator's X/Twitter URL when known (for the social dropdown). */
   twitterUrl?: string;
@@ -365,9 +371,25 @@ type LaunchWithFlags = FakeSigmaLaunch & {
     tokenizedAgent?: boolean;
     marketing?: boolean;
     pairUsdc?: boolean;
+    nftPegged?: boolean;
   };
   quoteAssetKey?: string | null;
 };
+
+/** The mock tokens pegged to an NFT collection — what the marketplace's
+ *  "Trending NFTs" rail and the 404 Collections section rank over. The peg
+ *  is not in the launch data model yet, so this is a FIXTURE: an explicit
+ *  list, never a hash roll (the real-flags rule, verify-badges §3: no
+ *  feature derives from the mint hash — the board, the cue card and the
+ *  trading view must agree). The 13 tickers main's `unit(mint, 341) > 0.7`
+ *  roll (7e12c498, 2026-10-08) selected over the 46 board tokens (6 fair +
+ *  40 demo rows), frozen here so the set is reproducible. The live board
+ *  (mapApiTokenToEntry) derives no peg, so a live rail ranks empty — the
+ *  honest answer until the peg ships. */
+const NFT_PEGGED_FIXTURES: ReadonlySet<string> = new Set([
+  "MICHI2", "GRUMPY", "ALCH", "MOODENG", "FWOG", "MYRO", "BODEN",
+  "SC", "PIPPIN", "GOAT", "GIGA", "ZEREBRO", "CHILLGUY",
+]);
 
 /** Fold the launch's real flags into the entry's feature object. Every
  *  absent flag is false and an absent split stays absent (the legacy
@@ -388,6 +410,8 @@ export function featuresFromLaunch(launch: FakeSigmaLaunch): TerminalEntry["feat
     tokenizedAgent: Boolean(launch.tokenizedAgent) || Boolean(f?.tokenizedAgent),
     pairUsdc: Boolean(f?.pairUsdc),
     quoteAssetKey: l.quoteAssetKey ?? null,
+    // Explicit on the launch, else the fixture list; absent otherwise.
+    nftPegged: f?.nftPegged ?? (NFT_PEGGED_FIXTURES.has(launch.ticker) ? true : undefined),
   };
 }
 

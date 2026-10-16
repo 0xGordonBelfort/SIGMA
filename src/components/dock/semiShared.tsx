@@ -24,7 +24,7 @@ import {
   Bell,
   Maximize2,
   Megaphone,
-  SquareArrowOutUpRight,
+  Share,
   Users,
   X,
 } from "lucide-react";
@@ -42,6 +42,25 @@ export const SEMI_CTRL =
 export const SEMI_TOGGLE_OFF =
   "border-ink-700 bg-ink-900/60 text-ink-300 hover:bg-white/10 hover:text-white";
 export const SEMI_TOGGLE_ON = "border-green-300 bg-green-400/20 text-green-300";
+/** Hollow rounded-square toggle, AMBER on — the watchlist star's lit
+ *  state. SEMI_TOGGLE_ON's exact grammar (border-N-300 · bg-N-400/20 ·
+ *  text-N-300) in amber rather than green, so the lit star is the same
+ *  CONTROL as the lit bell beside it, one hue apart — and amber-300 is
+ *  the hue HeaderGridIcon's `tone="yellow"` already gives a starred token
+ *  in the full trade view, so the two surfaces agree on "watched". */
+export const SEMI_TOGGLE_ON_YELLOW =
+  "border-amber-300 bg-amber-400/20 text-amber-300";
+
+/** The TAB-STRIP row's 24px box for the same hollow toggle.
+ *
+ *  Why a second size rather than reusing the 28px banner box: the strip's
+ *  own tab buttons measure 24px (text-[11px] + py-1), so dropping a 28px
+ *  control onto that eyeline would grow the row by 4px and push the locked
+ *  151px bubble — and everything under it — down. Same border, same radius,
+ *  same tones; one size down. Compose with SEMI_TOGGLE_OFF / _ON /
+ *  _ON_YELLOW exactly as the 28px bell does. */
+export const SEMI_TOGGLE_SM =
+  "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border transition-colors";
 
 /** The quick-toggle pair's face (BUY/SELL, YES/NO): 38px, borderless. */
 export const SEMI_PAIR_BTN =
@@ -147,7 +166,18 @@ export function SemiBannerHeader({
         )}
         {bannerOverlay}
         {/* Share / send (round 37) — the banner's top-left: rounded-square,
-            the ✕'s exact chrome so the banner's controls read as one set. */}
+            the ✕'s exact chrome so the banner's controls read as one set.
+            GLYPH (founder 2026-10-09): lucide `Share` — the standard share
+            arrow, an upward arrow over a horizontal line. It used to be
+            `SquareArrowOutUpRight`, lucide's EXTERNAL-LINK glyph (a
+            three-sided box with an arrow leaving the corner), which is the
+            family this codebase deliberately reserves for real outbound
+            links — Solscan, the pair's aggregator page, the launch link
+            tiles — so the button read "open this somewhere else" rather
+            than "share this". One edit, four modals: token, pre-sale,
+            prediction and NFT all mount THIS header, and it also settles a
+            disagreement with the full trade view, which already draws
+            `Share` at the same 14px (TradeViewV2's Share · Call line). */}
         <div className="absolute left-2 top-2">
           <button
             type="button"
@@ -157,7 +187,7 @@ export function SemiBannerHeader({
             data-testid="dock-semi-share"
             className={SEMI_CTRL}
           >
-            <SquareArrowOutUpRight size={14} />
+            <Share size={14} />
           </button>
         </div>
         {/* ⤢ + ✕ overlay the banner's top-right; the ✕ wears the exact
@@ -193,7 +223,7 @@ export function SemiBannerHeader({
                 <span
                   aria-hidden
                   data-testid="dock-semi-avatar-live-ring"
-                  className="pointer-events-none absolute -inset-[3px] z-10 animate-pulse rounded-[19px] border-2 border-green-400"
+                  className="pointer-events-none absolute -inset-[3px] z-10 animate-pulse rounded-[12px] border-2 border-green-400"
                   style={{
                     boxShadow:
                       "0 0 16px rgba(74,222,128,0.8), 0 0 4px rgba(74,222,128,0.9), inset 0 0 8px rgba(74,222,128,0.35)",
@@ -379,8 +409,18 @@ export function SemiDrawer({
       inert={!open}
       style={{ pointerEvents: open ? "auto" : "none" }}
     >
+      {/* ONE SURFACE WITH THE MODAL (founder 2026-10-08, all three semi
+          modals). This painted `bg-ink-900` — #0e100e once TwoToneTheme
+          remaps it — while the dock shell every one of these modals sits in
+          paints DOCK_SURFACE, `bg-ink-800` → #151815. So a drawer slid a
+          SECOND, darker tone up over its modal and read as a separate panel.
+          Matching the shell makes each drawer continuous with the thing it
+          opened from.
+          `semi-drawer-flat` carries the one rule the classes above cannot:
+          the bodies these drawers borrow bring their own recessed wells.
+          See globals.css. */}
       <div
-        className="absolute inset-0 flex flex-col bg-ink-900"
+        className="semi-drawer-flat absolute inset-0 flex flex-col bg-ink-800"
         style={{
           transform: open ? "translateY(0)" : "translateY(100%)",
           transition: "transform 320ms cubic-bezier(0.4, 0, 0.2, 1)",
@@ -393,32 +433,15 @@ export function SemiDrawer({
   );
 }
 
-/* ── The hollow money glyph (founder 2026-08-24) ─────────────────────── */
+/* ── The hollow money glyph ──────────────────────────────────────────── */
 
-/** The footer's money icon, redesigned after X's Holo money mark: a HEAVY
- *  dollar glyph drawn as OUTLINE ONLY — hollow through the middle. SVG
- *  text stroked with no fill gives the true letterform contour at any
- *  size; currentColor so the seat's own idle/hover tones drive it. */
-export function HollowDollarIcon({ size = 22 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden focusable="false">
-      <text
-        x="12"
-        y="12.5"
-        textAnchor="middle"
-        dominantBaseline="central"
-        fontFamily="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
-        fontSize="23"
-        fontWeight="900"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.35"
-      >
-        $
-      </text>
-    </svg>
-  );
-}
+// Moved to components/icons/HollowDollarIcon so the profile's portfolio
+// widget can use the SAME glyph without dragging this file's liveroom
+// imports into the profile bundle. Re-exported here: every call site that
+// imported it from semiShared still works, and there is one glyph, not two.
+export { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
+// …and imported for this file's own use (a re-export is not a binding).
+import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 
 /* ── The band countdown (shared 7-seg clock) ────────────────────────── */
 

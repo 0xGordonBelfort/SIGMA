@@ -84,9 +84,9 @@ export function DiamondRewardsConsole() {
 
   return (
     <div className="space-y-4">
-      {/* ── Prediction Markets ── */}
+      {/* ── Thesis Markets ── */}
       <RuleGroup
-        title="Prediction Markets earning diamonds"
+        title="Thesis Markets earning diamonds"
         subtitle={`Default: all ACTIVE markets · base ${baseTradeRate}💎 per $1 traded`}
       >
         {marketRules.length === 0 ? (
@@ -107,7 +107,7 @@ export function DiamondRewardsConsole() {
         title="Memecoins earning diamonds"
         subtitle={`Default: ${tokenMode === "ALL" ? "all tokens" : tokenMode === "SIGMA" ? "Sigma-launched only" : "whitelist only"} · base ${baseTradeRate}💎 per $1 traded`}
         topRight={
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-ink-900/60 border border-ink-700/70">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-[7px] bg-ink-900/60 border border-ink-700/70">
             {(["ALL", "SIGMA", "WHITELIST"] as TokenMode[]).map((m) => {
               const active = tokenMode === m;
               return (
@@ -116,7 +116,7 @@ export function DiamondRewardsConsole() {
                   type="button"
                   onClick={() => setTokenMode(m)}
                   className={cn(
-                    "px-2.5 py-1 rounded-[7px] text-[11px] font-bold transition",
+                    "px-2.5 py-1 rounded-[5px] text-[11px] font-bold transition",
                     active
                       ? "bg-ink-800 text-white"
                       : "text-ink-400 hover:text-ink-200"
@@ -231,7 +231,7 @@ function RuleRow({
 }) {
   const excluded = rule.rate === 0;
   return (
-    <div className="flex items-center gap-2 py-2 px-3 rounded-[10px] hover:bg-ink-900/60 transition group">
+    <div className="flex items-center gap-2 py-2 px-3 rounded-[7px] hover:bg-ink-900/60 transition group">
       <div className="flex-1 min-w-0">
         <div className="text-[13px] font-semibold text-white truncate">
           {rule.label}
@@ -299,7 +299,7 @@ function RateInput({
           min={0}
           value={value}
           onChange={(e) => onChange(Number(e.target.value) || 0)}
-          className="w-full rounded-[10px] bg-ink-900/60 border border-ink-700/70 pl-8 pr-14 py-2 text-[13px] font-bold text-white tabular-nums focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 hover:border-ink-600/80 transition"
+          className="w-full rounded-[7px] bg-ink-900/60 border border-ink-700/70 pl-8 pr-14 py-2 text-[13px] font-bold text-white tabular-nums focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 hover:border-ink-600/80 transition"
         />
         <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10.5px] uppercase font-bold text-ink-500 tracking-wider">
           {unit}

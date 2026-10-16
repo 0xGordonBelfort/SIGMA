@@ -5,9 +5,26 @@ import { getBadgesForUser } from "@/lib/badges";
 import { shapePosts, type ShapedPost } from "@/lib/posts";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
-import { ProfileTabs, type ProfileTab } from "./ProfileTabs";
+import { ProfileTabs } from "./ProfileTabs";
+// VALUES come from the neutral module, never from the "use client" one:
+// across that boundary a production build hands back a client reference
+// instead of the string, and `.toLowerCase()` on it 500'd every profile on
+// beta. See the note at the top of ./profile-tabs.
+import { DEFAULT_PROFILE_TAB, type ProfileTab } from "./profile-tabs";
 import { ProfileCalloutsList } from "@/components/profile/ProfileCalloutsList";
-import { ProfileHoldings } from "@/components/profile/ProfileHoldings";
+import {
+  ProfileHoldings,
+  type ProfileDiamondRow,
+  type ProfileHoldingRow,
+  type ProfileNftRow,
+} from "@/components/profile/ProfileHoldings";
+import { getMarketHoldings } from "@/lib/marketplace/holdings";
+import {
+  diamondRowsFrom,
+  nftRowsFrom,
+  tokenRowsFrom,
+} from "@/lib/profile/holdingsRows";
+import { ProfileLaunches } from "@/components/profile/ProfileLaunches";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { FullMainBleed } from "@/components/feed/FeedTabs";
 import {
@@ -29,6 +46,10 @@ import {
   demoProfileCommunities,
   demoProfilePosts,
   demoProfileHoldings,
+  demoProfileClosedPositions,
+  demoProfileLaunches,
+  demoProfilePortfolio,
+  demoProfileTrading,
   demoMutualFollowers,
   demoStatsForRealUser,
 } from "@/lib/profile-demo";
@@ -49,14 +70,15 @@ function toPostCardData(p: ShapedPost): PostCardData {
 
 export const dynamic = "force-dynamic";
 
-// Round 37 (item 3): Posts · Replies · Media · Call Outs · Holdings —
-// Media merges the old Videos+Photos filters; Highlights leaves the row.
+// Founder 2026-10-06: Positions · Call Outs · Posts · Holdings · Launches.
+// Replies and Media are retired; Positions leads and is the default (see
+// ProfileTabs for why each one is in the row).
 const VALID_TABS: ProfileTab[] = [
-  "posts",
-  "replies",
-  "media",
+  "positions",
   "callouts",
+  "posts",
   "holdings",
+  "launches",
 ];
 
 const POSTS_PAGE_SIZE = 30;
@@ -74,8 +96,20 @@ export default async function ProfilePage({
   // @johndoe instead of 404ing.
   const username = rawUsername.toLowerCase();
   const sp = await searchParams;
-  const rawTab = (sp?.tab ?? "posts").toLowerCase() as ProfileTab;
-  const tab: ProfileTab = VALID_TABS.includes(rawTab) ? rawTab : "posts";
+  // `?tab=` is `string | string[] | undefined` — a repeated param ("?tab=a&
+  // tab=b") makes it an ARRAY, and .toLowerCase() on that throws the same way
+  // the client-reference did. Take the first entry and fall back to the
+  // default, so this line cannot crash the page whatever the URL carries.
+  const rawTabParam = Array.isArray(sp?.tab) ? sp?.tab[0] : sp?.tab;
+  const rawTab = (
+    typeof rawTabParam === "string" ? rawTabParam : DEFAULT_PROFILE_TAB
+  ).toLowerCase() as ProfileTab;
+  // An unrecognised ?tab= lands on the DEFAULT, not on Posts — the two
+  // were the same value before Positions took the lead and this one was
+  // left behind.
+  const tab: ProfileTab = VALID_TABS.includes(rawTab)
+    ? rawTab
+    : DEFAULT_PROFILE_TAB;
 
   const [me, user] = await Promise.all([
     getCurrentUser(),
@@ -140,25 +174,10 @@ export default async function ProfilePage({
   // list query over-fetches by one row to keep the page size identical).
   let where: any = { authorId: user.id };
   let orderBy: any = { createdAt: "desc" };
-  switch (tab) {
-    case "replies":
-      where = { authorId: user.id, parentPostId: { not: null } };
-      break;
-    case "media":
-      // Round 37: merged Videos + Photos — every post carrying media.
-      where = {
-        authorId: user.id,
-        parentPostId: null,
-        type: { in: ["VIDEO", "PHOTO", "MIXED"] },
-      };
-      break;
-    case "posts":
-    default:
-      // callouts / holdings render non-post bodies below — the post query
-      // still runs with the default filter but its rows aren't rendered.
-      where = { authorId: user.id, parentPostId: null };
-      break;
-  }
+  // One filter now: the Posts tab. Positions / Call Outs / Holdings /
+  // Launches render non-post bodies below — this query still runs with the
+  // default filter, but its rows aren't rendered on those tabs.
+  where = { authorId: user.id, parentPostId: null };
 
   // Run the parallel queries we need for the page — every lookup that
   // only depends on `user`/`me`/`tab` (pinned post, mutual count,
@@ -176,7 +195,6 @@ export default async function ProfilePage({
     points,
     postCount,
     subscriberCount,
-    heartsCount,
   ] = await Promise.all([
     prisma.follow.count({ where: { followingId: user.id } }),
     prisma.follow.count({ where: { followerId: user.id } }),
@@ -283,10 +301,11 @@ export default async function ProfilePage({
     prisma.creatorSubscription.count({
       where: { creatorId: user.id, status: "ACTIVE" },
     }),
-    // Hearts counter — every reaction this account's posts have received.
-    // Like rows are one-per-(user, post) and any emoji counts as one heart,
-    // which matches how the points engine already treats them.
-    prisma.like.count({ where: { post: { authorId: user.id } } }),
+    // The hearts counter that used to close this list — one like-row count
+    // per profile render — is GONE with the display it fed (founder
+    // 2026-10-06). Nothing else on this page reads a lifetime reaction
+    // total, so the query goes with it rather than being computed and
+    // thrown away.
   ]);
 
   // Round 37 (item 3): the Call Outs tab reads the user's REAL callout
@@ -359,7 +378,6 @@ export default async function ProfilePage({
   const shownFollowing = zeroFill(followingCount, demoStats?.followingCount);
   const shownPostCount = zeroFill(postCount, demoStats?.postCount);
   const shownSubscribers = zeroFill(subscriberCount, demoStats?.subscriberCount);
-  const shownHearts = zeroFill(heartsCount, demoStats?.heartsCount);
   const shownStreams = zeroFill(user._count.ownedStreams, demoStats?.streamCount);
   const shownReferrals = zeroFill(user._count.referrals, demoStats?.referralCount);
   const shownPoints = zeroFill(points, demoStats?.points);
@@ -382,9 +400,66 @@ export default async function ProfilePage({
       : [];
 
   // Holdings: [] with the flag off → pass undefined so ProfileHoldings keeps
-  // its own default list, unchanged.
+  // its own default list, unchanged. POSITIONS ONLY — see realHoldings below.
   const demoHoldings = demoProfileHoldings(user.username);
   const holdingRows = demoHoldings.length > 0 ? demoHoldings : undefined;
+
+  /* ── THE HOLDINGS TAB'S REAL BOOK ──────────────────────────────────────
+     Founder 2026-10-09: a profile's Holdings tab is the PUBLIC holdings
+     surface — token, NFT and diamond positions, visible to anyone, because
+     everything on-chain is public. It is what lets the Portfolio page stay
+     personal. Served by the same loader as the marketplace's σ drawer, so the
+     two cannot describe one account differently.
+
+     ⚠️ ONLY ON THAT TAB. getMarketHoldings fans out to Solana RPC (SPL token
+     accounts per wallet) and DAS, so computing it for a profile nobody asked
+     to see holdings for would put chain latency on every Positions, Posts and
+     Launches render. `tab` is already resolved above.
+
+     ⚠️ UNCACHED HERE, unlike GET /api/marketplace/holdings/[handle], which
+     wraps the same loader in a 30s bounded cache with inflight coalescing.
+     A server component cannot call its own route, and lifting that cache into
+     the loader is the right fix — reported rather than done, because it
+     changes a module the marketplace also reads.
+
+     A failure degrades to the fixture path (undefined rows) rather than
+     blanking the tab or throwing the page. */
+  let realTokenRows: ProfileHoldingRow[] | undefined;
+  let realNftRows: ProfileNftRow[] | undefined;
+  let realDiamondRows: ProfileDiamondRow[] | undefined;
+  /** The read failed, as distinct from the account holding nothing. Passed
+   *  through so the tab can say so instead of falling back to the sample list
+   *  (five invented positions on a stranger's profile) or asserting a zero. */
+  let holdingsReadFailed = false;
+  if (tab === "holdings") {
+    const book = await getMarketHoldings(user.username, { nftsFirst: false }).catch(
+      () => null
+    );
+    if (book) {
+      realTokenRows = tokenRowsFrom(book.tokens);
+      realNftRows = nftRowsFrom(book.nfts);
+      realDiamondRows = diamondRowsFrom(book.diamonds);
+    } else {
+      // Empty arrays rather than `undefined`: undefined is the component's
+      // fixture signal, and a DB/RPC failure must never surface sample data.
+      holdingsReadFailed = true;
+      realTokenRows = [];
+      realNftRows = [];
+      realDiamondRows = [];
+    }
+  }
+
+  // The header's portfolio box and its two trading figures. No wallet-read or
+  // trade-history layer exists yet, so both are null with the flag off and the
+  // header renders neither — never a $0.00 book or a "0 trades" account.
+  const portfolio = demoProfilePortfolio(user.username);
+  const trading = demoProfileTrading(user.username);
+  // The archive's closed half, and the launchpad rows this account created.
+  // Both are [] with the flag off: the Closed section then explains that no
+  // trade-history layer records a close yet (see `closedUnavailable`), and
+  // Launches reads its empty line.
+  const closedPositions = demoProfileClosedPositions(user.username);
+  const launches = demoProfileLaunches(user.username);
 
   // Posts / Replies / Media: authored BY this account so the cards read as
   // their own timeline, not a stranger's. Only when the real query came back
@@ -393,8 +468,7 @@ export default async function ProfilePage({
     canSeePosts &&
     posts.length === 0 &&
     !shapedPinned &&
-    tab !== "callouts" &&
-    tab !== "holdings"
+    tab === "posts"
       ? demoProfilePosts(
           {
             id: user.id,
@@ -403,7 +477,7 @@ export default async function ProfilePage({
             avatarUrl: user.avatarUrl,
             badges: ownerBadges,
           },
-          tab as "posts" | "replies" | "media"
+          "posts"
         )
       : [];
 
@@ -451,7 +525,6 @@ export default async function ProfilePage({
           streamCount: shownStreams,
           postCount: shownPostCount,
           subscriberCount: shownSubscribers,
-          heartsCount: shownHearts,
           badges: ownerBadges,
           followersCount: shownFollowers,
           followingCount: shownFollowing,
@@ -465,6 +538,8 @@ export default async function ProfilePage({
           communities: promotedCommunities,
           xHandle:
             user.xAccount && !user.xAccount.revokedAt ? user.xAccount.handle : null,
+          portfolio,
+          trading,
         }}
         isOwner={isOwner}
       />
@@ -511,11 +586,38 @@ export default async function ProfilePage({
             }
           />
         )}
+        {/* Positions — the live book, open rows only. Canonical tokens (the
+            same rows the cue cards price) under DEMO_MODE; `undefined` with
+            the flag off, which is ProfileHoldings' own default list. */}
+        {tab === "positions" && <ProfileHoldings rows={holdingRows} />}
+        {/* Holdings — THE PUBLIC HOLDINGS SURFACE. Real token, NFT and
+            diamond positions from getMarketHoldings, plus the trade archive
+            underneath. Passing `closedRows` at all is what puts the body in
+            archive mode, which is also what gates the NFT and diamond
+            sections to this tab and keeps Positions a pure trading view.
+            On this tab `realTokenRows` is ALWAYS an array — real rows, or []
+            with `readFailed` set — so the `?? holdingRows` fixture fallback
+            can never fire here and the "Demo data" chip stays off. The
+            fallback remains only because `tab` could change; Positions still
+            uses the fixture path deliberately. */}
         {tab === "holdings" && (
-          // Canonical tokens (the same rows the cue cards price) under
-          // DEMO_MODE; `undefined` with the flag off, which is ProfileHoldings'
-          // own default list — i.e. exactly what renders today.
-          <ProfileHoldings rows={holdingRows} />
+          <ProfileHoldings
+            rows={realTokenRows ?? holdingRows}
+            closedRows={closedPositions}
+            nfts={realNftRows}
+            diamonds={realDiamondRows}
+            /* The archive is empty because nothing RECORDS a closed position
+               yet, not because this account never closed one. Outside demo
+               mode there is no trade-history layer at all, so the empty state
+               says so instead of asserting a trading fact. */
+            closedUnavailable={!DEMO_MODE && closedPositions.length === 0}
+            readFailed={holdingsReadFailed}
+          />
+        )}
+        {/* Launches — attributed by creator, so most profiles show the
+            empty line rather than someone else's token. */}
+        {tab === "launches" && (
+          <ProfileLaunches rows={launches} username={user.username} />
         )}
         {/* Pinned post — only on the Posts tab, only when one exists. */}
         {tab === "posts" && shapedPinned && (
@@ -541,9 +643,9 @@ export default async function ProfilePage({
                   avatarUrl: user.avatarUrl,
                 })
               : [];
-          // Round 37: callouts/holdings render their own bodies above —
-          // the post list only serves the post-backed tabs.
-          if (tab === "callouts" || tab === "holdings") return null;
+          // Every other tab renders its own body above — the post list
+          // serves the Posts tab alone.
+          if (tab !== "posts") return null;
           // DEMO_MODE-ONLY: `demoPosts` is [] unless the real query for THIS
           // tab came back completely empty and the flag is on (see the
           // overlay block above), so a single real post suppresses all of
@@ -560,11 +662,7 @@ export default async function ProfilePage({
                 {!canSeePosts ? (
                   `This account is private. Only people already following @${user.username} can see their posts.`
                 ) : (
-                  <>
-                    {tab === "posts" && "No posts yet."}
-                    {tab === "replies" && "No replies yet."}
-                    {tab === "media" && "No photos or videos yet."}
-                  </>
+"No posts yet."
                 )}
               </div>
             );

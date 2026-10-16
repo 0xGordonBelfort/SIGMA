@@ -41,7 +41,7 @@ import {
   SELL_DIAMONDS_PER_USD,
 } from "@/lib/points";
 
-type Category = "Engagement" | "Streaming" | "Predictions" | "Creator Tokens";
+type Category = "Engagement" | "Streaming" | "Thesis Markets" | "Creator Tokens";
 
 interface PointAction {
   id: string;
@@ -140,9 +140,9 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
   // ── Predictions ────────────────────────────────────────────
   {
     id: "place_bet",
-    category: "Predictions",
+    category: "Thesis Markets",
     label: "Place a bet",
-    description: "Per $1 traded on a prediction market",
+    description: "Per $1 traded on a thesis market",
     defaultValue: 5,
     unit: "/$",
     icon: <Target size={13} />,
@@ -150,7 +150,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
   },
   {
     id: "win_prediction",
-    category: "Predictions",
+    category: "Thesis Markets",
     label: "Win a prediction",
     description: "Bet resolves in your favor",
     defaultValue: 100,
@@ -159,7 +159,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
   },
   {
     id: "create_market",
-    category: "Predictions",
+    category: "Thesis Markets",
     label: "Create a market",
     description: "Market successfully resolves",
     defaultValue: 200,
@@ -205,7 +205,7 @@ const DEFAULT_PLAYBOOK: PointAction[] = [
 const CATEGORY_ORDER: Category[] = [
   "Engagement",
   "Streaming",
-  "Predictions",
+  "Thesis Markets",
   "Creator Tokens",
 ];
 
@@ -339,7 +339,7 @@ function PlaybookRow({
   onChange: (raw: string) => void;
 }) {
   return (
-    <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-[12px] border border-ink-700/70 bg-ink-900/40 hover:border-ink-600/80 transition">
+    <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-[8px] border border-ink-700/70 bg-ink-900/40 hover:border-ink-600/80 transition">
       <span
         className="shrink-0 inline-flex items-center justify-center h-8 w-8 rounded-full bg-ink-800/70 border border-ink-700/70 text-ink-300"
         aria-hidden
@@ -377,7 +377,7 @@ function PlaybookRow({
           disabled={!action.wired}
           title={action.wired ? undefined : "Nothing reads this value yet."}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full h-9 rounded-[10px] bg-ink-950 border border-ink-700/80 px-3 pr-12 text-[13px] font-extrabold tabular-nums text-white text-right focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
+          className="w-full h-9 rounded-[7px] bg-ink-950 border border-ink-700/80 px-3 pr-12 text-[13px] font-extrabold tabular-nums text-white text-right focus:outline-none focus:border-green-400/70 focus:ring-2 focus:ring-green-400/15 transition"
         />
         <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-ink-400 uppercase tracking-wider pointer-events-none">
           pts{action.unit ?? ""}

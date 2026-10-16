@@ -121,6 +121,10 @@ function canonicalTokens(): TokenHoldingVM[] {
         costBasisUsd: p.costBasisUsd,
         pnlUsd,
         pnlPct: round2((pnlUsd / p.costBasisUsd) * 100),
+        // Derived HERE because `p.balance` is a number and `balanceLabel`
+        // above has already thrown that away. Guarded: a zero balance would
+        // divide to Infinity and render as a currency figure.
+        avgEntryUsd: p.balance > 0 ? p.costBasisUsd / p.balance : undefined,
       },
     ];
   });

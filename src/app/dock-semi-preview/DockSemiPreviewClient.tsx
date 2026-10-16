@@ -185,14 +185,14 @@ export function DockSemiPreviewClient() {
         {/* Verbatim dock-shell replica (AppShell dock column, override mode). */}
         <div
           data-testid="dock-shell"
-          className="h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm px-3 py-0 overflow-hidden"
+          className="h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[16px] border border-ink-700 bg-ink-900/80 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm px-3 py-0 overflow-hidden"
         >
           <div data-testid="dock-semi-view" className="h-full min-h-0">
             <DiamondRewardsProvider>
               {kind === "prediction" && market ? (
                 <DockTakeoverFrame
                   key={`market-${market.id}`}
-                  label="Prediction market"
+                  label="Thesis market"
                   bare
                   seamless
                   onClose={() => {}}

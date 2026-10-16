@@ -12,7 +12,7 @@ import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 export const dynamic = "force-dynamic";
 
 export const metadata = {
-  title: "Prediction Markets (real layout) — Preview",
+  title: "Thesis Markets (real layout) — Preview",
 };
 
 export default async function TerminalMarketsSmokePage() {

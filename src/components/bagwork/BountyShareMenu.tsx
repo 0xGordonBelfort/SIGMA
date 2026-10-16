@@ -23,8 +23,15 @@ import { makeReactionSource } from "@/lib/reaction-sources";
 const TRIGGER_CLASS =
   "shrink-0 h-7 w-7 inline-flex items-center justify-center rounded-full text-ink-400 transition hover:bg-white/5 hover:text-white";
 
+/* The board's public address, as it lands in feed posts, DMs and clipboards.
+   Retargeted to the marketplace tab when Bag Work stopped having its own page
+   (founder 2026-10-11). /bag-work still 307s here, so links already in the
+   wild keep working — but newly minted ones should name the real address. */
 function boardUrl() {
-  return typeof window !== "undefined" ? `${window.location.origin}/bag-work` : "/bag-work";
+  const path = "/diamonds?tab=bagwork";
+  return typeof window !== "undefined"
+    ? `${window.location.origin}${path}`
+    : path;
 }
 function shareLine(b: BountyVM) {
   return `💼 Bounty: ${b.title} — ${b.reward.compact} ${b.reward.symbol}`;

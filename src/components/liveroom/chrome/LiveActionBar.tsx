@@ -511,7 +511,7 @@ export function LiveActionBar({
         </span>
 
         {/* Decks — rightmost. The right-drawer command deck (compact DEX +
-            prediction markets) for hosts and audience alike. */}
+            thesis markets) for hosts and audience alike. */}
         <span
           className={cn(
             "transition-opacity duration-300",

@@ -130,7 +130,22 @@ function floorTo(n: number, dp: number): number {
   return Math.floor(n * f) / f;
 }
 
-export function WithdrawModal({ onClose }: { onClose: () => void }) {
+export function WithdrawModal({
+  onClose,
+  recipient: initialRecipient,
+  recipientLabel,
+}: {
+  onClose: () => void;
+  /** Pre-addressed send (the profile's Send button, founder 2026-10-06):
+   *  the recipient field starts filled with this wallet. Everything else is
+   *  unchanged — the address still runs through the same live validation, so
+   *  a bad one is refused here exactly as a pasted one would be, and the
+   *  user can still edit or clear it. */
+  recipient?: string | null;
+  /** Who that address belongs to, for the field's helper line ("@tobimakes").
+   *  Display only — the address is what moves the money. */
+  recipientLabel?: string | null;
+}) {
   const wallet = useSigmaWallet();
   // USD-first: SOL entry converts through the live oracle. USDC is a
   // ledger (dollar) balance and never touches this rate.
@@ -157,7 +172,7 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
   /** The asset genuinely differs per chain — USDG on Robinhood, Binance-Peg on
    *  BNB. Never hardcode "USDC" in the UI. */
   const assetSymbol = chainRow?.assetSymbol ?? "USDC";
-  const [recipient, setRecipient] = useState("");
+  const [recipient, setRecipient] = useState(initialRecipient?.trim() ?? "");
   const [amount, setAmount] = useState("");
   const [step, setStep] = useState<Step>("form");
   // Frozen at form→review: the USD figure shown AND the exact asset
@@ -967,8 +982,19 @@ export function WithdrawModal({ onClose }: { onClose: () => void }) {
 
               {/* Recipient */}
               <div>
-                <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400 mb-2">
-                  Recipient address
+                <div className="flex items-baseline justify-between gap-2 mb-2">
+                  <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400">
+                    Recipient address
+                  </div>
+                  {/* Whose address was pre-filled, while it is still that
+                      address. Display only, and it disappears the moment the
+                      field is edited — it must never label a different
+                      wallet than the one it was handed. */}
+                  {recipientLabel && recipient.trim() === (initialRecipient?.trim() ?? "") && (
+                    <span className="text-[11px] font-semibold text-green-400">
+                      @{recipientLabel}
+                    </span>
+                  )}
                 </div>
                 <input
                   type="text"

@@ -236,6 +236,19 @@ model User {
   // models for the full lifecycle (PENDING → LIVE → GRADUATED).
   launchesCreated     TokenLaunch[] @relation("LaunchesCreated")
   claimedGrindedMints GrindedMint[] @relation("ClaimedGrindedMints")
+  // X authorization binding — see X_AUTHORIZATION_SPEC.md §3.
+  // Optional 1:1: most users never link an X account.
+  // ⚠️ OPEN FOUNDER DECISION (merge of main into feat/marketing-allocation,
+  // 2026-10-16): this tree carries TWO X bindings — `xAccountLink` (main,
+  // X_AUTHORIZATION_SPEC §3, the grind leaderboard's attribution, no writer
+  // in src/ yet) and `xAccount` below (the marketing bolt-on's OAuth link,
+  // the only flow a user can run today). Each enforces its 1:1 only within
+  // its own table, so the spec's DB-enforced one-X-per-Sigma rule holds
+  // inside each and not across them, and a user who linked through
+  // /api/x/connect has no XAccountLink row for the grind scorer to read.
+  // Both tables are live in the database, so neither is dropped here; the
+  // founder picks the keeper and the loser leaves by hand-applied SQL.
+  xAccountLink        XAccountLink?
 
   // ── Tester programme back-relations ──
   testerWhitelistEntry TesterWhitelist[]      @relation("TesterWhitelistUser")
@@ -5162,8 +5175,16 @@ model XAccount {
   @@index([lastPolledAt])
 }
 
-// A ticker's campaign. `ticker` is THE key: registration at token creation is
-// what makes pre-launch posts count. The allocation itself is created by the
+// A ticker's campaign, keyed by `ticker`: registration at token creation (the
+// metadata route, from TokenLaunch.ticker) is what makes pre-launch posts
+// count; src/lib/marketing/poll.ts scores posts by whole-word ticker match and
+// the snapshot pays the on-chain allocation (fee-split pivot §6.2).
+// ⚠️ OPEN FOUNDER DECISION (merge of main, 2026-10-16): main's grind mechanic
+// (X_AUTHORIZATION_SPEC.md, founder 2026-10-13) keys the same marketing
+// allocation on a registered HASHTAG (GrindHashtag, kind MARKETING) and scores
+// through GrindScore. Two keys and two scoring pipelines for one allocation
+// coexist in this tree until the founder names the key; neither is wired to
+// the other here. The allocation itself is created by the
 // launchpad inside the launch transaction (spec §1), which no route observes,
 // so `onchainAddress` and the clocks are nullable until the poll's first read
 // fills them in; `mint` is nullable for a registration whose launch tx has
@@ -5296,4 +5317,146 @@ model MarketingSnapshotLeaf {
 
   @@unique([snapshotId, wallet])
   @@index([wallet])
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  GRIND — the X hashtag mechanic.  Spec: X_AUTHORIZATION_SPEC.md
+//
+//  ⚠️ UNRELATED TO `GrindedMint` ABOVE, which grinds Solana vanity keypairs
+//  ending in "sigma". Same word, different universe (spec §9.4).
+//
+//  ⚠️ NOT YET APPLIED TO ANY DATABASE. `prisma db push` is permanently
+//  retired on this project; these ship as hand-applied SQL —
+//  prisma/sql/2026-10-14-grind.sql. Until that runs, the pull cron probes
+//  with pgTableExistsStrict and answers NOT_MIGRATED.
+// ═══════════════════════════════════════════════════════════════════════
+
+enum GrindKind {
+  PRESALE
+  COLLECTION
+  MARKETING
+}
+
+/// The X account bound to a Sigma account. Spec §3.
+model XAccountLink {
+  id     String @id @default(cuid())
+  /// ONE X ACCOUNT PER SIGMA ACCOUNT — the founder's answer, stated direction.
+  userId String @unique
+
+  /// ONE SIGMA ACCOUNT PER X ACCOUNT — the ANTI-SYBIL direction, and the one
+  /// that actually matters: without it a single X account grinds for twenty
+  /// Sigma accounts and every leaderboard is farmable by one person.
+  ///
+  /// ⚠️ THIS IS X'S NUMERIC id, NEVER THE HANDLE. X handles are mutable and
+  /// recyclable — a user renames and someone else can claim the old handle.
+  /// Keying on the handle means a renamed grinder silently loses their
+  /// history and a squatter inherits it.
+  ///
+  /// ⚠️ UNIQUE ACROSS LIVE *AND* UNLINKED ROWS. That is what closes the
+  /// laundering vector in §3.5: grind with account A, bank the score, unlink,
+  /// rebind A to a second Sigma account, grind again.
+  xUserId String @unique
+
+  /// Display only. Refreshed on each pull; never an identity key.
+  handle     String
+  linkedAt   DateTime  @default(now())
+  /// Soft release (§3.5). The row survives so xUserId stays claimed.
+  unlinkedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([xUserId, unlinkedAt])
+}
+
+/// One registered hashtag. The pull iterates THIS table, not the user table —
+/// see §5.1, which is the whole reason retroactive backfill works.
+model GrindHashtag {
+  id String @id @default(cuid())
+
+  /// Normalized: lowercase, no leading '#'.
+  ///
+  /// ⚠️ UNIQUE IS LOAD-BEARING. Two launches sharing a hashtag makes the
+  /// even-split rule in §6.3 incoherent — a post would owe points to two
+  /// projects through one tag with no way to divide them.
+  tag String @unique
+
+  mint         String?
+  collectionId String?
+  kind         GrindKind
+
+  /// The hashtag's first observed appearance — the anchor answer 4's
+  /// retroactive backfill reaches back to. Bounded by registration, NOT by
+  /// X's 7-day lookback, because §5.1 archives locally from day one.
+  firstSeenAt  DateTime?
+  registeredAt DateTime  @default(now())
+  activeFrom   DateTime
+  /// Marketing window close or presale end.
+  activeUntil  DateTime
+
+  lastPulledAt DateTime?
+  /// next_token, persisted so a timeout mid-hashtag resumes instead of
+  /// restarting and re-spending reads.
+  lastCursor   String?
+
+  @@index([activeUntil, lastPulledAt])
+}
+
+/// Every post matching a registered hashtag — WRITTEN WHETHER OR NOT ITS
+/// AUTHOR HAS A SIGMA ACCOUNT. That is the mechanism behind answer 4: the
+/// history is already here when someone authorizes late, so backfill is a
+/// local join and never an X archive call (§5.1, §6.6).
+model XPostObservation {
+  id      String @id @default(cuid())
+  /// Dedupes the deliberate 1h window overlap between pulls.
+  xPostId String @unique
+
+  /// Attribution key. Numeric id, never the handle — see XAccountLink.xUserId.
+  xAuthorId String
+  postedAt  DateTime
+
+  /// Sigma-REGISTERED tags on this post. Generic hashtags are excluded, so
+  /// `#MYCOIN #crypto` has a divisor of 1 and takes no penalty (§6.3).
+  tags          String[]
+  /// = tags.length, denormalized so scoring never re-derives it per row.
+  sigmaTagCount Int
+
+  replyCount      Int
+  impressionCount Int
+  likeCount       Int
+  /// When these numbers were read. Engagement is mutable; this is what makes
+  /// the freeze horizon decidable.
+  metricsAt       DateTime
+  /// Past the freeze horizon (§6.4) the row stops being re-read. Without it a
+  /// 21-day window re-reads its whole history every day — the dominant cost
+  /// driver in §8.
+  frozenAt        DateTime?
+
+  /// ⚠️ METRICS ONLY, NEVER POST CONTENT. These rows cover people who never
+  /// consented to anything; storing the body multiplies our obligations under
+  /// X's developer policy for zero benefit to the mechanic (§9.5).
+
+  @@index([xAuthorId, postedAt])
+  @@index([postedAt, frozenAt])
+}
+
+/// The materialized leaderboard. RECOMPUTED each pull, never incremented —
+/// see §6.5: a deleted post must stop scoring, and tuning the weights must
+/// re-price history.
+model GrindScore {
+  id        String @id @default(cuid())
+  tag       String
+  xAuthorId String
+
+  /// NULL until the author links an X account. This nullable column IS the
+  /// retroactive mechanism: scores accrue against the X id and acquire a
+  /// Sigma identity whenever the binding lands (§6.6).
+  userId String?
+
+  score      Decimal
+  postCount  Int
+  computedAt DateTime
+
+  @@unique([tag, xAuthorId])
+  @@index([tag, score(sort: Desc)])
+  @@index([userId])
 }

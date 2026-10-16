@@ -41,6 +41,7 @@ const ACTIONS: {
 export function MarketplaceCreateMenu({
   onAction,
   canCreateAuction = true,
+  iconOnly = false,
   className,
 }: {
   onAction: (action: MarketplaceCreateAction) => void;
@@ -49,6 +50,12 @@ export function MarketplaceCreateMenu({
    *  now checks the same entitlement before opening, so an ungated item would
    *  simply do nothing when clicked. */
   canCreateAuction?: boolean;
+  /** Trigger is the PLUS ALONE — no "Create" label — in a square the same
+   *  height as the rest of the bar (founder 2026-10-08, marketplace nav).
+   *  Defaults false, so /diamonds' toolbar button is byte-identical to what
+   *  it has always been; only a caller that asks for it loses the word. The
+   *  title/aria-label carries the meaning either way. */
+  iconOnly?: boolean;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -78,10 +85,14 @@ export function MarketplaceCreateMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         title="Create a listing, auction, or collection"
-        className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-ink-800 px-4 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        aria-label="Create a listing, auction, or collection"
+        className={cn(
+          "inline-flex h-11 shrink-0 items-center justify-center rounded-xl bg-ink-800 text-sm font-bold text-white ring-1 ring-inset ring-white/5 transition-all duration-150 ease-out will-change-transform hover:-translate-y-px hover:bg-ink-700 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+          iconOnly ? "w-11" : "gap-1.5 px-4"
+        )}
       >
-        <Plus size={16} />
-        Create
+        <Plus size={iconOnly ? 18 : 16} />
+        {!iconOnly && "Create"}
       </button>
 
       {open && (

@@ -1,7 +1,18 @@
 "use client";
 
 // LeaderboardPanel — the same REAL board, ranked, over the SAME shared
-// snapshot the Tokens panel reads (one fetch for the whole workspace).
+// snapshot the Memes panel reads (one fetch for the whole workspace).
+//
+// ⚠️ NOT MOUNTED ANY MORE (2026-10-09). Founder: leaderboards MOVE to the
+// right-hand Docking Station, which gains its own Leaderboards entry with a
+// top-right selector. The centre column's top-level choices are Memes /
+// Stocks / NFTs, so this panel has no tab to live under.
+//
+// Left on disk rather than deleted: the dock's entry is being built as a dock
+// module (dock shell, dock grammar, its own selector), so it is not a drop-in
+// for this file — but the METRICS decision below is the part worth keeping,
+// and it is the part a fresh implementation is most likely to get wrong.
+// Delete this file once that module has shipped and nobody wants the panel.
 //
 // The rail selects a METRIC rather than a time range: DexScreener gives us
 // a 24h window and nothing longer, so 7D/30D chips would be dead controls

@@ -25,9 +25,8 @@ import { cn } from "@/lib/utils";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { CommunitiesView } from "@/components/communities/CommunitiesView";
 import { PREVIEW_SYNDICATES } from "@/lib/syndicates/demo";
-import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
-import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
-import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
+import { AppShell } from "@/components/nav/AppShell";
+import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import {
   LiveSpacesDrawer,
   type LiveSpaceBubbleData,
@@ -38,12 +37,34 @@ import type { UserBadge } from "@/components/org/BadgeIcon";
 import { getMockTerminalColumns } from "@/lib/terminal/source";
 import { ProfilePreviewClient } from "./ProfilePreviewClient";
 import { ForYouPreviewClient } from "./ForYouPreviewClient";
+import { MarketplacePreviewClient } from "./MarketplacePreviewClient";
+import { CollectionPreviewClient } from "./CollectionPreviewClient";
+import { NftDetailPreviewClient } from "./NftDetailPreviewClient";
+import { CreateConsole } from "@/components/create/CreateConsole";
+import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
+// PREVIEW-ONLY demo data. Never import this from a real page — the real
+// leaderboard stays empty until credits are purchased (spec §1.0a).
+import {
+  PREVIEW_GRIND_BOARD,
+  PREVIEW_GRIND_PROJECTS,
+  PREVIEW_GRIND_TAG,
+} from "@/lib/grind/demo";
 
 const VIEWS = [
   { key: "communities", label: "Communities" },
   { key: "profile", label: "Profile" },
   { key: "foryou", label: "For You" },
   { key: "spaces", label: "Spaces" },
+  { key: "marketplace", label: "Marketplace" },
+  { key: "collection", label: "Collection" },
+  { key: "nft", label: "NFT" },
+  // The merged creation console — Coins / Pre-sale / NFTs / Hybrid "404".
+  // It also stands alone at /create-console-preview; this entry is so it is
+  // reachable from the one switcher rather than only by typing the URL.
+  { key: "create", label: "Create" },
+  // The grind leaderboard, on sample data. The real surface renders whatever
+  // GrindScore holds, which is nothing until credits land.
+  { key: "grind", label: "Grind" },
 ] as const;
 
 export type PreviewView = (typeof VIEWS)[number]["key"];
@@ -65,9 +86,17 @@ function parseView(raw: string | null): PreviewView {
  * `?goLive=dock` / `?goLive=modal` forces the branch at any width. The reader
  * lives in TopBarContext (readForcedGoLiveSurface) behind a
  * `NODE_ENV !== "development"` guard that folds to `return null` in a
- * production build; these buttons only write the query string, and the route
- * that hosts them 404s outside `next dev` anyway. Production behaviour stays
- * exactly "dock if available, else modal".
+ * production build; these buttons only write the query string. Production
+ * behaviour stays exactly "dock if available, else modal".
+ *
+ * ⚠️ SO THESE THREE BUTTONS ARE INERT ON BETA, and the second half of this
+ * note used to explain that away with "the route that hosts them 404s outside
+ * `next dev` anyway". IT NO LONGER DOES — the founder removed /preview's
+ * production gate on 2026-10-09 so the marketplace is reachable for testers.
+ * The TopBarContext guard was left in place on purpose (it is app-wide, and
+ * stops any query string from changing the shipped dock-vs-modal rule), which
+ * means this is a known dead control in production rather than a hidden one.
+ * Ungating it would have to be scoped to this route, not done in that reader.
  */
 const GO_LIVE_FORCES = [
   { key: "", label: "Auto" },
@@ -186,27 +215,52 @@ function PreviewSwitcher({
   );
 }
 
-/** Communities view — the REAL CommunitiesView under the same provider stack
- *  AppShell gives it (rewards bus, platform top bar, two-tone palette). */
+/** Communities view — the REAL CommunitiesView inside the REAL AppShell.
+ *
+ *  ⚠️ IT USED TO HAND-ROLL THE CHROME, AND THAT IS WHY THE LEFT NAV WAS
+ *  MISSING (founder 2026-10-16). This mounted DiamondRewardsProvider +
+ *  TopBarProvider + TwoToneTheme + ShellTopBar directly — a partial copy of
+ *  what AppShell provides, assembled back when this lived at its own
+ *  /communities-preview route. The copy reproduced the rewards bus, the top
+ *  bar and the palette, but not LeftSidebar, so the page was reviewed
+ *  without the one piece of chrome every real (app) route carries, and the
+ *  grid was judged at a width it never actually gets.
+ *
+ *  Mounting the shell also hands CommunitiesView a REAL Docking Station
+ *  instead of its no-provider fallback (`providerPresent`), which is what
+ *  the dock-open branch of its grid is written against.
+ *
+ *  Safe despite rule 1 at the top of this file: EXACTLY ONE view mounts at a
+ *  time, so this shell never coexists with Profile's or For You's. Same
+ *  pattern as ForYouPreviewClient, fixture viewer props included. */
 function CommunitiesPreview({
   communities,
 }: {
   communities: CommunityCardVM[];
 }) {
   return (
-    <DiamondRewardsProvider>
-      <TopBarProvider>
-        <div className="min-h-screen bg-ink-900 px-4 pt-14 pb-6 sm:px-7">
-          <TwoToneTheme />
-          <ShellTopBar />
-          <CommunitiesView
-            communities={communities}
-            railColumns={PREVIEW_COLUMNS}
-            syndicates={PREVIEW_SYNDICATES}
-          />
-        </div>
-      </TopBarProvider>
-    </DiamondRewardsProvider>
+    <TerminalModeProvider>
+      <AppShell
+        username="degen"
+        userId="preview-user"
+        displayName="Degen"
+        avatarUrl={null}
+        points={12480}
+        viewerBadges={[]}
+        linkedAccounts={[]}
+        /* Stand in for the REAL route: /communities is in the full-width
+           dock set, /preview is not, and without this the hub renders inside
+           the 680px feed column at ~50px a card. */
+        pathnameOverride="/communities"
+      >
+        <CommunitiesView
+          communities={communities}
+          grindProjects={PREVIEW_GRIND_PROJECTS}
+          railColumns={PREVIEW_COLUMNS}
+          syndicates={PREVIEW_SYNDICATES}
+        />
+      </AppShell>
+    </TerminalModeProvider>
   );
 }
 
@@ -661,7 +715,18 @@ export function PreviewShell({
   const goLiveForce = parseGoLiveForce(params.get("goLive"));
 
   /** One place that builds the route, so switching views can never drop the
-   *  Go Live override (and vice versa). */
+   *  Go Live override (and vice versa).
+   *
+   *  ⚠️ IT MUST ALSO NEVER DROP `collection`. That param is the SEAM the
+   *  marketplace wiring agreed on: the dock's Collections list links to
+   *  /preview?view=collection&collection=<slug>, and CollectionPreviewClient
+   *  reads the param itself rather than taking a prop (so the shell stays out
+   *  of the collection page's data path). This function is additive — it
+   *  copies the live query string and sets only the two keys it owns — so
+   *  `collection`, and anything a view mirrors into the URL, survive a switch
+   *  for free. Anything that REPLACES the query string here, rather than
+   *  editing it, breaks that seam silently: the page would quietly fall back
+   *  to its default collection and look like a loader bug. */
   const go = useCallback(
     (nextView: PreviewView, nextForce: GoLiveForce) => {
       // Start from the live URL, not the useSearchParams snapshot — views
@@ -713,6 +778,71 @@ export function PreviewShell({
         <ForYouPreviewClient key="foryou" />
       ) : view === "spaces" ? (
         <SpacesPreview key="spaces" />
+      ) : view === "marketplace" ? (
+        <MarketplacePreviewClient key="marketplace" />
+      ) : view === "collection" ? (
+        // NO PROPS, DELIBERATELY. The collection page resolves its own
+        // identity from the `collection` search param (id or slug — the
+        // loader's resolveCollectionKey accepts either) and falls back to the
+        // first collection in the catalog when the param is absent. Passing it
+        // down from here would give one subject two sources of truth, which is
+        // the mistake that gave the NFT chat room two keys.
+        <CollectionPreviewClient key="collection" />
+      ) : view === "nft" ? (
+        <NftDetailPreviewClient key="nft" />
+      ) : view === "create" ? (
+        /* NO SHELL AROUND IT. Every other view here mounts AppShell because
+           it is reviewing a page inside the app chrome; the console is a
+           middle-column surface and brings its own column, so wrapping it
+           would nest two. `embedded` suppresses only its page ground — the
+           switcher paints this one. */
+        <div key="create" className="min-h-dvh bg-[#0e100e] px-4 py-6">
+          <CreateConsole embedded />
+        </div>) : view === "grind" ? (
+        /* SAMPLE DATA, AND SAID SO ON THE CARD. Every score here is computed
+           by the real scorer in lib/grind/scoring — aggregate() ranks it and
+           breakdown() drives the distribution bar — so what this shows is
+           what the pipeline would produce, not a mockup of it. That is what
+           makes it usable for judging whether 50/30/5/1 distributes the way
+           spec §2 argues it does. */
+        /* pt-24 clears BOTH fixed overlays, not just the switcher: the view
+           switcher sits at top-2 and the dock-mode toggle at top-[52px], so
+           the first ~88px of the viewport is spoken for. py-6 put the card
+           header underneath them.
+
+           A PLAIN BLOCK COMMENT, not {/* … *​/}: a ternary branch takes ONE
+           expression, and a JSX comment container next to the element makes
+           two siblings — which is a parse error, not a lint warning. */
+        <div key="grind" className="min-h-dvh bg-[#0e100e] px-4 pt-24 pb-6">
+          <div className="mx-auto w-full max-w-[560px]">
+            <GrindLeaderboard
+              tag={PREVIEW_GRIND_TAG}
+              rows={PREVIEW_GRIND_BOARD}
+              preview
+            />
+            <div className="mt-3 rounded-2xl border border-[#232723] bg-[#151815] p-4">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+                What each row is probing
+              </div>
+              <ul className="mt-2 grid gap-1.5">
+                {PREVIEW_GRIND_BOARD.map((r) => (
+                  <li key={r.handle} className="text-[11.5px] leading-snug text-[#6f776f]">
+                    <span className="font-bold text-[#c7cec7]">@{r.handle}</span>{" "}
+                    — {r.note}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="mt-3 rounded-2xl border border-[#232723] bg-[#151815] p-4">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+                The empty state the real page shows today
+              </div>
+              <div className="mt-2">
+                <GrindLeaderboard tag="yourticker" rows={[]} />
+              </div>
+            </div>
+          </div>
+        </div>
       ) : (
         <CommunitiesPreview key="communities" communities={communities} />
       )}

@@ -1,44 +1,61 @@
 "use client";
 
-// Tabs above the feed: For You / Following / Creators.
+// Tabs above the feed: Trenches / Thesis Markets.
 //
 // Tab semantics:
-//   • For You — the ranked feed. The server (/api/posts) serves a
-//     typed `items` union: organic posts (with optional "X reposted"
-//     attribution), plus discovery cards injected every few items
-//     rotating token Q-card → prediction-market card → live-space
-//     card. Page-index pagination over the ranked window (the
-//     trending-route precedent). All items render in the standard
-//     X-style PostCard column; discovery cards reuse the exact card
-//     branches PostCard already renders for Q-cards.
-//   • Following — chronological posts + reposts from followed
-//     accounts via /api/posts/following (cursor pagination). Same
-//     PostCard column; repost entries carry the attribution line.
-//   • Creators — the newest-first creator-token conveyor
-//     (CreatorTokenTimelineList → /api/launchpad/newest). It owns its
-//     OWN fetch, poll, empty state, error+Retry and footer, so this
-//     file wires no cursor/sentinel for it. Replaced the old Clips
-//     grid (/api/posts?type=clips + ClipViewerModal) — that surface
-//     still lives at /clips and in the Clips dock module.
-//     ClipThumbCard below is KEPT because /cue-card-review imports it.
+//   • Trenches — the CENTRE DOCKING STATION (CreatorsWorkspace). Its own
+//     top-level choices are Memes / Stocks / NFTs, each with its own
+//     sub-filter rail; it owns its fetch, poll, empty states and retry, so
+//     this file wires no cursor or sentinel for it. FIRST and the default:
+//     the tokens are what the page is for.
+//   • Thesis Markets — the open prediction markets, in the feed column.
 //
-// (Trending tab removed — its route still serves the Docking Station
+// ─────────────────────────────────────────────────────────────────────────────
+// ⚠️ THE SOCIAL FEED TAB IS GONE (2026-10-09), AND SO IS ITS MACHINERY
+// ─────────────────────────────────────────────────────────────────────────────
+// This page used to carry a third tile — "Feed", one tab with two modes
+// (Global ⇄ Following) behind a small arrow — and roughly five hundred lines
+// serving it: the /api/posts page-index pagination, the /api/posts/following
+// cursor walk, the IntersectionObserver sentinel, the "you're caught up"
+// footer, the two load-failure strips, and the whole DEMO_MODE seed that
+// composed PHASE2_DEMO_QCARDS + the mock timeline + an interleaved discovery
+// deck. The founder's 2026-10-09 pass takes the Feed tab off this page, so
+// ALL of that went with it rather than staying behind an unreachable tab —
+// code no control can reach is worse than no code, because it reads as live.
+//
+// FOUR THINGS SURVIVED, and each has a reason:
+//   FeedItem      the server's /api/posts union mirror. /preview and
+//                 /cue-card-review both type against it.
+//   DiscoveryCard the token / market / space injection bubble. /cue-card-review
+//                 mounts the REAL component (never a re-implementation), and
+//                 the ranked feed still builds these items server-side.
+//   ClipThumbCard the clip poster tile, kept for the same catalog.
+//   FullMainBleed the measured full-bleed wrapper, used by the profile page,
+//                 DemoPersonaProfile and two /preview clients.
+// THE PROPS SURVIVED TOO — `initialForYou` / `initialForYouCursor` are still
+// accepted and are deliberately NOT destructured below, so /feed/page.tsx and
+// the preview clients keep compiling untouched while nothing here pretends to
+// read them. Removing them from the type is a separate, server-side change.
+//
+// (Trending tab removed earlier — its route still serves the Docking Station
 // trending module. The Live grid lives on /streams + the dock.)
 //
-// Keyboard- and swipe-friendly across all three tabs.
+// Keyboard- and swipe-friendly across both tabs.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
+  Check,
+  ChevronDown,
   Coins,
   Compass,
+  Globe,
   Loader2,
   Play,
   RotateCw,
-  Sparkles,
   UserCheck,
 } from "lucide-react";
-import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { PostCard, type PostCardData } from "@/components/post/PostCard";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
@@ -54,6 +71,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useNavDrawer } from "@/components/nav/NavDrawerContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
+import { ThesisMarketsPanel } from "@/components/feed/ThesisMarketsPanel";
+import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
 import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
 // Round 32 (item 7): the r30 slot registration (trending dropdown + gold Σ)
 // moved to the SHELL as defaults — no per-page top-bar wiring here anymore.
@@ -97,6 +116,7 @@ const ExpandedMarketModal = dynamic(
     ),
   { ssr: false }
 );
+// FAKE_SIGMA_LAUNCHES, demoPredictionMarkets, the five mock-content exports,
 import {
   FAKE_SIGMA_LAUNCHES,
   type FakeSigmaLaunch,
@@ -109,49 +129,46 @@ import {
   MOCK_TRENDING_POSTS,
   getPersonaByHandle,
 } from "@/lib/mock-content";
-// TEMPORARY (Phase 2 rendering demo) — remove with the file once the
-// DB-backed token/market repost path lands.
 import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { cn } from "@/lib/utils";
 
+/** The TWO SURFACES this page switches between (founder 2026-10-09, which
+ *  removed the third):
+ *
+ *    Trenches        — "creators", the centre docking station. FIRST, and
+ *                      the default: the tokens are what the page is for.
+ *    Thesis Markets  — the open markets, in the feed column.
+ *
+ *  `creators` is the OLD member name on purpose: it is the stored default,
+ *  the swipe-order entry and the branch key, and renaming it would have
+ *  touched lines that have nothing to do with the relabel. The tile has read
+ *  "Trenches" since 2026-10-06.
+ *
+ *  The `foryou` and `following` members went with the Feed tab. Three grid
+ *  columns went down to two with them — the two `grid-cols-3`/`grid-cols-2`
+ *  counts below are HARDCODED and do not read this union, so a tab added or
+ *  removed here must be counted there by hand or the strip renders a phantom
+ *  third column. */
+// ⚠️ "foryou" AND "following" ARE ONE TAB, TWO MODES — not two tabs. The
+// Feed tile lights for either (see FEED_TABS below), and the arrow on it
+// switches between them. Restored 2026-10-11: the design pass removed the
+// Feed tile and ~850 lines of machinery with it, and the founder wants it
+// back with its Global/Following dropdown.
+type Tab = "creators" | "foryou" | "following" | "thesis";
+
+/** The two modes the single Feed tile covers. `FEED_TABS.includes(tab)` is
+ *  how one tile stays lit across both. */
+const FEED_TABS: Tab[] = ["foryou", "following"];
+
+/** The Feed tab's own menu vocabulary. NOT interchangeable with `Tab`:
+ *  "global" maps to the tab member "foryou". */
+type FeedMode = "global" | "following";
+
+/** Page size for both feed fetchers. ⚠️ MUST MATCH /feed/page.tsx's own
+ *  PAGE_SIZE — the server SSRs page 0 at that size and the client asks for
+ *  page 1 next; a mismatch overlaps or skips rows. */
 const PAGE_SIZE = 20;
-type Tab = "foryou" | "following" | "creators";
-
-/** Client mirror of the server's ForYouFeedItem union
- *  (src/lib/feed/scoring.ts) — `post` is widened to PostCardData so
- *  the DEMO_MODE mock seeds (plain PostCardData fixtures) can share
- *  the same list. */
-export type FeedItem =
-  | { kind: "post"; post: PostCardData }
-  | { kind: "token"; id: string; launch: FakeSigmaLaunch }
-  | { kind: "market"; id: string; market: LivePredictionCardData }
-  | { kind: "space"; id: string; space: LiveSpaceCardData };
-
-/* ═══════════════════════════════════════════════════════════════════════
- * DEMO_MODE FEED SEED
- *
- * WHY IT EXISTS. This environment has zero Post rows, so the client seed IS
- * the whole feed. Measured before this block:
- *   • For You ran out after 8 fixture posts ("You're caught up." two scroll
- *     flicks in),
- *   • FOLLOWING WAS COMPLETELY EMPTY — /api/posts/following honestly returns
- *     `[]`, so the tab one click from the opening screen said "Your Following
- *     feed is empty.",
- *   • and NO discovery cue card ever rendered: the server injects one after
- *     every DISCOVERY_EVERY-th ORGANIC item and there are no organic items.
- *
- * GATING. Every constant below is `DEMO_MODE ? … : []` and every consumer
- * reads those constants, so with the flag OFF the two tabs compose exactly
- * what they always did — For You = `initialForYou` untouched, Following =
- * whatever the API returns, honest empty states included. No invented handle,
- * price or count survives the flag.
- *
- * ONE CAST. Every row is an EXISTING fixture: mock-content's PERSONAS /
- * MOCK_FOR_YOU_POSTS / MOCK_TRENDING_POSTS / MOCK_CLIPS / MOCK_LIVE_SPACES,
- * fakeLaunches' FAKE_SIGMA_LAUNCHES, the already-gated demoPredictionMarkets()
- * board and PHASE2_DEMO_QCARDS. Nothing here introduces a second cast.
- * ══════════════════════════════════════════════════════════════════════ */
 
 /** One discovery cue card after every Nth organic post in the SEEDED feed.
  *  The server uses 7 (DISCOVERY_EVERY, src/lib/feed/scoring.ts) against an
@@ -162,7 +179,14 @@ const DEMO_DISCOVERY_EVERY = 3;
 /** Module-scope clock — read ONCE per module load, exactly like
  *  mock-content's own `isoMinutesAgo`, so a relative timestamp can't drift
  *  between two renders of the same page. */
-const DEMO_CLOCK = Date.now();
+// ⚠️ A STATIC BASE, NOT Date.now() — audit findings.ts:733 files the old
+// module-scope `Date.now()` as a hydration-divergence hazard: the module
+// evaluates once during SSR and again on the client at a different wall-clock
+// moment, so a render straddling a unit boundary (59m -> 1h) emits mismatched
+// timestamp text. The sibling fixture module avoids it the same way
+// (phase2DemoQCards.ts:38-45, static ISO literals). Restored 2026-10-11 with
+// the fix, so bringing the seed back does not bring the bug back.
+const DEMO_CLOCK = Date.parse("2026-05-21T12:00:00.000Z");
 
 /** MockClip.postedRel ("2h" / "12h" / "3d") → ISO createdAt. */
 function relToIso(rel: string): string {
@@ -347,15 +371,90 @@ function seedDemoForYou(initial: FeedItem[]): FeedItem[] {
   return out;
 }
 
+/** Same contract as dedupeFeedItems, for the flat PostCardData list the
+ *  Following tab renders: by id, FIRST OCCURRENCE WINS. Used both to compose
+/** Drop any FeedItem whose post id already appeared: by id, FIRST
+ *  OCCURRENCE WINS. Used to compose the demo seed and to merge a real API
+ *  page on top of it without ever emitting two PostCards with the same
+ *  React key. Non-post items (discovery cards) carry no post id and always
+ *  pass through. */
+function dedupeFeedItems(items: FeedItem[]): FeedItem[] {
+  const seen = new Set<string>();
+  const out: FeedItem[] = [];
+  for (const item of items) {
+    const id = item.kind === "post" ? item.post?.id : undefined;
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/** Same contract as dedupeFeedItems, for the flat PostCardData list the
+ *  Following tab renders. */
+function dedupePosts(posts: PostCardData[]): PostCardData[] {
+  const seen = new Set<string>();
+  const out: PostCardData[] = [];
+  for (const p of posts) {
+    if (!p?.id || seen.has(p.id)) continue;
+    seen.add(p.id);
+    out.push(p);
+  }
+  return out;
+}
+
+/** Client mirror of the server's ForYouFeedItem union
+ *  (src/lib/feed/scoring.ts) — `post` is widened to PostCardData, which is
+ *  what /preview and /cue-card-review hand in. */
+export type FeedItem =
+  | { kind: "post"; post: PostCardData }
+  | { kind: "token"; id: string; launch: FakeSigmaLaunch }
+  | { kind: "market"; id: string; market: LivePredictionCardData }
+  | { kind: "space"; id: string; space: LiveSpaceCardData };
+
+/* ═══════════════════════════════════════════════════════════════════════
+ * THE DEMO_MODE FEED SEED LIVED HERE, AND LEFT WITH THE FEED TAB (2026-10-09)
+ *
+ * It was ~220 lines: DEMO_CLIP_POSTS (the nine MOCK_CLIPS reshaped as video
+ * posts), DEMO_TIMELINE_TAIL, DEMO_FOLLOWED_HANDLES, DEMO_FOLLOWING_POSTS,
+ * buildDemoDiscoveryDeck() and seedDemoForYou(), plus the two dedupers that
+ * kept them from emitting the same React key twice.
+ *
+ * WHY IT IS GONE RATHER THAN PARKED. Every line of it existed to populate
+ * two tabs this page no longer has. Beta runs with NEXT_PUBLIC_DEMO_MODE=1,
+ * so the seed was not dormant code — it was what the public demo actually
+ * rendered, and leaving it behind an absent tab would have left a live-looking
+ * fixture with no surface, which is the exact confusion the DEMO_MODE gating
+ * was written to prevent.
+ *
+ * ⚠️ IF THE FEED TAB COMES BACK, IT NEEDS THIS AGAIN. The reasons it existed
+ * have not changed: this database has zero Post rows, so /api/posts returns a
+ * near-empty page and /api/posts/following honestly returns `[]`. A restored
+ * Feed tab with no seed shows "Quiet on Sigma" and an empty Following tab on
+ * beta. Recover it from git rather than rewriting it — the cadence, the
+ * four-of-eight followed-handle subset and the dedupe were all measured
+ * decisions, and the comments explaining them went with the code.
+ * ══════════════════════════════════════════════════════════════════════ */
+
 export function FeedTabs({
-  initialForYou,
+  initialForYou = [],
   initialForYouCursor = null,
   viewerUserId,
   railColumns,
 }: {
-  initialForYou: FeedItem[];
+  /** The server's first ranked page. READ AGAIN as of 2026-10-11 — these
+   *  were accepted-and-ignored while the Feed tab was gone, so /feed has
+   *  been SSR-ing a ranked window on every request and throwing it away.
+   *  The Feed tab consumes it as page 0 and pages from there. */
+  initialForYou?: FeedItem[];
   /** Page-index cursor for the next For You page; null = exhausted. */
   initialForYouCursor?: number | null;
+  /** Was threaded to PostCard (whose delete affordance needs to know who is
+   *  reading) and to the centre workspace's old Feed panel. Neither renders
+   *  here any more, so it is accepted and unread for the same reason as the
+   *  two above. */
   viewerUserId?: string | null;
   /** Optional host-supplied board columns for the trending carousel. When
    *  ABSENT (every production call site) PageRailAlternator resolves its own
@@ -364,95 +463,67 @@ export function FeedTabs({
   railColumns?: TerminalColumns;
 }) {
   const drawer = useNavDrawer();
-  const [tab, setTab] = useState<Tab>("foryou");
+  // Trenches opens the page (founder 2026-10-06).
+  const [tab, setTab] = useState<Tab>("creators");
+  const swipeRef = useRef<HTMLDivElement>(null);
 
-  // Round 32 (item 7): the r30 per-page slot registration is GONE — the
-  // trending dropdown + gold Σ boost are SHELL DEFAULTS now (TopBarContext
-  // renders both whenever a page registers nothing). The default dropdown
-  // writes the app-wide trending-category store, which the carousel below
-  // reads directly, so the For You wiring this page used to thread by hand
-  // now happens through the standard header for free.
+  /* ── FEED TAB STATE (restored 2026-10-11) ──────────────────────────
+     ⚠️ NO DEMO_MODE SEED. The deleted version composed PHASE2_DEMO_QCARDS,
+     a mock timeline and an interleaved discovery deck into both tabs when
+     the flag was on — roughly three hundred lines of fixture. It is NOT
+     restored: beta runs with NEXT_PUBLIC_DEMO_MODE=1, so bringing it back
+     would publish invented posts to the live feed, and the founder asked
+     for the tab and its dropdown, not the fixtures. An empty feed renders
+     its honest empty state. */
 
-  // Demo-mode seed: pad the initial For You feed with the mock
-  // fixtures. Real DB items (when present) appear FIRST so the user
-  // sees their own content first; mocks fill in below to make the
-  // page feel populated. PHASE2_DEMO_QCARDS are pinned to the VERY
-  // TOP so the token / prediction-market Q-card rendering is the
-  // first thing visible on the For You tab, and discovery cue cards
-  // are interleaved below that block on the DEMO_DISCOVERY_EVERY
-  // cadence (the server's injector needs organic items and there are
-  // none). Outside demo mode the feed is real items only — see the
-  // gating note on the seed block above.
-  //
-  // LAZY initializer, not a plain const: the composition only ever feeds
-  // useState's FIRST render, and seedDemoForYou now walks 26 posts and builds
-  // the whole demo prediction board to pick its discovery cards. Computing
-  // that on every re-render (tab switch, page load, delete) would be pure
-  // waste.
-  //
-  // For You state — page-index cursor; mock seeds never participate
-  // in pagination math (the server's nextCursor drives it).
+  // For You — page-index cursor; the server's nextCursor drives it.
+  // ⚠️ SEEDED UNDER DEMO_MODE BY INSTRUCTION (founder 2026-10-11: "mock data
+  // in the feed is acceptable for beta"). seedDemoForYou is the identity
+  // function with the flag OFF, so the real path is `initialForYou` unchanged.
   const [forYouItems, setForYouItems] = useState<FeedItem[]>(() =>
     DEMO_MODE ? seedDemoForYou(initialForYou) : initialForYou
   );
-  const [forYouCursor, setForYouCursor] = useState<number | null>(
-    initialForYouCursor
-  );
+  const [forYouCursor, setForYouCursor] = useState<number | null>(initialForYouCursor);
   const [forYouDone, setForYouDone] = useState(initialForYouCursor === null);
-  // Load failure (network / non-2xx). Kept separate from `done` so a
-  // failed page NEVER latches the tab into its "caught up"/empty state.
+  // ⚠️ SEPARATE FROM `done` ON PURPOSE. A failed page must never latch the
+  // tab into its "caught up"/empty state — that is how a network blip became
+  // a permanent empty feed with no retry.
   const [forYouFailed, setForYouFailed] = useState(false);
+  const [forYouLoading, setForYouLoading] = useState(false);
 
-  // Following state — ISO feed-timestamp cursor from the server.
-  // DEMO_MODE seeds it (DEMO_FOLLOWING_POSTS is `[]` with the flag off, so
-  // this is the old `useState([])` verbatim outside demo builds). Without the
-  // seed the tab is EMPTY on this database: /api/posts/following correctly
-  // returns `[]` because there are no Post rows to follow.
+  // Following — ISO feed-timestamp cursor.
+  // DEMO_FOLLOWING_POSTS is `[]` with the flag off, so this is the plain
+  // empty array on the real path.
   const [followingPosts, setFollowingPosts] = useState<PostCardData[]>(
     DEMO_FOLLOWING_POSTS
   );
-  // A failed /following fetch used to fall through to the SAME path as an
-  // empty response: nextCursor stayed null, followingDone latched true, and
-  // the tab showed "you're all caught up" forever with no retry. Tracked so
-  // the error is surfaced instead.
   const [followingFailed, setFollowingFailed] = useState(false);
   const [followingCursor, setFollowingCursor] = useState<string | null>(null);
-  // Seeded ⇒ the list is complete as rendered, so the footer says
-  // "You're caught up." instead of hanging on nothing. `false` with the flag
-  // off (empty seed), exactly as before.
+  // Seeded => the list is complete as rendered, so the footer says "You're
+  // caught up." instead of hanging on a sentinel that will never resolve.
   const [followingDone, setFollowingDone] = useState(
     DEMO_FOLLOWING_POSTS.length > 0
   );
   const [followingLoaded, setFollowingLoaded] = useState(false);
-
-  // NO Creators-tab state here on purpose. The old Clips tab kept
-  // clipsPosts/clipsCursor/clipsDone/clipsLoaded/clipsFailed/clipsLoading
-  // plus a loadClips(/api/posts?type=clips) fetch; all of it is gone with
-  // the grid. CreatorTokenTimelineList owns its own fetch, poll, empty
-  // state, error+Retry and "You're caught up." footer, so leaving any of
-  // that behind would just be a dead second fetch on every tab switch.
-
-  // Per-tab loading flags. One shared flag let an in-flight For You
-  // page fetch make the Following INITIAL load (fired only from the
-  // tab-change effect below) bail on its guard with `followingLoaded`
-  // still false — nothing retried and the tab stayed permanently blank
-  // until switched away and back.
-  const [forYouLoading, setForYouLoading] = useState(false);
+  // ⚠️ TWO LOADING FLAGS, NOT ONE. A shared flag let an in-flight For You
+  // page make the Following INITIAL load bail on its guard with
+  // `followingLoaded` still false — nothing retried and the tab stayed
+  // permanently blank until you switched away and back.
   const [followingLoading, setFollowingLoading] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
-  const swipeRef = useRef<HTMLDivElement>(null);
+  /** Whether the Feed tile's Global/Following menu is open. */
+  const [feedMenuOpen, setFeedMenuOpen] = useState(false);
+  /** Which mode the Feed tile is showing — survives switching to another
+   *  tab and back, so the tile does not silently reset to Global. */
+  const [feedMode, setFeedMode] = useState<FeedMode>("global");
+  const onFeed = FEED_TABS.includes(tab);
 
   useEffect(() => {
-    if (tab === "following" && !followingLoaded) {
-      loadFollowing(null, true);
-    }
-    // The Creators tab needs no lazy kick — mounting
-    // CreatorTokenTimelineList IS its activation, and it fetches on mount.
+    if (tab === "following" && !followingLoaded) loadFollowing(null, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
-  // Pinned delete handlers — PostCard is memoized, so these must be
-  // referentially stable (functional setState, no deps).
+  // PostCard is memoized, so these must be referentially stable.
   const handleForYouDeleted = useCallback(
     (deletedId: string) =>
       setForYouItems((cur) =>
@@ -461,8 +532,7 @@ export function FeedTabs({
     []
   );
   const handleFollowingDeleted = useCallback(
-    (deletedId: string) =>
-      setFollowingPosts((cur) => cur.filter((x) => x.id !== deletedId)),
+    (deletedId: string) => setFollowingPosts((cur) => cur.filter((x) => x.id !== deletedId)),
     []
   );
 
@@ -470,12 +540,10 @@ export function FeedTabs({
     if (forYouCursor === null || forYouDone || forYouLoading) return;
     setForYouLoading(true);
     try {
-      const res = await fetch(
-        `/api/posts?page=${forYouCursor}&limit=${PAGE_SIZE}`
-      );
-      // A 5xx/401 body carries no `items` — treating it as an empty page
-      // would latch `done` and end pagination silently. Surface it instead
-      // and leave the cursor where it is so Retry re-requests the SAME page.
+      const res = await fetch(`/api/posts?page=${forYouCursor}&limit=${PAGE_SIZE}`);
+      // A 5xx/401 body carries no `items`; treating it as an empty page would
+      // latch `done` and end pagination silently. Leave the cursor where it
+      // is so Retry re-requests the SAME page.
       if (!res.ok) {
         setForYouFailed(true);
         return;
@@ -483,16 +551,14 @@ export function FeedTabs({
       const data = await res.json();
       const next: FeedItem[] = data.items ?? [];
       setForYouItems((prev) => {
-        // The ranked window is recomputed per request — drop any post
-        // that already rendered on an earlier page.
+        // The ranked window is recomputed per request — drop anything that
+        // already rendered on an earlier page.
         const seen = new Set(
           prev.flatMap((x) => (x.kind === "post" ? [x.post.id] : [x.id]))
         );
         return [
           ...prev,
-          ...next.filter((x) =>
-            x.kind === "post" ? !seen.has(x.post.id) : !seen.has(x.id)
-          ),
+          ...next.filter((x) => (x.kind === "post" ? !seen.has(x.post.id) : !seen.has(x.id))),
         ];
       });
       const nextCursor = (data.nextCursor as number | null) ?? null;
@@ -500,8 +566,6 @@ export function FeedTabs({
       if (nextCursor === null) setForYouDone(true);
       setForYouFailed(false);
     } catch {
-      // Network / non-JSON — same treatment as a bad status (this fetch
-      // used to reject unhandled and stop pagination with no feedback).
       setForYouFailed(true);
     } finally {
       setForYouLoading(false);
@@ -513,43 +577,38 @@ export function FeedTabs({
     if (!replace && (cursor === null || followingDone)) return;
     setFollowingLoading(true);
     try {
+      const url = cursor
+        ? `/api/posts/following?cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
+        : `/api/posts/following?limit=${PAGE_SIZE}`;
       let next: PostCardData[] = [];
       let nextCursor: string | null = null;
       try {
-        const url = cursor
-          ? `/api/posts/following?cursor=${encodeURIComponent(cursor)}&limit=${PAGE_SIZE}`
-          : `/api/posts/following?limit=${PAGE_SIZE}`;
         const res = await fetch(url);
-        if (res.ok) {
-          const data = await res.json();
-          next = data.posts ?? [];
-          nextCursor = (data.nextCursor as string | null) ?? null;
-          setFollowingFailed(false);
-        } else {
-          // Surface it and leave the cursor alone so Retry re-requests the
-          // SAME page rather than silently ending pagination.
+        if (!res.ok) {
           setFollowingFailed(true);
           return;
         }
+        const data = await res.json();
+        next = data.posts ?? [];
+        nextCursor = (data.nextCursor as string | null) ?? null;
+        setFollowingFailed(false);
       } catch {
         setFollowingFailed(true);
         return;
       }
       setFollowingPosts((prev) => {
         if (replace) {
-          // The initial load REPLACES — which on this empty database means an
-          // `[]` response wiping the demo seed and restoring the blank tab.
-          // Real posts still win and sit on top; the seed only ever fills in
-          // below them. With the flag off DEMO_FOLLOWING_POSTS is `[]`, so
-          // this is `next` unchanged.
+          // ⚠️ THE INITIAL LOAD REPLACES, which on this empty database means
+          // an `[]` response wiping the seed and restoring a blank tab. Real
+          // posts still win and sit on top; the seed only fills in below.
+          // With the flag off DEMO_FOLLOWING_POSTS is `[]` and this is `next`.
           return dedupePosts([...next, ...DEMO_FOLLOWING_POSTS]);
         }
-        // A post that surfaced as a repost entry on an earlier page can
-        // re-arrive as an organic post later (the cursor walks the merged
-        // feed timestamp, not post createdAt) — drop already-rendered ids,
-        // mirroring loadForYou's dedupe.
-        const seen = new Set(prev.map((p) => p.id));
-        return [...prev, ...next.filter((p) => !seen.has(p.id))];
+        // A post that surfaced as a repost on an earlier page can re-arrive
+        // organically later — the cursor walks the merged feed timestamp,
+        // not post createdAt.
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...next.filter((x) => !seen.has(x.id))];
       });
       if (nextCursor === null) {
         setFollowingDone(true);
@@ -563,10 +622,8 @@ export function FeedTabs({
     }
   }
 
-  // IntersectionObserver — infinite scroll for the two PostCard tabs.
-  // The Creators tab renders NO sentinel (its list has no pagination
-  // yet), so on that tab `sentinelRef.current` is null and this effect
-  // no-ops on the guard below.
+  // Infinite scroll for the two PostCard modes. The other tabs render no
+  // sentinel, so `sentinelRef.current` is null there and this no-ops.
   useEffect(() => {
     const node = sentinelRef.current;
     if (!node) return;
@@ -574,9 +631,7 @@ export function FeedTabs({
       (entries) => {
         if (!entries[0].isIntersecting) return;
         if (tab === "foryou") loadForYou();
-        else if (tab === "following" && followingCursor !== null) {
-          loadFollowing(followingCursor);
-        }
+        else if (tab === "following" && followingCursor !== null) loadFollowing(followingCursor);
       },
       { rootMargin: "400px 0px" }
     );
@@ -585,7 +640,28 @@ export function FeedTabs({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, forYouCursor, forYouDone, followingCursor, followingDone]);
 
-  // Swipe-to-switch (touch) — cycle foryou → following → creators.
+  // Round 32 (item 7): the r30 per-page slot registration is GONE — the
+  // trending dropdown + gold Σ boost are SHELL DEFAULTS now (TopBarContext
+  // renders both whenever a page registers nothing). The default dropdown
+  // writes the app-wide trending-category store, which the carousel below
+  // reads directly, so the wiring this page used to thread by hand now
+  // happens through the standard header for free.
+  //
+  // NO FEED STATE HERE ANY MORE. The For You page-index cursor, the Following
+  // ISO cursor, the two loading flags, the two failure flags, the two "done"
+  // latches, the IntersectionObserver sentinel and both delete handlers all
+  // belonged to the Feed tab and left with it (2026-10-09). Neither remaining
+  // surface wants any of it: CreatorsWorkspace owns its fetch, poll, empty
+  // states and retry, and ThesisMarketsPanel owns its own too. A sentinel
+  // kept "just in case" would observe a node that is never rendered.
+
+  // Swipe-to-switch (touch) — cycle Trenches ⇄ Thesis Markets.
+  //
+  // ⚠️ THIS ARRAY IS THE SWIPE ORDER AND IS SEPARATE FROM THE STRIP ABOVE.
+  // It used to read ["creators", "foryou", "thesis"] — three entries for a
+  // three-tile strip — and the middle one is gone with the Feed tab. A stale
+  // entry here does not fail to compile: it makes one swipe land on a tab
+  // with no branch in the content region, i.e. a blank column.
   useEffect(() => {
     const node = swipeRef.current;
     if (!node) return;
@@ -593,7 +669,7 @@ export function FeedTabs({
     let startY = 0;
     let dx = 0;
     let dy = 0;
-    const order: Tab[] = ["foryou", "following", "creators"];
+    const order: Tab[] = ["creators", "thesis"];
     function onStart(e: TouchEvent) {
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
@@ -606,7 +682,7 @@ export function FeedTabs({
     }
     function onEnd() {
       if (Math.abs(dx) < 60) return;
-      // Axis lock. Thumb-scrolling a tall feed routinely drifts 60px+
+      // Axis lock. Thumb-scrolling a tall board routinely drifts 60px+
       // sideways, and switching tabs on that throws away the reader's
       // position in the tab they were actually scrolling — so the gesture
       // only counts as a swipe when it travelled further across than down.
@@ -628,18 +704,6 @@ export function FeedTabs({
     };
   }, [tab]);
 
-  // The sentinel spinner shows the CURRENT tab's in-flight state only.
-  // Two-way now: the Creators tab renders none of this chrome (its list
-  // owns its own spinner / caught-up line / empty state).
-  const loading = tab === "foryou" ? forYouLoading : followingLoading;
-  const done = tab === "foryou" ? forYouDone : followingDone;
-  const itemCount =
-    tab === "foryou" ? forYouItems.length : followingPosts.length;
-  const initialEmpty =
-    tab === "foryou"
-      ? forYouItems.length === 0
-      : followingLoaded && followingPosts.length === 0;
-
   return (
     // Round 33 (item 1): FIXED PANES on desktop — this root joins the
     // shell's height chain (AppShell caps the page at the viewport on
@@ -648,19 +712,27 @@ export function FeedTabs({
     // the flowing page (all lg:-scoped).
     // `pt-14` reserves the mobile tab bar's height. The bar below is `fixed`
     // (out of flow) and AppShell suppresses its own MobileTopBar padding on
-    // /feed, so without this the first feed row renders at top=0 — underneath
+    // /feed, so without this the first row renders at top=0 — underneath
     // the bar's 0–56px band. `lg:pt-0` keeps desktop untouched.
     <div
       ref={swipeRef}
       className="pt-14 lg:pt-0 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col"
     >
-      {/* Mobile fixed header — Sigma logo on the far left, the three
-          tabs filling the remaining width on the same horizontal
-          eyeline. Replaces the standalone MobileTopBar on this page
-          (it self-suppresses on /feed). Uses `fixed` (not sticky) so
-          the bar stays anchored at the top of the viewport on every
-          mobile browser, including iOS Safari which has historically
-          mishandled sticky-inside-flex layouts. */}
+      {/* Mobile fixed header — Sigma logo on the far left, the tabs
+          filling the remaining width on the same horizontal eyeline.
+          Replaces the standalone MobileTopBar on this page (it
+          self-suppresses on /feed). Uses `fixed` (not sticky) so the bar
+          stays anchored at the top of the viewport on every mobile browser,
+          including iOS Safari which has historically mishandled
+          sticky-inside-flex layouts.
+
+          ⚠️ grid-cols-3, COUNTED BY HAND — Trenches / Feed / Thesis.
+          Tailwind cannot derive this from the Tab union; the count is a
+          literal in the class string, and it is wrong in BOTH directions:
+          a stale 3 with two tiles leaves a phantom column, a stale 2 with
+          three tiles overflows. It went 3 -> 2 when the Feed tile was
+          removed and back to 3 now. The desktop strip below is the second
+          copy — change both. */}
       <div className="lg:hidden fixed top-0 inset-x-0 z-30 bg-black/80 backdrop-blur border-b border-ink-600 h-14 flex items-stretch">
         <button
           type="button"
@@ -672,24 +744,28 @@ export function FeedTabs({
         </button>
         <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
           <TabButton
-            active={tab === "foryou"}
-            onClick={() => setTab("foryou")}
-            icon={<Sparkles size={13} />}
-            label="For you"
-            dense
-          />
-          <TabButton
-            active={tab === "following"}
-            onClick={() => setTab("following")}
-            icon={<UserCheck size={13} />}
-            label="Following"
-            dense
-          />
-          <TabButton
             active={tab === "creators"}
             onClick={() => setTab("creators")}
             icon={<Coins size={13} />}
-            label="Tokens"
+            label="Trenches"
+            dense
+          />
+          <FeedTabButton
+            active={onFeed}
+            mode={feedMode}
+            open={feedMenuOpen}
+            onOpenChange={setFeedMenuOpen}
+            onPick={(m: FeedMode) => {
+              setFeedMode(m);
+              setTab(m === "following" ? "following" : "foryou");
+            }}
+            dense
+          />
+          <TabButton
+            active={tab === "thesis"}
+            onClick={() => setTab("thesis")}
+            icon={<ThesisMarketGlyph size={13} />}
+            label="Thesis"
             dense
           />
         </div>
@@ -699,30 +775,35 @@ export function FeedTabs({
           ProfileHeader: rounded-xl bg-ink-950 + ink-700/70 hairline →
           green-tinted border + ink-800 fill + 1px lift on hover). The
           LeftSidebar owns page-level navigation; this strip switches the
-          feed surfaces in place. */}
+          surfaces in place. Same hand-counted grid-cols note as the mobile
+          bar above. */}
       <div className="hidden lg:grid grid-cols-3 gap-2 px-4 py-2 border-b border-ink-600 -mx-4 lg:shrink-0">
-        <TabButton
-          active={tab === "foryou"}
-          onClick={() => setTab("foryou")}
-          icon={<Sparkles size={14} />}
-          label="For you"
-        />
-        <TabButton
-          active={tab === "following"}
-          onClick={() => setTab("following")}
-          icon={<UserCheck size={14} />}
-          label="Following"
-        />
         <TabButton
           active={tab === "creators"}
           onClick={() => setTab("creators")}
           icon={<Coins size={14} />}
-          label="Live Tokens"
+          label="Trenches"
+        />
+        <FeedTabButton
+          active={onFeed}
+          mode={feedMode}
+          open={feedMenuOpen}
+          onOpenChange={setFeedMenuOpen}
+          onPick={(m: FeedMode) => {
+              setFeedMode(m);
+              setTab(m === "following" ? "following" : "foryou");
+            }}
+        />
+        <TabButton
+          active={tab === "thesis"}
+          onClick={() => setTab("thesis")}
+          icon={<ThesisMarketGlyph size={14} />}
+          label="Thesis Markets"
         />
       </div>
 
       {/* Round 27: the Terminal's alternating Trending ⇄ Dex Boost carousel
-          in the middle column — between the tab strip above and the feed
+          in the middle column — between the tab strip above and the board
           below. Round 29 (ws6, user): FLUSH to the left-nav border and the
           dock border — a measured full-bleed (the `@container` utility is
           inert in this build, so container units can't do it in CSS): a
@@ -740,7 +821,7 @@ export function FeedTabs({
       </div>
 
       {/* Round 33 (item 1): the ONLY scrolling region on the desktop
-          feed — everything above (bar / tab strip / carousel) is pinned.
+          page — everything above (bar / tab strip / carousel) is pinned.
           Invisible scrollbar per the house pattern (no-scrollbar +
           inline scrollbarWidth). Inert on mobile.
 
@@ -769,97 +850,304 @@ export function FeedTabs({
         className="lg:relative lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
         style={{ scrollbarWidth: "none" }}
       >
-      {tab === "creators" ? (
-        // ── LIVE TOKENS TAB — THE CENTER DOCKING STATION ──
-        // Founder 2026-08-27. This tab used to be the square cue-card
-        // grid (<CreatorTokenTimelineList layout="grid" />); it is now a
-        // secondary, panel-based docking station that lives ONLY in this
-        // center column, between the left nav and the right-side Docking
-        // Station. The right dock is untouched by it.
-        //
-        // Clicking a token row still populates the right-side dock's
-        // semi-expanded trade ticket — deliberately the SAME useDockOrModal
-        // path the grid used, so the two cannot drift (see
-        // creators/useCenterDockOpen.tsx).
-        //
-        // Like the grid before it, the workspace owns its own fetch/poll,
-        // its honest empty states and its retry, so no sentinel is
-        // rendered on this tab. It also INHERITS this column's px-4
-        // gutter, so there is nothing to cancel here.
-        <CreatorsWorkspace viewerUserId={viewerUserId} />
-      ) : (
-        // ── FOR YOU + FOLLOWING ──
-        // Both tabs render the standard X-style PostCard column on
-        // every viewport. For You interleaves discovery cards through
-        // the same cue-card branches PostCard renders for Q-cards.
-        <div className="-mx-4">
-          {initialEmpty && (
-            <div className="px-6 py-16 text-center text-ink-400">
-              {tab === "foryou"
-                ? "Quiet on Sigma. Start the conversation."
-                : "Your Following feed is empty. Follow accounts and their posts will land here."}
-            </div>
-          )}
+        {onFeed ? (
+          // ── FEED ── the X-style PostCard column, in Global or Following.
+          // Restored 2026-10-11 with its Global/Following dropdown.
+          <FeedColumn
+            tab={tab}
+            viewerUserId={viewerUserId}
+            forYouItems={forYouItems}
+            followingPosts={followingPosts}
+            forYouFailed={forYouFailed}
+            followingFailed={followingFailed}
+            forYouLoading={forYouLoading}
+            followingLoading={followingLoading}
+            forYouDone={forYouDone}
+            followingDone={followingDone}
+            followingLoaded={followingLoaded}
+            onForYouDeleted={handleForYouDeleted}
+            onFollowingDeleted={handleFollowingDeleted}
+            onRetryForYou={() => loadForYou()}
+            onRetryFollowing={() =>
+              loadFollowing(followingCursor, followingPosts.length === 0)
+            }
+            sentinelRef={sentinelRef}
+          />
+        ) : tab === "thesis" ? (
+          // ── THESIS MARKETS ── the open markets, in the reading column.
+          <ThesisMarketsPanel />
+        ) : (
+          // ── TRENCHES — THE CENTRE DOCKING STATION ──
+          // Founder 2026-08-27, re-scoped 2026-10-09. This tab used to be the
+          // square cue-card grid (<CreatorTokenTimelineList layout="grid" />);
+          // it is a panel-based docking station that lives ONLY in this centre
+          // column, between the left nav and the right-side Docking Station,
+          // and its own top-level choices are now Memes / Stocks / NFTs. The
+          // right dock is untouched by it.
+          //
+          // Clicking a token row still populates the right-side dock's
+          // semi-expanded trade ticket — deliberately the SAME useDockOrModal
+          // path the grid used, so the two cannot drift (see
+          // creators/useCenterDockOpen.tsx).
+          //
+          // Like the grid before it, the workspace owns its own fetch/poll,
+          // its honest empty states and its retry, so no sentinel is rendered
+          // on this page. It also INHERITS this column's px-4 gutter, so
+          // there is nothing to cancel here.
+          //
+          // It takes NO props: `viewerUserId` existed for the Feed panel it no
+          // longer contains (see CreatorsWorkspace).
+          <CreatorsWorkspace />
+        )}
+      </div>
+    </div>
+  );
+}
 
-          {tab === "foryou"
-            ? forYouItems.map((item) =>
-                item.kind === "post" ? (
-                  <PostCard
-                    key={item.post.id}
-                    post={item.post}
-                    viewerUserId={viewerUserId}
-                    onDeleted={handleForYouDeleted}
-                  />
-                ) : (
-                  <DiscoveryCard key={item.id} item={item} />
-                )
-              )
-            : followingPosts.map((p) => (
-                <PostCard
-                  key={p.id}
-                  post={p}
-                  viewerUserId={viewerUserId}
-                  onDeleted={handleFollowingDeleted}
-                />
-              ))}
+/** The Feed column — For You (Global) or Following.
+ *
+ *  ⚠️ `initialEmpty` IS GUARDED ON THE FAILURE FLAGS. Without that, a failed
+ *  first fetch renders "Quiet on Sigma. Start the conversation." over a feed
+ *  that exists and simply did not load — telling the user their network is
+ *  empty when it is the request that broke. Empty means empty; broken gets
+ *  the Retry strip. */
+function FeedColumn({
+  tab,
+  viewerUserId,
+  forYouItems,
+  followingPosts,
+  forYouFailed,
+  followingFailed,
+  forYouLoading,
+  followingLoading,
+  forYouDone,
+  followingDone,
+  followingLoaded,
+  onForYouDeleted,
+  onFollowingDeleted,
+  onRetryForYou,
+  onRetryFollowing,
+  sentinelRef,
+}: {
+  tab: Tab;
+  viewerUserId?: string | null;
+  forYouItems: FeedItem[];
+  followingPosts: PostCardData[];
+  forYouFailed: boolean;
+  followingFailed: boolean;
+  forYouLoading: boolean;
+  followingLoading: boolean;
+  forYouDone: boolean;
+  followingDone: boolean;
+  followingLoaded: boolean;
+  onForYouDeleted: (id: string) => void;
+  onFollowingDeleted: (id: string) => void;
+  onRetryForYou: () => void;
+  onRetryFollowing: () => void;
+  sentinelRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const isForYou = tab === "foryou";
+  const itemCount = isForYou ? forYouItems.length : followingPosts.length;
+  const loading = isForYou ? forYouLoading : followingLoading;
+  const done = isForYou ? forYouDone : followingDone;
+  const failed = isForYou ? forYouFailed : followingFailed;
+  // Following has not "loaded empty" until its first request came back.
+  const settled = isForYou ? true : followingLoaded;
+  const initialEmpty = itemCount === 0 && !loading && !failed && settled;
 
-          {tab === "foryou" && forYouFailed && !forYouLoading && (
-            <FeedLoadError
-              label="Couldn't load more posts."
-              onRetry={() => loadForYou()}
-            />
-          )}
-
-          {tab === "following" &&
-            followingFailed &&
-            !followingLoading &&
-            // DEMO_MODE only: a "couldn't load" strip sitting under a fully
-            // populated seeded feed contradicts itself on screen (the demo
-            // viewer is signed out, so this fetch 401s every time). The error
-            // still shows whenever there is nothing to read. With the flag
-            // off this whole clause is `!(false && …)` = true — the original
-            // condition, Retry included.
-            !(DEMO_MODE && followingPosts.length > 0) && (
-            <FeedLoadError
-              label="Couldn't load your Following feed."
-              onRetry={() => loadFollowing(followingCursor, followingPosts.length === 0)}
-            />
-          )}
-
-          <div
-            ref={sentinelRef}
-            className="h-12 flex items-center justify-center"
-          >
-            {loading && (
-              <Loader2 size={18} className="animate-spin text-ink-400" />
-            )}
-            {done && itemCount > 0 && (
-              <span className="text-xs text-ink-400">You're caught up.</span>
-            )}
-          </div>
+  return (
+    // -mx-4 cancels the column gutter: PostCard draws its own full-bleed
+    // row separators, exactly as it does on the profile timeline.
+    <div className="-mx-4">
+      {initialEmpty && (
+        <div className="px-6 py-16 text-center text-ink-400">
+          {isForYou
+            ? "Quiet on Sigma. Start the conversation."
+            : "Your Following feed is empty. Follow accounts and their posts will land here."}
         </div>
       )}
+
+      {isForYou
+        ? forYouItems.map((item) =>
+            item.kind === "post" ? (
+              <PostCard
+                key={item.post.id}
+                post={item.post}
+                viewerUserId={viewerUserId}
+                onDeleted={onForYouDeleted}
+              />
+            ) : (
+              <DiscoveryCard key={item.id} item={item} />
+            )
+          )
+        : followingPosts.map((p) => (
+            <PostCard
+              key={p.id}
+              post={p}
+              viewerUserId={viewerUserId}
+              onDeleted={onFollowingDeleted}
+            />
+          ))}
+
+      {/* ⚠️ DEMO_MODE ONLY: a "couldn't load" strip under a fully seeded feed
+          contradicts itself on screen — the demo viewer is signed out, so
+          /api/posts/following 401s every time. The error still shows whenever
+          there is nothing to read. With the flag off this clause is
+          `!(false && ...)` = true, i.e. the condition unchanged. */}
+      {failed && !loading && !(DEMO_MODE && itemCount > 0) && (
+        <FeedLoadError
+          label={
+            isForYou
+              ? "Couldn't load more posts."
+              : "Couldn't load your Following feed."
+          }
+          onRetry={isForYou ? onRetryForYou : onRetryFollowing}
+        />
+      )}
+
+      <div ref={sentinelRef} className="flex h-12 items-center justify-center">
+        {loading && <Loader2 size={18} className="animate-spin text-ink-400" />}
+        {done && itemCount > 0 && (
+          <span className="text-xs text-ink-400">You&apos;re caught up.</span>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** The FEED tab: one button, two modes, and the arrow that switches them
+ *  (founder 2026-10-06). Clicking the tab body selects the tab in its
+ *  CURRENT mode; clicking the arrow opens the pair. Deliberately the same
+ *  tile chrome as its neighbours — it is a tab that happens to carry a
+ *  menu, not a dropdown pretending to be a tab. */
+function FeedTabButton({
+  active,
+  mode,
+  open,
+  onOpenChange,
+  onPick,
+  dense = false,
+}: {
+  active: boolean;
+  mode: FeedMode;
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onPick: (mode: FeedMode) => void;
+  dense?: boolean;
+}) {
+  const label = mode === "following" ? "Feed · Following" : "Feed · Global";
+  return (
+    <div className="relative">
+      <div
+        className={cn(
+          "group relative flex w-full items-center justify-center gap-1 rounded-xl border text-center transition-all duration-150 ease-out",
+          dense ? "h-full px-1" : "h-11 px-2",
+          active
+            ? "-translate-y-px border-green-400/70 bg-ink-800 shadow-[0_0_14px_-3px_rgba(74,222,128,0.55)]"
+            : "border-ink-700/70 bg-ink-950 hover:-translate-y-px hover:border-green-400/40 hover:bg-ink-800"
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => onPick(mode)}
+          aria-pressed={active}
+          title={label}
+          className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 focus-visible:outline-none"
+        >
+          <span
+            aria-hidden
+            className={cn(
+              "shrink-0 transition-colors",
+              active ? "text-green-400" : "text-ink-500 group-hover:text-green-300"
+            )}
+          >
+            {mode === "following" ? (
+              <UserCheck size={dense ? 13 : 14} />
+            ) : (
+              <Globe size={dense ? 13 : 14} />
+            )}
+          </span>
+          <span
+            className={cn(
+              "truncate transition-colors",
+              dense ? "text-[11px]" : "text-[13px]",
+              active
+                ? "font-extrabold text-white"
+                : "font-bold text-ink-400 group-hover:text-ink-200"
+            )}
+          >
+            Feed
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenChange(!open)}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="Switch feed between global and following"
+          title="Global or Following"
+          className={cn(
+            "shrink-0 rounded-md p-0.5 transition-colors focus-visible:outline-none",
+            active ? "text-ink-300 hover:text-white" : "text-ink-500 hover:text-ink-200"
+          )}
+        >
+          <ChevronDown
+            size={dense ? 12 : 13}
+            className={cn("transition-transform", open && "rotate-180")}
+          />
+        </button>
+      </div>
+
+      {open && (
+        <>
+          <button
+            type="button"
+            aria-label="Close feed menu"
+            onClick={() => onOpenChange(false)}
+            className="fixed inset-0 z-[90] cursor-default"
+          />
+          <div
+            role="menu"
+            className="absolute left-0 top-full z-[100] mt-1.5 w-44 overflow-hidden rounded-xl border border-ink-700 bg-ink-900 shadow-2xl"
+          >
+            {(
+              [
+                { id: "global" as const, label: "Global", icon: <Globe size={12} /> },
+                {
+                  id: "following" as const,
+                  label: "Following",
+                  icon: <UserCheck size={12} />,
+                },
+              ]
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active && mode === m.id}
+                onClick={() => {
+                  onPick(m.id);
+                  onOpenChange(false);
+                }}
+                className={cn(
+                  "flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-bold transition-colors",
+                  active && mode === m.id
+                    ? "bg-white/[0.06] text-white"
+                    : "text-ink-300 hover:bg-white/[0.04] hover:text-white"
+                )}
+              >
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-green-400">
+                  {m.icon}
+                </span>
+                {m.label}
+                {active && mode === m.id && (
+                  <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-green-400" />
+                )}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -895,7 +1183,14 @@ function FeedLoadError({
  *  frame PostCard already renders for the matching Q-card, under a
  *  minimal muted "Discover" tag.
  *  Exported so the /cue-card-review dev tool mounts the REAL For You
- *  timeline bubble (not a re-implementation). */
+ *  timeline bubble (not a re-implementation).
+ *
+ *  ⚠️ NO LONGER RENDERED BY THIS FILE (2026-10-09). The Feed tab that
+ *  interleaved these bubbles is gone, so the only live mount is the dev
+ *  catalog. The SERVER still builds `kind: "token" | "market" | "space"`
+ *  items (src/lib/feed/scoring.ts injects them into /api/posts), so this is
+ *  the renderer waiting for a surface rather than dead code — which is why it
+ *  stays here with the union it mirrors instead of moving into the catalog. */
 export function DiscoveryCard({
   item,
 }: {
@@ -1223,8 +1518,13 @@ export function FullMainBleed({ children }: { children: React.ReactNode }) {
  *    · bg-ink-800 fill + a green outer glow
  *    · the glyph flips to green-400 and the label to white/extrabold
  *    · the underline pill, green-400, inside the bottom edge
- *  Inactive tiles stay recessed (bg-ink-950, ink-400 text), so the three
- *  tiles never read as identical. */
+ *  Inactive tiles stay recessed (bg-ink-950, ink-400 text), so the two
+ *  tiles never read as identical.
+ *
+ *  It had a sibling — FeedTabButton, the Feed tile with the Global ⇄
+ *  Following arrow in it — which went with the Feed tab (2026-10-09). This is
+ *  the only tile component left, which is why the active-signal reasoning
+ *  above now lives in one place instead of two. */
 function TabButton({
   active,
   onClick,
@@ -1288,47 +1588,3 @@ function TabButton({
   );
 }
 
-/** De-duplicate composed feed items by post id, FIRST OCCURRENCE WINS.
- *
- *  The seeded branch above concatenates three sources, and a caller can
- *  legitimately have already included one of them: /preview's
- *  ForYouPreviewClient builds its own list as DEV_PREVIEW_QCARDS +
- *  MOCK_FOR_YOU_POSTS and hands it in as `initialForYou`, so with DEMO_MODE
- *  on, MOCK_FOR_YOU_POSTS arrived twice and React logged
- *  "Encountered two children with the same key" for p_fy_2…p_fy_8 — which it
- *  warns "may cause children to be duplicated and/or omitted". On screen that
- *  is the same post appearing twice in a demo.
- *
- *  Deduping HERE rather than in the preview harness means no present or
- *  future caller can reintroduce it, and it also protects the real feed if a
- *  server item ever collides with a seed id. First-occurrence-wins preserves
- *  the deliberate ordering (Q-cards pinned to the top).
- */
-/** Same contract as dedupeFeedItems, for the flat PostCardData list the
- *  Following tab renders: by id, FIRST OCCURRENCE WINS. Used both to compose
- *  the demo seed and to merge a real API page on top of it without ever
- *  emitting two PostCards with the same React key. */
-function dedupePosts(posts: PostCardData[]): PostCardData[] {
-  const seen = new Set<string>();
-  const out: PostCardData[] = [];
-  for (const p of posts) {
-    if (!p?.id || seen.has(p.id)) continue;
-    seen.add(p.id);
-    out.push(p);
-  }
-  return out;
-}
-
-function dedupeFeedItems(items: FeedItem[]): FeedItem[] {
-  const seen = new Set<string>();
-  const out: FeedItem[] = [];
-  for (const item of items) {
-    const id = item.kind === "post" ? item.post?.id : undefined;
-    if (id) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-    }
-    out.push(item);
-  }
-  return out;
-}

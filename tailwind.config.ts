@@ -38,8 +38,34 @@ const config: Config = {
         },
       },
       borderRadius: {
+        // ── THE CORNER SCALE (founder 2026-10-08) ─────────────────────
+        // Sigma's square graphics — profile pictures, token logos, NFT
+        // cards, pool and reference images — read TOO ROUNDED against the
+        // reference art. Every step below is Tailwind's default at ~0.65,
+        // which sharpens the whole app from ONE place instead of from
+        // ~2,950 call sites:
+        //
+        //   sm 2→2 (already minimal)   lg  8→5    2xl 16→10
+        //   DEFAULT 4→3                xl 12→8    3xl 24→16
+        //   md 6→4                     avatar 12→8
+        //
+        // `full` is deliberately NOT here: pills and the few genuinely
+        // circular things are circles, not a radius on a scale.
+        //
+        // The same 0.65 is applied to the handful of places a radius is
+        // computed rather than classed — Avatar/glyphRadius (0.18→0.12),
+        // tileRadius/MaxAvatar/DiamondCube (0.26→0.17), SquareAvatar
+        // (7→5 on 30) — and to every `rounded-[Npx]` literal, so nothing
+        // is left behind at the old proportion.
+        sm: "2px",
+        DEFAULT: "3px",
+        md: "4px",
+        lg: "5px",
+        xl: "8px",
+        "2xl": "10px",
+        "3xl": "16px",
         // Square-ish rounded corners for avatars/cards
-        avatar: "12px",
+        avatar: "8px",
       },
       fontFamily: {
         sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"],

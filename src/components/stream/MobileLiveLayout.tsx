@@ -2049,7 +2049,7 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
           style as the live chat drawer. Opened from the chart-icon
           button on the far right of the action bar. Tab toggle
           inside switches between Pump.Max Presale Cards and
-          Prediction Market Cards. */}
+          Thesis Market Cards. */}
       {presalePanelOpen && !props.isFullScreen && (
         <PresalePanel
           onClose={() => setPresalePanelOpen(false)}
@@ -2085,7 +2085,7 @@ export function MobileLiveLayout(props: MobileLiveLayoutProps) {
       )}
 
       {/* Decks — the right-drawer command deck (compact DEX browse/chart/
-          buy·sell + prediction markets view/trade/create/pin). Always
+          buy·sell + thesis markets view/trade/create/pin). Always
           mounted (not full-screen) so it slides up/down; `open` drives it.
           A pinned ticker tap sets `decksLoadTarget` to open it on that token.
           DEX execution + market settlement light up when the on-chain
@@ -3352,7 +3352,7 @@ export function ActionBar({
         </span>
 
         {/* Decks — rightmost. The right-drawer command deck (compact DEX +
-            prediction markets) for hosts and audience alike. */}
+            thesis markets) for hosts and audience alike. */}
         <span
           className={cn(
             "transition-opacity duration-300",

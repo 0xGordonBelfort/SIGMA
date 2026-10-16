@@ -3,8 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Diamond, Lock, Users } from "lucide-react";
-import { Card } from "@/components/ui/Card";
+import { ArrowLeft, Diamond, Info, Lock, Search, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatCompact, formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
@@ -21,6 +20,16 @@ import type { ChatAuthorVM } from "@/lib/chat/store";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
+import { GrindCountdown } from "@/components/grind/GrindCountdown";
+import { DockFollowSubscribeButton } from "@/components/dock/DockSemiExpanded";
+import { SemiBannerHeader } from "@/components/dock/semiShared";
+import { DOCK_FRAME_H } from "@/components/dock/DockSemiExpanded";
+import { SemiReminderBell, SEMI_TOGGLE_OFF } from "@/components/dock/semiShared";
+import { GRIND_WEIGHTS } from "@/lib/grind/scoring";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { CommunityArt } from "@/components/communities/CommunityArt";
+import type { GrindBoardRow } from "@/lib/grind/types";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import {
   terminalEntryFromLaunch,
@@ -58,6 +67,7 @@ export function CommunityPage({
   viewerHandle,
   devWallet,
   creatorLive = false,
+  preLaunch,
   marketCapUsd,
   change24hPct,
   demo = false,
@@ -70,6 +80,31 @@ export function CommunityPage({
   minHoldRaw: string;
   memberCount: number;
   allowed: boolean;
+  /** PRE-LAUNCH ROOM (founder 2026-10-16). Present only for the Pre-launch
+   *  cohort, whose tokens have no curve, no price and no chart — so the dock
+   *  hosts THIS hashtag's grind leaderboard instead of the trading modal,
+   *  under the trading modal's OWN header. Absent on every real community,
+   *  which keeps its chart.
+   *
+   *  One object rather than five loose props: they are meaningless apart,
+   *  and the presence of this field is what the dock branches on. */
+  preLaunch?: {
+    tag: string;
+    board: GrindBoardRow[];
+    /** Creator bio → the header's blurb line. */
+    bio: string | null;
+    /** Procedural art recipe for the header's staggered graphic. */
+    motif: string;
+    hue: number;
+    creatorBadges: UserBadge[];
+    participants: number;
+    totalPoints: number;
+    /** ISO deadline for the grind window — computed on the server so the
+     *  countdown's first client paint matches the markup it hydrates. */
+    closesAt: string;
+    /** "24h" / "7d" / "21d" — the window the creator chose. */
+    windowLabel: string;
+  };
   hasWallet: boolean;
   balanceRaw: string;
   joined: boolean;
@@ -122,7 +157,11 @@ export function CommunityPage({
   // Chat / Chart / Leaderboard (founder 2026-08-18) — Chart is the room
   // default (the station opens on the token's chart), Leaderboard swaps
   // the dock to the community's holder board, Chat retracts the station.
-  const [panelMode, setPanelMode] = useState<RoomPanelMode>("chart");
+  /* A pre-launch opens on its LEADERBOARD; everything else opens on the
+     chart, as before. The default follows what the surface actually has. */
+  const [panelMode, setPanelMode] = useState<RoomPanelMode>(
+    preLaunch ? "leaderboard" : "chart"
+  );
   // Demo-cohort mints resolve their chart synchronously from the
   // terminal registry; anything else needs the API fetch below.
   const hasDockChart = useMemo(
@@ -140,7 +179,13 @@ export function CommunityPage({
     entry: TerminalEntry | null;
   } | null>(null);
   useEffect(() => {
-    if (!allowed || !canDock || hasDockChart) return;
+    // ⚠️ NOT GATED ON `allowed` ANY MORE (founder 2026-10-16: "both locked
+    // and unlocked cards expand the docking station with the semi-expanded
+    // trading modal immediately"). A locked viewer is precisely the one who
+    // needs the buy panel, so withholding it from them was backwards.
+    // A pre-launch has no launch row to fetch; skipping also stops the 404
+    // from setting entry:null, which would demote the panel to chat.
+    if (!canDock || hasDockChart || preLaunch) return;
     if (realChart?.mint === mint) return;
     let cancelled = false;
     (async () => {
@@ -185,15 +230,77 @@ export function CommunityPage({
       router.push(`/launchpad?tab=dex&v2=${mint}`, { scroll: false });
       return;
     }
+    // An explicit pick ends BOTH automatic moves below: from here the
+    // viewer's choice stands, even if the dock comes and goes.
+    autoDemoted.current = false;
+    userPicked.current = true;
     setPanelMode(mode);
   };
   // The "chart" default only holds where a dock exists to host it —
   // narrow viewports and provider-less benches land on plain chat
   // instead (a mid-session shrink snaps back the same way; the dock
   // effect's cleanup already clears the override).
+  /* ⚠️ THIS DEMOTION USED TO BE A ONE-WAY LATCH, and it is why the dock
+     showed the generic module stack instead of the token's own panel
+     (founder 2026-10-16: "every card click docks its own token").
+
+     canDock is `wideDesktop && providerPresent`, and wideDesktop is a media
+     query that reads FALSE on the first client render before it resolves.
+     So on a perfectly wide desktop the sequence was: panelMode "chart" →
+     this effect fires with canDock still false → demoted to "chat" → canDock
+     flips true a tick later → and nothing restored it. The dock stayed on
+     its module stack (LIVE TOKENS) forever, which looked like the token
+     panel failing to resolve when in fact it was never asked for.
+
+     Now the demotion is remembered and reversed when the dock arrives. An
+     explicit pick in selectPanel clears the flag, so a viewer who chose chat
+     is never yanked back to the chart. */
+  const autoDemoted = useRef(false);
+  /** Set by selectPanel — an explicit choice outranks every auto-move. */
+  const userPicked = useRef(false);
   useEffect(() => {
-    if (panelMode === "chart" && !canDock) setPanelMode("chat");
-  }, [canDock, panelMode]);
+    /* A pre-launch opens on "leaderboard", so without this it would throw
+       the centered sheet over the chat the moment a narrow viewport loaded —
+       a modal nobody asked for. Demoted to chat instead; the board is one
+       tap away on the toggle, and when it opens it is still the new design
+       (see the sheet's own note).
+
+       ⚠️ GATED ON userPicked, AND THAT GATE IS THE WHOLE FEATURE. Without
+       it this fires again the instant the viewer TAPS Leaderboard — the tap
+       sets the mode, the effect reverts it, and the board becomes
+       unreachable on exactly the viewport this was meant to protect.
+       Caught by clicking it; the sheet never opened. */
+    if (
+      !userPicked.current &&
+      panelMode === "leaderboard" &&
+      !canDock &&
+      preLaunch
+    ) {
+      autoDemoted.current = true;
+      setPanelMode("chat");
+      return;
+    }
+    if (
+      !userPicked.current &&
+      autoDemoted.current &&
+      canDock &&
+      panelMode === "chat" &&
+      preLaunch
+    ) {
+      autoDemoted.current = false;
+      setPanelMode("leaderboard");
+      return;
+    }
+    if (panelMode === "chart" && !canDock) {
+      autoDemoted.current = true;
+      setPanelMode("chat");
+      return;
+    }
+    if (autoDemoted.current && canDock && panelMode === "chat") {
+      autoDemoted.current = false;
+      setPanelMode("chart");
+    }
+  }, [canDock, panelMode, preLaunch]);
   // Admin chrome: the creator moderates their room; demo/dev lets the
   // beta walkthrough exercise the controls.
   // Header ♥/◆ counters + the explosion flight targets (the ◆ counter
@@ -306,8 +413,279 @@ export function CommunityPage({
     devWallet,
     isAdmin,
   ]);
+  /* ⚠️ ONE BUILDER, TWO SEATS (founder 2026-10-16: the pre-launch board
+     "must never fall back to the old leaderboard design when the dock
+     shrinks or the viewport narrows"). The dock hosts it when there is a
+     dock; the centered sheet hosts it when there is not. Both call this, so
+     neither can drift onto RoomLeaderboardPanel — which is the OLD design
+     and, just as importantly, carries the live-token extras: the
+     buys/sells activity toggle, callouts, the dev-wallet footer and its
+     Solscan link. None of those mean anything before a token trades, and
+     the narrow-viewport sheet was the one path that still showed them. */
+  const preLaunchFrame = (heightClass: string) =>
+    preLaunch ? (
+      <div
+          className={cn(
+            "relative flex min-h-0 flex-col gap-1.5 py-1.5",
+            heightClass
+          )}
+          data-testid="dock-semi-prelaunch"
+        >
+          <div className="relative shrink-0">
+            <SemiBannerHeader
+              bannerUrl={null}
+              bannerIsVideo={false}
+              /* NAME ON THE BANNER'S BOTTOM EYELINE (founder 2026-10-16),
+                 in the slot built for exactly this: bannerOverlay renders
+                 INSIDE the banner box, over the media and UNDER the
+                 controls, so the share and ✕ stay clickable above it.
+
+                 The scrim is DockMarketSemiRedesign's recipe verbatim — a
+                 bottom-up gradient — and it is what stops a bright banner
+                 washing out white text. It is pointer-events-none so it
+                 never eats a click meant for the banner.
+
+                 left-[112px] clears the 96px avatar plus both gutters: the
+                 avatar sits half-over this same edge, and the name must
+                 start to its right rather than behind it. */
+              bannerOverlay={
+                <>
+                  <span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-[68%] bg-gradient-to-t from-[#151815]/95 via-[#151815]/45 to-transparent"
+                  />
+                  <span className="pointer-events-none absolute bottom-2 left-[117px] right-3 flex items-baseline gap-2">
+                    <span className="truncate text-[17px] font-extrabold leading-tight tracking-[-0.01em] text-white">
+                      {name}
+                    </span>
+                    <span className="shrink-0 text-[12.5px] font-extrabold text-ink-300">
+                      ${ticker}
+                    </span>
+                  </span>
+                </>
+              }
+              onShare={() =>
+                setError("Sample pre-launch — sharing opens with the real launch.")
+              }
+              shareLabel={`Share #${preLaunch.tag}`}
+              /* No ⤢: the same reading a pre-sale takes — there is no fully
+                 expanded view of a pre-launch, so none renders. */
+              onExpand={undefined}
+              onClose={() => setPanelMode("chat")}
+              isLive={false}
+              liveLabel=""
+              onLive={() => {}}
+              avatar={
+                <span className="block h-24 w-24 overflow-hidden rounded-2xl bg-black">
+                  <CommunityArt
+                    ticker={ticker}
+                    motif={preLaunch.motif}
+                    hue={preLaunch.hue}
+                    imageUrl={imageUrl}
+                    tag="hero"
+                  />
+                </span>
+              }
+              /* ⚠️ title AND meta ARE BOTH NULL (founder 2026-10-16).
+                 The name and ticker live on the banner now, and the metrics
+                 row under the creator was dropped — so these two rows have
+                 nothing to carry. Passing null collapses them to zero height
+                 (an element with no content gets no line box), which is why
+                 the big graphic now sits against the header's own padding
+                 rather than against an empty eye line.
+
+                 The creator moved into `right`, because that is the slot
+                 already pinned to this row's right edge beside the controls
+                 — see semiShared's layout: avatar | title+meta | right. */
+              /* CREATOR BESIDE THE TOKEN GRAPHIC, not pinned to the far
+                 right (founder 2026-10-16: "too far right"). `title` is the
+                 column immediately after the avatar — gap-3, 12px — so this
+                 sits as close to the graphic as the name above it does,
+                 while still sharing the controls' eye line: semiShared's
+                 band is one flex row, avatar | title+meta | right.
+
+                 The banner overlay's left is tuned to this column's x below,
+                 so the name and the @handle stack flush rather than being
+                 two different indents. */
+              title={
+                <>
+                  {creator.avatarUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={creator.avatarUrl}
+                      alt=""
+                      aria-hidden
+                      loading="lazy"
+                      decoding="async"
+                      className="h-8 w-8 shrink-0 rounded-[7px] bg-ink-900 object-cover"
+                    />
+                  ) : null}
+                  <span className="truncate text-[13.5px] font-bold text-amber-300">
+                    @{creator.handle}
+                  </span>
+                  {preLaunch.creatorBadges.length > 0 && (
+                    <BadgeRow badges={preLaunch.creatorBadges} size={14} />
+                  )}
+                </>
+              }
+              meta={null}
+              right={
+                <>
+                  {/* ⚠️ THE POINTS BREAKDOWN LIVES HERE NOW (founder
+                      2026-10-16), left of the bell and wearing its exact
+                      chrome — h-7 w-7, SEMI_TOGGLE_OFF — so the two read as
+                      one set of controls rather than a control and a
+                      decoration.
+
+                      group-hover opens it, and focus-within keeps it
+                      reachable without a pointer. It is a <span> wrapper, not
+                      a nested button: a button inside a button is invalid and
+                      would also swallow the bell's own click target. */}
+                  <span className="group/info relative inline-flex">
+                    <button
+                      type="button"
+                      aria-label="How points are counted"
+                      className={cn(
+                        "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
+                        SEMI_TOGGLE_OFF
+                      )}
+                    >
+                      <Info size={14} />
+                    </button>
+                    <span
+                      role="tooltip"
+                      className="pointer-events-none absolute right-0 top-9 z-30 w-[232px] rounded-xl border border-[#232723] bg-[#151815] p-2.5 text-left opacity-0 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] transition-opacity group-hover/info:opacity-100 group-focus-within/info:opacity-100"
+                    >
+                      <span className="block text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+                        How points are counted
+                      </span>
+                      <span className="mt-1.5 grid gap-1">
+                        {[
+                          ["Posts", GRIND_WEIGHTS.post],
+                          ["Comments", GRIND_WEIGHTS.reply],
+                          ["Views", GRIND_WEIGHTS.view],
+                          ["Likes", GRIND_WEIGHTS.like],
+                        ].map(([label, w]) => (
+                          <span
+                            key={String(label)}
+                            className="flex items-baseline justify-between gap-3 text-[11.5px]"
+                          >
+                            <span className="text-[#c7cec7]">{label}</span>
+                            <span className="tabular-nums font-bold text-white">
+                              ×{w}
+                            </span>
+                          </span>
+                        ))}
+                      </span>
+                      <span className="mt-2 block border-t border-[#232723] pt-2 text-[10.5px] leading-snug text-[#6f776f]">
+                        Volume tiers are log-compressed — ten times the views
+                        earns a little more, not ten times more. A post tagging
+                        more than one project splits its points evenly.
+                      </span>
+                    </span>
+                  </span>
+                  {/* Bell LEFT of Follow — the token modal's round-33
+                      pairing, same component, same order. */}
+                  <SemiReminderBell
+                    remind={plRemind}
+                    onToggle={() => setPlRemind((v) => !v)}
+                    subject={`@${creator.handle}`}
+                    testid="dock-semi-prelaunch-bell"
+                  />
+                <DockFollowSubscribeButton
+                  creator={{
+                    wallet: "",
+                    handle: creator.handle,
+                    displayName: creator.handle,
+                    avatarUrl: creator.avatarUrl,
+                    bannerUrl: null,
+                    followers: 0,
+                    following: 0,
+                  }}
+                  probe={null}
+                  following={plFollowing}
+                  onFollowingChange={setPlFollowing}
+                  showToast={(n) => setError(typeof n === "string" ? n : null)}
+                />
+                </>
+              }
+            />
+          </div>
+
+          {/* Bio under the header BLOCK — SemiBannerHeader has no blurb slot
+              (the live token header puts its description in a drawer), and
+              adding one to a locked component five surfaces mount, to carry
+              one line, is the worse trade. px-2 matches the header's own
+              gutter so the line sits flush under it. */}
+          {preLaunch.bio ? (
+            /* ⚠️ FIXED HEIGHT, NOT min-h (founder 2026-10-16: "don't let the
+               truncation or the icon shift the layout or spacing below it").
+               h-[2.6em] is exactly two lines at this leading, so a one-line
+               bio, a three-line bio and no bio at all all occupy the same
+               band and the board below never moves.
+
+               The magnifier is ABSOLUTELY positioned for the same reason —
+               an inline icon would re-flow the clamp and could push a third
+               line into existence. The gradient beside it fades to
+               rgb(21,24,21), which is what the dock panel actually paints
+               behind this (measured, not assumed), so the clamped text runs
+               under it cleanly instead of colliding with the glyph. */
+            /* ⚠️ THE TYPE SCALE LIVES ON THE WRAPPER, not just the <p>.
+               `em` resolves against the element's OWN font-size, so h-[2.6em]
+               on an unstyled div measured against the inherited 16px and
+               reserved 42px for 30px of text — 12px of dead space under a
+               bio that is supposed to sit flush. Declaring the size here
+               makes 2.6em mean exactly two of ITS lines, and the <p>
+               inherits it. */
+            <div className="group/bio relative mt-[1.3em] h-[2.6em] shrink-0 px-2 text-[11.5px] leading-[1.3]">
+              <p className="line-clamp-2 text-ink-400">
+                {preLaunch.bio}
+              </p>
+              <span className="pointer-events-none absolute bottom-0 right-2 flex h-[1.3em] items-center">
+                <span className="h-full w-7 bg-gradient-to-r from-transparent to-[#151815]" />
+                <span className="flex h-full items-center bg-[#151815] pl-0.5">
+                  <button
+                    type="button"
+                    aria-label="Read the full bio"
+                    className="pointer-events-auto grid h-[1.15em] w-[1.15em] place-items-center rounded text-green-400 transition-colors hover:text-green-300"
+                  >
+                    <Search size={11} strokeWidth={2.75} />
+                  </button>
+                </span>
+              </span>
+
+              {/* The full bio. Opens below, over the board — the board
+                  scrolls and this is transient, where covering the header
+                  would hide the identity you are reading about. */}
+              <span
+                role="tooltip"
+                className="pointer-events-none absolute right-2 top-[2.9em] z-30 w-[260px] rounded-xl border border-[#232723] bg-[#151815] p-2.5 text-[11.5px] leading-snug text-[#c7cec7] opacity-0 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] transition-opacity group-focus-within/bio:opacity-100 group-hover/bio:opacity-100"
+              >
+                {preLaunch.bio}
+              </span>
+            </div>
+          ) : null}
+
+          {/* Everything else — the leaderboard — below the header block, in
+              the frame's scrolling remainder, exactly where the trading
+              modal puts its tab strip and lists. */}
+          {/* The board owns its own scrolling now, so this just hands it the
+              remaining height. pb-2 is the cushion at the bottom. */}
+          <div className="min-h-0 flex-1 px-2 pb-2">
+            <GrindLeaderboard
+              key={`grind-${mint}`}
+              tag={preLaunch.tag}
+              rows={preLaunch.board}
+              totalPoints={preLaunch.totalPoints}
+              participants={preLaunch.participants}
+            />
+          </div>
+        </div>
+    ) : null;
+
   useEffect(() => {
-    if (!allowed || !canDock) return;
+    // Same change as above: the trading panel docks for locked viewers too.
+    if (!canDock) return;
     if (panelMode === "chat") {
       // Clear the CONTENT only — the station stays open on its module
       // stack (founder 2026-08-18: ✕ ≠ close the dock).
@@ -315,6 +693,19 @@ export function CommunityPage({
       return;
     }
     if (panelMode === "leaderboard") {
+      /* ⚠️ PRE-LAUNCH OWNS THIS SLOT, not the chart slot (founder
+         2026-10-16). A pre-launch token has no chart, so the airdrop board
+         is its LEADERBOARD — it was living in the chart branch only because
+         that was the slot the dock opened on. Now the toggle reads honestly:
+         leaderboard shows the board, and the chart option does not exist
+         until the token is live, at which point this fork stops matching and
+         the room reverts to RoomLeaderboardPanel + the trading modal with no
+         further change. */
+      if (preLaunch) {
+        setDockExtended(true);
+        setDockOverride(preLaunchFrame(DOCK_FRAME_H));
+        return () => setDockOverride(null);
+      }
       setDockExtended(true);
       setDockOverride(
         <RoomLeaderboardPanel
@@ -360,6 +751,12 @@ export function CommunityPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed, canDock, mint, panelMode, leaderboardProps, hasDockChart, realChart]);
   const [members, setMembers] = useState(memberCount);
+  // The header's Follow⇄Subscribe button owns one follow truth, lifted here
+  // the same way DockTokenSemiView lifts it (its round-18 note).
+  const [plFollowing, setPlFollowing] = useState(false);
+  // Alerts bell — the header's own control, same state shape the token
+  // modal's bell uses.
+  const [plRemind, setPlRemind] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -464,90 +861,20 @@ export function CommunityPage({
     s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
 
   // ── Non-holder → token-gate wall (unchanged — the gate IS the product). ──
-  if (!allowed) {
-    return (
-      <div className="mx-auto max-w-[1600px]">
-        <Link
-          href="/communities"
-          className="mb-4 inline-flex items-center gap-1.5 text-sm text-ink-400 transition hover:text-white"
-        >
-          <ArrowLeft size={16} /> All communities
-        </Link>
-        <div className="mb-6 flex items-center gap-3">
-          <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-ink-900 text-ink-400 ring-1 ring-inset ring-white/10">
-            {imageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
-            ) : (
-              <Users size={22} />
-            )}
-          </span>
-          <div className="min-w-0">
-            <h1 className="truncate text-2xl font-extrabold leading-tight text-white">
-              {name} <span className="font-semibold text-ink-400">${ticker}</span>
-            </h1>
-            <p className="text-sm text-ink-400">
-              Community · {members.toLocaleString()} member
-              {members === 1 ? "" : "s"}
-            </p>
-          </div>
-        </div>
+  /* ⚠️ THE GATE WALL IS GONE (founder 2026-10-16). A locked viewer used to
+     get a dead-end card here — lock glyph, "This community is token-gated",
+     no room, no trading panel. Now they get the ROOM: the chat renders
+     blurred and un-joinable beside the docked buy panel, with a disclaimer
+     saying what unlocks it. Seeing that a conversation exists, and being one
+     purchase away from it, is the point.
 
-        <Card className="mx-auto max-w-md p-8 text-center">
-          <span className="mx-auto mb-4 inline-flex h-12 w-12 items-center justify-center rounded-full bg-ink-900 text-ink-300 ring-1 ring-inset ring-white/10">
-            <Lock size={22} />
-          </span>
-          <h2 className="mb-1 text-lg font-bold text-white">
-            This community is token-gated
-          </h2>
-          <p className="mx-auto mb-5 max-w-sm text-sm text-ink-400">
-            {hasWallet
-              ? `You don’t hold enough $${ticker} to enter the ${name} community yet.`
-              : `Connect a wallet that holds $${ticker} to enter the ${name} community.`}
-          </p>
-          <dl className="space-y-2.5 rounded-xl border border-ink-700 bg-ink-900/60 p-4 text-left text-sm">
-            <div className="flex items-center justify-between gap-3">
-              <dt className="text-ink-400">Required</dt>
-              <dd className="font-semibold text-white">{requirement}</dd>
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <dt className="text-ink-400">Token address</dt>
-              <dd className="font-mono text-ink-300" title={gateMint}>
-                {short(gateMint)}
-              </dd>
-            </div>
-            {hasWallet && (
-              <div className="flex items-center justify-between gap-3 border-t border-ink-700/70 pt-2.5">
-                <dt className="text-ink-400">You hold</dt>
-                <dd className="font-semibold text-white">
-                  {formatTokenAmount(balanceRaw)} ${ticker}
-                </dd>
-              </div>
-            )}
-          </dl>
-
-          {isMember && (
-            <button
-              type="button"
-              onClick={toggleMembership}
-              disabled={busy}
-              className="mt-4 text-sm font-semibold text-ink-400 underline-offset-2 transition hover:text-white hover:underline disabled:opacity-60"
-            >
-              {busy ? "Leaving…" : "You’re still a member — leave community"}
-            </button>
-          )}
-        </Card>
-        {error && (
-          <div
-            role="alert"
-            className="mt-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-200"
-          >
-            {error}
-          </div>
-        )}
-      </div>
-    );
-  }
+     WHAT MAKES THIS SAFE IS THE SERVER, NOT THE BLUR.
+     /api/rooms/[roomKey]/messages gates `c-<mint>` reads on "joined OR
+     gate-pass" and answers 403 otherwise; the chat store treats that 403
+     exactly like "no backend" and falls back to its client-side SEEDED
+     history. So a locked viewer never receives a real message — what blurs
+     is procedurally generated filler. Relax that route and this blur stops
+     being a teaser and becomes a leak. See the gateLock note in ChatRoom. */
 
   // ── Holder → the full-screen room. ──
   const up = change24hPct >= 0;
@@ -588,7 +915,7 @@ export function CommunityPage({
 
         {/* LEFT — token identity + metrics (founder 2026-08-18: MC/Δ
             moved to this side). */}
-        <span className="hidden h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[9px] bg-ink-900 text-ink-400 ring-1 ring-ink-700 sm:inline-flex">
+        <span className="hidden h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[6px] bg-ink-900 text-ink-400 ring-1 ring-ink-700 sm:inline-flex">
           {imageUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
@@ -695,11 +1022,28 @@ export function CommunityPage({
         cast={cast}
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
+        /* The grind window, ticking on the header's own eye line left of the
+           + — whatever the creator picked when they bolted the marketing
+           mechanic on (24h at the short end, 21d at the long one). */
+        headerLead={
+          preLaunch ? (
+            <GrindCountdown
+              closesAt={preLaunch.closesAt}
+              windowLabel={preLaunch.windowLabel}
+            />
+          ) : undefined
+        }
+        /* Locked → blurred + un-joinable + the disclaimer. Unlocked → null,
+           so the chat is merely grayed until they join: readable, just not
+           typeable. The two states the founder asked for, one prop apart. */
+        gateLock={allowed ? null : { ticker }}
         isAdmin={isAdmin}
         panelTabs={{
           // Live on every surface — selectPanel decides dock vs the
           // route-away / centered-sheet fallbacks (dead tabs were the bug).
-          options: ["chart", "leaderboard"],
+          /* No chart tab while pre-launch — a toggle to a view that cannot
+             exist is a dead control. It returns when the token goes live. */
+          options: preLaunch ? ["leaderboard"] : ["chart", "leaderboard"],
           active: panelMode,
           onSelect: selectPanel,
         }}
@@ -744,11 +1088,23 @@ export function CommunityPage({
             aria-label={`${name} leaderboard`}
             className="relative h-[min(88vh,640px)] w-full max-w-md overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-900/85 backdrop-blur-md"
           >
-            <RoomLeaderboardPanel
-              key={`lb-sheet-${mint}`}
-              {...leaderboardProps}
-              onClose={() => setPanelMode("chat")}
-            />
+            {/* ⚠️ A PRE-LAUNCH KEEPS ITS OWN BOARD HERE TOO. This sheet was
+                the one path that still fell back to RoomLeaderboardPanel
+                when the dock could not host — and that panel is not just the
+                old design, it carries the LIVE-TOKEN extras: the buys/sells
+                activity toggle, callouts, the dev-wallet footer and its
+                Solscan link. A token that has not traded has no buys, no
+                sells and no dev wallet worth linking, so showing them on a
+                narrow viewport was inventing a token's history. */}
+            {preLaunch ? (
+              preLaunchFrame("h-full")
+            ) : (
+              <RoomLeaderboardPanel
+                key={`lb-sheet-${mint}`}
+                {...leaderboardProps}
+                onClose={() => setPanelMode("chat")}
+              />
+            )}
           </div>
         </div>
       )}

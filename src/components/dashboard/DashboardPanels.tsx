@@ -57,6 +57,8 @@ import {
   Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TokenArt } from "@/components/ui/TokenArt";
+import { EarningsHero } from "./EarningsHero";
 import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
 import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
 import { bigRedMcapUsdAtGraduationDepth } from "@/lib/launchpad/bigRed";
@@ -94,29 +96,41 @@ function fmtPrice(n: number | null): string {
   return "$" + n.toPrecision(2);
 }
 
-const CARD = "rounded-2xl border border-white/[0.08] bg-ink-800";
-const ROW_HOVER = "transition-colors duration-150 hover:bg-white/[0.03]";
+// The flat-charcoal plate — byte-identical to DockSemiExpanded.tsx:469 and
+// src/lib/ui/surface.ts SURFACE, so the Dashboard and the semi-expanded
+// trading modals cannot drift. LITERAL HEX on purpose: TwoToneTheme already
+// repaints bg-ink-800 to #151815 on (app) routes, but the -preview routes do
+// NOT mount it, so an ink token renders #242429 on exactly the pages used to
+// review the design. The white/[0.08] hairline this replaces was the pale
+// outline sitting OVER an already-charcoal plate.
+const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+// Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
+// rule. The rounding is what makes a divider unnecessary.
+const ROW_HOVER =
+  "rounded-lg transition-colors duration-150 hover:bg-[#1e221e]";
 
 /* ── Shared primitives ─────────────────────────────────────────────── */
 
+/** Thin shim over the shared TokenArt so all seven call sites in this file
+ *  pick up real logos at once.
+ *
+ *  ⚠️ `colorRgb` IS ACCEPTED AND IGNORED. It used to BE the graphic — a hash
+ *  of the mint picked one of five hues and `ticker.slice(0, 3)` was stamped
+ *  on it. The founder's call is real logos where they exist and a NEUTRAL
+ *  fallback where they do not, so the generated hue no longer draws anything.
+ *  The prop stays so the call sites keep compiling and because other surfaces
+ *  still tint with it; drop it from the VM only when nothing reads it. */
 function TokenAvatar({
   ticker,
-  colorRgb,
+  logoUrl,
   size = 28,
 }: {
   ticker: string;
-  colorRgb: string;
+  colorRgb?: string;
+  logoUrl?: string | null;
   size?: number;
 }) {
-  return (
-    <span
-      aria-hidden
-      className="grid shrink-0 place-items-center rounded-full text-[10px] font-bold text-white"
-      style={{ width: size, height: size, background: `rgb(${colorRgb})` }}
-    >
-      {ticker.slice(0, 3)}
-    </span>
-  );
+  return <TokenArt ticker={ticker} logoUrl={logoUrl} size={size} />;
 }
 
 const PHASE_META: Record<LaunchPhase, { label: string; rgb: string }> = {
@@ -192,7 +206,7 @@ function FeatureChips({
       {chips.map((f) => (
         <span
           key={f.key}
-          className="rounded-md bg-ink-900/70 px-1.5 py-px text-[10px] font-semibold text-ink-300"
+          className="rounded-md px-1.5 py-px text-[10px] font-semibold text-ink-300"
         >
           {f.label}
         </span>
@@ -205,14 +219,6 @@ function DemoChip() {
   return (
     <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
       Preview data
-    </span>
-  );
-}
-
-function PendingChip() {
-  return (
-    <span className="rounded-full border border-amber-400/35 px-2 py-0.5 text-[10px] font-bold text-amber-400">
-      Wiring pending
     </span>
   );
 }
@@ -280,7 +286,7 @@ function LaunchRow({
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        <TokenAvatar ticker={launch.ticker} colorRgb={launch.colorRgb} />
+        <TokenAvatar ticker={launch.ticker} logoUrl={launch.logoUrl} />
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[13px] font-bold text-white">
             <span className="truncate">${launch.ticker}</span>
@@ -361,7 +367,7 @@ function LaunchesTable({
   showFeatures?: boolean;
 }) {
   return (
-    <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+    <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
       <div
         className={cn(
           "grid gap-3 px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ink-600",
@@ -410,7 +416,7 @@ function TokenSelector({
               active ? "bg-ink-700 text-white" : "text-ink-400 hover:text-white"
             )}
           >
-            <TokenAvatar ticker={l.ticker} colorRgb={l.colorRgb} size={18} />
+            <TokenAvatar ticker={l.ticker} logoUrl={l.logoUrl} size={18} />
             ${l.ticker}
           </button>
         );
@@ -491,11 +497,137 @@ function unavailableCopy(payload: BigRedReadPayload): { title: string; body: str
   }
 }
 
-export function BigRedPanel({
+/** Read-only Big Red digest for the creator Overview. Selects its token and
+ *  hands off to the Big Red tab — it never fires anything, and deliberately
+ *  carries no arcade cap, so the page has exactly ONE of those. */
+function BigRedSummaryCard({
   launch,
+  preview,
+  onOpen,
+}: {
+  launch: CreatorLaunchVM;
+  preview?: boolean;
+  onOpen: () => void;
+}) {
+  const usd = useUsdDisplay(launch.chain);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={cn(
+        CARD,
+        "flex w-full flex-wrap items-center gap-3 p-3 text-left transition-colors hover:bg-[#1e221e] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+      )}
+    >
+      <TokenAvatar ticker={launch.ticker} logoUrl={launch.logoUrl} size={32} />
+      <span className="min-w-0">
+        <span className="flex items-center gap-2">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
+          <span className="truncate text-[14px] font-black text-white">
+            ${launch.ticker}
+          </span>
+        </span>
+        <span className="mt-0.5 block text-[11px] text-ink-500">
+          {launch.bigRed.enabled ? "Enabled" : "Disabled"} ·{" "}
+          {launch.bigRed.mode === "TARGET_MCAP" && launch.bigRed.targetMcapUsd
+            ? `auto-fire at ${formatCompactUsd(launch.bigRed.targetMcapUsd)}`
+            : "manual only"}
+        </span>
+      </span>
+      <span className="ml-auto flex items-center gap-2.5">
+        <span className="text-right">
+          <span className="block text-[10.5px] text-ink-500">
+            Pot · ${launch.ticker}
+          </span>
+          {/* The server fill carries no pot (potNative is 0 with no read
+              behind it); the Big Red tab reads the vault from the chain.
+              Outside the demo the figure is WITHHELD, never a confident $0. */}
+          <span className="block text-[14px] font-extrabold tabular-nums text-white">
+            {preview ? usd.compact(launch.bigRed.potNative) : "\u2014"}
+          </span>
+          {preview ? null : (
+            <span className="block text-[10px] leading-snug text-ink-600">read on the Big Red tab</span>
+          )}
+        </span>
+        {preview ? <DemoChip /> : null}
+        <ArrowRight size={15} className="shrink-0 text-ink-500" />
+      </span>
+    </button>
+  );
+}
+
+export function BigRedPanel({
+  data,
+  selected,
+  onSelect,
+  preview,
+}: {
+  data: DashboardData;
+  /** Mint of the token the button is armed for. */
+  selected: string;
+  onSelect: (mint: string) => void;
+  /** True when the figures (e.g. accrued pot) are demo rather than real. */
+  preview?: boolean;
+}) {
+  // ── ONE BUTTON, NOT ONE PER TOKEN (founder, 2026-10-09) ──────────────
+  // This panel used to be rendered through PerTokenPanel, which meant every
+  // token got its own Big Red Button and the page carried as many as the
+  // creator had launches. It now owns its own token control: ONE button, and
+  // the creator highlights which token it is armed for.
+  //
+  // ⚠️ EVERY FIGURE BELOW READS OFF `launch`, NEVER OFF `selected`. The two
+  // can disagree — `selected` is a mint string that may not resolve (a stale
+  // selection, an empty string on first mount), and the fallback below
+  // silently substitutes the first launch. Binding a figure to the string
+  // instead of the resolved object is precisely how a number from one token
+  // ends up next to another token's name.
+  const launch = useMemo(
+    () => data.launches.find((l) => l.mint === selected) ?? data.launches[0],
+    [data.launches, selected]
+  );
+
+  // ⚠️ REPORT THE SUBSTITUTION BACK UP. If `selected` did not resolve, the
+  // panel is showing a DIFFERENT token than the parent thinks is selected —
+  // the selector would highlight nothing while the button is armed for
+  // something. Telling the parent re-synchronises the highlight with the
+  // figures, which is the whole no-wrong-button-risk requirement.
+  useEffect(() => {
+    if (launch && launch.mint !== selected) onSelect(launch.mint);
+  }, [launch, selected, onSelect]);
+
+  if (!launch) {
+    return (
+      <EmptyState
+        icon={<Flame size={22} />}
+        title="No launches yet"
+        body="Big Red redirects the dev share on a token you launched."
+      />
+    );
+  }
+
+  return (
+    <BigRedCard
+      // Remount on token change so the chain read, the unsaved split draft,
+      // the top-up input and any notice are discarded rather than carried to
+      // another token's vault — the fresh mount re-reads its own state.
+      key={launch.mint}
+      launch={launch}
+      launches={data.launches}
+      onSelect={onSelect}
+      preview={preview}
+    />
+  );
+}
+
+function BigRedCard({
+  launch,
+  launches,
+  onSelect,
   preview,
 }: {
   launch: CreatorLaunchVM;
+  launches: CreatorLaunchVM[];
+  onSelect: (mint: string) => void;
   /** True when the launch itself is demo data (DEMO_MODE) — the chain is not read. */
   preview?: boolean;
 }) {
@@ -566,6 +698,39 @@ export function BigRedPanel({
 
   return (
     <div className="space-y-3">
+      {/* ── Token control. ALWAYS RENDERED, even for a single launch. ──
+          It used to be gated on `launches.length > 1`, which left a creator
+          with one token reading its ticker only as 12px grey text in the
+          header — on the one control in the app that spends money. The
+          highlight IS the answer to "which token am I acting on". */}
+      <div
+        role="radiogroup"
+        aria-label="Token this Big Red Button is armed for"
+        className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-[#232723] bg-[#0e100e] p-1"
+      >
+        {launches.map((l) => {
+          const active = l.mint === launch.mint;
+          return (
+            <button
+              key={l.mint}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => onSelect(l.mint)}
+              className={cn(
+                "inline-flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-[13px] font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                active
+                  ? "bg-[#242824] text-white ring-1 ring-inset ring-[#fb3b3b]/55"
+                  : "text-ink-400 opacity-70 hover:text-white hover:opacity-100"
+              )}
+            >
+              <TokenAvatar ticker={l.ticker} logoUrl={l.logoUrl} size={18} />
+              ${l.ticker}
+            </button>
+          );
+        })}
+      </div>
+
       <div className="flex flex-wrap items-center gap-2.5">
         <span className="h-2.5 w-2.5 rounded-sm bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
         <h2 className="text-lg font-bold text-white">Big Red Button</h2>
@@ -589,8 +754,8 @@ export function BigRedPanel({
       {!eligible ? (
         <EmptyState
           icon={<Flame size={22} />}
-          title="Available after the curve goes live"
-          body="Big Red redirects your creator fee, so it activates once your token is trading — not during a fixed presale."
+          title={`$${launch.ticker} is still on a fixed presale`}
+          body="Big Red redirects your dev share, so it activates once your token is trading — not during a fixed presale."
         />
       ) : preview ? (
         <PreviewBigRedCard launch={launch} usd={usd} />
@@ -633,7 +798,7 @@ export function BigRedPanel({
           setTopUpInput={setTopUpInput}
           onFire={(vault) => act("fire", () => evm.fire(vault), "Fired — the vault bought back and seeded liquidity")}
           onTopUp={(vault, wei) => act("topup", () => evm.topUp(vault, wei), "Vault topped up")}
-          onPull={(vault) => act("pull", () => evm.pull(vault), "Accrued creator fees pulled into the vault")}
+          onPull={(vault) => act("pull", () => evm.pull(vault), "Accrued dev share pulled into the vault")}
           onWithdraw={(vault, wei) => act("withdraw", () => evm.withdrawQuote(vault, wei), "Pot withdrawn to your wallet")}
           onRedeem={(vault, shares) => act("redeem", () => evm.removeLiquidityToCreator(vault, shares), "LP redeemed to your wallet")}
         />
@@ -783,13 +948,16 @@ function SolanaBigRedCard(props: {
         : "The pot cannot be reclaimed while Big Red is enabled on a live pool — fire it, or disable Big Red first";
   const splitChanged = props.splitDraft !== null && props.splitDraft !== chainBps;
   const splitInRange = draftBps >= BIG_RED_BUYBACK_BPS_MIN && draftBps <= BIG_RED_BUYBACK_BPS_MAX;
-  // D1: a Gold launch's creator leg reflects to holders; the Big Red tab still
-  // mounts for it (BigRedState exists on every launch), so Enable must not
-  // offer a config the program refuses (GoldMarket) — same flag GoldPanel
-  // reads. Disable stays available: it is the way back off a flag that
-  // landed before the refusal was wired, and it unblocks Reclaim.
-  const flaggedGold = Boolean(launch.features.gold || launch.features.goldenHour);
-  const enableBlockedByGold = flaggedGold && !v.state.enabled;
+  // Big Red redirects the DEV share (fee-split pivot, O3). A split launch can
+  // carry Gold (the holders share) AND Big Red; what it cannot do is redirect
+  // a dev share of 0 (the program refuses BigRedNothingToRedirect). A LEGACY
+  // Gold mint — no split columns on the row — is the retired create_launch_gold
+  // kind, which configure_big_red still refuses (GoldMarket). Disable stays
+  // available either way: it is the way back off a flag that landed before
+  // the refusal was wired, and it unblocks Reclaim.
+  const legacyGold = launch.features.devBps === undefined && Boolean(launch.features.gold || launch.features.goldenHour);
+  const devShareIsZero = launch.features.devBps === 0;
+  const enableBlocked = (legacyGold || devShareIsZero) && !v.state.enabled;
 
   const parseTopUp = (): bigint | null => {
     const n = Number(props.topUpInput);
@@ -805,9 +973,9 @@ function SolanaBigRedCard(props: {
         <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
           {/* SCOPED TO SOLANA: this card renders the Solana vault, and the
               label is the Solana leg. Robinhood's card names its own. */}
-          Routes your <b className="text-ink-200">{CREATOR_FEE_LABEL} creator fee (Solana)</b> into a vault
-          that buys back your token and adds two-sided liquidity through the Sigma DEX — both delivered to
-          your wallet. The total trade fee never changes; Big Red only redirects your own leg.
+          Routes your dev share of the <b className="text-ink-200">{CREATOR_FEE_LABEL} creator leg (Solana)</b> into a
+          vault that buys back your token and adds two-sided liquidity through the Sigma DEX — both delivered
+          to your wallet. The total trade fee never changes; Big Red only redirects your dev share.
         </p>
         <span
           className={cn(
@@ -961,14 +1129,16 @@ function SolanaBigRedCard(props: {
           <ActionButton
             icon={<Settings size={15} />}
             label={busy === "configure" ? "Saving…" : v.state.enabled ? "Disable Big Red" : "Enable Big Red"}
-            disabled={busy !== null || enableBlockedByGold}
+            disabled={busy !== null || enableBlocked}
             title={
               v.state.enabled
                 ? v.state.autoFired
-                  ? "configure_big_red(enabled=false): new creator fees go to your wallet again; the pot becomes reclaimable. The automatic trigger has already fired (one-shot), so it is written as cleared"
-                  : "configure_big_red(enabled=false): new creator fees go to your wallet again; the pot becomes reclaimable"
-                : enableBlockedByGold
-                  ? "This is a Gold launch — its creator fee reflects to holders, so Big Red cannot be enabled on it (the program refuses GoldMarket). The destination was chosen at creation"
+                  ? "configure_big_red(enabled=false): your dev share goes to your wallet again; the pot becomes reclaimable. The automatic trigger has already fired (one-shot), so it is written as cleared"
+                  : "configure_big_red(enabled=false): your dev share goes to your wallet again; the pot becomes reclaimable"
+                : enableBlocked
+                  ? devShareIsZero
+                    ? "This launch gives the dev 0 bps of the creator leg, so Big Red has nothing to redirect (the program refuses BigRedNothingToRedirect). The split was locked at creation"
+                    : "This is a legacy Gold launch — its whole creator leg reflects to holders, so Big Red cannot be enabled on it (the program refuses GoldMarket). The destination was chosen at creation"
                   : v.state.autoFired
                   ? "configure_big_red(enabled=true) with the split shown; the automatic trigger has already fired (one-shot), so Big Red re-enables as manual only"
                   : "configure_big_red(enabled=true) with the split shown and the current trigger"
@@ -1070,10 +1240,10 @@ function RobinhoodBigRedCard(props: {
     <div className={cn(CARD, "p-5")}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
-          Routes your <b className="text-ink-200">creator fee (Robinhood)</b> into the SigmaBigRed vault,
-          which buys back your token and seeds liquidity on the Sigma pool — both delivered to your wallet.
-          The total trade fee never changes; Big Red only redirects your own leg. The split is immutable on
-          this chain: it was set at creation.
+          Routes your <b className="text-ink-200">dev share of the creator leg (Robinhood)</b> into the SigmaBigRed
+          vault, which buys back your token and seeds liquidity on the Sigma pool — both delivered to your
+          wallet. The total trade fee never changes; Big Red only redirects your dev share. The split is
+          immutable on this chain: it was set at creation.
         </p>
         <span className="rounded-lg bg-green-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-green-400">
           Vault live
@@ -1124,7 +1294,7 @@ function RobinhoodBigRedCard(props: {
           icon={<Repeat2 size={15} />}
           label={busy === "pull" ? "Pulling…" : "Pull fees"}
           disabled={busy !== null || !walletAddress || v.claimableWei === 0n}
-          title={v.claimableWei === 0n ? "Nothing accrued on the curve for the vault right now" : "pull() — permissionless: moves the vault's accrued creator fee from the curve into the vault"}
+          title={v.claimableWei === 0n ? "Nothing accrued on the curve for the vault right now" : "pull() — permissionless: moves the vault's accrued dev share from the curve into the vault"}
           onClick={() => props.onPull(v.vault)}
         />
         <ActionButton
@@ -1263,7 +1433,7 @@ function ContractRow({
           href={href ? href(id) : `https://explorer.solana.com/address/${id}${EXPLORER_CLUSTER}`}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-ink-900/70 px-2.5 py-1.5 font-mono text-[11px] font-semibold tabular-nums text-ink-300 transition-colors hover:bg-ink-700 hover:text-white"
+          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-mono text-[11px] font-semibold tabular-nums text-ink-300 transition-colors hover:bg-ink-700 hover:text-white"
           title={id}
         >
           {shortId(id)}
@@ -1283,7 +1453,7 @@ function BigRedContractsCard({ chain }: { chain: CreatorLaunchVM["chain"] }) {
   const dexId = process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID || null;
   const evmLaunchpad = launchpadAddress();
   return (
-    <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+    <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
       <div className="flex items-center gap-2 px-4 py-3">
         <FileCode2 size={15} className="text-ink-400" />
         <span className="text-[13px] font-bold text-white">Contracts</span>
@@ -1305,7 +1475,7 @@ function BigRedContractsCard({ chain }: { chain: CreatorLaunchVM["chain"] }) {
             name="Sigma launchpad program"
             // SCOPED, like the card above it: this row lists the SOLANA id,
             // so CREATOR_FEE_LABEL (the Solana leg) is the right number here.
-            note={`Bonding curve + creator fees — Big Red's ${CREATOR_FEE_LABEL} Solana source; configure / top_up / execute / reclaim_big_red live here`}
+            note={`Bonding curve + creator fees — Big Red's source is the dev share of the ${CREATOR_FEE_LABEL} Solana creator leg; configure / top_up / execute / reclaim_big_red live here`}
             id={launchpadId}
           />
           <ContractRow
@@ -1316,31 +1486,6 @@ function BigRedContractsCard({ chain }: { chain: CreatorLaunchVM["chain"] }) {
         </>
       )}
     </div>
-  );
-}
-
-function PendingButton({
-  label,
-  icon,
-  primary,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  primary?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      disabled
-      title="On-chain wiring pending"
-      className={cn(
-        "inline-flex cursor-not-allowed items-center gap-1.5 rounded-xl px-4 py-2 text-[13px] font-bold opacity-60",
-        primary ? "bg-[#fb3b3b] text-white" : "bg-ink-900/70 text-ink-300 ring-1 ring-inset ring-white/5"
-      )}
-    >
-      {icon}
-      {label}
-    </button>
   );
 }
 
@@ -1493,38 +1638,13 @@ export function EarningsPanel({
     : "your creator leg of the total fee";
   return (
     <section>
-      {/* Earnings aggregation isn't wired yet regardless of whether launches are
-          real, so this section is always flagged preview. */}
-      <SectionHeader title="Earnings" demo />
-      <div className="grid gap-2.5 sm:grid-cols-3">
-        <EarningCard
-          label="Super Chats"
-          value={formatUsd(e.superChatsUsd)}
-          tag="Tracked"
-          tagClass="text-green-400 border-green-400/30"
-          note="75% creator share, paid on stream"
-        />
-        <EarningCard
-          label="Prediction fees"
-          value={formatUsd(e.predictionFeesUsd)}
-          tag="Tracked"
-          tagClass="text-green-400 border-green-400/30"
-          note="1% of resolved market pots"
-        />
-        <EarningCard
-          label="DEX swap fees"
-          value={formatUsd(e.dexFeesUsdEst)}
-          tag="Estimated"
-          tagClass="text-amber-400 border-amber-400/30"
-          note={`${DEX_CREATOR_FEE_LABEL} paid to your wallet, not ledgered`}
-        />
-      </div>
-      <div className={cn(CARD, "mt-4 flex items-center justify-between gap-3 p-4")}>
-        <div className="text-[13px] text-ink-400">Total creator earnings</div>
-        <div className="text-[22px] font-extrabold tabular-nums text-white">
-          {formatUsd(e.total)}
-        </div>
-      </div>
+      {/* ⚠️ THE TOTAL USED TO BE THE LAST THING IN THIS SECTION — a 22px
+          figure in a thin row BELOW the three legs, under a header, at the
+          bottom of a tab. The number a creator opens this page for was the
+          quietest thing on it. EarningsHero inverts that: total first and
+          largest, legs beneath it, and the Preview marker scaled up to match
+          so the prominence does not outrun the provenance. */}
+      <EarningsHero earnings={e} dexFeeLabel={DEX_CREATOR_FEE_LABEL} />
       {/* THE LAST PLACE THE OLD FEE MODEL SURVIVED, ONE MORE TIME. This note was
           written against the program that routed the whole fee to the treasury
           in one transfer, and it kept saying so for three months after
@@ -1540,13 +1660,15 @@ export function EarningsPanel({
       <div className="mt-3 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
         <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
         <span>
-          Bonding-curve trades pay {creatorLeg} on every buy and sell — to you by default
-          (straight to your wallet on Solana, claimable from the curve on Robinhood), to your
-          Big Red vault or Gold vault when you chose that destination, and to nobody during a
-          Gold hour. The liquidity and Sigma legs are held on the curve until graduation, not
-          paid out per trade. Curve creator fees aren&apos;t counted above yet: like DEX
-          creator fees they settle per trade and are never ledgered, which is why the DEX
-          figure is estimated from volume, not a ledger.
+          Bonding-curve trades pay {creatorLeg} on every buy and sell, divided by the split
+          you locked at creation: the team share to your team wallet, the holders share to the
+          Gold vault (waived during the Gold hour — traders keep it, while the team wallet and
+          you are still paid), and your dev share to you (straight to your wallet on Solana,
+          claimable from the curve on Robinhood) or to your Big Red vault when it is armed. The
+          liquidity and Sigma legs are held on the curve until graduation, not paid out per
+          trade. Curve creator fees aren&apos;t counted above yet: like DEX creator fees they
+          settle per trade and are never ledgered, which is why the DEX figure is estimated
+          from volume, not a ledger.
         </span>
       </div>
 
@@ -1585,33 +1707,6 @@ export function EarningsPanel({
   );
 }
 
-function EarningCard({
-  label,
-  value,
-  tag,
-  tagClass,
-  note,
-}: {
-  label: string;
-  value: string;
-  tag: string;
-  tagClass: string;
-  note: string;
-}) {
-  return (
-    <div className={cn(CARD, "p-4")}>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-ink-500">{label}</span>
-        <span className={cn("rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider", tagClass)}>
-          {tag}
-        </span>
-      </div>
-      <div className="mt-1 text-[20px] font-extrabold tabular-nums text-white">{value}</div>
-      <div className="mt-0.5 text-[11px] text-ink-500">{note}</div>
-    </div>
-  );
-}
-
 /* ── Tools panel ───────────────────────────────────────────────────── */
 
 const TOOLS: {
@@ -1622,7 +1717,7 @@ const TOOLS: {
   href: string;
 }[] = [
   { icon: Radio, rgb: "251,113,133", title: "Go live", desc: "Start a stream or Space, accept Super Chats", href: "/streams/new" },
-  { icon: TrendingUp, rgb: "74,222,128", title: "Prediction markets", desc: "Create and resolve markets on your token", href: "/prediction-markets" },
+  { icon: TrendingUp, rgb: "74,222,128", title: "Thesis markets", desc: "Create and resolve markets on your token", href: "/prediction-markets" },
   { icon: Bot, rgb: "96,165,250", title: "Tokenized agent", desc: "Configure your token's Max AI agent", href: "/launchpad?create=presale" },
   { icon: Megaphone, rgb: "251,191,36", title: "Callouts", desc: "Broadcast a callout to your holders", href: "/launchpad" },
   { icon: Users, rgb: "167,139,250", title: "Organization", desc: "Manage your org profile and badge", href: "/orgs" },
@@ -1688,7 +1783,12 @@ export function OverviewPanel({
     data.launches[0];
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-4">
+      {/* Profit first. This sat at the very bottom of the page behind a tab;
+          the founder's note is that it is the number people care about most,
+          so it opens the overview. */}
+      <EarningsHero earnings={data.earnings} dexFeeLabel={DEX_CREATOR_FEE_LABEL} />
+
       <section>
         <SectionHeader
           title="My launches"
@@ -1736,7 +1836,20 @@ export function OverviewPanel({
               </button>
             }
           />
-          <BigRedPanel launch={highlight} preview={data.demo} />
+          {/* ⚠️ A SUMMARY, NOT A SECOND BUTTON. This used to mount the whole
+              BigRedPanel inline, so the Overview carried a fully interactive
+              Big Red for a token picked by a heuristic (first enabled, else
+              first graduated, else first) while the Big Red TAB carried
+              another one for the token the creator actually selected. Two
+              live buttons, two different tokens, one page — exactly the
+              wrong-button risk the founder named. The single interactive
+              button now lives in the tab; this is a read-only card that
+              selects the token and goes there. */}
+          <BigRedSummaryCard
+            launch={highlight}
+            preview={data.demo}
+            onOpen={() => onManage(highlight.mint)}
+          />
         </section>
       ) : null}
     </div>
@@ -2075,7 +2188,7 @@ export function GoldPanel({
         </p>
 
         <div className="mt-5 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-xl bg-ink-900/70 p-3">
+          <div className="rounded-xl p-3">
             <label htmlFor="gold-start" className="text-[11px] text-ink-500">
               Daily start (UTC)
             </label>
@@ -2092,13 +2205,13 @@ export function GoldPanel({
               ))}
             </select>
           </div>
-          <div className="rounded-xl bg-ink-900/70 p-3">
+          <div className="rounded-xl p-3">
             <div className="text-[11px] text-ink-500">Duration</div>
             <div className="mt-1.5 text-[14px] font-bold text-white">
               1 hour <span className="text-[11px] font-semibold text-ink-500">(fixed)</span>
             </div>
           </div>
-          <div className="rounded-xl bg-ink-900/70 p-3">
+          <div className="rounded-xl p-3">
             <div className="text-[11px] text-ink-500">{dirty ? "New window" : "Window"}</div>
             <div className="mt-1.5 text-[14px] font-bold tabular-nums text-amber-300">
               {fmtH(hour)}–{fmtH(endHour)} UTC
@@ -2255,7 +2368,7 @@ export function EngagementPanel({ data }: { data: DashboardData }) {
             )}
           >
             <div className="flex min-w-0 items-center gap-2.5">
-              <TokenAvatar ticker={r.launch.ticker} colorRgb={r.launch.colorRgb} />
+              <TokenAvatar ticker={r.launch.ticker} logoUrl={r.launch.logoUrl} />
               <div className="min-w-0">
                 <div className="truncate text-[13px] font-bold text-white">
                   ${r.launch.ticker}

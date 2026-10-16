@@ -16,7 +16,7 @@ export function MessagesEmptyState() {
         onClick={() => setOpen(true)}
         className="group flex flex-col items-center"
       >
-        <span className="mb-5 flex h-24 w-24 items-center justify-center rounded-[28px] bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25 transition group-hover:bg-green-500/15 group-hover:ring-green-400/40">
+        <span className="mb-5 flex h-24 w-24 items-center justify-center rounded-[18px] bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25 transition group-hover:bg-green-500/15 group-hover:ring-green-400/40">
           <MessagesSquare size={44} />
         </span>
         <span className="text-[24px] font-black tracking-tight text-white">

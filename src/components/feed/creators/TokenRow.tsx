@@ -2,7 +2,8 @@
 
 // TokenRow — the dense list row for the center dock's token panels.
 //
-// Geometry is the reference app's (52px row, 36px art, identity left over
+// Geometry is the reference app's (58.5px row, 42.5px art — raised from
+// 36px on 2026-10-11 to match DockListRow's DOCK_ROW_ART, identity left over
 // two lines, figures right-aligned and tabular so decimal points stack
 // down the column). Palette and radii are ours.
 //
@@ -47,6 +48,26 @@ export function pct(n: number | null | undefined): string {
 // The chain is still ingested and still on BoardToken — it keys identity
 // (chain + tokenAddress) and the ordering logic reads it. It is simply not
 // something the reader is asked to think about.
+//
+// ── ⚠️ UNRESOLVED CONFLICT, FLAGGED NOT OVERRIDDEN (2026-10-09) ──
+// The 2026-10-09 design pass asks the Docking Station's LIVE TOKENS module to
+// adopt this row's card style, and the card style the founder pointed at
+// CARRIES A CHAIN BADGE. Those two instructions cannot both hold on the same
+// row: the decision above says no badge and no icon, and the requested style
+// says badge.
+//
+// NOTHING WAS CHANGED HERE. The founder's own instruction for this collision
+// was to flag it rather than silently override a standing decision, so:
+//   • this row, and every board in this directory that uses it, stays
+//     badge-free;
+//   • if the dock's Live Tokens module ships the badge, the two surfaces will
+//     disagree about whether the chain is worth showing — that is the thing
+//     to decide, and it needs the founder, not a patch here;
+//   • the DEX chain-graphic fix in the same pass is a DIFFERENT component
+//     (DexScreener, which already has chain tiles and was showing the wrong
+//     ones). Fixing wrong tiles is not the same act as adding tiles, and it
+//     is not evidence this decision was reversed.
+// Do not resolve this by editing this file. Resolve it with the founder.
 
 /** Token art. External tokens carry a vendor image URL; when it is absent
  *  or fails we show the symbol's first characters rather than a broken
@@ -63,12 +84,12 @@ function TokenArt({ token }: { token: BoardToken }) {
           loading="lazy"
           width={36}
           height={36}
-          className="h-9 w-9 rounded-[10px] object-cover ring-1 ring-inset ring-ink-700"
+          className="h-[42.5px] w-[42.5px] shrink-0 rounded-xl object-cover ring-1 ring-inset ring-ink-700"
         />
       ) : (
         <span
           aria-hidden
-          className="grid h-9 w-9 place-items-center rounded-[10px] bg-ink-800 text-[11px] font-extrabold text-ink-300 ring-1 ring-inset ring-ink-700"
+          className="grid h-[42.5px] w-[42.5px] shrink-0 place-items-center rounded-xl bg-ink-800 text-[12px] font-extrabold text-ink-300 ring-1 ring-inset ring-ink-700"
         >
           {token.symbol.slice(0, 3).toUpperCase()}
         </span>

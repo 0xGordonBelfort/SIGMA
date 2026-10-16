@@ -1,43 +1,21 @@
-// /bag-work — Bag Work bounty marketplace. Server shell: resolves the viewer,
-// loads the board + Top Earners + posting eligibility, and hands off to the
-// client BagWorkPageLayout (which owns the 3-column UX + right rail). Auth is
-// handled by (app)/layout.tsx. force-dynamic — the board changes on every
-// claim/redeem, so it must never be statically cached.
+// /bag-work — RETIRED AS A PAGE (founder 2026-10-11: "move the entire
+// Bagwork page into the marketplace as a navigation tab, coming after
+// Auctions. It no longer has its own page").
+//
+// The board now lives at /diamonds?tab=bagwork. Its server data is loaded by
+// the marketplace shell, src/app/(app)/diamonds/page.tsx.
+//
+// ⚠️ A REDIRECT, NOT A 404, AND NOT A 308. BountyShareMenu has been minting
+// `${origin}/bag-work` into feed posts, DMs and copied links for as long as
+// the board has existed, and those links are already live on beta — a 404
+// would break every one of them retroactively. `redirect` sends a 307:
+// `permanentRedirect`'s 308 is cached by browsers indefinitely and could not
+// be walked back if this move is ever reversed.
+//
+// loading.tsx was DELETED alongside this: a redirect-only page does no async
+// work, so Next would have flashed the full board skeleton and then bounced.
+import { redirect } from "next/navigation";
 
-import { getCurrentUser } from "@/lib/auth";
-import { getBounties } from "@/lib/bagwork/getBounties";
-import { getTopBountyEarners, getHighestOpenBounties, getRecentPayouts } from "@/lib/bagwork/leaderboard";
-import { canPostBounty } from "@/lib/bagwork/entitlement";
-import { BagWorkPageLayout } from "@/components/bagwork/BagWorkPageLayout";
-import type { BagWorkEligibility } from "@/lib/bagwork/types";
-
-export const dynamic = "force-dynamic";
-
-export const metadata = {
-  title: "Bag Work · Sigma",
-};
-
-export default async function BagWorkPage() {
-  const user = await getCurrentUser();
-
-  const [{ available, mine }, earners, highestOpen, recentPayouts, eligibility] = await Promise.all([
-    getBounties(user?.id ?? null),
-    getTopBountyEarners(8),
-    getHighestOpenBounties(3),
-    getRecentPayouts(5),
-    user
-      ? canPostBounty(user.id)
-      : Promise.resolve<BagWorkEligibility>({ ok: false, reason: "UNAUTHENTICATED" }),
-  ]);
-
-  return (
-    <BagWorkPageLayout
-      initialAvailable={available}
-      initialMine={mine}
-      earners={earners}
-      highestOpen={highestOpen}
-      recentPayouts={recentPayouts}
-      eligibility={eligibility}
-    />
-  );
+export default function BagWorkPage() {
+  redirect("/diamonds?tab=bagwork");
 }

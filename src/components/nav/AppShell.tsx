@@ -34,7 +34,12 @@ import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import { ShellTopBar, TopBarProvider } from "@/components/chrome/TopBarContext";
 import { TwoToneTheme } from "@/components/chrome/TwoToneTheme";
 import { useTerminalMode } from "./TerminalModeContext";
-import { isDockPath, isFixedPanePath, isFullWidthDockPath } from "@/components/dock/constants";
+import {
+  DOCK_SURFACE,
+  isDockPath,
+  isFixedPanePath,
+  isFullWidthDockPath,
+} from "@/components/dock/constants";
 import {
   DockUxProvider,
   useDockUx,
@@ -102,8 +107,13 @@ export function AppShell({
   embeddedWalletAddress,
   referralUrl,
   showFollowFounderPrompt,
+  pathnameOverride,
   children,
 }: {
+  /** DEV-ONLY. Lets /preview tell the shell which real route it is standing
+   *  in for, so width/banner decisions keyed on the pathname behave as they
+   *  do in production. Omitted everywhere else. */
+  pathnameOverride?: string;
   username: string;
   userId: string;
   isAdmin?: boolean;
@@ -185,7 +195,12 @@ export function AppShell({
   // /feed renders its own combined Sigma + Tabs sticky row inside
   // FeedTabs, so MobileTopBar self-suppresses there. Mirror that here:
   // skip the 64px top padding on /feed so the page doesn't gap.
-  const pathname = usePathname();
+  /* pathnameOverride lands here too, not just on the width decision: the
+     dock and fixed-pane branches are route-keyed as well, and a preview that
+     was full-width but non-dock would be a THIRD layout that exists nowhere
+     in production. One substitution, every route-keyed decision consistent. */
+  const realPath = usePathname();
+  const pathname = pathnameOverride ?? realPath;
   const suppressMobileTopBar = pathname === "/feed";
   // Docking Station pages (feed-style surfaces) get the desktop
   // three-column treatment: nav | reading-width main | 520px dock.
@@ -341,6 +356,7 @@ export function AppShell({
                         isDockPage={isDockPage}
                         fixedPanes={isFixedPane}
                         onOpenDrawer={() => setDrawerOpen(true)}
+                        pathnameOverride={pathnameOverride}
                       >
                         {children}
                       </MainColumn>
@@ -468,10 +484,13 @@ function MainColumn({
   isDockPage,
   fixedPanes,
   onOpenDrawer,
+  pathnameOverride,
   children,
 }: {
   suppressMobileTopBar: boolean;
   showFollowFounderPrompt?: boolean;
+  /** DEV-ONLY, threaded from AppShell — see its own prop. */
+  pathnameOverride?: string;
   /** Dock pages cap the content at an X-like reading width once the
    *  520px Docking Station column is visible (≥1200px) — the full-
    *  width feed read as too stretched next to the dock. Non-dock
@@ -487,7 +506,15 @@ function MainColumn({
   onOpenDrawer: () => void;
   children: React.ReactNode;
 }) {
-  const bannerPathname = usePathname();
+  /* ⚠️ THE PREVIEW ROUTE NEEDS TO SAY WHICH PAGE IT IS IMPERSONATING.
+     This pathname drives isFullWidthDockPath, and /communities is in the
+     full-width set while /preview is not — so mounting this shell at
+     /preview?view=communities handed the Communities hub the X-style 680px
+     reading cap and rendered a 4-up grid at ~50px a card. Exactly the
+     "scrunched layout" FULL_WIDTH_DOCK_EXACT was written for, arriving by a
+     different door. Production passes nothing and keeps usePathname(). */
+  const realPathname = usePathname();
+  const bannerPathname = pathnameOverride ?? realPathname;
   const content = (
     <>
       {/* Not on /messages: its shell is a 100vh−60px fixed-height pane pair
@@ -571,7 +598,7 @@ export function DockColumn({
   const wideDesktop = useWideDesktop();
   const asideRef = useRef<HTMLElement | null>(null);
   const { registerDockSlot, roomId, surface } = useLiveRoom();
-  const { dockExtended, pageDock, dockOverride } = useDockUx();
+  const { dockExtended, pageDock, dockOverride, pageDockOverlay } = useDockUx();
   const showColumn = routeDock || pageDock;
   // Register this column as the "open-in-dock" surface target — but only while
   // the dock is actually visible (≥1200px + mounted). When it isn't, the
@@ -590,6 +617,20 @@ export function DockColumn({
   // live room forces it open — LiveRoomHost positions a fixed overlay over
   // this aside's rect, so retracting underneath would strand the room.
   const showExtended = dockExtended || dockRoomActive;
+  /* ── OVERLAY MODE (founder 2026-10-11, /diamonds) ───────────────────
+     "When opened, it extends with a soft gradient blur over the middle
+     column instead of scrunching the layout."
+
+     Default behaviour is a REFLOW: the aside is a flex sibling of <main>
+     with shrink-0, so 544px comes straight out of the middle column. That
+     is right for the feed-shaped pages and wrong for a marketplace board
+     authored at 1600px. In overlay mode the aside keeps zero width and the
+     panel floats over the column instead.
+
+     ⚠️ A DOCKED LIVE ROOM MUST KEEP THE REFLOW. LiveRoomHost positions a
+     fixed surface over this aside's MEASURED rect; an aside collapsed to
+     w-0 strands the room at zero width. */
+  const overlayMode = pageDockOverlay && !dockRoomActive;
   // Neither the route nor the page wants the column here (after hooks —
   // registration above must keep running for cleanups).
   if (!showColumn) return null;
@@ -616,11 +657,51 @@ export function DockColumn({
       // the whole feed reflow on join. It stays the full 544px and
       // LiveRoomHost centers the height-scaled room inside it.
       className={cn(
-        "hidden min-[1200px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)] overflow-hidden",
+        "hidden min-[1200px]:block shrink-0 sticky top-[60px] h-[calc(100vh-60px)]",
         "transition-[width] duration-300 ease-out",
-        showExtended ? "w-[544px]" : "w-0"
+        // ⚠️ DO NOT ADD `relative` HERE. `cn` is twMerge, and `relative`
+        // and `sticky` are the same conflict group — the later class wins
+        // and the `sticky top-[60px]` above is silently DELETED. `top-60px`
+        // then stops being a sticky threshold and becomes a 60px downward
+        // OFFSET: the panel renders 60px low and its h-[calc(100vh-60px)]
+        // box hangs past the bottom of this lg:overflow-hidden row, clipping
+        // the dock shell. `sticky` is already a positioned value, so it
+        // already provides the containing block the absolute children need.
+        //
+        // ⚠️ THE z-INDEX GOES HERE, not on the inner box, and that is safe:
+        // `position: sticky` ALREADY makes this element a stacking context
+        // regardless of z-index, so DockStation's z-[100] picker is scoped
+        // inside it either way and nothing is newly clamped. Without a
+        // z-index the aside participates at `auto`, and the whole overlay
+        // drops behind every z-10+ element in the middle column. z-40 sits
+        // above the page chrome and below the modal band.
+        overlayMode
+          ? "z-40 w-0 overflow-visible"
+          : cn("overflow-hidden", showExtended ? "w-[544px]" : "w-0")
       )}
     >
+      {/* The feathered scrim — the "soft gradient blur over the middle
+          column". A pointer-events-none sibling UNDER the panel (z-[34] to
+          its z-[35]) so the column stays readable as it passes beneath and
+          the panel does not appear to float on a hard edge. Only in overlay
+          mode, and only while open. */}
+      {overlayMode && showExtended && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute right-0 top-0 z-0 h-full w-[680px] backdrop-blur-[6px]"
+          style={{
+            // One gradient drives BOTH the tint and the blur falloff, so the
+            // feather cannot disagree with itself: transparent at the far
+            // left, fully covering under the panel.
+            background:
+              "linear-gradient(to right, rgba(14,16,14,0) 0%, rgba(14,16,14,0.45) 42%, rgba(14,16,14,0.88) 72%, rgba(14,16,14,0.96) 100%)",
+            WebkitMaskImage:
+              "linear-gradient(to right, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 55%)",
+            maskImage:
+              "linear-gradient(to right, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 55%)",
+          }}
+        />
+      )}
       {/* Inner box: the column's old chrome (padding + left border +
           internal scroll) at a FIXED 544px, plus a transform tween that
           shrinks it toward the TOP-RIGHT — i.e. toward the orb — while
@@ -629,6 +710,16 @@ export function DockColumn({
         className={cn(
           "h-full w-[544px] overflow-y-auto p-4 pl-2 border-l border-ink-700/60",
           "origin-top-right transition-[transform,opacity] duration-300 ease-out",
+          // ⚠️ `overflow-hidden` ON THE ASIDE IS THE ONLY THING MAKING THE
+          // RETRACTED BOX UN-HIT-TESTABLE — it is opacity-0, not display:none.
+          // Overlay mode drops that, so the box must be explicitly inert when
+          // closed or it leaves an invisible click-and-wheel sink over the
+          // right third of the middle column.
+          overlayMode &&
+            cn(
+              "absolute right-0 top-0 z-[1]",
+              !showExtended && "pointer-events-none invisible"
+            ),
           // Round 34 (item 1): NO transform classes at rest — an identity
           // transform still makes this wrapper the containing block for
           // fixed-position descendants (it localized the ＋ dropdown's
@@ -652,8 +743,15 @@ export function DockColumn({
             // min(910, viewport − bar 60 − aside padding 32): 910 is the
             // locked target on tall viewports; shorter screens shrink the
             // shell instead of scrolling the page (round 30, item 1).
+            //
+            // The fill is DOCK_SURFACE — the 404 Collections cards' own tone
+            // (see dock/constants.ts for why it is this class and why it is
+            // opaque). It replaced `bg-ink-900/80`, whose alpha slipped
+            // TwoToneTheme's remap and left the dock a step lighter and
+            // bluer than every themed card on the page.
             className={cn(
-              "h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[24px] border border-ink-700 bg-ink-900/80 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm",
+              "h-[min(910px,calc(100vh-92px))] w-[520px] rounded-[16px] border border-ink-700 shadow-[0_28px_70px_-30px_rgba(0,0,0,0.9)] backdrop-blur-sm",
+              DOCK_SURFACE,
               // Horizontal padding is untouched. The VERTICAL padding is
               // dropped for a semi-view: that view is a fixed-height column
               // sized to this box, so 12px top + 12px bottom was 24px the

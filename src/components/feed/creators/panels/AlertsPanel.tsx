@@ -10,6 +10,17 @@
 // that the sweep has never looked at says so rather than implying it is
 // being watched, because "armed" and "armed and actually being evaluated"
 // are different states and only the second one protects anyone.
+//
+// ── WHERE IT IS MOUNTED NOW, AND WHAT THAT COST ──
+// Until 2026-10-09 this was a top-level TAB of the centre dock with its own
+// chip rail (All · Armed · Triggered). The founder's new rail makes Alerts a
+// CHIP under Memes, so the panel renders inside a board that already owns the
+// chip rail — and MemesPanel therefore passes `chip="all"` unconditionally.
+// The consequence, stated rather than discovered: the Armed and Triggered
+// cuts are not reachable from the centre column any more. The filter below is
+// kept (the alert bell's own list and any future host can still ask for a
+// cut) and the rows carry their own fired/muted/checked state inline, so the
+// information is on screen even when the cut is not selectable here.
 
 import { useMemo } from "react";
 import { BellOff, BellRing, Loader2, RotateCw, Trash2 } from "lucide-react";

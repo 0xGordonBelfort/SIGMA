@@ -62,7 +62,58 @@ async function handleProblem(candidate: string): Promise<string | null> {
 // the Supabase getUser network round-trip and the Prisma lookup. Outside an
 // RSC render (route handlers, server actions) React invokes the function
 // directly, so behavior there is unchanged.
+/** DEV-ONLY mock session for /preview work (founder 2026-10-16: "locally the
+ *  auth check should pass so we can refine the full flow without pushing to
+ *  beta every time").
+ *
+ *  ⚠️ TWO GUARDS, AND THE FIRST ONE IS THE LOAD-BEARING ONE.
+ *
+ *  This is an AUTH BYPASS. It must be impossible to reach in production, and
+ *  it must not depend on /preview being dev-only — because /preview is NOT
+ *  dev-only: its NODE_ENV gate was deliberately removed (2026-10-09, see the
+ *  header of src/app/preview/page.tsx) so testers could reach the
+ *  marketplace on beta, and the beta URL is public. A route-scoped bypass
+ *  would therefore be a public auth bypass the moment it deployed.
+ *
+ *  So the gate is on NODE_ENV instead. Next statically replaces
+ *  process.env.NODE_ENV with "production" in a production build, which makes
+ *  this constant `false` at compile time and the branch below dead code — no
+ *  request, no route and no query string can reach it on beta.
+ *
+ *  The second guard is an explicit opt-in so it stays off even in dev unless
+ *  asked for, and it lives in .env.development.local, which is gitignored.
+ *
+ *  It resolves a REAL User row rather than fabricating one, so every
+ *  downstream consumer gets the shape it expects. It never consults Supabase,
+ *  which is the point: the local dev server points at
+ *  https://supabase-placeholder.invalid, so there is no auth backend to
+ *  satisfy and every password fails there regardless of what is typed. */
+const DEV_PREVIEW_SESSION =
+  process.env.NODE_ENV === "development" &&
+  process.env.SIGMA_DEV_PREVIEW_SESSION === "1";
+
+/** Which account the dev preview signs in as. Defaults to the founder
+ *  account; override with SIGMA_DEV_PREVIEW_USER to review as someone else
+ *  (e.g. a non-creator, to see what a plain viewer gets). */
+const DEV_PREVIEW_HANDLE = process.env.SIGMA_DEV_PREVIEW_USER || "max";
+
 export const getCurrentUser = cache(async () => {
+  if (DEV_PREVIEW_SESSION) {
+    // ⚠️ BY HANDLE, NOT "the oldest row". The first cut ordered by createdAt
+    // and resolved @maxgainsai — an abandoned first signup on an iCloud
+    // address, auto-provisioned from its email local-part by the lazy
+    // branch further down this function, and created 31 MINUTES before the
+    // real @max. It had no avatar, banner, bio, wallet or posts, so the
+    // preview was being reviewed as a blank account. A positional heuristic
+    // picking an identity was the bug; naming it is the fix.
+    const devUser = await prisma.user.findUnique({
+      where: { username: DEV_PREVIEW_HANDLE },
+    });
+    // Unknown handle or an empty local DB → fall through to the real path
+    // rather than inventing a user, so the failure stays honest.
+    if (devUser) return devUser;
+  }
+
   const supabase = await createClient();
   const {
     data: { user: authUser },

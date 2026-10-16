@@ -100,7 +100,7 @@ export function TokenPickerPanel({
             }
             className="flex w-full items-center gap-3 rounded-xl border border-ink-800/70 bg-white/[0.02] px-2.5 py-2 text-left transition-colors hover:border-ink-700 hover:bg-white/[0.05]"
           >
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[9px] bg-ink-800 text-[17px] ring-1 ring-inset ring-ink-700">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[6px] bg-ink-800 text-[17px] ring-1 ring-inset ring-ink-700">
               {r.emoji}
             </span>
             <span className="min-w-0 flex-1">

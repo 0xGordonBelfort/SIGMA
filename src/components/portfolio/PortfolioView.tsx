@@ -41,7 +41,10 @@ import type {
   CollectibleVM,
 } from "@/lib/portfolio/types";
 import { InlineError } from "@/components/wallet/PanelDashboardTab";
+import type { DashboardData } from "@/lib/dashboard/types";
+import { DashboardView } from "@/components/dashboard/DashboardView";
 import { PortfolioTabs, type PortfolioTab } from "./PortfolioTabs";
+import { DashboardModeSwitch, type DashboardMode } from "./DashboardModeSwitch";
 import { PortfolioShareMenu } from "./PortfolioShareMenu";
 import {
   OverviewPanel,
@@ -65,9 +68,41 @@ const ALLOC_COLORS = {
 
 export function PortfolioView({
   data,
+  creator,
+  creatorRevenue,
+  rewards,
+  founderTools,
 }: {
   data: PortfolioData;
+  /** The creator hub's view model, from lib/dashboard/loadCreatorHub. This page
+   *  renders BOTH halves under one "Dashboard" heading (founder, 2026-10-09).
+   *
+   *  ⚠️ KEPT AS A SEPARATE PROP, NEVER SPREAD INTO `data`. The two view models
+   *  each carry their own `demo` boolean and their own money fields with
+   *  different meanings; merging them would make one half's "Preview data" chip
+   *  speak for the other half's figures, which is exactly the misread the
+   *  USD-first rule exists to prevent. */
+  creator: DashboardData;
+  /** Server-rendered <CreatorRevenueSections />. DEMO_MODE-only by
+   *  construction — renders nothing with the flag off. */
+  creatorRevenue?: React.ReactNode;
+  /** The Rewards tab's body — the referrals screen, rendered server-side by
+   *  the host so its badge attribution runs where the Prisma lives. Same slot
+   *  pattern as `creatorRevenue`. */
+  rewards?: React.ReactNode;
+  /** Server-rendered <FounderToolsSection />, or null for a non-founder.
+   *
+   *  ⚠️ A SLOT, NOT A BOOLEAN, AND THAT IS THE POINT. This component is
+   *  "use client". A `founder` boolean branched on here would ship the entire
+   *  founder-tools subtree to every visitor's bundle and move the gate to the
+   *  client; rendering it on the server and passing the node means a
+   *  non-founder is never sent the markup. Do not "simplify" this to a flag. */
+  founderTools?: React.ReactNode;
 }) {
+  // Which half of the merged surface is showing. Holdings opens the page: it is
+  // the half every signed-in user has, while the creator half is empty for
+  // anyone who has never launched a token.
+  const [mode, setMode] = useState<DashboardMode>("holdings");
   const [tab, setTab] = useState<PortfolioTab>("overview");
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -398,21 +433,49 @@ export function PortfolioView({
   };
 
   return (
-    <div className="mx-auto max-w-[1600px]">
+    // ⚠️ 1280, NOT 1600 (founder, 2026-10-09: "don't stretch just because
+    // there's room"). At 1600 a four-column KPI grid put ~380px of air inside
+    // every tile and the launches rows ran the full width of a 27" display,
+    // which is the "stretched out" complaint. 1280 is the widest this content
+    // reads as composed rather than spread.
+    // ⚠️ MIRRORED in portfolio/loading.tsx — change both or the page jumps.
+    // ⚠️ THE GROUND IS #0e100e — THE LEFT NAV'S COLOUR (founder flip,
+    // 2026-10-10: "the left nav's background becomes the dashboard's
+    // middle-column background, and the dashboard's current charcoal becomes
+    // the bubble colour").
+    //
+    // So the nav rail and this page now share ONE ground and the seam between
+    // them disappears, while #151815 — the trading-modal charcoal this page
+    // wore for a day — moved to the Σ wallet bubble (PortfolioPanel), which
+    // is the thing that should read as floating above the page.
+    //
+    // Cards still paint NO fill. They sit on this ground and are defined by
+    // their #232723 edge; that is unchanged by the flip and is still what
+    // keeps the surface one tone rather than boxes-on-a-darker-page.
+    //
+    // `-mx-4 px-4` cancels <main>'s own px-4 exactly (AppShell.tsx:518) so the
+    // charcoal runs to the full width of the content area instead of stopping
+    // at the column. Static, unlike FullMainBleed's measured version — there
+    // is nothing to measure for a background, and no first-paint flash.
+    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4">
+      <div className="mx-auto max-w-[1280px]">
       {/* ── Header row: wordmark + live wallet chip ── */}
-      <div className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-2xl bg-green-400/15 text-green-300">
+          <span className="grid h-9 w-9 place-items-center avatar-square bg-green-400/15 text-green-300">
             <Wallet size={20} />
           </span>
-          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">Portfolio</h1>
+          {/* "Dashboard", not "Portfolio" — this page is the single surface
+              the nav row of that name opens, and it now carries the creator
+              hub too. The ROUTE is still /portfolio; only the label moved. */}
+          <h1 className="text-[22px] font-black tracking-[0.04em] text-white">Dashboard</h1>
         </div>
         <div className="ml-auto flex items-center gap-2.5">
           <button
             type="button"
             onClick={copyAddr}
             disabled={!address}
-            className="inline-flex h-10 items-center gap-2 rounded-2xl bg-ink-800 px-3.5 text-[13px] font-semibold text-ink-300 ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700 disabled:cursor-default disabled:opacity-70"
+            className="inline-flex h-9 items-center gap-2 rounded-xl border border-[#232723] px-3 text-[13px] font-semibold text-ink-300 transition-colors hover:bg-[#1e221e] disabled:cursor-default disabled:opacity-70"
           >
             <Wallet size={15} className="text-ink-400" />
             <span className="tabular-nums">{shortAddr}</span>
@@ -426,18 +489,32 @@ export function PortfolioView({
             type="button"
             onClick={() => void wallet.refresh()}
             aria-label="Refresh balances"
-            className="grid h-10 w-10 place-items-center rounded-2xl bg-ink-800 text-ink-300 ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700"
+            className="grid h-9 w-9 place-items-center rounded-xl border border-[#232723] text-ink-300 transition-colors hover:bg-[#1e221e]"
           >
             <RefreshCw size={16} />
           </button>
         </div>
       </div>
 
+      {/* ── Holdings ⇄ Creator ── the top-level scope for the merged
+          surface. NOT a tablist: the strip below already is one, and only
+          one of the two ever renders, so the page always has exactly one.
+          See DashboardModeSwitch for the full reasoning. */}
+      <div className="mb-3">
+        <DashboardModeSwitch
+          value={mode}
+          onChange={setMode}
+          launchCount={creator.launches.length}
+        />
+      </div>
+
+      {mode === "holdings" ? (
+        <>
       {/* ── Net-worth hero ── round 30 (user): the auto profile-banner
           backdrop is REMOVED — stretching the profile banner behind the
           hero distorted it. The hero is the flat ink-800 surface again;
           the banner itself (profile page etc.) is untouched. */}
-      <div className="relative mb-3 overflow-hidden rounded-2xl border border-white/[0.08] bg-ink-800">
+      <div className="relative mb-2.5 overflow-hidden rounded-2xl border border-[#232723] bg-[#151815]">
         {/* Share ⋯ — push these stats to the feed or a DM. Pinned to the
             hero's top-right, above the banner scrim. */}
         <div className="absolute right-3 top-3 z-10">
@@ -446,7 +523,21 @@ export function PortfolioView({
               the app and become a public claim. */}
           {shareSummary ? <PortfolioShareMenu summary={shareSummary} /> : null}
         </div>
-        <div className="relative flex flex-wrap items-start justify-between gap-6 p-5">
+        {/* ⚠️ sm:pr-[72px] IS THE ⋯ LANE, AND IT IS ON THE GRID ON PURPOSE.
+            The share menu is `absolute right-3 top-3` on the card and 36px
+            square, so it owns the top-right 48px. Reserving the lane HERE
+            rather than on the allocation column narrows the content box, so
+            both 1fr tracks shrink and the second track's whole contents —
+            the bar, the legend AND the three buttons — MOVE LEFT together.
+            Insetting the column alone only made that column narrower, which
+            is why the founder saw the bar still running under the button
+            after the previous pass.
+
+            72px, not the ~20px first asked for and not the 40px tried
+            second: 20 could not clear a 36px button at a 12px offset at all,
+            and 40 cleared it by 6px, which read as "still covering". This
+            lands the cluster's right edge 24px clear of the button. */}
+        <div className="relative grid gap-2.5 p-3.5 sm:grid-cols-2 sm:pr-[72px]">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-ink-500">
@@ -459,7 +550,11 @@ export function PortfolioView({
               ) : null}
             </div>
             <div className="mt-1 flex items-baseline gap-3">
-              <span className="text-[34px] font-extrabold leading-none tabular-nums text-white">
+              {/* 27 -> 36px, +33% (founder 2026-10-11). The CARD does not
+                  grow — only the figure. `leading-none` is what keeps the
+                  hero's height unchanged at the larger size; without it the
+                  line box grows and the card does too. */}
+              <span className="text-[36px] font-extrabold leading-none tabular-nums text-white">
                 {total == null ? "\u2014" : formatUsd2(total)}
               </span>
               {change24hPct != null && (
@@ -483,10 +578,22 @@ export function PortfolioView({
             )}
           </div>
 
-          {/* Allocation + quick actions */}
-          <div className="min-w-[230px] flex-1">
+          {/* Allocation + quick actions.
+              The ⋯ clearance now lives on the GRID above (sm:pr-[72px]) —
+              see that comment. This column carries NO inset of its own:
+              keeping the old sm:pr-10 alongside it would compound to a 112px
+              right inset and crush the three flex-1 buttons to ~55px each,
+              truncating "Withdraw".
+
+              min-w-0, not `min-w-[230px] flex-1`: both were flexbox
+              leftovers from before this became a grid. `flex-1` is inert in
+              a grid child, and a 230px floor actively fights minmax(0,1fr)
+              — it can push the track past its share once the lane narrows
+              the content box, which would put the bar right back under the
+              button it was moved out from. */}
+          <div className="min-w-0">
             <div className="mb-1.5 text-[11px] text-ink-500">Allocation</div>
-            <div className="flex h-2.5 overflow-hidden rounded-full bg-ink-900">
+            <div className="flex h-2.5 overflow-hidden rounded-full bg-white/10">
               {segments.map((s) => (
                 <div
                   key={s.key}
@@ -521,8 +628,6 @@ export function PortfolioView({
           </div>
         </div>
       </div>
-      {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
-
       {/* Real-data fetch failure — the shared wallet-panel InlineError
           (same banner both money surfaces use for a failed read). */}
       {loadFailed && (
@@ -535,8 +640,9 @@ export function PortfolioView({
       )}
 
       {/* ── KPI tiles ── */}
-      <div className="mb-6 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile
+          accent
           label="Liquid · USD + SOL"
           // NEVER render a confident $0 over a read that failed or has not
           // landed. A zero and an unknown look identical to a user, and the
@@ -554,7 +660,10 @@ export function PortfolioView({
           sub={
             ledger.error ? "balance unavailable — retrying" : "spendable now"
           }
-          subClass="text-green-400"
+          // Pre-existing: this was unconditionally green, so a FAILED read
+          // announced itself in the same colour as a healthy balance. Amber is
+          // what this file already uses for incomplete data.
+          subClass={ledger.error ? "text-amber-400" : "text-green-400"}
         />
         <KpiTile
           label="Token holdings"
@@ -589,7 +698,7 @@ export function PortfolioView({
       </div>
 
       {/* ── Tabs ── */}
-      <div className="mb-6">
+      <div className="mb-3">
         <PortfolioTabs value={tab} onChange={setTab} />
       </div>
 
@@ -600,6 +709,66 @@ export function PortfolioView({
       {tab === "collectibles" && <CollectiblesPanel data={viewData} />}
       {tab === "liquidity" && <LiquidityPanel data={viewData} />}
       {tab === "activity" && <ActivityPanel data={viewData} />}
+        </>
+      ) : mode === "rewards" ? (
+        /* ── REWARDS ── the referrals screen, moved in whole (founder
+           2026-10-13): pending rewards plus the breakdown by badge,
+           subscription, token, trading and DEX.
+
+           A SLOT, like creatorRevenue, and for the same reason: its badge
+           attribution is Prisma that has to run on the server, so the host
+           page renders it and hands it down. `contents` keeps this wrapper
+           out of layout — it is a boundary, not a box.
+
+           Duplication with the wallet bubble's own referral figures is
+           accepted so the tab stands alone (founder's call). */
+        <div className="contents">{rewards}</div>
+      ) : (
+        <>
+          {/* ── CREATOR ── the hub that used to be the whole of /dashboard.
+              `embedded` drops its own max-w column and its own <h1>; the
+              "Create token" CTA survives, since it is the hub's only
+              primary action and the shortest path to the launchpad.
+
+              ⚠️ `creator` is passed WHOLE and separate from `data`. The two
+              view models each carry their own `demo` flag and their own
+              money fields with different meanings, so merging them would
+              let one half's "Preview data" chip speak for the other half's
+              figures. Keep them apart. */}
+          <DashboardView data={creator} embedded />
+
+          {/* Server-rendered slots. Both are DEMO_MODE / founder gated on
+              the SERVER — see portfolio/page.tsx. A non-founder is never
+              sent the founder-tools markup, which is the whole reason these
+              arrive as nodes rather than as a boolean prop. */}
+          {/* ⚠️ EACH SLOT IS AN ONLY-CHILD, NOT A BARE SIBLING. These two are
+              elements created in a SERVER component (portfolio/page.tsx) and
+              handed to this CLIENT component as props. Rendered bare next to
+              each other they land in an array child position, and React dev
+              warns, every time the Creator branch mounts:
+
+                Each child in a list should have a unique "key" prop.
+                Check the render method of `PortfolioView`. It was passed a
+                child from PortfolioPreviewPage.
+
+              Wrapping each in its own element makes it that element's single
+              child, so there is no array and no key to supply. `contents`
+              keeps the wrapper out of layout entirely — it is not a box, it
+              is a boundary.
+
+              This does NOT fire on first paint: Holdings is the default mode,
+              so the branch only mounts once the switch is clicked. Exactly the
+              kind of thing that ships unseen. */}
+          <div className="contents">{creatorRevenue}</div>
+          <div className="contents">{founderTools}</div>
+        </>
+      )}
+
+      {/* OUTSIDE both branches on purpose: this portals to document.body and
+          signs a real transfer. Scoped to the holdings branch it would
+          unmount mid-flow if the user touched the mode switch. */}
+      {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
+      </div>
     </div>
   );
 }
@@ -617,7 +786,22 @@ function HeroAction({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-ink-900/70 px-3 py-2 text-[12px] font-bold text-white ring-1 ring-inset ring-white/5 transition-colors hover:bg-ink-700"
+      /* Green, matching the left nav's Create CTA (founder 2026-10-11).
+         ⚠️ green-* CLASSES, NEVER HEX — and this card is otherwise all
+         literal hex, so the temptation is real. TwoToneTheme deliberately
+         leaves green-300/400/500 alone, and globals.css re-skins those same
+         classes green→blue in liquidity mode; a hex fill would opt out of
+         that and leave these three buttons green while the Create button
+         they are meant to match turned blue.
+
+         text-black, not text-white: white on green-500 is 2.28:1 and fails
+         AA outright. Black is 9.2:1 on the fill and 12.06:1 on the hover,
+         matching what the Create button already measures. The lucide icons
+         inherit currentColor and go black with it.
+
+         The hairline border is dropped — a near-black 1px line around a
+         solid green fill reads as a smudge, not an edge. */
+      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-green-500 px-2.5 py-1.5 text-[12px] font-extrabold tracking-tight text-black transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 hover:bg-green-400 active:translate-y-0 active:scale-[0.97]"
     >
       {icon}
       {label}
@@ -632,6 +816,7 @@ function KpiTile({
   valueClass,
   sub,
   subClass,
+  accent,
 }: {
   label: string;
   value: string;
@@ -639,13 +824,27 @@ function KpiTile({
   valueClass?: string;
   sub: string;
   subClass?: string;
+  /** The money tile — the green edge, so "what you've made" is not one of
+   *  five identical tiles. One per row; two accents is no accent. */
+  accent?: boolean;
 }) {
   return (
-    <div className="rounded-2xl bg-ink-900/60 p-3.5">
+    <div
+      className={cn(
+        "rounded-xl border bg-[#151815] p-3",
+        accent ? "border-green-400/25 bg-[#151815]" : "border-[#232723]"
+      )}
+    >
       <div className="truncate text-[11px] text-ink-500">{label}</div>
       <div
         className={cn(
-          "mt-1 flex items-center gap-1 text-[19px] font-extrabold tabular-nums",
+          // 19 -> 25px, +33% (founder 2026-10-11) — Liquid, Token holdings,
+          // LP positions, Green Diamonds, Collectibles, all five through this
+          // one component. `leading-none` added with the bump: at 19px the
+          // default line box fit inside the tile's padding, at 25px it does
+          // not and every tile would grow ~6px. The tiles stay the size they
+          // are; only the figures grow.
+          "mt-1 flex items-center gap-1 text-[25px] font-extrabold leading-none tabular-nums",
           valueClass ?? "text-white"
         )}
       >

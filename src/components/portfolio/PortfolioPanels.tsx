@@ -27,6 +27,7 @@ import {
   Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TokenArt } from "@/components/ui/TokenArt";
 import { TierDiamondVideo } from "@/components/diamonds/TierDiamondVideo";
 import { TIERS, TIER_LIST, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_COST_BY_TIER, VAULT_COST_MAX } from "@/lib/diamonds/vault";
@@ -35,7 +36,6 @@ import { formatUsd, formatUsd2, formatPct, deltaColor } from "@/lib/portfolio/fo
 import type {
   PortfolioData,
   TokenHoldingVM,
-  TokenPhase,
   LpPositionVM,
   ActivityVM,
   ActivityKind,
@@ -46,60 +46,25 @@ import type { PortfolioTab } from "./PortfolioTabs";
 
 /* ── Shared primitives ─────────────────────────────────────────────── */
 
+/** Thin shim over the shared TokenArt.
+ *
+ *  ⚠️ THIS ONE ALREADY RENDERED REAL LOGOS — but with `rounded-avatar`, so a
+ *  holding WITH a logo was round while the same holding's fallback was
+ *  square. Two shapes for one slot. TokenArt uses `.avatar-square` for both.
+ *  `colorRgb` is accepted and ignored; see the note in DashboardPanels. */
 function TokenAvatar({
   ticker,
-  colorRgb,
   logoUrl,
   size = 30,
 }: {
   ticker: string;
-  colorRgb: string;
-  logoUrl: string | null;
+  colorRgb?: string;
+  logoUrl?: string | null;
   size?: number;
 }) {
-  if (logoUrl) {
-    // eslint-disable-next-line @next/next/no-img-element
-    return (
-      <img
-        src={logoUrl}
-        alt=""
-        width={size}
-        height={size}
-        className="shrink-0 rounded-avatar object-cover"
-      />
-    );
-  }
-  return (
-    <span
-      aria-hidden
-      className="grid shrink-0 place-items-center rounded-full text-[11px] font-bold text-white"
-      style={{ width: size, height: size, background: `rgb(${colorRgb})` }}
-    >
-      {ticker.slice(0, 3)}
-    </span>
-  );
+  return <TokenArt ticker={ticker} logoUrl={logoUrl} size={size} />;
 }
 
-const PHASE_META: Record<TokenPhase, { label: string; rgb: string }> = {
-  presale: { label: "presale", rgb: "167,139,250" },
-  live: { label: "live", rgb: "251,191,36" },
-  graduated: { label: "graduated", rgb: "74,222,128" },
-};
-
-function PhaseBadge({ phase }: { phase: TokenPhase }) {
-  const m = PHASE_META[phase];
-  return (
-    <span
-      className="rounded-md px-1.5 py-px text-[10px] font-bold"
-      style={{
-        color: `rgb(${m.rgb})`,
-        border: `1px solid rgba(${m.rgb},0.3)`,
-      }}
-    >
-      {m.label}
-    </span>
-  );
-}
 
 /** "Demo" chip for sections backed by the fallback rather than real positions. */
 function DemoChip() {
@@ -130,9 +95,18 @@ function SectionHeader({
   );
 }
 
-const CARD = "rounded-2xl border border-white/[0.08] bg-ink-800";
+// The flat-charcoal plate — byte-identical to DockSemiExpanded.tsx:469 and
+// src/lib/ui/surface.ts SURFACE, so the Dashboard and the semi-expanded
+// trading modals cannot drift. LITERAL HEX on purpose: TwoToneTheme already
+// repaints bg-ink-800 to #151815 on (app) routes, but the -preview routes do
+// NOT mount it, so an ink token renders #242429 on exactly the pages used to
+// review the design. The white/[0.08] hairline this replaces was the pale
+// outline sitting ON TOP of an already-charcoal plate.
+const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
+// Rows FLOAT now: rounded, hover-lit, separated by the gap rather than by a
+// rule. The rounding is what makes a divider unnecessary.
 const ROW_HOVER =
-  "transition-colors duration-150 hover:bg-white/[0.03]";
+  "rounded-lg transition-colors duration-150 hover:bg-[#1e221e]";
 
 /* ── Token holding row ─────────────────────────────────────────────── */
 
@@ -148,27 +122,78 @@ export function TokenRow({
   const hasPnl =
     withPnl && holding.costBasisUsd != null && holding.pnlUsd != null;
   return (
-    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+    <div className={cn("flex items-center gap-2.5 px-3 py-2.5", ROW_HOVER)}>
+      {/* 2x (founder 2026-10-11). TokenAvatar's default is 30; Top Holdings
+          carries the page's largest token art at 60. */}
       <TokenAvatar
         ticker={holding.ticker}
         colorRgb={holding.colorRgb}
         logoUrl={holding.logoUrl}
+        size={60}
       />
       <div className="min-w-0 flex-1">
+        {/* ⚠️ NO "LIVE" PILL HERE, AND DO NOT PUT THE PHASE ONE BACK.
+            This rendered <PhaseBadge phase={holding.phase} />, and
+            TokenPhase is "presale" | "live" | "graduated" — the TOKEN'S
+            LAUNCH PHASE. So a token that was merely trading showed a `live`
+            chip beside its ticker, which reads as "this creator is live
+            streaming". Two unrelated meanings on one word, and the holdings
+            list is the worst place for it: the whole row is about a position,
+            not a broadcast.
+
+            WHEN A REAL LIVE PILL BELONGS HERE it is `LiveBadge`
+            (components/ui/LiveBadge.tsx) — Sigma's one LIVE indicator, used
+            by the live strip, stream cards and stream rooms. Not a bespoke
+            span: that is how this drifted in the first place.
+
+            ⚠️ IT CANNOT BE WIRED YET. TokenHoldingVM carries no streaming
+            field at all — mint, ticker, name, logoUrl, colorRgb,
+            balanceLabel, phase, prices and P&L, and nothing about whether the
+            creator is broadcasting. Showing LiveBadge would need that fact on
+            the view model first; until then the honest row shows no pill. */}
         <div className="flex items-center gap-1.5 text-[13px] font-bold text-white">
           <span className="truncate">${holding.ticker}</span>
-          <PhaseBadge phase={holding.phase} />
         </div>
-        <div className="truncate text-[11px] text-ink-500">{holding.balanceLabel}</div>
+        <div className="truncate text-[12px] tabular-nums text-ink-400">{holding.balanceLabel}</div>
       </div>
       {hasPnl ? (
-        <div className="hidden w-32 text-right sm:block">
-          <div className="text-[11px] text-ink-500">
-            cost {formatUsd(holding.costBasisUsd!)}
+        <div className="hidden min-w-[192px] shrink-0 text-right sm:block">
+          {/* MIN-WIDTH, NOT A FIXED w-48. Measured on /portfolio-preview: the
+              BONK row needs 212px — "Avg entry $0.0000133 Initial $8,240" —
+              and a hard 192px track let it overflow toward the P&L figure. A
+              sub-cent entry is NORMAL here (a 620M-token bag), so the widest
+              case is the common case, not an edge. The floor still holds the
+              labels on one eyeline across rows, and the P&L column after this
+              stays pinned to the row's right edge, so a row that grows past
+              the floor shifts only its own text leftward.
+
+              ⚠️ ONE LINE, ORIGINAL EYELINE. The previous pass stacked two
+              labelled metrics and pushed the whole right-hand column down —
+              "cost basis" is two words and "average entry price" is three,
+              and neither fits beside its figure at this width. Reverted to
+              the single 12px line it was, with both figures on it.
+
+              Labels are the founder's: "Avg entry" first, then "Initial" —
+              both ink-500 against the ink-400 figures, same font as before. */}
+          <div className="whitespace-nowrap text-[12px] tabular-nums text-ink-400">
+            {holding.avgEntryUsd != null && (
+              <>
+                <span className="text-ink-500">Avg entry</span>{" "}
+                {/* Sub-cent entries are normal on a 620M-token bag, so this
+                    cannot go through formatUsd's 2dp rounding — BONK at
+                    $0.0000133 would print "$0.00", a wrong number rather
+                    than a rounded one. */}
+                {holding.avgEntryUsd < 0.01
+                  ? `$${holding.avgEntryUsd.toPrecision(3)}`
+                  : formatUsd2(holding.avgEntryUsd)}{" "}
+              </>
+            )}
+            <span className="text-ink-500">Initial</span>{" "}
+            {formatUsd(holding.costBasisUsd!)}
           </div>
           <div
             className={cn(
-              "text-[12px] font-bold tabular-nums",
+              "text-[13px] font-bold tabular-nums",
               deltaColor(holding.pnlUsd!)
             )}
           >
@@ -183,10 +208,14 @@ export function TokenRow({
         </div>
       ) : null}
       <div className="text-right">
-        <div className="text-[13px] font-bold tabular-nums text-white">
+        <div className="text-[15px] font-extrabold tabular-nums text-white">
           {formatUsd(holding.valueUsd)}
         </div>
-        <div className={cn("text-[11px] font-semibold", deltaColor(holding.change24hPct))}>
+        {/* ⚠️ A PERCENTAGE IS A METRIC, NOT A CAPTION. 11px semibold was the
+            same weight as the muted notes beside it, so the figure people
+            actually scan for read as secondary text. tabular-nums so a column
+            of them aligns. Same change on the LP APR below. */}
+        <div className={cn("text-[13px] font-bold tabular-nums", deltaColor(holding.change24hPct))}>
           {formatPct(holding.change24hPct)}
         </div>
       </div>
@@ -236,7 +265,9 @@ function PnlCell({
   valueClass?: string;
 }) {
   return (
-    <div className="bg-ink-800 p-4">
+    /* Literal hex for CARD's stated reason — ink-800 renders #242429 on the
+       preview routes, a cool zinc beside the warm bubbles. */
+    <div className="bg-[#151815] p-4">
       <div className="text-[11px] text-ink-500">{label}</div>
       <div
         className={cn(
@@ -258,28 +289,37 @@ function PnlCell({
  *  quote one set of numbers. Hidden entirely when `rewards` is absent. */
 export function RewardsStrip({ rewards }: { rewards: PortfolioRewardsVM }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    // ⚠️ FOUR-UP ONLY AT xl (founder, 2026-10-10: "twice as big or more. Big
+    // numbers, prominent, not stretched thin"). Two-up below that, so each
+    // card is wide enough to carry a 38px figure instead of four thin columns
+    // sharing one row from 640px upward. "Not stretched thin" cuts both ways:
+    // they must be BIG, but a 2-up at 1280 would be ~630px of mostly empty
+    // card, so four-up returns at xl where the width supports it.
+    <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
       {rewards.streams.map((s) => (
-        <div key={s.key} className={cn(CARD, "p-4")}>
+        <div key={s.key} className={cn(CARD, "p-4 sm:p-5")}>
           <div className="flex items-center gap-2">
             <span
-              className="grid h-7 w-7 place-items-center rounded-lg"
+              className="avatar-square grid h-8 w-8 place-items-center"
               style={{ background: `rgba(${s.rgb},0.14)`, color: `rgb(${s.rgb})` }}
             >
               <Coins size={15} />
             </span>
-            <span className="text-[11px] font-semibold text-ink-400">{s.label}</span>
+            <span className="text-[12px] font-bold text-ink-300">{s.label}</span>
           </div>
           {/* Cents matter under $1,000: the Dashboard prints the recurring
               streams to the cent ($595.20 / $102.78) and a rounded "$595" here
               would read as a different number on the next page. */}
-          <div className="mt-2 text-[20px] font-extrabold tabular-nums text-white">
+          {/* 20px -> 38px. These four ARE the profit surface; the founder's
+              standing rule is that they carry the strongest weight on the
+              page, and a 20px figure under an 11px label was the opposite. */}
+          <div className="mt-2.5 text-[38px] font-extrabold leading-none tabular-nums text-white">
             {s.amountUsd < 1000 ? formatUsd2(s.amountUsd) : formatUsd(s.amountUsd)}
           </div>
-          <div className="text-[11px] font-semibold" style={{ color: `rgb(${s.rgb})` }}>
+          <div className="mt-1.5 text-[12px] font-bold" style={{ color: `rgb(${s.rgb})` }}>
             {s.period}
           </div>
-          <div className="mt-1 text-[11px] leading-snug text-ink-500">{s.note}</div>
+          <div className="mt-1 text-[12px] leading-snug text-ink-400">{s.note}</div>
         </div>
       ))}
     </div>
@@ -288,14 +328,25 @@ export function RewardsStrip({ rewards }: { rewards: PortfolioRewardsVM }) {
 
 /* ── LP position row ───────────────────────────────────────────────── */
 
+/** The two-token pair graphic on an LP row.
+ *
+ *  ⚠️ SQUARE, like every other token graphic (founder, 2026-10-10: "LP
+ *  positions: rounded profile graphics are out — square corners"). These were
+ *  the last `rounded-full` token art left on the dashboard — the TokenArt pass
+ *  squared the single-token avatars and missed this pair because it is a
+ *  separate component that draws two bare spans.
+ *
+ *  The knockout ring between them is #0e100e, the page ground, NOT ink-800:
+ *  the ground moved in the same pass and a ring in the old colour would draw
+ *  a visible lighter seam between the two tiles. */
 function PairAvatars({ colorRgb }: { colorRgb: string }) {
   return (
     <div className="flex shrink-0">
       <span
-        className="h-6 w-6 rounded-full"
+        className="avatar-square h-7 w-7"
         style={{ background: `rgb(${colorRgb})` }}
       />
-      <span className="-ml-2 h-6 w-6 rounded-full border-2 border-ink-800 bg-violet-400" />
+      <span className="avatar-square -ml-2 h-7 w-7 border-2 border-[#0e100e] bg-violet-400" />
     </div>
   );
 }
@@ -308,19 +359,19 @@ export function LpRow({
   withActions?: boolean;
 }) {
   return (
-    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+    <div className={cn("flex items-center gap-2.5 px-3 py-2.5", ROW_HOVER)}>
       <PairAvatars colorRgb={pos.colorRgb} />
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-bold text-white">{pos.ticker} pool</div>
-        <div className="text-[11px] text-ink-500">
+        <div className="text-[12px] tabular-nums text-ink-400">
           Share {pos.sharePct.toFixed(2)}% · {formatUsd(pos.feesEarnedUsd)} fees
         </div>
       </div>
       <div className="text-right">
-        <div className="text-[13px] font-bold tabular-nums text-white">
+        <div className="text-[15px] font-extrabold tabular-nums text-white">
           {formatUsd(pos.valueUsd)}
         </div>
-        <div className="text-[11px] font-semibold text-green-400">
+        <div className="text-[13px] font-bold tabular-nums text-green-400">
           APR {pos.aprPct.toFixed(1)}%
         </div>
       </div>
@@ -375,9 +426,9 @@ export function ActivityRow({ item }: { item: ActivityVM }) {
   const meta = ACTIVITY_ICON[item.kind];
   const Icon = meta.icon;
   return (
-    <div className={cn("flex items-center gap-3 px-4 py-3", ROW_HOVER)}>
+    <div className={cn("flex items-center gap-2.5 px-3 py-2.5", ROW_HOVER)}>
       <span
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-full"
+        className="avatar-square grid h-8 w-8 shrink-0 place-items-center"
         style={{ background: `rgba(${meta.rgb},0.14)`, color: `rgb(${meta.rgb})` }}
       >
         <Icon size={16} />
@@ -454,7 +505,38 @@ export function OverviewPanel({
   const topLp = data.lpPositions.slice(0, 2);
   const recent = data.activity.slice(0, 4);
   return (
-    <div className="space-y-8">
+    <div className="space-y-4">
+      {/* ⚠️ EARNINGS FIRST, AND WITH AN ACCENT (founder, 2026-10-09: "the
+          numbers people care about most … the strongest visual weight on the
+          page, not the weakest"). This section used to sit FIFTH, below top
+          holdings, P&L, LP positions and recent activity — you had to scroll
+          past everything to reach what you had earned.
+
+          The green hairline and 3% wash are the one sanctioned exception to
+          the flat one-tone rule. A 3% accent wash is not a second surface
+          colour, so it does not reintroduce the card-on-a-darker-page
+          two-tone that was just removed. Do not add a second accented
+          section — the exception only works while it is the only one. */}
+      {data.rewards ? (
+        <section className="rounded-2xl border border-green-400/25 bg-[#151815] p-3.5">
+          <div className="mb-2.5 flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400">
+                  Rewards &amp; earnings
+                </h3>
+                {data.demo ? <DemoChip /> : null}
+              </div>
+              <div className="mt-1 text-[34px] font-extrabold leading-none tabular-nums text-green-400">
+                {formatUsd(data.rewards.totalUsd)}
+              </div>
+              <div className="mt-1 text-[11px] text-ink-500">across 4 streams</div>
+            </div>
+          </div>
+          <RewardsStrip rewards={data.rewards} />
+        </section>
+      ) : null}
+
       {/* Top holdings */}
       <section>
         <SectionHeader
@@ -481,7 +563,7 @@ export function OverviewPanel({
             </div>
           </div>
         ) : (
-          <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+          <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
             {topTokens.map((t) => (
               <TokenRow key={t.mint} holding={t} withPnl />
             ))}
@@ -516,7 +598,7 @@ export function OverviewPanel({
               body="Add liquidity to a graduated pool to start earning fees."
             />
           ) : (
-            <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+            <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
               {topLp.map((p) => (
                 <LpRow key={p.poolId} pos={p} />
               ))}
@@ -543,7 +625,7 @@ export function OverviewPanel({
               body="Your trades, liquidity moves, and Vault scans will show up here."
             />
           ) : (
-            <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+            <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
               {recent.map((a) => (
                 <ActivityRow key={a.id} item={a} />
               ))}
@@ -551,22 +633,6 @@ export function OverviewPanel({
           )}
         </section>
       </div>
-
-      {/* Rewards & earnings — the same figures /dashboard prints. */}
-      {data.rewards ? (
-        <section>
-          <SectionHeader
-            title="Rewards & earnings"
-            demo={data.demo}
-            action={
-              <span className="text-sm font-semibold text-ink-400">
-                {formatUsd(data.rewards.totalUsd)} across 4 streams
-              </span>
-            }
-          />
-          <RewardsStrip rewards={data.rewards} />
-        </section>
-      ) : null}
 
       {/* Diamonds & collectibles strip */}
       <section>
@@ -608,7 +674,7 @@ export function TokensPanel({ data }: { data: PortfolioData }) {
           </div>
         </div>
       ) : (
-        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+        <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
           {data.tokens.map((t) => (
             <TokenRow key={t.mint} holding={t} withPnl />
           ))}
@@ -620,7 +686,9 @@ export function TokensPanel({ data }: { data: PortfolioData }) {
 
 function GreenDiamondCard({ greenDiamonds }: { greenDiamonds: number }) {
   return (
-    <div className="flex flex-col rounded-2xl border border-green-400/25 bg-ink-800 p-4">
+    /* Same fill as the net-worth and rewards bubbles; the green hairline is
+       what marks this one out, not a lighter plate. */
+    <div className="flex flex-col rounded-2xl border border-green-400/25 bg-[#151815] p-4">
       <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-500">
         Green Diamonds
       </div>
@@ -675,7 +743,7 @@ export function DiamondsPanel({ data }: { data: PortfolioData }) {
       ) : null}
       <div className="grid gap-6 lg:grid-cols-[1fr_1.4fr]">
       <GreenDiamondCard greenDiamonds={data.greenDiamonds} />
-      <div className="rounded-2xl border border-white/[0.08] bg-ink-800 p-5">
+      <div className="rounded-2xl border border-[#232723] bg-[#151815] p-5">
         <div className="flex items-center gap-2 text-[15px] font-bold text-white">
           <Radar size={18} className="text-green-400" /> The Vault
         </div>
@@ -762,7 +830,7 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
                 active
                   ? rgb
                     ? { background: `rgba(${rgb},0.16)`, boxShadow: `inset 0 0 0 1px rgba(${rgb},0.45)` }
-                    : { background: "#34343C" }
+                    : { background: "#232723" }
                   : undefined
               }
             >
@@ -848,7 +916,7 @@ export function LiquidityPanel({ data }: { data: PortfolioData }) {
         </div>
       ) : null}
       {data.lpPositions.length > 0 ? (
-        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+        <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
           {data.lpPositions.map((p) => (
             <LpRow key={p.poolId} pos={p} withActions />
           ))}
@@ -885,7 +953,7 @@ export function ActivityPanel({ data }: { data: PortfolioData }) {
           body="Your trades, liquidity moves, and Vault scans will show up here."
         />
       ) : (
-        <div className={cn(CARD, "divide-y divide-white/[0.05] overflow-hidden")}>
+        <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
           {data.activity.map((a) => (
             <ActivityRow key={a.id} item={a} />
           ))}

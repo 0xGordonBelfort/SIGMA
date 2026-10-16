@@ -13,7 +13,9 @@
 import { useCallback, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "@/lib/utils";
 
-/** The panel's Alerts / Tokens / Leaderboard / Feed row.
+/** The panel's Memes / Stocks / NFTs row (it was Tokens / Alerts /
+ *  Leaderboard / Feed until 2026-10-09 — generic over the key type, so the
+ *  relabel needed nothing here but this line).
  *
  *  Active state is carried by WEIGHT AND COLOUR, not a pill — a pill here
  *  would compete with the green chip directly below it, and the panel

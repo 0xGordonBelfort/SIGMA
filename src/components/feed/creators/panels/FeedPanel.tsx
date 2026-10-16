@@ -2,6 +2,16 @@
 
 // FeedPanel — the social column inside a center-dock panel.
 //
+// ⚠️ NOT MOUNTED ANY MORE (2026-10-09). The centre column's top-level choices
+// are Memes / Stocks / NFTs now (founder 2026-10-09), and the page-level Feed
+// tab went with the same pass — so nothing renders this component. It is left
+// on disk rather than deleted because the decision that stranded it was a
+// RELABEL of the tab row, not a judgement on this panel: the three endpoints
+// below are real, the honest empty states are right, and re-mounting it costs
+// one line in WorkspacePanel's switch if the founder wants the social column
+// back in a panel. If that has not happened by the next sweep, delete it —
+// a file nothing mounts is a file nobody maintains.
+//
 // It renders the REAL PostCard, not a panel-sized retelling of one
 // (founder rule: reuse the live component, never ship a simplified
 // re-implementation). A panel is narrower than the reading column, which

@@ -19,11 +19,24 @@
 // at ~334px each. That is the same gesture adapted to a fixed host, not a
 // different one.
 //
-// HYDRATION. The stored layout is read AFTER mount and swapped in, never
-// during render. Reading localStorage in a lazy initializer would emit
-// server HTML for the default layout and client HTML for the stored one —
-// the exact mismatch class the RelativeTime fixture-clock incident was.
+// ⚠️ HYDRATION — the stored layout is read AFTER mount and swapped in, never
+// during render. A lazy localStorage initializer would emit server HTML for
+// the default layout and client HTML for the stored one — the mismatch class
+// the RelativeTime fixture-clock incident was. So the first paint is always
+// DEFAULT_STATE on both sides, and the mount effect below replaces it.
 // suppressHydrationWarning is not an option here or anywhere.
+//
+// ⚠️ AND THE `hydrated` GATE ON THE WRITE EFFECT IS LOAD-BEARING. Without it
+// the write would fire on the very first commit — before the mount effect's
+// setState has landed — and persist DEFAULT_STATE over the user's real
+// layout on every cold mount. That turns a per-session reset into a
+// permanent one. Do not "simplify" the two effects into one.
+//
+// This matters because FeedTabs renders the workspace as
+// `tab === "thesis" ? <ThesisMarketsPanel/> : <CreatorsWorkspace/>`, so a
+// trip to Thesis Markets UNMOUNTS it: without persistence a split workspace
+// came back as one default panel. Persistence is what makes the split
+// survive a tab switch, not just a reload.
 
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -45,11 +58,15 @@ import { WorkspacePanel } from "./WorkspacePanel";
 import type { BoardToken } from "./useWorkspaceTokens";
 import { useCenterDockOpen } from "./useCenterDockOpen";
 
-export function CreatorsWorkspace({
-  viewerUserId,
-}: {
-  viewerUserId?: string | null;
-}) {
+// NO `viewerUserId` PROP ANY MORE. It existed for exactly one consumer — the
+// FeedPanel, which rendered the real PostCard and needed to know who was
+// reading so a post could show its own delete affordance. The centre column's
+// top-level choices are Memes / Stocks / NFTs now (founder 2026-10-09) and
+// none of the three renders a post, so threading a viewer id three components
+// deep to be ignored at the bottom would be chrome pretending to be wiring.
+// The identity the boards DO need (the watchlist) is device-local by design —
+// see useLocalFavorites on why it is localStorage and not a table.
+export function CreatorsWorkspace() {
   const [state, setState] = useState<WorkspaceState>(DEFAULT_STATE);
   const [hydrated, setHydrated] = useState(false);
   // Founder 2026-08-28: the in-house trade flow is the priority, even for
@@ -58,6 +75,23 @@ export function CreatorsWorkspace({
   // goes to the full trading view. The pair-page redirect this replaced is
   // gone. See useCenterDockOpen for what Buy does on an external row.
   const { openToken, dockedKey, portal } = useCenterDockOpen();
+
+  // READ — once, after mount. readStored() is TOTAL (any malformed or
+  // out-of-key payload is null), so a bad blob leaves DEFAULT_STATE standing
+  // rather than throwing a render. `hydrated` flips either way: a first-time
+  // user with nothing stored must still be allowed to save.
+  useEffect(() => {
+    const s = readStored();
+    if (s) setState(s);
+    setHydrated(true);
+  }, []);
+
+  // WRITE — every layout change, but ⚠️ ONLY once the read has landed. See
+  // the header: an ungated write persists DEFAULT_STATE over the real layout
+  // on the first commit of every cold mount.
+  useEffect(() => {
+    if (hydrated) writeStored(state);
+  }, [hydrated, state]);
 
   const total = panelCount(state);
 
@@ -103,7 +137,6 @@ export function CreatorsWorkspace({
                 onClose={() => setState((s) => closePanel(s, colIdx, rowIdx))}
                 selectedKey={dockedKey}
                 onOpenToken={openToken}
-                viewerUserId={viewerUserId}
               />
             </div>
           ))}

@@ -159,7 +159,7 @@ export async function accountDeletionBlocker(
       error: "HAS_PREDICTION_HISTORY",
       detail:
         marketsWithBets > 0
-          ? "This account created prediction markets that other people have " +
+          ? "This account created thesis markets that other people have " +
             "wagered on. Those bets and the markets they settle against have " +
             "to be retained, so the account cannot be deleted while they exist."
           : "This account has prediction bets that have to be retained, and " +

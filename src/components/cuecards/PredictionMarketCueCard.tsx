@@ -211,7 +211,7 @@ export function PredictionMarketCueCard({
                   type="button"
                   onClick={() => onBet("YES")}
                   data-testid="bet-yes"
-                  className="group/yes relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[7px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
+                  className="group/yes relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[5px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
                 >
                   <span className="group-hover/yes:hidden">YES</span>
                   <span className="hidden group-hover/yes:inline">
@@ -222,7 +222,7 @@ export function PredictionMarketCueCard({
                   type="button"
                   onClick={() => onBet("NO")}
                   data-testid="bet-no"
-                  className="group/no relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[7px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
+                  className="group/no relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[5px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
                 >
                   <span className="group-hover/no:hidden">NO</span>
                   <span className="hidden group-hover/no:inline">
@@ -257,7 +257,7 @@ export function PredictionMarketCueCard({
                   pfpClassName="h-6 w-6"
                   handleClassName="text-blue-400 hover:text-blue-300"
                   afterHandle={
-                    <span className="shrink-0 rounded-[4px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
+                    <span className="shrink-0 rounded-[3px] bg-green-500/15 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-[0.06em] text-green-400/80">
                       creator
                     </span>
                   }
@@ -348,7 +348,7 @@ export function PredictionMarketCueCard({
           borderless
           share={{
             title: vm.question,
-            subtitle: `${vm.category} prediction market`,
+            subtitle: `${vm.category} thesis market`,
             avatarUrl: vm.imageUrl ?? undefined,
             message: `${vm.question} — trade it on Sigma`,
           }}
@@ -373,7 +373,7 @@ export function PredictionMarketCueCard({
           type="button"
           onClick={() => onBet("YES")}
           data-testid="bet-yes"
-          className="group/yes relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[7px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
+          className="group/yes relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[5px] bg-blue-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-blue-300 transition hover:bg-blue-400/20"
         >
           <span className="group-hover/yes:hidden">YES</span>
           <span className="hidden group-hover/yes:inline">
@@ -384,7 +384,7 @@ export function PredictionMarketCueCard({
           type="button"
           onClick={() => onBet("NO")}
           data-testid="bet-no"
-          className="group/no relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[7px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
+          className="group/no relative before:absolute before:-inset-x-1 before:-inset-y-2.5 before:content-[''] rounded-[5px] bg-orange-400/10 px-3.5 py-1 text-[10.5px] font-extrabold tabular-nums text-orange-300 transition hover:bg-orange-400/20"
         >
           <span className="group-hover/no:hidden">NO</span>
           <span className="hidden group-hover/no:inline">

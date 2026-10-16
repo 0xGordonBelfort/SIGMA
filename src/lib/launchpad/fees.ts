@@ -800,6 +800,12 @@ export function bondingTierFor(chain?: FeeChain | null): FeeTier {
  *  This said "0.60% on Robinhood" while the per-trade referrer was live,
  *  which was correct then — see the bonding_evm block. */
 export function creatorFeeLabelFor(chain?: FeeChain | null): string {
+  /* The creator leg as the tier declares it — 0.50% on Solana, the gross
+     0.70% on Robinhood. The fee-split pivot retired the referral carve-out
+     (`referral` is 0 on every tier): the partner is paid a per-launch RATIO of
+     this leg (teamFeeLabelFor), never a fixed slice netted out of it, so there
+     is nothing to fold back. Main's 2026-10-13 correction (the Robinhood label
+     read 0.60%, the leg net of a 10-bps slice) is honoured by the tier itself. */
   return feeLabel(bondingTierFor(chain).split.creator);
 }
 /** LEGACY — the fixed launch referral slice a PRE-PIVOT market pays: "0.10%"

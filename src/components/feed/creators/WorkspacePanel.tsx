@@ -8,10 +8,9 @@
 // Every panel is self-contained — its own tabs, its own chip, its own
 // scroll — which is what makes a split useful rather than decorative.
 //
-// The vessel is the platform's LOCKED two-tone recipe: ink-900/85 +
-// backdrop blur for the shell, ink-800 charcoal for the header plate,
-// ink-700/70 hairlines, green as an accent only. The reference app's own
-// palette is not used anywhere here.
+// The vessel is #151815, the one shared token — see the note on the section
+// below. ink-800 charcoal for the header plate, green as an accent only.
+// The reference app's own palette is not used anywhere here.
 
 import { PanelBottomClose, Columns2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -23,10 +22,8 @@ import {
   type Panel,
   type PanelTab,
 } from "./panelLayout";
-import { TokensPanel } from "./panels/TokensPanel";
-import { LeaderboardPanel } from "./panels/LeaderboardPanel";
-import { FeedPanel } from "./panels/FeedPanel";
-import { AlertsPanel } from "./panels/AlertsPanel";
+// All three boards live in one module — see that file's header for why.
+import { MemesPanel, StocksPanel, NftsPanel } from "./panels/TokensPanel";
 import type { BoardToken } from "./useWorkspaceTokens";
 
 export function WorkspacePanel({
@@ -41,7 +38,6 @@ export function WorkspacePanel({
   onClose,
   selectedKey,
   onOpenToken,
-  viewerUserId,
 }: {
   panel: Panel;
   canSplitRight: boolean;
@@ -54,7 +50,6 @@ export function WorkspacePanel({
   onClose: () => void;
   selectedKey: string | null;
   onOpenToken: (token: BoardToken) => void;
-  viewerUserId?: string | null;
 }) {
   const chip = chipFor(panel);
 
@@ -62,7 +57,22 @@ export function WorkspacePanel({
     <section
       className={cn(
         "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl",
-        "border border-ink-700/70 bg-ink-900/85 backdrop-blur-md"
+        // ⚠️ #151815 — THE ONE SHARED TOKEN (founder 2026-10-11): the
+        // semi-expanded trading modal's plate, the dashboard bubbles, and
+        // this column are all the same warmer charcoal, on the same #0e100e
+        // ground. "No third shade."
+        //
+        // ⚠️ THIS SUPERSEDES THE PREVIOUS PASS, WHICH MATCHED THE DOCK.
+        // Before that, this panel was `bg-ink-900/85` — the one alpha step
+        // TwoToneTheme has no rule for (it remaps /60, /40 and /95 and
+        // leaves the rest), so it fell through to raw Tailwind #18181B, a
+        // bluer tone from a different palette. That was fixed by matching
+        // the dock's `bg-ink-900/60`. The founder has since set the target
+        // to the semi-modal plate instead, so this is now #151815 — which
+        // is LIGHTER than the dock's rgba(14,16,14,.72) by design, not by
+        // accident. If the dock should match too, change DockStation.tsx:222;
+        // do not quietly drag this one back.
+        "border border-[#232723] bg-[#151815] backdrop-blur-sm"
       )}
     >
       {/* Header plate — the charcoal tone of the two-tone pair. */}
@@ -87,14 +97,24 @@ export function WorkspacePanel({
           nothing or pushes the pane past the viewport instead of scrolling
           inside itself. */}
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto" style={{ scrollbarWidth: "none" }}>
-        {panel.tab === "tokens" && (
-          <TokensPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
+        {/* THREE BOARDS (founder 2026-10-09), replacing the v1
+            Tokens / Alerts / Leaderboard / Feed row:
+              Memes   — the old Tokens board, plus New pairs and Alerts as
+                        chips. Alerts moved INTO it: an alert is about a
+                        token, so it belongs under the token board.
+              Stocks  — chrome over a labelled equity fixture.
+              NFTs    — real Collection rows from the marketplace feed.
+            Leaderboards left the centre column for the right-hand Docking
+            Station, and the social Feed left the page with its tab. Only
+            Memes opens the right dock's trade ticket, which is why only it
+            takes selectedKey / onOpenToken — a collection and a tokenised
+            equity are not tradeable through that ticket, and wiring them to
+            it would have opened a token view on a row that is not one. */}
+        {panel.tab === "memes" && (
+          <MemesPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
         )}
-        {panel.tab === "leaderboard" && (
-          <LeaderboardPanel chip={chip} selectedKey={selectedKey} onOpen={onOpenToken} />
-        )}
-        {panel.tab === "feed" && <FeedPanel chip={chip} viewerUserId={viewerUserId} />}
-        {panel.tab === "alerts" && <AlertsPanel chip={chip} />}
+        {panel.tab === "stocks" && <StocksPanel chip={chip} />}
+        {panel.tab === "nfts" && <NftsPanel chip={chip} />}
       </div>
 
       {/* Button band. A split control that cannot split is REMOVED, not

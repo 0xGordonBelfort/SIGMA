@@ -302,7 +302,7 @@ export async function GET() {
     return NextResponse.json(
       {
         ok: false,
-        error: "Failed to load open prediction markets",
+        error: "Failed to load open thesis markets",
         markets: [],
       },
       { status: 503 }

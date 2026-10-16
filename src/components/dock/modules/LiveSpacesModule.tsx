@@ -207,7 +207,7 @@ export function LiveSpacesModule() {
             key={i}
             className="flex items-center gap-3 rounded-xl border border-white/10 bg-ink-950 px-3 py-2.5"
           >
-            <div className="h-11 w-11 shrink-0 rounded-[8px] bg-ink-800" />
+            <div className="h-11 w-11 shrink-0 rounded-[5px] bg-ink-800" />
             <div className="flex-1 space-y-2">
               <div className="h-2.5 w-3/5 rounded-full bg-ink-800" />
               <div className="h-2 w-1/3 rounded-full bg-ink-800" />

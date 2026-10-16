@@ -1,5 +1,5 @@
 // Bag Work — square-rounded profile picture, the creator-token cue-card
-// grammar (CreatorRow's `rounded-[5px]` square pfp). Used on the BountyCard
+// grammar (CreatorRow's `rounded-[3px]` square pfp). Used on the BountyCard
 // graphic's bottom-left corner.
 //
 // ⚠️ This used to describe itself as "a rounded-SQUARE twin of CircleAvatar,
@@ -15,14 +15,15 @@ export function SquareAvatar({
   src,
   alt,
   size = 30,
-  radius = 7,
+  radius = 5,
   className,
 }: {
   src?: string | null;
   alt: string;
   size?: number;
-  /** Corner radius in px — keeps the ~0.23 square-rounded ratio of the cue
-   *  card's 20px/rounded-[5px] pfp at any size. */
+  /** Corner radius in px — keeps the ~0.16 square-rounded ratio of the cue
+   *  card's 20px/rounded-[3px] pfp at any size (sharpened from ~0.23 in the
+   *  founder's 2026-10-08 corner pass; see tailwind.config.ts). */
   radius?: number;
   className?: string;
 }) {

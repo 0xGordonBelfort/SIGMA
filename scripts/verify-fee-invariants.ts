@@ -1324,14 +1324,15 @@ function main() {
     resolveFeeTier({ graduated: true, chain: "robinhood", marketCapUsd: 50_000_000 }).id === "dex_evm",
     "resolveFeeTier: a $50M robinhood token still gets dex_evm, not the Solana cliff"
   );
-  // ⚠️ ROBINHOOD'S CREATOR LABEL IS 0.70%, NOT 0.60% (§0.1, §1.6, 2026-10-03).
-  // This pinned 0.60% — the contract's CREATOR_FEE_BPS, which is stated NET of
-  // the referral slice. Under the launch referral an undelegated creator is paid
-  // the whole 0.70% (`_routeFee` folds the slice back), and the label is read by
-  // chains/route.ts and LaunchCreateInline to tell a creator what THEY will earn
-  // on a launch they have not made yet. Quoting the delegated figure to every
-  // creator understates them by 10 bps — the same failure, one chain over, that
-  // this tier was added to prevent. §3d anchors both numbers to their chains.
+  // Updated deliberately 2026-10-13 (founder): the Robinhood creator label was
+  // 0.60% — the leg NET of a referral carved out of that same leg. The leg is
+  // 0.70%. Since the fee-split pivot both labels read the tier row directly —
+  // creatorFeeLabelFor is `split.creator`, platformFeeLabelFor is
+  // `split.house`, no fold on either chain: the Robinhood row is the gross 70
+  // with referral 0 (the partner is paid a per-launch ratio of the leg, never
+  // a fixed slice), so the three disclosed legs sum to 1.30% on both chains:
+  // Solana 0.50/0.20/0.60, Robinhood 0.70/0.20/0.40. §3d anchors both numbers
+  // to their chains; §4b's prose already called the EVM split "creator 0.70%".
   check(
     creatorFeeLabelFor("robinhood") === "0.70%" && creatorFeeLabelFor("solana") === "0.50%",
     `creatorFeeLabelFor: solana ${creatorFeeLabelFor("solana")} / robinhood ${creatorFeeLabelFor("robinhood")}`

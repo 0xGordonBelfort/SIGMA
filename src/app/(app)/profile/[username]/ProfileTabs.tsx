@@ -5,27 +5,38 @@
 // the content list; the dev replica passes `onSelect` instead and the
 // tiles render as buttons switching client state.
 //
-// Round 37 (item 3): the set is Posts · Replies · Media · Call Outs ·
-// Holdings — Media merges the old Videos+Photos filters, Call Outs
-// lists the user's callout record (the Callout model), Holdings shows
-// the wallet's token holdings. Highlights retired from the row.
+// Founder 2026-10-06: the set is Positions · Call Outs · Posts ·
+// Holdings · Launches. Replies and Media are RETIRED — this is a
+// trader's profile, and a reply filter was shelf space the book needed.
+//
+//   • Positions  LEADS, and is the default: the live book is what a
+//                visitor actually wants off a trader's profile.
+//   • Call Outs  conviction markets (money behind a thesis) AND calls on
+//                other people's trades — every callout carries one. Also
+//                the diamond-points earner feeding the vault scan.
+//   • Posts      the timeline, pinned post included.
+//   • Holdings   the archive: open AND closed positions.
+//   • Launches   what this account has put through the launchpad.
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
-export type ProfileTab =
-  | "posts"
-  | "replies"
-  | "media"
-  | "callouts"
-  | "holdings";
+// The type, the default and the table live in ./profileTabs — a module with
+// NO "use client" — because the server page needs the DEFAULT as a real
+// string. Re-exported here so every existing import of `ProfileTab` /
+// `DEFAULT_PROFILE_TAB` from this file keeps working.
+// ⚠️ ONLY THE TYPE is re-exported. Re-exporting the VALUES from this
+// "use client" module turned them back into client references — the exact
+// thing that 500'd every profile on beta — so a server component importing
+// `DEFAULT_PROFILE_TAB` from here would have reintroduced the bug with the
+// fix already in place. Values come from ./profile-tabs, by every consumer.
+export { type ProfileTab } from "./profile-tabs";
+import {
+  PROFILE_TABS,
+  DEFAULT_PROFILE_TAB,
+  type ProfileTab,
+} from "./profile-tabs";
 
-const TABS: { id: ProfileTab; label: string }[] = [
-  { id: "posts", label: "Posts" },
-  { id: "replies", label: "Replies" },
-  { id: "media", label: "Media" },
-  { id: "callouts", label: "Call Outs" },
-  { id: "holdings", label: "Holdings" },
-];
+const TABS = PROFILE_TABS;
 
 export function ProfileTabs({
   username,
@@ -71,7 +82,9 @@ export function ProfileTabs({
         ) : (
           <Link
             key={t.id}
-            href={`/profile/${username}${t.id === "posts" ? "" : `?tab=${t.id}`}`}
+            href={`/profile/${username}${
+              t.id === DEFAULT_PROFILE_TAB ? "" : `?tab=${t.id}`
+            }`}
             className={tileClass(active === t.id)}
           >
             <span className={labelClass(active === t.id)}>{t.label}</span>

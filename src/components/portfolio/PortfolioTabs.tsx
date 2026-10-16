@@ -35,7 +35,22 @@ export function PortfolioTabs({
     <div
       role="tablist"
       aria-label="Portfolio sections"
-      className="inline-flex items-center gap-1 overflow-x-auto rounded-2xl border border-ink-700 bg-ink-850 p-1"
+      // ⚠️ max-w-full IS LOAD-BEARING. `inline-flex` sizes to its CONTENT, so
+      // `overflow-x-auto` never engaged — the strip simply grew past the
+      // viewport and scrolled the whole PAGE sideways instead of scrolling
+      // itself. Measured on /dashboard-preview at a 684px viewport: a 960px
+      // strip, 300px of horizontal page overflow. Constrain the width and the
+      // overflow rule finally has something to overflow.
+      // ⚠️ LITERAL HEX, NOT ink-* — THE SAME REASON PortfolioPanels' CARD
+      // gives: TwoToneTheme repaints the ink scale on (app) routes, but the
+      // -preview routes do NOT mount it, so `bg-ink-850` renders #18181b and
+      // `bg-ink-700` renders #34343c on exactly the pages this design is
+      // reviewed on — cool zinc beside the warm charcoal bubbles. #151815 is
+      // the net-worth and rewards bubbles' own fill, matched exactly rather
+      // than approximated (founder 2026-10-13); #1e221e is the raised tone
+      // TwoToneTheme itself produces for ink-700, so the active pill still
+      // reads as lifted.
+      className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-[#232723] bg-[#151815] p-1"
     >
       {TABS.map((t) => {
         const active = t.key === value;
@@ -49,8 +64,8 @@ export function PortfolioTabs({
             className={cn(
               "h-9 shrink-0 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
               active
-                ? "bg-ink-700 text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
-                : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                ? "bg-[#1e221e] text-white shadow-[0_1px_0_rgba(255,255,255,0.04)]"
+                : "text-ink-400 hover:bg-[#1e221e] hover:text-white"
             )}
           >
             {t.label}

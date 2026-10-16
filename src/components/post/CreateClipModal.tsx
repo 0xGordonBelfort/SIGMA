@@ -1712,19 +1712,19 @@ function ClipPreview({
                 colored padding ring must track the same shape — the outer
                 radius is the inner radius plus the 4px padding, so the ring
                 stays concentric. Radii follow Avatar's own formula,
-                max(8, size * 0.18). */}
+                max(5, size * 0.12). */}
             <div
               className="shadow-2xl"
               style={{
                 padding: 4,
-                borderRadius: Math.max(8, 140 * 0.18) + 4,
+                borderRadius: Math.max(5, 140 * 0.12) + 4,
                 backgroundColor: waveColorPreset.base,
                 boxShadow: `0 0 36px ${waveColorPreset.glow}, 0 18px 48px rgba(0, 0, 0, 0.55)`,
               }}
             >
               <div
                 className="overflow-hidden bg-ink-700 ring-2 ring-black flex items-center justify-center"
-                style={{ width: 140, height: 140, borderRadius: Math.max(8, 140 * 0.18) }}
+                style={{ width: 140, height: 140, borderRadius: Math.max(5, 140 * 0.12) }}
               >
                 {host.avatarUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element

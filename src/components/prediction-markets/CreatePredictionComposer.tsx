@@ -97,7 +97,7 @@ const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
 
 // Shared field chrome — inset well over the dark sheet, emerald focus accent.
 const inputCls =
-  "w-full rounded-[14px] bg-ink-950/60 border border-ink-700/70 px-3.5 py-2.5 text-[14px] text-white placeholder-ink-500 transition-colors duration-150 hover:border-ink-600/80 focus:outline-none focus:border-emerald-400/70 focus:ring-2 focus:ring-emerald-400/15 focus:bg-ink-950/80";
+  "w-full rounded-[9px] bg-ink-950/60 border border-ink-700/70 px-3.5 py-2.5 text-[14px] text-white placeholder-ink-500 transition-colors duration-150 hover:border-ink-600/80 focus:outline-none focus:border-emerald-400/70 focus:ring-2 focus:ring-emerald-400/15 focus:bg-ink-950/80";
 
 /* ── Duration helpers — log scale so the short end (where most markets live)
  *    gets the most slider resolution. ──────────────────────────────────────── */
@@ -466,9 +466,9 @@ export function CreatePredictionComposer({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Create prediction market"
+        aria-label="Create thesis market"
         className={cn(
-          "fixed inset-x-0 bottom-0 z-[310] rounded-t-[28px] bg-ink-900",
+          "fixed inset-x-0 bottom-0 z-[310] rounded-t-[18px] bg-ink-900",
           "flex flex-col max-h-[92dvh] mx-auto max-w-[540px]",
           "transition-transform duration-300 ease-out",
           open ? "translate-y-0" : "translate-y-full"

@@ -17,7 +17,7 @@
 import { redirect } from "next/navigation";
 
 export const metadata = {
-  title: "Prediction Markets · Sigma",
+  title: "Thesis Markets · Sigma",
 };
 
 export default async function PredictionMarketsPage({

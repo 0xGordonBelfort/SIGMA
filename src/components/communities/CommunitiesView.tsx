@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Lock, Plus, Search, Swords, Users } from "lucide-react";
+import { Hash, Heart, Lock, Plus, Search, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { CARD_GRID_CLASS, CARD_GRID_HOST_CLASS } from "./cardGrid";
+import { RAIL_LIST_CLASS, RAIL_ROW_CLASS } from "./railChrome";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useRouter } from "next/navigation";
@@ -39,6 +41,9 @@ import {
   loadLocalFrats,
 } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
+import { PreLaunchTab, GrindPeek } from "@/components/grind/PreLaunchTab";
+import { demoGrindProjects } from "@/lib/grind/demo";
+import type { GrindProjectVM } from "@/lib/grind/types";
 import { CommunitySpark } from "./CommunitySpark";
 import { CommunityMenu } from "./CommunityMenu";
 import type { HeartTapRects } from "./CommunityReactions";
@@ -63,13 +68,82 @@ import type { HeartTapRects } from "./CommunityReactions";
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
-type PageTab = "communities" | "frats";
+type PageTab = "communities" | "frats" | "prelaunch";
 
 function parsePageTab(v: string | null): PageTab {
   // Legacy deep links from the Syndicates era land on the unified tab.
-  return v === "frats" || v === "syndicates" ? "frats" : "communities";
+  if (v === "frats" || v === "syndicates") return "frats";
+  // The one-day "grinding" alias is gone with the rest of that naming
+  // (founder 2026-10-16). It only ever covered links shared inside a single
+  // day, none of which are public — unlike syndicates->frats above, which
+  // protects a real rebrand's worth of them.
+  if (v === "prelaunch") return "prelaunch";
+  return "communities";
 }
 
+/* THE GRIND LEADERBOARD LIVES HERE — NOW BUILT, see the status note at
+   the end of this block (founder
+   2026-10-13). Written down now so the next pass has the shape rather than
+   re-deriving it, and placed on GATE_FILTERS because this is the control it
+   sits beside.
+
+   WHAT EXISTS TODAY: these three filters cover communities whose token is
+   ALREADY LIVE — token-gated, open, or both.
+
+   WHAT SHIPPED 2026-10-15: the PRE-LAUNCH TAB — launches that are NOT live yet
+   but are being actively grinded for. Same card graphics, same layout; the
+   difference is the thing being ranked, not the furniture. Cue cards left,
+   the selected project's leaderboard right.
+     • THE CARD STATES THE DEAL, THE BOARD RANKS PEOPLE. Threshold, window,
+       allocation and the burn condition live on the cue card and never on the
+       leaderboard (founder 2026-10-15).
+     • STILL TO COME: the NFT sub-tab. The original plan was two sub-tabs,
+       tokens and NFTs; only tokens were asked for, and collections are absent
+       from CreatorLaunchVM anyway, so there is nothing to list yet.
+
+   WHERE THE RANKING COMES FROM — and this is the part that does not exist:
+     • The creator picks a GRIND HASHTAG at creation (see
+       components/create/CreateConsole.tsx). It replaces the ticker for X
+       tracking because tickers collide on X and pull up charts; a hashtag is
+       unique and carries no token connotation, which also lets the NFT side
+       use the identical mechanism despite having no ticker.
+     • A holder qualifies ONLY after authorising Sigma to read their X
+       activity from the button on their profile page, and only posts tagging
+       that hashtag count.
+     • The X API is polled EVERY 24 HOURS and distilled into the leaderboard.
+     • The leaderboard then feeds two different things: a token's AIRDROP
+       ALLOCATION share, and a collection's WHITELIST spots (hybrid — curated
+       handles the creator added outrank it, the remainder fills top-down).
+
+   HOW THE RANKING IS SCORED — tiered, and weighted to resist gaming. Point
+   values are TBD; THE ORDERING IS DECIDED and encodes the intent:
+     1. the post itself (most), 2. comments (the strongest signal of real
+     engagement), 3. views, 4. likes (least — easiest to farm).
+   Do not reorder these to match whatever the API returns most cheaply.
+   A post carrying MORE THAN ONE project hashtag SPLITS ITS POINTS EVENLY —
+   two halve, three divide in thirds. Without that rule the optimal play is one
+   post tagging every live project, which would make every leaderboard the
+   same leaderboard.
+
+   THE CARD CARRIES A HOVER BUBBLE reading "updates every 24 hours". One API
+   call a day is the budget; 12 hours is available if fresher data is ever
+   wanted, and 24 is the default.
+
+   STATUS, 2026-10-15 — the pipeline now EXISTS but holds nothing:
+     • BUILT: lib/grind/scoring (log-compressed weights 50/30/5/1),
+       lib/grind/xSearch, /api/grind/cron/pull at 03:00 UTC, and the four
+       tables, applied. Spec: X_AUTHORIZATION_SPEC.md.
+     • ⛔ BLOCKED: X API credits are at zero, so every search returns 402 and
+       GrindScore is empty. The cron answers 503 BUDGET_EXHAUSTED rather than
+       a false 200.
+     • STILL MISSING: X OAuth. There is no authorisation button on the profile
+       page and Privy stays `loginMethods: ["email"]` — the binding goes
+       through SUPABASE linkIdentity (spec §3.2), and it is not built.
+
+   ⚠️ SO THE REAL ROUTE RENDERS AN EMPTY GRINDING TAB, AND THAT IS CORRECT.
+   The `grindProjects` prop is absent here and passed only by /preview. Do not
+   wire demo data into the real page to make it look populated: a leaderboard
+   that invents grinders claims people earned allocation they did not. */
 const GATE_FILTERS: { key: GateFilter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "gated", label: "Token-gated" },
@@ -92,6 +166,7 @@ export function CommunitiesView({
   communities,
   railColumns,
   syndicates,
+  grindProjects,
 }: {
   communities: CommunityCardVM[];
   /** Optional host-supplied board columns for the trending carousel below.
@@ -105,6 +180,13 @@ export function CommunitiesView({
    *  cohort via demoSyndicates()); the dev-only /preview route passes the
    *  fixture directly. */
   syndicates?: SyndicateVM[];
+  /** Pre-launch grinds for the Pre-launch tab — SAME CONTRACT AGAIN. Absent on
+   *  the real route, where the tab renders its honest empty state because
+   *  GrindScore holds nothing until X API credits are purchased
+   *  (X_AUTHORIZATION_SPEC.md §1.0a). The dev-only /preview route passes the
+   *  fixture. Never wire this to demo data on the real page: a leaderboard
+   *  that invents grinders claims people earned allocation they did not. */
+  grindProjects?: GrindProjectVM[];
 }) {
   // ── Search / filter / sort, MIRRORED IN THE URL ──────────────────────
   // These three were plain useState with nothing behind them, so leaving
@@ -183,14 +265,38 @@ export function CommunitiesView({
   // subject the launch cue cards use, so one token's heart holds its window
   // across both surfaces (see src/lib/heartCooldown.ts on keying a subject
   // consistently everywhere it can be rewarded).
+  /* ⚠️ PRE-LAUNCH CARDS MUST BE IN HERE TOO. useCardEngagement.onHeart opens
+     with `const base = baseline(id); if (!base) return;`, so a card whose
+     mint is not registered swallows every tap SILENTLY — no count, no
+     animation, no error. That is exactly what happened when the Pre-launch
+     grid first got its heart: the button rendered, the click landed, and
+     nothing moved. Absent on the real route, where grindProjects is
+     undefined and this reduces to the communities list. */
+  /* Resolved ONCE and used by both the engagement baselines and the tab, so
+     the two can never disagree about which projects exist. They did disagree
+     once: baselines read `grindProjects ?? []` while the tab had moved on to
+     the DEMO_MODE cohort, which made every pre-launch heart a silent no-op
+     (useCardEngagement.onHeart opens `const base = baseline(id); if (!base)
+     return;` — no count, no animation, no error). */
+  const preLaunchProjects = useMemo(
+    () => grindProjects ?? demoGrindProjects(),
+    [grindProjects]
+  );
+
   const baselines = useMemo(
-    () =>
-      communities.map((c) => ({
+    () => [
+      ...communities.map((c) => ({
         id: c.mint,
         hearts: c.hearts,
         diamonds: c.diamonds,
       })),
-    [communities]
+      ...preLaunchProjects.map((p) => ({
+        id: p.card.mint,
+        hearts: p.card.hearts,
+        diamonds: p.card.diamonds,
+      })),
+    ],
+    [communities, preLaunchProjects]
   );
   const {
     heartsOf,
@@ -487,6 +593,25 @@ export function CommunitiesView({
               <Swords size={14} strokeWidth={2.5} />
               Frats
             </button>
+            {/* Pre-launch — tokens running the marketing allocation before
+                they go live.
+                The amber family rather than Frats' green: this tab is about a
+                deadline and a threshold that can be missed, not a cohort. */}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "prelaunch"}
+              onClick={() => setTab("prelaunch")}
+              className={cn(
+                "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-bold transition-all duration-150 ease-out will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                tab === "prelaunch"
+                  ? "bg-amber-400/15 text-amber-300 ring-1 ring-inset ring-amber-400/40"
+                  : "text-ink-400 hover:bg-ink-800/40 hover:text-amber-300"
+              )}
+            >
+              <Hash size={14} strokeWidth={2.5} />
+              Pre-launch
+            </button>
           </div>
           <span className="flex-1" />
           <button
@@ -522,6 +647,73 @@ export function CommunitiesView({
               syndicates={allBoardFrats}
               onCreate={() => setCreateOpen(true)}
             />
+          </div>
+        ) : tab === "prelaunch" ? (
+          /* ── Pre-launch — tokens running the marketing
+                allocation before they go live. Cue cards left, the selected project's
+                leaderboard right. Empty on the real route until credits
+                land; see the grindProjects prop. ── */
+          /* The SAME side cushion the communities band gets below the
+             carousel — "ONLY the carousel is full bleed", per the note on
+             that wrapper. Without it this tab ran 48px wider than the other,
+             which is half of why the two tabs' cards were different sizes;
+             the grid constant alone could not have fixed that. */
+          <div className="px-1 sm:px-6 min-[1440px]:px-10">
+          <PreLaunchTab
+            /* Host fixture (/preview, flag-off) OR the DEMO_MODE cohort
+               (beta). Empty in real production, which is the honest state
+               until the X pull has credits. */
+            projects={preLaunchProjects}
+            /* Sample EITHER WAY — these rows are a fixture in both paths, so
+               the board carries its chip on beta too rather than only on
+               /preview. Marking only the preview would have let beta read
+               the same invented standings as real. */
+            preview
+            /* The card is THIS component's own CommunityGridCard, fed a real
+               CommunityCardVM — not a lookalike rebuilt inside the tab.
+               Selection rides the card's existing onNavigate seam, the same
+               one peekGatedChart uses to preventDefault() instead of
+               navigating, so nothing about the card changes. */
+            renderCard={(proj) => (
+              <div
+                key={proj.id}
+                /* ⚠️ relative + hover/focus z-lift, and it is LOAD-BEARING.
+                   CommunityGridCard carries `will-change-transform`, which
+                   creates a STACKING CONTEXT on every card — so GrindPeek's
+                   bubble, however high its own z-index, is trapped inside its
+                   own card's context and every card later in DOM order paints
+                   over it. Confirmed in the browser: elementFromPoint at the
+                   bubble's footer returned the NEXT card's <canvas>. Raising
+                   the wrapper lifts the whole card above its later siblings.
+                   focus-within covers keyboard and tap, which have no hover. */
+                /* NO GREEN BORDER (founder 2026-10-15) — the magnifier
+                   alone signals the card. The z-lift stays and is
+                   load-bearing: CommunityGridCard carries
+                   `will-change-transform`, which makes every card its own
+                   stacking context, so without raising the wrapper the peek
+                   bubble is painted over by every card later in DOM order.
+                   Confirmed in the browser: elementFromPoint at the bubble's
+                   footer returned the NEXT card's <canvas>. */
+                className="relative z-0 rounded-2xl hover:z-30 focus-within:z-30"
+              >
+                <CommunityGridCard
+                  c={proj.card}
+                  /* NO preventDefault — the card is a real Link and clicking
+                     it now OPENS THE ROOM (founder 2026-10-16). It used to
+                     swallow the click to drive a rail selection; that rail is
+                     gone, and the room's dock hosts the grind board instead. */
+                  onNavigate={() => {}}
+                  hearts={heartsOf(proj.card.mint, proj.card.hearts)}
+                  hearted={isHearted(proj.card.mint)}
+                  onHeart={onHeart}
+                  onToast={showToast}
+                  onDemoProfile={onDemoProfile}
+                  peek={<GrindPeek p={proj} />}
+                  hideMarket
+                />
+              </div>
+            )}
+          />
           </div>
         ) : (
           <>
@@ -610,6 +802,7 @@ export function CommunitiesView({
               : "gap-5 min-[1080px]:gap-8 min-[1080px]:grid-cols-[minmax(0,1fr)_320px]"
           )}
         >
+        <div className={CARD_GRID_HOST_CLASS}>
           {empty ? (
             <EmptyState
               title="No communities yet"
@@ -642,9 +835,14 @@ export function CommunitiesView({
                     // surfaces match by construction. Centered, cushion
                     // on both sides, never edge-to-edge.
                     cn("mx-auto w-full max-w-[680px]", CUE_GRID_3COL_CLASS)
-                  : // Dock CLOSED — a FIXED 4-wide ceiling (auto-fill was
-                    // flowing 5 at wide widths, founder complaint).
-                    "grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 min-[1240px]:grid-cols-4"
+                  : // Dock CLOSED — the SHARED grid (see cardGrid.ts). Still
+                    // ceilinged at 4 (auto-fill flowed 5 at wide widths, an
+                    // old founder complaint), but the steps are now measured
+                    // against the CONTENT width rather than the window, so
+                    // the count follows the nav expanding and the rail
+                    // appearing. The Pre-launch tab uses the same constant,
+                    // which is what keeps the two tabs the same size.
+                    CARD_GRID_CLASS
               )}
             >
               {visible.map((c) => (
@@ -653,7 +851,6 @@ export function CommunitiesView({
                   c={c}
                   onNavigate={peekGatedChart}
                   hearts={heartsOf(c.mint, c.hearts)}
-                  diamonds={diamondsOf(c.mint, c.diamonds)}
                   hearted={isHearted(c.mint)}
                   onHeart={onHeart}
                   onToast={showToast}
@@ -662,6 +859,7 @@ export function CommunitiesView({
               ))}
             </div>
           )}
+        </div>
 
           {/* Right rail — Top Communities leaderboard; while the dock is
               OPEN the panel lives THERE instead (dockOverride below), so
@@ -715,11 +913,8 @@ export function CommunitiesView({
   );
 }
 
-// Right-rail rows: vertical list ≥1080px, 232px snap-carousel pills below.
-const RAIL_LIST_CLASS =
-  "no-scrollbar flex snap-x gap-2 overflow-x-auto p-1 pb-2 min-[1080px]:flex-col min-[1080px]:snap-none min-[1080px]:gap-0 min-[1080px]:overflow-visible min-[1080px]:p-0";
-const RAIL_ROW_CLASS =
-  "flex w-[232px] shrink-0 snap-start items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.02] p-2 transition max-[1079px]:hover:-translate-y-0.5 max-[1079px]:hover:border-white/20 max-[1079px]:hover:bg-white/5 min-[1080px]:w-auto min-[1080px]:border-0 min-[1080px]:bg-transparent min-[1080px]:px-2.5 min-[1080px]:py-[7px] min-[1080px]:hover:translate-x-0.5 min-[1080px]:hover:bg-white/[0.04]";
+// Right-rail chrome now lives in ./railChrome so the Pre-launch rail can
+// use the SAME strings rather than a copy that drifts.
 
 // ── Top Communities panel — ONE implementation for both seats: the page
 //    right rail (dock closed) and the Docking Station (dockOverride while
@@ -758,7 +953,7 @@ function TopCommunitiesPanel({
               <Link
                 href={`/c/${c.mint}`}
                 aria-label={`${c.name} community`}
-                className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[7px] bg-black ring-1 ring-ink-700 transition hover:ring-green-400/60"
+                className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[5px] bg-black ring-1 ring-ink-700 transition hover:ring-green-400/60"
               >
                 <CommunityArt
                   ticker={c.ticker}
@@ -808,19 +1003,27 @@ function TopCommunitiesPanel({
 function CommunityGridCard({
   c,
   hearts,
-  diamonds,
   hearted,
   onHeart,
   onToast,
   onDemoProfile,
   onNavigate,
+  peek,
+  hideMarket = false,
 }: {
+  /** Affordance seated in the title row IMMEDIATELY LEFT OF THE ⋮ (founder
+   *  2026-10-15). Pre-launch only; absent everywhere else. */
+  peek?: ReactNode;
+  /** Drop the MC / 24h-change row. A pre-launch token has no market, so the
+   *  row can only ever show "— MC" and a green "+0.0%" — a figure that reads
+   *  as a real flat day rather than as absence. Omitting it is more honest
+   *  than em-dashing it (founder 2026-10-15). */
+  hideMarket?: boolean;
   c: CommunityCardVM;
   /** Intercepts community-bound clicks — the gated "peek chart in dock"
    *  path preventDefault()s instead of navigating (founder 2026-08-18). */
   onNavigate: (c: CommunityCardVM, e: React.MouseEvent) => void;
   hearts: number;
-  diamonds: number;
   hearted: boolean;
   onHeart: (
     mint: string,
@@ -831,6 +1034,30 @@ function CommunityGridCard({
   onDemoProfile: (handle: string) => void;
 }) {
   const avatarRef = useRef<HTMLSpanElement>(null);
+  const heartBtnRef = useRef<HTMLButtonElement>(null);
+
+  /* The heart that rides the art (founder 2026-10-16). Identical bus call to
+     the one the metrics row used to make, so the burst, the ♥ float, the
+     creator diamond and the footer diamond are the EXISTING animation — see
+     rewardFromHeart in components/rewards/DiamondRewards.
+     ⚠️ diamondRect IS NULL ON PURPOSE. With the ◆ chip gone there is no
+     card-level counter to fly to, and the bus documents omission as "that
+     flight is skipped" — passing the heart's own rect instead would loop the
+     diamond back onto itself. The footer flight (your +1, bottom-left) and
+     the creator flight (their +1) both still run. */
+  const tapHeart = (e: React.MouseEvent) => {
+    // The art is a stretched Link — never bubble into navigation.
+    e.preventDefault();
+    e.stopPropagation();
+    onHeart(
+      c.mint,
+      {
+        heartRect: heartBtnRef.current?.getBoundingClientRect() ?? null,
+        diamondRect: null,
+      },
+      avatarRef.current?.getBoundingClientRect() ?? null
+    );
+  };
   const up = c.change24hPct >= 0;
   // CueAgeStamp derives age from a timestamp; the VM carries whole days.
   const createdAtIso = new Date(
@@ -849,7 +1076,11 @@ function CommunityGridCard({
       className="group relative min-w-0 text-left transition-transform duration-200 ease-out will-change-transform hover:-translate-y-[3px]"
     >
       {/* 1:1 borderless art (cue thumb grammar) + LIVE pill, gate lock,
-          corner spark. */}
+          corner spark — and the hover heart, which is a SIBLING of the Link
+          rather than a child: a <button> inside an <a> is invalid HTML, and
+          nesting it would also make every heart tap a navigation the handler
+          has to cancel. */}
+      <div className="relative">
       <Link
         href={`/c/${c.mint}`}
         aria-label={`${c.name} community`}
@@ -880,6 +1111,42 @@ function CommunityGridCard({
         )}
       </Link>
 
+      {/* ♥ ON THE ART, revealed WITH the chart (founder 2026-10-16).
+          CommunitySpark sits scrunched in the corner at rest and expands
+          across the bottom half on card hover; this rides the same
+          group-hover so the two arrive together. focus-visible keeps it
+          reachable by keyboard, where there is no hover at all. */}
+      <button
+        type="button"
+        ref={heartBtnRef}
+        onClick={tapHeart}
+        aria-pressed={hearted}
+        aria-label={`Heart ${c.name} to earn a diamond`}
+        title={`${hearts.toLocaleString()} hearts · tap to earn a diamond`}
+        className={cn(
+          "absolute bottom-2 right-2 z-10 inline-flex items-center gap-[5px] rounded-lg bg-black/65 px-2 py-1 text-[12px] font-bold tabular-nums ring-1 ring-inset backdrop-blur-md",
+          "opacity-0 transition-all duration-200 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/70 group-hover:opacity-100",
+          "hover:scale-105 active:scale-90",
+          hearted
+            ? "text-rose-200 ring-rose-300/35"
+            : "text-rose-300 ring-white/15 hover:text-rose-200"
+        )}
+      >
+        <Heart
+          size={12}
+          fill="currentColor"
+          strokeWidth={0}
+          className={cn(
+            "shrink-0 transition-transform duration-150",
+            hearted && "scale-110"
+          )}
+        />
+        <span key={hearts} className="sigma-count-pop">
+          {formatCount(hearts)}
+        </span>
+      </button>
+      </div>
+
       {/* title row — 15px/700 + vertical ⋮ */}
       <div className="mt-2.5 flex min-w-0 items-center gap-1.5 px-0.5">
         <Link
@@ -889,6 +1156,7 @@ function CommunityGridCard({
         >
           {c.name}
         </Link>
+        {peek}
         <CommunityMenu community={c} onToast={onToast} />
       </div>
 
@@ -899,7 +1167,9 @@ function CommunityGridCard({
       </div>
 
       {/* MC line — 17px/800 + small label; the 24h Δ sits right-aligned on
-          this same eyeline (the cue card seats its bond LCD here). */}
+          this same eyeline (the cue card seats its bond LCD here).
+          Omitted entirely when the token has no market — see hideMarket. */}
+      {hideMarket ? null : (
       <div className="mt-[7px] flex items-center justify-between gap-2 px-0.5">
         <div className="min-w-0 text-[17px] font-extrabold tracking-[-0.01em] tabular-nums text-white">
           {formatUsdCompact(c.marketCapUsd)}
@@ -917,6 +1187,7 @@ function CommunityGridCard({
           {c.change24hPct.toFixed(1)}%
         </span>
       </div>
+      )}
 
       {/* creator row — the REAL cue CreatorRow (badges ride the creator,
           BadgeRow size 12); member count sits FAR RIGHT in the cue card's
@@ -953,19 +1224,14 @@ function CommunityGridCard({
         </div>
       )}
 
-      {/* metrics row — SQUARE card: ♥ bottom-left · ◆ bottom-right (the
-          cue grid order, founder 2026-08-03). */}
-      <CueCardReactions
-        order="heart-first"
-        id={c.mint}
-        hearts={hearts}
-        diamonds={diamonds}
-        hearted={hearted}
-        onHeart={(id, rects) =>
-          onHeart(id, rects, avatarRef.current?.getBoundingClientRect() ?? null)
-        }
-        className="mt-2.5 px-0.5"
-      />
+      {/* ⚠️ NO ♥/◆ METRICS ROW (founder 2026-10-16). The hearts chip that
+          sat bottom-left and the diamonds chip bottom-right are both gone;
+          the heart moved onto the art, revealed with the chart. The shared
+          CueCardReactions component is UNTOUCHED — ten other surfaces still
+          mount it, so this is a call site removed, not a component changed.
+          Note: a comment in JSX CHILDREN must be brace-wrapped, the mirror of
+          a ternary BRANCH where the braces are what breaks it. Both forms
+          fail as parse errors, not lint warnings. */}
     </article>
   );
 }

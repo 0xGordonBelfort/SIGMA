@@ -4,10 +4,17 @@
 // the Sigma logo in the mobile top bar is tapped and mirrors the
 // desktop LeftSidebar's nav:
 //
-//   For You · Notifications · Profile · Live · MAX AI · Trenches ·
+//   For You · Notifications · Profile · Live · Sigma DEX ·
 //   Portfolio · Marketplace (/diamonds) · Bag Work · Predictions ·
-//   Clips · Communities · Organizations · Settings ·
+//   Clips · Communities · MAXX AI · Organizations · Settings ·
 //   <AccountSwitcherFooter>
+//
+// ⚠️ THIS LIST IS A HAND-MIRROR OF LeftSidebar's, NOT A SHARED ONE.
+// Every label/order change is two edits, and a change that lands in only
+// one file is the classic failure on this pair. The one row whose strings
+// ARE shared is Sigma DEX — it comes from LeftSidebar's exported
+// SIGMA_DEX_NAV constant (see the import below), exactly because it was
+// just renamed.
 //
 // Deliberate divergences from desktop are documented on the items
 // array below (Clips as a route; Predictions / Organizations /
@@ -59,12 +66,26 @@ import {
   Film,
   ChevronDown,
   MessageCircle,
-  Bot,
+  // `Bot` (the lucide robot head) is gone — the MAXX AI row wears the real
+  // MaxOrb now (founder 2026-10-09), mirroring the desktop rail. Don't re-add.
   Wallet,
   X,
 } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { MoneyBagIcon } from "@/components/nav/LeftSidebar";
+// ── MaxOrb is NOT lazy here either, and costs nothing ───────────────────
+// This drawer is statically imported by AppShell, so a static import looks
+// expensive — but AppShell ALSO statically mounts <MaxShellOrb>
+// (AppShell.tsx:453), which statically imports MaxOrb. The module is already
+// in the initial chunk on every page; a lazy wrapper would buy zero bytes.
+//
+// ⚠️ Rendered `frozen` — MaxOrb drives a <canvas> with a per-instance
+// requestAnimationFrame loop, and `frozen` paints the steady-state shell once
+// without starting it (MaxOrb.tsx:~804). This drawer stays MOUNTED while
+// closed (it is opacity/transform-hidden, not unmounted), so a live loop here
+// would run forever on every mobile page behind a drawer nobody has opened.
+// The CSS wrapper animations still apply, so `breathing` is live.
+import { MaxOrb } from "@/components/max/MaxOrb";
+import { SIGMA_DEX_NAV } from "@/components/nav/LeftSidebar";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -132,7 +153,7 @@ export function MobileNavDrawer({
   const unread = useUnreadNotifications();
   const asideRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  // Max AI modal — opened from the dedicated nav row below Clips.
+  // MAXX AI modal — opened from the dedicated nav row below Communities.
   // Closing the drawer is fine; the modal portals to <body> and
   // stays mounted independently.
   const [maxOpen, setMaxOpen] = useState(false);
@@ -259,18 +280,33 @@ export function MobileNavDrawer({
   }, [open]);
 
   // Nav order mirrors the desktop LeftSidebar: identity
-  // (For You / Notifications / Profile) → social (Live + Max AI)
-  // → crypto/earning block (Trenches → Portfolio → Marketplace →
+  // (For You / Notifications / Profile) → social (Live)
+  // → crypto/earning block (Sigma DEX → Portfolio → Marketplace →
   // Bag Work, same order + destinations as desktop) → content &
-  // community (Predictions / Clips / Communities / Organizations) →
-  // Settings. Max AI is rendered conditionally after the
-  // `/streams` (Live) item because it opens a modal. Deliberate
+  // community (Predictions / Clips / Communities) → MAXX AI →
+  // Organizations / Settings. Deliberate
   // divergences: desktop's Clips row opens the TikTok-style reel modal
   // (ClipsReelModal — `hidden lg:flex`, desktop-only), so on mobile
   // Clips stays a route to the /clips page until a mobile reel exists;
   // and Predictions / Organizations / Settings keep top-level rows here
   // because desktop reaches them via footer tiles / the Terminal, which
   // the drawer doesn't have.
+  //
+  // ⚠️ MAXX AI IS NOT A ROW IN THIS ARRAY — it opens a modal rather than
+  // navigating, so it is a <button> rendered conditionally inside the loop
+  // below. Founder 2026-10-09 moved it from under /streams to the BOTTOM of
+  // the nav: "below Communities, above Create".
+  //
+  // WHAT "ABOVE CREATE" MEANS HERE. The drawer has no Create button — that
+  // lives in the desktop rail's footer. The rows that FOLLOW Communities in
+  // this list, Organizations and Settings, are the drawer's stand-ins for the
+  // desktop footer's tile cluster (see the divergence note above), so on this
+  // surface the footer-equivalent band begins at /orgs. The faithful mirror
+  // of "below Communities, above the footer" is therefore AFTER /communities
+  // and BEFORE /orgs — gated on "/communities" in the loop, the same gate the
+  // desktop rail uses. Appending MAXX AI after Settings would have put it
+  // below mobile's footer stand-ins, which is not the position it holds on
+  // desktop.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {
@@ -284,28 +320,60 @@ export function MobileNavDrawer({
     // the Go Live CTA on /streams. One consistent on-air symbol
     // across every surface.
     { href: "/streams", label: "Live", icon: Mic },
-    // Max AI conditionally rendered AFTER the /streams row in
-    // the loop below (it's a modal, not a route).
     // Crypto + earning block — same four rows, same order, same
     // destinations as the desktop LeftSidebar so a user switching
     // devices finds identical surfaces. "Marketplace" is the Diamond
     // Marketplace (/diamonds) — it used to point at /merch here,
     // which made the same label open two different products.
-    // "Trenches" — renders the signature SigmaMark in solid
-    // brand green via the special-case in the render loop below
-    // (mirrors the desktop LeftSidebar). Lucide Rocket is a
-    // placeholder for the NavItem.icon type contract.
-    { href: "/launchpad", label: "Trenches", icon: Rocket },
-    { href: "/portfolio", label: "Portfolio", icon: Wallet },
+    // "Sigma DEX" (was "Trenches", founder 2026-10-09) — label AND href
+    // come from LeftSidebar's SIGMA_DEX_NAV so this mirror cannot drift
+    // from the desktop rail. The href is still /launchpad on purpose: a
+    // separate /dex route exists and this row was explicitly NOT repointed
+    // at it. Renders the signature SigmaMark in solid brand green via the
+    // special-case in the render loop below (mirrors the desktop
+    // LeftSidebar). Lucide Rocket is a placeholder for the NavItem.icon
+    // type contract.
+    { ...SIGMA_DEX_NAV, icon: Rocket },
+        /* LABEL "Dashboard", HREF /portfolio (founder 2026-10-09).
+       ⚠️ THE HREF STAYS /portfolio. Do not "fix" it to /dashboard — that
+       is the single most likely wrong edit on this line. The founder's
+       decision is that this row is the ONE surface called Dashboard, and
+       /portfolio is the page being merged INTO, not away from.
+       The Σ wallet bubble's competing Dashboard button (→ /dashboard) has
+       been REMOVED, so this row is now the only control bearing the word.
+       /dashboard still resolves as a direct URL and still renders the
+       creator hub; it simply has no entry point in the nav.
+       ⚠️ THE MERGE IS NOT FINISHED. /portfolio holds the holdings half
+       (overview · tokens · diamonds · collectibles · liquidity · activity);
+       the creator half (launches · Big Red · creator revenue · founder
+       tools) still lives at /dashboard. Until it lands, this label promises
+       more than the destination delivers — that gap is known and owned,
+       not an oversight. */
+    { href: "/portfolio", label: "Dashboard", icon: Wallet },
     { href: "/diamonds", label: "Marketplace", icon: Gem },
-    { href: "/bag-work", label: "Bag Work", icon: MoneyBagIcon },
+    // ⚠️ BAG WORK HAS NO NAV ROW — ON PURPOSE (founder 2026-10-11: "move the
+    // entire Bagwork page into the marketplace as a navigation tab, coming
+    // after Auctions. It no longer has its own page"). It is reached through
+    // Marketplace → Bag Work; /bag-work 307s to /diamonds?tab=bagwork.
+    //
+    // A row pointing at /diamonds?tab=bagwork was built and then removed:
+    // active state in this list is `pathname.startsWith(item.href)`, and
+    // pathname carries no query string — so that row could never light up,
+    // while Marketplace stayed lit even on the Bag Work tab. A row that can
+    // never be active is worse than no row. Restoring one means teaching
+    // this list about query params first.
     {
       href: "/prediction-markets",
-      label: "Predictions",
+      label: "Thesis Markets",
       icon: TrendingUp,
     },
     // Content + community.
     { href: "/clips", label: "Clips", icon: Film },
+    // ⚠️ The MAXX AI button renders conditionally after THIS entry in the
+    // loop below, which is what places it between Communities and the
+    // Organizations/Settings footer stand-ins. Inserting a row directly
+    // after /communities would silently displace it — insert above this
+    // line, or move the gate with it.
     { href: "/communities", label: "Communities", icon: Users },
     { href: "/orgs", label: "Organizations", icon: Building2 },
     { href: "/settings", label: "Settings", icon: Settings },
@@ -466,8 +534,8 @@ export function MobileNavDrawer({
                     )}
                   >
                     <span className="relative inline-flex">
-                      {item.href === "/launchpad" ? (
-                        // Sigma Tokens → just the Σ glyph in
+                      {item.href === SIGMA_DEX_NAV.href ? (
+                        // Sigma DEX → just the Σ glyph in
                         // brand green. SigmaMark's hardcoded
                         // black-frame + white-Σ ignored the
                         // parent text-green-400; we render the
@@ -482,12 +550,11 @@ export function MobileNavDrawer({
                         />
                       ) : item.href === "/portfolio" ||
                         item.href === "/diamonds" ||
-                        item.href === "/bag-work" ||
                         item.href === "/prediction-markets" ? (
-                        // Crypto/earning rows (Portfolio, Marketplace,
-                        // Bag Work) + Predictions → solid brand green
+                        // Crypto/earning rows (Portfolio, Marketplace) +
+                        // Predictions → solid brand green
                         // so they live in the same green-icon family
-                        // as Trenches and Max AI. Wrapped in a span
+                        // as Sigma DEX and MAXX AI. Wrapped in a span
                         // with `text-green-400` because the
                         // NavItem.icon type doesn't accept
                         // className directly.
@@ -513,10 +580,15 @@ export function MobileNavDrawer({
                     )}
                   </Link>
                   )}
-                  {/* Max AI — opens the chat modal in place,
-                      slotted directly under "Live" so the mobile
-                      drawer mirrors the desktop sidebar's order. */}
-                  {item.href === "/streams" && (
+                  {/* ── MAXX AI ──────────────────────────────────────
+                      Opens the chat modal in place. Gated on
+                      /communities (was /streams) so this drawer mirrors
+                      the desktop rail's new bottom-of-nav position —
+                      below Communities, above the Organizations/Settings
+                      footer stand-ins. See the array comment above for
+                      why that is the faithful mobile reading of "above
+                      Create" on a surface with no Create button. */}
+                  {item.href === "/communities" && (
                     <button
                       type="button"
                       onClick={() => {
@@ -526,23 +598,53 @@ export function MobileNavDrawer({
                       // Touch has no hover, so warm the lazy chunk on the
                       // press that precedes the click.
                       onPointerDown={() => void maxChunk()}
-                      aria-label="Open MAX AI"
+                      aria-label="Open MAXX AI"
                       className={cn(
                         "flex items-center gap-4 px-4 py-3 rounded-full text-base transition-all duration-150 ease-out w-full text-left active:scale-[0.98]",
                         "text-ink-200 hover:bg-white/[0.08] hover:text-white"
                       )}
                     >
-                      {/* Bot — clean robot-head icon from lucide,
-                          mirroring the desktop sidebar's Max AI
-                          treatment. Solid brand green, no glow,
-                          so it lives in the same green-icon
-                          family as Sigma Tokens, DEX, and
-                          Predictions above. */}
-                      <span className="relative inline-flex shrink-0 text-green-400">
-                        <Bot size={20} strokeWidth={2} />
+                      {/* THE ORB, not a robot head (founder 2026-10-09) —
+                          the same swap the desktop rail just made, so one
+                          symbol means Max on both surfaces.
+
+                          size 24, not 20: MaxOrb's visible ring is only
+                          ~0.6× its box (ORBIT_FRAC 0.30), so a 20px orb
+                          reads markedly lighter than the 20px lucide glyphs
+                          in the rows around it. This drawer has no
+                          NavIconTile frame — its icons are bare 20px glyphs
+                          in a `relative inline-flex` span — so the span is
+                          pinned to a 20px square box (h-5 w-5) and the
+                          24px orb is CENTRED inside it, overflowing 2px on
+                          each side. Flexbox centres overflow symmetrically
+                          and nothing here is overflow-hidden, so the orb
+                          paints whole; what the fixed box buys is that
+                          every label keeps the SAME x-position. gap-4
+                          measures from the span's edge, so a 24px span
+                          would push this one row's text 4px right of every
+                          other row's.
+
+                          ⚠️ `frozen` REMOVED (founder 2026-10-09): it paints
+                          one captured frame instead of the live canvas, which
+                          reads as a greyed-out icon rather than the orb. The
+                          desktop rail had the same problem plus NavIconTile's
+                          border and fill; both now render the orb the way the
+                          Docking Station's own MaxShellOrb does — unfrozen,
+                          breathing, no plate. On the perf worry the old note
+                          raised: MaxShellOrb is mounted app-wide and runs
+                          unfrozen already. Still no `glow` — the dock orb has
+                          none either; the halo is for hero placements. */}
+                      {/* No `text-green-400` here, unlike every other icon
+                          span in this drawer: the orb paints its own colours
+                          onto a canvas and does not read currentColor, so the
+                          class would assert a tint it cannot apply. */}
+                      <span className="relative inline-flex h-5 w-5 shrink-0 items-center justify-center">
+                        <MaxOrb size={24} breathing />
                       </span>
                       <span className="flex-1 inline-flex items-baseline gap-1.5 font-extrabold tracking-tight">
-                        <span>MAX</span>
+                        {/* "MAXX AI", all caps (was "MAX AI") — matches the
+                            desktop rail. The green glow stays on "AI" alone. */}
+                        <span>MAXX</span>
                         <span
                           className="text-green-400"
                           style={{
@@ -580,12 +682,19 @@ export function MobileNavDrawer({
         <div
           className="shrink-0 px-3 pt-2 pb-3 border-t border-ink-700/60"
         >
-          {/* Search bar + ⋯ menu + linked accounts + points pill +
-              Σ wallet row — all owned by AccountSwitcherFooter so
-              desktop and mobile render identical footer chrome. The
-              old Connect Wallet pill was promoted into the ⋯ menu
-              and the search bar took its place at the top of the
-              block. */}
+          {/* Search bar + linked accounts + points pill + the Σ wallet
+              row — all owned by AccountSwitcherFooter so desktop and
+              mobile render identical footer chrome. The old Connect
+              Wallet pill was promoted into the session controls and the
+              search bar took its place at the top of the block.
+              ⚠️ ONE COMPONENT, TWO MOUNTS, NO MOBILE VARIANT. As of
+              2026-10-09 the Σ tile in that row IS the portfolio trigger
+              and the truncated wallet address is gone from the footer on
+              both surfaces — on touch, TAPPING the Σ opens the panel that
+              carries the address and its copy button. That is the only
+              reason hiding the address did not cost mobile its wallet
+              display; read the trigger comment in AccountSwitcherFooter
+              before changing how the Σ responds. */}
           <AccountSwitcherFooter
             linkedAccounts={linkedAccounts}
             points={points}
