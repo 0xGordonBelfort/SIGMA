@@ -26,6 +26,22 @@ Each factory script refuses to run when its env already names a contract with co
 
 Artifacts are **attested**: each script binds `attestedArtifact("<its factory>")` and hands `deployContract` that binding's bytecode, which `scripts/verify-usd-surfaces.mjs` §9 pins per script. A swapped or stale artifact is refused before anything is signed.
 
+## 1a. Testnet rehearsal — done 2026-10-17 (chain 46630)
+
+The full sequence ran against the Robinhood Chain Testnet from deployer 0x84A5549d5456625Ff9B1281BC39C48423bf630D4 (also the treasury for the rehearsal), each step verified by the founder on the explorer before the next. Every address below is TESTNET: none of them goes into the app's env, whose registry is mainnet 4663 — a testnet address there would read as "no code" and close the Robinhood path with `LAUNCHPAD_NOT_DEPLOYED`.
+
+| contract | testnet address | tx |
+|---|---|---|
+| SigmaPoolFactory | `0x9382e4cc2bf4384381641378e981f88fe5f830d2` | `0xb4315ea603195fcc3a8f575dcbb7368e922e4a760e2b761398968e8eec07e7b5` |
+| SigmaBigRedFactory | `0x63f7591a15751f2cb251a9f57adccbedc39722c3` | `0x2ff6f0a3252d5981e33aa4012dd290ea69d0594ac0a4a13fc3a49a7ee631f922` |
+| SigmaGoldFactory | `0x2620493dd674d81574f115cbea632efd56bc76e5` | `0xc1ef334075d96e6c5b16978f8168b2f4b81f2fe9d6aa8040cc90b9c8de38bd4f` |
+| SigmaBondingCurve | `0xf8845aa03e4fc0cbcd95ea739e0b094a2b8e2ee1` | `0x2369df111c25e2cd32883f6d6bebcaed7dd7860cce361493eb3afaa0c99c3981` |
+| setGoldFactory (one-shot) | bound to the Gold factory above | `0x3ce3ec0cbc140c0137f89826211674248857bf672f4eb9305cb83a7f8a08518b` |
+
+Curve parameters as deployed: treasury = authority = the deployer, ETH/USD reference 2,440 (minimum buy only), graduation 4.2 ETH native, graduation fee 0 bps, snipe tax to the LP reserve, split 70 / 20 / 40. The whole rehearsal cost well under a thousandth of an ETH.
+
+The mainnet bring-up is the same sequence without `--testnet`, from a mainnet-funded deployer, with the real treasury address; only its curve address belongs in `NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM`.
+
 ## 2. What is still dark after step 5
 
 - Nothing on the EVM side is wired to the marketing bolt-on (it reaches the EVM through the 404 contract, by design — pivot §6.6).
