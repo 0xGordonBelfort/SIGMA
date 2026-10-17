@@ -87,6 +87,54 @@ type ChainMeta = {
 // (CAIP-2 truncates the genesis hash to 32 chars.)
 export const SOLANA_MAINNET_CAIP2 = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
 
+/**
+ * ── WHICH ROBINHOOD NETWORK THE `robinhood` SLUG POINTS AT ──
+ *
+ * One slug, two networks, chosen ONCE at load by NEXT_PUBLIC_ROBINHOOD_NETWORK
+ * (founder, 2026-10-17): "testnet" for local and beta so the whole Robinhood
+ * create path can be exercised against the live testnet contracts; anything
+ * else — unset, "mainnet", a typo — is MAINNET. The variable is NEXT_PUBLIC_
+ * because the browser builds the same chain object (Privy's supported chains,
+ * the EVM launch hook), so both sides must read the one answer.
+ *
+ * Every consumer derives from this entry — robinhoodChain (viem), Privy's
+ * chain list, EVM_LAUNCHPAD_CHAIN_ID, the withdrawals route, the gas policy,
+ * the explorer links — so flipping the env flips all of them together and
+ * nothing holds a second copy of the chain id.
+ *
+ * ⚠️ THE TESTNET IS NOT A MONEY CHAIN. Its ETH is worthless, so on the testnet
+ * both money gates are OFF: no deposit watcher credits test ETH as USD, no
+ * withdrawal or bridge is offered. The create path does not go through the
+ * ledger (the user's own wallet pays the curve), so it stays open.
+ *
+ * Verified against the nodes themselves on 2026-10-16/17 (eth_chainId):
+ *   mainnet  https://rpc.mainnet.chain.robinhood.com  -> 0x1237 == 4663
+ *   testnet  https://rpc.testnet.chain.robinhood.com  -> 0xb626 == 46630
+ *            (the same at …/rpc)
+ */
+export type RobinhoodNetwork = "mainnet" | "testnet";
+export const ROBINHOOD_NETWORK: RobinhoodNetwork =
+  process.env.NEXT_PUBLIC_ROBINHOOD_NETWORK === "testnet" ? "testnet" : "mainnet";
+export const ROBINHOOD_IS_TESTNET = ROBINHOOD_NETWORK === "testnet";
+const ROBINHOOD_NETWORKS = {
+  mainnet: {
+    caip2: "eip155:4663",
+    evmChainId: 4663,
+    label: "Robinhood Chain",
+    explorerTxUrl: "https://explorer.mainnet.chain.robinhood.com/tx/",
+    moneyEnabled: true,
+    depositsWatched: true,
+  },
+  testnet: {
+    caip2: "eip155:46630",
+    evmChainId: 46630,
+    label: "Robinhood Chain Testnet",
+    explorerTxUrl: "https://explorer.testnet.chain.robinhood.com/tx/",
+    moneyEnabled: false,
+    depositsWatched: false,
+  },
+} as const satisfies Record<RobinhoodNetwork, Pick<ChainMeta, "caip2" | "evmChainId" | "label" | "explorerTxUrl" | "moneyEnabled" | "depositsWatched">>;
+
 export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
   solana: {
     caip2: SOLANA_MAINNET_CAIP2,
@@ -129,16 +177,14 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
   // Gas is ETH, not a native token. Withdrawals to L1 carry Arbitrum's 7-day
   // fraud-proof challenge period — see the note in src/lib/ledger/assets.ts,
   // because that has real consequences for a "unified spendable balance".
+  // The network-specific half (caip2, id, label, explorer, the two money
+  // gates) comes from ROBINHOOD_NETWORKS above — mainnet unless
+  // NEXT_PUBLIC_ROBINHOOD_NETWORK=testnet. See that block.
   robinhood: {
-    caip2: "eip155:4663",
     chainType: "EVM",
     privyChainType: "ethereum",
-    evmChainId: 4663,
-    label: "Robinhood Chain",
     nativeSymbol: "ETH",
-    explorerTxUrl: "https://explorer.mainnet.chain.robinhood.com/tx/",
-    moneyEnabled: true,
-    depositsWatched: true,
+    ...ROBINHOOD_NETWORKS[ROBINHOOD_NETWORK],
   },
   // Ethereum mainnet. VERIFIED against the chain, not a docs page:
   //   eth_chainId -> 0x1 == 1

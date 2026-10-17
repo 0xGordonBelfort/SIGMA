@@ -40,7 +40,21 @@ The full sequence ran against the Robinhood Chain Testnet from deployer 0x84A554
 
 Curve parameters as deployed: treasury = authority = the deployer, ETH/USD reference 2,440 (minimum buy only), graduation 4.2 ETH native, graduation fee 0 bps, snipe tax to the LP reserve, split 70 / 20 / 40. The whole rehearsal cost well under a thousandth of an ETH.
 
-The mainnet bring-up is the same sequence without `--testnet`, from a mainnet-funded deployer, with the real treasury address; only its curve address belongs in `NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM`.
+The mainnet bring-up is the same sequence without `--testnet`, from a mainnet-funded deployer, with the real treasury address.
+
+### 1b. Pointing an environment at the testnet (founder, 2026-10-17)
+
+The `robinhood` slug in the chain registry is network-selectable: `NEXT_PUBLIC_ROBINHOOD_NETWORK=testnet` moves the whole entry — chain id, caip2, label, explorer, the RPC default, the viem chain Privy signs with, `EVM_LAUNCHPAD_CHAIN_ID` — to 46630; unset or anything else is mainnet 4663. On the testnet both money gates are OFF (no deposit is credited, no withdrawal or bridge is offered); the create path does not touch the ledger and stays open. `scripts/verify-robinhood-network.ts` pins the default, the testnet flip and the single copy of the id.
+
+| environment | `NEXT_PUBLIC_ROBINHOOD_NETWORK` | `ROBINHOOD_RPC_URL` | `NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM` |
+|---|---|---|---|
+| local (`.env.local`, git-ignored) | `testnet` | `https://rpc.testnet.chain.robinhood.com/rpc` | `0xf8845aa03e4fc0cbcd95ea739e0b094a2b8e2ee1` (the rehearsal's curve) |
+| beta — Vercel **Preview** and **Development** targets | `testnet` | same | same |
+| production — Vercel **Production** target | unset (mainnet) | unset (mainnet default) | unset until a mainnet curve exists |
+
+All three are public values; none is a secret. The browser and the server must see the same `NEXT_PUBLIC_ROBINHOOD_NETWORK`, which Vercel guarantees per target.
+
+⚠️ **One database, two networks.** Beta and production share `TokenLaunch`, and a Robinhood launch row records `chain = "robinhood"` with no network. A launch created on the testnet-pointed beta is a row production will read as a mainnet launch whose addresses have no code there. Until a mainnet curve exists production's Robinhood path is closed, so nothing trades on such a row — but the board and detail surfaces will list it. The clean fix is an additive `evmChainId` column stamped by the record route and filtered by the readers; it needs an approved `ALTER TABLE … ADD COLUMN` and is not done here.
 
 ## 2. What is still dark after step 5
 

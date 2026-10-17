@@ -19,7 +19,7 @@
 // Probe eth_getLogs, not just eth_chainId. BSC dataseed nodes as a family
 // disable getLogs while looking healthy on every other method.
 
-import type { SigmaChain } from "@/lib/wallets/chains";
+import { ROBINHOOD_IS_TESTNET, type SigmaChain } from "@/lib/wallets/chains";
 
 /** Operator overrides. Set these in production — the fallbacks are public. */
 const ENV_RPC: Partial<Record<SigmaChain, string | undefined>> = {
@@ -66,7 +66,14 @@ const DEFAULT_RPC: Partial<Record<SigmaChain, string>> = {
   // above — if this cursor ever falls behind, expect the same archive refusal
   // and move it to bsc.drpc.org.
   bsc: "https://bsc-rpc.publicnode.com",
-  robinhood: "https://rpc.mainnet.chain.robinhood.com",
+  // Follows NEXT_PUBLIC_ROBINHOOD_NETWORK (chains.ts): the testnet node when
+  // the registry's robinhood entry IS the testnet, mainnet otherwise. Both
+  // verified by eth_chainId (4663 / 46630). ROBINHOOD_RPC_URL still overrides
+  // either — and must then serve the network the registry names, which every
+  // EVM deploy script checks and the app's chain id probe would also catch.
+  robinhood: ROBINHOOD_IS_TESTNET
+    ? "https://rpc.testnet.chain.robinhood.com"
+    : "https://rpc.mainnet.chain.robinhood.com",
   // Verified the way this file's header demands — a FILTERED eth_getLogs over
   // an OLD range, not just eth_chainId: 1,391 logs in 240ms, ~2 days back.
   // drpc is also the one endpoint that passed BOTH workloads for Base.

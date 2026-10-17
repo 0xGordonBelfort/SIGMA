@@ -32,7 +32,12 @@ export const robinhoodTestnetChain: Chain = defineChain({
 
 export const TESTNET = process.argv.includes("--testnet");
 
-/** The chain this invocation deploys to. Read once; printed by every script. */
+/** The chain this invocation deploys to. Read once; printed by every script.
+ *  `--testnet` forces the testnet. Without it the target is whatever the
+ *  registry's robinhood entry IS — mainnet unless the shell carries
+ *  NEXT_PUBLIC_ROBINHOOD_NETWORK=testnet (chains.ts), in which case the
+ *  registry chain is already the testnet. Either way the script prints the
+ *  chain and asks the node its id before anything is signed. */
 export function targetChain(): Chain {
   return TESTNET ? robinhoodTestnetChain : robinhoodChain;
 }
