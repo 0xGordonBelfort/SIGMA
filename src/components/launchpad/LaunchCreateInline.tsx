@@ -135,6 +135,7 @@ import {
   type LaunchSplitInput,
   type MarketingInput,
 } from "@/lib/solana/launchSplit";
+import { CURVE_CAPABILITY_COPY } from "@/lib/evm/curveCapabilities";
 import { bigRedTargetDepthUsd } from "@/lib/launchpad/bigRed";
 // Every percentage on this screen is a LABEL derived from the tier table and
 // the split (verify-usd-surfaces §8a: a rendered rate is derived, never typed).
@@ -246,6 +247,10 @@ type LaunchChainOption = {
   available: boolean;
   reason: string | null;
   fees: { total: string; creator: string; platform: string };
+  /** Robinhood only: what the deployed curve can do right now, read from the
+   *  chain by the route (src/lib/evm/curveCapabilities.ts). null when it could
+   *  not be read; absent on Solana. */
+  capabilities?: { paused: boolean; gold: boolean; bigRed: boolean } | null;
 };
 
 interface LaunchCreateInlineProps {
@@ -468,6 +473,25 @@ export function LaunchCreateInline({
   useEffect(() => {
     if (split.devBps === 0) setBigRedButton(false);
   }, [split.devBps]);
+  // ── WHAT THE ROBINHOOD CURVE CAN DO RIGHT NOW (audit 2026-10-17, high #1) ──
+  // A holders share needs the curve's Gold factory and Big Red its Big Red
+  // factory; with either unbound the chain reverts ZeroAddress AFTER the
+  // creator signs. The chains route reads the getters; here the controls go
+  // dark with the reason, and the hook re-reads before signing regardless.
+  const robinhoodCaps = isRobinhood ? chainOption?.capabilities ?? null : null;
+  const goldUnavailable = isRobinhood && robinhoodCaps?.gold === false;
+  const bigRedUnavailable = isRobinhood && robinhoodCaps?.bigRed === false;
+  useEffect(() => {
+    if (bigRedUnavailable) setBigRedButton(false);
+  }, [bigRedUnavailable]);
+  useEffect(() => {
+    if (!goldUnavailable) return;
+    setSplit((s) =>
+      s.holdersBps === 0
+        ? s
+        : { teamBps: s.teamBps, devBps: s.devBps + s.holdersBps, holdersBps: 0 }
+    );
+  }, [goldUnavailable]);
   // ── THE QUOTE ASSET, AS A KEY RATHER THAN A BOOLEAN ──────────────────────
   // This was `useState(false)` behind a toggle captioned "Launches your coin
   // paired against USDC instead of SOL, so its price is quoted in dollars". It
@@ -1727,6 +1751,7 @@ export function LaunchCreateInline({
               leg={leg}
               chain={launchChain}
               pairMarket={pairMarket}
+              holdersLockReason={goldUnavailable ? CURVE_CAPABILITY_COPY.goldUnavailable : null}
               accent={A}
             />
 
@@ -1789,10 +1814,12 @@ export function LaunchCreateInline({
               tone="rose"
               title="Big Red"
               subtitle="Redirect your dev share into a buyback vault after launch."
-              disabled={split.devBps === 0}
-              badge={split.devBps === 0 ? "Needs a dev share" : undefined}
+              disabled={split.devBps === 0 || bigRedUnavailable}
+              badge={bigRedUnavailable ? "Not on Robinhood yet" : split.devBps === 0 ? "Needs a dev share" : undefined}
               info={
-                split.devBps === 0 ? (
+                bigRedUnavailable ? (
+                  <p>{CURVE_CAPABILITY_COPY.bigRedUnavailable}</p>
+                ) : split.devBps === 0 ? (
                   <p>
                     Big Red redirects your dev share after launch, and this split gives the
                     dev 0 bps — there is nothing to redirect. Give yourself a share on the
@@ -3464,6 +3491,7 @@ function SplitSliders({
   leg,
   chain,
   pairMarket,
+  holdersLockReason = null,
   accent,
 }: {
   split: LaunchSplitInput;
@@ -3474,8 +3502,13 @@ function SplitSliders({
   /** O6: a pair market cannot carry a holders share — the holders slider is
    *  held at 0 and disabled, and says so. */
   pairMarket: boolean;
+  /** A second reason the holders slider is held at 0 — the Robinhood curve has
+   *  no Gold factory bound (read from the chain). Shown in place of the pair
+   *  sentence. */
+  holdersLockReason?: string | null;
   accent: Accent;
 }) {
+  const holdersLocked = pairMarket || !!holdersLockReason;
   const teamId = useId();
   const devId = useId();
   const holdersId = useId();
@@ -3568,17 +3601,19 @@ function SplitSliders({
           max={leg}
           step={1}
           value={split.holdersBps}
-          disabled={pairMarket}
+          disabled={holdersLocked}
           onChange={(e) => set("holdersBps", Number(e.target.value))}
           aria-valuemin={0}
           aria-valuemax={leg}
           aria-valuenow={split.holdersBps}
           aria-valuetext={`${split.holdersBps} bps — ${holdersPct} of every trade to holders`}
-          className={cn(track, pairMarket ? "cursor-not-allowed opacity-50" : "cursor-pointer")}
+          className={cn(track, holdersLocked ? "cursor-not-allowed opacity-50" : "cursor-pointer")}
           style={{ accentColor: `rgb(${accent.rgb})` }}
         />
         <p className="mt-1 text-[10.5px] leading-snug text-ink-500">
-          {pairMarket
+          {holdersLockReason
+            ? holdersLockReason
+            : pairMarket
             ? "A holders share can't ride on a pair market yet — the holders vault is denominated in the chain's native coin. Holders is held at 0 here; pair with the native coin to reflect to holders."
             : "Reflected to your holders through Gold, pro-rata by balance — and waived in the Golden Hour you pick below."}
         </p>

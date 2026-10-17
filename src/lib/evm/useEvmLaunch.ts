@@ -17,6 +17,7 @@ import {
 } from "@/lib/evm/launchpadConfig";
 import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 import { NO_GOLD_HOUR, validateLaunchSplit } from "@/lib/solana/launchSplit";
+import { CURVE_CAPABILITY_COPY, readCurveCapabilities, type CurveCapabilities } from "@/lib/evm/curveCapabilities";
 
 /**
  * Create a bonding-curve launch on Robinhood Chain (4663).
@@ -318,7 +319,7 @@ export function useEvmLaunch() {
    */
   const createSplitLaunch = useCallback(
     async (a: EvmSplitLaunchArgs): Promise<EvmLaunchResult> => {
-      const { from } = requireLaunchpadAndCreator();
+      const { launchpad, from } = requireLaunchpadAndCreator();
       const refusal = validateLaunchSplit({
         chain: "robinhood",
         split: { teamBps: a.teamBps, devBps: a.devBps, holdersBps: a.holdersBps },
@@ -341,6 +342,27 @@ export function useEvmLaunch() {
           "BIG_RED_NOTHING_TO_REDIRECT",
           "Big Red redirects your dev share, and this split gives the dev 0 bps — there is nothing to redirect. Give the dev a share, or leave Big Red off."
         );
+      }
+      // ── READ THE CURVE BEFORE SIGNING (audit 2026-10-17, high #1) ──
+      // A holders share needs the Gold factory bound and Big Red needs the Big
+      // Red factory bound; with either unset the curve reverts ZeroAddress AFTER
+      // the creator has paid gas. Read the three getters now and refuse by name
+      // instead. A read that fails is itself a refusal: never sign blind.
+      let caps: CurveCapabilities;
+      try {
+        caps = await readCurveCapabilities(launchpad);
+      } catch {
+        throw new EvmLaunchError(
+          "CURVE_UNREADABLE",
+          "Could not read the Robinhood launchpad before signing — nothing was sent. Check your connection and try again."
+        );
+      }
+      if (caps.paused) throw new EvmLaunchError("CURVE_PAUSED", `${CURVE_CAPABILITY_COPY.paused} Nothing was sent.`);
+      if (a.holdersBps > 0 && !caps.gold) {
+        throw new EvmLaunchError("GOLD_FACTORY_UNSET", `${CURVE_CAPABILITY_COPY.goldUnavailable} Nothing was sent.`);
+      }
+      if (bigRed.buybackBps > 0 && !caps.bigRed) {
+        throw new EvmLaunchError("BIG_RED_FACTORY_UNSET", `${CURVE_CAPABILITY_COPY.bigRedUnavailable} Nothing was sent.`);
       }
       const data = encodeFunctionData({
         abi: LAUNCHPAD_ABI,

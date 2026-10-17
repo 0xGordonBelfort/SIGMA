@@ -729,7 +729,11 @@ console.log("\n7. HAND-WRITTEN CLIENT ABIs MATCH THE CONTRACT'S SIGNATURES");
       const pm = new RegExp(`mapping\\((\\w+)\\s*=>\\s*[^;]*?\\)\\s*public\\s+${name};`).exec(
         solidityCurveSrc
       );
-      return pm ? `${name}(${SOLIDITY_TO_ABI[pm[1]] ?? pm[1]})` : null;
+      if (pm) return `${name}(${SOLIDITY_TO_ABI[pm[1]] ?? pm[1]})`;
+      // A `public` state variable (`bool public paused;`, `address public
+      // immutable bigRedFactory;`) declares a no-argument getter the same way.
+      const pv = new RegExp(`\\b\\w+\\s+public\\s+(?:immutable\\s+)?${name};`).exec(solidityCurveSrc);
+      return pv ? `${name}()` : null;
     }
     const params = m[1]
       .split(",")
@@ -742,7 +746,11 @@ console.log("\n7. HAND-WRITTEN CLIENT ABIs MATCH THE CONTRACT'S SIGNATURES");
     return `${name}(${params.join(",")})`;
   };
 
-  const CLIENT_ABIS = ["src/lib/evm/useEvmLaunch.ts"];
+  // curveCapabilities.ts carries the three getters the create path reads
+  // BEFORE signing (paused / goldFactory / bigRedFactory, audit 2026-10-17
+  // high #1); a drift there would make the pre-sign check read the wrong
+  // thing and let a doomed launch through, so it is compared like the hook.
+  const CLIENT_ABIS = ["src/lib/evm/useEvmLaunch.ts", "src/lib/evm/curveCapabilities.ts"];
   // THE ONE CREATE AND ITS ATOMIC TWIN (fee-split pivot §6.6 / §6.7). The
   // retired entry points — createLaunch, launchAndBuy, createGoldLaunch,
   // createCashbackLaunch, setLaunchReferral — are checked the other way round
