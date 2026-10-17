@@ -249,6 +249,11 @@ model User {
   // Both tables are live in the database. The founder picks the keeper; the
   // loser is RETIRED IN PLACE — code stops reading it. Nothing is ever
   // dropped (additive-only rule, 2026-10-16).
+  // 2026-10-17: the founder keyed the marketing allocation on the HASHTAG (the
+  // 2026-10-13 directive), the mechanic `xAccountLink` serves — so the hashtag
+  // scorer's binding is this row. Whether `xAccount`'s OAuth flow also writes
+  // an XAccountLink, or is itself retired in place, is the part the founder
+  // has not stated and is not inferred here.
   xAccountLink        XAccountLink?
 
   // ── Tester programme back-relations ──
@@ -3150,6 +3155,22 @@ model Community {
   // default case in the room-chat API. Say the whole thing instead.
   minHoldRaw BigInt @default(0)
 
+  // ── Optional chat, optional gate (founder, 2026-10-17; audit §9) ──
+  // The backend chat room (`c-<mint>`, RoomMessage) is OPTIONAL: this is the
+  // creation-time toggle. Every launch keeps THIS row — the communities-page
+  // entry — whatever the flag says; false means there is no room: the rooms
+  // API refuses (fail closed), /c/[mint] never back-fills one, the chat links
+  // hide, and a card click opens the token's semi-expanded trading view in
+  // the dock instead. Default true keeps every existing community's room.
+  // Column added by hand: prisma/sql/2026-10-17-community-chat-gated.sql.
+  chatEnabled Boolean @default(true)
+  // The explicit "no token gate" state, which did not exist while minHoldRaw 0
+  // still meant "hold at least one base unit" (the note above stays true for
+  // gated rows). Independent of chatEnabled: the gate applies to the chat and
+  // the join; the entry and the trading view are public either way. Default
+  // true keeps every existing community gated exactly as it is today.
+  gated       Boolean @default(true)
+
   // ── Membership ──
   members     CommunityMembership[]
   // Cached member count, kept in sync with `members` via an ATOMIC +1/-1 inside
@@ -5187,12 +5208,17 @@ model XAccount {
 // metadata route, from TokenLaunch.ticker) is what makes pre-launch posts
 // count; src/lib/marketing/poll.ts scores posts by whole-word ticker match and
 // the snapshot pays the on-chain allocation (fee-split pivot §6.2).
-// ⚠️ OPEN FOUNDER DECISION (merge of main, 2026-10-16): main's grind mechanic
-// (X_AUTHORIZATION_SPEC.md, founder 2026-10-13) keys the same marketing
-// allocation on a registered HASHTAG (GrindHashtag, kind MARKETING) and scores
-// through GrindScore. Two keys and two scoring pipelines for one allocation
-// coexist in this tree until the founder names the key; neither is wired to
-// the other here. The allocation itself is created by the
+// ✅ DECIDED (founder, 2026-10-17): the marketing allocation's key is the
+// HASHTAG, per the 2026-10-13 directive (X_AUTHORIZATION_SPEC.md §4.2 —
+// GrindHashtag kind MARKETING, `tag @unique` load-bearing, scored through
+// XPostObservation → GrindScore with the §6.3 split). This ticker-keyed row
+// and its poll (src/lib/marketing/poll.ts, whole-word ticker match) are the
+// path a user can run TODAY and stay live until the re-key lands; then they
+// are RETIRED IN PLACE — code stops reading them, nothing is dropped
+// (additive-only rule). The re-key is NOT built yet; the plan is
+// docs/creation-flow-audit-2026-10-17.md §10.2. Until it lands, audit high
+// #2's pre-signature refusal is against the ticker, because that is the key
+// the live registration enforces. The allocation itself is created by the
 // launchpad inside the launch transaction (spec §1), which no route observes,
 // so `onchainAddress` and the clocks are nullable until the poll's first read
 // fills them in; `mint` is nullable for a registration whose launch tx has

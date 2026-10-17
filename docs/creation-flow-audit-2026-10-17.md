@@ -54,9 +54,9 @@ The program's ten arguments are all sourced from the form and every refusal has 
 
 **Requirement (founder, 2026-10-17).** Every token gets a communities-page entry by default; the backend chat is optional via a toggle at creation; a token with no backend chat, when clicked from the communities page, opens the extended semi-expanded trading modal in the docking station instead; token gating stays optional either way.
 
-**Design to meet it** (nothing below is done):
+**Design to meet it** (the two columns are applied and in the schema; nothing else below is built — no reader honours either flag yet, and with both defaulting true behaviour is unchanged):
 
-- *Data, additive only, shown verbatim and not run:*
+- *Data, additive only — **APPLIED 2026-10-17** on the founder's instruction, exactly as shown, over the direct connection (0 Community rows existed); recorded as `prisma/sql/2026-10-17-community-chat-gated.sql`, fields `chatEnabled` / `gated` on `model Community`:*
   ```sql
   ALTER TABLE "Community" ADD COLUMN "chatEnabled" BOOLEAN NOT NULL DEFAULT true;
   ALTER TABLE "Community" ADD COLUMN "gated" BOOLEAN NOT NULL DEFAULT true;
@@ -69,11 +69,13 @@ The program's ten arguments are all sourced from the form and every refusal has 
 
 ## 10. Founder decisions this audit surfaces
 
-1. `/create` console: wire its coin/presale tabs to the real pipeline, or send "Create Coin" to the composer and strip the dead controls.
-2. The marketing allocation's key: ticker (composer, `XAccount`) or hashtag (main's grind, `XAccountLink`). Until decided, high #2's pre-signature refusal should check whichever key is live.
-3. Bagwork on Solana: give `create_launch_bagwork` the split (program append + redeploy) before any surface offers it.
-4. Robinhood Big Red: keep it creation-only and say so, or add a setter on the curve.
-5. The optional-chat and optional-gate columns above (two additive statements).
+> **Decided 2026-10-17.** Founder: "Decide the remaining section-ten items. Marketing key is hashtag per the October thirteenth directive. Bagwork split waits for the program append — no surface offers it until then. Robinhood Big Red matches Solana mutability or the card copy gets rewritten. Run the two additive Community columns from section nine. Then merge the PR." Items 2–5 are settled below; item 1 was not named and stays open.
+
+1. `/create` console: wire its coin/presale tabs to the real pipeline, or send "Create Coin" to the composer and strip the dead controls. — **OPEN.** Not named in the 2026-10-17 decisions, so nothing changed: the console's Coins and Pre-sale tabs still submit nothing.
+2. The marketing allocation's key: ticker (composer, `XAccount`) or hashtag (main's grind, `XAccountLink`). — **DECIDED: hashtag**, per the 2026-10-13 directive (`X_AUTHORIZATION_SPEC.md` §4.2: `GrindHashtag` kind MARKETING, `tag @unique` load-bearing, scored through `XPostObservation` → `GrindScore` with the §6.3 split). Recorded on `MarketingCampaign` in the schema. **Not yet built.** The re-key: (a) the composer collects a hashtag at creation and checks `GrindHashtag.tag` availability before the signature — high #2 moves to this key, so a taken hashtag is refused before the vault is minted; (b) the registration writes a `GrindHashtag` row of kind MARKETING with `activeUntil` = the window close, plus an additive `hashtag` column on `MarketingCampaign` so the row and the registry point at each other; (c) the snapshot pays from the §5 pull's leaderboard instead of `poll.ts`'s whole-word ticker match; (d) `tickerMatch.ts` and the ticker-keyed routes are retired in place, never dropped. The binding the scorer reads is `XAccountLink` (§3); whether the OAuth flow also writes it is the founder's remaining call. Until (a) lands the live registration still enforces the ticker, so the pre-signature check — when built — is against the ticker.
+3. Bagwork on Solana: give `create_launch_bagwork` the split (program append + redeploy) before any surface offers it. — **DECIDED: waits for the program append; no surface offers it until then.** Already true in code (no field on the composer, the pipeline, the EVM hook or either write route; the console's chip is `built: false`) and now pinned by `scripts/verify-fee-invariants.ts` §4d, so a surface that starts offering it fails the gate by design.
+4. Robinhood Big Red: keep it creation-only and say so, or add a setter on the curve. — **DECIDED: the card copy is rewritten** (this pass). Matching Solana's mutability would be a creator-callable arming function on the curve (deploying the vault through `SigmaBigRedFactory` and calling the Gold token's one-shot, launchpad-only `setBigRed`), a vault redeploy for any re-split since every `SigmaBigRed` parameter is `immutable`, Foundry coverage, the parity gate, and a testnet redeploy with a new curve address — a contract append on the same list as Bagwork's split, not a pre-merge change. The composer's Big Red card now says, on Robinhood only: fixed when the market is created, cannot be armed, changed or disabled later, leaving it off is permanent; the Target-market-cap trigger is disabled there (Manual only) and the mode folds to Manual, with the submit refusal kept as the fail-closed twin; the dashboard's no-vault card says the same. Solana's copy is unchanged apart from naming the dashboard as where it is changed or disabled.
+5. The optional-chat and optional-gate columns above (two additive statements). — **DONE 2026-10-17** (see §9). The rest of §9's design is not built.
 
 ## 11. Rejected (16)
 
