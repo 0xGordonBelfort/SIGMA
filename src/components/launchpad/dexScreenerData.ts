@@ -7,8 +7,14 @@
 // flag (no such flag exists in the real data, so we invent it ~60/40 here).
 
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import type { LaunchSplitBps } from "@/lib/launchpad/fees";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
+import {
+  badgeChainFrom,
+  resolveTokenBadges,
+  type TokenContractBadge,
+} from "@/lib/launchpad/badges";
 
 export type DexSubTab =
   | "watchlist"
@@ -42,9 +48,12 @@ export const DEX_CHAIN_META: Record<DexChain, { label: string; src: string }> = 
   base: { label: "Base", src: "/chains/base.png" },
   bnb: { label: "BNB Chain", src: "/chains/bnb.jpg" },
   robinhood: { label: "Robinhood Chain", src: "/chains/robinhood.jpg" },
-  // No founder-uploaded plate for these two yet. dexChainMeta() below
-  // returns src:null for a chain with no asset and the row falls back,
-  // so they render with the neutral plate rather than a broken image.
+  // No founder-uploaded plate for these two yet (2026-10-11: still the two
+  // missing EVM graphics). dexChainMeta() below returns src:null for a chain
+  // with no asset and DexScreener's DexChainPlate renders an honest stand-in
+  // for THAT chain — Ethereum's own mark, or a neutral tile with the chain's
+  // initial — never another chain's plate. (It used to borrow Solana's, so
+  // every Ethereum and Hyperliquid pair wore a Solana graphic.)
   ethereum: { label: "Ethereum", src: "" },
   hyperevm: { label: "Hyperliquid", src: "" },
 };
@@ -56,9 +65,12 @@ const DEX_CHAINS: readonly DexChain[] = ["solana", "base", "bnb", "robinhood"];
  *  DEX_CHAIN_META was being indexed directly at two call sites in
  *  DexScreener.tsx with no `?.` and no fallback, so a row carrying a chain
  *  outside this union was a runtime TypeError that killed the whole row.
- *  That is not hypothetical: `serialize.ts` stamps the SigmaChain vocabulary
- *  ("bsc") onto rows typed with this one ("bnb"), and the registry now has
- *  two chains this union has never heard of ("ethereum", "hyperevm").
+ *  The vendor vocabulary is six chains (src/lib/marketTokens/dexscreener.ts
+ *  CHAINS), DS_TO_DEX_CHAIN below maps every one, and two of them have no
+ *  plate — so "known chain, no plate" is a real, steady state, not an edge.
+ *  (An earlier version of this comment blamed serialize.ts for stamping
+ *  "bsc" onto rows typed "bnb"; it never did — LaunchChain and the serializer
+ *  emit only the two Sigma chains, serialize.ts:219.)
  *
  *  Falling back to a neutral label beats crashing — an unknown chain should
  *  cost the reader an icon, not the listing. */
@@ -99,7 +111,10 @@ export type MarketTokenApiRow = {
 
 /** DexScreener's chain vocabulary → this board's. They agree on everything
  *  except BNB, which the vendor calls "bsc" and this union calls "bnb".
- *  That mismatch is the one the launch serializer already trips over. */
+ *  Every vendor chain the sync admits (dexscreener.ts CHAINS) has a row here;
+ *  the `?? "solana"` at the call site is unreachable today — a seventh vendor
+ *  chain must be added HERE in the same change, or it would silently wear
+ *  Solana's identity. */
 const DS_TO_DEX_CHAIN: Record<string, DexChain> = {
   solana: "solana",
   base: "base",
@@ -113,22 +128,73 @@ const DS_TO_DEX_CHAIN: Record<string, DexChain> = {
  *  the honest reading. Never used for a price or a market cap. */
 const orZero = (n: number | null): number => (n === null ? 0 : n);
 
-/** FakeSigmaLaunch's chain union predates Ethereum and HyperEVM and is NOT
- *  widened for them — it is the launch fixture's vocabulary, not the
- *  screener's. `undefined` is the honest answer for a chain it has no word
- *  for; DexRow.chain carries the real value either way. */
-function launchChainFor(
-  chain: DexChain
-): "solana" | "base" | "bnb" | "robinhood" | undefined {
-  switch (chain) {
-    case "solana":
-    case "base":
-    case "bnb":
-    case "robinhood":
-      return chain;
-    default:
-      return undefined;
+/** The row's chain, carried onto the launch shim unchanged. FakeSigmaLaunch's
+ *  union was widened to the six chains on 2026-10-11: before that Ethereum and
+ *  HyperEVM collapsed to `undefined` here, and `undefined` reads as a
+ *  chainless FIXTURE downstream (badgeChainFrom → "solana"), so the trade view
+ *  and the quoted card drew a Solana pill on an Ethereum pair. */
+function launchChainFor(chain: DexChain): FakeSigmaLaunch["chain"] {
+  return chain;
+}
+
+/** The founder's worked example of a locked split (docs/fee-split-pivot
+ *  §1b: "0.1 to the team wallet, 0.2 to the dev, 0.2 to holders is valid") —
+ *  the ONE split every DEMO fixture row carries, so the demo board shows the
+ *  Split glyph a real launch wears without any fixture inventing its own
+ *  figures. Whole bps of the Solana leg: 10 + 20 + 20 == 50. Fixture-only;
+ *  real rows carry their own columns. */
+export const DEMO_FIXTURE_SPLIT = { teamBps: 10, devBps: 20, holdersBps: 20 } as const;
+
+/**
+ * What the screener knows about a token Sigma LAUNCHED — the TokenLaunch
+ * row's contract flags, joined to the market row by mint (spec §6.1). The
+ * market-tokens route is "NEVER TokenLaunch", so these come from a second,
+ * cheap lookup (useDexRows reads /api/launchpad/live) and are joined client
+ * side. Flags are optional: a payload that predates a flag reads it as false,
+ * a payload with no split columns reads as a legacy row, and a legacy row
+ * with no Gold and no Big Red is PLAIN — the resolver reports `contract:
+ * null`, no glyph.
+ */
+export type SigmaLaunchFacts = {
+  mint: string;
+  chain?: string | null;
+  quoteAssetKey?: string | null;
+  features?: {
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
+    gold?: boolean;
+    bigRed?: boolean;
+    goldenHour?: boolean;
+    tokenizedAgent?: boolean;
+    marketing?: boolean;
+    pairUsdc?: boolean;
+  };
+};
+
+/** The row's badge set from its launch facts. External pairs (no facts)
+ *  carry no Sigma perks — `contract: null`, `split: null`, every flag false —
+ *  because an external pair has no creator leg to divide. A Sigma row can be
+ *  `contract: null` too: a legacy PLAIN launch (no split, no Gold, no Big
+ *  Red) keeps the leg with its creator. The resolver's `split` rides along so
+ *  the fee popover divides the leg by the SAME figures the glyph prints. */
+function featuresFor(facts: SigmaLaunchFacts | null, chain: string): DexRow["features"] {
+  if (!facts) {
+    return { contract: null, split: null, marketing: false, agent: false, stockPair: false, pairUsdc: false };
   }
+  const b = resolveTokenBadges({
+    ...facts.features,
+    quoteAssetKey: facts.quoteAssetKey,
+    chain: badgeChainFrom(facts.chain ?? chain),
+  });
+  return {
+    contract: b.contract,
+    split: b.split,
+    marketing: b.marketing,
+    agent: b.agent,
+    stockPair: b.stockPair,
+    pairUsdc: Boolean(facts.features?.pairUsdc),
+  };
 }
 
 /**
@@ -141,15 +207,35 @@ function launchChainFor(
  * creator and no bonding curve, so the shim carries the REAL figures where
  * they exist and inert values where they do not — `raisedSol: null`,
  * `chartSeries: []`, `phase: "live"` — rather than seeded fiction.
+ *
+ * `sigma` is the TokenLaunch row for this mint when Sigma launched it (joined
+ * by useDexRows). With it the row is `isSigma: true` and carries the REAL
+ * contract flags — on `features` AND on the shim, so a consumer that rebuilds
+ * badges from `launch` cannot disagree with the row; without it the row is an
+ * external pair with none.
  */
-export function marketTokenToDexRow(t: MarketTokenApiRow): DexRow {
+export function marketTokenToDexRow(
+  t: MarketTokenApiRow,
+  sigma: SigmaLaunchFacts | null = null
+): DexRow {
   const chain = DS_TO_DEX_CHAIN[t.chain] ?? "solana";
   const ageHours =
     t.pairCreatedAt !== null
       ? Math.max(0, (Date.now() - new Date(t.pairCreatedAt).getTime()) / 3_600_000)
       : null;
 
-  const launch: FakeSigmaLaunch = {
+  // The shim is typed with the SAME two flag fields the serializer stamps on
+  // LaunchCardData (`features`, `quoteAssetKey`) — the structural shape
+  // terminalData's featuresFromLaunch reads — because two consumers rebuild
+  // a launch's badges from `row.launch` rather than from `row.features`:
+  // the row click (terminalEntryFromLaunch → the Terminal entryCache) and
+  // the ⋮ Quote post (launchToTokenCueVM → the composer preview). Built
+  // without them, a split, STRCX-paired Sigma row previewed as plain with no
+  // STOCK chip while the row beside it showed the Split glyph + STOCK.
+  const launch: FakeSigmaLaunch & {
+    features?: SigmaLaunchFacts["features"];
+    quoteAssetKey?: string | null;
+  } = {
     // Not a Sigma mint — a chain-scoped identity, unique per row.
     mint: `${t.chain}:${t.tokenAddress}`,
     chain: launchChainFor(chain),
@@ -172,11 +258,20 @@ export function marketTokenToDexRow(t: MarketTokenApiRow): DexRow {
     chartSeries: [],
     launchedAt:
       t.pairCreatedAt ?? new Date(Date.now() - 86_400_000).toISOString(),
+    // The REAL contract flags and pair key off the joined TokenLaunch row,
+    // so every badge rebuilt from this shim resolves the SAME set as
+    // `features` below. An external pair has no facts: no flags, a null
+    // pair key — the resolver's honest default, never a seeded perk.
+    features: sigma?.features,
+    quoteAssetKey: sigma?.quoteAssetKey ?? null,
   };
 
   return {
     launch,
-    isSigma: false,
+    // A TokenLaunch row for this mint means Sigma launched it — its quick
+    // buy routes through Sigma's program and its fee popover prices the
+    // platform tier (isPlatformLaunch reads this). No row → external pair.
+    isSigma: sigma != null,
     chain,
     // "graduated" is a SIGMA lifecycle state and cannot describe an
     // external pair. Age is the only honest split available — and an
@@ -200,8 +295,9 @@ export function marketTokenToDexRow(t: MarketTokenApiRow): DexRow {
     // on Sigma, not a placeholder for a missing number.
     diamonds: 0,
     hearts: 0,
-    // Sigma launch perks. An external pair has none.
-    features: { contract: null, pairUsdc: false },
+    // Sigma launch perks — REAL flags from the joined TokenLaunch row, or
+    // none for an external pair.
+    features: featuresFor(sigma, chain),
     dexUrl: t.dexUrl,
   };
 }
@@ -210,9 +306,9 @@ export interface DexRow {
   /** Synthesized launch — drives the social hooks + the token-view opener. */
   launch: FakeSigmaLaunch;
   isSigma: boolean;
-  /** Where this pair trades. Sigma-launched rows are ALWAYS "solana"
-   *  (Sigma's programs live there); non-Sigma external pairs seed a
-   *  deterministic pick, the same grammar as isSigma/contract. */
+  /** Where this pair trades. Sigma-launched rows are Solana or Robinhood
+   *  (the two chains that run a Sigma curve); non-Sigma external pairs carry
+   *  the vendor's chain — any of the six. */
   chain: DexChain;
   bucket: "new" | "mid" | "graduated";
   priceUsd: number;
@@ -244,11 +340,23 @@ export interface DexRow {
   ageHours: number | null;
   diamonds: number;
   hearts: number;
-  /** Reuses the Create Token vocabulary: one headline smart-contract perk
-   *  (mutually exclusive, so the row's icon grid keeps a clean fixed shape)
-   *  plus the pairing currency. */
+  /** The badge resolver's answer for this row (docs/TOKEN_CONTRACTS_SPEC.md
+   *  §6.1, T4). `contract` is the ONE contract glyph — Split · Big Red — so
+   *  the icon grid's contract square keeps its clean fixed shape; null for an
+   *  external pair (no creator leg) and for a legacy PLAIN Sigma launch (no
+   *  split, no Gold, no Big Red: the creator keeps the leg), both of which
+   *  draw the placeholder. `split` is the row's locked division of the leg
+   *  (or the legacy Gold reading, 0 / 0 / leg), carried so the fee popover
+   *  and the glyph's popover read one figure. The retired "goldenHour" member
+   *  reads through the resolver, and "agent" left the union because an agent
+   *  is not where fees go — it is the `agent` flag beside `marketing` and the
+   *  STOCK `stockPair`, all orthogonal to the contract. */
   features: {
-    contract: "goldenHour" | "cashback" | "agent" | null;
+    contract: TokenContractBadge | null;
+    split: LaunchSplitBps | null;
+    marketing: boolean;
+    agent: boolean;
+    stockPair: boolean;
     pairUsdc: boolean;
   };
   /** The pair's page on the source aggregator. Present on real rows, null
@@ -436,22 +544,24 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   const chain: DexChain =
     canon?.chain ??
     (isSigma ? "solana" : DEX_CHAINS[hash(t + ":chain") % DEX_CHAINS.length]);
-  // One headline contract perk per token (~50% of Sigma pools carry one);
-  // pairing currency is independent (~25% pair with USDC).
-  const cRoll = hash(t + ":contract") % 6;
-  const contract: DexRow["features"]["contract"] = !isSigma
-    ? null
-    : cRoll === 0
-      ? "goldenHour"
-      : cRoll === 1
-        ? "cashback"
-        : cRoll === 2
-          ? "agent"
-          : null;
-  const features: DexRow["features"] = {
-    contract,
-    pairUsdc: hash(t + ":usdc") % 4 === 0,
-  };
+  // ⚠️ NO HASHED FEATURES. This rolled a contract perk off `hash(ticker)`
+  // and a USDC pair off another, so a fixture token wore a Golden Hour clock
+  // because its ticker hashed to 0 mod 6. Real flags only (spec §0.5): a
+  // fixture Sigma row carries the founder's own worked example of the locked
+  // split (team 10 / dev 20 / holders 20 of the 50-bps leg — the figures from
+  // the pivot text, the SAME on every fixture row, never rolled) so the demo
+  // board wears the Split glyph every new launch wears, and pairs with the
+  // native coin. An external fixture pair has no perks at all.
+  const features: DexRow["features"] = featuresFor(
+    isSigma
+      ? {
+          mint: canon?.mint ?? `${t.toLowerCase()}sigmadex`,
+          chain,
+          features: { ...DEMO_FIXTURE_SPLIT },
+        }
+      : null,
+    chain
+  );
 
   // Banner media for the profile-hover card (image · gif · mp4), seeded so the
   // hover demonstrates all three kinds; ~1 in 4 rows draws no banner and falls

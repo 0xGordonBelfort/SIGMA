@@ -14,12 +14,36 @@ pub const LP_MINT_SEED: &[u8] = b"lp_mint";
 /// for. Hardcoded (not a Config field) so a compromised Config.authority cannot
 /// repoint it. MUST match the launchpad's declare_id for the target cluster
 /// (devnet id below — update for mainnet, exactly like `declare_id`).
+/// ⚠️ THIS DRIFTED ONCE, SILENTLY, AND NOTHING CAUGHT IT.
+/// The launchpad's `declare_id!` moved to the v2 address for the Phase I devnet
+/// deploy and this constant stayed on v1. Nothing failed at build time: it is a
+/// different crate, `cargo check` is happy, and `verify:all` does not compare
+/// them. The only symptom would have been a v2 market reaching graduation and
+/// `migrate` being rejected by `seeds::program` — months later, on the one code
+/// path that cannot be retried, with the market already finalized.
+/// scripts/verify-launchpad-id-parity.ts now asserts the two agree.
 pub const LAUNCHPAD_PROGRAM_ID: Pubkey =
-    pubkey!("FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE");
+    pubkey!("NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma");
 /// Mirror of the launchpad's `MARKET_SEED` — used to re-derive its market PDA
 /// when authenticating the `seed_pool` caller. Keep in lockstep with
 /// sigma-launchpad/src/constants.rs (`MARKET_SEED = b"market"`).
 pub const LAUNCHPAD_MARKET_SEED: &[u8] = b"market";
+
+/// The Sigma paper-hands program — the ONE transfer hook a pool's mint may
+/// carry (docs/MARKETING_ALLOCATION_SPEC.md §2.4). `reject_hazardous_mint_extensions`
+/// admits a `TransferHook` extension only when its program is exactly this id
+/// and its authority is None; any other hook is the arbitrary-code hazard the
+/// guard exists for. Pinned as a constant rather than a crate dependency for
+/// the same reason the launchpad id is: the DEX must not depend on the crate
+/// it guards, and a compromised Config.authority must not be able to repoint it.
+/// MUST match programs/sigma-paperhands's `declare_id!` for the target cluster.
+/// ⚠️ THE LAUNCHPAD PIN ABOVE DRIFTED ONCE, SILENTLY. A stale id here compiles
+/// fine and then refuses every marketing coin's graduation with
+/// MintHasTransferHook — on `seed_pool`, a one-shot path, with the market
+/// already finalized. scripts/verify-marketing.ts's id-parity section asserts
+/// this constant equals the hook's `declare_id!`.
+pub const PAPERHANDS_PROGRAM_ID: Pubkey =
+    pubkey!("NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2");
 
 pub const BPS_DENOMINATOR: u64 = 10_000;
 
@@ -27,17 +51,27 @@ pub const BPS_DENOMINATOR: u64 = 10_000;
 /// `src/lib/launchpad/fees.ts` — keep the two in lockstep. The fee tier
 /// depends on the token's market cap; the boundary is $15M.
 ///
-/// STANDARD tier — $69K–$15M market cap — total 1.30% (130 bps):
-///   ├─ Creator   0.50% ( 50 bps)
-///   ├─ Referral  0.10% ( 10 bps)
-///   ├─ House     0.50% ( 50 bps)
+/// STANDARD tier — $69K–$15M market cap — total 1.30% (130 bps). The 1.30% is
+/// the TOTAL the trader pays; nothing is charged "on top" of it:
+///   ├─ Creator   0.50% ( 50 bps)  ── of which up to 0.10% (10 bps) may be
+///   │                                delegated to the creator's TEAM WALLET,
+///   │                                leaving them 0.40%. Unset → they keep 50.
+///   ├─ House     0.60% ( 60 bps)  ── Sigma's leg, NEVER touched by delegation
 ///   └─ Liquidity 0.20% ( 20 bps)
+/// ⚠️ THIS LISTING READ 50/10/50/20 — creator 50, referral 10, HOUSE 50 — which
+/// is the pre-creator-pays model and does not match the constants below (40 +
+/// 10 + 60 + 20). Sigma's leg is 60 and the referral comes out of the
+/// creator's, not Sigma's.
 /// LARGE tier — $15M+ market cap — total 0.30% (30 bps):
 ///   ├─ Creator   0.05% (  5 bps)
 ///   ├─ Referral  0.00% (  0 bps)
 ///   ├─ House     0.05% (  5 bps)
 ///   └─ Liquidity 0.20% ( 20 bps)
-/// On an unreferred trade the referral share stays with the House. Market cap
+/// ⚠️ THIS BLOCK SAID "on an unreferred trade the referral share stays with the
+/// House" AND THE CODE DID THAT. Both were wrong. The 10 bps is carved out of
+/// the CREATOR's 50, so with no team wallet set it returns to the creator and
+/// Sigma takes exactly its own 60 — never 70. House keeps a folded share only
+/// on a Tier 2 pool, which has no creator to return it to. Market cap
 /// is a USD value the chain can't read directly; tier selection is driven by
 /// the client today (see resolveDexTier in fees.ts). The per-recipient split
 /// IS implemented, not future work: `swap` calls `fee_split(pool.large_cap)`
@@ -168,3 +202,191 @@ pub const fn fee_split(large_cap: bool, graduated: bool) -> FeeSplit {
         }
     }
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// Phase I — quote-denominated pools. See docs/quote-vault-phase-i.md.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for `PoolQuote` — the SIBLING that names a pool's quote asset.
+/// ["pool_quote", token_mint]. ABSENT MEANS SOL.
+///
+/// ⚠️ A SIBLING, NOT A FIELD ON `Pool`, AND THAT IS FORCED.
+/// src/lib/solana/dexPoolDecode.ts pins POOL_ACCOUNT_LEN = 8 + 126 and rejects
+/// any other length outright — deliberately, "so a layout drift or a
+/// wrong-account buffer fails loudly instead of decoding stale trailing bytes".
+/// Adding a field to `Pool` would break the decode of every pool already on
+/// chain, in that client and in the launchpad's own `read_pool`. The repo
+/// answered this twice before with a sibling (BigRedState and QuoteConfig, both
+/// beside Market); this is the third.
+pub const POOL_QUOTE_SEED: &[u8] = b"pool_quote";
+
+/// PDA seed for the pool's quote token account — ["pool_quote_vault", mint].
+/// This is what `sol_reserves` cannot be: that field mirrors LAMPORTS on the
+/// Pool PDA and cannot hold an SPL token.
+pub const POOL_QUOTE_VAULT_SEED: &[u8] = b"pool_quote_vault";
+
+// ──────────────────────────────────────────────────────────────────────────
+// Gold — docs/TOKEN_CONTRACTS_SPEC.md §3. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The Sigma Gold program — the SECOND transfer hook a pool's mint may carry
+/// (after paper-hands). `reject_hazardous_mint_extensions` admits a
+/// `TransferHook` whose program is exactly this id with its authority None;
+/// `swap` routes a Gold pool's creator leg into the program's vault, or waives
+/// it inside the creator's hour. Pinned as a constant for the same reason the
+/// paper-hands and launchpad ids are: the DEX must not depend on the crate it
+/// guards. MUST match programs/sigma-gold's `declare_id!` for the target
+/// cluster; scripts/verify-launchpad-id-parity.ts asserts it.
+pub const GOLD_PROGRAM_ID: Pubkey = pubkey!("9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz");
+/// Mirrors of sigma-gold's seeds (programs/sigma-gold/src/constants.rs).
+pub const GOLD_CONFIG_SEED: &[u8] = b"gold";
+pub const GOLD_VAULT_SEED: &[u8] = b"gold_vault";
+
+// ── sigma-gold's `GoldConfig`, read by offset ──────────────────────────────
+// No crate dependency, deliberately (see above); the layout is spec §3's field
+// order with every field FIXED-WIDTH (quote_mint is a Pubkey with the zero key
+// for "lamports", not an Option — borsh's Option is variable-length and would
+// move every later field), and scripts/verify-gold.ts pins every offset
+// against the IDL the struct builds to. `mint` at 8, `creator` at 40,
+// `hour_utc` at 72, `quote_mint` at 73, `acc_per_share: u128` at 105,
+// `eligible_supply` 121, `total_reflected` 129, `accounted` 137, `holders:
+// u32` 145, `bump` 149, `vault_bump` 150 → 151 bytes with the discriminator.
+/// sha256("account:GoldConfig")[..8] — Anchor's discriminator for that struct.
+pub const GOLD_CONFIG_DISCRIMINATOR: [u8; 8] = [133, 168, 47, 77, 130, 154, 152, 41];
+pub const GOLD_CONFIG_LEN: usize = 151;
+pub const GOLD_CONFIG_MINT_OFFSET: usize = 8;
+pub const GOLD_CONFIG_HOUR_OFFSET: usize = 8 + 32 + 32;
+pub const GOLD_CONFIG_BUMP_OFFSET: usize = 149;
+pub const GOLD_CONFIG_VAULT_BUMP_OFFSET: usize = 150;
+
+/// The hour window is wall-clock UTC — the same two numbers as
+/// sigma-gold/src/constants.rs, pinned equal by scripts/verify-gold.ts.
+pub const SECONDS_PER_HOUR: i64 = 3_600;
+pub const SECONDS_PER_DAY: i64 = 86_400;
+
+// ──────────────────────────────────────────────────────────────────────────
+// The LAUNCH TEAM WALLET on the AMM — docs/TOKEN_CONTRACTS_SPEC.md §1.6 D8.
+// APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+//
+// ⚠️ THE RESIDUAL THIS CLOSES. The 10 bps team-wallet slice is carved out of
+// the CREATOR's leg, and on the bonding curve the launchpad pays it to the one
+// wallet the creator recorded at creation (`LaunchReferral`, one-shot, no
+// setter, no close). The AMM did not read that account at all: it honoured a
+// referrer supplied by whoever SENT the swap. So a team wallet did not survive
+// graduation — the moment a market migrated, any trader's referrer word won,
+// and 10 bps of the creator's leg could be pointed at an arbitrary wallet with
+// no badge check anywhere on the path. `swap` now derives the referrer from
+// this PDA on every market that HAS a creator, and does not read the caller's
+// nominee there at all.
+//
+// WHY THESE ARE READ BY OFFSET AND NOT THROUGH THE LAUNCHPAD CRATE.
+// sigma-launchpad depends on sigma-dex (graduation CPIs `seed_pool`), so a
+// dependency the other way is a cycle cargo will not build. It is also the
+// same rule the Gold block above states: the DEX must not depend on the crate
+// it reads, and a compromised `Config.authority` must not be able to repoint
+// what it trusts. The layout below is sigma-launchpad/src/state.rs's
+// `LaunchReferral` field order, every field fixed-width.
+
+/// Mirror of the launchpad's `REFERRAL_SEED` — ["referral", mint], its own PDA.
+/// Keep in lockstep with sigma-launchpad/src/constants.rs
+/// (`REFERRAL_SEED = b"referral"`), exactly like `LAUNCHPAD_MARKET_SEED` above.
+pub const LAUNCHPAD_REFERRAL_SEED: &[u8] = b"referral";
+
+/// sha256("account:LaunchReferral")[..8] — Anchor's discriminator for that
+/// struct. Pinned by `launch_referral_discriminator_is_anchors` in the unit
+/// tests, the same way the Gold one is.
+pub const LAUNCH_REFERRAL_DISCRIMINATOR: [u8; 8] = [121, 190, 190, 159, 32, 172, 203, 153];
+/// 8 (discriminator) + 32 (`mint`) + 32 (`wallet`) + 1 (`bump`).
+pub const LAUNCH_REFERRAL_LEN: usize = 73;
+pub const LAUNCH_REFERRAL_MINT_OFFSET: usize = 8;
+pub const LAUNCH_REFERRAL_WALLET_OFFSET: usize = 8 + 32;
+pub const LAUNCH_REFERRAL_BUMP_OFFSET: usize = 8 + 32 + 32;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Bagwork — BAGWORK_CONTRACT_SPEC.md §7. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The Sigma Bagwork program — the THIRD transfer hook a pool's mint may carry
+/// (after paper-hands and Gold), and the ONLY program whose mint may carry a
+/// transfer-fee config at all. Pinned as a constant for the same reason the
+/// other three ids are: the DEX must not depend on the crate it guards, and a
+/// compromised `Config.authority` must not be able to repoint what it trusts.
+/// ⚠️ MUST MATCH programs/sigma-bagwork's `declare_id!` and Anchor.toml's
+/// `sigma_bagwork`; scripts/verify-launchpad-id-parity.ts asserts all three.
+/// NOT DEPLOYED — sigma_bagwork has never shipped, so unlike the other four
+/// pins this id is still free to move, and the gate pins the copies to each
+/// other rather than to a live cluster address.
+pub const BAGWORK_PROGRAM_ID: Pubkey = pubkey!("6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm");
+/// Mirror of sigma-bagwork's `BAGWORK_SEED`: the config PDA ["bagwork", mint],
+/// which is also the mint's withdraw-withheld authority. Keep in lockstep with
+/// programs/sigma-bagwork/src/constants.rs, exactly like the Gold seeds above.
+pub const BAGWORK_CONFIG_SEED: &[u8] = b"bagwork";
+
+/// Mirror of sigma-bagwork's `MAX_TAX_BPS` (3.00%) — the ceiling its
+/// `initialize` enforces on `tax_bps` before it will accept a mint.
+///
+/// ⚠️ THIS IS NOT DECORATION, IT IS THE WHOLE SECURITY MARGIN OF THE FEE ARM.
+/// The other clauses of the Bagwork admission are *shape* checks, and the one
+/// that looks strongest is the weakest: the withdraw-withheld authority must
+/// equal PDA(["bagwork", mint], BAGWORK_PROGRAM_ID), and that address is
+/// derivable from any mint by anybody, with nobody having to call
+/// sigma_bagwork::initialize for it to derive. So "the withdraw authority is
+/// the Bagwork config PDA" does not prove a Bagwork launch — it proves only
+/// that whoever built the mint could run `find_program_address`. A literal
+/// bound on the rate is what makes that gap survivable: without it, a mint
+/// with a burned fee authority, that PDA as withdraw authority and a 9_999 bps
+/// fee satisfies every other clause, and every pool transfer of it would be
+/// taxed 99.99% into an account nobody can sign for.
+pub const BAGWORK_MAX_TAX_BPS: u16 = 300;
+
+// ──────────────────────────────────────────────────────────────────────────
+// The per-launch FEE SPLIT — docs/fee-split-pivot-2026-10-11.md §6.2 / §6.4.
+// APPENDED. (The launch kind whose mirror sat here was scrapped by that pivot
+// before it ever reached the DEX wire: the deployed IDL ends at error 6025.)
+// ──────────────────────────────────────────────────────────────────────────
+//
+// A launch created through `create_launch_split` records, once and
+// immutably, how its creator leg is divided three ways — TEAM / DEV /
+// HOLDERS — as whole bps of the Solana leg's 50. The DEX reads that record
+// exactly the way it reads `LaunchReferral` above (by offset, no crate
+// dependency, the LAUNCHPAD is the only program that can have written it) and
+// carves the pool's creator leg by the same ratio; a pool whose launch has no
+// such record is a LEGACY pool and trades exactly as before.
+
+/// Mirror of the launchpad's `SPLIT_SEED` — ["split", mint], its own PDA.
+/// Keep in lockstep with sigma-launchpad/src/constants.rs
+/// (`SPLIT_SEED = b"split"`), exactly like `LAUNCHPAD_REFERRAL_SEED` above.
+pub const LAUNCHPAD_SPLIT_SEED: &[u8] = b"split";
+
+/// sha256("account:LaunchSplit")[..8] — Anchor's discriminator for that
+/// struct. Pinned by `launch_split_discriminator_is_anchors` in the unit
+/// tests, the same way the LaunchReferral and Gold ones are.
+pub const LAUNCH_SPLIT_DISCRIMINATOR: [u8; 8] = [22, 202, 94, 61, 172, 64, 92, 193];
+/// 8 (discriminator) + 32 (`mint`) + 32 (`team_wallet`) + 2 (`team_bps`) +
+/// 2 (`dev_bps`) + 2 (`holders_bps`) + 1 (`bump`) — the launchpad's
+/// `LaunchSplit`, every field fixed-width, read by offset for the same reason
+/// `LaunchReferral` is.
+pub const LAUNCH_SPLIT_LEN: usize = 79;
+pub const LAUNCH_SPLIT_MINT_OFFSET: usize = 8;
+pub const LAUNCH_SPLIT_TEAM_WALLET_OFFSET: usize = 8 + 32;
+pub const LAUNCH_SPLIT_TEAM_BPS_OFFSET: usize = 8 + 32 + 32;
+pub const LAUNCH_SPLIT_DEV_BPS_OFFSET: usize = LAUNCH_SPLIT_TEAM_BPS_OFFSET + 2;
+pub const LAUNCH_SPLIT_HOLDERS_BPS_OFFSET: usize = LAUNCH_SPLIT_DEV_BPS_OFFSET + 2;
+pub const LAUNCH_SPLIT_BUMP_OFFSET: usize = LAUNCH_SPLIT_HOLDERS_BPS_OFFSET + 2;
+
+/// The denominator of a split — the launchpad's `LEG_BPS = CREATOR_FEE_BPS =
+/// 50`, which `create_launch_split` requires `team + dev + holders` to sum to.
+///
+/// ⚠️ A RATIO OF THE LEG, NEVER AN ABSOLUTE RATE. On this AMM the creator leg
+/// is 50 bps only on the STANDARD tier; the LARGE tier's is 5
+/// (`LARGE_CREATOR_FEE_BPS + LARGE_REFERRAL_FEE_BPS`). So `team_bps` etc. are
+/// always applied as `cut = gross_leg × bps / SPLIT_LEG_BPS`, where the gross
+/// leg is whatever this tier's `creator + referral` bps of the SOL leg come to
+/// — charging them as bps of the trade would take 50 bps out of a 30-bps
+/// total above $15M.
+pub const SPLIT_LEG_BPS: u16 = 50;
+const _: () = assert!(
+    STD_CREATOR_FEE_BPS + STD_REFERRAL_FEE_BPS == SPLIT_LEG_BPS,
+    "the standard tier's gross creator leg IS the split denominator"
+);

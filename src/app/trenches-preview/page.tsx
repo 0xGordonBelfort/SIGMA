@@ -13,6 +13,7 @@
 
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { getOpenPredictionMarkets } from "@/lib/predictions/getOpenMarkets";
 import {
@@ -35,7 +36,10 @@ export default async function TrenchesPreviewPage() {
   // tabs render their real content.
   const [fairRows, presaleRows, predictionMarkets] = await Promise.all([
     prisma.tokenLaunch.findMany({
-      where: { kind: "FAIR_LAUNCH", status: { in: ["LIVE", "GRADUATED"] } },
+      // Same network filter as the real page: Robinhood rows of the ACTIVE
+      // network only (beta and production share the table); Solana untouched.
+      // Re-spread into a fresh array: the constant is `as const`, Prisma's OR is mutable.
+      where: { kind: "FAIR_LAUNCH", status: { in: ["LIVE", "GRADUATED"] }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
       orderBy: [
         { volume24hUsd: { sort: "desc", nulls: "last" } },
         { createdAt: "desc" },
@@ -43,7 +47,7 @@ export default async function TrenchesPreviewPage() {
       take: 100,
     }),
     prisma.tokenLaunch.findMany({
-      where: { kind: "PUMP_MAX", status: { in: ["PENDING", "LIVE"] } },
+      where: { kind: "PUMP_MAX", status: { in: ["PENDING", "LIVE"] }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
       orderBy: { createdAt: "desc" },
       take: 100,
     }),

@@ -35,6 +35,9 @@ export async function GET(
           ownedStreams: true,
         },
       },
+      // Linked X account — same read as the full profile page so the sheet
+      // and the header never disagree about whether a handle is shown.
+      xAccount: { select: { handle: true, revokedAt: true } },
     },
   });
   if (!user) {
@@ -131,6 +134,10 @@ export async function GET(
       streamCount: user._count.ownedStreams,
       postCount,
       points,
+      // A revoked link keeps its row (and handle) for audit; only a live one
+      // is a handle the sheet may show.
+      xHandle:
+        user.xAccount && !user.xAccount.revokedAt ? user.xAccount.handle : null,
       posts: posts.map((p) => ({
         id: p.id,
         body: locked.has(p.id) ? null : p.body,

@@ -36,13 +36,12 @@ import { formatPoints } from "@/lib/points";
 import { formatCount } from "@/lib/streams/format";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { PinCommunitiesModal } from "@/components/profile/PinCommunitiesModal";
-import { XAuthorizeModal } from "@/components/profile/XAuthorizeModal";
-import { XLogo } from "@/components/icons/XLogo";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import {
   EditProfileModal,
   type EditableProfile,
 } from "@/components/profile/EditProfileModal";
+import { XConnectButton } from "@/components/marketing/XConnectButton";
 
 /** The PERSISTED enum — mirrors `FollowNotify` in prisma/schema.prisma
  *  exactly. Anything the bell writes has to be one of these. */
@@ -117,6 +116,9 @@ interface UserSummary {
    *  style, shown under the bio). Empty until the communities workstream
    *  wires the real source; demo-seeded for design review. */
   communities: ProfileCommunity[];
+  /** Linked X handle (no `@`), null when none or revoked. Drives the X tile
+   *  in the action row; visitors only see it when a handle exists. */
+  xHandle: string | null;
   /** The book: headline value, the day's dollar move, cash ⇄ invested and a
    *  24h series. NULL when there is nothing to show — the box then doesn't
    *  render at all, rather than drawing a flat line over $0.00. */
@@ -228,7 +230,6 @@ export function ProfileHeader({
   // figure in it (price, status) comes from the server, never from here.
   const [subs, setSubs] = useState<SubsStatus | null>(null);
   const [subsOpen, setSubsOpen] = useState(false);
-  const [xAuthOpen, setXAuthOpen] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   /** The hover bubble on the primary (Unfollow / Unsubscribe). */
@@ -533,29 +534,11 @@ export function ProfileHeader({
               (feature communities) only means something to the owner, so
               neither is rendered as a dead control on the other side. */}
           <div className="pt-3 flex items-center gap-2">
-            {/* X — link and authorize Sigma to read your X activity
-                (founder 2026-10-06). Same tile as its neighbours, square
-                corners, immediately LEFT of the DM control. The grant it
-                asks for does not exist yet; the sheet says so on its face
-                rather than opening an OAuth flow that cannot finish. */}
-            <button
-              type="button"
-              onClick={() => setXAuthOpen(true)}
-              aria-haspopup="dialog"
-              aria-expanded={xAuthOpen}
-              title="Authorize X to participate in Sigma airdrops."
-              aria-label="Authorize X to participate in Sigma airdrops"
-              className={cn(
-                ROW_ICON,
-                xAuthOpen
-                  ? "border-green-300 bg-green-400/20 text-green-300"
-                  : "border-white/10 bg-white/[0.06] text-white hover:bg-white/10 " +
-                    "active:border-green-300 active:bg-green-400/20 active:text-green-300"
-              )}
-            >
-              {/* The BRAND mark, not lucide's close-cross. */}
-              <XLogo size={13} />
-            </button>
+            <XConnectButton
+              isOwner={isOwner}
+              username={user.username}
+              xHandle={user.xHandle}
+            />
 
             {/* CHAT — moved up from the meta row. Engaged = a conversation
                 is being opened (held green from click until the route
@@ -1072,9 +1055,6 @@ export function ProfileHeader({
         />
       )}
 
-      {/* X linking — the consent sheet. The grant itself isn't wired; the
-          sheet says so rather than opening an OAuth flow that can't land. */}
-      <XAuthorizeModal open={xAuthOpen} onClose={() => setXAuthOpen(false)} />
 
       {/* Send money to this profile — the REAL withdraw flow (same signer,
           same validation, same review step), pre-addressed to their wallet.

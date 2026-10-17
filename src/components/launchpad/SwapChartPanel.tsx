@@ -270,6 +270,13 @@ export function SwapChartPanel({
         degenUntil: null,
         presaleEndsAt: null,
         chain: "solana",
+        // A synthetic pair context has no launch row behind it — all false /
+        // absent reads as a legacy PLAIN row, no contract glyph (T4); nothing
+        // is invented.
+        features: { gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false },
+        quoteAssetKey: null,
+        bigRedBuybackBps: null,
+        goldHourUtc: null,
       },
       creator: {
         wallet: pair.seed,

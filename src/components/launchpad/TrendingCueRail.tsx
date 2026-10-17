@@ -13,9 +13,9 @@
 // hover modal can drop below the strip without being scroll-clipped.
 
 import {
-  AlarmClock,
   BarChart3,
   Bot,
+  Coins,
   Flame,
   Globe,
   Layers,
@@ -29,6 +29,7 @@ import {
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
+import { badgeChainFrom, resolveTokenBadges } from "@/lib/launchpad/badges";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { TrendingRailCard } from "./TrendingRailCard";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
@@ -118,14 +119,18 @@ export const TRENDING_CATEGORIES: TrendingCategoryMeta[] = [
     },
   },
   {
+    // Gold — the merged Holders + Golden Hour contract (spec §1.2). The id
+    // stays "golden" because it is a URL/query value on the Terminal; the
+    // label and glyph follow the badge system (Coins, gold-toned — the
+    // AlarmClock said "timer" where the product says "reflections").
     id: "golden",
-    label: "Golden Hour",
-    icon: AlarmClock,
+    label: "Gold",
+    icon: Coins,
     accent: {
-      text: "text-yellow-300",
-      border: "border-yellow-400/50",
-      bg: "bg-yellow-400/10",
-      badge: "bg-yellow-400",
+      text: "text-amber-300",
+      border: "border-amber-400/50",
+      bg: "bg-amber-400/10",
+      badge: "bg-amber-400",
     },
   },
   {
@@ -219,8 +224,16 @@ const CATEGORY_BY_ID: Record<TrendingCategory, TrendingCategoryMeta> =
 
 /** Momentum score blending 24h volume with positive price action — the
  *  default "what's hot right now" order, also used to rank the
- *  feature-filtered categories (Golden Hour / Big Red / Agent) so the
+ *  feature-filtered categories (Gold / Big Red / Agent) so the
  *  hottest opted-in tokens surface first. */
+/** The entry's resolved badges — the same call every card surface makes. */
+function entryBadges(e: TerminalEntry) {
+  return resolveTokenBadges({
+    ...e.features,
+    chain: badgeChainFrom(e.launch.chain),
+  });
+}
+
 function momentum(e: TerminalEntry): number {
   return (
     e.launch.volumeUsd24h *
@@ -263,20 +276,27 @@ function computeRail(
       return [...all]
         .sort((a, b) => b.launch.volumeUsd24h - a.launch.volumeUsd24h)
         .slice(0, 10);
+    // The contract categories read the ONE badge resolver, not the raw
+    // booleans: the "golden" rail is every launch whose locked split pays
+    // HOLDERS a share (`split.holdersBps > 0` — through Gold, the one holders
+    // destination; a legacy Gold row reads as the whole leg to holders and
+    // qualifies too), and a legacy row carrying nothing is PLAIN — `contract`
+    // null, no glyph, so it is in none of these rails — by the same rule
+    // everywhere (spec §6.1, T4).
     case "golden":
       return all
-        .filter((e) => e.features.goldenHour)
+        .filter((e) => (entryBadges(e).split?.holdersBps ?? 0) > 0)
         .sort((a, b) => momentum(b) - momentum(a))
         .slice(0, 10);
     case "bigred":
       return all
-        .filter((e) => e.features.bigRed)
+        .filter((e) => entryBadges(e).contract === "bigRed")
         .sort((a, b) => momentum(b) - momentum(a))
         .slice(0, 10);
     case "agent":
       // Tokenized-Agent contract feature — same filter as the Q cards.
       return all
-        .filter((e) => e.features.tokenizedAgent)
+        .filter((e) => entryBadges(e).agent)
         .sort((a, b) => momentum(b) - momentum(a))
         .slice(0, 10);
     case "nfts":

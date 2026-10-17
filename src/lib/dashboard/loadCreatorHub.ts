@@ -30,6 +30,8 @@ import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, DashboardData, LaunchPhase } from "@/lib/dashboard/types";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { splitColumn } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 /** Deterministic avatar tint from the mint, so a launch keeps a stable colour. */
 function tintFromMint(mint: string): string {
@@ -42,8 +44,16 @@ function tintFromMint(mint: string): string {
 type LaunchRow = Awaited<ReturnType<typeof loadLaunches>>[number];
 
 function loadLaunches(userId: string) {
+  // A creator's hub lists their Robinhood launches too — but only the ones on
+  // the ACTIVE network (src/lib/launchpad/evmNetwork.ts); beta's testnet rows
+  // share this table with production. The fragment is `as const` and Prisma's
+  // OR wants a mutable array, hence the copy of its tuple.
   return prisma.tokenLaunch.findMany({
-    where: { createdById: userId, status: { not: "FAILED" } },
+    where: {
+      createdById: userId,
+      status: { not: "FAILED" },
+      AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
+    },
     orderBy: { createdAt: "desc" },
     take: 50,
     select: {
@@ -64,11 +74,26 @@ function loadLaunches(userId: string) {
       degenMode: true,
       whitelistBondingCurve: true,
       goldenHour: true,
-      cashback: true,
       tokenizedAgent: true,
       bigRedButton: true,
       bigRedMode: true,
       bigRedTargetMcapUsd: true,
+      // Token-side contracts (docs/TOKEN_CONTRACTS_SPEC.md §5; the fee-split
+      // pivot, docs/fee-split-pivot-2026-10-11.md §6.7).
+      gold: true,
+      goldHourUtc: true,
+      bigRedBuybackBps: true,
+      quoteAssetKey: true,
+      // The locked split (prisma/sql/2026-10-11-fee-split.sql). NULL on a
+      // pre-pivot row — the legacy reading, never a default of zeros.
+      // ⚠️ The live database learns these columns from that hand-applied SQL;
+      // deploy this tree before applying it and this whole query fails.
+      teamBps: true,
+      devBps: true,
+      holdersBps: true,
+      // Its PRESENCE is the Marketing glyph; nothing on the row itself
+      // records an allocation.
+      marketingCampaign: { select: { id: true } },
     },
   });
 }
@@ -106,24 +131,42 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
     holderCount: row.holderCount,
     graduationPct,
     chain,
+    // RAW facts off the row; the chips call the badge resolver for the one
+    // contract glyph (bigRed when armed, else Split when the row carries its
+    // split or the legacy gold || goldenHour flag, else none — a legacy row
+    // with neither → "Plain"). The split columns are selected above and read
+    // through serialize.ts splitColumn, which maps a NULL (pre-pivot row) to
+    // undefined — the legacy reading. The Big Red tab's Enable gate
+    // (legacyGold / devShareIsZero) and the chips' badge resolver both key on
+    // these three, so they must stay selected.
     features: {
       degenMode: row.degenMode,
       whitelist: row.whitelistBondingCurve,
       goldenHour: row.goldenHour,
-      cashback: row.cashback,
+      teamBps: splitColumn(row, "teamBps"),
+      devBps: splitColumn(row, "devBps"),
+      holdersBps: splitColumn(row, "holdersBps"),
       tokenizedAgent: row.tokenizedAgent,
       bigRed: row.bigRedButton,
+      gold: row.gold,
+      marketing: row.marketingCampaign != null,
     },
     bigRed: {
       enabled: row.bigRedButton,
-      // No off-chain split field exists yet (the on-chain buyback_bps has no
-      // mirror); default to an even split as captured intent.
-      buybackPct: 50,
+      // The split the creator RECORDED (TokenLaunch.bigRedBuybackBps, bps →
+      // percent). This was a hardcoded 50 — "default to an even split as
+      // captured intent" — which showed every creator a number nobody chose.
+      // null is "not recorded" (Big Red off, or a row from before the column)
+      // and the panel renders it as such; the chain's BigRedState.buyback_bps
+      // is the authority once configure_big_red has landed.
+      buybackPct: row.bigRedBuybackBps != null ? row.bigRedBuybackBps / 100 : null,
       mode: row.bigRedMode === "TARGET_MCAP" ? "TARGET_MCAP" : "MANUAL",
       targetMcapUsd: row.bigRedTargetMcapUsd != null ? Number(row.bigRedTargetMcapUsd) : null,
       // No real pot data source yet.
       potNative: 0,
     },
+    goldHourUtc: row.goldHourUtc,
+    quoteAssetKey: row.quoteAssetKey,
     // Live pool data (TVL / fee tier / LP) loads client-side via useSigmaDex; the
     // server shell leaves it null and the panel shows the pool view by phase.
     pool: null,

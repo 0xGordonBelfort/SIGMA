@@ -156,8 +156,9 @@ export const GAP_404_PEG = (mocked = false) =>
         "THE PEG DOES NOT EXIST IN THE LAUNCH DATA MODEL. Nothing links a TokenLaunch " +
         "to a Collection — no column, no join table, no convention. The trending rail's " +
         "`features.nftPegged` is an optional flag on a client-side fixture " +
-        "(src/components/launchpad/terminalData.ts), not a database fact, and it is " +
-        "derived from a hash of the mint. So '404 Collections' cannot be enumerated " +
+        "(src/components/launchpad/terminalData.ts), not a database fact: an explicit " +
+        "list of mock tickers (NFT_PEGGED_FIXTURES), never a database link. So '404 " +
+        "Collections' cannot be enumerated " +
         "truthfully and the 404 Tokens tab cannot resolve its token.",
       needs:
         "A peg link — TokenLaunch.peggedCollectionId (unique, nullable) with the " +
@@ -179,7 +180,7 @@ export const GAP_404_ESCROW = (mocked = false) =>
       needs:
         "The 404 vault program (deposit NFT → mint/release pegged tokens; return tokens " +
         "→ release NFT), its PDA layout, and an Escrow404 model recording which items are " +
-        "held against which supply. Pairs with Big Red / Golden Hour / Cashback as a " +
+        "held against which supply. Pairs with Big Red / Gold / the fee split as a " +
         "contract-layer item, so check the fee invariants before wiring it.",
     },
     mocked

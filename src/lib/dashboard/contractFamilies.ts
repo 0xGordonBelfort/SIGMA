@@ -29,9 +29,13 @@
 // real. They carry no fetched data at all, which is also the honest answer.
 //
 // Sourced from a six-reader sweep of programs/, contracts/, every local and
-// remote ref, docs/, prisma/schema.prisma and the env files, 2026-10-09.
-// Where a deploy is recorded but was not re-verified from the chain in that
-// session, `unverified` is true and the card says "per record".
+// remote ref, docs/, prisma/schema.prisma and the env files, 2026-10-09; the
+// Marketing, Big Red, Gold and Fee split rows were re-read against
+// docs/fee-split-pivot-2026-10-11.md (§3.1 for the devnet facts, §6 for the
+// locked build) on 2026-10-16, when that build merged into this tree.
+// Where a deploy is recorded but was not re-verified from the chain in the
+// session that authored the row, `unverified` is true and the card says
+// "per record".
 
 /** Per-chain state, ordered worst → best. Deliberately NOT a boolean: this set
  *  contains four different things that a single "Deployed" chip would flatten
@@ -50,7 +54,7 @@ export type ChainChip = {
    *  implicit copy, because every one of these needs a qualifier. */
   label: string;
   /** Where the source lives when it is not in this tree, so a reader can
-   *  check the claim. null when it is in main. */
+   *  check the claim. null when it is in this tree. */
   ref: string | null;
   /** True when the deploy is recorded in a doc or a prior session rather than
    *  read from the chain for this entry. Renders a "per record" qualifier.
@@ -96,14 +100,15 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     title: "Marketing",
     subtitle:
       "Mint extra supply into a marketing pot, then pay it to the people who actually posted about your token.",
-    // Deployed on devnet with its config initialized — and still zero
-    // campaigns ever created. "Most built" and "most readable" are opposites
-    // in this set.
+    // The standalone sigma_marketing program on devnet is RETIRED (the
+    // launchpad refuses its create path); the mechanic lives inside the
+    // launchpad program since the fee-split pivot, which the deployed devnet
+    // launchpad predates. Written, not deployed — never "devnet".
     solana: {
-      state: "devnet",
-      label: "Devnet only",
-      ref: "feat/marketing-allocation",
-      unverified: true,
+      state: "code",
+      label: "Written, not deployed — part of the launchpad program",
+      ref: null,
+      unverified: false,
     },
     // Not a gap — a decision. A v1 contract with vesting existed and was
     // DELETED rather than left as a stale twin, and the EVM write path is
@@ -112,19 +117,19 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     headline: {
       kind: "facts",
       lines: [
-        "Up to 20% extra supply, minted on top — never carved out of the curve",
-        "100 unique wallets unlock claims, or the pot sweeps back to you",
-        "7-day claim window · 20% out per 24h free, 33% tax after",
+        "Airdrop allocation 1–20% of supply, minted on top — never carved out of the curve",
+        "Wallet threshold scales with allocation — five wallets per percent; miss it by the deadline and the allocation burns",
+        "Airdrop window 24 hours to 21 days · 20% out per 24h free, 33% tax on the excess, paid by the launch's split",
       ],
     },
-    note: "No campaigns created yet. Lives on an unmerged branch — not in this build.",
+    note: "No campaigns created yet. Both settle paths burn — nothing returns to the founder.",
   },
   {
     key: "bigred",
     lane: "launchpad",
     title: "Big Red",
     subtitle:
-      "Routes your creator fee into a fund that buys back your token and adds liquidity.",
+      "Routes your dev share of the creator leg into a fund that buys back your token and adds liquidity.",
     // The asymmetry runs this way round, and it is exactly what the chips
     // exist to express: EVM has its own contract, Solana does not.
     evm: {
@@ -147,34 +152,39 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
         "Auto-fire is one-shot, STANDARD-tier pools only",
       ],
     },
-    note: "The app cannot fire it: no instruction builder and no ABI write path exist.",
+    note: "The dashboard fires, tops up and reclaims it on chain (the launchpad on Solana, the SigmaBigRed vault on Robinhood). A split that gives the dev 0 bps has nothing to redirect.",
   },
   {
     key: "gold",
     lane: "launchpad",
     title: "Gold",
     subtitle:
-      "Holder rewards with a timed launch window — the contract behind Golden Hour.",
+      "The holders share of your creator leg, reflected to enrolled holders — with Golden Hour as its timed waiver.",
     evm: {
       state: "code",
       label: "Written, not deployed",
-      ref: "feat/marketing-allocation",
+      ref: null,
       unverified: false,
     },
+    // A pre-pivot sigma_gold build is on devnet (recorded 2026-10-11, zero
+    // accounts); the composite hook the split launch needs is written on top
+    // of it and NOT deployed. The chip says devnet because bytecode is there
+    // — and says which bytecode, so nobody reads it as the split's hook.
     solana: {
-      state: "code",
-      label: "Localnet only",
-      ref: "feat/marketing-allocation",
+      state: "devnet",
+      label: "Devnet — pre-pivot build; the composite hook awaits the redeploy",
+      ref: null,
       unverified: true,
     },
     headline: {
-      kind: "empty",
-      sentence: "Not wired to any launch yet.",
+      kind: "facts",
+      lines: [
+        "Pays the holders share of the creator leg to enrolled holders, by balance",
+        "Golden Hour waives the holders share only — one hour a day, or none at all",
+        "The same hook enforces the airdrop's paper-hands rule",
+      ],
     },
-    // The standing Golden Hour column is NOT this contract, and conflating
-    // them is how the dashboard ends up implying a launch is running on a
-    // program that does not exist in this build.
-    note: "The Golden Hour toggle on a launch is a flag only — it sets no on-chain behaviour.",
+    note: "A holders share is set on the fee split at creation; the dashboard's Gold panel reads the chain and moves the hour.",
   },
   {
     key: "bagwork",
@@ -185,13 +195,13 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     evm: {
       state: "code",
       label: "Written, not deployed",
-      ref: "claude/bagwork-*",
+      ref: null,
       unverified: false,
     },
     solana: {
       state: "devnet",
       label: "Devnet only",
-      ref: "claude/bagwork-*",
+      ref: null,
       unverified: true,
     },
     headline: {
@@ -205,21 +215,26 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     note: "Not the Bag Work hiring board — that is a different contract, and it is deployed.",
   },
   {
-    key: "cashback",
+    key: "split",
     lane: "launchpad",
-    title: "Cashback",
-    subtitle: "A fee rebate to holders.",
-    evm: { ...NOT_BUILT, label: "Not built" },
-    solana: { ...NOT_BUILT, label: "Not built" },
+    title: "Fee split",
+    subtitle:
+      "Your creator leg, divided at creation across a team wallet, you and your holders — locked forever.",
+    // Written across the launchpad, the DEX, sigma_gold and the EVM curve on
+    // feat/marketing-allocation (docs/fee-split-pivot-2026-10-11.md §6); the
+    // deployed devnet programs predate it, so no chain answers a split launch
+    // until the founder extends and redeploys. "code", not "devnet".
+    solana: { state: "code", label: "Written, not deployed", ref: null, unverified: false },
+    evm: { state: "code", label: "Written, not deployed", ref: null, unverified: false },
     headline: {
-      // ⚠️ THIS WORDING IS PINNED BY A GATE. scripts/verify-fee-invariants.ts
-      // §4c asserts these exact phrases appear in the Cashback copy, and the
-      // whole script's premise is that no program implements cashback.
-      // Reword it and the gate fails — correctly.
-      kind: "empty",
-      sentence: "Not active. No launchpad program pays cashback — nothing is streamed.",
+      kind: "facts",
+      lines: [
+        "Three whole-bps sliders summing to the creator leg — no setter, no admin key",
+        "Gold = the holders share; Big Red = the dev share's redirect; the team share needs a wallet",
+        "Applied on every venue as a ratio of that venue's creator leg — Sigma's leg untouched",
+      ],
     },
-    note: "The toggle on a launch records intent only.",
+    note: "The scrapped rebate kind is gone: nothing names it on chain, in the contracts or in this app.",
   },
   {
     key: "nft404",

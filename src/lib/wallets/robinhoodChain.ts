@@ -1,6 +1,6 @@
 import { defineChain } from "viem";
 
-import { CHAINS } from "@/lib/wallets/chains";
+import { CHAINS, ROBINHOOD_IS_TESTNET } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 
 /**
@@ -36,6 +36,9 @@ import { evmRpcUrl } from "@/lib/wallets/evmRpc";
  */
 export const robinhoodChain = defineChain({
   id: CHAINS.robinhood.evmChainId as number,
+  // True under NEXT_PUBLIC_ROBINHOOD_NETWORK=testnet (chains.ts). Wallet UIs
+  // read it; nothing in the app branches on it — the registry already did.
+  testnet: ROBINHOOD_IS_TESTNET,
   name: CHAINS.robinhood.label,
   nativeCurrency: {
     name: "Ether",

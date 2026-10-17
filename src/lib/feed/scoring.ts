@@ -40,6 +40,7 @@ import {
   type ShapedFeedPost,
 } from "@/lib/posts";
 import { serializeForCard } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import {
   FAKE_SIGMA_LAUNCHES,
   type FakeSigmaLaunch,
@@ -503,7 +504,7 @@ async function buildDiscoveryCards(
 async function fetchDiscoveryTokens(): Promise<FakeSigmaLaunch[]> {
   try {
     const rows = await prisma.tokenLaunch.findMany({
-      where: { status: { in: ["LIVE", "GRADUATED"] } },
+      where: { status: { in: ["LIVE", "GRADUATED"] }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
       orderBy: [
         { volume24hUsd: { sort: "desc", nulls: "last" } },
         { createdAt: "desc" },

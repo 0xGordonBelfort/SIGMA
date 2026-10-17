@@ -45,7 +45,7 @@ acting on it.
 | Service | Check | Revive |
 |---|---|---|
 | Dev server :3000 | `curl -s localhost:3000` → 200 | `npm run dev` (repo root) |
-| Indexer (launchpad + DEX legs) | `ps aux \| grep sigma-indexer` | `NEXT_PUBLIC_SIGMA_PROGRAM_ID=FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID=3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg SOLANA_RPC_URL="https://devnet.helius-rpc.com/?api-key=23f9c709-abb5-4377-a6c6-fb4bd92ea9af" SOLANA_WS_URL="wss://devnet.helius-rpc.com/?api-key=23f9c709-abb5-4377-a6c6-fb4bd92ea9af" npm run indexer` — env MUST be passed explicitly (read at import, before .env loads) |
+| Indexer (launchpad + DEX legs) | `ps aux \| grep sigma-indexer` | `NEXT_PUBLIC_SIGMA_PROGRAM_ID=FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID=3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg SOLANA_RPC_URL="https://devnet.helius-rpc.com/?api-key=__HELIUS_API_KEY__" SOLANA_WS_URL="wss://devnet.helius-rpc.com/?api-key=__HELIUS_API_KEY__" npm run indexer` — env MUST be passed explicitly (read at import, before .env loads). `__HELIUS_API_KEY__` is a PLACEHOLDER: take the real value from the untracked `.env` (`SOLANA_RPC_URL`). A live key was committed on this line until 2026-09-29; it is scrubbed forward but remains in git history, so it must be treated as disclosed and rotated at Helius rather than reused. |
 | Grinded-mint pool | `GrindedMint` unclaimed count ≥ ~5 | `npx tsx --env-file=.env scripts/grind-sigma-mints.ts --target=10` (run several in parallel; case-insensitive match ≈ minutes per hit) |
 
 ---

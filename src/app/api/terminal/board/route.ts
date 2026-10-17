@@ -17,6 +17,8 @@ import type { TerminalBucket } from "@/components/launchpad/terminalData";
 import type { Prisma } from "@prisma/client";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { splitColumn } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export const dynamic = "force-dynamic";
 
@@ -40,6 +42,10 @@ const BOARD_INCLUDE = {
   _count: { select: { trades: true } },
   // 1:1 auto-created community — drives the card's community chip + /c/[mint] link.
   community: { select: { memberCount: true, minHoldRaw: true } },
+  // 1:1 optional marketing campaign — its PRESENCE is the Marketing glyph
+  // (docs/TOKEN_CONTRACTS_SPEC.md §6.1). Nothing on TokenLaunch itself records
+  // an allocation, so without this include the flag could only be false.
+  marketingCampaign: { select: { id: true } },
 } satisfies Prisma.TokenLaunchInclude;
 
 type BoardRow = Prisma.TokenLaunchGetPayload<{ include: typeof BOARD_INCLUDE }>;
@@ -76,7 +82,14 @@ export async function GET(req: Request) {
 
   try {
     const rows = await prisma.tokenLaunch.findMany({
-      where: { status: { in: ["LIVE", "GRADUATED"] } },
+      where: {
+        status: { in: ["LIVE", "GRADUATED"] },
+        // Beta (testnet-pointed) and production share this table: keep every
+        // Solana row and only the Robinhood rows of the ACTIVE network
+        // (src/lib/launchpad/evmNetwork.ts). The fragment is `as const`, so its
+        // tuple is copied into the mutable array Prisma's `OR` is typed as.
+        AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
+      },
       orderBy,
       take: 100,
       include: BOARD_INCLUDE,
@@ -164,13 +177,30 @@ function serializeBoardToken(
     risk: { insiderPct: 0, snipers: 0, bundlePct: 0 },
     engagement: { hearts: 0, diamonds: 0, views: 0, retweets: 0, comments: 0 },
 
+    // RAW facts off the row, never hashed. Which glyph a row wears — the Split
+    // glyph for the three split columns, Big Red when armed, none for a legacy
+    // row — is the badge resolver's to derive, not this route's. The split
+    // columns are read structurally (serialize.ts splitColumn) so this route
+    // compiles whether or not the Prisma client has been regenerated with
+    // them; absent reads as the legacy row it is.
     features: {
-      cashback: row.cashback,
+      teamBps: splitColumn(row, "teamBps"),
+      devBps: splitColumn(row, "devBps"),
+      holdersBps: splitColumn(row, "holdersBps"),
+      gold: row.gold,
       bigRed: row.bigRedButton,
+      // Legacy standalone card — the resolver reads it as Gold.
       goldenHour: row.goldenHour,
       tokenizedAgent: row.tokenizedAgent,
+      // Relation presence, loaded by BOARD_INCLUDE above.
+      marketing: row.marketingCampaign != null,
       pairUsdc: row.pairUsdc,
     },
+    // Nullable, and null is "not recorded" on every one — the panel that used
+    // to print a 50% split for a null has to say so instead.
+    goldHourUtc: row.goldHourUtc,
+    bigRedBuybackBps: row.bigRedBuybackBps,
+    quoteAssetKey: row.quoteAssetKey,
 
     community: row.community
       ? {

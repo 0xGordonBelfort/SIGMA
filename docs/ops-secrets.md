@@ -120,3 +120,117 @@ Presence in local `.env` says nothing about the deploy env. Confirm in Vercel:
 - [ ] `EGRESS_S3_*` set (bucket, region, access key, secret, HLS public base) — egress silently no-ops without the full set
 - [ ] `STRIPE_WEBHOOK_SECRET` = a `whsec_…` value
 - [ ] `CRON_SECRET` set, and `vercel.json` cron entries send it as `Authorization: Bearer`
+
+## On-chain authorities: config vs upgrade (verified 2026-10-06, devnet)
+
+Two DISTINCT roles, and they are not held by the same key everywhere. Read from
+chain, not from source: the config PDA's stored `authority` field versus
+`solana program show <id>`'s `Authority` (the BPF upgrade authority).
+
+| program | config authority | upgrade authority | separate? |
+|---|---|---|---|
+| `sigma_marketing` | `EgwwmnCSanfeM8rW1UfNNyTnx2tbnP9dpHcKEdtdNGyP` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | **yes** |
+| `sigma_launchpad` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | no |
+| `sigma_dex` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` | no |
+
+Config PDAs (seed `b"config"`): marketing `2pSsbdPw1AXNRojbvDb465qFJdfSwwwTCbVct8cL2mst`,
+launchpad `DhL76oJShmNhB5ehDt39mSFc4kUxdUPiDymnK7YNsrxo`,
+dex `CiTkiTmoKZhYbpRnjAneL5ZcmoMkhWiu5UoBTqkhg57i`.
+`sigma_gold` seeds its config on `b"gold"` and has no `authority` field;
+`sigma_paperhands` and `sigma_bagwork` have no config authority at all — their
+privileged callers are seeds-pinned PDAs, not a key.
+
+### `sigma_marketing` is the one that is already separated
+
+Its config authority is the SNAPSHOT key, set by `initialize_config` from
+`MARKETING_AUTHORITY_SECRET_KEY`, and the deploy wallet holds no config
+authority on it. ⚠️ ROTATING IT IS A COUPLED CHANGE, NOT A ONE-STEP ONE:
+`set_authority` takes `AdminConfig`, which is `has_one = authority` + `authority:
+Signer`, so the CURRENT authority must sign — the deploy wallet cannot authorise
+it. And `PublishSnapshot` carries the SAME `has_one = authority`, so the moment
+`config.authority` moves, every `publish_snapshot` fails `Unauthorized` until
+`MARKETING_AUTHORITY_SECRET_KEY` is replaced with the new secret. The on-chain
+rotation and the env replacement have to land together.
+
+### ⚠️ Where the concentration actually is: launchpad and dex
+
+On both, ONE key is both config authority and upgrade authority. That key can
+change money-path config AND replace the bytecode:
+
+- `sigma_launchpad::update_config` — `platform_treasury` (the treasury payout
+  address), `graduation_fee_bps`, `paused`. `trade_fee_bps` is pinned by
+  `require!(c.trade_fee_bps == TRADE_FEE_BPS)`, so that one cannot drift.
+- `sigma_dex::update_config` — `treasury` (the payout address),
+  `default_fee_bps`, `paused`. Plus `set_pool_tier`, which flips a graduated
+  pool's fee tier.
+
+So a compromised deploy wallet could redirect both treasuries and pause both
+venues. Separating these is the rotation worth doing; marketing already has the
+property. Each is the same coupled shape — whoever signs today must sign the
+handover, and anything that signs as that authority afterwards needs the new
+secret. Nothing was rotated in this pass: it was an audit, by instruction.
+
+### Upgrade authority rotated off the deploy wallet (2026-10-06, devnet)
+
+The audit above found the concentration on `sigma_launchpad` and `sigma_dex`:
+one key held BOTH config and upgrade authority. That is now broken — from the
+UPGRADE side, not the config side, and the reason is worth recording.
+
+| program | upgrade authority | config authority |
+|---|---|---|
+| `sigma_launchpad` | `78YMDpTzUHzR6XkmEM63Dj58vnJCk5bBguU1Zt29LjJo` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` |
+| `sigma_dex` | `ECPSLxWhgkyZrWW9fCnwM1vTtQRYt7Z4w1kKEDJgRCVX` | `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp` |
+| `sigma_marketing` | `2hBKiR6…G8Jp` (unchanged) | `EgwwmnCSanfeM8rW1UfNNyTnx2tbnP9dpHcKEdtdNGyP` |
+| `sigma_bagwork`, `sigma_gold`, `sigma_paperhands` | `2hBKiR6…G8Jp` (unchanged) | no config authority |
+
+Signatures: launchpad
+`5JXBERBEuGQmPk8o3b45QLxCTjUqpBaV1Eow9BTqGNWq1LXoXtWtKPQJY6UZXVWtRwh3j3grnqrgbBCZNKKWk823`,
+dex
+`44CueNDcyB6hmac5VfACToFW52hg1YG6Xb6cVK5rFWVXNAPRfSXiLvQ4bQMG8zMUPJQYPujKFKkuua8L4aPRqU4D`.
+Keys: `~/Desktop/sigma-keypairs-private/sigma-launchpad-keeper.json` and
+`sigma-dex-keeper.json`. Each was passed to
+`solana program set-upgrade-authority` as a KEYPAIR PATH, not a bare pubkey, so
+the incoming authority had to SIGN — which proves the key works before the
+handover completes rather than after.
+
+#### ⚠️ Why the UPGRADE half moved and not the config half
+
+NEITHER PROGRAM CAN ROTATE ITS CONFIG AUTHORITY AT ALL. The only write to
+`config.authority` in either is inside `initialize_config`
+(`sigma-launchpad/src/lib.rs:776`, `sigma-dex/src/lib.rs:626`), an `init`
+instruction already consumed. Confirmed against the built IDLs: launchpad's 22
+instructions and dex's 9 contain no authority-changing instruction, and
+`update_config` takes `platform_treasury, trade_fee_bps, graduation_fee_bps,
+paused` / `default_fee_bps, paused, treasury` respectively — no authority
+argument. `sigma_marketing` has `set_authority`; these two never got one.
+Rotating config therefore needs a NEW INSTRUCTION APPENDED TO BOTH PROGRAMS AND
+BOTH REDEPLOYED. It is an append, so §B parity would stay green, and capacity is
+there (launchpad 162,552 B spare, dex 198,272 B) — but it is two deploys on
+money-path programs, so it was deliberately not done here.
+
+Moving the upgrade authority breaks the same concentration and is arguably the
+better half to isolate: bytecode replacement is the more dangerous power, and it
+now sits on keys that can be kept offline.
+
+#### ⚠️ Operational consequences — read before the next deploy
+
+1. `solana program deploy` / `anchor deploy` for launchpad or dex now REQUIRES
+   `--upgrade-authority <keeper keypair>`. The deploy wallet can no longer
+   upgrade either program. A deploy attempt without it fails rather than doing
+   something surprising.
+2. IF A KEEPER KEY IS LOST, THAT PROGRAM CAN NEVER BE UPGRADED AGAIN. This is
+   irreversible and has no recovery path. Both keys are currently UNENCRYPTED on
+   the Desktop; `docs/KEY-MIGRATION.md` §4 wants encrypted and off-machine, and
+   that now matters more than it did.
+3. The deploy wallet is still a critical key: it retains CONFIG authority on
+   both programs, which is what can redirect `platform_treasury` / `treasury`,
+   move `graduation_fee_bps` / `default_fee_bps`, pause either venue, and flip a
+   graduated pool's tier. The concentration is reduced, not eliminated.
+4. ⚠️ `docs/KEY-MIGRATION.md:79` still states the upgrade authority is
+   `2hBKiR6…G8Jp` "on every one". That is now FALSE for launchpad and dex. It is
+   left for the next pass over that document rather than edited blind here.
+5. No runtime behaviour changed. The only program code reading
+   `program_data.upgrade_authority_address` is the bootstrap constraint on
+   `InitializeConfig` in both programs (`sigma-launchpad/src/lib.rs:4295`,
+   `sigma-dex/src/lib.rs:1934`), and both configs are already initialised, so
+   that gate is spent. Verified rather than assumed.

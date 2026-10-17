@@ -40,8 +40,10 @@ export async function getReferralProgramAccess(
   // A badge-layer failure must FAIL CLOSED. This gate decides who gets paid;
   // degrading to "everyone is entitled" would pay lapsed users real money,
   // which is strictly worse than a referrer briefly earning nothing (the
-  // volume slice folds to House, exactly as an unreferred trade already does,
-  // and a subscription payout simply is not written for that payment).
+  // volume slice stays with the CREATOR, exactly as an unreferred trade
+  // already leaves it, and a subscription payout simply is not written for
+  // that payment — so failing closed costs Sigma nothing and the creator
+  // nothing either).
   let badges: Awaited<ReturnType<typeof getBadgesForUsers>>;
   try {
     badges = await getBadgesForUsers(ids);
@@ -130,7 +132,8 @@ export async function resolveReferrer(
  *   1. A ?ref=<code> link (runtime override) — if it resolves to a valid,
  *      non-self referrer WITH a payout wallet, it wins.
  *   2. The trader's signup referrer (the Affiliate record) — fallback.
- *   3. null → the on-chain swap folds the referral slice to House.
+ *   3. null → nobody is named, and the on-chain swap leaves the slice with
+ *      the CREATOR. It does NOT reach House — see referralCore.ts.
  *
  * A present-but-invalid ?ref= (unknown code, self-referral, an UNENTITLED
  * referrer, or a wallet-less referrer) falls THROUGH to the signup referrer
@@ -140,14 +143,16 @@ export async function resolveReferrer(
  * lives in the pure chooseReferrerWallet, whose contract is unchanged.
  *
  * ── THE VOLUME-SIDE GATE ──
- * This is where the 0.15% slice is gated. A candidate who does not hold the
+ * This is where the volume slice is gated (REFERRAL_VOLUME_BPS — 10 bps
+ * today; this line typed the superseded 0.15%). A candidate who does not hold the
  * $18 Matrix subscription or a $9 Delta seat is dropped to null BEFORE
  * precedence is applied, so:
  *   • an unentitled ?ref= referrer does not shadow an entitled signup
  *     referrer (it falls through, same as a wallet-less one), and
  *   • when nobody entitled remains, this returns null and the on-chain swap
- *     folds the slice to House — the exact behaviour an unreferred trade
- *     already has, so no new code path and no stranded lamports.
+ *     leaves the slice with the CREATOR — the exact behaviour an unreferred
+ *     trade already has, so no new code path and no stranded lamports. The
+ *     gate withholds a PAYEE; it never moves money to Sigma.
  * Gating here (not in the client) is what makes it a real gate: the client
  * asks the server for an address, and the server refuses to name one.
  */

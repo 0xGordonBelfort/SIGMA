@@ -19,6 +19,13 @@ pub struct SwapEvent {
     pub token_reserves: u64,
     // ── Fee breakdown (lamports, SOL-denominated) — APPENDED so existing
     //    decoders that read up to `token_reserves` are unaffected. ──
+    //
+    // On a SPLIT pool (docs/fee-split-pivot-2026-10-11.md §6.4) `creator_fee`
+    // is the DEV cut and `referral_fee` the TEAM cut, both as actually paid;
+    // the HOLDERS cut is not in this event at all — `SplitPaid`, emitted right
+    // after it, carries holders and what the hour waived. So on such a pool
+    // `amount_in − (creator + referral + house + lp)` is the principal PLUS
+    // the holders cut; add `SplitPaid.holders` to close the books.
     pub creator_fee: u64,
     pub referral_fee: u64,
     pub house_fee: u64,
@@ -43,4 +50,33 @@ pub struct LiquidityChanged {
     pub token_amount: u64,
     pub lp_amount: u64,
     pub lp_supply: u64,
+}
+
+// ── The per-launch fee split (docs/fee-split-pivot-2026-10-11.md §6.4) —
+//    APPENDED. ──
+
+/// Emitted after `SwapEvent` on every swap of a pool whose launch recorded a
+/// `LaunchSplit`: the three cuts of the creator leg as they were actually
+/// paid on THIS trade, so the indexer can count team / dev / holders per
+/// launch from the log stream without re-deriving the ratio.
+///
+/// `team` and `dev` are post-fold (a cut whose recipient would have been left
+/// sub-rent went to House and shows in `SwapEvent.house_fee`, exactly as the
+/// referral and creator legs do today), and they equal `SwapEvent.referral_fee`
+/// and `creator_fee` respectively. `holders` is what reached the Gold vault;
+/// `waived` is what the Golden Hour handed back to the trader instead —
+/// `holders + waived` is the holders cut the ratio carved. Team and dev are
+/// paid in the hour; only the holders cut is waived.
+#[event]
+pub struct SplitPaid {
+    pub pool: Pubkey,
+    pub mint: Pubkey,
+    pub trader: Pubkey,
+    /// In the pool's quote denomination — lamports on a SOL pool, base units
+    /// of the pair asset on a quote pool (where `holders` and `waived` are
+    /// always 0: the launchpad refuses a holders cut on a pair market).
+    pub team: u64,
+    pub dev: u64,
+    pub holders: u64,
+    pub waived: u64,
 }

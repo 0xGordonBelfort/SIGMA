@@ -47,38 +47,65 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// ============================================================================
 /// FEES — 1.30%, TIER 1 (PLATFORM-LAUNCHED)
 /// ============================================================================
-///     creator  0.60%  ( 60 bps) -> claimable, in ETH
+///     creator  0.70%  ( 70 bps) -> THE CREATOR LEG, claimable in ETH, divided
+///                                  three ways by the market's split (below)
 ///     lp       0.20%  ( 20 bps) -> STAYS IN THE POOL, growing every share
-///     referral 0.10%  ( 10 bps) -> claimable by the referrer named per-swap
 ///     house    0.40%  ( 40 bps) -> Sigma treasury
 ///                        ------
 ///     total    1.30%  (130 bps)
 ///
-/// The referral leg is CARVED OUT OF THE CREATOR'S LEG, never added on top:
-/// the creator went 0.70% -> 0.60% to fund it, and house is whole at 0.40%.
+/// THE CREATOR LEG IS DIVIDED BY THE LAUNCH'S SPLIT, NEVER ADDED TO. The curve
+/// recorded three whole-bps shares at creation — `teamBps` to the team wallet,
+/// `devBps` to the creator (or their Big Red vault), `holdersBps` to the
+/// token's holders — summing to CREATOR_FEE_BPS, and this pool reads that
+/// record from its launchpad on every swap (`splits(address)`, by staticcall)
+/// and cuts each share as a RATIO of the leg: `cut = leg × share / 70`, team
+/// and holders floored, dev the remainder. House is whole at 0.40% whatever
+/// the split says; the trader pays 1.30% whatever the split says.
 ///
-/// ⚠️ THIS BLOCK PREVIOUSLY SAID THE OPPOSITE — that house went 0.65% -> 0.30%
-/// to fund the leg. That was the model this migration replaced. The trader's
-/// total is the one thing that did not move through either change.
+/// THREE RECIPIENTS — ONE FIXED HERE, TWO READ LIVE:
+///   · dev     -> `creatorLegRecipient`, set ONCE by the launchpad at seed():
+///                the creator, or the Big Red vault when one is attached, so
+///                the redirect survives graduation;
+///   · holders -> `goldToken`, told by the launchpad before seed() on a market
+///                with a holders share; the token pulls it and reflects it,
+///                and inside the token's hour it is WAIVED back to the trader;
+///   · team    -> the split's `teamWallet`, read from the curve on each swap.
 ///
-/// The two unpayable cases no longer share a destination, which is the whole
-/// point of the change. With NO REFERRER the leg folds to house, which then
-/// takes 0.50% on that swap. On a SELF-REFERRAL it returns to the creator
-/// (0.70%) and house stays whole at 0.40% — so a trader passing their own
-/// address gains nothing. See _routeFee.
+/// ⚠️ THIS BLOCK PREVIOUSLY DESCRIBED A FOUR-LEG 60/20/10/40, the 10 bps
+/// "referral" carved from the creator and folded back when nobody was named —
+/// and before that a house that went 0.65% -> 0.30% to fund the leg. The
+/// fee-split pivot (docs/fee-split-pivot-2026-10-11.md §6.6) retired the
+/// referral constant on both venues: the partner's share is `teamBps` of the
+/// leg, whatever the creator chose. The trader's total is the one thing that
+/// did not move through any of these changes.
 ///
-/// Solana's equivalent standard tier is 40 creator / 10 referral / 20 lp / 60
-/// house. Both chains now total 130 bps, both carry a 10 bps referral leg,
-/// both give LPs 20 bps, and on BOTH the referral is carved out of the
-/// creator's leg rather than Sigma's. Only the creator/house division differs,
-/// and it differs because the two chains started from different places: EVM's
-/// house was already 0.40% and never funded a referral, so it stays there and
-/// the 10 bps comes out of EVM's 0.70% creator leg. Solana's house had been
-/// funding the leg, so it returns to 0.60% as the creator drops to 0.40%.
+/// ============================================================================
+/// ⚠️ THE SPLIT IS THE MARKET'S, NOT THE SWAPPER'S (D8)
+/// ============================================================================
+/// THE REFERRER ARGUMENT ON BOTH SWAPS IS RETIRED AND IGNORED. This pool used
+/// to honour whatever address the sender of the swap put in that argument, and
+/// that is how a team wallet FAILED TO SURVIVE GRADUATION: the creator named it
+/// once on the curve, every bonding trade paid it, and then the market migrated
+/// here and the next trader's word won — the creator's own money, on a market
+/// already delegated in public, pointed anywhere by anybody, every swap. The
+/// only partner this pool honours is the one the curve recorded at creation,
+/// in the split. The argument stays in the ABI, ignored, exactly as the curve
+/// kept it on `buy`/`sell` for the same reason — see `_launchSplit`.
 ///
-/// ⚠️ DO NOT "HARMONIZE" THESE. The end states are 60/20/10/40 here and
-/// 40/20/10/60 there, on purpose. Total and LP share are what a trader and an
-/// LP actually compare, and those match across the two chains.
+/// THE SOLANA SIDE OF THIS RULE HAS A CASE EVM DOES NOT. sigma-dex's Tier 2
+/// pools are permissionless and created with `creator = Pubkey::default()`:
+/// they are not Sigma-launched, they have no split, and their per-trade
+/// referrer is deliberately left alone. There is no such pool here — the
+/// constructor rejects a zero `creator_` — so this contract needs no branch
+/// for it.
+///
+/// Solana's equivalent standard tier is 50 creator / 20 lp / 60 house, divided
+/// by the same three-way split with LEG_BPS = 50. Both chains total 130 bps,
+/// both give LPs 20 bps, and on both the split divides the creator leg and
+/// never Sigma's. ⚠️ DO NOT "HARMONIZE" THESE. The end states are 70/20/40
+/// here and 50/20/60 there, on purpose. Total and LP share are what a trader
+/// and an LP actually compare, and those match across the two chains.
 ///
 /// ⚠️ NO SNIPE TAX HERE. The Pons-style decaying tax is a BONDING-phase
 /// mechanism and lives in SigmaBondingCurve. Applying it to pool swaps would
@@ -94,12 +121,15 @@ contract SigmaPool {
     error Reentrancy();
     error NothingToClaim();
     error FeeSplitMismatch();
+    /// @notice A one-shot configuration was written a second time.
+    error AlreadySet();
+    /// @notice setGoldToken was handed an address that is not this pool's token.
+    error WrongToken();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant SWAP_FEE_BPS = 130; // 1.30% total
-    uint16 public constant CREATOR_FEE_BPS = 60; // 0.60% — 70 less the 10 it funds
+    uint16 public constant CREATOR_FEE_BPS = 70; // 0.70% — the creator leg, and the denominator of its split
     uint16 public constant LP_FEE_BPS = 20; // 0.20% — retained, grows every share
-    uint16 public constant REFERRAL_FEE_BPS = 10; // 0.10% — carved out of the CREATOR's leg
     uint16 public constant HOUSE_FEE_BPS = 40; // 0.40% — Sigma's leg, whole
 
     /// @notice The bonding curve that seeds this pool. Only it may call `seed`.
@@ -118,8 +148,8 @@ contract SigmaPool {
     /// who happens to hold the old key.
     address public treasury;
 
-    /// @notice Who receives the 0.60% creator leg of every swap — and the
-    ///         referral's 0.10% on top of it when a trader self-refers.
+    /// @notice Who receives the DEV SHARE of every swap's creator leg: the
+    ///         creator, or the Big Red vault when the market has one.
     ///
     /// ⚠️ SET BY THE LAUNCHPAD AT SEED, NOT BY THE DEPLOYER. The curve knows
     /// whether the market has a Big Red vault attached (Market.bigRed), and
@@ -129,8 +159,30 @@ contract SigmaPool {
     /// on-chain redirect defeatable by a typo, and permanently: creator was
     /// immutable, seed() is one-shot and migrate() is one-shot, so a wrong
     /// value could never be corrected.
+    ///
+    /// ⚠️ THE DEV SHARE ONLY, WRITTEN AS HANDED. seed() used to REWRITE the
+    /// argument to `goldToken` on a Gold pool (and to the pool itself on a
+    /// rebate-kind pool) so the splitter could credit "the one recipient". Under
+    /// the split a Gold pool has THREE recipients and the holders' is
+    /// `goldToken`'s own field, so the argument is written as the curve handed
+    /// it — one write, no rewrite — and a 0/35/35 launch's dev share reaches
+    /// its creator rather than its holders.
     address public creatorLegRecipient;
 
+    /// @notice Set when this pool's token is a SigmaGoldToken — the market has
+    ///         a holders share. That share is credited HERE on every swap,
+    ///         pulled by the token and reflected, and WAIVED back to the
+    ///         trader inside the token's hour. address(0) for a market with no
+    ///         holders share, where `_launchSplit` folds any holders figure
+    ///         into the dev share rather than credit an address nothing claims.
+    ///
+    /// ⚠️ TOLD BY THE LAUNCHPAD BEFORE seed(), one-shot. The hour rule runs
+    /// AFTER `_routeFee`, never inside it: that splitter is pinned line by line
+    /// by scripts/evm/harness-fee-split.mjs so no second rate can hide in it.
+    /// So the splitter credits the holders share here as on every other swap,
+    /// and `_takeBackGoldLeg` then reverses exactly that credit and hands it to
+    /// the trader in the same call.
+    address public goldToken;
     bool public seeded;
     /// @notice Real reserves. Tracked rather than read from balanceOf so a
     ///         donated transfer cannot silently move the price — the classic
@@ -275,6 +327,7 @@ contract SigmaPool {
     event TokensClaimed(address indexed who, uint256 amount);
     event Skimmed(uint256 surplusQuote, uint256 surplusToken);
     event TreasuryUpdated(address treasury);
+    event GoldTokenSet(address token);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -284,11 +337,10 @@ contract SigmaPool {
     }
 
     constructor(address launchpad_, address token_, address creator_, address treasury_) {
-        // FOUR terms since the referral became a real on-chain leg. At three it
-        // would revert here on every deploy: 60 + 20 + 40 = 120 != 130.
-        if (
-            CREATOR_FEE_BPS + LP_FEE_BPS + REFERRAL_FEE_BPS + HOUSE_FEE_BPS != SWAP_FEE_BPS
-        ) revert FeeSplitMismatch();
+        // THREE terms: 70 + 20 + 40. It was four while the referral was its own
+        // 10 bps constant; the fee-split pivot made the partner's share a ratio
+        // of the 70 recorded per launch, so there is no fourth leg to sum.
+        if (CREATOR_FEE_BPS + LP_FEE_BPS + HOUSE_FEE_BPS != SWAP_FEE_BPS) revert FeeSplitMismatch();
         // ⚠️ "All four are immutable" WAS FALSE OF ONE OF THEM. `treasury` has a
         // setter twelve lines below (setTreasury) and is reassigned there; the
         // other three are. The sentence told the deploying operator this was
@@ -317,9 +369,10 @@ contract SigmaPool {
     ///         to the address first. The balance is now only a floor.
     /// @param expectedQuote  Quote the launchpad actually sent.
     /// @param expectedTokens Tokens the launchpad actually sent.
-    /// @param creatorLegRecipient_ Where the 0.60% creator leg goes. The
-    ///        launchpad passes Market.bigRed when a vault is attached, else the
-    ///        creator's own address.
+    /// @param creatorLegRecipient_ Where the DEV SHARE of the creator leg goes.
+    ///        The launchpad passes Market.bigRed when a vault is attached, else
+    ///        the creator's own address. The team wallet and the holders share
+    ///        are not handed over: the pool reads the split from the curve.
     ///
     /// ⚠️ RESERVES COME FROM THE ARGUMENTS, NOT FROM THE BALANCE.
     /// This read `address(this).balance` and `balanceOf(address(this))`, so
@@ -340,6 +393,12 @@ contract SigmaPool {
         if (msg.sender != launchpad) revert NotLaunchpad();
         if (seeded) revert AlreadySeeded();
         if (creatorLegRecipient_ == address(0)) revert ZeroAmount();
+        // THE ONE WRITE, AS HANDED. No rewrite of the parameter: the holders
+        // share goes to `goldToken` by its own field and the team share to the
+        // split's wallet, so this is the DEV recipient and nothing else.
+        // scripts/verify-bigred.mjs §C4 counts this write and refuses a rewrite
+        // of the parameter before it — a rewrite is a re-point by another
+        // spelling.
         creatorLegRecipient = creatorLegRecipient_;
         if (expectedQuote == 0 || expectedTokens == 0) revert ZeroAmount();
         uint256 quoteBal = address(this).balance;
@@ -408,10 +467,21 @@ contract SigmaPool {
     /* ── Swaps ─────────────────────────────────────────────────────────── */
 
     /// @notice Buy tokens with ETH.
-    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
-    ///        no referrer; the leg then folds to house. Passing your own
-    ///        address also folds — see `_routeFee`.
-    function swapQuoteForToken(uint256 minTokensOut, address referrer)
+    ///
+    /// ⚠️ THE THIRD ARGUMENT IS RETIRED AND IGNORED (D8). It used to name a
+    /// per-trade referrer who took 10 bps. The team share now goes to the
+    /// wallet the creator locked into the split at creation, at the share they
+    /// chose — never to an address a swapper passes. Whatever is put here
+    /// changes nothing; see `_launchSplit`. House is 0.40% either way.
+    ///
+    /// KEPT IN THE SIGNATURE RATHER THAN REMOVED, and UNNAMED, both for the
+    /// reasons the curve's `buy` gives: dropping it moves the selector, and a
+    /// short call to a missing selector hits `receive()` or reverts with NO
+    /// DATA, which surfaces as a bare failure with nothing to read. The name is
+    /// commented out because solc is right that it is unused — that unusedness
+    /// is the point, and it is load-bearing here: with no `referrer` in scope,
+    /// an edit that re-routes the slice to a caller's word cannot compile.
+    function swapQuoteForToken(uint256 minTokensOut, address /* referrer */ )
         external
         payable
         nonReentrant
@@ -430,19 +500,36 @@ contract SigmaPool {
         if (out == 0) revert ZeroAmount();
         if (out < minTokensOut) revert SlippageExceeded();
 
-        uint256 lpCut = _routeFee(fee, referrer);
+        // ONE resolution, TWO readers — the splitter and the Gold reversal, so
+        // the debit cannot be taken from a different party than the credit.
+        (address teamWallet, uint16 teamBps, uint16 holdersBps) = _launchSplit();
+        uint256 lpCut = _routeFee(fee, teamWallet, teamBps, holdersBps);
+        // Gold, inside the hour: the HOLDERS share the splitter just credited
+        // comes back to the buyer. The fill above was priced on the FULL fee,
+        // so `out` is what any other buyer gets; only what this one keeps
+        // changes. Zero on a pool with no holders share.
+        uint256 waived = _takeBackGoldLeg(fee, holdersBps);
         reserveQuote += inAfterFee + lpCut;
         reserveToken -= out;
 
         if (!IERC20(token).transfer(msg.sender, out)) revert TransferFailed();
-        emit Swap(msg.sender, true, msg.value, out, fee);
+        if (waived > 0) _send(msg.sender, waived);
+        // amountIn and fee are what the buyer was CHARGED, net of a waived
+        // leg, so amountIn − fee is still exactly what reached the reserve.
+        emit Swap(msg.sender, true, msg.value - waived, out, fee - waived);
     }
 
     /// @notice Sell tokens for ETH.
-    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
-    ///        no referrer; the leg then folds to house. Passing your own
-    ///        address also folds — see `_routeFee`.
-    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address referrer)
+    ///
+    /// ⚠️ THE FOURTH ARGUMENT IS RETIRED AND IGNORED (D8), exactly as on the
+    /// buy side — see there for why the team share is the split's and why the
+    /// slot is kept and unnamed. Retiring it on `swapQuoteForToken`
+    /// alone would leave half of production volume redirectable while every
+    /// assertion about the other half passed: the two paths share `_routeFee`,
+    /// and one of them still honouring a caller's word is how an integrator
+    /// learns the wrong rule from the ABI. The same mistake the curve's own
+    /// `sell` comment records.
+    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address /* referrer */ )
         external
         nonReentrant
         returns (uint256 out)
@@ -450,9 +537,25 @@ contract SigmaPool {
         _touch();
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0) revert ZeroAmount();
+        // ── PRICE WHAT ARRIVED, NOT WHAT WAS SENT ──
+        // A token that carves a tax from the amount moved (SigmaBagworkToken)
+        // delivers the NET of `tokensIn`. Crediting `tokensIn` to the reserve
+        // would overstate it on every sell AND pay the seller for tokens the
+        // pool never received, until the pool could not cover what it claims
+        // to hold — the same drain programs/sigma-dex/src/lib.rs names in its
+        // mint-extension guard, and the same fix.
+        //
+        // For a plain token `received == tokensIn` and nothing below changes.
+        // This is not Bagwork code and it exempts nothing: it is the pool
+        // declining to believe a number it did not measure. The view quote
+        // further down is deliberately NOT changed — a quote prices the amount
+        // the caller asks about, which is what they will send.
+        uint256 held = IERC20(token).balanceOf(address(this));
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+        uint256 received = IERC20(token).balanceOf(address(this)) - held;
+        if (received == 0) revert ZeroAmount();
 
-        uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
+        uint256 gross = (reserveQuote * received) / (reserveToken + received);
         // ⚠️ REJECT A ZERO-OUTPUT SELL. The buy side has this
         // (`if (out == 0) revert ZeroAmount();`) and the sell side did not, so a
         // sell whose gross floors to 0 SUCCEEDED: the trader's tokens were
@@ -479,14 +582,25 @@ contract SigmaPool {
         out = gross - fee;
         if (out < minQuoteOut) revert SlippageExceeded();
 
-        uint256 lpCut = _routeFee(fee, referrer);
-        reserveToken += tokensIn;
+        // Resolved once and handed to both, as on the buy side.
+        (address teamWallet, uint16 teamBps, uint16 holdersBps) = _launchSplit();
+        uint256 lpCut = _routeFee(fee, teamWallet, teamBps, holdersBps);
+        // Gold, inside the hour: the seller is paid the HOLDERS share together
+        // with the net quote — it was cut from THEIR gross and nobody keeps
+        // it. The floor above was checked on the net figure, so this only
+        // ever pays more than was promised.
+        uint256 waived = _takeBackGoldLeg(fee, holdersBps);
+        reserveToken += received;
         // The pool gives up `gross` and keeps the LP leg, exactly mirroring the
         // buy side.
         reserveQuote = reserveQuote - gross + lpCut;
 
+        out += waived;
         _send(msg.sender, out);
-        emit Swap(msg.sender, false, tokensIn, out, fee);
+        // `received`, not `tokensIn`: what the pool absorbed, so amountIn /
+        // amountOut is the price it actually traded at. Equal for a plain
+        // token, and the Solana venue's SwapEvent keeps the same discipline.
+        emit Swap(msg.sender, false, received, out, fee - waived);
     }
 
     /* ── Liquidity ─────────────────────────────────────────────────────── */
@@ -526,7 +640,23 @@ contract SigmaPool {
         // Take only the matching amounts; refund the rest of the ETH.
         uint256 quoteUsed = (minted * reserveQuote) / totalShares;
         uint256 tokensUsed = (minted * reserveToken) / totalShares;
+        uint256 held = IERC20(token).balanceOf(address(this));
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensUsed)) revert TransferFailed();
+        uint256 received = IERC20(token).balanceOf(address(this)) - held;
+        if (received != tokensUsed) {
+            // A tax-on-movement token delivered less than was asked for. Mint
+            // shares for what ARRIVED, re-derived by the one minting rule
+            // above, and take the matching quote for that; the reserve below is
+            // credited with `received`, which is what the pool holds. Re-checks
+            // `minShares`, because a taxed deposit buys fewer shares than the
+            // quote implied and the provider's bound is where they say how many
+            // fewer is acceptable. A plain token never enters this branch.
+            minted = quoteAddLiquidity(msg.value, received);
+            if (minted == 0) revert ZeroAmount();
+            if (minted < minShares) revert SlippageExceeded();
+            quoteUsed = (minted * reserveQuote) / totalShares;
+            tokensUsed = received;
+        }
 
         // ── RECORD THE PRE-ADD DEPTH, AND DO NOT LET TRANCHES LAUNDER IT ──
         // Taken BEFORE the reserve grows. If an addition is already maturing,
@@ -634,6 +764,24 @@ contract SigmaPool {
         emit TreasuryUpdated(treasury_);
     }
 
+    /// @notice Told once, by the launchpad, BEFORE seed(): this pool's token is
+    ///         a SigmaGoldToken and the market has a holders share. See
+    ///         `goldToken` for what that changes.
+    /// @dev    Takes the address rather than a bare flag so a trace says which
+    ///         token the pool was told about — and refuses any address but its
+    ///         own token, since there is exactly one it could be. Pre-seed only:
+    ///         the rule a pool routes by must be fixed before its first swap,
+    ///         or the holders share would reach the dev on the swaps before the
+    ///         flag arrived and the token on the swaps after it.
+    function setGoldToken(address token_) external {
+        if (msg.sender != launchpad) revert NotLaunchpad();
+        if (seeded) revert AlreadySeeded();
+        if (goldToken != address(0)) revert AlreadySet();
+        if (token_ == address(0)) revert ZeroAmount();
+        if (token_ != token) revert WrongToken();
+        goldToken = token_;
+        emit GoldTokenSet(token_);
+    }
     function claim() external nonReentrant {
         uint256 amount = claimable[msg.sender];
         if (amount == 0) revert NothingToClaim();
@@ -738,71 +886,207 @@ contract SigmaPool {
 
     /* ── Views ─────────────────────────────────────────────────────────── */
 
+    /// @notice The market's split as THIS POOL applies it — the team wallet
+    ///         and its share, and the holders share — read live from the
+    ///         launchpad, after the fail-closed folds `_launchSplit` makes. The
+    ///         dev share is the leg's remainder and its recipient is
+    ///         `creatorLegRecipient`.
+    ///
+    /// @dev    Exposed because the pool's referrer ARGUMENT no longer answers
+    ///         this question and a client reading the ABI would otherwise have
+    ///         to guess which surface is authoritative. A UI that shows "your
+    ///         team wallet earns N bps of every trade" reads it here for the
+    ///         AMM and `splits(token)` on the curve, and the two are the same
+    ///         storage slot.
+    function launchSplit() external view returns (address teamWallet, uint16 teamBps, uint16 holdersBps) {
+        return _launchSplit();
+    }
+
+    /// @notice The ONE address this pool will ever pay a team share to: the
+    ///         wallet the creator locked into the split at creation, or
+    ///         address(0) when the launch has no team share.
+    function launchTeamWallet() public view returns (address) {
+        (address teamWallet,,) = _launchSplit();
+        return teamWallet;
+    }
+    /// @dev On a Gold pool inside the hour `fee` is what the buyer actually
+    ///      keeps paying; the waived leg comes back to them and is not part of
+    ///      the fill, so `out` is unchanged. Zero adjustment everywhere else.
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256 out, uint256 fee) {
         fee = (quoteIn * SWAP_FEE_BPS) / BPS_DENOMINATOR;
         uint256 inAfterFee = quoteIn - fee;
         out = (reserveToken * inAfterFee) / (reserveQuote + inAfterFee);
+        (,, uint16 holdersBps) = _launchSplit();
+        fee -= _goldWaived(fee, holdersBps);
     }
 
+    /// @dev Mirror of swapTokenForQuote: the waived leg is paid out with the net.
     function quoteSwapTokenForQuote(uint256 tokensIn) external view returns (uint256 out, uint256 fee) {
         uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
         fee = (gross * SWAP_FEE_BPS) / BPS_DENOMINATOR;
         out = gross - fee;
+        (,, uint16 holdersBps) = _launchSplit();
+        uint256 waived = _goldWaived(fee, holdersBps);
+        fee -= waived;
+        out += waived;
     }
 
     /* ── Internals ─────────────────────────────────────────────────────── */
 
-    /// @dev Credits the creator and house legs and RETURNS the LP leg, which
-    ///      the caller folds back into the reserve. House takes the remainder
-    ///      so integer division cannot strand wei in a contract nobody can
-    ///      sweep — the lesson from the bonding curve's stalled LP reserve.
-    function _routeFee(uint256 fee, address referrer) private returns (uint256 lpCut) {
-        if (fee == 0) return 0;
-        uint256 creatorCut = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;
-        lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;
-        uint256 referralCut = (fee * REFERRAL_FEE_BPS) / SWAP_FEE_BPS;
-        // TWO DESTINATIONS, NOT ONE — this block used to fold both cases to
-        // house under a single condition. Under creator-pays the 10 bps is
-        // carved out of the CREATOR's leg, so where it lands when it cannot be
-        // paid is a real economic choice, not bookkeeping:
-        //   · msg.sender — a trader self-referring to dodge their own fee. The
-        //     leg returns to the creator it was carved from, so the trader
-        //     gains nothing and Sigma is untouched. Removing the incentive is
-        //     what makes this safe, rather than a guard that can be evaded.
-        //   · address(0) — nobody to attribute it to, so house takes it via the
-        //     remainder below.
-        // Mirrors sigma-dex's `Referrer` enum, which had to stop being a bool
-        // for exactly this reason: two cases, two destinations.
-        //
-        // Neither catches a second wallet the trader controls. No chain can,
-        // short of a server-signed attestation. That forged case takes the leg
-        // that would otherwise have folded to house — so Sigma bears it, not
-        // the creator, and the exposure is bounded to one trade's own fee.
-        if (referrer == msg.sender) {
-            creatorCut += referralCut;
-            referralCut = 0;
-        } else if (referrer == address(0)) {
-            referralCut = 0;
-        }
-        // House takes the REMAINDER so integer division cannot strand wei in a
-        // contract nobody can sweep. A folded referral therefore lands in house
-        // by construction rather than through a second addition that could
-        // drift out of step with the subtraction above.
-        uint256 houseCut = fee - creatorCut - lpCut - referralCut;
-        claimable[creatorLegRecipient] += creatorCut;
-        claimable[treasury] += houseCut;
-        if (referralCut > 0) {
-            claimable[referrer] += referralCut;
-        }
-        // ONE accumulator site, not one per leg. Every wei of the fee except
-        // the LP's stays claimable, and house is the remainder, so this total
-        // is exact in every branch — including a folded referral, which is
-        // already zero by the time it is added. A second `totalClaimable +=`
-        // inside the branch above would be a fourth credit site, and the
-        // solvency invariant is easier to hold to when there is only one.
-        totalClaimable += creatorCut + houseCut + referralCut;
+    /// @dev The split recorded for THIS pool's token, read live from the
+    ///      launchpad — `splits(address)` on SigmaBondingCurve — reduced to
+    ///      what the splitter needs: the team wallet and its share, and the
+    ///      holders share. The dev share is the remainder, so it is never read.
+    ///
+    ///      ⚠️ READ FROM THE CURVE, NOT PUSHED AT seed(). The curve already
+    ///      hands this pool `creatorLegRecipient` at seed() and the obvious
+    ///      symmetry would be three more arguments beside it. It is the wrong
+    ///      choice: one record read by both venues cannot disagree with
+    ///      itself in any order of operations, and the handover ABI stays
+    ///      still — `ISigmaPool.seed`'s three arguments and the exact
+    ///      expression the curve calls it with are pinned by
+    ///      scripts/verify-bigred.mjs §C4, which also refuses a second `seed(`
+    ///      call site. The split has no setter, so unlike the retired
+    ///      `setLaunchReferral` there is no post-migration write for a pushed
+    ///      copy to miss; the live read is kept for the ABI and the single
+    ///      source of truth, not for staleness.
+    ///
+    ///      GAS: one cold external account, one cold SLOAD on the curve and
+    ///      ~1k of encode/decode — the same shape as the `referralWallet(address)`
+    ///      read it replaces (measured then at +5.7k on a swap, about 2% of a
+    ///      180k swap). The record packs into ONE storage slot (address +
+    ///      3×uint16 + uint8 = 27 bytes), so the split costs the curve one
+    ///      SLOAD, not five.
+    ///
+    ///      ⚠️ A STATICCALL, NOT AN INTERFACE, FOR THE REASON `_goldWaived`
+    ///      GIVES AT LENGTH: this file must declare exactly ONE top-level
+    ///      contract, because scripts/evm/verify-attestation.mjs §5 plants a
+    ///      shadow copy under contracts/evm/mocks and requires the refusal to
+    ///      name "SigmaPool" — a second declaration collides first and sends
+    ///      that gate red for an unrelated reason.
+    ///
+    ///      FAILS CLOSED, INTO THE DEV SHARE, AND CAN NEVER REVERT A SWAP. A
+    ///      launchpad that does not answer `splits(address)` — an EOA, or a
+    ///      pool deployed against something that is not this curve — returns
+    ///      empty returndata, which reads as the all-dev split: the creator
+    ///      keeps the whole leg. The five words are decoded as plain uint256
+    ///      and narrowed by cast, so no returndata shape can revert here. And
+    ///      two of the record's own invariants are re-checked rather than
+    ///      trusted: a team share with no wallet, or a holders share on a pool
+    ///      that was never told its Gold token, would credit address(0) —
+    ///      money nobody can claim — so each folds into the dev share. The
+    ///      curve writes neither (`createLaunchSplit` refuses the first and
+    ///      `_migrateInto` always makes the second introduction), so on a
+    ///      Sigma-launched market both folds are dead code; they are here for
+    ///      the pool that is not.
+    function _launchSplit() private view returns (address teamWallet, uint16 teamBps, uint16 holdersBps) {
+        (bool ok, bytes memory ret) =
+            launchpad.staticcall(abi.encodeWithSignature("splits(address)", token));
+        if (!ok || ret.length < 160) return (address(0), 0, 0);
+        (uint256 w0, uint256 w1,, uint256 w3,) =
+            abi.decode(ret, (uint256, uint256, uint256, uint256, uint256));
+        teamWallet = address(uint160(w0));
+        teamBps = uint16(w1);
+        holdersBps = uint16(w3);
+        if (teamWallet == address(0)) teamBps = 0;
+        if (goldToken == address(0)) holdersBps = 0;
     }
 
+    /// @dev Credits the three shares of the creator leg and the house leg, and
+    ///      RETURNS the LP leg, which the caller folds back into the reserve.
+    ///      House takes the REMAINDER of the fee so integer division cannot
+    ///      strand wei in a contract nobody can sweep — the lesson from the
+    ///      bonding curve's stalled LP reserve — and the dev share takes the
+    ///      remainder of the LEG for the same reason (T1: dust to the dev).
+    ///
+    ///      ⚠️ THE SPLIT HERE IS THE MARKET'S, NEVER THE CALLER'S. Both swaps
+    ///      resolve it through `_launchSplit` first, so by the time this runs
+    ///      it is what the creator locked in at creation (after the fail-closed
+    ///      folds) — a swapper's argument has already been discarded. This
+    ///      body is pinned line by line by scripts/evm/harness-fee-split.mjs
+    ///      so that no second rate and no second DESTINATION can hide in it:
+    ///      the only rates are the three constants, the only recipients are
+    ///      the four named here.
+    ///
+    ///      ONE accumulator site, not one per leg. Every wei of the fee except
+    ///      the LP's stays claimable — the leg's three shares and the house
+    ///      remainder — so `creatorLeg + houseCut` is exact in every branch,
+    ///      and the solvency invariant is easier to hold to when there is only
+    ///      one credit site for the total.
+    function _routeFee(uint256 fee, address teamWallet, uint16 teamBps, uint16 holdersBps)
+        private
+        returns (uint256 lpCut)
+    {
+        if (fee == 0) return 0;
+        uint256 creatorLeg = (fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS;
+        lpCut = (fee * LP_FEE_BPS) / SWAP_FEE_BPS;
+        uint256 houseCut = fee - creatorLeg - lpCut;
+        uint256 teamCut = (creatorLeg * teamBps) / CREATOR_FEE_BPS;
+        uint256 holdersCut = (creatorLeg * holdersBps) / CREATOR_FEE_BPS;
+        uint256 devCut = creatorLeg - teamCut - holdersCut;
+        if (teamCut > 0) {
+            claimable[teamWallet] += teamCut;
+        }
+        if (holdersCut > 0) {
+            claimable[goldToken] += holdersCut;
+        }
+        claimable[creatorLegRecipient] += devCut;
+        claimable[treasury] += houseCut;
+        totalClaimable += creatorLeg + houseCut;
+    }
+
+    /// @dev The HOLDERS share a Gold pool's hour waives on a fee of `fee`, or
+    ///      zero: no holders share, or outside the hour. ONE definition with
+    ///      THREE readers — the swaps (through _takeBackGoldLeg) and both
+    ///      quote views — so the figure the UI shows and the figure the swap
+    ///      returns cannot drift.
+    ///
+    ///      ⚠️ THE HOLDERS CUT ONLY, NOT THE WHOLE LEG (O4, 2026-10-11). This
+    ///      waived the whole 70 — "nobody is paid" — which under a split would
+    ///      have taken the partner's locked share away one hour a day. The
+    ///      team wallet and the dev are paid inside the hour exactly as
+    ///      outside; the trader's discount is `holdersBps` of the leg. The
+    ///      same two-step floor as `_routeFee` (`leg = fee × 70 / 130`, then
+    ///      `leg × holdersBps / 70`), so the figure equals to the wei the
+    ///      holders cut the splitter just credited — on the pool exactly as
+    ///      on the curve (§4: "the same hour rule").
+    ///
+    ///      ⚠️ A STATICCALL, NOT AN INTERFACE, AND THIS FILE DECLARES EXACTLY
+    ///      ONE CONTRACT ON PURPOSE. scripts/evm/verify-attestation.mjs §5
+    ///      plants a shadow copy of THIS source under contracts/evm/mocks and
+    ///      requires compile.mjs to refuse on the name "SigmaPool". A second
+    ///      top-level declaration here — an `interface ISigmaGoldHour` was the
+    ///      first draft — is copied into the shadow too and collides FIRST,
+    ///      so the refusal names the interface and the gate goes red for a
+    ///      reason that has nothing to do with the attestation. The rule is
+    ///      still written once, in SigmaGoldToken.isGoldHourAt; only the
+    ///      binding is untyped. Fails CLOSED: a token that does not answer
+    ///      waives nothing, so a swap can never revert on this read.
+    function _goldWaived(uint256 fee, uint16 holdersBps) private view returns (uint256) {
+        address gold = goldToken;
+        if (gold == address(0) || holdersBps == 0 || fee == 0) return 0;
+        (bool ok, bytes memory ret) = gold.staticcall(abi.encodeWithSignature("isGoldHour()"));
+        if (!ok || ret.length < 32 || !abi.decode(ret, (bool))) return 0;
+        return (((fee * CREATOR_FEE_BPS) / SWAP_FEE_BPS) * holdersBps) / CREATOR_FEE_BPS;
+    }
+
+    /// @dev Reverse the holders share `_routeFee` just credited to the Gold
+    ///      token so the caller can hand it to the trader. Runs AFTER the
+    ///      splitter and never inside it — see `goldToken` for why: the
+    ///      splitter's body is pinned line by line, so the hour cannot be a
+    ///      branch in it. ONE debit, from the ONE party the splitter credited
+    ///      the holders share to, of exactly the figure it credited a moment
+    ///      ago in this call on the same fee — so it cannot underflow, and
+    ///      there is no second party whose credit could be mismatched with
+    ///      the debit (the shape that used to revert every in-hour swap on a
+    ///      delegated market when the slice was debited from the wrong one).
+    ///      The team wallet and the dev keep what the splitter gave them.
+    function _takeBackGoldLeg(uint256 fee, uint16 holdersBps) private returns (uint256 waived) {
+        waived = _goldWaived(fee, holdersBps);
+        if (waived == 0) return 0;
+        claimable[goldToken] -= waived;
+        totalClaimable -= waived;
+    }
     /// @dev Record the pre-block reserve on the FIRST mutating call of a block.
     ///      Called before any reserve write, so the snapshot is the value as of
     ///      the end of the previous block.

@@ -36,6 +36,7 @@
 
 import { prisma } from "@/lib/prisma";
 import { broadcastNotification } from "@/lib/notifications";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import type { Prisma } from "@prisma/client";
 
 export type AlertMetric = "PRICE" | "MARKET_CAP" | "CHANGE_24H";
@@ -198,8 +199,13 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
   if (armed.length === 0) return out;
 
   const mints = [...new Set(armed.map((a) => a.subjectId))];
+  // A bell can be armed on a Robinhood token, so this is a mixed read: a row of
+  // the OTHER network is not found here and the alert is skipped, the same
+  // fail-closed path as an unindexed mint (src/lib/launchpad/evmNetwork.ts).
+  // The fragment is `as const` and Prisma's OR wants a mutable array, hence
+  // the copy of its tuple.
   const launches = await prisma.tokenLaunch.findMany({
-    where: { mint: { in: mints } },
+    where: { mint: { in: mints }, AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }] },
     select: {
       mint: true,
       lastPriceUsd: true,

@@ -32,6 +32,57 @@ interface ISigmaPool {
     function setTreasury(address treasury) external;
     /// Read back to PROVE the seed took. See the note in migrate().
     function seeded() external view returns (bool);
+    /// Gold only (a launch with a holders share): tells the pool which token
+    /// its holders share is credited to and whose hour waives it.
+    /// Launchpad-only, pre-seed, one-shot.
+    function setGoldToken(address token) external;
+}
+
+/// Deploys Gold tokens — the ERC-20 that reflects the creator leg to its own
+/// holders. Behind an interface for the same reason the Big Red factory is:
+/// an OpenZeppelin ERC-20 plus an accumulator is creation bytecode that must
+/// not ride inside the contract every trade touches.
+interface ISigmaGoldFactory {
+    function create(
+        string calldata name_,
+        string calldata symbol_,
+        uint256 totalSupply_,
+        address creator,
+        uint8 hourUtc
+    ) external returns (address);
+}
+
+/// What the curve needs from a Gold token it created: the hour rule on every
+/// trade, the pool introduction at graduation, and the Big Red vault's
+/// introduction at creation (the vault is a counterparty that cannot claim
+/// reflections, so its bought tokens must never enter eligibility). Nothing
+/// else — the token's accumulator is its own business.
+interface ISigmaGoldLaunch {
+    function isGoldHour() external view returns (bool);
+    function setPool(address pool_) external;
+    function setBigRed(address bigRed_) external;
+}
+
+/// Deploys Bagwork launch tokens (BAGWORK_CONTRACT_SPEC.md). Behind an
+/// interface for the same reason the Big Red and Gold factories are: the
+/// token's creation bytecode must not ride inside the contract every trade
+/// touches.
+interface ISigmaBagworkFactory {
+    function create(
+        string calldata name,
+        string calldata symbol,
+        uint256 totalSupply,
+        address creator,
+        uint16 taxBps
+    ) external returns (address);
+}
+
+/// The two one-shot introductions a Bagwork token takes from its venue (spec
+/// §4.5, reading A9): the venue's reserves and its buyback vault are
+/// counterparties, not holders, and the token has to be told which they are.
+interface ISigmaBagworkToken {
+    function setPool(address pool) external;
+    function setBigRed(address bigRed) external;
 }
 
 /// @title SigmaBondingCurve
@@ -80,28 +131,43 @@ interface ISigmaPool {
 /// ============================================================================
 /// FEE MODEL — 1.30% TOTAL, ENFORCED HERE, NOT IN APP CODE
 /// ============================================================================
-/// Robinhood platform-launched split (founder-locked 2026-09-06):
-///     creator  0.60%  ( 60 bps)  -> paid in the QUOTE ASSET (ETH), never the
-///                                   launched token
+/// Robinhood platform-launched split (founder-locked 2026-09-06; the division
+/// of the creator leg per launch founder-locked 2026-10-11 —
+/// docs/fee-split-pivot-2026-10-11.md §6.6):
+///     creator  0.70%  ( 70 bps)  -> THE CREATOR LEG, paid in the QUOTE ASSET
+///                                   (ETH), never the launched token, and
+///                                   divided THREE ways by the launch's own
+///                                   split (see `splits` below)
 ///     lp       0.20%  ( 20 bps)  -> accrues to this market's LP reserve and
 ///                                   seeds the locked pool at graduation
-///     referral 0.10%  ( 10 bps)  -> claimable by the referrer named per-trade,
-///                                   paid live rather than held to graduation
 ///     treasury 0.40%  ( 40 bps)  -> Sigma treasury
 ///                        ------
 ///     total    1.30%  (130 bps)
 ///
-/// The referral leg is CARVED OUT OF THE CREATOR'S LEG, never added on top:
-/// the creator went 0.70% -> 0.60% to fund it, and the treasury is whole at
-/// 0.40%.
+/// THE CREATOR LEG IS DIVIDED, NEVER ADDED TO. At creation the creator fixes
+/// three whole-bps shares that sum to CREATOR_FEE_BPS — `teamBps` to a named
+/// team wallet, `devBps` to themselves (or to their Big Red vault), and
+/// `holdersBps` reflected to the token's holders through a SigmaGoldToken —
+/// and `_routeFee` cuts each as a RATIO of the leg: `cut = leg × share / 70`,
+/// team and holders floored, the dev share the remainder (T1). The split is
+/// written once by `createLaunchSplit` into `splits[token]` and has no
+/// setter: a buyer and a partner can both read it before they commit, and
+/// neither side can change it afterwards. The trader pays 1.30% whatever the
+/// split says, and Sigma's 0.40% is a function of the fee alone — no split,
+/// no vault and no hour ever reaches it (spec §0.1).
 ///
-/// ⚠️ THIS BLOCK PREVIOUSLY SAID THE OPPOSITE — that treasury went 0.40% ->
-/// 0.30% to fund the leg. That was the model this migration replaced.
+/// ⚠️ THE LAUNCH REFERRAL IS THE TEAM SHARE NOW. §1.6's `setLaunchReferral`
+/// (a one-shot 10 bps slice named AFTER the launch) and the REFERRAL_FEE_BPS
+/// constant beside it are retired, undeployed: the partner is
+/// `splits[token].teamWallet`, named IN the create, paid `teamBps` of the leg,
+/// and locked with it. `referrer` survives on buy/sell for selector
+/// compatibility and is IGNORED — see the comment on `buy`. SigmaPool reads
+/// the same `splits(address)` record by staticcall after graduation, so one
+/// record serves both venues.
 ///
-/// The two unpayable cases no longer share a destination. With NO REFERRER the
-/// leg folds to treasury, which takes 0.50% on that trade. On a SELF-REFERRAL
-/// it returns to the creator (0.60% + 0.10%), leaving treasury whole at 0.40%
-/// — so a trader passing their own address gains nothing.
+/// ⚠️ THE REBATE KIND IS GONE (2026-10-11). The binary "redirect the leg to the
+/// trader" kind was removed before anything deployed it; a creator who wants
+/// to keep nothing sets `holdersBps = 70` and lets the token reflect it.
 ///
 /// The constructor asserts the legs sum to TRADE_FEE_BPS.
 ///
@@ -113,12 +179,27 @@ interface ISigmaPool {
 /// this in the present tense would go looking for a live bug that is not there.
 ///
 /// ⚠️ THE TWO CHAINS SPLIT DIFFERENTLY, ON PURPOSE (founder 2026-09-06).
-/// Solana is 50 creator / 10 referral / 20 lp / 50 treasury; this contract is
-/// 70 creator / 20 lp / 10 referral / 30 treasury. Both total 130 bps and both
-/// carry the same 10 bps referral leg — it is the creator/treasury division
-/// that differs. src/lib/launchpad/fees.ts models the SOLANA side only, so no
-/// Robinhood fee disclosure may be read from CREATOR_FEE_LABEL — it would
-/// understate the creator's share by 20 bps.
+/// Solana is 50 creator / 20 lp / 60 Sigma (programs/sigma-launchpad
+/// constants.rs); this contract is 70 creator / 20 lp / 40 treasury. Both
+/// total 130 bps, on both the creator leg is the thing the split divides
+/// (constants.rs LEG_BPS is its 50; here the denominator is this file's 70),
+/// and it is only the creator/Sigma division that differs: 0.5/0.6 there,
+/// 0.7/0.4 here.
+///
+/// ⚠️ THIS BLOCK USED TO SAY "70 creator / 20 lp / 10 referral / 30 treasury".
+/// That also sums to 130, which is exactly why the constructor's sum guard
+/// could not catch it — and it is the retired treasury-pays model this block
+/// repudiates. A 30 here would read as Sigma's portion having been touched,
+/// which no contract does (spec §0.1). It then read "60 creator + 10 referral
+/// / 20 lp / 40 treasury" — §1.6's spelling of the same 70 with the slice as
+/// its own constant. The pivot spells the leg as the single gross 70 it
+/// always was and lets the split divide it.
+///
+/// src/lib/launchpad/fees.ts carries BOTH schedules: FEE_TIERS.bonding (Solana)
+/// and FEE_TIERS.bonding_evm (this contract's three numbers), reached through
+/// bondingTierFor(chain) / creatorFeeLabelFor(chain). The bare CREATOR_FEE_LABEL
+/// is still the SOLANA constant, so no Robinhood fee disclosure may read it —
+/// it would understate the creator leg by 20 bps (0.50% against 0.70%).
 ///
 /// FLAT FOREVER, NO CLIFF — during bonding AND after it. This sentence used to
 /// read "the $15M tier applies only after graduation, on the AMM", which is the
@@ -147,6 +228,10 @@ contract SigmaBondingCurve {
     error AlreadyExists();
     error UnknownMarket();
     error TradeTooSmall();
+    /// @notice A swap was attempted before `Market.tradingStartsAt`.
+    error TradingNotOpen();
+    /// @notice A launch delay above MAX_LAUNCH_DELAY was requested.
+    error DelayTooLong();
     error SlippageExceeded();
     error InsufficientCurveTokens();
     error NotGraduatable();
@@ -159,23 +244,54 @@ contract SigmaBondingCurve {
     error Reentrancy();
     error MathError();
     error NotStalled();
+    /// @notice A one-shot configuration was written a second time.
+    error AlreadySet();
+    /// @notice A creator named THEMSELVES as the team wallet. The dev share
+    ///         already belongs to them; routing a second share through the
+    ///         same address would only cost them a claim.
+    error SelfReferral();
+    /// @notice `teamBps + devBps + holdersBps != CREATOR_FEE_BPS`.
+    error SplitSumMismatch();
+    /// @notice `teamBps > 0` without a team wallet, or a team wallet with
+    ///         `teamBps == 0`: the wallet and the share come together or not
+    ///         at all, so a client with one field empty cannot name a payee of
+    ///         nothing or a share of nobody (O7).
+    error SplitTeamWalletRequired();
+    /// @notice `holdersBps > 0` needs an hour 0–23; `holdersBps == 0` needs
+    ///         NO_GOLD_HOUR. A launch with no holders share has no hour and
+    ///         must say so rather than carry a stray value (O4).
+    error SplitHourInvalid();
+    /// @notice A Big Red vault was asked for on a launch with `devBps == 0`.
+    ///         The vault redirects the DEV share only (O3), so it would be
+    ///         inert — refused for the same reason a bare trigger is.
+    error BigRedNothingToRedirect();
 
     // ── Fee constants (bps). These are READ by the fee math below. ──────────
     uint16 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant TRADE_FEE_BPS = 130; // 1.30% total
-    uint16 public constant CREATOR_FEE_BPS = 60; // 0.60% -> creator, in ETH
-    uint16 public constant LP_FEE_BPS = 20; // 0.20% -> LP reserve
-    /// @notice Carved OUT of the CREATOR's leg, never added on top: the creator
-    ///         went 70 -> 60 to fund it and the treasury is whole at 40, so
-    ///         TRADE_FEE_BPS is unchanged at 130 and the trader pays exactly
-    ///         what they paid before.
+    /// @notice THE GROSS CREATOR LEG — and the denominator of every split
+    ///         share: `team + dev + holders == CREATOR_FEE_BPS` at creation,
+    ///         `cut = leg × share / CREATOR_FEE_BPS` on every trade.
     ///
-    ///         ⚠️ THIS SAID THE OPPOSITE. It read "treasury went 40 -> 30 to
-    ///         fund it", which was the previous model — the referral used to
-    ///         come out of Sigma's share. The direction is now inverted, and
-    ///         the total is the only thing that did not move.
-    uint16 public constant REFERRAL_FEE_BPS = 10; // 0.10% -> referrer
+    ///         ⚠️ 70 NOW, NOT 60. This read 60 as "the creator NET of the
+    ///         referral slice", with `REFERRAL_FEE_BPS = 10` beside it and a
+    ///         docblock promising it was "NOT GOING TO 70" because four pins
+    ///         (SigmaGold.t.sol's absolute constants, the constructor's
+    ///         four-term sum, verify-curve-parity, harness-fee-split) read the
+    ///         leg as a pair. The fee-split pivot (2026-10-11) retired the
+    ///         slice as a constant — the team share is a per-launch figure in
+    ///         `splits[token]` — and moved all four pins to the three-term
+    ///         130 = 70 + 20 + 40 in the same change. Nothing was deployed on
+    ///         the 60 + 10 spelling.
+    uint16 public constant CREATOR_FEE_BPS = 70; // 0.70% -> the creator leg, in ETH, divided by the split
+    uint16 public constant LP_FEE_BPS = 20; // 0.20% -> LP reserve
     uint16 public constant TREASURY_FEE_BPS = 40; // 0.40% -> Sigma treasury
+    /// @notice `hourUtc` sentinel for "this launch has no Golden Hour":
+    ///         REQUIRED when `holdersBps == 0` and refused when it is not, so
+    ///         a split record never carries an hour nothing reads. Mirrors
+    ///         constants.rs NO_GOLD_HOUR; SigmaGoldToken.isGoldHourAt never
+    ///         fires for it.
+    uint8 public constant NO_GOLD_HOUR = 255;
     /// @notice Safety ceiling on the configurable graduation fee. Mirrors
     ///         constants.rs:47 MAX_FEE_BPS.
     uint16 public constant MAX_FEE_BPS = 500;
@@ -196,6 +312,16 @@ contract SigmaBondingCurve {
     /// @notice Opening rate, 99%. Decays by half each whole second and is hard
     ///         cut to zero once the window closes, so it reaches zero at 3s
     ///         rather than merely approaching it.
+    /// @notice Longest launch delay a creator may set.
+    ///
+    /// ⚠️ LIFTED, NOT CHOSEN. `launchTimerHours` in
+    /// src/app/api/launchpad/evm/record/route.ts:109 is
+    /// `z.number().int().min(0).max(24)` — the advisory off-chain field this gate
+    /// replaces. Relocating its existing bound introduces no new parameter; picking
+    /// a fresh number would have. 0 is allowed and means "open immediately", which
+    /// is the behaviour every launch had before this existed.
+    uint32 public constant MAX_LAUNCH_DELAY = 24 hours;
+
     uint16 public constant SNIPE_TAX_OPENING_BPS = 9_900;
     uint32 public constant SNIPE_TAX_WINDOW = 3 seconds;
     uint32 public constant SNIPE_TAX_HALF_LIFE = 1 seconds;
@@ -247,6 +373,94 @@ contract SigmaBondingCurve {
     ///         accepts an address.
     address public immutable poolFactory;
 
+    /// @notice Deploys Gold tokens on request. address(0) means Gold is
+    ///         unavailable in this deployment, and asking for it reverts rather
+    ///         than silently creating a plain market — exactly bigRedFactory's
+    ///         rule.
+    ///
+    /// ⚠️ SET ONCE BY THE AUTHORITY, NOT IN THE CONSTRUCTOR. The constructor's
+    /// eight arguments are encoded POSITIONALLY by every Foundry suite under
+    /// test/evm, by both ethereumjs-VM harnesses (scripts/evm/harness-*.mjs)
+    /// and by scripts/evm/deploy-launchpad.ts; a ninth would re-index all of them
+    /// for a feature none of them exercise. `setGoldFactory` refuses a second
+    /// write, so this carries the same cannot-be-re-pointed property the
+    /// `immutable` keyword gives bigRedFactory — a factory that could be
+    /// swapped is a factory whose future tokens' code is chosen after the
+    /// venue was priced on the old one.
+    address public goldFactory;
+
+    /// @notice The per-launch division of the creator leg, locked at creation.
+    ///
+    ///         `teamWallet` — the launch partner (the founder's "team wallet",
+    ///         the referral system's successor), paid `teamBps` of the leg;
+    ///         address(0) with `teamBps == 0`. `devBps` is the creator's own
+    ///         share, credited to them or to their Big Red vault. `holdersBps`
+    ///         is reflected to the token's holders: when it is non-zero the
+    ///         token behind the market is a SigmaGoldToken, deployed by the
+    ///         Gold factory, and inside the token's UTC hour that share is
+    ///         WAIVED back to the trader — team and dev are paid in the hour
+    ///         exactly as outside it (O4). `hourUtc` is the hour the creator
+    ///         chose at creation (NO_GOLD_HOUR when `holdersBps == 0`); the
+    ///         LIVE rule is the token's `goldHourUtc`, which its creator may
+    ///         move with `setGoldHour`, so a reader wanting the current hour
+    ///         asks the token.
+    ///
+    /// Written by `_createLaunchSplit` (and, as the all-dev default, by
+    /// `createBagworkLaunch`) and never again — there is no setter, which is
+    /// what "neither side can change it after launch" means on the wire.
+    ///
+    /// A mapping rather than a `Market` field, deliberately. `markets(address)`
+    /// returns the struct as an 18-component tuple that SigmaGold.t.sol,
+    /// SigmaBigRed.t.sol and FeeSplit.t.sol destructure at EXACT ARITY and that
+    /// both ethereumjs harnesses and src/lib/treasury/report.ts read
+    /// positionally — a nineteenth component stops the suites COMPILING, and
+    /// forge builds the whole test tree before it runs any of it. `splits(token)`
+    /// is its own getter, so every off-chain reader gets the record by name,
+    /// and SigmaPool reads it by staticcall after graduation.
+    struct LaunchSplit {
+        address teamWallet;
+        uint16 teamBps;
+        uint16 devBps;
+        uint16 holdersBps;
+        uint8 hourUtc;
+    }
+
+    mapping(address => LaunchSplit) public splits;
+    // ── Bagwork (BAGWORK_CONTRACT_SPEC.md) ──────────────────────────────────
+    /// @notice Deploys Bagwork launch tokens for `createBagworkLaunch`. Venue
+    ///         plumbing, set by the authority like `treasury`: it decides which
+    ///         token bytecode FUTURE Bagwork launches get and nothing about a
+    ///         token already created, whose rules are immutable.
+    ///
+    /// ⚠️ UNLIKE `goldFactory`, THIS IS RE-POINTABLE, and `setBagworkConfig`
+    /// has no AlreadySet guard — so that the venue can ship a later token
+    /// implementation for FUTURE launches without redeploying the curve. What
+    /// that re-pointing can reach is bounded by the field's own scope: the
+    /// bytecode the NEXT `createBagworkLaunch` deploys, and nothing about a
+    /// token already created, whose rules are immutable once its constructor
+    /// has run.
+    ///
+    /// ⚠️ IT USED TO REACH FURTHER, AND THAT IS WHY THE FLOOR IS A CONSTANT.
+    /// This setter also wrote a `quoteUsdPool` — a venue-level dollar-stable
+    /// pool every live Bagwork token read on every walled outflow — which made
+    /// one `onlyAuthority` call move EVERY existing launch's wall at once, and
+    /// the missing AlreadySet guard was justified BY that reach (the pool had
+    /// to stay rotatable). The floor is now `SigmaBagworkToken.FLOOR_ETH`, a
+    /// compiled native-asset constant on the same rule as Solana's 10 SOL, so
+    /// the pool and that reach are gone. Do not reintroduce a venue-level
+    /// figure the floor reads: the authority would own every launch's wall
+    /// again.
+    address public bagworkFactory;
+
+    /// @notice Which markets are Bagwork launches — the tokens `_migrateInto`
+    ///         must introduce the pool to BEFORE the seed moves (A9).
+    ///
+    /// A mapping rather than a `Market` field for exactly the reason recorded
+    /// on `splits` above: the struct's tuple arity is destructured by suites
+    /// under test/evm and read positionally by both ethereumjs harnesses, and
+    /// `isBagwork(token)` is its own getter.
+    mapping(address => bool) public isBagwork;
+
     // ── Market (mirrors the Solana Market account, state.rs:44-77) ──────────
     struct Market {
         address token;
@@ -271,14 +485,16 @@ contract SigmaBondingCurve {
         uint256 protocolFeeReserve;
         uint256 lpReservedQuote;
         uint64 createdAt;
-        /// @dev Optional Big Red vault. When non-zero the creator's 0.60% leg
-        ///      is credited HERE instead of to the creator's wallet — a
-        ///      REDIRECT of their own share, never an extra fee and never out
-        ///      of the treasury's. A self-referral's returned 0.10% rides the
-        ///      same redirect, since it lands in the creator leg before this
-        ///      choice is made. Set once at createLaunch and never again:
-        ///      a mutable destination would let a creator's fee stream be
-        ///      re-pointed after buyers had priced the launch on it.
+        /// @dev Optional Big Red vault. When non-zero the DEV SHARE of the
+        ///      creator leg is credited HERE instead of to the creator's wallet
+        ///      — a REDIRECT of the creator's own share, never an extra fee,
+        ///      never out of the treasury's, and never out of the team wallet's
+        ///      or the holders' shares (O3: the vault takes the dev share
+        ///      ONLY, so `createLaunchSplit` refuses a vault when `devBps` is
+        ///      0). Set once at creation and never again: a mutable
+        ///      destination would let a creator's fee stream be re-pointed
+        ///      after buyers had priced the launch on it — the same reason the
+        ///      split has no setter.
         address bigRed;
         bool graduated;
         bool finalized;
@@ -325,6 +541,26 @@ contract SigmaBondingCurve {
         /// tuple and callers read it positionally, so a field added anywhere
         /// else silently re-indexes every reader.
         address pool;
+        /// @dev Unix seconds before which EVERY swap on this market reverts. Stamped
+        ///      once at creation as `block.timestamp + delaySeconds` and never
+        ///      written again — a mutable open time would let a creator re-close a
+        ///      market buyers had already priced.
+        ///
+        /// ⚠️ ALSO THE SNIPE-TAX EPOCH, WHICH `createdAt` USED TO BE.
+        /// The tax is measured from HERE, not from creation. With the old anchor a
+        /// delay of 3 seconds or more meant trading opened after the tax had already
+        /// decayed to zero, so E3 would have silently disabled it — the two features
+        /// cancelling rather than composing. "Early" means early relative to the
+        /// actual open. With `delaySeconds == 0` the two timestamps are equal and the
+        /// behaviour is identical to before this field existed, which is what
+        /// test_ZeroDelayIsTodaysBehaviour pins.
+        ///
+        /// APPENDED for the same reason `lastActivityAt` and `pool` were: the
+        /// `markets(address)` getter's tuple is consumed positionally
+        /// (scripts/evm/harness-fee-split.mjs reads fields 4, 7 and 8;
+        /// src/lib/treasury/report.ts reads m[8]). Appending leaves every existing
+        /// index where it was; inserting would silently renumber them.
+        uint64 tradingStartsAt;
     }
 
     mapping(address => Market) public markets;
@@ -360,6 +596,27 @@ contract SigmaBondingCurve {
     event Claimed(address indexed who, uint256 amount);
     event StalledReserveSwept(address indexed token, uint256 amount);
     event ConfigUpdated(address treasury, uint16 graduationFeeBps, bool paused);
+    /// @notice Emitted ALONGSIDE MarketCreated for every split launch — the
+    ///         plain event still fires so every existing indexer sees the
+    ///         market; this one carries the split. Mirrors the Solana
+    ///         `LaunchSplitSet` event field for field, so one indexer shape
+    ///         serves both chains.
+    event LaunchSplitSet(
+        address indexed token,
+        address indexed creator,
+        address indexed teamWallet,
+        uint16 teamBps,
+        uint16 devBps,
+        uint16 holdersBps,
+        uint8 hourUtc
+    );
+    event GoldFactorySet(address goldFactory);
+    /// @notice Emitted ALONGSIDE MarketCreated for a Bagwork launch, exactly as
+    ///         LaunchSplitSet is: the plain event still fires so every existing
+    ///         indexer sees the market, and this one carries the one choice the
+    ///         creator made.
+    event BagworkLaunch(address indexed token, uint16 taxBps);
+    event BagworkConfigUpdated(address bagworkFactory);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -388,7 +645,9 @@ contract SigmaBondingCurve {
         if (graduationFeeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
         // The invariant the Solana program does not have: the legs must sum to
         // the total, checked at construction rather than asserted in a comment.
-        if (CREATOR_FEE_BPS + LP_FEE_BPS + REFERRAL_FEE_BPS + TREASURY_FEE_BPS != TRADE_FEE_BPS) {
+        // THREE terms: 70 + 20 + 40. The fourth (REFERRAL_FEE_BPS) retired with
+        // the pivot — the team share is a per-launch ratio of the 70, not a leg.
+        if (CREATOR_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS != TRADE_FEE_BPS) {
             revert FeeSplitMismatch();
         }
         authority = authority_;
@@ -460,48 +719,179 @@ contract SigmaBondingCurve {
 
     // ── Instructions ────────────────────────────────────────────────────────
 
-    /// @notice Mirrors `create_launch` (lib.rs:120-198): mint the fixed supply
-    ///         to the vault (this contract), seed the curve, emit. CHARGES NO
-    ///         CREATION FEE — like the Solana original, there is no fee
-    ///         destination in this path at all.
-    /// @notice Create a market, optionally with a Big Red buyback vault attached.
+    /// @notice THE ONE CREATE. Mirrors `create_launch_split`
+    ///         (docs/fee-split-pivot-2026-10-11.md §6.2): mint the fixed
+    ///         supply to the vault (this contract), record the creator leg's
+    ///         split, seed the curve, emit. CHARGES NO CREATION FEE — like the
+    ///         Solana original, there is no fee destination in this path at
+    ///         all.
     ///
+    /// ── THE SPLIT, CHECKED IN THIS ORDER ──
+    ///   · teamBps + devBps + holdersBps == CREATOR_FEE_BPS   (SplitSumMismatch)
+    ///   · teamBps > 0  iff  teamWallet != address(0)         (SplitTeamWalletRequired)
+    ///   · teamWallet != msg.sender                           (SelfReferral)
+    ///   · holdersBps > 0 ? hourUtc <= 23 : hourUtc == NO_GOLD_HOUR (SplitHourInvalid)
+    ///   · bigRedBuybackBps > 0  =>  devBps > 0               (BigRedNothingToRedirect)
+    /// Any share may be zero (O8); the sum is the only constraint on the three.
+    ///
+    /// ── TWO TOKEN SHAPES, ONE MARKET SHAPE ──
+    /// `holdersBps > 0` deploys a SigmaGoldToken through the Gold factory — the
+    /// ERC-20 whose accumulator reflects the holders share — and anything else
+    /// deploys the plain SigmaLaunchToken. The EVM has no hook-slot problem to
+    /// force one mint shape (the Solana lock O1 does), so a launch with no
+    /// holders share does not pay the accumulator's gas on every transfer.
+    /// Either way `_openMarket` writes the one Market record, so the curve
+    /// shape, the open time and the stall clock cannot drift between them.
+    ///
+    /// ── BIG RED REDIRECTS THE DEV SHARE ONLY (O3) ──
     /// ⚠️ THE VAULT IS DEPLOYED HERE, IN THE SAME TRANSACTION. Taking a
     /// pre-deployed ADDRESS instead made the feature unreachable in practice:
     /// the only caller is a browser flow with one embedded wallet, so there was
     /// no step at which a vault could have been deployed and its address passed
-    /// in, and every EVM market was created with address(0). Deploying it here
-    /// keeps the promise the create flow makes — one wallet, one transaction,
-    /// no second address to manage.
+    /// in, and every EVM market was created with address(0). The vault takes
+    /// `devBps` of the leg — the team wallet is the partner's by contract and
+    /// the holders share is the token's — so it is refused when `devBps == 0`,
+    /// where it could only ever be inert. A Gold token is told about its vault
+    /// at once (`setBigRed`): the vault cannot call the token's `claim()`, so
+    /// the tokens it buys must be inventory and never enter eligibility — the
+    /// same introduction Bagwork makes for A9.
     ///
+    /// ── WHY THE SPLIT IS NAMED HERE AND NOT SET AFTERWARDS ──
+    /// The retired `setLaunchReferral` named the partner in a SECOND
+    /// transaction, so for one window the creator banked the whole leg and
+    /// "locked at creation" was not atomic. Here the record is written before
+    /// the first trade can happen; `launchAndBuySplit` proves it by paying the
+    /// creator's own opening buy by the split.
+    ///
+    /// @param hourUtc The UTC hour (0–23) in which the holders share is waived,
+    ///        or NO_GOLD_HOUR (255) when there is no holders share. Changeable
+    ///        afterwards by the creator on the token (setGoldHour).
+    /// @param teamWallet The partner. address(0) iff `teamBps == 0`. It may be
+    ///        a contract: payouts are pull, so a partner that cannot receive
+    ///        ETH strands only its own claim.
     /// @param bigRedBuybackBps Share of each firing spent on an outright
     ///        buyback; the rest seeds liquidity. Pass 0 with a 0 trigger for no
     ///        Big Red at all.
     /// @param bigRedAutoTriggerMcap Market cap (in quote wei) at which anyone
     ///        may fire once. 0 disables auto-firing; manual stays creator-only.
-    function createLaunch(
+    function createLaunchSplit(
         string calldata name_,
         string calldata symbol_,
+        uint32 delaySeconds,
+        uint8 hourUtc,
+        address teamWallet,
+        uint16 teamBps,
+        uint16 devBps,
+        uint16 holdersBps,
         uint16 bigRedBuybackBps,
         uint256 bigRedAutoTriggerMcap
     ) external nonReentrant returns (address token) {
+        return _createLaunchSplit(
+            name_,
+            symbol_,
+            delaySeconds,
+            LaunchSplit(teamWallet, teamBps, devBps, holdersBps, hourUtc),
+            bigRedBuybackBps,
+            bigRedAutoTriggerMcap
+        );
+    }
+
+    /// @notice Create a split market AND take the creator's first position, in
+    ///         one call. The same ten arguments as `createLaunchSplit`, then
+    ///         the slippage floor; the amount is msg.value.
+    ///
+    /// ── WHY THIS EXISTS ──
+    /// `createLaunchSplit` is not payable and `buy` is separate, so an EOA
+    /// needed two transactions with a public mempool between them. The opening
+    /// snipe tax decays to nothing in three seconds, so the creator's choice
+    /// was: pay 99% to be first, or wait and let someone else be first. There
+    /// is no multicall, batch or delegatecall in this tree, so the bundle could
+    /// not be assembled off-chain either. Solana gets this free — one
+    /// transaction carries both instructions.
+    ///
+    /// ⚠️ THE CREATOR'S BUY IS EXEMPT FROM THE SNIPE TAX; NOBODY ELSE'S IS.
+    /// `m.createdAt` is left at the creation timestamp on purpose, so every
+    /// other buyer in that same block still faces snipeTaxBps(0). Backdating
+    /// createdAt would have been simpler and would have exempted the snipers
+    /// too — the anti-snipe deleted rather than bypassed for one party. The
+    /// asymmetry is asserted from both sides in test/evm/LaunchAndBuy.t.sol.
+    ///
+    /// ── WHY THE AMOUNT IS msg.value AND NOT A PARAMETER ──
+    /// A `buyAmount` argument alongside a payable call has two sources of truth
+    /// for one quantity, and the failure is silent: send more than you declare
+    /// and the excess sticks to the contract; declare more than you send and
+    /// the arithmetic runs on money that never arrived. msg.value is the
+    /// amount, so there is nothing to reconcile. The create arguments stay
+    /// typed rather than an opaque `bytes` blob for the same reason — an
+    /// abi.decode here would move a compile-time check to runtime and strip
+    /// the ABI of its own documentation.
+    ///
+    /// @param minTokensOut Slippage floor for the creator's buy. A revert here
+    ///        undoes the launch too, which is the point of it being one call.
+    function launchAndBuySplit(
+        string calldata name_,
+        string calldata symbol_,
+        uint32 delaySeconds,
+        uint8 hourUtc,
+        address teamWallet,
+        uint16 teamBps,
+        uint16 devBps,
+        uint16 holdersBps,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap,
+        uint256 minTokensOut
+    ) external payable nonReentrant returns (address token) {
+        token = _createLaunchSplit(
+            name_,
+            symbol_,
+            delaySeconds,
+            LaunchSplit(teamWallet, teamBps, devBps, holdersBps, hourUtc),
+            bigRedBuybackBps,
+            bigRedAutoTriggerMcap
+        );
+        // The split is already on the record, so the creator's own opening buy
+        // pays the team wallet and the holders exactly as every later trade
+        // does — there is no window in which the creator banks the leg whole,
+        // which the retired two-transaction referral had by construction.
+        _buy(token, msg.value, minTokensOut, false);
+    }
+
+    function _createLaunchSplit(
+        string calldata name_,
+        string calldata symbol_,
+        uint32 delaySeconds,
+        LaunchSplit memory s,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap
+    ) internal returns (address token) {
         if (paused) revert Paused();
+        if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
+        // uint256 arithmetic so three uint16s cannot wrap past the check.
+        if (uint256(s.teamBps) + s.devBps + s.holdersBps != CREATOR_FEE_BPS) revert SplitSumMismatch();
+        if ((s.teamBps > 0) != (s.teamWallet != address(0))) revert SplitTeamWalletRequired();
+        if (s.teamWallet == msg.sender) revert SelfReferral();
+        if (s.holdersBps > 0 ? s.hourUtc > 23 : s.hourUtc != NO_GOLD_HOUR) revert SplitHourInvalid();
+        if (bigRedBuybackBps > 0 && s.devBps == 0) revert BigRedNothingToRedirect();
 
-        SigmaLaunchToken t = new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender);
-        token = address(t);
-        if (markets[token].token != address(0)) revert AlreadyExists();
+        if (s.holdersBps > 0) {
+            // Refuse rather than create a plain market the creator did not ask
+            // for — they would have no way to tell until the first trade paid
+            // the wrong party.
+            if (goldFactory == address(0)) revert ZeroAddress();
+            token = ISigmaGoldFactory(goldFactory).create(name_, symbol_, TOTAL_SUPPLY, msg.sender, s.hourUtc);
+            // The factory is a CONFIGURED address where SigmaLaunchToken is
+            // embedded bytecode, so the one assumption the curve makes about a
+            // fresh token — that the whole supply now sits here — is checked
+            // rather than trusted. One balance read; a misconfigured factory
+            // fails the launch, not the first buyer.
+            if (IERC20(token).balanceOf(address(this)) != TOTAL_SUPPLY) revert TransferFailed();
+        } else {
+            token = address(new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender));
+        }
 
-        Market storage m = markets[token];
-        m.token = token;
-        m.creator = msg.sender;
-        m.virtualQuote = initVirtualQuote;
-        m.virtualToken = INIT_VIRTUAL_TOKEN;
-        m.realQuoteReserves = 0;
-        m.realTokenReserves = CURVE_TOKENS;
-        m.lpReservedTokens = LP_RESERVED_TOKENS;
-        m.createdAt = uint64(block.timestamp);
-        // The stall clock starts here and is reset by every trade below.
-        m.lastActivityAt = uint64(block.timestamp);
+        Market storage m = _openMarket(token, delaySeconds);
+        splits[token] = s;
+
         // A vault is attached only when the creator actually asked for one.
         // `bigRedBuybackBps > 0` is the request; a bare trigger with a zero
         // split would deploy a vault that can only ever add liquidity, which is
@@ -514,6 +904,10 @@ contract SigmaBondingCurve {
             m.bigRed = ISigmaBigRedFactory(bigRedFactory).create(
                 msg.sender, token, address(this), bigRedBuybackBps, bigRedAutoTriggerMcap
             );
+            // A Gold token's vault is a venue, not a holder — told now, before
+            // any trade can move tokens through it, so the tokens it buys back
+            // never accrue reflections nothing can claim.
+            if (s.holdersBps > 0) ISigmaGoldLaunch(token).setBigRed(m.bigRed);
         }
 
         allMarkets.push(token);
@@ -521,30 +915,189 @@ contract SigmaBondingCurve {
             launchCount += 1;
         }
         emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, m.bigRed);
+        emit LaunchSplitSet(token, msg.sender, s.teamWallet, s.teamBps, s.devBps, s.holdersBps, s.hourUtc);
+    }
+    /// @dev The Market record every launch gets, whichever token stands behind
+    ///      it. ONE writer for the struct, two callers (the split create and
+    ///      the Bagwork create), so the curve shape, the open time and the
+    ///      stall clock cannot drift between the two kinds of launch — the same
+    ///      reason `_buy` is one body with two entry points.
+    function _openMarket(address token, uint32 delaySeconds) private returns (Market storage m) {
+        if (markets[token].token != address(0)) revert AlreadyExists();
+
+        m = markets[token];
+        m.token = token;
+        m.creator = msg.sender;
+        m.virtualQuote = initVirtualQuote;
+        m.virtualToken = INIT_VIRTUAL_TOKEN;
+        m.realQuoteReserves = 0;
+        m.realTokenReserves = CURVE_TOKENS;
+        m.lpReservedTokens = LP_RESERVED_TOKENS;
+        m.createdAt = uint64(block.timestamp);
+        // The open, and the snipe-tax epoch with it. Equal to createdAt when the
+        // creator asks for no delay, so a zero-delay launch behaves exactly as it
+        // did before this field existed.
+        m.tradingStartsAt = uint64(block.timestamp) + delaySeconds;
+        // The stall clock starts here and is reset by every trade below.
+        m.lastActivityAt = uint64(block.timestamp);
+    }
+
+    /// @notice Create a BAGWORK market: the same curve, the same open-time rule
+    ///         and the same fee model, with a token whose own transfer path
+    ///         carries the Bagwork rules (BAGWORK_CONTRACT_SPEC.md). `taxBps`
+    ///         is the creator's one choice, 0-300, immutable from here on; the
+    ///         throttle is not a choice and is on at every rate, zero included.
+    ///
+    /// The venue's introductions (A9) happen here and in `_migrateInto`: the
+    /// token learns the curve at construction (the curve is the factory's
+    /// caller and receives the supply), the Big Red vault just below, and the
+    /// pool at graduation. Nothing else about the launch differs, and
+    /// `createLaunchSplit` is untouched by it.
+    ///
+    /// ⚠️ `delaySeconds` IS NOT ON THE SOURCE BRANCH'S VERSION OF THIS
+    /// FUNCTION, AND IS NOT OPTIONAL HERE. `_openMarket` sets
+    /// `Market.tradingStartsAt` from it and both `buy` and `sell` gate on that
+    /// field; a Bagwork launch that passed a hard-coded 0 would be the one
+    /// launch kind whose creator cannot close the pre-open window, which is a
+    /// snipe surface the other kind does not have. Same position and same
+    /// bound as on `createLaunchSplit`.
+    ///
+    /// ⚠️ THE FEE LEGS ARE THE PLAIN ONES. A Bagwork token's `taxBps` is the
+    /// TOKEN's own tax on movement, paid in the token to its own holders; it is
+    /// not a fourth leg of TRADE_FEE_BPS and it does not touch the 70/20/40
+    /// above. The trader still pays 1.30% in the quote asset, Sigma still takes
+    /// 40 bps of it, and the creator leg routes whole to the creator (or the
+    /// vault): a Bagwork launch records the ALL-DEV split, since its holders'
+    /// reward is the token's own tax and it names no team wallet here.
+    function createBagworkLaunch(
+        string calldata name_,
+        string calldata symbol_,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap,
+        uint16 taxBps,
+        uint32 delaySeconds
+    ) external nonReentrant returns (address token) {
+        if (paused) revert Paused();
+        if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
+        // No factory, no bytecode to deploy. Nothing else is required to value
+        // a bag: the floor is a constant compiled into the token
+        // (SigmaBagworkToken.FLOOR_ETH) and the price comes from the launch's
+        // OWN pool, so there is no venue-level figure that could be unset here.
+        // This gate used to also require a `quoteUsdPool` — see the
+        // `bagworkFactory` docblock for what that pool was and why it is gone.
+        if (bagworkFactory == address(0)) revert ZeroAddress();
+
+        token = ISigmaBagworkFactory(bagworkFactory).create(name_, symbol_, TOTAL_SUPPLY, msg.sender, taxBps);
+        // The factory mints the supply to its caller, so this contract is the
+        // curve's reserve exactly as for a plain token — verified, not assumed,
+        // for the same reason _createLaunchSplit verifies it.
+        //
+        // `<` rather than `!=`, unlike Gold: this contract is counterparty #1
+        // on a Bagwork token and the mint to it is untaxed, so the balance is
+        // TOTAL_SUPPLY here — but it is the accumulator's destination too, and
+        // an equality check would make this launch the one place a future
+        // credit to the venue turns a correct mint into a revert.
+        if (IERC20(token).balanceOf(address(this)) < TOTAL_SUPPLY) revert TransferFailed();
+
+        Market storage m = _openMarket(token, delaySeconds);
+        isBagwork[token] = true;
+        // The all-dev split, RECORDED rather than left at zero, so `splits(token)`
+        // is a true record for every market and the pool's reader never meets
+        // an unwritten slot: no team wallet, no holders share, no hour.
+        splits[token] = LaunchSplit(address(0), 0, CREATOR_FEE_BPS, 0, NO_GOLD_HOUR);
+
+        // A vault is attached only when the creator actually asked for one —
+        // the same request shape and the same refusals as `_createLaunchSplit`.
+        if (bigRedBuybackBps > 0) {
+            if (bigRedBuybackBps > BPS_DENOMINATOR) revert FeeTooHigh();
+            if (bigRedFactory == address(0)) revert ZeroAddress();
+            m.bigRed = ISigmaBigRedFactory(bigRedFactory).create(
+                msg.sender, token, address(this), bigRedBuybackBps, bigRedAutoTriggerMcap
+            );
+            // A9, introduction #2: the vault is a counterparty, not a holder.
+            // Told now, before any trade can move tokens through it, so its
+            // buybacks are never taxed and it never accrues reflections it
+            // cannot claim.
+            ISigmaBagworkToken(token).setBigRed(m.bigRed);
+        }
+
+        allMarkets.push(token);
+        unchecked {
+            launchCount += 1;
+        }
+        emit MarketCreated(token, msg.sender, m.virtualQuote, m.virtualToken, m.bigRed);
+        emit BagworkLaunch(token, taxBps);
     }
 
     /// @notice Buy on the curve. Mirrors `buy` (lib.rs:202-367) including the
     ///         clamped-fill re-pricing at lib.rs:294-300.
     /// @param minTokensOut Slippage floor, checked against the CLAMPED fill.
-    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
-    ///        no referrer; the leg then folds to treasury. Passing your own
-    ///        address also folds — see `_routeFee`.
-    function buy(address token, uint256 minTokensOut, address referrer)
+    ///
+    /// ⚠️ THE THIRD ARGUMENT IS RETIRED AND IGNORED. It used to name a
+    /// per-trade referrer who took 10 bps; §1.6 moved that to a one-shot launch
+    /// referral, and the fee-split pivot moved it again into the split itself:
+    /// the partner is `splits[token].teamWallet`, named by the creator IN the
+    /// create and paid `teamBps` of the leg. A per-trade field let any trader
+    /// redirect the creator's money to a wallet the creator never chose, so
+    /// whatever is passed here changes nothing.
+    ///
+    /// KEPT IN THE SIGNATURE RATHER THAN REMOVED. Dropping it changes the
+    /// selector, and `buy(address,uint256,address)` is encoded by both
+    /// ethereumjs harnesses and the client ABI literals; a short call hits the
+    /// fallback and reverts with NO DATA, which surfaces as a bare failure with
+    /// nothing to read (verify-curve-parity §7's own account of the
+    /// delaySeconds break). The name is commented out because solc is right
+    /// that it is unused — that unusedness is the point, and the ABI keeps the
+    /// type and position. SigmaPool's slot is the same: it reads this curve's
+    /// split by staticcall and honours nothing a swapper passes.
+    function buy(address token, uint256 minTokensOut, address /* referrer */ )
         external
         payable
         nonReentrant
+    {
+        _buy(token, msg.value, minTokensOut, true);
+    }
+
+    /// The body of `buy`, parameterised on the amount and on whether the opening
+    /// snipe tax applies.
+    ///
+    /// ── WHY IT IS EXTRACTED AND NOT DUPLICATED ──
+    /// `launchAndBuySplit` needs this exact arithmetic — the clamped-fill re-pricing, the
+    /// tax-follows-the-charge correction, the conservation identity. A second copy is
+    /// how those three diverge, and the middle one is a defect this file already had
+    /// to fix once (see the comment inside the clamp). One body, two entry points.
+    ///
+    /// @param applySnipeTax False ONLY for the creator's buy inside `launchAndBuySplit`.
+    ///        `m.createdAt` is deliberately left at the creation timestamp, so every
+    ///        other buyer in that same block still faces snipeTaxBps(0). Backdating
+    ///        createdAt instead would have exempted the snipers too, which is the
+    ///        anti-snipe deleted rather than bypassed for one party.
+    function _buy(address token, uint256 quoteIn, uint256 minTokensOut, bool applySnipeTax)
+        internal
     {
         if (paused) revert Paused();
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
-        if (msg.value < minBuyQuote) revert TradeTooSmall();
+        // ⚠️ THE CLOCK GATE, AND IT BINDS launchAndBuySplit TOO. E1 exempts the creator
+        // from the snipe TAX, never from the open — a creator buying in the creation
+        // block of a delayed launch is buying into a closed market, and the delay
+        // would be advisory for exactly the party who set it. One gate, no special
+        // case: test_LaunchAndBuyRespectsTheGate asserts the whole call reverts, which
+        // atomically undoes the launch as well.
+        if (block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
+        if (quoteIn < minBuyQuote) revert TradeTooSmall();
 
         // Snipe tax first, off the gross. It is a tax on entering early, so it
         // must not be discounted by the trade fee that follows it.
-        uint16 taxBps = snipeTaxBps(uint64(block.timestamp) - m.createdAt);
-        uint256 snipeTax = taxBps == 0 ? 0 : feeCut(msg.value, taxBps);
-        uint256 afterTax = msg.value - snipeTax;
+        // Anchored to the OPEN, not to creation. See Market.tradingStartsAt: with the
+        // old createdAt anchor, any delay >= SNIPE_TAX_WINDOW meant trading opened
+        // after the tax had already decayed to zero. The gate above guarantees
+        // block.timestamp >= tradingStartsAt here, so this cannot underflow.
+        uint16 taxBps =
+            applySnipeTax ? snipeTaxBps(uint64(block.timestamp) - m.tradingStartsAt) : 0;
+        uint256 snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
+        uint256 afterTax = quoteIn - snipeTax;
 
         uint256 fee = feeCut(afterTax, TRADE_FEE_BPS);
         uint256 quoteForCurve = afterTax - fee;
@@ -565,14 +1118,14 @@ contract SigmaBondingCurve {
             quoteForCurve = charged - fee;
             // ⚠️ THE SNIPE TAX MUST FOLLOW THE CHARGE, NOT THE SEND.
             // `fee` is re-cut from `charged` two lines up; `snipeTax` was left
-            // on the FULL msg.value, and the refund only returned the after-tax
+            // on the FULL amount in, and the refund only returned the after-tax
             // remainder — so the tax on the refunded wei was kept. The buyer was
             // taxed on money the contract handed straight back, and with the
             // deploy default (snipeTaxToLp = true) it went to m.lpFeeReserve:
             // the same "LP the buyer owns no share of" the comment above says
             // this refund exists to prevent.
             //
-            // It is unbounded in the buyer's own msg.value and deterministic on
+            // It is unbounded in the buyer's own amount in and deterministic on
             // the graduating buy, the largest of every launch. At the 4.2 ETH
             // Robinhood scale, 2s after creation (2475 bps): a 50 ETH send that
             // fills exactly as a 5.66 ETH send does cost 16.63 ETH instead of
@@ -582,17 +1135,22 @@ contract SigmaBondingCurve {
             // grossUp is the exact ceiling inverse of feeCut, so
             // executedGross - charged is the tax on the executed amount alone.
             uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
-            if (executedGross > msg.value) executedGross = msg.value;
+            if (executedGross > quoteIn) executedGross = quoteIn;
             snipeTax = executedGross - charged;
             // Conservation, and it is worth stating because the four terms must
             // still sum to what the buyer sent:
-            //   quoteForCurve + fee + snipeTax + refund == msg.value
-            refund = msg.value - executedGross;
+            //   quoteForCurve + fee + snipeTax + refund == quoteIn
+            refund = quoteIn - executedGross;
         }
         if (tokensOut == 0) revert InsufficientCurveTokens();
         if (tokensOut < minTokensOut) revert SlippageExceeded();
 
-        _routeFee(m, fee, snipeTax, referrer);
+        // Gold, inside the hour: the HOLDERS share of the creator leg comes
+        // back to the buyer with the clamp refund. The curve still received
+        // `quoteForCurve` computed from the FULL fee, so the fill is identical
+        // to any other buy; only what the buyer keeps changes. Zero for a
+        // market with no holders share and outside the hour.
+        uint256 goldRefund = _routeFee(m, fee, snipeTax);
 
         m.virtualQuote += quoteForCurve;
         m.virtualToken -= tokensOut;
@@ -604,15 +1162,19 @@ contract SigmaBondingCurve {
         m.lastActivityAt = uint64(block.timestamp);
 
         if (!IERC20(token).transfer(msg.sender, tokensOut)) revert TransferFailed();
-        if (refund > 0) _send(msg.sender, refund);
+        if (refund + goldRefund > 0) _send(msg.sender, refund + goldRefund);
 
+        // quoteAmount and feePaid are what the buyer was CHARGED, net of a
+        // waived holders share, so quoteAmount − feePaid is still exactly what
+        // reached the curve. An indexer summing volume from this event must not
+        // count money the buyer got back.
         emit Trade(
             token,
             msg.sender,
             true,
-            quoteForCurve + fee,
+            quoteForCurve + fee - goldRefund,
             tokensOut,
-            fee,
+            fee - goldRefund,
             snipeTax,
             m.virtualQuote,
             m.virtualToken,
@@ -623,10 +1185,14 @@ contract SigmaBondingCurve {
     /// @notice Sell back to the curve. Mirrors `sell` (lib.rs:369-430): the fee
     ///         is taken on the gross quote OUT, i.e. still the quote leg, never
     ///         the token leg.
-    /// @param referrer Who receives the 0.10% referral leg. Pass address(0) for
-    ///        no referrer; the leg then folds to treasury. Passing your own
-    ///        address also folds — see `_routeFee`.
-    function sell(address token, uint256 tokensIn, uint256 minQuoteOut, address referrer)
+    ///
+    /// ⚠️ THE FOURTH ARGUMENT IS RETIRED AND IGNORED, exactly as on `buy` —
+    /// see there for why the partner lives in the split and why the selector
+    /// is kept. Retiring it on `buy` alone would have been worse than retiring
+    /// it nowhere: the two paths share `_routeFee`, and one of them still
+    /// claiming to honour a per-trade referrer is how a caller learns the
+    /// wrong rule from the ABI.
+    function sell(address token, uint256 tokensIn, uint256 minQuoteOut, address /* referrer */ )
         external
         nonReentrant
     {
@@ -634,9 +1200,38 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
+        // Both directions. A gate on buy alone leaves the pre-open window
+        // one-directional, which is not a closed market.
+        if (block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
         if (tokensIn == 0) revert TradeTooSmall();
 
-        uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
+        // ── MEASURE WHAT ARRIVES, THEN PRICE IT ──
+        // A Bagwork token carves its tax from the amount moved (spec §2), so
+        // the curve receives the NET of `tokensIn`. The transfer therefore
+        // comes FIRST and the quote is computed on what actually landed —
+        // otherwise the reserve is credited with tokens that went to the
+        // accumulator and every later trade is priced against tokens the curve
+        // does not hold, which is the drain SigmaPool.swapTokenForQuote and
+        // programs/sigma-dex's mint-extension guard name in the same words.
+        //
+        // For a plain SigmaLaunchToken or a Gold token `received == tokensIn`
+        // and the arithmetic below is byte-for-byte what it was. This is not
+        // Bagwork code and it exempts nothing: it is the curve declining to
+        // believe a number it did not measure.
+        //
+        // It is also where a Bagwork token's 20% wall reverts a sale: inside
+        // this transferFrom, before anything here has moved.
+        //
+        // ⚠️ THE SLIPPAGE CHECK NOW SITS AFTER THE TRANSFER, where it used to
+        // sit before it. Harmless and unavoidable: the floor cannot be checked
+        // against a figure that is not known until the tokens land, and a
+        // revert below unwinds the transfer with it.
+        uint256 held = IERC20(token).balanceOf(address(this));
+        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+        uint256 received = IERC20(token).balanceOf(address(this)) - held;
+        if (received == 0) revert TradeTooSmall();
+
+        uint256 quoteOutGross = sellQuoteOut(m.virtualQuote, m.virtualToken, received);
         // CLAMP, do not revert. buyTokensOut floors in the buyer's favour, so k
         // shrinks a little on every buy and the curve can owe the last holder
         // one wei more than was ever paid in. Reverting on that made "sell
@@ -648,28 +1243,33 @@ contract SigmaBondingCurve {
         uint256 quoteOut = quoteOutGross - fee;
         if (quoteOut < minQuoteOut) revert SlippageExceeded();
 
-        if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
+        // Gold, inside the hour: the seller is paid the HOLDERS share together
+        // with the net quote — it was taken out of THEIR gross, and in the hour
+        // nobody keeps it. The slippage floor above was checked on the net
+        // figure, so the waiver can only ever pay more than was promised.
+        uint256 goldRefund = _routeFee(m, fee, 0);
 
-        _routeFee(m, fee, 0, referrer);
-
-        m.virtualToken += tokensIn;
+        m.virtualToken += received;
         m.virtualQuote -= quoteOutGross;
         m.realQuoteReserves -= quoteOutGross;
-        m.realTokenReserves += tokensIn;
+        m.realTokenReserves += received;
         // Reset the stall clock. sweepStalledReserve measures staleness, not
         // age, so every trade has to push it forward or a live market
         // eventually looks abandoned.
         m.lastActivityAt = uint64(block.timestamp);
 
-        _send(msg.sender, quoteOut);
+        _send(msg.sender, quoteOut + goldRefund);
 
         emit Trade(
             token,
             msg.sender,
             false,
-            quoteOut,
-            tokensIn,
-            fee,
+            quoteOut + goldRefund,
+            // What the curve absorbed. Equal to tokensIn for a plain or Gold
+            // token; net of the Bagwork tax for a Bagwork one, so quote/token
+            // from this event is the price the curve actually traded at.
+            received,
+            fee - goldRefund,
             0,
             m.virtualQuote,
             m.virtualToken,
@@ -783,6 +1383,32 @@ contract SigmaBondingCurve {
         // which one ran.
         m.pool = pool;
 
+        // GOLD (a launch with a holders share): two introductions, BEFORE
+        // anything moves. The token must know the pool is a venue before the
+        // LP allocation lands there, or that allocation would enter
+        // eligibility and the pool would be owed reflections it can never
+        // claim. And the pool must know its Gold token before its first swap,
+        // because its splitter credits the holders share to `goldToken` — told
+        // here, pre-seed and one-shot, so a pool handed in by the authority
+        // that is not a SigmaPool fails atomically with the raise still on the
+        // curve. The DEV share's recipient travels separately, in seed() below.
+        if (splits[token].holdersBps > 0) {
+            ISigmaGoldLaunch(token).setPool(pool);
+            ISigmaPool(pool).setGoldToken(token);
+        }
+        // BAGWORK, A9: the token is told its pool BEFORE the seed moves, so the
+        // move is the venue's own tokens between the venue's own accounts —
+        // untaxed, unmeasured, outside the throttle — and not a sale by the
+        // curve to a stranger. Introduction #3 and the last one; the curve and
+        // the vault were named at creation.
+        //
+        // No pool-side counterpart, unlike Gold: the pool needs to know a Gold
+        // token is reflecting so seed() can override the creator-leg recipient,
+        // and a Bagwork token changes nothing about where the creator leg goes.
+        // The pool's own protection against the tax is `received`, which it
+        // measures for every token without being told which kind it holds.
+        if (isBagwork[token]) ISigmaBagworkToken(token).setPool(pool);
+
         if (!IERC20(token).transfer(pool, lpTokens)) revert TransferFailed();
         _send(pool, lpQuote);
         // CALL the pool, do not merely fund it. Assets sitting in a pool that
@@ -792,10 +1418,12 @@ contract SigmaBondingCurve {
         // EOA, or the wrong contract — reverts the whole migration here rather
         // than stranding the entire raise, which the codesize check above
         // cannot catch on its own.
-        // Hand over the creator-leg recipient with the assets. If the market
+        // Hand over the DEV share's recipient with the assets. If the market
         // has a Big Red vault, the redirect must survive graduation — the pool
         // has no other way to learn it, and an operator flag was defeating an
-        // on-chain immutable with a CLI typo.
+        // on-chain immutable with a CLI typo. The team wallet and the holders
+        // share are NOT handed over: the pool reads `splits(token)` from this
+        // contract on every swap, so one record serves both venues.
         // Pass the EXACT amounts just transferred. The pool sets its reserves
         // from these rather than from its balance, so a pre-seed donation
         // cannot set the opening price.
@@ -885,10 +1513,53 @@ contract SigmaBondingCurve {
         authority = next;
     }
 
+    /// @notice Name the Gold factory. Once. See the field for why this is a
+    ///         setter and not a constructor argument, and why it refuses a
+    ///         second write.
+    /// @dev    Requires CODE at the address, as deploy-launchpad.ts does for
+    ///         the two immutable factories: an EOA or a wrong-chain address
+    ///         passes every shape check and makes every Gold launch revert —
+    ///         and with one write allowed, this is the only moment the mistake
+    ///         is fixable.
+    function setGoldFactory(address factory) external onlyAuthority {
+        if (factory == address(0)) revert ZeroAddress();
+        if (factory.code.length == 0) revert ZeroAddress();
+        if (goldFactory != address(0)) revert AlreadySet();
+        goldFactory = factory;
+        emit GoldFactorySet(factory);
+    }
+
+    /// @notice Name the venue's Bagwork factory. Venue plumbing for FUTURE
+    ///         Bagwork launches, not a Bagwork rule: no tax, wall, line or
+    ///         floor moves, and NO TOKEN ALREADY CREATED CHANGES IN ANY WAY.
+    ///         That last clause is unqualified now — it used to carry an
+    ///         exception for the dollar-stable pool this call also wrote. See
+    ///         `bagworkFactory`'s docblock for that history, and for why this
+    ///         is not one-shot the way `setGoldFactory` is.
+    function setBagworkConfig(address bagworkFactory_) external onlyAuthority {
+        if (bagworkFactory_ == address(0)) revert ZeroAddress();
+        // Must be a CONTRACT, the same check setGoldFactory makes and for the
+        // same reason: an EOA typo passes a non-zero check, and the failure
+        // surfaces as every Bagwork launch reverting rather than at this call.
+        if (bagworkFactory_.code.length == 0) revert ZeroAddress();
+        bagworkFactory = bagworkFactory_;
+        emit BagworkConfigUpdated(bagworkFactory_);
+    }
+
     // ── Views ───────────────────────────────────────────────────────────────
 
     function marketCount() external view returns (uint256) {
         return allMarkets.length;
+    }
+
+    /// @notice The curve's virtual reserves: a Bagwork token's spot price
+    ///         before graduation (spec §4.6, "the token's price from its
+    ///         pool" — the curve IS the pool until the AMM exists). Read by
+    ///         SigmaBagworkToken._spot through IBagworkVenue.
+    function curveSpot(address token) external view returns (uint256 virtualQuote, uint256 virtualToken) {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        return (m.virtualQuote, m.virtualToken);
     }
 
     /// @notice Quote a buy without sending value. The UI prices from this so the
@@ -901,7 +1572,16 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
-        uint16 taxBps = snipeTaxBps(uint64(block.timestamp) - m.createdAt);
+        // ⚠️ GUARDED, BECAUSE THIS VIEW HAS NO CLOCK GATE. Before the open,
+        // block.timestamp < tradingStartsAt and the unsigned subtraction would
+        // revert — turning a price preview into an error for every pre-open market,
+        // which is precisely when a UI most wants to show one. Quoting elapsed 0
+        // returns the opening rate, which is what a buyer would actually pay at the
+        // open, so the preview stays honest rather than optimistic.
+        uint64 sinceOpen = uint64(block.timestamp) < m.tradingStartsAt
+            ? 0
+            : uint64(block.timestamp) - m.tradingStartsAt;
+        uint16 taxBps = snipeTaxBps(sinceOpen);
         snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
         uint256 afterTax = quoteIn - snipeTax;
         fee = feeCut(afterTax, TRADE_FEE_BPS);
@@ -938,6 +1618,13 @@ contract SigmaBondingCurve {
             // quoteForCurve + fee + snipeTax + refund == quoteIn
             refund = quoteIn - executedGross;
         }
+        // Gold, inside the hour: the quote shows what _buy will do — the
+        // holders share comes back as refund, and the fee the buyer keeps
+        // paying is the rest. Applied AFTER the clamp so it is cut from the fee
+        // that will actually be charged. Zero on every other market.
+        uint256 waived = _goldWaived(token, fee);
+        fee -= waived;
+        refund += waived;
     }
 
     function quoteSell(address token, uint256 tokensIn) external view returns (uint256 quoteOut, uint256 fee) {
@@ -946,49 +1633,104 @@ contract SigmaBondingCurve {
         uint256 gross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
         fee = feeCut(gross, TRADE_FEE_BPS);
         quoteOut = gross - fee;
+        // Mirror of sell(): the waived holders share is paid out with the net quote.
+        uint256 waived = _goldWaived(token, fee);
+        fee -= waived;
+        quoteOut += waived;
     }
 
     // ── Internals ───────────────────────────────────────────────────────────
 
-    /// @dev Splits the trade fee into its four legs and credits them. The
-    ///      creator leg is credited in the QUOTE ASSET, never the launched
-    ///      token — a creator's earnings must not be denominated in the thing
-    ///      whose price they control.
-    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax, address referrer) private {
+    /// @dev The HOLDERS share a Gold market's hour waives on a fee of `fee`, or
+    ///      zero: no holders share, or outside the hour. ONE definition with
+    ///      THREE readers — _routeFee, quoteBuy, quoteSell — so the figure the
+    ///      UI shows and the figure the trade returns cannot drift.
+    ///
+    ///      ⚠️ THE HOLDERS CUT ONLY, NOT THE WHOLE LEG (O4, 2026-10-11). This
+    ///      waived the whole 70 — "nobody is paid" — which under a split would
+    ///      have taken the partner's locked share away one hour a day. The
+    ///      hour is Gold's promise to the trader about what GOLD receives: the
+    ///      team wallet and the dev are paid inside it exactly as outside, and
+    ///      the trader's discount is `holdersBps` of the leg — 0 when the
+    ///      launch has no holders share. The same two-step floor as _routeFee
+    ///      (`leg = fee × 70 / 130`, then `leg × holdersBps / 70` through
+    ///      _shareOfLeg), so the refund equals the cut to the wei and the
+    ///      treasury remainder inside the hour is exactly what it is outside.
+    ///
+    ///      The hour is read from the token so the curve and the pool apply
+    ///      one rule, written once (SigmaGoldToken.isGoldHourAt).
+    function _goldWaived(address token, uint256 fee) private view returns (uint256) {
+        uint16 holdersBps = splits[token].holdersBps;
+        if (holdersBps == 0 || fee == 0) return 0;
+        if (!ISigmaGoldLaunch(token).isGoldHour()) return 0;
+        return _shareOfLeg((fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS, holdersBps);
+    }
+
+    /// @dev `share` bps of a creator leg already cut from the fee — the ONE
+    ///      formula every split cut is computed by, here and in SigmaPool, so
+    ///      a share can never be a different number on two venues or in two
+    ///      readers of this file.
+    function _shareOfLeg(uint256 creatorLeg, uint16 share) private pure returns (uint256) {
+        return (creatorLeg * share) / CREATOR_FEE_BPS;
+    }
+
+    /// @dev Splits the trade fee into its legs and credits them. The creator
+    ///      leg is credited in the QUOTE ASSET, never the launched token — a
+    ///      creator's earnings must not be denominated in the thing whose price
+    ///      they control — and is divided by the market's split: team, holders,
+    ///      dev, the dev share taking the leg's rounding dust (T1).
+    /// @return goldRefund The holders share a Gold market's hour waived, owed
+    ///         back to the trader by the caller, in the same call. Zero on a
+    ///         market with no holders share and outside the hour.
+    function _routeFee(Market storage m, uint256 fee, uint256 snipeTax)
+        private
+        returns (uint256 goldRefund)
+    {
         if (fee > 0) {
             // Derive legs from the total so rounding dust cannot strand value:
-            // creator, lp and referral are computed, treasury takes the
-            // remainder. The referral is a CARVE-OUT of the CREATOR's leg — the
-            // creator constant above is already net of it (70 -> 60) — so the
-            // treasury accrual is whole at 40 and TRADE_FEE_BPS never moves.
-            uint256 creatorCut = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
+            // the creator leg and lp are computed, treasury takes the
+            // remainder. Sigma's 40 is a function of the fee alone — nothing
+            // below this line can move it (spec §0.1).
+            uint256 creatorLeg = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
             uint256 lpCut = (fee * LP_FEE_BPS) / TRADE_FEE_BPS;
-            uint256 referralCut = (fee * REFERRAL_FEE_BPS) / TRADE_FEE_BPS;
-            // TWO DESTINATIONS. This said the leg "goes to the TREASURY — it is
-            // never redirected to the creator, on either chain", which is now
-            // exactly backwards for one of the two cases:
-            //   · msg.sender — self-referral returns the leg to the creator it
-            //     was carved from. The trader gains nothing, which is what
-            //     removes the incentive to pass their own address.
-            //   · address(0) — no one to pay, so the treasury remainder takes
-            //     it below.
-            // Mirrors sigma-dex's `Referrer` enum on the Solana side.
-            if (referrer == msg.sender) {
-                creatorCut += referralCut;
-                referralCut = 0;
-            } else if (referrer == address(0)) {
-                referralCut = 0;
+            uint256 treasuryCut = fee - creatorLeg - lpCut;
+            // THE SPLIT, READ FROM STORAGE, never from a caller's argument, so
+            // no trade can redirect any part of the leg to a wallet the creator
+            // did not choose — the defect the retired per-trade `referrer` had
+            // by construction. Team and holders are floored shares of the leg;
+            // the dev share is the remainder, so the three sum to the leg to
+            // the wei and the dust lands with the creator.
+            LaunchSplit storage s = splits[m.token];
+            uint256 teamCut = _shareOfLeg(creatorLeg, s.teamBps);
+            uint256 holdersCut = _shareOfLeg(creatorLeg, s.holdersBps);
+            uint256 devCut = creatorLeg - teamCut - holdersCut;
+            // ONLY the creator leg is paid during bonding, and all three of its
+            // shares are paid LIVE — a partner on a launch that never graduates
+            // would otherwise never be paid at all, and most launches never
+            // graduate. Pull, never push: a wallet's or a token's receive() in
+            // the trade path would be a second contract every buy depends on.
+            //
+            // TEAM: the partner's share, to the wallet the creator locked in.
+            if (teamCut > 0) {
+                claimable[s.teamWallet] += teamCut;
             }
-            uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;
-            // ONLY the creator's leg is paid during bonding. Redirected when
-            // Big Red is attached — reading the market's own field rather than
-            // a parameter means no call site can route it anywhere else.
-            claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += creatorCut;
-            // Paid live alongside the creator, NOT held to graduate(). A
-            // referrer on a launch that never graduates would otherwise never
-            // be paid at all, and most launches never graduate.
-            if (referralCut > 0) {
-                claimable[referrer] += referralCut;
+            // HOLDERS: to the token itself, which reflects it (it pulls
+            // claimable[token] through its own pull()) — or, inside the
+            // creator's hour, WAIVED: it goes back to the trader as
+            // `goldRefund` and nobody receives it. `goldRefund` IS this cut by
+            // construction (see _goldWaived), so skipping the credit gives the
+            // trader back exactly what was cut and no more; team, dev, lp and
+            // the treasury's own 40 are untouched by the hour.
+            goldRefund = _goldWaived(m.token, fee);
+            if (goldRefund == 0 && holdersCut > 0) {
+                claimable[m.token] += holdersCut;
+            }
+            // DEV: the creator's own share — redirected to the Big Red vault
+            // when one is attached (O3: the vault takes the dev share ONLY).
+            // Reading the market's own field rather than a parameter means no
+            // call site can route it anywhere else.
+            if (devCut > 0) {
+                claimable[m.bigRed == address(0) ? m.creator : m.bigRed] += devCut;
             }
             // Held, not credited. Both are released by graduate().
             m.lpFeeReserve += lpCut;
@@ -1002,7 +1744,6 @@ contract SigmaBondingCurve {
             }
         }
     }
-
     function _send(address to, uint256 amount) private {
         (bool ok,) = payable(to).call{value: amount}("");
         if (!ok) revert TransferFailed();

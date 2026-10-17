@@ -83,14 +83,31 @@ export interface TerminalEntry {
    *  holding, or the sell). Drives the "Nh ago • Holding/Sold" timestamp. */
   devPositionAgoMin: number;
   /** Product features the launch opted into — drives the glowing icon
-   *  row. Derived deterministically for mock tokens; real fair launches
-   *  fold in their actual `tokenizedAgent` flag. */
+   *  row. REAL flags, read off the launch object (serializeForCard's
+   *  `features`, or a fixture that sets them explicitly) — NEVER hashed
+   *  from the mint. Surfaces hand this object to resolveTokenBadges
+   *  (src/lib/launchpad/badges.ts) rather than reading the booleans; the
+   *  default for an absent flag is false, and a row with no split, no legacy
+   *  Gold and no Big Red reads as PLAIN — no contract glyph
+   *  (docs/fee-split-pivot-2026-10-11.md §6, T4).
+   *  `gold` / `marketing` / `quoteAssetKey` are optional only so the live
+   *  board mapper (src/lib/terminal/source.ts) — which spreads the API's
+   *  five-key shape — keeps typechecking until the board route carries them. */
   features: {
-    cashback: boolean;
+    /** The locked fee split, whole bps of the creator leg; absent on a
+     *  pre-pivot row. All three present ⇒ the Split glyph. */
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
     bigRed: boolean;
+    /** Legacy standalone Golden Hour card — the resolver reads it as Gold. */
     goldenHour: boolean;
     tokenizedAgent: boolean;
     pairUsdc: boolean;
+    gold?: boolean;
+    marketing?: boolean;
+    /** Registry key of the paired asset (quoteAssets.ts) — the STOCK chip. */
+    quoteAssetKey?: string | null;
     /** Pegged to an NFT collection — what the marketplace's "Trending NFTs"
      *  rail and the 404 Collections section rank over (founder 2026-10-07).
      *  OPTIONAL because the peg does not exist in the launch data model yet:
@@ -325,17 +342,76 @@ function buildEntry(
     // position ($120–$8.4K); the rest are 0 (no liquidity added yet).
     userLiquidityUsd:
       unit(mint, 331) > 0.65 ? range(mint, 332, 12, 840) * 10 : 0,
-    features: {
-      cashback: unit(mint, 211) > 0.5,
-      bigRed: unit(mint, 221) > 0.72,
-      goldenHour: unit(mint, 231) > 0.7,
-      tokenizedAgent: !!launch.tokenizedAgent || unit(mint, 241) > 0.78,
-      pairUsdc: unit(mint, 251) > 0.8,
-      // Fixture-only (see the type): ~30% of mock tokens carry an NFT peg.
-      // Fresh salt — reusing 261 would tie the peg to the holder count.
-      nftPegged: unit(mint, 341) > 0.7,
-    },
+    // ⚠️ REAL FLAGS ONLY. These were five `unit(mint, …) > threshold` rolls —
+    // a token wore a Golden Hour clock or a Big Red target because its mint
+    // hashed above 0.7, and the SAME mint could roll differently from the
+    // flags the DB actually held, so the board, the cue card and the trading
+    // view disagreed about which contract a token launched on. The flags come
+    // off the launch object now (serializeForCard carries them; a fixture
+    // sets them explicitly) and default to FALSE / absent — which the badge
+    // resolver reads as PLAIN, no contract glyph: the truth for a legacy row
+    // that recorded no split, no Gold and no Big Red (T4).
+    features: featuresFromLaunch(launch),
     twitterUrl: launch.socials?.twitter,
+  };
+}
+
+/** The launch object as the serializer and the fixture tables shape it: the
+ *  base FakeSigmaLaunch plus the REAL contract flags LaunchCardData carries
+ *  (`features`, `quoteAssetKey`). Structural rather than importing
+ *  LaunchCardData so a fixture row with no flags still typechecks. */
+type LaunchWithFlags = FakeSigmaLaunch & {
+  features?: {
+    teamBps?: number;
+    devBps?: number;
+    holdersBps?: number;
+    gold?: boolean;
+    bigRed?: boolean;
+    goldenHour?: boolean;
+    tokenizedAgent?: boolean;
+    marketing?: boolean;
+    pairUsdc?: boolean;
+    nftPegged?: boolean;
+  };
+  quoteAssetKey?: string | null;
+};
+
+/** The mock tokens pegged to an NFT collection — what the marketplace's
+ *  "Trending NFTs" rail and the 404 Collections section rank over. The peg
+ *  is not in the launch data model yet, so this is a FIXTURE: an explicit
+ *  list, never a hash roll (the real-flags rule, verify-badges §3: no
+ *  feature derives from the mint hash — the board, the cue card and the
+ *  trading view must agree). The 13 tickers main's `unit(mint, 341) > 0.7`
+ *  roll (7e12c498, 2026-10-08) selected over the 46 board tokens (6 fair +
+ *  40 demo rows), frozen here so the set is reproducible. The live board
+ *  (mapApiTokenToEntry) derives no peg, so a live rail ranks empty — the
+ *  honest answer until the peg ships. */
+const NFT_PEGGED_FIXTURES: ReadonlySet<string> = new Set([
+  "MICHI2", "GRUMPY", "ALCH", "MOODENG", "FWOG", "MYRO", "BODEN",
+  "SC", "PIPPIN", "GOAT", "GIGA", "ZEREBRO", "CHILLGUY",
+]);
+
+/** Fold the launch's real flags into the entry's feature object. Every
+ *  absent flag is false and an absent split stays absent (the legacy
+ *  reading — never a default of zeros, which would be a split that pays
+ *  nobody); `tokenizedAgent` also honours the fixture-era top-level field the
+ *  base FakeSigmaLaunch type still carries. */
+export function featuresFromLaunch(launch: FakeSigmaLaunch): TerminalEntry["features"] {
+  const l = launch as LaunchWithFlags;
+  const f = l.features;
+  return {
+    teamBps: typeof f?.teamBps === "number" ? f.teamBps : undefined,
+    devBps: typeof f?.devBps === "number" ? f.devBps : undefined,
+    holdersBps: typeof f?.holdersBps === "number" ? f.holdersBps : undefined,
+    bigRed: Boolean(f?.bigRed),
+    goldenHour: Boolean(f?.goldenHour),
+    gold: Boolean(f?.gold),
+    marketing: Boolean(f?.marketing),
+    tokenizedAgent: Boolean(launch.tokenizedAgent) || Boolean(f?.tokenizedAgent),
+    pairUsdc: Boolean(f?.pairUsdc),
+    quoteAssetKey: l.quoteAssetKey ?? null,
+    // Explicit on the launch, else the fixture list; absent otherwise.
+    nftPegged: f?.nftPegged ?? (NFT_PEGGED_FIXTURES.has(launch.ticker) ? true : undefined),
   };
 }
 

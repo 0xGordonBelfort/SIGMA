@@ -274,9 +274,12 @@ console.log("\n── 5. Nothing that looks like a comment survives in the real 
 // The measure that matters: CODE survives in the files named here, and NO comment
 // survives in any source a gate reads — that half derived below, not listed.
 const REAL = [
-  ["programs/sigma-dex/src/lib.rs", ".rs", "pub fn swap("],
+  // `swap` and `execute_big_red` carry a `<'info>` lifetime list since they
+  // began reading remaining_accounts; the literal names the declaration as it
+  // is deployed, because a stripper that ate `<'info>` would be a real bug.
+  ["programs/sigma-dex/src/lib.rs", ".rs", "pub fn swap<'info>("],
   ["programs/sigma-launchpad/src/lib.rs", ".rs", "fn split_trade_fee(fee: u64)"],
-  [bigRedPath("lib.rs"), ".rs", "pub fn execute_big_red("],
+  [bigRedPath("lib.rs"), ".rs", "pub fn execute_big_red<'info>("],
   ["programs/sigma-launchpad/src/constants.rs", ".rs", "pub const TRADE_FEE_BPS: u16 = 130;"],
   [bigRedPath("constants.rs"), ".rs", "pub const CREATOR_FEE_BPS: u16 = 50;"],
   ["contracts/evm/SigmaBondingCurve.sol", ".sol", "function sweepStalledReserve(address token)"],

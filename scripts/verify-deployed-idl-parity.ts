@@ -1,0 +1,521 @@
+#!/usr/bin/env node
+// verify-deployed-idl-parity.ts — the two DEPLOYED programs' wire, compared
+// mechanically against the commit that is live on devnet, and their bytecode
+// pinned by hash.
+//
+// ── WHY A GATE, NOT A STATEMENT ──
+// Spec §0.1 / §0.8: the launchpad and DEX are deployed, so this build may change
+// them by APPENDS only, and `create_launch` stays byte-identical on the wire.
+// §10a records "17 instructions byte-identical, mechanically checked" — a Sep 30
+// statement that could not be re-run on Oct 2 from anything on disk or on chain:
+//   - the whole v2 integration is uncommitted, so `git diff` on the two programs
+//     is HEAD→today (6 files, +720/−194), not Sep 30→today;
+//   - target/ is ignored, so there is no HEAD IDL in git to diff against;
+//   - the devnet IDL PDA was never written (`anchor idl fetch` → AccountNotFound
+//     for both programs), so there is nothing to fetch.
+// What was left was fingerprints: instruction counts, error ranges, .so sizes
+// equal to §10a's. Equal size is not identity, and the converse fails too — a
+// `//` comment that shifts line numbers can move the panic locations baked into
+// an SBF binary and change the bytes without changing the size. So the claim
+// was very likely true and not proven. This file proves it, and keeps proving
+// it on every run.
+//
+// ── WHAT IT DOES ──
+//  §A  Rebuilds the BASELINE IDL from the deployed commit's own source:
+//      `git archive <sha> | tar -x` into a scratch dir (read-only on git — no
+//      checkout, no worktree, no stash) and `anchor idl build` there, the
+//      compilation method rather than a parse. Cached as two JSON files under
+//      target/idl-baseline/<sha>/; the cargo target dir is the scratch dir and
+//      is deleted. About 20 s on the build machine with a warm cargo cache; a
+//      cold one compiles the anchor dependency tree once.
+//  §B  Compares every baseline instruction, account, type, event and error
+//      against target/idl/<program>.json. A baseline entry that is missing or
+//      differs on the WIRE (discriminator, accounts, args, layouts, codes)
+//      fails. `docs` and error `msg` are not wire: a change there is reported,
+//      not failed. Additions are listed and must be appends — every new error
+//      code above the baseline's last.
+//  §C  Pins sha256 + length of target/deploy/<program>.so and of both IDLs in
+//      scripts/deployed-program-fingerprints.json — a lockfile, not a log:
+//      drift fails until re-recorded with --record after review — and checks
+//      the .so still fits the devnet programdata (docs/deploy-vanity-devnet.md).
+//
+// The gate reads what is in target/: run `anchor build` first.
+//
+// Usage: npx tsx scripts/verify-deployed-idl-parity.ts [--record]
+//   BASELINE_REF=<commit>   compare against another commit (default: DEPLOYED_COMMIT)
+//   BASELINE_IDL_DIR=<dir>  use pre-built baseline IDLs instead of building them
+
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const ROOT = path.resolve(__dirname, "..");
+const RECORD = "scripts/deployed-program-fingerprints.json";
+const RECORDING = process.argv.includes("--record");
+
+/** The commit whose source is live on devnet. Moved 2026-10-11 from 8d86e23b
+ *  (the 2026-10-02 deploy) to f6a5597a — "Deploy the launchpad" (2026-10-07):
+ *  the launchpad on chain is that commit's build (its .so hash was verified
+ *  against a chain dump in that commit), the DEX on chain is the 2026-10-05
+ *  coupled redeploy (9de892b5) and `git diff 9de892b5 f6a5597a --
+ *  programs/sigma-dex` is empty, and sigma_gold's source has not changed since.
+ *  WHY IT HAD TO MOVE: the 10-02 baseline predates the LIVE create_launch_gold,
+ *  set_launch_referral and create_launch_bagwork appends, so §B could not see
+ *  an incompatible change to a deployed instruction — the fee-split pivot
+ *  (docs/fee-split-pivot-2026-10-11.md, step 0) touches exactly those paths.
+ *  When the founder redeploys, move this and PROGRAMDATA together, then
+ *  --record. */
+/** Moved again 2026-10-16: the fee-split build was deployed to devnet in the
+ *  order gold → launchpad → DEX (each .so verified byte-for-byte against a
+ *  chain dump before the record was written), from a tree whose programs/ is
+ *  identical to this commit's — the merge of main that follows it touched no
+ *  program. PROGRAMDATA moved with it (the two extends above). */
+const DEPLOYED_COMMIT = "f294aa37617fcad2ad6362cfc025efbfa9ce1aa2";
+
+/** Devnet programdata lengths — the account's Data Length, which is what
+ *  `solana program extend` raises. The programdata ACCOUNT is 45 bytes larger
+ *  (the BPF upgradeable header), so `solana account <programdata>` reports
+ *  Data Length + 45; compare .so sizes against the figures here, not against
+ *  that. An upgrade must fit or needs `solana program extend` first — §10a's
+ *  "the new .so sizes fit" is this check.
+ *
+ *  EVERY DEPLOYED PROGRAM BELONGS HERE, INCLUDING ONES OUTSIDE WIRE PARITY.
+ *  sigma_bagwork was first deployed 2026-10-05 and was absent from this table,
+ *  so nothing checked its fit — and it had been deployed with ZERO slack, its
+ *  Data Length equal to its .so to the byte. The next build was 360 B larger
+ *  and would have failed the deploy outright with no gate having said a word. */
+const PROGRAMDATA: Record<string, number> = {
+  // Raised on devnet 2026-10-04 via `solana program extend` (+250_000) so the
+  // Bagwork port fits; the old 1_100_784 would now fail a build that is fine.
+  // Raised on devnet 2026-10-16 via `solana program extend … 262144` for the
+  // fee-split build (its .so is 1_413_952 B), up from 1_350_784.
+  sigma_launchpad: 1_612_928,
+  sigma_dex: 759_344,
+  // Raised 2026-10-06 via `solana program extend … 131072`, up from 363_144 —
+  // which was its .so size exactly. 363_504 B live leaves 130_712 B headroom.
+  // programdata 2fcvGoU91HqcsVjwmy3pT9iQR1giERYHBc8z79CTf1Ex (account 494_261 B).
+  sigma_bagwork: 494_216,
+  // The three hook-side programs, added 2026-10-11 (fee-split pivot, step 0).
+  // sigma_gold is deployed with ZERO headroom — its programdata equals its .so
+  // to the byte — so the first composite-hook build will not fit until the
+  // founder runs `solana program extend 9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz <bytes>`
+  // from the deploy wallet; raise this figure when that happens, never before.
+  // Raised on devnet 2026-10-16 via `solana program extend … 131072` for the
+  // composite hook (its .so is 341_624 B), up from 303_496 — the figure that
+  // was its .so size exactly.
+  sigma_gold: 434_568,
+  // Deployed 2026-10-04 at exactly its then .so; the local build is already
+  // 824 B larger (SnapshotNotMonotonic 6020 was appended after the deploy), so
+  // this row is RED until an extend — a true statement about a build that could
+  // not be deployed today. The pivot retires this program into the launchpad.
+  sigma_marketing: 491_664,
+  sigma_paperhands: 244_136,
+};
+
+/** The programs under WIRE PARITY (§A/§B) and the §C fingerprint lockfile — a
+ *  DELIBERATELY SMALLER SET than PROGRAMDATA, which is why it is written out
+ *  rather than derived from it.
+ *
+ *  This was `Object.keys(PROGRAMDATA)`, which silently welded "we check this
+ *  program's capacity" to "we hold this program to its deployed wire". Those
+ *  are different claims: §A/§B compare against a baseline IDL built at
+ *  DEPLOYED_COMMIT, and sigma_bagwork DID NOT EXIST at 8d86e23b — it has no
+ *  baseline for that commit and never can. Under the old coupling, adding it to
+ *  the capacity table would have made §A fail on a missing baseline, so the fix
+ *  for one blind spot would have broken the gate that exposed it.
+ *  To put a program under parity: add it here AND give it a baseline. To check
+ *  only that its build still fits on chain: PROGRAMDATA alone is enough.
+ *  sigma_gold joined 2026-10-11: it is deployed (zero accounts, zero headroom)
+ *  and the fee-split pivot appends to it, so its pre-existing wire is pinned. */
+const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_gold"];
+
+/** Deployed and capacity-checked but outside wire parity: everything in
+ *  PROGRAMDATA that PROGRAMS does not cover. DERIVED, so a program added to the
+ *  capacity table can never be silently left unchecked by both lists. */
+/** Deployed on devnet and RETIRED by the fee-split pivot (2026-10-11, P10):
+ *  the launchpad refuses their create paths (MarketingRetiredUseSplit) and
+ *  nothing will ever upgrade them again, so a local build of either crate
+ *  that no longer fits its programdata is not a deploy risk — there is no
+ *  deploy. Their PROGRAMDATA rows stay as the record of what is on chain;
+ *  the capacity check skips them. Un-retiring one means removing it here. */
+const RETIRED = ["sigma_marketing", "sigma_paperhands"];
+const CAPACITY_ONLY = Object.keys(PROGRAMDATA).filter((n) => !PROGRAMS.includes(n) && !RETIRED.includes(n));
+
+/** Spec §0.6's toolchain line, so `npm run` works from a shell that has not
+ *  exported it. Prepended, never substituted: a user's own anchor wins. */
+const TOOLCHAIN_PATH = [
+  path.join(os.homedir(), ".cargo/bin"),
+  path.join(os.homedir(), ".avm/bin"),
+  path.join(os.homedir(), ".local/share/solana/install/active_release/bin"),
+  process.env.PATH ?? "",
+].join(path.delimiter);
+
+let failures = 0;
+const check = (ok: boolean, msg: string, detail?: string) => {
+  console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}`);
+  if (!ok) {
+    failures += 1;
+    if (detail) for (const line of detail.split("\n")) console.log(`        ${line}`);
+  }
+};
+const info = (msg: string) => console.log(`        ····  ${msg}`);
+
+const sha256 = (buf: Buffer | string) => crypto.createHash("sha256").update(buf).digest("hex");
+
+function run(cmd: string, args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv }) {
+  const r = spawnSync(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, encoding: "utf8" });
+  return { ok: r.status === 0 && !r.error, out: `${r.stdout ?? ""}${r.stderr ?? ""}`, error: r.error };
+}
+
+// ── IDL shape, only as deep as the comparison needs ──────────────────────────
+type Named = { name: string; [k: string]: unknown };
+type Idl = {
+  address: string;
+  metadata?: Record<string, unknown>;
+  instructions: Named[];
+  accounts?: Named[];
+  types?: Named[];
+  events?: Named[];
+  errors?: (Named & { code: number; msg?: string })[];
+};
+const SECTIONS = ["instructions", "accounts", "types", "events", "errors"] as const;
+
+/** Not wire. Doc comments reach the IDL through `///`, and `#[msg]` text is a
+ *  log line; neither changes what a client sends or a program decodes. */
+const NON_WIRE = new Set(["docs", "msg"]);
+
+/** JSON with sorted keys, optionally dropping keys, so two IDLs compare by
+ *  content rather than by the emitter's key order. */
+function canon(v: unknown, drop: Set<string> = new Set()): string {
+  if (Array.isArray(v)) return `[${v.map((x) => canon(x, drop)).join(",")}]`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => !drop.has(k))
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canon(o[k], drop)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/** One line per top-level key that differs, naming the entries where the value
+ *  is a list of named things (accounts, args) so the diff reads at a glance. */
+function describeDiff(a: Named, b: Named): string {
+  const names = (v: unknown) =>
+    Array.isArray(v) && v.every((x) => x && typeof x === "object" && "name" in (x as object))
+      ? `[${(v as Named[]).map((x) => x.name).join(", ")}]`
+      : canon(v);
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)].filter((k) => !NON_WIRE.has(k)));
+  return [...keys]
+    .filter((k) => canon(a[k], NON_WIRE) !== canon(b[k], NON_WIRE))
+    .map((k) => `${k}: baseline ${names(a[k])} → current ${names(b[k])}`)
+    .join("\n");
+}
+
+// ═══ §A · the baseline IDL, from the deployed commit's own source ════════════
+console.log("\n── §A · baseline IDL from the deployed commit ──");
+
+const refIn = process.env.BASELINE_REF ?? DEPLOYED_COMMIT;
+const rev = run("git", ["rev-parse", "--verify", `${refIn}^{commit}`], { cwd: ROOT });
+const BASELINE_SHA = rev.ok ? rev.out.trim() : null;
+check(BASELINE_SHA !== null, `baseline commit resolves: ${refIn}`, rev.out.trim());
+if (BASELINE_SHA === null) {
+  console.log("\nCannot compare without a baseline commit.\n");
+  process.exit(1);
+}
+const SHORT = BASELINE_SHA.slice(0, 8);
+
+const baselineDir = process.env.BASELINE_IDL_DIR ?? path.join(ROOT, "target/idl-baseline", BASELINE_SHA);
+const baselinePath = (name: string) => path.join(baselineDir, `${name}.json`);
+const haveBaseline = () => PROGRAMS.every((n) => fs.existsSync(baselinePath(n)));
+
+if (haveBaseline()) {
+  console.log(`        baseline IDLs present at ${path.relative(ROOT, baselineDir) || baselineDir}`);
+} else if (process.env.BASELINE_IDL_DIR) {
+  check(false, `BASELINE_IDL_DIR has an IDL for every program`, `missing under ${baselineDir}`);
+} else {
+  // Build it. A missing tool must not read as a parity failure — the same
+  // lesson scripts/verify-deployed-programs.sh learned on 2026-09-13 — so the
+  // prerequisite is checked by name first.
+  const env = { ...process.env, PATH: TOOLCHAIN_PATH };
+  const anchor = run("anchor", ["--version"], { cwd: ROOT, env });
+  check(anchor.ok, `anchor is on PATH to build the baseline (${anchor.out.trim() || "not found"})`,
+    'export PATH="$HOME/.cargo/bin:$HOME/.avm/bin:$HOME/.local/share/solana/install/active_release/bin:$PATH"');
+  if (anchor.ok) {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "sigma-idl-baseline-"));
+    try {
+      // `git archive` reads the object store and writes a tar; nothing about
+      // the working tree, index or refs moves. The sha is a verified 40-hex
+      // commit, so interpolating it into the pipeline is safe.
+      const ar = run("sh", ["-c", `git archive ${BASELINE_SHA} Anchor.toml Cargo.toml Cargo.lock programs | tar -x -C "${scratch}"`], { cwd: ROOT });
+      check(ar.ok, `git archive ${SHORT} → scratch`, ar.out.trim());
+      if (ar.ok) {
+        fs.mkdirSync(baselineDir, { recursive: true });
+        for (const name of PROGRAMS) {
+          const started = Date.now();
+          const b = run("anchor", ["idl", "build", "-p", name, "-o", baselinePath(name)], {
+            cwd: scratch,
+            env: { ...env, CARGO_TARGET_DIR: path.join(scratch, "cargo-target") },
+          });
+          check(b.ok && fs.existsSync(baselinePath(name)), `anchor idl build -p ${name} at ${SHORT} (${((Date.now() - started) / 1000).toFixed(1)} s)`,
+            b.out.split("\n").slice(-12).join("\n"));
+        }
+      }
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+}
+
+if (!haveBaseline()) {
+  console.log("\nNo baseline IDL — nothing below can run.\n");
+  process.exit(1);
+}
+
+// ═══ §B · wire parity, section by section ════════════════════════════════════
+const readIdl = (p: string): Idl | null => (fs.existsSync(p) ? (JSON.parse(fs.readFileSync(p, "utf8")) as Idl) : null);
+
+for (const name of PROGRAMS) {
+  console.log(`\n── §B · ${name}: every pre-existing definition identical on the wire to ${SHORT} ──`);
+  const base = readIdl(baselinePath(name))!;
+  const cur = readIdl(path.join(ROOT, "target/idl", `${name}.json`));
+  check(cur !== null, `target/idl/${name}.json exists`, "run `anchor build` first — the gate reads the built IDL, not the source");
+  if (!cur) continue;
+
+  check(cur.address === base.address, `address unchanged (${cur.address})`, `baseline ${base.address}`);
+  if (canon(cur.metadata) !== canon(base.metadata)) info(`metadata differs: ${canon(base.metadata)} → ${canon(cur.metadata)}`);
+
+  for (const sec of SECTIONS) {
+    const baseList = base[sec] ?? [];
+    const curMap = new Map((cur[sec] ?? []).map((x) => [x.name, x]));
+    const missing: string[] = [];
+    const wire: string[] = [];
+    const soft: string[] = [];
+    for (const b of baseList) {
+      const c = curMap.get(b.name);
+      if (!c) { missing.push(b.name); continue; }
+      if (canon(b, NON_WIRE) !== canon(c, NON_WIRE)) wire.push(`${b.name}\n  ${describeDiff(b, c).replace(/\n/g, "\n  ")}`);
+      else if (canon(b) !== canon(c)) soft.push(b.name);
+    }
+    const added = [...curMap.keys()].filter((k) => !baseList.some((b) => b.name === k));
+    check(missing.length === 0 && wire.length === 0,
+      `${sec}: ${baseList.length - missing.length - wire.length}/${baseList.length} pre-existing identical` +
+        (added.length ? `, +${added.length} appended (${added.join(", ")})` : ", nothing added"),
+      [...missing.map((m) => `${m} — present at ${SHORT}, absent now: a deployed definition was removed`), ...wire].join("\n"));
+    if (soft.length) info(`${sec}: docs/msg-only change on ${soft.join(", ")} — not wire, reported for the record`);
+
+    // Appends only. Error codes are the one place order IS wire: a new variant
+    // inserted before an existing one renumbers everything after it, and every
+    // client mapping (describeTxError.ts) would then name the wrong failure.
+    if (sec === "errors" && added.length) {
+      const errs = base.errors ?? [];
+      const lastBase = Math.max(...errs.map((e) => e.code));
+      const addedCodes = (cur.errors ?? []).filter((e) => added.includes(e.name)).map((e) => e.code);
+      check(addedCodes.every((c) => c > lastBase),
+        `new error codes ${addedCodes.join(", ")} all follow the baseline's last (${lastBase})`,
+        "a new variant sits inside the deployed range — append it after the last existing one");
+    }
+  }
+}
+
+// ═══ §C · fingerprints — the bytes, pinned ═══════════════════════════════════
+console.log(`\n── §C · bytecode and IDL hashes vs ${RECORD} ──`);
+
+type Fingerprint = { bytes: number; sha256: string };
+type Entry = { so: Fingerprint; idl: Fingerprint; baselineIdl: Fingerprint };
+type Record_ = { recordedAt: string; deployedCommit: string; programs: Record<string, Entry> };
+
+const fingerprint = (p: string): Fingerprint | null => {
+  if (!fs.existsSync(p)) return null;
+  const buf = fs.readFileSync(p);
+  return { bytes: buf.length, sha256: sha256(buf) };
+};
+
+const current: Record<string, Entry> = {};
+for (const name of PROGRAMS) {
+  const so = fingerprint(path.join(ROOT, "target/deploy", `${name}.so`));
+  const idl = fingerprint(path.join(ROOT, "target/idl", `${name}.json`));
+  const baselineIdl = fingerprint(baselinePath(name));
+  check(so !== null && idl !== null && baselineIdl !== null, `${name}: .so, IDL and baseline IDL all readable`,
+    "run `anchor build` first");
+  if (!so || !idl || !baselineIdl) continue;
+  current[name] = { so, idl, baselineIdl };
+  console.log(`        ${name}.so    ${so.bytes.toLocaleString("en-US").padStart(9)} B  sha256 ${so.sha256}`);
+  console.log(`        ${name}.json  ${idl.bytes.toLocaleString("en-US").padStart(9)} B  sha256 ${idl.sha256}`);
+  check(so.bytes <= PROGRAMDATA[name],
+    `${name}.so fits the devnet programdata (${so.bytes.toLocaleString("en-US")} of ${PROGRAMDATA[name].toLocaleString("en-US")} B, ` +
+      `${(PROGRAMDATA[name] - so.bytes).toLocaleString("en-US")} B headroom)`,
+    "an upgrade needs `solana program extend` first — the founder's step, not a build fix");
+}
+
+// Capacity for the deployed programs that are NOT under wire parity. Same fit
+// check, no baseline and no fingerprint required — which is the whole point:
+// sigma_bagwork is deployed and upgradeable, so its build has to fit on chain
+// whether or not anything pins its wire. Without this loop the row added to
+// PROGRAMDATA would be inert, and "it's in the table" would be false comfort.
+for (const name of CAPACITY_ONLY) {
+  const so = fingerprint(path.join(ROOT, "target/deploy", `${name}.so`));
+  if (!so) {
+    check(false, `${name}: .so readable for the capacity check`, "run `anchor build` first");
+    continue;
+  }
+  check(so.bytes <= PROGRAMDATA[name],
+    `${name}.so fits the devnet programdata (${so.bytes.toLocaleString("en-US")} of ${PROGRAMDATA[name].toLocaleString("en-US")} B, ` +
+      `${(PROGRAMDATA[name] - so.bytes).toLocaleString("en-US")} B headroom) — capacity only, not under §A/§B`,
+    "an upgrade needs `solana program extend` first — the founder's step, not a build fix");
+}
+
+const recordPath = path.join(ROOT, RECORD);
+const prior: Record_ | null = fs.existsSync(recordPath) ? (JSON.parse(fs.readFileSync(recordPath, "utf8")) as Record_) : null;
+
+if (RECORDING) {
+  // A pin of a reviewed state. Recording over a failing comparison would turn
+  // the lockfile into a rubber stamp, so the hashes are written only when
+  // everything above held.
+  check(failures === 0, "--record: §A–§C passed, so the state is one worth pinning",
+    "fix the failures above first; nothing was written");
+  if (failures === 0) {
+    const rec: Record_ = { recordedAt: new Date().toISOString(), deployedCommit: BASELINE_SHA, programs: current };
+    fs.writeFileSync(recordPath, `${JSON.stringify(rec, null, 2)}\n`);
+    console.log(`        wrote ${RECORD}${prior ? ` (replacing the ${prior.recordedAt} record)` : ""}`);
+  }
+} else if (!prior) {
+  check(false, `${RECORD} exists`,
+    "no record: run with --record once the diff above has been reviewed. A missing record is not a pass — " +
+      "it means no reviewed state has pinned these binaries.");
+} else {
+  check(prior.deployedCommit === BASELINE_SHA, `record was taken against the same baseline (${prior.deployedCommit.slice(0, 8)})`,
+    `the record pins ${prior.deployedCommit.slice(0, 8)}; this run compares against ${SHORT}. Re-record after a redeploy, or set BASELINE_REF.`);
+  for (const name of PROGRAMS) {
+    const was = prior.programs[name];
+    const now = current[name];
+    if (!was || !now) { check(false, `${name} is in the record`, "re-record"); continue; }
+    const same = (k: keyof Entry) => was[k].sha256 === now[k].sha256 && was[k].bytes === now[k].bytes;
+    check(same("so"), `${name}.so unchanged since ${prior.recordedAt}`,
+      `recorded ${was.so.bytes.toLocaleString("en-US")} B ${was.so.sha256}\n` +
+        `now      ${now.so.bytes.toLocaleString("en-US")} B ${now.so.sha256}\n` +
+        "the bytecode moved. If §B passed this is a non-wire change (or a comment that shifted panic line " +
+        "numbers); review the source diff, then --record. If §B failed, the deployed wire changed — undo it.");
+    check(same("idl"), `${name} IDL unchanged since ${prior.recordedAt}`,
+      `recorded ${was.idl.sha256}\nnow      ${now.idl.sha256}\nsee §B for whether the change is wire or docs; then --record`);
+    check(same("baselineIdl"), `${name} baseline IDL is the one the record compared against`,
+      "the baseline was rebuilt differently (another anchor version?) — the comparison basis moved; " +
+        `delete target/idl-baseline/${BASELINE_SHA} and re-run`);
+  }
+}
+
+/* ── §D · the RECORD vs WHAT IS ACTUALLY ON CHAIN ────────────────────────────
+ *
+ * THE HOLE THIS CLOSES, and it is a hole in §C itself. §C compares the LOCAL
+ * BUILD to the last recorded hash. It never looks at the chain. So the moment a
+ * local change lands, §C goes red — correctly, meaning "your build has moved
+ * ahead of what was pinned" — and `--record` makes it green again whether or
+ * not the new build was ever deployed. On 2026-10-06 that is exactly what
+ * happened: a comment-only edit shifted the panic line numbers baked into the
+ * SBF, §C went red, it was recorded under the gate's own "review the diff, then
+ * --record" guidance, and the record then described a binary that existed only
+ * on a laptop. Nothing in the gate could say so, because nothing in the gate
+ * read the chain.
+ *
+ * So §D asks the one question §C cannot: does the pinned hash match the bytes
+ * the cluster is actually executing? And `--record` now REFUSES to pin a hash
+ * that chain disagrees with, which is the half that would have prevented it
+ * rather than merely reported it.
+ *
+ * ⚠️ UNREACHABLE RPC IS REPORTED, NEVER PASSED OVER IN SILENCE. This gate is a
+ * verify:all member and ran fully offline until now; making a network call a
+ * hard requirement would break it on a laptop with no egress. So an
+ * unreachable cluster prints an explicit UNVERIFIED line and leaves the exit
+ * code alone — but it never prints an OK it has not earned, because "no output"
+ * reading as "checked and fine" is the failure this whole section exists to
+ * stop. Set SKIP_CHAIN_PARITY=1 to opt out deliberately; that too is announced.
+ */
+const CHAIN_RPC = process.env.SOLANA_RPC_URL?.trim() || "https://api.devnet.solana.com";
+const SKIP_CHAIN = process.env.SKIP_CHAIN_PARITY === "1";
+
+/** sha256 of the first `bytes` bytes the cluster holds for `programId`, or null
+ *  with the reason. `solana program dump` writes the whole programdata buffer
+ *  (Data Length, trailing zeros included), so the leading `bytes` are the
+ *  program proper — the same slice compared by hand after every deploy. */
+function deployedSha(programId: string, bytes: number): { sha: string } | { err: string } {
+  const tmp = path.join(os.tmpdir(), `sigma-chain-${programId.slice(0, 8)}-${process.pid}.so`);
+  try {
+    const r = run("solana", ["program", "dump", programId, tmp, "--url", CHAIN_RPC], {
+      cwd: ROOT,
+      env: { ...process.env, PATH: TOOLCHAIN_PATH },
+    });
+    if (!r.ok) return { err: `solana program dump failed: ${r.out.trim().split("\n").slice(-1)[0] ?? "unknown"}` };
+    if (!fs.existsSync(tmp)) return { err: "solana program dump wrote nothing" };
+    const buf = fs.readFileSync(tmp);
+    if (buf.length < bytes) {
+      return { err: `chain holds ${buf.length.toLocaleString("en-US")} B, fewer than the recorded ${bytes.toLocaleString("en-US")} B` };
+    }
+    return { sha: sha256(buf.subarray(0, bytes)) };
+  } catch (e) {
+    return { err: `${(e as Error).message}` };
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+console.log(`── §D · the record vs the bytes on chain (${CHAIN_RPC.replace(/\?.*$/, "")}) ──`);
+if (SKIP_CHAIN) {
+  info("SKIP_CHAIN_PARITY=1 — the chain axis was NOT checked. §C alone cannot tell a pinned");
+  info("build from a deployed one, so this run does not establish that they agree.");
+} else {
+  // Compare against the record if there is one, else against this build: with
+  // --record the write happens below, so the hash being pinned is `current`.
+  const pinnedFrom = RECORDING ? current : prior?.programs;
+  if (!pinnedFrom) {
+    info("no record and not recording — nothing to compare the chain against yet");
+  } else {
+    for (const name of PROGRAMS) {
+      const entry = pinnedFrom[name];
+      if (!entry) continue;
+      const addr = (readIdl(path.join(ROOT, "target/idl", `${name}.json`))?.address ?? "").trim();
+      if (!addr) {
+        check(false, `${name}: the built IDL names a program address`, "no `address` in the IDL — cannot ask the chain");
+        continue;
+      }
+      const got = deployedSha(addr, entry.so.bytes);
+      if ("err" in got) {
+        info(`${name}: UNVERIFIED against chain — ${got.err}`);
+        info(`${name}: so this run does NOT establish that ${addr} is executing the pinned bytes.`);
+        if (RECORDING) {
+          info(`${name}: recording anyway, because the cluster could not be reached — but the pin is`);
+          info(`${name}: unconfirmed. Re-run without SKIP_CHAIN_PARITY once egress is available.`);
+        }
+        continue;
+      }
+      const agree = got.sha === entry.so.sha256;
+      check(agree,
+        `${name}: the ${RECORDING ? "hash being pinned" : "recorded hash"} is what ${addr.slice(0, 8)}… is executing`,
+        `recorded/pinned ${entry.so.sha256}\n` +
+          `on chain       ${got.sha}\n` +
+          (RECORDING
+            ? "REFUSING TO PIN A BUILD THAT IS NOT DEPLOYED. Deploy this binary first, then --record — \n" +
+              "otherwise the record describes a binary that exists only locally, which is precisely how \n" +
+              "§C stops meaning anything."
+            : "the record does not describe the deployed program. Either the chain was upgraded without \n" +
+              "re-recording, or a --record pinned a build that was never deployed. Deploy, or re-record \n" +
+              "against the deployed binary — and check which of the two happened before choosing."));
+    }
+  }
+}
+console.log("");
+
+if (RECORDING && failures > 0 && fs.existsSync(recordPath)) {
+  // §D can fail AFTER the write above. Undo it rather than leave a pin the gate
+  // itself has just called wrong.
+  const restored = prior ? `${JSON.stringify(prior, null, 2)}\n` : null;
+  if (restored) {
+    fs.writeFileSync(recordPath, restored);
+    console.log(`        reverted ${RECORD} to the ${prior!.recordedAt} record — the new pin failed §D\n`);
+  }
+}
+
+console.log(failures === 0 ? "\nAll checks passed.\n" : `\n${failures} check(s) FAILED.\n`);
+process.exit(failures === 0 ? 0 : 1);

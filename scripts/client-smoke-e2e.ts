@@ -32,9 +32,33 @@ import {
 } from "@solana/spl-token";
 
 const RPC = process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
-process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID =
-  process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID ??
-  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE";
+
+/** ⚠️ THE FALLBACK IS THE BUILT IDL'S ADDRESS, NOT A PASTED LITERAL.
+ *
+ *  It used to default to the v1 launchpad id. This script's own default RPC is
+ *  LOCALNET, and scripts/test-localnet.sh loads the freshly built binary at
+ *  whatever `declare_id!` says — v2 since the Phase I deploy. So the default
+ *  addressed a program that is not loaded on the cluster it defaults to, and
+ *  every derivation in src/lib/solana/programs.ts (which reads this env var at
+ *  import) came out under the wrong program.
+ *
+ *  An explicit NEXT_PUBLIC_SIGMA_PROGRAM_ID still wins — that is how you aim
+ *  this at a deployed devnet program (v1 is what the flag serves today; see
+ *  docs/deploy-phase-i-devnet.md). Only the FALLBACK follows the build. */
+const repo = path.resolve(__dirname, "..");
+if (!process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID) {
+  const idlPath = path.join(repo, "target/idl/sigma_launchpad.json");
+  if (!fs.existsSync(idlPath)) {
+    throw new Error(
+      "NEXT_PUBLIC_SIGMA_PROGRAM_ID is unset and target/idl/sigma_launchpad.json " +
+        "is missing — run `anchor build`, or set the env var explicitly to target " +
+        "a deployed program."
+    );
+  }
+  process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID = JSON.parse(
+    fs.readFileSync(idlPath, "utf8")
+  ).address;
+}
 
 let failures = 0;
 function ok(label: string, cond: boolean, detail = "") {
@@ -77,6 +101,9 @@ async function main() {
     creator: payer.publicKey,
     mode: LAUNCH_MODE_FAIR_LAUNCH,
     whitelistRoot: ZERO_WHITELIST_ROOT,
+    // Open immediately: this script buys on the market it just created, and
+    // any delay would make the program refuse that buy with TradingNotOpen.
+    delaySeconds: 0,
   });
   await sendAndConfirmTransaction(connection, new Transaction().add(createIx), [
     payer,

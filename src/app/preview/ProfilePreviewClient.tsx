@@ -90,6 +90,10 @@ const STUB_USER = {
   notifyOn: "POSTS" as const,
   mutualFollowers: PREVIEW_MUTUALS.mutualFollowers,
   mutualCount: PREVIEW_MUTUALS.mutualCount,
+  // No X link for the preview persona — the X tile shows its "connect"
+  // state in owner mode and nothing in visitor mode, same as a real user
+  // who has never linked.
+  xHandle: null,
   // The header's portfolio box and its two trading figures, from the same
   // raw builders the real route's fallback uses — so the replica's book
   // agrees with the Holdings tab beside it, exactly as the real page's does.

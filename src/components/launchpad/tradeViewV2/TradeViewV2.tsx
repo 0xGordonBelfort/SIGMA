@@ -201,6 +201,13 @@ export const TV2_DEMO_TOKEN: Tv2TokenData = {
     degenUntil: null,
     presaleEndsAt: null,
   chain: "solana",
+    // Design-preview fixture: no fee split, pair or Big Red was ever chosen,
+    // so all false / absent (a legacy PLAIN row — no contract glyph, T4) and
+    // honest nulls.
+    features: { gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false },
+    quoteAssetKey: null,
+    bigRedBuybackBps: null,
+    goldHourUtc: null,
   },
   creator: {
     wallet: "Bz3f7hK9pQvXw2mSigmaCreatorWa11etXXXXXXXXXXX",

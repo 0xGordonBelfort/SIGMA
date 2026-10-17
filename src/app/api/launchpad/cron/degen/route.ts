@@ -34,6 +34,13 @@ async function runDegen() {
   // (degenState, degenUntil) index).
   const rows = await prisma.tokenLaunch.findMany({
     where: {
+      // Solana rows only. degenMode is written by the Solana metadata route and
+      // launchPipeline alone — the Robinhood record route has no Degen Mode and
+      // the column defaults false — and every seam this loop calls is the
+      // Anchor program's (src/lib/launchpad/degen.ts). Stated so the one-table
+      // two-network gate (scripts/verify-robinhood-network.ts §4) reads this
+      // scan as the Solana partition it already was.
+      chain: "solana",
       degenMode: true,
       degenState: { in: ["PENDING_MINT", "TRADING", "BURNING"] },
     },

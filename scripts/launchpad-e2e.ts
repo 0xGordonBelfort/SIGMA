@@ -66,6 +66,16 @@ const repo = path.resolve(__dirname, "..");
 const launchpadIdl = JSON.parse(fs.readFileSync(path.join(repo, "target/idl/sigma_launchpad.json"), "utf8"));
 const dexIdl = JSON.parse(fs.readFileSync(path.join(repo, "target/idl/sigma_dex.json"), "utf8"));
 const LAUNCHPAD_ID = new PublicKey(launchpadIdl.address);
+
+/** ["quote", mint] — the market's QuoteConfig sibling.
+ *
+ *  `buy` and `sell` REQUIRE it as an existence probe: a market that has one is
+ *  quote-denominated and the v1 lamport path refuses it (QuoteMarketUseV2).
+ *  Always sent — a PDA is a valid address whether or not an account lives at
+ *  it, and omitting it is the bypass the gate exists to prevent. */
+const quoteConfigPda = (m: PublicKey) =>
+  PublicKey.findProgramAddressSync([Buffer.from("quote"), m.toBuffer()], LAUNCHPAD_ID)[0];
+
 const DEX_ID = new PublicKey(dexIdl.address);
 
 const sol = (n: number) => Math.round(n * LAMPORTS_PER_SOL);
@@ -217,7 +227,21 @@ async function main() {
       contribution,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
-    })
+      // Existence probe — a market with a QuoteConfig is quote-denominated and
+      // the v1 lamport path refuses it. Always sent; omitting it is the bypass.
+      quoteConfig: quoteConfigPda(mint),
+      // ⚠️ AND THESE TWO WERE MISSING SINCE LONG BEFORE PHASE I.
+      // `mint` became REQUIRED on buy/sell/claim_presale in the stage-2
+      // Token-2022 change; it is pinned with `address = market.mint`, which is
+      // NOT a seed, so Anchor cannot derive it and the build fails with
+      // "Account `mint` not provided." — which is exactly how this script
+      // failed at step 3 the first time anyone ran it after that change.
+      // `big_red_vault` is Optional and must be STATED; null is the
+      // Big-Red-disabled path this script exercises. `big_red_state` IS
+      // seeds-bound, so Anchor derives it.
+      mint,
+      bigRedVault: null,
+    } as any)
     .signers([buyer])
     .rpc();
   m = await lpAccounts.market.fetch(market);
@@ -229,7 +253,16 @@ async function main() {
   console.log("\n[4] graduate…");
   await launchpad.methods
     .graduate()
-    .accounts({ config: lpConfig, market, treasury: payer.publicKey, signer: payer.publicKey })
+    .accountsPartial({
+      config: lpConfig, market, treasury: payer.publicKey, signer: payer.publicKey,
+      // Phase I quote accounts — NULL on a SOL market. `quote_config` is
+      // required and seeds-bound so Anchor derives it; these four are Optional
+      // and Anchor's client needs them stated explicitly.
+      marketQuoteVault: null,
+      treasuryQuote: null,
+      quoteMint: null,
+      quoteTokenProgram: null,
+    } as any)
     .rpc();
   m = await lpAccounts.market.fetch(market);
   ok("market graduated", !!m.status.graduated, `lpSol=${Number(m.lpReservedSol) / LAMPORTS_PER_SOL} lpTokens=${m.lpReservedTokens}`);
@@ -260,7 +293,7 @@ async function main() {
   console.log("\n[6] migrate → seed the DEX pool…");
   await launchpad.methods
     .migrate()
-    .accounts({
+    .accountsPartial({
       config: lpConfig,
       market,
       mint,
@@ -271,7 +304,17 @@ async function main() {
       pool,
       poolToken,
       tokenProgram: TOKEN_PROGRAM_ID,
-    })
+    // Phase I quote accounts — NULL on a SOL market. `quote_config` and
+    // `pool_quote` are required and seeds-bound so Anchor derives them; these
+    // four are Optional and Anchor's client needs them stated explicitly.
+    marketQuoteVault: null,
+    poolQuoteVault: null,
+    quoteMint: null,
+    quoteTokenProgram: null,
+    // Rent payer for the PoolQuote pair on a quote market. Unused here.
+    payer: payer.publicKey,
+    systemProgram: SystemProgram.programId,
+    } as any)
     .rpc();
   const p: any = await dexAccounts.pool.fetch(pool);
   const poolTokBal = Number((await getAccount(connection, poolToken)).amount);
@@ -292,6 +335,36 @@ async function main() {
   }
   ok("pool recorded the launchpad creator", p.creator.toBase58() === creator.publicKey.toBase58());
 
+  // ── Phase I grew `swap` from 11 accounts to 19, AND THIS HELPER WAS NOT
+  //    UPDATED, SO EVERY SWAP STEP BELOW WAS DEAD. ────────────────────────
+  // `.accounts()` is the strict form: it rejects the call while BUILDING, with
+  // "Account `quoteMint` not provided." — so steps 8-12 of this script could not
+  // run at all. It fails loudly rather than silently, which is the one mercy
+  // here, but the script is the only end-to-end exercise of the DEX fee split
+  // and it has been unrunnable since the quote-pool round.
+  //
+  // Nothing caught it because verify-client-ordinals measures the WEB client's
+  // hand-rolled builders (buildSwapInstruction, 19/19) and scripts are not in
+  // the localnet suite. Third instance of this class in one round: `migrate`
+  // (4 optionals, 3 callers), `execute_big_red` ("Account 'poolQuoteVault' not
+  // provided" x8), and now this.
+  //
+  // `pool_quote` is REQUIRED but seeds-bound, so Anchor derives it — verified by
+  // the error above naming `quoteMint` and not `poolQuote`. Stated explicitly
+  // anyway, so the account list reads as the instruction's, not as whatever the
+  // resolver happens to manage.
+  //
+  // The seven quote slots are NULL: this script drives a SOL-denominated pool
+  // end to end. An Optional that Anchor cannot resolve must be stated, null
+  // included — omitting one is the build error above, not a default.
+  // `.accountsPartial(... as any)` below, not `.accounts()`: Anchor's strict
+  // types reject `null` for an Optional slot, and the null IS the value the
+  // program needs on a SOL pool. Same shape `migrate` and `graduate` use in this
+  // file for the same reason.
+  const [poolQuote] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pool_quote"), mint.toBuffer()],
+    DEX_ID
+  );
   // Creator == payer (the launch creator). Buy/sell fees land here.
   const swapAccounts = (userTok: PublicKey, refOverride?: PublicKey) => ({
     config: dexConfig,
@@ -305,6 +378,14 @@ async function main() {
     referrer: refOverride ?? referrer.publicKey,
     tokenProgram: TOKEN_PROGRAM_ID,
     systemProgram: SystemProgram.programId,
+    poolQuote,
+    poolQuoteVault: null,
+    quoteMint: null,
+    userQuote: null,
+    treasuryQuote: null,
+    creatorQuote: null,
+    referrerQuote: null,
+    quoteTokenProgram: null,
   });
 
   const buyAmt = sol(0.5);
@@ -314,7 +395,7 @@ async function main() {
   const poolBef = Number((await dexAccounts.pool.fetch(pool)).solReserves);
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
-    .accounts(swapAccounts(swapperToken))
+    .accountsPartial(swapAccounts(swapperToken) as any)
     .signers([swapper])
     .rpc();
   const pAfterBuy: any = await dexAccounts.pool.fetch(pool);
@@ -341,7 +422,7 @@ async function main() {
   rBef = await balOf(referrer.publicKey);
   await dex.methods
     .swap(new anchor.BN(sellAmt), new anchor.BN(0), false)
-    .accounts(swapAccounts(swapperToken))
+    .accountsPartial(swapAccounts(swapperToken) as any)
     .signers([swapper])
     .rpc();
   ok("SELL house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(outGross, STD.house),
@@ -367,7 +448,7 @@ async function main() {
   tBef = await balOf(treasury.publicKey);
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
-    .accounts(swapAccounts(swapperToken, freshReferrer.publicKey))
+    .accountsPartial(swapAccounts(swapperToken, freshReferrer.publicKey) as any)
     .signers([swapper])
     .rpc();
   ok("swap with unfunded referrer SUCCEEDED (no rent failure)", true);
@@ -392,7 +473,7 @@ async function main() {
   tBef = await balOf(treasury.publicKey);
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
-    .accounts(swapAccounts(swapperToken, swapper.publicKey))
+    .accountsPartial(swapAccounts(swapperToken, swapper.publicKey) as any)
     .signers([swapper])
     .rpc();
   ok("swap with self-referral SUCCEEDED", true);
@@ -421,7 +502,7 @@ async function main() {
   rBef = await balOf(referrer.publicKey);
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
-    .accounts(swapAccounts(swapperToken))
+    .accountsPartial(swapAccounts(swapperToken) as any)
     .signers([swapper])
     .rpc();
   ok("LARGE house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, LARGE.house),

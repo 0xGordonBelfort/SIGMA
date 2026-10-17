@@ -116,11 +116,30 @@ export const TERMINAL_FIELD_MAP: TerminalFieldMapping[] = [
   { entryField: "twitterUrl", bubble: "X / Twitter link (popover)", service: "sigma-db", endpoint: "board", responsePath: "creator.twitterUrl", transform: "fallback https://x.com/<handle>" },
 
   // ── Product features (glowing icon row) ──────────────────────────
-  { entryField: "features.cashback", bubble: "Cashback feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.cashback", transform: "boolean" },
-  { entryField: "features.bigRed", bubble: "Big Red feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.bigRed", transform: "boolean" },
-  { entryField: "features.goldenHour", bubble: "Golden Hour feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.goldenHour", transform: "boolean" },
-  { entryField: "features.tokenizedAgent", bubble: "Tokenized Agent feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.tokenizedAgent", transform: "boolean" },
-  { entryField: "features.pairUsdc", bubble: "USDC pair feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.pairUsdc", transform: "boolean" },
+  // RAW facts off TokenLaunch — never hashed. The badge resolver
+  // (src/lib/launchpad/badges.ts) picks the one contract glyph: bigRed when
+  // armed, else the Split glyph when the three split columns are present (or
+  // the legacy gold || goldenHour flag, read as the whole leg to holders),
+  // else none (a legacy row with neither → plain, no contract glyph).
+  { entryField: "features.teamBps", bubble: "Split glyph — the team wallet's share of the creator leg", service: "sigma-db", endpoint: "board", responsePath: "features.teamBps", transform: "whole bps of the creator leg, or absent on a pre-pivot row; the popover prints the three shares from the row, never a typed figure" },
+  { entryField: "features.devBps", bubble: "Split glyph — the dev's share of the creator leg", service: "sigma-db", endpoint: "board", responsePath: "features.devBps", transform: "whole bps; team + dev + holders == the chain's creator leg (50 Solana / 70 EVM)" },
+  { entryField: "features.holdersBps", bubble: "Split glyph — the holders' share (paid through Gold; waived in the hour)", service: "sigma-db", endpoint: "board", responsePath: "features.holdersBps", transform: "whole bps; 0 means no Golden Hour" },
+  { entryField: "features.gold", bubble: "LEGACY Gold flag (pre-pivot whole-leg reflections) — the resolver reads it as the split 0 / 0 / leg", service: "sigma-db", endpoint: "board", responsePath: "features.gold", transform: "boolean" },
+  { entryField: "features.bigRed", bubble: "Big Red contract glyph", service: "sigma-db", endpoint: "board", responsePath: "features.bigRed", transform: "boolean" },
+  { entryField: "features.goldenHour", bubble: "LEGACY standalone Golden Hour — folded into the Gold glyph", service: "sigma-db", endpoint: "board", responsePath: "features.goldenHour", transform: "boolean; resolver reads it as gold" },
+  { entryField: "features.tokenizedAgent", bubble: "Tokenized Agent glyph", service: "sigma-db", endpoint: "board", responsePath: "features.tokenizedAgent", transform: "boolean" },
+  { entryField: "features.marketing", bubble: "Marketing Allocation glyph", service: "sigma-db", endpoint: "board", responsePath: "features.marketing", transform: "boolean — MarketingCampaign relation present (board include)" },
+  { entryField: "features.pairUsdc", bubble: "USDC pair feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.pairUsdc", transform: "boolean; superseded by quoteAssetKey for the pair's truth" },
+
+  // ── Token-side contract fields (docs/TOKEN_CONTRACTS_SPEC.md §5) ────
+  // On the wire today. `quoteAssetKey` binds to `features.quoteAssetKey` —
+  // it rides OUTSIDE `features` on the wire but the surfaces read it off the
+  // entry's feature object (resolveTokenBadges), so the mapper folds it in.
+  // The other two have no TerminalEntry field yet; entryField names the
+  // intended binding. null is "not recorded" on every one — never a default.
+  { entryField: "goldHourUtc", bubble: "Gold hour window (UTC) in the token popover", service: "sigma-db", endpoint: "board", responsePath: "goldHourUtc", transform: "verbatim; null → not Gold" },
+  { entryField: "bigRedBuybackBps", bubble: "Big Red split readout (buyback / liquidity)", service: "sigma-db", endpoint: "board", responsePath: "bigRedBuybackBps", transform: "bps/100 → %; null → '—', never 50" },
+  { entryField: "features.quoteAssetKey", bubble: "STOCK chip (one generic badge when the registry class is equity)", service: "sigma-db", endpoint: "board", responsePath: "quoteAssetKey", transform: "folded into features by mapApiTokenToEntry; isEquityQuote(key) (src/lib/launchpad/quoteClass.ts); null → native coin" },
 
   // ── Interactions (not bubbles, but wired to contract/token) ──────
   { entryField: "onOpen(entry)", bubble: "Card click → LaunchDetailModal", service: "derived", endpoint: "—", responsePath: "(entry.launch)", transform: "modal reads launch built from this token" },

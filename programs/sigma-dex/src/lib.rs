@@ -18,6 +18,8 @@ use anchor_spl::token_interface::{
     TransferChecked,
 };
 use anchor_spl::token_interface::spl_token_2022::extension::{
+    transfer_fee::{TransferFee, TransferFeeConfig},
+    transfer_hook::TransferHook,
     BaseStateWithExtensions, ExtensionType, StateWithExtensions,
 };
 
@@ -47,21 +49,762 @@ use anchor_spl::token_interface::spl_token_2022::extension::{
 /// accepts both programs, so that sentence stopped being true the moment the types
 /// changed. None of TransferFee, TransferHook, PermanentDelegate or Pausable is an
 /// "authority", so all four sail past both existing checks.
-fn reject_hazardous_mint_extensions(mint: &AccountInfo) -> Result<()> {
+///
+/// ── SIGMA'S OWN HOOK IS ADMITTED (2026-09-30, MARKETING_ALLOCATION_SPEC.md §2.4) ──
+/// The founder's Bagwork decision applies here word for word: "The
+/// reject_hazardous_mint_extensions guard exists to keep unknown extensions out
+/// of the pool — Sigma's own hook is a known, audited extension, not a hazard."
+/// A marketing-allocation launch mint carries exactly one extension: a transfer
+/// hook whose program is sigma-paperhands with its authority BURNED, so it
+/// cannot be repointed after the pool is live — which was the hazard the
+/// docblock names. The accounting hazard is met on the DEX side: every transfer
+/// of the pool's token passes the hook's accounts (`transfer_pool_token`), and
+/// the hook only ever refuses, never skims, so the vault receives exactly what
+/// the reserve is credited. A transfer fee stays refused (this mint never
+/// carries one); any other hook, or a mutable hook authority, is refused
+/// exactly as before.
+///
+/// ── AND SIGMA GOLD (2026-10-03, TOKEN_CONTRACTS_SPEC.md §3) ──
+/// The same decision, the same shape: a Gold launch mint carries exactly one
+/// extension, the sigma-gold hook with its authority burned. That hook
+/// refuses nothing and skims nothing — it checkpoints holder rows so the
+/// creator leg can reflect pro-rata — so the pool's accounting is as exact as
+/// on a paper-hands mint. Two hooks are admitted now; everything else is
+/// refused exactly as before.
+///
+/// ── AND BAGWORK — THE FIRST FEE CONFIG EVER ADMITTED (BAGWORK_CONTRACT_SPEC.md §7) ──
+/// A Bagwork launch mint carries a transfer-FEE config by construction: the
+/// creator-set reflection tax IS the mechanism, not an attribute of it. So
+/// unlike paper-hands and Gold this is not another hook to allowlist — it is
+/// the one case the paragraph at the top of this docblock refused outright,
+/// and it is admitted only because every clause of that refusal is answered:
+///
+///   "A transfer fee means the vault receives less than the amount this
+///    program credits to `token_reserves`." — ANSWERED, and not by argument:
+///    `add_liquidity` and `swap`'s sell leg now MEASURE the vault across the
+///    inbound transfer and credit what ARRIVED, and the sell leg prices the
+///    fill on the arrived amount too. That change is not optional decoration
+///    around this one. Admitting a fee config without it is a guaranteed,
+///    repeatable drain — the curve would pay out SOL for tokens the vault
+///    never received, k would inflate on both sides, and the pool would end
+///    bricked with the last LP out paid nothing. The two changes ship
+///    together or neither ships.
+///   "A transfer hook can be installed or repointed AFTER a pool is live." —
+///    ANSWERED the same way it is for the other two: the hook authority is
+///    burned, asserted here and again by sigma_bagwork::initialize.
+///   And the hazard the fee config adds that no hook does — a rate that can be
+///    RAISED after the pool is live, or a live fee authority that could tax the
+///    pool's own transfers — cannot arise: `transfer_fee_config_authority` must
+///    be None, so `set_transfer_fee` is unreachable for the life of the mint,
+///    and `older`/`newer` are pinned to the same rate so there is no pending
+///    epoch window either.
+///
+/// THE ADMISSION IS DELIBERATELY NARROWER THAN THE BAGWORK BRANCH'S. That
+/// version checked the two authorities and nothing else, which admits a mint
+/// with a 100% fee; and the clause that looks like proof of a Bagwork launch
+/// — withdraw-withheld == PDA(["bagwork", mint]) — is derivable by anyone from
+/// any mint, with nobody having to call `initialize`. Four things are added:
+/// the rate is bounded by the literal `BAGWORK_MAX_TAX_BPS` (see the long note
+/// on that constant — it is the real security margin); `maximum_fee` is pinned
+/// at u64::MAX, so the tax stays proportional and can never degenerate into a
+/// flat skim that rounds small transfers to nothing; fee and hook are required
+/// TOGETHER, in both directions, as an EXACT extension set of two, so neither
+/// half is admitted alone and no third extension rides in beside them; and the
+/// whole admission is scoped to the POOL TOKEN mint.
+///
+/// WHY THAT LAST SCOPING MATTERS MORE THAN IT LOOKS. This one function guards
+/// two very different mints: `seed_pool`'s pool token, which only the
+/// launchpad's market PDA can bring here, and `init_pool_quote`'s QUOTE mint,
+/// which the launchpad itself documents as creator-supplied with no allowlist
+/// anywhere on the path. A widening that reached the quote side would let a
+/// creator point a pool at a quote asset that taxes the pool's own quote
+/// transfers. The quote mint keeps the absolute refusal it has today.
+///
+/// WHAT IS NOT WIDENED: the `_ => {}` arm. Permanent-delegate, pausable and
+/// scaled-ui-amount still pass on their own, per the founder's 2026-09-21
+/// decision at the top of this docblock — narrowing that would make the
+/// tokenized-equity class ungraduatable, which is the product decision this
+/// check has no business making. The exact-set clause above is scoped to the
+/// Bagwork admission, so it closes that arm for a FEE mint without touching
+/// what a plain or hooked mint may carry.
+fn reject_hazardous_mint_extensions(mint: &AccountInfo, is_pool_token_mint: bool) -> Result<()> {
     // A legacy SPL mint has no extension data by construction — nothing to read.
     if *mint.owner == anchor_spl::token::ID {
         return Ok(());
     }
     let data = mint.try_borrow_data()?;
     let state = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(&data)?;
-    for ext in state.get_extension_types()? {
+    let exts = state.get_extension_types()?;
+    // Decided ONCE, before the loop, because it is a fact about the whole
+    // extension set and not about any single extension: checking it per-arm is
+    // how the branch's version ended up admitting each half on its own.
+    let bagwork = is_pool_token_mint && is_bagwork_mint_shape(&state, mint.key, &exts)?;
+    for ext in &exts {
         match ext {
-            ExtensionType::TransferFeeConfig => return Err(DexError::MintHasTransferFee.into()),
-            ExtensionType::TransferHook => return Err(DexError::MintHasTransferHook.into()),
+            ExtensionType::TransferFeeConfig => {
+                if !bagwork {
+                    return Err(DexError::MintHasTransferFee.into());
+                }
+            }
+            ExtensionType::TransferHook => {
+                let h = state.get_extension::<TransferHook>()?;
+                let program = Option::<Pubkey>::from(h.program_id);
+                let sigmas_own = (program == Some(PAPERHANDS_PROGRAM_ID) || program == Some(GOLD_PROGRAM_ID))
+                    && Option::<Pubkey>::from(h.authority).is_none();
+                if !(sigmas_own || bagwork) {
+                    return Err(DexError::MintHasTransferHook.into());
+                }
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// Whether `mint` carries EXACTLY the extension set a Bagwork launch mint
+/// carries, configured exactly the way `sigma_bagwork::initialize` demands.
+///
+/// Every clause mirrors one in that program's own `initialize` (its lib.rs,
+/// the `require!` on the mint), with ONE deliberate difference: it cannot
+/// check `bps == tax_bps` for a specific launch, because the DEX does not read
+/// `BagworkConfig` — it has no crate dependency on sigma-bagwork, for the same
+/// reason it has none on the launchpad or sigma-gold. So where the hook pins
+/// the rate to the launch's own figure, this pins it to the ceiling that
+/// figure is itself bounded by. Returns false — never an error — for every
+/// non-match, so the caller decides which error the shape earns.
+///
+/// THE AVAILABLE HARDENING, NOT TAKEN HERE. The rate could be pinned exactly
+/// rather than bounded, by requiring the real `BagworkConfig` in the
+/// instruction's remaining accounts and checking owner + discriminator +
+/// stored mint + `tax_bps` against the fee — which is precisely what
+/// `read_gold_config` does a few functions down, and it would also turn "this
+/// PDA address derives" into "this launch exists". It is not taken because it
+/// changes what `seed_pool` requires on the wire, and the launchpad's
+/// `migrate` CPI is the only caller that could supply it: a bigger, deployed-
+/// program-shaped change than the guard itself. Recorded as the next
+/// narrowing, not as a gap this version leaves open — the bound below holds
+/// without it.
+fn is_bagwork_mint_shape(
+    state: &StateWithExtensions<anchor_spl::token_interface::spl_token_2022::state::Mint>,
+    mint_key: &Pubkey,
+    exts: &[ExtensionType],
+) -> Result<bool> {
+    // EXACTLY these two, in either order. Not "contains" — an extra extension
+    // beside them is a shape this program has never seen and has not reasoned
+    // about, and a Bagwork mint never has one.
+    //
+    // ⚠️ A FORWARD CONSTRAINT WORTH KNOWING ABOUT, NOT A BUG. This makes the
+    // admitted shape brittle BY DESIGN: the day a Bagwork launch mint wants a
+    // MetadataPointer or TokenMetadata extension, every Bagwork pool stops
+    // being seedable until this list grows to match — loudly, at the
+    // graduation that is refused, not quietly in the arithmetic. That is the
+    // right direction for the trade to fail, but it means "add on-chain
+    // metadata to Bagwork mints" is a change to THIS function too.
+    if exts.len() != 2
+        || !exts.contains(&ExtensionType::TransferFeeConfig)
+        || !exts.contains(&ExtensionType::TransferHook)
+    {
+        return Ok(false);
+    }
+    let h = state.get_extension::<TransferHook>()?;
+    if Option::<Pubkey>::from(h.program_id) != Some(BAGWORK_PROGRAM_ID)
+        || Option::<Pubkey>::from(h.authority).is_some()
+    {
+        return Ok(false);
+    }
+    let f = state.get_extension::<TransferFeeConfig>()?;
+    // The rate can never be raised: with no config authority there is no
+    // signer for `set_transfer_fee`, for the life of the mint.
+    if Option::<Pubkey>::from(f.transfer_fee_config_authority).is_some() {
+        return Ok(false);
+    }
+    // The withheld tax is collectable only by the launch's own config PDA —
+    // never a wallet. Weak on its own (the address derives for any mint); it
+    // earns its place next to the rate bound, not instead of it.
+    let (config, _) =
+        Pubkey::find_program_address(&[BAGWORK_CONFIG_SEED, mint_key.as_ref()], &BAGWORK_PROGRAM_ID);
+    if Option::<Pubkey>::from(f.withdraw_withheld_authority) != Some(config) {
+        return Ok(false);
+    }
+    let shape_ok = |t: &TransferFee| {
+        u16::from(t.transfer_fee_basis_points) <= BAGWORK_MAX_TAX_BPS
+            && u64::from(t.maximum_fee) == u64::MAX
+    };
+    // BOTH epochs, pinned to the same rate. `get_epoch_fee` picks between them
+    // by epoch, so checking only one would leave a mint whose rate changes by
+    // itself at a future slot — the raise this whole arm exists to forbid,
+    // arriving without anybody signing anything.
+    Ok(shape_ok(&f.older_transfer_fee)
+        && shape_ok(&f.newer_transfer_fee)
+        && u16::from(f.older_transfer_fee.transfer_fee_basis_points)
+            == u16::from(f.newer_transfer_fee.transfer_fee_basis_points))
+}
+
+/* ── Gold (docs/TOKEN_CONTRACTS_SPEC.md §3) — APPENDED ────────────────────── */
+
+/// `[hour:00:00, hour+1:00:00)` UTC by wall clock — the DEX's copy of
+/// sigma-gold's `math::is_gold_hour` (no crate dependency, see constants.rs),
+/// pinned equal on the same vectors by the unit tests below and by
+/// scripts/verify-gold.ts.
+fn is_gold_hour(now: i64, hour_utc: u8) -> bool {
+    if hour_utc > 23 {
+        return false;
+    }
+    (now.rem_euclid(SECONDS_PER_DAY) / SECONDS_PER_HOUR) as u8 == hour_utc
+}
+
+/// Whether `mint` is hooked by the Gold program with its authority burned.
+/// An IMMUTABLE fact of the mint, so unlike an account the caller passes it
+/// cannot be omitted — which is what makes "is this pool Gold" a question the
+/// trader cannot answer for us.
+fn mint_hooked_by_gold(mint: &AccountInfo) -> Result<bool> {
+    if *mint.owner != anchor_spl::token_2022::ID {
+        return Ok(false);
+    }
+    let data = mint.try_borrow_data()?;
+    let state = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(&data)?;
+    Ok(match state.get_extension::<TransferHook>() {
+        Ok(h) => {
+            Option::<Pubkey>::from(h.program_id) == Some(GOLD_PROGRAM_ID)
+                && Option::<Pubkey>::from(h.authority).is_none()
+        }
+        Err(_) => false,
+    })
+}
+
+/// `(hour_utc, bump, vault_bump)` out of a sigma-gold `GoldConfig` for `mint`,
+/// read by offset (constants.rs), or None when `ai` is not that account.
+fn read_gold_config(ai: &AccountInfo, mint: &Pubkey) -> Result<Option<(u8, u8, u8)>> {
+    if ai.owner != &GOLD_PROGRAM_ID || ai.data_is_empty() {
+        return Ok(None);
+    }
+    let data = ai.try_borrow_data()?;
+    if data.len() < GOLD_CONFIG_LEN
+        || data[..8] != GOLD_CONFIG_DISCRIMINATOR
+        || data[GOLD_CONFIG_MINT_OFFSET..GOLD_CONFIG_MINT_OFFSET + 32] != mint.to_bytes()
+    {
+        return Ok(None);
+    }
+    Ok(Some((
+        data[GOLD_CONFIG_HOUR_OFFSET],
+        data[GOLD_CONFIG_BUMP_OFFSET],
+        data[GOLD_CONFIG_VAULT_BUMP_OFFSET],
+    )))
+}
+
+/// Where a Gold pool's creator leg goes, and the hour it is waived in.
+struct GoldRoute<'a, 'info> {
+    vault: &'a AccountInfo<'info>,
+    hour_utc: u8,
+}
+
+/// Find the Gold config and vault for `mint` in the swap's REMAINING accounts
+/// — the same list the hook's accounts ride in, where the gold hook's
+/// validation list puts them first — or None for a pool that is not Gold.
+/// Mirrors the launchpad's `find_gold_route`, including why: no named slot is
+/// appended to `Swap` (every deployed swap caller keeps working), a Gold mint
+/// whose accounts are absent is refused `GoldAccountsMissing` rather than
+/// paid to the creator, and a forged config fails owner, discriminator, mint
+/// and the seeds re-derived from its own stored bump.
+fn find_gold_route<'a, 'info>(
+    mint: &AccountInfo<'info>,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<Option<GoldRoute<'a, 'info>>> {
+    if !mint_hooked_by_gold(mint)? {
+        return Ok(None);
+    }
+    let mut found: Option<(u8, u8)> = None;
+    for ai in remaining {
+        if let Some((hour_utc, bump, vault_bump)) = read_gold_config(ai, mint.key)? {
+            let expected = Pubkey::create_program_address(
+                &[GOLD_CONFIG_SEED, mint.key.as_ref(), &[bump]],
+                &GOLD_PROGRAM_ID,
+            )
+            .map_err(|_| DexError::GoldAccountsMissing)?;
+            require_keys_eq!(*ai.key, expected, DexError::GoldAccountsMissing);
+            found = Some((hour_utc, vault_bump));
+            break;
+        }
+    }
+    let (hour_utc, vault_bump) = found.ok_or(DexError::GoldAccountsMissing)?;
+    let vault_key = Pubkey::create_program_address(
+        &[GOLD_VAULT_SEED, mint.key.as_ref(), &[vault_bump]],
+        &GOLD_PROGRAM_ID,
+    )
+    .map_err(|_| DexError::GoldAccountsMissing)?;
+    let vault = remaining
+        .iter()
+        .find(|ai| *ai.key == vault_key)
+        .ok_or(DexError::GoldAccountsMissing)?;
+    require!(
+        vault.owner == &system_program::ID && vault.data_is_empty(),
+        DexError::GoldAccountsMissing
+    );
+    Ok(Some(GoldRoute { vault, hour_utc }))
+}
+
+/* ── The launch team wallet on the AMM (spec §1.6 D8) — APPENDED ─────────── */
+
+/// `(wallet, bump)` out of a launchpad `LaunchReferral` for `mint`, read by
+/// offset (constants.rs), or None when `ai` is not that account.
+///
+/// Four independent checks, the same four `read_gold_config` makes: the OWNER
+/// is the pinned launchpad program (only it can write an account it owns), the
+/// DISCRIMINATOR is `LaunchReferral`'s (Market, Contribution, BigRedState,
+/// QuoteConfig and Config are all launchpad-owned and all ride other
+/// instructions' remaining accounts — a discriminator mismatch is "not this",
+/// not an error), the stored `mint` is THIS pool's mint, and the caller gets
+/// the bump back so `find_launch_team_wallet` can re-derive the address.
+fn read_launch_referral(ai: &AccountInfo, mint: &Pubkey) -> Result<Option<(Pubkey, u8)>> {
+    if ai.owner != &LAUNCHPAD_PROGRAM_ID || ai.data_is_empty() {
+        return Ok(None);
+    }
+    let data = ai.try_borrow_data()?;
+    if data.len() < LAUNCH_REFERRAL_LEN
+        || data[..8] != LAUNCH_REFERRAL_DISCRIMINATOR
+        || data[LAUNCH_REFERRAL_MINT_OFFSET..LAUNCH_REFERRAL_MINT_OFFSET + 32] != mint.to_bytes()
+    {
+        return Ok(None);
+    }
+    let mut wallet = [0u8; 32];
+    wallet.copy_from_slice(&data[LAUNCH_REFERRAL_WALLET_OFFSET..LAUNCH_REFERRAL_WALLET_OFFSET + 32]);
+    Ok(Some((
+        Pubkey::new_from_array(wallet),
+        data[LAUNCH_REFERRAL_BUMP_OFFSET],
+    )))
+}
+
+/// The wallet this launch recorded as its team wallet, found in the swap's
+/// REMAINING accounts, or None for a launch that recorded none.
+///
+/// ── WHY REMAINING ACCOUNTS AND NOT AN APPENDED `Option<>` SLOT ──
+/// Two independent reasons, either one decisive.
+///
+/// 1. IT WOULD BRICK EVERY DEPLOYED SWAP CALLER ON ITS NEXT TRADE. This crate
+///    deliberately dropped `allow-missing-optionals` (Cargo.toml), so a
+///    trailing `Option<T>` is NOT optional on the wire: an exhausted account
+///    slice is `AccountNotEnoughKeys`, not `Ok(None)`. `swap` is LIVE on
+///    devnet and no deployed client sends a slot that does not exist yet.
+///    This is the failure mode §10a records Gold hitting, and the launchpad's
+///    own `find_launch_referral` carries the same note for the same reason.
+/// 2. IT WOULD FAIL `verify:deployed-idl-parity` §B. That gate compares each
+///    pre-existing instruction's WHOLE definition — `canon(b, NON_WIRE)`, which
+///    includes `accounts` — against the deployed commit's IDL. Appending an
+///    account to `swap` changes `swap`, and §B reports exactly that:
+///    `accounts: baseline [...] → current [..., launch_referral]`. "Append an
+///    optional account to `swap`" and "§B stays fully green" cannot both hold.
+///    Remaining accounts are not in the IDL at all, so `swap` stays
+///    BYTE-IDENTICAL on the wire rather than merely compatible.
+///
+/// A forged account is refused by owner, by discriminator, by its stored
+/// `mint` (all three in `read_launch_referral`) and by re-deriving
+/// ["referral", mint] under the pinned launchpad id from its own stored bump —
+/// so a launchpad-owned buffer parked at a non-canonical address cannot name a
+/// team wallet.
+fn find_launch_team_wallet(mint: &Pubkey, remaining: &[AccountInfo]) -> Result<Option<Pubkey>> {
+    for ai in remaining {
+        if let Some((wallet, bump)) = read_launch_referral(ai, mint)? {
+            let expected = Pubkey::create_program_address(
+                &[LAUNCHPAD_REFERRAL_SEED, mint.as_ref(), &[bump]],
+                &LAUNCHPAD_PROGRAM_ID,
+            )
+            .map_err(|_| DexError::BadReferrerAccount)?;
+            require_keys_eq!(*ai.key, expected, DexError::BadReferrerAccount);
+            return Ok(Some(wallet));
+        }
+    }
+    Ok(None)
+}
+
+/// The referrer a swap actually HONOURS, and the account it is paid through.
+struct ReferralRoute<'info> {
+    kind: Referrer,
+    /// The honoured wallet's own account. `Some` exactly when `kind` is
+    /// `Payable`: it is the lamport recipient on a SOL pool, and on a quote
+    /// pool it is the wallet `referrer_quote` must be owned by.
+    dest: Option<AccountInfo<'info>>,
+}
+
+/// WHOSE 10 bps this is — spec §1.6 D8, the whole rule in one place.
+///
+/// ── A SPLIT POOL NEVER REACHES THIS FUNCTION ──
+/// A launch that recorded a `LaunchSplit` (pivot §6.4) has no 10-bps slice:
+/// its whole creator leg is divided by the recorded ratio, the team cut's
+/// destination comes from `resolve_split_team` (a refusal where this folds),
+/// and the `LaunchReferral` PDA is not consulted. Everything below is the
+/// LEGACY rule, for pools whose launch recorded no split.
+///
+/// ── THE RULE ──
+/// A SIGMA-LAUNCHED market is one that HAS a creator (`pool.creator !=
+/// Pubkey::default()`; only `seed_pool`, reachable only from the launchpad's
+/// `migrate` CPI, ever records one). On such a market the ONLY referrer this
+/// program honours is the wallet `LaunchReferral` recorded at creation:
+///   · creator + a seeds-checked `LaunchReferral`  → that wallet is paid. The
+///     caller's `referrer` slot IS read on this arm — but only as one of the
+///     two places the RECORDED wallet's own `AccountInfo` is allowed to ride.
+///     It survives exactly one test, `*ai.key == team` (the `.filter` below),
+///     and when it fails that test the remaining accounts are searched for the
+///     same key instead. So the slot can SUPPLY the account but never CHOOSE
+///     it: a nominee that is not the recorded wallet is discarded, and if the
+///     recorded wallet's account rides nowhere at all the slice folds to the
+///     CREATOR — never to the nominee, never to House;
+///   · creator + no `LaunchReferral`               → nobody; `compute_fees`
+///     returns the slice to the creator's leg. This arm returns before
+///     `nominee` is ever touched, so here the caller's slot genuinely is not
+///     read at all;
+///   · NO creator (Tier 2 permissionless pool)     → the per-trade referrer,
+///     byte-for-byte the behaviour that shipped, untouched. This is the ONLY
+///     arm on which the caller's slot decides WHO is paid, and the only one
+///     that reads `user` — for the self-referral guard below.
+///
+/// ── `user` IS DELIBERATELY UNUSED ON THE SIGMA ARM ──
+/// The self-referral guard asks "is the trader paying themselves?", which was
+/// the right question when the trader CHOSE the referrer. The team wallet is
+/// chosen by the creator, once, at launch, and `set_launch_referral` already
+/// refuses the creator's own wallet. If the trader happens to BE the team
+/// wallet they are paid the slice — correctly: it is the partner's slice no
+/// matter who is on the other side of the trade, it comes out of the creator's
+/// leg by the creator's own one-shot choice, and the trader still pays the
+/// full 1.30%. Routing it to the creator instead would silently cancel a
+/// partnership whenever the partner traded their own token.
+///
+/// ── HOW A CALLER "PROVES ABSENCE", AND WHY OMISSION IS NOT AN ATTACK ──
+/// There is no proof of absence and there cannot be: the account's EXISTENCE
+/// is the entire flag (the launchpad stores no `referral_wallet: Option<..>`
+/// anywhere), and a program cannot enumerate accounts it was not handed. So
+/// omitting it IS how the no-team-wallet case is expressed, and a malicious
+/// caller can force the no-referrer branch on a referred market by simply not
+/// passing the PDA. That is reasoned, not overlooked, and it is safe in the
+/// only direction that matters:
+///   · the TRADER pays exactly the same. Their debit is `bps_of(leg,
+///     split.total)` — read off `split.total` before any fold runs — and every
+///     fold only moves lamports BETWEEN creator / referral / house, with `lp`
+///     absorbing the remainder as `total − (creator + referral + house)`.
+///     No referrer state can change `fees.total`, so none can change what the
+///     trade costs.
+///   · Sigma and the LPs are untouched: `house` is `bps_of(.., split.house)`
+///     and `lp` the remainder, in every state a pool WITH a creator can reach.
+///   · the 10 bps goes to the CREATOR — the party it was carved from, and the
+///     party that chose to delegate it. Omitting the account pays the creator
+///     MORE (50 instead of 40) and the partner less. It is a creator-versus-
+///     partner question, settled off chain by the creator's own client, with
+///     `LaunchReferralSet` making a market whose trades never pay its partner
+///     visible to the indexer.
+/// It therefore CANNOT pay the caller more, which is the test that would make
+/// it an attack. The one place a referrer state reaches the trader's own debit
+/// is a Gold pool inside the creator's hour, and that is already closed:
+/// `gold_hour_waiver` waives `bps_of(sol_leg, split.creator)` — the 40 bps
+/// constant, capped at `fees.creator` — not `fees.creator` itself, so the
+/// waiver is 40 bps whether the slice folded into that leg or not. Omitting
+/// the PDA there moves the 10 bps to the holders' vault instead of the
+/// partner, and the buyer is debited `amount_in − 40 bps` either way.
+///
+/// Half-present needs no refusal here, unlike the launchpad's curve path: the
+/// honoured wallet's key comes out of the PDA, so a caller who passes the
+/// config and then withholds the destination cannot keep the slice — it folds
+/// to the creator, exactly as omitting both does.
+fn resolve_referral<'info>(
+    has_creator: bool,
+    mint: &Pubkey,
+    user: &Pubkey,
+    nominee: Option<&UncheckedAccount<'info>>,
+    remaining: &[AccountInfo<'info>],
+) -> Result<ReferralRoute<'info>> {
+    let nobody = |kind| ReferralRoute { kind, dest: None };
+
+    // ── NOT A SIGMA LAUNCH: the per-trade referrer, exactly as it shipped ──
+    // A Tier 2 permissionless pool is created with `creator == default`, and
+    // `compute_fees` sweeps creator AND referral to House there because there
+    // is no creator's leg for the slice to be carved out of. The branch is
+    // preserved verbatim so that pool class keeps the behaviour it was given.
+    if !has_creator {
+        return Ok(match nominee {
+            None => nobody(Referrer::None),
+            Some(r) if r.key() == *user => nobody(Referrer::SelfReferral),
+            Some(r) if *r.to_account_info().owner != system_program::ID => nobody(Referrer::None),
+            Some(r) => ReferralRoute {
+                kind: Referrer::Payable,
+                dest: Some(r.to_account_info()),
+            },
+        });
+    }
+
+    // ── A SIGMA LAUNCH: the recorded team wallet, or nobody ──
+    let Some(team) = find_launch_team_wallet(mint, remaining)? else {
+        return Ok(nobody(Referrer::None));
+    };
+    // The team wallet's own account, wherever the caller put it — the
+    // `referrer` slot (so a client that already fills it correctly needs no
+    // change) or the remaining accounts. WHERE it came from cannot change WHO
+    // is paid: the key is pinned to `team` by the filter, so both arms can
+    // only ever yield the wallet the PDA names.
+    let dest = nominee
+        .map(|r| r.to_account_info())
+        .filter(|ai| *ai.key == team)
+        .or_else(|| remaining.iter().find(|ai| *ai.key == team).cloned());
+    Ok(match dest {
+        // The System-owned requirement is the aliasing guard the per-trade
+        // path has always carried, kept here for the same reason: a
+        // program-owned "wallet" (the pool PDA, a token vault) would desync
+        // `sol_reserves` or strand lamports. A recorded wallet this program
+        // will not pay folds to the creator rather than reverting the swap —
+        // a market must not become untradeable because of one stored key.
+        //
+        // ⚠️ `is_writable` IS CHECKED HERE BECAUSE THE SLOT NO LONGER
+        // GUARANTEES IT. `Swap::referrer` is `#[account(mut)]`, so Anchor
+        // refused a read-only account there and this question could not arise.
+        // The destination may now arrive in the REMAINING accounts, which carry
+        // no constraints at all — and an unwritable one would fail inside
+        // `sol_transfer` with a system-program privilege error, breaking the
+        // rule the fold exists to keep ("a swap never reverts on a referrer
+        // state"). Folding is also the SAFE direction, and for the same reason
+        // omission is: it pays the CREATOR more and the caller nothing.
+        Some(ai) if *ai.owner == system_program::ID && ai.is_writable => ReferralRoute {
+            kind: Referrer::Payable,
+            dest: Some(ai),
+        },
+        _ => nobody(Referrer::None),
+    })
+}
+
+/// Move the pool's token. A marketing-allocation mint carries Sigma's
+/// paper-hands transfer hook, and Token-2022 needs the hook's accounts appended
+/// to the transfer: they are resolved from `extra` — the instruction's REMAINING
+/// accounts, which a hooked-mint caller passes (the client resolves them off the
+/// mint's validation account) and every other caller leaves empty. A legacy or
+/// hook-less mint ignores `extra` entirely, so no existing caller and no
+/// existing pool changes. Named accounts stay where they are: nothing is
+/// inserted, nothing is appended, no ordinal moves. The name is the Bagwork
+/// branch's, so the eventual merge is one helper, not two.
+#[allow(clippy::too_many_arguments)]
+fn transfer_pool_token<'info>(
+    token_program: &AccountInfo<'info>,
+    from: AccountInfo<'info>,
+    mint: AccountInfo<'info>,
+    to: AccountInfo<'info>,
+    authority: AccountInfo<'info>,
+    extra: &[AccountInfo<'info>],
+    amount: u64,
+    decimals: u8,
+    signer_seeds: &[&[&[u8]]],
+) -> Result<()> {
+    anchor_spl::token_interface::spl_token_2022::onchain::invoke_transfer_checked(
+        token_program.key,
+        from,
+        mint,
+        to,
+        authority,
+        extra,
+        amount,
+        decimals,
+        signer_seeds,
+    )
+    .map_err(Into::into)
+}
+
+/* ── The per-launch fee split (docs/fee-split-pivot-2026-10-11.md §6.4) —
+ *    APPENDED ──────────────────────────────────────────────────────────────── */
+
+/// The launchpad's `LaunchSplit` for a mint, as the DEX reads it: how the
+/// creator leg is divided, locked at creation, no setter. `team_bps + dev_bps
+/// + holders_bps == SPLIT_LEG_BPS` — the launchpad refuses anything else at
+/// creation and `find_launch_split` re-checks it before the ratio is applied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Split {
+    team_wallet: Pubkey,
+    team_bps: u16,
+    dev_bps: u16,
+    holders_bps: u16,
+    bump: u8,
+}
+
+/// `Split` out of a launchpad `LaunchSplit` for `mint`, read by offset
+/// (constants.rs), or None when `ai` is not that account — the same four
+/// checks `read_launch_referral` makes, for the same reason: this crate
+/// cannot depend on the launchpad's (the launchpad depends on it). A
+/// discriminator mismatch is "not this", not an error: Market, Contribution,
+/// BigRedState, QuoteConfig, LaunchReferral and Config are all launchpad-owned
+/// and ride other instructions' remaining accounts.
+fn read_launch_split(ai: &AccountInfo, mint: &Pubkey) -> Result<Option<Split>> {
+    if ai.owner != &LAUNCHPAD_PROGRAM_ID || ai.data_is_empty() {
+        return Ok(None);
+    }
+    let data = ai.try_borrow_data()?;
+    if data.len() < LAUNCH_SPLIT_LEN
+        || data[..8] != LAUNCH_SPLIT_DISCRIMINATOR
+        || data[LAUNCH_SPLIT_MINT_OFFSET..LAUNCH_SPLIT_MINT_OFFSET + 32] != mint.to_bytes()
+    {
+        return Ok(None);
+    }
+    let mut wallet = [0u8; 32];
+    wallet.copy_from_slice(
+        &data[LAUNCH_SPLIT_TEAM_WALLET_OFFSET..LAUNCH_SPLIT_TEAM_WALLET_OFFSET + 32],
+    );
+    let u16_at = |at: usize| u16::from_le_bytes([data[at], data[at + 1]]);
+    Ok(Some(Split {
+        team_wallet: Pubkey::new_from_array(wallet),
+        team_bps: u16_at(LAUNCH_SPLIT_TEAM_BPS_OFFSET),
+        dev_bps: u16_at(LAUNCH_SPLIT_DEV_BPS_OFFSET),
+        holders_bps: u16_at(LAUNCH_SPLIT_HOLDERS_BPS_OFFSET),
+        bump: data[LAUNCH_SPLIT_BUMP_OFFSET],
+    }))
+}
+
+/// The split this launch recorded, found in the swap's REMAINING accounts, or
+/// None for a launch that recorded none — a LEGACY pool, which trades exactly
+/// as it did before the split existed. Remaining accounts and not an appended
+/// slot for the two reasons `find_launch_team_wallet` gives: a deployed `swap`
+/// has no optional trailing slots (`allow-missing-optionals` is gone), and §B
+/// of verify-deployed-idl-parity would see the append.
+///
+/// A forged record is refused by owner, by discriminator and by its stored
+/// `mint` (all in `read_launch_split`), and by re-deriving ["split", mint]
+/// under the pinned launchpad id from its own stored bump — a hard error, not
+/// a fold: a launchpad-owned buffer at a non-canonical address is a forgery,
+/// not a market state. The sum is re-checked too, so the ratio arithmetic can
+/// never be handed three numbers that do not make a leg.
+///
+/// Omission is NOT an attack here either, and for a sharper reason than the
+/// team wallet's: a caller who leaves the record out gets the LEGACY path,
+/// where the creator is paid the whole leg (or the holders' vault is, on a
+/// Gold-hooked mint). The trader pays the same total, Sigma and the LPs are
+/// untouched, and the only parties who lose are the team wallet and the
+/// holders — whose cuts the CREATOR receives instead, never the caller. The
+/// honest client always passes it, and a launch whose trades never pay its
+/// team is visible to the indexer as swaps with no `SplitPaid` beside them.
+fn find_launch_split(mint: &Pubkey, remaining: &[AccountInfo]) -> Result<Option<Split>> {
+    for ai in remaining {
+        if let Some(s) = read_launch_split(ai, mint)? {
+            let expected = Pubkey::create_program_address(
+                &[LAUNCHPAD_SPLIT_SEED, mint.as_ref(), &[s.bump]],
+                &LAUNCHPAD_PROGRAM_ID,
+            )
+            .map_err(|_| DexError::SplitConfigMismatch)?;
+            require_keys_eq!(*ai.key, expected, DexError::SplitConfigMismatch);
+            require!(
+                s.team_bps as u32 + s.dev_bps as u32 + s.holders_bps as u32
+                    == SPLIT_LEG_BPS as u32,
+                DexError::SplitConfigMismatch
+            );
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
+}
+
+/// The team leg's destination on a SPLIT pool — `resolve_referral`'s Sigma
+/// arm with the fold replaced by a refusal (pivot decision O2).
+///
+/// On a legacy market the 10-bps slice folds to the creator when the team
+/// wallet's account is not on the wire, because omission there pays the
+/// creator MORE and the caller nothing. On a split market the team's cut is
+/// not the creator's to receive — the creator chose the ratio once and the
+/// partner agreed to it knowing the number — so a trade that cannot pay it
+/// does not happen: `TeamWalletMissing`. The account may ride in the named
+/// `referrer` slot (so a client that already fills it needs no change) or in
+/// the remaining accounts; WHERE it rides cannot change WHO is paid, since the
+/// key is pinned to the recorded wallet either way, and a nominee that is
+/// anyone else is ignored. The System-owned + writable requirement is the
+/// aliasing guard the referral path has always carried, for the same two
+/// reasons (a program-owned "wallet" would desync `sol_reserves`; an
+/// unwritable one would fail inside the system program) — only the outcome
+/// changes, from a fold to a refusal. `team_bps == 0` needs nothing on the
+/// wire and pays nobody. The `LaunchReferral` PDA is never consulted here.
+fn resolve_split_team<'info>(
+    s: &Split,
+    nominee: Option<&UncheckedAccount<'info>>,
+    remaining: &[AccountInfo<'info>],
+) -> Result<ReferralRoute<'info>> {
+    if s.team_bps == 0 {
+        return Ok(ReferralRoute { kind: Referrer::None, dest: None });
+    }
+    let dest = nominee
+        .map(|r| r.to_account_info())
+        .filter(|ai| *ai.key == s.team_wallet)
+        .or_else(|| remaining.iter().find(|ai| *ai.key == s.team_wallet).cloned())
+        .ok_or(DexError::TeamWalletMissing)?;
+    require!(
+        *dest.owner == system_program::ID && dest.is_writable,
+        DexError::TeamWalletMissing
+    );
+    Ok(ReferralRoute { kind: Referrer::Payable, dest: Some(dest) })
+}
+
+/// The three cuts of a split pool's gross creator leg, in the leg's unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SplitCuts {
+    team: u64,
+    dev: u64,
+    holders: u64,
+}
+
+/// `team = gross × team_bps / 50`, `holders = gross × holders_bps / 50`, `dev
+/// = gross − team − holders` — the dust from both floors goes to the dev, so
+/// the three always sum to `gross` exactly, and a tiny leg (the LARGE tier's
+/// 5 bps on a small trade) can floor team and holders to 0 while the dev
+/// still receives the lamports that were charged.
+fn split_cuts(gross: u64, s: &Split) -> Result<SplitCuts> {
+    let cut = |bps: u16| -> Result<u64> {
+        u64::try_from((gross as u128) * (bps as u128) / (SPLIT_LEG_BPS as u128))
+            .map_err(|_| DexError::MathOverflow.into())
+    };
+    let team = cut(s.team_bps)?;
+    let holders = cut(s.holders_bps)?;
+    let dev = gross
+        .checked_sub(team)
+        .and_then(|v| v.checked_sub(holders))
+        .ok_or(DexError::MathOverflow)?;
+    Ok(SplitCuts { team, dev, holders })
+}
+
+/// Re-carve `fees` for a SPLIT pool — after `compute_fees`, before
+/// `fold_sub_rent_fees`. The GROSS creator leg for this tier is
+/// `bps_of(leg, tier.creator + tier.referral)` — standard 40 + 10 = 50, large
+/// 5 + 0 = 5; ONE floor of the combined bps, as the pivot contract words it,
+/// where the legacy path floors the two legs separately and can land one
+/// lamport lower — divided by the launch's locked ratio. `fees.creator`
+/// becomes the DEV cut and `fees.referral` the TEAM cut, so the rent fold and
+/// the payment legs treat them exactly as they treat the creator and referral
+/// legs today; the HOLDERS cut is returned beside them and routed by the
+/// caller. House is untouched, and `lp` re-absorbs the remainder so `creator
+/// + referral + holders + house + lp == total` — the trader's debit, `total`,
+/// is `bps_of(leg, tier.total)` before and after, so a split can never change
+/// what a trade costs.
+fn apply_split(fees: &mut FeeAmounts, sol_leg: u64, tier: &FeeSplit, s: &Split) -> Result<SplitCuts> {
+    let gross = bps_of(sol_leg, tier.creator + tier.referral)?;
+    let cuts = split_cuts(gross, s)?;
+    fees.creator = cuts.dev;
+    fees.referral = cuts.team;
+    let non_lp = gross.checked_add(fees.house).ok_or(DexError::MathOverflow)?;
+    fees.lp = fees.total.checked_sub(non_lp).ok_or(DexError::MathOverflow)?;
+    Ok(cuts)
+}
+
+/// What the Golden Hour hands back to the trader on this swap. `hour_utc` is
+/// the Gold route's hour, None when the pool has no Gold route (then nothing
+/// is ever waived). On a SPLIT pool it is the HOLDERS cut and nothing else —
+/// team and dev are paid in the hour (pivot decision O4: Gold waives what Gold
+/// receives), and a launch with `holders_bps == 0` carries `hour_utc = 255`,
+/// which `is_gold_hour` never matches. On a LEGACY Gold pool it is
+/// `gold_hour_waiver` of the post-fold fees, exactly as before. Decided before
+/// any lamport moves, so the event can report what the trader was charged.
+fn waived_in_hour(
+    cuts: Option<&SplitCuts>,
+    hour_utc: Option<u8>,
+    now: i64,
+    fees: &FeeAmounts,
+    sol_leg: u64,
+    tier: &FeeSplit,
+) -> Result<u64> {
+    let Some(hour) = hour_utc else { return Ok(0) };
+    if !is_gold_hour(now, hour) {
+        return Ok(0);
+    }
+    match cuts {
+        Some(c) => Ok(c.holders),
+        None if fees.creator > 0 => gold_hour_waiver(fees, sol_leg, tier),
+        None => Ok(0),
+    }
 }
 
 pub mod constants;
@@ -75,7 +818,7 @@ use errors::DexError;
 use events::*;
 use state::*;
 
-declare_id!("3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"); // devnet deploy keypair
+declare_id!("dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"); // devnet deploy keypair
 
 #[program]
 pub mod sigma_dex {
@@ -153,8 +896,8 @@ pub mod sigma_dex {
 
     /// Add liquidity. First deposit sets the price (sol_in : token_in). Later
     /// deposits must match the pool ratio (token_in derived from sol_in).
-    pub fn add_liquidity(
-        ctx: Context<ModifyLiquidity>,
+    pub fn add_liquidity<'info>(
+        ctx: Context<'_, '_, '_, 'info, ModifyLiquidity<'info>>,
         sol_in: u64,
         max_token_in: u64,
         min_lp_out: u64,
@@ -185,30 +928,85 @@ pub mod sigma_dex {
         require!(lp_out > 0 && lp_out >= min_lp_out, DexError::SlippageExceeded);
 
         // SOL in: provider → pool PDA.
-        system_program::transfer(
-            CpiContext::new(
-                ctx.accounts.system_program.to_account_info(),
-                system_program::Transfer {
-                    from: ctx.accounts.user.to_account_info(),
-                    to: ctx.accounts.pool.to_account_info(),
-                },
-            ),
-            sol_in,
-        )?;
-        // Token in: provider → pool token vault.
-        token_interface::transfer_checked(
-            CpiContext::new(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.user_token.to_account_info(),
-                    mint: ctx.accounts.token_mint.to_account_info(),
-                    to: ctx.accounts.pool_token.to_account_info(),
-                    authority: ctx.accounts.user.to_account_info(),
-                },
-            ),
+        // Quote pools deposit tokens; SOL pools move lamports. `pool_quote` is
+        // required and seeds-bound, so this cannot be forced onto the lamport
+        // path by omitting an account.
+        if !ctx.accounts.pool_quote.data_is_empty() {
+            let qm = ctx.accounts.quote_mint.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let uq = ctx.accounts.user_quote.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let pv = ctx.accounts.pool_quote_vault.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let qp = ctx.accounts.quote_token_program.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            token_interface::transfer_checked(
+                CpiContext::new(
+                    qp.to_account_info(),
+                    TransferChecked {
+                        from: uq.to_account_info(),
+                        mint: qm.to_account_info(),
+                        to: pv.to_account_info(),
+                        authority: ctx.accounts.user.to_account_info(),
+                    },
+                ),
+                sol_in,
+                qm.decimals,
+            )?;
+        } else {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.user.to_account_info(),
+                        to: ctx.accounts.pool.to_account_info(),
+                    },
+                ),
+                sol_in,
+            )?;
+        }
+        // ── TOKEN IN: MEASURED, NOT ASSUMED ──────────────────────────────
+        // Provider → pool token vault. A Bagwork mint withholds its tax on the
+        // way in, so the vault receives the NET of `token_in` — and this
+        // program's own guard docblock names crediting the requested amount as
+        // the "silent drain that no amount of disclosure fixes". So read the
+        // vault across the transfer and credit what ARRIVED.
+        //
+        // For every mint live today `received == token_in` to the unit (a plain
+        // or hook-only mint withholds nothing), so this is value-identical on
+        // the whole deployed surface — one extra account read, one `reload`,
+        // and the same numbers. It is the fee mints that do not exist yet which
+        // need it, and the guard will not admit one until it does.
+        let vault_before = ctx.accounts.pool_token.amount;
+        transfer_pool_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.token_mint.to_account_info(),
+            ctx.accounts.pool_token.to_account_info(),
+            ctx.accounts.user.to_account_info(),
+            ctx.remaining_accounts,
             token_in,
             ctx.accounts.token_mint.decimals,
+            &[],
         )?;
+        ctx.accounts.pool_token.reload()?;
+        let received = ctx
+            .accounts
+            .pool_token
+            .amount
+            .checked_sub(vault_before)
+            .ok_or(DexError::MathOverflow)?;
+        require!(received > 0, DexError::ZeroAmount);
+        // The LP share is what the deposit actually bought. Recomputed only
+        // when the two differ, so the plain-mint path runs the identical
+        // arithmetic it always has and cannot pick up a rounding difference
+        // from being routed through the same expression twice. `min_lp_out` is
+        // re-asserted on the new figure: a taxed deposit buys less LP than the
+        // quote implied, and the provider's slippage bound is the right place
+        // for them to say how much less is acceptable.
+        let lp_out = if received == token_in {
+            lp_out
+        } else {
+            let lp = math::lp_to_mint(sol_in, received, sol_res, token_res, lp_supply, MIN_LIQUIDITY_LOCK)?;
+            require!(lp > 0 && lp >= min_lp_out, DexError::SlippageExceeded);
+            lp
+        };
         // LP out: mint to provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
@@ -227,7 +1025,10 @@ pub mod sigma_dex {
 
         let p = &mut ctx.accounts.pool;
         p.sol_reserves = p.sol_reserves.checked_add(sol_in).ok_or(DexError::MathOverflow)?;
-        p.token_reserves = p.token_reserves.checked_add(token_in).ok_or(DexError::MathOverflow)?;
+        // `received`, never `token_in` — the reserve must equal what the vault
+        // can actually pay out. This is the line the guard docblock's "silent
+        // drain" paragraph is about.
+        p.token_reserves = p.token_reserves.checked_add(received).ok_or(DexError::MathOverflow)?;
         // On first deposit, also account the permanently-locked minimum.
         // (checked_add for consistency with the rest of the module — not
         // reachable today since lp_out + lock reconstructs to <= u64::MAX, but
@@ -243,7 +1044,15 @@ pub mod sigma_dex {
             provider: ctx.accounts.user.key(),
             is_add: true,
             sol_amount: sol_in,
-            token_amount: token_in,
+            // `received`, to stay consistent with the two fields beside it:
+            // `lp_amount` and `lp_supply` are derived from what arrived, so
+            // reporting the requested amount here would make the event
+            // internally inconsistent and an indexer reconstructing reserves
+            // from the event stream would drift by exactly the tax. Identical
+            // to `token_in` on every mint that exists today. `seed_pool`'s
+            // LiquidityChanged already reports the measured vault balance, so
+            // this is the same convention, not a new one.
+            token_amount: received,
             lp_amount: lp_out,
             lp_supply: p.lp_supply,
         });
@@ -251,8 +1060,8 @@ pub mod sigma_dex {
     }
 
     /// Remove liquidity — burn LP, withdraw pro-rata SOL + token.
-    pub fn remove_liquidity(
-        ctx: Context<ModifyLiquidity>,
+    pub fn remove_liquidity<'info>(
+        ctx: Context<'_, '_, '_, 'info, ModifyLiquidity<'info>>,
         lp_in: u64,
         min_sol_out: u64,
         min_token_out: u64,
@@ -282,22 +1091,53 @@ pub mod sigma_dex {
         // Token out: pool vault → provider (signed by pool).
         let mint_key = ctx.accounts.token_mint.key();
         let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.pool_token.to_account_info(),
-                    mint: ctx.accounts.token_mint.to_account_info(),
-                    to: ctx.accounts.user_token.to_account_info(),
-                    authority: ctx.accounts.pool.to_account_info(),
-                },
-                &[pool_seeds],
-            ),
+        transfer_pool_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.pool_token.to_account_info(),
+            ctx.accounts.token_mint.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.pool.to_account_info(),
+            ctx.remaining_accounts,
             token_out,
             ctx.accounts.token_mint.decimals,
+            &[pool_seeds],
         )?;
-        // SOL out: pool PDA → provider (direct lamport debit).
-        debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), sol_out)?;
+        // ── QUOTE / SOL OUT: the mirror of add_liquidity's deposit branch ──
+        // ⚠️ WITHOUT THIS BRANCH A QUOTE POOL IS A ONE-WAY DOOR.
+        // `add_liquidity` already branches on `pool_quote`; this instruction did
+        // not mention it, and paid the quote side with `debit_pool`. On a quote
+        // pool `sol_out` counts QUOTE base units (~85e9 at graduation) while the
+        // Pool PDA holds nothing but rent, so `checked_sub` underflowed and the
+        // ENTIRE redemption reverted with MathOverflow. There is no other exit
+        // in the program, so every LP position on every quote pool was
+        // permanent — including the one Big Red's LEG B mints to the creator,
+        // which means the feature handed them a position it could not return.
+        //
+        // Same direction as the token leg above: pool vault → provider, signed
+        // by the Pool PDA, which already authorises `pool_token`.
+        if !ctx.accounts.pool_quote.data_is_empty() {
+            let qm = ctx.accounts.quote_mint.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let uq = ctx.accounts.user_quote.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let pv = ctx.accounts.pool_quote_vault.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let qp = ctx.accounts.quote_token_program.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            token_interface::transfer_checked(
+                CpiContext::new_with_signer(
+                    qp.to_account_info(),
+                    TransferChecked {
+                        from: pv.to_account_info(),
+                        mint: qm.to_account_info(),
+                        to: uq.to_account_info(),
+                        authority: ctx.accounts.pool.to_account_info(),
+                    },
+                    &[pool_seeds],
+                ),
+                sol_out,
+                qm.decimals,
+            )?;
+        } else {
+            // SOL out: pool PDA → provider (direct lamport debit).
+            debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), sol_out)?;
+        }
 
         let p = &mut ctx.accounts.pool;
         p.sol_reserves = p.sol_reserves.checked_sub(sol_out).ok_or(DexError::MathOverflow)?;
@@ -329,10 +1169,36 @@ pub mod sigma_dex {
     /// pool's tier (`large_cap` → `fee_split`). creator/referral/house are
     /// transferred OUT in SOL; lp stays in the pool. Folds: an un-seeded pool
     /// (`creator == default`) routes the creator share to the House; an absent
-    /// or self-referral routes the referral share to the House. `lp` absorbs the
-    /// rounding remainder so reserve deltas exactly equal the lamports moved.
-    pub fn swap(
-        ctx: Context<Swap>,
+    /// or unpayable team wallet routes the referral share back to the
+    /// CREATOR, whose leg it was carved from — so an unreferred trade pays the
+    /// creator their FULL leg and House exactly its own constant. `lp` absorbs
+    /// the rounding remainder so reserve deltas exactly equal the lamports
+    /// moved.
+    ///
+    /// WHO THE REFERRAL LEG IS PAID TO (spec §1.6 D8): on a market Sigma
+    /// launched — one that HAS a creator — it is the team wallet the launchpad
+    /// recorded at creation and nothing else; the `referrer` account slot is
+    /// not read there. A Tier 2 permissionless pool keeps its per-trade
+    /// referrer. The rule and its security argument live in
+    /// `resolve_referral`.
+    ///
+    /// THE PER-LAUNCH SPLIT (docs/fee-split-pivot-2026-10-11.md §6.4): a
+    /// launch created through `create_launch_split` recorded, once, how its
+    /// creator leg divides — TEAM / DEV / HOLDERS, whole bps of 50. When that
+    /// record (["split", mint], launchpad-owned) rides in the remaining
+    /// accounts of a creator-bearing pool, the GROSS creator leg for this tier
+    /// (`creator + referral` bps — 50 standard, 5 large) is carved by that
+    /// ratio: team → the recorded team wallet, paid directly or the trade is
+    /// refused (`TeamWalletMissing`; the `resolve_referral` fold never applies
+    /// and the caller's nominee is ignored); holders → the Gold vault, or
+    /// WAIVED inside the hour (buy: not charged; sell: added to the payout —
+    /// team and dev are paid in the hour); dev → `creator`, with the rent fold
+    /// applied to it as to the creator leg today and to the team cut as to the
+    /// referral leg. House and LP are the full fee's, untouched. `SwapEvent`
+    /// reports dev as `creator_fee` and team as `referral_fee`; `SplitPaid`
+    /// follows it with all three. No record → the legacy path, byte for byte.
+    pub fn swap<'info>(
+        ctx: Context<'_, '_, '_, 'info, Swap<'info>>,
         amount_in: u64,
         min_out: u64,
         sol_to_token: bool,
@@ -366,53 +1232,188 @@ pub mod sigma_dex {
                 .ok_or(DexError::BadCreatorAccount)?;
             require!(c.key() == creator_key, DexError::BadCreatorAccount);
         }
-        // Referrer is app-supplied (not trustless, accepted). THREE OUTCOMES,
-        // not two — this used to collapse into a single `has_referrer` bool
-        // that sent every unpayable case to House. Under creator-pays the
-        // referral is carved out of the CREATOR's leg, so where it lands when
-        // it cannot be paid is a real economic choice, not a formality:
-        //   • missing account                 → None         → House
-        //   • not System-Program-owned        → None         → House
-        //   • self-referral (r.key == user)   → SelfReferral → the CREATOR
-        // The System-owned requirement prevents aliasing the referrer to the
-        // pool PDA (program-owned) or the pool token vault (token-program-
-        // owned), which would otherwise desync sol_reserves / strand lamports.
-        // Folding (rather than erroring) means a swap never reverts on a bad
-        // referrer; legitimate referrer wallets (Privy embedded or external)
-        // are always System-owned.
+        // ⚠️ THE TEAM WALLET IS NO LONGER THE CALLER'S TO CHOOSE (spec §1.6 D8).
+        // This block used to read `ctx.accounts.referrer` directly: whoever SENT
+        // the swap named the referrer, so a team wallet a creator recorded at
+        // launch did NOT survive graduation — the moment a market migrated to
+        // this AMM, any trader's word won and 10 bps of the CREATOR's leg could
+        // be pointed at an arbitrary wallet, with no badge check in the path.
+        // The accepted boundary that documented it ("a trader can still pass a
+        // second wallet THEY control to capture the 0.10% slice") is now closed
+        // for every market Sigma launched.
         //
-        // ACCEPTED BOUNDARY, AND ITS SHAPE CHANGED WITH THE MODEL. A trader can
-        // still pass a second wallet THEY control to capture the STANDARD-tier
-        // 0.10% referral slice; the chain cannot distinguish it from a real
-        // referrer. What that costs differs by case now:
-        //   • forged (second wallet) — takes the 10 bps that would otherwise
-        //     have folded to House. Sigma bears it, as before.
-        //   • honest (own address)   — folds to the creator, so the trader
-        //     gains nothing at all. There is no longer any reason to pass your
-        //     own address, which is precisely why it is safe to route it there.
-        // LARGE-tier referral is 0 bps, so neither case applies above $15M.
-        // Making the forged case non-forgeable would require a server-signed
-        // attestation; deferred as a product decision.
-        let referrer_kind = match ctx.accounts.referrer.as_ref() {
-            None => Referrer::None,
-            Some(r) if r.key() == ctx.accounts.user.key() => Referrer::SelfReferral,
-            Some(r) if *r.to_account_info().owner != system_program::ID => Referrer::None,
-            Some(_) => Referrer::Payable,
+        // `resolve_referral` holds the rule and the reasoning — including why
+        // omitting the PDA is safe (it pays the CREATOR more and the trader the
+        // same, so it cannot pay the caller more) and why a Tier 2 pool keeps
+        // its per-trade referrer untouched. The ONLY thing decided here is
+        // which pool class this is, and that is `pool.creator`, written solely
+        // by `seed_pool` under the launchpad's `migrate` CPI.
+        //
+        // ── Does this launch carry a FEE SPLIT? (pivot §6.4) ─────────────
+        // Decided BEFORE any leg moves, from the launchpad's ["split", mint]
+        // in the remaining accounts. Only a launch Sigma seeded can have one
+        // (`has_creator`); a Tier 2 pool is never looked at. `Some` → the
+        // creator leg is divided team / dev / holders by the ratio the creator
+        // locked at creation, the `LaunchReferral` PDA is NOT consulted and
+        // the fold rules below never apply; `None` → the legacy path, exactly
+        // as it shipped.
+        let launch_split = if has_creator {
+            find_launch_split(&ctx.accounts.token_mint.key(), ctx.remaining_accounts)?
+        } else {
+            None
         };
-
-        let mint_key = ctx.accounts.token_mint.key();
-        let pool_seeds: &[&[u8]] = &[POOL_SEED, mint_key.as_ref(), &[ctx.accounts.pool.bump]];
+        let route = match launch_split.as_ref() {
+            // The team wallet's own account, or a refusal — never a fold and
+            // never the caller's nominee. See `resolve_split_team`.
+            Some(s) => resolve_split_team(s, ctx.accounts.referrer.as_ref(), ctx.remaining_accounts)?,
+            None => resolve_referral(
+                has_creator,
+                &ctx.accounts.token_mint.key(),
+                &ctx.accounts.user.key(),
+                ctx.accounts.referrer.as_ref(),
+                ctx.remaining_accounts,
+            )?,
+        };
+        let referrer_kind = route.kind;
 
         // For folding a fee to House when its recipient would be left sub-rent by
         // the credit (see fold_sub_rent_fees). Captured up front as plain u64s so
         // there's no lingering borrow during the transfers below.
+        // ── Is this a quote-denominated pool? ─────────────────────────────
+        // `pool_quote` is required and seeds-bound, so this cannot be forced
+        // onto the lamport path by omitting an account.
+        //
+        // ⚠️ READ BEFORE THE LAMPORT BALANCES, AND THAT ORDER IS THE FIX.
+        // This used to be computed AFTER them, which is how the rent test below
+        // came to be applied to quote fees.
+        let is_quote = !ctx.accounts.pool_quote.data_is_empty();
         let rent_min = Rent::get()?.minimum_balance(0);
-        let creator_lamports = ctx.accounts.creator.as_ref().map(|c| c.lamports());
-        let referrer_lamports = ctx.accounts.referrer.as_ref().map(|r| r.lamports());
 
-        let (amount_out, fees) = if sol_to_token {
+        // ⚠️ A LAMPORT RENT TEST MUST NOT DECIDE A QUOTE FEE.
+        // `fold_sub_rent_fees` diverts a fee to House when
+        // `recipient_lamports + fee < rent_min`. That is correct for a LAMPORT
+        // payout — crediting a system account below rent-exemption fails, so the
+        // leg is folded rather than reverting the whole swap.
+        //
+        // On a QUOTE pool every fee leg is an SPL transfer into a token account
+        // that already exists (`creator_quote` / `referrer_quote`, both checked
+        // owner-correct above). The recipient's SOL balance has nothing to do
+        // with whether it can be paid. Left as `Some(..)`, a creator whose wallet
+        // happened to hold less than ~0.0009 SOL had their PAIR-ASSET fee taken
+        // and given to House on EVERY trade, permanently, with nothing reverting
+        // and nothing logged.
+        //
+        // `None` makes fold_sub_rent_fees a no-op for that leg — its guards are
+        // `if let Some(bal)` — which is the honest encoding of "this question
+        // does not apply to this asset", rather than a second branch that would
+        // have to be kept in step.
+        // ── Is this a Gold pool? (spec §3) ───────────────────────────────
+        // Decided by the MINT's hook, found in the remaining accounts, read
+        // before any leg moves. A Gold pool's creator leg goes to the Gold
+        // vault (rent-exempt by construction, so the rent fold below does not
+        // apply to it) or, inside the creator's hour, stays with the trader.
+        // Gold is SOL-only in this release.
+        let gold = find_gold_route(&ctx.accounts.token_mint.to_account_info(), ctx.remaining_accounts)?;
+        match launch_split.as_ref() {
+            // LEGACY: a plain mint. A Gold-hooked mint is a SPLIT launch (the
+            // launchpad retired its Gold create and no Gold pool pre-dates the
+            // pivot), so a hooked pool whose split is not on the wire is
+            // REFUSED — omitting it would route the whole leg to the holders
+            // and short the team and the dev (O2).
+            None => {
+                require!(gold.is_none(), DexError::SplitMissing);
+            }
+            // SPLIT: every new launch mint carries the (composite) Gold hook,
+            // holders cut or not, so "the mint is Gold-hooked" no longer means
+            // "the creator leg is the holders'" — the RATIO says what is. A
+            // holders cut needs the Gold route (vault + hour), and cannot be
+            // on a quote pool (the launchpad refuses it at creation, O6; this
+            // re-states it, since the vault takes lamports). With no holders
+            // cut the route — present anyway for the hook's own transfer — is
+            // simply unused, on a SOL pool and on a quote pool alike.
+            Some(s) if s.holders_bps > 0 => {
+                require!(gold.is_some(), DexError::GoldAccountsMissing);
+                require!(!is_quote, DexError::GoldQuotePoolUnsupported);
+            }
+            Some(_) => {}
+        }
+        let (creator_lamports, referrer_lamports) = if is_quote {
+            (None, None)
+        } else {
+            (
+                // No creator credit is coming on a LEGACY Gold pool (the whole
+                // leg goes to the vault), so the rent fold has nothing to
+                // protect there. On a SPLIT pool the dev cut IS paid to the
+                // creator, so the test applies to it exactly as to the creator
+                // leg on a plain pool.
+                if gold.is_some() && launch_split.is_none() {
+                    None
+                } else {
+                    ctx.accounts.creator.as_ref().map(|c| c.lamports())
+                },
+                // The HONOURED wallet's balance, not the caller's nominee's.
+                // On a Sigma market those are different accounts whenever the
+                // caller nominated anyone else, and the rent test has to be
+                // asked about the account that is actually going to be
+                // credited — otherwise a funded nominee would vouch for an
+                // unfunded team wallet and the credit would fail the swap. On
+                // a split pool this is the recorded team wallet, and its cut
+                // gets exactly the referral leg's treatment.
+                route.dest.as_ref().map(|d| d.lamports()),
+            )
+        };
+        let now = Clock::get()?.unix_timestamp;
+        let pool_bump = ctx.accounts.pool.bump;
+        let tmint_key = ctx.accounts.token_mint.key();
+        let pool_seeds: &[&[u8]] = &[POOL_SEED, tmint_key.as_ref(), &[pool_bump]];
+        let qleg = if is_quote {
+            let qm = ctx.accounts.quote_mint.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            let uq = ctx.accounts.user_quote.as_deref().ok_or(DexError::QuoteVaultMissing)?;
+            let pv = ctx.accounts.pool_quote_vault.as_deref().ok_or(DexError::QuoteVaultMissing)?;
+            let qp = ctx.accounts.quote_token_program.as_ref().ok_or(DexError::QuoteVaultMissing)?;
+            // The fee recipients are WALLETS. Their quote accounts are passed by
+            // the caller, so each authority is checked here — `treasury_quote`
+            // by an Anchor constraint, these two by hand because the wallets
+            // themselves are Optional and a constraint cannot reference them.
+            if let (Some(cq), Some(c)) = (&ctx.accounts.creator_quote, &ctx.accounts.creator) {
+                require!(cq.owner == c.key(), DexError::BadCreatorAccount);
+            }
+            // ⚠️ AGAINST THE HONOURED WALLET, NOT THE CALLER'S NOMINEE. This
+            // read `ctx.accounts.referrer`, which on a Sigma market is no
+            // longer who gets paid — a caller could pass their own wallet
+            // plus their own quote account and satisfy a self-consistent
+            // pair. `route.dest` is `None` unless the leg is payable, so a
+            // nominee nobody honours is simply not checked and not paid.
+            if let (Some(rq), Some(r)) = (&ctx.accounts.referrer_quote, route.dest.as_ref()) {
+                require!(rq.owner == *r.key, DexError::BadReferrerAccount);
+            }
+            Some(QuoteLeg {
+                program: qp.to_account_info(),
+                mint: qm.to_account_info(),
+                user_quote: uq.to_account_info(),
+                pool_vault: pv.to_account_info(),
+                decimals: qm.decimals,
+                _marker: core::marker::PhantomData,
+            })
+        } else {
+            None
+        };
+        let q = qleg.as_ref();
+
+        // `split_paid` is `Some((holders_to_vault, waived))` on a split pool —
+        // the two figures `SplitPaid` needs that `fees` does not carry — and
+        // None on every other pool.
+        let (amount_out, fees, amount_in_charged, split_paid) = if sol_to_token {
             // ── BUY: fee skimmed from the input SOL ──
             let mut fees = compute_fees(amount_in, &split, has_creator, referrer_kind)?;
+            // SPLIT: re-carve the gross creator leg by the launch's ratio
+            // BEFORE the rent fold, so the fold sees the dev cut where it
+            // expects the creator leg and the team cut where it expects the
+            // referral leg, and treats each exactly as it does today.
+            let cuts = match launch_split.as_ref() {
+                Some(s) => Some(apply_split(&mut fees, amount_in, &split, s)?),
+                None => None,
+            };
             fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
             let principal = amount_in.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             let out = math::swap_out(sol_res, token_res, principal, 0)?;
@@ -424,87 +1425,253 @@ pub mod sigma_dex {
             require!(out > 0, DexError::ZeroOutput);
             require!(out >= min_out && out < token_res, DexError::SlippageExceeded);
 
-            // SOL the pool keeps = principal + lp = amount_in - (creator+ref+house).
+            // SOL the pool keeps = principal + lp = amount_in - (creator+ref+house)
+            // — less, on a split pool, the holders cut, which `fees` does not
+            // carry (0 on every other pool, so the legacy sum is untouched).
+            let holders_cut = cuts.as_ref().map_or(0, |c| c.holders);
             let to_pool = amount_in
                 .checked_sub(fees.creator).ok_or(DexError::MathOverflow)?
                 .checked_sub(fees.referral).ok_or(DexError::MathOverflow)?
-                .checked_sub(fees.house).ok_or(DexError::MathOverflow)?;
+                .checked_sub(fees.house).ok_or(DexError::MathOverflow)?
+                .checked_sub(holders_cut).ok_or(DexError::MathOverflow)?;
+
+            // Gold, in the hour: the creator's OWN leg never leaves the buyer.
+            // Whatever `fees.creator` holds beyond that is a self-referral's
+            // folded 10 bps, which is the REFERRAL leg and goes where it goes
+            // outside the hour: the vault (gold_hour_waiver). Decided here,
+            // before any lamport moves, as the sell branch does — the
+            // SwapEvent below reports what the buyer was CHARGED and needs it.
+            // On a SPLIT pool the hour waives the HOLDERS cut and nothing
+            // else; team and dev are paid in the hour (`waived_in_hour`).
+            let gold_waived = waived_in_hour(
+                cuts.as_ref(),
+                gold.as_ref().map(|g| g.hour_utc),
+                now,
+                &fees,
+                amount_in,
+                &split,
+            )?;
 
             let sys = ctx.accounts.system_program.to_account_info();
             let user_ai = ctx.accounts.user.to_account_info();
             // user → pool (principal + lp_fee), and user → each SOL fee recipient.
-            sol_transfer(&sys, &user_ai, &ctx.accounts.pool.to_account_info(), to_pool)?;
-            sol_transfer(&sys, &user_ai, &ctx.accounts.treasury.to_account_info(), fees.house)?;
-            if fees.creator > 0 {
-                let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
-                sol_transfer(&sys, &user_ai, &c, fees.creator)?;
+            // Every leg branches — pool, house, creator AND referral.
+            pay_from_user(q, &sys, &user_ai, &ctx.accounts.pool.to_account_info(),
+                ctx.accounts.pool_quote_vault.as_deref(), to_pool)?;
+            pay_from_user(q, &sys, &user_ai, &ctx.accounts.treasury.to_account_info(),
+                ctx.accounts.treasury_quote.as_deref(), fees.house)?;
+            let mut holders_to_vault = 0u64;
+            if let Some(c) = cuts.as_ref() {
+                // SPLIT: the dev cut to the creator (the rent fold may already
+                // have sent it to House, leaving 0 here), the holders cut to
+                // the Gold vault less what the hour waived. `to_pool` already
+                // excludes all three cuts, so the reserves see the same
+                // lamports as on a plain pool. The team cut is paid through
+                // the referral leg below — `route.dest` is the team wallet.
+                if fees.creator > 0 {
+                    let cr = ctx.accounts.creator.as_ref().unwrap().to_account_info();
+                    pay_from_user(q, &sys, &user_ai, &cr,
+                        ctx.accounts.creator_quote.as_deref(), fees.creator)?;
+                }
+                holders_to_vault = c.holders.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?;
+                if holders_to_vault > 0 {
+                    // Required above whenever `holders_bps > 0`; re-stated as
+                    // an error rather than an unwrap, as the referral leg is.
+                    let g = gold.as_ref().ok_or(DexError::GoldAccountsMissing)?;
+                    pay_from_user(q, &sys, &user_ai, g.vault, None, holders_to_vault)?;
+                }
+            } else if fees.creator > 0 {
+                if let Some(g) = gold.as_ref() {
+                    // Gold: to the holders' vault, less what the hour waived.
+                    // `to_pool` already excludes the whole leg either way, so
+                    // the reserves see the same lamports.
+                    let to_vault = fees.creator.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?;
+                    pay_from_user(q, &sys, &user_ai, g.vault, None, to_vault)?;
+                    fees.creator = to_vault;
+                } else {
+                    let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
+                    pay_from_user(q, &sys, &user_ai, &c,
+                        ctx.accounts.creator_quote.as_deref(), fees.creator)?;
+                }
             }
             if fees.referral > 0 {
-                let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
-                sol_transfer(&sys, &user_ai, &r, fees.referral)?;
+                // `fees.referral > 0` holds only for `Referrer::Payable`
+                // (compute_fees zeroes it in every other state, and a split's
+                // team cut is 0 unless `resolve_split_team` found the wallet),
+                // and both resolvers set `dest` exactly then — so this is an
+                // invariant, stated as an error rather than the `.unwrap()`
+                // that used to be here. A panic inside a fee leg would abort
+                // the swap after lamports had already moved.
+                let r = route.dest.as_ref().ok_or(DexError::BadReferrerAccount)?;
+                pay_from_user(q, &sys, &user_ai, r,
+                    ctx.accounts.referrer_quote.as_deref(), fees.referral)?;
             }
             // pool → user (tokens), signed by the pool PDA.
-            token_interface::transfer_checked(
-                CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.pool_token.to_account_info(),
-                        mint: ctx.accounts.token_mint.to_account_info(),
-                        to: ctx.accounts.user_token.to_account_info(),
-                        authority: ctx.accounts.pool.to_account_info(),
-                    },
-                    &[pool_seeds],
-                ),
+            transfer_pool_token(
+                &ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.pool_token.to_account_info(),
+                ctx.accounts.token_mint.to_account_info(),
+                ctx.accounts.user_token.to_account_info(),
+                ctx.accounts.pool.to_account_info(),
+                ctx.remaining_accounts,
                 out,
                 ctx.accounts.token_mint.decimals,
+                &[pool_seeds],
             )?;
 
             let p = &mut ctx.accounts.pool;
             p.sol_reserves = p.sol_reserves.checked_add(to_pool).ok_or(DexError::MathOverflow)?;
             p.token_reserves = p.token_reserves.checked_sub(out).ok_or(DexError::MathOverflow)?;
-            (out, fees)
+            // The buyer moved amount_in less the waived leg — nothing else.
+            // (On a split pool that waived leg is the holders cut.)
+            (
+                out,
+                fees,
+                amount_in.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?,
+                cuts.map(|_| (holders_to_vault, gold_waived)),
+            )
         } else {
             // ── SELL: fee skimmed from the output SOL ──
-            let out_gross = math::swap_out(token_res, sol_res, amount_in, 0)?;
+            //
+            // ⚠️ MOVE THE TOKENS FIRST, THEN PRICE WHAT ARRIVED. The transfer
+            // used to happen after the curve had already quoted `amount_in`
+            // and the slippage bound had passed. On a taxed mint that order is
+            // the drain itself, and twice over: the pool would credit a reserve
+            // it never received AND pay the seller for tokens that never came,
+            // so lamports leave faster than tokens arrive on every sale. It
+            // compounds — k inflates, the quoted price falls, and a sell/buy
+            // loop extracts against a vault that cannot cover its own reserve
+            // until `pool_token.amount < out` bricks every buy and every
+            // withdrawal, with the first LPs out paid in full and the last paid
+            // nothing. Measuring is what turns the admitted fee config from a
+            // vulnerability into an accounting detail.
+            //
+            // Reordering costs nothing anywhere else: a slippage or zero-output
+            // failure below now reverts a transaction that had moved tokens,
+            // and a revert unwinds that CPI exactly as it unwinds everything
+            // else. It also strengthens the note that was already here — the
+            // hook's refusal now lands before the curve has committed to a
+            // price, not merely before the lamports move.
+            let vault_before = ctx.accounts.pool_token.amount;
+            transfer_pool_token(
+                &ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.user_token.to_account_info(),
+                ctx.accounts.token_mint.to_account_info(),
+                ctx.accounts.pool_token.to_account_info(),
+                ctx.accounts.user.to_account_info(),
+                ctx.remaining_accounts,
+                amount_in,
+                ctx.accounts.token_mint.decimals,
+                &[],
+            )?;
+            ctx.accounts.pool_token.reload()?;
+            let received = ctx
+                .accounts
+                .pool_token
+                .amount
+                .checked_sub(vault_before)
+                .ok_or(DexError::MathOverflow)?;
+            // A mint that delivers nothing at all gets no fill. Dust that
+            // rounds entirely into the tax is a zero-output sale, not a free
+            // one, and `swap_out(…, 0, …)` would quote 0 and trip ZeroOutput
+            // below anyway — this just names the cause.
+            require!(received > 0, DexError::ZeroAmount);
+
+            let out_gross = math::swap_out(token_res, sol_res, received, 0)?;
             require!(out_gross > 0, DexError::ZeroOutput); // reject 0-output (dust / min_out=0)
             require!(out_gross < sol_res, DexError::SlippageExceeded);
             let mut fees = compute_fees(out_gross, &split, has_creator, referrer_kind)?;
+            // SPLIT: as on the buy leg — re-carved before the rent fold.
+            let cuts = match launch_split.as_ref() {
+                Some(s) => Some(apply_split(&mut fees, out_gross, &split, s)?),
+                None => None,
+            };
             fold_sub_rent_fees(&mut fees, creator_lamports, referrer_lamports, rent_min)?;
             let trader_net = out_gross.checked_sub(fees.total).ok_or(DexError::MathOverflow)?;
             require!(trader_net >= min_out, DexError::SlippageExceeded);
-
-            // token in: user → pool vault.
-            token_interface::transfer_checked(
-                CpiContext::new(
-                    ctx.accounts.token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.user_token.to_account_info(),
-                        mint: ctx.accounts.token_mint.to_account_info(),
-                        to: ctx.accounts.pool_token.to_account_info(),
-                        authority: ctx.accounts.user.to_account_info(),
-                    },
-                ),
-                amount_in,
-                ctx.accounts.token_mint.decimals,
+            // Gold, in the hour: the creator's OWN leg is paid OUT with the
+            // proceeds — the seller receives trader_net + that leg, and nobody
+            // else receives it. Decided before the trader's payout so it is one
+            // debit, not two. A self-referral's folded 10 bps is NOT part of
+            // it (gold_hour_waiver) and reaches the vault below. On a SPLIT
+            // pool it is the HOLDERS cut that is paid out with the proceeds,
+            // and only that (`waived_in_hour`).
+            let gold_waived = waived_in_hour(
+                cuts.as_ref(),
+                gold.as_ref().map(|g| g.hour_utc),
+                now,
+                &fees,
+                out_gross,
+                &split,
             )?;
             // SOL out from the pool PDA (each debit checks rent-exemption).
-            debit_pool(&ctx.accounts.pool, &ctx.accounts.user.to_account_info(), trader_net)?;
-            debit_pool(&ctx.accounts.pool, &ctx.accounts.treasury.to_account_info(), fees.house)?;
-            if fees.creator > 0 {
-                let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
-                debit_pool(&ctx.accounts.pool, &c, fees.creator)?;
+            pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.user.to_account_info(),
+                ctx.accounts.user_quote.as_deref(),
+                trader_net.checked_add(gold_waived).ok_or(DexError::MathOverflow)?)?;
+            pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &ctx.accounts.treasury.to_account_info(),
+                ctx.accounts.treasury_quote.as_deref(), fees.house)?;
+            let mut holders_to_vault = 0u64;
+            if let Some(c) = cuts.as_ref() {
+                // SPLIT: the mirror of the buy leg — dev to the creator,
+                // holders to the vault less what the hour already paid out to
+                // the seller above, team through the referral leg below.
+                if fees.creator > 0 {
+                    let cr = ctx.accounts.creator.as_ref().unwrap().to_account_info();
+                    pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &cr,
+                        ctx.accounts.creator_quote.as_deref(), fees.creator)?;
+                }
+                holders_to_vault = c.holders.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?;
+                if holders_to_vault > 0 {
+                    let g = gold.as_ref().ok_or(DexError::GoldAccountsMissing)?;
+                    pay_from_pool(q, &ctx.accounts.pool, pool_seeds, g.vault, None, holders_to_vault)?;
+                }
+            } else if fees.creator > 0 {
+                if let Some(g) = gold.as_ref() {
+                    // Outside the hour the whole leg; inside it, only what the
+                    // hour did not waive — a self-referral's folded referral
+                    // leg, to the holders exactly as it would be outside.
+                    let to_vault = fees.creator.checked_sub(gold_waived).ok_or(DexError::MathOverflow)?;
+                    pay_from_pool(q, &ctx.accounts.pool, pool_seeds, g.vault, None, to_vault)?;
+                    fees.creator = to_vault;
+                } else {
+                    let c = ctx.accounts.creator.as_ref().unwrap().to_account_info();
+                    pay_from_pool(q, &ctx.accounts.pool, pool_seeds, &c,
+                        ctx.accounts.creator_quote.as_deref(), fees.creator)?;
+                }
             }
             if fees.referral > 0 {
-                let r = ctx.accounts.referrer.as_ref().unwrap().to_account_info();
-                debit_pool(&ctx.accounts.pool, &r, fees.referral)?;
+                // Same invariant as the buy leg above.
+                let r = route.dest.as_ref().ok_or(DexError::BadReferrerAccount)?;
+                pay_from_pool(q, &ctx.accounts.pool, pool_seeds, r,
+                    ctx.accounts.referrer_quote.as_deref(), fees.referral)?;
             }
 
             // SOL leaving the pool = trader_net + creator + ref + house = out_gross - lp.
+            // A waived Gold leg went to the trader instead of the creator, so
+            // the total leaving the pool is unchanged. On a split pool the
+            // same sum reads trader_net + dev + team + holders + house, and
+            // `apply_split` set `lp` so that it is still out_gross − lp.
             let sol_out = out_gross.checked_sub(fees.lp).ok_or(DexError::MathOverflow)?;
             let p = &mut ctx.accounts.pool;
-            p.token_reserves = p.token_reserves.checked_add(amount_in).ok_or(DexError::MathOverflow)?;
+            // `received`, which is also what the fill above was priced on — so
+            // the reserve and the price agree with the vault, which is the
+            // whole property. The sentence that used to sit here said "tokens
+            // in are exactly what the seller moved; nothing to net", and that
+            // was true of every mint the guard admitted at the time. It stops
+            // being true the moment a fee config is admitted, so it is gone.
+            p.token_reserves = p.token_reserves.checked_add(received).ok_or(DexError::MathOverflow)?;
             p.sol_reserves = p.sol_reserves.checked_sub(sol_out).ok_or(DexError::MathOverflow)?;
-            (trader_net, fees)
+            // The event's `amount_in` stays `amount_in`: the trader really did
+            // move that many tokens out of their wallet, the tax was withheld
+            // in transit, and this field is documented just below as what the
+            // trader MOVED. `received` is what the POOL gained — a different
+            // quantity, and the one the reserve above is credited with.
+            (
+                trader_net.checked_add(gold_waived).ok_or(DexError::MathOverflow)?,
+                fees,
+                amount_in,
+                cuts.map(|_| (holders_to_vault, gold_waived)),
+            )
         };
 
         let p = &ctx.accounts.pool;
@@ -512,7 +1679,16 @@ pub mod sigma_dex {
             pool: p.key(),
             trader: ctx.accounts.user.key(),
             sol_to_token,
-            amount_in,
+            // What the trader actually MOVED, not what was offered. Inside a
+            // Gold pool's hour the creator leg never left the buyer, and the
+            // indexer reads this field straight into volume and realized
+            // price — the launchpad's TradeEvent and both EVM venues net the
+            // same leg out, and this used to be the one venue that did not.
+            // It also keeps the event's own books straight on that path:
+            // `amount_in − (creator + referral + house + lp)` is again the
+            // principal that priced the fill. A value change only; the layout
+            // is untouched (verify-deployed-idl-parity).
+            amount_in: amount_in_charged,
             amount_out,
             sol_reserves: p.sol_reserves,
             token_reserves: p.token_reserves,
@@ -521,6 +1697,19 @@ pub mod sigma_dex {
             house_fee: fees.house,
             lp_fee: fees.lp,
         });
+        if let Some((holders, waived)) = split_paid {
+            emit!(SplitPaid {
+                pool: p.key(),
+                mint: p.token_mint,
+                trader: ctx.accounts.user.key(),
+                // Post-fold — the same two figures SwapEvent just reported as
+                // `referral_fee` and `creator_fee`.
+                team: fees.referral,
+                dev: fees.creator,
+                holders,
+                waived,
+            });
+        }
         Ok(())
     }
 
@@ -570,7 +1759,12 @@ pub mod sigma_dex {
         // TransferFee, TransferHook, PermanentDelegate or Pausable is an
         // authority — they all pass both. `reject_hazardous_mint_extensions` is
         // the replacement, and it runs first.
-        reject_hazardous_mint_extensions(&ctx.accounts.token_mint.to_account_info())?;
+        // `true` — this is the POOL TOKEN mint, the one side where the Bagwork
+        // fee-config shape is admitted. It can only arrive here through the
+        // launchpad's market PDA (the `authority` constraint below), and the
+        // measured reserve writes in `add_liquidity` and `swap` are what make
+        // a taxed mint safe to hold.
+        reject_hazardous_mint_extensions(&ctx.accounts.token_mint.to_account_info(), true)?;
         require!(
             ctx.accounts.token_mint.mint_authority.is_none(),
             DexError::MintAuthorityNotRevoked
@@ -586,15 +1780,34 @@ pub mod sigma_dex {
         // under a buggy caller, and any stray pre-graduation donation is folded
         // into the reserves rather than stranded. The SOL reserve is the Pool
         // PDA's lamports ABOVE its rent-exempt minimum (the SOL-reserve convention).
-        let rent_min =
-            Rent::get()?.minimum_balance(ctx.accounts.pool.to_account_info().data_len());
-        let actual_sol = ctx
-            .accounts
-            .pool
-            .to_account_info()
-            .lamports()
-            .checked_sub(rent_min)
-            .ok_or(DexError::InsufficientLiquidity)?;
+        // ── SNAPSHOT THE QUOTE SIDE FROM WHEREVER IT ACTUALLY IS ──────────
+        // seed_pool does not RECEIVE anything; it records what `migrate` has
+        // already pushed. On a SOL pool that is lamports sitting on the Pool
+        // PDA. On a quote pool it is tokens in ["pool_quote_vault", mint], and
+        // reading lamports there would snapshot 0.
+        //
+        // ⚠️ THE QUOTE PATH CANNOT BE DECLINED. `pool_quote` is a REQUIRED,
+        // seeds-bound account read for existence only, so a caller can neither
+        // substitute it nor omit it to force the lamport branch on a pool that
+        // is quote-denominated. If it exists, the vault must be passed too.
+        let is_quote = !ctx.accounts.pool_quote.data_is_empty();
+        let actual_sol = if is_quote {
+            let v = ctx
+                .accounts
+                .pool_quote_vault
+                .as_ref()
+                .ok_or(DexError::QuoteVaultMissing)?;
+            v.amount
+        } else {
+            let rent_min =
+                Rent::get()?.minimum_balance(ctx.accounts.pool.to_account_info().data_len());
+            ctx.accounts
+                .pool
+                .to_account_info()
+                .lamports()
+                .checked_sub(rent_min)
+                .ok_or(DexError::InsufficientLiquidity)?
+        };
         let actual_token = ctx.accounts.pool_token.amount;
         require!(actual_sol > 0 && actual_token > 0, DexError::ZeroAmount);
         // The caller must not claim MORE than is actually present (donations only
@@ -674,6 +1887,138 @@ pub mod sigma_dex {
         });
         Ok(())
     }
+
+    /// PHASE I — name this pool's quote asset and open its vault.
+    /// ["pool_quote", token_mint] + ["pool_quote_vault", token_mint].
+    ///
+    /// ⚠️ LAUNCHPAD-ONLY, THE SAME GATE `seed_pool` USES. `authority` must be
+    /// the launchpad's market PDA for this mint, derived with
+    /// `seeds::program = LAUNCHPAD_PROGRAM_ID`, so only a `migrate` CPI can
+    /// designate a pool's quote asset. If anyone could attach a PoolQuote to an
+    /// arbitrary pool they would reinterpret its `sol_reserves` as token units
+    /// and drain it through the branch that reads them.
+    ///
+    /// ⚠️ BEFORE THE POOL HOLDS ANYTHING, OR NOT AT ALL. Naming a quote asset on
+    /// a pool with live reserves would reinterpret lamports already in it as
+    /// quote base units — the same 100,000x revaluation `init_quote_config`
+    /// refuses on the launchpad side.
+    pub fn init_pool_quote(ctx: Context<InitPoolQuote>) -> Result<()> {
+        let p = &ctx.accounts.pool;
+        require!(!p.graduated, DexError::PoolExists);
+        require!(
+            p.lp_supply == 0 && p.sol_reserves == 0 && p.token_reserves == 0,
+            DexError::PoolNotEmpty
+        );
+        // `false` — the QUOTE mint, and the Bagwork fee-config admission does
+        // NOT reach it. A transfer fee stays refused here absolutely, exactly
+        // as it was before Bagwork existed. The quote asset is creator-chosen
+        // with no allowlist on any path (the launchpad says so in its own
+        // `reject_hazardous_quote_mint`, which also refuses a fee config
+        // outright), so a mint admitted here could tax the pool's own quote
+        // transfers — and the measured reserve writes that make a taxed POOL
+        // TOKEN safe cover the token legs only, not the quote vault.
+        reject_hazardous_mint_extensions(&ctx.accounts.quote_mint.to_account_info(), false)?;
+
+        let q = &mut ctx.accounts.pool_quote;
+        q.token_mint = ctx.accounts.token_mint.key();
+        q.quote_mint = ctx.accounts.quote_mint.key();
+        q.quote_decimals = ctx.accounts.quote_mint.decimals;
+        q.quote_token_program = ctx.accounts.quote_token_program.key();
+        q.vault_bump = ctx.bumps.pool_quote_vault;
+        q.bump = ctx.bumps.pool_quote;
+        Ok(())
+    }
+}
+
+/* ── Helpers: pay a leg in the pool's own quote asset ────────────────────── */
+
+/// One swap leg, paid by the USER. Lamports on a SOL pool, quote tokens on a
+/// quote pool.
+///
+/// ⚠️ EVERY LEG BRANCHES, INCLUDING THE REFERRAL ONE. A leg that quietly stays
+/// on the lamport path while the pool is quote-denominated does not fail — it
+/// pays the wrong asset out of the wrong balance. The referral programme in
+/// particular is not live yet, so a half-branched version would pay nothing on
+/// quote pools and nobody would notice until the day it launches.
+#[allow(clippy::too_many_arguments)]
+fn pay_from_user<'info>(
+    q: Option<&QuoteLeg<'_, 'info>>,
+    sys: &AccountInfo<'info>,
+    user: &AccountInfo<'info>,
+    dest_sol: &AccountInfo<'info>,
+    dest_quote: Option<&InterfaceAccount<'info, TokenAccount>>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    match q {
+        None => sol_transfer(sys, user, dest_sol, amount),
+        Some(q) => {
+            let to = dest_quote.ok_or(DexError::QuoteVaultMissing)?;
+            token_interface::transfer_checked(
+                CpiContext::new(
+                    q.program.clone(),
+                    TransferChecked {
+                        from: q.user_quote.clone(),
+                        mint: q.mint.clone(),
+                        to: to.to_account_info(),
+                        authority: user.clone(),
+                    },
+                ),
+                amount,
+                q.decimals,
+            )
+        }
+    }
+}
+
+/// One swap leg, paid by the POOL. Lamports debited from the Pool PDA on a SOL
+/// pool; quote tokens moved out of the pool's quote vault, Pool-PDA-signed, on
+/// a quote pool.
+#[allow(clippy::too_many_arguments)]
+fn pay_from_pool<'info>(
+    q: Option<&QuoteLeg<'_, 'info>>,
+    pool: &Account<'info, Pool>,
+    pool_seeds: &[&[u8]],
+    dest_sol: &AccountInfo<'info>,
+    dest_quote: Option<&InterfaceAccount<'info, TokenAccount>>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    match q {
+        None => debit_pool(pool, dest_sol, amount),
+        Some(q) => {
+            let to = dest_quote.ok_or(DexError::QuoteVaultMissing)?;
+            token_interface::transfer_checked(
+                CpiContext::new_with_signer(
+                    q.program.clone(),
+                    TransferChecked {
+                        from: q.pool_vault.clone(),
+                        mint: q.mint.clone(),
+                        to: to.to_account_info(),
+                        authority: pool.to_account_info(),
+                    },
+                    &[pool_seeds],
+                ),
+                amount,
+                q.decimals,
+            )
+        }
+    }
+}
+
+/// The accounts a quote-denominated leg needs, gathered once so the eight call
+/// sites take one argument instead of six.
+pub struct QuoteLeg<'a, 'info> {
+    pub program: AccountInfo<'info>,
+    pub mint: AccountInfo<'info>,
+    pub user_quote: AccountInfo<'info>,
+    pub pool_vault: AccountInfo<'info>,
+    pub decimals: u8,
+    pub _marker: core::marker::PhantomData<&'a ()>,
 }
 
 /* ── Helper: debit SOL from the program-owned Pool PDA ───────────────────── */
@@ -755,10 +2100,22 @@ fn bps_of(amount: u64, bps: u16) -> Result<u64> {
 /// WHERE it goes instead.
 ///
 /// ⚠️ THIS REPLACED A `has_referrer: bool`, AND IT HAD TO. Under creator-pays
-/// the three unpayable cases no longer share a destination: a self-referral
-/// returns the leg to the creator it was carved from, while an absent or
-/// unpayable referrer sends it to House. One boolean cannot carry two
-/// destinations, and collapsing them is what the old code did.
+/// the unpayable cases are not merely "no third party": the 10 bps was carved
+/// OUT OF THE CREATOR'S LEG, so when it cannot be paid it must return to the
+/// leg it came from — never to House. One boolean cannot carry a destination at
+/// all, and the enum is what makes the destination explicit at every call site.
+///
+/// ⚠️ `None` USED TO SEND THE SLICE TO HOUSE, AND THAT WAS THE DEFECT.
+/// Every current client passes no team wallet, so that arm was THE live path:
+/// Sigma realised 70 bps where its constant is 60, and the creator took 40
+/// where their whole leg is 50. The slice is not Sigma's to keep — with no team
+/// wallet set the creator keeps their FULL leg, exactly as the fee model says.
+/// Both `None` and `SelfReferral` now fold to the creator; the ONLY case that
+/// still reaches House is `!has_creator` (Tier 2), where there is no creator to
+/// fold to. The two variants are kept distinct because they are distinct facts
+/// about the trade — `swap`'s aliasing guard decides one and the trader decides
+/// the other — and because collapsing them would erase the audit trail for why
+/// each lands where it does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Referrer {
     /// A real, payable third party — the leg is transferred to them.
@@ -767,10 +2124,23 @@ enum Referrer {
     /// creator's leg, so handing it back to the creator is a no-op rather than
     /// a diversion: the trader gains nothing, the creator loses nothing, and
     /// House is untouched.
+    ///
+    /// Reachable only on a TIER 2 permissionless pool now (spec §1.6 D8). On a
+    /// market Sigma launched the trader does not choose the referrer at all,
+    /// so "the trader referred themselves" is not a fact about that trade —
+    /// see `resolve_referral`, which also explains why a trader who IS the
+    /// recorded team wallet is paid rather than folded.
     SelfReferral,
-    /// No referrer account, or one this program will not pay (not
-    /// System-Program-owned — see the aliasing guard in `swap`). There is no
-    /// third party to pay, so the leg goes to House.
+    /// No team wallet to pay, or one this program will not pay (not
+    /// System-Program-owned — see the aliasing guard in `resolve_referral`).
+    /// The team wallet is OPTIONAL and most launches have none, so this is the
+    /// ordinary path, not an error path: with nobody to delegate to, the
+    /// creator simply keeps the slice they would have funded it from.
+    ///
+    /// On a Sigma-launched market this now also covers "the caller nominated
+    /// someone, and this program does not honour nominations here" — the
+    /// nominee is not read, and the slice goes to the creator exactly as if no
+    /// account had been passed.
     None,
 }
 
@@ -781,15 +2151,24 @@ enum Referrer {
 /// sum to `total_bps − lp_bps < total_bps`).
 ///
 /// FOLD DESTINATIONS, and the ORDER MATTERS:
-///   1. `SelfReferral` → the referral returns to `creator`.
-///   2. `None`         → the referral goes to `house`.
-///   3. `!has_creator` → `creator` AND anything folded into it go to `house`.
-/// Step 3 runs last on purpose. A self-referral on a pool with NO creator must
-/// end in House, not be credited to a creator that does not exist — running
-/// step 1 first and letting step 3 sweep the result is what guarantees that.
-/// Step 3 also takes the referral itself when there is no creator: the leg is
-/// carved OUT of the creator's share, so with no creator there is no share for
-/// it to come from.
+///   1. not `Payable` (`SelfReferral` or `None`) → the referral returns to
+///      `creator`, the leg it was carved out of.
+///   2. `!has_creator` → `creator` AND anything folded into it go to `house`.
+/// Step 2 runs last on purpose. An unpayable referral on a pool with NO creator
+/// must end in House, not be credited to a creator that does not exist —
+/// running step 1 first and letting step 2 sweep the result is what guarantees
+/// that. Step 2 also takes the referral itself when there is no creator: the
+/// leg is carved OUT of the creator's share, so with no creator there is no
+/// share for it to come from.
+///
+/// ⚠️ HOUSE IS NEVER A FOLD DESTINATION FOR A POOL THAT HAS A CREATOR, AND IT
+/// USED TO BE. `None` folded to `house`, which handed Sigma 70 bps where its
+/// constant is 60 and left the creator 40 where their whole leg is 50 — on the
+/// path EVERY current client takes, since the team wallet is optional and
+/// almost always unset. `house` is now `bps_of(.., split.house)` in every
+/// reachable state except `!has_creator`; the regression tests below pin that
+/// by absolute value, which is the only form of assert that catches it (a
+/// sum-only invariant passed happily while the money was wrong).
 fn compute_fees(
     sol_leg: u64,
     split: &FeeSplit,
@@ -800,12 +2179,8 @@ fn compute_fees(
     let mut creator = bps_of(sol_leg, split.creator)?;
     let mut referral = bps_of(sol_leg, split.referral)?;
     let mut house = bps_of(sol_leg, split.house)?;
-    if referrer == Referrer::SelfReferral {
+    if referrer != Referrer::Payable {
         creator = creator.checked_add(referral).ok_or(DexError::MathOverflow)?;
-        referral = 0;
-    }
-    if referrer == Referrer::None {
-        house = house.checked_add(referral).ok_or(DexError::MathOverflow)?;
         referral = 0;
     }
     if !has_creator {
@@ -830,6 +2205,24 @@ fn compute_fees(
         house,
         lp,
     })
+}
+
+/// What Gold's hour waives out of `fees.creator`: the creator's OWN leg —
+/// `split.creator` of the SOL leg — and nothing else (spec §3: "the creator
+/// leg is Tier-1's `STD_CREATOR_FEE_BPS`; referral unchanged").
+///
+/// ⚠️ `fees.creator` CAN BE MORE THAN THAT, AND THE HOUR USED TO WAIVE ALL OF
+/// IT. `compute_fees` folds a self-referral's 10 bps into `creator` before the
+/// hour rule ever runs, so waiving `fees.creator` whole handed a self-referring
+/// trader 50 bps back where every other referrer state got 40 — passing your
+/// own address became the cheapest state by exactly the 10 bps the `Referrer`
+/// docs promise it never buys, and those 10 bps came out of the holders' vault,
+/// where the same trade sends them outside the hour. The fold is the REFERRAL
+/// leg; the hour leaves that leg's routing alone, so the caller pays
+/// `fees.creator − waived` to the vault. Capped at `fees.creator` so the hour
+/// can never waive more than is being charged (no creator → nothing to waive).
+fn gold_hour_waiver(fees: &FeeAmounts, sol_leg: u64, split: &FeeSplit) -> Result<u64> {
+    Ok(bps_of(sol_leg, split.creator)?.min(fees.creator))
 }
 
 /// Fold the creator/referrer share into House when crediting that recipient would
@@ -964,7 +2357,7 @@ pub struct InitPool<'info> {
 #[derive(Accounts)]
 pub struct ModifyLiquidity<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(
         mut,
         seeds = [POOL_SEED, token_mint.key().as_ref()],
@@ -972,21 +2365,21 @@ pub struct ModifyLiquidity<'info> {
         has_one = token_mint,
         has_one = lp_mint,
     )]
-    pub pool: Account<'info, Pool>,
-    pub token_mint: InterfaceAccount<'info, Mint>,
+    pub pool: Box<Account<'info, Pool>>,
+    pub token_mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, seeds = [LP_MINT_SEED, token_mint.key().as_ref()], bump)]
-    pub lp_mint: InterfaceAccount<'info, Mint>,
+    pub lp_mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
         associated_token::token_program = token_program,
     )]
-    pub pool_token: InterfaceAccount<'info, TokenAccount>,
+    pub pool_token: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut)]
     pub user: Signer<'info>,
     #[account(mut)]
-    pub user_token: InterfaceAccount<'info, TokenAccount>,
+    pub user_token: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(
         init_if_needed,
         payer = user,
@@ -994,35 +2387,62 @@ pub struct ModifyLiquidity<'info> {
         associated_token::authority = user,
         associated_token::token_program = token_program,
     )]
-    pub user_lp: InterfaceAccount<'info, TokenAccount>,
+    pub user_lp: Box<InterfaceAccount<'info, TokenAccount>>,
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+    // ── Phase I quote side, APPENDED (Anchor matches positionally) ──
+    // LEG B of a Big Red fire calls add_liquidity, so this branches for the
+    // same reason swap does: on a quote pool the deposit is quote tokens, and
+    // `sol_reserves` mirrors LAMPORTS on the Pool PDA which cannot hold one.
+    /// CHECK: ["pool_quote", token_mint]. Existence only — empty means SOL.
+    #[account(seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote: UncheckedAccount<'info>,
+    #[account(mut, seeds = [POOL_QUOTE_VAULT_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    #[account(mut, token::mint = quote_mint, token::authority = user)]
+    pub user_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
 
 #[derive(Accounts)]
 pub struct Swap<'info> {
+    // ⚠️ EVERY TYPED ACCOUNT IS BOXED, AND THE BUILD SAYS WHY.
+    // With the eight quote accounts added, cargo-build-sbf reported:
+    //   "Swap::try_accounts overflows the maximum allowed frame space by
+    //    accessing an offset 576 bytes greater than the maximum of 4096.
+    //    Estimated function frame size: 4672 bytes. Exceeding the maximum
+    //    stack offset may cause UNDEFINED BEHAVIOR during execution."
+    // That undefined behaviour is not abstract: it surfaced as
+    // ConstraintTokenOwner on `pool_token` with an owner whose first 24 bytes
+    // matched `pool` and whose last 8 did not — a neighbouring stack slot read
+    // as a pubkey. The address was right; the bytes were garbage.
+    //
+    // ⚠️ AND THE BUILD STILL EXITS 0. anchor build prints these as `Error:`
+    // lines and succeeds anyway, so nothing fails until a transaction runs.
+    // Grep the BUILD log for "exceeded max offset", not just the test output.
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(
         mut,
         seeds = [POOL_SEED, token_mint.key().as_ref()],
         bump = pool.bump,
         has_one = token_mint,
     )]
-    pub pool: Account<'info, Pool>,
-    pub token_mint: InterfaceAccount<'info, Mint>,
+    pub pool: Box<Account<'info, Pool>>,
+    pub token_mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(
         mut,
         associated_token::mint = token_mint,
         associated_token::authority = pool,
         associated_token::token_program = token_program,
     )]
-    pub pool_token: InterfaceAccount<'info, TokenAccount>,
+    pub pool_token: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut)]
     pub user: Signer<'info>,
     #[account(mut)]
-    pub user_token: InterfaceAccount<'info, TokenAccount>,
+    pub user_token: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: SOL recipient of the House fee. Constrained to the configured
     /// treasury, so it cannot be redirected by the trader.
     #[account(mut, address = config.treasury)]
@@ -1032,12 +2452,60 @@ pub struct Swap<'info> {
     /// pools — omit it for permissionless pools (creator share folds to House).
     #[account(mut)]
     pub creator: Option<UncheckedAccount<'info>>,
-    /// CHECK: app-supplied SOL recipient of the referral fee (accepted as not
-    /// trustless). Omitting it or self-referring folds the share to the House.
+    /// CHECK: SOL recipient of the referral fee.
+    ///
+    /// ⚠️ READ ONLY AS A PLACE TO FIND AN ACCOUNT, NOT AS A CHOICE OF WALLET
+    /// (spec §1.6 D8). On a market Sigma launched (`pool.creator != default`)
+    /// the honoured wallet is the one the launchpad's `LaunchReferral` PDA
+    /// records, passed in the REMAINING accounts; this slot is accepted only
+    /// when its key already equals that wallet, and is otherwise ignored
+    /// entirely — the share then folds to the creator, whose leg it came from.
+    /// A Tier 2 permissionless pool (no creator) still takes its per-trade
+    /// referrer here, where omitting it or self-referring folds the share.
+    /// The slot is kept so clients that already fill it correctly need no
+    /// change, and because it is on the wire of a DEPLOYED instruction and
+    /// cannot be removed.
+    ///
+    /// On a SPLIT pool (pivot §6.4) the same slot carries the TEAM WALLET the
+    /// launch's `LaunchSplit` names — accepted only when its key equals that
+    /// wallet, else the remaining accounts are searched for it, and if it is
+    /// nowhere the trade is refused (`TeamWalletMissing`) rather than folded.
+    /// `referrer_quote` is then the team wallet's quote account.
     #[account(mut)]
     pub referrer: Option<UncheckedAccount<'info>>,
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
+    // ⚠️ APPENDED AFTER system_program ON PURPOSE. ANCHOR MATCHES ACCOUNTS
+    // POSITIONALLY. These were first inserted BEFORE token_program, which
+    // shifted every later slot one position left — and the symptom was
+    // `ConstraintTokenOwner` on `pool_token`, an account that was not the
+    // problem, with two different pubkeys in Left/Right. The launchpad's Buy
+    // struct carries the same warning for the same reason. Anything new goes
+    // at the END.
+    // ── Phase I: the quote side. `pool_quote` is REQUIRED and seeds-bound so
+    // the branch cannot be declined by omitting an account; the rest are
+    // Optional and needed only when it exists.
+    /// CHECK: ["pool_quote", token_mint]. Existence only — empty means SOL.
+    #[account(seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote: UncheckedAccount<'info>,
+    #[account(mut, seeds = [POOL_QUOTE_VAULT_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    #[account(mut, token::mint = quote_mint, token::authority = user)]
+    pub user_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    /// ⚠️ `token::authority` IS THE WHOLE POINT OF PASSING THESE. The fee
+    /// recipients are WALLETS (treasury is pinned by `address = config.treasury`),
+    /// so on a quote pool each fee needs a token account owned by that wallet.
+    /// Verifying the authority is what stops a caller redirecting a fee leg to
+    /// an account they control while still passing the right wallet.
+    #[account(mut, token::mint = quote_mint, token::authority = treasury)]
+    pub treasury_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    #[account(mut, token::mint = quote_mint)]
+    pub creator_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    #[account(mut, token::mint = quote_mint)]
+    pub referrer_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
+
 }
 
 #[derive(Accounts)]
@@ -1053,6 +2521,52 @@ pub struct SetPoolTier<'info> {
     pub pool: Account<'info, Pool>,
     pub token_mint: InterfaceAccount<'info, Mint>,
     pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct InitPoolQuote<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(
+        seeds = [POOL_SEED, token_mint.key().as_ref()],
+        bump = pool.bump,
+        has_one = token_mint,
+    )]
+    pub pool: Account<'info, Pool>,
+    pub token_mint: InterfaceAccount<'info, Mint>,
+    pub quote_mint: InterfaceAccount<'info, Mint>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + PoolQuote::INIT_SPACE,
+        seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()],
+        bump,
+    )]
+    pub pool_quote: Account<'info, PoolQuote>,
+    /// The pool's quote vault. Authority is the Pool PDA, the same authority
+    /// that already holds `pool_token`, so the pool signs both sides with one
+    /// set of seeds.
+    #[account(
+        init,
+        payer = payer,
+        seeds = [POOL_QUOTE_VAULT_SEED, token_mint.key().as_ref()],
+        bump,
+        token::mint = quote_mint,
+        token::authority = pool,
+        token::token_program = quote_token_program,
+    )]
+    pub pool_quote_vault: InterfaceAccount<'info, TokenAccount>,
+    /// The launchpad's market PDA for this mint — the same gate seed_pool uses.
+    #[account(
+        seeds = [LAUNCHPAD_MARKET_SEED, token_mint.key().as_ref()],
+        bump,
+        seeds::program = LAUNCHPAD_PROGRAM_ID,
+    )]
+    pub authority: Signer<'info>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub quote_token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
@@ -1080,24 +2594,57 @@ pub struct SeedPool<'info> {
     /// pool: a program can only sign for its own PDAs, and no unprivileged signer
     /// can forge a signature for this off-curve address. Closes the
     /// permissionless-seed exploit (creator hijack + graduation brick).
+    ///
+    /// ⚠️ THIS DOCBLOCK WAS ORPHANED ONTO `pool_quote` FOR THREE COMMITS.
+    /// The quote accounts were inserted directly beneath it, so the security
+    /// rationale for a PDA-constrained SIGNER sat above an UncheckedAccount read
+    /// for existence — and the field it actually describes had no comment at
+    /// all. That is its own hazard: the next reader looking for why `authority`
+    /// is safe found a paragraph about a different account.
     #[account(
         seeds = [LAUNCHPAD_MARKET_SEED, token_mint.key().as_ref()],
         bump,
         seeds::program = LAUNCHPAD_PROGRAM_ID,
     )]
     pub authority: Signer<'info>,
-    /// ── APPENDED AND REQUIRED — THIS IS WHAT MAKES THE DEPLOY ORDERED ─────
-    /// `associated_token::token_program` above needs a field to point at, and an
-    /// `Option<>` cannot be referenced from a constraint, so this is required.
-    /// Safe ONLY because `authority` is PDA-constrained to the launchpad's
-    /// market: the launchpad's `migrate` CPI is the single possible caller, and
-    /// it moves in this same commit.
-    ///
-    /// ⚠️ DEPLOY THE LAUNCHPAD BEFORE THE DEX. Extra trailing accounts are
-    /// IGNORED — measured, a 14-key buy succeeded against 13-account bytecode —
-    /// but MISSING ones are not. New launchpad → old DEX works; old launchpad →
-    /// new DEX fails every graduation.
+    /// REQUIRED, not Option<>: `associated_token::token_program` on `pool_token`
+    /// above needs a field to point at, and a constraint cannot reference an
+    /// `Option<>`. Safe only because `authority` is PDA-constrained to the
+    /// launchpad's market, so the `migrate` CPI is the single possible caller.
     pub token_program: Interface<'info, TokenInterface>,
+
+    // ── PHASE I, APPENDED AFTER EVERY PRE-EXISTING SLOT ──────────────────────
+    // ⚠️ THESE WERE INSERTED AT ORDINALS 5 AND 6 AND THAT WAS A DEPLOY HAZARD.
+    // Anchor matches POSITIONALLY. Sitting before `authority` they moved it
+    // 5 -> 7 and `token_program` 6 -> 8, so a DEX deployed without the matching
+    // launchpad would take `migrate`'s CPI and read an UncheckedAccount into the
+    // slot where a PDA-constrained SIGNER is expected. The invariant below was
+    // already written three lines from the code that broke it.
+    //
+    // Nothing could catch it: `seed_pool` has no TS caller (the market PDA must
+    // sign), so verify-client-ordinals cannot reach it, and the launchpad's CPI
+    // uses NAMED fields — the compiler renumbers both sides together and says
+    // nothing. Only the deployed pair can disagree. tests/big-red.ts now pins
+    // the six pre-Phase-I accounts to their original ordinals.
+    //
+    // ⚠️ DEPLOY THE LAUNCHPAD BEFORE THE DEX. Extra trailing accounts are
+    // IGNORED — measured, a 14-key buy succeeded against 13-account bytecode —
+    // but MISSING ones are not. New launchpad → old DEX works; old launchpad →
+    // new DEX fails every graduation. That asymmetry is exactly why new accounts
+    // go at the END: an append degrades in the safe direction, an insert does not.
+    /// CHECK: ["pool_quote", token_mint]. Read for EXISTENCE ONLY — never
+    /// deserialized. Empty => SOL-denominated pool. REQUIRED so the quote path
+    /// cannot be skipped by omitting an account.
+    #[account(seeds = [POOL_QUOTE_SEED, token_mint.key().as_ref()], bump)]
+    pub pool_quote: UncheckedAccount<'info>,
+    /// The quote vault, required when `pool_quote` exists. Seeds-bound, so it
+    /// is this pool's vault or the instruction fails.
+    #[account(
+        mut,
+        seeds = [POOL_QUOTE_VAULT_SEED, token_mint.key().as_ref()],
+        bump,
+    )]
+    pub pool_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
 }
 
 /* ── Unit tests: fee-split arithmetic (host `cargo test -p sigma-dex`) ────── */
@@ -1190,14 +2737,126 @@ mod tests {
     }
 
     #[test]
-    fn fold_referral_into_house() {
+    fn unreferred_folds_to_creator_not_house() {
+        // ⚠️ THIS TEST USED TO ASSERT THE DEFECT. It read `house == 7_000` and
+        // `creator == 4_000` and called that "no third party to pay", which
+        // pinned the wrong direction of the fold on the ONE path every current
+        // client takes: the team wallet is optional and almost nobody sets one.
+        // The 10 bps is carved out of the creator's 50, so with nobody to
+        // delegate to the creator keeps the whole 50 and Sigma takes its own 60
+        // — not 70. Pinned by ABSOLUTE VALUE on every leg, because a sum-only
+        // invariant passed throughout the defect's life.
         let s = fee_split(false, true);
         let f = compute_fees(1_000_000, &s, true, Referrer::None).unwrap();
-        assert_eq!(f.referral, 0);
-        assert_eq!(f.house, 7_000); // 6000 + 1000 — no third party to pay
-        assert_eq!(f.creator, 4_000); // untouched: the creator still funds it
+        assert_eq!(f.creator, 5_000, "the creator keeps their FULL 50 bps leg");
+        assert_eq!(f.referral, 0, "nobody to pay");
+        assert_eq!(f.house, 6_000, "Sigma's own 60 bps, never 70");
         assert_eq!(f.lp, 2_000);
         check_invariants(&f);
+    }
+
+    #[test]
+    fn unreferred_matches_the_default_model_and_leaves_house_identical() {
+        // THE FOUNDER'S MODEL, ASSERTED AS ONE STATEMENT: on an unreferred
+        // STANDARD trade the split is creator 50 / LP 20 / Sigma 60 of a 130
+        // bps total, and Sigma's figure is IDENTICAL to the referred case. The
+        // second half is the half that matters — it is what makes "Sigma's
+        // portion is never touched" a property of the code rather than a claim,
+        // in both directions: delegating must not cost Sigma and NOT delegating
+        // must not pay Sigma extra.
+        let s = fee_split(false, true);
+        let leg = 1_000_000u64;
+        let unreferred = compute_fees(leg, &s, true, Referrer::None).unwrap();
+        let referred = compute_fees(leg, &s, true, Referrer::Payable).unwrap();
+
+        // Unreferred: the default model, to the lamport.
+        assert_eq!(unreferred.creator, bps_of(leg, 50).unwrap());
+        assert_eq!(unreferred.lp, bps_of(leg, 20).unwrap());
+        assert_eq!(unreferred.house, bps_of(leg, 60).unwrap());
+        assert_eq!(unreferred.referral, 0);
+        assert_eq!(unreferred.total, bps_of(leg, 130).unwrap());
+
+        // Referred: the 10 bps moves OUT OF THE CREATOR'S LEG and nowhere else.
+        assert_eq!(referred.creator, bps_of(leg, 40).unwrap());
+        assert_eq!(referred.referral, bps_of(leg, 10).unwrap());
+        assert_eq!(
+            referred.creator + referred.referral,
+            unreferred.creator,
+            "the creator's leg is conserved: 40 + 10 delegated == 50 kept"
+        );
+
+        // Sigma and the LPs cannot tell the two cases apart.
+        assert_eq!(referred.house, unreferred.house, "Sigma's leg is untouched by delegation");
+        assert_eq!(referred.lp, unreferred.lp);
+        assert_eq!(referred.total, unreferred.total, "the trader pays 1.30% either way");
+        check_invariants(&unreferred);
+        check_invariants(&referred);
+    }
+
+    #[test]
+    fn self_referral_and_unreferred_are_identical_splits() {
+        // Both fold to the creator now, so they must produce byte-identical
+        // amounts. Kept as its own test because the two variants remain
+        // DISTINCT facts about the trade — if a later change gives one of them
+        // a different destination, this is the test that says so out loud
+        // rather than letting the pair drift apart silently.
+        let s = fee_split(false, true);
+        let a = compute_fees(1_000_000, &s, true, Referrer::None).unwrap();
+        let b = compute_fees(1_000_000, &s, true, Referrer::SelfReferral).unwrap();
+        assert_eq!((a.creator, a.referral, a.house, a.lp), (b.creator, b.referral, b.house, b.lp));
+    }
+
+    #[test]
+    fn tier2_creatorless_pool_still_sweeps_the_slice_to_house() {
+        // THE EXCEPTION, AND IT MUST SURVIVE THE FOLD FIX. A permissionless
+        // Tier 2 pool is created with `creator = Pubkey::default()`
+        // (has_creator false), so there is no creator to fold to and the slice
+        // must keep going to House. Asserted for EVERY referrer state,
+        // including Payable: with no creator leg there is nothing for a team
+        // wallet to be carved out of, so even a real payable wallet is paid
+        // nothing here.
+        let s = fee_split(false, false); // Tier 2: 0 / 20 / 50 / 0
+        for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+            let f = compute_fees(1_000_000, &s, false, rk).unwrap();
+            assert_eq!(f.creator, 0, "{rk:?}: no creator exists");
+            assert_eq!(f.referral, 0, "{rk:?}: nothing to carve a referral out of");
+            assert_eq!(f.house, 7_000, "{rk:?}: the whole 0.70% sweeps to House");
+            assert_eq!(f.lp, 0, "{rk:?}: Tier 2 has no LP leg");
+            assert_eq!(f.total, 7_000);
+            check_invariants(&f);
+        }
+        // And a STANDARD (graduated) pool that somehow has no creator behaves
+        // the same way — the sweep is keyed on `has_creator`, not on the tier.
+        let std = fee_split(false, true);
+        let f = compute_fees(1_000_000, &std, false, Referrer::None).unwrap();
+        assert_eq!((f.creator, f.referral), (0, 0));
+        assert_eq!(f.house, 11_000); // 6_000 + (4_000 + 1_000)
+        check_invariants(&f);
+    }
+
+    #[test]
+    fn house_equals_its_own_constant_in_every_state_that_has_a_creator() {
+        // The invariant the defect violated, stated directly and swept across
+        // all three tiers and all three referrer states: wherever a creator
+        // exists, House is EXACTLY `split.house` of the leg. Sigma never gains
+        // from a fold. Only `!has_creator` may exceed it, and that case is
+        // pinned by the test above.
+        let leg = 1_000_000u64;
+        for (large, graduated) in [(false, true), (true, true), (false, false)] {
+            let s = fee_split(large, graduated);
+            let want = bps_of(leg, s.house).unwrap();
+            for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+                let f = compute_fees(leg, &s, true, rk).unwrap();
+                assert_eq!(
+                    f.house, want,
+                    "large={large} graduated={graduated} {rk:?}: House must equal its own constant"
+                );
+                // And the creator's leg + whatever was delegated out of it is
+                // always the whole creator leg — conserved, never shared.
+                assert_eq!(f.creator + f.referral, bps_of(leg, s.creator + s.referral).unwrap());
+                check_invariants(&f);
+            }
+        }
     }
 
     #[test]
@@ -1232,6 +2891,63 @@ mod tests {
         assert_eq!(f.house, 11_000); // 6000 + (4000 + 1000)
         assert_eq!(f.lp, 2_000);
         check_invariants(&f);
+    }
+
+    #[test]
+    fn gold_hour_waives_the_creators_own_leg_only() {
+        // The hour rule COMPOSED with the referrer folds. Each was pinned on
+        // its own and the two were never put together, which is how a
+        // self-referral came to be waived 50 bps inside the hour where every
+        // other referrer state was waived 40: compute_fees folds the 10 bps
+        // into `creator` first, and the hour used to waive the whole of
+        // `creator`. Spec §3 pins the DEX's waived leg to STD_CREATOR_FEE_BPS
+        // with the referral unchanged, so the trader's cost inside the hour
+        // must be the same in all three states — self-referral buys nothing.
+        let s = fee_split(false, true);
+        let leg = 1_000_000u64;
+        for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+            let f = compute_fees(leg, &s, true, rk).unwrap();
+            let waived = gold_hour_waiver(&f, leg, &s).unwrap();
+            assert_eq!(waived, 4_000, "{rk:?}: the hour waives STD_CREATOR_FEE_BPS, whoever the referrer is");
+            let to_vault = f.creator - waived;
+            match rk {
+                // 4_000 + 1_000 folded; the 1_000 is the undelegated slice and
+                // still reaches the holders, as it does outside the hour.
+                //
+                // ⚠️ `None` MOVED INTO THIS ARM WITH THE FOLD FIX. It used to
+                // land `to_vault == 0` because the slice went to House; now it
+                // folds to the creator, and on a Gold pool the creator's leg
+                // belongs to the HOLDERS. So the 10 bps goes to the vault
+                // instead of to Sigma. The trader's cost is unchanged (the
+                // `f.total - waived` assert below is the same 9_000 in all
+                // three states), which is the property the hour has to keep.
+                Referrer::SelfReferral | Referrer::None => {
+                    assert_eq!(to_vault, 1_000, "{rk:?}: the undelegated slice still reaches the vault")
+                }
+                // A real team wallet is paid its 1_000 directly; the creator
+                // leg is exactly the 4_000 the hour waives.
+                Referrer::Payable => {
+                    assert_eq!(to_vault, 0);
+                    assert_eq!(f.referral, 1_000);
+                }
+            }
+            // Sigma's leg is its own constant inside the hour too — the hour
+            // waives the CREATOR's money, never Sigma's, and never pays Sigma
+            // a slice it failed to deliver to a team wallet.
+            assert_eq!(f.house, 6_000, "{rk:?}: Sigma's 60 bps, untouched by the hour");
+            assert_eq!(f.total - waived, 9_000, "{rk:?}: 130 − 40 bps, the same in every referrer state");
+            check_invariants(&f);
+        }
+        // No creator: the leg was swept to House, so there is nothing to
+        // waive — the cap at `fees.creator` is what keeps this at 0.
+        let f = compute_fees(leg, &s, false, Referrer::SelfReferral).unwrap();
+        assert_eq!(gold_hour_waiver(&f, leg, &s).unwrap(), 0, "capped at fees.creator");
+        // LARGE tier: the referral is 0 bps, so `creator` IS the own leg and
+        // the waiver equals it exactly (5 bps of the leg).
+        let l = fee_split(true, true);
+        let f = compute_fees(leg, &l, true, Referrer::SelfReferral).unwrap();
+        assert_eq!(f.creator, 500);
+        assert_eq!(gold_hour_waiver(&f, leg, &l).unwrap(), f.creator);
     }
 
     // Rent-min for a 0-data System account is ~890_880 lamports; use a round
@@ -1290,11 +3006,13 @@ mod tests {
         assert_eq!(f.creator, 0);
         assert_eq!(f.referral, 0);
         // Same 11_000 as the sub-rent case, reached a DIFFERENT way and derived
-        // here from its own inputs: no referrer folds the 1_000 to house first
-        // (6_000 + 1_000 = 7_000), then the absent creator's 4_000 sweeps in.
-        // Order is the reverse of the rent path's. Matching totals by different
-        // routes is exactly where a transcription slip hides a routing bug.
-        assert_eq!(f.house, 11_000); // 6000 + 1000 + 4000
+        // here from its own inputs: no team wallet returns the 1_000 to the
+        // creator's leg first (4_000 + 1_000 = 5_000), then step 2 finds no
+        // creator and sweeps the whole leg into House (6_000 + 5_000). The
+        // rent path reaches 11_000 by folding onto House twice instead.
+        // Matching totals by different routes is exactly where a transcription
+        // slip hides a routing bug.
+        assert_eq!(f.house, 11_000); // 6000 + (4000 + 1000)
         assert_eq!(f.lp, 2_000);
         check_invariants(&f);
     }
@@ -1310,10 +3028,12 @@ mod tests {
                 // combination, rather than a single happy-path assertion.
                 for &grad in &[false, true] {
                     for &hc in &[false, true] {
-                        // ALL THREE referrer states, not two. SelfReferral
-                        // routes to the creator and None to House, so a
-                        // two-value sweep would leave the creator-return path
-                        // entirely unswept across every amount and tier.
+                        // ALL THREE referrer states, not two. Payable pays a
+                        // third party while the other two return the slice to
+                        // the creator, so a two-value sweep would leave the
+                        // creator-return path unswept across every amount and
+                        // tier — and that path is the one every live trade
+                        // takes.
                         for &rk in
                             &[Referrer::Payable, Referrer::SelfReferral, Referrer::None]
                         {
@@ -1337,6 +3057,36 @@ mod tests {
                             }
                             if rk != Referrer::Payable {
                                 assert_eq!(f.referral, 0);
+                            }
+                            // SIGMA NEVER GAINS FROM A FOLD. Swept here across
+                            // every amount, tier and referrer state rather
+                            // than at one round number, because the defect
+                            // this guards was a routing error that a
+                            // sum-only invariant could not see: wherever a
+                            // creator exists, House is exactly its own
+                            // constant, and the creator's leg (kept plus
+                            // delegated) is exactly its own.
+                            if hc {
+                                let want_house =
+                                    ((amount as u128) * (s.house as u128) / 10_000) as u64;
+                                assert_eq!(
+                                    f.house, want_house,
+                                    "house for amount={amount} large={large} grad={grad} {rk:?}"
+                                );
+                                let want_creator_leg = ((amount as u128)
+                                    * ((s.creator + s.referral) as u128)
+                                    / 10_000)
+                                    as u64;
+                                // Floored independently, so the two legs can
+                                // sum to one lamport less than the combined
+                                // bps floor — never more, and never less than
+                                // that by more than the single rounding step.
+                                let got_creator_leg = f.creator + f.referral;
+                                assert!(
+                                    got_creator_leg <= want_creator_leg
+                                        && want_creator_leg - got_creator_leg <= 1,
+                                    "creator leg for amount={amount} large={large} grad={grad} {rk:?}: got {got_creator_leg}, want {want_creator_leg}"
+                                );
                             }
                         }
                     }
@@ -1383,5 +3133,1384 @@ mod tests {
                 sol_res, tok_res, amount, large, buy_out, sell_net
             );
         }
+    }
+
+    /* ── reject_hazardous_mint_extensions: the perimeter in bytes ───────────
+     *
+     * Synthetic Token-2022 mint buffers, no validator. The one mutation that
+     * matters: drop the `authority.is_none()` clause from the guard and
+     * `guard_refuses_paperhands_with_live_authority` goes red — a hook that
+     * can be repointed after the pool is live is the hazard the docblock
+     * names, whoever its program is today.
+     */
+    use anchor_lang::solana_program::{program_option::COption, program_pack::Pack};
+    use anchor_spl::token_interface::spl_token_2022::{
+        self,
+        extension::{
+            permanent_delegate::PermanentDelegate, transfer_fee::TransferFeeConfig,
+            BaseStateWithExtensionsMut, StateWithExtensionsMut,
+        },
+        state::Mint as Mint2022,
+    };
+
+    fn bare_mint() -> Mint2022 {
+        Mint2022 {
+            mint_authority: COption::None,
+            supply: 0,
+            decimals: 6,
+            is_initialized: true,
+            freeze_authority: COption::None,
+        }
+    }
+
+    /// The fields of a `TransferFeeConfig` the fixture can build, in the order
+    /// the guard reads them: (config authority, withdraw-withheld authority,
+    /// older (bps, maximum_fee), newer (bps, maximum_fee)).
+    ///
+    /// ⚠️ THIS PARAMETER IS WHY THE FEE TESTS BELOW ARE NEW RATHER THAN EDITED.
+    /// `mint_buf` used to build a fee config with a bare
+    /// `init_extension::<TransferFeeConfig>(true)` and no fields at all, which
+    /// zeroes every byte — both authorities None, both rates 0, both maximums
+    /// 0. Against the widened guard that mint is STILL refused (a zero
+    /// withdraw authority is not the Bagwork config PDA), so the old
+    /// `guard_refuses_transfer_fee` would have stayed green while proving
+    /// nothing about the admission it was supposed to be guarding: the fixture
+    /// could not express the admitted shape, so no test could have failed if
+    /// the shape check were deleted outright. A green test that cannot go red
+    /// is the failure mode the whole block below exists to close.
+    #[derive(Clone, Copy)]
+    struct Fee {
+        config_authority: Option<Pubkey>,
+        withdraw_authority: Option<Pubkey>,
+        older: (u16, u64),
+        newer: (u16, u64),
+    }
+
+    /// Exactly the fee config a Bagwork launch mint for `mint` carries: both
+    /// authorities as `sigma_bagwork::initialize` demands, `maximum_fee`
+    /// uncapped, and one rate on both epochs.
+    fn bagwork_fee(mint: &Pubkey, bps: u16) -> Fee {
+        let (config, _) =
+            Pubkey::find_program_address(&[BAGWORK_CONFIG_SEED, mint.as_ref()], &BAGWORK_PROGRAM_ID);
+        Fee {
+            config_authority: None,
+            withdraw_authority: Some(config),
+            older: (bps, u64::MAX),
+            newer: (bps, u64::MAX),
+        }
+    }
+
+    /// A Token-2022 mint with exactly `exts`; `hook` fills the TransferHook as
+    /// (program, authority) and nothing fills the TransferFeeConfig, so it is
+    /// all zeroes — the fixture every test above the Bagwork block uses, and
+    /// the shape it has always built.
+    fn mint_buf(exts: &[ExtensionType], hook: Option<(Pubkey, Option<Pubkey>)>) -> Vec<u8> {
+        mint_buf_with_fee(exts, hook, None)
+    }
+
+    /// The same, with the TransferFeeConfig's fields spelled out.
+    fn mint_buf_with_fee(
+        exts: &[ExtensionType],
+        hook: Option<(Pubkey, Option<Pubkey>)>,
+        fee: Option<Fee>,
+    ) -> Vec<u8> {
+        let len = ExtensionType::try_calculate_account_len::<Mint2022>(exts).unwrap();
+        let mut buf = vec![0u8; len];
+        {
+            let mut st = StateWithExtensionsMut::<Mint2022>::unpack_uninitialized(&mut buf).unwrap();
+            for e in exts {
+                match e {
+                    ExtensionType::TransferHook => {
+                        let (pid, auth) = hook.expect("a hook extension needs its fields");
+                        let h = st.init_extension::<TransferHook>(true).unwrap();
+                        h.program_id = Some(pid).try_into().unwrap();
+                        h.authority = auth.try_into().unwrap();
+                    }
+                    ExtensionType::TransferFeeConfig => {
+                        let f = st.init_extension::<TransferFeeConfig>(true).unwrap();
+                        // `None` keeps the all-zero config the fixture built
+                        // before this parameter existed, so the pre-Bagwork
+                        // callers below are unchanged in meaning.
+                        if let Some(spec) = fee {
+                            f.transfer_fee_config_authority =
+                                spec.config_authority.try_into().unwrap();
+                            f.withdraw_withheld_authority =
+                                spec.withdraw_authority.try_into().unwrap();
+                            f.older_transfer_fee.transfer_fee_basis_points = spec.older.0.into();
+                            f.older_transfer_fee.maximum_fee = spec.older.1.into();
+                            f.newer_transfer_fee.transfer_fee_basis_points = spec.newer.0.into();
+                            f.newer_transfer_fee.maximum_fee = spec.newer.1.into();
+                        }
+                    }
+                    // Built only so the exact-extension-set clause can be
+                    // falsified: it is an extension the guard's `_ => {}` arm
+                    // admits on its own and must keep admitting (the founder's
+                    // 2026-09-21 decision — STRCx carries it), which makes it
+                    // the right third extension to try smuggling in beside the
+                    // Bagwork pair. Its delegate is left zeroed; no clause of
+                    // the guard reads it.
+                    ExtensionType::PermanentDelegate => {
+                        st.init_extension::<PermanentDelegate>(true).unwrap();
+                    }
+                    other => unreachable!("not built here: {other:?}"),
+                }
+            }
+            st.base = bare_mint();
+            st.pack_base();
+            st.init_account_type().unwrap();
+        }
+        buf
+    }
+
+    /// The POOL TOKEN path — `seed_pool`'s call, the one side the Bagwork
+    /// fee-config shape is admitted on. Takes the mint's own key because the
+    /// admitted shape is keyed to it (the withdraw authority is a PDA of it),
+    /// which is exactly why `guard` cannot keep inventing a fresh key.
+    fn guard_at(owner: &Pubkey, key: &Pubkey, buf: &mut [u8]) -> Result<()> {
+        let mut lamports = 1u64;
+        let ai = AccountInfo::new(key, false, false, &mut lamports, buf, owner, false, 0);
+        reject_hazardous_mint_extensions(&ai, true)
+    }
+
+    fn guard(owner: &Pubkey, buf: &mut [u8]) -> Result<()> {
+        guard_at(owner, &Pubkey::new_unique(), buf)
+    }
+
+    /// The QUOTE path — `init_pool_quote`'s call, where nothing was widened.
+    fn guard_quote(owner: &Pubkey, key: &Pubkey, buf: &mut [u8]) -> Result<()> {
+        let mut lamports = 1u64;
+        let ai = AccountInfo::new(key, false, false, &mut lamports, buf, owner, false, 0);
+        reject_hazardous_mint_extensions(&ai, false)
+    }
+
+    fn code(r: Result<()>) -> Option<u32> {
+        match r {
+            Ok(()) => None,
+            Err(Error::AnchorError(e)) => Some(e.error_code_number),
+            Err(e) => panic!("not an Anchor error: {e:?}"),
+        }
+    }
+
+    const HOOK: u32 = 6000 + DexError::MintHasTransferHook as u32;
+    const FEE: u32 = 6000 + DexError::MintHasTransferFee as u32;
+
+    #[test]
+    fn guard_legacy_mint_passes() {
+        let mut b = vec![0u8; Mint2022::LEN];
+        Mint2022::pack(bare_mint(), &mut b).unwrap();
+        assert!(guard(&anchor_spl::token::ID, &mut b).is_ok());
+    }
+
+    #[test]
+    fn guard_bare_token2022_passes() {
+        let mut b = mint_buf(&[], None);
+        assert!(guard(&spl_token_2022::ID, &mut b).is_ok());
+    }
+
+    #[test]
+    fn guard_admits_paperhands_with_burned_authority() {
+        let mut b = mint_buf(&[ExtensionType::TransferHook], Some((PAPERHANDS_PROGRAM_ID, None)));
+        assert!(guard(&spl_token_2022::ID, &mut b).is_ok(), "Sigma's own hook, unrepointable");
+    }
+
+    #[test]
+    fn guard_refuses_paperhands_with_live_authority() {
+        let mut b = mint_buf(
+            &[ExtensionType::TransferHook],
+            Some((PAPERHANDS_PROGRAM_ID, Some(Pubkey::new_unique()))),
+        );
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(HOOK), "right program, but it could be repointed");
+    }
+
+    #[test]
+    fn guard_refuses_foreign_hook() {
+        let mut b = mint_buf(&[ExtensionType::TransferHook], Some((Pubkey::new_unique(), None)));
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(HOOK));
+    }
+
+    /// A fee config ON ITS OWN is still refused, whatever its fields say —
+    /// the admission pairs it with the Bagwork hook, so no fee mint is
+    /// admitted without one. Three shapes, one verdict: the all-zero config
+    /// this test checked before Bagwork existed, a conforming Bagwork fee
+    /// config with no hook beside it, and a config pointed at a wallet.
+    #[test]
+    fn guard_refuses_transfer_fee() {
+        let mint = Pubkey::new_unique();
+        let mut zeroed = mint_buf(&[ExtensionType::TransferFeeConfig], None);
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut zeroed)),
+            Some(FEE),
+            "a fee config with every field zeroed is not a Bagwork mint"
+        );
+        let mut unpaired = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig],
+            None,
+            Some(bagwork_fee(&mint, 300)),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut unpaired)),
+            Some(FEE),
+            "Bagwork's exact fee config, but no Bagwork hook to make it one — \
+             the tax would be withheld and nothing would account for it"
+        );
+        let mut to_a_wallet = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig],
+            None,
+            Some(Fee {
+                config_authority: None,
+                withdraw_authority: Some(Pubkey::new_unique()),
+                older: (100, u64::MAX),
+                newer: (100, u64::MAX),
+            }),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut to_a_wallet)),
+            Some(FEE)
+        );
+    }
+
+    /* ── Bagwork (BAGWORK_CONTRACT_SPEC.md §7): the third admitted hook, and
+     *    the FIRST transfer-fee config this guard has ever admitted.
+     *
+     *    The one admission and nine refusals below are the whole predicate.
+     *    Every refusal names the single clause it removes from the admitted
+     *    shape, so deleting any clause of `is_bagwork_mint_shape` turns
+     *    exactly one of them red — which is the property the old
+     *    `guard_refuses_transfer_fee` could not have, since its fixture could
+     *    not build an admitted mint in the first place. ───────────────────── */
+
+    /// The shape, admitted. Three rates: the ceiling, a middling one, and
+    /// zero — a Bagwork launch may set no tax at all, and a 0 bps fee config
+    /// is still a fee config the guard has to decide about.
+    #[test]
+    fn guard_admits_the_bagwork_shape() {
+        for bps in [BAGWORK_MAX_TAX_BPS, 100, 0] {
+            let mint = Pubkey::new_unique();
+            let mut b = mint_buf_with_fee(
+                &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+                Some((BAGWORK_PROGRAM_ID, None)),
+                Some(bagwork_fee(&mint, bps)),
+            );
+            assert!(
+                guard_at(&spl_token_2022::ID, &mint, &mut b).is_ok(),
+                "Sigma's own hook and Sigma's own fee, both unrepointable, at {bps} bps"
+            );
+        }
+    }
+
+    /// Order-independence: Token-2022 stores extensions in the order they were
+    /// initialized, and a mint built hook-first is the same mint. `exts.len()
+    /// == 2` plus two `contains` is what makes this hold; an implementation
+    /// that pattern-matched positionally would pass the test above and fail
+    /// here.
+    #[test]
+    fn guard_admits_the_bagwork_shape_with_the_extensions_in_either_order() {
+        let mint = Pubkey::new_unique();
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferHook, ExtensionType::TransferFeeConfig],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(bagwork_fee(&mint, 250)),
+        );
+        assert!(guard_at(&spl_token_2022::ID, &mint, &mut b).is_ok());
+    }
+
+    /// A LIVE fee authority — the vulnerability the admission would be if this
+    /// clause were missing. `set_transfer_fee` would have a signer, so the
+    /// rate could be raised after the pool was live and the pool's own
+    /// transfers taxed at the new rate.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_fee_authority_is_live() {
+        let mint = Pubkey::new_unique();
+        let mut fee = bagwork_fee(&mint, 300);
+        fee.config_authority = Some(Pubkey::new_unique());
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(fee),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+            Some(FEE),
+            "a rate that can be raised later is the hazard, whoever holds the pen"
+        );
+    }
+
+    /// The rate, bounded. 301 bps is one step over sigma-bagwork's own
+    /// `MAX_TAX_BPS`, and 10_000 is the shape the Bagwork branch's guard would
+    /// have admitted: a 100% tax, with both authorities exactly as the spec
+    /// wants them.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_rate_is_above_the_ceiling() {
+        for bps in [BAGWORK_MAX_TAX_BPS + 1, 1_000, 10_000] {
+            let mint = Pubkey::new_unique();
+            let mut b = mint_buf_with_fee(
+                &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+                Some((BAGWORK_PROGRAM_ID, None)),
+                Some(bagwork_fee(&mint, bps)),
+            );
+            assert_eq!(
+                code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+                Some(FEE),
+                "{bps} bps is past the ceiling sigma-bagwork itself enforces"
+            );
+        }
+    }
+
+    /// The two epochs, pinned equal. `get_epoch_fee` picks between them by
+    /// epoch, so a mint with different rates on older and newer raises its own
+    /// tax at a future slot with nobody signing anything — the same hazard as
+    /// a live authority, arriving by the clock instead.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_two_epochs_disagree() {
+        let mint = Pubkey::new_unique();
+        let mut fee = bagwork_fee(&mint, 100);
+        fee.newer = (300, u64::MAX);
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(fee),
+        );
+        assert_eq!(code(guard_at(&spl_token_2022::ID, &mint, &mut b)), Some(FEE));
+    }
+
+    /// `maximum_fee` uncapped. A capped maximum makes the tax a flat skim
+    /// above the cap instead of a proportional rate, which is not the
+    /// mechanism sigma-bagwork's `initialize` accepts and not what the
+    /// accumulator's arithmetic assumes.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_maximum_fee_is_capped() {
+        let mint = Pubkey::new_unique();
+        let mut fee = bagwork_fee(&mint, 100);
+        fee.older = (100, 1_000_000);
+        fee.newer = (100, 1_000_000);
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(fee),
+        );
+        assert_eq!(code(guard_at(&spl_token_2022::ID, &mint, &mut b)), Some(FEE));
+    }
+
+    /// The withheld tax must be collectable only by the launch's own config
+    /// PDA. Two misses: a wallet, and the RIGHT PDA derived for a DIFFERENT
+    /// mint — which is the one a copy-paste launch script would produce.
+    #[test]
+    fn guard_refuses_a_bagwork_mint_whose_withdraw_authority_is_wrong() {
+        let mint = Pubkey::new_unique();
+        let mut to_wallet = bagwork_fee(&mint, 100);
+        to_wallet.withdraw_authority = Some(Pubkey::new_unique());
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(to_wallet),
+        );
+        assert_eq!(code(guard_at(&spl_token_2022::ID, &mint, &mut b)), Some(FEE));
+
+        let other = bagwork_fee(&Pubkey::new_unique(), 100);
+        let mut b = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(other),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+            Some(FEE),
+            "another launch's config PDA collects nothing for this one"
+        );
+    }
+
+    /// The hook half of the pair: Bagwork's fee config with a live hook
+    /// authority, and with somebody else's hook program.
+    #[test]
+    fn guard_refuses_a_bagwork_fee_config_behind_the_wrong_hook() {
+        let mint = Pubkey::new_unique();
+        let mut live = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((BAGWORK_PROGRAM_ID, Some(Pubkey::new_unique()))),
+            Some(bagwork_fee(&mint, 100)),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut live)),
+            Some(FEE),
+            "a repointable hook unmakes the pair, and the fee arm is reached first"
+        );
+        let mut foreign = mint_buf_with_fee(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((Pubkey::new_unique(), None)),
+            Some(bagwork_fee(&mint, 100)),
+        );
+        assert_eq!(code(guard_at(&spl_token_2022::ID, &mint, &mut foreign)), Some(FEE));
+    }
+
+    /// The Bagwork HOOK on its own, with no fee config: refused. Pairing runs
+    /// in both directions. sigma-bagwork's accumulator is funded by the
+    /// withheld tax, so a hooked mint with no fee is a hook that will refuse
+    /// and throttle transfers while crediting reflections nothing ever funds.
+    #[test]
+    fn guard_refuses_the_bagwork_hook_without_its_fee_config() {
+        let mint = Pubkey::new_unique();
+        let mut b = mint_buf(&[ExtensionType::TransferHook], Some((BAGWORK_PROGRAM_ID, None)));
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+            Some(HOOK),
+            "paper-hands and Gold are admitted alone; Bagwork is not"
+        );
+    }
+
+    /// THE QUOTE PATH IS NOT WIDENED. The same mint the admission test above
+    /// accepts as a pool token is refused as a quote asset — the quote mint is
+    /// creator-chosen with no allowlist, and the measured reserve writes that
+    /// make a taxed pool token safe cover the token legs, not the quote vault.
+    #[test]
+    fn guard_refuses_the_bagwork_shape_on_the_quote_mint() {
+        let mint = Pubkey::new_unique();
+        let exts = [ExtensionType::TransferFeeConfig, ExtensionType::TransferHook];
+        let hook = Some((BAGWORK_PROGRAM_ID, None));
+        let fee = Some(bagwork_fee(&mint, 100));
+        let mut as_pool_token = mint_buf_with_fee(&exts, hook, fee);
+        assert!(guard_at(&spl_token_2022::ID, &mint, &mut as_pool_token).is_ok());
+        let mut as_quote = mint_buf_with_fee(&exts, hook, fee);
+        assert_eq!(
+            code(guard_quote(&spl_token_2022::ID, &mint, &mut as_quote)),
+            Some(FEE),
+            "admitted as a pool token, refused as a quote asset — the same bytes"
+        );
+    }
+
+    /// EXACTLY two extensions. A third one beside the admitted pair is a mint
+    /// this program has never reasoned about, and a Bagwork mint never has
+    /// one. `PermanentDelegate` is the sharpest case available: it is admitted
+    /// on its own (asserted below, so this test cannot be read as narrowing
+    /// it), and a permanent delegate can move the pool's tokens out of the
+    /// pool's own vault — which the measured reserve writes do NOT see, since
+    /// they only bracket this program's own transfers.
+    #[test]
+    fn guard_refuses_the_bagwork_shape_with_a_third_extension() {
+        let mint = Pubkey::new_unique();
+        let mut b = mint_buf_with_fee(
+            &[
+                ExtensionType::TransferFeeConfig,
+                ExtensionType::TransferHook,
+                ExtensionType::PermanentDelegate,
+            ],
+            Some((BAGWORK_PROGRAM_ID, None)),
+            Some(bagwork_fee(&mint, 100)),
+        );
+        assert_eq!(
+            code(guard_at(&spl_token_2022::ID, &mint, &mut b)),
+            Some(FEE),
+            "the pair is admitted as a set of two, not as two things that are present"
+        );
+    }
+
+    /// The `_ => {}` arm is UNCHANGED, which the test above must not be
+    /// allowed to obscure. Permanent-delegate on its own still passes, on both
+    /// paths — the founder's 2026-09-21 decision, and the reason the
+    /// tokenized-equity class (STRCx carries permanent-delegate and pausable)
+    /// can graduate and be quoted against at all. The exact-set clause is
+    /// scoped to the Bagwork admission and reaches nothing else.
+    #[test]
+    fn widening_for_bagwork_did_not_narrow_the_permissive_arm() {
+        let mint = Pubkey::new_unique();
+        let mut b = mint_buf(&[ExtensionType::PermanentDelegate], None);
+        assert!(guard_at(&spl_token_2022::ID, &mint, &mut b).is_ok());
+        let mut q = mint_buf(&[ExtensionType::PermanentDelegate], None);
+        assert!(
+            guard_quote(&spl_token_2022::ID, &mint, &mut q).is_ok(),
+            "a stock-paired quote asset is still quotable"
+        );
+    }
+
+    /// The marketing and Gold hooks keep working on BOTH paths, which is the
+    /// regression the Bagwork branch's own guard would have shipped: its hook
+    /// arm admitted Bagwork and nothing else, so every paper-hands and every
+    /// sigma-gold mint — both live on devnet — would have been refused
+    /// `MintHasTransferHook` on `seed_pool`, a one-shot path, with the market
+    /// already finalized.
+    #[test]
+    fn widening_for_bagwork_did_not_un_admit_paperhands_or_gold() {
+        for pid in [PAPERHANDS_PROGRAM_ID, GOLD_PROGRAM_ID] {
+            let mint = Pubkey::new_unique();
+            let mut b = mint_buf(&[ExtensionType::TransferHook], Some((pid, None)));
+            assert!(
+                guard_at(&spl_token_2022::ID, &mint, &mut b).is_ok(),
+                "{pid} is still admitted as a pool token"
+            );
+            let mut q = mint_buf(&[ExtensionType::TransferHook], Some((pid, None)));
+            assert!(
+                guard_quote(&spl_token_2022::ID, &mint, &mut q).is_ok(),
+                "{pid} is still admitted as a quote mint"
+            );
+        }
+    }
+
+    /* ── Gold (spec §3): the second admitted hook, and the pieces the DEX
+     *    reads without a crate dependency ────────────────────────────────── */
+
+    #[test]
+    fn guard_admits_gold_with_burned_authority() {
+        let mut b = mint_buf(&[ExtensionType::TransferHook], Some((GOLD_PROGRAM_ID, None)));
+        assert!(guard(&spl_token_2022::ID, &mut b).is_ok(), "Sigma's gold hook, unrepointable");
+    }
+
+    #[test]
+    fn guard_refuses_gold_with_live_authority() {
+        let mut b = mint_buf(
+            &[ExtensionType::TransferHook],
+            Some((GOLD_PROGRAM_ID, Some(Pubkey::new_unique()))),
+        );
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(HOOK), "right program, but it could be repointed");
+    }
+
+    #[test]
+    fn guard_still_refuses_a_gold_mint_that_also_carries_a_transfer_fee() {
+        let mut b = mint_buf(
+            &[ExtensionType::TransferFeeConfig, ExtensionType::TransferHook],
+            Some((GOLD_PROGRAM_ID, None)),
+        );
+        assert_eq!(code(guard(&spl_token_2022::ID, &mut b)), Some(FEE), "the fee arm is checked whatever the hook is");
+    }
+
+    #[test]
+    fn mint_hooked_by_gold_reads_the_hook_and_nothing_else() {
+        let key = Pubkey::new_unique();
+        let mut lamports = 1u64;
+        let mut hooked = |buf: &mut [u8], owner: &Pubkey| -> bool {
+            let ai = AccountInfo::new(&key, false, false, &mut lamports, buf, owner, false, 0);
+            mint_hooked_by_gold(&ai).unwrap()
+        };
+        let mut gold = mint_buf(&[ExtensionType::TransferHook], Some((GOLD_PROGRAM_ID, None)));
+        assert!(hooked(&mut gold, &spl_token_2022::ID));
+        let mut live = mint_buf(&[ExtensionType::TransferHook], Some((GOLD_PROGRAM_ID, Some(Pubkey::new_unique()))));
+        assert!(!hooked(&mut live, &spl_token_2022::ID), "a live authority is not Gold");
+        let mut ph = mint_buf(&[ExtensionType::TransferHook], Some((PAPERHANDS_PROGRAM_ID, None)));
+        assert!(!hooked(&mut ph, &spl_token_2022::ID), "paper-hands is not Gold");
+        let mut bare = mint_buf(&[], None);
+        assert!(!hooked(&mut bare, &spl_token_2022::ID));
+        let mut legacy = vec![0u8; Mint2022::LEN];
+        Mint2022::pack(bare_mint(), &mut legacy).unwrap();
+        assert!(!hooked(&mut legacy, &anchor_spl::token::ID), "a legacy mint has no extensions");
+    }
+
+    /// The same vectors sigma-gold's math.rs pins; scripts/verify-gold.ts
+    /// asserts the two functions agree on them as text, this asserts the
+    /// DEX's copy behaves.
+    #[test]
+    fn gold_hour_window_is_half_open_and_wraps() {
+        let t0: i64 = 1_700_000_000;
+        let day_start = t0 - (t0 % 86_400);
+        let nine = day_start + 9 * 3_600;
+        assert!(is_gold_hour(nine, 9));
+        assert!(is_gold_hour(nine + 3_599, 9));
+        assert!(!is_gold_hour(nine + 3_600, 9));
+        assert!(!is_gold_hour(nine - 1, 9));
+        assert!(is_gold_hour(day_start + 23 * 3_600 + 3_599, 23));
+        assert!(!is_gold_hour(day_start + 24 * 3_600, 23));
+        assert!(is_gold_hour(day_start + 24 * 3_600, 0));
+        assert!(is_gold_hour(day_start - 1, 23));
+        assert!(!is_gold_hour(t0, 24), "an out-of-range hour never fires");
+        assert!(is_gold_hour(-1, 23), "rem_euclid, not a panic, on a pre-epoch clock");
+    }
+
+    #[test]
+    fn gold_config_discriminator_is_anchors() {
+        let h = anchor_lang::solana_program::hash::hash(b"account:GoldConfig");
+        assert_eq!(&h.to_bytes()[..8], &GOLD_CONFIG_DISCRIMINATOR);
+    }
+
+    /// A GoldConfig buffer laid out by hand in spec §3's field order; the
+    /// offsets the DEX reads must land on the right bytes. (The IDL-level
+    /// pin of the same offsets is scripts/verify-gold.ts.)
+    fn gold_config_buf(mint: &Pubkey, hour: u8, bump: u8, vault_bump: u8) -> Vec<u8> {
+        let mut b = Vec::with_capacity(GOLD_CONFIG_LEN);
+        b.extend_from_slice(&GOLD_CONFIG_DISCRIMINATOR); // 0..8
+        b.extend_from_slice(&mint.to_bytes()); // 8..40 mint
+        b.extend_from_slice(&Pubkey::new_unique().to_bytes()); // 40..72 creator
+        b.push(hour); // 72 hour_utc
+        b.extend_from_slice(&[0u8; 32]); // 73..105 quote_mint (zero key = lamports)
+        b.extend_from_slice(&[0u8; 16]); // 105..121 acc_per_share
+        b.extend_from_slice(&[0u8; 8]); // 121..129 eligible_supply
+        b.extend_from_slice(&[0u8; 8]); // 129..137 total_reflected
+        b.extend_from_slice(&[0u8; 8]); // 137..145 accounted
+        b.extend_from_slice(&[0u8; 4]); // 145..149 holders
+        b.push(bump); // 149
+        b.push(vault_bump); // 150
+        assert_eq!(b.len(), GOLD_CONFIG_LEN);
+        b
+    }
+
+    #[test]
+    fn read_gold_config_by_offset() {
+        let mint = Pubkey::new_unique();
+        let key = Pubkey::new_unique();
+        let mut lamports = 1u64;
+        let mut buf = gold_config_buf(&mint, 17, 254, 253);
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, &mut buf, &GOLD_PROGRAM_ID, false, 0);
+        assert_eq!(read_gold_config(&ai, &mint).unwrap(), Some((17, 254, 253)));
+        assert_eq!(read_gold_config(&ai, &Pubkey::new_unique()).unwrap(), None, "another mint's config is not ours");
+        let mut foreign = gold_config_buf(&mint, 17, 254, 253);
+        let other_owner = Pubkey::new_unique();
+        let ai2 = AccountInfo::new(&key, false, false, &mut lamports, &mut foreign, &other_owner, false, 0);
+        assert_eq!(read_gold_config(&ai2, &mint).unwrap(), None, "not owned by the Gold program");
+        let mut wrong_disc = gold_config_buf(&mint, 17, 254, 253);
+        wrong_disc[0] ^= 1;
+        let ai3 = AccountInfo::new(&key, false, false, &mut lamports, &mut wrong_disc, &GOLD_PROGRAM_ID, false, 0);
+        assert_eq!(read_gold_config(&ai3, &mint).unwrap(), None, "a holder row or the validation account is not a config");
+    }
+
+    /* ── The launch team wallet on the AMM — spec §1.6 D8 ─────────────────── */
+
+    #[test]
+    fn launch_referral_discriminator_is_anchors() {
+        let h = anchor_lang::solana_program::hash::hash(b"account:LaunchReferral");
+        assert_eq!(&h.to_bytes()[..8], &LAUNCH_REFERRAL_DISCRIMINATOR);
+    }
+
+    /// A `LaunchReferral` buffer in sigma-launchpad/src/state.rs's field order.
+    /// The DEX reads this account BY OFFSET (it cannot depend on the launchpad
+    /// crate — the launchpad depends on it), so the offsets must land on the
+    /// right bytes or a team wallet is read out of the wrong 32.
+    fn launch_referral_buf(mint: &Pubkey, wallet: &Pubkey, bump: u8) -> Vec<u8> {
+        let mut b = Vec::with_capacity(LAUNCH_REFERRAL_LEN);
+        b.extend_from_slice(&LAUNCH_REFERRAL_DISCRIMINATOR); // 0..8
+        b.extend_from_slice(&mint.to_bytes()); // 8..40   mint
+        b.extend_from_slice(&wallet.to_bytes()); // 40..72  wallet
+        b.push(bump); // 72
+        assert_eq!(b.len(), LAUNCH_REFERRAL_LEN);
+        b
+    }
+
+    /// The canonical ["referral", mint] address under the PINNED launchpad id.
+    fn referral_pda(mint: &Pubkey) -> (Pubkey, u8) {
+        Pubkey::find_program_address(&[LAUNCHPAD_REFERRAL_SEED, mint.as_ref()], &LAUNCHPAD_PROGRAM_ID)
+    }
+
+    #[test]
+    fn read_launch_referral_by_offset() {
+        let mint = Pubkey::new_unique();
+        let wallet = Pubkey::new_unique();
+        let (key, bump) = referral_pda(&mint);
+        let mut lamports = 1u64;
+
+        let mut buf = launch_referral_buf(&mint, &wallet, bump);
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, &mut buf, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(
+            read_launch_referral(&ai, &mint).unwrap(),
+            Some((wallet, bump)),
+            "the wallet comes out of bytes 40..72 and the bump out of 72"
+        );
+        assert_eq!(
+            read_launch_referral(&ai, &Pubkey::new_unique()).unwrap(),
+            None,
+            "another launch's referral is not ours — the stored mint is checked"
+        );
+
+        let mut foreign = launch_referral_buf(&mint, &wallet, bump);
+        let other_owner = Pubkey::new_unique();
+        let ai2 = AccountInfo::new(&key, false, false, &mut lamports, &mut foreign, &other_owner, false, 0);
+        assert_eq!(
+            read_launch_referral(&ai2, &mint).unwrap(),
+            None,
+            "only the launchpad program can have written it"
+        );
+
+        let mut wrong_disc = launch_referral_buf(&mint, &wallet, bump);
+        wrong_disc[0] ^= 1;
+        let ai3 = AccountInfo::new(&key, false, false, &mut lamports, &mut wrong_disc, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(
+            read_launch_referral(&ai3, &mint).unwrap(),
+            None,
+            "a Market, Contribution or QuoteConfig is launchpad-owned too and must not decode as one"
+        );
+
+        let mut short = launch_referral_buf(&mint, &wallet, bump);
+        short.truncate(LAUNCH_REFERRAL_LEN - 1);
+        let ai4 = AccountInfo::new(&key, false, false, &mut lamports, &mut short, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(read_launch_referral(&ai4, &mint).unwrap(), None, "a truncated buffer is refused, not read short");
+    }
+
+    /// Every branch of the D8 rule, assembled out of real `AccountInfo`s so the
+    /// seeds check and the owner guards are exercised and not merely described.
+    ///
+    /// `nominee` is what the caller put in the `referrer` slot. On a Sigma
+    /// market it must make NO difference to who is honoured — that is the whole
+    /// residual being closed — so every case below states the outcome for the
+    /// nominee the attacker would choose.
+    #[test]
+    fn sigma_market_honours_only_the_recorded_team_wallet() {
+        let mint = Pubkey::new_unique();
+        let team = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+        let (pda, bump) = referral_pda(&mint);
+
+        let mut cfg_data = launch_referral_buf(&mint, &team, bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&pda, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let mut team_data: Vec<u8> = vec![];
+        let mut team_lam = 2_000_000u64;
+        let team_ai = AccountInfo::new(&team, false, true, &mut team_lam, &mut team_data, &system_program::ID, false, 0);
+
+        let mut atk_data: Vec<u8> = vec![];
+        let mut atk_lam = 2_000_000u64;
+        let atk_ai = AccountInfo::new(&attacker, false, true, &mut atk_lam, &mut atk_data, &system_program::ID, false, 0);
+        let atk_nominee = UncheckedAccount::try_from(&atk_ai);
+
+        // ── config + the team wallet present, NO nominee → the team wallet ──
+        let remaining = [cfg.clone(), team_ai.clone()];
+        let r = resolve_referral(true, &mint, &trader, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(*r.dest.unwrap().key, team, "the wallet the launch recorded");
+
+        // ── THE RESIDUAL: the caller nominates THEIR OWN wallet and the team
+        //    wallet is still the one paid. Before this change the nominee won.
+        let r = resolve_referral(true, &mint, &trader, Some(&atk_nominee), &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(
+            *r.dest.unwrap().key, team,
+            "a caller-supplied referrer must NOT be able to point the creator's 10 bps at itself"
+        );
+
+        // ── the team wallet arrives in the `referrer` SLOT rather than the
+        //    remaining accounts — the same wallet, so the same outcome.
+        let team_nominee = UncheckedAccount::try_from(&team_ai);
+        let only_cfg = [cfg.clone()];
+        let r = resolve_referral(true, &mint, &trader, Some(&team_nominee), &only_cfg).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(*r.dest.unwrap().key, team, "where the account rides cannot change who is paid");
+
+        // ── HALF-PRESENT: the config rides along but the wallet's own account
+        //    does not, so the leg cannot be paid. It folds to the CREATOR —
+        //    never to the caller and never to House — so withholding the
+        //    destination cannot let a caller keep the slice.
+        let r = resolve_referral(true, &mint, &trader, Some(&atk_nominee), &only_cfg).unwrap();
+        assert_eq!(r.kind, Referrer::None);
+        assert!(r.dest.is_none(), "nothing to pay, so nothing is paid");
+
+        // ── the trader IS the recorded team wallet: paid, not folded. The
+        //    creator chose them, one-shot, out of the creator's own leg.
+        let r = resolve_referral(true, &mint, &team, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(*r.dest.unwrap().key, team, "a partner trading their own token is still the partner");
+    }
+
+    #[test]
+    fn sigma_market_with_no_launch_referral_ignores_the_nominee() {
+        let mint = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+
+        let mut atk_data: Vec<u8> = vec![];
+        let mut atk_lam = 2_000_000u64;
+        let atk_ai = AccountInfo::new(&attacker, false, true, &mut atk_lam, &mut atk_data, &system_program::ID, false, 0);
+        let nominee = UncheckedAccount::try_from(&atk_ai);
+
+        // No `LaunchReferral` for this mint anywhere in the accounts. The
+        // creator delegated nothing, so they keep their full leg and the
+        // caller's word changes nothing at all.
+        for remaining in [vec![], vec![atk_ai.clone()]] {
+            let r = resolve_referral(true, &mint, &trader, Some(&nominee), &remaining).unwrap();
+            assert_eq!(r.kind, Referrer::None, "an unreferred Sigma market honours nobody");
+            assert!(r.dest.is_none());
+        }
+        let r = resolve_referral(true, &mint, &trader, None, &[]).unwrap();
+        assert_eq!(r.kind, Referrer::None);
+    }
+
+    #[test]
+    fn a_recorded_wallet_that_is_not_system_owned_folds_to_the_creator() {
+        // The aliasing guard: a "wallet" owned by a program could be the pool
+        // PDA or a token vault, and crediting it would desync `sol_reserves`.
+        // The swap must not REVERT on it — a market cannot be allowed to
+        // become untradeable because of one stored key — so it folds.
+        let mint = Pubkey::new_unique();
+        let team = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let (pda, bump) = referral_pda(&mint);
+
+        let mut cfg_data = launch_referral_buf(&mint, &team, bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&pda, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let mut team_data: Vec<u8> = vec![0u8; 8];
+        let mut team_lam = 2_000_000u64;
+        let not_system = Pubkey::new_unique();
+        let team_ai = AccountInfo::new(&team, false, true, &mut team_lam, &mut team_data, &not_system, false, 0);
+
+        let remaining = [cfg, team_ai];
+        let r = resolve_referral(true, &mint, &trader, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::None);
+        assert!(r.dest.is_none());
+    }
+
+    #[test]
+    fn a_read_only_destination_folds_instead_of_reverting_the_swap() {
+        // `Swap::referrer` is `#[account(mut)]`, so this could not happen while
+        // the destination only ever came through that slot. It can now arrive
+        // in the REMAINING accounts, which carry no constraints — and paying an
+        // unwritable account fails inside the system program, taking the whole
+        // swap with it. Folding keeps the rule the enum exists for, and costs
+        // the caller rather than paying them: the slice goes to the creator.
+        let mint = Pubkey::new_unique();
+        let team = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let (pda, bump) = referral_pda(&mint);
+
+        let mut cfg_data = launch_referral_buf(&mint, &team, bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&pda, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let mut team_data: Vec<u8> = vec![];
+        let mut team_lam = 2_000_000u64;
+        // is_writable = false — the only difference from the payable case.
+        let team_ai = AccountInfo::new(&team, false, false, &mut team_lam, &mut team_data, &system_program::ID, false, 0);
+
+        let remaining = [cfg, team_ai];
+        let r = resolve_referral(true, &mint, &trader, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::None, "not payable, so the creator keeps the slice");
+        assert!(r.dest.is_none(), "and no destination is handed to pay_from_user");
+    }
+
+    #[test]
+    fn a_launch_referral_at_a_non_canonical_address_is_refused() {
+        // A launchpad-owned buffer with the right discriminator and the right
+        // stored mint, parked at an address that is NOT ["referral", mint].
+        // Owner and discriminator alone would admit it; re-deriving the seeds
+        // from its own stored bump is what refuses it. A hard error, not a
+        // fold: this is not a market state, it is a forgery.
+        let mint = Pubkey::new_unique();
+        let team = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let (_, bump) = referral_pda(&mint);
+        let wrong_address = Pubkey::new_unique();
+
+        let mut cfg_data = launch_referral_buf(&mint, &team, bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&wrong_address, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let remaining = [cfg];
+        assert!(
+            resolve_referral(true, &mint, &trader, None, &remaining).is_err(),
+            "a forged config must not be able to name a team wallet"
+        );
+    }
+
+    #[test]
+    fn tier2_creatorless_pool_keeps_the_per_trade_referrer() {
+        // THE EXCEPTION D8 HAD TO PRESERVE. A permissionless pool is created
+        // with `creator == Pubkey::default()`; it is not a Sigma launch, has no
+        // `LaunchReferral` and never will, and its per-trade referrer behaviour
+        // is untouched. (`compute_fees` then sweeps the slice to House, because
+        // there is no creator's leg for it to come out of — proven by
+        // `tier2_creatorless_pool_still_sweeps_the_slice_to_house`.)
+        let mint = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let partner = Pubkey::new_unique();
+
+        let mut p_data: Vec<u8> = vec![];
+        let mut p_lam = 2_000_000u64;
+        let p_ai = AccountInfo::new(&partner, false, true, &mut p_lam, &mut p_data, &system_program::ID, false, 0);
+        let p_nom = UncheckedAccount::try_from(&p_ai);
+
+        let r = resolve_referral(false, &mint, &trader, Some(&p_nom), &[]).unwrap();
+        assert_eq!(r.kind, Referrer::Payable, "a third party the caller named is still honoured here");
+        assert_eq!(*r.dest.unwrap().key, partner);
+
+        let r = resolve_referral(false, &mint, &trader, None, &[]).unwrap();
+        assert_eq!(r.kind, Referrer::None, "omitted, as before");
+
+        let mut s_data: Vec<u8> = vec![];
+        let mut s_lam = 2_000_000u64;
+        let self_ai = AccountInfo::new(&trader, false, true, &mut s_lam, &mut s_data, &system_program::ID, false, 0);
+        let s_nom = UncheckedAccount::try_from(&self_ai);
+        let r = resolve_referral(false, &mint, &trader, Some(&s_nom), &[]).unwrap();
+        assert_eq!(r.kind, Referrer::SelfReferral, "self-referral is still its own fact here");
+
+        let mut o_data: Vec<u8> = vec![0u8; 8];
+        let mut o_lam = 2_000_000u64;
+        let prog = Pubkey::new_unique();
+        let owned_ai = AccountInfo::new(&partner, false, true, &mut o_lam, &mut o_data, &prog, false, 0);
+        let o_nom = UncheckedAccount::try_from(&owned_ai);
+        let r = resolve_referral(false, &mint, &trader, Some(&o_nom), &[]).unwrap();
+        assert_eq!(r.kind, Referrer::None, "the aliasing guard is unchanged here too");
+    }
+
+    /// Someone else's `LaunchReferral` cannot be pointed at this pool. The
+    /// account is genuine, canonical and launchpad-owned — for a DIFFERENT
+    /// mint — so only the stored-mint check stands between it and a redirected
+    /// fee leg. It is ignored (not an error): it is simply not this market's
+    /// account, exactly like any other launchpad account riding along.
+    #[test]
+    fn another_launchs_referral_cannot_redirect_this_pools_slice() {
+        let mint = Pubkey::new_unique();
+        let other_mint = Pubkey::new_unique();
+        let stranger = Pubkey::new_unique();
+        let trader = Pubkey::new_unique();
+        let (other_pda, other_bump) = referral_pda(&other_mint);
+
+        let mut cfg_data = launch_referral_buf(&other_mint, &stranger, other_bump);
+        let mut cfg_lam = 1u64;
+        let cfg = AccountInfo::new(&other_pda, false, false, &mut cfg_lam, &mut cfg_data, &LAUNCHPAD_PROGRAM_ID, false, 0);
+
+        let mut s_data: Vec<u8> = vec![];
+        let mut s_lam = 2_000_000u64;
+        let s_ai = AccountInfo::new(&stranger, false, true, &mut s_lam, &mut s_data, &system_program::ID, false, 0);
+
+        let remaining = [cfg, s_ai];
+        let r = resolve_referral(true, &mint, &trader, None, &remaining).unwrap();
+        assert_eq!(r.kind, Referrer::None, "not this market's referral, so nobody is honoured");
+        assert!(r.dest.is_none());
+    }
+
+    /// THE SAFETY ARGUMENT FOR OMISSION, AS ARITHMETIC.
+    ///
+    /// Omitting the `LaunchReferral` is how "this launch has no team wallet" is
+    /// expressed — the account's existence is the entire flag — so a caller CAN
+    /// force the no-referrer branch on a referred market. That is only
+    /// acceptable while it cannot pay the caller more, which is what this pins.
+    #[test]
+    fn omitting_the_launch_referral_cannot_pay_the_caller_more() {
+        const LEG: u64 = 1_000_000;
+        let s = fee_split(false, true);
+        let honoured = compute_fees(LEG, &s, true, Referrer::Payable).unwrap();
+        let omitted = compute_fees(LEG, &s, true, Referrer::None).unwrap();
+
+        assert_eq!(
+            honoured.total, omitted.total,
+            "the TRADER'S DEBIT is bps_of(leg, split.total) and no referrer state can move it — \
+             if this ever differs, omitting the account becomes a discount and the omission IS an attack"
+        );
+        assert_eq!(omitted.house, honoured.house, "Sigma cannot tell the two apart");
+        assert_eq!(omitted.lp, honoured.lp, "nor can the LPs");
+        assert_eq!(
+            omitted.creator,
+            honoured.creator + honoured.referral,
+            "the 10 bps went to the CREATOR — the leg it was carved from, and the party that chose to delegate it"
+        );
+        assert_eq!(omitted.referral, 0);
+
+        // A GOLD POOL INSIDE THE CREATOR'S HOUR is the one place a referrer
+        // state reaches the trader's own debit: the hour hands `gold_waived`
+        // back to them. The waiver is `split.creator` (the 40 bps constant)
+        // capped at `fees.creator`, NOT `fees.creator` itself — so it is the
+        // same figure whether the slice folded into that leg or not, and
+        // omitting the account buys the trader nothing there either. Were this
+        // `fees.creator`, omission would be worth a 10 bps discount.
+        assert_eq!(
+            gold_hour_waiver(&honoured, LEG, &s).unwrap(),
+            gold_hour_waiver(&omitted, LEG, &s).unwrap(),
+            "the Gold hour must waive the creator's OWN leg, never a folded referral slice"
+        );
+    }
+
+    /* ── The per-launch fee split (docs/fee-split-pivot-2026-10-11.md §6.4) ── */
+
+    const TEAM_MISSING: u32 = 6000 + DexError::TeamWalletMissing as u32;
+    const SPLIT_MISMATCH: u32 = 6000 + DexError::SplitConfigMismatch as u32;
+
+    #[test]
+    fn split_errors_are_appended_after_gold_quote_pool_unsupported() {
+        // The deployed IDL ends at 6025; the pivot's two errors follow it.
+        assert_eq!(6000 + DexError::GoldQuotePoolUnsupported as u32, 6025);
+        assert_eq!(TEAM_MISSING, 6026);
+        assert_eq!(SPLIT_MISMATCH, 6027);
+    }
+
+    #[test]
+    fn launch_split_discriminator_is_anchors() {
+        let h = anchor_lang::solana_program::hash::hash(b"account:LaunchSplit");
+        assert_eq!(&h.to_bytes()[..8], &LAUNCH_SPLIT_DISCRIMINATOR);
+    }
+
+    /// A `LaunchSplit` buffer in the launchpad's field order (pivot §6.2):
+    /// 8 disc + 32 mint + 32 team_wallet + 2 team + 2 dev + 2 holders + 1 bump.
+    /// The DEX reads this account BY OFFSET (it cannot depend on the launchpad
+    /// crate — the launchpad depends on it), so the offsets must land on the
+    /// right bytes or a rate is read out of the wallet.
+    fn launch_split_buf(mint: &Pubkey, team_wallet: &Pubkey, team: u16, dev: u16, holders: u16, bump: u8) -> Vec<u8> {
+        let mut b = Vec::with_capacity(LAUNCH_SPLIT_LEN);
+        b.extend_from_slice(&LAUNCH_SPLIT_DISCRIMINATOR); // 0..8
+        b.extend_from_slice(&mint.to_bytes()); // 8..40   mint
+        b.extend_from_slice(&team_wallet.to_bytes()); // 40..72  team_wallet
+        b.extend_from_slice(&team.to_le_bytes()); // 72..74  team_bps
+        b.extend_from_slice(&dev.to_le_bytes()); // 74..76  dev_bps
+        b.extend_from_slice(&holders.to_le_bytes()); // 76..78  holders_bps
+        b.push(bump); // 78
+        assert_eq!(b.len(), LAUNCH_SPLIT_LEN);
+        b
+    }
+
+    /// The canonical ["split", mint] address under the PINNED launchpad id.
+    fn split_pda(mint: &Pubkey) -> (Pubkey, u8) {
+        Pubkey::find_program_address(&[LAUNCHPAD_SPLIT_SEED, mint.as_ref()], &LAUNCHPAD_PROGRAM_ID)
+    }
+
+    fn split(team: u16, dev: u16, holders: u16) -> Split {
+        Split { team_wallet: Pubkey::new_unique(), team_bps: team, dev_bps: dev, holders_bps: holders, bump: 255 }
+    }
+
+    #[test]
+    fn launch_split_offsets_land_on_the_right_bytes() {
+        let mint = Pubkey::new_unique();
+        let wallet = Pubkey::new_unique();
+        let buf = launch_split_buf(&mint, &wallet, 10, 20, 20, 253);
+        let u16_at = |at: usize| u16::from_le_bytes([buf[at], buf[at + 1]]);
+        assert_eq!(&buf[LAUNCH_SPLIT_MINT_OFFSET..LAUNCH_SPLIT_MINT_OFFSET + 32], &mint.to_bytes());
+        assert_eq!(&buf[LAUNCH_SPLIT_TEAM_WALLET_OFFSET..LAUNCH_SPLIT_TEAM_WALLET_OFFSET + 32], &wallet.to_bytes());
+        assert_eq!(u16_at(LAUNCH_SPLIT_TEAM_BPS_OFFSET), 10);
+        assert_eq!(u16_at(LAUNCH_SPLIT_DEV_BPS_OFFSET), 20);
+        assert_eq!(u16_at(LAUNCH_SPLIT_HOLDERS_BPS_OFFSET), 20);
+        assert_eq!(buf[LAUNCH_SPLIT_BUMP_OFFSET], 253);
+        assert_eq!(LAUNCH_SPLIT_BUMP_OFFSET + 1, LAUNCH_SPLIT_LEN, "bump is the last byte");
+        assert_eq!(
+            (
+                LAUNCH_SPLIT_MINT_OFFSET,
+                LAUNCH_SPLIT_TEAM_WALLET_OFFSET,
+                LAUNCH_SPLIT_TEAM_BPS_OFFSET,
+                LAUNCH_SPLIT_DEV_BPS_OFFSET,
+                LAUNCH_SPLIT_HOLDERS_BPS_OFFSET,
+                LAUNCH_SPLIT_BUMP_OFFSET,
+                LAUNCH_SPLIT_LEN,
+            ),
+            (8, 40, 72, 74, 76, 78, 79),
+            "the contract's layout, literally (pivot §6.2)"
+        );
+        assert_eq!(SPLIT_LEG_BPS, 50);
+    }
+
+    /// Through the READER, not around it: a real AccountInfo at the canonical
+    /// address, owned by the launchpad, yields the split; a stranger's owner,
+    /// a stranger's mint, a sibling discriminator or a short buffer yields
+    /// None; a wrong bump, a non-canonical address or a bad sum is REFUSED.
+    #[test]
+    fn read_launch_split_by_offset_and_refuses_strangers() {
+        let mint = Pubkey::new_unique();
+        let wallet = Pubkey::new_unique();
+        let (key, bump) = split_pda(&mint);
+        let want = Split { team_wallet: wallet, team_bps: 10, dev_bps: 20, holders_bps: 20, bump };
+        let mut lamports = 1u64;
+
+        let mut buf = launch_split_buf(&mint, &wallet, 10, 20, 20, bump);
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, &mut buf, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(read_launch_split(&ai, &mint).unwrap(), Some(want), "every field, by offset");
+        assert_eq!(
+            read_launch_split(&ai, &Pubkey::new_unique()).unwrap(),
+            None,
+            "another launch's split is not ours — the stored mint is checked"
+        );
+        assert_eq!(
+            find_launch_split(&mint, std::slice::from_ref(&ai)).unwrap(),
+            Some(want),
+            "and the address re-derives from the stored bump"
+        );
+        assert_eq!(find_launch_split(&mint, &[]).unwrap(), None, "no record on the wire → a legacy pool");
+
+        let mut foreign = launch_split_buf(&mint, &wallet, 10, 20, 20, bump);
+        let other_owner = Pubkey::new_unique();
+        let ai2 = AccountInfo::new(&key, false, false, &mut lamports, &mut foreign, &other_owner, false, 0);
+        assert_eq!(read_launch_split(&ai2, &mint).unwrap(), None, "the right bytes under the wrong owner are nobody's split");
+        assert_eq!(find_launch_split(&mint, std::slice::from_ref(&ai2)).unwrap(), None);
+
+        let mut as_referral = launch_split_buf(&mint, &wallet, 10, 20, 20, bump);
+        as_referral[..8].copy_from_slice(&LAUNCH_REFERRAL_DISCRIMINATOR);
+        let ai3 = AccountInfo::new(&key, false, false, &mut lamports, &mut as_referral, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(
+            read_launch_split(&ai3, &mint).unwrap(),
+            None,
+            "a LaunchReferral, Market or QuoteConfig is launchpad-owned too and must not decode as a split"
+        );
+
+        let mut short = launch_split_buf(&mint, &wallet, 10, 20, 20, bump);
+        short.truncate(LAUNCH_SPLIT_LEN - 1);
+        let ai4 = AccountInfo::new(&key, false, false, &mut lamports, &mut short, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(read_launch_split(&ai4, &mint).unwrap(), None, "a truncated buffer is refused, not read short");
+
+        let mut wrong_bump = launch_split_buf(&mint, &wallet, 10, 20, 20, bump.wrapping_sub(1));
+        let ai5 = AccountInfo::new(&key, false, false, &mut lamports, &mut wrong_bump, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(
+            code(find_launch_split(&mint, std::slice::from_ref(&ai5)).map(|_| ())),
+            Some(SPLIT_MISMATCH),
+            "a bump that does not derive to the address is refused, not skipped"
+        );
+
+        let wrong_address = Pubkey::new_unique();
+        let mut parked = launch_split_buf(&mint, &wallet, 10, 20, 20, bump);
+        let ai6 = AccountInfo::new(&wrong_address, false, false, &mut lamports, &mut parked, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(
+            code(find_launch_split(&mint, std::slice::from_ref(&ai6)).map(|_| ())),
+            Some(SPLIT_MISMATCH),
+            "a launchpad-owned buffer at a non-canonical address is a forgery"
+        );
+
+        let mut bad_sum = launch_split_buf(&mint, &wallet, 10, 20, 30, bump);
+        let ai7 = AccountInfo::new(&key, false, false, &mut lamports, &mut bad_sum, &LAUNCHPAD_PROGRAM_ID, false, 0);
+        assert_eq!(
+            code(find_launch_split(&mint, std::slice::from_ref(&ai7)).map(|_| ())),
+            Some(SPLIT_MISMATCH),
+            "three numbers that do not make a leg are never handed to the ratio arithmetic"
+        );
+    }
+
+    #[test]
+    fn split_carves_the_standard_tier_leg_ten_twenty_twenty_on_one_sol() {
+        // 1 SOL, standard tier: the gross creator leg is 50 bps = 5_000_000
+        // lamports, divided 10 / 20 / 20 of 50.
+        let tier = fee_split(false, true);
+        let s = split(10, 20, 20);
+        let leg = 1_000_000_000u64;
+        let mut f = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let c = apply_split(&mut f, leg, &tier, &s).unwrap();
+        assert_eq!(c, SplitCuts { team: 1_000_000, dev: 2_000_000, holders: 2_000_000 });
+        assert_eq!(f.creator, 2_000_000, "SwapEvent.creator_fee reports the DEV cut");
+        assert_eq!(f.referral, 1_000_000, "SwapEvent.referral_fee reports the TEAM cut");
+        assert_eq!(f.house, 6_000_000, "Sigma's 60 bps, untouched by the split");
+        assert_eq!(f.lp, 2_000_000, "the LPs' 20 bps, untouched by the split");
+        assert_eq!(f.total, 13_000_000, "the trader pays 1.30% either way");
+        assert_eq!(f.creator + f.referral + c.holders + f.house + f.lp, f.total);
+    }
+
+    #[test]
+    fn split_carves_the_large_tier_leg_as_a_ratio_of_its_five_bps() {
+        // Above $15M the gross creator leg is 5 bps (5 + 0), not 50: 1 SOL →
+        // 500_000 lamports, divided 10 / 20 / 20 of 50. Were the ratio applied
+        // as bps of the trade it would take 50 bps out of a 30-bps total.
+        let tier = fee_split(true, true);
+        let s = split(10, 20, 20);
+        let leg = 1_000_000_000u64;
+        let mut f = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let c = apply_split(&mut f, leg, &tier, &s).unwrap();
+        assert_eq!(c, SplitCuts { team: 100_000, dev: 200_000, holders: 200_000 });
+        assert_eq!(c.team + c.dev + c.holders, 500_000, "5 bps of 1 SOL");
+        assert_eq!(f.house, 500_000);
+        assert_eq!(f.lp, 2_000_000);
+        assert_eq!(f.total, 3_000_000);
+        assert_eq!(f.creator + f.referral + c.holders + f.house + f.lp, f.total);
+    }
+
+    #[test]
+    fn split_dust_goes_to_the_dev_when_the_large_tier_leg_floors() {
+        let tier = fee_split(true, true);
+        let s = split(10, 20, 20);
+        // 4_000 lamports at 5 bps: gross 2 → team 2×10/50 = 0, holders 2×20/50
+        // = 0, and the 2 lamports that were charged go to the dev.
+        let mut f = compute_fees(4_000, &tier, true, Referrer::Payable).unwrap();
+        let c = apply_split(&mut f, 4_000, &tier, &s).unwrap();
+        assert_eq!(c, SplitCuts { team: 0, dev: 2, holders: 0 });
+        assert_eq!((f.creator, f.referral), (2, 0));
+        // 10_000: gross 5 → team 1, holders 2, dev 2 (5 − 1 − 2).
+        let mut f = compute_fees(10_000, &tier, true, Referrer::Payable).unwrap();
+        let c = apply_split(&mut f, 10_000, &tier, &s).unwrap();
+        assert_eq!(c, SplitCuts { team: 1, dev: 2, holders: 2 });
+        // A launch with dev_bps == 0 still receives the dust: 10 / 0 / 40 on a
+        // gross of 7 → team 1 (1.4), holders 5 (5.6), dev 1 — the lamport
+        // neither floor took.
+        let s0 = split(10, 0, 40);
+        let mut f = compute_fees(14_000, &tier, true, Referrer::Payable).unwrap();
+        let c = apply_split(&mut f, 14_000, &tier, &s0).unwrap();
+        assert_eq!(c, SplitCuts { team: 1, dev: 1, holders: 5 });
+        // Zeros are allowed (O8) and read as zeros: 0 / 50 / 0 is the plain
+        // creator, 0 / 0 / 50 the pure holders launch.
+        let mut f = compute_fees(1_000_000, &tier, true, Referrer::None).unwrap();
+        assert_eq!(apply_split(&mut f, 1_000_000, &tier, &split(0, 50, 0)).unwrap(), SplitCuts { team: 0, dev: 500, holders: 0 });
+        let mut f = compute_fees(1_000_000, &tier, true, Referrer::None).unwrap();
+        assert_eq!(apply_split(&mut f, 1_000_000, &tier, &split(0, 0, 50)).unwrap(), SplitCuts { team: 0, dev: 0, holders: 500 });
+    }
+
+    #[test]
+    fn split_invariants_hold_across_amounts_tiers_and_ratios() {
+        // Swept the way `rounding_remainder_goes_to_lp_and_invariant_holds`
+        // sweeps the legacy split: the three cuts sum to the gross leg, the
+        // five figures sum to the trader's debit, House is its own constant,
+        // and the trader's debit is identical to the legacy path on the same
+        // leg. `lp` may sit ONE lamport below the legacy figure: the contract
+        // floors the combined 50 bps once where the legacy path floors 40 and
+        // 10 separately, and the LP absorbs that as it absorbs every remainder.
+        let ratios = [(10, 20, 20), (0, 50, 0), (50, 0, 0), (0, 0, 50), (25, 25, 0), (1, 1, 48), (0, 25, 25)];
+        for amount in [1u64, 7, 199, 250, 333, 999, 1_999, 12_345, 1_000_001, 999_999_999, 1_000_000_000] {
+            for large in [false, true] {
+                let tier = fee_split(large, true);
+                let gross = bps_of(amount, tier.creator + tier.referral).unwrap();
+                for (t, d, h) in ratios {
+                    let s = split(t, d, h);
+                    for rk in [Referrer::Payable, Referrer::None] {
+                        let mut f = compute_fees(amount, &tier, true, rk).unwrap();
+                        let c = apply_split(&mut f, amount, &tier, &s).unwrap();
+                        let tag = format!("amount={amount} large={large} ratio={t}/{d}/{h} {rk:?}");
+                        assert_eq!(c.team + c.dev + c.holders, gross, "{tag}: the cuts make the gross leg");
+                        assert_eq!(f.creator + f.referral + c.holders + f.house + f.lp, f.total, "{tag}: five shares sum to total");
+                        assert_eq!(f.total, bps_of(amount, tier.total).unwrap(), "{tag}: the trader's debit");
+                        assert_eq!(f.house, bps_of(amount, tier.house).unwrap(), "{tag}: House is its own constant");
+                        assert_eq!((f.creator, f.referral), (c.dev, c.team), "{tag}: dev rides as creator, team as referral");
+                        if t == 0 {
+                            assert_eq!(c.team, 0, "{tag}");
+                        }
+                        if h == 0 {
+                            assert_eq!(c.holders, 0, "{tag}");
+                        }
+                        let legacy = compute_fees(amount, &tier, true, rk).unwrap();
+                        assert_eq!(legacy.total, f.total, "{tag}: a split cannot change what a trade costs");
+                        assert_eq!(legacy.house, f.house, "{tag}: nor what Sigma receives");
+                        assert!(legacy.lp >= f.lp && legacy.lp - f.lp <= 1, "{tag}: lp within the one-lamport gross rounding");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_hour_waives_the_holders_cut_only_on_a_split_pool() {
+        let tier = fee_split(false, true);
+        let s = split(10, 20, 20);
+        let leg = 1_000_000_000u64;
+        let t0: i64 = 1_700_000_000;
+        let day_start = t0 - (t0 % 86_400);
+        let nine = day_start + 9 * 3_600;
+        let mut f = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let c = apply_split(&mut f, leg, &tier, &s).unwrap();
+
+        // Inside the hour: the holders cut, and only that — team and dev
+        // stay exactly what the ratio gave them (O4: Gold waives what Gold
+        // receives).
+        let w = waived_in_hour(Some(&c), Some(9), nine, &f, leg, &tier).unwrap();
+        assert_eq!(w, c.holders);
+        assert_eq!(w, 2_000_000);
+        assert_eq!(f.creator, 2_000_000, "the dev is paid in the hour");
+        assert_eq!(f.referral, 1_000_000, "the team is paid in the hour");
+        assert_eq!(f.house, 6_000_000, "Sigma's leg is never the hour's to waive");
+        assert_eq!(c.holders - w, 0, "nothing reaches the vault in the hour");
+        // Outside the hour, with no Gold route, and with hour 255 ("no hour"):
+        // nothing.
+        assert_eq!(waived_in_hour(Some(&c), Some(9), nine + 3_600, &f, leg, &tier).unwrap(), 0);
+        assert_eq!(waived_in_hour(Some(&c), Some(9), nine - 1, &f, leg, &tier).unwrap(), 0);
+        assert_eq!(waived_in_hour(Some(&c), None, nine, &f, leg, &tier).unwrap(), 0);
+        assert_eq!(waived_in_hour(Some(&c), Some(255), nine, &f, leg, &tier).unwrap(), 0);
+        // holders_bps == 0: the hour has nothing to waive even if it fires.
+        let s0 = split(10, 40, 0);
+        let mut f0 = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+        let c0 = apply_split(&mut f0, leg, &tier, &s0).unwrap();
+        assert_eq!(c0.holders, 0);
+        assert_eq!(waived_in_hour(Some(&c0), Some(9), nine, &f0, leg, &tier).unwrap(), 0);
+        assert_eq!((f0.creator, f0.referral), (4_000_000, 1_000_000));
+
+        // LEGACY Gold pool: `gold_hour_waiver` of the post-fold fees, in
+        // every referrer state, byte for byte — the own-leg rule the test
+        // `gold_hour_waives_the_creators_own_leg_only` pins.
+        for rk in [Referrer::Payable, Referrer::None, Referrer::SelfReferral] {
+            let lf = compute_fees(leg, &tier, true, rk).unwrap();
+            let in_hour = waived_in_hour(None, Some(9), nine, &lf, leg, &tier).unwrap();
+            assert_eq!(in_hour, gold_hour_waiver(&lf, leg, &tier).unwrap(), "{rk:?}");
+            assert_eq!(in_hour, 4_000_000, "{rk:?}: STD_CREATOR_FEE_BPS of the leg");
+            assert_eq!(waived_in_hour(None, Some(9), nine + 3_600, &lf, leg, &tier).unwrap(), 0, "{rk:?}");
+            assert_eq!(waived_in_hour(None, None, nine, &lf, leg, &tier).unwrap(), 0, "{rk:?}: not a Gold pool");
+        }
+        // Legacy with no creator: swept to House, nothing to waive.
+        let nc = compute_fees(leg, &tier, false, Referrer::None).unwrap();
+        assert_eq!(waived_in_hour(None, Some(9), nine, &nc, leg, &tier).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_rent_fold_treats_dev_as_the_creator_leg_and_team_as_the_referral_leg() {
+        // On a 1_000_000-lamport leg the gross is 5_000: team 1_000, dev
+        // 2_000, holders 2_000. The fold runs on `fees` AFTER `apply_split`,
+        // so it sees dev where it expects the creator leg and team where it
+        // expects the referral leg — and never touches holders, which go to a
+        // rent-exempt vault.
+        let tier = fee_split(false, true);
+        let s = split(10, 20, 20);
+        let leg = 1_000_000u64;
+        let carve = || {
+            let mut f = compute_fees(leg, &tier, true, Referrer::Payable).unwrap();
+            let c = apply_split(&mut f, leg, &tier, &s).unwrap();
+            (f, c)
+        };
+        let check = |f: &FeeAmounts, c: &SplitCuts| {
+            assert_eq!(c.holders, 2_000, "holders are never folded");
+            assert_eq!(f.lp, 2_000, "LP never touched");
+            assert_eq!(f.creator + f.referral + c.holders + f.house + f.lp, f.total);
+        };
+
+        let (mut f, c) = carve();
+        fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(1_000_000_000), TEST_RENT_MIN).unwrap();
+        assert_eq!((f.creator, f.referral, f.house), (2_000, 1_000, 6_000), "both funded → nothing folds");
+        check(&f, &c);
+
+        let (mut f, c) = carve();
+        fold_sub_rent_fees(&mut f, Some(0), Some(1_000_000_000), TEST_RENT_MIN).unwrap();
+        assert_eq!((f.creator, f.referral, f.house), (0, 1_000, 8_000), "an unfunded creator: the dev cut folds to House");
+        check(&f, &c);
+
+        let (mut f, c) = carve();
+        fold_sub_rent_fees(&mut f, Some(1_000_000_000), Some(0), TEST_RENT_MIN).unwrap();
+        assert_eq!((f.creator, f.referral, f.house), (2_000, 0, 7_000), "an unfunded team wallet: the team cut folds to House");
+        check(&f, &c);
+
+        let (mut f, c) = carve();
+        fold_sub_rent_fees(&mut f, Some(0), Some(0), TEST_RENT_MIN).unwrap();
+        assert_eq!((f.creator, f.referral, f.house), (0, 0, 9_000), "both unfunded → both fold; holders still 2_000");
+        check(&f, &c);
+
+        // A quote pool asks neither question (None, None) — nothing folds.
+        let (mut f, c) = carve();
+        fold_sub_rent_fees(&mut f, None, None, TEST_RENT_MIN).unwrap();
+        assert_eq!((f.creator, f.referral, f.house), (2_000, 1_000, 6_000));
+        check(&f, &c);
+    }
+
+    /// O2, assembled out of real `AccountInfo`s: the team cut is paid to the
+    /// recorded wallet wherever its account rides, a nominee that is anyone
+    /// else is ignored, and a wallet that is not on the wire — or not one this
+    /// program will credit — REFUSES the trade rather than folding.
+    #[test]
+    fn a_split_pool_pays_the_recorded_team_wallet_or_refuses_the_trade() {
+        let team = Pubkey::new_unique();
+        let attacker = Pubkey::new_unique();
+        let s = Split { team_wallet: team, team_bps: 10, dev_bps: 20, holders_bps: 20, bump: 255 };
+
+        let mut team_data: Vec<u8> = vec![];
+        let mut team_lam = 2_000_000u64;
+        let team_ai = AccountInfo::new(&team, false, true, &mut team_lam, &mut team_data, &system_program::ID, false, 0);
+        let team_nominee = UncheckedAccount::try_from(&team_ai);
+        let mut atk_data: Vec<u8> = vec![];
+        let mut atk_lam = 2_000_000u64;
+        let atk_ai = AccountInfo::new(&attacker, false, true, &mut atk_lam, &mut atk_data, &system_program::ID, false, 0);
+        let atk_nominee = UncheckedAccount::try_from(&atk_ai);
+
+        // In the remaining accounts, no nominee → paid.
+        let r = resolve_split_team(&s, None, std::slice::from_ref(&team_ai)).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(*r.dest.unwrap().key, team, "the wallet the launch recorded");
+        // In the `referrer` slot → paid; where it rides cannot change who is paid.
+        let r = resolve_split_team(&s, Some(&team_nominee), &[]).unwrap();
+        assert_eq!(r.kind, Referrer::Payable);
+        assert_eq!(*r.dest.unwrap().key, team);
+        // The caller nominates THEIR OWN wallet with the team wallet in the
+        // remaining accounts → the team wallet, the nominee discarded.
+        let r = resolve_split_team(&s, Some(&atk_nominee), std::slice::from_ref(&team_ai)).unwrap();
+        assert_eq!(*r.dest.unwrap().key, team, "a nominee can supply the account, never choose it");
+        // The nominee alone → REFUSED: not the nominee, and not a fold either.
+        assert_eq!(
+            code(resolve_split_team(&s, Some(&atk_nominee), &[]).map(|_| ())),
+            Some(TEAM_MISSING),
+            "the team's cut is not the creator's to receive, so the trade does not happen"
+        );
+        // Nothing on the wire → refused.
+        assert_eq!(code(resolve_split_team(&s, None, &[]).map(|_| ())), Some(TEAM_MISSING));
+        // The aliasing guard, as a refusal: program-owned …
+        let mut o_data: Vec<u8> = vec![0u8; 8];
+        let mut o_lam = 2_000_000u64;
+        let prog = Pubkey::new_unique();
+        let owned = AccountInfo::new(&team, false, true, &mut o_lam, &mut o_data, &prog, false, 0);
+        assert_eq!(code(resolve_split_team(&s, None, std::slice::from_ref(&owned)).map(|_| ())), Some(TEAM_MISSING));
+        // … and read-only.
+        let mut r_data: Vec<u8> = vec![];
+        let mut r_lam = 2_000_000u64;
+        let read_only = AccountInfo::new(&team, false, false, &mut r_lam, &mut r_data, &system_program::ID, false, 0);
+        assert_eq!(code(resolve_split_team(&s, None, std::slice::from_ref(&read_only)).map(|_| ())), Some(TEAM_MISSING));
+        // `team_bps == 0`: nobody to pay, nothing required, the nominee ignored.
+        let s0 = Split { team_bps: 0, dev_bps: 30, ..s };
+        let r = resolve_split_team(&s0, Some(&atk_nominee), &[]).unwrap();
+        assert_eq!(r.kind, Referrer::None);
+        assert!(r.dest.is_none());
     }
 }

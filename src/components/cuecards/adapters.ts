@@ -14,6 +14,7 @@
 
 import { bondingCurvePct } from "@/components/launchpad/CreatorTokenCard";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import { chainPillFor, isExternalPairChain } from "@/lib/launchpad/badges";
 import { DEMO_MODE } from "@/lib/demoMode";
 import {
   seedDiamonds,
@@ -33,13 +34,32 @@ import type {
   TokenCueCardVM,
 } from "@/lib/cuecards/types";
 
+/** A Base/BNB string on a launch can only mean an EXTERNAL DexScreener pair
+ *  (badges.ts: every Sigma launch is Solana or Robinhood) — the screener's
+ *  compatibility shim reaching this adapter through its ⋮ Quote post. Such a
+ *  token has no Sigma mint and no creator leg, so its card carries NO chain
+ *  pill (TokenCueCardVM.chain: "absent renders no pill rather than guessing
+ *  Solana") and NO contract glyphs: badgeChainFrom's Solana fallback and the
+ *  resolver's reading of a launch's flags are both Sigma-launch answers, and
+ *  on a Base pair the first drew the wrong chain while the second made a
+ *  Sigma fee claim on a token Sigma never launched. A fixture with no chain is NOT
+ *  external — it stays a Solana row (the serializer stamps real rows; the
+ *  fixture tables predate Robinhood). */
+// `isExternalPairChain` lives in badges.ts since 2026-10-11 — ONE list of the
+// external chains. The copy that used to sit here knew only Base and BNB, so an
+// Ethereum or HyperEVM pair read as a Sigma launch and drew a Solana pill.
+
 /** Terminal launch → creator-token cue card. */
 export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
   const extras = demoExtrasFor(l.ticker);
   const graduated = l.phase === "graduated";
-  // Round 22: launch-contract + pair flags for the handle-row icons —
-  // the SAME deterministic terminalEntryFromLaunch derivation the board
-  // uses (r16 convention), so a token's icons agree everywhere.
+  const external = isExternalPairChain(l.chain);
+  // Round 22: launch-contract + pair flags for the handle-row icons — the
+  // SAME terminalEntryFromLaunch fold the board uses, so a token's icons
+  // agree everywhere. The fold reads REAL flags off the launch object (it
+  // used to hash them from the mint); the card hands them to the badge
+  // resolver, which reads a row with no split, no Gold and no Big Red as
+  // PLAIN — no contract glyph (spec §6.1, T4).
   const feat = terminalEntryFromLaunch(l).features;
   const bondPctRaw = bondingCurvePct(l);
   return {
@@ -75,13 +95,29 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
     motif: extras.motif,
     hue: extras.hue,
     launchedAt: l.launchedAt,
-    features: {
-      goldenHour: feat.goldenHour,
-      bigRed: feat.bigRed,
-      tokenizedAgent: feat.tokenizedAgent,
-      cashback: feat.cashback,
-      pairUsdc: feat.pairUsdc,
-    },
+    features: external
+      ? undefined
+      : {
+          goldenHour: feat.goldenHour,
+          bigRed: feat.bigRed,
+          tokenizedAgent: feat.tokenizedAgent,
+          teamBps: feat.teamBps,
+          devBps: feat.devBps,
+          holdersBps: feat.holdersBps,
+          pairUsdc: feat.pairUsdc,
+          gold: feat.gold,
+          marketing: feat.marketing,
+          quoteAssetKey: feat.quoteAssetKey,
+        },
+    // The bottom-right chain pill. Sigma launches are Solana or Robinhood;
+    // a fixture with no chain is a Solana row (the serializer stamps real
+    // rows, and the fixture tables predate Robinhood); an external pair's
+    // chain has no mark here (chainPillFor → undefined).
+    chain: chainPillFor(l.chain),
+    // The launch's own chain, carried so a card QUOTED from this one stays on
+    // it: toQuotedLaunch used to rebuild the launch from `chain` alone, and an
+    // external pair's pill-less `undefined` became "solana" on the quote.
+    pairChain: l.chain,
   };
 }
 

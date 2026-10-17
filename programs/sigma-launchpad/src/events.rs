@@ -25,6 +25,19 @@ pub struct TradeEvent {
     pub virtual_sol: u64,
     pub virtual_token: u64,
     pub real_sol_reserves: u64,
+    /// The snipe fee this trade paid, in the market's own denomination. Zero on
+    /// every sell (the fee prices entering early, never exiting) and on any buy
+    /// past SNIPE_FEE_WINDOW_SECONDS.
+    ///
+    /// APPENDED, and that is what makes it safe: scripts/sigma-indexer.ts
+    /// decodes this event by fixed offsets behind a `buf.length >=` guard, so a
+    /// longer struct is read exactly as before and a shorter one still decodes.
+    /// Not yet READ anywhere — landing it in the DB is a Prisma migration and
+    /// migrations are out of scope by standing instruction. It is emitted now
+    /// regardless, because events are not retroactive: a tax charged before this
+    /// field exists is unattributable forever, visible only as an unexplained
+    /// delta in lp_fee_reserve.
+    pub snipe_fee: u64,
 }
 
 #[event]
@@ -86,4 +99,158 @@ pub struct QuoteConfigInitialised {
     pub quote_mint: Pubkey,
     pub quote_decimals: u8,
     pub quote_token_program: Pubkey,
+}
+
+/// Emitted once per marketing-allocation launch, alongside the unchanged
+/// `MarketCreated`. `reserved` is the bucket minted into the marketing vault:
+/// TOTAL_SUPPLY × marketing_bps / 10_000, on top of the curve's supply.
+#[event]
+pub struct MarketingLaunched {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub marketing_bps: u16,
+    pub reserved: u64,
+}
+
+/// Emitted once per Gold launch, alongside the unchanged `MarketCreated`.
+/// `hour_utc` is the creator's chosen hour at creation; `set_gold_hour` on
+/// the Gold program emits its own event when it moves.
+#[event]
+pub struct GoldLaunched {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub hour_utc: u8,
+}
+
+/// Emitted once per launch that names a referral partner (§1.6). One-shot, so
+/// there is no "changed" counterpart to this and never will be.
+///
+/// The indexer needs this because `TokenLaunch.referralWallet` is written by
+/// the server from the form, BEFORE the set transaction confirms — two writers
+/// for one fact. This event is the chain's half, so a row claiming a partner
+/// the chain never got is findable rather than merely unlikely.
+#[event]
+pub struct LaunchReferralSet {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub wallet: Pubkey,
+}
+
+// ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ───────────────────────────
+
+/// Emitted once per Bagwork launch, beside the usual `MarketCreated`. The rate
+/// is the whole point of carrying it: it is fixed at creation with the config
+/// authority burned, so this log line is the only place the indexer can learn
+/// a launch's tax without unpacking the mint's extension data.
+#[event]
+pub struct BagworkLaunched {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub tax_bps: u16,
+}
+
+#[event]
+pub struct ReflectionsClaimed {
+    pub mint: Pubkey,
+    pub owner: Pubkey,
+    /// What the wallet NETTED, in the launch token, after the extension's
+    /// withheld slice on the grossed-up payout — not what left the vault.
+    /// Reporting the gross would overstate every claim by the tax rate.
+    pub amount: u64,
+}
+
+// ── fee-split events — Stream L ──
+
+/// Emitted once per split launch beside `MarketCreated`: the locked division
+/// of the creator leg, so the indexer learns it from the log without a second
+/// account read. Immutable thereafter — there is no setter to emit again.
+#[event]
+pub struct LaunchSplitSet {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub team_wallet: Pubkey,
+    pub team_bps: u16,
+    pub dev_bps: u16,
+    pub holders_bps: u16,
+    /// 0–23, or 255 for no Golden Hour (holders_bps == 0).
+    pub hour_utc: u8,
+}
+
+/// Emitted on every trade of a split market: the three cuts as paid, and the
+/// holders cut the Golden Hour waived (kept by the buyer / returned to the
+/// seller). `TradeEvent.sol_amount` is already net of `waived`.
+#[event]
+pub struct SplitPaid {
+    pub mint: Pubkey,
+    pub trader: Pubkey,
+    pub is_buy: bool,
+    pub team: u64,
+    pub dev: u64,
+    pub holders: u64,
+    pub waived: u64,
+}
+
+
+// ── marketing bolt-on events — Stream M appends below this line ──
+
+/// Emitted once per marketing launch beside `MarketCreated` and
+/// `LaunchSplitSet`, by `marketing::init_allocation` (the create must not
+/// emit it a second time). `reserved` is the bucket minted into the marketing
+/// vault: TOTAL_SUPPLY × allocation_bps / 10_000.
+#[event]
+pub struct MarketingAllocated {
+    pub mint: Pubkey,
+    pub allocation_bps: u16,
+    pub reserved: u64,
+    pub window_seconds: u32,
+    pub threshold_wallets: u16,
+    pub claim_end: i64,
+}
+
+/// A snapshot published or replaced. `threshold_met` is the LATCHED value
+/// after this publish, not whether this one met it.
+#[event]
+pub struct MarketingSnapshotPublished {
+    pub mint: Pubkey,
+    pub version: u32,
+    pub total_points: u64,
+    pub participant_count: u32,
+    pub threshold_met: bool,
+}
+
+/// One claim paid. `amount` is the delta moved this time; `claimed_total` is
+/// the wallet's cumulative claim — the figure `enroll_allocation` was told,
+/// the base of the hook's free 20%.
+#[event]
+pub struct MarketingClaimed {
+    pub mint: Pubkey,
+    pub claimant: Pubkey,
+    pub amount: u64,
+    pub claimed_total: u64,
+}
+
+/// The book closed and the remainder burned — on BOTH paths (O11).
+#[event]
+pub struct MarketingSettled {
+    pub mint: Pubkey,
+    pub burned: u64,
+    pub threshold_met: bool,
+}
+
+/// A paper-hands tax prepaid and split three ways by the launch's
+/// `LaunchSplit`: `team + dev + burned == tax`.
+#[event]
+pub struct PaperHandsTaxPaid {
+    pub mint: Pubkey,
+    pub wallet: Pubkey,
+    pub excess: u64,
+    pub tax: u64,
+    pub team: u64,
+    pub dev: u64,
+    pub burned: u64,
+}
+
+#[event]
+pub struct MarketingAuthoritySet {
+    pub authority: Pubkey,
 }

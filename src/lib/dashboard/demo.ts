@@ -88,8 +88,8 @@ const CREATOR_LAUNCHES: {
     features: {
       degenMode: false,
       whitelist: false,
-      goldenHour: true,
-      cashback: false,
+      goldenHour: false,
+      gold: true,
       tokenizedAgent: true,
       bigRed: true,
     },
@@ -105,11 +105,13 @@ const CREATOR_LAUNCHES: {
     ticker: "MICHI",
     colorRgb: "224,168,90",
     raisedSol: 85, // = its graduationSol
+    // A pre-pivot Big Red fixture: no split columns (a legacy row), Big Red
+    // armed — the resolver wears Big Red. Big Red is the row's story (the pot
+    // below); a fixture should not rehearse a launch that cannot exist.
     features: {
       degenMode: true,
       whitelist: false,
       goldenHour: false,
-      cashback: true,
       tokenizedAgent: true,
       bigRed: true,
     },
@@ -127,11 +129,14 @@ const CREATOR_LAUNCHES: {
     // Same defect as GOAT/MICHI above, one row further down: 98.4 against an
     // 85 target rendered "98.4 / 85.00 ◎ raised" at a clamped 100%.
     raisedSol: 85, // = its graduationSol
+    // A pre-pivot Gold fixture: the legacy `gold` flag and no split columns —
+    // the resolver reads it as the whole leg to holders (0 / 0 / leg) and
+    // wears the Split glyph, which is what that market is on chain.
     features: {
       degenMode: false,
       whitelist: false,
-      goldenHour: true,
-      cashback: true,
+      goldenHour: false,
+      gold: true,
       tokenizedAgent: false,
       bigRed: false,
     },
@@ -151,7 +156,6 @@ const CREATOR_LAUNCHES: {
       degenMode: false,
       whitelist: true,
       goldenHour: false,
-      cashback: false,
       tokenizedAgent: true,
       bigRed: false,
     },
@@ -171,7 +175,6 @@ const CREATOR_LAUNCHES: {
       degenMode: true,
       whitelist: false,
       goldenHour: false,
-      cashback: false,
       tokenizedAgent: false,
       bigRed: false,
     },
@@ -406,8 +409,8 @@ const LEGACY_SAMPLE: DashboardData = {
       features: {
         degenMode: false,
         whitelist: false,
-        goldenHour: true,
-        cashback: false,
+        goldenHour: false,
+        gold: true,
         tokenizedAgent: true,
         bigRed: true,
       },
@@ -440,7 +443,9 @@ const LEGACY_SAMPLE: DashboardData = {
         degenMode: true,
         whitelist: false,
         goldenHour: false,
-        cashback: true,
+        teamBps: 10,
+        devBps: 20,
+        holdersBps: 20,
         tokenizedAgent: false,
         bigRed: false,
       },
@@ -473,7 +478,6 @@ const LEGACY_SAMPLE: DashboardData = {
         degenMode: false,
         whitelist: true,
         goldenHour: false,
-        cashback: false,
         tokenizedAgent: false,
         bigRed: false,
       },

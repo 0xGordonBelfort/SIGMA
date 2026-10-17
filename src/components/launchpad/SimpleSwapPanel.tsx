@@ -27,6 +27,7 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { PriorityFeeModal } from "./PriorityFeeModal";
 import { TokenGraphic } from "./TokenGraphic";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
+import { PaperHandsTaxLine } from "@/components/marketing/PaperHandsTaxLine";
 
 // USD-first (founder 2026-08-23): the SOL input unit is GONE — users
 // type dollars (USD or USDC), and the SOL leg is sized at submit via the
@@ -420,6 +421,23 @@ export function SimpleSwapPanel({
         <div className="rounded-lg border border-green-400/55 bg-green-500/15 px-2.5 py-1.5 text-[10px] text-green-200 font-bold font-mono break-all">
           tx: {success.slice(0, 24)}…
         </div>
+      )}
+
+      {/* Paper-hands tax (spec §7.3) — ONE informational line above the Sell
+          control, only for a hooked marketing-allocation mint whose quote
+          says this sell exceeds the wallet's free 20% this 24 h. Both venues
+          prepay the tax themselves — useSigma.sell on the curve, useSigmaDex.swap
+          on the AMM once graduated — so the line is mounted for every sell and
+          only tells the seller the figure first. Nothing else in this panel
+          changes for it. */}
+      {side === "sell" && trade.ready && valid && (
+        <PaperHandsTaxLine
+          mint={launch.mint}
+          ticker={launch.ticker}
+          wallet={trade.walletAddress}
+          amountSol={toSol(numeric)}
+          tokensForSol={trade.tokensForSol}
+        />
       )}
 
       {/* CTA — pushed to the bottom via mt-auto */}

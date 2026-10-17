@@ -33,16 +33,13 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
-  AlarmClock,
   Bookmark,
-  Bot,
   CircleDollarSign,
   Copy,
   Droplet,
   ExternalLink,
   Gauge,
   Globe,
-  HandCoins,
   Heart,
   Lock,
   Megaphone,
@@ -55,13 +52,26 @@ import {
   Shield,
   Unlock,
   Star,
-  Target,
   Users,
   UserX,
   Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import {
+  AGENT_GLYPH,
+  BADGE_INFO,
+  CONTRACT_GLYPHS,
+  MARKETING_GLYPH,
+  badgeChainFrom,
+  badgeInfoFor,
+  chainPillFor,
+  resolveTokenBadges,
+  splitFromFeatures,
+  type BadgeGlyph,
+} from "@/lib/launchpad/badges";
+import { ChainPill } from "./ChainPill";
+import { StockPairChip } from "./StockPairChip";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeIcon, type UserBadge } from "@/components/org/BadgeIcon";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
@@ -304,15 +314,21 @@ export function CreatorPfp({
  *
  *  A green line traces the perimeter and fills proportionally to the
  *  token's bonding-curve percentage. The trace begins at the
- *  bottom-right corner (where the Sigma mark sits) and runs:
- *    • bottom edge, right→left   …  0–25%
- *    • left edge,   bottom→top    … 25–50%
- *    • top edge,    left→right    … 50–75%
- *    • right edge,  top→bottom    … 75–100% → full circuit = ready to graduate
+ *  bottom-LEFT corner (where the Sigma mark sits) and runs:
+ *    • bottom edge, left→right    …  0–25%
+ *    • right edge,  bottom→top    … 25–50%
+ *    • top edge,    right→left    … 50–75%
+ *    • left edge,   top→bottom    … 75–100% → full circuit = ready to graduate
  *
- *  Implementation: a rounded <rect> rotated 180° so its native
- *  clockwise-from-top-left stroke becomes the bottom-right-origin,
- *  bottom→left→top→right path above. `pathLength="100"` normalizes the
+ *  ⚠️ THE ORIGIN MOVED (2026-10-03). The trace used to start bottom-RIGHT,
+ *  but that corner now belongs to the chain pill on every token graphic
+ *  (docs/TOKEN_CONTRACTS_SPEC.md §6.1 — the same spot PumpFun uses, so it
+ *  has to be the same spot on every surface). The Sigma mark keeps its job
+ *  as the trace's start/finish point; it just moved one corner over.
+ *
+ *  Implementation: a rounded <rect> mirrored vertically so its native
+ *  clockwise-from-top-left stroke becomes the bottom-left-origin,
+ *  right→up→left→down path above. `pathLength="100"` normalizes the
  *  perimeter to 100 units, so stroke-dashoffset maps 1:1 to percentage
  *  and a CSS transition animates the fill smoothly as the value updates. */
 function BondingCurveFrame({ pct }: { pct: number }) {
@@ -345,7 +361,7 @@ function BondingCurveFrame({ pct }: { pct: number }) {
           height="96"
           rx="8"
           pathLength={100}
-          transform="rotate(180 50 50)"
+          transform="scale(1 -1) translate(0 -100)"
           strokeLinecap="round"
           strokeDasharray="100"
           className={cn(
@@ -359,10 +375,11 @@ function BondingCurveFrame({ pct }: { pct: number }) {
           }}
         />
       </svg>
-      {/* Sigma mark anchored to the bottom-right corner — the trace's
-          start/finish point. Glows green once fully bonded. */}
+      {/* Sigma mark anchored to the bottom-LEFT corner — the trace's
+          start/finish point. Glows green once fully bonded. (Bottom-right
+          is the chain pill's; see the docblock.) */}
       <span
-        className="pointer-events-none absolute -bottom-1 -right-1 inline-flex rounded-md ring-1 ring-black/60"
+        className="pointer-events-none absolute -bottom-1 -left-1 inline-flex rounded-md ring-1 ring-black/60"
         title={`${clamped.toFixed(0)}% bonded`}
       >
         <SigmaMark
@@ -416,16 +433,21 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // routinely returns the Robinhood tiers, which this enumeration did not
   // mention at all. A reader checking the popover against these numbers would
   // find them disagreeing on every Robinhood row and conclude the UI was wrong.
-  // (It also still described the Cashback redirect as live; nothing implements
-  // cashback on either chain — see the CASHBACK note in fees.ts.)
+  // (It also once described a trader-rebate redirect; that kind is gone — the
+  // creator leg is DIVIDED by the row's locked split instead, see the FEE
+  // SPLIT block in fees.ts. The bullets below state the GROSS creator leg each
+  // tier pays; the split divides that leg by ratio.)
   //   • Bonding curve ("new"/"mid"), SOLANA → 1.30%  (0.50 creator ·
-  //     0.10 referral · 0.20 LP · 0.50 house).
-  //   • Bonding curve, ROBINHOOD → 1.30%  (0.60 creator · 0.20 LP ·
-  //     0.10 referral · 0.40 house).
-  //   • Graduated, ROBINHOOD → DEX 1.30%  (0.60 creator · 0.20 LP ·
-  //     0.10 referral · 0.40 house) — same split as its curve, no MC tiering.
-  //   • Graduated, $69K–$15M MC → DEX 1.30%  (0.40 creator · 0.10 referral ·
-  //     0.60 house · 0.20 LP).
+  //     0.20 LP · 0.60 house; the 0.10 referral is a SLICE OF the creator's
+  //     0.50, so the three legs are what sum to 1.30).
+  //   • Bonding curve, ROBINHOOD → 1.30%  (0.70 creator · 0.20 LP ·
+  //     0.40 house; no fixed referral slice on EVM — the team share is the
+  //     launch's split).
+  //   • Graduated, ROBINHOOD → DEX 1.30%  (0.70 creator · 0.20 LP ·
+  //     0.40 house; no fixed referral slice on EVM either) — same split as
+  //     its curve, no MC tiering.
+  //   • Graduated, $69K–$15M MC → DEX 1.30%  (0.50 creator · 0.20 LP ·
+  //     0.60 house; the 0.10 referral is a slice of the creator's 0.50).
   //   • Graduated, $15M+ MC → DEX 0.30%  (0.05 creator · 0.05 house ·
   //     0.20 LP; the referral leg is 0 at this tier).
   // Detection keys off the same `bucket` + market cap the board already
@@ -435,24 +457,50 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // the CREATOR's leg, never Sigma's and never added on top — this block said
   // "carved out of house" through the migration that inverted it.
   //
-  // THE TWO UNPAYABLE CASES NO LONGER LAND IN THE SAME PLACE. With no referrer
-  // the leg folds to house, so on Robinhood house takes 0.40% referred and
-  // 0.50% unreferred. On a SELF-REFERRAL it returns to the creator instead
-  // (0.70%), leaving house whole at 0.40% — a trader passing their own address
-  // gains nothing, which is what removes the incentive to try.
+  // TWO DIFFERENT MECHANISMS SHARE THE WORD "REFERRAL", and the bullets above
+  // mix them. On the BONDING tiers it is the launch referral (§1.6): a partner
+  // the creator names ONCE, per market, paid on chain on every curve trade out
+  // of the creator's own leg. Name nobody — the common case — and the creator
+  // keeps the whole leg; the slice cannot land anywhere else. On the DEX tiers
+  // it is still the per-trade referrer (D8) — the creator's team wallet, passed
+  // by the client — and it folds back into the CREATOR's leg when the trade
+  // carries none, exactly as on the bonding tiers. Two mechanisms, one
+  // destination for an unpayable slice. It used to fold to house, which is what
+  // made Sigma's realised leg depend on whether a caller typed an address.
   //
-  // WHERE THE SLICE GOES ALSO DIFFERS BY CHAIN: both EVM contracts credit the
-  // referrer on chain, per trade, while Solana's BONDING leg is still HELD IN
-  // TREASURY until attribution ships. Canonical on both chains; actually paid
-  // out on one.
+  // ⚠️ SIGMA'S LEG IS NOT PART OF EITHER FOLD ON THE CURVE. House is 0.60% on
+  // Solana and 0.40% on Robinhood whether or not a launch named a partner, and
+  // the trader pays the same 1.30% either way. This block used to say the
+  // Solana slice was HELD IN TREASURY until attribution shipped — that was the
+  // old four-leg model, where Sigma took 60 under two names. §1.6 retired it:
+  // the 10 bps now has a real destination and it comes out of the creator.
   //
-  // ⚠️ THESE BULLETS ARE A PARAPHRASE OF fees.ts AND HAVE DRIFTED TWICE — once
-  // listing only Solana, once carrying the previous migration's EVM numbers.
-  // verify-usd-surfaces §8b now reads this block RAW and pins it to the tier
-  // table, because §7/§7b strip comments and cannot see it.
+  // ⚠️ THESE BULLETS ARE A PARAPHRASE OF fees.ts AND HAVE DRIFTED THREE TIMES
+  // — once listing only Solana, once carrying the previous migration's EVM
+  // numbers, and once (the two DEX rows above) stating the creator leg NET of
+  // the slice with the slice beside it as a fourth addend, while the two
+  // bonding rows beside them stated it GROSS. All four tiers carry
+  // `referralInsideCreator`, so all four describe ONE model, and the two
+  // shapes disagreed about who keeps the 10 bps on the common path. Every row
+  // now states the GROSS creator leg with the slice declared inside it.
+  //
+  // verify-usd-surfaces §8b reads this block RAW and pins it to the tier
+  // table, because §7/§7b strip comments and cannot see it. It used to do that
+  // with four `rowRaw.includes("<figure>")` presence checks, which had NO
+  // TEETH: the figures repeat across bullets, so changing one bullet's
+  // "0.40 house" to "0.50 house" left the other bullet's "0.40 house" to
+  // satisfy the same `includes` and the gate stayed green. §8b now parses each
+  // bullet, binds it to its tier, and rejects ANY fee figure in the block that
+  // is not one of that bullet's own tier's legs — so a wrong figure fails even
+  // when the right figure survives next door.
+  // The row's locked split divides the tier's creator leg (fee-split pivot,
+  // 2026-10-11): team / dev / holders by ratio, read off the SAME features the
+  // badge resolver reads (`splitFromFeatures`), so the popover's rows and the
+  // Split glyph's shares cannot disagree. A legacy row (no split) takes the
+  // legacy path — the whole leg to the creator, the fixed slice beside it.
   const tradeFee: TradeFeeBreakdown = getTokenTradeFees(
     { bucket: entry.bucket, marketCapUsd: launch.marketCapUsd, chain: toFeeChain(launch.chain) },
-    { hasReferrer: true, cashbackEnabled: features.cashback }
+    { hasReferrer: true, split: splitFromFeatures(features) }
   );
   // Mock entries only: true when the row comes from the deterministic dev
   // dataset (mock source mode + present in the generated pool). Live-sourced
@@ -644,19 +692,30 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
 
   // Round 16 (user): the corner shows ONE launch-contract icon — which
   // smart contract the token launched on — instead of the old every-flag
-  // row. Precedence when several flags are set: goldenHour > bigRed >
-  // tokenizedAgent > cashback (the rarer/louder programs win). Tokens
-  // with none of the flags show nothing. The USDC glyph is a PAIR marker,
-  // not a launch type, so it renders alongside the one launch icon.
-  const launchFeature = features.goldenHour
-    ? { tone: "yellow" as const, label: "Golden Hour", icon: <AlarmClock size={18} /> }
-    : features.bigRed
-      ? { tone: "rose" as const, label: "Big Red", icon: <Target size={18} /> }
-      : features.tokenizedAgent
-        ? { tone: "green" as const, label: "Tokenized Agent", icon: <Bot size={18} /> }
-        : features.cashback
-          ? { tone: "green" as const, label: "Cashback", icon: <HandCoins size={18} /> }
-          : null;
+  // row. The ONE is now the resolver's `contract` (docs/TOKEN_CONTRACTS_SPEC.md
+  // §6.1, T4): Big Red when armed, else the Split glyph when the row carries
+  // its locked split (a legacy Gold row reads as the whole leg to holders),
+  // else none — a legacy plain launch wears NO contract glyph, because its
+  // creator keeps the leg and a glyph would promise a division the chain never
+  // pays. So a row wears at most one contract glyph; nothing is derived from a
+  // precedence ladder here. The Marketing megaphone and the Agent bot are
+  // ORTHOGONAL to the contract (a Marketing allocation rides the same composite
+  // hook as the split's holders share; Robinhood has no Marketing, §1.4), so
+  // they render beside it rather than hiding behind it as the old ladder made
+  // the agent do. The pair
+  // marker (STOCK chip for an equity quote, USDC for a stable) stays a PAIR
+  // marker, not a launch type.
+  const badges = resolveTokenBadges({
+    ...features,
+    chain: badgeChainFrom(launch.chain),
+  });
+  const contractGlyph: BadgeGlyph | null = badges.contract
+    ? CONTRACT_GLYPHS[badges.contract]
+    : null;
+  const sideGlyphs: BadgeGlyph[] = [
+    ...(badges.marketing ? [MARKETING_GLYPH] : []),
+    ...(badges.agent ? [AGENT_GLYPH] : []),
+  ];
 
   // Round 37 (item 2) / round 38 (item 3, amended): the badges render in
   // DIFFERENT spots per density — board: teardrop+communities in the
@@ -971,11 +1030,14 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
             </div>
 
             {/* Bonding-curve progress — a green line tracing the graphic's
-                perimeter with a Sigma mark pinned to the bottom-right.
+                perimeter with a Sigma mark pinned to the bottom-LEFT.
                 GRADUATED cards have no curve, so they skip it. */}
             {entry.bucket !== "graduated" && (
               <BondingCurveFrame pct={entry.bondingPct ?? 0} />
             )}
+            {/* Chain pill — bottom-right of the token graphic on EVERY
+                surface (spec §6.1), the same spot PumpFun uses. */}
+            <ChainPill chain={chainPillFor(launch.chain)} />
 
             {/* full-art popover */}
             <Popover className="left-0 top-[calc(100%+6px)] w-44">
@@ -1251,37 +1313,53 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                 title={`${launch.holders.toLocaleString()} holders`}
               />
             </div>
-            {(launchFeature || features.pairUsdc) && (
-              // Round 38 (item 3b): in dock density this is the launch-
-              // contract icon's slot in the right-edge vertical stack —
-              // ⋮ (tier 1) → teardrop → communities (tier 2) → THIS icon
-              // (tier 3) → Fast Buy (tier 4). flex-row-reverse pins the
-              // launch icon to the right EDGE in dense (the USDC pair
-              // marker rides inboard of it); the board's order + markup
-              // are untouched. The r37 contract chip left this cluster —
-              // it's back under the art (see the amendment above).
-              <span
-                className={cn(
-                  "flex shrink-0 items-center gap-1",
-                  dense && "flex-row-reverse"
-                )}
-              >
-                {launchFeature && (
-                  <FeatureIcon
-                    tone={launchFeature.tone}
-                    label={launchFeature.label}
-                    icon={launchFeature.icon}
-                  />
-                )}
-                {features.pairUsdc && (
-                  <FeatureIcon
-                    tone="blue"
-                    label="USDC pair"
-                    icon={<CircleDollarSign size={18} />}
-                  />
-                )}
-              </span>
-            )}
+            {/* Round 38 (item 3b): in dock density this is the launch-
+                contract icon's slot in the right-edge vertical stack —
+                ⋮ (tier 1) → teardrop → communities (tier 2) → THIS icon
+                (tier 3) → Fast Buy (tier 4). flex-row-reverse pins the
+                launch icon to the right EDGE in dense (the pair marker
+                rides inboard of it); the board's order + markup are
+                untouched. The contract icon renders only when the row
+                names a kind — a plain launch (all-false → plain) has
+                none, and the side glyphs / pair marker take the slot. */}
+            <span
+              className={cn(
+                "flex shrink-0 items-center gap-1",
+                dense && "flex-row-reverse"
+              )}
+            >
+              {contractGlyph && badges.contract ? (
+                <FeatureIcon
+                  tone={contractGlyph.tone}
+                  label={contractGlyph.label}
+                  icon={<contractGlyph.icon size={18} />}
+                  // Row-aware: the Split popover prints THIS row's three
+                  // shares (badgeInfoFor), never the generic sentence.
+                  desc={badgeInfoFor(badges.contract, badges.chain, badges.split)}
+                />
+              ) : null}
+              {sideGlyphs.map((g) => (
+                <FeatureIcon
+                  key={g.label}
+                  tone={g.tone}
+                  label={g.label}
+                  icon={<g.icon size={18} />}
+                />
+              ))}
+              {badges.stockPair ? (
+                <FeatureIcon
+                  tone="neutral"
+                  label="Stock pair"
+                  icon={<StockPairChip variant="glyph" size={18} />}
+                />
+              ) : features.pairUsdc ? (
+                <FeatureIcon
+                  tone="blue"
+                  label="USDC pair"
+                  icon={<CircleDollarSign size={18} />}
+                />
+              ) : null}
+            </span>
           </div>
 
           {/* Tier 4 — action footer: a slim safety cluster + clean social
@@ -2026,10 +2104,17 @@ function FeeBreakdown({
 }) {
   const r = fee.recipients;
   const stageLabel = fee.tier.label;
+  // The creator leg's rows read the SPLIT's names — team / dev / holders —
+  // whether or not this row has one (fee-split pivot, 2026-10-11): on a split
+  // launch they are the three locked shares divided from this tier's leg by
+  // ratio; on a legacy row `dev` is the creator's leg and `team` the fixed
+  // slice, so the same rows describe both. "Dev" is the creator's own share
+  // (or the Big Red pot when armed); "Holders" reflects through Gold and is
+  // the share the hour waives (the note says so when it is).
   const rows = (
     [
       { key: "house", label: "Sigma", bps: r.house, tone: "text-green-300" },
-      { key: "creator", label: "Creator", bps: r.creator, tone: "text-sky-300" },
+      { key: "dev", label: "Dev", bps: r.dev, tone: "text-sky-300" },
       {
         key: "lp",
         label: "Liquidity",
@@ -2037,16 +2122,31 @@ function FeeBreakdown({
         tone: "text-emerald-300",
       },
       {
-        key: "cashback",
-        label: "Cashback",
-        note: "→ you",
-        bps: r.cashback,
+        key: "holders",
+        label: "Holders",
+        note: r.waived > 0 ? "→ waived this hour" : undefined,
+        bps: r.holders,
         tone: "text-amber-300",
       },
       {
-        key: "referral",
-        label: "Referral",
-        bps: r.referral,
+        key: "team",
+        // THE LABEL READS THE FLAG: on every tier WITH a creator leg (both
+        // bonding tiers, both AMMs — `referralInsideCreator`) the share is the
+        // creator's TEAM WALLET: the partner the creator named at creation, at
+        // the rate the split locked (a legacy row: the fixed slice). "Team
+        // wallet" is the founder's user-visible name for it (2026-10-03) and
+        // what the create form calls the field, so a creator reads one word
+        // for one share of their own leg on every venue — curve and AMM,
+        // Solana and Robinhood.
+        //
+        // THE ELSE BRANCH IS STILL REACHABLE AND STILL CORRECT: `nonplatform_*`
+        // has no creator leg (`creator: 0`), so its slice really is a third
+        // party's per-trade attribution on a pair Sigma did not launch, and it
+        // really does fold to house unattributed. "Team wallet" there would
+        // name a creator who does not exist. Hence the flag rather than a
+        // hardcoded string.
+        label: fee.tier.referralInsideCreator ? "Team wallet" : "Referral",
+        bps: r.team,
         tone: "text-fuchsia-300",
       },
     ] as { key: string; label: string; note?: string; bps: number; tone: string }[]
@@ -2095,22 +2195,23 @@ function FeeBreakdown({
 
 /** Plain-language explanation for each contract / perk glyph, surfaced in
  *  the hover popover so a trader always knows what an icon means. Keyed by
- *  the same `label` the activeFeatures list emits. */
+ *  the same `label` the glyph set emits (src/lib/launchpad/badges.ts).
+ *
+ *  ⚠️ MONEY CLAIMS. A popover on a trading row is where a trader decides what
+ *  a trade costs them, so each contract line says where the creator leg GOES
+ *  and that the total never changes — never "on top" (spec §0.1). The
+ *  sentences are BADGE_INFO's, one source for every surface, with every
+ *  percentage derived from fees.ts (verify-usd-surfaces §8a: no typed rate on
+ *  a fee surface). "Split" here is the GENERIC sentence; a row that has its
+ *  split in hand passes `badgeInfoFor(...)` as the icon's `desc` so the
+ *  popover prints that row's three shares (fee-split pivot, 2026-10-11).
+ *  The rebate kind and Gold left this table with their kinds. */
 export const FEATURE_INFO: Record<string, string> = {
-  // ⚠️ THIS SAID: "A share of every trade's fees is streamed back to holders as
-  // on-chain cashback." Nothing streams anything. `git grep -i cashback --
-  // programs/ contracts/` returns nothing on either chain — the same fact
-  // LaunchCreateInline cites as its reason to refuse the feature. A popover on
-  // a trading row is where a trader decides what a trade costs them, so a
-  // rebate named there is a money claim, not a marketing line.
-  Cashback:
-    "Not active. No launchpad program pays cashback on either chain, so nothing is streamed to holders and the creator still receives their full fee. Shown only because this launch has the flag set.",
-  "Big Red":
-    "Big Red buyback — a share of trading fees is diverted into a buyback fund. The creator can set a target market cap to auto-trigger it, or fire the buyback manually from their dashboard.",
-  "Golden Hour":
-    "A limited launch window with boosted rewards and reduced fees for the earliest traders.",
-  "Tokenized Agent":
-    "Backed by an autonomous AI agent whose actions and revenue are tied on-chain to this token.",
+  Split: BADGE_INFO.split,
+  "Big Red": BADGE_INFO.bigRed,
+  "Marketing Allocation": BADGE_INFO.marketing,
+  "Tokenized Agent": BADGE_INFO.agent,
+  "Stock pair": BADGE_INFO.stockPair,
   "USDC pair":
     "Liquidity is paired against USDC instead of SOL, so the price is quoted directly in dollars.",
 };
@@ -2119,18 +2220,26 @@ export function FeatureIcon({
   icon,
   label,
   tone,
+  desc: descOverride,
 }: {
   icon: React.ReactNode;
   label: string;
-  tone: "green" | "rose" | "yellow" | "blue";
+  tone: "green" | "rose" | "yellow" | "gold" | "blue" | "neutral";
+  /** Row-aware popover copy (the Split glyph's three shares). Falls back to
+   *  FEATURE_INFO[label] — the generic sentence — when absent. */
+  desc?: string;
 }) {
   const map = {
     green: { fg: "text-green-300", glow: "rgba(74,222,128,0.55)" },
     rose: { fg: "text-rose-300", glow: "rgba(248,113,113,0.55)" },
     yellow: { fg: "text-yellow-300", glow: "rgba(250,204,21,0.55)" },
+    // Gold-toned (amber) — the badge system's Gold, distinct from the
+    // legacy yellow so a Gold token never reads as the old Golden Hour.
+    gold: { fg: "text-amber-300", glow: "rgba(251,191,36,0.55)" },
     blue: { fg: "text-sky-300", glow: "rgba(56,189,248,0.55)" },
+    neutral: { fg: "text-ink-100", glow: "rgba(255,255,255,0.35)" },
   }[tone];
-  const desc = FEATURE_INFO[label] ?? label;
+  const desc = descOverride ?? FEATURE_INFO[label] ?? label;
   // No bordered tile — the glyphs sit bare with just their colored glow.
   // (The boxed ring/border was removed per design; size + color + glow
   // are unchanged so the icons read exactly as before, minus the outline.)

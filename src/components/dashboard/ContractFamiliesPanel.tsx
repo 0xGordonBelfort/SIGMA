@@ -5,8 +5,9 @@
 // Every state on this surface is AUTHORED in lib/dashboard/contractFamilies.ts
 // and nothing is fetched. That is not a stub — it is the honest shape. Six of
 // the eight have nothing on chain a creator could read, and the two that are
-// deployed are on devnet, on unmerged branches, with zero campaigns and zero
-// mints between them. A panel that fetched would be fetching nothing.
+// deployed are on devnet only — Gold's pre-pivot build with zero accounts, and
+// Bagwork — with nothing a creator has launched on either. A panel that
+// fetched would be fetching nothing.
 //
 // ⚠️ SIX HONEST "NOT BUILT" CARDS LOOK LIKE A BROKEN DASHBOARD, and the
 // temptation runs in both directions. Do not dress them up — no progress

@@ -70,6 +70,13 @@ function toQuotedLaunch(c: CommunityCardVM): LaunchCardData {
     degenUntil: null,
     presaleEndsAt: null,
     chain: "solana",
+    // The discovery VM records no fee split, pair or Big Red — all false /
+    // absent reads as a legacy PLAIN row, no contract glyph (T4); the nulls
+    // are "not recorded".
+    features: { gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false },
+    quoteAssetKey: null,
+    bigRedBuybackBps: null,
+    goldHourUtc: null,
   };
 }
 

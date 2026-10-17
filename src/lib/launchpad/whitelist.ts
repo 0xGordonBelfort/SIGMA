@@ -34,6 +34,20 @@
 //     program is now the arbiter, so a determined user submitting the buy tx
 //     directly is rejected on chain with NotWhitelisted.
 //
+//   • Launch timer: ENFORCED ON CHAIN as of 2026-09-29, and it was not before.
+//
+//     `create_launch` takes `delay_seconds` and stamps
+//     `Market.trading_starts_at`; buy, sell, buy_v2 and sell_v2 all refuse
+//     before it with `TradingNotOpen`. Until then the creator's timer lived
+//     ONLY in `TokenLaunch.launchOpensAt`, derived server-side from a
+//     `launchTimerHours` number in the request body, and the only thing
+//     enforcing it was /api/launchpad/whitelist/check — whose callers are all
+//     UI components. A direct buy ignored the timer completely, which made it
+//     the same class of hole as the allowlist above, one layer over.
+//
+//     That route now MIRRORS `trading_starts_at` rather than reading the
+//     column, and the column itself is written from the chain's value.
+//
 //   • Forced graduation: there is no instruction in this repo to
 //     finalize a launch on the creator's behalf.
 //     ⚠️ THIS USED TO SAY "graduation is driven on-chain by the program's

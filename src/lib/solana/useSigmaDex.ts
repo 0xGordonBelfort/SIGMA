@@ -22,7 +22,36 @@ import {
 } from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
-import { NoWalletError, NotConfiguredError, TxError, type SigmaTxResult } from "./useSigma";
+import {
+  NoWalletError,
+  NotConfiguredError,
+  TxError,
+  buildPaperHandsPrepay,
+  fetchFailedTxLogs,
+  readMintInfoOrLegacy,
+  requireKnownHook,
+  type SigmaTxResult,
+} from "./useSigma";
+import { logsFromSendError, parseProgramErrorFromLogs } from "./txErrorLogs";
+// A pool whose token carries Sigma's paper-hands hook forwards the hook's
+// accounts on every pool-token transfer (DEX `transfer_pool_token`), so the
+// client appends them per direction — and an OUTFLOW from the trader (a
+// sell, a liquidity deposit) prepays the paper-hands tax through the same
+// helper useSigma.sell uses, so the one tax line the swap panel shows is true
+// on both venues. Legacy pools take none of these branches and their
+// transactions are unchanged.
+import { appendHookAccounts } from "@/lib/marketing/client/hookAccounts";
+// Every launch mint since the fee-split pivot carries the COMPOSITE sigma-gold
+// hook (docs/fee-split-pivot-2026-10-11.md §6.3, §6.4): its accounts are
+// five PDAs derived from the mint and the two OWNERS (the pool PDA and the
+// trader), and the DEX reads the Gold config and vault out of that same list
+// to route the holders cut on `swap` (find_gold_route). The hook runs the
+// paper-hands rule too, so a SELL from a claimant prepays like the curve's.
+import { appendGoldHookAccounts, isGoldHookProgram } from "@/lib/gold/hookAccounts";
+// The split (pivot §6.4): the DEX reads the launchpad's ["split", mint] record
+// by offset from the swap's remaining accounts — the launchpad client's own
+// helpers, reused as-is. Legacy pools still read the ["referral", mint] PDA.
+import { launchReferralKeys, launchSplitKeys, readLaunchReferral, readLaunchSplit } from "@/lib/solana/programs";
 import {
   priorityFeeSolToMicroLamportsPerCu,
   type TradeExecutionOverrides,
@@ -33,6 +62,7 @@ import {
   deriveDexConfig,
   deriveDexPool,
   deriveDexLpMint,
+  deriveDexPoolVault,
   buildSwapInstruction,
   buildAddLiquidityInstruction,
   buildRemoveLiquidityInstruction,
@@ -131,7 +161,16 @@ async function sendDexTx(
   try {
     signature = await connection.sendRawTransaction(signed.serialize());
   } catch (e) {
-    throw new TxError({ message: `Send failed: ${(e as Error).message}`, code: "SEND_FAILED" });
+    // Message unchanged (regexed elsewhere); the logs and the raising program
+    // ride alongside so describeTxError can name a hook refusal rather than
+    // print `custom program error: 0x1774`.
+    const logs = logsFromSendError(e);
+    throw new TxError({
+      message: `Send failed: ${(e as Error).message}`,
+      code: "SEND_FAILED",
+      logs,
+      programError: parseProgramErrorFromLogs(logs),
+    });
   }
   try {
     const conf = await connection.confirmTransaction(
@@ -143,10 +182,13 @@ async function sendDexTx(
       "confirmed"
     );
     if (conf.value.err) {
+      const logs = await fetchFailedTxLogs(connection, signature);
       throw new TxError({
         message: `Tx errored on-chain: ${JSON.stringify(conf.value.err)}`,
         code: "TX_ERROR",
         signature,
+        logs: logs ?? undefined,
+        programError: parseProgramErrorFromLogs(logs),
       });
     }
   } catch (e) {
@@ -166,7 +208,8 @@ export interface DexSwapOpts {
   /** Execution preferences for THIS swap. Only `priorityFeeSol` is actionable
    *  on the AMM path — see sendDexTx. */
   execution?: TradeExecutionOverrides;
-  /** Referrer SOL recipient (app-supplied). Omit → folds to House on-chain. */
+  /** Referrer SOL recipient (app-supplied). Omit → the slice stays with the
+   *  CREATOR on-chain, never with House. */
   referrer?: PublicKey | null;
 }
 
@@ -298,10 +341,31 @@ export function useSigmaDex(): UseSigmaDexApi {
       const treasury = await requireTreasury();
       const creator = pool.creator === SENTINEL ? null : new PublicKey(pool.creator);
 
-      // Self-referral folds to House on-chain (the program checks
-      // referrer == user), but don't rely on that — pass null explicitly.
-      const referrer =
+      // Self-referral folds to the CREATOR on-chain — sigma-dex checks
+      // `r.key() == user.key()` FIRST and returns `Referrer::SelfReferral`,
+      // which `compute_fees` adds to the creator leg — so passing your own
+      // address buys you nothing. Don't rely on that; pass null explicitly.
+      //
+      // ⚠️ THIS SAID "folds to House", the retired model's destination. The
+      // distinction matters: under the old fold a self-referral enriched
+      // Sigma, so the client guard protected Sigma; it now protects the
+      // CREATOR, which is whose leg the slice comes out of.
+      const nominee =
         opts.referrer && !opts.referrer.equals(userPk) ? opts.referrer : null;
+      // ⚠️ THE TEAM WALLET IS THE MARKET'S, NOT THE CALLER'S (spec §1.6 D8;
+      // pivot §6.4). On a SPLIT pool the named `referrer` slot carries the
+      // TEAM wallet when the team has a share (`creator` carries the DEV cut,
+      // the Gold vault the holders') and a nominee whose key is not the team
+      // wallet is ignored by the program — so the nominee is dropped here
+      // rather than sent to be ignored. With team 0 bps the slot is None. On a
+      // LEGACY pool the program honours the ["referral", mint] PDA's wallet
+      // when it rides in the remaining accounts (one cached read, as
+      // useSigma.buy does), else the caller's nominee.
+      const [team, split] = await Promise.all([
+        readLaunchReferral(connection, mint),
+        readLaunchSplit(connection, mint),
+      ]);
+      const referrer = split ? (split.teamBps > 0 ? split.teamWallet : null) : (team ?? nominee);
 
       let minOut = opts.minOut;
       if (minOut === undefined) {
@@ -320,24 +384,107 @@ export function useSigmaDex(): UseSigmaDexApi {
         }
       }
 
-      const userToken = getAssociatedTokenAddressSync(mint, userPk);
+      // The mint's owner decides the ATA address and the token_program slot
+      // (a pool is single-token-program, so it covers the LP side too);
+      // whether it is hooked decides the extra accounts.
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const userToken = getAssociatedTokenAddressSync(mint, userPk, false, mintInfo.tokenProgram);
+      const swapIx = buildSwapInstruction({
+        mint,
+        user: userPk,
+        userToken,
+        treasury,
+        creator,
+        referrer,
+        amountIn,
+        minOut,
+        solToToken,
+        tokenProgram: mintInfo.tokenProgram,
+      });
+      let paperHandsTax: SigmaTxResult["paperHandsTax"];
+      const prepayIxs: TransactionInstruction[] = [];
+      // ── THE SPLIT'S KEYS, ON EVERY TRADE OF A SPLIT POOL (pivot §6.4) ──
+      // The ["split", mint] record (read-only), the team wallet (writable —
+      // already in the referrer slot above, so merged, never doubled) and the
+      // Gold config + vault. Omitting the record is REFUSED (SplitMissing,
+      // 6028): the split cannot be routed around. On a legacy pool: the
+      // partner's PDA + wallet whenever the launch has one — the program pays
+      // the slice only if it can see both.
+      const extra = split ? launchSplitKeys(mint, split) : launchReferralKeys(mint, team);
+      for (const k of extra) {
+        const existing = swapIx.keys.find((m) => m.pubkey.equals(k.pubkey));
+        if (existing) existing.isWritable = existing.isWritable || k.isWritable;
+        else swapIx.keys.push(k);
+      }
+      if (mintInfo.hooked) {
+        // LEGACY paper-hands hook (no such mint exists on devnet): BUY moves
+        // pool_token → user_token signed by the pool PDA (the source owner,
+        // which has no row, so the hook passes); SELL moves user_token →
+        // pool_token signed by the trader, whose row — if they claimed from
+        // the marketing allocation — the hook measures, so the SELL prepays
+        // exactly as useSigma.sell does (one helper, one rule).
+        const [poolPda] = deriveDexPool(mint);
+        const poolToken = deriveDexPoolVault(mint, poolPda, mintInfo.tokenProgram);
+        if (solToToken) {
+          await appendHookAccounts(connection, swapIx, mint, poolToken, userToken, poolPda);
+        } else {
+          const prepay = await buildPaperHandsPrepay(connection, {
+            mint,
+            user: userPk,
+            userToken,
+            amount: amountIn,
+            tokenProgram: mintInfo.tokenProgram,
+            requireDisclosureAck: true,
+          });
+          prepayIxs.push(...prepay.ixs);
+          paperHandsTax = prepay.paperHandsTax;
+          await appendHookAccounts(connection, swapIx, mint, userToken, poolToken, userPk);
+        }
+      } else if (isGoldHookProgram(mintInfo.hookProgram)) {
+        // THE COMPOSITE HOOK (every launch since the pivot). BUY: pool_token →
+        // user_token (the pool PDA → the trader), an inflow — no quote. SELL:
+        // the reverse, an outflow the hook measures against the trader's
+        // paper-hands row — so the SELL prepays exactly as useSigma.sell does
+        // (`pay_paper_hands_tax` BEFORE the swap, an unaffordable sell-all
+        // refused by name, the P8 disclosure gate on a claimant's first sell).
+        // Owners, not token accounts — the rows key on them. The config and
+        // vault launchSplitKeys named above are merged, never doubled.
+        const [poolPda] = deriveDexPool(mint);
+        if (solToToken) {
+          appendGoldHookAccounts(swapIx, mint, poolPda, userPk);
+        } else {
+          const prepay = await buildPaperHandsPrepay(connection, {
+            mint,
+            user: userPk,
+            userToken,
+            amount: amountIn,
+            tokenProgram: mintInfo.tokenProgram,
+            requireDisclosureAck: true,
+          });
+          prepayIxs.push(...prepay.ixs);
+          paperHandsTax = prepay.paperHandsTax;
+          appendGoldHookAccounts(swapIx, mint, userPk, poolPda);
+        }
+      }
       const ixs: TransactionInstruction[] = [
         // Idempotent — needed so a BUY can receive tokens; no-op for a SELL.
-        createAssociatedTokenAccountIdempotentInstruction(userPk, userToken, userPk, mint),
-        buildSwapInstruction({
-          mint,
-          user: userPk,
+        createAssociatedTokenAccountIdempotentInstruction(
+          userPk,
           userToken,
-          treasury,
-          creator,
-          referrer,
-          amountIn,
-          minOut,
-          solToToken,
-        }),
+          userPk,
+          mint,
+          mintInfo.tokenProgram
+        ),
+        ...prepayIxs,
+        swapIx,
       ];
       const signature = await sendDexTx(connection, ixs, payer, opts.execution);
-      return { signature, mint: mint.toBase58() };
+      return {
+        signature,
+        mint: mint.toBase58(),
+        ...(paperHandsTax ? { paperHandsTax } : {}),
+      };
     },
     [connection, requirePayer, requirePool, requireTreasury]
   );
@@ -353,20 +500,76 @@ export function useSigmaDex(): UseSigmaDexApi {
       // On-chain add_liquidity is pause-gated — fail fast with a clear error.
       await requireActiveConfig();
       const userPk = new PublicKey(payer);
-      const userToken = getAssociatedTokenAddressSync(mint, userPk);
-      const ixs: TransactionInstruction[] = [
-        createAssociatedTokenAccountIdempotentInstruction(userPk, userToken, userPk, mint),
-        buildAddLiquidityInstruction({
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const userToken = getAssociatedTokenAddressSync(mint, userPk, false, mintInfo.tokenProgram);
+      const addIx = buildAddLiquidityInstruction({
+        mint,
+        user: userPk,
+        userToken,
+        solIn,
+        maxTokenIn,
+        minLpOut: opts.minLpOut ?? 0n,
+        tokenProgram: mintInfo.tokenProgram,
+      });
+      let paperHandsTax: SigmaTxResult["paperHandsTax"];
+      const prepayIxs: TransactionInstruction[] = [];
+      if (mintInfo.hooked) {
+        // The deposit is an OUTFLOW from the provider (user_token →
+        // pool_token, signed by the provider), so the hook measures it like
+        // a sell, and a claimant adding liquidity inside the tax period
+        // prepays like one. Quoted on `maxTokenIn`, THE BOUND, not on a
+        // snapshot of the fill: the program deposits token_for_sol(sol_in) at
+        // fill time, which is ≤ max_token_in, so an allowance for the bound
+        // always covers the fill, while a snapshot would under-prepay on
+        // adverse drift and be refused. The overpay is bounded by the
+        // caller's drift buffer, and the unused allowance stays on the row
+        // for the rest of the window.
+        const [poolPda] = deriveDexPool(mint);
+        const poolToken = deriveDexPoolVault(mint, poolPda, mintInfo.tokenProgram);
+        const prepay = await buildPaperHandsPrepay(connection, {
           mint,
           user: userPk,
           userToken,
-          solIn,
-          maxTokenIn,
-          minLpOut: opts.minLpOut ?? 0n,
-        }),
+          amount: maxTokenIn,
+          tokenProgram: mintInfo.tokenProgram,
+        });
+        prepayIxs.push(...prepay.ixs);
+        paperHandsTax = prepay.paperHandsTax;
+        await appendHookAccounts(connection, addIx, mint, userToken, poolToken, userPk);
+      } else if (isGoldHookProgram(mintInfo.hookProgram)) {
+        // user_token → pool_token: the provider → the pool PDA — an OUTFLOW
+        // the composite hook measures, so a claimant prepays on the bound
+        // exactly as above (no disclosure gate: a deposit is not a sell).
+        const [poolPda] = deriveDexPool(mint);
+        const prepay = await buildPaperHandsPrepay(connection, {
+          mint,
+          user: userPk,
+          userToken,
+          amount: maxTokenIn,
+          tokenProgram: mintInfo.tokenProgram,
+        });
+        prepayIxs.push(...prepay.ixs);
+        paperHandsTax = prepay.paperHandsTax;
+        appendGoldHookAccounts(addIx, mint, userPk, poolPda);
+      }
+      const ixs: TransactionInstruction[] = [
+        createAssociatedTokenAccountIdempotentInstruction(
+          userPk,
+          userToken,
+          userPk,
+          mint,
+          mintInfo.tokenProgram
+        ),
+        ...prepayIxs,
+        addIx,
       ];
       const signature = await sendDexTx(connection, ixs, payer);
-      return { signature, mint: mint.toBase58() };
+      return {
+        signature,
+        mint: mint.toBase58(),
+        ...(paperHandsTax ? { paperHandsTax } : {}),
+      };
     },
     [connection, requirePayer, requireActiveConfig]
   );
@@ -379,17 +582,38 @@ export function useSigmaDex(): UseSigmaDexApi {
     ): Promise<SigmaTxResult> => {
       const payer = requirePayer();
       const userPk = new PublicKey(payer);
-      const userToken = getAssociatedTokenAddressSync(mint, userPk);
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const userToken = getAssociatedTokenAddressSync(mint, userPk, false, mintInfo.tokenProgram);
+      const removeIx = buildRemoveLiquidityInstruction({
+        mint,
+        user: userPk,
+        userToken,
+        lpIn,
+        minSolOut: opts.minSolOut ?? 0n,
+        minTokenOut: opts.minTokenOut ?? 0n,
+        tokenProgram: mintInfo.tokenProgram,
+      });
+      if (mintInfo.hooked) {
+        // pool_token → user_token signed by the pool PDA: an inflow to the
+        // provider, never measured, but Token-2022 still invokes the hook.
+        const [poolPda] = deriveDexPool(mint);
+        const poolToken = deriveDexPoolVault(mint, poolPda, mintInfo.tokenProgram);
+        await appendHookAccounts(connection, removeIx, mint, poolToken, userToken, poolPda);
+      } else if (isGoldHookProgram(mintInfo.hookProgram)) {
+        // pool_token → user_token: the pool PDA → the provider.
+        const [poolPda] = deriveDexPool(mint);
+        appendGoldHookAccounts(removeIx, mint, poolPda, userPk);
+      }
       const ixs: TransactionInstruction[] = [
-        createAssociatedTokenAccountIdempotentInstruction(userPk, userToken, userPk, mint),
-        buildRemoveLiquidityInstruction({
-          mint,
-          user: userPk,
+        createAssociatedTokenAccountIdempotentInstruction(
+          userPk,
           userToken,
-          lpIn,
-          minSolOut: opts.minSolOut ?? 0n,
-          minTokenOut: opts.minTokenOut ?? 0n,
-        }),
+          userPk,
+          mint,
+          mintInfo.tokenProgram
+        ),
+        removeIx,
       ];
       const signature = await sendDexTx(connection, ixs, payer);
       return { signature, mint: mint.toBase58() };
@@ -401,9 +625,15 @@ export function useSigmaDex(): UseSigmaDexApi {
     async (mint: PublicKey): Promise<bigint> => {
       if (!wallet.address) return 0n;
       const [lpMint] = deriveDexLpMint(mint);
+      // The LP mint lives under the POOL's token program (init_pool creates
+      // it there), so its ATA address follows the launch mint's owner.
+      const mintInfo = await readMintInfoOrLegacy(connection, mint).catch(() => null);
+      if (!mintInfo) return 0n; // no such mint → no pool → no position
       const userLp = getAssociatedTokenAddressSync(
         lpMint,
-        new PublicKey(wallet.address)
+        new PublicKey(wallet.address),
+        false,
+        mintInfo.tokenProgram
       );
       try {
         const bal = await connection.getTokenAccountBalance(userLp, "confirmed");

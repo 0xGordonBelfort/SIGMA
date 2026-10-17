@@ -21,6 +21,7 @@ import { prisma } from "@/lib/prisma";
 import { isCronAuthorized } from "@/lib/cronAuth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import {
   CALLOUT_MAX_MULTIPLE,
   CALLOUT_RESOLVE_WINDOW_MS,
@@ -74,7 +75,18 @@ async function runResolve() {
   const capByMint = new Map<string, number>();
   if (tokenMints.length > 0) {
     const launches = await prisma.tokenLaunch.findMany({
-      where: { mint: { in: tokenMints } },
+      where: {
+        mint: { in: tokenMints },
+        // A callout can name a Robinhood launch, so this read mixes chains:
+        // every Solana row plus the Robinhood rows of the ACTIVE network only
+        // (beta and production share the table). A Robinhood address recorded
+        // on the other network gets no cap here, so its callout stays unpriced
+        // (skippedNoPrice) and retires at the window — never priced off a row
+        // that is not ours. The `OR` is spread into a fresh array because the
+        // fragment is `as const` (a readonly tuple) and Prisma's `OR` takes a
+        // mutable TokenLaunchWhereInput[].
+        AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
+      },
       select: { mint: true, marketCapUsd: true },
     });
     for (const l of launches) {

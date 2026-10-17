@@ -45,7 +45,7 @@ import { join, resolve } from "node:path";
 
 const RPC = process.env.SOLANA_RPC_URL ?? "https://api.devnet.solana.com";
 const DRY_RUN = process.env.DRY_RUN === "1";
-const PROGRAM_ID = new PublicKey("4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD");
+const PROGRAM_ID = new PublicKey("j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma");
 const BPF_LOADER_UPGRADEABLE = new PublicKey(
   "BPFLoaderUpgradeab1e11111111111111111111111"
 );

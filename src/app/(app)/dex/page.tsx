@@ -22,6 +22,7 @@
 // live route exists for the eventual SWR-poll client refresh.
 
 import { prisma } from "@/lib/prisma";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { DexPageLayout } from "@/components/launchpad/DexPageLayout";
 import { liveFairLaunches } from "@/components/launchpad/fakeLaunches";
@@ -39,6 +40,11 @@ export default async function DexPage() {
       where: {
         kind: "FAIR_LAUNCH",
         status: { in: ["LIVE", "GRADUATED"] },
+        // Beta (testnet) and production (mainnet) share this table: keep only
+        // the Robinhood rows of the ACTIVE network. Solana rows pass untouched.
+        // (Re-spread into a fresh array: the constant is `as const`, and Prisma's
+        // `OR` wants a mutable TokenLaunchWhereInput[].)
+        OR: [...ROBINHOOD_NETWORK_FILTER.OR],
       },
       orderBy: [
         { volume24hUsd: { sort: "desc", nulls: "last" } },

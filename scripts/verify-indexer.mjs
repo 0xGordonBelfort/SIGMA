@@ -51,10 +51,30 @@ console.log("\n── 1. One writer per column, partitioned by chain ──");
 // cross-chain overlap it exists to prevent. Every findMany in the file must
 // carry the partition.
 {
-  const finds = [...sweep.matchAll(/prisma\.tokenLaunch\.findMany\(\{([\s\S]{0,400}?)\}\)/g)].map(
+  // ⚠️ THE SCAN WINDOW WAS 400 CHARS AND THE REAL CALL WAS 383. SEVENTEEN
+  //    CHARACTERS OF HEADROOM, AND ADDING THREE `select` FIELDS SPENT THEM.
+  // The window is a regex bound, not part of what this section asserts — the
+  // claim is "every tokenLaunch.findMany in the sweep carries the chain
+  // partition". But a body that outgrew the window produced NO match, and the
+  // check below then reported "aggregateSweep has 0 tokenLaunch.findMany
+  // call(s)" — which reads as "the call is missing" when the call is right there
+  // and merely longer than the scanner. Failing closed was correct; blaming the
+  // wrong thing was not, and a future reader would go looking for a deleted
+  // query. Widened well past any plausible select, and the zero case now says
+  // what actually happened. Non-greedy `}\)` still stops at the first one, so a
+  // wider window cannot make one match span two calls.
+  const WINDOW = 4000;
+  const finds = [...sweep.matchAll(/prisma\.tokenLaunch\.findMany\(\{([\s\S]{0,4000}?)\}\)/g)].map(
     (m) => m[1]
   );
-  check(finds.length > 0, `aggregateSweep has ${finds.length} tokenLaunch.findMany call(s)`);
+  check(
+    finds.length > 0,
+    `aggregateSweep has ${finds.length} tokenLaunch.findMany call(s)`,
+    `no call matched within ${WINDOW} characters. Either the query was removed — ` +
+      `in which case this section no longer guards anything — or one body is now ` +
+      `longer than the scan window and needs it widened. Check the file before ` +
+      `assuming the former.`
+  );
   const unpartitioned = finds.filter((f) => !/chain:\s*"solana"/.test(f));
   check(
     unpartitioned.length === 0,
@@ -478,43 +498,45 @@ console.log("\n── 5d. Every bound the treasury report has is REPORTED ──
   }
 }
 
-console.log("\n── 5e. Cashback is refused where no program pays it ──");
+console.log("\n── 5e. The creator leg is DIVIDED by three sliders summing to the leg — no destination radio ──");
 {
-  // computeTradeFeesForTier zeroes the creator leg and renders that share as
-  // "cashback to traders" — while split_trade_fee pays market.creator their
-  // full 0.50% on every trade. A repo-wide grep of programs/ for "cashback"
-  // returns nothing: no program has ever paid one. The refusal used to sit
-  // inside the Robinhood branch, so a SOLANA launch with it on went through.
+  // ⚠️ INVERTED AGAIN, DELIBERATELY (docs/fee-split-pivot-2026-10-11.md §6.7).
+  // This section pinned a refusal, then the opposite — a one-of destination
+  // radio (`FeeDestination`) whose DEFAULT was the retired rebate kind. The
+  // founder scrapped that kind and the whole one-of model with it: the
+  // creator leg is not sent to ONE place any more, it is DIVIDED at creation
+  // across the team wallet, the dev and holders by three whole-bps sliders
+  // whose sum must equal the chain's leg (50 Solana / 70 EVM), gated LIVE in
+  // the form and AGAIN at submit, through the one rule in fees.ts
+  // (`splitSumIsValid` / `creatorLegBpsFor`). Stream C2 builds the form; this
+  // pins its shape, and is red until that lands — which is the point.
   const form = strip(read("src/components/launchpad/LaunchCreateInline.tsx"));
-  const robinhoodBranch = form.slice(form.indexOf("if (isRobinhood) {"));
   check(
-    /if \(cashback\) \{[\s\S]{0,300}?setError\([\s\S]{0,200}?return;/.test(form),
-    "the create flow REFUSES cashback outright"
+    !/type FeeDestination\b/.test(form) && !/setDestination\(/.test(form) && !/cashback/i.test(form),
+    "the destination radio is GONE — no FeeDestination union, no setDestination, and the retired kind is not named"
   );
   check(
-    form.indexOf("if (cashback) {") < form.indexOf("if (isRobinhood) {"),
-    "and does so BEFORE the chain branch, so Solana is refused too"
+    /teamBps/.test(form) && /devBps/.test(form) && /holdersBps/.test(form),
+    "and the form carries the three shares — teamBps, devBps, holdersBps"
   );
-  // ⚠️ AND IT MUST BE ON THE SUBMIT PATH. The two checks above prove a refusal
-  // exists SOMEWHERE in a 2,700-line file and that its first occurrence
-  // textually precedes the first `if (isRobinhood) {`. Neither names the
-  // function it has to run in. A refusal sitting in a helper nothing calls
-  // satisfies both, and the flag is written by the API either way — which is
-  // why the server-side gate exists (see verify:fees §4c). Bind it to
-  // handleSubmit's body.
-  {
-    const subStart = form.search(/(async )?function handleSubmit|const handleSubmit/);
-    const body = subStart < 0 ? "" : form.slice(subStart, subStart + 6000);
-    check(subStart >= 0, "the submit handler was located");
-    check(
-      /if \(cashback\) \{/.test(body),
-      "and the cashback refusal is INSIDE it, not merely somewhere in the file"
-    );
-  }
+  const rangeInputs = (form.match(/type="range"/g) ?? []).length;
   check(
-    !/unsupported\.push\("Cashback"\)/.test(robinhoodBranch),
-    "with no chain-specific copy left behind"
+    rangeInputs >= 3,
+    `and at least three range inputs exist for them (${rangeInputs} found — the Big Red and Marketing sliders may add to the count, never subtract)`
   );
+  check(
+    /creatorLegBpsFor\(/.test(form) || /splitSumIsValid\(/.test(form),
+    "and the slider bounds / sum gate read the chain's leg from fees.ts (creatorLegBpsFor / splitSumIsValid), never a typed 50 or 70"
+  );
+  // The sum gate twice: once LIVE (the `valid` / disabled state) and once in
+  // the submit handler, so a stale button state cannot let an invalid split
+  // through to a signature.
+  const sumGates = (form.match(/splitSumIsValid\(/g) ?? []).length;
+  check(sumGates >= 2, `and the sum rule is applied at least twice — live and at submit (${sumGates} call(s) to splitSumIsValid)`);
+  const subStart = form.search(/(async )?function handleSubmit|const handleSubmit/);
+  const body = subStart < 0 ? "" : form.slice(subStart, subStart + 12000);
+  check(subStart >= 0, "the submit handler was located");
+  check(/splitSumIsValid\(/.test(body), "and the submit handler itself refuses a split that does not sum to the leg");
 }
 
 console.log("\n── 5c. The permissionless migrate path is discoverable ──");
@@ -551,10 +573,23 @@ console.log("\n── 5c. The permissionless migrate path is discoverable ──
   // Appended, never inserted: the getter returns a tuple read positionally.
   const structBody = curveSrc2.match(/struct Market \{[\s\S]*?\n    \}/)?.[0] ?? "";
   check(structBody.length > 0, "the Market struct was found");
+  // ⚠️ THE TAIL, IN ORDER — AND THE BRITTLENESS IS THE POINT.
+  // This pinned `address pool;` as the last field. E3 appended
+  // `uint64 tradingStartsAt;` and this check went red, which is exactly what it is
+  // for: it forces whoever grows the struct to come here and say so, rather than
+  // letting an append slide past and an INSERT slide past with it. Naming the last
+  // two rather than only the last means an insertion between them is caught too.
+  //
+  // Growing the struct means appending to this list. Reordering it to make a red
+  // check green would be reordering the struct's positional contract.
+  const STRUCT_TAIL = ["address pool;", "uint64 tradingStartsAt;"];
+  const tailFound = [...structBody.matchAll(/^\s*(address|bool|uint\d+|uint256)\s+\w+;/gm)]
+    .map((m) => m[0].trim())
+    .slice(-STRUCT_TAIL.length);
   check(
-    structBody.trimEnd().endsWith("address pool;\n    }") ||
-      /address pool;\s*\}$/.test(structBody.trimEnd()),
-    "and it is the LAST field — an inserted one silently re-indexes every positional reader"
+    JSON.stringify(tailFound) === JSON.stringify(STRUCT_TAIL),
+    `and the struct's last ${STRUCT_TAIL.length} fields are unchanged and in order — an inserted one silently re-indexes every positional reader`,
+    `expected [${STRUCT_TAIL.join(" | ")}], found [${tailFound.join(" | ")}]`
   );
 
   check(
@@ -692,10 +727,28 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
       /NATIVE_RAW_PER_UNIT/.test(src) && /robinhood: 1_000_000_000_000_000_000n/.test(src),
     // Writes wei into the column; speaks EVM units by definition.
     "src/lib/evm/indexMarkets.ts": (src) => /raisedLamports: realQuoteReserves/.test(src),
-    // Reads ONLY Solana rows — /api/launchpad/evm/cron/sync owns chain 4663 —
-    // so lamports is the fact here, not an assumption. The exemption holds
-    // only while that WHERE clause does.
-    "src/lib/launchpad/aggregateSweep.ts": (src) => /chain: "solana"/.test(src),
+    // ⚠️ aggregateSweep.ts USED TO BE EXEMPT HERE AND NO LONGER IS — IT PASSES THE
+    //    RULE. The exemption read `/chain: "solana"/` and gave as its reason
+    // "reads ONLY Solana rows, so lamports is the fact here, not an assumption".
+    // That premise stopped being true: a Solana market can be QUOTE-DENOMINATED,
+    // because the QuoteConfig PDA reinterprets the same u64 as the pair asset's
+    // base units. `chain: "solana"` establishes the CHAIN and says nothing about
+    // the DENOMINATION — a condition testing a property the claim does not rest
+    // on, which is how an exemption outlives its reason silently.
+    //
+    // The first attempt at a repair was to make the condition assert the quote
+    // guard instead (`/if \(!isQuoteMarket && /`). That was ALSO wrong, and
+    // measurably: deleting the guard from the SOL-scaled block left the gate
+    // green, because the file has three `isQuoteMarket` branches and a file-wide
+    // regex cannot tell which site it matched. Presence somewhere is not the
+    // relation.
+    //
+    // The right answer turned out to be that the file needs no exemption. Its two
+    // divides are `oldestRaw / 1e12 / 1e9` (dividend `1e12`) and
+    // `Number(oldestSwap.solLamports) / LAMPORTS_PER_SOL` — neither dividend names
+    // the raise, so the structural per-divide rule below clears both on their own
+    // merits. An exemption that exempts nothing is a door left open for whatever
+    // gets written in that file next.
   };
   const tsFiles = [];
   (function walk(dir) {
@@ -746,6 +799,52 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     `the walk finds the surfaces that touch the column (found ${touchers.length})`,
     "a walk that finds nothing would pass every check below vacuously"
   );
+  // Walk left from a `/` across ONE balanced expression and return the dividend.
+  // Stops at a paren/bracket it did not open, or at any depth-0 operator or
+  // statement delimiter — so `Number(row.raisedLamports)`, `raw`, and
+  // `launch.raisedLamports` each come back whole, and a preceding `=` or `,` is
+  // not swallowed. This is the operand, not a neighbourhood: it is the whole
+  // point of the change below.
+  // ⚠️ NEWLINE IS NOT A BOUNDARY, AND INCLUDING IT MADE THIS RULE A NET
+  //    REGRESSION AGAINST THE 240-CHARACTER WINDOW IT REPLACED.
+  // The break set used to contain "\n". Prettier wraps a long expression before
+  // its operator, so `Number(row.raisedLamports)\n  / 1e9` — which is what this
+  // codebase's own formatter produces once the line passes printWidth — left the
+  // walk with an EMPTY dividend, the rule never armed, and the divide was missed.
+  // Measured over ten spellings against the old proximity rule: two regressions,
+  // zero improvements, on exactly the two line-wrapped forms. The commit that
+  // introduced this helper claimed it was strictly better; it was not.
+  //
+  // A newline is whitespace in an expression, so the walk crosses it and stops at
+  // a real delimiter instead: `;`, a brace, or a depth-0 operator. Statements are
+  // still bounded because `;` is in the set. If a file with no semicolons ever let
+  // the walk run into a preceding statement, the dividend grows and the rule
+  // becomes MORE likely to flag — false-FAIL polarity, which is loud, not silent.
+  // Measured after the change: the nine benign divides in the tree are still
+  // clean, so that over-reach is theoretical here.
+  //
+  // MUST_DETECT below carries both wrapped forms, because the self-test that
+  // shipped with this helper had four cases and none of them wrapped — blind to
+  // precisely the spellings the helper broke.
+  const dividendOf = (text, at) => {
+    let depth = 0;
+    let i = at - 1;
+    while (i >= 0) {
+      const c = text[i];
+      if (c === ")" || c === "]") depth++;
+      else if (c === "(" || c === "[") {
+        if (depth === 0) break;
+        depth--;
+      } else if (
+        depth === 0 &&
+        (c === ";" || c === "{" || c === "}" || c === "," || c === "=" ||
+         c === "?" || c === ":" || c === "<" || c === ">" || c === "+" ||
+         c === "-" || c === "*" || c === "/" || c === "&" || c === "|")
+      ) break;
+      i--;
+    }
+    return text.slice(i + 1, at).trim();
+  };
   const dividers = [];
   for (const f of touchers) {
     const src = strip(read(f));
@@ -770,7 +869,6 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
     // call is dividing TWICE — a defect, not an exemption. The escape protected
     // no correct code; it only left a door. A file that genuinely needs a divide
     // belongs in EXEMPT above, by name, with a reason the gate re-checks.
-    const WINDOW = 240; // characters either side, ~4-6 lines of TSX
     // ⚠️ AND BIGINT DIVISORS. The `\b` added when this alternation was widened
     // to include `1000000000` made `1_000_000_000n` and `1000000000000000000n`
     // INVISIBLE: `n` is a word character, so there is no boundary after the
@@ -781,23 +879,125 @@ console.log("\n── 6. Bonding progress is measured against the launch's OWN c
       /\/\s*(1e9|1_000_000_000|1000000000|LAMPORTS_PER_SOL|1e18|1_000_000_000_000_000_000|1000000000000000000)(?:n\b|\b)/g
     )) {
       const at = m.index ?? 0;
-      const near = src.slice(Math.max(0, at - WINDOW), at + WINDOW);
-      // And the divide must actually be scaling the RAISE. `1e9` is also "one
-      // billion" in a compact USD formatter, which is not what this rule is
-      // about; the rule is "no surface scales the RAW RAISE".
-      if (!NATIVE_SUBJECT.test(near)) continue;
-      // The excerpt must show the divide. Slicing `near` at a fixed WINDOW offset
-      // assumed the divide sat 240 characters in — false within the first 240
-      // characters of a file, where it printed an EMPTY excerpt: an operator told
-      // a file is wrong and not shown where (seen on this fix's first mutation).
-      const rel = at - Math.max(0, at - WINDOW);
-      dividers.push(`${f} :: ${near.slice(Math.max(0, rel - 60), rel + 40).replace(/\s+/g, " ").trim()}`);
+      // ⚠️ THIS WAS A 240-CHARACTER PROXIMITY TEST AND IT EXCUSED EVERY SINGLE
+      //    DIVIDE IN THE TREE. Measured before replacing it: 9 divides in the
+      // nine in-scope touchers, and `NATIVE_SUBJECT.test(near)` was false for
+      // ALL NINE — so `dividers` was unconditionally empty and the assertion
+      // below had NO detection power whatever. It printed OK because nothing
+      // could ever reach it, which is indistinguishable from a clean tree.
+      //
+      // The comment above already records three attempts to fix the helper
+      // escape by shrinking its window, and notes each was "still a PROXIMITY
+      // test". The subject test was the same mistake in the opposite polarity:
+      // proximity deciding an EXEMPTION rather than an excuse.
+      //
+      // So ask the structural question instead — what is being divided?
+      // `dividendOf` walks left across one balanced expression, and the rule is
+      // whether THAT names the raise. Distance leaves the decision entirely:
+      // `const raw = row.raisedLamports` fifty lines above `Number(raw) / 1e9`
+      // is caught, because the alias is resolved at its declaration rather than
+      // hoped to be nearby. The four known-bad spellings, and the two
+      // legitimate ones, are pinned in the self-test below.
+      const dv = dividendOf(src, at);
+      let why = null;
+      if (NATIVE_SUBJECT.test(dv)) {
+        why = "the dividend names the raise";
+      } else {
+        for (const id of dv.match(/[A-Za-z_$][\w$]*/g) ?? []) {
+          // Exactly one declaration, or none: two same-named locals in one file
+          // mean the resolution is a guess, and a guess must not excuse.
+          const decls = [...src.matchAll(new RegExp(`\\b(?:const|let|var)\\s+${id}\\b`, "g"))];
+          if (decls.length !== 1) continue;
+          const from = decls[0].index ?? 0;
+          const semi = src.indexOf(";", from);
+          // ⚠️ AND WHEN THE DECLARATION OUTRUNS THE BOUND, SAY SO — DO NOT SKIP.
+          // A declaration is read to its `;`, which is structural, not a
+          // character count. The 4,000-char cap below exists only to stop a
+          // file with no semicolons from swallowing the rest of itself, and
+          // hitting it is REPORTED as unresolvable rather than silently passed.
+          // That is the branch the 240-character window never had: three
+          // outcomes (names the raise / provably does not / could not tell),
+          // not two.
+          const span = semi < 0 || semi - from > 4000 ? src.slice(from, from + 4000) : src.slice(from, semi);
+          if (semi < 0 || semi - from > 4000) {
+            why = `alias ${id}'s declaration could not be delimited — unresolvable, not excused`;
+            break;
+          }
+          if (NATIVE_SUBJECT.test(span)) {
+            why = `via alias ${id} = ${span.replace(/\s+/g, " ").slice(0, 60)}`;
+            break;
+          }
+        }
+      }
+      if (!why) continue;
+      dividers.push(
+        `${f} :: ${dv.replace(/\s+/g, " ").slice(-60)} / ${m[1]}  — ${why}`
+      );
     }
   }
   check(
     dividers.length === 0,
     "no surface scales the raw raise by a native unit on its own",
     dividers.join("\n        ")
+  );
+
+  // ⚠️ AND THE DETECTOR IS EXERCISED, BECAUSE THE VERSION IT REPLACED HAD ZERO
+  //    DETECTION POWER AND SAID OK. A violation count of zero cannot distinguish
+  // a clean tree from a scanner that matches nothing — and for the 240-character
+  // window, it was the second. Fire the detector at known-bad and known-good
+  // input so its power is observable instead of assumed.
+  //
+  // `aliased at distance` is the case the window could never reach: the
+  // declaration sits eighty lines above the divide. It is in this list because
+  // the section's own comment claims that defect is covered, and until now the
+  // claim was false.
+  const detects = (code) => {
+    const t = strip(code);
+    for (const mm of t.matchAll(
+      /\/\s*(1e9|1_000_000_000|1000000000|LAMPORTS_PER_SOL|1e18|1_000_000_000_000_000_000|1000000000000000000)(?:n\b|\b)/g
+    )) {
+      const dv = dividendOf(t, mm.index ?? 0);
+      if (NATIVE_SUBJECT.test(dv)) return true;
+      for (const id of dv.match(/[A-Za-z_$][\w$]*/g) ?? []) {
+        const decls = [...t.matchAll(new RegExp(`\\b(?:const|let|var)\\s+${id}\\b`, "g"))];
+        if (decls.length !== 1) continue;
+        const from = decls[0].index ?? 0;
+        const semi = t.indexOf(";", from);
+        if (semi < 0 || semi - from > 4000) return true;
+        if (NATIVE_SUBJECT.test(t.slice(from, semi))) return true;
+      }
+    }
+    return false;
+  };
+  const MUST_DETECT = [
+    ["direct", "const sol = Number(row.raisedLamports) / 1e9;"],
+    ["aliased", "const raw = row.raisedLamports;\nconst sol = Number(raw) / 1e9;"],
+    ["bigint divisor", "const sol = launch.raisedLamports / 1_000_000_000n;"],
+    // The two Prettier produces, and the two the "\n" break set missed.
+    ["wrapped before the operator", "const sol = Number(row.raisedLamports)\n  / 1e9;"],
+    ["wrapped after the dividend", "const sol = row.raisedLamports\n  / 1e9;"],
+    [
+      "aliased at distance",
+      "const raw = row.rawRaise;\n" + "const pad = 1;\n".repeat(80) + "const sol = Number(raw) / 1e9;",
+    ],
+  ];
+  const MUST_IGNORE = [
+    // The false-positive class the section's own comment names: `1e9` as "one
+    // billion" in a compact formatter, and a WALLET BALANCE, which is not the raise.
+    ["compact formatter", "function fmt(n) { if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(1); }"],
+    ["wallet balance", "const bal = Number(lamports) / 1e9;"],
+  ];
+  const missed = MUST_DETECT.filter(([, code]) => !detects(code)).map(([n]) => n);
+  const overreached = MUST_IGNORE.filter(([, code]) => detects(code)).map(([n]) => n);
+  check(
+    missed.length === 0,
+    `and the raise-divide detector catches all ${MUST_DETECT.length} known-bad spellings`,
+    `missed: ${missed.join(", ")}`
+  );
+  check(
+    overreached.length === 0,
+    `and clears both legitimate ${MUST_IGNORE.length}-case shapes — a compact formatter and a wallet balance`,
+    `wrongly flagged: ${overreached.join(", ")}`
   );
   // And no surface may carry its own copy of a graduation constant.
   for (const f of [...touchers, "src/lib/launchpad/demoLaunches.ts"]) {
@@ -914,6 +1114,16 @@ console.log("\n── 6h. An admitted under-report is not a total ──");
     "l.heldTruncated",
     "l.poolsUnaccounted > 0",
     "l.poolsTruncated",
+    // ⚠️ ADDED WITH THE TREASURY DENOMINATION SPLIT, and this gate is why it could
+    // not be added silently: the || arity check below failed the moment the
+    // predicate grew, which is the point of pinning the shape rather than just
+    // the terms. `Market.protocol_fee_reserve` is a u64 of the MARKET'S asset, so
+    // a quote market's held fee is pair-asset base units and cannot be priced
+    // here. Those markets are withheld and counted; a withheld market is revenue
+    // the total cannot see, exactly like poolsUnaccounted, so it degrades.
+    // Without this term the split would be reported and inert — the old wrong
+    // total, relabelled.
+    "l.heldQuoteWithheld > 0",
   ];
   for (const term of DEGRADING) {
     check(pred.includes(term), `degraded includes ${term}`);
@@ -1122,12 +1332,46 @@ console.log("\n── 6d. A chain-aware read must actually RECEIVE the chain ─
     `${readers.length} file(s) resolve a chain from a row field`,
     "too few — the rule below would be near-vacuous"
   );
+  // Walk a `select: {` to its MATCHING brace instead of 600 characters. A
+  // projection is a brace-balanced block, so that is its real extent — and the
+  // bounded version dropped any block longer than the bound out of `blind`
+  // entirely, which reads as a pass. F216 is that same defect measured: a
+  // `select` body of 383 characters against a 400-character window, 17 characters
+  // of headroom. Here the one reader with an explicit projection reaches
+  // `mint: true` in 7 characters, so nothing is mis-passed today; widening the
+  // number would only move the cliff, so the number is gone.
+  const selectBlocks = (src) => {
+    const out = [];
+    for (const m of src.matchAll(/select:\s*\{/g)) {
+      let depth = 0;
+      let i = (m.index ?? 0) + m[0].length - 1;
+      for (; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}") {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      // An unbalanced block is not judged as absent — it is returned whole so the
+      // caller sees it, which is the third outcome a character bound cannot have.
+      out.push(src.slice(m.index ?? 0, i < src.length ? i + 1 : src.length));
+    }
+    return out;
+  };
   const blind = readers.filter((f) => {
     const src = strip(read(f));
     // A projection that names fields explicitly must name this one.
-    const hasExplicitSelect = /select:\s*\{[\s\S]{0,600}?\bmint:\s*true/.test(src);
+    const hasExplicitSelect = selectBlocks(src).some((b) => /\bmint:\s*true/.test(b));
     return hasExplicitSelect && !/\bchain:\s*true\b/.test(src);
   });
+  // ⚠️ AND THE PROJECTION SCAN REALLY FINDS ONE. If no reader has an explicit
+  // `select:` at all, `blind` is empty for a reason that has nothing to do with
+  // the rule — the same zero the bounded version produced when a block outran it.
+  const withSelect = readers.filter((f) => selectBlocks(strip(read(f))).length > 0);
+  check(
+    withSelect.length >= 1,
+    `and the projection scan finds ${withSelect.length} reader(s) with an explicit select: {} to bind to`
+  );
   check(
     blind.length === 0,
     "and every explicit projection feeding one SELECTS the chain column",
@@ -1474,8 +1718,10 @@ console.log("\n── 4c. No post-graduation EVM fee is unaccounted ──");
     "the report reads each graduated market's POOL claimable, not just the curve"
   );
   check(
-    /where: \{ chain: "robinhood", status: "GRADUATED" \}/.test(report),
-    "and scopes that read to graduated Robinhood markets"
+    // Since 2026-10-17 the scope also names the NETWORK: beta and production
+    // share the table, and a testnet row on production has no pool to read.
+    /where: \{ chain: "robinhood", status: "GRADUATED", AND: \[ROBINHOOD_ROWS_OF_THIS_NETWORK\] \}/.test(report),
+    "and scopes that read to graduated Robinhood markets OF THIS NETWORK"
   );
   check(
     /const curveAndPools = wei === null \|\| pools\.wei === null \? null : wei \+ pools\.wei;/.test(report),
@@ -1546,6 +1792,36 @@ check(
   check(
     refusal >= 0 && call >= 0 && refusal < call,
     "and that refusal precedes the indexer call"
+  );
+}
+
+// ── THE AUDIT TALLY IS DERIVED, NOT TYPED ──────────────────────────────
+console.log("\n── The /audit tally is derived from the findings, not hand-typed ──");
+{
+  // ⚠️ A LITERAL HERE WAS WRONG ON MAIN FOR SEVERAL SESSIONS. AUDIT_META.counts
+  //    said open:70 against 71 open findings and summed to 217 against 218 entries,
+  // and the drift predated the branch that found it — every increment anyone made
+  // was correct against an already-wrong baseline. Correcting the number was not
+  // the fix; the shape was the defect.
+  //
+  // It is now a getter over FINDINGS, so it cannot drift. This exists so it cannot
+  // be turned back into a literal either: two branches editing that array at once
+  // cannot both keep a literal right, and when they fail they do not conflict — one
+  // re-statuses a finding and leaves the tally, the other appends and bumps it, and
+  // the merge is clean and silently wrong.
+  const src = read("src/app/audit/findings.ts");
+  const literal = /counts\s*:\s*\{[^}]*\d/.exec(src);
+  check(
+    literal === null,
+    "AUDIT_META.counts is computed from FINDINGS rather than written out",
+    `found a hand-typed tally: ${literal?.[0]?.slice(0, 80)} — delete it and derive. ` +
+      "A number beside the data it summarises has nothing checking the two agree."
+  );
+  check(
+    /get counts\(\)/.test(src),
+    "and the getter that replaced it is still there",
+    "no `get counts()` in findings.ts — if the literal is gone and the getter is too, " +
+      "every consumer reads undefined and /audit renders blank rather than wrong"
   );
 }
 

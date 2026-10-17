@@ -105,7 +105,20 @@ const withBoth = buildSwapInstruction({
   mint: mintPk, user: userPk, userToken: userTok, treasury: treasuryPk,
   creator: creatorPk, referrer: referrerPk, amountIn: 123n, minOut: 45n, solToToken: true,
 });
-ok("11 accounts", withBoth.keys.length === 11);
+// ⚠️ 11 -> 19: Phase I added the quote side (slots 11-18). Updated
+// deliberately, with the new shape stated rather than the number bumped:
+// slot 11 `pool_quote` is REQUIRED and always sent — the program reads its
+// EMPTINESS to decide SOL vs quote — and 12-18 are optional, sent as the
+// program-id sentinel on a SOL pool. The per-slot assertions below (user at 4,
+// treasury at 6, creator at 7, referrer at 8) are unchanged BECAUSE the new
+// accounts were appended, not inserted; if they ever move, those lines fail
+// and that is the point of checking indices rather than only the count.
+ok("19 accounts (11 original + 8 quote)", withBoth.keys.length === 19);
+ok("slot 11 is pool_quote and always present", !!withBoth.keys[11]);
+ok(
+  "and slots 12-18 are the program-id sentinel on a SOL pool",
+  withBoth.keys.slice(12, 19).every((k) => k.pubkey.equals(withBoth.programId))
+);
 ok("user is signer+writable (idx 4)", withBoth.keys[4]!.isSigner && withBoth.keys[4]!.isWritable);
 ok("treasury at idx 6, writable", withBoth.keys[6]!.pubkey.equals(treasuryPk) && withBoth.keys[6]!.isWritable);
 ok("creator at idx 7, writable", withBoth.keys[7]!.pubkey.equals(creatorPk) && withBoth.keys[7]!.isWritable);
@@ -133,7 +146,10 @@ console.log("\n[4] add_liquidity builder shape");
 const addIx = buildAddLiquidityInstruction({
   mint: mintPk, user: userPk, userToken: userTok, solIn: 10n, maxTokenIn: 20n, minLpOut: 1n,
 });
-ok("11 accounts (ModifyLiquidity)", addIx.keys.length === 11);
+// 11 -> 16: ModifyLiquidity gained the quote side (slots 11-15). Stated, not
+// bumped: slot 11 pool_quote always present, 12-15 sentinel on a SOL pool.
+ok("16 accounts (ModifyLiquidity: 11 + 5 quote)", addIx.keys.length === 16);
+ok("slot 11 is pool_quote and always present", !!addIx.keys[11]);
 ok("data length 32 (disc + u64x3)", addIx.data.length === 32);
 ok("disc == global:add_liquidity", Buffer.from(instructionDiscriminator("add_liquidity")).equals(addIx.data.subarray(0, 8)));
 

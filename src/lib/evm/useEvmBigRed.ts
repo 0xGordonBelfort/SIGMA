@@ -1,0 +1,340 @@
+"use client";
+
+import { useCallback, useMemo } from "react";
+import { createPublicClient, encodeFunctionData, http, zeroAddress } from "viem";
+
+import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import { evmSponsorshipEnabled } from "@/lib/gas/policy";
+import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import {
+  EVM_LAUNCHPAD_CHAIN_ID,
+  evmLaunchpadUnavailableReason,
+  launchpadAddress,
+} from "@/lib/evm/launchpadConfig";
+import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
+
+/**
+ * Big Red on Robinhood Chain (4663) — read and drive a launch's SigmaBigRed
+ * vault (contracts/evm/SigmaBigRed.sol) from the creator's embedded wallet.
+ *
+ * ── THE useEvmLaunch SHAPE, ON PURPOSE ──
+ * Same wallet rule (the EMBEDDED EVM wallet, explicitly — the vault's
+ * `onlyCreator` is `msg.sender == creator`, and the creator IS that embedded
+ * address because createLaunch pinned it), same sponsorship rule, same
+ * receipt wait, same "refuse before signing while undeployed" gate. viem +
+ * Privy's `sendEvmEoaTransaction` rather than wagmi: this app mounts no
+ * WagmiProvider, and a second EVM client stack for one panel is how two
+ * surfaces end up disagreeing about which wallet is "yours".
+ *
+ * ── HONEST WHILE UNDEPLOYED ──
+ * Nothing here is reachable until the founder deploys the EVM launchpad and
+ * sets NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM (src/lib/evm/launchpadConfig.ts).
+ * `read()` answers `available: false` with that reason — the panel renders it
+ * as copy — and every write throws LAUNCHPAD_NOT_DEPLOYED before a prompt.
+ *
+ * ── WHERE THE VAULT ADDRESS COMES FROM ──
+ * The curve's `markets(token).bigRed`: set once at createLaunch, zero when the
+ * launch has no Big Red. Read, never recomputed — the factory's CREATE address
+ * is the contract's business.
+ */
+
+const CURVE_ABI = [
+  {
+    // SigmaBondingCurve.markets — the same tuple src/lib/evm/indexMarkets.ts
+    // decodes; `bigRed` is the vault, `pool` the AMM after migrate.
+    type: "function",
+    name: "markets",
+    stateMutability: "view",
+    inputs: [{ name: "", type: "address" }],
+    outputs: [
+      { name: "token", type: "address" },
+      { name: "creator", type: "address" },
+      { name: "virtualQuote", type: "uint256" },
+      { name: "virtualToken", type: "uint256" },
+      { name: "realQuoteReserves", type: "uint256" },
+      { name: "realTokenReserves", type: "uint256" },
+      { name: "lpReservedTokens", type: "uint256" },
+      { name: "lpFeeReserve", type: "uint256" },
+      { name: "protocolFeeReserve", type: "uint256" },
+      { name: "lpReservedQuote", type: "uint256" },
+      { name: "createdAt", type: "uint64" },
+      { name: "bigRed", type: "address" },
+      { name: "graduated", type: "bool" },
+      { name: "finalized", type: "bool" },
+      { name: "migrated", type: "bool" },
+      { name: "lastActivityAt", type: "uint64" },
+      { name: "pool", type: "address" },
+    ],
+  },
+  {
+    type: "function",
+    name: "claimable",
+    stateMutability: "view",
+    inputs: [{ name: "who", type: "address" }],
+    outputs: [{ type: "uint256" }],
+  },
+] as const;
+
+/** SigmaBigRed's surface, hand-written: `out/` (the forge artifact) is
+ *  gitignored, so the ABI cannot be imported at build time. Each literal IS
+ *  the selector — a drift from the Solidity reverts with no data — so keep
+ *  the parameter lists exactly as contracts/evm/SigmaBigRed.sol declares them. */
+const BIG_RED_ABI = [
+  { type: "function", name: "creator", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  { type: "function", name: "token", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  { type: "function", name: "pool", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  { type: "function", name: "buybackBps", stateMutability: "view", inputs: [], outputs: [{ type: "uint16" }] },
+  { type: "function", name: "autoTriggerMarketCap", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "autoFired", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
+  { type: "function", name: "totalFired", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "firings", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "canAutoFire", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
+  { type: "function", name: "poolShares", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  {
+    type: "function",
+    name: "fire",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "auto_", type: "bool" },
+      { name: "minTokensOut", type: "uint256" },
+    ],
+    outputs: [],
+  },
+  { type: "function", name: "pull", stateMutability: "nonpayable", inputs: [], outputs: [] },
+  {
+    type: "function",
+    name: "withdrawQuote",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "amount", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "withdrawTokens",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "amount", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "removeLiquidityToCreator",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "shareAmount", type: "uint256" },
+      { name: "minQuoteOut", type: "uint256" },
+      { name: "minTokensOut", type: "uint256" },
+    ],
+    outputs: [],
+  },
+] as const;
+
+export interface EvmBigRedView {
+  vault: `0x${string}`;
+  creator: `0x${string}`;
+  token: `0x${string}`;
+  /** null until setPool ran (graduation). */
+  pool: `0x${string}` | null;
+  /** Immutable on this chain — set at createLaunch. */
+  buybackBps: number;
+  /** Market cap in quote wei; 0n = manual only. */
+  autoTriggerMarketCapWei: bigint;
+  autoFired: boolean;
+  totalFiredWei: bigint;
+  firings: bigint;
+  /** The contract's own answer — pool set, latch open, sized fill real, cap met. */
+  canAutoFire: boolean;
+  poolShares: bigint;
+  /** The pot: the vault's ETH balance. */
+  balanceWei: bigint;
+  /** Creator fee accrued on the curve for the vault but not yet pulled. */
+  claimableWei: bigint;
+}
+
+export type EvmBigRedRead =
+  | { available: false; reason: "LAUNCHPAD_NOT_DEPLOYED" | "NO_VAULT" | "CHAIN_READ_FAILED"; detail: string }
+  | { available: true; view: EvmBigRedView };
+
+export class EvmBigRedError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+    this.name = "EvmBigRedError";
+  }
+}
+
+export function useEvmBigRed() {
+  const { sendEvmEoaTransaction, linkedWallets } = usePrivySnapshot();
+  const publicClient = useMemo(() => createPublicClient({ chain: robinhoodChain, transport: http() }), []);
+  // The embedded wallet, explicitly — see useEvmLaunch for why never
+  // `find(chainType === "ethereum")`. Exposed so the panel can decide
+  // "is this the creator" the same way the contract will.
+  const embedded = findEmbeddedWallet(linkedWallets, "ethereum");
+  const walletAddress = (embedded?.address as `0x${string}` | undefined) ?? null;
+
+  const read = useCallback(
+    async (token: `0x${string}`): Promise<EvmBigRedRead> => {
+      const launchpad = launchpadAddress();
+      if (!launchpad) {
+        return {
+          available: false,
+          reason: "LAUNCHPAD_NOT_DEPLOYED",
+          detail: evmLaunchpadUnavailableReason() ?? "The Robinhood launchpad contract is not deployed.",
+        };
+      }
+      try {
+        const m = await publicClient.readContract({
+          address: launchpad,
+          abi: CURVE_ABI,
+          functionName: "markets",
+          args: [token],
+        });
+        const vault = m[11];
+        if (!vault || vault.toLowerCase() === zeroAddress) {
+          return {
+            available: false,
+            reason: "NO_VAULT",
+            detail:
+              "This launch was created without Big Red, so the curve deployed no vault for it. On Robinhood the vault can only be deployed inside the create transaction — the curve has no way to arm it afterwards (Solana can, from this dashboard).",
+          };
+        }
+        const at = (functionName: (typeof BIG_RED_ABI)[number]["name"]) =>
+          publicClient.readContract({ address: vault, abi: BIG_RED_ABI, functionName } as never);
+        const [creator, pool, buybackBps, autoTriggerMarketCap, autoFired, totalFired, firings, canAutoFire, poolShares, balance, claimable] =
+          await Promise.all([
+            at("creator") as Promise<`0x${string}`>,
+            at("pool") as Promise<`0x${string}`>,
+            at("buybackBps") as Promise<number>,
+            at("autoTriggerMarketCap") as Promise<bigint>,
+            at("autoFired") as Promise<boolean>,
+            at("totalFired") as Promise<bigint>,
+            at("firings") as Promise<bigint>,
+            at("canAutoFire") as Promise<boolean>,
+            at("poolShares") as Promise<bigint>,
+            publicClient.getBalance({ address: vault }),
+            publicClient.readContract({ address: launchpad, abi: CURVE_ABI, functionName: "claimable", args: [vault] }),
+          ]);
+        return {
+          available: true,
+          view: {
+            vault,
+            creator,
+            token,
+            pool: pool.toLowerCase() === zeroAddress ? null : pool,
+            buybackBps: Number(buybackBps),
+            autoTriggerMarketCapWei: autoTriggerMarketCap,
+            autoFired,
+            totalFiredWei: totalFired,
+            firings,
+            canAutoFire,
+            poolShares,
+            balanceWei: balance,
+            claimableWei: claimable,
+          },
+        };
+      } catch (e) {
+        return {
+          available: false,
+          reason: "CHAIN_READ_FAILED",
+          detail: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
+    [publicClient]
+  );
+
+  /** The shared send path: refuse while undeployed, sign from the embedded
+   *  wallet, wait for the receipt, surface a revert as an error. */
+  const send = useCallback(
+    async (to: `0x${string}`, data: `0x${string}`, value: bigint): Promise<{ txHash: `0x${string}` }> => {
+      if (!launchpadAddress()) {
+        throw new EvmBigRedError(
+          "LAUNCHPAD_NOT_DEPLOYED",
+          evmLaunchpadUnavailableReason() ?? "The Robinhood launchpad contract is not deployed in this environment."
+        );
+      }
+      if (!walletAddress) {
+        throw new EvmBigRedError(
+          "NO_EVM_WALLET",
+          "No Sigma embedded EVM wallet is available. The vault's creator-only actions must come from the wallet that created the launch."
+        );
+      }
+      const txHash = await sendEvmEoaTransaction({
+        evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
+        address: walletAddress,
+        to,
+        data,
+        value,
+        sponsor: evmSponsorshipEnabled(),
+      });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
+      if (receipt.status !== "success") {
+        throw new EvmBigRedError("TX_REVERTED", "The transaction reverted on chain. Nothing moved.");
+      }
+      return { txHash };
+    },
+    [sendEvmEoaTransaction, walletAddress, publicClient]
+  );
+
+  /** fire(auto_, minTokensOut). The panel passes `auto` from the vault's own
+   *  canAutoFire; the manual path is the creator's and takes their floor
+   *  (0 by default — the size clamp, not the floor, is the anti-sandwich). */
+  const fire = useCallback(
+    (vault: `0x${string}`, opts: { auto?: boolean; minTokensOut?: bigint } = {}) =>
+      send(
+        vault,
+        encodeFunctionData({ abi: BIG_RED_ABI, functionName: "fire", args: [opts.auto ?? false, opts.minTokensOut ?? 0n] }),
+        0n
+      ),
+    [send]
+  );
+
+  /** A top-up is plain ETH into `receive()`. */
+  const topUp = useCallback((vault: `0x${string}`, valueWei: bigint) => send(vault, "0x", valueWei), [send]);
+
+  /** pull() — permissionless; sweeps the vault's accrued curve fee into it. */
+  const pull = useCallback(
+    (vault: `0x${string}`) => send(vault, encodeFunctionData({ abi: BIG_RED_ABI, functionName: "pull" }), 0n),
+    [send]
+  );
+
+  const withdrawQuote = useCallback(
+    (vault: `0x${string}`, amountWei: bigint) =>
+      send(vault, encodeFunctionData({ abi: BIG_RED_ABI, functionName: "withdrawQuote", args: [amountWei] }), 0n),
+    [send]
+  );
+
+  const withdrawTokens = useCallback(
+    (vault: `0x${string}`, amount: bigint) =>
+      send(vault, encodeFunctionData({ abi: BIG_RED_ABI, functionName: "withdrawTokens", args: [amount] }), 0n),
+    [send]
+  );
+
+  const removeLiquidityToCreator = useCallback(
+    (vault: `0x${string}`, shareAmount: bigint, minQuoteOut = 0n, minTokensOut = 0n) =>
+      send(
+        vault,
+        encodeFunctionData({
+          abi: BIG_RED_ABI,
+          functionName: "removeLiquidityToCreator",
+          args: [shareAmount, minQuoteOut, minTokensOut],
+        }),
+        0n
+      ),
+    [send]
+  );
+
+  return {
+    /** False until NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM names a deployed launchpad. */
+    available: launchpadAddress() !== null,
+    unavailableReason: evmLaunchpadUnavailableReason(),
+    walletAddress,
+    read,
+    fire,
+    topUp,
+    pull,
+    withdrawQuote,
+    withdrawTokens,
+    removeLiquidityToCreator,
+  };
+}

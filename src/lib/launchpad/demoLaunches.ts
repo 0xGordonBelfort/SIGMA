@@ -321,7 +321,12 @@ export interface CanonicalMarket {
   /** The chain this canonical pair trades on (founder 2026-08-24).
    *  Optional — absent lets the screener derive (Sigma → solana,
    *  external → seeded). A canonical row that states one wins. */
-  chain?: "solana" | "base" | "bnb" | "robinhood";
+  /** Every chain a listed token can trade on — the two Sigma curves plus the
+   *  four EVM chains an EXTERNAL DexScreener pair can carry. Widened
+   *  2026-10-11: Ethereum and HyperEVM pairs used to collapse to `undefined`
+   *  here and then to a SOLANA pill downstream (badgeChainFrom's fixture
+   *  default) — Pepe on Ethereum wore a Solana graphic. */
+  chain?: "solana" | "base" | "bnb" | "robinhood" | "ethereum" | "hyperevm";
   mint: string;
   ticker: string;
   name: string;

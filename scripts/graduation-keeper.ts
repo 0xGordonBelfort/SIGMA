@@ -52,6 +52,23 @@
  *                                     or a path to a keypair json. Defaults to ~/.config/solana/id.json
  *   GRADUATION_SOL_THRESHOLD_SOL      override the eligibility threshold in SOL (default 85, must match
  *                                     GRADUATION_SOL_THRESHOLD in the program's constants.rs)
+ *   NEXT_PUBLIC_SIGMA_PAPERHANDS_PROGRAM_ID
+ *                                     [optional] Sigma's paper-hands transfer-hook program. The keeper
+ *                                     reads a mint's hook FROM THE MINT (so an unset value can never
+ *                                     drop the hook accounts); when set, a mint hooked by any OTHER
+ *                                     program is refused before `graduate` lands on it.
+ *
+ * ── HOOKED MINTS (marketing-allocation launches) ──
+ * A launch created with a Marketing Allocation is a Token-2022 mint carrying
+ * the paper-hands transfer hook. `init_pool` then needs the pool ATA derived
+ * under Token-2022, both instructions need `token_program` = Token-2022, and
+ * `migrate` — which moves the vault's tokens to the pool through
+ * `transfer_launch_token` — needs the hook's accounts appended as remaining
+ * accounts or Token-2022 fails inside the CPI. The token program and the hook
+ * are read from the mint account per market; a legacy mint takes the identical
+ * path with the legacy program and no appended accounts, so nothing about an
+ * existing launch changes. The mint is read BEFORE `graduate`, so a coin this
+ * keeper cannot migrate is skipped whole rather than left Graduated-but-stuck.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -66,12 +83,17 @@ import {
   PublicKey,
   SystemProgram,
   SYSVAR_RENT_PUBKEY,
+  Transaction,
 } from "@solana/web3.js";
 import {
-  TOKEN_PROGRAM_ID,
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  addExtraAccountMetasForExecute,
+  createAssociatedTokenAccountIdempotent,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
+import { classifyMarketDenomination } from "../src/lib/launchpad/quoteDenomination";
+import { mintTransferInfoFromAccount } from "../src/lib/marketing/client/hookAccounts";
+import { isPaperhandsProgramConfigured, paperhandsProgramId } from "../src/lib/marketing/pda";
 
 const repo = path.resolve(__dirname, "..");
 const RPC = process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
@@ -267,7 +289,95 @@ async function main() {
       [Buffer.from("lp_mint"), mint.toBuffer()],
       DEX_ID
     );
-    const poolToken = getAssociatedTokenAddressSync(mint, pool, true);
+    // `poolToken` is derived below, once the mint's token program is known —
+    // a hooked launch mint is Token-2022 and its ATA lives under that program.
+
+    // ── IS THIS A QUOTE MARKET? ───────────────────────────────────────────
+    // ⚠️ THE KEEPER IS THE ONLY THING THAT GRADUATES A MARKET IN PRODUCTION.
+    // `graduate` pays the protocol leg, and `migrate` moves the LP leg, in the
+    // asset the market was PAIRED in. Passing nulls for a market that has a
+    // QuoteConfig does not degrade gracefully — both instructions revert with
+    // QuoteVaultMismatch, and a market that cannot be cranked is a market whose
+    // curve proceeds are stuck. So resolve the leg from the chain, per market.
+    //
+    // ⚠️ AND A FAILURE TO ESTABLISH THAT IS NOT "SOL". This was a
+    // `try { fetch(); …; } catch { /* No QuoteConfig => SOL-denominated */ }`,
+    // which is true of exactly ONE of the ways the block could throw. An RPC
+    // 429, a layout change, or a blockhash expiry on the ATA write that shared
+    // the try all classified a QUOTE market as SOL — and the dry run took the
+    // other side of a ternary inside that block, so it printed "QUOTE market"
+    // while the execute run decided SOL. The two runs disagreed about what the
+    // market IS, silently.
+    //
+    // classifyMarketDenomination answers "sol" ONLY on a definitive absence and
+    // propagates everything else, so an indeterminate market lands in the
+    // per-market catch below and is SKIPPED with its real error. Driven by
+    // scripts/verify-keeper-quote-detection.ts, which is the only automated
+    // coverage this file has.
+    const [quoteConfigPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from("quote"), mint.toBuffer()],
+      LAUNCHPAD_ID
+    );
+    let quote: {
+      marketQuoteVault: PublicKey;
+      poolQuoteVault: PublicKey;
+      quoteMint: PublicKey;
+      quoteTokenProgram: PublicKey;
+      treasuryQuote: PublicKey;
+    } | null = null;
+    try {
+      const denom = await classifyMarketDenomination<PublicKey, { data: Buffer }>({
+        quoteConfigPda,
+        // `getAccountInfo` resolves null ONLY for an absent account and rejects
+        // on transport failure, which is the contract the classifier needs.
+        getAccountInfo: async (k) => await connection.getAccountInfo(k),
+        // Decode via the Anchor coder, not by hand. A layout mismatch THROWS
+        // and must — see the classifier's docblock.
+        decodeQuoteConfig: (acct) =>
+          launchpad.coder.accounts.decode("quoteConfig", acct.data) as {
+            quoteMint: PublicKey;
+            quoteTokenProgram: PublicKey;
+          },
+      });
+      if (denom.kind === "quote") {
+        const quoteMint = new PublicKey(denom.quoteMint);
+        const quoteTokenProgram = new PublicKey(denom.quoteTokenProgram);
+        const [marketQuoteVault] = PublicKey.findProgramAddressSync(
+          [Buffer.from("quote_vault"), mint.toBuffer()],
+          LAUNCHPAD_ID
+        );
+        const [poolQuoteVault] = PublicKey.findProgramAddressSync(
+          [Buffer.from("pool_quote_vault"), mint.toBuffer()],
+          DEX_ID
+        );
+        // ⚠️ DERIVED HERE, CREATED LATER. This is an ADDRESS, not a write.
+        // See the create call further down: it now sits after the
+        // already-migrated and threshold checks, because a write inside the
+        // classification probe sent an ATA transaction per quote market per
+        // pass — including for markets the very next lines skip — and any
+        // failure of that write was read as "this is a SOL market".
+        const treasuryQuote = getAssociatedTokenAddressSync(
+          quoteMint,
+          platformTreasury,
+          true, // the treasury may be a PDA (a multisig vault)
+          quoteTokenProgram
+        );
+        quote = {
+          marketQuoteVault, poolQuoteVault, quoteMint, quoteTokenProgram, treasuryQuote,
+        };
+        console.log(`  · ${short}: QUOTE market — pair ${quoteMint.toBase58().slice(0, 8)}…`);
+      }
+    } catch (e) {
+      // INDETERMINATE, which is not SOL. Skip it and say why — the next pass
+      // retries, and nothing has been sent on a guess.
+      console.log(
+        `  · ${short}: cannot establish denomination, skipping — ${
+          e instanceof Error ? e.message : e
+        }`
+      );
+      skipped++;
+      continue;
+    }
 
     // Read on-chain market state — the authoritative signal (DB status lags).
     let m: any;
@@ -287,15 +397,53 @@ async function main() {
       skipped++;
       continue;
     }
+    // The threshold is the same u64 either way — `real_sol_reserves` counts
+    // the MARKET'S asset. Only the label changes, and it has to: printing
+    // "85.00 SOL" for 85,000 units of a 6-decimal pair asset is a made-up
+    // number on an operator surface.
+    const unit = quote ? "quote units" : "SOL";
+    const scale = quote ? 1 : LAMPORTS_PER_SOL;
     if (!isGraduated && reserves < THRESHOLD_LAMPORTS) {
       console.log(
-        `  · ${short}: not eligible (${(reserves / LAMPORTS_PER_SOL).toFixed(2)}/${
-          THRESHOLD_LAMPORTS / LAMPORTS_PER_SOL
-        } SOL)`
+        `  · ${short}: not eligible (${(reserves / scale).toFixed(2)}/${
+          THRESHOLD_LAMPORTS / scale
+        } ${unit})`
       );
       skipped++;
       continue;
     }
+
+    // ── WHICH TOKEN PROGRAM, AND IS THERE A HOOK? Read from the mint, here,
+    // before anything is sent. `graduate` moves no tokens and would land on a
+    // mint the next two steps cannot handle; a coin left Graduated with no
+    // pool is every holder's tokens frozen. Both facts are immutable on the
+    // mint, and both come from the chain rather than env so a missing env var
+    // cannot silently turn a hooked mint into "legacy, no hook".
+    let tokenProgram: PublicKey;
+    let hookProgram: PublicKey | null;
+    try {
+      const mintAcct = await connection.getAccountInfo(mint, "confirmed");
+      if (!mintAcct) throw new Error("mint account not found");
+      const info = mintTransferInfoFromAccount(mint, mintAcct); // throws NotAMintError on a non-token owner
+      tokenProgram = info.tokenProgram;
+      hookProgram = info.hookProgram;
+    } catch (e) {
+      console.log(
+        `  · ${short}: cannot read the mint, skipping — ${e instanceof Error ? e.message : e}`
+      );
+      skipped++;
+      continue;
+    }
+    if (hookProgram && isPaperhandsProgramConfigured() && !hookProgram.equals(paperhandsProgramId())) {
+      // The DEX admits exactly one hook (its PAPERHANDS_PROGRAM_ID pin), so
+      // `migrate` would fail inside seed_pool anyway — refuse BEFORE graduate.
+      console.log(
+        `  · ${short}: foreign transfer hook ${hookProgram.toBase58()} — refusing to graduate`
+      );
+      skipped++;
+      continue;
+    }
+    const poolToken = getAssociatedTokenAddressSync(mint, pool, true, tokenProgram);
 
     const need = [
       !isGraduated ? "graduate" : null,
@@ -303,9 +451,9 @@ async function main() {
       "migrate",
     ].filter(Boolean);
     console.log(
-      `  → ${short}: eligible (${(reserves / LAMPORTS_PER_SOL).toFixed(2)} SOL) — ${need.join(
-        " → "
-      )}`
+      `  → ${short}: eligible (${(reserves / scale).toFixed(2)} ${unit})${
+        hookProgram ? " — Token-2022, paper-hands hook" : ""
+      } — ${need.join(" → ")}`
     );
     if (!EXECUTE) {
       graduated++;
@@ -313,16 +461,67 @@ async function main() {
     }
 
     try {
+      // ── 0. The treasury's account in the pair asset, created ONCE, HERE. ──
+      // `graduate` pays the protocol leg in the market's own asset and will not
+      // create the destination itself: it is retryable, so a missing account is
+      // a revert-and-retry rather than a fund trap, and the on-chain surface
+      // stays free of an init the SOL path would never use. The keeper owns that
+      // liveness. Idempotent — a no-op once it exists.
+      //
+      // ⚠️ AFTER THE SKIP CHECKS, NOT INSIDE THE DENOMINATION PROBE.
+      // It used to sit in the probe, which meant an ATA transaction per quote
+      // market PER PASS — including for markets `isMigrated` or the threshold
+      // check skips two screens above — and, worse, a failure of that write was
+      // caught by the probe's `catch` and read as "this is a SOL market". A
+      // network write does not belong in a question.
+      //
+      // ⚠️ ONE DERIVATION, AND THE CREATE IS CHECKED AGAINST IT.
+      // `quote.treasuryQuote` was derived at classification time. spl-token
+      // 0.4.14's signature is (connection, payer, mint, owner, confirmOptions?,
+      // programId?, associatedTokenProgramId?, allowOwnerOffCurve?) and this
+      // call once passed `(…, undefined, undefined, quoteTokenProgram)`, so the
+      // token program landed in associatedTokenProgramId and programId
+      // defaulted. Both derivations were wrong, for a plain SPL mint as well as
+      // Token-2022 (intended 8mfLwiQo…, derived Fz4LpfAG…). Assert agreement so
+      // a future slot slip throws instead of creating an account elsewhere.
+      if (quote) {
+        const created = await createAssociatedTokenAccountIdempotent(
+          connection,
+          payer,
+          quote.quoteMint,
+          platformTreasury,
+          undefined, // confirmOptions
+          quote.quoteTokenProgram, // programId  ← the slot that was wrong
+          undefined, // associatedTokenProgramId ← where it used to land
+          true // allowOwnerOffCurve
+        );
+        if (!created.equals(quote.treasuryQuote)) {
+          throw new Error(
+            `treasury quote ATA mismatch: derived ${quote.treasuryQuote.toBase58()} ` +
+              `but createAssociatedTokenAccountIdempotent returned ${created.toBase58()}. ` +
+              `The argument slots disagree with the derivation — do not send ` +
+              `graduate with either address.`
+          );
+        }
+      }
+
       // 1. graduate (skip if already graduated on-chain).
       if (!isGraduated) {
         const sig = await launchpad.methods
           .graduate()
-          .accounts({
+          .accountsPartial({
             config: lpConfig,
             market,
             treasury: platformTreasury,
             signer: payer.publicKey,
-          })
+            // Phase I. `quote_config` is required and seeds-bound so Anchor
+            // derives it; these four are Optional and must be STATED — null on
+            // a SOL market, the market's own accounts on a quote market.
+            marketQuoteVault: quote?.marketQuoteVault ?? null,
+            treasuryQuote: quote?.treasuryQuote ?? null,
+            quoteMint: quote?.quoteMint ?? null,
+            quoteTokenProgram: quote?.quoteTokenProgram ?? null,
+          } as any)
           .rpc();
         console.log(`     ✓ graduate ${sig}`);
         graduated++;
@@ -339,7 +538,7 @@ async function main() {
             lpMint,
             poolToken,
             payer: payer.publicKey,
-            tokenProgram: TOKEN_PROGRAM_ID,
+            tokenProgram,
             associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
             systemProgram: SystemProgram.programId,
             rent: SYSVAR_RENT_PUBKEY,
@@ -351,9 +550,13 @@ async function main() {
       }
 
       // 3. migrate — launchpad CPIs into the DEX seed_pool, locks liquidity.
-      const sig = await launchpad.methods
+      // Built as an instruction so a hooked mint's accounts can be appended
+      // (`transfer_launch_token` forwards remaining_accounts into the
+      // Token-2022 transfer); a legacy mint appends nothing and goes out as
+      // the same single-instruction transaction `.rpc()` used to send.
+      const migrateIx = await launchpad.methods
         .migrate()
-        .accounts({
+        .accountsPartial({
           config: lpConfig,
           market,
           mint,
@@ -363,9 +566,37 @@ async function main() {
           dexConfig,
           pool,
           poolToken,
-          tokenProgram: TOKEN_PROGRAM_ID,
-        })
-        .rpc();
+          tokenProgram,
+          // Phase I. `quote_config` and `pool_quote` are required and
+          // seeds-bound so Anchor derives them; these four are Optional and
+          // must be STATED.
+          marketQuoteVault: quote?.marketQuoteVault ?? null,
+          poolQuoteVault: quote?.poolQuoteVault ?? null,
+          quoteMint: quote?.quoteMint ?? null,
+          quoteTokenProgram: quote?.quoteTokenProgram ?? null,
+          // Rent for the PoolQuote + its vault, which `migrate` CPIs into
+          // existence on a quote market. Unused on the SOL path.
+          payer: payer.publicKey,
+          systemProgram: SystemProgram.programId,
+        } as any)
+        .instruction();
+      if (hookProgram) {
+        // The transfer inside migrate is vault_token → pool_token, authorised
+        // by the vault authority PDA — the tuple the resolver reconstructs
+        // the hook's Execute from (the same one the localnet suite passes).
+        await addExtraAccountMetasForExecute(
+          connection,
+          migrateIx,
+          hookProgram,
+          vaultToken,
+          mint,
+          poolToken,
+          vaultAuth,
+          0n,
+          "confirmed"
+        );
+      }
+      const sig = await provider.sendAndConfirm(new Transaction().add(migrateIx), [payer]);
       console.log(`     ✓ migrate ${sig}`);
       migrated++;
     } catch (e) {

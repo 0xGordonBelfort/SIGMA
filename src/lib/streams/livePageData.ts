@@ -18,6 +18,7 @@ import { canonicalDemoHost } from "./demoHosts";
 import { demoReelClips } from "@/lib/clips/demoClips";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { buildDexRows } from "@/components/launchpad/dexScreenerData";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import {
   demoRoomListeners,
   demoRoomTitle,
@@ -280,7 +281,7 @@ async function resolveTokens(
   if (mints.length) {
     try {
       const launches = await prisma.tokenLaunch.findMany({
-        where: { mint: { in: mints } },
+        where: { mint: { in: mints }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
         select: {
           mint: true,
           ticker: true,

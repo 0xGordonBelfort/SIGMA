@@ -15,9 +15,10 @@
 // ways: no column on Collection points at a launch and none on TokenLaunch
 // points at a collection; no join table between them; nothing in prisma/sql
 // adds one out of band; and the ONE place in the app that claims a token is
-// 404-pegged — `features.nftPegged` on the terminal fixtures — is computed as
-// `unit(mint, 341) > 0.7`, a hash of the mint string. "A coin flip rendered as
-// a feature, not a database fact."
+// 404-pegged — `features.nftPegged` on the terminal fixtures — comes from an
+// explicit list of 13 mock tickers (NFT_PEGGED_FIXTURES in terminalData.ts),
+// never a database link. "A hand-picked list rendered as a feature, not a
+// database fact."
 //
 // Downstream of that, GET /api/marketplace/collections hardcodes
 // `pegged: false` for every row and says why in situ: resolving the peg is a

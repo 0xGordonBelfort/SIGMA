@@ -79,10 +79,160 @@ export const AUDIT_META = {
   method:
     "16 area auditors + adversarial verification per finding, then three waves of file-partitioned fix agents with a typecheck and route sweep gating every commit.",
   scope: "~1050 TS/TSX files · 208 API routes · 3175-line Prisma schema",
-  counts: {"fixed":135,"open":66,"partial":4,"closed":8},
+  /**
+   * ⚠️ DERIVED, NOT MAINTAINED — AND IT WAS MAINTAINED, AND IT WAS WRONG.
+   *
+   * This was a literal object. It read `open: 70` against 71 open findings and
+   * summed to 217 against 218 entries, and the drift was already present at
+   * 678bda46 — on main, before the branch that found it. Every increment anyone
+   * made was correct relative to an already-wrong baseline, which is how an
+   * off-by-one survives several sessions of people adding to it.
+   *
+   * Correcting the number was not the fix, because the shape was the defect: a
+   * hand-maintained summary sitting beside the data it summarises with nothing
+   * checking they agree. Two branches editing this array at once cannot both keep
+   * a literal right, and they do not conflict when they fail — one changes a
+   * finding's status and leaves the tally, the other adds an entry and bumps it,
+   * and the merge is clean and silently wrong. That is exactly what happened
+   * while F219 was being filed on one branch and F058 re-statused on another.
+   *
+   * A getter rather than a computed const because FINDINGS is declared below this
+   * object; the getter is evaluated on access, by which time it exists. Kept as
+   * `counts` with the same shape so /audit and AuditClient are unchanged.
+   */
+  get counts(): Record<Status, number> {
+    const out: Record<Status, number> = { fixed: 0, partial: 0, closed: 0, open: 0 };
+    for (const f of FINDINGS) out[f.status] += 1;
+    return out;
+  },
 };
 
 export const FINDINGS: Finding[] = [
+  {
+    id: "F219",
+    title: `EVM has no CREATE2 path at all, so no deployed address can be mined — vanity is unreachable by construction`,
+    severity: "medium",
+    category: "correctness",
+    area: "tooling",
+    status: "open",
+    disposition: "needs-decision",
+    description: `Filed 2026-09-28 as the prerequisite gap for the mandatory address-mining requirement. Every EVM deploy in this repo is plain CREATE: scripts/evm/deploy-launchpad.ts:295 calls walletClient.deployContract({ abi, bytecode, args }), whose address is keccak256(rlp([deployer, nonce]))[12:]. A CREATE address has exactly two inputs and neither is a free parameter — the deployer is the funded key and the nonce is whatever that key has sent — so there is nothing to search over. Grep for create2 / SingletonFactory / deterministic-deploy / the canonical factory addresses across contracts/, scripts/ and src/ returns ZERO hits.
+
+CREATE2 is the mechanism that makes mining possible, because it introduces a salt: address = keccak256(0xff ++ factory ++ salt ++ keccak256(initCode))[12:]. Mining means searching salt. That requires a deployed factory exposing create2(salt, initCode), which this repo does not have on any chain.
+
+⚠️ AND THE INIT CODE HASH INCLUDES CONSTRUCTOR ARGS, WHICH DECIDES WHAT CAN BE MINED ONCE AND WHAT MUST BE MINED PER LAUNCH. The singleton contracts — SigmaBondingCurve, SigmaPoolFactory, SigmaBigRedFactory — have fixed constructor args, so one salt each, mined once, forever. SigmaLaunchToken does NOT: its constructor takes (name_, symbol_, totalSupply_, creator_), so every launch has a different initCode hash and therefore needs its own salt. That is the EVM analogue of the Solana ground-mint pool (scripts/grind-sigma-mints.ts), and it is only viable because hex mining is cheap — see the cost note below.`,
+    file: "scripts/evm/deploy-launchpad.ts",
+    lines: "295",
+    evidence: `deploy-launchpad.ts:295 \`walletClient.deployContract({ abi, bytecode, args: [...] })\` — plain CREATE, no salt parameter exists. contracts/evm/SigmaPoolFactory.sol:45 and SigmaBigRedFactory.sol:33 both use bare \`new Contract(...)\`, which is also CREATE (from the factory's own address and nonce), so even the existing factories produce unmineable addresses.
+
+COST, MEASURED AS ARITHMETIC RATHER THAN ASSUMED, because the difference decides the tooling: an EVM address is base-16, so an n-character suffix costs 16^n expected attempts, NOT 58^n. 3 chars = 4,096. 4 chars = 65,536. 5 chars = 1,048,576. 6 chars = 16,777,216. At Node's ~30k keys/s that is 0.14s / 2.2s / 35s / 9.3min respectively. The base58 grind running for the Solana program ids is 58^5 = 656,356,768 for five characters — four orders of magnitude more work for the same suffix length. A Rust or GPU miner is therefore unnecessary below about seven characters; the 30k/s figure that motivated asking for one is a base58 number applied to a base16 problem.
+
+⚠️ SEPARATELY, AND NOT A TOOLING GAP: the motif has to be spellable in base-16. The alphabet is [0-9a-f] and EIP-55 checksumming only re-cases a-f, so it cannot produce any other letter. Verified by construction: "Sigma" needs s/i/g/m (four unreachable), and "otf" / "0otf" needs o/t (two unreachable) — the 0 and the f are fine. This is the same charset reasoning scripts/grind-sigma-mints.ts applies to base58 in its own header, where it notes base58 has "both cases of s/g/m/a but only lowercase i". base58 contains s i g m a; base16 contains none of s i g m o t.`,
+    dispositionNote: `Two pieces of work, in order, and the first is unblocked today. (1) A CREATE2 deployer: a minimal factory exposing create2(salt, initCode) and a computeAddress(salt, initCode) view, itself deployed at a known address so the same factory exists on every chain. Note that the address quoted as Arachnid's singleton in the request, 0x0000000000000000000000000000000000000000, is the ZERO address and not a factory; the canonical options are Arachnid's deterministic-deployment-proxy at 0x4e59b44847b379578588920cA78FbF26c0B4956C and the EIP-2470 SingletonFactory at 0xce0042B868300000d44A59004Da54A005ffdcf9f — both to be confirmed against the target chain before being relied on, since Robinhood Chain (4663) is not a chain either is guaranteed to be deployed on. A repo-owned factory avoids that dependency entirely at the cost of one pre-deployed address per chain.
+
+(2) A salt miner over the chosen suffix, with the factory address and initCode hash as inputs, whose output is verified by calling computeAddress on the factory and comparing byte for byte before any deploy.
+
+BLOCKED ON A PRODUCT DECISION, not on engineering: which base-16 motif the addresses should carry. Reachable and readable options include 07f (OTF in the usual digit substitution), 0ff, fee, cafe, beef, dead, face, facade, acce55, c0ffee, dec0de, 0ddba11 — and leading zeros, which unlike the rest has a measurable benefit beyond branding, since zero bytes in an address argument cost less calldata gas. No value is assumed here: the standing rule is to ask rather than invent, and a motif is a branding decision.
+
+Not blocking any launch feature: E1 (launchAndBuy), E3 (tradingStartsAt) and E4 (post-migrate LP timelock) are independent of how an address is derived.`,
+  },
+  {
+    id: "F218",
+    title: `54 gate assertions are scoped by a hard character or line bound with no "grew past it" branch`,
+    severity: "medium",
+    category: "correctness",
+    area: "tooling",
+    status: "open",
+    disposition: "locked-design",
+    description: `Filed 2026-09-28 after sweeping every bounded window in the gate suite, prompted by the 400-to-4000 widening in verify-indexer.mjs that turned out to have had 17 characters of headroom. A scanner with a hard bound has THREE outcomes, not two: the thing is present and inside the bound, the thing is absent, or the thing is present and LONGER than the bound. Almost every bound in this suite collapses the third into the second.
+
+Which of the two that costs depends entirely on polarity. Censused with a pattern set covering regex {0,N}, slice(i, i+N), [^\\n]* line captures, Math.min(i+N) line joins and named WINDOW constants: 64 bounded constructs across 11 gate files. 10 of those feed a negation, an exemption or an absence claim, where crossing the bound produces a false PASS — those are FIXED, see below. The other 54 feed a positive assertion, where crossing the bound produces a false FAIL: the gate goes red and names a thing as missing when it is merely longer than the scanner. That is loud, so it cannot ship a defect — but it sends whoever reads it hunting in the wrong file, which is its own cost and the reason this is filed rather than dropped.
+
+Distribution of the 54: verify-bigred.mjs 16, verify-indexer.mjs 12, verify-robinhood-nft.ts 6, verify-fee-invariants.ts 5, verify-usd-surfaces.mjs 4, verify-janitor.ts 3, verify-sweep-desync.ts 3, verify-pump-pairs.ts 2, and one each in verify-caller-accounts.ts, verify-render-pagination.ts and verify-wallet-selection.ts.
+
+Not fixed one at a time, by decision: 54 sites, none of which can pass a defect through, against a suite that is currently green and holding a deploy. Batched here so the class is on the record with its measured size instead of being rediscovered a bound at a time.`,
+    file: `scripts/verify-bigred.mjs`,
+    lines: "various",
+    evidence: `The false-PASS half was not argued, it was demonstrated — each of the eight was fixed only after running the PRE-CHANGE gate against an injection it passed:
+
+1. verify-usd-surfaces.mjs §8a excused any percentage within ±90 chars of an allowlisted one. Injecting "the creator keeps 0.40% of every swap" beside the allowlisted depth-cap sentence in DashboardPanels.tsx → exit 0. Fixed 25557ce7 (containment, not proximity).
+2. verify-indexer.mjs's raise-divide rule armed only if a raise identifier sat within 240 chars. It excused 9 of 9 divides in the tree, so the assertion had no exercised detection power; and an aliased divide 279 stripped chars from its declaration → exit 0. Fixed b209421f (the dividend expression, with alias resolution).
+3. verify-square-branding.ts joined an image tag over at most 14 lines; the tree's longest is 17. rounded-full on tag-line 15 of LivePredictionCard's tag → exit 0. Fixed adcc7d94 (scan to the closing >).
+4. verify-usd-surfaces.mjs §7 needed a resolver call's whole argument list inside 400 chars; a second chain-blind call with a 438-char list → exit 0. Fixed adcc7d94 (every occurrence must produce a site).
+5. verify-robinhood-nft.ts read the zod chain with [^\\n]*; the wrap shape that keeps an all-allowlisted head on line one — imageUrl: z.string().url().max(600) with .or(z.literal("")) beneath — → exit 0, reporting the field as required. Fixed adcc7d94.
+6. verify-indexer.mjs's projection scan needed select: { ... mint: true } inside 600 chars; an 852-char projection with no chain: true → exit 0. Fixed 38d3d0c6 (balanced brace).
+7. verify-usd-surfaces.mjs §7's label scan accepted "Solana" within ±180 chars; an unqualified use 45 chars from a qualified one borrowed its neighbour's qualifier → exit 0. A tighter number could not fix it — the borrow was NEARER than the legitimate qualifier — so the scope became structural. Fixed 38d3d0c6.
+8. verify-fee-invariants.ts judged the cashback paragraph on 1000 chars; the banned claim at 1155 → exit 0. Fixed 555962a7 (the section's own delimiter).
+
+Two claims from the sweep were REFUTED by measurement rather than carried forward. verify-fee-invariants.ts:784 was reported as already blind by 403 characters: measured, "NOT IMPLEMENTED" sits 10 characters into the window and the section is 780 long, so the slice OVER-read by 220 — it was fixed for drift, not for being blind. verify-wallet-selection.ts:129 was reported as already blind: measured, src/lib/privy/usePrivyWallet.ts has a 97-char gap but does not sign, and the file that does sign, src/app/(app)/xchain-test/page.tsx, has a gap of 72 against a bound of 80 — tight at 90% consumed, not blind.`,
+    dispositionNote: `needs-decision because whether to spend a round on 54 scanners that cannot pass a defect is the founder's call, not a gate author's — filed open rather than silently accepted. The reason to leave them for now, stated rather than implied: all 54 are false-FAIL polarity, so none can let a defect through, and the suite is green while a deploy is held on it. Touching 54 scanners to change nothing observable is how a cleanup round introduces the next hole — this branch has already had a gate fix create a gate hole once (round 2's finding in round 1's fbf0575f).
+
+What the fixes above establish is the pattern to apply when any of the 54 is next touched, in preference order: (a) use the construct's real delimiter — a balanced brace, a closing tag, a section rule, the operand of the operator — because a delimiter cannot be outgrown; (b) where there is genuinely no delimiter, keep the bound but make crossing it its OWN reported outcome, not silence; (c) never substitute proximity for the relation being asserted, which is what five of the eight were doing. Widening a number is the one move that never helps: it moves the cliff and leaves the polarity intact.
+
+Not blocking the devnet deploy: every one of these is a build-time scanner, none runs in product code, and the false-PASS half is closed. DECIDED 2026-09-28 by the founder, delegated and taken: LEAVE ALL 54 AS THEY ARE, tracked here. The disposition moves off needs-decision because the call has been made, not because the bounds changed.
+
+The argument that settles it is the polarity asymmetry, and it is worth stating plainly because it is the whole reason one half of this sweep was urgent and this half is not. The false-PASS bounds were SILENT: the gate printed OK and you learned nothing. All 54 of these are false-FAIL: when one is crossed the gate goes RED and names the file and the check. The class is self-reporting, so it cannot accumulate unnoticed the way the other half did.
+
+And a fix here would be UNPROVABLE by the standard the eight false-pass fixes were held to. Each of those was demonstrated by running the pre-change gate against an injection it accepted; for a false-fail bound the equivalent injection is source longer than the bound, which does not exist in the tree and would have to be synthesized 54 times. That is 54 edits to a green suite holding a deploy, none of them observable, none of them falsifiable against real code. This branch has already shown exactly once what that costs: round 1's fix at fbf0575f created the gate hole round 2 found. Trading a recoverable misdirection for an unprovable edit to the safety net is the wrong direction.
+
+WHAT WOULD REOPEN IT, and it is a cheap trigger rather than a scheduled round: the first time one of the 54 actually fires a false fail. At that moment the over-length source is in hand, so the repair is falsifiable for free — fix that ONE site, at the point of pain, using the preference order above. If a dedicated round is ever wanted anyway, the founder's condition stands: its own commit with its own falsification, never mixed into a data or contract commit.
+
+Not blocking the devnet deploy, and nothing about this entry gates the flag.`,
+  },
+  {
+    id: "F217",
+    title: `TokenTrade.solLamports / TokenLaunch.raisedLamports are mixed-unit, and 14 consumers value them at the SOL rate`,
+    severity: "high",
+    category: "correctness",
+    area: "points",
+    status: "open",
+    disposition: "needs-migration",
+    description: `Found 2026-09-27 by the third adversarial review of feat/dex-quote-bigred, confirmed 3/3 in three independent scope areas. prisma/schema.prisma documents TokenTrade.solLamports as "SOL delta (lamports)". On a quote-denominated market the indexer writes the PAIR ASSET's base units into that same column, with nothing on the row recording which asset it is. The Diamonds engine then runs ONE SQL sum across every mint a wallet has ever traded, divides by 1e9, multiplies by the SOL/USD rate, and mints from the result: buyUsd = (Number(sum) / 1e9) * solUsd, then floor(buyUsd * TRADE_DIAMONDS_PER_USD + sellUsd * SELL_DIAMONDS_PER_USD). Diamonds convert to an airdrop, so a wrong figure is a PAYOUT bug rather than a rendering one — and the figure adds two different assets together before valuing them at one asset's price. The same problem applies to TokenLaunch.raisedLamports.
+
+⚠️ SCOPE CORRECTED 2026-09-27, AND THE CORRECTION IS THE POINT. This entry originally named ONE consumer, points.ts, because that is the one the review reported. Walking the tree for files that read either column, value it at a SOL rate, and show no sign of quote-awareness finds FOURTEEN: src/lib/points.ts (the payout), scripts/sigma-indexer.ts (the writer), the trades / chart / newest / terminal-board / terminal-quote / portfolio-activity / wallet-creator-summary / wallet-referrals-summary routes, the dashboard page, DockSemiExpanded, ContentSlot and cuecards/data.ts. Three review rounds named six of those between them. A finding that lists its consumers by hand freezes at whatever the reviewer happened to see, which is why the GATE derives the list instead of restating it — add a fifteenth consumer and verify-transport-claims section 2c grows by one on its own.`,
+    file: `src/lib/points.ts`,
+    lines: "467-487",
+    evidence: `points.ts:467-487 aggregates { _sum: { solLamports: true } } for BUY and for SELL with no mint filter, then :482 buyUsd = (Number(buyAgg._sum.solLamports ?? 0n) / 1e9) * solUsd and :485 tradingDiamonds = Math.floor(buyUsd * TRADE_DIAMONDS_PER_USD + sellUsd * SELL_DIAMONDS_PER_USD). model TokenTrade in prisma/schema.prisma has no denomination field — grep for quoteMint/quoteDecimals/denomination/isQuote inside the model returns nothing. Measured cost of the two available fixes: the engine imports prisma and the SOL oracle only (grep Connection in points.ts -> 0 matches) and is called from the app layout, i.e. on every page load, so a per-mint chain probe is not viable there.`,
+    dispositionNote: `Blocked on a schema change, not on a decision or on application code. The honest fix is a denomination marker on model TokenTrade written by the indexer at fill time — a Prisma migration, and migrations are out of scope by standing founder instruction, so this entry does not attempt one. The alternative, making the points engine establish denomination itself, is architecturally wrong here: it holds no Connection and runs on every page load. NOT reachable today, because TRANSPORT_SUPPORT.solana.nonNative is false and no quote market can be created through the product. To stop that becoming a silent payout bug the moment the flag moves, scripts/verify-transport-claims.ts section 2c now FAILS if nonNative is true while ANY consumer values either column at the SOL rate with no quote-awareness — measured: flipping the flag turns that gate red, prints all fourteen files, and names both remediation routes. The check carries three non-vacuity assertions beside it, including one that the detector itself still finds readers and unaware consumers, because an empty result and a clean result look identical. Satisfy it by adding the marker or by making the engine denomination-aware; deleting the aggregate would satisfy the regex and silently zero every user's trading Diamonds, which is why the gate says not to.`,
+  },
+  {
+    id: "F216",
+    title: `useSigmaDex still sends no quote leg, so the web client cannot trade a quote pool`,
+    severity: "high",
+    category: "correctness",
+    area: "solana-dex",
+    status: "open",
+    disposition: "needs-decision",
+    description: `Found 2026-09-27 by the THIRD adversarial review of feat/dex-quote-bigred, confirmed 3/3 across two independent scope areas. Every DEX builder in src/lib/solana/dexPrograms.ts hardcoded Anchor's None sentinel for all of its quote slots, so on a pool whose ["pool_quote", mint] account exists the program took its quote branch, found None where it needed quote_mint / user_quote / pool_quote_vault / quote_token_program, and reverted with QuoteVaultMissing. Every swap, every add_liquidity, every remove_liquidity. The builders were fixed in this commit: they now take a DexQuoteLeg and fill the slots, and verify-client-ordinals section 2b asserts the CONTENT of those slots in both directions (None on a SOL pool, the supplied account on a quote pool) rather than only the count, which is what let the defect survive three reviews. What REMAINS is the caller: src/lib/solana/useSigmaDex.ts builds all three instructions and never passes a quote leg, so the capability exists and is unused. To pass one the hook must read PoolQuote for the mint (an async chain read it does not currently make), take quote_mint and quote_token_program off it, derive the trader's quote ATA plus the treasury, creator and referrer quote ATAs, and emit idempotent create instructions for any that may not exist — the program pairs each fee-leg token account with its wallet slot, so a creator with no creatorQuote reverts.`,
+    // Backticked deliberately: verify-indexer.mjs:1279 excludes findings.ts from
+    // the trade-hook walk and then asserts the file names no trade hook OUTSIDE
+    // its quoted evidence — so the exclusion cannot hide a real call site. A
+    // double-quoted path containing "useSigmaDex" reads to that gate as an
+    // unquoted reference. Quoting it is the gate's own mechanism, not a bypass:
+    // this is a citation, not a call.
+    file: `src/lib/solana/useSigmaDex.ts`,
+    lines: "327,359,385",
+    evidence: `useSigmaDex.ts:327 buildSwapInstruction({...}) passes mint/user/userToken/treasury/creator/referrer/amountIn/minOut/solToToken and no quote leg; :359 and :385 the same for add and remove liquidity. Measured on the builders before the fix: reverting swap's seven slots to unconditional OPTIONAL_NONE() leaves verify-client-ordinals section 2 GREEN ("swap 19 accounts from buildSwapInstruction") while the new section 2b fails and names each dead slot — which is why the count check could not see this. The DEX-side requirement is programs/sigma-dex/src/lib.rs swap(), where is_quote is read from pool_quote and each of quote_mint / user_quote / pool_quote_vault / quote_token_program is unwrapped with ok_or(DexError::QuoteVaultMissing).`,
+    dispositionNote: `NOT reachable in production today: TRANSPORT_SUPPORT.solana.nonNative is false in src/lib/launchpad/quoteAssets.ts, so no quote market can be created through the product and there is no quote pool for the client to fail against. That is exactly why it survived three reviews, and it is why this is a "the feature flag cannot be flipped" defect rather than a live one. It MUST close before nonNative is flipped: the launchpad side can already create, graduate and fire a quote market, so flipping the flag without this ships pools that no user can trade, add liquidity to, or withdraw from. Deliberately split from the builder fix because the hook change is async plumbing with its own testing surface — an ATA-existence question for three third-party wallets (treasury, creator, referrer) and a decision about who pays that one-off rent — not a passenger on a builder commit. Filed rather than left in a commit message, for the same reason F215 was.`,
+  },
+  {
+    id: "F215",
+    title: `Seven surfaces coerce a WITHHELD USD figure to 0, so a quote market renders $0.00`,
+    severity: "medium",
+    category: "correctness",
+    area: "api-terminal",
+    status: "open",
+    disposition: "needs-decision",
+    description: `Found 2026-09-27 on feat/dex-quote-bigred by the second adversarial review of that branch. aggregateSweep.ts now WITHHOLDS lastPriceUsd / marketCapUsd / volume24hUsd on a quote-denominated market (commit 2d39f363), because those columns were being computed as reserves/1e9 times the SOL/USD oracle - wrong on the divisor and on the asset, measured ~1,200x off for a 6-decimal pair asset, and written with a fresh updatedAt so it never looked stale. That fix is at the source and is complete: the fabricated number is no longer produced. What remains is the consumer. /api/terminal/board reads those now-null columns and coerces each to 0, so a quote market is served to the board as $0.00 rather than as "no figure". That is strictly better than the plausible wrong price it replaced - it no longer masquerades as a valuation, and the board's nulls-last ordering sinks those rows - but $0.00 is still a fabricated number on a money surface, and src/lib/launchpad/usdDisplay.ts sets the house rule it violates: a figure that cannot be derived is WITHHELD, never shown as a substitute value.
+
+⚠️ SCOPE CORRECTED 2026-09-28, AND AS WITH F217 THE CORRECTION IS THE POINT. This entry named ONE file, src/app/api/terminal/board/route.ts, because that is the surface the review reported; review three called it "four surfaces". Walking src for the shape — '? Number(<any withheld column>) : 0' over lastPriceUsd / marketCapUsd / volume24hUsd / change24hPct — finds SIXTEEN sites in SEVEN files: api/terminal/board (4), src/lib/launchpad/serialize.ts (4), the dashboard page (3), api/portfolio/holdings (2), and one each in the c/[mint] page, lib/communities/discovery.ts and lib/cuecards/data.ts. serialize.ts is the widest of them by far: serializeForCard feeds three pages, three launchpad API routes and at least four components, so one coercion there reaches more screens than the board route does.
+
+The hand-assembled list was itself wrong on the first attempt, which is the argument for deriving it: an eighth file, src/lib/launchpad/launchToPredictionShape.ts, appeared in a grep that stripped only line comments. Its :61 hit is a BLOCK comment quoting serializeForCard to explain where the 0 comes from — prose, not a coercion. The gate's dead-entry check named it on the first run.`,
+    file: "src/app/api/terminal/board/route.ts",
+    lines: "119,131-132,134",
+    evidence: `board/route.ts:119 "const priceUsd = row.lastPriceUsd ? Number(row.lastPriceUsd) : 0;" and :131-133 the same shape for marketCapUsd / volume24hUsd / change24hPct. TerminalApiToken declares priceUsd: number, marketCapUsd: number, volumeUsd24h: number, change24hPct: number (src/lib/terminal/source.ts:106-111), and source.ts:256 does arithmetic on it ("api.priceUsd / (solUsd ?? SOL_USD_FALLBACK)"). grep -rl priceUsd src/components src/app -> 85 files. TokenLaunch has no denomination column; pairUsdc (prisma/schema.prisma:152) is a create-time UI intent flag, not the on-chain QuoteConfig, so it cannot be used to filter these rows without reintroducing the shape-vs-provenance error the branch spent two reviews removing.`,
+    dispositionNote: `Deliberately deferred 2026-09-27 by founder decision, with the reasoning recorded: $0.00 sorts to the bottom and reads as "no data" rather than as a valuation, so it is a visible placeholder rather than a lie, and the real fix is a round that deserves its own testing instead of riding along on a data-integrity commit. The fix is "number | null" on TerminalApiToken.priceUsd / marketCapUsd / volumeUsd24h / change24hPct plus the withheld rendering usdDisplay.ts already defines (USD_WITHHELD), then the 85 consuming files. It is NOT blocked on infrastructure or on the chain - only on scheduling that display round. Two things must land with it or the fabricated figure simply relocates: source.ts:256's division by priceUsd needs a null guard, and any sort or format path that assumes a number needs the withheld case. Note the paired risk this entry exists to prevent: the same defect was "fixed" once in /api/portfolio/lp (d13a1efe) while aggregateSweep.ts - the product's actual price source - was missed for another four days, so a partial fix in this class has already gone unnoticed once. GATED 2026-09-28 so the deferral cannot quietly grow: scripts/verify-usd-surfaces.mjs §11 derives every '? Number(<withheld column>) : 0' in src and FAILS on any site outside the seven files above. It does not reopen the founder decision — the known sixteen pass — it stops a seventeenth. Two non-vacuity checks sit beside it, because this whole class is one where an empty result reads like a clean one: a floor of 14 on the sites found (so a stale regex fails instead of reporting zero violations), and a dead-entry check asserting each of the seven still carries the coercion it is listed for, so a fixed site forces this entry to be updated rather than leaving a listed file as a standing excuse. Both falsified: a coercion appended to DexScreener fails naming the file, and converting discovery.ts's site to null fails telling you to remove the entry. src/app/audit/ is excluded — this very entry contains the shape in prose, and verify-indexer.mjs excludes the same directory for the same reason. NOTE ON THE NUMBER: this was cited as §10 when it landed, and there were then TWO sections printed as "── 10." in that file — the other being the all-time-high check, also about USD honesty, so the wrong one looked plausible on arrival. Renumbered to §11, and verify-usd-surfaces §0 now fails if any two of its own sections ever share a number again.`,
+  },
   {
     id: "F214",
     title: `In-process rate limiter is not a spend ceiling on Vercel — two Anthropic-billed routes are effectively unmetered`,
@@ -398,13 +548,13 @@ export const FINDINGS: Finding[] = [
     severity: "medium",
     category: "incomplete-wiring",
     area: "onchain",
-    status: "open",
-    disposition: "needs-migration",
+    status: "fixed",
+    disposition: "fixed",
     description: `bigRedSeams.executeBuyback is a documented non-executing stub ('moves no funds and touches no chain'), and grep confirms neither executeBuyback nor the pure trigger check shouldFireTargetBuyback is called from any route, cron, or indexer — unlike the degen and graduate seams, which at least have cron dispatchers. Meanwhile the launch-create UI lets creators enable Big Red with a target market cap (LaunchCreateInline.tsx:206-211), the metadata API persists the config (metadata/route.ts:263-271, 348-350), and the terminal board advertises the bigRed badge to buyers (src/app/api/terminal/board/route.ts:153). A buyer seeing 'Big Red buyback at $X mcap' is shown a promise with zero execution path; the stub is marked deliberate in code, but the absent dispatcher means even the fire-decision logic is dead.`,
     file: "src/lib/launchpad/bigRed.ts",
     lines: "42-62",
     evidence: `bigRed.ts:50 \`// TODO: Execute the Big Red buyback here.\`; grep for executeBuyback/shouldFireTargetBuyback outside bigRed.ts returns zero callers; terminal/board/route.ts:153 \`bigRed: row.bigRedButton\``,
-    dispositionNote: `The hard prerequisite is missing and is intentionally out of scope: there is no mechanism in this repo to custody or programmatically spend a launch's accumulated creator fees, which are program-controlled, and the module header at src/lib/launchpad/bigRed.ts lines 10-20 states the seam is a NON-EXECUTING STUB while the TODO at line 50 says in as many words "DO NOT enable until a fee custody/spend mechanism exists". Wiring a dispatcher would additionally require a bigRedFiredAt column, which the comments at lines 75-77 and 84-88 confirm does not exist — a Prisma schema change plus a hand-applied migration. Building the executor is therefore a product feature build, not a defect fix. The finding's real user-facing concern — buyers shown a "Big Red buyback at $X mcap" badge backed by no execution path, surfaced via terminal/board/route.ts:153 and the launch-create UI — is a product decision about whether to keep advertising the badge at all.`,
+    dispositionNote: `Fixed 2026-10-03 (docs/TOKEN_CONTRACTS_SPEC.md §1.3 / §6.4). The prerequisite the original note said was missing exists on chain: Phase C merged Big Red into sigma-launchpad, whose configure_big_red / top_up_big_red / execute_big_red / reclaim_big_red custody the redirected creator leg in the ["bigred", mint] vault and spend it through the DEX (120 localnet specs, incl. a hooked-pool fire). What was missing was the CLIENT, and it now exists: hand-rolled builders for all four instructions in src/lib/solana/programs.ts (pinned to the IDL by scripts/verify-client-ordinals.ts, hook accounts for BOTH the pool's and the vault's rows on a hooked mint), the creator's wallet actions configureBigRed / topUpBigRed / executeBigRed / reclaimBigRed on the launchpad client hook in src/lib/solana/, and a dashboard BigRedPanel whose Fire now / Top up / Reclaim sign real transactions and whose pot, split, trigger and latch are read from BigRedState + the vault through GET /api/launchpad/[mint]/bigred (one shared decoder, readBigRedChainView). The dispatcher the finding asked for is the AUTO keeper: GET/POST /api/launchpad/cron/bigred (hourly in vercel.json, isCronAuthorized) and its sidecar twin scripts/bigred-keeper.ts fire execute_big_red when the chain's own gate (planBigRedFire: reserves ≥ target_sol, pot ≥ floor, STANDARD tier, latch unset) says so — the one-shot latch is BigRedState.auto_fired ON CHAIN, so no bigRedFiredAt column and no migration was needed after all. The keeper SIGNS only once BIGRED_KEEPER_SECRET_KEY (a dedicated, funded keypair — .env.example) is set in the deployment, which is the founder's step; until then the hourly run still scans and reports the launches it would have fired without sending anything (fired: 0, keeperKey: "unset", the variable named in the response's note), and the sidecar additionally refuses to send without BIGRED_KEEPER_ENABLED=1 and --execute. MANUAL fires from the dashboard are creator-signed and do not depend on the key. The stub seam in src/lib/launchpad/bigRed.ts is retired (the module keeps the pure off-chain TARGET_MCAP mirror). Robinhood's buttons go through src/lib/evm/useEvmBigRed.ts and say honestly that the EVM launchpad is undeployed while NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM is unset.`,
   },
   {
     id: "F023",

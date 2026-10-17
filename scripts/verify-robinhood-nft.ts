@@ -336,7 +336,42 @@ const evmRecord = stripComments(read("src/app/api/launchpad/evm/record/route.ts"
 //     Inverted to an ALLOWLIST: the chain must consist only of modifiers that
 //     cannot make a field optional. Anything else — known or not yet invented —
 //     fails closed.
+//  4. AND THE CHAIN IS READ TO ITS END, NOT TO THE END OF ITS LINE. `[^\n]*`
+//     bounds the capture at the newline, and the allowlist then judges only what
+//     fits there. A chain prettier wraps — which is what prettier does once the
+//     line passes printWidth — would hand this function a fragment consisting
+//     entirely of harmless modifiers and be declared REQUIRED, with
+//     `.or(z.literal(""))` sitting on the next line, unread. That is the exact
+//     defect note 3 above says the allowlist inversion fixed: `imageUrl: ""`
+//     parses, and a launch ships with no main graphic. An allowlist that fails
+//     closed on unknown combinators still fails OPEN on combinators it never saw.
+//
+//     Both fields are ~35 characters today, far from any wrap, so nothing is
+//     mis-passed now. The fix is not to widen the bound — a wider bound has the
+//     same three outcomes and only moves the cliff — but to detect the
+//     continuation and refuse to judge: chain-complete / chain-bad / chain-not
+//     delimited, the third being a failure and not a pass.
+const chainContinues = (field: string, src: string) => {
+  // `z\\.` would miss the other wrap shape prettier produces — `imageUrl: z` alone
+  // on the line with `.string()` beneath it. That one is caught anyway (the
+  // fragment `z` fails the `^z\.string\(\)\.url\(\)` head test, so `required`
+  // returns false), but it would have been reported as "the field is not
+  // required" rather than "the chain is wrapped", which is the misdirection this
+  // pair of checks exists to prevent. Match `field: z` and let the next-line
+  // test decide.
+  const m = new RegExp(`${field}: z[^\\n]*`).exec(src);
+  if (!m) return false;
+  const after = src.slice((m.index ?? 0) + m[0].length);
+  // The first non-blank line after the captured one. A leading `.` or `?` there
+  // means the zod chain kept going and the capture above is a fragment.
+  const next = (after.split("\n").find((l) => l.trim().length > 0) ?? "").trim();
+  return /^[.?]/.test(next);
+};
 const required = (field: string, src: string) => {
+  // A wrapped chain is unresolvable, not required. Returning false here routes
+  // it into the same failure as a genuinely optional field, and `unterminated`
+  // below names which of the two it was so the message does not mislead.
+  if (chainContinues(field, src)) return false;
   const line = new RegExp(`${field}: (z\\.[^\\n]*)`).exec(src)?.[1] ?? "";
   if (!/^z\.string\(\)\.url\(\)/.test(line)) return false;
   // Strip the leading `z.string().url()`, then every remaining call must be one
@@ -349,6 +384,19 @@ check(
   required("imageUrl", evmRecord) && required("bannerUrl", evmRecord),
   "the Robinhood token route requires both too — not a door around the rule"
 );
+// ⚠️ AND SAY WHICH FAILURE IT WAS. "requires both" going red because a
+// formatter wrapped the chain reads as "the field became optional", which sends
+// the next reader to the wrong file. This separates the two.
+{
+  const wrapped = ["imageUrl", "bannerUrl"].filter((f) => chainContinues(f, evmRecord));
+  check(
+    wrapped.length === 0,
+    `and both zod chains are on one line — the allowlist is judging a whole chain, not a fragment`,
+    `${wrapped.join(", ")}: the chain continues on the following line, so the modifiers after the ` +
+      `wrap were never read. Re-join the declaration (or teach required() to span it) before trusting ` +
+      `the check above.`
+  );
+}
 // Two independent proofs, and BOTH are required: the market must be real (chain
 // read) AND the poster must own the creator wallet (linked-wallet lookup).
 // Either alone leaves a squatting path — the first lets anyone claim a market
@@ -421,16 +469,165 @@ check(
 // `launchOpensAt: null,` kept both matching — `launchOpensAt` from the mutated
 // line, `launchTimerHours` from the zod field — while every Robinhood launch
 // silently lost its go-live timer. Bind the DERIVATION.
+// ⚠️ TWO BARE IDENTIFIERS, AND THE ROBINHOOD HALF LACKED EVEN THE COLON ITS
+// SOLANA SIBLING REQUIRES. Replacing the whole derivation with
+// `launchOpensAt: null,` kept both matching — `launchOpensAt` from the mutated
+// line, `launchTimerHours` from the zod field — while every Robinhood launch
+// silently lost its go-live timer. Bind the DERIVATION.
+//
+// ⚠️ AND THERE ARE NOW TWO DERIVATIONS TO BIND, WHICH IS STRICTLY MORE THAN BEFORE.
+// E3 put `tradingStartsAt` on chain and made the contract the authority, so this
+// column became a MIRROR of it: `new Date(body.tradingStartsAt * 1000)`, with the old
+// hours derivation kept only as a fallback for a client too old to send the chain's
+// figure. Pinning only the fallback would let the primary path be replaced by a
+// constant while this stayed green — exactly the hole the comment above describes,
+// one source later.
 check(
-  /launchOpensAt:\s*body\.launchTimerHours > 0\s*\?\s*new Date\(Date\.now\(\) \+ body\.launchTimerHours \* 3_600_000\)\s*:\s*null/.test(
+  /launchOpensAt:\s*body\.tradingStartsAt\s*\?\s*new Date\(body\.tradingStartsAt \* 1000\)/.test(
     evmRecord
   ),
-  "Robinhood: launchOpensAt is DERIVED from launchTimerHours, not pinned"
+  "Robinhood: launchOpensAt MIRRORS the chain's tradingStartsAt, not a second computation of it"
+);
+check(
+  /:\s*body\.launchTimerHours > 0\s*\?\s*new Date\(Date\.now\(\) \+ body\.launchTimerHours \* 3_600_000\)/.test(
+    evmRecord
+  ),
+  "and the pre-E3 fallback is still a DERIVATION from the hours, not pinned"
+);
+check(
+  /tradingStartsAt: z\./.test(evmRecord),
+  "and the route accepts the chain figure it mirrors"
 );
 check(
   /launchTimerHours: z\./.test(evmRecord),
   "and the route accepts the field it derives from"
 );
+
+// ⚠️ AND NOW THE SOLANA HALF MIRRORS TOO, WHICH IT DID NOT WHEN THE CHECKS
+// ABOVE WERE WRITTEN. The three assertions further up bind Solana's
+// `launchOpensAt = new Date(Date.now() + h * 3_600_000)` as a DERIVATION — and
+// that was the strongest thing available, because `create_launch` took no delay
+// at all and there was no chain figure to mirror. The creator's launch timer
+// existed only in this column, enforced only by /whitelist/check, whose callers
+// are all UI components; a buy sent straight to the program ignored it.
+//
+// S1+S3 put `trading_starts_at` on chain and made every swap path refuse before
+// it, so the hours derivation is now the FALLBACK and the chain is the primary.
+// Binding only the fallback is what let the Robinhood primary be replaceable by
+// a constant while its gate stayed green — the same hole, so the same shape of
+// check, on the other chain.
+{
+  const wl = stripComments(
+    read("src/app/api/launchpad/whitelist/check/route.ts")
+  );
+  const pipeline = stripComments(read("src/lib/solana/launchPipeline.ts"));
+  const programs = stripComments(read("src/lib/solana/programs.ts"));
+
+  check(
+    /launchOpensAt = t \* 1000 > Date\.now\(\) \? new Date\(t \* 1000\) : null/.test(metaSrc),
+    "Solana: launchOpensAt MIRRORS the chain's trading_starts_at, not a second computation of it"
+  );
+  check(
+    /tradingStartsAt\?: number;/.test(metaSrc),
+    "and the route accepts the chain figure it mirrors"
+  );
+  // The fallback must be REACHABLE ONLY when the chain figure is absent. Without
+  // this, both derivations could run and the last write would win silently —
+  // which is two authorities again, just ordered.
+  check(
+    /h > 0 && body\.tradingStartsAt == null/.test(metaSrc),
+    "and the hours derivation is the FALLBACK, guarded on the chain figure being absent"
+  );
+
+  // The timer has to reach the PROGRAM, or the column above mirrors a field
+  // nothing ever sets and the whole path quietly returns to advisory.
+  check(
+    /delay_seconds: u32/.test(programs) || /delaySeconds: number;/.test(programs),
+    "Solana: the create_launch builder takes delay_seconds at all"
+  );
+  check(
+    /encodeU32\(args\.delaySeconds\)/.test(programs),
+    "and ENCODES it into the instruction data — scripts/verify-client-ordinals.ts §2c pins the byte count"
+  );
+  check(
+    /Math\.round\(\(input\.launchTimerHours \?\? 0\) \* 3600\)/.test(pipeline),
+    "and the pipeline sends launchTimerHours to the program, in seconds"
+  );
+  {
+    // THREE sites, because this file's own history says a field added to the
+    // type and the caller is still dropped by the wire literal that does not
+    // name it — and tsc cannot see it.
+    const sites = (pipeline.match(/tradingStartsAt/g) ?? []).length;
+    check(
+      sites >= 4,
+      `and the pipeline carries the chain's answer through every site (found ${sites}, want >= 4)`
+    );
+  }
+
+  // The route the founder named. It read TokenLaunch.launchOpensAt, a column
+  // with no authority behind it; it must read the chain now, and must NOT be
+  // able to fall back to the column — so the SELECT must not contain it.
+  check(
+    /decodeMarketAccount/.test(wl) && /deriveSigmaMarket/.test(wl),
+    "Solana: /whitelist/check resolves the open from the CHAIN"
+  );
+  check(
+    /market\.tradingStartsAt/.test(wl),
+    "and reads trading_starts_at specifically, not some other market field"
+  );
+  // ⚠️ THE CALL SITE, NOT THE DEFINITION — measured, not assumed.
+  // Falsifying the three checks above by restoring the advisory derivation left
+  // them GREEN: `readOpenFromChain` was still declared in the file, merely no
+  // longer called, and a regex for its body cannot tell a live reader from dead
+  // code. Only the prisma-select check below caught it. Bind the USE.
+  check(
+    /const open = await readOpenFromChain\(mint\)/.test(wl),
+    "and the chain reader is actually CALLED, not merely defined in the file"
+  );
+  check(
+    /if \(open\.opensAt\) \{/.test(wl),
+    "and its answer is what the refusal branches on"
+  );
+  check(
+    !/launchOpensAt/.test(wl),
+    "and cannot reach the launchOpensAt column at all — not even in its prisma select"
+  );
+  // Three outcomes, not two: could-not-tell must be its own answer and must be
+  // visible to the caller, or a silent pass is indistinguishable from a check.
+  check(
+    /openUnverified/.test(wl),
+    "and an unreachable RPC is reported as could-not-tell, not folded into open"
+  );
+  // ⚠️ THE FLAG IS ONLY WORTH ITS SIGNAL, SO PIN BOTH ENDS.
+  // `openUnverified` is the ONLY trace left when NEXT_PUBLIC_SIGMA_PROGRAM_ID is
+  // unset or wrong: programs.ts resolves it at module scope, falls back to a
+  // sentinel, and deriveSigmaMarket then derives every PDA under
+  // PublicKey.default and finds nothing. The route correctly reports
+  // could-not-tell — and the launch timer is silently unenforced on every UI
+  // surface. Measured, not theorised: the first run of devnet-read-mirror.ts hit
+  // exactly this.
+  //
+  // So this asserts the flag is DERIVED from the verification result rather than
+  // hardcoded (a `openUnverified: false` literal would satisfy the check above),
+  // and that verify:env still carries the existence check that catches the
+  // set-but-wrong half. That gate needs an RPC and so lives outside verify:all;
+  // hollowing it out would leave nothing checking the value at all.
+  check(
+    /openUnverified:\s*!open\.verified/.test(wl),
+    "and that flag is DERIVED from the chain read, not a hardcoded false"
+  );
+  {
+    const env = stripComments(read("scripts/verify-launchpad-env.ts"));
+    check(
+      /getAccountInfo\(pidKey\)/.test(env),
+      "Solana: verify:env still asks the chain whether a program EXISTS at the configured id"
+    );
+    check(
+      /\.executable/.test(env),
+      "and whether it is executable — a stranded id resolves but is dead code"
+    );
+  }
+}
 
 console.log(
   failures === 0

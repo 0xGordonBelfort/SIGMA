@@ -15,14 +15,14 @@
 
 import { useRef, type ReactNode } from "react";
 import Link from "next/link";
-import {
-  AlarmClock,
-  Bot,
-  CircleDollarSign,
-  HandCoins,
-  Target,
-} from "lucide-react";
+import { CircleDollarSign } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  CONTRACT_GLYPHS,
+  resolveTokenBadges,
+} from "@/lib/launchpad/badges";
+import { ChainPill } from "@/components/launchpad/ChainPill";
+import { StockPairChip } from "@/components/launchpad/StockPairChip";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -104,17 +104,43 @@ export function toQuotedLaunch(
     degen: false,
     degenUntil: null,
     presaleEndsAt: null,
-    // Sigma-launched cue tokens live on Solana.
-    chain: "solana",
+    // The VM's own chain: the pill chain when it has one, else the launch's
+    // pair chain — an EXTERNAL pair carries no pill (vm.chain undefined) but
+    // must stay on its chain, or the quoted card draws a Solana pill on an
+    // Ethereum token (2026-10-11). Presale VMs predate both fields and are
+    // Solana (PUMP_MAX is Solana-only).
+    chain: presale ? "solana" : (vm.chain ?? vm.pairChain ?? "solana"),
+    // The RAW flags the card was given, carried through so the embedded
+    // Q-card resolves the SAME badge set as the card it was quoted from.
+    // Absent flags are false and an absent split stays absent — the resolver
+    // reads a row with neither as PLAIN (T4); a presale carries nothing yet.
+    features: {
+      teamBps: presale ? undefined : vm.features?.teamBps,
+      devBps: presale ? undefined : vm.features?.devBps,
+      holdersBps: presale ? undefined : vm.features?.holdersBps,
+      gold: Boolean(!presale && vm.features?.gold),
+      bigRed: Boolean(!presale && vm.features?.bigRed),
+      goldenHour: Boolean(!presale && vm.features?.goldenHour),
+      tokenizedAgent: Boolean(!presale && vm.features?.tokenizedAgent),
+      marketing: Boolean(!presale && vm.features?.marketing),
+    },
+    quoteAssetKey: (presale ? null : vm.features?.quoteAssetKey) ?? null,
+    // Not on the VM — a quoted card does not carry Big Red's split or Gold's
+    // hour, and inventing either here would be a figure nobody recorded.
+    bigRedBuybackBps: null,
+    goldHourUtc: null,
   };
 }
 
 /** Round 22 — the contract glyph slot, following the r16 board convention
- *  (TerminalTokenRow tier 3 renders the identical pair): ONE launch-contract
- *  icon (goldenHour > bigRed > tokenizedAgent > cashback precedence — the
- *  rarer/louder programs win) plus the USDC PAIR marker alongside (it's a
- *  pair flag, not a launch type). Compact 13px bare glyphs in the board's
- *  tone colors + glow.
+ *  (TerminalTokenRow tier 3 renders the same pair): at most ONE launch-
+ *  contract icon — the badge resolver's `contract` (Big Red when armed, else
+ *  the Split glyph when the row carries its split or the legacy Gold flag,
+ *  else none: a legacy plain row, the slot stays empty;
+ *  docs/TOKEN_CONTRACTS_SPEC.md §6.1, T4) — plus the PAIR marker alongside (the
+ *  STOCK chip for an equity quote,
+ *  the USDC glyph for a stable; it's a pair flag, not a launch type). Compact
+ *  13px bare glyphs in the board's tone colors + glow.
  *
  *  FOUNDER RULE 2026-08-03 — "on wider cue cards for tokens or callouts,
  *  show only one smart-contract icon in the top right; add a second icon
@@ -130,47 +156,51 @@ export function toQuotedLaunch(
  *  of by a future call site. */
 export function CueFeatureGlyphs({
   features,
+  chain,
   size = 13,
 }: {
   features?: TokenCueCardVM["features"];
+  /** The card's chain, when the VM carries one (the resolver's input). */
+  chain?: TokenCueCardVM["chain"];
   /** Icon px size (default 13; the DEX-panel row passes 16 to match its ⋮). */
   size?: number;
 }) {
   if (!features) return null;
-  // Order IS the r16 precedence, so slice(0,1) reproduces the grid behaviour.
-  const contracts = [
-    features.goldenHour && { key: "goldenHour", label: "Golden Hour", cls: "text-yellow-300", glow: "rgba(250,204,21,0.55)", icon: <AlarmClock size={size} /> },
-    features.bigRed && { key: "bigRed", label: "Big Red", cls: "text-rose-300", glow: "rgba(248,113,113,0.55)", icon: <Target size={size} /> },
-    features.tokenizedAgent && { key: "tokenizedAgent", label: "Tokenized Agent", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <Bot size={size} /> },
-    features.cashback && { key: "cashback", label: "Cashback", cls: "text-green-300", glow: "rgba(74,222,128,0.55)", icon: <HandCoins size={size} /> },
-  ].filter(Boolean) as {
-    key: string;
-    label: string;
-    cls: string;
-    glow: string;
-    icon: ReactNode;
-  }[];
-  // Slot 1 only — the precedence winner. `contracts` order IS the r16
-  // precedence, so slice(0,1) is the pick.
-  const shown = contracts.slice(0, 1);
-  if (shown.length === 0 && !features.pairUsdc) return null;
+  // Slot 1 — the resolver's ONE contract, or nothing. A legacy row with no
+  // split, no Gold and no Big Red is PLAIN: its creator keeps the leg, so the
+  // slot stays empty rather than wearing a glyph that would promise a
+  // division, a reflection or a buyback the chain never pays. The chain
+  // decides which leg the split divides (50 / 70), so the resolver is given
+  // the card's chain when it has one and Solana otherwise.
+  const badges = resolveTokenBadges({
+    ...features,
+    chain: chain ?? "solana",
+  });
+  const contract = badges.contract ? CONTRACT_GLYPHS[badges.contract] : null;
+  // Slot 2 — the pair marker ONLY (founder rule above): STOCK for an equity
+  // quote, the USDC glyph for a stable pair, blank for the native coin. The
+  // Marketing and Agent badges are orthogonal to the destination and show on
+  // the denser surfaces (board row, trading view, DEX grid, dashboard chips)
+  // where the two-glyph cap does not apply.
   return (
     <span
       className="inline-flex items-center gap-1"
       data-testid="cue-feature-icons"
+      data-contract={badges.contract ?? "plain"}
     >
-      {shown.map((c) => (
+      {contract ? (
         <span
-          key={c.key}
-          aria-label={c.label}
-          title={c.label}
-          className={cn("inline-flex", c.cls)}
-          style={{ filter: `drop-shadow(0 0 5px ${c.glow})` }}
+          aria-label={contract.label}
+          title={contract.label}
+          className={cn("inline-flex", contract.cls)}
+          style={{ filter: `drop-shadow(0 0 5px ${contract.glow})` }}
         >
-          {c.icon}
+          <contract.icon size={size} />
         </span>
-      ))}
-      {features.pairUsdc && (
+      ) : null}
+      {badges.stockPair ? (
+        <StockPairChip variant="glyph" size={size} />
+      ) : features.pairUsdc ? (
         <span
           aria-label="USDC pair"
           title="USDC pair"
@@ -179,7 +209,7 @@ export function CueFeatureGlyphs({
         >
           <CircleDollarSign size={size} />
         </span>
-      )}
+      ) : null}
     </span>
   );
 }
@@ -276,7 +306,7 @@ export function CueBondLCD({
 /** Bonding-curve progress ring for the DEX-row art — the EXACT proven
  *  implementation from the Sigma Terminal quick-trade rows (TerminalTokenRow's
  *  BondingCurveFrame), copied verbatim so the animation + appearance match: a
- *  green rounded-rect trace begins at the bottom-right corner (where the Sigma
+ *  green rounded-rect trace begins at the bottom-LEFT corner (where the Sigma
  *  mark sits, glowing green once fully bonded) and fills as the bonding % updates
  *  (0.7s CSS transition on stroke-dashoffset). Rendered only pre-graduation. */
 function ArtBondRing({ pct }: { pct: number }) {
@@ -309,7 +339,7 @@ function ArtBondRing({ pct }: { pct: number }) {
           height="96"
           rx="8"
           pathLength={100}
-          transform="rotate(180 50 50)"
+          transform="scale(1 -1) translate(0 -100)"
           strokeLinecap="round"
           strokeDasharray="100"
           className={cn(
@@ -323,10 +353,14 @@ function ArtBondRing({ pct }: { pct: number }) {
           }}
         />
       </svg>
-      {/* Sigma mark anchored to the bottom-right corner — the trace's
-          start/finish point. Glows green once fully bonded. */}
+      {/* Sigma mark anchored to the bottom-LEFT corner — the trace's
+          start/finish point. Glows green once fully bonded. It sat
+          bottom-right until the chain pill took that corner on every token
+          graphic (spec §6.1); the rect above is mirrored vertically so the
+          trace still starts where the mark is. Mirrors TerminalTokenRow's
+          BondingCurveFrame, which moved the same way. */}
       <span
-        className="pointer-events-none absolute -bottom-1 -right-1 z-[8] inline-flex rounded-md ring-1 ring-black/60"
+        className="pointer-events-none absolute -bottom-1 -left-1 z-[8] inline-flex rounded-md ring-1 ring-black/60"
         title={`${clamped.toFixed(0)}% bonded`}
       >
         <SigmaMark
@@ -504,6 +538,10 @@ export function CreatorTokenCueCard({
                 have one. It used to render for every token, filled from a hash
                 of the mint. */}
             {artOverlays && !vm.graduated && vm.bondIsReal && <ArtBondRing pct={vm.bondPct} />}
+            {/* Chain pill — bottom-right of the art on EVERY surface (spec
+                §6.1). Mounted on the un-clipped wrapper so it overlaps the
+                corner like PumpFun's; the LIVE pill keeps its top corner. */}
+            <ChainPill chain={vm.chain} />
             {vm.creatorLive && (
               <span
                 className={cn(
@@ -539,13 +577,16 @@ export function CreatorTokenCueCard({
                     min-w keeps it square for one icon; it grows for the +USDC
                     marker. */}
                 <span className="pointer-events-none absolute right-1 top-1 z-10 inline-flex h-6 min-w-[24px] items-center justify-center rounded-md bg-black/60 px-1 backdrop-blur-sm opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-                  <CueFeatureGlyphs features={vm.features} size={13} />
+                  <CueFeatureGlyphs features={vm.features} chain={vm.chain} size={13} />
                 </span>
                 <span
                   ref={diamondChipRef}
                   data-cue-diamond
                   title={`${diamonds.toLocaleString()} diamonds`}
-                  className="absolute bottom-1 left-1 z-10 inline-flex items-center gap-[3px] rounded-md bg-black/65 px-1.5 py-0.5 text-[12px] font-extrabold tabular-nums text-green-300 opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100"
+                  // left-5, not left-1: the bonding ring's Sigma mark now
+                  // pokes out of the bottom-LEFT corner (the chain pill owns
+                  // bottom-right), so the counter starts just right of it.
+                  className="absolute bottom-1 left-5 z-10 inline-flex items-center gap-[3px] rounded-md bg-black/65 px-1.5 py-0.5 text-[12px] font-extrabold tabular-nums text-green-300 opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100"
                   style={{
                     textShadow:
                       "0 1px 3px rgba(0,0,0,0.9), 0 0 6px rgba(74,222,128,0.5)",
@@ -729,7 +770,7 @@ export function CreatorTokenCueCard({
             {!artOverlays &&
               (!hideGlyphs || (!hideBond && !vm.graduated)) && (
               <div className="flex shrink-0 flex-col items-end">
-                {!hideGlyphs && <CueFeatureGlyphs features={vm.features} />}
+                {!hideGlyphs && <CueFeatureGlyphs features={vm.features} chain={vm.chain} />}
                 {!hideBond && !vm.graduated && (
                   <div className="mt-auto">
                     <CueBondLCD
@@ -783,6 +824,10 @@ export function CreatorTokenCueCard({
             {thumbInner}
           </Link>
         )}
+        {/* Chain pill — bottom-right of the art (spec §6.1). A sibling of
+            the thumb, not a child: the thumb is overflow-hidden and the pill
+            overlaps the corner by 4px like PumpFun's. */}
+        <ChainPill chain={vm.chain} />
         <CueCardStar
           id={vm.mint}
           label={`$${vm.ticker}`}
@@ -857,9 +902,9 @@ export function CreatorTokenCueCard({
         )}
       </div>
 
-      {/* creator row — round 22: handle capped at ~10 chars; the r16
-          launch-contract icon (goldenHour > bigRed > tokenizedAgent >
-          cashback precedence) + the USDC pair marker sit FAR RIGHT.
+      {/* creator row — round 22: handle capped at ~10 chars; the ONE
+          launch-contract icon (the badge resolver's destination) + the pair
+          marker sit FAR RIGHT.
           `hideCreator` (default false → unchanged for every existing caller)
           drops the row entirely when the launch has no resolvable identity —
           absence is honest, a "demo creator" toast on a real launch is not. */}
@@ -870,7 +915,7 @@ export function CreatorTokenCueCard({
           onDemoProfile={onDemoProfile}
           className="mt-[9px]"
           truncateHandle={10}
-          trailing={<CueFeatureGlyphs features={vm.features} />}
+          trailing={<CueFeatureGlyphs features={vm.features} chain={vm.chain} />}
         />
       )}
 

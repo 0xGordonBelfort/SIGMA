@@ -24,7 +24,7 @@
 // absent, fail with the install command rather than pretending to pass.
 
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -54,6 +54,64 @@ if (!forge) {
   console.error("  Install Foundry, then re-run:");
   console.error("    curl -L https://foundry.paradigm.xyz | bash && foundryup\n");
   process.exit(1);
+}
+
+// ── A GOLD CONTRACT WITH NO SUITE IS A FAIL, NOT A QUIET GREEN ───────────────
+// The Gold contracts (SigmaGoldToken, SigmaGoldFactory, the curve/pool hour
+// rule) have exactly one execution proof: test/evm/SigmaGold.t.sol. Nothing
+// else in the repo drives them — both @ethereumjs harnesses create plain
+// markets, and verify-bigred pins the pool's splitter line by line but never
+// runs it. So a Gold contract under contracts/evm with no test under test/evm
+// that imports it would leave `forge test` green while the reflection math and
+// the hour waiver ran nowhere. Same shape as the Bagwork binding guard on
+// claude/bagwork-spec, for the same reason: a suite that can be deleted
+// without a gate noticing is not coverage.
+{
+  const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  const walk = (dir) => {
+    const abs = join(ROOT, dir);
+    if (!existsSync(abs)) return [];
+    return readdirSync(abs)
+      .filter((f) => f.endsWith(".sol"))
+      .map((f) => ({ file: join(dir, f), src: stripComments(readFileSync(join(abs, f), "utf8")) }));
+  };
+  const contracts = walk("contracts/evm").filter(({ src }) => /\bcontract\s+SigmaGold\w*\b/.test(src));
+  const suites = walk("test/evm").filter(({ src }) => /import\s*\{[^}]*\bSigmaGoldToken\b[^}]*\}/.test(src));
+  if (contracts.length > 0 && suites.length === 0) {
+    console.error("\n✗ a Gold contract exists but no Foundry suite imports SigmaGoldToken.\n");
+    console.error(`  contract(s): ${contracts.map((c) => c.file).join(", ")}`);
+    console.error("  test/evm/SigmaGold.t.sol is the only execution coverage of the reflection");
+    console.error("  accumulator and the hour waiver. Restore it, or write its replacement, under");
+    console.error("  test/evm so the Gold contracts actually run. See docs/TOKEN_CONTRACTS_SPEC.md §4.\n");
+    process.exit(1);
+  }
+
+  // ── THE BAGWORK BINDING GUARD, WHICH BagworkSpec.t.sol ALREADY PROMISES ────
+  // test/evm/BagworkSpec.t.sol is ABSTRACT: forge compiles it but cannot
+  // deploy it, so its thirty-eight specs run ONLY through a concrete
+  // `contract … is BagworkSpec` binding. Delete that one binding and every
+  // spec stops running while `forge test` stays green and the suite count
+  // barely moves — the exact failure mode the Gold guard above exists for, and
+  // worse here, because the file that would be left behind still reads like
+  // coverage.
+  //
+  // That file's own docblock states this gate exists ("scripts/evm/forge-test.mjs
+  // refuses to run while a Bagwork contract exists under contracts/evm with no
+  // such binding, so this file cannot be left silently dormant"). It did not,
+  // on this branch — the guard was written on claude/bagwork-spec and only its
+  // mention travelled, in the comment above. A spec docblock describing a gate
+  // that is not there is worse than no claim at all, so here it is.
+  const bagworkContracts = walk("contracts/evm").filter(({ src }) => /\bcontract\s+SigmaBagwork\w*\b/.test(src));
+  const bagworkBindings = walk("test/evm").filter(({ src }) => /\bcontract\s+\w+\s+is\s+[^{]*\bBagworkSpec\b/.test(src));
+  if (bagworkContracts.length > 0 && bagworkBindings.length === 0) {
+    console.error("\n✗ a Bagwork contract exists but no Foundry suite binds BagworkSpec.\n");
+    console.error(`  contract(s): ${bagworkContracts.map((c) => c.file).join(", ")}`);
+    console.error("  test/evm/BagworkSpec.t.sol is ABSTRACT — its specs run only through a");
+    console.error("  concrete `contract … is BagworkSpec` binding (test/evm/SigmaBagworkSpec.t.sol).");
+    console.error("  Without one, every Bagwork spec is dormant and forge test stays green.");
+    console.error("  Restore the binding, or write its replacement, under test/evm.\n");
+    process.exit(1);
+  }
 }
 
 // foundry.toml lives at the repo root and its `src`/`test`/`remappings` are all

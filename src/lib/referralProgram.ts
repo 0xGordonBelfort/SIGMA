@@ -222,13 +222,21 @@ export function referralSubCutAtListLabel(plan: ReferralSubPlan): string {
  * (STD_REFERRAL_FEE_BPS = 10, constants.rs:65). A bonding-curve trade has no
  * market cap to compare against the ceiling.
  *
- * ⚠️ OPEN, AND DELIBERATELY LEFT OPEN HERE. verifyReferralRuleSheet() still
- * asserts 15 and will now report "Volume rate is 10 bps, founder specified 15
- * bps (0.15%)". The chain pays 10, and a 15 bps payout would exceed the leg it
- * is paid out of — but 15 is a FOUNDER-SPECIFIED programme rate, so changing
- * that assertion is a business decision, not a migration mechanic. Nothing in
- * verify:all reports the divergence either: this function is reached only by
- * scripts/referral-program-check.ts, which is wired to no npm script.
+ * ⚠️ THIS BLOCK DESCRIBED AN OPEN DIVERGENCE THAT IS CLOSED, AND EVERY ONE OF
+ * ITS THREE CLAIMS IS NOW FALSE. It read: "verifyReferralRuleSheet() still
+ * asserts 15 and will now report 'Volume rate is 10 bps, founder specified 15
+ * bps (0.15%)' … Nothing in verify:all reports the divergence either: this
+ * function is reached only by scripts/referral-program-check.ts, which is
+ * wired to no npm script."
+ *   · verifyReferralRuleSheet() asserts 10, not 15 (see its body below:
+ *     `if (REFERRAL_VOLUME_BPS !== 10)`), so it reports no divergence;
+ *   · the founder-specified rate was settled AT 10 — a 15 bps payout would
+ *     have exceeded the leg it is paid out of, which is why it moved;
+ *   · the checker IS wired: `verify:referral` runs
+ *     scripts/referral-program-check.ts and is one of the 40 gates in
+ *     `verify:all`.
+ * Left as a note rather than deleted because "this rate is unpinned" is the
+ * kind of claim that stops the next reader looking for the gate that pins it.
  */
 export const REFERRAL_VOLUME_BPS = DEX_REFERRAL_FEE_BPS;
 
@@ -253,10 +261,24 @@ export const REFERRAL_VOLUME_BPS = DEX_REFERRAL_FEE_BPS;
  * ── WHAT HAPPENS TO THE SLICE ABOVE THE CEILING ──
  * It is NOT folded to House. Above $15M the whole fee schedule changes: the
  * total drops 130 bps → 30 bps (creator 5 / house 5 / LP 20 / referral 0), so
- * the 10 bps is simply never charged — the TRADER keeps it. Contrast the
- * *unreferred* case BELOW the ceiling, where the 10 bps does fold to House
- * (computeTradeFeesForTier in fees.ts); that fold is about a missing referrer,
- * not about the cap.
+ * the 10 bps is simply never charged — the TRADER keeps it.
+ *
+ * ⚠️ AND IT IS NOT FOLDED TO HOUSE BELOW THE CEILING EITHER. This paragraph
+ * used to close by contrasting the cap with "the *unreferred* case BELOW the
+ * ceiling, where the 10 bps does fold to House (computeTradeFeesForTier in
+ * fees.ts)". That contrast is gone, and it cited the very function that now
+ * does the opposite: `dex_standard` carries `referralInsideCreator`, so an
+ * unreferred swap leaves the slice in the CREATOR's leg — Sigma's 60 is
+ * identical referred and unreferred, which `verify:referral` §4 asserts as an
+ * equality across both breakdowns. sigma-dex agrees on chain (`compute_fees`
+ * adds the slice to `creator` on every non-`Payable` referrer state).
+ *
+ * So the two cases differ in WHO keeps the 10 bps, and House is neither
+ * answer: above the cap the TRADER never pays it, below the cap an
+ * undelegated CREATOR keeps it. The one surviving fold to house is a venue
+ * with NO creator (`nonplatform_*`, and sigma-dex's permissionless Tier 2
+ * where `creator == Pubkey::default()`), because there is no creator leg to
+ * return it to.
  *
  * ── ON-CHAIN AUTHORITY ──
  * The deployed swap charges off the Pool account's `largeCap` boolean

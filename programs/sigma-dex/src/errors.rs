@@ -46,4 +46,23 @@ pub enum DexError {
     MintHasTransferFee,
     #[msg("mint carries a Token-2022 transfer hook: a hook can be installed or changed later and would make every swap revert")]
     MintHasTransferHook,
+    #[msg("this pool is quote-denominated: pass its pool_quote_vault")]
+    QuoteVaultMissing,
+    #[msg("referrer quote account is not owned by the referrer")]
+    BadReferrerAccount,
+    // ── Gold (docs/TOKEN_CONTRACTS_SPEC.md §3) — APPENDED ──
+    #[msg("this pool's mint is Gold: pass its gold config and gold vault (the hook's accounts) with the swap")]
+    GoldAccountsMissing,
+    #[msg("a Gold pool is SOL-denominated in this release: a quote-denominated Gold pool is not supported")]
+    GoldQuotePoolUnsupported,
+    // ── The per-launch fee split (docs/fee-split-pivot-2026-10-11.md §6.4) —
+    //    APPENDED after 6025. 6026 was taken for one commit by a launch kind
+    //    the pivot scrapped before it was ever deployed; the pivot freed it. ──
+    #[msg("this launch pays a team cut: pass the team wallet's system-owned, writable account (remaining accounts or the referrer slot) with the swap")]
+    TeamWalletMissing,
+    #[msg("an account posing as this launch's ['split', mint] record does not derive from its stored bump: pass the real record or none")]
+    SplitConfigMismatch,
+    // 6028.
+    #[msg("this pool's mint is a split launch: pass its ['split', mint] record with the swap — omitting it would route the creator leg around the locked split")]
+    SplitMissing,
 }

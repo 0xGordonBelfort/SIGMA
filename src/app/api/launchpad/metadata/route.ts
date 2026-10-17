@@ -26,6 +26,16 @@
 //   • Ticker regex (^[A-Z0-9]{3,6}$) — same as the form.
 //   • Name length 2..32, tagline ≥4, description ≤400.
 //   • Optional URL validation for socials (must parse as URL).
+//   • THE FEE SPLIT (docs/fee-split-pivot-2026-10-11.md §6.7): teamBps +
+//     devBps + holdersBps must equal 50 (the Solana creator leg) in whole
+//     bps; a team share needs a team wallet (referralWallet) and a wallet a
+//     share; holders > 0 needs goldHourUtc 0..23 and holders == 0 needs
+//     none; a pair market cannot carry a holders share; a fixed-raise presale
+//     has nothing to reflect; the marketing allocation is whole percents 1–20
+//     over a window of 24 h–21 d — ONE rule (validateLaunchSplit), the same
+//     the form and the pipeline ran, re-run here before the row is written;
+//     bigRedBuybackBps 2000..8000 step 100; quoteAssetKey must be a Solana
+//     row of the quote-asset registry.
 //
 // We allow the same user to retry a failed launch with the same
 // mint by upserting on the mint — but only when the existing row
@@ -44,6 +54,36 @@ import {
   generateAgentDepositAddress,
 } from "@/lib/launchpad/agent";
 import type { TokenLaunchKind } from "@prisma/client";
+import { registerMarketingCampaign } from "@/lib/marketing/campaigns";
+// The launch referral's badge rule, from the endpoint that is its public face
+// (spec §1.6, D9). ONE implementation: the form's live check and this write
+// path call the same function, so they cannot answer differently.
+import {
+  checkReferralWallet,
+  isReferralWalletShape,
+} from "@/app/api/launchpad/referral/check/route";
+// The split's ONE input rule (pivot §6.7) and the pair test the pipeline uses.
+import { NO_GOLD_HOUR, isPairMarket, validateLaunchSplit } from "@/lib/solana/launchSplit";
+import { CLAIM_WINDOW_DEFAULT_SECS } from "@/lib/marketing/constants";
+import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
+import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+
+// Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
+// §1.3, D5): a slider from 20/80 to 80/20 in whole-percent steps. The program
+// admits a wider range; this is the range the product offers, so a value
+// outside it is a hand-built client, not a creator's choice.
+const BIG_RED_BUYBACK_BPS_MIN = 2000;
+const BIG_RED_BUYBACK_BPS_MAX = 8000;
+const BIG_RED_BUYBACK_BPS_STEP = 100;
+function isValidBigRedBuybackBps(v: unknown): v is number {
+  return (
+    typeof v === "number" &&
+    Number.isInteger(v) &&
+    v >= BIG_RED_BUYBACK_BPS_MIN &&
+    v <= BIG_RED_BUYBACK_BPS_MAX &&
+    v % BIG_RED_BUYBACK_BPS_STEP === 0
+  );
+}
 
 const TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
 const MINT_BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -90,15 +130,49 @@ interface MetadataPostBody {
    *  gates a downstream mechanic we build separately; stored as-is so
    *  the choice is captured at creation. All default false. */
   tokenizedAgent?: boolean;
-  cashback?: boolean;
+  /** ── THE FEE SPLIT (pivot §6.2, §6.7) — whole bps summing to 50 ──
+   *  The three shares create_launch_split locked on chain. All three are
+   *  REQUIRED: a body without them is a pre-pivot client, and a row with no
+   *  split would read as a legacy market for a coin that is not one. */
+  teamBps?: number;
+  devBps?: number;
+  holdersBps?: number;
+  /** The Golden Hour (UTC, 0–23) in which the HOLDERS share is waived (O4).
+   *  Required when holdersBps > 0 — it is a create_launch_split argument —
+   *  and must be ABSENT when holdersBps == 0 (the chain holds NO_GOLD_HOUR). */
+  goldHourUtc?: number;
   pairUsdc?: boolean;
+  /** ARMED at creation: configure_big_red was sent as the second
+   *  transaction. Needs devBps > 0 (O3: Big Red redirects the dev share). */
   bigRedButton?: boolean;
+  /** LEGACY. The standalone Golden Hour card merged into Gold; the column
+   *  is read-only now and this field is accepted for parse-compatibility
+   *  with an older bundle but NOT persisted — the old card implemented
+   *  nothing on chain, so dropping the flag changes nothing about the
+   *  launch. Gold is `gold` + `goldHourUtc`. */
   goldenHour?: boolean;
   /** Big Red trigger config — only meaningful when bigRedButton is on.
    *  mode defaults to MANUAL; targetMcapUsd is set only in TARGET_MCAP
    *  mode. */
   bigRedMode?: "TARGET_MCAP" | "MANUAL";
   bigRedTargetMcapUsd?: number;
+  /** Big Red's buyback/liquidity split in bps, 2000–8000 step 100 (the
+   *  20/80 → 80/20 slider, D5). Mirrors the `buyback_bps` the client sends
+   *  in configure_big_red; the chain's BigRedState is the authority for
+   *  display once that lands. Optional so a bundle that predates the slider
+   *  still records its launch (the column stays null, never 5000). */
+  bigRedBuybackBps?: number;
+  /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts),
+   *  e.g. "solana:sol". Must name a Solana registry row. Absent = the row
+   *  records no pair (null) — never defaulted, so a legacy client's launch
+   *  does not get a pair it did not state. */
+  quoteAssetKey?: string;
+  /** The TEAM wallet (the referral system became it, pivot F5): `teamBps` of
+   *  the creator leg goes to it on every trade. RE-CHECKED HERE against the
+   *  same rule the create form's live check applies (checkReferralWallet)
+   *  before it is persisted — the form's verdict is advisory, this one is the
+   *  record. Required iff teamBps > 0. */
+  referralWallet?: string;
   /** Whitelist-Only Bonding Curve (Presale/PUMP_MAX only). When on, only
    *  wallets linked to one of `whitelistHandles` may buy on the curve.
    *  `customGraduationAt` is an optional earlier-than-30-day graduation
@@ -114,6 +188,24 @@ interface MetadataPostBody {
    *  Sigma surfaces refuse buys before that instant (app-layer policy —
    *  the program has no time logic; see TokenLaunch.launchOpensAt). */
   launchTimerHours?: number;
+  /** `Market.trading_starts_at` in unix SECONDS, as the program stamped it.
+   *  Preferred over `launchTimerHours` whenever present — see the mirror note
+   *  at the derivation. */
+  tradingStartsAt?: number;
+  /** Marketing allocation to REGISTER for this ticker, in bps of the curve
+   *  supply (0 or 100..2000 in steps of 100 — whole percents, P2).
+   *  Registration only: a MarketingCampaign row is written on first save so
+   *  pre-launch X posts count. The tokens themselves are minted into the
+   *  campaign vault by the launchpad's create_launch_split in the launch
+   *  transaction — nothing is carved out of the curve and the founder never
+   *  funds anything; this route only records the number so the poll can adopt
+   *  the on-chain allocation when it appears. Absent/0 = none. */
+  marketingAllocationBps?: number;
+  /** The creator's airdrop window in SECONDS (86_400..=1_814_400, P4) — the
+   *  same figure create_launch_split stamped as claim_end − launch_at.
+   *  Required when marketingAllocationBps > 0; the program's 7-day default
+   *  stands in for an older client that omits it. */
+  marketingWindowSeconds?: number;
   /** Tokenized Agent persona — only read when tokenizedAgent is true.
    *  Launch metadata is frozen once the row leaves PENDING, so this
    *  write is the persona's only chance to be captured. Each field is
@@ -327,13 +419,75 @@ export async function POST(req: Request) {
       communityMinHoldRaw = BigInt(body.communityMinHoldRaw);
     }
   }
+  // ── ⚠️ MIRRORED FROM THE CHAIN, NOT RECOMPUTED FROM THE HOURS ──
+  // `create_launch` now takes `delay_seconds` and stamps
+  // `Market.trading_starts_at`, and every swap path refuses until it elapses.
+  // So this column has an authority, and it is not this route: deriving
+  // `Date.now() + h * 3_600_000` here is a second, independent answer to a
+  // question the program has already answered, and the two drift by however
+  // long the transaction waited to confirm plus any skew between this server's
+  // clock and the validator's. The UI counts down to THIS one — so a creator
+  // set six hours, the program enforced one instant, and the frontend showed
+  // another. Identical to what E3 fixed on the EVM side (evm/record/route.ts).
+  //
+  // The hours derivation survives ONLY as the fallback for a client too old to
+  // send the chain's figure. That is a stale reading, not a competing one.
   let launchOpensAt: Date | null = null;
+  if (body.tradingStartsAt != null) {
+    const t = body.tradingStartsAt;
+    if (!Number.isInteger(t) || t <= 0) {
+      issues.push("tradingStartsAt must be a positive integer of unix seconds");
+    } else {
+      // 0 delay means "open now", and the program stamps
+      // trading_starts_at == created_at for it. Keep NULL rather than a
+      // timestamp in the past, which every "is it open yet" comparison reads
+      // as a scheduled launch that already opened — true, but for the wrong
+      // reason, and it would render a spurious "opened N minutes ago".
+      launchOpensAt = t * 1000 > Date.now() ? new Date(t * 1000) : null;
+    }
+  }
   if (body.launchTimerHours != null) {
     const h = body.launchTimerHours;
     if (typeof h !== "number" || !Number.isFinite(h) || h < 0 || h > 24) {
       issues.push("launchTimerHours must be a number between 0 and 24");
-    } else if (h > 0) {
+    } else if (h > 0 && body.tradingStartsAt == null) {
       launchOpensAt = new Date(Date.now() + h * 3_600_000);
+    }
+  }
+
+  // ── Marketing allocation (registration only) ──
+  // Integer bps, 0 or within the program's 1–20% bounds. A partial percent
+  // is refused rather than rounded: the number registered here must equal
+  // the one create_launch_marketing mints on chain (the poll refuses to
+  // adopt an Allocation whose bps differs), and the slider only offers
+  // whole percents. `ticker` is already required above, so >0 always has one.
+  let marketingAllocationBps = 0;
+  if (body.marketingAllocationBps != null) {
+    const b = body.marketingAllocationBps;
+    if (
+      typeof b !== "number" ||
+      !Number.isInteger(b) ||
+      b < 0 ||
+      b > MAX_ALLOCATION_BPS ||
+      (b > 0 && (b < 100 || b % 100 !== 0))
+    ) {
+      issues.push(
+        `marketingAllocationBps must be 0 or a whole percent in 100..${MAX_ALLOCATION_BPS} (steps of 100)`
+      );
+    } else {
+      marketingAllocationBps = b;
+    }
+  }
+  // The creator's window (P4). Bounds are checked by the split rule below;
+  // an older client that sends an allocation without a window gets the
+  // program's default, which is what create_launch_split stamped for it.
+  let marketingWindowSeconds: number = CLAIM_WINDOW_DEFAULT_SECS;
+  if (body.marketingWindowSeconds != null) {
+    const w = body.marketingWindowSeconds;
+    if (typeof w !== "number" || !Number.isInteger(w)) {
+      issues.push("marketingWindowSeconds must be an integer number of seconds");
+    } else {
+      marketingWindowSeconds = w;
     }
   }
 
@@ -371,22 +525,134 @@ export async function POST(req: Request) {
     }
   }
 
-  // ⚠️ CASHBACK IS REFUSED HERE, WHERE THE ROW IS ACTUALLY WRITTEN.
-  // The refusal was a client-side check in LaunchCreateInline's handleSubmit
-  // and nowhere else, so "fail closed" was one call site of three: this route
-  // wrote `cashback: !!body.cashback` in BOTH the create and the PENDING-retry
-  // branch with no validation, and GET served it straight back. A direct POST
-  // — or any launch created before that client guard landed — persisted the
-  // flag and every trader on that coin was shown a rebate.
-  //
-  // Nothing pays it. `git grep -i cashback -- programs/ contracts/` returns
-  // NOTHING on either chain: split_trade_fee pays the creator their full
-  // CREATOR_FEE_BPS on every trade, and no EVM contract has a cashback branch
-  // at all. An unhonoured promise about money is worse than a missing feature.
-  if (body.cashback) {
-    issues.push(
-      "cashback is not available: no launchpad program pays it on either chain"
+  // ── THE FEE SPLIT (pivot §6.7), re-validated for the record ──
+  // The chain already refused anything the rule refuses (SplitSumMismatch and
+  // friends), so by the time this POST runs the market exists with these
+  // three figures locked. Re-running the SAME rule here is what makes the row
+  // the chain's twin rather than the form's claim: a hand-built POST cannot
+  // record a split the program would not have accepted, and the three new
+  // columns never hold a sum that is not a leg. All three are REQUIRED — a
+  // body without them is a pre-pivot client, and a row written without a
+  // split would read as a LEGACY market for a coin that is not one.
+  const bigRedOn = !!body.bigRedButton;
+  const splitFields = [body.teamBps, body.devBps, body.holdersBps];
+  if (!splitFields.every((v) => typeof v === "number" && Number.isInteger(v) && v >= 0)) {
+    return NextResponse.json(
+      {
+        error: "SPLIT_SUM",
+        message:
+          "teamBps, devBps and holdersBps are required (whole bps summing to 50): every launch since the fee-split pivot divides its creator leg.",
+      },
+      { status: 400 }
     );
+  }
+  const split = {
+    teamBps: body.teamBps as number,
+    devBps: body.devBps as number,
+    holdersBps: body.holdersBps as number,
+  };
+  const goldOn = split.holdersBps > 0;
+  const hourUtc = goldOn ? (typeof body.goldHourUtc === "number" ? body.goldHourUtc : -1) : NO_GOLD_HOUR;
+  const splitRefusal = validateLaunchSplit({
+    chain: "solana",
+    split,
+    teamWallet: typeof body.referralWallet === "string" ? body.referralWallet : null,
+    // The creator-equals-team-wallet case is the badge check's SELF_REFERRAL
+    // below (by PROFILE, which is stronger than by address) and the chain's
+    // own SplitTeamWalletRequired; this route has no creator address yet.
+    creatorWallet: null,
+    hourUtc,
+    pairMarket: isPairMarket(typeof body.quoteAssetKey === "string" ? body.quoteAssetKey : null),
+    presaleFixed: body.kind === "PUMP_MAX" && !wantsWhitelist,
+    marketing: marketingAllocationBps > 0 ? { bps: marketingAllocationBps, windowSeconds: marketingWindowSeconds } : null,
+  });
+  if (splitRefusal) {
+    return NextResponse.json({ error: splitRefusal.code, message: splitRefusal.message }, { status: 400 });
+  }
+  if (bigRedOn && split.devBps === 0) {
+    return NextResponse.json(
+      {
+        error: "BIG_RED_NOTHING_TO_REDIRECT",
+        message: "Big Red redirects the dev share, and this split gives the dev 0 bps — there is nothing to redirect.",
+      },
+      { status: 400 }
+    );
+  }
+  // The Golden Hour, persisted only when holders have a share (the chain
+  // holds NO_GOLD_HOUR otherwise, and the column stays null for it).
+  const goldHourUtc: number | null = goldOn ? hourUtc : null;
+
+  // Big Red's split: validated when Big Red is on AND the client sent one;
+  // absent stays null (a bundle that predates the slider), never a silent
+  // 5000. Off → null regardless of what was sent.
+  let bigRedBuybackBps: number | null = null;
+  if (bigRedOn && body.bigRedBuybackBps != null) {
+    if (!isValidBigRedBuybackBps(body.bigRedBuybackBps)) {
+      issues.push(
+        `bigRedBuybackBps must be an integer in ${BIG_RED_BUYBACK_BPS_MIN}..${BIG_RED_BUYBACK_BPS_MAX} in steps of ${BIG_RED_BUYBACK_BPS_STEP}`
+      );
+    } else {
+      bigRedBuybackBps = body.bigRedBuybackBps;
+    }
+  }
+
+  // The paired asset. Validated against the REGISTRY (quoteAssets.ts), the
+  // same table the picker's selectability derives from, so the key a row
+  // records is one the chain could have admitted. Chain-checked too: a
+  // Robinhood row on a Solana launch is a wrong record, not a wrong pair.
+  // NOT checked for enablement — this POST runs after the on-chain create, and
+  // refusing to record a market that already exists because the registry's
+  // interlock lags the program strands a launch that is live and paid for.
+  let quoteAssetKey: string | null = null;
+  if (body.quoteAssetKey != null) {
+    const k = body.quoteAssetKey;
+    const reg = typeof k === "string" ? quoteAssetByKey(k) : null;
+    if (!reg) {
+      issues.push(`quoteAssetKey "${String(k)}" is not a quote-asset registry key`);
+    } else if (reg.chain !== "solana") {
+      issues.push(`quoteAssetKey "${k}" is a ${reg.chain} asset and cannot pair a Solana launch`);
+    } else {
+      quoteAssetKey = reg.key;
+    }
+  }
+
+  // ── The launch referral partner, RE-VERIFIED (spec §1.6, D9) ──
+  // The chain stores whatever wallet `set_launch_referral` is handed — a
+  // program cannot read a Sigma profile — so the badge rule is a PRODUCT rule
+  // and this is where it is enforced for the record. The create form runs the
+  // same function live as the creator types; running it again here is not
+  // belt-and-braces but the actual gate, because the form's answer arrives
+  // over a wire anyone can write to.
+  //
+  // A FAILING WALLET IS REFUSED, NOT DROPPED. Silently persisting null would
+  // leave a creator who named a partner with a row that says they did not, and
+  // the on-chain set transaction (sent by the pipeline right after this) would
+  // still pay that wallet — two writers disagreeing about who gets 10 bps of
+  // every trade for the life of the curve. Refusing is also safe in the
+  // chain-first ordering: `set_launch_referral` has NO lifecycle gate (its own
+  // docs say so, deliberately, so a creator can retry), so a corrected re-POST
+  // and a re-sent set transaction both still work.
+  let referralWallet: string | null = null;
+  if (typeof body.referralWallet === "string" && body.referralWallet.trim()) {
+    const candidate = body.referralWallet.trim();
+    if (!isReferralWalletShape(candidate)) {
+      issues.push("referralWallet must be a Solana (base58) or Robinhood (0x…) address");
+    } else {
+      const verdict = await checkReferralWallet({
+        wallet: candidate,
+        requesterUserId: user.id,
+      });
+      if (!verdict.ok) {
+        // The check's own code and sentence, verbatim: the creator reads the
+        // same words the form showed them, and a client branches on one
+        // vocabulary for both endpoints.
+        return NextResponse.json(
+          { error: verdict.code, message: verdict.message },
+          { status: 400 }
+        );
+      }
+      referralWallet = candidate;
+    }
   }
 
   if (issues.length > 0) {
@@ -416,6 +682,33 @@ export async function POST(req: Request) {
     const retrySig =
       typeof body.createTxSig === "string" && body.createTxSig.trim() ? body.createTxSig.trim() : null;
     if (existing.createdById === user.id && (!retrySig || existing.createTxHash === retrySig)) {
+      // The retry is ALSO the only second chance the campaign registration
+      // gets. The first save registers after its own INSERT; when that create
+      // failed on a transient DB error the allocation the launchpad already
+      // minted had no campaign row and no route could ever add one. So a
+      // creator re-sending a LIVE launch with an allocation re-attempts the
+      // registration here — idempotent (registerMarketingCampaign finds its
+      // own row by launchId), and reported under the same `marketing` key the
+      // first save uses. Omitted when no allocation was requested, so the
+      // legacy response shape is untouched.
+      if (marketingAllocationBps > 0) {
+        let marketing: { registered: boolean; reason?: string };
+        try {
+          const r = await registerMarketingCampaign({
+            launchId: existing.id,
+            ticker: existing.ticker,
+            chain: "solana",
+            mint: existing.mint,
+            allocationBps: marketingAllocationBps,
+            createdById: user.id,
+          });
+          marketing = r.registered ? { registered: true } : { registered: false, reason: r.reason };
+        } catch (e) {
+          console.error("[launchpad/metadata] marketing registration threw (retry):", e);
+          marketing = { registered: false, reason: "WRITE_FAILED" };
+        }
+        return NextResponse.json({ ok: true, launch: serializeLaunch(existing), alreadyRecorded: true, marketing });
+      }
       return NextResponse.json({ ok: true, launch: serializeLaunch(existing), alreadyRecorded: true });
     }
     return NextResponse.json(
@@ -449,10 +742,10 @@ export async function POST(req: Request) {
     ? new Date(Date.now() + degenWindowMs())
     : null;
 
-  // Big Red config — only meaningful when the toggle is on. Default
-  // mode MANUAL; a target market cap is kept only in TARGET_MCAP mode
-  // and only when it's a positive number. Off → null both fields.
-  const bigRedOn = !!body.bigRedButton;
+  // Big Red config — only meaningful when the toggle is on (`bigRedOn`, settled
+  // in the destination block above). Default mode MANUAL; a target market cap
+  // is kept only in TARGET_MCAP mode and only when it's a positive number.
+  // Off → null both fields.
   const bigRedMode = bigRedOn
     ? body.bigRedMode === "TARGET_MCAP"
       ? "TARGET_MCAP"
@@ -637,12 +930,24 @@ export async function POST(req: Request) {
           agentDepositAddress,
           ...agentPersona,
           ...seededBuyback,
-          cashback: !!body.cashback,
+          // The split (pivot §6.7), validated above and locked on chain.
+          // `gold` is DERIVED (holders > 0) so legacy readers keep their
+          // meaning; the retired kind's column is never written again (dead);
+          // `goldenHour` is deliberately NOT written: legacy, read-only.
+          teamBps: split.teamBps,
+          devBps: split.devBps,
+          holdersBps: split.holdersBps,
+          gold: goldOn,
+          goldHourUtc,
           pairUsdc: !!body.pairUsdc,
           bigRedButton: bigRedOn,
           bigRedMode,
           bigRedTargetMcapUsd,
-          goldenHour: !!body.goldenHour,
+          bigRedBuybackBps,
+          quoteAssetKey,
+          // The team wallet, verified above (§1.6 / F5). Null when the team
+          // has no share.
+          referralWallet,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
           launchOpensAt,
@@ -680,12 +985,26 @@ export async function POST(req: Request) {
           agentDepositAddress,
           ...agentPersona,
           ...seededBuyback,
-          cashback: !!body.cashback,
+          // The split (pivot §6.7) — a PENDING retry is a full resave; the
+          // chain's copy is locked, so a retry cannot record a different one.
+          teamBps: split.teamBps,
+          devBps: split.devBps,
+          holdersBps: split.holdersBps,
+          gold: goldOn,
+          goldHourUtc,
           pairUsdc: !!body.pairUsdc,
           bigRedButton: bigRedOn,
           bigRedMode,
           bigRedTargetMcapUsd,
-          goldenHour: !!body.goldenHour,
+          bigRedBuybackBps,
+          quoteAssetKey,
+          // A PENDING retry is a full resave, so this follows the latest
+          // accepted value like every other creator setting — including back
+          // to null when the creator cleared the field. The row can only move
+          // while the launch is still PENDING (past that the SELECT above
+          // 409s), and the chain's own copy is one-shot, so a retry cannot
+          // produce a row claiming a partner the chain will not pay.
+          referralWallet,
           whitelistBondingCurve: whitelistOn,
           customGraduationAt: whitelistOn ? customGraduationAt : null,
           // A PENDING retry is a full resave of creator settings — the
@@ -744,7 +1063,43 @@ export async function POST(req: Request) {
       return launch;
     });
 
-    return NextResponse.json({ ok: true, launch: serializeLaunch(row) });
+    // ── Marketing campaign registration — AFTER the launch write, OUTSIDE it ──
+    // The launch row is the thing that must exist; a campaign that cannot be
+    // registered is a reason in the response, never a failed launch. Called on
+    // the INSERT path AND on a PENDING resave of the same launch: the function
+    // is idempotent per launchId, so a resave after a successful first
+    // registration answers `registered: true` rather than TICKER_TAKEN against
+    // ourselves, and a first save that lost its create to a transient DB error
+    // (WRITE_FAILED) is retried here instead of orphaning the allocation the
+    // launchpad already minted. (The old PENDING_RETRY short-circuit made that
+    // orphan permanent — no other route creates campaign rows.)
+    // registerMarketingCampaign never throws by contract; the try/catch is
+    // the second line of that promise.
+    let marketing: { registered: boolean; reason?: string } = {
+      registered: false,
+      reason: "NOT_REQUESTED",
+    };
+    if (marketingAllocationBps > 0) {
+      try {
+        const r = await registerMarketingCampaign({
+          launchId: row.id,
+          ticker: row.ticker,
+          chain: "solana",
+          mint: row.mint,
+          allocationBps: marketingAllocationBps,
+          // The creator's window (P4); the threshold is derived from the bps
+          // inside (five wallets per percent, P3) — no new column for it.
+          windowSeconds: marketingWindowSeconds,
+          createdById: user.id,
+        });
+        marketing = r.registered ? { registered: true } : { registered: false, reason: r.reason };
+      } catch (e) {
+        console.error("[launchpad/metadata] marketing registration threw:", e);
+        marketing = { registered: false, reason: "WRITE_FAILED" };
+      }
+    }
+
+    return NextResponse.json({ ok: true, launch: serializeLaunch(row), marketing });
   } catch (e) {
     console.error("[launchpad/metadata] write failed:", e);
     return NextResponse.json(
@@ -848,10 +1203,31 @@ function serializeLaunch(
     degenState: row.degenState,
     tokenizedAgent: row.tokenizedAgent,
     agentName: row.agentName,
-    cashback: row.cashback,
     pairUsdc: row.pairUsdc,
     bigRedButton: row.bigRedButton,
     goldenHour: row.goldenHour,
+    // The fee split (pivot §6.7). Public: ["split", mint] is readable on chain
+    // by anyone and every trade routes by it. Null on a legacy row.
+    teamBps: row.teamBps,
+    devBps: row.devBps,
+    holdersBps: row.holdersBps,
+    // The token-side contract fields (spec §5). Public because every one is
+    // the token's identity or is readable on chain anyway: `gold` and the hour
+    // are what the Gold hook enforces for every trader, the split is
+    // BigRedState.buyback_bps, and the pair is the market's quote mint. The
+    // Big Red TARGET above stays withheld — a configured trigger is the
+    // creator's; the split is a rule every trade already sees.
+    gold: row.gold,
+    goldHourUtc: row.goldHourUtc,
+    bigRedBuybackBps: row.bigRedBuybackBps,
+    quoteAssetKey: row.quoteAssetKey,
+    // The referral partner's WALLET, and nothing about who holds it. Public
+    // for the same reason as the fields above: ["referral", mint] is readable
+    // on chain by anyone and every trade credits the address, so withholding
+    // it here would hide nothing. The @handle and badges are NOT echoed — this
+    // GET is anonymous, and the check endpoint pairs a wallet with an identity
+    // only for a signed-in caller (see its AUTH note).
+    referralWallet: row.referralWallet,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     virtualSolLamports: row.virtualSolLamports.toString(),

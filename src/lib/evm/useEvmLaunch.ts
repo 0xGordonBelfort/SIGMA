@@ -16,38 +16,89 @@ import {
   launchpadAddress,
 } from "@/lib/evm/launchpadConfig";
 import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
+import { NO_GOLD_HOUR, validateLaunchSplit } from "@/lib/solana/launchSplit";
+import { CURVE_CAPABILITY_COPY, readCurveCapabilities, type CurveCapabilities } from "@/lib/evm/curveCapabilities";
 
 /**
  * Create a bonding-curve launch on Robinhood Chain (4663).
  *
  * ── WHY THE USER SIGNS, NOT THE SERVER ──
  * The creator deploys their own token, from their own embedded wallet, and the
- * creator fee then accrues to that same address on chain. A server-side signer
- * would mean Sigma holds a key that can create markets on users' behalf, and
- * the creator's payout address would have to be a separate piece of state we
- * could get wrong. Privy signs in the browser instead — which only became
- * possible once 4663 was declared in `supportedChains`
+ * dev share of the creator leg then accrues to that same address on chain. A
+ * server-side signer would mean Sigma holds a key that can create markets on
+ * users' behalf, and the creator's payout address would have to be a separate
+ * piece of state we could get wrong. Privy signs in the browser instead —
+ * which only became possible once 4663 was declared in `supportedChains`
  * (src/lib/privy/PrivySdkHost.tsx), the second of the two Robinhood blockers.
  *
  * ── ONE WALLET, NOT TWO ──
- * The same embedded EVM wallet deploys the market and receives the creator
- * leg. There is no separate "payout wallet" to manage, because
+ * The same embedded EVM wallet deploys the market and receives the dev share.
  * SigmaBondingCurve pins the creator to `msg.sender` at creation
- * (`m.creator = msg.sender`) and credits `claimable[m.creator]` on every trade.
+ * (`m.creator = msg.sender`) and credits `claimable[m.creator]` (or the Big
+ * Red vault's) with the dev cut on every trade.
+ *
+ * ── ONE ENTRY POINT SINCE THE FEE-SPLIT PIVOT ──
+ * `createLaunchSplit` (docs/fee-split-pivot-2026-10-11.md §6.6) is the one
+ * create for every new launch: it takes the three whole-bps shares summing to
+ * the GROSS 70-bps creator leg, the team wallet, the Golden Hour (NO_GOLD_HOUR
+ * when holders have no share) and Big Red's two arguments in ONE transaction —
+ * the curve deploys the Gold token when `holdersBps > 0`, the plain token
+ * otherwise, and the Big Red vault when `bigRedBuybackBps > 0`, writes
+ * `splits[token]` once (no setter) and emits LaunchSplitSet beside
+ * MarketCreated. `createLaunch` stays for the plain (dev-only, legacy) shape;
+ * `createGoldLaunch`, the retired kind's creator and `setLaunchReferral` are
+ * retired with the contracts that carried them (undeployed, so nothing to
+ * keep calling).
  */
 
 const LAUNCHPAD_ABI = [
   {
+    // SigmaBondingCurve.createLaunchSplit(string,string,uint32,uint8,address,
+    // uint16,uint16,uint16,uint16,uint256) — THE one create (pivot §6.6).
+    //
+    // ⚠️ THIS LITERAL IS THE SIGNATURE. encodeFunctionData derives the SELECTOR
+    // from it, so an input missing or mistyped here does not send a short call
+    // — it names a different function. Measured on the retired createLaunch:
+    // its four-input spelling was 0x4aaffa57 while the deployed five-input one
+    // was 0x2ddcc51a, and every launch would have hit the fallback and reverted
+    // with NO DATA, a bare failure with nothing to read. TypeScript cannot see
+    // it: viem types the call FROM this literal, so the file is self-consistent
+    // and wrong. verify-curve-parity §7 pins every entry below against the
+    // Solidity, and refuses any entry naming a function the curve retired
+    // (createLaunch, launchAndBuy, createGoldLaunch, the scrapped kind's create,
+    // setLaunchReferral — none of them is declared here, deliberately).
     type: "function",
-    name: "createLaunch",
+    name: "createLaunchSplit",
     stateMutability: "nonpayable",
     inputs: [
       { name: "name_", type: "string" },
       { name: "symbol_", type: "string" },
+      { name: "delaySeconds", type: "uint32" },
+      { name: "hourUtc", type: "uint8" },
+      { name: "teamWallet", type: "address" },
+      { name: "teamBps", type: "uint16" },
+      { name: "devBps", type: "uint16" },
+      { name: "holdersBps", type: "uint16" },
       { name: "bigRedBuybackBps", type: "uint16" },
       { name: "bigRedAutoTriggerMcap", type: "uint256" },
     ],
     outputs: [{ name: "token", type: "address" }],
+  },
+  {
+    // The split record's getter — `mapping(address => LaunchSplit) public
+    // splits`, read back after the receipt and by the record route's
+    // verification; the struct's five fields in declaration order.
+    type: "function",
+    name: "splits",
+    stateMutability: "view",
+    inputs: [{ name: "", type: "address" }],
+    outputs: [
+      { name: "teamWallet", type: "address" },
+      { name: "teamBps", type: "uint16" },
+      { name: "devBps", type: "uint16" },
+      { name: "holdersBps", type: "uint16" },
+      { name: "hourUtc", type: "uint8" },
+    ],
   },
   {
     type: "event",
@@ -60,14 +111,44 @@ const LAUNCHPAD_ABI = [
       { name: "bigRed", type: "address", indexed: false },
     ],
   },
+  {
+    // Emitted ALONGSIDE MarketCreated for a split launch; mirrors the Solana
+    // LaunchSplitSet event field for field so one indexer shape serves both.
+    type: "event",
+    name: "LaunchSplitSet",
+    inputs: [
+      { name: "token", type: "address", indexed: true },
+      { name: "creator", type: "address", indexed: true },
+      { name: "teamWallet", type: "address", indexed: true },
+      { name: "teamBps", type: "uint16", indexed: false },
+      { name: "devBps", type: "uint16", indexed: false },
+      { name: "holdersBps", type: "uint16", indexed: false },
+      { name: "hourUtc", type: "uint8", indexed: false },
+    ],
+  },
 ] as const;
+
+/** The ABI the record route reads `splits(token)` with — one literal, exported
+ *  so the server never keeps a second copy of the struct's shape. */
+export const LAUNCHPAD_SPLITS_ABI = LAUNCHPAD_ABI;
 
 export type EvmLaunchResult = {
   /** The deployed ERC-20's address — the market's identity on this chain. */
   token: `0x${string}`;
   txHash: `0x${string}`;
-  /** The wallet that created it, and therefore the creator-fee recipient. */
+  /** The wallet that created it, and therefore the dev-share recipient. */
   creator: `0x${string}`;
+  /**
+   * Unix SECONDS at which trading opens, as the chain computed it.
+   *
+   * ⚠️ THE POINT OF RETURNING THIS IS THAT NOBODY RECOMPUTES IT. The server used
+   * to stamp `launchOpensAt = Date.now() + hours*3600000`, which is a second,
+   * independent answer to a question the contract had already answered — and the
+   * two drift by however long the tx sat in the mempool, plus any clock skew. The
+   * contract stamped `block.timestamp + delaySeconds`; this is that same figure,
+   * derived from the block the launch actually landed in.
+   */
+  tradingStartsAt: number;
 };
 
 export class EvmLaunchError extends Error {
@@ -79,56 +160,83 @@ export class EvmLaunchError extends Error {
   }
 }
 
+/** The arguments of `createLaunchSplit` as the form hands them over. */
+export interface EvmSplitLaunchArgs {
+  name: string;
+  symbol: string;
+  /** On-chain launch delay in SECONDS, 0-86400 — the contract stamps
+   *  `tradingStartsAt = block.timestamp + this`. */
+  delaySeconds: number;
+  /** 0..23 when holdersBps > 0; NO_GOLD_HOUR (255) when holdersBps == 0. */
+  hourUtc: number;
+  /** The partner — REQUIRED when teamBps > 0 (and not the creator), null
+   *  otherwise (encoded as address(0)). */
+  teamWallet: `0x${string}` | null;
+  teamBps: number;
+  devBps: number;
+  holdersBps: number;
+  /** Big Red: the curve DEPLOYS the vault in the same transaction when
+   *  buybackBps > 0 (refused when devBps == 0: BigRedNothingToRedirect — the
+   *  vault redirects the DEV share only). Both zero = no Big Red. */
+  bigRed?: { buybackBps: number; autoTriggerMcapWei: bigint };
+}
+
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
+
 export function useEvmLaunch() {
   const { sendEvmEoaTransaction, linkedWallets } = usePrivySnapshot();
 
-  const createLaunch = useCallback(
-    async (
-      name: string,
-      symbol: string,
-      /** Big Red config. The curve DEPLOYS the vault in the same transaction
-       *  when buybackBps > 0 — there is no separate address to manage, which is
-       *  what made the feature unreachable when this took a pre-deployed one.
-       *  Both zero = no Big Red. */
-      bigRed: { buybackBps: number; autoTriggerMcapWei: bigint } = {
-        buybackBps: 0,
-        autoTriggerMcapWei: 0n,
-      }
-    ): Promise<EvmLaunchResult> => {
-      const launchpad = launchpadAddress();
-      if (!launchpad) {
-        // Fail before signing, not after. A null address here means the
-        // contract has not been deployed in this environment; sending anyway
-        // would cost the user gas to revert.
-        throw new EvmLaunchError(
-          "LAUNCHPAD_NOT_DEPLOYED",
-          "The Robinhood launchpad contract is not deployed in this environment."
-        );
-      }
-      // ⚠️ THE EMBEDDED WALLET, EXPLICITLY. NEVER `find(chainType === "ethereum")`.
-      // Privy orders linkedWallets MOST-RECENTLY-CONNECTED first, so that
-      // `find` returns whichever wallet was connected last — and the app
-      // invites the user to connect an external one from Settings → Wallet.
-      // SigmaBondingCurve pins `m.creator = msg.sender` at createLaunch and
-      // never again, so the wrong pick sends the 0.60% creator fee stream to a
-      // MetaMask address for the life of the token, immutably.
-      //
-      // No fallback: refusing is correct. A launch signed from a wallet the
-      // user does not think of as their Sigma wallet cannot be undone.
-      const embedded = findEmbeddedWallet(linkedWallets, "ethereum");
-      const from = embedded?.address as `0x${string}` | undefined;
-      if (!from) {
-        throw new EvmLaunchError(
-          "NO_EVM_WALLET",
-          "No Sigma embedded EVM wallet is available. A connected external wallet cannot be used to launch — the creator fee address is set once, on chain, and cannot be changed."
-        );
-      }
+  /**
+   * The launchpad address and the wallet that must send to it — the two
+   * refusals every call here shares, in ONE place. The launchpad address is
+   * null while the contract is undeployed in this environment, and sending
+   * anyway costs the user gas to revert. The wallet MUST be the Sigma embedded
+   * one — see the note at the use site below.
+   */
+  const requireLaunchpadAndCreator = useCallback((): {
+    launchpad: `0x${string}`;
+    from: `0x${string}`;
+  } => {
+    const launchpad = launchpadAddress();
+    if (!launchpad) {
+      // Fail before signing, not after. A null address here means the
+      // contract has not been deployed in this environment; sending anyway
+      // would cost the user gas to revert.
+      throw new EvmLaunchError(
+        "LAUNCHPAD_NOT_DEPLOYED",
+        "The Robinhood launchpad contract is not deployed in this environment."
+      );
+    }
+    // ⚠️ THE EMBEDDED WALLET, EXPLICITLY. NEVER `find(chainType === "ethereum")`.
+    // Privy orders linkedWallets MOST-RECENTLY-CONNECTED first, so that
+    // `find` returns whichever wallet was connected last — and the app
+    // invites the user to connect an external one from Settings → Wallet.
+    // SigmaBondingCurve pins `m.creator = msg.sender` at creation and never
+    // again, so the wrong pick sends the dev share to a MetaMask address for
+    // the life of the token, immutably.
+    //
+    // No fallback: refusing is correct. A launch signed from a wallet the
+    // user does not think of as their Sigma wallet cannot be undone.
+    const embedded = findEmbeddedWallet(linkedWallets, "ethereum");
+    const from = embedded?.address as `0x${string}` | undefined;
+    if (!from) {
+      throw new EvmLaunchError(
+        "NO_EVM_WALLET",
+        "No Sigma embedded EVM wallet is available. A connected external wallet cannot be used to launch — the creator fee address is set once, on chain, and cannot be changed."
+      );
+    }
+    return { launchpad, from };
+  }, [linkedWallets]);
 
-      const data = encodeFunctionData({
-        abi: LAUNCHPAD_ABI,
-        functionName: "createLaunch",
-        args: [name, symbol, bigRed.buybackBps, bigRed.autoTriggerMcapWei],
-      });
+  /**
+   * The shared send path: refuse while undeployed, pick the embedded wallet,
+   * send the calldata to the launchpad, wait for the receipt, read the token
+   * back out of MarketCreated. `delaySeconds` is only used to derive
+   * `tradingStartsAt` from the block the launch landed in.
+   */
+  const sendCreate = useCallback(
+    async (data: `0x${string}`, delaySeconds: number): Promise<EvmLaunchResult> => {
+      const { launchpad, from } = requireLaunchpadAndCreator();
 
       const txHash = await sendEvmEoaTransaction({
         evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
@@ -170,10 +278,19 @@ export function useEvmLaunch() {
             topics: log.topics,
           });
           if (decoded.eventName === "MarketCreated") {
+            // The block the launch landed in IS the contract's own clock reading:
+            // it stamped block.timestamp + delaySeconds inside this very tx. One
+            // extra read, and the alternative is a positional decode of the
+            // 18-field markets() tuple, which is the fragility E3 already had to
+            // work around once.
+            const block = await publicClient.getBlock({
+              blockNumber: receipt.blockNumber,
+            });
             return {
               token: decoded.args.token,
               creator: decoded.args.creator,
               txHash,
+              tradingStartsAt: Number(block.timestamp) + delaySeconds,
             };
           }
         } catch {
@@ -187,8 +304,86 @@ export function useEvmLaunch() {
         "The transaction succeeded but no MarketCreated event was found."
       );
     },
-    [sendEvmEoaTransaction, linkedWallets]
+    [sendEvmEoaTransaction, requireLaunchpadAndCreator]
   );
 
-  return { createLaunch };
+  /**
+   * THE create since the pivot (§6.6): the split, the team wallet, the hour
+   * and Big Red in one transaction. Every refusal the curve makes on its
+   * arguments — SplitSumMismatch (team + dev + holders ≠ 70),
+   * SplitTeamWalletRequired (a share without a wallet, or a wallet without a
+   * share), SelfReferral (the creator's own wallet), SplitHourInvalid,
+   * BigRedNothingToRedirect (a vault with devBps 0) — is made HERE first by
+   * the same rule the form and the record route apply (validateLaunchSplit),
+   * so no revert is ever reached with a creator's gas.
+   */
+  const createSplitLaunch = useCallback(
+    async (a: EvmSplitLaunchArgs): Promise<EvmLaunchResult> => {
+      const { launchpad, from } = requireLaunchpadAndCreator();
+      const refusal = validateLaunchSplit({
+        chain: "robinhood",
+        split: { teamBps: a.teamBps, devBps: a.devBps, holdersBps: a.holdersBps },
+        teamWallet: a.teamWallet,
+        creatorWallet: from,
+        hourUtc: a.hourUtc,
+        // The EVM curve prices every market in the chain's native coin by
+        // construction (its reserves are msg.value), so no pair rule applies.
+        pairMarket: false,
+        // The Robinhood curve has no fixed-raise presale mode.
+        presaleFixed: false,
+        // The marketing bolt-on reaches the EVM side through the 404 contract,
+        // not through this curve (pivot §6.6).
+        marketing: null,
+      });
+      if (refusal) throw new EvmLaunchError(refusal.code, refusal.message);
+      const bigRed = a.bigRed ?? { buybackBps: 0, autoTriggerMcapWei: 0n };
+      if (bigRed.buybackBps > 0 && a.devBps === 0) {
+        throw new EvmLaunchError(
+          "BIG_RED_NOTHING_TO_REDIRECT",
+          "Big Red redirects your dev share, and this split gives the dev 0 bps — there is nothing to redirect. Give the dev a share, or leave Big Red off."
+        );
+      }
+      // ── READ THE CURVE BEFORE SIGNING (audit 2026-10-17, high #1) ──
+      // A holders share needs the Gold factory bound and Big Red needs the Big
+      // Red factory bound; with either unset the curve reverts ZeroAddress AFTER
+      // the creator has paid gas. Read the three getters now and refuse by name
+      // instead. A read that fails is itself a refusal: never sign blind.
+      let caps: CurveCapabilities;
+      try {
+        caps = await readCurveCapabilities(launchpad);
+      } catch {
+        throw new EvmLaunchError(
+          "CURVE_UNREADABLE",
+          "Could not read the Robinhood launchpad before signing — nothing was sent. Check your connection and try again."
+        );
+      }
+      if (caps.paused) throw new EvmLaunchError("CURVE_PAUSED", `${CURVE_CAPABILITY_COPY.paused} Nothing was sent.`);
+      if (a.holdersBps > 0 && !caps.gold) {
+        throw new EvmLaunchError("GOLD_FACTORY_UNSET", `${CURVE_CAPABILITY_COPY.goldUnavailable} Nothing was sent.`);
+      }
+      if (bigRed.buybackBps > 0 && !caps.bigRed) {
+        throw new EvmLaunchError("BIG_RED_FACTORY_UNSET", `${CURVE_CAPABILITY_COPY.bigRedUnavailable} Nothing was sent.`);
+      }
+      const data = encodeFunctionData({
+        abi: LAUNCHPAD_ABI,
+        functionName: "createLaunchSplit",
+        args: [
+          a.name,
+          a.symbol,
+          a.delaySeconds,
+          a.holdersBps > 0 ? a.hourUtc : NO_GOLD_HOUR,
+          a.teamWallet ?? ZERO_ADDRESS,
+          a.teamBps,
+          a.devBps,
+          a.holdersBps,
+          bigRed.buybackBps,
+          bigRed.autoTriggerMcapWei,
+        ],
+      });
+      return sendCreate(data, a.delaySeconds);
+    },
+    [sendCreate, requireLaunchpadAndCreator]
+  );
+
+  return { createSplitLaunch };
 }

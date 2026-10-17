@@ -47,7 +47,7 @@ const MINTS = [
 
 /** A decodable Market account. */
 function goodMarket() {
-  const b = Buffer.alloc(8 + 190);
+  const b = Buffer.alloc(8 + 206);
   Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
   return { data: b };
 }
@@ -63,7 +63,7 @@ function goodMarket() {
  *  bytes are not read by the status check — so naming it made the error sound
  *  harmless when in fact it corrupts a lamport figure the decode does read. */
 function graduatedMarket() {
-  const b = Buffer.alloc(8 + 190);
+  const b = Buffer.alloc(8 + 206);
   Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
   b[161] = 1; // status = graduated
   b[162] = 1; // finalized
@@ -71,7 +71,7 @@ function graduatedMarket() {
 }
 /** Right size, wrong discriminator — exists but does not decode. */
 function garbageAccount() {
-  return { data: Buffer.alloc(8 + 190) };
+  return { data: Buffer.alloc(8 + 206) };
 }
 
 /** A row as the janitor's own WHERE clause sees it. */

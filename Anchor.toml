@@ -17,7 +17,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
+prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
 # ⚠️ TWO CRATES WERE DELETED HERE (Phase C, 2026-09-21).
 #   `sigma_launchpad_bigred` — Big Red now lives in `sigma-launchpad` itself.
 #   `sigma_dex_testonly`     — a byte-identical copy of sigma-dex whose ONLY
@@ -30,13 +30,61 @@ prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
 # be deliberately withheld. That is the better outcome — the firing tests now
 # exercise the program that actually ships rather than a mirror of it, and there
 # is no second copy to drift out of sync when one is fixed and the other is not.
-sigma_dex = "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
-sigma_launchpad = "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
-bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
+sigma_dex = "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
+# ⚠️ MUST EQUAL `declare_id!` in programs/sigma-launchpad/src/lib.rs, and it did
+# NOT for a while — declare_id moved to v2 for the Phase I deploy and this said
+# v1. It was inert only by luck: `anchor.workspace.X` (node_modules/@coral-xyz/
+# anchor/dist/cjs/workspace.js) looks the program up under
+# `[programs.<provider.cluster>]`, cluster here is "devnet", and sigma_launchpad
+# is not listed under [programs.devnet] — so it fell through to target/idl and
+# took the IDL's address. List it there, or flip the cluster to localnet, and
+# this literal starts OVERRIDING idl.address, which reintroduces exactly the
+# "Attempt to load a program that does not exist" failure that ran 0 tests.
+# `anchor keys sync` also rewrites declare_id! FROM here, so a stale value does
+# not just mislead, it can propagate backwards into the source.
+# scripts/verify-launchpad-id-parity.ts now gates it.
+sigma_launchpad = "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
+bounty_escrow = "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
+# Marketing allocation (X engagement vesting). MUST EQUAL `declare_id!` in programs/sigma-marketing/src/lib.rs.
+sigma_marketing = "Aj6URzsSQHM5HtYfQBSBphPHs1SD4UphTgJzKdFEa7mQ"
+# Paper-hands transfer hook on marketing-allocation mints. MUST EQUAL `declare_id!` in programs/sigma-paperhands/src/lib.rs.
+sigma_paperhands = "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2"
+# Gold transfer hook on Gold launch mints (holder reflections + the creator's hour). MUST EQUAL `declare_id!` in programs/sigma-gold/src/lib.rs.
+sigma_gold = "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz"
+# Bagwork: the Token-2022 transfer hook for Bagwork launch mints (BAGWORK_CONTRACT_SPEC.md).
+# MUST EQUAL `declare_id!` in programs/sigma-bagwork/src/lib.rs, and sigma-dex's
+# `BAGWORK_PROGRAM_ID` must equal it too. scripts/verify-launchpad-id-parity.ts
+# pins all three copies to each other.
+#
+# ⚠️ THIS IS DEPLOYED. The line above used to say "NOT DEPLOYED anywhere … still
+# free to change", and that is FALSE as of the 2026-10-04 devnet deploy:
+#   program      6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm
+#   programdata  2fcvGoU91HqcsVjwmy3pT9iQR1giERYHBc8z79CTf1Ex
+#   last deployed in slot 507831141
+# So the ID IS NOT FREE TO CHANGE: moving it orphans the deployed program and
+# breaks every client and every hooked mint that will ever name it.
+#
+# ⚠️ AND THE ACCOUNT LAYOUT IS ONLY *INERT*, WHICH IS WEAKER THAN "FREE" AND
+# EXPIRES. `getProgramAccounts` for this id on devnet returns [] (measured
+# 2026-10-05): no BagworkConfig, and no per-mint ExtraAccountMetaList, because
+# no Bagwork mint exists yet. A layout change is therefore harmless TODAY and
+# stops being harmless the moment the first Bagwork launch is created — the hook
+# resolves its accounts off a stored list that a redeploy cannot rewrite.
+#
+# ⚠️ AND A REDEPLOY NEEDS `solana program extend` FIRST, WITH NO GATE TO WARN.
+# The deployed programdata is 363,144 B usable; the current build
+# (target/deploy/sigma_bagwork.so) is 363,504 B — 360 B OVER. sigma_bagwork is
+# ABSENT from the PROGRAMDATA capacity table in
+# scripts/verify-deployed-idl-parity.ts (that table holds sigma_launchpad and
+# sigma_dex only, and PROGRAMS is derived from its keys), so the "fits the devnet
+# programdata" check never runs for this program and a redeploy fails at the
+# loader instead of failing a gate. Add it to that table in the same change that
+# makes this program's deploys routine.
+sigma_bagwork = "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm"
 
 [programs.devnet]
-prediction_escrow = "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
-bounty_escrow = "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
+prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
+bounty_escrow = "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
 
 [registry]
 url = "https://api.apr.dev"

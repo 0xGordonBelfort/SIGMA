@@ -66,7 +66,15 @@ export async function GET(
     );
   }
   try {
-    const row = await prisma.tokenLaunch.findUnique({ where: { mint } });
+    const row = await prisma.tokenLaunch.findUnique({
+      where: { mint },
+      // The relation's PRESENCE is `features.marketing`. This route feeds the
+      // cold ?token= deep link (terminalEntryFromLaunch → TokenTradingView), so
+      // a bare row dropped the Marketing tile that the same token shows when
+      // opened from the board — two answers for one token, the exact drift
+      // spec §6.1 exists to prevent.
+      include: { marketingCampaign: { select: { id: true } } },
+    });
     if (!row) {
       // DB miss → the same fixture pools the /trade-view-v2 page resolves
       // against, so a fixture mint that happens to fit base58's length

@@ -82,14 +82,87 @@ export interface LaunchCardData {
    *  fact — when Base/BNB/Robinhood listings become real rows, this is
    *  the ONE field they stamp and every surface follows. */
   chain: LaunchChain;
+  /** The launch's token-side contract flags, READ FROM THE ROW — never
+   *  hashed from the mint (docs/TOKEN_CONTRACTS_SPEC.md §6.1). RAW facts:
+   *  `teamBps` / `devBps` / `holdersBps` are the locked fee split as stored
+   *  (absent on a pre-pivot row), `bigRed` is Big Red armed, `gold` /
+   *  `goldenHour` are the LEGACY whole-leg Gold flags, `marketing` is the
+   *  MarketingCampaign relation's presence. Which glyph a row wears is
+   *  DERIVED by the one pure resolver in src/lib/launchpad/badges.ts, not
+   *  here and not in the DB, so surfaces call the resolver rather than
+   *  reading these fields. */
+  features: LaunchCardFeatures;
+  /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts),
+   *  e.g. "solana:sol" / "solana:strcx". null on rows that predate the
+   *  column — readers show the chain's native coin and never backfill. The
+   *  stock chip keys off isEquityQuote(quoteAssetKey) (quoteClass.ts). */
+  quoteAssetKey: string | null;
+  /** Big Red's buyback/liquidity split in bps (2000–8000) as the creator
+   *  picked it. null = Big Red off, or a row written before the split was
+   *  recorded. NOT a default of 5000 — the chain's BigRedState.buyback_bps
+   *  is the authority once configure_big_red lands. */
+  bigRedBuybackBps: number | null;
+  /** Gold's one UTC hour (0–23) in which the creator leg is not charged.
+   *  null whenever the launch is not Gold. */
+  goldHourUtc: number | null;
 }
 
-/** The rails a listed token can live on. */
-export type LaunchChain = "solana" | "base" | "bnb" | "robinhood";
+/** The raw contract flags a card carries. Shape shared with the badge
+ *  resolver's input (TokenBadgeInput) so a surface can spread it straight in. */
+export interface LaunchCardFeatures {
+  /** The locked fee split (docs/fee-split-pivot-2026-10-11.md §6): whole bps
+   *  of the chain's creator leg, team + dev + holders == 50 Solana / 70 EVM.
+   *  Optional: a row written before the pivot has none and reads as legacy;
+   *  a row with all three is a split launch. Numbers off the TokenLaunch
+   *  columns of the same names. */
+  teamBps?: number;
+  devBps?: number;
+  holdersBps?: number;
+  /** LEGACY Gold (pre-pivot: the whole creator leg to holders). New launches
+   *  express holders through `holdersBps`. */
+  gold: boolean;
+  bigRed: boolean;
+  /** Legacy standalone Golden Hour card — read-only, folded into Gold by the
+   *  resolver. */
+  goldenHour: boolean;
+  tokenizedAgent: boolean;
+  /** A MarketingCampaign row is attached to this launch. ⚠️ Only REAL when
+   *  the caller's Prisma read included the relation — see CardLaunchRow. */
+  marketing: boolean;
+}
+
+/** The rails a listed token can live on: the two Sigma curves (what
+ *  serializeForCard stamps — the DB CHECK bounds TokenLaunch.chain to those)
+ *  plus the four EVM chains an EXTERNAL DexScreener pair can carry, so a
+ *  quoted external pair keeps its chain instead of becoming a Solana row. */
+export type LaunchChain = "solana" | "base" | "bnb" | "robinhood" | "ethereum" | "hyperevm";
+
+/**
+ * The row shape serializeForCard reads.
+ *
+ * `marketingCampaign` is OPTIONAL so every existing caller — most of them
+ * fetch bare TokenLaunch rows — keeps typechecking. But the flag it feeds can
+ * only be TRUE when the relation was loaded: a caller that wants
+ * `features.marketing` to mean something adds
+ *
+ *     include: { marketingCampaign: { select: { id: true } } }
+ *
+ * to its findMany/findUnique. Without it the field is `false`, which is
+ * "not loaded", not "no campaign" — the honest alternative (a tri-state) was
+ * rejected because every badge input is a boolean. Every route behind a §6.1
+ * surface includes it — /api/launchpad/newest, /api/terminal/board,
+ * /api/launchpad/live (the DEX screener's join) and /api/launchpad/[mint]
+ * (the cold ?token= deep link) — and verify-badges §3 pins those four. The
+ * server pages (/dex, /launchpad, trade-view-v2), posts.ts and feed scoring
+ * still read bare rows, so the flag they serialize is false until they add it.
+ */
+export type CardLaunchRow = TokenLaunch & {
+  marketingCampaign?: { id: string } | null;
+};
 
 /** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
  *  uses, so the UI components don't need a separate adapter. */
-export function serializeForCard(row: TokenLaunch): LaunchCardData {
+export function serializeForCard(row: CardLaunchRow): LaunchCardData {
   const phase: "presale" | "live" | "graduated" =
     row.status === "GRADUATED"
       ? "graduated"
@@ -157,7 +230,50 @@ export function serializeForCard(row: TokenLaunch): LaunchCardData {
     // rail. The column defaults to "solana", so every pre-existing row
     // serializes exactly as before.
     chain: (row.chain === "robinhood" ? "robinhood" : "solana") as LaunchChain,
+    // Raw facts off the row. This is deliberately NOT where any contract
+    // reading lives (one pure resolver, never a DB rewrite), so a legacy row
+    // serializes exactly what it holds and the resolver decides — a row with
+    // no split, no Gold and no Big Red is plain (no contract glyph); a row
+    // with the three split columns is a split launch.
+    //
+    // The split columns are read STRUCTURALLY rather than off the generated
+    // `TokenLaunch` type: Stream C2 adds `teamBps` / `devBps` / `holdersBps`
+    // to prisma/schema.prisma (hand-applied SQL, never `db push`), and this
+    // file must compile whichever side lands first. A row from before the
+    // columns, or a client generated before them, reads them as absent — the
+    // legacy reading — which is the truth for such a row. The retired rebate
+    // column stays in the schema, dead: nothing reads it any more.
+    features: {
+      teamBps: splitColumn(row, "teamBps"),
+      devBps: splitColumn(row, "devBps"),
+      holdersBps: splitColumn(row, "holdersBps"),
+      gold: row.gold,
+      bigRed: row.bigRedButton,
+      goldenHour: row.goldenHour,
+      tokenizedAgent: row.tokenizedAgent,
+      // `!= null` and not `!!`: undefined (relation not loaded) and null (no
+      // campaign) both read false here — see CardLaunchRow for why that is a
+      // documented limitation rather than a claim.
+      marketing: row.marketingCampaign != null,
+    },
+    quoteAssetKey: row.quoteAssetKey,
+    // Pass-through, nullable. A null split is "not recorded", and the panel
+    // that used to print 50 for it now has to say so.
+    bigRedBuybackBps: row.bigRedBuybackBps,
+    goldHourUtc: row.goldHourUtc,
   };
+}
+
+/** One of the three fee-split columns off a row, as a number or undefined
+ *  (NULL in the database, or a row/client from before the columns existed —
+ *  both the legacy reading). Structural on purpose; see the `features` note
+ *  in serializeForCard. */
+export function splitColumn(
+  row: object,
+  key: "teamBps" | "devBps" | "holdersBps"
+): number | undefined {
+  const v = (row as Record<string, unknown>)[key];
+  return typeof v === "number" ? v : undefined;
 }
 
 /** Narrow a stored media-type string to the renderer union, or undefined

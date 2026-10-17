@@ -37,11 +37,17 @@ interface ISigmaPoolFull {
 /// ============================================================================
 /// WHAT IT IS, AND WHAT IT IS NOT
 /// ============================================================================
-/// It is a REDIRECT of the creator's own 0.70% fee leg into an automated
-/// buyback. It is NOT an extra fee on traders and NOT a claim on the treasury's
-/// share — SigmaBondingCurve credits `claimable[market.bigRed]` instead of
-/// `claimable[market.creator]`, and nothing else changes. A trader pays 1.30%
-/// either way.
+/// It is a REDIRECT of the DEV SHARE of the creator's 0.70% fee leg into an
+/// automated buyback — `devBps` of the leg, as the launch's split fixed it at
+/// creation (docs/fee-split-pivot-2026-10-11.md, decision O3: the vault takes
+/// the dev share ONLY; the team wallet's share is the partner's by contract
+/// and the holders' share is the Gold token's). It is NOT an extra fee on
+/// traders and NOT a claim on the treasury's, the team wallet's or the
+/// holders' shares — SigmaBondingCurve credits the dev share to
+/// `claimable[market.bigRed]` instead of `claimable[market.creator]`, and
+/// nothing else changes. A trader pays 1.30% either way. A launch with
+/// `devBps == 0` cannot attach a vault at all (`BigRedNothingToRedirect`):
+/// there would be nothing to redirect.
 ///
 /// THE BOUGHT TOKENS ARE NOT BURNED. They are held here and withdrawable by the
 /// creator. Burning would make the buyback a donation to every other holder;
@@ -131,9 +137,13 @@ contract SigmaBigRed {
     /// paid for. Anyone could burn the feature for the price of the gas.
     ///
     /// The Anchor program has stopped this since it was written
-    /// (MIN_BIGRED_POT_LAMPORTS, sigma-launchpad-bigred/src/constants.rs:127,
-    /// checked BEFORE the latch — the old citation said :103, which is the doc
-    /// comment for an unrelated slippage constant, and named no file);
+    /// (MIN_BIGRED_POT_LAMPORTS, programs/sigma-launchpad/src/constants.rs,
+    /// checked in `execute_big_red` BEFORE the AUTO latch write — the citation
+    /// before this one named sigma-launchpad-bigred, the Big Red fork crate
+    /// merged into sigma_launchpad and retired in 5768bf17, and the one before
+    /// THAT said :103, the doc comment for an unrelated slippage constant,
+    /// naming no file at all. Named by symbol rather than line this time,
+    /// because both earlier citations rotted as a line number);
     /// the Solidity port carried the mechanism across and left the rail behind.
     ///
     /// AUTHORSHIP OF THE NUMBER, since the two chains do not share one: Solana
@@ -353,22 +363,63 @@ contract SigmaBigRed {
     }
 
     function _swap(address p, uint256 quoteIn, uint256 floor_) private returns (uint256 out) {
-        // address(0) — the buyback has no referrer, and the 0.10% leg folds to
-        // house, exactly as it does on Solana. Deliberate, and the reasoning
-        // CHANGED with the creator-pays migration: this used to say that
-        // passing Big Red's own address "folds to the same place anyway". It no
-        // longer would. msg.sender at the pool IS Big Red, so its own address
-        // is a self-referral, and _routeFee now returns that leg to the CREATOR
-        // — which, when a vault is attached, is Big Red itself via
-        // creatorLegRecipient. Passing address(0) is what actually sends it to
-        // house; the alternative would quietly pay the vault 10 bps more.
+        // address(0) — the buyback names no team wallet, which is the honest
+        // declaration: there is no partner to pay on a vault's own trade. It
+        // is also, since D8, the only thing this argument can be: inert.
+        // swapQuoteForToken leaves the slot UNNAMED and resolves the market's
+        // split itself — `_launchSplit`, a staticcall to `splits(token)` on
+        // the curve. Nothing this vault passes reaches _routeFee, so
+        // address(0) causes nothing; Big Red's own address would be discarded
+        // just the same.
+        //
+        // So what the vault takes on its OWN swap depends on the curve, not on
+        // this argument, and it is the same thing it takes on every swap: the
+        // DEV SHARE of the creator leg — `devBps` of the 70, as the launch's
+        // split fixed it (fee-split pivot O3) — credited to
+        // `creatorLegRecipient`, which migrate() set to this contract when it
+        // seeded the pool. The team wallet takes its `teamBps` and the Gold
+        // token its `holdersBps` beside it, out of the same leg, and house
+        // takes its own 40 and no more. The vault is a redirect of the
+        // creator's own share and never a claim on the partner's or the
+        // holders'; a launch with `devBps == 0` cannot have a vault at all.
+        //
+        // WHERE THIS IS PINNED. test_CreatorLegAccruesToVault_AndPull pins
+        // the all-dev case on the curve against the whole leg and
+        // test_PoolLegAccruesToVault_AndClaimFromPool pins the redirect
+        // surviving into the pool; the 2b section of SigmaBigRed.t.sol pins a
+        // vault beside a team wallet (dev to the vault, team to the wallet,
+        // both sweeps, the sell path); ReferralSurvivesGraduation.t.sol drives
+        // a vault market WITH a team wallet through a POOL swap — the arm this
+        // function takes — and a Gold-plus-vault market through its hour.
+        //
+        // The settled model, for the reader who got here from the old text:
+        // 1.3% total, never on top. EVM pool — creator 70 · LP 20 · Sigma 40,
+        // the 70 divided team / dev / holders by the launch's own split.
+        // Sigma's take is identical whatever the split says.
         //
         // This interface is a LOCAL redeclaration — solc never checks it
         // against SigmaPool, so a stale arity here compiles clean and reverts
         // only at runtime, with no fallback to absorb it. Big Red and the pool
         // must ship in the SAME deploy.
+        //
+        // ── MEASURE WHAT ARRIVES ──
+        // A token that carves a tax from every movement (SigmaBagworkToken)
+        // delivers LESS than the pool's `out`, and LEG B approves and pairs
+        // what this returns — so returning the pool's own figure would approve
+        // tokens the vault does not hold and revert the liquidity add on every
+        // firing with a small buyback leg. The pool's figure is still held to
+        // the floor; what the vault can SPEND is what landed. Equal for a plain
+        // or Gold token, and the same discipline SigmaPool.swapTokenForQuote
+        // and SigmaBondingCurve.sell apply to their own inflows.
+        uint256 held = IERC20(token).balanceOf(address(this));
         out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_, address(0));
+        // The floor is checked against the POOL's figure, deliberately: the
+        // floor is this vault's statement about the price it will accept, and a
+        // token's own tax on the delivery is not the pool moving the price.
+        // Checking the net against it would make every Bagwork firing fail a
+        // floor the pool honoured.
         if (out < floor_) revert SlippageExceeded();
+        out = IERC20(token).balanceOf(address(this)) - held;
     }
 
     /// @notice Fire the buyback. REPEATABLE — every firing spends whatever has

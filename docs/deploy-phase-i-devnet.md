@@ -37,16 +37,25 @@ Verified byte-level rather than by reading: the v2 id appears in the .so exactly
 once and the v1 id zero times. (`strings` finds neither — the id is stored as raw
 32 bytes, so a text grep proves nothing here.)
 
-## ⚠️ v2 IS INERT UNTIL `initialize_config` RUNS, AND I DID NOT RUN IT
+## v2's Config — this section USED TO SAY v2 WAS INERT, AND IT NO LONGER IS
 
-A fresh program id means a **fresh Config PDA and zero markets**. The four live
-devnet markets belong to v1 and v2 cannot see them — "nothing to migrate" was
-accepted going in, but it means flipping the flag today shows an empty board.
+⚠️ **CORRECTED 2026-09-29.** This heading read "v2 IS INERT UNTIL
+`initialize_config` RUNS, AND I DID NOT RUN IT", and the body concluded "v2
+accepts no instruction: every handler reads the Config PDA". Measured against the
+chain: `getProgramAccounts` on v2 returns **one account, a 134-byte Config PDA**
+(`7QKTCHV7bLKx8QJB…`, discriminator `155 12 170 224 30 250 204 130`). So
+`initialize_config` HAS run since this was written, and v2 accepts instructions.
 
-`initialize_config` sets `platform_treasury` — where fee revenue routes. That is a
-money decision, not a deployment step, so it is left for an explicit call rather
-than mirrored from v1 on my own judgement. Until it runs, v2 accepts no
-instruction: every handler reads the Config PDA.
+A stale claim in this direction is the expensive one: it says a program is safe
+to ignore when it is live, and `platform_treasury` — where fee revenue routes —
+has already been set by whoever ran it. **Check that value before flipping the
+flag rather than trusting this page.**
+
+What remains true: a fresh program id means a fresh Config PDA and **zero
+markets**. v2 still has none, which is measured, not assumed — and it is what
+made appending `created_at` / `trading_starts_at` to `Market` safe. The four live
+devnet markets belong to v1 and v2 cannot see them, so flipping the flag today
+still shows an empty board.
 
 ## What v2 has that v1 does not
 

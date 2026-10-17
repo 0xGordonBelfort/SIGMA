@@ -7,9 +7,13 @@
 // make visible was a config value that LOOKED right for 43 days, and the thing
 // that caught it was reading what actually shipped instead of what was recorded.
 //
-// The import graph is deliberately narrow — `@solana/web3.js` and the pure
-// decoders in `src/lib/solana/marketDecode.ts`, which themselves import only
-// web3.js. Nothing here can transitively reach Prisma.
+// The import graph is deliberately narrow — `@solana/web3.js`, the pure decoders
+// in `src/lib/solana/marketDecode.ts`, the PDA derivations in
+// `src/lib/solana/programs.ts` (web3.js + spl-token only) and one formatting
+// constant. Nothing here can transitively reach Prisma. Check that before adding
+// an import, not after: this list was already stale by two entries when the
+// quote-denomination read was added, and a narrowness claim nobody re-reads is
+// how the first Prisma import will arrive.
 //
 // ── WHAT IS DELIBERATELY NOT CLAIMED ──
 // "Stage-2 mint slots are required" is NOT on this page. It is true, but it
@@ -26,6 +30,7 @@ import {
   type SigmaConfigSnapshot,
   type SigmaMarketSnapshot,
 } from "@/lib/solana/marketDecode";
+import { deriveSigmaQuoteConfig } from "@/lib/solana/programs";
 import { PLATFORM_TOKEN_DECIMALS } from "@/lib/bagwork/format";
 
 export const DEVNET_RPC =
@@ -51,8 +56,32 @@ export type MarketRow = {
   migrated: boolean;
   /** Decimals the MINT ITSELF declares, read from byte 44 of its account. */
   mintDecimals: number | null;
-  solRaised: number;
-  graduationSol: number;
+  /**
+   * ⚠️ WHAT ASSET THE RAISE IS IN — AND THIS PAGE USED TO ASSERT "SOL" FOR ALL
+   * OF THEM. `Market.real_sol_reserves` holds the PAIR ASSET's base units on a
+   * quote-denominated market: the QuoteConfig PDA reinterprets the same u64.
+   * The row printed `lamportsToSol(realSolReserves)` and the card printed
+   * "SOL" beside it, so a market paired with a 6-decimal asset was shown a
+   * figure a thousand times too small, labelled with the wrong asset, on a page
+   * whose opening sentence is that every claim is checkable.
+   *
+   * Round 2 of the branch review deferred this as an operator-only surface.
+   * That premise was wrong: line 1 of src/app/devnet/page.tsx reads "PUBLIC
+   * devnet status. No sign-in" and no middleware gates /devnet.
+   *
+   * Established from the chain like everything else here — the QuoteConfig at
+   * ["quote", mint] either exists or does not — and fail-closed: the read is not
+   * wrapped in a catch, so an RPC failure surfaces instead of defaulting to SOL.
+   */
+  denomination: "sol" | "quote";
+  /** The pair asset's mint on a quote market; null on a SOL market. */
+  quoteMint: string | null;
+  /** Units the two figures below are in — "SOL", or the pair asset's address. */
+  raiseUnitLabel: string;
+  /** Raise, scaled by the DENOMINATING asset's decimals (9 for SOL). */
+  raised: number;
+  /** Graduation threshold, in the same units. */
+  raiseTarget: number;
   progressPct: number;
   lastActivityAt: number;
 };
@@ -68,7 +97,6 @@ export type DevnetStatus = {
   error?: string;
 };
 
-const lamportsToSol = (v: bigint) => Number(v) / 1e9;
 
 export async function readDevnetStatus(): Promise<DevnetStatus> {
   const fetchedAt = Date.now();
@@ -184,12 +212,33 @@ export async function readDevnetStatus(): Promise<DevnetStatus> {
     const mints = snaps.map((m) => new PublicKey(m.mint));
     const mintInfos = mints.length ? await conn.getMultipleAccountsInfo(mints) : [];
 
-    const graduation = config ? lamportsToSol(config.graduationSolThreshold) : 85;
+    // ...and ask each MARKET what asset it is denominated in, for the same
+    // reason. One extra batched read; no catch, so a transport failure reaches
+    // the caller rather than being resolved to "sol" — the rule
+    // classifyMarketDenomination exists to keep in one place.
+    const quotePdas = snaps.map((m) => deriveSigmaQuoteConfig(new PublicKey(m.mint))[0]);
+    const quoteInfos = quotePdas.length ? await conn.getMultipleAccountsInfo(quotePdas) : [];
+
     snaps.forEach((m, i) => {
       const ai = mintInfos[i];
       // SPL Mint layout: decimals is byte 44. Token-2022 keeps the base layout.
       const dec = ai ? ai.data[44] ?? null : null;
-      const raised = lamportsToSol(m.realSolReserves);
+      // QuoteConfig layout (programs/sigma-launchpad/src/state.rs:208): 8-byte
+      // discriminator, mint(32), quote_mint(32), quote_decimals(1). Decoded here
+      // rather than assumed, so both figures below carry the asset that actually
+      // denominates them.
+      const qi = quoteInfos[i];
+      const isQuote = !!qi;
+      const quoteMint = qi ? new PublicKey(qi.data.subarray(40, 72)).toBase58() : null;
+      const quoteDecimals = qi ? qi.data[72] ?? null : null;
+      // A QuoteConfig that exists but cannot be decoded is NOT treated as SOL:
+      // unreadable decimals means the scale is unknown, so the figure is 0-scaled
+      // and the label says so rather than borrowing SOL's 9.
+      const scale = isQuote ? quoteDecimals : 9;
+      const div = scale === null ? null : 10 ** scale;
+      const raised = div === null ? 0 : Number(m.realSolReserves) / div;
+      const target =
+        div === null ? 0 : config ? Number(config.graduationSolThreshold) / div : isQuote ? 0 : 85;
       markets.push({
         mint: m.mint,
         creator: m.creator,
@@ -197,9 +246,16 @@ export async function readDevnetStatus(): Promise<DevnetStatus> {
         status: m.status,
         migrated: m.migrated,
         mintDecimals: dec,
-        solRaised: raised,
-        graduationSol: graduation,
-        progressPct: graduation > 0 ? Math.min(100, (raised / graduation) * 100) : 0,
+        denomination: isQuote ? "quote" : "sol",
+        quoteMint,
+        raiseUnitLabel: isQuote
+          ? quoteMint && quoteDecimals !== null
+            ? `${quoteMint.slice(0, 4)}…${quoteMint.slice(-4)}`
+            : "unreadable pair asset"
+          : "SOL",
+        raised,
+        raiseTarget: target,
+        progressPct: target > 0 ? Math.min(100, (raised / target) * 100) : 0,
         lastActivityAt: Number(m.lastActivityAt),
       });
     });

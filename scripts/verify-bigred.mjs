@@ -120,11 +120,21 @@ check(
 // only the boolean expression, so deleting `return;` (error shown, launch
 // proceeds anyway) or deleting the `!` (valid splits refused, invalid ones sent)
 // both left the matched substring byte-identical and the check green.
+// The bounds are the product's 20–80 slider (spec §1.3 / D5), NAMED from
+// programs.ts so the form and the chain builder cannot drift apart. The names
+// are pinned here and their declarations right after, because a regex on the
+// names alone would stay green if someone redefined MIN as 0.
 check(
-  /if \(bigRedButton && !\(bigRedBuybackBps > 0 && bigRedBuybackBps <= 10_000\)\) \{\s*setError\([^)]*\);\s*return;\s*\}/.test(
+  /if \(bigRedButton && !\(bigRedBuybackBps >= BIG_RED_BUYBACK_BPS_MIN && bigRedBuybackBps <= BIG_RED_BUYBACK_BPS_MAX\)\) \{\s*setError\([^)]*\);\s*return;\s*\}/.test(
     form
   ),
   "an out-of-range split is REFUSED — negation, error and early return all present"
+);
+const programsTs = strip(read("src/lib/solana/programs.ts"));
+check(
+  /export const BIG_RED_BUYBACK_BPS_MIN = 2_000;/.test(programsTs) &&
+    /export const BIG_RED_BUYBACK_BPS_MAX = 8_000;/.test(programsTs),
+  "and the bounds the guard names are DECLARED as the 20–80 slider (2_000 / 8_000)"
 );
 
 console.log("\n── C2. The safety rails that were dropped once ──");
@@ -505,8 +515,12 @@ check(
   "and the floor is quote MINUS the band, not the band itself"
 );
 // The referrer argument is PINNED, not merely tolerated. The buyback has no
-// referrer, so address(0) folds the 0.10% referral leg into house, mirroring
-// Solana. A THIRD-PARTY address there would divert that leg on every firing,
+// referrer, so address(0) takes _routeFee's `creatorCut += referralCut` arm:
+// the 10 bps referral leg goes back inside the CREATOR's leg, which is where
+// it was carved from, so the creator's leg is whole at 70 bps and Sigma's
+// 40 bps is untouched. Solana mirrors that shape — an unreferred standard-tier
+// swap returns the slice to the creator, not to the treasury.
+// A THIRD-PARTY address there would divert that leg on every firing,
 // forever. Big Red's own address would not: _routeFee folds on
 // `referrer == msg.sender`, and msg.sender at the pool IS Big Red, so
 // address(this) is a self-referral that lands in the same place — SigmaBigRed
@@ -782,9 +796,12 @@ check(
     "and that call names the MARKET's own creator/bigRed, never the caller"
   );
 }
+// `devCut`, not the whole leg (fee-split pivot O3): the recipient the curve
+// hands over is the DEV share's — the team wallet and the Gold token are
+// credited their shares beside it, from the split the pool reads itself.
 check(
-  /claimable\[creatorLegRecipient\] \+= creatorCut;/.test(pool),
-  "and the pool pays that recipient, not an operator-supplied address"
+  /claimable\[creatorLegRecipient\] \+= devCut;/.test(pool),
+  "and the pool pays the DEV share to that recipient, not an operator-supplied address"
 );
 // ⚠️ AND NOTHING MAY RE-POINT IT. The check above reads the CONSUMER of
 // creatorLegRecipient and says nothing about its writers. The field is a plain
@@ -800,6 +817,20 @@ check(
     writes === 1,
     `creatorLegRecipient is assigned EXACTLY once (found ${writes})`,
     "a second writer is a re-point of every market's creator fee stream"
+  );
+  // ⚠️ AND THE PARAMETER IS NOT REWRITTEN BEFORE THAT WRITE. It used to be,
+  // twice — to the Gold token on a Gold pool, to the pool itself on a Cashback
+  // pool — so a one-recipient splitter could credit "the leg" to one slot. The
+  // fee-split pivot (2026-10-11) gave the pool THREE recipients: the holders'
+  // is `goldToken`'s own field and the team's is the split's wallet, so this
+  // slot is the DEV share's and is written as the curve handed it. A rewrite
+  // reappearing here is a re-point by another spelling — on a 0/35/35 launch,
+  // the Gold rewrite alone would hand the dev share to the holders — which the
+  // write count above cannot see.
+  const paramRewrites = [...pool.matchAll(/creatorLegRecipient_\s*=(?!=)/g)].length;
+  check(
+    paramRewrites === 0,
+    `and its parameter is never rewritten before it — the dev recipient is written as handed (found ${paramRewrites} rewrite(s))`
   );
   const seedFn =
     pool.match(
@@ -1056,9 +1087,12 @@ check(
   // With six routes and a floor of five, deleting one left the gate green — a
   // by-mint route could leave coverage without the gate noticing. Exact count,
   // so both losing and adding one is a decision someone has to make explicitly.
+  // Eight since the token-contracts pass (2026-10-03): /api/launchpad/[mint]/bigred
+  // (the Big Red chain read behind the dashboard panel) and
+  // /api/launchpad/[mint]/gold-hour (the Gold Save window) joined the six.
   check(
-    routes.length === 6,
-    `found ${routes.length} routes under a [mint] segment (expected exactly 6)`,
+    routes.length === 8,
+    `found ${routes.length} routes under a [mint] segment (expected exactly 8)`,
     routes.join(", ")
   );
   // ⚠️ THIS FILTER LOOKED FOR A STRING THAT IS IN NONE OF THESE FILES. Once the

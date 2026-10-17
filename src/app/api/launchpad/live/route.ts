@@ -17,6 +17,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import type { TokenLaunchKind, TokenLaunchStatus } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -51,7 +52,11 @@ export async function GET(req: Request) {
 
   try {
     const rows = await prisma.tokenLaunch.findMany({
-      where,
+      // The kind/status map above, plus: only the Robinhood rows of the ACTIVE
+      // network (src/lib/launchpad/evmNetwork.ts) — beta and production share
+      // the table. Solana rows pass untouched. Copied into a mutable array
+      // because the fragment is `as const` and Prisma's `OR` is typed mutable.
+      where: { ...where, AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }] },
       orderBy: [
         // Volume desc primarily — gainers and high-flow tokens float
         // to the top of /dex. createdAt as a stable secondary key.
@@ -59,6 +64,13 @@ export async function GET(req: Request) {
         { createdAt: "desc" },
       ],
       take: 100,
+      // Its PRESENCE is `features.marketing` — nothing on TokenLaunch itself
+      // records an allocation, so without this include serializeForCard can
+      // only say false. useDexRows joins the DEX screener's rows to THIS
+      // payload by mint, so a real Marketing Allocation launch read as "no
+      // allocation" there while the Terminal board (which includes it) showed
+      // the Megaphone for the same mint. Spec §6.1: one data path, one answer.
+      include: { marketingCampaign: { select: { id: true } } },
     });
     return NextResponse.json({
       launches: rows.map(serializeForCard),

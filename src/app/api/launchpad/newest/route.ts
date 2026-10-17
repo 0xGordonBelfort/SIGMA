@@ -39,6 +39,7 @@ import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export const dynamic = "force-dynamic";
 
@@ -95,10 +96,20 @@ export async function GET(req: Request) {
           { kind: "FAIR_LAUNCH", status: { in: ["LIVE", "GRADUATED"] } },
           { kind: "PUMP_MAX", status: "GRADUATED" },
         ],
+        // ANDed beside the OR above, never spread into it: only the Robinhood
+        // rows of the ACTIVE network (src/lib/launchpad/evmNetwork.ts); Solana
+        // rows pass untouched. Copied into a mutable array — the fragment is
+        // `as const` and Prisma's `OR` is typed mutable.
+        AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
       },
       orderBy: [{ createdAt: "desc" }],
       take: limit,
-      include: { createdBy: { select: { username: true, avatarUrl: true } } },
+      include: {
+        createdBy: { select: { username: true, avatarUrl: true } },
+        // Its PRESENCE is `features.marketing` (serializeForCard reads the
+        // relation; without the include the flag can only be false).
+        marketingCampaign: { select: { id: true } },
+      },
     });
   } catch (e) {
     // Drifted/absent table, dead pool, bad column — degrade, don't 500.
@@ -131,21 +142,24 @@ export async function GET(req: Request) {
   }
 
   return NextResponse.json({
-    launches: rows.map((row) => ({
-      ...serializeForCard(row),
-      creatorUsername: row.createdBy?.username ?? null,
-      creatorAvatarUrl: row.createdBy?.avatarUrl ?? null,
-      creatorLive: row.createdById
-        ? liveCreatorIds.has(row.createdById)
-        : false,
-      bondPct: realBondPct(row),
-      features: {
-        cashback: row.cashback,
-        bigRed: row.bigRedButton,
-        goldenHour: row.goldenHour,
-        tokenizedAgent: row.tokenizedAgent,
-        pairUsdc: row.pairUsdc,
-      },
-    })),
+    launches: rows.map((row) => {
+      const card = serializeForCard(row);
+      return {
+        ...card,
+        creatorUsername: row.createdBy?.username ?? null,
+        creatorAvatarUrl: row.createdBy?.avatarUrl ?? null,
+        creatorLive: row.createdById
+          ? liveCreatorIds.has(row.createdById)
+          : false,
+        bondPct: realBondPct(row),
+        // serializeForCard now carries the REAL contract facts itself (the
+        // teamBps / devBps / holdersBps split, bigRed, the legacy gold /
+        // goldenHour flags, tokenizedAgent, marketing), so this route no
+        // longer re-reads them. `pairUsdc` rides along as a
+        // SUPERSET for the timeline adapter that still renders the USDC chip
+        // off it; the pair's truth is `quoteAssetKey` on the card.
+        features: { ...card.features, pairUsdc: row.pairUsdc },
+      };
+    }),
   });
 }

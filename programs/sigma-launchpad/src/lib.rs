@@ -52,7 +52,19 @@ use anchor_spl::token_interface::{
 // AuthorityType comes from spl_token_2022 now: `token_interface::set_authority`
 // takes THAT enum. Importing spl_token's is a type error, not a silent mismatch.
 use anchor_spl::token_interface::spl_token_2022::instruction::AuthorityType;
+// Extension readers for the marketing launch's mint check: the client builds
+// that mint with exactly one extension, and the program verifies it is the
+// paper-hands hook and nothing else before it mints a single unit.
+use anchor_spl::token_interface::spl_token_2022::extension::{
+    transfer_fee::TransferFeeConfig, transfer_hook::TransferHook, BaseStateWithExtensions,
+    ExtensionType, StateWithExtensions,
+};
+use anchor_lang::solana_program::program_option::COption;
 use sigma_dex::program::SigmaDex;
+use sigma_marketing::program::SigmaMarketing;
+use sigma_paperhands::program::SigmaPaperhands;
+use sigma_gold::program::SigmaGold;
+use sigma_bagwork::program::SigmaBagwork;
 
 
 
@@ -61,14 +73,16 @@ pub mod constants;
 pub mod curve;
 pub mod errors;
 pub mod events;
+pub mod marketing;
 pub mod state;
 
 use constants::*;
 use errors::LaunchpadError;
 use events::*;
+use marketing::*;
 use state::*;
 
-declare_id!("G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c"); // devnet deploy keypair
+declare_id!("NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"); // devnet deploy keypair
 
 /// The trade fee, split into its four legs.
 ///
@@ -95,12 +109,33 @@ declare_id!("G9EfRXpp8vioiwqPffEfYaiMggr4F2CAB2iAwrMUzc8c"); // devnet deploy ke
 /// larger base than the fee it came from and `.min(fee)` would hand them the
 /// whole thing. Deriving from `fee` itself makes that unrepresentable.
 pub struct FeeLegs {
+    /// The creator's whole leg, REFERRAL SLICE INCLUDED. Every destination rule
+    /// (wallet / Big Red vault / Gold vault, and Gold's waived hour) applies to
+    /// this figure; the referral is carved out of it at the point of payment,
+    /// not here.
     pub creator: u64,
+    /// The slice of `creator` owed to the launch's referral partner, computed
+    /// on every trade whether or not one exists. It is a SUBSET of `creator`,
+    /// never an addition to it — summing the two over-pays by 10 bps, which is
+    /// what the pre-2026-10-03 shape of this struct invited by listing the
+    /// referral beside the other legs instead of inside one.
     pub referral: u64,
     pub lp: u64,
     pub treasury: u64,
 }
 
+/// ⚠️ THREE LEGS, AND THE TREASURY NO LONGER ABSORBS THE REFERRAL.
+/// This used to subtract a fourth `referral` term here and every call site then
+/// added it straight back onto the treasury's cut — Sigma collecting 60 bps
+/// while the constants and the docblocks said 50 and promised the other 10 to a
+/// referral programme that did not exist. §1.6 gives the 10 a real destination
+/// out of the CREATOR's leg, so the treasury's share is spelled once, in
+/// TREASURY_FEE_BPS, and derived here as the remainder exactly as before.
+///
+/// The remainder is still the treasury's and not the creator's on purpose: the
+/// three `leg()` calls each floor, so up to 2 lamports of a trade's fee are
+/// unassigned, and the house absorbing its own rounding is the only split where
+/// the legs provably sum to `fee` without a second pass.
 fn split_trade_fee(fee: u64) -> Result<FeeLegs> {
     let leg = |bps: u16| -> u64 {
         ((fee as u128)
@@ -108,14 +143,709 @@ fn split_trade_fee(fee: u64) -> Result<FeeLegs> {
             .saturating_div(TRADE_FEE_BPS as u128)) as u64
     };
     let creator = leg(CREATOR_FEE_BPS);
+    // Floored from the same `fee` by the same formula, and REFERRAL_FEE_BPS <
+    // CREATOR_FEE_BPS is asserted at compile time (constants.rs), so this is
+    // always <= `creator` and `creator - referral` can never underflow.
     let referral = leg(REFERRAL_FEE_BPS);
     let lp = leg(LP_FEE_BPS);
     let treasury = fee
         .checked_sub(creator)
-        .and_then(|v| v.checked_sub(referral))
         .and_then(|v| v.checked_sub(lp))
         .ok_or(LaunchpadError::MathOverflow)?;
     Ok(FeeLegs { creator, referral, lp, treasury })
+}
+
+/// Move the launch mint. A marketing-allocation mint carries Sigma's
+/// paper-hands transfer hook, and Token-2022 needs the hook's accounts appended
+/// to the transfer: they are resolved from `extra` — the instruction's REMAINING
+/// accounts, which a hooked-mint caller passes (resolved off the mint's
+/// validation account) and every other caller leaves empty. A legacy or
+/// hook-less mint ignores `extra`, so no named account moves and no existing
+/// caller changes. Mirrors sigma-dex's `transfer_pool_token`; the name and shape
+/// are the Bagwork branch's, so the eventual merge is one helper, not two.
+#[allow(clippy::too_many_arguments)]
+fn transfer_launch_token<'info>(
+    token_program: &AccountInfo<'info>,
+    from: AccountInfo<'info>,
+    mint: AccountInfo<'info>,
+    to: AccountInfo<'info>,
+    authority: AccountInfo<'info>,
+    extra: &[AccountInfo<'info>],
+    amount: u64,
+    decimals: u8,
+    signer_seeds: &[&[&[u8]]],
+) -> Result<()> {
+    anchor_spl::token_interface::spl_token_2022::onchain::invoke_transfer_checked(
+        token_program.key,
+        from,
+        mint,
+        to,
+        authority,
+        extra,
+        amount,
+        decimals,
+        signer_seeds,
+    )
+    .map_err(Into::into)
+}
+
+/* ── Gold (docs/TOKEN_CONTRACTS_SPEC.md §3) — APPENDED ────────────────────── */
+
+/// Whether `mint` is a Token-2022 mint whose TransferHook points at `program`
+/// with its authority burned. A legacy mint has no extension data and is
+/// never hooked. This is how a venue knows a market is Gold: the hook is an
+/// IMMUTABLE fact of the mint, set before the first unit was minted and
+/// unrepointable, so unlike an account a caller passes it cannot be omitted.
+fn mint_hooked_by(mint: &AccountInfo, program: &Pubkey) -> Result<bool> {
+    if *mint.owner != anchor_spl::token_2022::ID {
+        return Ok(false);
+    }
+    let data = mint.try_borrow_data()?;
+    let st = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(&data)?;
+    Ok(match st.get_extension::<TransferHook>() {
+        Ok(h) => {
+            Option::<Pubkey>::from(h.program_id) == Some(*program)
+                && Option::<Pubkey>::from(h.authority).is_none()
+        }
+        Err(_) => false,
+    })
+}
+
+/// Where a Gold market's creator leg goes, and the hour it is waived in.
+struct GoldRoute<'a, 'info> {
+    vault: &'a AccountInfo<'info>,
+    hour_utc: u8,
+}
+
+/// Find the Gold config and vault for `market_mint` in the instruction's
+/// REMAINING accounts, or None for a market that is not Gold.
+///
+/// ── WHY REMAINING ACCOUNTS, NOT TWO NEW NAMED SLOTS ──
+/// Spec §3 sketches `gold_config` as an `Option<Account>` appended to
+/// buy/sell. This crate deliberately dropped `allow-missing-optionals`
+/// (Cargo.toml), so a trailing optional slot is NOT optional on the wire: an
+/// omitted one is AccountNotEnoughKeys, and every deployed client, test and
+/// keeper that sends `buy` today would break — exactly what "appends only,
+/// nothing pre-existing moves" (scripts/verify-deployed-idl-parity.ts) exists
+/// to forbid. A Gold mint is a hooked mint, and every hooked transfer ALREADY
+/// carries the hook's accounts as remaining accounts — the gold hook's
+/// validation list names its config and vault first, so they are present on
+/// every Gold trade by construction, resolved by the one path every
+/// hooked-mint client has. The venue reads them from there.
+///
+/// ── WHY OMISSION IS NOT A BYPASS ──
+/// `is Gold` comes from the MINT's hook extension (`mint_hooked_by`), which
+/// the caller cannot leave out. A Gold mint whose accounts are absent is
+/// refused `GoldAccountsMissing` — and would fail inside Token-2022 a few
+/// lines later anyway, since the hook needs the same accounts. A forged
+/// config is refused by owner, discriminator (`try_deserialize`), `mint` and
+/// the seeds re-derived from its own stored bump.
+fn find_gold_route<'a, 'info>(
+    mint: &AccountInfo<'info>,
+    market_mint: &Pubkey,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<Option<GoldRoute<'a, 'info>>> {
+    if !mint_hooked_by(mint, &GOLD_PROGRAM_ID)? {
+        return Ok(None);
+    }
+    let mut found: Option<(u8, u8)> = None;
+    for ai in remaining {
+        if ai.owner != &GOLD_PROGRAM_ID || ai.data_is_empty() {
+            continue;
+        }
+        let cfg: sigma_gold::state::GoldConfig = {
+            let data = ai.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            match sigma_gold::state::GoldConfig::try_deserialize(&mut slice) {
+                Ok(c) => c,
+                Err(_) => continue, // a holder row or the validation account
+            }
+        };
+        if cfg.mint != *market_mint {
+            continue;
+        }
+        let expected = Pubkey::create_program_address(
+            &[GOLD_CONFIG_SEED, market_mint.as_ref(), &[cfg.bump]],
+            &GOLD_PROGRAM_ID,
+        )
+        .map_err(|_| LaunchpadError::GoldAccountsMissing)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::GoldAccountsMissing);
+        found = Some((cfg.hour_utc, cfg.vault_bump));
+        break;
+    }
+    let (hour_utc, vault_bump) = found.ok_or(LaunchpadError::GoldAccountsMissing)?;
+    let vault_key = Pubkey::create_program_address(
+        &[GOLD_VAULT_SEED, market_mint.as_ref(), &[vault_bump]],
+        &GOLD_PROGRAM_ID,
+    )
+    .map_err(|_| LaunchpadError::GoldAccountsMissing)?;
+    let vault = remaining
+        .iter()
+        .find(|ai| *ai.key == vault_key)
+        .ok_or(LaunchpadError::GoldAccountsMissing)?;
+    // The vault is system-owned and dataless by construction (sigma-gold's
+    // `initialize` funds it as a SystemAccount); a credit to anything else
+    // would be a credit to the wrong account.
+    require!(
+        vault.owner == &system_program::ID && vault.data_is_empty(),
+        LaunchpadError::GoldAccountsMissing
+    );
+    Ok(Some(GoldRoute { vault, hour_utc }))
+}
+
+/// Instructions that cannot name the launch mint (configure_big_red,
+/// init_quote_config) accept it as a remaining account: when the caller
+/// passes it, a Gold mint is refused with `err`. A caller that omits it only
+/// bricks its own market — the money path enforces the same exclusivity on
+/// every trade — so this is a clean refusal for honest clients, not a gate
+/// for adversarial ones.
+fn refuse_gold_mint_if_passed(
+    market_mint: &Pubkey,
+    remaining: &[AccountInfo],
+    err: LaunchpadError,
+) -> Result<()> {
+    if let Some(mint) = remaining.iter().find(|ai| *ai.key == *market_mint) {
+        if mint_hooked_by(mint, &GOLD_PROGRAM_ID)? {
+            return Err(err.into());
+        }
+    }
+    Ok(())
+}
+
+/* ── Launch referral (docs/TOKEN_CONTRACTS_SPEC.md §1.6) — APPENDED ───────── */
+
+/// Find the destination for this launch's referral slice in the instruction's
+/// REMAINING accounts, or None for a launch that named no partner.
+///
+/// `quote` is `Some((quote mint, quote token program))` on a pair market and
+/// None on a SOL market; it decides what shape the destination has to be.
+///
+/// ── WHY REMAINING ACCOUNTS, NOT TWO APPENDED `Option<>` SLOTS ──
+/// Spec §1.6 sketches `launch_referral` and `referral_wallet` as two optional
+/// accounts on buy/sell/buy_v2/sell_v2. This crate deliberately dropped
+/// `allow-missing-optionals` (Cargo.toml), so a trailing `Option<T>` is NOT
+/// optional on the wire: an exhausted account slice is AccountNotEnoughKeys,
+/// not `Ok(None)`. All four instructions are LIVE on devnet, so appending two
+/// Option slots would break every deployed client, test and keeper on the very
+/// next trade — the failure mode §10a records Gold hitting, and the exact thing
+/// scripts/verify-deployed-idl-parity.ts exists to forbid. Gold solved it with
+/// remaining accounts; this follows it, and gets the stronger property for free:
+/// remaining accounts are not in the IDL at all, so all four instructions stay
+/// byte-identical on the wire rather than merely compatible.
+///
+/// ── WHY OMISSION IS NOT A BYPASS, AND WHO IT COULD COST ──
+/// Unlike Gold, "is referred" is NOT an immutable fact of the mint — it is this
+/// PDA's existence, and a caller who omits it is simply not read. That is the
+/// spec's own semantics ("when absent, the creator receives the full creator
+/// leg"), and it is safe in the direction that matters: the trader pays the
+/// same 1.30% either way, Sigma's 60 bps and the LP's 20 are computed from the
+/// full fee and never touched, and the 10 bps cannot be stolen — it can only
+/// fail to be split off and stay with the creator, who is the party that chose
+/// to delegate it. The partner's recourse is the creator's own client, and
+/// `LaunchReferralSet` makes a market whose trades never pay it visible.
+///
+/// Half-present is a different thing and is REFUSED: once the PDA is passed,
+/// the partner's destination must be passed too, or the trade fails with
+/// `ReferralWalletMismatch`. A caller cannot hand us the config and then quietly
+/// keep the slice.
+///
+/// A forged config is refused by owner, by discriminator (`try_deserialize`),
+/// by its stored `mint`, and by re-deriving ["referral", mint] from its own
+/// stored bump — the same four checks `find_gold_route` makes.
+fn find_launch_referral<'a, 'info>(
+    market_mint: &Pubkey,
+    quote: Option<(&Pubkey, &Pubkey)>,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<Option<&'a AccountInfo<'info>>> {
+    let mut partner: Option<Pubkey> = None;
+    for ai in remaining {
+        if ai.owner != &crate::ID || ai.data_is_empty() {
+            continue;
+        }
+        let referral: LaunchReferral = {
+            let data = ai.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            match LaunchReferral::try_deserialize(&mut slice) {
+                Ok(r) => r,
+                // Market, BigRedState, Contribution, QuoteConfig and Config are
+                // all owned by this program and all ride other instructions'
+                // remaining accounts; a discriminator mismatch is "not this", not
+                // an error.
+                Err(_) => continue,
+            }
+        };
+        if referral.mint != *market_mint {
+            continue;
+        }
+        let expected = Pubkey::create_program_address(
+            &[REFERRAL_SEED, market_mint.as_ref(), &[referral.bump]],
+            &crate::ID,
+        )
+        .map_err(|_| LaunchpadError::ReferralWalletMismatch)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::ReferralWalletMismatch);
+        partner = Some(referral.wallet);
+        break;
+    }
+    let Some(partner) = partner else {
+        return Ok(None);
+    };
+    let dest = match quote {
+        // SOL market: the partner's own address, system-owned. `transfer` would
+        // fail on anything else anyway; naming it here turns a system-program
+        // error about an account the trader never chose into our own message.
+        None => remaining
+            .iter()
+            .find(|ai| *ai.key == partner && ai.owner == &system_program::ID),
+        // Pair market: a token account of the MARKET'S quote mint whose
+        // AUTHORITY is the partner. Address-checked by mint + owner rather than
+        // by re-deriving the ATA, matching the `creator_quote` slot two
+        // instructions over (`token::mint` + `token::authority`): what has to be
+        // true is that the units land in the partner's custody in the market's
+        // asset, and an ATA derivation would additionally forbid a partner whose
+        // quote account is not the canonical one.
+        Some((quote_mint, quote_program)) => remaining.iter().find(|ai| {
+            if ai.owner != quote_program || ai.data_is_empty() {
+                return false;
+            }
+            let Ok(data) = ai.try_borrow_data() else {
+                return false;
+            };
+            let mut slice: &[u8] = &data;
+            match TokenAccount::try_deserialize(&mut slice) {
+                Ok(ta) => ta.mint == *quote_mint && ta.owner == partner,
+                Err(_) => false,
+            }
+        }),
+    };
+    let dest = dest.ok_or(LaunchpadError::ReferralWalletMismatch)?;
+    // A read-only destination cannot be credited. Caught here so the trade
+    // names the referral rather than failing inside a CPI.
+    require!(dest.is_writable, LaunchpadError::ReferralWalletMismatch);
+    Ok(Some(dest))
+}
+
+/* ── Fee split (docs/fee-split-pivot-2026-10-11.md §6.2) — APPENDED ──────── */
+
+/// Is this a SPLIT market? The fact is the EXISTENCE of ["split", mint] on this
+/// program, which rides in the remaining accounts exactly as the launch
+/// referral and the Gold config do — the Market layout is frozen and every
+/// trading instruction's account list is wire. Verified by discriminator,
+/// stored mint and re-derived address, so a stranger's account cannot pose as
+/// it. `None` is a LEGACY market (created before the split existed, or by the
+/// deployed `create_launch` / `create_launch_gold`), which trades exactly as it
+/// always has: the fixed 10-bps team wallet, the Gold whole-leg route, Big
+/// Red, the creator. The honest client always passes the split when there is
+/// one — and on a split market with a team share, the trade is REFUSED without
+/// the team wallet (`find_team_destination`): the split is locked, and a lock a
+/// third-party client could route around would not be one.
+fn find_launch_split(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<Option<LaunchSplit>> {
+    for ai in remaining {
+        if ai.owner != &crate::ID || ai.data_is_empty() {
+            continue;
+        }
+        let s: LaunchSplit = {
+            let data = ai.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            match LaunchSplit::try_deserialize(&mut slice) {
+                Ok(s) => s,
+                // Every other account this program owns rides other
+                // instructions' remaining accounts; a discriminator mismatch
+                // is "not this", not an error.
+                Err(_) => continue,
+            }
+        };
+        if s.mint != *market_mint {
+            continue;
+        }
+        let expected = Pubkey::create_program_address(
+            &[SPLIT_SEED, market_mint.as_ref(), &[s.bump]],
+            &crate::ID,
+        )
+        .map_err(|_| LaunchpadError::SplitConfigMismatch)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::SplitConfigMismatch);
+        return Ok(Some(s));
+    }
+    Ok(None)
+}
+
+/// The three cuts of a split market's creator leg. Each share is a RATIO of
+/// the leg (`share / LEG_BPS`), never an absolute number of bps, so the same
+/// split divides the curve's 50-bps leg here and the DEX's 5-bps large-tier
+/// leg there; team and holders floor, the dev takes the remainder — dust goes
+/// to the dev, never to Sigma and never into thin air.
+struct SplitCuts {
+    team: u64,
+    dev: u64,
+    holders: u64,
+}
+fn split_cuts(creator_slice: u64, s: &LaunchSplit) -> Result<SplitCuts> {
+    let team = big_red::mul_div(creator_slice, s.team_bps as u64, LEG_BPS as u64)?;
+    let holders = big_red::mul_div(creator_slice, s.holders_bps as u64, LEG_BPS as u64)?;
+    let dev = creator_slice
+        .checked_sub(team)
+        .and_then(|v| v.checked_sub(holders))
+        .ok_or(LaunchpadError::MathOverflow)?;
+    Ok(SplitCuts { team, dev, holders })
+}
+
+/// Where a split market's TEAM share goes — REQUIRED whenever `team_bps > 0`.
+/// On a SOL market the partner's own system-owned, writable account; on a pair
+/// market a token account of the market's quote mint whose authority is the
+/// partner (matched by content, exactly as `find_launch_referral` matches it).
+/// Absent or unwritable, the trade is refused (`TeamWalletMissing`): unlike the
+/// legacy referral, whose omission folded the slice to the creator, a locked
+/// split has no fold — the partner's cut is the partner's on every trade.
+fn find_team_destination<'a, 'info>(
+    s: &LaunchSplit,
+    quote: Option<(&Pubkey, &Pubkey)>,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<&'a AccountInfo<'info>> {
+    let team = s.team_wallet;
+    let dest = match quote {
+        None => remaining
+            .iter()
+            .find(|ai| *ai.key == team && ai.owner == &system_program::ID),
+        Some((quote_mint, quote_program)) => remaining.iter().find(|ai| {
+            if ai.owner != quote_program || ai.data_is_empty() {
+                return false;
+            }
+            let Ok(data) = ai.try_borrow_data() else {
+                return false;
+            };
+            let mut slice: &[u8] = &data;
+            match TokenAccount::try_deserialize(&mut slice) {
+                Ok(ta) => ta.mint == *quote_mint && ta.owner == team,
+                Err(_) => false,
+            }
+        }),
+    };
+    let dest = dest.ok_or(LaunchpadError::TeamWalletMissing)?;
+    require!(dest.is_writable, LaunchpadError::TeamWalletMissing);
+    Ok(dest)
+}
+
+/* ── Bagwork (BAGWORK_CONTRACT_SPEC.md) — APPENDED ────────────────────────── */
+
+/// The ONE thing the venue must check about a Bagwork mint that nothing else
+/// can: that it carries EXACTLY the two extensions, and no third.
+///
+/// ── WHY ONLY THE CARDINALITY, WHEN THE SHAPE HAS SEVEN CLAUSES ──
+/// Everything else about the mint — the hook points at sigma_bagwork with its
+/// authority burned, the fee config's authority is burned, the withheld tax is
+/// collectable only by the launch's own config PDA, and BOTH fee epochs carry
+/// `tax_bps` at `maximum_fee = u64::MAX` — is verified by
+/// `sigma_bagwork::initialize`, which this instruction CPIs before a unit is
+/// minted. Restating those here would be two writers for one rule, and the
+/// copy that drifts is the one that stops being read.
+///
+/// The cardinality is different: the hook program checks its own two
+/// extensions are PRESENT and never that nothing else is, because a hook has
+/// no opinion about extensions it does not own. The DEX does have one —
+/// `is_bagwork_mint_shape` admits `exts.len() == 2` and nothing else — and
+/// that check runs at `seed_pool`, which is GRADUATION: one-shot, on a
+/// finalized market, with no second attempt. A mint created with a third
+/// extension would therefore trade its whole curve and then be unable to
+/// graduate, permanently. This is the only place that failure can be moved to
+/// creation, where it costs the creator a transaction instead of a launch.
+///
+/// ⚠️ SO THIS LIST AND `is_bagwork_mint_shape`'s MOVE TOGETHER. The day a
+/// Bagwork mint wants a MetadataPointer, both grow or neither does; growing
+/// only this one re-opens exactly the brick described above.
+fn require_bagwork_extension_set(mint: &AccountInfo) -> Result<()> {
+    require!(
+        *mint.owner == anchor_spl::token_2022::ID,
+        LaunchpadError::BagworkMintExtensions
+    );
+    let data = mint.try_borrow_data()?;
+    let st = StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(
+        &data,
+    )?;
+    let exts = st.get_extension_types()?;
+    require!(
+        exts.len() == 2
+            && exts.contains(&ExtensionType::TransferFeeConfig)
+            && exts.contains(&ExtensionType::TransferHook),
+        LaunchpadError::BagworkMintExtensions
+    );
+    Ok(())
+}
+
+/// The sigma-bagwork program and this launch's config, found in the
+/// instruction's REMAINING accounts, or None for a market that is not Bagwork.
+///
+/// ── WHY REMAINING ACCOUNTS, NOT TWO NEW OPTIONAL SLOTS ON `migrate` ──
+/// The Bagwork branch appended `Option<Program<SigmaBagwork>>` and
+/// `Option<UncheckedAccount>` to `Migrate` and that cannot ship here. This
+/// crate deliberately dropped `allow-missing-optionals` (Cargo.toml), so a
+/// trailing optional is NOT optional on the wire: an omitted one is
+/// AccountNotEnoughKeys, so every deployed client and keeper that calls
+/// `migrate` today would break on a plain launch. It would also fail
+/// verify-deployed-idl-parity §B, which compares `migrate`'s account list
+/// against the deployed IDL and permits appends to the PROGRAM, not to an
+/// instruction already on chain. Gold reached the same conclusion for the same
+/// reason — see `find_gold_route`.
+///
+/// ── WHY OMISSION IS NOT A BYPASS ──
+/// Nothing here is a permission. `is Bagwork` comes from the MINT's hook
+/// extension (`mint_hooked_by`), which the caller cannot leave out, and a
+/// Bagwork mint whose accounts are absent is refused BagworkAccountsMissing
+/// rather than silently taking the plain path. The accounts are present by
+/// construction anyway: the token movement in `migrate` is a HOOKED transfer,
+/// so Token-2022 requires the hook program, its validation account and every
+/// resolved extra in the remaining accounts or the transfer itself fails — and
+/// the config PDA is extra meta #5 on every Bagwork transfer. A forged config
+/// is refused by owner, discriminator, its `mint` field and seeds re-derived
+/// from its own stored bump.
+fn find_bagwork_route<'a, 'info>(
+    mint: &AccountInfo<'info>,
+    market_mint: &Pubkey,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<Option<(&'a AccountInfo<'info>, &'a AccountInfo<'info>)>> {
+    if !mint_hooked_by(mint, &BAGWORK_PROGRAM_ID)? {
+        return Ok(None);
+    }
+    let mut config: Option<&AccountInfo<'info>> = None;
+    for ai in remaining {
+        if ai.owner != &BAGWORK_PROGRAM_ID || ai.data_is_empty() {
+            continue;
+        }
+        let cfg: sigma_bagwork::state::BagworkConfig = {
+            let data = ai.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            match sigma_bagwork::state::BagworkConfig::try_deserialize(&mut slice) {
+                Ok(c) => c,
+                Err(_) => continue, // a holder row or the validation account
+            }
+        };
+        if cfg.mint != *market_mint {
+            continue;
+        }
+        let expected = Pubkey::create_program_address(
+            &[sigma_bagwork::constants::BAGWORK_SEED, market_mint.as_ref(), &[cfg.bump]],
+            &BAGWORK_PROGRAM_ID,
+        )
+        .map_err(|_| LaunchpadError::BagworkAccountsMissing)?;
+        require_keys_eq!(*ai.key, expected, LaunchpadError::BagworkAccountsMissing);
+        // The CPI writes withheld fees into a token account it names; a
+        // read-only config cannot sign for them.
+        require!(ai.is_writable, LaunchpadError::BagworkAccountsMissing);
+        config = Some(ai);
+        break;
+    }
+    let config = config.ok_or(LaunchpadError::BagworkAccountsMissing)?;
+    let program = remaining
+        .iter()
+        .find(|ai| *ai.key == BAGWORK_PROGRAM_ID)
+        .ok_or(LaunchpadError::BagworkAccountsMissing)?;
+    require!(program.executable, LaunchpadError::BagworkAccountsMissing);
+    Ok(Some((program, config)))
+}
+
+/// Does sigma-bagwork have a §4.6 FLOOR for a launch quoted in `quote_mint`?
+///
+/// ⚠️ BY CONSTRUCTION FROM BAGWORK'S OWN ONE ARM, NOT A LIST COPIED OVER HERE.
+/// `sigma_bagwork::floor_for_quote` is the single arbiter of whether a quote
+/// asset has a floor at all, and it is one `if`:
+///
+/// ```text
+///     if *quote_mint == NATIVE_QUOTE { Some((FLOOR_SOL, NativeSol, SOL_DECIMALS)) }
+///     else { None }
+/// ```
+///
+/// It is a private `fn`, so this cannot CALL it — but its arm's key is
+/// `sigma_bagwork::constants::NATIVE_QUOTE`, which is `pub`. So the comparison
+/// below is bagwork's OWN constant against the descriptor bagwork itself would
+/// read, never a restated set of mints. Repoint or rename that constant and this
+/// stops compiling; there is no copy here to drift.
+///
+/// ⚠️ WHAT MUST CHANGE HERE IF BAGWORK EVER GAINS A SECOND ARM.
+/// This function, and ONLY this function: add the new arm's key beside
+/// NATIVE_QUOTE (or, better, make `floor_for_quote` `pub` in that crate and
+/// delegate to it outright, which is the version that cannot drift at all).
+/// Leaving it alone makes this venue REFUSE a launch bagwork would happily
+/// floor — safe, but a silently deleted product capability. The gate that
+/// notices is scripts/verify-quote-registry.ts §11, which brace-matches
+/// `floor_for_quote`'s body and parses out its `Some((_, _, decimals))` arms;
+/// note its coupling is on DECIMALS only, so it will not notice a second arm at
+/// the same 9-decimal scale. That case is this comment's job.
+///
+/// ⚠️ AND NOTE WHICH DIRECTION "NATIVE SOL" IS EXPRESSED IN ON THIS SIDE.
+/// `NATIVE_QUOTE` is the all-zero pubkey — the ABSENCE of a quote descriptor,
+/// not a mint anybody can pass. `InitQuoteConfig.quote_mint` is a real
+/// `InterfaceAccount<Mint>`, and the all-zero address is the System Program:
+/// owned by the native loader, never a token account, so it can never
+/// deserialize there. A QuoteConfig that EXISTS therefore always names a quote
+/// with no floor, and "has a floor" on this venue means "has no QuoteConfig at
+/// all" — which is exactly the convention QuoteConfig's own docblock states
+/// ("ABSENT MEANS SOL") and that verify-quote-registry.ts §12 pins.
+fn quote_has_bagwork_floor(quote_mint: &Pubkey) -> bool {
+    *quote_mint == sigma_bagwork::constants::NATIVE_QUOTE
+}
+
+/// Refuse TRADING a Bagwork launch whose quote asset has no §4.6 floor —
+/// LAYER 2 of the unfloored-quote refusal, and the one that cannot be omitted.
+///
+/// ── THE DEFECT THIS CLOSES ──
+/// A Bagwork launch quoted in an asset bagwork has no floor for answers
+/// `FloorStatus::QuoteHasNoFloor` on every floor reading, so §4.6's sub-floor
+/// relief is shut and the 20% hard wall stands at every bag size, for every
+/// holder, for the life of the launch. Nothing said so at creation; holders
+/// discovered it on their first attempted exit.
+///
+/// ── WHY THIS ONE IS NOT OMITTABLE, UNLIKE THE CREATION-TIME CLAUSE BELOW ──
+/// `buy_v2` and `sell_v2` NAME the launch mint in a required slot
+/// (`BuyV2.mint` / `SellV2.mint`, plain `InterfaceAccount<Mint>`), so "is this
+/// a Bagwork launch" — a fact of the mint's TransferHook extension, immutable
+/// and set before the first unit existed — is readable without a single new
+/// account and without touching either frozen account list. Exactly the route
+/// `GoldQuoteMarketUnsupported` already takes two lines earlier in both
+/// instructions.
+///
+/// ── AND WHY THE TWO INSTRUCTIONS ARE THE COMPLETE TRADE SURFACE ──
+/// `BuyV2.quote_config` and `SellV2.quote_config` are REQUIRED
+/// `Account<'info, QuoteConfig>` — a deserialized account, not an existence
+/// probe — so these two instructions are reachable ONLY on a market that has a
+/// QuoteConfig. The lamport path (`buy` / `sell`) refuses such a market outright
+/// with `QuoteMarketUseV2`. So every trade an unfloored Bagwork launch could
+/// ever take passes through here, in both directions.
+///
+/// ── COST ON THE COMMON PATH ──
+/// The floor check is a PUBKEY COMPARE and runs first, before any account is
+/// inspected: a launch whose quote has a floor returns having unpacked nothing.
+/// It is expressed against `quote_has_bagwork_floor` rather than hard-coded to
+/// "any QuoteConfig at all" so that if bagwork ever gains a second
+/// `floor_for_quote` arm, this gate widens with it instead of refusing a launch
+/// bagwork would happily floor.
+fn refuse_unfloored_bagwork_trade(mint: &AccountInfo, quote_mint: &Pubkey) -> Result<()> {
+    if quote_has_bagwork_floor(quote_mint) {
+        return Ok(());
+    }
+    require!(
+        !mint_hooked_by(mint, &BAGWORK_PROGRAM_ID)?,
+        LaunchpadError::BagworkQuoteHasNoFloor
+    );
+    Ok(())
+}
+
+/// Refuse naming `quote_mint` as the quote asset of a BAGWORK launch when
+/// bagwork has no §4.6 floor for it — BELT AND BRACES, LAYER 3, AND NOTHING
+/// REACHES IT THAT LAYERS 1 AND 2 HAVE NOT ALREADY REFUSED.
+///
+/// ⚠️ READ THIS BEFORE TRUSTING IT. THIS CLAUSE IS NOT WHAT CLOSES THE TRAP.
+/// It reads the launch mint out of `ctx.remaining_accounts`, so a caller who
+/// omits it is simply not read — and `InitQuoteConfig` cannot be made to name
+/// the mint, because that instruction is LIVE at the deployed commit and
+/// verify-deployed-idl-parity §B freezes its account list. An earlier revision
+/// of this program relied on this clause alone and said so in its own docblock:
+/// every caller omitted, so it refused nobody. That is fixed, but NOT here.
+/// What closes the trap is:
+///
+///   LAYER 1 — the NATIVE-SOL QUOTE LOCK. `create_launch_bagwork` funds
+///   ["quote_vault", mint], the address `InitQuoteConfig.quote_vault` is `init`
+///   on, so a later `init_quote_config` on a Bagwork market fails inside the
+///   system program's `create_account` ("account already in use") before this
+///   program's handler runs at all. Enforcement by the runtime account model,
+///   which no caller can skip and no omitted account can soften. See that
+///   slot's docblock on `CreateLaunchBagwork`, including why it is that seed
+///   and not ["quote", mint].
+///
+///   LAYER 2 — `refuse_unfloored_bagwork_trade`, above, on `buy_v2` and
+///   `sell_v2`, where the mint is a REQUIRED slot. Defence in depth: even if a
+///   Bagwork launch somehow acquired a QuoteConfig, it could not trade.
+///
+/// ── SO WHY IS IT STILL HERE ──
+/// One configuration reaches neither layer: a Bagwork-HOOKED mint launched
+/// through plain `create_launch` (or `create_launch_gold` / `_marketing`)
+/// instead of `create_launch_bagwork`. Those instructions do not check the
+/// mint's hook, so no quote lock is funded, and layer 1 never applies. Such a
+/// market is already inert — `sigma_bagwork::initialize` never ran, so there is
+/// no ["bagwork", mint] config and every hooked transfer reverts inside the hook
+/// program, which means the curve can never move a token — but that inertness is
+/// a property of ANOTHER program's behaviour, not of this one. This clause is
+/// the cheap local refusal for it, and it costs one pubkey compare on the
+/// common path.
+///
+/// It is therefore kept as belt-and-braces and labelled as such, NOT presented
+/// as the refusal. If a future round makes `create_launch` reject a hooked mint,
+/// this function becomes provably dead and should be deleted outright.
+fn refuse_unfloored_bagwork_quote(
+    market_mint: &Pubkey,
+    quote_mint: &Pubkey,
+    remaining: &[AccountInfo],
+) -> Result<()> {
+    // A floored quote is fine for every launch kind, Bagwork included, and is
+    // the overwhelmingly common case — so this costs a pubkey compare and no
+    // account scan at all on a SOL launch.
+    if quote_has_bagwork_floor(quote_mint) {
+        return Ok(());
+    }
+    if let Some(mint) = remaining.iter().find(|ai| *ai.key == *market_mint) {
+        if mint_hooked_by(mint, &BAGWORK_PROGRAM_ID)? {
+            return Err(LaunchpadError::BagworkQuoteHasNoFloor.into());
+        }
+    }
+    Ok(())
+}
+
+/// Everything a launch writes into its Market and BigRedState. ONE writer,
+/// shared by `create_launch` and `create_launch_marketing`, so the two launch
+/// kinds cannot drift — the same rule as `split_trade_fee`.
+#[allow(clippy::too_many_arguments)]
+fn open_market(
+    m: &mut Market,
+    brs: &mut BigRedState,
+    cfg: &Config,
+    mint: Pubkey,
+    creator: Pubkey,
+    mode: LaunchMode,
+    whitelist_root: [u8; 32],
+    delay_seconds: u32,
+    vault_bump: u8,
+    market_bump: u8,
+    brs_bump: u8,
+) -> Result<()> {
+    m.mint = mint;
+    m.creator = creator;
+    m.launch_mode = mode;
+    m.virtual_sol = cfg.init_virtual_sol;
+    m.virtual_token = cfg.init_virtual_token;
+    m.real_sol_reserves = 0;
+    m.real_token_reserves = cfg.curve_tokens; // tokens sellable on the curve
+    m.lp_reserved_tokens = cfg.lp_reserved_tokens;
+    m.fixed_raise_target =
+        if matches!(mode, LaunchMode::PresaleFixed) { cfg.presale_fixed_target } else { 0 };
+    m.total_contributed = 0;
+    m.whitelist_root =
+        if matches!(mode, LaunchMode::PresaleWhitelist) { whitelist_root } else { [0u8; 32] };
+    m.status = MarketStatus::Active;
+    m.finalized = false;
+    m.migrated = false;
+    m.lp_reserved_sol = 0;
+    m.lp_fee_reserve = 0;
+    let now = Clock::get()?.unix_timestamp;
+    m.last_activity_at = now;
+    // Two more clocks, and they are never written again. `created_at` survives
+    // trades so elapsed-since-creation stays derivable; `trading_starts_at` is
+    // the open AND the snipe-fee anchor. See state.rs for why both are needed.
+    m.created_at = now;
+    m.trading_starts_at = now
+        .checked_add(delay_seconds as i64)
+        .ok_or(LaunchpadError::MathOverflow)?;
+    m.protocol_fee_reserve = 0;
+    m.vault_bump = vault_bump;
+    m.bump = market_bump;
+
+    // Big Red V2 — off until the creator opts in via configure_big_red.
+    // The Big Red config lives in its own PDA — see state.rs for why it is
+    // not four fields on Market. Initialised for every launch so buy/sell
+    // can require it.
+    brs.mint = mint;
+    brs.enabled = false;
+    brs.buyback_bps = 0;
+    brs.target_sol = 0;
+    brs.auto_fired = false;
+    brs.bump = brs_bump;
+    Ok(())
 }
 
 #[program]
@@ -201,9 +931,17 @@ pub mod sigma_launchpad {
         ctx: Context<CreateLaunch>,
         mode: LaunchMode,
         whitelist_root: [u8; 32],
+        // Seconds to hold trading closed after creation, 0..=MAX_LAUNCH_DELAY_SECONDS.
+        // 0 opens immediately, which is what every launch did before this existed.
+        // A plain comment, not a doc comment: `///` on a parameter desugars to
+        // `#[doc]`, which Rust rejects there and Anchor's derive then panics on.
+        delay_seconds: u32,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
-        let cfg = &ctx.accounts.config;
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
 
         // Mint the full supply into the vault token account, then lock the mint.
         let mint_key = ctx.accounts.mint.key();
@@ -235,53 +973,24 @@ pub mod sigma_launchpad {
             None,
         )?;
 
-        let m = &mut ctx.accounts.market;
-        m.mint = mint_key;
-        m.creator = ctx.accounts.creator.key();
-        m.launch_mode = mode;
-        m.virtual_sol = cfg.init_virtual_sol;
-        m.virtual_token = cfg.init_virtual_token;
-        m.real_sol_reserves = 0;
-        m.real_token_reserves = cfg.curve_tokens; // tokens sellable on the curve
-        m.lp_reserved_tokens = cfg.lp_reserved_tokens;
-        m.fixed_raise_target =
-            if matches!(mode, LaunchMode::PresaleFixed) {
-                cfg.presale_fixed_target
-            } else {
-                0
-            };
-        m.total_contributed = 0;
-        m.whitelist_root =
-            if matches!(mode, LaunchMode::PresaleWhitelist) {
-                whitelist_root
-            } else {
-                [0u8; 32]
-            };
-        m.status = MarketStatus::Active;
-        m.finalized = false;
-        m.migrated = false;
-        m.lp_reserved_sol = 0;
-        m.lp_fee_reserve = 0;
-        m.last_activity_at = Clock::get()?.unix_timestamp;
-        m.protocol_fee_reserve = 0;
-        m.vault_bump = ctx.bumps.vault;
-        m.bump = ctx.bumps.market;
-
-        // Big Red V2 — off until the creator opts in via configure_big_red.
-        // The Big Red config lives in its own PDA — see state.rs for why it is
-        // not four fields on Market. Initialised for every launch so buy/sell
-        // can require it.
-        let brs = &mut ctx.accounts.big_red_state;
-        brs.mint = ctx.accounts.mint.key();
-        brs.enabled = false;
-        brs.buyback_bps = 0;
-        brs.target_sol = 0;
-        brs.auto_fired = false;
-        brs.bump = ctx.bumps.big_red_state;
+        open_market(
+            &mut ctx.accounts.market,
+            &mut ctx.accounts.big_red_state,
+            &ctx.accounts.config,
+            mint_key,
+            ctx.accounts.creator.key(),
+            mode,
+            whitelist_root,
+            delay_seconds,
+            ctx.bumps.vault,
+            ctx.bumps.market,
+            ctx.bumps.big_red_state,
+        )?;
 
         let cfg_mut = &mut ctx.accounts.config;
         cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
 
+        let m = &ctx.accounts.market;
         emit!(MarketCreated {
             mint: mint_key,
             creator: m.creator,
@@ -292,15 +1001,1011 @@ pub mod sigma_launchpad {
         Ok(())
     }
 
+    /// Create a launch with a MARKETING ALLOCATION (docs/MARKETING_ALLOCATION_SPEC.md
+    /// §2.3): the same curve and the same fee model as `create_launch`, on a
+    /// Token-2022 mint that carries Sigma's paper-hands transfer hook, with an
+    /// ADDITIONAL `marketing_bps` of the curve supply minted into the marketing
+    /// program's vault. The curve still receives its full TOTAL_SUPPLY and
+    /// prices against it; the vault's bucket is a separate pool of tokens that
+    /// only the marketing program's `claim` and `sweep` can move.
+    ///
+    /// Extensions must be initialized before a mint is, and Anchor's `init`
+    /// cannot express them, so the CLIENT creates the mint in the same
+    /// transaction with exactly one extension — TransferHook, program
+    /// sigma_paperhands, authority NONE — and the base mint at TOKEN_DECIMALS,
+    /// authority = this market PDA, no freeze authority. This instruction
+    /// verifies all of that before anything is minted: the hook is what makes
+    /// the paper-hands tax enforceable at all, and a second extension or a
+    /// mutable hook authority would put code nobody audited on the value path.
+    ///
+    /// Order matters: the marketing program's `init_allocation` runs FIRST,
+    /// because it creates the vault this instruction mints into and because it
+    /// refuses a paused program, a stale slider or an un-hooked mint before
+    /// any supply exists. Mint-to is not a transfer, so the hook does not run
+    /// on either mint; the authority is revoked after both, and no second mint
+    /// authority ever exists.
+    pub fn create_launch_marketing(
+        ctx: Context<CreateLaunchMarketing>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        marketing_bps: u16,
+    ) -> Result<()> {
+        // RETIRED (docs/fee-split-pivot-2026-10-11.md §6.2, 2026-10-11): the
+        // marketing bolt-on rides `create_launch_split` on the composite hook;
+        // this instruction minted a paperhands-hooked mint, a second mint shape
+        // the pivot removed. The wire stays (it is deployed); the behaviour is
+        // a refusal before any account is written.
+        if true {
+            return Err(LaunchpadError::MarketingRetiredUseSplit.into());
+        }
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
+        require!(
+            marketing_bps >= 1 && marketing_bps <= sigma_marketing::constants::MAX_ALLOCATION_BPS,
+            LaunchpadError::MarketingBpsOutOfRange
+        );
+        // The hook is a Token-2022 extension; a legacy mint cannot carry it.
+        require!(
+            ctx.accounts.token_program.key() == anchor_spl::token_2022::ID,
+            LaunchpadError::MarketingMintExtensions
+        );
+        let mint_key = ctx.accounts.mint.key();
+        {
+            let mint = &ctx.accounts.mint;
+            require!(
+                mint.supply == 0
+                    && mint.decimals == TOKEN_DECIMALS
+                    && mint.mint_authority == COption::Some(ctx.accounts.market.key())
+                    && mint.freeze_authority.is_none(),
+                LaunchpadError::MarketingMintNotFresh
+            );
+        }
+        {
+            // Exactly [TransferHook → sigma_paperhands, authority None]. Read
+            // the way Bagwork's hook reads its mint; the borrow is dropped
+            // before the CPIs below re-borrow the account.
+            let mint_ai = ctx.accounts.mint.to_account_info();
+            let data = mint_ai.try_borrow_data()?;
+            let st = StateWithExtensions::<
+                anchor_spl::token_interface::spl_token_2022::state::Mint,
+            >::unpack(&data)?;
+            let types = st.get_extension_types()?;
+            require!(
+                types.len() == 1 && types[0] == ExtensionType::TransferHook,
+                LaunchpadError::MarketingMintExtensions
+            );
+            let hook = st
+                .get_extension::<TransferHook>()
+                .map_err(|_| LaunchpadError::MarketingMintExtensions)?;
+            require!(
+                Option::<Pubkey>::from(hook.program_id) == Some(sigma_paperhands::ID)
+                    && Option::<Pubkey>::from(hook.authority).is_none(),
+                LaunchpadError::MarketingMintExtensions
+            );
+        }
+
+        // The bucket: an EXTRA `bps` of the CURVE supply, minted on top of it
+        // (spec §1 / §11.1): at 2000 bps a 1e9 curve supply puts exactly 2e8
+        // into the vault. The slider is never a fraction of the total.
+        let reserved = big_red::mul_div(TOTAL_SUPPLY, marketing_bps as u64, BPS_DENOMINATOR)?;
+        let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+
+        // 1. Open the allocation. The market PDA signs — the marketing program
+        //    accepts no other introducer — and the creator pays the rent and
+        //    becomes the allocation's founder. This creates `marketing_vault`.
+        sigma_marketing::cpi::init_allocation(
+            CpiContext::new_with_signer(
+                ctx.accounts.marketing_program.to_account_info(),
+                sigma_marketing::cpi::accounts::InitAllocation {
+                    config: ctx.accounts.marketing_config.to_account_info(),
+                    market: ctx.accounts.market.to_account_info(),
+                    creator: ctx.accounts.creator.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    allocation: ctx.accounts.marketing_allocation.to_account_info(),
+                    vault: ctx.accounts.marketing_vault.to_account_info(),
+                    extra_account_meta_list: ctx.accounts.extra_account_meta_list.to_account_info(),
+                    paperhands_program: ctx.accounts.paperhands_program.to_account_info(),
+                    token_program: ctx.accounts.token_program.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            marketing_bps,
+            reserved,
+        )?;
+
+        // 2. The curve's supply, exactly as `create_launch` mints it.
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            TOTAL_SUPPLY,
+        )?;
+        // 3. The bucket, into the vault the CPI just created.
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.marketing_vault.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            reserved,
+        )?;
+        // 4. Revoke mint authority → fixed supply forever.
+        token_interface::set_authority(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SetAuthority {
+                    current_authority: ctx.accounts.market.to_account_info(),
+                    account_or_mint: ctx.accounts.mint.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            AuthorityType::MintTokens,
+            None,
+        )?;
+
+        open_market(
+            &mut ctx.accounts.market,
+            &mut ctx.accounts.big_red_state,
+            &ctx.accounts.config,
+            mint_key,
+            ctx.accounts.creator.key(),
+            mode,
+            whitelist_root,
+            delay_seconds,
+            ctx.bumps.vault,
+            ctx.bumps.market,
+            ctx.bumps.big_red_state,
+        )?;
+
+        let cfg_mut = &mut ctx.accounts.config;
+        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+        let m = &ctx.accounts.market;
+        emit!(MarketCreated {
+            mint: mint_key,
+            creator: m.creator,
+            launch_mode: mode,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+        });
+        emit!(MarketingLaunched { mint: mint_key, creator: m.creator, marketing_bps, reserved });
+        Ok(())
+    }
+
+    /// Create a GOLD launch (docs/TOKEN_CONTRACTS_SPEC.md §1.2, §3): the same
+    /// curve, the same 1.3% total fee and the same supply as `create_launch`,
+    /// on a Token-2022 mint that carries Sigma's gold transfer hook. The
+    /// creator's 0.5% leg reflects to enrolled holders through the Gold
+    /// program's vault, and for `hour_utc` (UTC) each day it is not charged
+    /// at all. Sigma's and the liquidity legs are untouched by any of it.
+    ///
+    /// Same shape as `create_launch_marketing`, for the same reasons: the
+    /// CLIENT creates the mint in this transaction with exactly one extension
+    /// (TransferHook → sigma_gold, authority NONE), this instruction verifies
+    /// the mint is fresh and hooked by the right program before minting a
+    /// unit, CPIs the Gold program's `initialize` with the market PDA
+    /// signing, mints the full TOTAL_SUPPLY into the curve, revokes the
+    /// authority and opens the market through the shared `open_market`.
+    pub fn create_launch_gold(
+        ctx: Context<CreateLaunchGold>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        hour_utc: u8,
+    ) -> Result<()> {
+        // RETIRED (docs/fee-split-pivot-2026-10-11.md §6.2, 2026-10-11): a
+        // holders-only launch is `create_launch_split` with 0/0/50; keeping a
+        // second Gold-hooked shape would let a client mint a market whose
+        // creator leg has no split on the wire. The wire stays (deployed); the
+        // body refuses before any account is written. sigma_gold owned no
+        // account on devnet when this landed, so no market is stranded.
+        if true {
+            return Err(LaunchpadError::GoldRetiredUseSplit.into());
+        }
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
+        require!(hour_utc <= 23, LaunchpadError::GoldHourOutOfRange);
+        // Fixed-raise presales charge no trade fee, so there would be no
+        // creator leg to reflect — the same reason Big Red refuses them.
+        require!(
+            !matches!(mode, LaunchMode::PresaleFixed),
+            LaunchpadError::GoldMintExtensions
+        );
+        require!(
+            ctx.accounts.token_program.key() == anchor_spl::token_2022::ID,
+            LaunchpadError::GoldMintExtensions
+        );
+        let mint_key = ctx.accounts.mint.key();
+        {
+            let mint = &ctx.accounts.mint;
+            require!(
+                mint.supply == 0
+                    && mint.decimals == TOKEN_DECIMALS
+                    && mint.mint_authority == COption::Some(ctx.accounts.market.key())
+                    && mint.freeze_authority.is_none(),
+                LaunchpadError::GoldMintNotFresh
+            );
+        }
+        {
+            // Exactly [TransferHook → sigma_gold, authority None]: a second
+            // extension or a mutable hook authority would put unaudited code
+            // on the value path, and a paper-hands hook here would be a
+            // Marketing mint posing as Gold (one hook per mint, D2a).
+            let mint_ai = ctx.accounts.mint.to_account_info();
+            let data = mint_ai.try_borrow_data()?;
+            let st = StateWithExtensions::<
+                anchor_spl::token_interface::spl_token_2022::state::Mint,
+            >::unpack(&data)?;
+            let types = st.get_extension_types()?;
+            require!(
+                types.len() == 1 && types[0] == ExtensionType::TransferHook,
+                LaunchpadError::GoldMintExtensions
+            );
+            let hook = st
+                .get_extension::<TransferHook>()
+                .map_err(|_| LaunchpadError::GoldMintExtensions)?;
+            require!(
+                Option::<Pubkey>::from(hook.program_id) == Some(sigma_gold::ID)
+                    && Option::<Pubkey>::from(hook.authority).is_none(),
+                LaunchpadError::GoldMintExtensions
+            );
+        }
+
+        let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+
+        // 1. Open the Gold config, fund its vault's rent floor and write the
+        //    hook's validation account. The market PDA signs — the Gold
+        //    program accepts no other opener — and the creator pays.
+        sigma_gold::cpi::initialize(
+            CpiContext::new_with_signer(
+                ctx.accounts.gold_program.to_account_info(),
+                sigma_gold::cpi::accounts::Initialize {
+                    market: ctx.accounts.market.to_account_info(),
+                    payer: ctx.accounts.creator.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    config: ctx.accounts.gold_config.to_account_info(),
+                    vault: ctx.accounts.gold_vault.to_account_info(),
+                    extra_account_meta_list: ctx.accounts.extra_account_meta_list.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            hour_utc,
+        )?;
+
+        // 2. The curve's supply, exactly as `create_launch` mints it. Mint-to
+        //    is not a transfer, so the hook does not run.
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            TOTAL_SUPPLY,
+        )?;
+        // 3. Revoke mint authority → fixed supply forever.
+        token_interface::set_authority(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SetAuthority {
+                    current_authority: ctx.accounts.market.to_account_info(),
+                    account_or_mint: ctx.accounts.mint.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            AuthorityType::MintTokens,
+            None,
+        )?;
+
+        open_market(
+            &mut ctx.accounts.market,
+            &mut ctx.accounts.big_red_state,
+            &ctx.accounts.config,
+            mint_key,
+            ctx.accounts.creator.key(),
+            mode,
+            whitelist_root,
+            delay_seconds,
+            ctx.bumps.vault,
+            ctx.bumps.market,
+            ctx.bumps.big_red_state,
+        )?;
+
+        let cfg_mut = &mut ctx.accounts.config;
+        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+        let m = &ctx.accounts.market;
+        emit!(MarketCreated {
+            mint: mint_key,
+            creator: m.creator,
+            launch_mode: mode,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+        });
+        emit!(GoldLaunched { mint: mint_key, creator: m.creator, hour_utc });
+        Ok(())
+    }
+
+    /* ── Fee split (docs/fee-split-pivot-2026-10-11.md §6.2) — APPENDED ───── */
+
+    /// Create a launch with its creator leg DIVIDED at creation — the ONE
+    /// create for every launch since the fee-split pivot (founder,
+    /// 2026-10-11). `team_bps + dev_bps + holders_bps` must equal the 50-bps
+    /// creator leg in whole bps; the division is written to ["split", mint]
+    /// once and never again: no setter, no admin key, no governance. The team
+    /// wallet IS the referral, at the team rate; the dev is `Market.creator`;
+    /// the holders are paid through Gold — so every launch is a Gold-hooked
+    /// Token-2022 mint (ONE mint shape, the composite hook that also enforces
+    /// the paper-hands rule), `holders_bps == 0` included, with `hour_utc =
+    /// 255` encoding "no Golden Hour" exactly then. Sigma's leg and the LP leg
+    /// are untouched by any of it.
+    ///
+    /// The marketing bolt-on rides the same create: `marketing_bps > 0`
+    /// (whole percents, 1–20%) mints that share of the curve supply on top of
+    /// it into the ["marketing_vault", mint] token account and opens the
+    /// ["allocation", mint] ledger with a creator-chosen window (24 h–21 d)
+    /// and a wallet threshold of five per percent; 0 leaves both accounts
+    /// uncreated (the client passes the program id in their slots).
+    ///
+    /// Same shape as `create_launch_gold`, for the same reasons: the client
+    /// initialises the mint with the hook in this transaction; the market PDA
+    /// signs the Gold CPI; the supply is minted and the authority revoked
+    /// here. A deployed `create_launch_gold` / `create_launch` market has no
+    /// split and keeps trading as a LEGACY market.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_launch_split(
+        ctx: Context<CreateLaunchSplit>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        hour_utc: u8,
+        team_wallet: Pubkey,
+        team_bps: u16,
+        dev_bps: u16,
+        holders_bps: u16,
+        marketing_bps: u16,
+        marketing_window_seconds: u32,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
+        // The split: whole bps summing to the leg; a team share needs a real
+        // wallet that is not the creator; the hour exists iff holders do.
+        let sum = (team_bps as u32) + (dev_bps as u32) + (holders_bps as u32);
+        require!(sum == LEG_BPS as u32, LaunchpadError::SplitSumMismatch);
+        if team_bps > 0 {
+            require!(
+                team_wallet != Pubkey::default() && team_wallet != ctx.accounts.creator.key(),
+                LaunchpadError::SplitTeamWalletRequired
+            );
+        }
+        if holders_bps > 0 {
+            require!(hour_utc <= 23, LaunchpadError::SplitHourInvalid);
+        } else {
+            require!(hour_utc == NO_GOLD_HOUR, LaunchpadError::SplitHourInvalid);
+        }
+        // A fixed-raise presale charges no trade fee: nothing to reflect to
+        // holders, and no leg for the marketing tax to ride — both must be 0.
+        if matches!(mode, LaunchMode::PresaleFixed) {
+            require!(holders_bps == 0 && marketing_bps == 0, LaunchpadError::SplitPresaleFixedUnsupported);
+        }
+        require!(
+            ctx.accounts.token_program.key() == anchor_spl::token_2022::ID,
+            LaunchpadError::SplitMintExtensions
+        );
+        let mint_key = ctx.accounts.mint.key();
+        {
+            let mint = &ctx.accounts.mint;
+            require!(
+                mint.supply == 0
+                    && mint.decimals == TOKEN_DECIMALS
+                    && mint.mint_authority == COption::Some(ctx.accounts.market.key())
+                    && mint.freeze_authority.is_none(),
+                LaunchpadError::SplitMintNotFresh
+            );
+        }
+        {
+            // Exactly [TransferHook → sigma_gold, authority None]: the one hook
+            // every launch wears. A second extension or a mutable hook
+            // authority would put unaudited code on the value path.
+            let mint_ai = ctx.accounts.mint.to_account_info();
+            let data = mint_ai.try_borrow_data()?;
+            let st = StateWithExtensions::<
+                anchor_spl::token_interface::spl_token_2022::state::Mint,
+            >::unpack(&data)?;
+            let types = st.get_extension_types()?;
+            require!(
+                types.len() == 1 && types[0] == ExtensionType::TransferHook,
+                LaunchpadError::SplitMintExtensions
+            );
+            let hook = st
+                .get_extension::<TransferHook>()
+                .map_err(|_| LaunchpadError::SplitMintExtensions)?;
+            require!(
+                Option::<Pubkey>::from(hook.program_id) == Some(sigma_gold::ID)
+                    && Option::<Pubkey>::from(hook.authority).is_none(),
+                LaunchpadError::SplitMintExtensions
+            );
+        }
+        // The marketing bolt-on's arguments and accounts agree: both present,
+        // or neither.
+        let marketing_on = marketing_bps > 0;
+        require!(
+            ctx.accounts.marketing_allocation.is_some() == marketing_on
+                && ctx.accounts.marketing_vault.is_some() == marketing_on,
+            LaunchpadError::MarketingAllocationMissing
+        );
+
+        let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+
+        // 1. Open the Gold config (the hour, or 255), fund its vault's rent
+        //    floor and write the composite hook's validation account. The
+        //    market PDA signs — the Gold program accepts no other opener.
+        sigma_gold::cpi::initialize(
+            CpiContext::new_with_signer(
+                ctx.accounts.gold_program.to_account_info(),
+                sigma_gold::cpi::accounts::Initialize {
+                    market: ctx.accounts.market.to_account_info(),
+                    payer: ctx.accounts.creator.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    config: ctx.accounts.gold_config.to_account_info(),
+                    vault: ctx.accounts.gold_vault.to_account_info(),
+                    extra_account_meta_list: ctx.accounts.extra_account_meta_list.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            hour_utc,
+        )?;
+
+        // 2. The split — once, for the life of the token.
+        {
+            let s = &mut ctx.accounts.launch_split;
+            s.mint = mint_key;
+            s.team_wallet = if team_bps > 0 { team_wallet } else { Pubkey::default() };
+            s.team_bps = team_bps;
+            s.dev_bps = dev_bps;
+            s.holders_bps = holders_bps;
+            s.bump = ctx.bumps.launch_split;
+        }
+
+        // 3. The curve's supply, exactly as `create_launch` mints it. Mint-to
+        //    is not a transfer, so the hook does not run.
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            TOTAL_SUPPLY,
+        )?;
+
+        // 4. The marketing allocation: the ledger, then the bucket minted on
+        //    top of the curve supply into the vault the market PDA controls.
+        let now = Clock::get()?.unix_timestamp;
+        let mut marketing_reserved: u64 = 0;
+        if marketing_on {
+            let alloc = ctx.accounts.marketing_allocation.as_mut().ok_or(LaunchpadError::MarketingAllocationMissing)?;
+            let vault = ctx.accounts.marketing_vault.as_ref().ok_or(LaunchpadError::MarketingAllocationMissing)?;
+            marketing_reserved = marketing::reserved_for(marketing_bps)?;
+            let alloc_bump = ctx.bumps.marketing_allocation.ok_or(LaunchpadError::MarketingAllocationMissing)?;
+            let vault_bump = ctx.bumps.marketing_vault.ok_or(LaunchpadError::MarketingAllocationMissing)?;
+            marketing::init_allocation(
+                &mut ***alloc,
+                mint_key,
+                ctx.accounts.creator.key(),
+                marketing_bps,
+                marketing_reserved,
+                marketing_window_seconds,
+                now,
+                alloc_bump,
+                vault_bump,
+            )?;
+            token_interface::mint_to(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.to_account_info(),
+                    MintTo {
+                        mint: ctx.accounts.mint.to_account_info(),
+                        to: vault.to_account_info(),
+                        authority: ctx.accounts.market.to_account_info(),
+                    },
+                    &[market_seeds],
+                ),
+                marketing_reserved,
+            )?;
+        }
+
+        // 5. Revoke mint authority → fixed supply forever.
+        token_interface::set_authority(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SetAuthority {
+                    current_authority: ctx.accounts.market.to_account_info(),
+                    account_or_mint: ctx.accounts.mint.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            AuthorityType::MintTokens,
+            None,
+        )?;
+
+        open_market(
+            &mut ctx.accounts.market,
+            &mut ctx.accounts.big_red_state,
+            &ctx.accounts.config,
+            mint_key,
+            ctx.accounts.creator.key(),
+            mode,
+            whitelist_root,
+            delay_seconds,
+            ctx.bumps.vault,
+            ctx.bumps.market,
+            ctx.bumps.big_red_state,
+        )?;
+
+        let cfg_mut = &mut ctx.accounts.config;
+        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+        let m = &ctx.accounts.market;
+        emit!(MarketCreated {
+            mint: mint_key,
+            creator: m.creator,
+            launch_mode: mode,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+        });
+        emit!(LaunchSplitSet {
+            mint: mint_key,
+            creator: m.creator,
+            team_wallet: ctx.accounts.launch_split.team_wallet,
+            team_bps,
+            dev_bps,
+            holders_bps,
+            hour_utc,
+        });
+        // `marketing::init_allocation` emitted MarketingAllocated itself.
+        Ok(())
+    }
+
+    /* ── Marketing bolt-on (docs/marketing-pivot-2026-10-11.md) — the handlers
+       live in `marketing/`; these are the program's one-line doors. ───── */
+
+    pub fn set_marketing_authority(ctx: Context<SetMarketingAuthority>, new_authority: Pubkey) -> Result<()> {
+        marketing::set_marketing_authority(ctx, new_authority)
+    }
+    pub fn publish_marketing_snapshot(
+        ctx: Context<PublishMarketingSnapshot>,
+        root: [u8; 32],
+        total_points: u64,
+        participant_count: u32,
+    ) -> Result<()> {
+        marketing::publish_marketing_snapshot(ctx, root, total_points, participant_count)
+    }
+    pub fn claim_marketing<'info>(
+        ctx: Context<'_, '_, '_, 'info, ClaimMarketing<'info>>,
+        points: u64,
+        proof: Vec<[u8; 32]>,
+    ) -> Result<()> {
+        marketing::claim_marketing(ctx, points, proof)
+    }
+    pub fn settle_marketing(ctx: Context<SettleMarketing>) -> Result<()> {
+        marketing::settle_marketing(ctx)
+    }
+    pub fn pay_paper_hands_tax<'info>(
+        ctx: Context<'_, '_, '_, 'info, PayPaperHandsTax<'info>>,
+        excess: u64,
+    ) -> Result<()> {
+        marketing::pay_paper_hands_tax(ctx, excess)
+    }
+
+    /// Create a BAGWORK launch (BAGWORK_CONTRACT_SPEC.md): the same curve, the
+    /// same 1.3% total fee and the same supply as `create_launch`, on a
+    /// Token-2022 mint that carries Sigma's own transfer hook AND a
+    /// transfer-fee config. The creator's reflection tax — `tax_bps`, bounded
+    /// at BAGWORK_MAX_TAX_BPS — is withheld by the extension on every transfer
+    /// and reflects to enrolled holders through the accumulator this
+    /// instruction creates. It is NOT charged on top of the platform fee: the
+    /// 1.3% split is untouched by any of it (§2).
+    ///
+    /// Same shape as `create_launch_gold`, for the same reasons. Extensions
+    /// must be initialized before a mint is and Anchor's `init` cannot express
+    /// them, so the CLIENT creates the mint in this transaction with exactly:
+    ///   • TransferFeeConfig — rate `tax_bps` in BOTH epochs, maximum fee
+    ///     u64::MAX, config authority NONE (burned: the rate can never be
+    ///     raised, because no signer for `set_transfer_fee` will ever exist),
+    ///     withdraw authority = the Bagwork config PDA;
+    ///   • TransferHook — program sigma_bagwork, authority NONE;
+    ///   • the base mint — TOKEN_DECIMALS, authority = this market PDA, no
+    ///     freeze authority, supply 0.
+    ///
+    /// ⚠️ ORDER: THE CPI RUNS BEFORE A SINGLE UNIT IS MINTED, as it does for
+    /// Gold and Marketing. `sigma_bagwork::initialize` is what verifies both
+    /// extensions and records the counterparties (A9) — the curve's vault
+    /// authority, the DEX pool, Big Red and the accumulator, all derived from
+    /// the venue's own seeds rather than passed in — and it refuses a mint that
+    /// is not shaped right. Failing before any supply exists is the difference
+    /// between a refused transaction and a half-built launch.
+    ///
+    /// Mint-to is not a transfer, so neither the hook nor the fee runs on it;
+    /// the authority is revoked after, and no second mint authority ever
+    /// exists.
+    ///
+    /// ⚠️ THE CREATOR SUPPLIES NOTHING THE §4.6 FLOOR READS, AND THAT IS A
+    /// DELIBERATE REMOVAL FROM AN EARLIER REVISION OF THIS INSTRUCTION.
+    /// It used to take `stable_decimals: u8` and a `quote_usd_pool` account,
+    /// pass both to `sigma_bagwork::initialize`, and have them stored verbatim
+    /// as the dollar leg of §4.6's valuation. Neither was checked against
+    /// anything a creator did not control, so either one — a wrong `u8`, a
+    /// pool of their own naming — priced every bag on the launch at
+    /// approximately nothing, put it below the floor, and SWITCHED THE HARD
+    /// WALL OFF for the life of the launch with no error and no visible state.
+    /// The floor now reads this launch's OWN pool reserves and the launch's own
+    /// quote descriptor — both PDAs of this mint, neither nameable here — and
+    /// compares them against ONE COMPILED CONSTANT, `sigma_bagwork::FLOOR_SOL`
+    /// (10 SOL, in lamports), which is the only floor there is: a launch not
+    /// quoted in native SOL has no floor at all and is therefore walled always,
+    /// which is the stricter direction rather than a gap. A later revision's
+    /// authority-written dollar-stable set is gone too, as is the dollar floor
+    /// that went with it: there is no account anywhere on the floor's path that
+    /// anyone can write, and no rate for anyone to move. See
+    /// `sigma_bagwork::floor_reading`.
+    ///
+    /// Dropping the argument and the account is a WIRE CHANGE to this
+    /// instruction, which is permitted because `create_launch_bagwork` is an
+    /// APPEND relative to the deployed baseline and has never shipped. Every
+    /// pre-existing instruction is untouched.
+    pub fn create_launch_bagwork(
+        ctx: Context<CreateLaunchBagwork>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        tax_bps: u16,
+    ) -> Result<()> {
+        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        require!(
+            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+            LaunchpadError::DelayTooLong
+        );
+        // Checked here as well as in the hook program: refusing at creation
+        // keeps an over-taxed mint from existing at all, and the DEX would
+        // refuse to seed its pool anyway (`is_bagwork_mint_shape`).
+        require!(tax_bps <= BAGWORK_MAX_TAX_BPS, LaunchpadError::BagworkTaxTooHigh);
+        // ⚠️ FIXED-RAISE PRESALES ARE REFUSED, AND NOT FOR GOLD'S REASON.
+        // Gold and Big Red refuse PresaleFixed because it charges no trade fee,
+        // so there is no creator leg to redirect. That argument does NOT apply
+        // here: a Bagwork tax is a property of the MINT, not a slice of the
+        // trade fee, so it would be collected on a presale launch just the same.
+        //
+        // The real defect is the payout. A fixed-raise settles through
+        // `claim_presale`, which transfers each contributor's pro-rata
+        // allocation out of the curve vault — on a Bagwork mint that is a TAXED
+        // transfer, and `claim_presale` does not gross it up the way
+        // `claim_reflections` does. Every contributor would silently receive
+        // their allocation minus the tax, with no instruction able to make them
+        // whole afterwards. Refused here rather than shipped short: grossing up
+        // `claim_presale` is a change to a DEPLOYED instruction's arithmetic and
+        // is not this port's to make.
+        require!(
+            !matches!(mode, LaunchMode::PresaleFixed),
+            LaunchpadError::BagworkPresaleFixedUnsupported
+        );
+        let mint_key = ctx.accounts.mint.key();
+        {
+            let mint = &ctx.accounts.mint;
+            require!(
+                mint.supply == 0
+                    && mint.decimals == TOKEN_DECIMALS
+                    && mint.mint_authority == COption::Some(ctx.accounts.market.key())
+                    && mint.freeze_authority.is_none(),
+                LaunchpadError::BagworkMintNotFresh
+            );
+        }
+        // Exactly two extensions, and no third — see the function's docblock
+        // for why this clause lives here and the other six live in the hook.
+        require_bagwork_extension_set(&ctx.accounts.mint.to_account_info())?;
+
+        let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+
+        // 1. The venue tells the token who its counterparties are (A9), and the
+        //    token refuses a mint it does not recognise. The market PDA signs —
+        //    the Bagwork program accepts no other opener — and the creator pays.
+        sigma_bagwork::cpi::initialize(
+            CpiContext::new_with_signer(
+                ctx.accounts.bagwork_program.to_account_info(),
+                sigma_bagwork::cpi::accounts::Initialize {
+                    authority: ctx.accounts.market.to_account_info(),
+                    payer: ctx.accounts.creator.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    config: ctx.accounts.bagwork_config.to_account_info(),
+                    extra_account_meta_list: ctx.accounts.extra_account_meta_list.to_account_info(),
+                    accumulator_authority: ctx.accounts.accumulator_authority.to_account_info(),
+                    accumulator_vault: ctx.accounts.accumulator_vault.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            tax_bps,
+        )?;
+
+        // 2. The curve's supply, exactly as `create_launch` mints it.
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.vault_token.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            TOTAL_SUPPLY,
+        )?;
+        // 3. Revoke mint authority → fixed supply forever.
+        token_interface::set_authority(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                SetAuthority {
+                    current_authority: ctx.accounts.market.to_account_info(),
+                    account_or_mint: ctx.accounts.mint.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            AuthorityType::MintTokens,
+            None,
+        )?;
+
+        // 4. THE NATIVE-SOL QUOTE LOCK — created by the `init` on the
+        //    `quote_lock` slot before this handler ran; all that is left is to
+        //    make it self-describing. Its address is ["quote_vault", mint],
+        //    which is the address `init_quote_config` must `init` — so from
+        //    here on that instruction can never succeed on this market. See
+        //    the slot's docblock for why it is that seed and not ["quote",
+        //    mint], and `init_quote_config`'s docblock for what a caller sees.
+        //
+        //    THIS IS THE LAYER THAT MAKES THE UNFLOORED CONFIGURATION
+        //    UNREACHABLE, and it is also why the launch stays FLOORED: with no
+        //    QuoteConfig, `sigma_bagwork::floor_reading` takes its
+        //    `None => (NATIVE_QUOTE, SOL_DECIMALS)` arm, `floor_for_quote`
+        //    answers `Some((FLOOR_SOL, NativeSol, 9))`, and §4.6's sub-floor
+        //    relief stays available at every bag size. The alternative — a
+        //    QuoteConfig written as a native-SOL "sentinel" — would read the
+        //    same to bagwork and still brick every trade on this venue, because
+        //    six call sites here read a QuoteConfig's mere existence as "this
+        //    market is quote-denominated".
+        {
+            let lock = &mut ctx.accounts.quote_lock;
+            lock.mint = mint_key;
+            lock.bump = ctx.bumps.quote_lock;
+        }
+
+        open_market(
+            &mut ctx.accounts.market,
+            &mut ctx.accounts.big_red_state,
+            &ctx.accounts.config,
+            mint_key,
+            ctx.accounts.creator.key(),
+            mode,
+            whitelist_root,
+            delay_seconds,
+            ctx.bumps.vault,
+            ctx.bumps.market,
+            ctx.bumps.big_red_state,
+        )?;
+
+        let cfg_mut = &mut ctx.accounts.config;
+        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+        let m = &ctx.accounts.market;
+        emit!(MarketCreated {
+            mint: mint_key,
+            creator: m.creator,
+            launch_mode: mode,
+            virtual_sol: m.virtual_sol,
+            virtual_token: m.virtual_token,
+        });
+        emit!(BagworkLaunched { mint: mint_key, creator: m.creator, tax_bps });
+        Ok(())
+    }
+
+    /// Pay a wallet its reflections in the launch token (spec §3).
+    ///
+    /// TWO PROGRAMS, ONE CLAIM, and the split is forced by Solana rather than
+    /// chosen: the hook program SETTLES the amount — it keeps the accumulator's
+    /// index and each wallet's row — but it cannot PAY, because a transfer hook
+    /// cannot transfer the mint it hooks (the runtime refuses the
+    /// A→Token-2022→A re-entry). So the venue owns the accumulator vault and
+    /// pays what the hook settles.
+    ///
+    /// ⚠️ THE PAYOUT IS GROSSED UP, AND THE EVENT REPORTS THE NET.
+    /// The mint taxes its own claim: a payout of `due` would land `due` minus
+    /// the rate in the wallet, so every claim would silently underpay by the
+    /// tax (A10 (d)). This pays the smallest gross whose net is at least `due`,
+    /// computed on the MINT'S OWN fee schedule for the CURRENT epoch rather
+    /// than from `tax_bps`, so it stays correct whatever the extension says.
+    /// The withheld slice is not income — the hook sees the vault, a
+    /// counterparty, as the source and counts nothing — and it returns to the
+    /// vault on the next harvest. A claim's payout is the tax's destination
+    /// (A6), not an outflow: it is neither taxed as one nor measured by the
+    /// window.
+    pub fn claim_reflections<'info>(
+        ctx: Context<'_, '_, '_, 'info, ClaimReflections<'info>>,
+    ) -> Result<()> {
+        let due = sigma_bagwork::cpi::settle_claim(CpiContext::new(
+            ctx.accounts.bagwork_program.to_account_info(),
+            sigma_bagwork::cpi::accounts::SettleClaim {
+                owner: ctx.accounts.owner.to_account_info(),
+                config: ctx.accounts.bagwork_config.to_account_info(),
+                holder: ctx.accounts.holder.to_account_info(),
+            },
+        ))?
+        .get();
+        require!(due > 0, LaunchpadError::BagworkNothingToClaim);
+
+        // Gross up on the mint's own fee schedule: the smallest payout whose
+        // net after the withheld fee is at least `due`. The closed form can
+        // land one unit short through the extension's own rounding, so it is
+        // CORRECTED against `calculate_epoch_fee` rather than trusted — and
+        // the correction is bounded (the fee is monotone in the amount and the
+        // rate is at most 3%, so at most a couple of steps), never a search.
+        let (gross, netted) = {
+            let mint_ai = ctx.accounts.mint.to_account_info();
+            let data = mint_ai.try_borrow_data()?;
+            let st = StateWithExtensions::<
+                anchor_spl::token_interface::spl_token_2022::state::Mint,
+            >::unpack(&data)?;
+            match st.get_extension::<TransferFeeConfig>() {
+                Ok(fee_cfg) => {
+                    let epoch = Clock::get()?.epoch;
+                    let bps =
+                        u16::from(fee_cfg.get_epoch_fee(epoch).transfer_fee_basis_points) as u128;
+                    // A 100% rate has no finite gross-up. Unreachable on a mint
+                    // this program created (tax_bps <= 300, both epochs, and the
+                    // config authority is burned) but the arithmetic below
+                    // divides by (10_000 - bps), so it is refused rather than
+                    // divided by zero.
+                    require!(bps < 10_000, LaunchpadError::BagworkMintExtensions);
+                    let denom = 10_000u128 - bps;
+                    let seed = ((due as u128) * 10_000 + denom - 1) / denom;
+                    let mut g = u64::try_from(seed).map_err(|_| LaunchpadError::MathOverflow)?;
+                    let mut fee = fee_cfg
+                        .calculate_epoch_fee(epoch, g)
+                        .ok_or(LaunchpadError::MathOverflow)?;
+                    while g.saturating_sub(fee) < due {
+                        g = g.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+                        fee = fee_cfg
+                            .calculate_epoch_fee(epoch, g)
+                            .ok_or(LaunchpadError::MathOverflow)?;
+                    }
+                    (g, g.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?)
+                }
+                // No fee config: nothing is withheld, so the gross IS the net.
+                // Not reachable through `create_launch_bagwork`, which refuses
+                // a mint without one; kept so the handler is total.
+                Err(_) => (due, due),
+            }
+        };
+        // ⚠️ THE POT IS CHECKED BEFORE IT IS SPENT, BECAUSE THE BARE TOKEN-2022
+        //    FAILURE IS UNDIAGNOSABLE AND THE FIX IS A CRANK NOBODY CAN GUESS AT.
+        // Until the permissionless harvest crank has run, the accumulator vault's
+        // SPENDABLE balance is 0 while the entire tax sits as `withheld_amount`
+        // inside the TransferFeeAmount extension of whichever accounts received
+        // the taxed transfers. Withheld is not spendable: `transfer_checked` reads
+        // only the base `amount`, which is why `.amount` below is the right — and
+        // the only correct — quantity to compare. So EVERY claim, of any size,
+        // fails with a bare Token-2022 `0x1` (insufficient funds) that names
+        // neither the vault nor the crank.
+        //
+        // ⚠️ AND NOTHING ON THIS PATH CAN RUN THAT CRANK. The settlement is
+        // two-legged by construction — `withdraw_withheld_to_vault` needs `mint`
+        // WRITABLE, `ClaimReflections` carries `mint` read-only, and flipping that
+        // flag on an instruction already in the deployed IDL is precisely what
+        // verify-deployed-idl-parity §B forbids. A harvest CPI from here is
+        // therefore not merely absent, it is unavailable. The honest move is to
+        // name the lag and point at the two instructions that clear it.
+        //
+        // ⚠️ "SHORT" NOW MEANS EXACTLY ONE THING, AND THE MESSAGE SAYS SO.
+        // There used to be a second way to get here: the gross-up could ask the
+        // vault for more than it held even AFTER a harvest, because the payout is
+        // itself taxed and the tax-on-the-tax has to be funded from somebody
+        // else's accrual. The founder's hold-back decision closes that mode in
+        // sigma-bagwork, and closes it BY CONSTRUCTION rather than by margin:
+        // `take_income` credits the index only `WithheldFee::distributable()` —
+        // the tax LESS the fee the mint will withhold again when that tax is paid
+        // back out — and books the difference as `BagworkConfig.retained_float`.
+        // So what every holder is collectively owed is, by that subtraction, never
+        // more than a grossed-up payout can deliver. The retained slice is
+        // permanent working float, not a leak: holders receive 97% of each tax
+        // rather than 100% at a 300 bps rate, which is the documented economics.
+        // With mode 2 gone, a short pot IS an un-run crank, and this error says
+        // that and nothing else. If it ever fires on a launch whose crank
+        // demonstrably ran, the hold-back has regressed — do not widen this
+        // check, go read `take_income`.
+        require!(
+            ctx.accounts.accumulator_vault.amount >= gross,
+            LaunchpadError::BagworkAccumulatorShort
+        );
+        let mint_key = ctx.accounts.mint.key();
+        let seeds: &[&[u8]] =
+            &[BAGWORK_VAULT_SEED, mint_key.as_ref(), &[ctx.bumps.accumulator_authority]];
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.accumulator_vault.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.owner_token.to_account_info(),
+            ctx.accounts.accumulator_authority.to_account_info(),
+            ctx.remaining_accounts,
+            gross,
+            ctx.accounts.mint.decimals,
+            &[seeds],
+        )?;
+        emit!(ReflectionsClaimed {
+            mint: mint_key,
+            owner: ctx.accounts.owner.key(),
+            amount: netted,
+        });
+        Ok(())
+    }
+
     /// Buy: curve buy (FairLaunch / PresaleWhitelist) OR a fixed-raise
     /// contribution (PresaleFixed). `proof` is required for PresaleWhitelist.
-    pub fn buy(
-        ctx: Context<Buy>,
+    pub fn buy<'info>(
+        ctx: Context<'_, '_, '_, 'info, Buy<'info>>,
         sol_in: u64,
         min_tokens_out: u64,
         proof: Vec<[u8; 32]>,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        // ⚠️ THE V1 LAMPORT PATH IS CLOSED ON A QUOTE MARKET.
+        // Everything below moves LAMPORTS and mutates `virtual_sol`,
+        // `real_sol_reserves` and the fee reserves — the same u64s `buy_v2` and
+        // `sell_v2` denominate in QUOTE BASE UNITS once a QuoteConfig exists.
+        // Left open, this instruction prices lamports as if they were the pair
+        // asset (1 SOL read as 1,000 units of a 6-decimal quote) and the
+        // attacker exits through sell_v2 against the honest buyers' quote
+        // vault. With no attacker it is still terminal: `graduate` sets
+        // lp_reserved_sol from these counters and `migrate` transfers exactly
+        // that out of the quote vault, so ONE lamport buy leaves migrate owing
+        // more than the vault holds — permanently, because migrate is ONE-SHOT.
+        //
+        // Measured, not argued: with the gate removed, `buy(1 SOL)` on a quote
+        // market SUCCEEDED and credited 987,000,000 to `real_sol_reserves`.
+        //
+        // FIRST, before any transfer or token CPI. A revert that lands after
+        // the token program has already refused for its own reasons is
+        // indistinguishable from no gate at all, which is why the test asserts
+        // on THIS error and not merely on failure.
+        require!(
+            ctx.accounts.quote_config.data_is_empty(),
+            LaunchpadError::QuoteMarketUseV2
+        );
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
         // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
         // rate, so the two must be equal or every leg is scaled by
@@ -313,10 +2018,21 @@ pub mod sigma_launchpad {
         // that was fixed before it was written, in the file that fixed it.
         require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         let mode = ctx.accounts.market.launch_mode;
-        {
+        // Seconds since the market OPENED — the snipe fee's epoch, and the one
+        // quantity the gate below has to hand back rather than discard.
+        let since_open = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
-        }
+            // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
+            // leaves the pre-open window one-directional, which is not a closed
+            // market. Placed with the other lifecycle guards so a closed market and
+            // a graduated one are refused at the same point.
+            let now = Clock::get()?.unix_timestamp;
+            require!(now >= m.trading_starts_at, LaunchpadError::TradingNotOpen);
+            // Non-negative BECAUSE of the require above; `snipe_fee_bps` clamps
+            // anyway rather than trusting a caller-visible invariant.
+            now.checked_sub(m.trading_starts_at).ok_or(LaunchpadError::MathOverflow)?
+        };
         require!(sol_in >= MIN_BUY_LAMPORTS, LaunchpadError::TradeTooSmall);
 
         // ── Fixed-raise presale: a capped contribution, not a curve trade. ──
@@ -375,9 +2091,23 @@ pub mod sigma_launchpad {
         // The amount the fee is actually charged ON. Equals sol_in on a normal
         // buy, and the CLAMPED total on a curve-exhausting one — see below.
         // Every downstream slice of the fee must use this, not sol_in.
-        let mut fee_base = sol_in;
+        // ── THE SNIPE FEE: OFF THE GROSS, AND BEFORE THE TRADE FEE ──
+        // It prices entering early, so it must not be discounted by the trade
+        // fee that follows it. Anchored to the OPEN and not to creation: with a
+        // creation anchor any delay >= SNIPE_FEE_WINDOW_SECONDS means trading
+        // opens after the fee has already decayed to zero, and the anti-snipe is
+        // dead code for every delayed launch. That is EVM's E3 defect; see the
+        // COUPLING spec in tests/big-red.ts, which is unsatisfiable under it.
+        let tax_bps = curve::snipe_fee_bps(since_open);
+        let mut snipe_fee = if tax_bps == 0 {
+            0
+        } else {
+            curve::fee_cut(sol_in, tax_bps)?
+        };
+        let after_tax = sol_in.checked_sub(snipe_fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut fee_base = after_tax;
         let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
-        let mut sol_for_curve = sol_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut sol_for_curve = after_tax.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         let mut tokens_out = curve::buy_tokens_out(virtual_sol, virtual_token, sol_for_curve)?;
         // ── CLAMPING THE TOKENS MUST ALSO CLAMP THE CHARGE ──
         // This fork was branched before the original fixed exactly this, and
@@ -400,10 +2130,34 @@ pub mod sigma_launchpad {
         if tokens_out > curve_tokens_left {
             tokens_out = curve_tokens_left; // never over-sell the curve
             let needed = curve::sol_in_for_tokens(virtual_sol, virtual_token, tokens_out)?;
-            let charged = curve::gross_up(needed, trade_fee_bps)?.min(sol_in);
+            // `.min(after_tax)`, NOT `.min(sol_in)`: the taxed lamports are not
+            // available to the curve, so after_tax is the real ceiling on what
+            // this fill can be charged.
+            let charged = curve::gross_up(needed, trade_fee_bps)?.min(after_tax);
             fee_base = charged;
             fee = curve::fee_cut(fee_base, trade_fee_bps)?;
             sol_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+            // ⚠️ THE SNIPE FEE MUST FOLLOW THE CHARGE, NOT THE SEND.
+            // `fee` is re-based onto `charged` three lines up. Leaving the tax
+            // cut from the full `sol_in` taxes lamports the program itself
+            // declined to spend — and unlike EVM there is no refund here to
+            // make it visible: the un-executed remainder simply never leaves the
+            // buyer, so an over-taxed sniper sees only a number they cannot
+            // check. It is unbounded in their own `sol_in` and deterministic on
+            // the buy that exhausts the curve, which is the largest of every
+            // launch. EVM had exactly this defect (SigmaBondingCurve._buy) and
+            // it cost 10.97 ETH on a 50 ETH send at the 2s tier.
+            //
+            // `gross_up` is the exact ceiling inverse of `fee_cut`, so
+            // executed_gross - charged is the tax on the executed amount alone.
+            let executed_gross = if tax_bps == 0 {
+                charged
+            } else {
+                curve::gross_up(charged, tax_bps)?.min(sol_in)
+            };
+            snipe_fee = executed_gross
+                .checked_sub(charged)
+                .ok_or(LaunchpadError::MathOverflow)?;
         }
         require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
@@ -423,15 +2177,20 @@ pub mod sigma_launchpad {
         let legs = split_trade_fee(fee)?;
         let lp_cut = legs.lp;
         let creator_slice = legs.creator;
-        // Referral is HELD in the treasury until the programme ships, exactly as
-        // in the main program — it is a named leg, not a separate destination.
-        let treasury_cut = legs
-            .referral
-            .checked_add(legs.treasury)
-            .ok_or(LaunchpadError::MathOverflow)?;
+        // Sigma's leg, and nothing else. It used to be `legs.referral +
+        // legs.treasury` — the referral booked as the treasury's — and §1.6
+        // moved the referral inside the creator's leg, so this figure must be
+        // IDENTICAL whether or not the launch has a partner. verify:fees asserts
+        // exactly that on both chains.
+        let treasury_cut = legs.treasury;
+        // The snipe fee is HELD, exactly like the LP and treasury legs: it rides
+        // into the Market PDA now and is released by `graduate` into the pool
+        // seed. Accruing it without funding it would leave lp_fee_reserve
+        // claiming lamports the PDA does not hold.
         let to_market = sol_for_curve
             .checked_add(lp_cut)
             .and_then(|v| v.checked_add(treasury_cut))
+            .and_then(|v| v.checked_add(snipe_fee))
             .ok_or(LaunchpadError::MathOverflow)?;
         system_program::transfer(
             CpiContext::new(
@@ -443,7 +2202,114 @@ pub mod sigma_launchpad {
             ),
             to_market,
         )?;
-        if fee > 0 {
+        // Gold (spec §3): a Gold mint's config and vault ride in the remaining
+        // accounts with the hook's; None for every other market. Read BEFORE
+        // the creator leg moves, so the leg has a destination decided.
+        let gold = find_gold_route(
+            &ctx.accounts.mint.to_account_info(),
+            &ctx.accounts.market.mint,
+            ctx.remaining_accounts,
+        )?;
+        // The fee split (docs/fee-split-pivot-2026-10-11.md): ["split", mint]
+        // rides in the remaining accounts too. Some → the creator leg is
+        // divided team / dev / holders by the launch's locked ratios, below;
+        // None → the LEGACY path, byte for byte what deployed markets trade on.
+        let split = find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        // Every Gold-hooked mint is a SPLIT launch (the Gold create is retired
+        // and sigma_gold owned no account when the pivot landed), so a hooked
+        // mint whose split is not on the wire is REFUSED — otherwise omitting
+        // the split would route the whole leg to the holders and short the
+        // team and the dev, which is exactly the routing-around O2 forbids.
+        require!(split.is_some() || gold.is_none(), LaunchpadError::SplitMissing);
+        // Launch referral (spec §1.6): ["referral", mint] and the partner's
+        // wallet ride in the remaining accounts too, and None is the common
+        // case. Read beside Gold and for the same reason — the leg's
+        // destinations have to be settled before a lamport moves. A split
+        // market never reads it: its team wallet IS the referral, at its rate.
+        let referral_dest = if split.is_none() {
+            find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?
+        } else {
+            None
+        };
+        // The creator leg the trader KEPT: non-zero only inside a Gold
+        // market's hour, when nobody is paid it. Reported in the TradeEvent
+        // so `sol_amount` stays "what was actually taken". On a split market
+        // the hour waives the HOLDERS share only (O4) — team and dev are paid.
+        let mut creator_leg_waived: u64 = 0;
+        // What a split market paid, for the SplitPaid event: (team, dev, holders).
+        let mut split_paid: Option<(u64, u64, u64)> = None;
+        if fee > 0 && creator_slice > 0 {
+            if let Some(s) = split.as_ref() {
+                // ── SPLIT MARKET: three cuts by ratio, each to its own place. ──
+                let cuts = split_cuts(creator_slice, s)?;
+                let now = Clock::get()?.unix_timestamp;
+                let mut holders_paid: u64 = 0;
+                if cuts.holders > 0 {
+                    // The holders' share needs the Gold route; a split with a
+                    // holders share is a Gold-hooked mint whose config and
+                    // vault ride with the hook's accounts on every trade.
+                    let g = gold.as_ref().ok_or(LaunchpadError::GoldAccountsMissing)?;
+                    if sigma_gold::math::is_gold_hour(now, g.hour_utc) {
+                        // Waived: the lamports never leave the buyer.
+                        creator_leg_waived = cuts.holders;
+                    } else {
+                        system_program::transfer(
+                            CpiContext::new(
+                                ctx.accounts.system_program.to_account_info(),
+                                system_program::Transfer {
+                                    from: ctx.accounts.user.to_account_info(),
+                                    to: g.vault.clone(),
+                                },
+                            ),
+                            cuts.holders,
+                        )?;
+                        holders_paid = cuts.holders;
+                    }
+                }
+                if s.team_bps > 0 {
+                    // Keyed on the SHARE, not the lamport figure — the DEX does
+                    // the same — so a trade too small to carry a team lamport
+                    // still has to show the team wallet (O2).
+                    let dest = find_team_destination(s, None, ctx.remaining_accounts)?;
+                    if cuts.team > 0 {
+                        system_program::transfer(
+                            CpiContext::new(
+                                ctx.accounts.system_program.to_account_info(),
+                                system_program::Transfer {
+                                    from: ctx.accounts.user.to_account_info(),
+                                    to: dest.clone(),
+                                },
+                            ),
+                            cuts.team,
+                        )?;
+                    }
+                }
+                if cuts.dev > 0 {
+                    // Big Red redirects the DEV share only (O3): the team's is
+                    // the partner's by contract, the holders' is Gold's.
+                    let dest = if ctx.accounts.big_red_state.enabled {
+                        ctx.accounts
+                            .big_red_vault
+                            .as_ref()
+                            .ok_or(LaunchpadError::BigRedVaultMissing)?
+                            .to_account_info()
+                    } else {
+                        ctx.accounts.creator.to_account_info()
+                    };
+                    system_program::transfer(
+                        CpiContext::new(
+                            ctx.accounts.system_program.to_account_info(),
+                            system_program::Transfer {
+                                from: ctx.accounts.user.to_account_info(),
+                                to: dest,
+                            },
+                        ),
+                        cuts.dev,
+                    )?;
+                }
+                split_paid = Some((cuts.team, cuts.dev, holders_paid));
+            } else {
+            // ── LEGACY MARKET (no split): exactly the deployed behaviour. ──
             // Big Red V2: when enabled, the creator's OWN leg is redirected into
             // the launch's ["bigred", mint] vault instead of their wallet. It
             // never comes out of the treasury's share — a redirect, not an
@@ -460,39 +2326,85 @@ pub mod sigma_launchpad {
             // rather than guarded, which is the better outcome — but a comment
             // still describing the guard sends the next reader looking for it.
             if creator_slice > 0 {
-                // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
-                // creator's own leg goes into the ["bigred", mint] vault to fund
-                // the buyback; disabled, it goes to the creator's wallet exactly
-                // as in the main program. It never comes out of the treasury's
-                // share, which is what "same mechanics as Solana" has to mean.
-                if ctx.accounts.big_red_state.enabled {
-                    let vault = ctx
-                        .accounts
-                        .big_red_vault
-                        .as_ref()
-                        .ok_or(LaunchpadError::BigRedVaultMissing)?;
-                    system_program::transfer(
-                        CpiContext::new(
-                            ctx.accounts.system_program.to_account_info(),
-                            system_program::Transfer {
-                                from: ctx.accounts.user.to_account_info(),
-                                to: vault.to_account_info(),
-                            },
-                        ),
-                        creator_slice,
-                    )?;
+                // THE REFERRAL SLICE IS TAKEN FIRST, AND OUT OF THIS LEG (§1.6).
+                // Whatever destination the launch chose then applies to the
+                // remainder — so the three branches below keep their rule
+                // untouched and simply route a smaller number. No partner means
+                // referral_cut = 0 and every branch is byte-for-byte the
+                // behaviour that is live on devnet today.
+                let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+                let creator_cut = creator_slice
+                    .checked_sub(referral_cut)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+                // GOLD TAKES THE LEG FIRST (D1: one destination per launch, and
+                // a Gold mint's hook is not something Big Red's flag can
+                // override). Inside the creator's hour the leg is not charged:
+                // the lamports simply never leave the buyer. Outside it, the
+                // leg goes to the Gold vault for the holders. Sigma's and the
+                // LP legs above are computed from the full `fee` either way.
+                //
+                // ⚠️ THE HOUR DROPS THE WHOLE LEG, PARTNER INCLUDED (§1.2/§1.6).
+                // The referral is a slice OF the creator's leg, so a leg that is
+                // never charged has no slice to pay out — nobody is paid, and
+                // the buyer keeps all 50 bps. Paying the partner inside the hour
+                // would mean charging the trader for a leg we just told them was
+                // waived.
+                let gold_hour = match gold.as_ref() {
+                    Some(g) => sigma_gold::math::is_gold_hour(Clock::get()?.unix_timestamp, g.hour_utc),
+                    None => false,
+                };
+                if gold_hour {
+                    creator_leg_waived = creator_slice;
                 } else {
-                    system_program::transfer(
-                        CpiContext::new(
-                            ctx.accounts.system_program.to_account_info(),
-                            system_program::Transfer {
-                                from: ctx.accounts.user.to_account_info(),
-                                to: ctx.accounts.creator.to_account_info(),
-                            },
-                        ),
-                        creator_slice,
-                    )?;
+                    if referral_cut > 0 {
+                        system_program::transfer(
+                            CpiContext::new(
+                                ctx.accounts.system_program.to_account_info(),
+                                system_program::Transfer {
+                                    from: ctx.accounts.user.to_account_info(),
+                                    to: referral_dest
+                                        .ok_or(LaunchpadError::ReferralWalletMismatch)?
+                                        .clone(),
+                                },
+                            ),
+                            referral_cut,
+                        )?;
+                    }
+                    if creator_cut > 0 {
+                        // Where the creator's own remainder goes. Resolved only
+                        // when it is used, so a Big Red flag flipped on for a
+                        // market whose leg never reaches the vault cannot brick
+                        // an honest trade. A failure here still unwinds the
+                        // partner's transfer above — the transaction is one.
+                        let creator_dest = if let Some(g) = gold.as_ref() {
+                            g.vault.clone()
+                        } else if ctx.accounts.big_red_state.enabled {
+                            // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
+                            // creator's own leg goes into the ["bigred", mint] vault to fund
+                            // the buyback; disabled, it goes to the creator's wallet exactly
+                            // as in the main program. It never comes out of the treasury's
+                            // share, which is what "same mechanics as Solana" has to mean.
+                            ctx.accounts
+                                .big_red_vault
+                                .as_ref()
+                                .ok_or(LaunchpadError::BigRedVaultMissing)?
+                                .to_account_info()
+                        } else {
+                            ctx.accounts.creator.to_account_info()
+                        };
+                        system_program::transfer(
+                            CpiContext::new(
+                                ctx.accounts.system_program.to_account_info(),
+                                system_program::Transfer {
+                                    from: ctx.accounts.user.to_account_info(),
+                                    to: creator_dest,
+                                },
+                            ),
+                            creator_cut,
+                        )?;
+                    }
                 }
+            }
             }
             // treasury_cut is NOT transferred — it rode into the market PDA
             // above and accrues in protocol_fee_reserve until graduation.
@@ -501,19 +2413,16 @@ pub mod sigma_launchpad {
         // Tokens out: vault_token → user, signed by the vault PDA.
         let mint_key = ctx.accounts.market.mint;
         let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[ctx.accounts.market.vault_bump]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.vault_token.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.user_token.to_account_info(),
-                    authority: ctx.accounts.vault.to_account_info(),
-                },
-                &[vault_seeds],
-            ),
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.vault_token.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.vault.to_account_info(),
+            ctx.remaining_accounts,
             tokens_out,
             ctx.accounts.mint.decimals,
+            &[vault_seeds],
         )?;
 
         let m = &mut ctx.accounts.market;
@@ -523,7 +2432,18 @@ pub mod sigma_launchpad {
         m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
         // Tracked apart from real_sol_reserves so the graduation trigger keeps
         // meaning "curve principal", not "principal plus accumulated fees".
-        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        //
+        // THE SNIPE FEE LANDS HERE, which is EVM's `snipeTaxToLp` deploy
+        // default: what the snipers pay seeds the pool the market graduates
+        // into, rather than leaving as protocol revenue. There is deliberately
+        // NO flag — EVM's is an immutable constructor argument, and the Solana
+        // twin would be a new Config field, i.e. a second layout change and a
+        // parameter with no product decision behind it.
+        m.lp_fee_reserve = m
+            .lp_fee_reserve
+            .checked_add(lp_cut)
+            .and_then(|v| v.checked_add(snipe_fee))
+            .ok_or(LaunchpadError::MathOverflow)?;
         // Every trade resets the stall clock — that is what makes the
         // sweep measure staleness rather than age.
         m.last_activity_at = Clock::get()?.unix_timestamp;
@@ -537,21 +2457,57 @@ pub mod sigma_launchpad {
             is_buy: true,
             // What was ACTUALLY taken, not what was offered. On a clamped
             // graduating buy these differ, and the indexer reads this field
-            // straight into raisedLamports/volume.
+            // straight into raisedLamports/volume. Inside a Gold market's
+            // hour the creator leg was never taken, so it is not counted.
             sol_amount: sol_for_curve
                 .checked_add(fee)
+                .and_then(|v| v.checked_sub(creator_leg_waived))
                 .ok_or(LaunchpadError::MathOverflow)?,
             token_amount: tokens_out,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
+            // NOT folded into sol_amount. That field is what the curve consumed
+            // and the indexer reads it straight into raisedLamports and volume;
+            // the tax is neither. EVM's Trade event splits them the same way.
+            snipe_fee,
         });
+        if let Some((team, dev, holders)) = split_paid {
+            emit!(SplitPaid { mint: m.mint, trader: ctx.accounts.user.key(), is_buy: true, team, dev, holders, waived: creator_leg_waived });
+        }
         Ok(())
     }
 
     /// Sell tokens back to the curve (FairLaunch / PresaleWhitelist only).
-    pub fn sell(ctx: Context<Sell>, tokens_in: u64, min_sol_out: u64) -> Result<()> {
+    pub fn sell<'info>(
+        ctx: Context<'_, '_, '_, 'info, Sell<'info>>,
+        tokens_in: u64,
+        min_sol_out: u64,
+    ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        // ⚠️ THE V1 LAMPORT PATH IS CLOSED ON A QUOTE MARKET.
+        // Everything below moves LAMPORTS and mutates `virtual_sol`,
+        // `real_sol_reserves` and the fee reserves — the same u64s `buy_v2` and
+        // `sell_v2` denominate in QUOTE BASE UNITS once a QuoteConfig exists.
+        // Left open, this instruction prices lamports as if they were the pair
+        // asset (1 SOL read as 1,000 units of a 6-decimal quote) and the
+        // attacker exits through sell_v2 against the honest buyers' quote
+        // vault. With no attacker it is still terminal: `graduate` sets
+        // lp_reserved_sol from these counters and `migrate` transfers exactly
+        // that out of the quote vault, so ONE lamport buy leaves migrate owing
+        // more than the vault holds — permanently, because migrate is ONE-SHOT.
+        //
+        // Measured, not argued: with the gate removed, `buy(1 SOL)` on a quote
+        // market SUCCEEDED and credited 987,000,000 to `real_sol_reserves`.
+        //
+        // FIRST, before any transfer or token CPI. A revert that lands after
+        // the token program has already refused for its own reasons is
+        // indistinguishable from no gate at all, which is why the test asserts
+        // on THIS error and not merely on failure.
+        require!(
+            ctx.accounts.quote_config.data_is_empty(),
+            LaunchpadError::QuoteMarketUseV2
+        );
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
         // The split legs are ABSOLUTE bps against a fee taken at the CONFIG
         // rate, so the two must be equal or every leg is scaled by
@@ -561,9 +2517,78 @@ pub mod sigma_launchpad {
         {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
+            // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
+            // leaves the pre-open window one-directional, which is not a closed
+            // market. Placed with the other lifecycle guards so a closed market and
+            // a graduated one are refused at the same point.
+            require!(
+                Clock::get()?.unix_timestamp >= m.trading_starts_at,
+                LaunchpadError::TradingNotOpen
+            );
             require!(!matches!(m.launch_mode, LaunchMode::PresaleFixed), LaunchpadError::SellDisabled);
         }
         require!(tokens_in > 0, LaunchpadError::TradeTooSmall);
+
+        // ── MEASURE WHAT ARRIVES, THEN PRICE IT ──
+        // ⚠️ THIS MOVE USED TO HAPPEN AFTER THE PRICING, AND ON A BAGWORK MINT
+        // THAT IS A DRAIN. A Bagwork mint's transfer-fee extension WITHHOLDS
+        // its tax on the way in (spec §2), so the vault receives
+        // `tokens_in - tax` while the old order priced, credited
+        // `real_token_reserves` and paid lamports out on the full `tokens_in`.
+        // Every sell would have taken SOL for up to 3% of tokens the curve
+        // never received, and `real_token_reserves` would have claimed a
+        // balance the vault does not hold — the launchpad's half of exactly the
+        // defect the DEX's `swap` had, and the reason the guard widening and
+        // this fix are ONE DEPLOY. Admitting Bagwork mints without this
+        // bricks pools; shipping this without the guard changes nothing.
+        //
+        // Measuring the DELTA rather than computing `tokens_in - fee` is
+        // deliberate: the extension's rounding, its maximum-fee cap and any
+        // future fee shape are then facts we read instead of arithmetic we
+        // mirror. For a plain mint `received == tokens_in` and nothing below
+        // changes.
+        //
+        // It is also the right ORDER for the hook: a Bagwork wall or a
+        // paper-hands excess refuses the sale inside this transfer, before any
+        // lamport has moved. The seller's slippage floor is still checked
+        // against what they will actually receive — `min_sol_out` is applied to
+        // `sol_out` below, which is now derived from `received`.
+        //
+        // THE ONE OBSERVABLE DIFFERENCE FOR A PLAIN MINT is which error a
+        // doomed sell reports, not whether it is refused: a seller who is both
+        // short of tokens and past their slippage floor used to see
+        // SlippageExceeded and now sees the token program's insufficient-funds
+        // error. Either way the transaction reverts atomically and nothing
+        // moves — the transfer cannot be "already done" when a later line
+        // fails. The client reads better for it, not worse:
+        // describeTxError.ts gives SPL code 1 the sentence "this wallet does
+        // not hold enough of the token", while SlippageExceeded is not in its
+        // launchpad map at all and falls through to the generic sentence.
+        let vault_before = ctx.accounts.vault_token.amount;
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.vault_token.to_account_info(),
+            ctx.accounts.user.to_account_info(),
+            ctx.remaining_accounts,
+            tokens_in,
+            ctx.accounts.mint.decimals,
+            &[],
+        )?;
+        // `.amount` is a snapshot taken at deserialization; without this it
+        // still reads `vault_before` and `received` is always 0.
+        ctx.accounts.vault_token.reload()?;
+        let received = ctx
+            .accounts
+            .vault_token
+            .amount
+            .checked_sub(vault_before)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        // A transfer whose entire amount was withheld buys nothing. Refused
+        // rather than priced at zero, so a dust sell cannot rewrite
+        // `last_activity_at` and hold a dead market off the 90-day sweep.
+        require!(received > 0, LaunchpadError::TradeTooSmall);
 
         let (virtual_sol, virtual_token) = {
             let m = &ctx.accounts.market;
@@ -593,7 +2618,8 @@ pub mod sigma_launchpad {
         // The fee is cut from the CLAMPED gross, and min_sol_out is checked
         // AFTER, so the legs still sum and the caller's slippage floor is
         // applied to what they will actually receive.
-        let mut sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, tokens_in)?;
+        // `received`, NOT `tokens_in` — see the measurement above.
+        let mut sol_out_gross = curve::sell_sol_out(virtual_sol, virtual_token, received)?;
         {
             let m = &ctx.accounts.market;
             if sol_out_gross > m.real_sol_reserves {
@@ -603,22 +2629,6 @@ pub mod sigma_launchpad {
         let fee = curve::fee_cut(sol_out_gross, trade_fee_bps)?;
         let sol_out = sol_out_gross.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         require!(sol_out >= min_sol_out, LaunchpadError::SlippageExceeded);
-
-        // Tokens in: user → vault_token (signed by user).
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.user_token.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.vault_token.to_account_info(),
-                    authority: ctx.accounts.user.to_account_info(),
-                },
-                &[],
-            ),
-            tokens_in,
-            ctx.accounts.mint.decimals,
-        )?;
 
         // SOL out: market PDA → user, fee → treasury (direct lamport debit).
         debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), sol_out)?;
@@ -633,24 +2643,112 @@ pub mod sigma_launchpad {
         let legs = split_trade_fee(fee)?;
         let lp_cut = legs.lp;
         let creator_slice = legs.creator;
-        let treasury_cut = legs
-            .referral
-            .checked_add(legs.treasury)
-            .ok_or(LaunchpadError::MathOverflow)?;
-        if fee > 0 {
-            if creator_slice > 0 {
-                // Big Red redirects the creator's OWN leg; with it off the
-                // creator is paid directly, as in the main program.
-                if ctx.accounts.big_red_state.enabled {
-                    let vault = ctx
-                        .accounts
-                        .big_red_vault
-                        .as_ref()
-                        .ok_or(LaunchpadError::BigRedVaultMissing)?;
-                    debit_market(&ctx.accounts.market, &vault.to_account_info(), creator_slice)?;
-                } else {
-                    debit_market(&ctx.accounts.market, &ctx.accounts.creator, creator_slice)?;
+        // Sigma's leg alone — see `buy`. Identical with and without a partner.
+        let treasury_cut = legs.treasury;
+        // Gold (spec §3) — see `buy`. On a sell the waived leg is paid OUT
+        // with the proceeds: the seller receives sol_out + the creator leg.
+        let gold = find_gold_route(
+            &ctx.accounts.mint.to_account_info(),
+            &ctx.accounts.market.mint,
+            ctx.remaining_accounts,
+        )?;
+        // The fee split — see `buy`. Some → three cuts debited from the
+        // market; None → the legacy path. A hooked mint must show its split
+        // (`SplitMissing`) — see `buy`.
+        let split = find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        require!(split.is_some() || gold.is_none(), LaunchpadError::SplitMissing);
+        // Launch referral (spec §1.6) — see `buy`. Same accounts, same None in
+        // the common case; the only difference is that the payer here is the
+        // curve, not the trader. Never read on a split market.
+        let referral_dest = if split.is_none() {
+            find_launch_referral(&ctx.accounts.market.mint, None, ctx.remaining_accounts)?
+        } else {
+            None
+        };
+        let mut creator_leg_waived: u64 = 0;
+        let mut split_paid: Option<(u64, u64, u64)> = None;
+        if fee > 0 && creator_slice > 0 {
+            if let Some(s) = split.as_ref() {
+                // ── SPLIT MARKET — see `buy`. The holders cut, inside the
+                // hour, goes BACK to the seller with their proceeds. ──
+                let cuts = split_cuts(creator_slice, s)?;
+                let now = Clock::get()?.unix_timestamp;
+                let mut holders_paid: u64 = 0;
+                if cuts.holders > 0 {
+                    let g = gold.as_ref().ok_or(LaunchpadError::GoldAccountsMissing)?;
+                    if sigma_gold::math::is_gold_hour(now, g.hour_utc) {
+                        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), cuts.holders)?;
+                        creator_leg_waived = cuts.holders;
+                    } else {
+                        debit_market(&ctx.accounts.market, g.vault, cuts.holders)?;
+                        holders_paid = cuts.holders;
+                    }
                 }
+                if s.team_bps > 0 {
+                    let dest = find_team_destination(s, None, ctx.remaining_accounts)?;
+                    if cuts.team > 0 {
+                        debit_market(&ctx.accounts.market, dest, cuts.team)?;
+                    }
+                }
+                if cuts.dev > 0 {
+                    let dest = if ctx.accounts.big_red_state.enabled {
+                        ctx.accounts
+                            .big_red_vault
+                            .as_ref()
+                            .ok_or(LaunchpadError::BigRedVaultMissing)?
+                            .to_account_info()
+                    } else {
+                        ctx.accounts.creator.clone()
+                    };
+                    debit_market(&ctx.accounts.market, &dest, cuts.dev)?;
+                }
+                split_paid = Some((cuts.team, cuts.dev, holders_paid));
+            } else {
+            // ── LEGACY MARKET (no split): exactly the deployed behaviour. ──
+            if creator_slice > 0 {
+                // The partner's slice comes out of this leg and is taken first;
+                // the destination rule below then applies to the remainder. See
+                // the long note in `buy`.
+                let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+                let creator_cut = creator_slice
+                    .checked_sub(referral_cut)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+                let gold_hour = match gold.as_ref() {
+                    Some(g) => sigma_gold::math::is_gold_hour(Clock::get()?.unix_timestamp, g.hour_utc),
+                    None => false,
+                };
+                if gold_hour {
+                    // The whole leg goes back to the seller with their proceeds,
+                    // partner's slice included (§1.2): a leg that is not charged
+                    // has no slice to pay.
+                    debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), creator_slice)?;
+                    creator_leg_waived = creator_slice;
+                } else {
+                    if referral_cut > 0 {
+                        debit_market(
+                            &ctx.accounts.market,
+                            referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?,
+                            referral_cut,
+                        )?;
+                    }
+                    if creator_cut > 0 {
+                        let creator_dest = if let Some(g) = gold.as_ref() {
+                            g.vault.clone()
+                        } else if ctx.accounts.big_red_state.enabled {
+                            // Big Red redirects the creator's OWN leg; with it off the
+                            // creator is paid directly, as in the main program.
+                            ctx.accounts
+                                .big_red_vault
+                                .as_ref()
+                                .ok_or(LaunchpadError::BigRedVaultMissing)?
+                                .to_account_info()
+                        } else {
+                            ctx.accounts.creator.clone()
+                        };
+                        debit_market(&ctx.accounts.market, &creator_dest, creator_cut)?;
+                    }
+                }
+            }
             }
             // Not debited: HELD in protocol_fee_reserve until graduation.
             // lp_cut is deliberately NOT debited: it stays in the Market PDA as
@@ -659,10 +2757,10 @@ pub mod sigma_launchpad {
         }
 
         let m = &mut ctx.accounts.market;
-        m.virtual_token = m.virtual_token.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.virtual_token = m.virtual_token.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.virtual_sol = m.virtual_sol.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
-        m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_token_reserves = m.real_token_reserves.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         // Every trade resets the stall clock — that is what makes the
         // sweep measure staleness rather than age.
@@ -675,12 +2773,25 @@ pub mod sigma_launchpad {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
             is_buy: false,
-            sol_amount: sol_out,
-            token_amount: tokens_in,
+            // What the seller actually received: inside a Gold market's hour
+            // the creator leg came back to them with the proceeds.
+            sol_amount: sol_out
+                .checked_add(creator_leg_waived)
+                .ok_or(LaunchpadError::MathOverflow)?,
+            // What the curve ABSORBED — equal to tokens_in for a plain mint,
+            // net of the Bagwork tax for a Bagwork one. Reporting tokens_in
+            // would publish a volume the reserves never saw.
+            token_amount: received,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
+            // A sell is never sniped. Taxing the exit would charge the victims
+            // of the snipe rather than the snipers.
+            snipe_fee: 0,
         });
+        if let Some((team, dev, holders)) = split_paid {
+            emit!(SplitPaid { mint: m.mint, trader: ctx.accounts.user.key(), is_buy: false, team, dev, holders, waived: creator_leg_waived });
+        }
         Ok(())
     }
 
@@ -709,16 +2820,43 @@ pub mod sigma_launchpad {
         };
 
         let grad_fee = curve::fee_cut(raised, grad_fee_bps)?;
-        if grad_fee > 0 {
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, grad_fee)?;
-        }
         // The accrued LP leg joins the pool seed here, exactly as in the main
         // program. Without this the fork would strand it — the fund-trap shape
         // this branch has already had to fix once.
         let accrued_protocol = ctx.accounts.market.protocol_fee_reserve;
-        if accrued_protocol > 0 {
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury, accrued_protocol)?;
-        }
+
+        // ── THE TREASURY LEG, IN THE ASSET IT WAS COLLECTED IN ──────────────
+        // ⚠️ ON A QUOTE MARKET THIS USED TO BE TWO LAMPORT DEBITS AND
+        //    GRADUATION SIMPLY REVERTED.
+        // `protocol_fee_reserve` is a u64 of the MARKET'S asset — quote base
+        // units once a QuoteConfig exists, exactly as `real_sol_reserves` is.
+        // `debit_market` moves lamports off the Market PDA, which on a quote
+        // market holds nothing but rent. So `checked_sub` underflowed and every
+        // graduation of every quote market failed with MathOverflow. Not a
+        // partial payment, not a wrong number: no quote market could graduate.
+        //
+        // The two debits are merged into one because the quote branch pays one
+        // transfer, and because two sequential lamport debits against the same
+        // account are arithmetically identical to one of their sum — the
+        // intermediate rent check is never the binding one.
+        let treasury_leg = grad_fee
+            .checked_add(accrued_protocol)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        // ONE helper, shared with `sweep_stalled_lp_reserve`: the branch that
+        // used to live inline here was copied into the sweep, where nothing
+        // could execute it. See pay_treasury_leg for the checks (mint, token
+        // program, destination owner) and for why the two must not each carry
+        // a copy.
+        pay_treasury_leg(
+            &ctx.accounts.market,
+            &ctx.accounts.treasury,
+            &ctx.accounts.quote_config,
+            ctx.accounts.market_quote_vault.as_ref(),
+            ctx.accounts.treasury_quote.as_ref(),
+            ctx.accounts.quote_mint.as_ref(),
+            ctx.accounts.quote_token_program.as_ref(),
+            treasury_leg,
+        )?;
         let accrued_lp = ctx.accounts.market.lp_fee_reserve;
         let lp_sol = raised
             .checked_sub(grad_fee)
@@ -743,7 +2881,7 @@ pub mod sigma_launchpad {
 
     /// PRESALE_FIXED: a contributor claims their pro-rata curve tokens after the
     /// presale graduates.
-    pub fn claim_presale(ctx: Context<ClaimPresale>) -> Result<()> {
+    pub fn claim_presale<'info>(ctx: Context<'_, '_, '_, 'info, ClaimPresale<'info>>) -> Result<()> {
         let (mode, status, total_contributed, curve_pool) = {
             let m = &ctx.accounts.market;
             (m.launch_mode, m.status, m.total_contributed, m.real_token_reserves)
@@ -764,19 +2902,16 @@ pub mod sigma_launchpad {
 
         let mint_key = ctx.accounts.market.mint;
         let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[ctx.accounts.market.vault_bump]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.vault_token.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.user_token.to_account_info(),
-                    authority: ctx.accounts.vault.to_account_info(),
-                },
-                &[vault_seeds],
-            ),
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.vault_token.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.vault.to_account_info(),
+            ctx.remaining_accounts,
             allocation,
             ctx.accounts.mint.decimals,
+            &[vault_seeds],
         )?;
         ctx.accounts.contribution.claimed = true;
         Ok(())
@@ -786,7 +2921,7 @@ pub mod sigma_launchpad {
     /// the LP SOL (market PDA → pool PDA) + LP tokens (vault → pool vault), then
     /// CPIs the DEX `seed_pool` to snapshot them as locked liquidity. One-shot.
     /// (The DEX pool must already be `init_pool`'d — the client does that first.)
-    pub fn migrate(ctx: Context<Migrate>) -> Result<()> {
+    pub fn migrate<'info>(ctx: Context<'_, '_, '_, 'info, Migrate<'info>>) -> Result<()> {
         let (lp_sol, lp_tokens, mint_key, vault_bump, market_bump, creator) = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Graduated, LaunchpadError::NotGraduatable);
@@ -797,32 +2932,159 @@ pub mod sigma_launchpad {
 
         // 1. Move LP tokens: launchpad vault → DEX pool vault (signed by vault PDA).
         let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[vault_bump]];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.vault_token.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.pool_token.to_account_info(),
-                    authority: ctx.accounts.vault.to_account_info(),
-                },
-                &[vault_seeds],
-            ),
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.vault_token.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.pool_token.to_account_info(),
+            ctx.accounts.vault.to_account_info(),
+            ctx.remaining_accounts,
             lp_tokens,
             ctx.accounts.mint.decimals,
+            &[vault_seeds],
         )?;
+        // 1a. ── MAKE THE SEED WHOLE ON A BAGWORK MINT ────────────────────────
+        // A Bagwork mint's fee extension just withheld its tax on that move,
+        // inside the DESTINATION — the pool's own vault. That is the venue's
+        // own tokens moving between the venue's own accounts, which is not a
+        // taxed movement (A9's corollary, I38), and the hook counted no income
+        // on it. So the withheld slice goes straight back into the account it
+        // was taken from, and it must happen HERE: `seed_pool` does not
+        // receive, it SNAPSHOTS whatever the vault already holds, and `migrate`
+        // is ONE-SHOT on a finalized market. A pool seeded short is seeded
+        // short forever, with up to 3% of the launch's liquidity stranded as
+        // withheld fees and the locked-liquidity figure overstating the vault.
+        //
+        // None on a plain launch — `find_bagwork_route` reads the MINT, so this
+        // is unreachable for a mint that is not hooked by sigma_bagwork, and no
+        // pre-existing caller passes anything new.
+        if let Some((bagwork_program, bagwork_config)) = find_bagwork_route(
+            &ctx.accounts.mint.to_account_info(),
+            &mint_key,
+            ctx.remaining_accounts,
+        )? {
+            let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
+            sigma_bagwork::cpi::restore_venue_transfer(CpiContext::new_with_signer(
+                bagwork_program.clone(),
+                sigma_bagwork::cpi::accounts::RestoreVenueTransfer {
+                    authority: ctx.accounts.market.to_account_info(),
+                    config: bagwork_config.clone(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    token_account: ctx.accounts.pool_token.to_account_info(),
+                    token_program: ctx.accounts.token_program.to_account_info(),
+                },
+                &[market_seeds],
+            ))?;
+        }
 
         // 2. Move LP SOL: market PDA → DEX pool PDA (direct lamport transfer;
         //    the launchpad owns the market PDA, crediting the pool is allowed).
         {
-            let market_ai = ctx.accounts.market.to_account_info();
-            let pool_ai = ctx.accounts.pool.to_account_info();
-            let m_after = market_ai.lamports().checked_sub(lp_sol).ok_or(LaunchpadError::MathOverflow)?;
-            **market_ai.try_borrow_mut_lamports()? = m_after;
-            **pool_ai.try_borrow_mut_lamports()? = pool_ai
-                .lamports()
-                .checked_add(lp_sol)
-                .ok_or(LaunchpadError::MathOverflow)?;
+            // ⚠️ THE QUOTE BRANCH AND seed_pool MUST MOVE TOGETHER. seed_pool
+            // does not receive — it SNAPSHOTS whatever is already in the pool.
+            // If this pushed lamports while seed_pool read the quote vault (or
+            // the reverse) the pool would be seeded from an empty account, and
+            // migrate is ONE-SHOT on a finalized market: there is no second
+            // attempt. The DEX's CPI struct now requires the quote accounts, so
+            // the compiler refuses to let the two sides diverge.
+            if !ctx.accounts.quote_config.data_is_empty() {
+                // QUOTE MARKET — the LP leg is quote tokens in the market's own
+                // quote vault, moved into the pool's, signed by the Market PDA.
+                // `lp_sol` counts quote base units here, exactly as the rest of
+                // Market's u64s do once a QuoteConfig exists.
+                // Owned deserialize, not Account::try_from: the latter borrows
+                // an AccountInfo for 'info and this one is local. Same shape as
+                // read_pool further down this file.
+                let qc: QuoteConfig = {
+                    let data = ctx.accounts.quote_config.try_borrow_data()?;
+                    let mut slice: &[u8] = &data;
+                    QuoteConfig::try_deserialize(&mut slice)?
+                };
+                let from = ctx
+                    .accounts
+                    .market_quote_vault
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let to = ctx
+                    .accounts
+                    .pool_quote_vault
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let qmint = ctx
+                    .accounts
+                    .quote_mint
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+                let qprog = ctx
+                    .accounts
+                    .quote_token_program
+                    .as_ref()
+                    .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+                let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market_bump]];
+
+                // ── 2a. NAME THE POOL'S QUOTE ASSET, BEFORE ANYTHING MOVES ──
+                // ⚠️ THIS CPI IS WHY A QUOTE MARKET DOES NOT GRADUATE INTO A
+                //    SOL POOL, AND NOTHING ELSE CAN MAKE IT.
+                // `init_pool_quote` takes the launchpad's market PDA as a
+                // Signer — deliberately, so only a graduation can designate a
+                // pool's quote asset. That also means the DEX cannot create
+                // PoolQuote on its own and no client can call it: if `migrate`
+                // does not, nobody does. Then `pool_quote` is empty when
+                // seed_pool reads it, seed_pool takes the LAMPORT branch, and
+                // the pool is SOL-denominated for good — `migrate` is ONE-SHOT
+                // on a finalized market.
+                //
+                // Every source- and IDL-reading gate passed through that gap:
+                // the instruction existed, seed_pool's branch existed, the
+                // accounts were threaded. Only a market that actually graduated
+                // could tell that nothing reached it.
+                //
+                // BEFORE the transfer below, not after: the destination is
+                // `pool_quote_vault`, which this CPI creates. And before
+                // seed_pool, which snapshots what the vault holds.
+                sigma_dex::cpi::init_pool_quote(CpiContext::new_with_signer(
+                    ctx.accounts.dex_program.to_account_info(),
+                    sigma_dex::cpi::accounts::InitPoolQuote {
+                        config: ctx.accounts.dex_config.to_account_info(),
+                        pool: ctx.accounts.pool.to_account_info(),
+                        token_mint: ctx.accounts.mint.to_account_info(),
+                        quote_mint: qmint.to_account_info(),
+                        pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                        pool_quote_vault: to.to_account_info(),
+                        authority: ctx.accounts.market.to_account_info(),
+                        payer: ctx.accounts.payer.to_account_info(),
+                        quote_token_program: qprog.to_account_info(),
+                        system_program: ctx.accounts.system_program.to_account_info(),
+                    },
+                    &[seeds],
+                ))?;
+
+                // ── 2b. Move the LP quote leg into the vault just created. ──
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        qprog.to_account_info(),
+                        TransferChecked {
+                            from: from.to_account_info(),
+                            mint: qmint.to_account_info(),
+                            to: to.to_account_info(),
+                            authority: ctx.accounts.market.to_account_info(),
+                        },
+                        &[seeds],
+                    ),
+                    lp_sol,
+                    qc.quote_decimals,
+                )?;
+            } else {
+                let market_ai = ctx.accounts.market.to_account_info();
+                let pool_ai = ctx.accounts.pool.to_account_info();
+                let m_after = market_ai.lamports().checked_sub(lp_sol).ok_or(LaunchpadError::MathOverflow)?;
+                **market_ai.try_borrow_mut_lamports()? = m_after;
+                **pool_ai.try_borrow_mut_lamports()? = pool_ai
+                    .lamports()
+                    .checked_add(lp_sol)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+            }
         }
 
         // 3. CPI the DEX to snapshot the seeded reserves + lock the LP.
@@ -835,6 +3097,12 @@ pub mod sigma_launchpad {
                     pool: ctx.accounts.pool.to_account_info(),
                     token_mint: ctx.accounts.mint.to_account_info(),
                     pool_token: ctx.accounts.pool_token.to_account_info(),
+                    pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                    pool_quote_vault: ctx
+                        .accounts
+                        .pool_quote_vault
+                        .as_ref()
+                        .map(|a| a.to_account_info()),
                     authority: ctx.accounts.market.to_account_info(),
                     // Forwarded so the DEX derives pool_token's ATA with the
                     // program that owns the mint. Migrate already holds it.
@@ -909,6 +3177,27 @@ pub mod sigma_launchpad {
             !enabled || !matches!(ctx.accounts.market.launch_mode, LaunchMode::PresaleFixed),
             LaunchpadError::BigRedWrongMode
         );
+        // Gold and Big Red are exclusive (D1): a Gold market's creator leg
+        // reflects to holders on every trade whatever this flag says, so
+        // enabling Big Red here would only ever buy an inert config. This
+        // struct cannot name the mint without moving its wire, so the client
+        // passes it as a remaining account and a Gold mint is refused.
+        if enabled {
+            // A SPLIT market (every launch since the fee-split pivot) is a
+            // Gold-hooked mint whose creator leg is divided team / dev /
+            // holders: Big Red redirects the DEV share, so it needs one (O3).
+            // The Gold refusal below is for LEGACY Gold markets, whose whole
+            // leg already has a destination. The client appends the mint and,
+            // when the market has one, the ["split", mint] config.
+            match find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)? {
+                Some(s) => require!(s.dev_bps > 0, LaunchpadError::BigRedNothingToRedirect),
+                None => refuse_gold_mint_if_passed(
+                    &ctx.accounts.market.mint,
+                    ctx.remaining_accounts,
+                    LaunchpadError::GoldMarket,
+                )?,
+            }
+        }
         // The AUTO trigger is a terminal one-shot. Once it has fired, refuse a new
         // non-zero target_sol so configure can't advertise an AUTO threshold that
         // will never honor (MANUAL stays available regardless).
@@ -952,22 +3241,81 @@ pub mod sigma_launchpad {
         Ok(())
     }
 
-    /// Permissionless secondary funding: deposit extra SOL into a launch's Big
+    /// Permissionless secondary funding: deposit extra funds into a launch's Big
     /// Red vault (e.g. to refuel post-graduation, where curve fees no longer
-    /// accrue). Pure System transfer — the pot is ALWAYS derived from the vault's
-    /// lamports, so there is no stored counter that could desync.
+    /// accrue).
+    ///
+    /// ⚠️ IN THE MARKET'S OWN ASSET, AND THIS USED TO BE LAMPORTS UNCONDITIONALLY.
+    /// The previous docblock ended "the pot is ALWAYS derived from the vault's
+    /// lamports, so there is no stored counter that could desync" — true when it
+    /// was written, false the moment quote markets existed. `execute_big_red`
+    /// reads the pot from `big_red_quote_vault` on a quote market, so a lamport
+    /// top-up credited an account the fire never looks at: Ok returned, SOL gone
+    /// from the payer, buyback exactly as funded as before. The lamports stayed
+    /// recoverable through reclaim's lamport sweep, so it was a capability
+    /// failure rather than a loss — a quote market simply could not be refuelled,
+    /// which every SOL market can do.
+    ///
+    /// Gated on the REQUIRED `quote_config`, not on which accounts the caller
+    /// passed, so the branch cannot be skipped by omission.
     pub fn top_up_big_red(ctx: Context<TopUpBigRed>, amount: u64) -> Result<()> {
         require!(amount > 0, LaunchpadError::TradeTooSmall);
-        system_program::transfer(
-            CpiContext::new(
-                ctx.accounts.system_program.to_account_info(),
-                system_program::Transfer {
-                    from: ctx.accounts.payer.to_account_info(),
-                    to: ctx.accounts.big_red_vault.to_account_info(),
-                },
-            ),
-            amount,
-        )?;
+        if !ctx.accounts.quote_config.data_is_empty() {
+            // QUOTE MARKET — `amount` counts the pair asset's base units, the
+            // same reinterpretation every other u64 on this market takes.
+            let qc: QuoteConfig = {
+                let data = ctx.accounts.quote_config.try_borrow_data()?;
+                let mut slice: &[u8] = &data;
+                QuoteConfig::try_deserialize(&mut slice)?
+            };
+            let pot = ctx
+                .accounts
+                .big_red_quote_vault
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let from = ctx
+                .accounts
+                .payer_quote
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qmint = ctx
+                .accounts
+                .quote_mint
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qprog = ctx
+                .accounts
+                .quote_token_program
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+            require!(pot.mint == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+            // The payer signs for their own account; no PDA signature here.
+            token_interface::transfer_checked(
+                CpiContext::new(
+                    qprog.to_account_info(),
+                    TransferChecked {
+                        from: from.to_account_info(),
+                        mint: qmint.to_account_info(),
+                        to: pot.to_account_info(),
+                        authority: ctx.accounts.payer.to_account_info(),
+                    },
+                ),
+                amount,
+                qc.quote_decimals,
+            )?;
+        } else {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.payer.to_account_info(),
+                        to: ctx.accounts.big_red_vault.to_account_info(),
+                    },
+                ),
+                amount,
+            )?;
+        }
         Ok(())
     }
 
@@ -992,7 +3340,7 @@ pub mod sigma_launchpad {
     /// funds. Within LEG B the buy and the LP-add are best-effort — if the post-buy
     /// pairing rounds to zero the LP-add is skipped and the surplus token/SOL
     /// stays in the vault to be swept by the next fire (no loss, no strand).
-    pub fn execute_big_red(ctx: Context<ExecuteBigRed>) -> Result<()> {
+    pub fn execute_big_red<'info>(ctx: Context<'_, '_, '_, 'info, ExecuteBigRed<'info>>) -> Result<()> {
         let (enabled, buyback_bps, target_sol, auto_fired, creator_key, mint_key) = {
             let m = &ctx.accounts.market;
             // Config and latch from the sibling PDA; identity from Market.
@@ -1018,8 +3366,22 @@ pub mod sigma_launchpad {
         // fee, so an atomic sandwich is not profitable. LARGE-tier pools (thin
         // fee) are NOT protected by the cap and are keeper-gated below. Excess
         // over the cap carries forward in the vault for the next fire.
-        let rent_min = Rent::get()?.minimum_balance(0);
-        let raw_pot = ctx.accounts.big_red_vault.lamports().saturating_sub(rent_min);
+        // ⚠️ THE POT LIVES WHERE buy_v2 PUT IT.
+        // On a quote market the creator's fee leg accrued into
+        // ["bigred_vault", mint] as TOKENS; the ["bigred", mint] SystemAccount
+        // holds only its rent. Reading lamports there would compute pot = 0 and
+        // fail BigRedUnderfunded on a market that has been accruing all along.
+        let is_quote_mkt = !ctx.accounts.quote_config.data_is_empty();
+        let raw_pot = if is_quote_mkt {
+            ctx.accounts
+                .big_red_quote_vault
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?
+                .amount
+        } else {
+            let rent_min = Rent::get()?.minimum_balance(0);
+            ctx.accounts.big_red_vault.lamports().saturating_sub(rent_min)
+        };
         let depth_cap = big_red::mul_div(
             pool0.sol_reserves,
             MAX_BIGRED_POOL_FRACTION_BPS as u64,
@@ -1100,11 +3462,29 @@ pub mod sigma_launchpad {
                         treasury: ctx.accounts.dex_treasury.to_account_info(),
                         creator: Some(ctx.accounts.creator.to_account_info()),
                         referrer: None,
+                        // Spec 5 wires these to the Big Red quote vault. Until
+                        // then Big Red fires on SOL pools only — and `pool_quote`
+                        // being REQUIRED means a quote pool cannot be paid by
+                        // accident: swap would reject the None quote accounts.
+                        pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                        pool_quote_vault: ctx.accounts.pool_quote_vault.as_ref().map(|a| a.to_account_info()),
+                        quote_mint: ctx.accounts.quote_mint.as_ref().map(|a| a.to_account_info()),
+                        // THE POT IS THE PAYER. On a quote market Big Red spends
+                        // its token vault, not the user's account.
+                        user_quote: ctx.accounts.big_red_quote_vault.as_ref().map(|a| a.to_account_info()),
+                        treasury_quote: ctx.accounts.dex_treasury_quote.as_ref().map(|a| a.to_account_info()),
+                        creator_quote: ctx.accounts.creator_quote.as_ref().map(|a| a.to_account_info()),
+                        referrer_quote: ctx.accounts.referrer_quote.as_ref().map(|a| a.to_account_info()),
+                        quote_token_program: ctx.accounts.quote_token_program.as_ref().map(|a| a.to_account_info()),
                         token_program: ctx.accounts.token_program.to_account_info(),
                         system_program: ctx.accounts.system_program.to_account_info(),
                     },
                     &[seeds],
-                ),
+                )
+                // The pool moves the launch mint inside this CPI; on a hooked
+                // mint it needs the hook's accounts, which arrive here as this
+                // instruction's remaining accounts and are forwarded whole.
+                .with_remaining_accounts(ctx.remaining_accounts.to_vec()),
                 buyback_sol,
                 min_out,
                 true,
@@ -1140,11 +3520,26 @@ pub mod sigma_launchpad {
                             treasury: ctx.accounts.dex_treasury.to_account_info(),
                             creator: Some(ctx.accounts.creator.to_account_info()),
                             referrer: None,
+                        // Spec 5 wires these to the Big Red quote vault. Until
+                        // then Big Red fires on SOL pools only — and `pool_quote`
+                        // being REQUIRED means a quote pool cannot be paid by
+                        // accident: swap would reject the None quote accounts.
+                        pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                        pool_quote_vault: ctx.accounts.pool_quote_vault.as_ref().map(|a| a.to_account_info()),
+                        quote_mint: ctx.accounts.quote_mint.as_ref().map(|a| a.to_account_info()),
+                        // THE POT IS THE PAYER. On a quote market Big Red spends
+                        // its token vault, not the user's account.
+                        user_quote: ctx.accounts.big_red_quote_vault.as_ref().map(|a| a.to_account_info()),
+                        treasury_quote: ctx.accounts.dex_treasury_quote.as_ref().map(|a| a.to_account_info()),
+                        creator_quote: ctx.accounts.creator_quote.as_ref().map(|a| a.to_account_info()),
+                        referrer_quote: ctx.accounts.referrer_quote.as_ref().map(|a| a.to_account_info()),
+                        quote_token_program: ctx.accounts.quote_token_program.as_ref().map(|a| a.to_account_info()),
                             token_program: ctx.accounts.token_program.to_account_info(),
                             system_program: ctx.accounts.system_program.to_account_info(),
                         },
                         &[seeds],
-                    ),
+                    )
+                    .with_remaining_accounts(ctx.remaining_accounts.to_vec()),
                     lp_buy_sol,
                     min_out,
                     true,
@@ -1194,9 +3589,18 @@ pub mod sigma_launchpad {
                                         .associated_token_program
                                         .to_account_info(),
                                     system_program: ctx.accounts.system_program.to_account_info(),
+                                    // LEG B on a quote pool deposits the pot's
+                                    // own asset. `user` above is the Big Red
+                                    // PDA, so `user_quote` is its token vault.
+                                    pool_quote: ctx.accounts.pool_quote.to_account_info(),
+                                    pool_quote_vault: ctx.accounts.pool_quote_vault.as_ref().map(|a| a.to_account_info()),
+                                    quote_mint: ctx.accounts.quote_mint.as_ref().map(|a| a.to_account_info()),
+                                    user_quote: ctx.accounts.big_red_quote_vault.as_ref().map(|a| a.to_account_info()),
+                                    quote_token_program: ctx.accounts.quote_token_program.as_ref().map(|a| a.to_account_info()),
                                 },
                                 &[seeds],
-                            ),
+                            )
+                            .with_remaining_accounts(ctx.remaining_accounts.to_vec()),
                             sol_in,
                             available_tokens,
                             min_lp,
@@ -1260,7 +3664,7 @@ pub mod sigma_launchpad {
     /// migrated launch can reclaim directly without the disable dance. Leaves the
     /// vault rent-exempt. The SPL accounts are OPTIONAL — omit them when there is
     /// no token/LP residue to sweep (e.g. a never-fired launch).
-    pub fn reclaim_big_red(ctx: Context<ReclaimBigRed>) -> Result<()> {
+    pub fn reclaim_big_red<'info>(ctx: Context<'_, '_, '_, 'info, ReclaimBigRed<'info>>) -> Result<()> {
         require!(
             !ctx.accounts.big_red_state.enabled
                 || ctx.accounts.market.status != MarketStatus::Graduated
@@ -1278,19 +3682,16 @@ pub mod sigma_launchpad {
             (ctx.accounts.vault_token.as_ref(), ctx.accounts.creator_token.as_ref())
         {
             if vt.amount > 0 {
-                token_interface::transfer_checked(
-                    CpiContext::new_with_signer(
-                        ctx.accounts.token_program.to_account_info(),
-                        TransferChecked {
-                            from: vt.to_account_info(),
-                            mint: ctx.accounts.mint.to_account_info(),
-                            to: dest.to_account_info(),
-                            authority: vault_ai.clone(),
-                        },
-                        &[seeds],
-                    ),
+                transfer_launch_token(
+                    &ctx.accounts.token_program.to_account_info(),
+                    vt.to_account_info(),
+                    ctx.accounts.mint.to_account_info(),
+                    dest.to_account_info(),
+                    vault_ai.clone(),
+                    ctx.remaining_accounts,
                     vt.amount,
                     ctx.accounts.mint.decimals,
+                    &[seeds],
                 )?;
             }
         }
@@ -1331,6 +3732,66 @@ pub mod sigma_launchpad {
                     ),
                     vl.amount,
                     lp_mint.decimals,
+                )?;
+            }
+        }
+
+        // ── Sweep the QUOTE pot, if this market has one. ────────────────────
+        // ⚠️ THE CREATOR'S ACCRUED FEES LIVE HERE ON A QUOTE MARKET, AND THIS
+        //    INSTRUCTION USED TO IGNORE THEM ENTIRELY.
+        // The legs above sweep the launch mint and the LP mint; the one below
+        // sweeps lamports. On a quote market the redirect the creator opted into
+        // put every accrued fee into ["bigred_vault", mint] as PAIR-ASSET
+        // tokens, and none of those three touches it — so reclaim returned Ok
+        // having moved nothing. Measured before the fix: a 50,000,000-unit pot
+        // was still 50,000,000 after a successful reclaim.
+        //
+        // Gated on the REQUIRED quote_config rather than on whether the caller
+        // bothered to pass the optionals, so a quote market cannot be reclaimed
+        // as if it were a SOL one.
+        if !ctx.accounts.quote_config.data_is_empty() {
+            let pot = ctx
+                .accounts
+                .big_red_quote_vault
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let dest = ctx
+                .accounts
+                .creator_quote
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qmint = ctx
+                .accounts
+                .quote_mint
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            let qprog = ctx
+                .accounts
+                .quote_token_program
+                .as_ref()
+                .ok_or(LaunchpadError::QuoteVaultMismatch)?;
+            // WHERE it lands, checked against the creator this market recorded —
+            // the same check the LP leg makes, for the same reason: a seeds
+            // constraint cannot reach a caller-supplied destination.
+            require!(
+                dest.owner == ctx.accounts.creator.key(),
+                LaunchpadError::WrongTokenAccounts
+            );
+            require!(pot.mint == qmint.key(), LaunchpadError::QuoteVaultMismatch);
+            if pot.amount > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        qprog.to_account_info(),
+                        TransferChecked {
+                            from: pot.to_account_info(),
+                            mint: qmint.to_account_info(),
+                            to: dest.to_account_info(),
+                            authority: vault_ai.clone(),
+                        },
+                        &[seeds],
+                    ),
+                    pot.amount,
+                    qmint.decimals,
                 )?;
             }
         }
@@ -1393,7 +3854,43 @@ pub mod sigma_launchpad {
         );
         require!(amount > 0, LaunchpadError::NothingToClaim);
 
-        debit_market(&ctx.accounts.market, &ctx.accounts.treasury, amount)?;
+        // ── PAY IN THE ASSET THE FEES WERE COLLECTED IN ──────────────────────
+        // ⚠️ THIS WAS `debit_market` UNCONDITIONALLY, AND ON A QUOTE MARKET IT
+        //    TURNED THE FUND TRAP THIS INSTRUCTION EXISTS TO CLOSE BACK ON.
+        // `lp_fee_reserve` + `protocol_fee_reserve` hold PAIR-ASSET base units
+        // once a QuoteConfig exists, and `debit_market` moves LAMPORTS off a
+        // Market PDA that then holds nothing but rent. So every call reverted —
+        // MathOverflow when the amount exceeded the spare lamports, otherwise
+        // BelowRentExempt — and a stalled quote market's fees were stranded
+        // permanently. Exactly what the docblock above calls "a standing rule: a
+        // bucket whose only exit is a threshold most launches never cross is a
+        // permanent loss."
+        //
+        // The one non-reverting path was worse: donate lamports to the Market PDA
+        // and the sweep SUCCEEDED, paid the treasury in SOL, and zeroed both
+        // quote counters — while the quote tokens stayed in the vault with
+        // nothing tracking them.
+        //
+        // ── THE SAME HELPER `graduate` PAYS THROUGH, NOT A COPY OF ITS BRANCH ──
+        // ⚠️ RUNTIME COVERAGE: SHARED-HELPER IDENTITY, NOT DIRECT EXECUTION.
+        // No test executes this instruction on a quote market (the 90-day gate
+        // above cannot be warped on a test validator). The branch used to be an
+        // inline copy of graduate's, with the two destination checks — correct
+        // by reading, executed by nothing. Now it IS graduate's: pay_treasury_leg
+        // is one function, and graduate's quote path is driven for real
+        // (freshQuoteGraduated in tests/big-red.ts). The suite pins that
+        // identity structurally. The caller here is ANONYMOUS, so the helper's
+        // destination pinning is what stops them naming their own account.
+        pay_treasury_leg(
+            &ctx.accounts.market,
+            &ctx.accounts.treasury,
+            &ctx.accounts.quote_config,
+            ctx.accounts.market_quote_vault.as_ref(),
+            ctx.accounts.treasury_quote.as_ref(),
+            ctx.accounts.quote_mint.as_ref(),
+            ctx.accounts.quote_token_program.as_ref(),
+            amount,
+        )?;
         let m = &mut ctx.accounts.market;
         m.lp_fee_reserve = 0;
         m.protocol_fee_reserve = 0;
@@ -1427,25 +3924,54 @@ pub mod sigma_launchpad {
     /// hard cap and a per-contributor record, and whether a quote-denominated
     /// presale should exist is a product decision nobody has made. Refused
     /// loudly rather than half-supported.
-    pub fn buy_v2(
-        ctx: Context<BuyV2>,
+    pub fn buy_v2<'info>(
+        ctx: Context<'_, '_, '_, 'info, BuyV2<'info>>,
         quote_in: u64,
         min_tokens_out: u64,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        // Gold is SOL-denominated in this release (spec §3: SOL markets fully,
+        // quote markets a clear refusal): the reflection vault holds lamports
+        // and the hour rule is wired into `buy`/`sell`. A LEGACY Gold mint on
+        // the quote path is refused before anything moves. A SPLIT market is
+        // Gold-hooked by construction and may pair exactly when it gives the
+        // holders nothing (O6) — `init_quote_config` refused it otherwise, and
+        // the arm below refuses a holders cut again, belt and braces.
+        let split = find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        // A hooked mint is a split launch and must show its split (SplitMissing);
+        // a split may pair exactly when it gives the holders nothing (O6).
+        require!(
+            split.is_some() || !mint_hooked_by(&ctx.accounts.mint.to_account_info(), &GOLD_PROGRAM_ID)?,
+            LaunchpadError::SplitMissing
+        );
+        refuse_unfloored_bagwork_trade(
+            &ctx.accounts.mint.to_account_info(),
+            &ctx.accounts.quote_config.quote_mint,
+        )?;
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
         require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
-        {
+        // Seconds since the market OPENED — the snipe fee's epoch, identical to
+        // v1's. The quote path is a separate instruction and inherits nothing
+        // from `buy` by being next to it: it shipped without `buy`'s clamp and a
+        // quote market was ungraduatable for it.
+        let since_open = {
             let m = &ctx.accounts.market;
             require!(
                 m.status == MarketStatus::Active && !m.finalized,
                 LaunchpadError::NotActive
             );
+            // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
+            // leaves the pre-open window one-directional, which is not a closed
+            // market. Placed with the other lifecycle guards so a closed market and
+            // a graduated one are refused at the same point.
+            let now = Clock::get()?.unix_timestamp;
+            require!(now >= m.trading_starts_at, LaunchpadError::TradingNotOpen);
             require!(
                 matches!(m.launch_mode, LaunchMode::FairLaunch),
                 LaunchpadError::QuoteBuyFairLaunchOnly
             );
-        }
+            now.checked_sub(m.trading_starts_at).ok_or(LaunchpadError::MathOverflow)?
+        };
         // The quote asset is the MARKET'S, never the caller's: QuoteConfig is
         // seeds-bound to this market and the mint is checked against it, so a
         // caller cannot pay in an asset of their choosing.
@@ -1453,31 +3979,102 @@ pub mod sigma_launchpad {
             ctx.accounts.quote_config.quote_mint == ctx.accounts.quote_mint.key(),
             LaunchpadError::QuoteVaultMismatch
         );
-        require!(quote_in > 0, LaunchpadError::TradeTooSmall);
+        // ⚠️ v1 HAS A DUST FLOOR AND buy_v2 HAD ONLY `> 0`.
+        // `buy` requires `sol_in >= MIN_BUY_LAMPORTS` (constants.rs:101). buy_v2
+        // required merely non-zero, so the quote path had no floor at all. Every
+        // buy writes the Market, both vaults, Big Red's vault and the creator's
+        // ATA, and rewrites `last_activity_at` — which is the same clock
+        // `sweep_stalled_lp_reserve` reads, so one-unit trades could hold a dead
+        // market off the 90-day sweep indefinitely.
+        //
+        // MIRRORED, not chosen: the identical MIN_BUY_LAMPORTS v1 uses. That is
+        // only sound because `init_quote_config` now admits 9-decimal pair assets
+        // only (QUOTE_DECIMALS_SUPPORTED), so 1_000_000 raw is the same relative
+        // floor here as on a SOL market. Against a 6-decimal asset the same
+        // constant would have been a 1000x stricter floor in real terms — the
+        // scale defect this branch closed one commit earlier.
+        require!(quote_in >= MIN_BUY_LAMPORTS, LaunchpadError::TradeTooSmall);
 
         let (virtual_quote, virtual_token, real_token_reserves) = {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token, m.real_token_reserves)
         };
 
-        let fee = curve::fee_cut(quote_in, trade_fee_bps)?;
-        let quote_for_curve = quote_in.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
-        let tokens_out = curve::buy_tokens_out(virtual_quote, virtual_token, quote_for_curve)?;
-        require!(tokens_out > 0, LaunchpadError::TradeTooSmall);
-        require!(tokens_out <= real_token_reserves, LaunchpadError::InsufficientCurveTokens);
+        // The amount the fee is charged ON — `quote_in` on a normal buy, the
+        // CLAMPED total on a curve-exhausting one. Every leg derives from it.
+        // ── THE SNIPE FEE, IN PAIR-ASSET BASE UNITS ──
+        // Same shape as v1's, and correct at this scale only because
+        // `init_quote_config` admits 9-decimal pair assets alone
+        // (QUOTE_DECIMALS_SUPPORTED) — the fee is a bps CUT rather than an
+        // absolute amount, so it is actually scale-free, but the surrounding
+        // MIN_BUY floor it interacts with is not.
+        let tax_bps = curve::snipe_fee_bps(since_open);
+        let mut snipe_fee = if tax_bps == 0 {
+            0
+        } else {
+            curve::fee_cut(quote_in, tax_bps)?
+        };
+        let after_tax = quote_in.checked_sub(snipe_fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut fee_base = after_tax;
+        let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
+        let mut quote_for_curve = after_tax.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        let mut tokens_out = curve::buy_tokens_out(virtual_quote, virtual_token, quote_for_curve)?;
+
+        // ── THE GRADUATING BUY. WITHOUT THIS CLAMP A QUOTE MARKET CANNOT
+        //    GRADUATE AT ALL. ──
+        // This began life as `require!(tokens_out <= real_token_reserves,
+        // InsufficientCurveTokens)` — the strict half of the hazard `buy`
+        // documents at length a thousand lines up. `buy` clamps the tokens AND
+        // re-bases the charge; buy_v2 did neither, it simply refused.
+        //
+        // That is not a conservative choice, it is a dead end. The curve
+        // exhausts DETERMINISTICALLY at the graduation threshold, so the buy
+        // that would carry `real_sol_reserves` across the line is exactly the
+        // buy whose `tokens_out` exceeds what is left. Every such buy reverted,
+        // `graduate` requires `real_sol >= threshold`, and no sequence of buys
+        // reaches it except one that lands on the boundary to the base unit.
+        // A quote market was unbuyable-out and therefore ungraduatable — found
+        // by a runtime test, invisible to every source-reading gate, because
+        // the instruction is present and correct-looking.
+        //
+        // Same fix as `buy`: sell only what remains, invert the curve for that
+        // amount, and charge only that. `.min(quote_in)` because `gross_up`
+        // rounds up and must never exceed what the user authorised.
+        if tokens_out > real_token_reserves {
+            tokens_out = real_token_reserves; // never over-sell the curve
+            let needed = curve::sol_in_for_tokens(virtual_quote, virtual_token, tokens_out)?;
+            // `.min(after_tax)` — the taxed units are not available to the curve.
+            let charged = curve::gross_up(needed, trade_fee_bps)?.min(after_tax);
+            fee_base = charged;
+            fee = curve::fee_cut(fee_base, trade_fee_bps)?;
+            quote_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+            // ⚠️ THE SNIPE FEE MUST FOLLOW THE CHARGE, NOT THE SEND — the same
+            // correction v1 carries, and it has to be written twice because the
+            // two instructions share no buy body. See the long note in `buy`.
+            let executed_gross = if tax_bps == 0 {
+                charged
+            } else {
+                curve::gross_up(charged, tax_bps)?.min(quote_in)
+            };
+            snipe_fee = executed_gross
+                .checked_sub(charged)
+                .ok_or(LaunchpadError::MathOverflow)?;
+        }
+        require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
         require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
 
         // ONE formula, the same one `buy` uses. See split_trade_fee.
         let legs = split_trade_fee(fee)?;
         let lp_cut = legs.lp;
         let creator_slice = legs.creator;
-        let treasury_cut = legs
-            .referral
-            .checked_add(legs.treasury)
-            .ok_or(LaunchpadError::MathOverflow)?;
+        // Sigma's leg alone — see `buy`. Identical with and without a partner.
+        let treasury_cut = legs.treasury;
+        // The snipe fee is held here exactly as it is held in the Market PDA's
+        // lamports on a SOL market — the quote vault is that PDA's analogue.
         let to_vault = quote_for_curve
             .checked_add(lp_cut)
             .and_then(|v| v.checked_add(treasury_cut))
+            .and_then(|v| v.checked_add(snipe_fee))
             .ok_or(LaunchpadError::MathOverflow)?;
 
         let qdec = ctx.accounts.quote_config.quote_decimals;
@@ -1502,25 +4099,93 @@ pub mod sigma_launchpad {
         // Big Red enabled: into ["bigred_vault", mint], the creator's buyback
         // pot in the pair asset. Disabled: straight to the creator's own quote
         // account. Custody never leaves the creator either way.
+        //
+        // Launch referral (spec §1.6): on a pair market the partner is paid in
+        // the PAIR ASSET, because that is what the fee was charged in — the
+        // destination is a quote-mint token account they own, found in the
+        // remaining accounts. No Gold branch here: a Gold market is refused a
+        // quote asset outright (`GoldQuoteMarketUnsupported`, above), so the
+        // waived-hour case cannot arise on this path.
+        let mut split_paid: Option<(u64, u64, u64)> = None;
         if creator_slice > 0 {
+            // The dev's destination — Big Red's quote vault or the creator's
+            // own quote account — is the same on both paths.
             let dest = if ctx.accounts.big_red_state.enabled {
                 ctx.accounts.big_red_quote_vault.to_account_info()
             } else {
                 ctx.accounts.creator_quote.to_account_info()
             };
-            token_interface::transfer_checked(
-                CpiContext::new(
-                    ctx.accounts.quote_token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.user_quote.to_account_info(),
-                        mint: ctx.accounts.quote_mint.to_account_info(),
-                        to: dest,
-                        authority: ctx.accounts.user.to_account_info(),
-                    },
-                ),
-                creator_slice,
-                qdec,
-            )?;
+            // The two cuts a pair market pays: (team, dev). On a split market
+            // the holders cut is 0 by construction (SplitHoldersOnQuoteMarket).
+            let (team_cut, dev_cut, team_dest): (u64, u64, Option<AccountInfo>) = if let Some(s) = split.as_ref() {
+                let cuts = split_cuts(creator_slice, s)?;
+                require!(cuts.holders == 0, LaunchpadError::SplitHoldersOnQuoteMarket);
+                let td = if s.team_bps > 0 {
+                    Some(
+                        find_team_destination(
+                            s,
+                            Some((&ctx.accounts.quote_mint.key(), &ctx.accounts.quote_token_program.key())),
+                            ctx.remaining_accounts,
+                        )?
+                        .clone(),
+                    )
+                } else {
+                    None
+                };
+                split_paid = Some((cuts.team, cuts.dev, 0));
+                (cuts.team, cuts.dev, td)
+            } else {
+                // LEGACY: the fixed 10-bps team wallet, folded to the creator
+                // when absent.
+                let referral_dest = find_launch_referral(
+                    &ctx.accounts.market.mint,
+                    Some((
+                        &ctx.accounts.quote_mint.key(),
+                        &ctx.accounts.quote_token_program.key(),
+                    )),
+                    ctx.remaining_accounts,
+                )?;
+                let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+                let creator_cut = creator_slice
+                    .checked_sub(referral_cut)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+                let rd = if referral_cut > 0 {
+                    Some(referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?.clone())
+                } else {
+                    None
+                };
+                (referral_cut, creator_cut, rd)
+            };
+            if team_cut > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new(
+                        ctx.accounts.quote_token_program.to_account_info(),
+                        TransferChecked {
+                            from: ctx.accounts.user_quote.to_account_info(),
+                            mint: ctx.accounts.quote_mint.to_account_info(),
+                            to: team_dest.ok_or(LaunchpadError::TeamWalletMissing)?,
+                            authority: ctx.accounts.user.to_account_info(),
+                        },
+                    ),
+                    team_cut,
+                    qdec,
+                )?;
+            }
+            if dev_cut > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new(
+                        ctx.accounts.quote_token_program.to_account_info(),
+                        TransferChecked {
+                            from: ctx.accounts.user_quote.to_account_info(),
+                            mint: ctx.accounts.quote_mint.to_account_info(),
+                            to: dest,
+                            authority: ctx.accounts.user.to_account_info(),
+                        },
+                    ),
+                    dev_cut,
+                    qdec,
+                )?;
+            }
         }
 
         // Tokens out: identical to `buy` — the launch token side does not care
@@ -1532,19 +4197,16 @@ pub mod sigma_launchpad {
             b"auth",
             &[ctx.accounts.market.vault_bump],
         ];
-        token_interface::transfer_checked(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.vault_token.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.user_token.to_account_info(),
-                    authority: ctx.accounts.vault.to_account_info(),
-                },
-                &[vault_seeds],
-            ),
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.vault_token.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.vault.to_account_info(),
+            ctx.remaining_accounts,
             tokens_out,
             ctx.accounts.mint.decimals,
+            &[vault_seeds],
         )?;
 
         let m = &mut ctx.accounts.market;
@@ -1552,7 +4214,12 @@ pub mod sigma_launchpad {
         m.virtual_token = m.virtual_token.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_add(quote_for_curve).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_sub(tokens_out).ok_or(LaunchpadError::MathOverflow)?;
-        m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
+        // lp_cut + the snipe fee, exactly as v1 accrues them.
+        m.lp_fee_reserve = m
+            .lp_fee_reserve
+            .checked_add(lp_cut)
+            .and_then(|v| v.checked_add(snipe_fee))
+            .ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
         emit!(TradeEvent {
@@ -1564,7 +4231,11 @@ pub mod sigma_launchpad {
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
+            snipe_fee,
         });
+        if let Some((team, dev, holders)) = split_paid {
+            emit!(SplitPaid { mint: m.mint, trader: ctx.accounts.user.key(), is_buy: true, team, dev, holders, waived: 0 });
+        }
         Ok(())
     }
 
@@ -1581,12 +4252,28 @@ pub mod sigma_launchpad {
     /// Market PDA — the same authority `debit_market` uses to move lamports on
     /// the SOL path, which is why the quote vault was given that authority at
     /// init rather than a vault-specific one.
-    pub fn sell_v2(
-        ctx: Context<SellV2>,
+    pub fn sell_v2<'info>(
+        ctx: Context<'_, '_, '_, 'info, SellV2<'info>>,
         tokens_in: u64,
         min_quote_out: u64,
     ) -> Result<()> {
         require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+        // Same refusal as buy_v2: a LEGACY Gold mint is SOL-only; a split
+        // market pairs when its holders share is 0.
+        let split = find_launch_split(&ctx.accounts.market.mint, ctx.remaining_accounts)?;
+        // A hooked mint is a split launch and must show its split (SplitMissing);
+        // a split may pair exactly when it gives the holders nothing (O6).
+        require!(
+            split.is_some() || !mint_hooked_by(&ctx.accounts.mint.to_account_info(), &GOLD_PROGRAM_ID)?,
+            LaunchpadError::SplitMissing
+        );
+        // And the same unfloored-Bagwork refusal, in BOTH directions. A gate on
+        // the buy alone would leave an existing bag sellable into a market the
+        // floor cannot read — which is the exit the §4.6 wall is about.
+        refuse_unfloored_bagwork_trade(
+            &ctx.accounts.mint.to_account_info(),
+            &ctx.accounts.quote_config.quote_mint,
+        )?;
         let trade_fee_bps = ctx.accounts.config.trade_fee_bps;
         require!(trade_fee_bps == TRADE_FEE_BPS, LaunchpadError::FeeTooHigh);
         {
@@ -1594,6 +4281,14 @@ pub mod sigma_launchpad {
             require!(
                 m.status == MarketStatus::Active && !m.finalized,
                 LaunchpadError::NotActive
+            );
+            // ⚠️ THE OPEN GATE. Every swap, both directions — a gate on buy alone
+            // leaves the pre-open window one-directional, which is not a closed
+            // market. Placed with the other lifecycle guards so a closed market and
+            // a graduated one are refused at the same point.
+            require!(
+                Clock::get()?.unix_timestamp >= m.trading_starts_at,
+                LaunchpadError::TradingNotOpen
             );
             require!(
                 matches!(m.launch_mode, LaunchMode::FairLaunch),
@@ -1606,6 +4301,32 @@ pub mod sigma_launchpad {
         );
         require!(tokens_in > 0, LaunchpadError::TradeTooSmall);
 
+        // ── MEASURE WHAT ARRIVES, THEN PRICE IT — exactly as `sell` does, and
+        // for exactly the same reason. See the long note there: a Bagwork
+        // mint withholds its tax on the way in, so pricing `tokens_in` pays
+        // the seller for tokens the curve never received. The two directions
+        // must agree or the quote path becomes the cheaper drain.
+        let vault_before = ctx.accounts.vault_token.amount;
+        transfer_launch_token(
+            &ctx.accounts.token_program.to_account_info(),
+            ctx.accounts.user_token.to_account_info(),
+            ctx.accounts.mint.to_account_info(),
+            ctx.accounts.vault_token.to_account_info(),
+            ctx.accounts.user.to_account_info(),
+            ctx.remaining_accounts,
+            tokens_in,
+            ctx.accounts.mint.decimals,
+            &[],
+        )?;
+        ctx.accounts.vault_token.reload()?;
+        let received = ctx
+            .accounts
+            .vault_token
+            .amount
+            .checked_sub(vault_before)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        require!(received > 0, LaunchpadError::TradeTooSmall);
+
         let (virtual_quote, virtual_token, reserves) = {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token, m.real_sol_reserves)
@@ -1613,7 +4334,8 @@ pub mod sigma_launchpad {
         // CLAMP, DO NOT REVERT — and re-derive the fee on the clamped gross,
         // exactly as `sell` does. Deriving the legs from the clamped figure is
         // what stops a second base drifting away from the fee.
-        let mut quote_out_gross = curve::sell_sol_out(virtual_quote, virtual_token, tokens_in)?;
+        // `received`, NOT `tokens_in` — see the measurement above.
+        let mut quote_out_gross = curve::sell_sol_out(virtual_quote, virtual_token, received)?;
         if quote_out_gross > reserves {
             quote_out_gross = reserves;
         }
@@ -1624,25 +4346,8 @@ pub mod sigma_launchpad {
         let legs = split_trade_fee(fee)?;
         let lp_cut = legs.lp;
         let creator_slice = legs.creator;
-        let treasury_cut = legs
-            .referral
-            .checked_add(legs.treasury)
-            .ok_or(LaunchpadError::MathOverflow)?;
-
-        // Tokens in: seller -> curve vault. Signed by the seller.
-        token_interface::transfer_checked(
-            CpiContext::new(
-                ctx.accounts.token_program.to_account_info(),
-                TransferChecked {
-                    from: ctx.accounts.user_token.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.vault_token.to_account_info(),
-                    authority: ctx.accounts.user.to_account_info(),
-                },
-            ),
-            tokens_in,
-            ctx.accounts.mint.decimals,
-        )?;
+        // Sigma's leg alone — see `buy`. Identical with and without a partner.
+        let treasury_cut = legs.treasury;
 
         let mint_key = ctx.accounts.market.mint;
         let market_bump = ctx.accounts.market.bump;
@@ -1669,33 +4374,94 @@ pub mod sigma_launchpad {
 
         // The creator leg — again the ONLY leg that leaves during bonding, and
         // again into the creator's own custody on both branches.
+        //
+        // Launch referral (spec §1.6) — see `buy_v2`. The payer is the curve's
+        // quote vault rather than the seller, so the partner's slice is signed
+        // by the Market PDA like every other outgoing quote transfer here.
+        let mut split_paid: Option<(u64, u64, u64)> = None;
         if creator_slice > 0 {
             let dest = if ctx.accounts.big_red_state.enabled {
                 ctx.accounts.big_red_quote_vault.to_account_info()
             } else {
                 ctx.accounts.creator_quote.to_account_info()
             };
-            token_interface::transfer_checked(
-                CpiContext::new_with_signer(
-                    ctx.accounts.quote_token_program.to_account_info(),
-                    TransferChecked {
-                        from: ctx.accounts.quote_vault.to_account_info(),
-                        mint: ctx.accounts.quote_mint.to_account_info(),
-                        to: dest,
-                        authority: ctx.accounts.market.to_account_info(),
-                    },
-                    &[market_seeds],
-                ),
-                creator_slice,
-                qdec,
-            )?;
+            // (team, dev, team destination) — see `buy_v2`.
+            let (team_cut, dev_cut, team_dest): (u64, u64, Option<AccountInfo>) = if let Some(s) = split.as_ref() {
+                let cuts = split_cuts(creator_slice, s)?;
+                require!(cuts.holders == 0, LaunchpadError::SplitHoldersOnQuoteMarket);
+                let td = if s.team_bps > 0 {
+                    Some(
+                        find_team_destination(
+                            s,
+                            Some((&ctx.accounts.quote_mint.key(), &ctx.accounts.quote_token_program.key())),
+                            ctx.remaining_accounts,
+                        )?
+                        .clone(),
+                    )
+                } else {
+                    None
+                };
+                split_paid = Some((cuts.team, cuts.dev, 0));
+                (cuts.team, cuts.dev, td)
+            } else {
+                let referral_dest = find_launch_referral(
+                    &ctx.accounts.market.mint,
+                    Some((
+                        &ctx.accounts.quote_mint.key(),
+                        &ctx.accounts.quote_token_program.key(),
+                    )),
+                    ctx.remaining_accounts,
+                )?;
+                let referral_cut = if referral_dest.is_some() { legs.referral } else { 0 };
+                let creator_cut = creator_slice
+                    .checked_sub(referral_cut)
+                    .ok_or(LaunchpadError::MathOverflow)?;
+                let rd = if referral_cut > 0 {
+                    Some(referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?.clone())
+                } else {
+                    None
+                };
+                (referral_cut, creator_cut, rd)
+            };
+            if team_cut > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.quote_token_program.to_account_info(),
+                        TransferChecked {
+                            from: ctx.accounts.quote_vault.to_account_info(),
+                            mint: ctx.accounts.quote_mint.to_account_info(),
+                            to: team_dest.ok_or(LaunchpadError::TeamWalletMissing)?,
+                            authority: ctx.accounts.market.to_account_info(),
+                        },
+                        &[market_seeds],
+                    ),
+                    team_cut,
+                    qdec,
+                )?;
+            }
+            if dev_cut > 0 {
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.quote_token_program.to_account_info(),
+                        TransferChecked {
+                            from: ctx.accounts.quote_vault.to_account_info(),
+                            mint: ctx.accounts.quote_mint.to_account_info(),
+                            to: dest,
+                            authority: ctx.accounts.market.to_account_info(),
+                        },
+                        &[market_seeds],
+                    ),
+                    dev_cut,
+                    qdec,
+                )?;
+            }
         }
 
         let m = &mut ctx.accounts.market;
-        m.virtual_token = m.virtual_token.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.virtual_token = m.virtual_token.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.virtual_sol = m.virtual_sol.checked_sub(quote_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(quote_out_gross).ok_or(LaunchpadError::MathOverflow)?;
-        m.real_token_reserves = m.real_token_reserves.checked_add(tokens_in).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_token_reserves = m.real_token_reserves.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
@@ -1704,11 +4470,16 @@ pub mod sigma_launchpad {
             trader: ctx.accounts.user.key(),
             is_buy: false,
             sol_amount: quote_out_gross,
-            token_amount: tokens_in,
+            // What the curve ABSORBED — see `sell`.
+            token_amount: received,
             virtual_sol: m.virtual_sol,
             virtual_token: m.virtual_token,
             real_sol_reserves: m.real_sol_reserves,
+            snipe_fee: 0,
         });
+        if let Some((team, dev, holders)) = split_paid {
+            emit!(SplitPaid { mint: m.mint, trader: ctx.accounts.user.key(), is_buy: false, team, dev, holders, waived: 0 });
+        }
         Ok(())
     }
 
@@ -1724,9 +4495,68 @@ pub mod sigma_launchpad {
     /// would reinterpret reserves already collected: 30_000_000_000 lamports
     /// silently becoming 30_000_000_000 USDC base units is a 100,000x
     /// revaluation of a live market. Refused unless the curve is untouched.
+    ///
+    /// ⚠️ ON A BAGWORK MARKET THIS INSTRUCTION CANNOT SUCCEED, AND THE ERROR
+    ///    YOU WILL SEE DOES NOT COME FROM THIS FILE. Read this before hunting
+    ///    for the bug.
+    /// `create_launch_bagwork` creates a `NativeQuoteLock` at
+    /// ["quote_vault", mint] — the address the `quote_vault` slot below is
+    /// `init` on — so Anchor's `init` fails inside the SYSTEM PROGRAM with
+    ///
+    ///     Allocate: account {...} already in use
+    ///     (SystemError::AccountAlreadyInUse, 0x0)
+    ///
+    /// during `try_accounts`, BEFORE the handler body runs. There is no
+    /// `LaunchpadError` for it and there deliberately cannot be: the refusal is
+    /// the runtime account model rather than a branch in this program, which is
+    /// precisely why it cannot be skipped by omitting an account. The clause in
+    /// the handler that LOOKS like the refusal
+    /// (`refuse_unfloored_bagwork_quote`) is belt-and-braces and reads the mint
+    /// from the remaining accounts, so it refuses nobody who omits it — see its
+    /// docblock, which names all three layers.
     pub fn init_quote_config(ctx: Context<InitQuoteConfig>) -> Result<()> {
         let m = &ctx.accounts.market;
         require!(m.status == MarketStatus::Active && !m.finalized, LaunchpadError::NotActive);
+        // Gold is SOL-only in this release; this struct cannot name the launch
+        // mint, so the client passes it as a remaining account and a Gold mint
+        // is refused here, before a QuoteConfig exists that buy_v2/sell_v2
+        // would then refuse on every trade.
+        // A SPLIT market is Gold-hooked by construction, so the Gold refusal
+        // is only for LEGACY Gold mints; a split may pair against a quote
+        // asset exactly when it gives the holders nothing (O6) — the holders'
+        // vault is SOL-denominated until Gold admits the pair asset.
+        match find_launch_split(&m.mint, ctx.remaining_accounts)? {
+            Some(s) => require!(s.holders_bps == 0, LaunchpadError::SplitHoldersOnQuoteMarket),
+            None => refuse_gold_mint_if_passed(
+                &m.mint,
+                ctx.remaining_accounts,
+                LaunchpadError::GoldQuoteMarketUnsupported,
+            )?,
+        }
+        // ⚠️ FAIRLAUNCH ONLY, BECAUSE THE OTHER MODES HAVE NO BUY PATH AT ALL.
+        // buy_v2's own docblock already settled the policy — "FAIRLAUNCH ONLY,
+        // DELIBERATELY … whether a quote-denominated presale should exist is a
+        // product decision nobody has made. Refused loudly rather than
+        // half-supported." This is the boundary where that refusal belongs.
+        // Enforced only at buy time, it produced exactly the half-support the
+        // docblock says it avoided:
+        //   • `buy_v2` refuses a presale mode (QuoteBuyFairLaunchOnly)
+        //   • `buy` is the ONLY contribution path for PresaleFixed and
+        //     PresaleWhitelist, and refuses a quote market (QuoteMarketUseV2)
+        //     because it would credit LAMPORTS to a quote-denominated curve
+        // Both doors shut, by two correct changes that never met. The market was
+        // bricked at creation with no instruction able to take money, while the
+        // creator had already paid non-refundable rent for QuoteConfig, the
+        // curve's quote vault and Big Red's quote vault — none of which has a
+        // close path. `init` means there was no second attempt on that mint.
+        //
+        // Same error as buy_v2, deliberately: one restriction stated once, so the
+        // message at creation is the message the first buy would have given. A
+        // new variant would let the two drift.
+        require!(
+            matches!(m.launch_mode, LaunchMode::FairLaunch),
+            LaunchpadError::QuoteBuyFairLaunchOnly
+        );
         // "Untouched" measured on every accumulator that can hold value, not
         // just the headline one. A presale contribution is funds too.
         require!(
@@ -1736,7 +4566,97 @@ pub mod sigma_launchpad {
                 && m.protocol_fee_reserve == 0,
             LaunchpadError::QuoteConfigTooLate
         );
+        // ⚠️ THE SCALE IS NOT EXPRESSIBLE FOR AN ASSET THAT IS NOT 9-DECIMAL, SO
+        //    THE ASSET IS REFUSED RATHER THAN HALF-SUPPORTED.
+        // This program carries the curve's scale as two LAMPORT LITERALS:
+        // INIT_VIRTUAL_SOL (30 * 1e9) seeds `m.virtual_sol` at creation, and
+        // GRADUATION_SOL_THRESHOLD (85 * 1e9) is what `graduate` compares
+        // `real_sol_reserves` against. Neither is rescaled here — QuoteConfig has
+        // no scale field — so on a quote market those same raw u64s are
+        // reinterpreted as the pair asset's base units. The curve's SHAPE survives
+        // (85/30 either way); its ABSOLUTE SCALE becomes SOL's nine decimals.
+        //
+        // Measured against this repo's own registry, src/lib/launchpad/quoteAssets.ts,
+        // whose `initVirtualQuoteRaw` is 2_700_000_000 for a $1-pegged 6dp asset:
+        //   9dp   bar 85_000_000_000 = 85 SOL          — exact, the constants' own basis
+        //   6dp   bar 85_000_000_000 = 85,000 USDC     — registry calls for 7,650. 11.11x
+        //   18dp  bar 85e9 / 1e18 ≈ 0.000000085 units  — graduates on the first dust buy
+        //
+        // Both directions are reachable: the creator supplies `quote_mint` and
+        // nothing constrains it. `InitQuoteConfig` has no allowlist, and
+        // `reject_hazardous_quote_mint` below inspects mint EXTENSIONS only, never
+        // decimals. So the low direction is attacker-chosen.
+        //
+        // contracts/evm/SigmaBondingCurve.sol:57 already states the principle this
+        // breaks: "The quote scale is a DEPLOY PARAMETER (`initVirtualQuote`), not a
+        // constant, because the GRADUATION POINT IS PER-CHAIN while the curve's
+        // shape is not." That contract keeps only the RATIO as a constant
+        // (GRADUATION_NUM / GRADUATION_DEN = 85/30) and takes the scale in.
+        //
+        // Wiring the registry's per-asset scale in here is a SEPARATE, SEQUENCED
+        // ROUND: it needs a per-asset scale the program can trust, which means an
+        // authority-written on-chain registry — a new account, a new admin
+        // instruction and an appended account on this struct. Shipping that
+        // mid-review is how the next critical arrives; this branch has already had
+        // two account-ordinal incidents. So the boundary holds the line instead,
+        // exactly as the FairLaunch-only refusal above does: one restriction,
+        // stated once, at creation, rather than a market that can take money it
+        // cannot price.
+        //
+        // REMOVING THIS require! WITHOUT SHIPPING THE SCALE re-opens both
+        // directions. scripts/verify-quote-registry.ts §10 is the gate that says
+        // so: it binds every calibrated asset in the registry to the constants
+        // this program actually applies, and it fails unless the asset's scale
+        // reaches the program OR the program refuses that asset. (It cited §9
+        // until that file's two sections — both of which shipped printed as
+        // "9." — were renumbered; §9 is the probe-shape section and has nothing
+        // to do with the scale binding.) §11 then couples the scale admitted
+        // here to a scale sigma-bagwork has a FLOOR for, and §12 pins the
+        // create-before-funds, never-close ordering on `quote_config` that
+        // bagwork's "an absent descriptor means SOL" default rests on.
+        require!(
+            ctx.accounts.quote_mint.decimals == QUOTE_DECIMALS_SUPPORTED,
+            LaunchpadError::QuoteScaleUnsupported
+        );
         reject_hazardous_quote_mint(&ctx.accounts.quote_mint.to_account_info())?;
+        // ⚠️ A BAGWORK LAUNCH MAY NOT BE DENOMINATED IN AN ASSET THAT HAS NO
+        //    §4.6 FLOOR. BELT AND BRACES ONLY — a Bagwork launch created by
+        //    `create_launch_bagwork` never reaches this line, because the
+        //    native-SOL quote lock already failed the transaction in
+        //    `try_accounts` (see this instruction's docblock). This clause reads
+        //    the mint from the remaining accounts and so refuses nobody who
+        //    omits it; `refuse_unfloored_bagwork_quote`'s own docblock names all
+        //    three layers and the one narrow configuration this one covers.
+        //
+        // ⚠️ DELIBERATELY *AFTER* THE SCALE GATE, AND THE ORDER IS THE ERROR MAP
+        //    — FOR THE NON-BAGWORK MARKETS THAT CAN STILL REACH IT.
+        // A 6-decimal (every dollar stable) or 8-decimal (tokenised equity)
+        // quote has no floor either, so this clause would refuse it too — but
+        // `QuoteScaleUnsupported` one line above names a NARROWER and more
+        // actionable fact about those assets, so it runs first.
+        //
+        // ⚠️ AND THE ERROR MAP ON A BAGWORK MARKET IS NOW THE LOCK'S, NOT THIS
+        //    ORDERING'S — SAID PLAINLY, BECAUSE A SPEC USED TO PIN THE OLD ONE.
+        // Since `create_launch_bagwork` started creating the `NativeQuoteLock`,
+        // NONE of this instruction's handler gates — the Gold refusal, the
+        // FairLaunch-only clause, `QuoteConfigTooLate`, `QuoteScaleUnsupported`,
+        // the hazardous-extension check or this line — is reachable on a Bagwork
+        // market: `try_accounts` fails first with the system program's
+        // `AccountAlreadyInUse`. So a Bagwork launch no longer gets
+        // `QuoteScaleUnsupported` for a 6-dp quote; it gets the lock's refusal
+        // for every quote, which is the stricter direction and the intended one.
+        // Non-Bagwork markets keep every error they had, unchanged.
+        //
+        // NOT a blanket allowlist on this instruction, deliberately. The §4.6
+        // floor only exists for Bagwork launches — a plain quote market has no
+        // hard wall to lift, so no floor to miss — and a blanket refusal would
+        // delete the quote-market feature outright. Scoped to Bagwork; plain
+        // quote markets are untouched by this line.
+        refuse_unfloored_bagwork_quote(
+            &m.mint,
+            &ctx.accounts.quote_mint.key(),
+            ctx.remaining_accounts,
+        )?;
 
         let qc = &mut ctx.accounts.quote_config;
         qc.mint = m.mint;
@@ -1759,6 +4679,67 @@ pub mod sigma_launchpad {
         });
         Ok(())
     }
+
+    /// Name this launch's referral partner — ["referral", mint], creator-signed,
+    /// ONE SHOT. docs/TOKEN_CONTRACTS_SPEC.md §1.6.
+    ///
+    /// From here on, REFERRAL_FEE_BPS of every curve trade's fee — 10 of the
+    /// creator's own 50 — is paid to `wallet` instead of the creator. Sigma's
+    /// 60 and the LP's 20 are not touched, and the trader pays the same 1.30%
+    /// they paid before. This is a DELEGATION OF THE CREATOR'S CUT, which is
+    /// why only the creator can sign it.
+    ///
+    /// ⚠️ ONE SHOT IS THE `init`, NOT A CHECK. `init` (never
+    /// `init_if_needed`) means the runtime refuses the second call on the
+    /// account already existing, so there is no code path that can change or
+    /// clear a partner — see the note on `LaunchReferral` for why that is the
+    /// product rule and not an omission.
+    ///
+    /// ⚠️ NO LIFECYCLE GATE, DELIBERATELY. A market's status is not checked:
+    /// the client sends this right after the launch confirms, and a second
+    /// transaction can fail for reasons that have nothing to do with the
+    /// market (fee payer, blockhash), so a creator must be able to retry it.
+    /// Setting it late only shortens the window in which the partner is paid,
+    /// and setting it after graduation pays nobody anything — the curve is the
+    /// only venue that reads this account, and the DEX keeps its own separate
+    /// per-trade referral (§1.6 D8).
+    ///
+    /// ⚠️ THE BADGE RULE IS NOT HERE AND CANNOT BE. Who may be named — a Sigma
+    /// profile holding a verification badge — is checked by
+    /// GET /api/launchpad/referral/check and re-checked by the metadata route
+    /// before the wallet is persisted. A program cannot read a profile. This
+    /// instruction stores the wallet it is handed; it is honest about that
+    /// rather than carrying a field that would always say yes.
+    pub fn set_launch_referral(ctx: Context<SetLaunchReferral>, wallet: Pubkey) -> Result<()> {
+        // Delegating your own cut to yourself is a no-op that reads on chain,
+        // and on every surface built off it, as a partnership. Refused so the
+        // record cannot say something the money does not.
+        require_keys_neq!(
+            wallet,
+            ctx.accounts.creator.key(),
+            LaunchpadError::SelfReferral
+        );
+        // The default pubkey is the system program's own address: a partner set
+        // to it would route 10 bps per trade somewhere unspendable, forever and
+        // irreversibly (one shot, no setter). Almost certainly an uninitialised
+        // client field rather than a choice.
+        require_keys_neq!(
+            wallet,
+            Pubkey::default(),
+            LaunchpadError::ReferralWalletMismatch
+        );
+        let r = &mut ctx.accounts.launch_referral;
+        r.mint = ctx.accounts.market.mint;
+        r.wallet = wallet;
+        r.bump = ctx.bumps.launch_referral;
+        emit!(LaunchReferralSet {
+            mint: r.mint,
+            creator: ctx.accounts.creator.key(),
+            wallet,
+        });
+        Ok(())
+    }
+
 }
 
 /// The quote asset's mint must not be able to move value behind the curve's
@@ -1817,6 +4798,82 @@ fn debit_market<'info>(
         .checked_add(amount)
         .ok_or(LaunchpadError::MathOverflow)?;
     Ok(())
+}
+
+/* ── Helper: pay the protocol/treasury leg in the MARKET'S asset ─────────── */
+//
+// Shared by `graduate` (graduation fee + the held protocol reserve) and
+// `sweep_stalled_lp_reserve` (the held LP + protocol reserves of a launch that
+// died). ONE function, deliberately: these two instructions are the only exits
+// for the reserves the curve holds back during bonding, and the sweep's quote
+// branch was a second inline copy of graduate's. A copy is code the suite
+// cannot execute — the sweep's 90-day stall gate cannot be driven on a test
+// validator — so it had no runtime evidence at all. Sharing the helper is what
+// makes the runtime coverage `graduate` has (freshQuoteGraduated in
+// tests/big-red.ts) count for the sweep's value path: the evidence is by
+// shared-helper identity, not by direct execution, and the suite pins that
+// identity structurally.
+//
+// SOL market: a lamport debit off the Market PDA, as before. Quote market: a
+// `transfer_checked` out of the market's quote vault, signed by the Market PDA,
+// into a token account the PINNED treasury owns in the QuoteConfig's mint. The
+// mint AND the token program are checked against what the market recorded — a
+// CPI's dispatch target is the market's choice, never the caller's.
+#[allow(clippy::too_many_arguments)]
+fn pay_treasury_leg<'info>(
+    market: &Account<'info, Market>,
+    treasury: &AccountInfo<'info>,
+    quote_config: &UncheckedAccount<'info>,
+    market_quote_vault: Option<&InterfaceAccount<'info, TokenAccount>>,
+    treasury_quote: Option<&InterfaceAccount<'info, TokenAccount>>,
+    quote_mint: Option<&InterfaceAccount<'info, Mint>>,
+    quote_token_program: Option<&Interface<'info, TokenInterface>>,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    if quote_config.data_is_empty() {
+        return debit_market(market, treasury, amount);
+    }
+    // Owned deserialize, not Account::try_from — the latter borrows an
+    // AccountInfo for 'info and this one is local. Same shape as `migrate`.
+    let qc: QuoteConfig = {
+        let data = quote_config.try_borrow_data()?;
+        let mut slice: &[u8] = &data;
+        QuoteConfig::try_deserialize(&mut slice)?
+    };
+    let from = market_quote_vault.ok_or(LaunchpadError::QuoteVaultMismatch)?;
+    let to = treasury_quote.ok_or(LaunchpadError::QuoteVaultMismatch)?;
+    let qmint = quote_mint.ok_or(LaunchpadError::QuoteVaultMismatch)?;
+    let qprog = quote_token_program.ok_or(LaunchpadError::QuoteVaultMismatch)?;
+    require!(qmint.key() == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+    require!(
+        qprog.key() == qc.quote_token_program,
+        LaunchpadError::QuoteVaultMismatch
+    );
+    // WHERE the money lands, checked against the treasury the config pins —
+    // not merely that the account is shaped like a token account. `treasury`
+    // is `address = config.platform_treasury` in both callers, so pinning the
+    // destination's OWNER to it pins the destination.
+    require!(to.mint == qc.quote_mint, LaunchpadError::QuoteVaultMismatch);
+    require!(to.owner == treasury.key(), LaunchpadError::QuoteVaultMismatch);
+    let mint_key = market.mint;
+    let seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[market.bump]];
+    token_interface::transfer_checked(
+        CpiContext::new_with_signer(
+            qprog.to_account_info(),
+            TransferChecked {
+                from: from.to_account_info(),
+                mint: qmint.to_account_info(),
+                to: to.to_account_info(),
+                authority: market.to_account_info(),
+            },
+            &[seeds],
+        ),
+        amount,
+        qc.quote_decimals,
+    )
 }
 
 /* ── Helper: read a typed snapshot of the Sigma DEX pool ─────────────────────
@@ -1930,6 +4987,475 @@ pub struct CreateLaunch<'info> {
     pub rent: Sysvar<'info, Rent>,
 }
 
+/// `create_launch_marketing` — spec §2.3.3, accounts in this exact order.
+/// Every typed account is Boxed: sixteen accounts with three `init`s put the
+/// generated `try_accounts` past the 4 KB BPF frame otherwise, and boxing
+/// costs nothing on the wire.
+#[derive(Accounts)]
+pub struct CreateLaunchMarketing<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The Token-2022 mint the client initialized in this transaction with the
+    /// paper-hands hook; authority = the market PDA, revoked in the handler
+    /// after both mints. Not `init`: Anchor cannot express the extension.
+    #[account(mut)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// Vault token account holding the curve's supply. Authority = Vault PDA.
+    /// Created under the mint's token program, so it carries the account
+    /// extension the hook requires.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+        token::token_program = token_program,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["config"] on sigma_marketing. Unchecked here so the marketing
+    /// program's `Config` type does not collide with this program's own in the
+    /// IDL (the same reason ExecuteBigRed reads the DEX config unchecked); the
+    /// CPI deserializes and validates it.
+    #[account(
+        seeds = [sigma_marketing::constants::CONFIG_SEED],
+        bump,
+        seeds::program = sigma_marketing::ID,
+    )]
+    pub marketing_config: UncheckedAccount<'info>,
+    /// CHECK: ["allocation", mint] on sigma_marketing — created by the CPI.
+    #[account(
+        mut,
+        seeds = [sigma_marketing::constants::ALLOCATION_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_marketing::ID,
+    )]
+    pub marketing_allocation: UncheckedAccount<'info>,
+    /// CHECK: ["marketing_vault", mint] on sigma_marketing — created by the
+    /// CPI, then minted into by this instruction.
+    #[account(
+        mut,
+        seeds = [sigma_marketing::constants::VAULT_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_marketing::ID,
+    )]
+    pub marketing_vault: UncheckedAccount<'info>,
+    /// CHECK: ["extra-account-metas", mint] on sigma_paperhands — the hook's
+    /// validation account, created by the marketing program's CPI into the hook.
+    #[account(
+        mut,
+        seeds = [sigma_paperhands::constants::EXTRA_ACCOUNT_METAS_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_paperhands::ID,
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    pub marketing_program: Program<'info, SigmaMarketing>,
+    pub paperhands_program: Program<'info, SigmaPaperhands>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+/// `create_launch_gold` — spec §3, accounts in this exact order: the
+/// create_launch prefix (the mint not signing, as for the marketing launch),
+/// then the Gold program's three PDAs and the program itself. Every typed
+/// account is Boxed for the same 4 KB-frame reason as CreateLaunchMarketing.
+#[derive(Accounts)]
+pub struct CreateLaunchGold<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The Token-2022 mint the client initialized in this transaction with the
+    /// gold hook; authority = the market PDA, revoked in the handler after the
+    /// mint. Not `init`: Anchor cannot express the extension.
+    #[account(mut)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// Vault token account holding the curve's supply. Authority = Vault PDA.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+        token::token_program = token_program,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    /// Inert on a Gold market (D1), but its presence is what buy/sell require.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["gold", mint] on sigma_gold — created by the CPI. Unchecked so
+    /// the Gold program's types stay out of this IDL (the ExecuteBigRed /
+    /// CreateLaunchMarketing precedent).
+    #[account(
+        mut,
+        seeds = [GOLD_CONFIG_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_config: UncheckedAccount<'info>,
+    /// CHECK: ["gold_vault", mint] on sigma_gold — the reflection vault, a
+    /// system-owned PDA the CPI makes rent-exempt.
+    #[account(
+        mut,
+        seeds = [GOLD_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_vault: UncheckedAccount<'info>,
+    /// CHECK: ["extra-account-metas", mint] on sigma_gold — the hook's
+    /// validation account, created by the CPI.
+    #[account(
+        mut,
+        seeds = [sigma_gold::constants::EXTRA_ACCOUNT_METAS_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    pub gold_program: Program<'info, SigmaGold>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+/* ── Fee split accounts (docs/fee-split-pivot-2026-10-11.md §6.2) — APPENDED ── */
+
+/// `create_launch_split` — the `CreateLaunchGold` list VERBATIM, then the
+/// split, then the marketing bolt-on's two OPTIONAL accounts (the program id
+/// in their slots when `marketing_bps == 0`). Typed accounts are Boxed for the
+/// same 4 KB-frame reason as CreateLaunchGold; boxing changes nothing on the
+/// wire.
+#[derive(Accounts)]
+pub struct CreateLaunchSplit<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The Token-2022 mint the client initialized in this transaction with the
+    /// composite (sigma_gold) hook; authority = the market PDA, revoked in the
+    /// handler after the mint. Not `init`: Anchor cannot express the extension.
+    #[account(mut)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+        token::token_program = token_program,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    /// Armed later only when the split gives the dev a share (O3).
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["gold", mint] on sigma_gold — created by the CPI.
+    #[account(
+        mut,
+        seeds = [GOLD_CONFIG_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_config: UncheckedAccount<'info>,
+    /// CHECK: ["gold_vault", mint] on sigma_gold — the holders' vault, a
+    /// system-owned PDA the CPI makes rent-exempt.
+    #[account(
+        mut,
+        seeds = [GOLD_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_vault: UncheckedAccount<'info>,
+    /// CHECK: ["extra-account-metas", mint] on sigma_gold — the composite
+    /// hook's validation account, created by the CPI.
+    #[account(
+        mut,
+        seeds = [sigma_gold::constants::EXTRA_ACCOUNT_METAS_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    /// The locked division of the creator leg.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + LaunchSplit::INIT_SPACE,
+        seeds = [SPLIT_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub launch_split: Box<Account<'info, LaunchSplit>>,
+    /// The marketing ledger — present exactly when `marketing_bps > 0`.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + marketing::MarketingAllocation::INIT_SPACE,
+        seeds = [MARKETING_ALLOCATION_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub marketing_allocation: Option<Box<Account<'info, marketing::MarketingAllocation>>>,
+    /// The airdrop bucket — authority = the MARKET PDA, which signs every
+    /// claim transfer and the settle burn. Present exactly when the ledger is.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [MARKETING_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = market,
+        token::token_program = token_program,
+    )]
+    pub marketing_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub gold_program: Program<'info, SigmaGold>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+/* ── Bagwork accounts (BAGWORK_CONTRACT_SPEC.md) — APPENDED ───────────────── */
+
+#[derive(Accounts)]
+pub struct CreateLaunchBagwork<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The Token-2022 mint the client initialized in this transaction with
+    /// Sigma's TWO extensions — the transfer hook and the transfer-fee config.
+    /// Authority = the market PDA, revoked in the handler after the mint. Not
+    /// `init`: Anchor cannot express either extension.
+    #[account(mut)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// Vault token account holding the curve's supply. Authority = Vault PDA.
+    /// Created under the MINT'S token program, so anchor-spl sizes it for the
+    /// account extensions the mint's extensions require — TransferFeeAmount,
+    /// without which this account could not hold a taxed transfer at all.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+        token::token_program = token_program,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    /// Its address is also what the hook program records as the curve
+    /// counterparty, derived from these same seeds on its side.
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["bagwork", mint] on sigma_bagwork — created by the CPI, which
+    /// is also the withdraw-withheld authority the mint's fee config names.
+    /// Unchecked so the Bagwork program's types stay out of this IDL (the
+    /// CreateLaunchGold / CreateLaunchMarketing precedent).
+    #[account(
+        mut,
+        seeds = [sigma_bagwork::constants::BAGWORK_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_bagwork::ID,
+    )]
+    pub bagwork_config: UncheckedAccount<'info>,
+    /// CHECK: ["extra-account-metas", mint] on sigma_bagwork — the hook's
+    /// validation account, created by the CPI. Every Bagwork transfer resolves
+    /// its extra accounts from this.
+    #[account(
+        mut,
+        seeds = [sigma_bagwork::constants::EXTRA_ACCOUNT_METAS_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_bagwork::ID,
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    /// CHECK: ["bagwork_vault", mint] — a PDA of THIS program that owns the
+    /// accumulator vault and signs claim payouts. It is the venue, not the
+    /// hook, that holds the tax: a hook cannot transfer the mint it hooks.
+    #[account(seeds = [BAGWORK_VAULT_SEED, mint.key().as_ref()], bump)]
+    pub accumulator_authority: UncheckedAccount<'info>,
+    /// The accumulator: every unit of tax the extension withholds is harvested
+    /// into this ATA and paid out of it by `claim_reflections`. An ATA rather
+    /// than a seeded account because the ATA program sizes it for the mint's
+    /// extensions without this program restating them.
+    #[account(
+        init,
+        payer = creator,
+        associated_token::mint = mint,
+        associated_token::authority = accumulator_authority,
+        associated_token::token_program = token_program,
+    )]
+    pub accumulator_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// THE NATIVE-SOL QUOTE LOCK — the ONE account on this struct that is not
+    /// here to hold anything. `NativeQuoteLock`'s docblock (state.rs) carries
+    /// the mechanism; what matters HERE is the address and the two choices
+    /// behind it.
+    ///
+    /// ⚠️ THIS IS NOT A VAULT, DESPITE THE SEED. It is a SQUAT on the address
+    /// `InitQuoteConfig.quote_vault` is `init` on, so that `init_quote_config`
+    /// fails in the system program's `allocate` — during `try_accounts`,
+    /// before any handler of ours runs — for the rest of this market's life.
+    /// The refusal is the RUNTIME ACCOUNT MODEL rather than a branch in this
+    /// program, which is exactly why no caller can skip it and no omitted
+    /// account can soften it. That is what makes a Bagwork launch's native-SOL
+    /// quote, and therefore its §4.6 floor, permanent rather than conventional.
+    ///
+    /// ⚠️ WHY ["quote_vault", mint] AND EMPHATICALLY NOT ["quote", mint].
+    /// Squatting ["quote", mint] — the QuoteConfig address itself — is the
+    /// version that reads better and is CATASTROPHIC. "QuoteConfig is absent"
+    /// is this program's definition of "this market is lamport-denominated",
+    /// tested as `quote_config.data_is_empty()` at six sites (`buy`, `sell`,
+    /// `migrate`, `top_up_big_red`, `execute_big_red`, `reclaim_big_red`), and
+    /// every one of them takes the QUOTE branch when it is occupied and then
+    /// unwraps `Option` quote accounts a SOL launch does not have. Occupying it
+    /// would close `buy`/`sell` with `QuoteMarketUseV2` on EVERY Bagwork launch
+    /// while `buy_v2` demanded a quote vault that does not exist — a market
+    /// bricked at creation, far worse than the trap it would close.
+    /// ["quote_vault", mint] carries none of that meaning: NOTHING anywhere
+    /// reads its existence, because every slot that names it is an
+    /// `Option<InterfaceAccount<TokenAccount>>` consulted only INSIDE the
+    /// `!quote_config.data_is_empty()` branch, and a client on a SOL market
+    /// passes Anchor's None for it exactly as it does today. Occupying it
+    /// blocks `init` and changes no reading of the market's denomination at all.
+    ///
+    /// ⚠️ AND WHY IT IS A TYPED, PROGRAM-OWNED ACCOUNT RATHER THAN A FUNDED
+    /// DATALESS PDA (the BIG_RED_SEED / GOLD_VAULT_SEED shape). Anchor 0.31's
+    /// generated `init` does not blindly call `create_account`: on a target
+    /// that already holds lamports it tops up to rent exemption and then calls
+    /// `allocate` + `assign`, which CONVERTS a lamport-only squat into the very
+    /// account it was meant to block. `allocate` refuses only on non-empty data
+    /// or a non-system owner. This account is both.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + NativeQuoteLock::INIT_SPACE,
+        seeds = [QUOTE_VAULT_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub quote_lock: Box<Account<'info, NativeQuoteLock>>,
+    // ⚠️ THERE IS NO `quote_usd_pool` HERE ANY MORE. It was a creator-named
+    // account that became the dollar leg of §4.6's valuation, and naming a
+    // pool of their own switched the hard wall off. The floor reads this
+    // launch's own pool instead — see the handler's docblock.
+    pub bagwork_program: Program<'info, SigmaBagwork>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimReflections<'info> {
+    /// The claimant. A signer because the holder row is theirs to settle; the
+    /// payout can only reach `owner_token`, whose authority is this key.
+    pub owner: Signer<'info>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    /// CHECK: ["bagwork", mint] on sigma_bagwork — settled by the CPI.
+    #[account(
+        mut,
+        seeds = [sigma_bagwork::constants::BAGWORK_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_bagwork::ID,
+    )]
+    pub bagwork_config: UncheckedAccount<'info>,
+    /// CHECK: ["holder", mint, owner] on sigma_bagwork — the claimant's row.
+    /// Seeds bind it to THIS owner, so no wallet can settle another's.
+    #[account(
+        mut,
+        seeds = [sigma_bagwork::constants::HOLDER_SEED, mint.key().as_ref(), owner.key().as_ref()],
+        bump,
+        seeds::program = sigma_bagwork::ID,
+    )]
+    pub holder: UncheckedAccount<'info>,
+    /// CHECK: ["bagwork_vault", mint] — the accumulator vault's authority, and
+    /// the signer for the payout below.
+    #[account(seeds = [BAGWORK_VAULT_SEED, mint.key().as_ref()], bump)]
+    pub accumulator_authority: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        associated_token::mint = mint,
+        associated_token::authority = accumulator_authority,
+        associated_token::token_program = token_program,
+    )]
+    pub accumulator_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, token::mint = mint, token::authority = owner)]
+    pub owner_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    pub bagwork_program: Program<'info, SigmaBagwork>,
+    pub token_program: Interface<'info, TokenInterface>,
+}
+
 #[derive(Accounts)]
 pub struct Buy<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
@@ -2015,6 +5541,21 @@ pub struct Buy<'info> {
     /// that was already sending it.
     #[account(address = market.mint @ LaunchpadError::WrongTokenAccounts)]
     pub mint: InterfaceAccount<'info, Mint>,
+    // ── APPENDED, AND REQUIRED. ──────────────────────────────────────────
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means
+    /// the market is SOL-denominated and this instruction is the right one.
+    ///
+    /// ⚠️ NOT `Option<>`, AND THAT IS THE ENTIRE GATE.
+    /// An optional slot is one the caller closes by passing null, which is the
+    /// exact bypass it exists to stop — the same reasoning already written on
+    /// `big_red_state` a few slots up. Seeds-bound, so Anchor DERIVES the
+    /// address from `market.mint`; a caller cannot substitute an unrelated
+    /// empty account to pose as a SOL market.
+    ///
+    /// Appended after `mint`, which was already the last slot: no existing
+    /// ordinal moves.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -2057,6 +5598,21 @@ pub struct Sell<'info> {
     /// that was already sending it.
     #[account(address = market.mint @ LaunchpadError::WrongTokenAccounts)]
     pub mint: InterfaceAccount<'info, Mint>,
+    // ── APPENDED, AND REQUIRED. ──────────────────────────────────────────
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means
+    /// the market is SOL-denominated and this instruction is the right one.
+    ///
+    /// ⚠️ NOT `Option<>`, AND THAT IS THE ENTIRE GATE.
+    /// An optional slot is one the caller closes by passing null, which is the
+    /// exact bypass it exists to stop — the same reasoning already written on
+    /// `big_red_state` a few slots up. Seeds-bound, so Anchor DERIVES the
+    /// address from `market.mint`; a caller cannot substitute an unrelated
+    /// empty account to pose as a SOL market.
+    ///
+    /// Appended after `mint`, which was already the last slot: no existing
+    /// ordinal moves.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -2069,6 +5625,26 @@ pub struct Graduate<'info> {
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
     pub signer: Signer<'info>,
+    // ── Phase I quote accounts (APPENDED — ordinals above are unchanged) ──
+    /// CHECK: ["quote", mint] on THIS program. Existence only: empty means the
+    /// market is SOL-denominated. REQUIRED, and seeds-bound so the client
+    /// DERIVES it — a caller cannot skip the quote branch by omitting it.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// The curve's quote vault — source of the treasury leg on a quote market.
+    #[account(mut, seeds = [QUOTE_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub market_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
+    /// A token account the PINNED treasury owns, in the market's quote asset.
+    /// Checked in the handler against `config.platform_treasury` and the
+    /// QuoteConfig's mint, not merely typed.
+    ///
+    /// NOT `init_if_needed`: `graduate` is retryable, so a missing destination
+    /// is a revert-and-retry, never a fund trap. The keeper creates it
+    /// idempotently before it cranks.
+    #[account(mut)]
+    pub treasury_quote: Option<InterfaceAccount<'info, TokenAccount>>,
+    pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
 
 #[derive(Accounts)]
@@ -2083,6 +5659,23 @@ pub struct SweepStalledLpReserve<'info> {
     #[account(mut, address = config.platform_treasury)]
     pub treasury: AccountInfo<'info>,
     pub caller: Signer<'info>,
+    // ── PHASE I, APPENDED AFTER EVERY PRE-EXISTING SLOT ──────────────────────
+    /// CHECK: ["quote", mint]. Existence only — empty means the fee reserves are
+    /// lamports. REQUIRED and seeds-bound: an optional probe is one an anonymous
+    /// caller closes by omitting it, which would re-open the lamport path on a
+    /// quote market.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// The curve's quote vault — where a quote market's fee reserves actually sit.
+    #[account(mut, seeds = [QUOTE_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub market_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
+    /// Destination. Checked in the handler against the PINNED treasury by OWNER
+    /// and against the QuoteConfig's mint — the caller is anonymous, so an
+    /// unpinned destination would let them name themselves.
+    #[account(mut)]
+    pub treasury_quote: Option<InterfaceAccount<'info, TokenAccount>>,
+    pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
 
 #[derive(Accounts)]
@@ -2142,6 +5735,51 @@ pub struct Migrate<'info> {
     #[account(mut)]
     pub pool_token: UncheckedAccount<'info>,
     pub token_program: Interface<'info, TokenInterface>,
+
+    // ── PHASE I, APPENDED AFTER EVERY PRE-EXISTING SLOT ──────────────────────
+    // ⚠️ THESE SIX WERE INSERTED AT ORDINAL 9, WHICH MOVED token_program 9 -> 15.
+    // Anchor matches POSITIONALLY. The FIRST review of this branch raised it and
+    // REFUTED it; `git show 678bda46` says the refutation was wrong, and the
+    // second review raised it again. Re-appended for the same reason SeedPool was
+    // (7e7443d1): a client built against the pre-Phase-I IDL sends ten accounts,
+    // and under the inserted order its `token_program` landed in the
+    // `quote_config` slot — a seeds-checked UncheckedAccount — so the failure
+    // surfaced as a seed error naming an account that was not the problem.
+    //
+    // Every TS caller moved in the same commit as the insert, so nothing was
+    // broken in this tree. The invariant is the point: an append degrades in the
+    // SAFE direction — extra trailing accounts are IGNORED, measured, a 14-key
+    // buy succeeded against 13-account bytecode — and an insert does not.
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means the
+    /// market is SOL-denominated. REQUIRED so the quote path cannot be skipped.
+    #[account(seeds = [QUOTE_SEED, mint.key().as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// The market's quote vault — source of the LP quote leg on a quote market.
+    #[account(mut, seeds = [QUOTE_VAULT_SEED, mint.key().as_ref()], bump)]
+    pub market_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: ["pool_quote", mint] on the DEX — passed through to seed_pool.
+    /// Seeds given so a client can DERIVE it rather than having to know the
+    /// DEX's seed scheme; without them every existing migrate caller would have
+    /// to be edited to pass an account it cannot compute.
+    #[account(
+        mut,
+        seeds = [sigma_dex::constants::POOL_QUOTE_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub pool_quote: UncheckedAccount<'info>,
+    /// CHECK: the pool's quote vault — destination, and what seed_pool snapshots.
+    #[account(mut)]
+    pub pool_quote_vault: Option<UncheckedAccount<'info>>,
+    pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
+    /// Rent for the PoolQuote + its vault on a quote market. Pays and receives
+    /// nothing else — `migrate` grants no authority to whoever signs it.
+    /// Required rather than Optional: every transaction already has a fee
+    /// payer, and a conditional ordinal is a worse trade than one account.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 /* ── Big Red V2 accounts ────────────────────────────────────────────────── */
@@ -2296,6 +5934,38 @@ pub struct InitQuoteConfig<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// `set_launch_referral` — four accounts, and every one of them load-bearing.
+///
+/// The referral WALLET is NOT an account here: it is an instruction ARGUMENT.
+/// It has to be, because the partner never signs and may not exist on chain
+/// yet (a funded-on-first-trade wallet has no account until it is credited),
+/// and because an account slot would invite a client to pass the partner's ATA
+/// or their profile PDA by mistake. A 32-byte argument has exactly one reading.
+#[derive(Accounts)]
+pub struct SetLaunchReferral<'info> {
+    /// Seeds-bound and `has_one = creator`: the signer below must be THIS
+    /// market's creator, so nobody can delegate a cut that is not theirs.
+    #[account(
+        seeds = [MARKET_SEED, market.mint.as_ref()],
+        bump = market.bump,
+        has_one = creator,
+    )]
+    pub market: Account<'info, Market>,
+    /// ["referral", mint]. `init` — not `init_if_needed` — is what makes this
+    /// one-shot: a second call fails in the runtime, before the handler runs.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + LaunchReferral::INIT_SPACE,
+        seeds = [REFERRAL_SEED, market.mint.as_ref()],
+        bump,
+    )]
+    pub launch_referral: Account<'info, LaunchReferral>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
 #[derive(Accounts)]
 pub struct ConfigureBigRed<'info> {
     #[account(
@@ -2325,6 +5995,20 @@ pub struct TopUpBigRed<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     pub system_program: Program<'info, System>,
+    // ── PHASE I, APPENDED AFTER EVERY PRE-EXISTING SLOT ──────────────────────
+    /// CHECK: ["quote", mint]. Existence only — empty means the pot is lamports.
+    /// REQUIRED, so the branch cannot be skipped by omitting the accounts below.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// THE POT on a quote market: ["bigred_vault", mint], in the pair asset.
+    #[account(mut, seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub big_red_quote_vault: Option<InterfaceAccount<'info, TokenAccount>>,
+    /// Source. The payer signs for it themselves, so no ownership constraint is
+    /// needed — SPL refuses a transfer the signer does not own.
+    #[account(mut)]
+    pub payer_quote: Option<InterfaceAccount<'info, TokenAccount>>,
+    pub quote_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
 }
 
 #[derive(Accounts)]
@@ -2442,6 +6126,43 @@ pub struct ExecuteBigRed<'info> {
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+    // ⚠️ APPENDED, NOT INSERTED. ANCHOR MATCHES POSITIONALLY and this struct
+    // has nineteen accounts. Putting this after `mint` shifted every later
+    // slot one left; the symptom was ConstraintTokenOwner on `pool_token`
+    // inside the DEX — an account that was not the problem — with two
+    // near-identical pubkeys in Left/Right. Same mistake the Buy struct warns
+    // about, made twice in one round. New accounts go at the END.
+    /// CHECK: ["pool_quote", mint] on the DEX. Passed through to swap, which
+    /// requires it. Seeds given so a client derives it rather than needing to
+    /// know the DEX's seed scheme. Empty => the pool is SOL-denominated.
+    #[account(
+        seeds = [sigma_dex::constants::POOL_QUOTE_SEED, market.mint.as_ref()],
+        bump,
+        seeds::program = sigma_dex::ID,
+    )]
+    pub pool_quote: UncheckedAccount<'info>,
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means
+    /// the market is SOL-denominated and the pot is lamports as before.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// THE POT on a quote market. Boxed with everything else typed here.
+    #[account(mut, seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub big_red_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    /// CHECK: the DEX pool's quote vault — destination for both legs.
+    #[account(mut)]
+    pub pool_quote_vault: Option<UncheckedAccount<'info>>,
+    pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    /// CHECK: fee-leg quote accounts, verified by the DEX, passed through.
+    #[account(mut)]
+    pub dex_treasury_quote: Option<UncheckedAccount<'info>>,
+    /// CHECK: as above.
+    #[account(mut)]
+    pub creator_quote: Option<UncheckedAccount<'info>>,
+    /// CHECK: as above.
+    #[account(mut)]
+    pub referrer_quote: Option<UncheckedAccount<'info>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
+
 }
 
 #[derive(Accounts)]
@@ -2502,4 +6223,564 @@ pub struct ReclaimBigRed<'info> {
     /// STAYS OPTIONAL — see the note at the LP sweep. reclaim is reachable on a
     /// launch that never graduated, where the DEX has created no LP mint at all.
     pub lp_mint: Option<InterfaceAccount<'info, Mint>>,
+
+    // ── PHASE I: THE QUOTE POT. APPENDED AFTER EVERY PRE-EXISTING SLOT. ─────
+    /// CHECK: ["quote", mint] on THIS program. Existence only — empty means the
+    /// market is SOL-denominated and there is no quote pot to return.
+    ///
+    /// ⚠️ REQUIRED, so the quote sweep CANNOT BE SKIPPED BY OMISSION. Without
+    /// it the four Optionals below could all be left null on a quote market and
+    /// reclaim would report SUCCESS having moved none of the creator's pot —
+    /// which is what it did before this commit, and is worse than a revert
+    /// because the creator is told they reclaimed.
+    #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
+    pub quote_config: UncheckedAccount<'info>,
+    /// THE POT on a quote market: ["bigred_vault", mint], in the PAIR ASSET.
+    /// Its authority is `big_red_vault` — the same PDA this instruction already
+    /// signs for with [BIG_RED_SEED, mint] — so the quote leg needs no new
+    /// authority, only these accounts.
+    #[account(mut, seeds = [BIG_RED_VAULT_SEED, market.mint.as_ref()], bump)]
+    pub big_red_quote_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    /// Destination. Checked creator-owned in the handler, exactly as the LP leg
+    /// checks `creator_lp` — a seeds constraint cannot reach it.
+    #[account(mut)]
+    pub creator_quote: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub quote_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
+    pub quote_token_program: Option<Interface<'info, TokenInterface>>,
+}
+
+/* ── Fee-split units — docs/TOKEN_CONTRACTS_SPEC.md §1.6 ─────────────────── */
+
+/// `split_trade_fee` is the one place the 1.30% becomes money, and the launch
+/// referral changed what the legs MEAN without changing a single transfer's
+/// arithmetic. These pin the three properties that change was supposed to have,
+/// at the only altitude where they are cheap to check: pure maths, no validator,
+/// no accounts.
+///
+/// Why these and not a localnet suite: tests/launch-referral.ts proves the
+/// lamports land in the right wallets, which needs a chain. What it CANNOT
+/// cheaply prove is that no trade size anywhere makes the treasury's cut depend
+/// on whether a partner exists — that is a sweep over every fee, and it belongs
+/// here.
+#[cfg(test)]
+mod fee_split_tests {
+    use super::*;
+
+    /// What each recipient actually receives from one trade's fee, modelling
+    /// the four handlers' branch rather than re-deriving `split_trade_fee`:
+    /// `referred` is the only input that differs between a launch with a
+    /// partner and one without.
+    ///
+    /// (to_creator, to_partner, to_lp, to_treasury)
+    fn payouts(fee: u64, referred: bool) -> (u64, u64, u64, u64) {
+        let legs = split_trade_fee(fee).unwrap();
+        let partner = if referred { legs.referral } else { 0 };
+        (legs.creator - partner, partner, legs.lp, legs.treasury)
+    }
+
+    /// THE PROPERTY THE WHOLE PASS TURNS ON: naming a partner moves money
+    /// between the creator and the partner and NOWHERE ELSE. Sigma's leg and
+    /// the LP's are bit-identical in both worlds, and both worlds still hand
+    /// out exactly `fee`.
+    ///
+    /// Asserted over every fee rather than argued, because the shape this
+    /// replaced made the same decision at four call sites — each adding the
+    /// referral onto the treasury in its own expression — and four copies of a
+    /// policy is how the referral came to be Sigma's 10 bps under the creator's
+    /// name in the first place.
+    #[test]
+    fn a_referral_moves_money_only_between_the_creator_and_the_partner() {
+        for fee in 0u64..20_000 {
+            let (creator, partner, lp, treasury) = payouts(fee, true);
+            let (solo_creator, solo_partner, solo_lp, solo_treasury) = payouts(fee, false);
+            assert_eq!(solo_partner, 0, "fee {fee}: an unreferred launch paid a partner");
+            assert_eq!(treasury, solo_treasury, "fee {fee}: Sigma's leg moved with the referral");
+            assert_eq!(lp, solo_lp, "fee {fee}: the LP leg moved with the referral");
+            assert_eq!(
+                creator + partner,
+                solo_creator,
+                "fee {fee}: the delegated pair does not add up to the undelegated creator leg"
+            );
+            assert_eq!(
+                creator + partner + lp + treasury,
+                fee,
+                "fee {fee}: a referred trade did not hand out the whole fee"
+            );
+            assert_eq!(
+                solo_creator + solo_lp + solo_treasury,
+                fee,
+                "fee {fee}: an unreferred trade did not hand out the whole fee"
+            );
+        }
+    }
+
+    /// Creator + referral == the creator-leg constant's share, to the lamport:
+    /// the partner's slice is carved OUT of the creator's leg, never added to
+    /// it. Stated as the identity the handlers actually evaluate
+    /// (`creator - referral` paid to the creator, `referral` to the partner) so
+    /// a regression in either direction shows up as unpaid or over-paid money.
+    #[test]
+    fn creator_plus_referral_is_the_creator_leg_and_never_more() {
+        for fee in 0u64..20_000 {
+            let legs = split_trade_fee(fee).unwrap();
+            assert!(
+                legs.referral <= legs.creator,
+                "fee {fee}: the referral slice ({}) exceeded the leg it comes out of ({})",
+                legs.referral,
+                legs.creator
+            );
+            let paid_to_creator = legs.creator - legs.referral;
+            assert_eq!(
+                paid_to_creator + legs.referral,
+                legs.creator,
+                "fee {fee}: the two halves of the creator leg do not reassemble"
+            );
+        }
+    }
+
+    /// The legs still exhaust the fee — unchanged from before the referral, and
+    /// restated because the referral is now INSIDE `creator` and a reader who
+    /// adds all four fields gets 140 bps' worth of nonsense.
+    #[test]
+    fn the_three_legs_exhaust_the_fee_and_the_referral_is_not_a_fourth() {
+        for fee in 0u64..20_000 {
+            let legs = split_trade_fee(fee).unwrap();
+            assert_eq!(
+                legs.creator + legs.lp + legs.treasury,
+                fee,
+                "fee {fee}: the legs did not sum to the fee"
+            );
+        }
+    }
+
+    /// The headline numbers, on a fee big enough that flooring is invisible:
+    /// 1.30% of 1 SOL is 13,000,000 lamports, and the split is 50 / 20 / 60 of
+    /// 130 with 10 of the creator's 50 delegable. Written as PRODUCT figures
+    /// rather than as expressions over the constants, for the reason
+    /// curve.rs's snipe table gives: a test that restates the implementation
+    /// agrees with it no matter what it becomes.
+    #[test]
+    fn one_sol_of_trade_splits_into_the_published_figures() {
+        let fee = 13_000_000u64; // 1.30% of 1 SOL
+        let legs = split_trade_fee(fee).unwrap();
+        assert_eq!(legs.creator, 5_000_000, "the creator's 0.50%");
+        assert_eq!(legs.referral, 1_000_000, "the partner's 0.10%, out of that 0.50%");
+        assert_eq!(legs.lp, 2_000_000, "the LP's 0.20%");
+        assert_eq!(legs.treasury, 6_000_000, "Sigma's 0.60%");
+        assert_eq!(legs.creator - legs.referral, 4_000_000, "the creator's 0.40% when delegated");
+    }
+
+    /// Sigma's take did not move on the day the referral landed. The old shape
+    /// charged TREASURY_FEE_BPS = 50 and then handed the treasury the 10 bps
+    /// referral leg as well; the new one charges 60 and hands it nothing. Pinned
+    /// against the OLD formula computed here, because the only way to show two
+    /// models agree is to evaluate both.
+    #[test]
+    fn sigma_collects_exactly_what_it_collected_before_the_referral_landed() {
+        for fee in 0u64..20_000 {
+            let legs = split_trade_fee(fee).unwrap();
+            // The superseded four-leg split, written out: creator 50, referral
+            // 10, LP 20, and the treasury's own 50 derived as the remainder.
+            let old_leg = |bps: u64| (fee as u128 * bps as u128 / TRADE_FEE_BPS as u128) as u64;
+            let old_creator = old_leg(50);
+            let old_referral = old_leg(10);
+            let old_lp = old_leg(20);
+            let old_treasury = fee - old_creator - old_referral - old_lp;
+            // And what the four call sites then actually credited the treasury:
+            // its own leg PLUS the referral leg, because nothing else could
+            // receive the latter.
+            let old_treasury_cut = old_treasury + old_referral;
+            assert_eq!(
+                legs.treasury, old_treasury_cut,
+                "fee {fee}: Sigma's total take changed"
+            );
+        }
+    }
+}
+
+/* ── Layer 2 units — the REFUSING arm of `refuse_unfloored_bagwork_trade` ──
+ *
+ * ⚠️ WHY THIS BLOCK EXISTS AT ALL, AND WHY IT IS THE ONLY PLACE IT CAN.
+ * `refuse_unfloored_bagwork_trade` runs on every `buy_v2` and every `sell_v2`.
+ * Its PASS-THROUGH arm is therefore covered to death by accident of being on
+ * the money path — the sixteen quote-trade call sites across tests/big-red.ts
+ * and tests/launch-referral.ts drive its `Ok(())` on an unhooked mint on every
+ * localnet run, which is the regression that would hurt a live market most.
+ *
+ * Its REFUSING arm had NO coverage anywhere, and could not get any on chain.
+ * The state it refuses — a market whose mint carries sigma-bagwork's hook AND
+ * which holds a `QuoteConfig` — is structurally unconstructible: layer 1 (the
+ * ["quote_vault", mint] lock funded by `create_launch_bagwork`) makes
+ * `init_quote_config` fail inside `system_program::allocate` during
+ * `try_accounts`, and `CreateLaunch.mint` being Anchor `init` makes the
+ * complementary ordering fail the same way. tests/bagwork.ts's
+ * `test_creation_theLayer2TradeGateHasNoReachableState_*` drives both closures
+ * on a real validator and asserts exactly that. So there is no fixture a
+ * localnet suite could build, and WEAKENING LAYER 1 TO MAKE LAYER 2 REACHABLE
+ * WOULD BE RE-OPENING THE TRAP TO TEST THE BACKSTOP.
+ *
+ * A unit test has the one capability the chain no longer does: it can hand the
+ * function the mint BYTES directly. `refuse_unfloored_bagwork_trade` takes
+ * `&AccountInfo` and a `&Pubkey` and touches no other account, no sysvar and no
+ * CPI, so a synthetic Token-2022 mint buffer and a borrowed `AccountInfo` are a
+ * complete, honest driver for it — the same technique sigma-dex's
+ * `reject_hazardous_mint_extensions` block already uses, for the same reason.
+ * NO PRODUCTION CODE WAS CHANGED TO MAKE THIS TESTABLE.
+ *
+ * What these units CANNOT prove, said plainly rather than left to be assumed:
+ * that `buy_v2` and `sell_v2` actually CALL the function (asserted by
+ * scripts/verify-quote-registry.ts §13c, which greps both bodies
+ * comment-stripped), and that the mint slot they read it off is non-omittable
+ * (asserted by §13c and by tests/bagwork.ts off the built IDL).
+ */
+#[cfg(test)]
+mod unfloored_bagwork_trade_tests {
+    use super::*;
+    use anchor_lang::solana_program::{program_option::COption, program_pack::Pack};
+    use anchor_spl::token_interface::spl_token_2022::{
+        extension::{BaseStateWithExtensionsMut, StateWithExtensionsMut},
+        state::Mint as Mint2022,
+    };
+
+    fn bare_mint() -> Mint2022 {
+        Mint2022 {
+            mint_authority: COption::None,
+            supply: 0,
+            decimals: 6,
+            is_initialized: true,
+            freeze_authority: COption::None,
+        }
+    }
+
+    /// A Token-2022 mint's bytes carrying exactly one TransferHook extension,
+    /// `(program_id, authority)` spelled out.
+    ///
+    /// The AUTHORITY is a parameter rather than hard-wired to `None` because
+    /// `mint_hooked_by` reads it: a hook whose authority is still live does NOT
+    /// count as hooked, so it is a boundary of the refusal and not a detail of
+    /// the fixture. See `a_bagwork_hook_with_a_live_authority_is_not_a_bagwork_launch`.
+    fn hook_mint_buf(program_id: Pubkey, authority: Option<Pubkey>) -> Vec<u8> {
+        let len =
+            ExtensionType::try_calculate_account_len::<Mint2022>(&[ExtensionType::TransferHook])
+                .unwrap();
+        let mut buf = vec![0u8; len];
+        {
+            let mut st = StateWithExtensionsMut::<Mint2022>::unpack_uninitialized(&mut buf).unwrap();
+            let h = st.init_extension::<TransferHook>(true).unwrap();
+            h.program_id = Some(program_id).try_into().unwrap();
+            h.authority = authority.try_into().unwrap();
+            st.base = bare_mint();
+            st.pack_base();
+            st.init_account_type().unwrap();
+        }
+        buf
+    }
+
+    /// A Token-2022 mint with NO extensions at all — the shape every plain,
+    /// Gold-less, Bagwork-less launch mint has, and the one the sixteen
+    /// on-chain quote trades drive.
+    fn plain_mint_buf() -> Vec<u8> {
+        let mut buf = vec![0u8; Mint2022::LEN];
+        Mint2022::pack(bare_mint(), &mut buf).unwrap();
+        buf
+    }
+
+    /// Drive the function under test. `owner` is the mint account's program
+    /// owner, which `mint_hooked_by` checks FIRST.
+    fn trade(owner: &Pubkey, buf: &mut [u8], quote_mint: &Pubkey) -> Result<()> {
+        let key = Pubkey::new_unique();
+        let mut lamports = 1u64;
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, buf, owner, false, 0);
+        refuse_unfloored_bagwork_trade(&ai, quote_mint)
+    }
+
+    /// The same, on a Token-2022-owned mint — the only owner that can carry a
+    /// hook at all, and therefore the owner of every interesting case.
+    fn trade_2022(buf: &mut [u8], quote_mint: &Pubkey) -> Result<()> {
+        trade(&anchor_spl::token_2022::ID, buf, quote_mint)
+    }
+
+    fn code(r: Result<()>) -> Option<u32> {
+        match r {
+            Ok(()) => None,
+            Err(Error::AnchorError(e)) => Some(e.error_code_number),
+            Err(e) => panic!("not an Anchor error: {e:?}"),
+        }
+    }
+
+    /// 6060. Written as `6000 + the variant` rather than as the literal, so a
+    /// mid-enum insertion in errors.rs renumbers this test's expectation
+    /// alongside the program's — the ordinal itself is pinned by
+    /// scripts/verify-client-ordinals and by the deployed-IDL parity gate,
+    /// which is where that belongs.
+    const NO_FLOOR: u32 = 6000 + LaunchpadError::BagworkQuoteHasNoFloor as u32;
+
+    /// A quote asset that is not native SOL. Any non-zero pubkey is one: the
+    /// floor predicate is a compare against the all-zero sentinel, so there is
+    /// nothing special about which non-zero key this is.
+    fn unfloored_quote() -> Pubkey {
+        Pubkey::new_unique()
+    }
+
+    /* ── The predicate the whole gate turns on ──────────────────────────── */
+
+    /// `quote_has_bagwork_floor` is bagwork's own one arm, read through
+    /// bagwork's own `pub` constant. Pinned here as well as in
+    /// verify-quote-registry §11/§13a because the units below are only
+    /// meaningful if "has a floor" means what it says.
+    #[test]
+    fn only_the_native_sentinel_has_a_floor() {
+        assert!(
+            quote_has_bagwork_floor(&sigma_bagwork::constants::NATIVE_QUOTE),
+            "native SOL must have a §4.6 floor, or every Bagwork launch is unfloored"
+        );
+        assert!(
+            quote_has_bagwork_floor(&Pubkey::default()),
+            "and the sentinel must still be the all-zero key — the ABSENCE of a quote \
+             descriptor, which is what 'a Bagwork market with no QuoteConfig' is on the wire"
+        );
+        for _ in 0..64 {
+            let k = Pubkey::new_unique();
+            assert!(
+                !quote_has_bagwork_floor(&k),
+                "a real quote mint ({k}) must NOT read as floored: bagwork's floor_for_quote \
+                 has exactly one arm and this is not it"
+            );
+        }
+    }
+
+    /* ── THE REFUSING ARM — the whole reason this module exists ─────────── */
+
+    /// THE CASE WITH NO OTHER COVERAGE ANYWHERE IN THE REPO: a Bagwork launch
+    /// mint, a quote asset bagwork cannot floor, and the refusal that keeps
+    /// holders out of a market whose 20% wall could never lift.
+    #[test]
+    fn a_bagwork_mint_with_an_unfloored_quote_is_refused() {
+        let mut buf = hook_mint_buf(BAGWORK_PROGRAM_ID, None);
+        assert_eq!(
+            code(trade_2022(&mut buf, &unfloored_quote())),
+            Some(NO_FLOOR),
+            "a Bagwork launch quoted in an asset with no §4.6 floor must be refused \
+             BagworkQuoteHasNoFloor on both trade legs — this arm has no on-chain spec \
+             because layer 1 makes the state unconstructible, so this unit is the ONLY \
+             thing standing between a deleted gate and a silent green suite"
+        );
+    }
+
+    /// And the refusal is not a lucky by-product of the error being the only
+    /// one in the function: the same mint and the FLOORED quote passes, so the
+    /// refusal is keyed to the quote and not to the hook alone.
+    #[test]
+    fn the_same_bagwork_mint_passes_on_the_floored_quote() {
+        let mut buf = hook_mint_buf(BAGWORK_PROGRAM_ID, None);
+        assert!(
+            trade_2022(&mut buf, &sigma_bagwork::constants::NATIVE_QUOTE).is_ok(),
+            "a native-SOL-quoted Bagwork launch is the ONLY Bagwork launch there is, and it \
+             must trade: a gate that refused it would brick every Bagwork market ever made"
+        );
+    }
+
+    /* ── AND THE REFUSAL STAYS NARROW ──────────────────────────────────────
+     *
+     * Every case below is a market that MUST keep trading. They are not
+     * padding: a §4.6 wall only exists on a Bagwork launch, so a gate that
+     * widened to any of these would refuse trades on launches that have no
+     * floor to be denied in the first place — and three of the four are shapes
+     * that exist on devnet today.
+     */
+
+    /// A NON-BAGWORK LAUNCH ON AN UNFLOORED QUOTE MUST TRADE. This is the case
+    /// that keeps the refusal narrow, and the one the money path depends on:
+    /// every plain quote-denominated market is this shape, and it is exactly
+    /// the shape the sixteen on-chain quote trades drive.
+    #[test]
+    fn a_plain_mint_with_an_unfloored_quote_passes() {
+        let mut buf = plain_mint_buf();
+        assert!(
+            trade_2022(&mut buf, &unfloored_quote()).is_ok(),
+            "a launch with no Bagwork hook has no §4.6 wall, so there is nothing for this \
+             gate to refuse — refusing here would take down every plain USDC-quoted market"
+        );
+    }
+
+    /// The same, for a mint owned by LEGACY SPL Token, which cannot carry an
+    /// extension at all. `mint_hooked_by` returns on the owner compare before
+    /// it borrows a byte, and this pins that early return.
+    #[test]
+    fn a_legacy_spl_mint_with_an_unfloored_quote_passes() {
+        let mut buf = vec![0u8; Mint2022::LEN];
+        Mint2022::pack(bare_mint(), &mut buf).unwrap();
+        assert!(
+            trade(&anchor_spl::token::ID, &mut buf, &unfloored_quote()).is_ok(),
+            "a legacy SPL-Token mint has no TransferHook extension by construction"
+        );
+    }
+
+    /// THE BOUNDARY THE SIGNATURE ACTUALLY EXPOSES: a hook that is PRESENT but
+    /// points at a DIFFERENT program. Driven with the venue's two other real
+    /// hook programs — Gold and paper-hands — because those are live launch
+    /// kinds on this venue and not invented ids, plus a random id for the
+    /// general case.
+    #[test]
+    fn a_hook_pointing_at_another_program_passes() {
+        for (label, pid) in [
+            ("sigma_gold", GOLD_PROGRAM_ID),
+            ("sigma_paperhands", sigma_paperhands::ID),
+            ("an unrelated program", Pubkey::new_unique()),
+        ] {
+            let mut buf = hook_mint_buf(pid, None);
+            assert!(
+                trade_2022(&mut buf, &unfloored_quote()).is_ok(),
+                "{label}: a hooked mint is not a BAGWORK mint, and only a Bagwork launch has a \
+                 §4.6 floor to be denied. A gate keyed to 'has any hook' would refuse every \
+                 Gold and every marketing launch on a quote market"
+            );
+        }
+    }
+
+    /// AND A BAGWORK HOOK WHOSE AUTHORITY IS STILL LIVE DOES NOT COUNT, which
+    /// is `mint_hooked_by`'s second clause and is deliberate rather than a
+    /// hole: such a mint is not a Bagwork launch this venue made.
+    /// `BagworkMintExtensions` refuses it at `create_launch_bagwork` — the hook
+    /// must be sigma-bagwork's AND its authority burned — so no market can
+    /// exist on it, and a repointable hook is a hazard the DEX side refuses
+    /// outright (`reject_hazardous_mint_extensions`).
+    ///
+    /// Pinned so that the day `mint_hooked_by` drops the authority clause, the
+    /// change shows up as a test that has to be edited rather than as a
+    /// widening nobody priced.
+    #[test]
+    fn a_bagwork_hook_with_a_live_authority_is_not_a_bagwork_launch() {
+        let mut buf = hook_mint_buf(BAGWORK_PROGRAM_ID, Some(Pubkey::new_unique()));
+        assert!(
+            trade_2022(&mut buf, &unfloored_quote()).is_ok(),
+            "mint_hooked_by requires the hook authority to be burned; a mint that still has \
+             one never passed create_launch_bagwork's BagworkMintExtensions check, so it is \
+             not a Bagwork market and this gate is not what stops it"
+        );
+    }
+
+    /* ── THE ORDER OF THE TWO CHECKS, WHICH IS A COST PROMISE ──────────── */
+
+    /// The docblock promises the floor compare runs FIRST, "before any account
+    /// is inspected", so a floored launch "returns having unpacked nothing".
+    /// That is a claim about the common path's compute cost on every buy and
+    /// sell this program serves, and it is measurable: hand the function a mint
+    /// account whose bytes CANNOT be unpacked at all.
+    ///
+    ///   · with the floored quote it still returns `Ok(())` — it never looked;
+    ///   · with an unfloored quote it fails, and NOT with BagworkQuoteHasNoFloor
+    ///     — it looked, and the look is what failed.
+    ///
+    /// Reorder the two statements and the first half goes red. Nothing else in
+    /// the repo would notice.
+    #[test]
+    fn the_floored_quote_returns_before_the_mint_is_ever_unpacked() {
+        let mut garbage = vec![0u8; 3];
+        assert!(
+            trade_2022(&mut garbage, &sigma_bagwork::constants::NATIVE_QUOTE).is_ok(),
+            "an unpackable mint must still pass on the floored quote, or the pubkey compare \
+             is no longer first and every buy and sell on this venue pays to unpack a mint \
+             extension it does not need"
+        );
+        // And on an unfloored quote the same unpackable mint must FAIL, with
+        // the DESERIALIZE error rather than the §4.6 refusal — if an unreadable
+        // mint produced BagworkQuoteHasNoFloor, the gate would be refusing
+        // launches on the strength of bytes it never understood. Matched on the
+        // error's own shape rather than through `code`, because this one is a
+        // bare `ProgramError` from Token-2022's unpack and has no Anchor
+        // ordinal at all — which is itself the distinction being asserted.
+        match trade_2022(&mut garbage, &unfloored_quote()) {
+            Ok(()) => panic!(
+                "an unfloored quote on an unpackable mint must NOT pass: the function has to \
+                 READ the mint to decide, so it cannot admit what it cannot read"
+            ),
+            Err(Error::ProgramError(e)) => assert_eq!(
+                e.program_error,
+                ProgramError::InvalidAccountData,
+                "expected Token-2022's unpack to be what failed"
+            ),
+            Err(Error::AnchorError(e)) => panic!(
+                "expected the mint unpack to fail, got Anchor error {} ({}){}",
+                e.error_code_number,
+                e.error_name,
+                if e.error_code_number == NO_FLOOR {
+                    " — the §4.6 refusal fired on bytes that were never understood"
+                } else {
+                    ""
+                }
+            ),
+        }
+    }
+
+    /* ── Fee split (docs/fee-split-pivot-2026-10-11.md §6.2) ───────────── */
+
+    fn split(team: u16, dev: u16, holders: u16) -> LaunchSplit {
+        LaunchSplit { mint: Pubkey::default(), team_wallet: Pubkey::default(), team_bps: team, dev_bps: dev, holders_bps: holders, bump: 255 }
+    }
+
+    /// The founder's example — 0.1 to the team, 0.2 to the dev, 0.2 to holders —
+    /// on the 10 SOL trade whose 50-bps leg is 50,000,000 lamports: the cuts
+    /// are the published figures to the lamport and sum to the whole leg.
+    #[test]
+    fn split_cuts_divide_the_leg_by_ratio_to_the_lamport() {
+        let c = split_cuts(50_000_000, &split(10, 20, 20)).unwrap();
+        assert_eq!((c.team, c.dev, c.holders), (10_000_000, 20_000_000, 20_000_000));
+        assert_eq!(c.team + c.dev + c.holders, 50_000_000);
+    }
+
+    /// Sigma's leg and the LP leg are computed from the FULL fee by
+    /// split_trade_fee and never touched by the division — only the creator
+    /// slice is divided.
+    #[test]
+    fn a_split_moves_nothing_but_the_creator_slice() {
+        let legs = split_trade_fee(130_000_000).unwrap();
+        let c = split_cuts(legs.creator, &split(25, 25, 0)).unwrap();
+        assert_eq!(legs.treasury, 60_000_000);
+        assert_eq!(legs.lp, 20_000_000);
+        assert_eq!(c.team + c.dev + c.holders, legs.creator);
+        assert_eq!((c.team, c.dev, c.holders), (25_000_000, 25_000_000, 0));
+    }
+
+    /// Dust goes to the DEV: team and holders floor, the dev takes the
+    /// remainder, so the three always sum to the slice and nothing vanishes.
+    #[test]
+    fn split_dust_lands_on_the_dev_and_the_sum_is_exact() {
+        for slice in [1u64, 3, 7, 49, 51, 999, 1_000_001] {
+            for s in [split(10, 20, 20), split(1, 48, 1), split(49, 1, 0), split(0, 0, 50), split(0, 50, 0), split(50, 0, 0)] {
+                let c = split_cuts(slice, &s).unwrap();
+                assert_eq!(c.team + c.dev + c.holders, slice, "slice {slice}, split {:?}", (s.team_bps, s.dev_bps, s.holders_bps));
+                assert_eq!(c.team, slice * s.team_bps as u64 / 50);
+                assert_eq!(c.holders, slice * s.holders_bps as u64 / 50);
+            }
+        }
+    }
+
+    /// A zero share pays nobody: no team wallet needed, no Gold route needed.
+    #[test]
+    fn zero_shares_are_zero_cuts() {
+        let c = split_cuts(50_000_000, &split(0, 50, 0)).unwrap();
+        assert_eq!((c.team, c.dev, c.holders), (0, 50_000_000, 0));
+        let c = split_cuts(50_000_000, &split(0, 0, 50)).unwrap();
+        assert_eq!((c.team, c.dev, c.holders), (0, 0, 50_000_000));
+    }
+
+    /// The account the DEX reads by offset: 79 bytes, the fields where the
+    /// contract says (mint @8, team_wallet @40, team_bps @72, dev_bps @74,
+    /// holders_bps @76, bump @78), and Anchor's discriminator for the name.
+    #[test]
+    fn launch_split_layout_is_the_wire_the_dex_pins() {
+        assert_eq!(8 + LaunchSplit::INIT_SPACE, 79);
+        let s = LaunchSplit { mint: Pubkey::new_unique(), team_wallet: Pubkey::new_unique(), team_bps: 10, dev_bps: 20, holders_bps: 20, bump: 251 };
+        let mut buf = Vec::new();
+        s.try_serialize(&mut buf).unwrap();
+        assert_eq!(buf.len(), 79);
+        assert_eq!(&buf[..8], &[22, 202, 94, 61, 172, 64, 92, 193]);
+        assert_eq!(&buf[8..40], s.mint.as_ref());
+        assert_eq!(&buf[40..72], s.team_wallet.as_ref());
+        assert_eq!(u16::from_le_bytes([buf[72], buf[73]]), 10);
+        assert_eq!(u16::from_le_bytes([buf[74], buf[75]]), 20);
+        assert_eq!(u16::from_le_bytes([buf[76], buf[77]]), 20);
+        assert_eq!(buf[78], 251);
+    }
 }

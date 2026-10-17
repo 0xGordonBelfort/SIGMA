@@ -15,9 +15,10 @@
 //   3. Nothing in prisma/sql adds one out-of-band.
 //   4. The trending rail's `features.nftPegged` — the only place in the app
 //      that claims a token is 404-pegged — is an optional flag on a CLIENT-SIDE
-//      FIXTURE (src/components/launchpad/terminalData.ts:336), and it is
-//      computed as `unit(mint, 341) > 0.7`: a hash of the mint string. It is a
-//      coin flip rendered as a feature, not a database fact.
+//      FIXTURE: an explicit set of 13 mock tickers (NFT_PEGGED_FIXTURES in
+//      src/components/launchpad/terminalData.ts) folded in by featuresFromLaunch;
+//      the live board derives no peg. A hand-picked list rendered as a feature,
+//      not a database fact.
 //
 // Which means "list the 404 collections" has no truthful answer today, and the
 // panel's token has to be GUESSED. This file is where that guess lives, and
@@ -241,7 +242,7 @@ const SERIES_POINTS = 48;
  *  edge is the price the user is about to trade at. */
 const MAX_TAPE_ROWS = 20_000;
 /** Matches the on-chain mint init (src/lib/launchpad/aggregateSweep.ts:30). */
-const TOKEN_DECIMALS = 6;
+const TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 
 interface TapeWindow {
   /** Null = unknown (no index / read failed), NOT zero. */

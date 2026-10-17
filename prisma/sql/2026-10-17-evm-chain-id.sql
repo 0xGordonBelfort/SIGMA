@@ -1,0 +1,14 @@
+-- 2026-10-17 — which EVM network a Robinhood launch row belongs to.
+--
+-- The chain registry's `robinhood` slug is network-selectable
+-- (NEXT_PUBLIC_ROBINHOOD_NETWORK: mainnet 4663 by default, testnet 46630 for
+-- local and beta — src/lib/wallets/chains.ts). Beta and production share this
+-- table, so a Robinhood row needs to say which network its addresses live on:
+-- the record route stamps the active network's chain id here, and every reader
+-- that lists Robinhood launches keeps only rows of its own network.
+--
+-- ADDITIVE ONLY — one nullable column, no default, nothing dropped or
+-- rewritten. NULL = written before this column (no such row exists on
+-- 2026-10-17: the table had zero rows) or not an EVM launch (Solana rows).
+-- Applied by hand on 2026-10-17 with the founder's approval of this exact text.
+ALTER TABLE "TokenLaunch" ADD COLUMN "evmChainId" INTEGER;

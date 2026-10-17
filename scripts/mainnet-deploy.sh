@@ -79,11 +79,21 @@ DIAMONDS_WS="$REPO/src/lib/diamonds/onchain/program"
 LIVE=0; [ "${CONFIRM:-}" = "DEPLOY-MAINNET" ] && LIVE=1
 
 # name | crate dir | .so path (repo-relative) | declare_id file | current devnet id
+#
+# ⚠️ THE LAST FIELD IS A CLAIM ABOUT THE PRESENT AND IT WENT STALE ONCE.
+# It said the launchpad's id was Fzxqunrgot… after `declare_id!` had already
+# moved to G9EfRXpp… for the Phase I devnet deploy. Step 6 greps the declare_id
+# file for this value and dies if absent, so the failure was fail-closed rather
+# than a wrong mainnet id — but it halted the deploy at step 6 with a message
+# that reads like corruption ("no longer contains") instead of naming the drift.
+# Step 6 now VERIFIES this field against the file rather than trusting it, so a
+# stale entry is reported as drift before anything is rewritten.
+# scripts/verify-launchpad-id-parity.ts gates the launchpad row directly.
 WHITELIST=(
- "sigma_launchpad|programs/sigma-launchpad|target/deploy/sigma_launchpad.so|programs/sigma-launchpad/src/lib.rs|FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
- "sigma_dex|programs/sigma-dex|target/deploy/sigma_dex.so|programs/sigma-dex/src/lib.rs|3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg"
- "bounty_escrow|programs/bounty-escrow|target/deploy/bounty_escrow.so|programs/bounty-escrow/src/lib.rs|4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD"
- "prediction_escrow|programs/prediction-escrow|target/deploy/prediction_escrow.so|programs/prediction-escrow/src/lib.rs|5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz"
+ "sigma_launchpad|programs/sigma-launchpad|target/deploy/sigma_launchpad.so|programs/sigma-launchpad/src/lib.rs|NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
+ "sigma_dex|programs/sigma-dex|target/deploy/sigma_dex.so|programs/sigma-dex/src/lib.rs|dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
+ "bounty_escrow|programs/bounty-escrow|target/deploy/bounty_escrow.so|programs/bounty-escrow/src/lib.rs|j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
+ "prediction_escrow|programs/prediction-escrow|target/deploy/prediction_escrow.so|programs/prediction-escrow/src/lib.rs|j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
  "diamonds_settlement|src/lib/diamonds/onchain/program/programs/diamonds-settlement|src/lib/diamonds/onchain/program/target/deploy/diamonds_settlement.so|src/lib/diamonds/onchain/program/programs/diamonds-settlement/src/lib.rs|7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J"
 )
 FORBIDDEN=("sigma_dex_testonly" "sigma_launchpad_bigred")
@@ -191,16 +201,59 @@ else
   say "   ✓ funded"
 fi
 
-step "4 · fresh mainnet keypairs"
+step "4 · mainnet keypairs — supplied, never invented"
+# ⚠️ THIS STEP USED TO FILL A GAP INSTEAD OF STOPPING AT ONE.
+# A missing keypair was met with `solana-keygen new`, silently. That is the one
+# path in this script that substitutes a value rather than refusing — and the
+# value it substitutes is a program's permanent mainnet ADDRESS.
+#
+# Address mining is a standing product requirement: every deployed Sigma program
+# id is pre-mined to end in "Sigma", and vanity-free addresses are explicitly not
+# an acceptable substitute. An auto-generated key breaks that rule by DEFAULT, on
+# mainnet, at deploy time, with no warning — and it cannot be undone afterwards,
+# because the address is the program.
+#
+# So: a key must be SUPPLIED. Shipping a program on a generated key is still
+# allowed, but it has to be said out loud, per program, by name:
+#
+#   ALLOW_GENERATED_KEYS="diamonds_settlement" CONFIRM=… ./scripts/mainnet-deploy.sh
+#
+# Naming it is the point. "I accept a non-vanity id for THIS program" is a
+# decision; a filename that happened not to exist is not.
 mkdir -p "$KEYS_DIR"; chmod 700 "$KEYS_DIR"
+ALLOW_GENERATED_KEYS="${ALLOW_GENERATED_KEYS:-}"
 for e in "${WHITELIST[@]}"; do
   IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
   KP="$KEYS_DIR/${NAME}-mainnet.json"
   if [ -f "$KP" ]; then
-    say "   · $NAME: keypair exists, reusing $(solana-keygen pubkey "$KP")"
+    PK="$(solana-keygen pubkey "$KP")"
+    case "$PK" in
+      *Sigma) say "   · $NAME: supplied, $PK  ✓ carries the motif" ;;
+      *)      say "   · $NAME: supplied, $PK  ⚠ does NOT end in 'Sigma'" ;;
+    esac
   else
-    run solana-keygen new --no-bip39-passphrase --silent --outfile "$KP"
-    [ "$LIVE" = "1" ] && say "   ✓ $NAME: $(solana-keygen pubkey "$KP")"
+    # Word-boundary match, so "diamonds_settlement" cannot be satisfied by a
+    # substring of some other name and an empty list can never match anything.
+    case " $ALLOW_GENERATED_KEYS " in
+      *" $NAME "*)
+        say "   ⚠ $NAME: NO supplied keypair, and ALLOW_GENERATED_KEYS names it."
+        say "     Generating one. This program ships on a NON-VANITY mainnet address,"
+        say "     permanently, by explicit choice."
+        run solana-keygen new --no-bip39-passphrase --silent --outfile "$KP"
+        [ "$LIVE" = "1" ] && say "   ✓ $NAME: $(solana-keygen pubkey "$KP")"
+        ;;
+      *)
+        die "$NAME has no mainnet keypair at
+       $KP
+     and this step no longer invents one. Its address would be permanent and
+     would not carry the required 'Sigma' motif.
+
+     Either supply the mined key:
+       cp <mined-key>.json '$KP' && chmod 600 '$KP'
+     or accept a generated id for this program, explicitly, by name:
+       ALLOW_GENERATED_KEYS=\"$NAME\" $0"
+        ;;
+    esac
   fi
 done
 
@@ -228,13 +281,23 @@ say "   NOTE: after this, HEAD carries MAINNET ids and devnet no longer matches 
 for e in "${WHITELIST[@]}"; do
   IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
   NEWID=$([ "$LIVE" = "1" ] && solana-keygen pubkey "$KEYS_DIR/${NAME}-mainnet.json" || echo "<mainnet-id>")
-  grep -q "$OLDID" "$REPO/$IDFILE" || die "$IDFILE no longer contains $OLDID — refusing to guess"
+  # Read the id OUT of the file rather than only asserting the pasted one is
+  # there: that turns "the WHITELIST is stale" into a named diagnosis instead of
+  # a bare "no longer contains", which is how the Fzxqunrgot… drift presented.
+  ACTUAL="$(grep -oE 'declare_id!\("[1-9A-HJ-NP-Za-km-z]{32,44}"\)' "$REPO/$IDFILE" | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,44}' || true)"
+  [ -n "$ACTUAL" ] || die "$IDFILE has no declare_id! — refusing to guess"
+  [ "$ACTUAL" = "$OLDID" ] || die "WHITELIST for $NAME is STALE: it says $OLDID, $IDFILE declares $ACTUAL. Update the WHITELIST row; do not edit declare_id! to match it."
   run sed -i '' "s|$OLDID|$NEWID|g" "$REPO/$IDFILE"
   say "   $NAME: $IDFILE  $OLDID → $NEWID"
 done
-LP_OLD="FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE"
+# ⚠️ READ, do not restate. This was a pasted Fzxqunrgot… that constants.rs had
+# already moved off, so the grep below died on a tree that was in fact correct.
+# The cross-pin's whole job is to equal the launchpad's declare_id, and
+# scripts/verify-launchpad-id-parity.ts asserts exactly that, so taking the
+# value from the file is both simpler and one fewer thing to keep in sync.
+LP_OLD="$(grep -oE 'pubkey!\("[1-9A-HJ-NP-Za-km-z]{32,44}"\)' "$REPO/programs/sigma-dex/src/constants.rs" | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1 || true)"
 LP_NEW=$([ "$LIVE" = "1" ] && solana-keygen pubkey "$KEYS_DIR/sigma_launchpad-mainnet.json" || echo "<mainnet-id>")
-grep -q "$LP_OLD" "$REPO/programs/sigma-dex/src/constants.rs" || die "sigma-dex LAUNCHPAD_PROGRAM_ID pin not found"
+[ -n "$LP_OLD" ] || die "sigma-dex LAUNCHPAD_PROGRAM_ID pin not found"
 run sed -i '' "s|$LP_OLD|$LP_NEW|g" "$REPO/programs/sigma-dex/src/constants.rs"
 say "   CROSS-PIN: sigma-dex constants.rs LAUNCHPAD_PROGRAM_ID → $LP_NEW"
 

@@ -18,8 +18,11 @@
  *
  * Usage: npx tsx scripts/verify-sweep-desync.ts
  */
+import { PublicKey } from "@solana/web3.js";
+import { Prisma } from "@prisma/client";
 import { computePatch } from "../src/lib/launchpad/aggregateSweep";
 import { MARKET_ACCOUNT_DISCRIMINATOR } from "../src/lib/solana/marketDecode";
+import { deriveSigmaMarket, deriveSigmaQuoteConfig } from "../src/lib/solana/programs";
 
 let failures = 0;
 const check = (ok: boolean, msg: string, detail?: string) => {
@@ -34,7 +37,7 @@ const check = (ok: boolean, msg: string, detail?: string) => {
  *  "not graduated" for a graduated account, which is the very confusion the
  *  test exists to catch. */
 function marketAccount(opts: { graduated: boolean; virtualSol: bigint; virtualToken: bigint }) {
-  const b = Buffer.alloc(8 + 190);
+  const b = Buffer.alloc(8 + 206);
   Buffer.from(MARKET_ACCOUNT_DISCRIMINATOR).copy(b, 0);
   b[72] = 0; // launch_mode = FairLaunch
   b.writeBigUInt64LE(opts.virtualSol, 73);
@@ -53,11 +56,32 @@ const fakePrisma = {
   dexSwap: { findMany: async () => [] },
 } as never;
 
-function fakeConnection(data: Buffer) {
+/** ⚠️ KEYED ON ADDRESS, AND IT HAD TO BE.
+ *  This returned the same account for EVERY key. Harmless while computePatch read
+ *  one PDA — and silently broken the moment it began probing ["quote", mint] to
+ *  decide denomination: the fake would serve the MARKET account at the quote
+ *  address too, so every case below would read as a quote market, withhold its
+ *  USD fields, and the graduation assertions would pass for the wrong reason. A
+ *  fixture that answers every question the same way cannot tell two apart. */
+function fakeConnection(data: Buffer, extra: Record<string, Buffer | null> = {}) {
+  const [marketPda] = deriveSigmaMarket(new PublicKey(MINT));
   return {
-    getAccountInfo: async () => ({ data }),
+    getAccountInfo: async (key: PublicKey) => {
+      const k = key.toBase58();
+      if (k in extra) {
+        const v = extra[k];
+        return v === null ? null : { data: v };
+      }
+      if (k === marketPda.toBase58()) return { data };
+      // Anything else — the quote probe included — is ABSENT unless a case says
+      // otherwise. Absent is the honest default: these fixtures are SOL markets.
+      return null;
+    },
   } as never;
 }
+
+/** The quote probe's address for MINT, so a case can plant an account there. */
+const quoteConfigAddress = () => deriveSigmaQuoteConfig(new PublicKey(MINT))[0].toBase58();
 
 const baseRow = {
   id: "row1",
@@ -70,6 +94,11 @@ const baseRow = {
   virtualSolLamports: 30_000_000_000n,
   virtualTokenRaw: 1_073_000_000_000_000n,
   lastPriceUsd: null,
+  // Selected by computePatch so a quote transition can CLEAR them; null here
+  // means "this fixture has never been priced", which is the honest default.
+  marketCapUsd: null,
+  volume24hUsd: null,
+  change24hPct: null,
   createdAt: new Date(0),
 };
 
@@ -187,6 +216,85 @@ async function main() {
     check(
       livePatch.lastPriceUsd !== undefined,
       "while a LIVE row on a readable curve still IS priced — the rule is not 'price nothing'"
+    );
+  }
+
+  console.log("\n── A QUOTE MARKET MUST NOT BE PRICED AT THE SOL RATE ──");
+  {
+    // ⚠️ THE ONE THIS HARNESS COULD NOT SEE BEFORE.
+    // computePatch converts a u64 with `Number(raw) / LAMPORTS_PER_SOL` and
+    // multiplies by the SOL/USD oracle. On a quote market those u64s count the
+    // PAIR ASSET's base units at QuoteConfig.quote_decimals, so the figure is
+    // wrong on the divisor AND on the price — and it lands in lastPriceUsd /
+    // marketCapUsd / volume24hUsd with a fresh updatedAt, so it never looks
+    // stale. The terminal board ranks and sorts on it.
+    //
+    // No server-side USD feed exists for a pair asset (see lpValuation.ts), so
+    // the only truthful output is WITHHELD — the same rule the
+    // /api/portfolio/lp fix follows. This is the caller that fix missed.
+    const acc = marketAccount({
+      graduated: false,
+      virtualSol: 30_000_000_000n, // 30,000 units of a 6-decimal pair asset
+      virtualToken: 1_073_000_000_000_000n,
+    });
+    const conn = fakeConnection(acc, { [quoteConfigAddress()]: Buffer.alloc(8 + 64) });
+    const patch = await computePatch(baseRow, 150, new Date(0), fakePrisma, conn);
+    check(
+      patch.lastPriceUsd == null,
+      "a quote market's lastPriceUsd is WITHHELD, not priced off SOL",
+      `got ${String(patch.lastPriceUsd)} — that is reserves/1e9 x $150. The pair ` +
+        `asset is not SOL and its price is unknown server-side, so any number ` +
+        `here is fabricated, and it is written to the DB looking current.`
+    );
+    check(patch.marketCapUsd == null, "  \u2514 and so is marketCapUsd",
+      `got ${String(patch.marketCapUsd)}`);
+    check(patch.volume24hUsd == null, "  \u2514 and volume24hUsd",
+      `got ${String(patch.volume24hUsd)}`);
+
+    // And the SOL case in the same shape STILL prices, so the guard is a branch
+    // and not a blanket off-switch that would blank the whole board.
+    const solPatch = await computePatch(baseRow, 150, new Date(0), fakePrisma, fakeConnection(acc));
+    check(
+      solPatch.lastPriceUsd != null,
+      "a SOL market in the same shape is still priced",
+      `got ${String(solPatch.lastPriceUsd)} — the guard withheld a SOL market too.`
+    );
+  }
+
+  console.log("\n── A STALE SOL-RATE PRICE MUST BE CLEARED, NOT LEFT BEHIND ──");
+  {
+    // ⚠️ THE HOLE NEXT TO THE FIX, AND MY OWN JUSTIFICATION FOR IT WAS WRONG.
+    // 2d39f363 made the sweep WITHHOLD on a quote market, and its commit message
+    // argued the stale-value case away: "a quote market never had a valid USD
+    // figure anyway, since init_quote_config requires total_contributed == 0."
+    //
+    // init_quote_config requires no TRADES. It does not require no PRICE. This
+    // sweep prices off VIRTUAL reserves, which start at INIT_VIRTUAL_SOL the
+    // moment a market is created — so a launch with zero trades still gets
+    // lastPriceUsd written on its first sweep. Then init_quote_config runs, the
+    // sweep starts withholding, and that SOL-rate figure sits in the row
+    // FOREVER: never recomputed, never cleared, with whatever updatedAt it had.
+    //
+    // Which is the exact failure mode the withhold was added to kill — a
+    // plausible wrong number that no longer looks fresh but is still served.
+    // Withholding has to CLEAR, not merely skip.
+    const acc = marketAccount({
+      graduated: false,
+      virtualSol: 30_000_000_000n,
+      virtualToken: 1_073_000_000_000_000n,
+    });
+    const stale = Object.assign({}, baseRow, {
+      // What the previous sweep left behind while the market was still SOL.
+      lastPriceUsd: new Prisma.Decimal("0.000004193849"),
+    });
+    const conn = fakeConnection(acc, { [quoteConfigAddress()]: Buffer.alloc(8 + 64) });
+    const patch = await computePatch(stale, 150, new Date(0), fakePrisma, conn);
+    check(
+      patch.lastPriceUsd === null,
+      "a market that has BECOME quote-denominated has its stale price CLEARED",
+      `got ${String(patch.lastPriceUsd)} — undefined means the key was omitted, ` +
+        `which leaves 0.000004193849 in the row for good. Withholding a new figure ` +
+        `is not the same as retracting the old one.`
     );
   }
 

@@ -1433,6 +1433,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "sigma-bagwork"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "spl-tlv-account-resolution",
+ "spl-transfer-hook-interface",
+]
+
+[[package]]
 name = "sigma-dex"
 version = "0.1.0"
 dependencies = [
@@ -1441,12 +1451,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "sigma-gold"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "spl-tlv-account-resolution",
+ "spl-transfer-hook-interface",
+]
+
+[[package]]
 name = "sigma-launchpad"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "anchor-spl",
+ "sigma-bagwork",
  "sigma-dex",
+ "sigma-gold",
+ "sigma-marketing",
+ "sigma-paperhands",
+]
+
+[[package]]
+name = "sigma-marketing"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "sigma-paperhands",
+]
+
+[[package]]
+name = "sigma-nft-royalty"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+]
+
+[[package]]
+name = "sigma-paperhands"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "spl-tlv-account-resolution",
+ "spl-transfer-hook-interface",
 ]
 
 [[package]]

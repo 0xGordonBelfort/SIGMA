@@ -1,4 +1,5 @@
 import { AppShell } from "@/components/nav/AppShell";
+import { PaperHandsDisclosureAckHost } from "@/components/wallet/PaperHandsDisclosureAck";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaster";
 import { getCurrentUser, isFrozenSession } from "@/lib/auth";
@@ -291,6 +292,10 @@ export default async function AppLayout({
       {/* App-wide listener for "your call is climbing" Diamond-Point
           toasts (resolver cron broadcasts on callouts:<userId>). */}
       <CalloutRewardToaster userId={user.id} />
+      {/* The paper-hands acknowledgement the sell path asks through
+          (requestPaperHandsAck): the founder's P7 sentence, confirmed once
+          per claimed token on this device before the first sell is signed. */}
+      <PaperHandsDisclosureAckHost />
     </AppShell>
     </TerminalModeProvider>
   );

@@ -6,6 +6,26 @@ import { requireUser } from "@/lib/auth";
 import { CHAINS } from "@/lib/wallets/chains";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
+import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+// The launch referral's badge rule (spec §1.6, D9) — one implementation,
+// shared with the create form's live check and the Solana metadata route.
+import {
+  checkReferralWallet,
+  isReferralWalletShape,
+} from "@/app/api/launchpad/referral/check/route";
+// The split's ONE input rule (docs/fee-split-pivot-2026-10-11.md §6.7) — the
+// same function the form, the EVM hook and the Solana metadata route run.
+import { NO_GOLD_HOUR, SPLIT_LEG_BPS_EVM, validateLaunchSplit } from "@/lib/solana/launchSplit";
+import { ACTIVE_EVM_CHAIN_ID } from "@/lib/launchpad/evmNetwork";
+
+// Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
+// §1.3, D5): the 20/80 → 80/20 slider in whole-percent steps. Same three
+// numbers the Solana metadata route enforces; the EVM vault takes the bps as a
+// constructor argument, so what is recorded here must be what was deployed.
+const BIG_RED_BUYBACK_BPS_MIN = 2000;
+const BIG_RED_BUYBACK_BPS_MAX = 8000;
+const BIG_RED_BUYBACK_BPS_STEP = 100;
 
 /**
  * POST /api/launchpad/evm/record — record a Robinhood launch that is ALREADY
@@ -107,6 +127,74 @@ const Body = z.object({
    *  no timer at all while a gate that only read the Solana route reported the
    *  feature present. */
   launchTimerHours: z.number().int().min(0).max(24).optional().default(0),
+  /** Unix SECONDS at which the CHAIN opens trading, read from the block the launch
+   *  landed in (SigmaBondingCurve stamps tradingStartsAt = block.timestamp +
+   *  delaySeconds). Optional so an older client still records a launch. */
+  tradingStartsAt: z.number().int().positive().optional(),
+  /** Marketing allocation, in bps (0, or 100..2000). Accepted in the body so
+   *  an older client's request still PARSES — and then REFUSED below when it
+   *  is non-zero: the allocation is Solana-only (docs/MARKETING_ALLOCATION_SPEC.md
+   *  §3, the EVM twin is deferred), and a Robinhood market that is already on
+   *  chain has no vault the tokens could have been minted into. Recording the
+   *  launch with the campaign silently dropped would tell the founder they
+   *  bought a feature they did not get. */
+  marketingAllocationBps: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_ALLOCATION_BPS)
+    .optional()
+    .default(0),
+
+  // ── THE FEE SPLIT (pivot §6.6, §6.7) — whole bps summing to the GROSS 70 ──
+  // The three shares createLaunchSplit wrote into `splits[token]`, locked.
+  // All three REQUIRED: a body without them is a pre-pivot client, and a row
+  // with no split would read as a legacy market for a token that is not one.
+  // The semantic rules (the sum, the wallet rule, the hour rule) run after
+  // parse below through the shared validator, with the same codes as Solana.
+  teamBps: z.number().int().min(0).max(SPLIT_LEG_BPS_EVM),
+  devBps: z.number().int().min(0).max(SPLIT_LEG_BPS_EVM),
+  holdersBps: z.number().int().min(0).max(SPLIT_LEG_BPS_EVM),
+  /** The Golden Hour (UTC, 0–23) in which the HOLDERS share is waived.
+   *  Required iff holdersBps > 0 (NO_GOLD_HOUR on chain otherwise). */
+  goldHourUtc: z.number().int().min(0).max(23).optional(),
+  /** ARMED at creation: createLaunchSplit deployed the vault (needs devBps > 0). */
+  bigRedButton: z.boolean().optional().default(false),
+  bigRedMode: z.enum(["TARGET_MCAP", "MANUAL"]).optional(),
+  bigRedTargetMcapUsd: z.number().finite().positive().optional(),
+  /** Big Red's buyback/liquidity split in bps — the slider's 2000..8000 in
+   *  steps of 100 (D5). Optional so a bundle that predates the slider still
+   *  records its launch; the column then stays null, never 5000. */
+  bigRedBuybackBps: z
+    .number()
+    .int()
+    .min(BIG_RED_BUYBACK_BPS_MIN)
+    .max(BIG_RED_BUYBACK_BPS_MAX)
+    .multipleOf(BIG_RED_BUYBACK_BPS_STEP)
+    .optional(),
+  tokenizedAgent: z.boolean().optional().default(false),
+  /** Registry key of the paired asset (src/lib/launchpad/quoteAssets.ts),
+   *  e.g. "robinhood:native". Must name a ROBINHOOD registry row — a Solana
+   *  key on an EVM launch is a wrong record, not a wrong pair. Enablement is
+   *  deliberately not checked: the market is already on chain. */
+  quoteAssetKey: z
+    .string()
+    .refine((k) => quoteAssetByKey(k)?.chain === "robinhood", {
+      message: "quoteAssetKey must be a robinhood quote-asset registry key",
+    })
+    .optional(),
+  /** The TEAM wallet (the referral system became it, pivot F5): `teamBps` of
+   *  the creator leg on this chain goes to it on every trade. Shape-checked
+   *  here and then re-checked against the badge rule below — the same
+   *  function the create form's live check and the Solana metadata route
+   *  call, so one rule has one implementation for both chains. Required iff
+   *  teamBps > 0. */
+  referralWallet: z
+    .string()
+    .refine(isReferralWalletShape, {
+      message: "referralWallet must be a Solana (base58) or Robinhood (0x…) address",
+    })
+    .optional(),
 });
 
 export async function POST(req: Request) {
@@ -117,6 +205,90 @@ export async function POST(req: Request) {
     body = Body.parse(await req.json());
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+
+  // ── Marketing allocation is Solana-only ──
+  // Refused BEFORE any chain read or write: nothing about this request is
+  // recordable as asked, and the client's own create form does not offer the
+  // card on Robinhood (it renders disabled, "Solana only"), so a non-zero
+  // value here is a stale or hand-built client. The market itself is already
+  // on chain and stays tradeable; only the LISTING is withheld until the
+  // client re-posts without the allocation.
+  if (body.marketingAllocationBps > 0) {
+    return NextResponse.json({ error: "MARKETING_SOLANA_ONLY" }, { status: 400 });
+  }
+
+  // ── THE FEE SPLIT (pivot §6.7), re-validated for the record ──
+  // The curve already refused anything the rule refuses (SplitSumMismatch,
+  // SplitTeamWalletRequired, SelfReferral, SplitHourInvalid,
+  // BigRedNothingToRedirect), so by now the market exists with these figures
+  // locked in `splits[token]`. Re-running the SAME rule here makes the row
+  // the chain's twin rather than the form's claim. Same codes as Solana.
+  const split = { teamBps: body.teamBps, devBps: body.devBps, holdersBps: body.holdersBps };
+  const goldOn = split.holdersBps > 0;
+  const hourUtc = goldOn ? (body.goldHourUtc ?? -1) : NO_GOLD_HOUR;
+  const splitRefusal = validateLaunchSplit({
+    chain: "robinhood",
+    split,
+    teamWallet: body.referralWallet ?? null,
+    creatorWallet: body.creatorAddress,
+    hourUtc,
+    // Every Robinhood market is priced in the chain's native coin (its
+    // reserves are msg.value); the curve has no fixed-raise mode and no
+    // marketing bolt-on (that reaches the EVM side through the 404).
+    pairMarket: false,
+    presaleFixed: false,
+    marketing: null,
+  });
+  if (splitRefusal) {
+    return NextResponse.json({ error: splitRefusal.code, message: splitRefusal.message }, { status: 400 });
+  }
+  const bigRedOn = body.bigRedButton;
+  if (bigRedOn && split.devBps === 0) {
+    return NextResponse.json(
+      {
+        error: "BIG_RED_NOTHING_TO_REDIRECT",
+        message: "Big Red redirects the dev share, and this split gives the dev 0 bps — there is nothing to redirect.",
+      },
+      { status: 400 }
+    );
+  }
+  const goldHourUtc: number | null = goldOn ? hourUtc : null;
+  // Big Red config, kept only while the toggle is on. Mode defaults to MANUAL;
+  // the target is kept only in TARGET_MCAP mode; the split stays null when the
+  // client sent none (a bundle that predates the slider) — never 5000.
+  const bigRedMode = bigRedOn ? (body.bigRedMode === "TARGET_MCAP" ? "TARGET_MCAP" : "MANUAL") : null;
+  const bigRedTargetMcapUsd =
+    bigRedOn && bigRedMode === "TARGET_MCAP" && body.bigRedTargetMcapUsd != null
+      ? body.bigRedTargetMcapUsd
+      : null;
+  const bigRedBuybackBps = bigRedOn && body.bigRedBuybackBps != null ? body.bigRedBuybackBps : null;
+
+  // ── The team wallet, RE-VERIFIED (spec §1.6, D9; pivot F5) ──
+  // Same rule, same function, same refusal codes as the Solana metadata route:
+  // the wallet must hold a Sigma profile with a verification badge, and it may
+  // not be the creator's own. Refused rather than dropped — a row that says
+  // "no team wallet" while `splits[token]` names one on chain is two writers
+  // disagreeing about who receives `teamBps` of every trade.
+  //
+  // THE MARKET IS ALREADY ON CHAIN when this runs, so a refusal withholds the
+  // LISTING, not the launch — the same shape as MARKETING_SOLANA_ONLY above,
+  // and the client's catch already surfaces the contract address rather than
+  // reporting a failed launch. The split itself is immutable; a refused
+  // listing is re-POSTed, never re-split.
+  let referralWallet: string | null = null;
+  if (body.referralWallet) {
+    const verdict = await checkReferralWallet({
+      wallet: body.referralWallet,
+      requesterUserId: user.id,
+    });
+    if (!verdict.ok) {
+      return NextResponse.json(
+        { error: verdict.code, message: verdict.message },
+        { status: 400 }
+      );
+    }
+    referralWallet = body.referralWallet;
   }
 
   // Addresses are stored LOWERCASE, matching canonicalAddress() in the wallet
@@ -176,6 +348,11 @@ export async function POST(req: Request) {
       // joins on `mint` keeps working without a chain branch.
       mint: contractAddress,
       chain: "robinhood",
+      // Which Robinhood network these addresses live on (4663 mainnet, 46630
+      // testnet) — the registry's active network, the same one this route's
+      // verification just read the curve on. Beta and production share this
+      // table; the readers filter on it (src/lib/launchpad/evmNetwork.ts).
+      evmChainId: ACTIVE_EVM_CHAIN_ID,
       contractAddress,
       creatorAddress,
       createdById: user.id,
@@ -189,12 +366,43 @@ export async function POST(req: Request) {
       // 0 means "live now" and must stay NULL rather than becoming a timestamp
       // in the past, which every "is it open yet" comparison would read as a
       // scheduled launch that already opened — true, but for the wrong reason.
-      launchOpensAt:
-        body.launchTimerHours > 0
+      // ⚠️ MIRRORED FROM THE CHAIN, NOT RECOMPUTED FROM THE HOURS.
+      // This used to be `Date.now() + launchTimerHours * 3_600_000` — a second,
+      // independent answer to a question SigmaBondingCurve had already answered when
+      // it stamped `tradingStartsAt = block.timestamp + delaySeconds`. The two drift
+      // by however long the transaction sat in the mempool, plus any clock skew
+      // between this server and the chain, and the UI reads THIS one. So a creator
+      // set a delay, the contract enforced one instant, and the frontend counted down
+      // to another.
+      //
+      // The contract is the authority. This column is a mirror of it, and falls back
+      // to the old derivation only for a client too old to send the chain's figure —
+      // which is a stale reading, not a competing one.
+      launchOpensAt: body.tradingStartsAt
+        ? new Date(body.tradingStartsAt * 1000)
+        : body.launchTimerHours > 0
           ? new Date(Date.now() + body.launchTimerHours * 3_600_000)
           : null,
       status: "LIVE",
       kind: "FAIR_LAUNCH",
+      // The split (pivot §6.7), validated above and locked on chain. `gold`
+      // is DERIVED (holders > 0) so legacy readers keep their meaning;
+      // the retired kind's column is never written again (dead); `goldenHour` is NOT
+      // written — legacy, read-only. The pair key is the registry's own
+      // spelling, not the client's.
+      teamBps: split.teamBps,
+      devBps: split.devBps,
+      holdersBps: split.holdersBps,
+      gold: goldOn,
+      goldHourUtc,
+      bigRedButton: bigRedOn,
+      bigRedMode,
+      bigRedTargetMcapUsd,
+      bigRedBuybackBps,
+      tokenizedAgent: body.tokenizedAgent,
+      quoteAssetKey: body.quoteAssetKey ? (quoteAssetByKey(body.quoteAssetKey)?.key ?? null) : null,
+      // Verified above (§1.6 / F5). Null when the team has no share.
+      referralWallet,
       // Every launch gets its community/chat room at creation, exactly as the
       // Solana path does via its own nested create. Doing it here rather than
       // in a follow-up write means there is no window in which a launch exists
@@ -215,5 +423,8 @@ export async function POST(req: Request) {
     ok: true,
     id: created.id,
     explorer: `${CHAINS.robinhood.explorerTxUrl}${body.txHash}`,
+    // Same key the Solana route answers with, so a shared client reads one
+    // shape. Never `registered: true` here: there is no Robinhood campaign.
+    marketing: { registered: false, reason: "SOLANA_ONLY" },
   });
 }

@@ -25,6 +25,53 @@ pub const LP_RESERVED_TOKENS: u64 = TOTAL_SUPPLY - CURVE_TOKENS; // ~206.9M
 /// exactly like pump.fun.
 pub const GRADUATION_SOL_THRESHOLD: u64 = 85 * 1_000_000_000; // ~85 SOL
 
+/// The ONLY pair-asset decimals `init_quote_config` admits, and why it is a
+/// restriction rather than a parameter.
+///
+/// `INIT_VIRTUAL_SOL` and `GRADUATION_SOL_THRESHOLD` above are lamport literals.
+/// A quote market reinterprets those same raw u64s as the pair asset's base
+/// units, so the curve's shape survives and its absolute scale is silently
+/// SOL's 9 decimals. At 9 decimals that is exact; at 6 the graduation bar is
+/// 11.11x the registry's own calibration; at 18 it is ~0 and the market
+/// graduates on dust.
+///
+/// Tied to the registry by scripts/verify-quote-registry.ts §10, which fails
+/// unless each calibrated asset's scale reaches this program or this program
+/// refuses that asset. Raising this to a per-asset parameter is the sequenced
+/// scale round, not an edit to this line.
+///
+/// ⚠️ THE SECTION NUMBER MOVED, AND THE OLD ONE POINTED AT THE WRONG GATE. This
+/// line cited §9 while that file shipped TWO sections both printed as "9."; the
+/// second — the one that actually reads this constant — is now §10, and §9 is
+/// the probe-shape section, which has nothing to do with the scale binding.
+/// §11 additionally couples this value to a scale sigma-bagwork has a FLOOR
+/// for: widening it without giving `floor_for_quote` a matching arm goes red
+/// there, not here.
+pub const QUOTE_DECIMALS_SUPPORTED: u8 = 9;
+
+/// Longest launch delay a creator may set, in seconds.
+///
+/// ⚠️ LIFTED, NOT CHOSEN. src/app/api/launchpad/metadata/route.ts:333 rejects
+/// `launchTimerHours` outside 0..24 — the advisory off-chain timer this gate
+/// replaces — and EVM's SigmaBondingCurve.MAX_LAUNCH_DELAY is the same 24 hours,
+/// lifted from the same place. Relocating an existing bound introduces no new
+/// parameter. 0 is allowed and means "open immediately".
+pub const MAX_LAUNCH_DELAY_SECONDS: i64 = 24 * 60 * 60;
+
+/// The opening snipe fee, in bps, charged on a buy at the instant trading opens and
+/// halving every SNIPE_FEE_HALF_LIFE_SECONDS until it reaches zero.
+///
+/// ⚠️ MIRRORED FROM EVM, WHICH IS WHERE THIS SHAPE ALREADY SHIPPED.
+/// SigmaBondingCurve.sol: SNIPE_TAX_OPENING_BPS = 9_900, SNIPE_TAX_WINDOW = 3
+/// seconds, SNIPE_TAX_HALF_LIFE = 1 second. Solana had no anti-snipe at all; these
+/// are that same curve, not a new calibration. Keeping the two chains on one shape
+/// is the point — a creator should not get a different product per chain.
+pub const SNIPE_FEE_OPENING_BPS: u16 = 9_900;
+/// Seconds after the OPEN during which any fee is charged at all.
+pub const SNIPE_FEE_WINDOW_SECONDS: i64 = 3;
+/// Seconds per halving inside that window.
+pub const SNIPE_FEE_HALF_LIFE_SECONDS: i64 = 1;
+
 /// Fixed-raise presale hard cap.
 pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 SOL
 
@@ -32,12 +79,28 @@ pub const PRESALE_FIXED_TARGET_LAMPORTS: u64 = 1_000 * 1_000_000_000; // 1,000 S
 /// 2026-09-06. Total 1.30%, FLAT FOREVER, NO CLIFF: the $15M tier applies only
 /// after graduation, on the AMM, where a pool and a market cap exist.
 ///
-///   ├─ Creator   0.50% ( 50 bps)  → the creator's wallet, or the Big Red vault
-///   ├─ Referral  0.10% ( 10 bps)  → HELD IN TREASURY for now
+///   ├─ Creator   0.50% ( 50 bps)  → the creator's wallet, the Big Red vault,
+///   │                               or the Gold vault — and when the launch
+///   │                               named a referral partner, 0.10% OF THIS
+///   │                               0.50% goes to that partner instead of the
+///   │                               creator (see REFERRAL_FEE_BPS below).
 ///   ├─ LP        0.20% ( 20 bps)  → stays in the Market PDA, seeds the pool
-///   └─ Treasury  0.50% ( 50 bps)  → Sigma treasury
+///   └─ Treasury  0.60% ( 60 bps)  → Sigma treasury
 ///                ─────
 ///      Total     1.30% (130 bps)
+///
+/// ⚠️ THREE LEGS, NOT FOUR, SINCE 2026-10-03 — AND SIGMA'S TAKE DID NOT MOVE.
+/// The referral used to be a fourth LEG of its own: 10 bps the program routed
+/// to the treasury alongside the treasury's own 50, because nothing else could
+/// receive it yet. That was Sigma taking 60 under two names, and the prose and
+/// the money disagreed about which. The launch referral
+/// (docs/TOKEN_CONTRACTS_SPEC.md §1.6) gives those 10 bps a real destination,
+/// and the founder's call is that they come out of the CREATOR's cut, never
+/// out of Sigma's: TREASURY_FEE_BPS is now the honest 60 it has always
+/// collected, and REFERRAL_FEE_BPS is a SLICE OF CREATOR_FEE_BPS rather than a
+/// leg beside it. No recipient's take changed on the day this landed — only
+/// who is named as taking what, plus the creator's new ability to delegate 10
+/// of their own 50.
 ///
 /// ⚠️ THIS DOCBLOCK WAS THE LAST PLACE THE OLD FEE MODEL SURVIVED.
 /// It described the superseded three-way creator/referral/house split, and
@@ -63,9 +126,17 @@ pub const BPS_DENOMINATOR: u64 = 10_000;
 // while the dashboard promised 50.
 pub const TRADE_FEE_BPS: u16 = 130; // 1.30% total bonding-curve trading fee
 pub const CREATOR_FEE_BPS: u16 = 50; // 0.50% → token creator (or the Big Red vault)
-pub const REFERRAL_FEE_BPS: u16 = 10; // 0.10% → referrals (held in treasury)
+/// 0.10% → the launch's referral partner, taken OUT OF the creator's 50 and
+/// only when `LaunchReferral` ["referral", mint] exists. Not a leg: it does not
+/// appear in the sum below, because CREATOR_FEE_BPS already contains it.
+///
+/// The trailing comment restates the percentage because verify-bigred §4c
+/// compares each fee constant's VALUE against a percentage on its own
+/// declaration line — a docblock above it is invisible to that check, and the
+/// whole point of §4c is that prose and number cannot drift apart.
+pub const REFERRAL_FEE_BPS: u16 = 10; // 0.10% → referral partner, a slice of CREATOR_FEE_BPS
 pub const LP_FEE_BPS: u16 = 20; // 0.20% → LP reserve, seeds the pool
-pub const TREASURY_FEE_BPS: u16 = 50; // 0.50% → Sigma treasury
+pub const TREASURY_FEE_BPS: u16 = 60; // 0.60% → Sigma treasury
 // HOUSE_FEE_BPS is GONE. It claimed to be "kept for the fork's own call sites"
 // and had none — a grep across this crate returned only its own declaration.
 // That is precisely the dead-constant shape the main program's constants.rs
@@ -76,9 +147,22 @@ pub const MAX_FEE_BPS: u16 = 500; // safety cap on configurable fees
 
 /// Same compile-time proof the main program carries: a split that does not add
 /// up fails `cargo check` rather than reaching a validator.
+///
+/// REFERRAL_FEE_BPS is deliberately absent from this sum. It is a slice of the
+/// creator's leg, so adding it would double-count the creator's 10 and the
+/// assert would only pass if some other recipient were short by it — which is
+/// exactly the state this file was in before 2026-10-03.
 const _: () = assert!(
-    CREATOR_FEE_BPS + REFERRAL_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS,
+    CREATOR_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS,
     "bonding-curve fee legs must sum to TRADE_FEE_BPS"
+);
+/// The referral has to FIT INSIDE the creator's leg, or `creator - referral`
+/// underflows on every trade of a referred launch. A compile-time bound is the
+/// right place for it: both numbers are constants, so a validator never needs
+/// to find out.
+const _: () = assert!(
+    REFERRAL_FEE_BPS < CREATOR_FEE_BPS,
+    "the launch referral is a slice OF the creator's leg, so it must be smaller than it"
 );
 
 /// Min trade so dust can't spam the curve.
@@ -181,6 +265,16 @@ pub const QUOTE_SEED: &[u8] = b"quote";
 /// PDA seed for the CURVE's quote token account — ["quote_vault", mint], a
 /// token account whose authority is the Market PDA. This is the account whose
 /// absence the picker reports as "the curve has no quote vault".
+///
+/// ⚠️ ALSO THE NATIVE-SOL QUOTE LOCK, AND THAT SECOND USE IS LOAD-BEARING.
+/// On a BAGWORK launch this address holds no token account at all: it holds a
+/// `NativeQuoteLock`, which `create_launch_bagwork` creates so that
+/// `init_quote_config` — which is Anchor `init` on this very address — can
+/// never succeed on that market. Nothing reads this address's existence as a
+/// signal (every slot that names it is an `Option<InterfaceAccount<..>>`
+/// consulted only inside the `!quote_config.data_is_empty()` branch), which is
+/// exactly why it is safe to squat and why ["quote", mint] is not. See the
+/// `quote_lock` slot on `CreateLaunchBagwork`.
 pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
 
 /// PDA seed for BIG RED's quote token account — ["bigred_vault", mint].
@@ -209,3 +303,226 @@ pub const QUOTE_VAULT_SEED: &[u8] = b"quote_vault";
 /// the round trip is not repeated.
 pub const BIG_RED_VAULT_SEED: &[u8] = b"bigred_vault";
 
+// ──────────────────────────────────────────────────────────────────────────
+// Gold — docs/TOKEN_CONTRACTS_SPEC.md §3. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The Sigma Gold program — the ONE transfer hook a Gold launch mint carries,
+/// and the owner of the ["gold", mint] config and ["gold_vault", mint] vault
+/// the creator leg is routed into. Pinned as a constant beside the crate
+/// dependency so scripts/verify-launchpad-id-parity.ts can read it as TEXT,
+/// without a build, the way it reads the DEX's and marketing's pins; the
+/// compile-time assert below keeps the pin equal to the crate's declare_id so
+/// the two can never disagree.
+/// ⚠️ MUST match programs/sigma-gold's `declare_id!` for the target cluster.
+pub const GOLD_PROGRAM_ID: anchor_lang::prelude::Pubkey =
+    anchor_lang::pubkey!("9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz");
+/// Mirrors of sigma-gold's seeds — read by the DEX too, so spelled where the
+/// id-parity gate can see them.
+pub const GOLD_CONFIG_SEED: &[u8] = b"gold";
+pub const GOLD_VAULT_SEED: &[u8] = b"gold_vault";
+
+const fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut i = 0;
+    while i < 32 {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+/// The pin IS the crate's id — a stale pin fails `cargo check`, not a trade.
+const _: () = assert!(
+    same_key(&GOLD_PROGRAM_ID.to_bytes(), &sigma_gold::ID.to_bytes()),
+    "GOLD_PROGRAM_ID must equal sigma_gold::ID"
+);
+
+// ──────────────────────────────────────────────────────────────────────────
+// Launch referral — docs/TOKEN_CONTRACTS_SPEC.md §1.6. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for `LaunchReferral` — ["referral", mint], this program's own
+/// account. Its EXISTENCE is the whole flag: there is no `referral_wallet`
+/// field on `Market`, because adding one would change a 190-byte layout that
+/// four live devnet markets and marketDecode.ts already read. A sibling PDA is
+/// the same trick BigRedState and QuoteConfig use for the same reason.
+pub const REFERRAL_SEED: &[u8] = b"referral";
+
+// ──────────────────────────────────────────────────────────────────────────
+// Fee split — docs/fee-split-pivot-2026-10-11.md §6.2. APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for `LaunchSplit` — ["split", mint], this program's own account.
+pub const SPLIT_SEED: &[u8] = b"split";
+/// The denominator every split share is a fraction of: the creator leg
+/// itself. `team_bps + dev_bps + holders_bps == LEG_BPS` at creation, and on
+/// every venue `cut = creator_leg × share / LEG_BPS` — a RATIO of that venue's
+/// leg, so the same split applies to the DEX's 5-bps large-tier leg.
+pub const LEG_BPS: u16 = CREATOR_FEE_BPS;
+/// `hour_utc` sentinel for "this launch has no Golden Hour" — required when
+/// `holders_bps == 0`, refused when it is not. sigma-gold's `is_gold_hour`
+/// never fires for it.
+pub const NO_GOLD_HOUR: u8 = 255;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Marketing bolt-on — docs/marketing-pivot-2026-10-11.md, built on the
+// launchpad (docs/fee-split-pivot-2026-10-11.md §6.2). APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// ["allocation", mint] — this program's own `MarketingAllocation`.
+pub const MARKETING_ALLOCATION_SEED: &[u8] = b"allocation";
+/// ["marketing_vault", mint] — the token account holding the airdrop
+/// allocation, authority = the allocation PDA.
+pub const MARKETING_VAULT_SEED: &[u8] = b"marketing_vault";
+/// ["mclaim", allocation, claimant] — one wallet's running claim tally.
+pub const MARKETING_CLAIM_SEED: &[u8] = b"mclaim";
+/// ["marketing_authority"] — the snapshot publisher, set by `Config.authority`.
+pub const MARKETING_AUTHORITY_SEED: &[u8] = b"marketing_authority";
+/// The allocation slider: whole percents of the curve supply, 1%–20%.
+pub const MARKETING_MIN_BPS: u16 = 100;
+pub const MARKETING_MAX_BPS: u16 = 2_000;
+/// "Five wallets per percent" (founder): threshold = (bps / 100) × 5.
+pub const MARKETING_WALLETS_PER_PERCENT: u16 = 5;
+/// The creator-chosen airdrop window, 24 hours to 21 days (founder).
+pub const MARKETING_MIN_WINDOW_SECONDS: u32 = 86_400;
+pub const MARKETING_MAX_WINDOW_SECONDS: u32 = 21 * 86_400;
+/// Claims stay payable through the window AND this grace after it; the
+/// remainder burns at the grace's end (the met path burns too — O11).
+pub const MARKETING_CLAIM_GRACE_SECONDS: i64 = 7 * 86_400;
+/// Per-wallet cap as a share of the allocation (5%).
+pub const MARKETING_WALLET_CAP_BPS: u16 = 500;
+/// The paper-hands tax: 33% of the amount by which selling exceeds 20% of
+/// the wallet's claimed allocation in any rolling 24-hour window — the rule
+/// the composite hook (sigma-gold) enforces; this program only collects it.
+pub const PAPER_HANDS_TAX_BPS: u64 = 3_300;
+
+// ──────────────────────────────────────────────────────────────────────────
+// Bagwork — BAGWORK_CONTRACT_SPEC.md. The rules live in programs/sigma-bagwork;
+// what is here is only what the VENUE needs to open the launch and pay a claim.
+// APPENDED.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// PDA seed for the reflection accumulator's vault authority —
+/// ["bagwork_vault", mint], a PDA of THIS program that owns the ATA holding
+/// every collected tax and signs claim payouts. Here and not in the hook
+/// program because a transfer hook cannot itself transfer the mint it hooks
+/// (Solana refuses A→Token-2022→A re-entry), so the venue pays claims after
+/// the hook program settles them. Mirrored in sigma-bagwork's constants as
+/// LAUNCHPAD_BAGWORK_VAULT_SEED, and pinned equal below.
+pub const BAGWORK_VAULT_SEED: &[u8] = b"bagwork_vault";
+
+/// The spec's ceiling on the creator's reflection tax (§2). Three programs
+/// restate this bound — the hook enforces it at `initialize`, the DEX's
+/// `is_bagwork_mint_shape` pins it before admitting a pool, and refusing here
+/// keeps the mint from being created at all — so all three are asserted equal
+/// at compile time below rather than merely documented as equal.
+pub const BAGWORK_MAX_TAX_BPS: u16 = 300;
+
+/// The Bagwork hook program. Not a pasted literal: it IS the crate's id, so a
+/// drift fails `cargo check` instead of a graduation.
+pub const BAGWORK_PROGRAM_ID: anchor_lang::prelude::Pubkey = sigma_bagwork::ID;
+
+/// Byte-slice equality for a const assert. `same_key` above takes a fixed
+/// [u8; 32] and a PDA seed is a slice of any length, so it cannot be reused.
+const fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ⚠️ THREE COPIES OF ONE BOUND, PINNED RATHER THAN TRUSTED.
+// A launchpad ceiling ABOVE the DEX's would mint a token whose pool can never
+// be seeded — bricking the launch at graduation, one-shot, long after the
+// edit. One below would refuse a mint the rest of the system accepts. Both are
+// silent until a real launch hits them, which is why these are const asserts.
+const _: () = assert!(
+    BAGWORK_MAX_TAX_BPS == sigma_bagwork::constants::MAX_TAX_BPS,
+    "BAGWORK_MAX_TAX_BPS must equal sigma_bagwork::constants::MAX_TAX_BPS"
+);
+const _: () = assert!(
+    same_key(&BAGWORK_PROGRAM_ID.to_bytes(), &sigma_bagwork::ID.to_bytes()),
+    "BAGWORK_PROGRAM_ID must equal sigma_bagwork::ID"
+);
+// The accumulator vault's authority is derived under THIS program's seed by
+// the venue and restated by the hook program, which stores it as a
+// counterparty and refuses to tax it. Two spellings of one seed is the
+// two-writers shape; this makes them one.
+const _: () = assert!(
+    same_bytes(BAGWORK_VAULT_SEED, sigma_bagwork::constants::LAUNCHPAD_BAGWORK_VAULT_SEED),
+    "BAGWORK_VAULT_SEED must equal sigma_bagwork's LAUNCHPAD_BAGWORK_VAULT_SEED"
+);
+
+// ──────────────────────────────────────────────────────────────────────────
+// The 9-decimal quote allowlist — the MACHINE-VISIBLE half of the
+// unfloored-Bagwork-quote refusal. BAGWORK_CONTRACT_SPEC.md §4.6.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// EVERY non-native mint this venue admits as a quote asset for a launch that
+/// must stay FLOORED. It is EMPTY, and empty is the DECISION — not a TODO and
+/// not an oversight.
+///
+/// ⚠️ WHY AN EMPTY LIST IS THE COMPLETE ANSWER, AND WHY IT NAMES NO ADDRESS.
+/// `sigma_bagwork::floor_for_quote` has exactly one arm, `NATIVE_QUOTE`, and
+/// NATIVE_QUOTE is the all-zero pubkey — the ABSENCE of a quote descriptor,
+/// not a mint. Native SOL therefore needs no entry here: it is not an address
+/// this program could list, because the thing that makes a launch SOL-quoted
+/// is having no `QuoteConfig` at all. And every other asset that could
+/// plausibly be listed is already refused one gate earlier: every registered
+/// dollar stable is 6 decimals and every tokenised equity is 8, and
+/// `QUOTE_DECIMALS_SUPPORTED` below admits 9 alone. So the set of mints that
+/// would need naming — 9-decimal, non-native, floored — is empty, and this
+/// constant says so in a shape a script can read.
+///
+/// Three consequences worth stating, because each one is a question that
+/// otherwise gets asked again:
+///   · NO test-fixture keypairs are needed. A list with no entries cannot be
+///     tested against a mint, so no spec has to mint one.
+///   · NO per-cluster configuration is needed. An empty list is the same on
+///     localnet, devnet and mainnet, so the "a random localnet mint is not the
+///     devnet mint" problem does not arise.
+///   · The pool-type matrix needs no new constant. SOL-quoted → the 10 SOL
+///     floor, compared in lamports with no conversion. USDC-quoted (6 dp) and
+///     equity (8 dp) → refused by QUOTE_DECIMALS_SUPPORTED, so that branch is
+///     dead code whose failure mode is the wall STANDING. Stock-paired → the
+///     wall always stands; no floor, no feed. Any other 9-decimal mint →
+///     refused at creation, and this list is the only path in.
+///
+/// ⚠️ IF A SCALE ROUND EVER ADMITS A FLOORED NON-NATIVE ASSET, THE ASSERT
+/// BELOW MUST FAIL UNTIL THIS CODE IS REVISITED. That is the point of
+/// asserting a value that is already visible on this line: adding an entry
+/// here, or widening the decimals gate, stops the crate COMPILING rather than
+/// silently re-opening the trap `refuse_unfloored_bagwork_quote` and the
+/// native-SOL quote lock exist to close. Whoever lifts the assert is thereby
+/// forced to read both.
+pub const QUOTE_ALLOWLIST_9DP: [anchor_lang::prelude::Pubkey; 0] = [];
+
+/// NATIVE-SOL-ONLY, asserted rather than merely written. A future edit that
+/// gives this list an entry changes its TYPE (`[Pubkey; 0]` → `[Pubkey; 1]`),
+/// so this assert cannot even be left stale — it stops compiling on the
+/// length, and the message is where the reader is sent.
+const _: () = assert!(
+    QUOTE_ALLOWLIST_9DP.is_empty(),
+    "the 9-decimal quote allowlist is EMPTY by decision (native SOL is the absence of a quote \
+     descriptor, not a mint). Adding an entry admits a quote asset sigma-bagwork has no §4.6 \
+     floor for: revisit refuse_unfloored_bagwork_quote, the native-SOL quote lock on \
+     create_launch_bagwork, and the buy_v2/sell_v2 refusal before lifting this"
+);
+
+/// The decimals gate is the OTHER half of why the list can be empty, so it is
+/// pinned here too. Widening it re-admits the 6- and 8-decimal assets whose
+/// refusal is what keeps the list from needing to name them.
+const _: () = assert!(
+    QUOTE_DECIMALS_SUPPORTED == 9,
+    "QUOTE_DECIMALS_SUPPORTED is the gate that already refuses every 6-dp stable and 8-dp \
+     equity, which is why QUOTE_ALLOWLIST_9DP can be empty. Widening it without giving \
+     sigma_bagwork::floor_for_quote a matching arm re-opens the unfloored-quote trap"
+);

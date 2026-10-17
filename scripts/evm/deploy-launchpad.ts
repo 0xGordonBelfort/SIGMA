@@ -6,8 +6,10 @@
  * is passed. A deploy is irreversible and costs real gas on a mainnet L2, so the
  * default has to be the safe one.
  *
- *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487            # dry run
- *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --execute  # deploys
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487                      # dry run (mainnet)
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --testnet            # dry run against the testnet (46630)
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --testnet --execute  # deploys there with faucet ETH
+ *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --execute            # deploys to MAINNET — real ETH
  *
  * Required env:
  *   EVM_DEPLOYER_PRIVATE_KEY   0x-prefixed 32-byte key, funded with ETH on 4663
@@ -36,7 +38,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import fs from "node:fs";
 import path from "node:path";
 
-import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
+import { targetChain } from "./robinhoodTarget";
 import { FEE_TIERS } from "../../src/lib/launchpad/fees";
 
 /* ── THE SPLIT THIS DEPLOY PRINTS IS READ, NEVER TYPED ──
@@ -95,6 +97,9 @@ function arg(name: string): string | undefined {
   return i === -1 ? undefined : process.argv[i + 1];
 }
 const EXECUTE = process.argv.includes("--execute");
+// Mainnet 4663 by default; `--testnet` targets 46630 (scripts/evm/robinhoodTarget.ts).
+// The chain-id probe below refuses a node that is not the one selected.
+const robinhoodChain = targetChain();
 
 function die(msg: string): never {
   console.error(`\n✗ ${msg}\n`);
@@ -159,11 +164,33 @@ async function main() {
   console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ETH)`);
   console.log(`  graduation fee     ${graduationFeeBps} bps`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
+  // ⚠️ THREE LEGS, NOT FOUR, AND THE SLICE IS INSIDE THE CREATOR'S.
+  // THIS IS THE REPAIR deploy-pool.ts ALREADY CARRIES, APPLIED TO ITS TWIN.
+  // Both lines were right while bonding_evm stated the creator leg NET of the
+  // slice (60). The tier now states the GROSS 70 (`referralInsideCreator`,
+  // matching what SigmaBondingCurve actually pays an unreferred buy), which
+  // made both of them arithmetically false against their own headline:
+  //   · the four-addend line printed 70 + 20 + 10 + 40 and asserted "= 130",
+  //     a sum that is 140 — the slice counted twice, once inside the creator's
+  //     leg and once beside it;
+  //   · `creator + referral` printed 80, a leg no contract pays in any
+  //     referrer state, as the figure a creator "keeps".
+  // An operator reads this banner holding the private key, at the one step
+  // that cannot be undone, which is why this script derives from the tier at
+  // all. §8c proves the figures are INTERPOLATED rather than typed; it cannot
+  // check that the sentence built from them is true, so the shape is fixed
+  // here and §8d (verify-usd-surfaces) now pins the arithmetic.
   console.log(
-    `  fee split          creator ${SPLIT.creator} / lp ${SPLIT.lp} / referral ${SPLIT.referral} / treasury ${SPLIT.house} bps = ${CURVE_TIER.totalBps} (enforced in the contract)`
+    `  fee split          creator ${SPLIT.creator} / lp ${SPLIT.lp} / treasury ${SPLIT.house} bps = ${CURVE_TIER.totalBps} (enforced in the contract)`
   );
   console.log(
-    `                     referral is carved from the CREATOR's leg; no referrer → it folds to treasury (${SPLIT.house + SPLIT.referral})`
+    `                     the ${SPLIT.referral} bps team-wallet slice is carved from the CREATOR's ${SPLIT.creator}, not the treasury's ${SPLIT.house}`
+  );
+  console.log(
+    `                     no team wallet → the creator keeps their full ${SPLIT.creator} · delegated → ${SPLIT.creator - SPLIT.referral} + ${SPLIT.referral}`
+  );
+  console.log(
+    `                     treasury is its own ${SPLIT.house} in EVERY referrer state — Sigma never takes the slice`
   );
   // ⚠️ A ZERO HERE IS NOT A DEGRADED FEATURE — IT RE-OPENS A FUND TRAP.
   // `poolFactory` is immutable with no setter. Without it migrateStalled
@@ -266,12 +293,64 @@ async function main() {
       );
     }
   }
+  // ⚠️ THE THIRD FACTORY, SAME DISCIPLINE, DIFFERENT BINDING. goldFactory is
+  // not a constructor argument — the constructor's eight are encoded
+  // positionally by every suite and harness, so the curve takes it through a
+  // ONE-SHOT authority setter (setGoldFactory) after deploy. One-shot means a
+  // wrong address here is as permanent as a wrong bigRedFactory, so it gets
+  // the same shape test and code probe before anything is signed. Unset stays
+  // allowed (Gold is optional, not a fund trap); set-but-wrong does not.
+  const goldFactoryEnv = process.env.NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM;
+  if (goldFactoryEnv && !/^0x[0-9a-fA-F]{40}$/.test(goldFactoryEnv)) {
+    die(`NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM must be a 0x address, got "${goldFactoryEnv}"`);
+  }
+  if (goldFactoryEnv) {
+    const { createPublicClient: mkGoldClient, http: goldHttp } = await import("viem");
+    const goldProbe = mkGoldClient({ chain: robinhoodChain, transport: goldHttp() });
+    let goldCode: string | undefined;
+    let goldReadFailed: unknown = null;
+    try {
+      goldCode = await goldProbe.getCode({ address: goldFactoryEnv as `0x${string}` });
+    } catch (e) {
+      goldReadFailed = e;
+    }
+    if (goldReadFailed) {
+      die(
+        `Could not READ the Gold factory's code on chain ${robinhoodChain.id}.\n` +
+          `  ${goldReadFailed instanceof Error ? goldReadFailed.message : String(goldReadFailed)}\n` +
+          "  setGoldFactory is one-shot, so the deploy stops rather than proceed on an unverified address."
+      );
+    }
+    if (!goldCode || goldCode === "0x") {
+      die(
+        `NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM (${goldFactoryEnv}) has NO CODE on chain ${robinhoodChain.id}.\n` +
+          "  A wrong-chain or EOA address makes every Gold launch revert, and setGoldFactory cannot be redone."
+      );
+    }
+  }
   console.log(
     `  Pool factory       ${poolFactoryEnv ?? "⚠️  UNSET (--no-pool-factory) — migrateStalled disabled, the raise would have ONE authority-gated exit"}`
   );
   console.log(
     `  Big Red factory    ${bigRedFactoryEnv ?? "(unset — Big Red unavailable)"}`
   );
+  console.log(
+    `  Gold factory       ${goldFactoryEnv ?? "(unset — Gold unavailable)"}${goldFactoryEnv ? "   (set after deploy via setGoldFactory, one-shot)" : ""}`
+  );
+
+  // ── The node must BE chain 4663 ── The RPC is evmRpcUrl("robinhood"):
+  // ROBINHOOD_RPC_URL when set, the mainnet default otherwise. The code probes
+  // above describe whatever that URL serves; a curve deployed to the wrong
+  // network with these immutables is unrecoverable. Read-only, so it runs on
+  // the dry path too and the operator sees it before deciding to execute.
+  {
+    const { createPublicClient: mkProbe, http: httpProbe } = await import("viem");
+    const nodeChainId = await mkProbe({ chain: robinhoodChain, transport: httpProbe() }).getChainId();
+    if (nodeChainId !== robinhoodChain.id) {
+      die(`The RPC serves chain ${nodeChainId}, not ${robinhoodChain.id} (${robinhoodChain.name}). Check ROBINHOOD_RPC_URL.`);
+    }
+    console.log(`  node chain id      ${nodeChainId} (matches the registry)`);
+  }
 
   if (!EXECUTE) {
     console.log("\n  DRY RUN — nothing was sent. Re-run with --execute to deploy.\n");
@@ -322,6 +401,33 @@ async function main() {
 
   console.log(`\n✓ SigmaBondingCurve deployed at ${receipt.contractAddress}`);
   console.log(`  ${robinhoodChain.blockExplorers?.default.url}/address/${receipt.contractAddress}`);
+
+  // The one-shot Gold binding, sent by the deployer — which IS the authority,
+  // since the constructor above pinned `account.address` there. Done in the
+  // same run so a deploy never leaves a curve whose Gold factory is "set in
+  // the env but not on chain": the env var would read as configured while
+  // every Gold launch reverted ZeroAddress.
+  if (goldFactoryEnv && receipt.contractAddress) {
+    console.log("\n  binding the Gold factory (setGoldFactory, one-shot)…");
+    const bindHash = await walletClient.writeContract({
+      address: receipt.contractAddress,
+      abi: artifact.abi,
+      functionName: "setGoldFactory",
+      args: [goldFactoryEnv as `0x${string}`],
+    });
+    console.log(`  tx                 ${bindHash}`);
+    const bindReceipt = await publicClient.waitForTransactionReceipt({ hash: bindHash });
+    if (bindReceipt.status !== "success") {
+      die(
+        `setGoldFactory reverted. The curve is deployed WITHOUT Gold; call setGoldFactory(${goldFactoryEnv}) ` +
+          `from the authority to finish. ${robinhoodChain.blockExplorers?.default.url}/tx/${bindHash}`
+      );
+    }
+    console.log(`✓ Gold factory bound: ${goldFactoryEnv}`);
+  } else {
+    console.log("\n  Gold factory not bound (NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM unset) — a createLaunchSplit with a holders share reverts until setGoldFactory is called.");
+  }
+
   console.log(`\n  Set this in your env so the app can find it:`);
   console.log(`    NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM=${receipt.contractAddress}\n`);
 }

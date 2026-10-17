@@ -119,6 +119,10 @@ export default async function ProfilePage({
         // Relation counts only — the old `ownedStreams: { take: 5 }`
         // include silently capped the Streams stat at 5.
         _count: { select: { ownedStreams: true, referrals: true } },
+        // Linked X account for the header's X tile. `revokedAt` comes along
+        // because a disconnected row keeps its handle — showing it would
+        // claim a link the user removed.
+        xAccount: { select: { handle: true, revokedAt: true } },
       },
     }),
   ]);
@@ -532,6 +536,8 @@ export default async function ProfilePage({
           mutualCount: hasDemoMutuals ? demoMutuals!.mutualCount : mutualCount,
           points: shownPoints,
           communities: promotedCommunities,
+          xHandle:
+            user.xAccount && !user.xAccount.revokedAt ? user.xAccount.handle : null,
           portfolio,
           trading,
         }}

@@ -6,7 +6,11 @@
 // a second source of truth about what the chain accepts — which is how you ship
 // a picker offering a pair the program rejects.
 
-import { TRANSPORT_SUPPORT, QUOTE_ASSETS } from "@/lib/launchpad/quoteAssets";
+import {
+  TRANSPORT_SUPPORT,
+  QUOTE_ASSETS,
+  QUOTE_DECIMALS_SUPPORTED,
+} from "@/lib/launchpad/quoteAssets";
 import type { PumpPair } from "@/lib/launchpad/pumpPairs";
 
 export type PairAvailability = { selectable: boolean; reasons: readonly string[] };
@@ -30,6 +34,22 @@ export function availabilityForPair(p: PumpPair): PairAvailability {
   if (reg) {
     if (reg.initVirtualQuoteRaw === null) reasons.push("no curve calibration — the valuation axis is unset");
     if (reg.usdFeed === null) reasons.push("no USD price feed exists for this asset");
+    // 4. And the SCALE the deployed program can actually express.
+    //    ⚠️ WITHOUT THIS, FLIPPING nonNative WOULD OFFER AN ASSET THE CHAIN REFUSES.
+    //    init_quote_config require!s quote_mint.decimals == QUOTE_DECIMALS_SUPPORTED
+    //    and raises QuoteScaleUnsupported otherwise, because the curve's scale
+    //    constants are lamport literals: at 6dp the graduation bar is 11.11x the
+    //    calibration this very registry declares, at 18dp it is ~0. Reason #1 above
+    //    hides this today (nonNative is false, so every addressed pair is already
+    //    unselectable), which is exactly why it is worth stating now rather than
+    //    discovering it on the flip. verify-quote-registry §9 asserts this mirror
+    //    still matches Rust.
+    if (p.address !== null && reg.decimals !== QUOTE_DECIMALS_SUPPORTED) {
+      reasons.push(
+        `the program admits only ${QUOTE_DECIMALS_SUPPORTED}-decimal pair assets; this one is ${reg.decimals}dp ` +
+          "(its curve scale is not expressible until the scale round lands)"
+      );
+    }
   } else if (p.address !== null) {
     reasons.push("not calibrated: listed for pairing, not yet priced");
   }

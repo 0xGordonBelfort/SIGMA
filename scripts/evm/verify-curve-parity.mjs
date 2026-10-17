@@ -332,10 +332,14 @@ const rustBps = (src, name) =>
 // the same file is two chances for one of them to drift to a different path.
 const evmCurveSrc = solidityCurveSrc;
 
+// THREE legs on the EVM since the fee-split pivot (docs/fee-split-pivot-
+// 2026-10-11.md §6.6). It was four — CREATOR 60 + REFERRAL 10 — while the
+// partner's slice was its own constant; the partner's share is now a
+// per-launch ratio of the single gross 70 (`splits[token].teamBps`), so the
+// constant is RETIRED, not renamed, and its reappearance is checked below.
 const EVM_SPLIT = {
   creator: solBps(evmCurveSrc, "CREATOR_FEE_BPS"),
   lp: solBps(evmCurveSrc, "LP_FEE_BPS"),
-  referral: solBps(evmCurveSrc, "REFERRAL_FEE_BPS"),
   treasury: solBps(evmCurveSrc, "TREASURY_FEE_BPS"),
   total: solBps(evmCurveSrc, "TRADE_FEE_BPS"),
 };
@@ -343,9 +347,13 @@ for (const [k, v] of Object.entries(EVM_SPLIT)) {
   ok(v >= 0n, `EVM ${k} bps was parsed out of SigmaBondingCurve.sol (${v})`);
 }
 check(
-  "EVM creator+lp+referral+treasury == TRADE_FEE_BPS",
-  EVM_SPLIT.creator + EVM_SPLIT.lp + EVM_SPLIT.referral + EVM_SPLIT.treasury,
+  "EVM creator+lp+treasury == TRADE_FEE_BPS",
+  EVM_SPLIT.creator + EVM_SPLIT.lp + EVM_SPLIT.treasury,
   EVM_SPLIT.total
+);
+ok(
+  !/REFERRAL_FEE_BPS/.test(evmCurveSrc),
+  "and REFERRAL_FEE_BPS is gone from the Solidity — the team share is the split's, not a constant"
 );
 const SOLANA_SPLIT = {
   creator: rustBps(rustConstsSrc, "CREATOR_FEE_BPS"),
@@ -357,20 +365,66 @@ const SOLANA_SPLIT = {
 for (const [k, v] of Object.entries(SOLANA_SPLIT)) {
   ok(v >= 0n, `Solana ${k} bps was parsed out of constants.rs (${v})`);
 }
+// ⚠️ THREE LEGS ON BOTH CHAINS NOW. Both charge the same 1.30% and on both the
+// creator leg is the thing the launch's split divides (constants.rs LEG_BPS =
+// its 50; the EVM's denominator is its 70). constants.rs still declares a
+// REFERRAL_FEE_BPS = 10 as a slice INSIDE its 50 (the deployed program's
+// `set_launch_referral` reads it), so it must NOT appear beside the leg in a
+// sum (50+10+20+60 = 140, the same 10 counted twice). The EVM, undeployed,
+// retired its slice constant outright with the pivot.
+//
+// This mirrors the program's own compile-time assert — constants.rs:147,
+// `CREATOR_FEE_BPS + LP_FEE_BPS + TREASURY_FEE_BPS == TRADE_FEE_BPS` — rather
+// than inventing a shape the program never asserts. The old four-term EVM form
+// was the arithmetic of two retired models in turn: the referral out of SIGMA's
+// share with a 50 bps treasury, then §1.6's 60 + 10 spelling of the 70.
 check(
-  "Solana creator+referral+lp+treasury == TRADE_FEE_BPS",
-  SOLANA_SPLIT.creator + SOLANA_SPLIT.referral + SOLANA_SPLIT.lp + SOLANA_SPLIT.treasury,
+  "Solana creator+lp+treasury == TRADE_FEE_BPS (the referral is a slice of the creator)",
+  SOLANA_SPLIT.creator + SOLANA_SPLIT.lp + SOLANA_SPLIT.treasury,
   SOLANA_SPLIT.total
 );
+// The slice is still PINNED, just not as a leg: it has to fit inside the leg it
+// is carved from, which is the program's second compile-time assert
+// (constants.rs:155) and what makes "a slice of the creator" a checkable claim
+// rather than a sentence. Without this, the three-term sum above would stay
+// green with REFERRAL_FEE_BPS set to anything at all.
+ok(
+  SOLANA_SPLIT.referral > 0n && SOLANA_SPLIT.referral < SOLANA_SPLIT.creator,
+  `and the Solana referral slice fits inside the creator leg (${SOLANA_SPLIT.referral} < ${SOLANA_SPLIT.creator} bps)`
+);
+// THE TWO CHAINS' LEGS DIFFER BY DESIGN; THE TOTAL DOES NOT. Each chain's
+// creator leg is the figure its OWN declaration spells — on both it is
+// CREATOR_FEE_BPS, the whole leg, the split's denominator. Written out so the
+// asymmetry is a pinned fact rather than a thing a reader has to re-derive —
+// and so a "harmonisation" that moved one chain's leg to look like the other's
+// has to come through this check.
+const SOL_CREATOR_LEG = SOLANA_SPLIT.creator; // 50 — LEG_BPS on Solana
+const EVM_CREATOR_LEG = EVM_SPLIT.creator; // 70 — the gross leg, one constant
+check("both chains charge the same 1.30% total", SOLANA_SPLIT.total, EVM_SPLIT.total);
+ok(
+  SOL_CREATOR_LEG === 50n &&
+    SOLANA_SPLIT.treasury === 60n &&
+    EVM_CREATOR_LEG === 70n &&
+    EVM_SPLIT.treasury === 40n,
+  "Solana is creator 50 / LP 20 / Sigma 60; Robinhood is creator 70 / LP 20 / Sigma 40 — same total, different splits",
+  `got Solana creator-leg ${SOL_CREATOR_LEG} / Sigma ${SOLANA_SPLIT.treasury}, ` +
+    `EVM creator-leg ${EVM_CREATOR_LEG} / Sigma ${EVM_SPLIT.treasury}`
+);
+// AND ON BOTH CHAINS THE SLICE COMES OUT OF THE CREATOR, NEVER OUT OF SIGMA:
+// the leg plus LP plus Sigma is the total with the slice counted ONCE, which is
+// false the moment a chain starts funding the referral from the treasury.
+check("Solana: creator leg + LP + Sigma == total", SOL_CREATOR_LEG + SOLANA_SPLIT.lp + SOLANA_SPLIT.treasury, SOLANA_SPLIT.total);
+check("Robinhood: creator leg + LP + Sigma == total", EVM_CREATOR_LEG + EVM_SPLIT.lp + EVM_SPLIT.treasury, EVM_SPLIT.total);
 
-// Rounding dust: the contract computes creator, lp and referral, then gives
+// Rounding dust: the contract computes the creator leg and lp, then gives
 // treasury the remainder, so no wei can be stranded. That ordering is also what
-// stops the referral being an ADDITION to the fee — the total cannot grow past
-// TRADE_FEE_BPS no matter what the legs do. What makes it a CARVE-OUT rather
-// than merely a bounded leg is the FOLD, pinned below: with no referrer the leg
-// returns to treasury instead of being paid out. Both are proved here, because
-// the sentence is only true if both hold.
-console.log("\n5. FEE ROUTING — no wei stranded by integer division");
+// stops a split share being an ADDITION to the fee — the total cannot grow past
+// TRADE_FEE_BPS no matter what the shares do. What makes the split a DIVISION
+// OF THE CREATOR LEG rather than merely a bounded set of legs is pinned below:
+// the shares are cut from `creatorLeg`, the dev share is the leg's remainder,
+// and the treasury remainder is taken BEFORE the split is read. Both are
+// proved here, because the sentence is only true if both hold.
+console.log("\n5. FEE ROUTING — no wei stranded by integer division; the split divides the leg");
 {
   // ⚠️ THE PROPERTY IS IN THE CONTRACT, NOT IN THIS LOOP.
   // This computed treasury as `fee - creator - lp` LOCALLY and then asserted
@@ -387,61 +441,116 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division");
   // matched, so appending `treasuryCut = fee * TREASURY_FEE_BPS / TRADE_FEE_BPS;`
   // — no parentheses, so the sibling negative check missed it too — left the
   // remainder as dead code while the legs stopped summing.
+  // ⚠️ AND A COMPOUND ASSIGNMENT IS A REASSIGNMENT. The `=`-only pattern let a
+  // `-=` through; widened to every assignment operator.
   ok(
-    !/treasuryCut\s*=(?!\s*fee - creatorCut - lpCut - referralCut)/.test(routeFee.replace("uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;", "")),
-    "and treasuryCut is never reassigned after the remainder is taken"
-  );
-  ok(
-    /uint256 treasuryCut = fee - creatorCut - lpCut - referralCut;/.test(routeFee),
-    "the LAST leg is the REMAINDER, so integer division cannot strand a wei"
-  );
-  // ⚠️ THE FOLD, PINNED — AND IT WAS NOT, UNTIL THIS LINE. Deleting
-  // `referralCut = 0` from _routeFee leaves every other check in this section
-  // green, while 10 bps of every no-referrer trade is credited to address(0)
-  // and treasury silently drops from 40/130 to 30/130. The remainder form above
-  // cannot see it: the legs still sum, they are just paid to the wrong place.
-  // The carve-out claim at the top of this section is true ONLY because of this
-  // conditional, so the conditional is named rather than assumed.
-  // ⚠️ TWO DESTINATIONS NOW, SO TWO PINS. This was a single regex over
-  // `if (referrer == address(0) || referrer == msg.sender) { referralCut = 0; }`
-  // and a message saying both cases "fold back to treasury". Creator-pays split
-  // them: a self-referral returns the leg to the CREATOR it was carved from,
-  // and only an absent referrer reaches treasury. Pinning them together would
-  // now assert something false, and pinning only one would leave the other
-  // deletable without a gate noticing.
-  ok(
-    /if \(referrer == msg\.sender\) \{\s*creatorCut \+= referralCut;\s*referralCut = 0;/.test(
-      routeFee
+    !/treasuryCut\s*[-+*/]?=(?!\s*fee - creatorLeg - lpCut)/.test(
+      routeFee.replace("uint256 treasuryCut = fee - creatorLeg - lpCut;", "")
     ),
-    "a SELF-REFERRAL returns the leg to the creator, not to treasury"
+    "and treasuryCut is never reassigned after the remainder is taken — compound assignments included"
   );
   ok(
-    /\} else if \(referrer == address\(0\)\) \{\s*referralCut = 0;/.test(routeFee),
-    "and an ABSENT referrer folds it to treasury via the remainder"
+    /uint256 treasuryCut = fee - creatorLeg - lpCut;/.test(routeFee),
+    "the LAST leg is the REMAINDER of the fee, so integer division cannot strand a wei"
   );
   ok(
     !/treasuryCut = \(fee \* TREASURY_FEE_BPS\)/.test(routeFee),
     "and is not computed by an independent division, which would"
   );
+  // ⚠️ THE SPLIT, PINNED — read from STORAGE, never from a trade argument. A
+  // per-trade argument could route any share to a wallet the creator never
+  // chose; `splits[m.token]` is written once by createLaunchSplit and cannot be
+  // passed in. If that line ever became a parameter again, the retired defect
+  // would be back with every other check in this section still green.
+  ok(
+    /LaunchSplit storage s = splits\[m\.token\];/.test(routeFee),
+    "the split is read from STORAGE, not taken from a trade argument"
+  );
+  // The three cuts, as ratios of the LEG — not of the fee. `fee × share / 130`
+  // is a different floor at some amounts, and the shares must sum to the leg
+  // to the wei: team and holders floored, dev the remainder (T1, dust to the
+  // dev). The order is load-bearing: the treasury remainder above is taken
+  // from the fee BEFORE any share is cut, so no share can reach it.
+  ok(
+    /uint256 teamCut = _shareOfLeg\(creatorLeg, s\.teamBps\);\s*uint256 holdersCut = _shareOfLeg\(creatorLeg, s\.holdersBps\);\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(
+      routeFee
+    ),
+    "team and holders are floored shares OF THE LEG and the dev share is the leg's remainder"
+  );
+  ok(
+    /function _shareOfLeg\(uint256 creatorLeg, uint16 share\) private pure returns \(uint256\) \{\s*return \(creatorLeg \* share\) \/ CREATOR_FEE_BPS;\s*\}/.test(
+      stripComments(evmCurveSrc)
+    ),
+    "and a share is leg × bps / CREATOR_FEE_BPS — one formula, read by _routeFee and _goldWaived alike"
+  );
+  // The three destinations, by name. A team credit to anything but the split's
+  // wallet, a holders credit to anything but the token, a dev credit to
+  // anything but creator-or-vault — each is a redirect by another spelling.
+  ok(
+    /if \(teamCut > 0\) \{\s*claimable\[s\.teamWallet\] \+= teamCut;\s*\}/.test(routeFee),
+    "the team share is credited to the split's team wallet"
+  );
+  ok(
+    /goldRefund = _goldWaived\(m\.token, fee\);\s*if \(goldRefund == 0 && holdersCut > 0\) \{\s*claimable\[m\.token\] \+= holdersCut;\s*\}/.test(
+      routeFee
+    ),
+    "the holders share is credited to the TOKEN, or waived inside the hour — and it is the only share the hour touches"
+  );
+  ok(
+    /if \(devCut > 0\) \{\s*claimable\[m\.bigRed == address\(0\) \? m\.creator : m\.bigRed\] \+= devCut;\s*\}/.test(
+      routeFee
+    ),
+    "and the dev share goes to the creator, or to the Big Red vault when one is attached (O3: the vault takes the dev share only)"
+  );
+  // ⚠️ THE HOUR WAIVES THE HOLDERS CUT ONLY (O4). `_goldWaived` must compute
+  // exactly `_routeFee`'s holdersCut — same leg, same share, same floors — or
+  // the refund and the skipped credit disagree by a wei and the ledger drifts.
+  const goldWaived =
+    stripComments(evmCurveSrc).match(/function _goldWaived\([\s\S]*?\n    \}/)?.[0] ?? "";
+  ok(
+    /uint16 holdersBps = splits\[token\]\.holdersBps;/.test(goldWaived) &&
+      /return _shareOfLeg\(\(fee \* CREATOR_FEE_BPS\) \/ TRADE_FEE_BPS, holdersBps\);/.test(goldWaived),
+    "and _goldWaived is the holders share of the leg by the same two floors — the whole-leg waiver is retired"
+  );
+  ok(
+    !/REFERRAL_FEE_BPS|referralCut|referralWallet|isCashback|isGold\[/.test(routeFee),
+    "and nothing of the retired referral slice, Cashback or the isGold bit survives in the splitter"
+  );
+  // The sweep: the four canonical splits over a range of fees. Conservation on
+  // each; Sigma's remainder IDENTICAL across splits — the property a share
+  // leaking into the remainder violates.
+  const SPLITS = [
+    [10n, 20n, 40n],
+    [0n, 70n, 0n],
+    [35n, 35n, 0n],
+    [0n, 0n, 70n],
+  ];
   let stranded = 0;
+  let houseMoved = 0;
+  let legBroken = 0;
   for (let fee = 1n; fee <= 5_000n; fee += 7n) {
-    const creator = (fee * EVM_SPLIT.creator) / EVM_SPLIT.total;
+    const leg = (fee * EVM_SPLIT.creator) / EVM_SPLIT.total;
     const lp = (fee * EVM_SPLIT.lp) / EVM_SPLIT.total;
-    // BOTH paths, not just the carved one. Referral at 10/130 is what a
-    // REFERRED trade pays; referral forced to 0 is the FOLDED path, which is
-    // what every trade with no referrer pays — the majority of them, and the
-    // split harness-fee-split actually measures on chain. Conservation has to
-    // hold on both, and modelling only the carved path left the dominant
-    // runtime branch unswept.
-    for (const referral of [(fee * EVM_SPLIT.referral) / EVM_SPLIT.total, 0n]) {
-      const treasury = fee - creator - lp - referral;
-      if (creator + lp + referral + treasury !== fee) stranded += 1;
-      if (treasury < 0n) stranded += 1;
+    const treasury = fee - leg - lp;
+    if (treasury < 0n || leg + lp + treasury !== fee) stranded += 1;
+    let treasuryOf = null;
+    for (const [team, , holders] of SPLITS) {
+      const teamCut = (leg * team) / EVM_SPLIT.creator;
+      const holdersCut = (leg * holders) / EVM_SPLIT.creator;
+      const devCut = leg - teamCut - holdersCut;
+      if (devCut < 0n || teamCut + holdersCut + devCut !== leg) legBroken += 1;
+      if (treasuryOf === null) treasuryOf = treasury;
+      else if (treasuryOf !== treasury) houseMoved += 1;
     }
   }
   check("and the parsed bps never make the remainder negative", BigInt(stranded), 0n);
+  check("and the three shares reconstitute the leg under every canonical split", BigInt(legBroken), 0n);
+  check(
+    "and Sigma's remainder is IDENTICAL across the splits — the split moves money only inside the creator leg",
+    BigInt(houseMoved),
+    0n
+  );
 }
-
 // ── 6. Snipe tax decay ──────────────────────────────────────────────────────
 console.log("\n6. SNIPE TAX — 99% opening, halving per second, zero at the window");
 // ⚠️ THE CONSTANTS COME FROM THE CONTRACT. This lambda hard-coded 9_900 and 3,
@@ -522,23 +631,56 @@ console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent"
     // Match the name, skip whatever the parameters and modifiers are, and stop
     // at the first brace closed at function indent. The signature is pinned
     // separately just below, so loosening this leaves no arity unguarded.
-    curveSrc.match(/function buy\([\s\S]*?\n    \}/)?.[0] ?? "";
-  ok(buyBody.length > 0, "buy() was found, to scope the checks below");
-  // ⚠️ THE SIGNATURES, PINNED APART FROM THE BODY. The extraction above ignores
-  // parameters on purpose, which means nothing there would notice the referrer
-  // being DELETED, or reordered ahead of minTokensOut. sell() had no pin at all
-  // anywhere in the repo. Both fee legs enter through these two signatures, so
-  // both are named here — the position matters as much as the presence, because
-  // a reorder keeps the arity and changes what every caller is paying for.
+    // ⚠️ `_buy`, NOT `buy` — AND THE RENAME IS WHY THE GUARD BELOW GREW TEETH.
+    // `buy` became a three-line wrapper when `launchAndBuy` needed the same
+    // arithmetic (one body, two entry points: taxed and untaxed). The extraction
+    // still matched `function buy(`, still returned a non-empty string, and the
+    // length guard still passed — over a wrapper containing none of the clamp
+    // logic the three checks below assert. Three checks went red rather than
+    // vacuous only because they were specific; a looser one would have passed.
+    //
+    // So: anchor on the function that HOLDS the arithmetic, and make the guard
+    // prove it found arithmetic rather than merely found something.
+    curveSrc.match(/function _buy\([\s\S]*?\n    \}/)?.[0] ?? "";
+  ok(buyBody.length > 0, "_buy() was found, to scope the checks below");
   ok(
-    /function buy\(\s*address token,\s*uint256 minTokensOut,\s*address referrer\s*\)/.test(curveSrc),
-    "buy() takes the referrer LAST, after minTokensOut"
+    /taxBps/.test(buyBody) && /realTokenReserves/.test(buyBody) && buyBody.length > 1500,
+    "and what was found is the BODY, not a wrapper delegating to it",
+    `${buyBody.length} chars; a wrapper is ~120 and contains neither taxBps nor realTokenReserves`
+  );
+  // ⚠️ THE SIGNATURES, PINNED APART FROM THE BODY. The extraction above ignores
+  // parameters on purpose, which means nothing there would notice the trailing
+  // address being DELETED, or reordered ahead of minTokensOut. sell() had no pin
+  // at all anywhere in the repo. Both entry points are named here — the position
+  // matters as much as the presence, because a reorder keeps the arity and
+  // changes what every caller's third word means.
+  //
+  // ⚠️ THE PARAMETER IS NAMELESS NOW, AND THAT IS THE POINT.
+  // These pinned `address referrer` and went red when §1.6 retired the per-trade
+  // referral: the slot survives for ABI and client compatibility, but the name
+  // is commented out — `address /* referrer */` — because the curve IGNORES it
+  // and a named parameter would read as a promise to honour it. `curveSrc` is
+  // comment-stripped, so what is there to match is a bare trailing `address`.
+  // Keeping the slot pinned still catches the two breaks this check existed for:
+  // deleting it (which silently changes every caller's calldata) and moving it
+  // ahead of the amount (which keeps the arity and swaps two arguments).
+  ok(
+    /function buy\(\s*address token,\s*uint256 minTokensOut,\s*address\s*\)/.test(curveSrc),
+    "buy() still takes the (ignored) referrer slot LAST, after minTokensOut"
   );
   ok(
-    /function sell\(\s*address token,\s*uint256 tokensIn,\s*uint256 minQuoteOut,\s*address referrer\s*\)/.test(
+    /function sell\(\s*address token,\s*uint256 tokensIn,\s*uint256 minQuoteOut,\s*address\s*\)/.test(
       curveSrc
     ),
-    "and sell() takes it last too — the sell path routes through the same splitter"
+    "and sell() still takes it last too — same arity, same ABI, same splitter"
+  );
+  // AND THE SLOT IS UNNAMED IN THE SOURCE, which is how a reader of the ABI
+  // learns the rule the curve actually follows. A re-named `address referrer`
+  // would compile, pass both checks above, and tell every integrator the
+  // opposite of §1.6 — so the un-stripped source is checked for the name.
+  ok(
+    !/function (?:buy|sell)\([^)]*address referrer[^)]*\)/.test(evmCurveSrc),
+    "and neither signature NAMES it — the retired per-trade referrer is not re-advertised"
   );
   ok(
     /uint256 executedGross = taxBps == 0 \? charged : grossUp\(charged, taxBps\);/.test(buyBody),
@@ -549,8 +691,121 @@ console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent"
     "and the tax is the difference, so refunded wei carry none"
   );
   ok(
-    /refund = msg\.value - executedGross;/.test(buyBody) && !/refund = afterTax - charged;/.test(buyBody),
-    "and the refund returns the untaxed remainder of msg.value, not of afterTax"
+    // `quoteIn` is the parameter `msg.value` became when the body was extracted so
+    // launchAndBuy could reuse it. Same quantity, same assertion: the refund is the
+    // untaxed remainder of what the buyer sent, not of the post-tax figure.
+    /refund = quoteIn - executedGross;/.test(buyBody) && !/refund = afterTax - charged;/.test(buyBody),
+    "and the refund returns the untaxed remainder of the amount in, not of afterTax"
+  );
+}
+
+console.log("\n7. HAND-WRITTEN CLIENT ABIs MATCH THE CONTRACT'S SIGNATURES");
+{
+  // ⚠️ THE HOLE THIS CLOSES, AND IT WAS A LIVE ONE FOR THE LENGTH OF ONE COMMIT.
+  // E3 added `delaySeconds` to createLaunch. src/lib/evm/useEvmLaunch.ts carries its
+  // own LAUNCHPAD_ABI literal and did not follow, and NOTHING caught it:
+  //   - TypeScript could not. viem types encodeFunctionData FROM the literal, so the
+  //     file was internally consistent and wrong about the world.
+  //   - The Market-struct gate could not. It pins the markets() TUPLE across three
+  //     consumers, which is why the struct change was caught — but no gate pinned a
+  //     FUNCTION signature anywhere.
+  //   - The revert would not have said so either. A selector hashes the whole
+  //     signature, so the stale four-input spelling (0x4aaffa57) names a function
+  //     that does not exist rather than calling the real one (0x2ddcc51a) short. The
+  //     call hits the fallback and reverts with NO DATA; the UI shows a bare failure.
+  //
+  // So: derive each signature from the Solidity, derive it again from every client
+  // ABI literal that names the same function, and require the two to agree.
+  const SOLIDITY_TO_ABI = { uint: "uint256", int: "int256" };
+  const sigFromSolidity = (name) => {
+    const m = new RegExp(`function ${name}\\(([\\s\\S]*?)\\)\\s*(external|public)`).exec(
+      solidityCurveSrc
+    );
+    if (!m) {
+      // A `public` mapping declares a getter the compiler writes: `splits(address)`
+      // for `mapping(address => LaunchSplit) public splits;`. It has a selector
+      // like any function, so the client's `splits` entry is compared against
+      // the key type exactly as a declared function is against its parameters.
+      const pm = new RegExp(`mapping\\((\\w+)\\s*=>\\s*[^;]*?\\)\\s*public\\s+${name};`).exec(
+        solidityCurveSrc
+      );
+      if (pm) return `${name}(${SOLIDITY_TO_ABI[pm[1]] ?? pm[1]})`;
+      // A `public` state variable (`bool public paused;`, `address public
+      // immutable bigRedFactory;`) declares a no-argument getter the same way.
+      const pv = new RegExp(`\\b\\w+\\s+public\\s+(?:immutable\\s+)?${name};`).exec(solidityCurveSrc);
+      return pv ? `${name}()` : null;
+    }
+    const params = m[1]
+      .split(",")
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => {
+        const t = p.split(/\s+/)[0];
+        return SOLIDITY_TO_ABI[t] ?? t;
+      });
+    return `${name}(${params.join(",")})`;
+  };
+
+  // curveCapabilities.ts carries the three getters the create path reads
+  // BEFORE signing (paused / goldFactory / bigRedFactory, audit 2026-10-17
+  // high #1); a drift there would make the pre-sign check read the wrong
+  // thing and let a doomed launch through, so it is compared like the hook.
+  const CLIENT_ABIS = ["src/lib/evm/useEvmLaunch.ts", "src/lib/evm/curveCapabilities.ts"];
+  // THE ONE CREATE AND ITS ATOMIC TWIN (fee-split pivot §6.6 / §6.7). The
+  // retired entry points — createLaunch, launchAndBuy, createGoldLaunch,
+  // createCashbackLaunch, setLaunchReferral — are checked the other way round
+  // below: a client that still declares one of them names a selector the curve
+  // no longer answers, and a call to it reverts with no data.
+  const FUNCTIONS = ["createLaunchSplit", "launchAndBuySplit", "splits"];
+  let comparisons = 0;
+  for (const f of CLIENT_ABIS) {
+    const src = fs.readFileSync(path.join(ROOT_DIR, f), "utf8");
+    // ⚠️ EVERY FUNCTION THE CLIENT DECLARES MUST EXIST ON THE CURVE. The loop
+    // below compares only the functions THIS gate names, so a stale entry for
+    // a retired function — `createLaunch(string,string,uint16,uint256,uint32)`
+    // after the pivot — would be compared against nothing and pass. Read the
+    // client's own list: each `type: "function"` entry's name must be a
+    // function the Solidity still declares.
+    // The literal spells `type` before `name` in every entry (and the event's
+    // inputs carry their own `name:` keys AFTER the event's), so the non-greedy
+    // hop from a function's `type` to the first `name` is the function's own.
+    const declaredFns = [...src.matchAll(/type:\s*"function"[\s\S]*?name:\s*"(\w+)"/g)]
+      .map((m) => m[1])
+      .filter(Boolean);
+    const stale = [...new Set(declaredFns)].filter((fn) => sigFromSolidity(fn) === null);
+    ok(
+      stale.length === 0,
+      `  ${f} declares no function the curve has retired (${[...new Set(declaredFns)].length} declared)`,
+      `stale: ${stale.join(", ")} — each names a selector the curve no longer answers; the client ABI literal has not followed the pivot (Stream C, §6.7)`
+    );
+    for (const fn of FUNCTIONS) {
+      // Only the functions this client actually declares — a client may legitimately
+      // declare a subset, and demanding all of them would fail on correct code.
+      const block = new RegExp(
+        `name:\\s*"${fn}"[\\s\\S]*?inputs:\\s*\\[([\\s\\S]*?)\\]`
+      ).exec(src);
+      if (!block) continue;
+      const clientTypes = [...block[1].matchAll(/type:\s*"(\w+)"/g)].map((m) => m[1]);
+      const clientSig = `${fn}(${clientTypes.join(",")})`;
+      const chainSig = sigFromSolidity(fn);
+      ok(chainSig !== null, `  ${fn} was found in the Solidity, to compare against`);
+      ok(
+        clientSig === chainSig,
+        `  ${f} declares ${fn} exactly as the contract does`,
+        `client "${clientSig}" vs contract "${chainSig}" — different signature means a ` +
+          `different SELECTOR, so the call names a function that does not exist and ` +
+          `reverts with no data`
+      );
+      comparisons += 1;
+    }
+  }
+  // ⚠️ NON-VACUITY. Zero comparisons reads exactly like zero mismatches. If the ABI
+  // literal is reformatted past the matcher, or the file moves, this section would
+  // otherwise go quiet at precisely the moment it stopped working.
+  ok(
+    comparisons >= 1,
+    `  and at least one client ABI was actually compared (${comparisons})`,
+    "no client ABI matched the extractor — the client declares none of createLaunchSplit / launchAndBuySplit / splits, so the checks above proved nothing (the ABI literal has not followed the pivot: Stream C, §6.7)"
   );
 }
 

@@ -834,8 +834,17 @@ async function processDexTx(signature: string, slot: number, logs: string[]) {
   }
 
   // One tx fetch covers every swap in the tx — only paid when at least
-  // one event actually routed a referral slice (referral_fee == 0 means
-  // the share folded to the House and referrerAddress is null by rule).
+  // one event actually routed a referral slice.
+  //
+  // ⚠️ referral_fee == 0 DOES NOT MEAN SIGMA TOOK THE SLICE. This said "the
+  // share folded to the House", the retired model's destination. sigma-dex's
+  // `compute_fees` adds the slice to the CREATOR's leg on every non-`Payable`
+  // referrer state (absent, self, or non-System-owned), so a zero referral_fee
+  // means the creator kept their whole leg — it is visible in the same event's
+  // creator_fee, which carries the gross leg on those rows. House is its own
+  // constant either way. What the zero still licenses is the only thing this
+  // code needs from it: there is no payee to resolve, so `referrerAddress` is
+  // null by rule and the tx fetch can be skipped.
   // `null` ≠ [] here: null means "could not resolve" (fetch failed or
   // event/instruction counts diverged) — paid-referral rows then land
   // with a null referrer AND the cursor stays put, so a restart's

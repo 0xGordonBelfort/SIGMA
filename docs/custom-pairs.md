@@ -223,8 +223,11 @@ The create flow shows an **enabled** toggle
 > *(hover)* Launches your coin paired against USDC instead of SOL, so its price
 > is quoted in dollars and isn't affected by SOL's volatility.
 
-Its sibling "Cash back" card is **disabled at the control** with the honest copy
-*"Not available yet — no program pays it."* This one is not.
+Its sibling cards are live controls (since the fee-split pivot of 2026-10-11
+the creator leg is divided team / dev / holders by three sliders summing to
+the leg — `docs/fee-split-pivot-2026-10-11.md` §6; on a pair market the
+holders slider is 0 and disabled, O6, because the holders vault is
+SOL-denominated until Gold admits the pair asset). This one is not.
 
 ### 3.2 It is wrong in four independent ways
 
@@ -312,7 +315,7 @@ reference, not a boolean; a boolean cannot carry "USDG"):
 - The repo's own provenance index [fieldMap.ts:123](src/lib/terminal/fieldMap.ts:123)
 
 **If the selector is not built in this pass**, the toggle must be disabled at the
-control with honest copy, the way Cash back already is — not left enabled.
+control with honest copy — not left enabled.
 
 ℹ️ Out of scope, and deliberately: the Liquidity section's "USDC pairs" filter
 chip sits over a pool list that is **empty outside DEMO_MODE**

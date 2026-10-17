@@ -58,3 +58,27 @@ pub struct Pool {
     pub auth_bump: u8,
     pub bump: u8,
 }
+
+/// A pool's quote asset — PDA ["pool_quote", token_mint]. ABSENT MEANS SOL.
+///
+/// On a pool that has one, `Pool.sol_reserves` counts QUOTE BASE UNITS rather
+/// than lamports, and the quote itself sits in the vault below instead of as
+/// lamports on the Pool PDA. A u64 is a u64; only the unit changes, and this
+/// account names it. `Pool` keeps all 126 of its bytes and every existing pool
+/// keeps decoding.
+#[account]
+#[derive(InitSpace)]
+pub struct PoolQuote {
+    /// The pool this belongs to. Redundant with the seed, kept so a decoded
+    /// account is self-describing — same rule as BigRedState and QuoteConfig.
+    pub token_mint: Pubkey,
+    pub quote_mint: Pubkey,
+    /// Read from the mint at init and STORED. A decimals value re-read per
+    /// trade from a passed account is a decimals value the caller chooses.
+    pub quote_decimals: u8,
+    /// spl-token or token-2022, pinned by the pool rather than by whoever
+    /// builds the transaction.
+    pub quote_token_program: Pubkey,
+    pub vault_bump: u8,
+    pub bump: u8,
+}

@@ -238,6 +238,22 @@ model User {
   claimedGrindedMints GrindedMint[] @relation("ClaimedGrindedMints")
   // X authorization binding — see X_AUTHORIZATION_SPEC.md §3.
   // Optional 1:1: most users never link an X account.
+  // ⚠️ OPEN FOUNDER DECISION (merge of main into feat/marketing-allocation,
+  // 2026-10-16): this tree carries TWO X bindings — `xAccountLink` (main,
+  // X_AUTHORIZATION_SPEC §3, the grind leaderboard's attribution, no writer
+  // in src/ yet) and `xAccount` below (the marketing bolt-on's OAuth link,
+  // the only flow a user can run today). Each enforces its 1:1 only within
+  // its own table, so the spec's DB-enforced one-X-per-Sigma rule holds
+  // inside each and not across them, and a user who linked through
+  // /api/x/connect has no XAccountLink row for the grind scorer to read.
+  // Both tables are live in the database. The founder picks the keeper; the
+  // loser is RETIRED IN PLACE — code stops reading it. Nothing is ever
+  // dropped (additive-only rule, 2026-10-16).
+  // 2026-10-17: the founder keyed the marketing allocation on the HASHTAG (the
+  // 2026-10-13 directive), the mechanic `xAccountLink` serves — so the hashtag
+  // scorer's binding is this row. Whether `xAccount`'s OAuth flow also writes
+  // an XAccountLink, or is itself retired in place, is the part the founder
+  // has not stated and is not inferred here.
   xAccountLink        XAccountLink?
 
   // ── Tester programme back-relations ──
@@ -279,6 +295,12 @@ model User {
   // read-only mirrors of the primary Solana row — see prisma/sql/001-wallet.sql
   // and src/lib/wallets/resolve.ts.
   wallets Wallet[] @relation("UserWallets")
+
+  // X engagement — the one X account this user linked (§4 of
+  // docs/MARKETING_ALLOCATION_SPEC.md) and the per-campaign score rows the
+  // 7 PM Eastern poll recomputes from it. See XAccount / XEngagementScore.
+  xAccount          XAccount?
+  xEngagementScores XEngagementScore[]
 
   @@index([username])
   @@index([walletAddress])
@@ -2720,6 +2742,13 @@ model TokenLaunch {
   /// table has only ever held Solana mints. serialize.ts used to hardcode that,
   /// which was true right up until a Robinhood launch existed.
   chain           String  @default("solana")
+  /// Which EVM network a Robinhood row's addresses live on — 4663 (mainnet) or
+  /// 46630 (the testnet), stamped by the record route from the registry's
+  /// active network (NEXT_PUBLIC_ROBINHOOD_NETWORK). Beta and production share
+  /// this table, so every reader that lists Robinhood launches keeps only rows
+  /// of its own network (src/lib/launchpad/evmNetwork.ts). NULL on Solana rows.
+  /// Added by hand on 2026-10-17 (prisma/sql/2026-10-17-evm-chain-id.sql).
+  evmChainId      Int?
   /// EVM contract address for a Robinhood launch; NULL on Solana, where `mint`
   /// already identifies the market. A CHECK ties the two together so a row
   /// cannot claim one chain and carry the other's identifier.
@@ -2859,10 +2888,70 @@ model TokenLaunch {
   // time; each one gates a downstream mechanic we build separately.
   // All default false so existing rows + non-opted launches stay off.
   tokenizedAgent Boolean @default(false) // automated buybacks + burns
-  cashback       Boolean @default(false) // creator rewards routed to traders
+  cashback       Boolean @default(false) // DEAD (fee-split pivot, 2026-10-11): the retired rebate kind's flag. Never written, never read; stays so no migration is needed. No production row is true.
   pairUsdc       Boolean @default(false) // create with USDC liquidity
   bigRedButton   Boolean @default(false) // Big Red — fee-funded buyback
   goldenHour     Boolean @default(false) // 1h/day zero creator rewards
+
+  // ── Token-side contracts (docs/TOKEN_CONTRACTS_SPEC.md §1, §5; the fee-split
+  // pivot, docs/fee-split-pivot-2026-10-11.md §6) ──
+  // The creator's fee leg is DIVIDED at creation — team wallet / dev / holders,
+  // three whole-bps shares summing to the chain's leg (50 Solana / 70 EVM),
+  // locked forever — recorded in `teamBps` / `devBps` / `holdersBps` (added by
+  // hand-applied SQL, prisma/sql/2026-10-11-fee-split.sql; the team wallet is
+  // `referralWallet`). Big Red (`bigRedButton`) redirects the DEV share; holders
+  // are paid through Gold, the one holders destination. A row with the three
+  // columns is a split launch and wears the Split glyph; a row without them is
+  // a LEGACY pre-pivot row — PLAIN when `gold` and `bigRedButton` are false
+  // (the creator kept the leg; no contract glyph, the dashboard's "Plain"
+  // chip). `cashback` above is DEAD: the one-of destination model it belonged
+  // to was retired with the pivot. Never rewritten.
+  //
+  /// LEGACY Gold flag — the pre-pivot whole-leg Holders + Golden Hour kind
+  /// (`create_launch_gold`, RETIRED on chain 2026-10-11: 6091). New launches
+  /// express holders through `holdersBps`; the resolver reads this flag as
+  /// the split 0 / 0 / leg so a pre-pivot row keeps its meaning. `goldenHour`
+  /// above is the older standalone card's flag, read the same way.
+  gold           Boolean @default(false)
+  /// The creator's chosen hour (UTC, 0–23) in which the HOLDERS share of the
+  /// creator leg is not charged (the Golden Hour waives that share only, O4).
+  /// Set at creation, changeable by the creator afterwards via
+  /// `set_gold_hour` / `setGoldHour` — the chain is the authority and this
+  /// column mirrors it. Null when the launch has no hour (`holdersBps` 0 —
+  /// the chain stores 255 — or a legacy row that is not Gold).
+  goldHourUtc    Int?
+  /// Big Red's buyback/liquidity split in bps of the pot (2000–8000, step
+  /// 100; 5000 = even). Persisted so the dashboard can show the split the
+  /// creator picked BEFORE a chain read lands; `BigRedState.buyback_bps` is
+  /// the authority once configure_big_red confirms. Null when Big Red is off
+  /// or for rows written before the split was recorded — readers must not
+  /// invent 50 for null.
+  bigRedBuybackBps Int?
+  /// The registry key of the paired (quote) asset — `src/lib/launchpad/
+  /// quoteAssets.ts` — e.g. "solana:sol", "solana:usdc", "solana:strcx".
+  /// Until this column existed nothing on the row recorded the pair, so the
+  /// stock badge (D6: shown when the registry class is `equity`) had no
+  /// data. Null on rows that predate it; readers treat null as the chain's
+  /// native coin for DISPLAY only and never backfill.
+  quoteAssetKey  String?
+  /// The TEAM wallet (docs/fee-split-pivot-2026-10-11.md F5: the referral
+  /// system became the team wallet). The ONE wallet the creator named at
+  /// creation to receive `teamBps` of the creator leg on every trade, OUT OF
+  /// THE CREATOR'S OWN CUT; Sigma's and the liquidity legs never change. Both
+  /// write routes re-run the badge check (D9) before persisting it. Null = no
+  /// team share (teamBps 0), or a legacy row.
+  referralWallet String?
+
+  // ── The fee split (pivot §6.1 O9, §6.7) — HAND-APPLIED SQL ONLY ──
+  // prisma/sql/2026-10-11-fee-split.sql adds the three columns; the build
+  // applies nothing (never `prisma db push` on SIGMA's database). Whole bps,
+  // summing to the chain's creator leg (50 Solana, 70 Robinhood), locked at
+  // creation on chain (`LaunchSplit` / `splits(token)`): team → referralWallet,
+  // dev → the creator, holders → Gold's vault (with `goldHourUtc` as the
+  // waiver hour). Null on every pre-pivot row — a legacy market.
+  teamBps    Int?
+  devBps     Int?
+  holdersBps Int?
 
   // ── Big Red config (only meaningful when bigRedButton = true) ──
   // How the fee-funded buyback fires:
@@ -2958,6 +3047,10 @@ model TokenLaunch {
   // The launch's token-gated community (1:1). Optional back-relation —
   // auto-created on launch so every coin has a community at /c/[mint].
   community        Community?
+  // The marketing allocation registered at creation (1:1, optional). The
+  // campaign outlives the launch row — SetNull on its side — because the
+  // leaderboard is keyed by ticker, not by this row. See MarketingCampaign.
+  marketingCampaign MarketingCampaign?
 
   // Hot paths:
   //   • /dex feed: status=LIVE, kind=FAIR_LAUNCH, sorted by volume24hUsd desc
@@ -3061,6 +3154,22 @@ model Community {
   // "effectively open" at face value and short-circuited the gate for the
   // default case in the room-chat API. Say the whole thing instead.
   minHoldRaw BigInt @default(0)
+
+  // ── Optional chat, optional gate (founder, 2026-10-17; audit §9) ──
+  // The backend chat room (`c-<mint>`, RoomMessage) is OPTIONAL: this is the
+  // creation-time toggle. Every launch keeps THIS row — the communities-page
+  // entry — whatever the flag says; false means there is no room: the rooms
+  // API refuses (fail closed), /c/[mint] never back-fills one, the chat links
+  // hide, and a card click opens the token's semi-expanded trading view in
+  // the dock instead. Default true keeps every existing community's room.
+  // Column added by hand: prisma/sql/2026-10-17-community-chat-gated.sql.
+  chatEnabled Boolean @default(true)
+  // The explicit "no token gate" state, which did not exist while minHoldRaw 0
+  // still meant "hold at least one base unit" (the note above stays true for
+  // gated rows). Independent of chatEnabled: the gate applies to the chat and
+  // the join; the entry and the trading view are public either way. Default
+  // true keeps every existing community gated exactly as it is today.
+  gated       Boolean @default(true)
 
   // ── Membership ──
   members     CommunityMembership[]
@@ -3278,8 +3387,10 @@ model DexSwap {
 
   // Wallet the referral slice was actually paid to — pulled from the
   // swap instruction's optional `referrer` account (index 8) in the
-  // fetched tx. Null when referral_fee == 0 (no/self/invalid referrer:
-  // the program folds the slice to the House).
+  // fetched tx. Null when referral_fee == 0 — no, self, or invalid referrer,
+  // in which case the program folds the slice into the CREATOR's leg (it was
+  // carved out of that leg), NOT into the House. A null here therefore means
+  // "the creator kept their whole leg", not "Sigma took 10 bps".
   referrerAddress String?
 
   // Slot the tx landed in (from the onLogs context) — null on decode
@@ -4966,9 +5077,11 @@ model RoomMessage {
 model MarketToken {
   id String @id @default(cuid())
 
-  // DexScreener chain slug — "solana" | "base" | "bsc". Stored as the
-  // vendor's slug rather than a local enum so a new chain is a config
-  // change, not a migration.
+  // DexScreener chain slug — one of the six the sync admits ("solana" |
+  // "base" | "bsc" | "ethereum" | "hyperevm" | "robinhood";
+  // src/lib/marketTokens/dexscreener.ts CHAINS). Stored as the vendor's slug
+  // rather than a local enum so a new chain is a config change, not a
+  // migration.
   chain        String
   // The BASE token's contract/mint address. Together with `chain` this is
   // the token's identity; a token trades in many pairs but is one asset.
@@ -5021,6 +5134,224 @@ model MarketToken {
   @@index([lastSyncedAt])
 }
 
+// ──────────────────────────────────────────────────────────
+// MARKETING ALLOCATION + X ENGAGEMENT LEADERBOARD
+// Contract: docs/MARKETING_ALLOCATION_SPEC.md §4. Applied by hand via
+// prisma/sql/2026-09-30-marketing-allocation.sql (CREATE-only), never by
+// `db push` — see §0.3 there for why.
+//
+// Shape in one line: a User links one XAccount; the 7 PM Eastern poll
+// stores that account's XPosts, splits each post's points across the
+// MarketingCampaigns whose ticker it names (XPostScore), rolls those up per
+// (campaign, user) into XEngagementScore, and — when the campaign is funded
+// on chain — freezes the roll-up into a MarketingSnapshot whose leaves are
+// what the sigma_marketing program pays claims against.
+// ──────────────────────────────────────────────────────────
+// REGISTERED = ticker reserved at token creation so pre-launch posts count;
+// FUNDED     = the on-chain allocation exists — minted into the campaign
+//              vault by the launchpad at creation (v2), seen by the poll;
+// CLOSED     = past claim_end (+ grace) or swept — the poll stops scoring it.
+enum MarketingCampaignStatus {
+  REGISTERED
+  FUNDED
+  CLOSED
+}
+
+// Only authored content scores. Pure reposts are dropped at fetch time and
+// replies are excluded by the X API parameter, so these are the two kinds
+// that can ever reach the table.
+enum XPostKind {
+  POST
+  QUOTE
+}
+
+// One row per linked X account; 1:1 with User. Tokens are stored as
+// AES-256-GCM envelopes (src/lib/marketing/x/tokenCrypto.ts, prefix
+// `sgxenc.`) — never plaintext, never logged. Disconnect sets revokedAt and
+// nulls the tokens rather than deleting the row, so XPost history survives.
+model XAccount {
+  id             String    @id @default(cuid())
+  userId         String    @unique
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // X's numeric user id — the stable identity. Handles can be renamed, and
+  // the "already linked to ANOTHER user" check keys on this, not on handle.
+  xUserId        String    @unique
+  handle         String
+  // Lower-cased copy so the leaderboard's prefix search is an index hit.
+  handleLower    String
+  accessToken    String // AES-256-GCM envelope, see §5.3
+  refreshToken   String?
+  tokenExpiresAt DateTime?
+  scopes         String
+  linkedAt       DateTime  @default(now())
+  // The poll walks accounts by lastPolledAt ASC NULLS FIRST so a rate-limited
+  // run resumes where it left off instead of re-polling the same 200.
+  lastPolledAt   DateTime?
+  lastPollError  String?
+  pollSinceId    String? // X since_id cursor for the user timeline
+  // An unwalked hole below the cursor. When the since_id walk is cut short (a
+  // 429 on page ≥ 2, or the page cap) the cursor still advances so the new-post
+  // stream never stalls, and the skipped range is remembered here for the next
+  // run's until_id backfill: (pollGapSinceId, pollGapUntilId) exclusive both
+  // ends; a null lower bound means "down to the earliest registration".
+  pollGapSinceId String?
+  pollGapUntilId String?
+  revokedAt      DateTime?
+  updatedAt      DateTime  @updatedAt
+  posts          XPost[]
+
+  @@index([handleLower])
+  @@index([lastPolledAt])
+}
+
+// A ticker's campaign, keyed by `ticker`: registration at token creation (the
+// metadata route, from TokenLaunch.ticker) is what makes pre-launch posts
+// count; src/lib/marketing/poll.ts scores posts by whole-word ticker match and
+// the snapshot pays the on-chain allocation (fee-split pivot §6.2).
+// ✅ DECIDED (founder, 2026-10-17): the marketing allocation's key is the
+// HASHTAG, per the 2026-10-13 directive (X_AUTHORIZATION_SPEC.md §4.2 —
+// GrindHashtag kind MARKETING, `tag @unique` load-bearing, scored through
+// XPostObservation → GrindScore with the §6.3 split). This ticker-keyed row
+// and its poll (src/lib/marketing/poll.ts, whole-word ticker match) are the
+// path a user can run TODAY and stay live until the re-key lands; then they
+// are RETIRED IN PLACE — code stops reading them, nothing is dropped
+// (additive-only rule). The re-key is NOT built yet; the plan is
+// docs/creation-flow-audit-2026-10-17.md §10.2. Until it lands, audit high
+// #2's pre-signature refusal is against the ticker, because that is the key
+// the live registration enforces. The allocation itself is created by the
+// launchpad inside the launch transaction (spec §1), which no route observes,
+// so `onchainAddress` and the clocks are nullable until the poll's first read
+// fills them in; `mint` is nullable for a registration whose launch tx has
+// not been recorded yet.
+model MarketingCampaign {
+  id                  String                  @id @default(cuid())
+  ticker              String                  @unique // uppercase, the only key
+  launchId            String?                 @unique
+  launch              TokenLaunch?            @relation(fields: [launchId], references: [id], onDelete: SetNull)
+  chain               String                  @default("solana") // SigmaChain slug, like TokenLaunch.chain
+  mint                String? // Solana mint OR EVM token address
+  allocationBps       Int
+  // Program CONSTANTS mirrored per row (spec §2.2.1) so the board can quote
+  // them for a campaign whose allocation it has not read yet: a 7-day claim
+  // window, a 5 % per-wallet cap, 100 unique wallets. Not founder inputs.
+  claimWindowSecs     Int                     @default(604800)
+  walletCapBps        Int                     @default(500)
+  thresholdWallets    Int                     @default(100)
+  createdById         String?
+  registeredAt        DateTime                @default(now())
+  onchainAddress      String? // allocation PDA (solana) / contract (evm)
+  onchainDiscoveredAt DateTime?
+  launchAt            DateTime? // Allocation.launch_at, once discovered
+  claimEnd            DateTime? // Allocation.claim_end — threshold deadline + publish cutoff
+  taxEnd              DateTime? // Allocation.tax_end — the paper-hands hook stops measuring here
+  status              MarketingCampaignStatus @default(REGISTERED)
+  // Mirrors Allocation.snapshot_version so the poll can tell which
+  // MarketingSnapshot row the chain currently pays against.
+  lastSnapshotVersion Int                     @default(0)
+  updatedAt           DateTime                @updatedAt
+  postScores          XPostScore[]
+  scores              XEngagementScore[]
+  snapshots           MarketingSnapshot[]
+
+  @@index([status])
+}
+
+// A stored X post. Keyed by X's own post id so the metrics refresh is an
+// upsert, not a duplicate. `tickers` is the whole-word match result
+// (src/lib/marketing/tickerMatch.ts) at scoring time; a post naming n
+// registered tickers splits its points n ways via XPostScore.
+model XPost {
+  id            String     @id // X post id
+  xAccountId    String
+  xAccount      XAccount   @relation(fields: [xAccountId], references: [id], onDelete: Cascade)
+  authorXUserId String
+  kind          XPostKind
+  text          String
+  postedAt      DateTime
+  likeCount     Int        @default(0)
+  replyCount    Int        @default(0)
+  repostCount   Int        @default(0)
+  quoteCount    Int        @default(0)
+  tickers       String[]
+  fetchedAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  scores        XPostScore[]
+
+  @@index([xAccountId, postedAt])
+}
+
+// The per-(post, campaign) share of a post's points. Decimal(20, 6) because
+// the even split keeps its fraction; the integer millipoint rounding happens
+// only when a snapshot leaf is built (spec §5.5).
+model XPostScore {
+  id         String            @id @default(cuid())
+  postId     String
+  post       XPost             @relation(fields: [postId], references: [id], onDelete: Cascade)
+  campaignId String
+  campaign   MarketingCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  points     Decimal           @db.Decimal(20, 6)
+  computedAt DateTime          @default(now())
+
+  @@unique([postId, campaignId])
+  @@index([campaignId])
+}
+
+// The roll-up the leaderboard reads: sum of XPostScore per (campaign, user).
+// Recomputed in full by every poll run, so it is a cache of XPostScore, not a
+// ledger — never written by user action.
+model XEngagementScore {
+  id         String            @id @default(cuid())
+  campaignId String
+  campaign   MarketingCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  points     Decimal           @db.Decimal(20, 6)
+  postCount  Int               @default(0)
+  updatedAt  DateTime          @updatedAt
+
+  @@unique([campaignId, userId])
+  // The board is "top N by points for this ticker" — composite so the sort
+  // is served from the index rather than a heap re-sort.
+  @@index([campaignId, points])
+  @@index([userId])
+}
+
+// A frozen leaderboard the chain pays against. Versions are append-only and
+// match Allocation.snapshot_version; `root` is what publish_snapshot was (or
+// will be) called with. publishedTx stays null when the authority key is not
+// configured — the poll writes the rows and says so rather than pretending.
+model MarketingSnapshot {
+  id               String                  @id @default(cuid())
+  campaignId       String
+  campaign         MarketingCampaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  version          Int
+  root             String // 64 hex chars
+  totalPoints      BigInt // millipoints, §5.5
+  participantCount Int
+  publishedTx      String?
+  publishedAt      DateTime?
+  createdAt        DateTime                @default(now())
+  leaves           MarketingSnapshotLeaf[]
+
+  @@unique([campaignId, version])
+}
+
+// One merkle leaf per wallet in a snapshot. `index` is the leaf's position in
+// the wallet-sorted tree so /api/marketing/proof can rebuild the proof
+// without re-sorting; `userId` is nullable because the leaf is keyed by the
+// wallet the program checks, and the user link is a convenience for the UI.
+model MarketingSnapshotLeaf {
+  id         String            @id @default(cuid())
+  snapshotId String
+  snapshot   MarketingSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+  wallet     String
+  userId     String?
+  points     BigInt // millipoints
+  index      Int
+
+  @@unique([snapshotId, wallet])
+  @@index([wallet])
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 //  GRIND — the X hashtag mechanic.  Spec: X_AUTHORIZATION_SPEC.md

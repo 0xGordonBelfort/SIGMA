@@ -97,7 +97,37 @@ for (const f of rustFiles) {
  *  expression is not integer arithmetic, which is a SKIP, never a pass. */
 function evalExpr(expr: string, crate: string, depth = 0): bigint | null {
   if (depth > 8) return null;
-  const e = expr.replace(/\/\/.*$/, "").replace(/_/g, "").trim();
+  // ⚠️ UNDERSCORES ARE STRIPPED ONLY INSIDE NUMERIC LITERALS, AND THE WHOLE-STRING
+  //    VERSION OF THIS LINE SILENTLY BROKE THE TWO CASES THIS FILE ADVERTISES.
+  // It read `.replace(/_/g, "")` across the ENTIRE expression. That normalises
+  // Rust's digit separators, which is wanted — `85 * 1_000_000_000` →
+  // `85 * 1000000000` — but it also mangles every IDENTIFIER on the same line:
+  //     `10 * LAMPORTS_PER_SOL`        → `10 * LAMPORTSPERSOL`
+  //     `TOTAL_SUPPLY - CURVE_TOKENS`  → `TOTALSUPPLY - CURVETOKENS`
+  // Neither mangled spelling is a key in `rustConsts`, so the reference branch
+  // below returned null and the whole expression resolved to null. Those are not
+  // invented shapes — they are sigma-bagwork::FLOOR_SOL and
+  // sigma-launchpad::LP_RESERVED_TOKENS, and `TOTAL_SUPPLY - CURVE_TOKENS` is
+  // quoted VERBATIM in section 1's header comment as a form this resolver
+  // handles. It did not.
+  //
+  // AND THE FAILURE WAS WORSE THAN A SKIP. The docstring above calls null "a
+  // SKIP, never a pass", which is true of an unmirrored constant — but once a
+  // test mirrors it, section 2 turns `rust.value === null` into an outright
+  // FAILURE ("the Rust side is not integer arithmetic"). So annotating a test
+  // `// mirrors sigma-bagwork::FLOOR_SOL` broke the build ON THE ANNOTATION
+  // while never once comparing the two numbers: a gate that rejected the
+  // correct way to use it, which is precisely why FLOOR_SOL was un-mirrorable.
+  //
+  // Anchoring the pattern on a DIGIT fixes it and touches nothing else: `\b\d`
+  // cannot match inside an identifier (there is no word boundary between `U`
+  // and `6` in `U64_MAX`), so only real literals are rewritten. Measured across
+  // this repo's 166 `pub const` declarations the change resolves exactly 2 MORE
+  // constants — the two named above — and alters or loses the value of none.
+  const e = expr
+    .replace(/\/\/.*$/, "")
+    .replace(/\b\d[\d_]*\b/g, (lit) => lit.replace(/_/g, ""))
+    .trim();
   if (/^\(.*\)$/.test(e)) {
     let d = 0, wraps = true;
     for (let i = 0; i < e.length; i++) {

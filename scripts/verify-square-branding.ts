@@ -79,6 +79,12 @@ const MARKER = /\/\/\s*circle-ok:/;
 
 type Hit = { file: string; line: number; text: string; declared: boolean };
 const hits: Hit[] = [];
+// The longest image tag actually seen, and any tag that never closed. Both are
+// asserted below: the first keeps the removed 14-line cap from being quietly
+// reintroduced as a "surely nobody writes a tag that long", the second is the
+// unresolvable case, which must fail rather than be judged on a fragment.
+let longestTagLines = 0;
+const unclosedTags: string[] = [];
 
 for (const f of FILES) {
   const lines = fs.readFileSync(path.join(ROOT, f), "utf8").split("\n");
@@ -101,11 +107,30 @@ for (const f of FILES) {
     // earlier `[\s>]` required a character and therefore missed every
     // prettier-formatted image in the tree.
     if (!/<(img|Image)(?=[\s>/]|$)/.test(ln)) return;
+    // ⚠️ THE JOIN RAN TO A 14-LINE CAP AND TWO TAGS IN THIS TREE ARE LONGER.
+    // Measured over 195 image tags in 115 files: the longest is 17 lines
+    // (LivePredictionCard.tsx) and the next is 16 (DexScreener.tsx), so the cap
+    // had -3 lines of headroom and the tail of both tags was invisible. Neither
+    // tail happens to carry `rounded-full` today, so nothing is currently
+    // mis-passed — but "the rule cannot see this region and says OK" is the
+    // state, and adding a class to either tail would keep it green.
+    //
+    // A tag ends where the tag ends; the correct bound is the closing `>`, not a
+    // line count. So scan to closure, and when a tag does NOT close, say so
+    // rather than judging its first N lines and reporting a pass. That is the
+    // third outcome a hard bound never has: closed / closed-and-circular /
+    // could not be delimited.
     let tag = "";
-    for (let k = i; k < Math.min(i + 14, stripped.length); k++) {
+    let closed = false;
+    for (let k = i; k < stripped.length; k++) {
       tag += " " + stripped[k];
-      if (/\/>|>/.test(stripped[k]!.slice(stripped[k]!.indexOf("<") + 1))) break;
+      if (/\/>|>/.test(stripped[k]!.slice(stripped[k]!.indexOf("<") + 1))) {
+        closed = true;
+        longestTagLines = Math.max(longestTagLines, k - i + 1);
+        break;
+      }
     }
+    if (!closed) unclosedTags.push(`${f}:${i + 1} ${ln.trim().slice(0, 70)}`);
     if (/rounded-full/.test(tag)) imageTagCircleLines.add(i);
   });
 
@@ -133,6 +158,19 @@ check(undeclared.length === 0,
     `<Avatar> (src/components/ui/Avatar.tsx), which already is. If this is genuinely not one of those ` +
     `(a video layout shape, a loading spinner), annotate it \`// circle-ok: <reason>\` on or above the line.`
   ).join("\n        "));
+
+check(
+  unclosedTags.length === 0,
+  `and every image tag found its closing \`>\` — none judged on a fragment`,
+  unclosedTags.join("\n        ")
+);
+// ⚠️ AND THE OBSERVATION THAT KILLED THE CAP STAYS ON THE RECORD. If the
+// longest tag in the tree is suddenly 3 lines, this scan is reading the wrong
+// files; if it is 40, nobody should be tempted to put a line cap back.
+check(
+  longestTagLines >= 14,
+  `and the join really spans multi-line tags — longest is ${longestTagLines} lines (the removed cap was 14)`
+);
 
 console.log("\n── 3. The scan is not vacuous ──");
 {

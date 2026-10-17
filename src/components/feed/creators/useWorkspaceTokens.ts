@@ -76,6 +76,9 @@ const CHAIN_LABEL: Record<string, string> = {
   solana: "Solana",
   base: "Base",
   bsc: "BNB",
+  // The launch-fixture vocabulary says "bnb" where the vendor says "bsc";
+  // fallbackRows() indexes this map with the fixture's word.
+  bnb: "BNB",
   ethereum: "Ethereum",
   hyperevm: "Hyperliquid",
   robinhood: "Robinhood",
