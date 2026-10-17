@@ -2737,6 +2737,13 @@ model TokenLaunch {
   /// table has only ever held Solana mints. serialize.ts used to hardcode that,
   /// which was true right up until a Robinhood launch existed.
   chain           String  @default("solana")
+  /// Which EVM network a Robinhood row's addresses live on — 4663 (mainnet) or
+  /// 46630 (the testnet), stamped by the record route from the registry's
+  /// active network (NEXT_PUBLIC_ROBINHOOD_NETWORK). Beta and production share
+  /// this table, so every reader that lists Robinhood launches keeps only rows
+  /// of its own network (src/lib/launchpad/evmNetwork.ts). NULL on Solana rows.
+  /// Added by hand on 2026-10-17 (prisma/sql/2026-10-17-evm-chain-id.sql).
+  evmChainId      Int?
   /// EVM contract address for a Robinhood launch; NULL on Solana, where `mint`
   /// already identifies the market. A CHECK ties the two together so a row
   /// cannot claim one chain and carry the other's identifier.

@@ -7,6 +7,7 @@ import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { prisma } from "@/lib/prisma";
+import { ROBINHOOD_ROWS_OF_THIS_NETWORK } from "@/lib/launchpad/evmNetwork";
 
 /**
  * The treasury, both chains, in ONE USD number.
@@ -186,7 +187,9 @@ async function evmPoolFeesWei(
 ): Promise<{ wei: bigint | null; scanned: number; unaccounted: number; truncated: boolean }> {
   try {
     const rows = await prisma.tokenLaunch.findMany({
-      where: { chain: "robinhood", status: "GRADUATED" },
+      // Graduated Robinhood markets of THIS network — the pinned scope, plus the
+      // network row filter (a testnet row on production has no pool to read).
+      where: { chain: "robinhood", status: "GRADUATED", AND: [ROBINHOOD_ROWS_OF_THIS_NETWORK] },
       select: { poolAddress: true },
       orderBy: { createdAt: "desc" },
       take: HELD_SCAN_LIMIT,
@@ -272,7 +275,7 @@ async function evmHeldWei(): Promise<{ wei: bigint | null; scanned: number; trun
   if (!curve) return { wei: null, scanned: 0, truncated: false };
   try {
   const rows = await prisma.tokenLaunch.findMany({
-    where: { chain: "robinhood", contractAddress: { not: null }, status: { not: "GRADUATED" } },
+    where: { chain: "robinhood", AND: [ROBINHOOD_ROWS_OF_THIS_NETWORK], contractAddress: { not: null }, status: { not: "GRADUATED" } },
     select: { contractAddress: true },
     take: HELD_SCAN_LIMIT,
   });

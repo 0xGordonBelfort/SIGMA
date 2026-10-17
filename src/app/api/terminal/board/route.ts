@@ -18,6 +18,7 @@ import type { Prisma } from "@prisma/client";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
 import { splitColumn } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export const dynamic = "force-dynamic";
 
@@ -81,7 +82,14 @@ export async function GET(req: Request) {
 
   try {
     const rows = await prisma.tokenLaunch.findMany({
-      where: { status: { in: ["LIVE", "GRADUATED"] } },
+      where: {
+        status: { in: ["LIVE", "GRADUATED"] },
+        // Beta (testnet-pointed) and production share this table: keep every
+        // Solana row and only the Robinhood rows of the ACTIVE network
+        // (src/lib/launchpad/evmNetwork.ts). The fragment is `as const`, so its
+        // tuple is copied into the mutable array Prisma's `OR` is typed as.
+        AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
+      },
       orderBy,
       take: 100,
       include: BOARD_INCLUDE,

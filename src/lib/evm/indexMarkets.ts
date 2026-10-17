@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { nativeSpotToMicroUsd } from "@/lib/gas/usdQuote";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
+import { ROBINHOOD_ROWS_OF_THIS_NETWORK } from "@/lib/launchpad/evmNetwork";
 
 /**
  * Index Robinhood markets: price, market cap and 24h volume, in USD.
@@ -161,7 +162,9 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
   if (!launchpad) return { scanned: 0, updated: 0, skipped: [{ mint: "-", reason: "LAUNCHPAD_NOT_CONFIGURED" }] };
 
   const rows = await prisma.tokenLaunch.findMany({
-    where: { chain: "robinhood", contractAddress: { not: null } },
+    // Rows of THIS network only — a testnet row on production (or the reverse)
+    // has no code at its address here and must not be synced against the curve.
+    where: { chain: "robinhood", AND: [ROBINHOOD_ROWS_OF_THIS_NETWORK], contractAddress: { not: null } },
     select: {
       id: true,
       mint: true,

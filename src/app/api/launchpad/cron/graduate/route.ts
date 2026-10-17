@@ -35,6 +35,14 @@ async function runGraduate() {
   // (whitelistBondingCurve, status) index, so the scan stays cheap.
   const rows = await prisma.tokenLaunch.findMany({
     where: {
+      // Solana rows only. whitelistBondingCurve is written by the Solana
+      // metadata route and launchPipeline alone — the Robinhood record route
+      // has no whitelist curve and the column defaults false — and the
+      // graduation seam is the sigma-launchpad program's finalize
+      // (src/lib/launchpad/whitelist.ts). Stated so the one-table two-network
+      // gate (scripts/verify-robinhood-network.ts §4) reads this scan as the
+      // Solana partition it already was.
+      chain: "solana",
       whitelistBondingCurve: true,
       status: "LIVE",
       bondingGraduationFiredAt: null,

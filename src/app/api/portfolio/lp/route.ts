@@ -39,8 +39,11 @@ export async function GET(req: Request) {
     return NextResponse.json({ lpPositions: [] });
   }
 
+  // Solana-only by construction: every row goes straight into new PublicKey /
+  // the sigma-dex PDAs below, so a Robinhood (0x) row could only ever hit the
+  // per-pool catch. Said in the query instead of discovered by the throw.
   const launches = await prisma.tokenLaunch.findMany({
-    where: { status: "GRADUATED" },
+    where: { status: "GRADUATED", chain: "solana" },
     select: { mint: true, ticker: true },
   });
   if (launches.length === 0) return NextResponse.json({ lpPositions: [] });

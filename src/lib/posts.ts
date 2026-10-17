@@ -33,6 +33,7 @@ import {
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import { serializeForCard } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { isGatedRoom, resolveEntitledReplays } from "@/lib/streams/replayAccess";
@@ -499,7 +500,7 @@ export async function shapePosts(
   const launchByMint = new Map<string, FakeSigmaLaunch>();
   if (quotedLaunchMints.length) {
     const launchRows = await prisma.tokenLaunch.findMany({
-      where: { mint: { in: quotedLaunchMints } },
+      where: { mint: { in: quotedLaunchMints }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
     });
     for (const row of launchRows) {
       launchByMint.set(row.mint, serializeForCard(row));

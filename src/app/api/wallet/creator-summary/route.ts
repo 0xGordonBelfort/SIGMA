@@ -16,6 +16,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export const dynamic = "force-dynamic";
 
@@ -29,7 +30,18 @@ export async function GET() {
 
   // The viewer's launches — same where-clause the /dashboard page uses.
   const launches = await prisma.tokenLaunch.findMany({
-    where: { createdById: me.id, status: { not: "FAILED" } },
+    where: {
+      createdById: me.id,
+      status: { not: "FAILED" },
+      // The dashboard legitimately lists a creator's Robinhood launches, so
+      // this read mixes chains: every Solana row plus the Robinhood rows of
+      // the ACTIVE network only (beta and production share the table; a
+      // testnet launch must not surface on production as a mainnet one). The
+      // `OR` is spread into a fresh array because the fragment is `as const`
+      // (a readonly tuple) and Prisma's `OR` takes a mutable
+      // TokenLaunchWhereInput[].
+      AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
+    },
     orderBy: { createdAt: "desc" },
     take: 50,
     select: {

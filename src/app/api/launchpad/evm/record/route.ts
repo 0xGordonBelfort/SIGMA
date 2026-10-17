@@ -17,6 +17,7 @@ import {
 // The split's ONE input rule (docs/fee-split-pivot-2026-10-11.md §6.7) — the
 // same function the form, the EVM hook and the Solana metadata route run.
 import { NO_GOLD_HOUR, SPLIT_LEG_BPS_EVM, validateLaunchSplit } from "@/lib/solana/launchSplit";
+import { ACTIVE_EVM_CHAIN_ID } from "@/lib/launchpad/evmNetwork";
 
 // Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
 // §1.3, D5): the 20/80 → 80/20 slider in whole-percent steps. Same three
@@ -347,6 +348,11 @@ export async function POST(req: Request) {
       // joins on `mint` keeps working without a chain branch.
       mint: contractAddress,
       chain: "robinhood",
+      // Which Robinhood network these addresses live on (4663 mainnet, 46630
+      // testnet) — the registry's active network, the same one this route's
+      // verification just read the curve on. Beta and production share this
+      // table; the readers filter on it (src/lib/launchpad/evmNetwork.ts).
+      evmChainId: ACTIVE_EVM_CHAIN_ID,
       contractAddress,
       creatorAddress,
       createdById: user.id,

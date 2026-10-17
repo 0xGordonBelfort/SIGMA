@@ -31,6 +31,7 @@ import type { CreatorLaunchVM, DashboardData, LaunchPhase } from "@/lib/dashboar
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
 import { splitColumn } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 /** Deterministic avatar tint from the mint, so a launch keeps a stable colour. */
 function tintFromMint(mint: string): string {
@@ -43,8 +44,16 @@ function tintFromMint(mint: string): string {
 type LaunchRow = Awaited<ReturnType<typeof loadLaunches>>[number];
 
 function loadLaunches(userId: string) {
+  // A creator's hub lists their Robinhood launches too — but only the ones on
+  // the ACTIVE network (src/lib/launchpad/evmNetwork.ts); beta's testnet rows
+  // share this table with production. The fragment is `as const` and Prisma's
+  // OR wants a mutable array, hence the copy of its tuple.
   return prisma.tokenLaunch.findMany({
-    where: { createdById: userId, status: { not: "FAILED" } },
+    where: {
+      createdById: userId,
+      status: { not: "FAILED" },
+      AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
+    },
     orderBy: { createdAt: "desc" },
     take: 50,
     select: {

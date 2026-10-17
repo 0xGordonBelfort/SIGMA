@@ -13,6 +13,7 @@ import { getConnection } from "@/lib/solanaConfig";
 import { prisma } from "@/lib/prisma";
 import type { TokenHoldingVM } from "@/lib/portfolio/types";
 import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export const runtime = "nodejs";
 
@@ -77,8 +78,11 @@ export async function GET(req: Request) {
   if (held.size === 0) return NextResponse.json({ tokens: [] });
 
   // 2. Resolve held mints against Sigma launches (only these have ticker/price).
+  // Network partition (src/lib/launchpad/evmNetwork.ts): a Robinhood row is
+  // only ours when it belongs to the ACTIVE network. The fragment is `as const`
+  // and Prisma's OR wants a mutable array, hence the copy of its tuple.
   const launches = await prisma.tokenLaunch.findMany({
-    where: { mint: { in: [...held.keys()] } },
+    where: { mint: { in: [...held.keys()] }, AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }] },
     select: {
       mint: true,
       ticker: true,

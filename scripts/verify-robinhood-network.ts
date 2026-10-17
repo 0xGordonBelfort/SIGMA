@@ -15,7 +15,7 @@
  * Usage: npx tsx scripts/verify-robinhood-network.ts
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 const ROOT = path.resolve(__dirname, "..");
@@ -88,6 +88,48 @@ console.log("\n── 3. Nothing else holds a second copy of the chain id ──
   const chains = readFileSync(path.join(ROOT, "src/lib/wallets/chains.ts"), "utf8");
   check(/evmChainId: 4663,/.test(chains) && /evmChainId: 46630,/.test(chains) && /moneyEnabled: false,\s*depositsWatched: false,/.test(chains),
     "chains.ts declares both networks, and the testnet's money gates false, in source");
+}
+
+console.log("\n── 4. One table, two networks: the record route stamps evmChainId and every Robinhood-capable reader filters on it ──");
+{
+  const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  const record = strip(readFileSync(path.join(ROOT, "src/app/api/launchpad/evm/record/route.ts"), "utf8"));
+  check(/tokenLaunch\.create\(\{[\s\S]{0,600}?evmChainId: ACTIVE_EVM_CHAIN_ID,/.test(record),
+    "the record route stamps evmChainId: ACTIVE_EVM_CHAIN_ID on every new Robinhood row (inside tokenLaunch.create)");
+  check(/from "@\/lib\/launchpad\/evmNetwork"/.test(record), "  └ and takes it from src/lib/launchpad/evmNetwork.ts, not a literal");
+  // Every tokenLaunch.findMany under src/: either Solana-only (chain: "solana"
+  // in its where) or carrying one of the two network fragments. A new reader
+  // that lists Robinhood rows without the filter fails here the day it lands.
+  const walk = (dir: string, out: string[] = []): string[] => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p, out);
+      else if (/\.(ts|tsx)$/.test(e.name)) out.push(p);
+    }
+    return out;
+  };
+  let sites = 0;
+  const bad: string[] = [];
+  for (const f of walk(path.join(ROOT, "src"))) {
+    const src = strip(readFileSync(f, "utf8"));
+    const rel = path.relative(ROOT, f);
+    const re = /tokenLaunch\.findMany\(/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(src))) {
+      sites++;
+      // The call's argument object, up to its `select:` / `include:` / `orderBy:`
+      // or the closing of the call — enough to hold the whole `where`.
+      const tail = src.slice(m.index, m.index + 1200);
+      const end = tail.search(/\n\s*(select|include|orderBy|take|distinct):/);
+      const whereText = end > 0 ? tail.slice(0, end) : tail;
+      const solanaOnly = /chain:\s*"solana"/.test(whereText);
+      const filtered = /ROBINHOOD_NETWORK_FILTER|ROBINHOOD_ROWS_OF_THIS_NETWORK/.test(whereText);
+      if (!solanaOnly && !filtered) bad.push(`${rel}:${src.slice(0, m.index).split("\n").length}`);
+    }
+  }
+  check(sites >= 30, `the scan found the readers — ${sites} tokenLaunch.findMany site(s), floor 30`);
+  check(bad.length === 0, `every reader that can return a Robinhood row filters on the active network (or is Solana-only)`,
+    bad.join(", ") + "\n        AND ROBINHOOD_NETWORK_FILTER (mixed) or ROBINHOOD_ROWS_OF_THIS_NETWORK (Robinhood-only) into its where — src/lib/launchpad/evmNetwork.ts");
 }
 
 console.log(failures === 0 ? "\nverify-robinhood-network: all checks passed.\n" : `\nverify-robinhood-network: ${failures} check(s) FAILED.\n`);

@@ -38,6 +38,7 @@ import type {
 
 import { bondingProgressPct, raisedNativeWhole } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 // Graduation targets — mirror /api/terminal/board/route.ts and
 // lib/launchpad/serialize.ts (PUMP_MAX presale raise target = 1000 SOL,
@@ -308,6 +309,9 @@ export async function getCreatorsGrid(): Promise<TokenCueCardVM[]> {
           { kind: "FAIR_LAUNCH", status: { in: ["LIVE", "GRADUATED"] } },
           { kind: "PUMP_MAX", status: "GRADUATED" },
         ],
+        // Mixed-chain grid: Robinhood rows only from the active network
+        // (the fragment's readonly OR copied into a mutable array for Prisma).
+        AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
       },
       select: LAUNCH_SELECT,
       orderBy: [{ marketCapUsd: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
@@ -326,7 +330,7 @@ export async function getCreatorsGrid(): Promise<TokenCueCardVM[]> {
 /** Pre-Sales page: active PUMP_MAX raises, biggest fill first. */
 export async function getPresaleCards(): Promise<PresaleCueCardVM[]> {
   const rows = await prisma.tokenLaunch.findMany({
-    where: { kind: "PUMP_MAX", status: { in: ["PENDING", "LIVE"] } },
+    where: { kind: "PUMP_MAX", status: { in: ["PENDING", "LIVE"] }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
     select: LAUNCH_SELECT,
     orderBy: [{ raisedLamports: "desc" }, { createdAt: "desc" }],
     take: 100,

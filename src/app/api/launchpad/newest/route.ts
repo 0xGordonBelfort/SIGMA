@@ -39,6 +39,7 @@ import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export const dynamic = "force-dynamic";
 
@@ -95,6 +96,11 @@ export async function GET(req: Request) {
           { kind: "FAIR_LAUNCH", status: { in: ["LIVE", "GRADUATED"] } },
           { kind: "PUMP_MAX", status: "GRADUATED" },
         ],
+        // ANDed beside the OR above, never spread into it: only the Robinhood
+        // rows of the ACTIVE network (src/lib/launchpad/evmNetwork.ts); Solana
+        // rows pass untouched. Copied into a mutable array — the fragment is
+        // `as const` and Prisma's `OR` is typed mutable.
+        AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }],
       },
       orderBy: [{ createdAt: "desc" }],
       take: limit,

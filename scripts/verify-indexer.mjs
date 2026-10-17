@@ -1718,8 +1718,10 @@ console.log("\n── 4c. No post-graduation EVM fee is unaccounted ──");
     "the report reads each graduated market's POOL claimable, not just the curve"
   );
   check(
-    /where: \{ chain: "robinhood", status: "GRADUATED" \}/.test(report),
-    "and scopes that read to graduated Robinhood markets"
+    // Since 2026-10-17 the scope also names the NETWORK: beta and production
+    // share the table, and a testnet row on production has no pool to read.
+    /where: \{ chain: "robinhood", status: "GRADUATED", AND: \[ROBINHOOD_ROWS_OF_THIS_NETWORK\] \}/.test(report),
+    "and scopes that read to graduated Robinhood markets OF THIS NETWORK"
   );
   check(
     /const curveAndPools = wei === null \|\| pools\.wei === null \? null : wei \+ pools\.wei;/.test(report),

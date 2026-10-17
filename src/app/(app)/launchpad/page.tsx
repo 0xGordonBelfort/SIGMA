@@ -17,6 +17,7 @@
 // so design preview environments still render cards.
 
 import { prisma } from "@/lib/prisma";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { getOpenPredictionMarkets } from "@/lib/predictions/getOpenMarkets";
 import { getCurrentUser } from "@/lib/auth";
@@ -81,6 +82,11 @@ export default async function LaunchpadPage({
         where: {
           kind: "FAIR_LAUNCH",
           status: { in: ["LIVE", "GRADUATED"] },
+          // Beta (testnet) and production (mainnet) share this table: keep only
+          // the Robinhood rows of the ACTIVE network. Solana rows pass untouched.
+          // (Re-spread into a fresh array: the constant is `as const`, and Prisma's
+          // `OR` wants a mutable TokenLaunchWhereInput[].)
+          OR: [...ROBINHOOD_NETWORK_FILTER.OR],
         },
         orderBy: [
           { volume24hUsd: { sort: "desc", nulls: "last" } },
@@ -94,6 +100,7 @@ export default async function LaunchpadPage({
           // Surface PENDING here too — creators should see their
           // own row optimistically while the indexer confirms.
           status: { in: ["PENDING", "LIVE"] },
+          OR: [...ROBINHOOD_NETWORK_FILTER.OR],
         },
         orderBy: { createdAt: "desc" },
         take: 100,

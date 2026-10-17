@@ -56,6 +56,7 @@
 import { prisma } from "@/lib/prisma";
 import { fetchRankedLeaderboard } from "@/lib/points-leaderboard";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { demoLiveSpacesForMax, demoTrendingForMax } from "./demoPlatformData";
 
 export type MaxLiveSpace = {
@@ -162,7 +163,7 @@ export async function getTrendingLaunchesForMax(): Promise<
   try {
     return await cached("trending-launches", async () => {
       const rows = await prisma.tokenLaunch.findMany({
-        where: { status: { in: ["LIVE", "GRADUATED"] } },
+        where: { status: { in: ["LIVE", "GRADUATED"] }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
         orderBy: [
           { volume24hUsd: { sort: "desc", nulls: "last" } },
           { createdAt: "desc" },

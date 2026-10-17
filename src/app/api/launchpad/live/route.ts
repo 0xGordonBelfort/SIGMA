@@ -17,6 +17,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import type { TokenLaunchKind, TokenLaunchStatus } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
@@ -51,7 +52,11 @@ export async function GET(req: Request) {
 
   try {
     const rows = await prisma.tokenLaunch.findMany({
-      where,
+      // The kind/status map above, plus: only the Robinhood rows of the ACTIVE
+      // network (src/lib/launchpad/evmNetwork.ts) — beta and production share
+      // the table. Solana rows pass untouched. Copied into a mutable array
+      // because the fragment is `as const` and Prisma's `OR` is typed mutable.
+      where: { ...where, AND: [{ OR: [...ROBINHOOD_NETWORK_FILTER.OR] }] },
       orderBy: [
         // Volume desc primarily — gainers and high-flow tokens float
         // to the top of /dex. createdAt as a stable secondary key.
