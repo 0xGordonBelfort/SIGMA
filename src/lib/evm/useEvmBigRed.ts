@@ -194,7 +194,8 @@ export function useEvmBigRed() {
           return {
             available: false,
             reason: "NO_VAULT",
-            detail: "This launch was created without Big Red (the split was zero), so the curve deployed no vault for it.",
+            detail:
+              "This launch was created without Big Red, so the curve deployed no vault for it. On Robinhood the vault can only be deployed inside the create transaction — the curve has no way to arm it afterwards (Solana can, from this dashboard).",
           };
         }
         const at = (functionName: (typeof BIG_RED_ABI)[number]["name"]) =>

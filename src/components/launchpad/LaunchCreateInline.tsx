@@ -526,6 +526,14 @@ export function LaunchCreateInline({
   const [bigRedMode, setBigRedMode] = useState<"TARGET_MCAP" | "MANUAL">(
     "MANUAL"
   );
+  // Robinhood's vault is deployed inside the create transaction with every
+  // setting `immutable`, and the USD target has no ETH conversion on this
+  // screen — so the mode is Manual on that chain. Folded here so the picker
+  // never shows an armed target the chain will not honour; handleSubmit keeps
+  // the refusal as the fail-closed twin rather than silently downgrading.
+  useEffect(() => {
+    if (isRobinhood && bigRedMode === "TARGET_MCAP") setBigRedMode("MANUAL");
+  }, [isRobinhood, bigRedMode]);
   const [bigRedTargetMcap, setBigRedTargetMcap] = useState("");
   /** Big Red's own buyback/liquidity split, in PERCENT.
    *
@@ -1804,46 +1812,77 @@ export function LaunchCreateInline({
               </div>
             )}
 
-            {/* ── BIG RED — a post-launch ARMING toggle (O3), not a
-                destination. It redirects the DEV share into the vault; the
-                team wallet and holders are paid exactly as the sliders say.
-                Disabled, with a note, while the dev share is 0: there is
-                nothing to redirect, and both chains refuse the arming. */}
+            {/* ── BIG RED — an ARMING toggle (O3), not a destination. It
+                redirects the DEV share into the vault; the team wallet and
+                holders are paid exactly as the sliders say. Disabled, with a
+                note, while the dev share is 0: there is nothing to redirect,
+                and both chains refuse the arming.
+                The two chains differ in WHEN, and the copy says so (founder,
+                2026-10-17; audit §10.4). Solana arms it AFTER the create —
+                configure_big_red, a second signed transaction — and the
+                dashboard can re-split, retarget or disable it later. Robinhood
+                deploys the vault INSIDE the create transaction with every
+                setting `immutable`, and the curve has no arming or setter path
+                afterwards: a setter is a contract append, not yet written, so
+                until it lands this card tells the creation-only truth. */}
             <FeatureToggleCard
               icon={<Target size={18} />}
               tone="rose"
               title="Big Red"
-              subtitle="Redirect your dev share into a buyback vault after launch."
+              subtitle={
+                isRobinhood
+                  ? "Redirect your dev share into a buyback vault — fixed when the market is created."
+                  : "Redirect your dev share into a buyback vault after launch."
+              }
               disabled={split.devBps === 0 || bigRedUnavailable}
-              badge={bigRedUnavailable ? "Not on Robinhood yet" : split.devBps === 0 ? "Needs a dev share" : undefined}
+              badge={
+                bigRedUnavailable
+                  ? "Not on Robinhood yet"
+                  : split.devBps === 0
+                    ? "Needs a dev share"
+                    : isRobinhood
+                      ? "Set at creation, permanent"
+                      : undefined
+              }
               info={
                 bigRedUnavailable ? (
                   <p>{CURVE_CAPABILITY_COPY.bigRedUnavailable}</p>
                 ) : split.devBps === 0 ? (
                   <p>
-                    Big Red redirects your dev share after launch, and this split gives the
-                    dev 0 bps — there is nothing to redirect. Give yourself a share on the
-                    slider above to arm it.
+                    Big Red redirects your dev share{isRobinhood ? "" : " after launch"}, and
+                    this split gives the dev 0 bps — there is nothing to redirect. Give
+                    yourself a share on the slider above to arm it.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
                     <p>
-                      Big Red redirects your dev share after launch: your{" "}
-                      {devFeeLabelFor(launchChain, split)} of every trade accrues in a vault
-                      instead of your wallet. Each firing has two legs, in order: the
+                      Big Red redirects your dev share{isRobinhood ? "" : " after launch"}:
+                      your {devFeeLabelFor(launchChain, split)} of every trade accrues in a
+                      vault instead of your wallet. Each firing has two legs, in order: the
                       buyback leg buys your coin on the chart against the pool, then the
                       liquidity leg thickens the pool right after through Sigma&apos;s DEX,
                       so sellers face a deeper book. You control the bought tokens; the LP
                       position is yours and shows in your dashboard. Your team wallet and
                       holders are paid exactly as above.
                     </p>
-                    <p>
-                      <span className="font-bold text-ink-200">Target market cap</span>{" "}
-                      — set a market cap; at launch it is stored as the pool depth
-                      that cap means at graduation-depth liquidity, and the first
-                      time the pool reaches it the vault fires once. Liquidity added
-                      later deepens the pool, so the fire lands at about your cap.
-                    </p>
+                    {isRobinhood ? (
+                      <p>
+                        <span className="font-bold text-ink-200">Fixed at creation</span> — on
+                        Robinhood the vault is deployed inside the create transaction and its
+                        buyback split is permanent. It cannot be armed later, and it cannot be
+                        changed or disabled afterwards, so leaving Big Red off here is
+                        permanent too. Solana lets you arm, change or disable it from your
+                        dashboard at any time.
+                      </p>
+                    ) : (
+                      <p>
+                        <span className="font-bold text-ink-200">Target market cap</span>{" "}
+                        — set a market cap; at launch it is stored as the pool depth
+                        that cap means at graduation-depth liquidity, and the first
+                        time the pool reaches it the vault fires once. Liquidity added
+                        later deepens the pool, so the fire lands at about your cap.
+                      </p>
+                    )}
                     <p>
                       <span className="font-bold text-ink-200">Manual trigger</span> —
                       press Big Red whenever you want, with whatever has accrued.
@@ -1856,12 +1895,12 @@ export function LaunchCreateInline({
               accent={A}
             >
               <p className="mb-3 text-[11px] leading-snug text-ink-400">
-                Big Red redirects your dev share after launch —{" "}
+                Big Red redirects your dev share{isRobinhood ? "" : " after launch"} —{" "}
                 {devFeeLabelFor(launchChain, split)} of every trade goes to the vault instead
-                of you. Armed on chain{" "}
+                of you.{" "}
                 {isRobinhood
-                  ? "inside the create transaction."
-                  : "right after your launch, in a second transaction you sign."}
+                  ? "Deployed inside the create transaction and fixed from then on: it cannot be armed, changed or disabled later."
+                  : "Armed on chain right after your launch, in a second transaction you sign, and yours to change or disable from the dashboard."}
               </p>
               <BigRedConfig
                 mode={bigRedMode}
@@ -4012,12 +4051,17 @@ function BigRedConfig({
     value: "TARGET_MCAP" | "MANUAL";
     label: string;
     desc: string;
+    /** Robinhood: the vault's trigger is fixed at creation and the USD target
+     *  has no ETH conversion here, so the option is disabled rather than
+     *  selectable-then-refused (audit 2026-10-17 §5, §10.4). */
+    disabled?: boolean;
   }[] = [
     {
       value: "TARGET_MCAP",
       label: "Target market cap",
+      disabled: isRobinhood,
       desc: isRobinhood
-        ? "Not on Robinhood yet — the USD target can't be converted here. Use Manual."
+        ? "Not on Robinhood — the vault's trigger is fixed at creation and the USD target has no ETH conversion here. Manual only."
         : solUsdAvailable
           ? "Auto-fires once when the pool first reaches the depth your cap means at graduation-depth liquidity — about your cap, not to the dollar."
           : "Live SOL/USD rate unavailable right now — the target can't be converted until it returns.",
@@ -4040,13 +4084,18 @@ function BigRedConfig({
             <button
               key={opt.value}
               type="button"
-              onClick={() => setMode(opt.value)}
+              onClick={() => {
+                if (!opt.disabled) setMode(opt.value);
+              }}
+              disabled={opt.disabled}
+              aria-disabled={opt.disabled || undefined}
               aria-pressed={active}
               className={cn(
                 "w-full text-left rounded-xl border px-3 py-2.5 transition-colors",
                 active
                   ? "border-white/25 bg-ink-800"
-                  : "border-ink-700/70 bg-ink-800 hover:border-ink-600 hover:bg-ink-700"
+                  : "border-ink-700/70 bg-ink-800 hover:border-ink-600 hover:bg-ink-700",
+                opt.disabled && "cursor-not-allowed opacity-50 hover:border-ink-700/70 hover:bg-ink-800"
               )}
             >
               <div className="flex items-center gap-2">

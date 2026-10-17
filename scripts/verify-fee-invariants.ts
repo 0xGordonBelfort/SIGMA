@@ -26,7 +26,7 @@
 //
 // Exit code 1 on any mismatch.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
 import { CHAINS } from "../src/lib/marketTokens/dexscreener";
@@ -1397,6 +1397,45 @@ function main() {
       stillSaying.length === 0,
       "no file under programs/, contracts/evm/ or src/ says \"cashback\" any more (comments included — the kind left with its name; docs/closeout and src/app/audit/findings.ts are history and exempt)",
       `still saying it: ${stillSaying.join(", ")}`
+    );
+
+    // ── 4d. BAGWORK HAS NO CREATION SURFACE UNTIL ITS SPLIT LANDS ──
+    // `create_launch_bagwork` takes no split and writes no LaunchSplit (audit
+    // 2026-10-17 high #4), so a sigma_bagwork-hooked mint would trade through
+    // the LEGACY branch with the whole creator leg routed the old way — the
+    // one shape §4c exists to forbid. Founder, 2026-10-17: "Bagwork split
+    // waits for the program append — no surface offers it until then." This
+    // pins the rule where it would be broken first: the composer, the Solana
+    // pipeline, the EVM hook and both write routes name no bagwork field, and
+    // the console's chip stays unbuilt. A surface that starts offering it
+    // fails here by design and must land WITH the program append.
+    const NO_BAGWORK_SURFACE = [
+      "src/components/launchpad/LaunchCreateInline.tsx",
+      "src/lib/solana/launchPipeline.ts",
+      "src/lib/evm/useEvmLaunch.ts",
+      "src/app/api/launchpad/metadata/route.ts",
+      "src/app/api/launchpad/evm/record/route.ts",
+    ];
+    // A file that moved is a failure of THIS pin, not a crash of the whole gate.
+    const missingSurface = NO_BAGWORK_SURFACE.filter((f) => !existsSync(join(ROOT, f)));
+    check(
+      missingSurface.length === 0,
+      "§4d every pinned creation surface exists at its path",
+      missingSurface.length ? `moved or renamed: ${missingSurface.join(", ")}` : undefined
+    );
+    const offering = NO_BAGWORK_SURFACE.filter(
+      (f) => existsSync(join(ROOT, f)) && /bagwork/i.test(readFileSync(join(ROOT, f), "utf8"))
+    );
+    check(
+      offering.length === 0,
+      "§4d no creation surface, builder or write route offers Bagwork (create_launch_bagwork writes no LaunchSplit yet — founder 2026-10-17)",
+      offering.length ? `offering it: ${offering.join(", ")}` : undefined
+    );
+    const consoleSrc = readFileSync(join(ROOT, "src/components/create/CreateConsole.tsx"), "utf8");
+    check(
+      /id: "bagwork",\s*name: "Bagwork",\s*line: "[^"]*",\s*built: false,/.test(consoleSrc),
+      "§4d the /create console's Bagwork chip stays `built: false`",
+      "the console's CONTRACTS entry for bagwork is missing or no longer `built: false`"
     );
 
     // ── Solana launchpad: the record, the ratio, the team wallet, the four sites ──
