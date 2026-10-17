@@ -8,9 +8,12 @@
 // is asked once more on another, which is the honest reading of "they need to
 // see it before they can sell"). The sell paths (useSigma.sell / useSigmaDex
 // swap-out, through buildPaperHandsPrepay) REFUSE before the wallet prompt
-// with PAPER_HANDS_ACK_REQUIRED when a claimant has not acknowledged; the
-// wallet surface (src/components/wallet/PaperHandsDisclosureAck.tsx) and the
-// leaderboard panel render the sentence with the one control that records it.
+// with PAPER_HANDS_ACK_REQUIRED when a claimant has not acknowledged — AFTER
+// asking: paperHandsAckGate.ts routes the request to the modal host mounted in
+// the app shell (src/components/wallet/PaperHandsDisclosureAck.tsx), which
+// renders the sentence with the one control that records it (built
+// 2026-10-17; before that the refusal had no surface and a claimant's first
+// sell was refused forever — audit high #3).
 // Nothing here is a guess about the chain: `claimant` is read from the
 // wallet's PaperHandsRow / MarketingClaim by the caller.
 

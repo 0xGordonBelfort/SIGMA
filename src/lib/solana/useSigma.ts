@@ -139,6 +139,7 @@ import {
   PAPER_HANDS_ACK_REQUIRED_MESSAGE,
   hasAcknowledgedPaperHands,
 } from "@/lib/marketing/client/disclosure";
+import { requestPaperHandsAck } from "@/lib/marketing/client/paperHandsAckGate";
 import { logsFromSendError, parseProgramErrorFromLogs, type ProgramError } from "./txErrorLogs";
 import {
   DEFAULT_TRADE_FEE_BPS,
@@ -655,7 +656,13 @@ export async function buildPaperHandsPrepay(
     quote.claimant &&
     !hasAcknowledgedPaperHands(a.user.toBase58(), a.mint.toBase58())
   ) {
-    throw new TxError({ code: "PAPER_HANDS_ACK_REQUIRED", message: PAPER_HANDS_ACK_REQUIRED_MESSAGE });
+    // Ask first (the modal host in the app shell shows the P7 sentence and
+    // records the answer, src/components/wallet/PaperHandsDisclosureAck.tsx);
+    // refuse by name only when the holder declines or nothing can prompt.
+    const acknowledged = await requestPaperHandsAck(a.user.toBase58(), a.mint.toBase58());
+    if (!acknowledged) {
+      throw new TxError({ code: "PAPER_HANDS_ACK_REQUIRED", message: PAPER_HANDS_ACK_REQUIRED_MESSAGE });
+    }
   }
   if (!(quote.applies && quote.excess > 0n && quote.founder)) return { ixs: [], claimant: quote.claimant };
   let balance: bigint | null = null;
