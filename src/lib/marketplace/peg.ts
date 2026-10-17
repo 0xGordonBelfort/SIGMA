@@ -242,7 +242,7 @@ const SERIES_POINTS = 48;
  *  edge is the price the user is about to trade at. */
 const MAX_TAPE_ROWS = 20_000;
 /** Matches the on-chain mint init (src/lib/launchpad/aggregateSweep.ts:30). */
-const TOKEN_DECIMALS = 6;
+const TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 
 interface TapeWindow {
   /** Null = unknown (no index / read failed), NOT zero. */

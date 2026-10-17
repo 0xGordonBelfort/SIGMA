@@ -185,7 +185,7 @@ const SERIES_ROW_CAP = 5000;
 /** Mirrors the on-chain mint init (sigma-launchpad::TOKEN_DECIMALS), the same
  *  value the chart route carries. DexSwap has no price column, so the realized
  *  rate is derived from the fill and needs the token's decimals. */
-const TOKEN_DECIMALS = 6;
+const TOKEN_DECIMALS = 6; // mirrors sigma-launchpad::TOKEN_DECIMALS
 
 /** How a 1-based ERC-721 token id becomes a 0-based item index.
  *
