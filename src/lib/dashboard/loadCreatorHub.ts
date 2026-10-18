@@ -91,9 +91,27 @@ function loadLaunches(userId: string) {
       teamBps: true,
       devBps: true,
       holdersBps: true,
-      // Its PRESENCE is the Marketing glyph; nothing on the row itself
-      // records an allocation.
-      marketingCampaign: { select: { id: true } },
+      // Its PRESENCE is the pre-launch marketing glyph, and its facts head the
+      // dashboard's Pre-launch sub-section (founder 2026-10-17; docs/pre-
+      // launch-marketing-2026-10-17.md §3.6).
+      // ⚠️ PRE-EXISTING COLUMNS ONLY. `mode` and `hashtag` arrive with the
+      // hand-applied prisma/sql/2026-10-17-pre-launch-marketing.sql, and one
+      // unknown column fails this whole query — /dashboard AND /portfolio
+      // would 500 for every creator until the founder applies it. They are
+      // read by GET /api/launchpad/[mint]/pre-launch when a sub-section opens,
+      // the one route that guards them. Do not add them here.
+      marketingCampaign: {
+        select: {
+          id: true,
+          ticker: true,
+          allocationBps: true,
+          thresholdWallets: true,
+          claimWindowSecs: true,
+          launchAt: true,
+          claimEnd: true,
+          status: true,
+        },
+      },
     },
   });
 }
@@ -167,6 +185,21 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
     },
     goldHourUtc: row.goldHourUtc,
     quoteAssetKey: row.quoteAssetKey,
+    // Dates ISO-stringified: a Date crosses the RSC boundary, but the client
+    // VM is plain data everywhere else and the sub-section compares against
+    // the detail read's ISO strings.
+    preLaunch: row.marketingCampaign
+      ? {
+          campaignId: row.marketingCampaign.id,
+          ticker: row.marketingCampaign.ticker,
+          allocationBps: row.marketingCampaign.allocationBps,
+          thresholdWallets: row.marketingCampaign.thresholdWallets,
+          windowSeconds: row.marketingCampaign.claimWindowSecs,
+          launchAt: row.marketingCampaign.launchAt?.toISOString() ?? null,
+          claimEnd: row.marketingCampaign.claimEnd?.toISOString() ?? null,
+          status: row.marketingCampaign.status,
+        }
+      : null,
     // Live pool data (TVL / fee tier / LP) loads client-side via useSigmaDex; the
     // server shell leaves it null and the panel shows the pool view by phase.
     pool: null,

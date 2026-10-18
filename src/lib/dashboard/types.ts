@@ -43,6 +43,114 @@ export interface LaunchFeatures {
   marketing?: boolean;
 }
 
+/* ── Pre-launch marketing (the Managed lists box's Pre-launch tab) ─────────
+ *
+ * Founder, 2026-10-17: "The dashboard's existing managed-whitelist box gets a
+ * Pre-Launch tab placed first … each contract the creator owns gets its own
+ * sub-section for adding and removing participant wallets"
+ * (docs/pre-launch-marketing-2026-10-17.md §3.6). Two shapes, read at two
+ * different times, for one deploy-order reason. */
+
+/** What the page load knows about a launch's campaign — PRE-EXISTING
+ *  MarketingCampaign columns only.
+ *
+ *  ⚠️ NO `mode`, NO `hashtag`, AND THAT IS THE POINT. Both columns arrive with
+ *  prisma/sql/2026-10-17-pre-launch-marketing.sql, which is hand-applied by the
+ *  founder. loadCreatorHub feeds /portfolio — the busiest authenticated page —
+ *  and a Prisma select naming a column the live database does not have fails
+ *  the WHOLE query, so selecting them here would 500 /dashboard and /portfolio
+ *  for every creator between this deploy and that SQL. The intent mode, the
+ *  hashtag and the live chain state come from GET /api/launchpad/[mint]/
+ *  pre-launch when the sub-section is opened (PreLaunchDetailVM below), and
+ *  that one route is the place that guards the new columns. */
+export interface PreLaunchCampaignVM {
+  campaignId: string;
+  ticker: string;
+  /** Pre-launch marketing allocation, whole bps of supply (100–2000). */
+  allocationBps: number;
+  /** The registered threshold — five wallets per percent, 0 for Curated
+   *  rows registered after the SQL. The chain's own value wins on the
+   *  detail read. */
+  thresholdWallets: number;
+  /** MarketingCampaign.claimWindowSecs — the creator's window. */
+  windowSeconds: number;
+  /** ISO, or null until the poll has discovered the allocation on chain. */
+  launchAt: string | null;
+  claimEnd: string | null;
+  status: "REGISTERED" | "FUNDED" | "CLOSED";
+}
+
+/** The founder's intended mode (MarketingCampaign.mode); CURATED is fixed at
+ *  creation. The ENFORCED mode is the chain gate's (absent → OPEN). */
+export type PreLaunchMode = "OPEN" | "WHITELIST" | "CURATED";
+/** A member account's status, as the chain stores it and as the dashboard
+ *  stages it. Absent on chain ⇔ CLEARED. */
+export type PreLaunchMemberStatus = "APPROVED" | "REMOVED" | "CLEARED";
+
+/** GET /api/launchpad/[mint]/pre-launch, as the dashboard reads it — the
+ *  §3.5 route contract, parsed defensively by src/lib/dashboard/preLaunch.ts
+ *  (`parsePreLaunchDetail`), so a field the route cannot fill reads as null
+ *  ("not known"), never as a confident zero. */
+export interface PreLaunchDetailVM {
+  campaign: {
+    id: string;
+    /** The founder's INTENT. */
+    mode: PreLaunchMode;
+    hashtag: string | null;
+    ticker: string;
+    allocationBps: number;
+    thresholdWallets: number;
+    windowSeconds: number;
+    launchAt: string | null;
+    claimEnd: string | null;
+    status: "REGISTERED" | "FUNDED" | "CLOSED";
+    /** `allocation.founder` — the only wallet the program lets sign the
+     *  switch, the list and the slices. null when the route could not read it. */
+    founderWallet: string | null;
+    /** The ENFORCED gate, read from the chain; null ⇔ absent ⇔ Open, v0. */
+    gate: { mode: "OPEN" | "WHITELIST"; approvedCount: number; version: number } | null;
+    /** Intent and enforced disagree — the poll publishes nothing until they do. */
+    drift: null | "GATE_NOT_ON_CHAIN" | "GATE_MODE_DRIFT";
+    /** The chain's latch. null = the route could not read the allocation. */
+    thresholdMet: boolean | null;
+    settled: boolean | null;
+    /** The leaves the next farmed snapshot would publish (the meter's N). */
+    wouldBeLeaves: number | null;
+    /** Payable wallets the 2,048-leaf cap would leave out (farmed; §3.3
+     *  "Size"). The route's addition to §3.5; null when it is not sent. */
+    wouldBeCut: number | null;
+    curated: {
+      publishedVersion: number;
+      publishedRoot: string | null;
+      draftRoot: string | null;
+      unpublished: boolean;
+    } | null;
+  };
+  rows: PreLaunchRowVM[];
+  /** Server-computed: the member writes that would make the chain match the
+   *  staged list. The dashboard signs ONLY the ones whose wallet it displays
+   *  (src/lib/dashboard/preLaunch.ts `memberWritesOnScreen`). */
+  pendingMemberWrites: { wallet: string; status: PreLaunchMemberStatus }[];
+}
+
+export interface PreLaunchRowVM {
+  wallet: string;
+  userId: string | null;
+  username: string | null;
+  avatarUrl: string | null;
+  /** Scored points in the latest pull (Open / Whitelist); null when unscored. */
+  points: number | null;
+  /** The dashboard's staged status (MarketingParticipant.status). */
+  desired: PreLaunchMemberStatus | null;
+  /** The member account on chain; null ⇔ absent ⇔ cleared. */
+  onchain: PreLaunchMemberStatus | null;
+  /** Curated: the slice, whole bps of SUPPLY. */
+  sliceBps: number | null;
+  /** Base units this wallet has claimed (a decimal string), null when none. */
+  claimedRaw: string | null;
+  source: string | null;
+}
+
 /** Big Red Button state for a launch. Mirrors the on-chain configure_big_red
  *  surface (enabled / buyback_bps split / target). The split below is the
  *  CREATOR'S RECORDED CHOICE (TokenLaunch.bigRedBuybackBps); the chain's
@@ -128,6 +236,11 @@ export interface CreatorLaunchVM {
    *  the STOCK chip keys off isEquityQuote(quoteAssetKey). null = the row
    *  predates the column. Optional for the same fixture reason. */
   quoteAssetKey?: string | null;
+  /** The launch's pre-launch marketing campaign, or null when it has none
+   *  (founder 2026-10-17 — one Pre-launch sub-section per launch with a
+   *  campaign). Optional for the fixture reason; the server fill always sets
+   *  it. Pre-existing columns only — see PreLaunchCampaignVM. */
+  preLaunch?: PreLaunchCampaignVM | null;
   /** Pool exists only post-graduation. */
   pool: PoolState | null;
 }

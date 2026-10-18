@@ -985,6 +985,16 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
     "src/components/dashboard/DashboardPanels.tsx",
     "src/components/wallet/PanelReferralsTab.tsx",
     "src/app/(app)/dashboard/CreatorRevenueSections.tsx",
+    // 2026-10-17 — the dashboard's Managed lists box left the DEMO band
+    // (docs/pre-launch-marketing-2026-10-17.md §3.6) and its Pre-launch tab
+    // states allocation and slice percentages. Every one is derived from bps
+    // (src/lib/dashboard/preLaunch.ts bpsPct / sliceUnits); listing the
+    // renderers AND the module their sentences come from keeps a typed rate
+    // out of all of them, comments aside.
+    "src/components/dashboard/ManagedListsSection.tsx",
+    "src/components/dashboard/PreLaunchCampaignSection.tsx",
+    "src/components/dashboard/AccountPicker.tsx",
+    "src/lib/dashboard/preLaunch.ts",
     ...DEPLOY_SCRIPTS,
   ];
   // Stripped here on purpose: a rate DOCUMENTED in a comment is §8b's subject,

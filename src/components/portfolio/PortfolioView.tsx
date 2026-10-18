@@ -43,6 +43,7 @@ import type {
 import { InlineError } from "@/components/wallet/PanelDashboardTab";
 import type { DashboardData } from "@/lib/dashboard/types";
 import { DashboardView } from "@/components/dashboard/DashboardView";
+import { ManagedListsSection } from "@/components/dashboard/ManagedListsSection";
 import { PortfolioTabs, type PortfolioTab } from "./PortfolioTabs";
 import { DashboardModeSwitch, type DashboardMode } from "./DashboardModeSwitch";
 import { PortfolioShareMenu } from "./PortfolioShareMenu";
@@ -84,7 +85,9 @@ export function PortfolioView({
    *  USD-first rule exists to prevent. */
   creator: DashboardData;
   /** Server-rendered <CreatorRevenueSections />. DEMO_MODE-only by
-   *  construction — renders nothing with the flag off. */
+   *  construction — renders nothing with the flag off. (The Managed lists box
+   *  that used to sit inside it is real since 2026-10-17 and is mounted below
+   *  from `creator` directly — it needs no server-only data.) */
   creatorRevenue?: React.ReactNode;
   /** The Rewards tab's body — the referrals screen, rendered server-side by
    *  the host so its badge attribution runs where the Prisma lives. Same slot
@@ -736,6 +739,13 @@ export function PortfolioView({
               let one half's "Preview data" chip speak for the other half's
               figures. Keep them apart. */}
           <DashboardView data={creator} embedded />
+
+          {/* Managed lists — Pre-launch · NFTs · Pre-sales (founder
+              2026-10-17). A client component fed the hub's own launches, so
+              it renders here rather than as a server slot; it is REAL (its
+              Pre-launch tab reads the routes and the founder signs), so it is
+              not inside the DEMO-only creatorRevenue band either. */}
+          <ManagedListsSection launches={creator.launches} demo={creator.demo} />
 
           {/* Server-rendered slots. Both are DEMO_MODE / founder gated on
               the SERVER — see portfolio/page.tsx. A non-founder is never
