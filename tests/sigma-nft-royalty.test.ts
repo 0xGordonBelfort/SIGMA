@@ -8,8 +8,8 @@
  * by scripts/test-localnet.sh (which now loads sigma_nft_royalty). Step 1's
  * keypair is the one `anchor build` generated on 2026-10-17, kept in
  * ~/.sigma-keys/ and ~/Desktop/sigma-keypairs-private/ — never in git; the
- * first declared id, EsTt8fNz…, had no keypair anywhere. Not deployed to any
- * cluster. The steps, as they were reserved — in this order,
+ * first declared id, EsTt8fNz…, had no keypair anywhere. Deployed to devnet
+ * 2026-10-18; not on mainnet. The steps, as they were reserved — in this order,
  * because `anchor keys sync` rewrites `declare_id!` FROM Anchor.toml and
  * `anchor build` GENERATES a keypair as a side effect:
  *

@@ -85,7 +85,8 @@ sigma_bagwork = "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm"
 # header, the founder's three reserved steps; done 2026-10-18). Its first id,
 # EsTt8fNz…, had no keypair anywhere, so it could never have been deployed; this
 # id is the keypair the build generated on 2026-10-17, now kept in ~/.sigma-keys/
-# and ~/Desktop/sigma-keypairs-private/ beside the others. Not deployed anywhere.
+# and ~/Desktop/sigma-keypairs-private/ beside the others. Deployed to devnet
+# 2026-10-18 (upgrade authority: the deploy wallet); not on mainnet.
 sigma_nft_royalty = "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V"
 
 [programs.devnet]
