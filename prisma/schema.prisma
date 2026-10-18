@@ -249,11 +249,18 @@ model User {
   // Both tables are live in the database. The founder picks the keeper; the
   // loser is RETIRED IN PLACE — code stops reading it. Nothing is ever
   // dropped (additive-only rule, 2026-10-16).
-  // 2026-10-17: the founder keyed the marketing allocation on the HASHTAG (the
+  // 2026-10-17: the founder keyed the marketing allocation (retitled
+  // "pre-launch marketing" the same day) on the HASHTAG (the
   // 2026-10-13 directive), the mechanic `xAccountLink` serves — so the hashtag
   // scorer's binding is this row. Whether `xAccount`'s OAuth flow also writes
   // an XAccountLink, or is itself retired in place, is the part the founder
   // has not stated and is not inferred here.
+  // BUILT 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md §3.5, §5 Q4 —
+  // the founder confirms or corrects): /api/x/callback now writes this row
+  // beside `xAccount`, under X_AUTHORIZATION_SPEC §3.5's rule — one X account
+  // per Sigma account and back, forever (an account can no longer switch X
+  // accounts; unlinking stamps unlinkedAt and keeps earned score attached).
+  // Existing XAccount rows get a link when the user next connects.
   xAccountLink        XAccountLink?
 
   // ── Tester programme back-relations ──
@@ -297,7 +304,8 @@ model User {
   wallets Wallet[] @relation("UserWallets")
 
   // X engagement — the one X account this user linked (§4 of
-  // docs/MARKETING_ALLOCATION_SPEC.md) and the per-campaign score rows the
+  // docs/MARKETING_ALLOCATION_SPEC.md; the mechanic is "pre-launch marketing"
+  // since 2026-10-17) and the per-campaign score rows the
   // 7 PM Eastern poll recomputes from it. See XAccount / XEngagementScore.
   xAccount          XAccount?
   xEngagementScores XEngagementScore[]
@@ -3047,7 +3055,8 @@ model TokenLaunch {
   // The launch's token-gated community (1:1). Optional back-relation —
   // auto-created on launch so every coin has a community at /c/[mint].
   community        Community?
-  // The marketing allocation registered at creation (1:1, optional). The
+  // The pre-launch marketing allocation registered at creation (1:1,
+  // optional). The
   // campaign outlives the launch row — SetNull on its side — because the
   // leaderboard is keyed by ticker, not by this row. See MarketingCampaign.
   marketingCampaign MarketingCampaign?
@@ -5135,7 +5144,10 @@ model MarketToken {
 }
 
 // ──────────────────────────────────────────────────────────
-// MARKETING ALLOCATION + X ENGAGEMENT LEADERBOARD
+// PRE-LAUNCH MARKETING (code: the "marketing allocation") + X ENGAGEMENT
+// LEADERBOARD
+// Retitled 2026-10-17 by the founder (docs/pre-launch-marketing-2026-10-17.md
+// §3.8); every model, field, enum and table name below keeps `marketing`.
 // Contract: docs/MARKETING_ALLOCATION_SPEC.md §4. Applied by hand via
 // prisma/sql/2026-09-30-marketing-allocation.sql (CREATE-only), never by
 // `db push` — see §0.3 there for why.
@@ -5145,7 +5157,8 @@ model MarketToken {
 // MarketingCampaigns whose ticker it names (XPostScore), rolls those up per
 // (campaign, user) into XEngagementScore, and — when the campaign is funded
 // on chain — freezes the roll-up into a MarketingSnapshot whose leaves are
-// what the sigma_marketing program pays claims against.
+// what the launchpad pays claims against (fee-split pivot §6.2 — the
+// standalone sigma_marketing program is retired; its create path is refused).
 // ──────────────────────────────────────────────────────────
 // REGISTERED = ticker reserved at token creation so pre-launch posts count;
 // FUNDED     = the on-chain allocation exists — minted into the campaign
@@ -5155,6 +5168,32 @@ enum MarketingCampaignStatus {
   REGISTERED
   FUNDED
   CLOSED
+}
+
+// Pre-launch marketing's three modes (founder, 2026-10-17;
+// docs/pre-launch-marketing-2026-10-17.md §3.5). On MarketingCampaign this is
+// the founder's INTENT — written at registration and by the dashboard's
+// Open ↔ Whitelist switch. The ENFORCED mode is the chain's: the allocation's
+// MarketingGate (absent or 0 = OPEN, 1 = WHITELIST), and CURATED is fixed at
+// creation by create_launch_split_v2 (threshold 0, cap 10 000). The poll
+// publishes only when intent and gate agree. Added by hand:
+// prisma/sql/2026-10-17-pre-launch-marketing.sql.
+enum MarketingMode {
+  OPEN
+  WHITELIST
+  CURATED
+}
+
+// A wallet's standing on a campaign's list, as the DASHBOARD stages it
+// (MarketingParticipant.status). The chain's MarketingMember is the authority
+// (0 cleared · 1 approved · 2 removed); these rows are what the founder is
+// about to sign, and the handle ↔ wallet record. CLEARED is an Open-mode undo
+// of a removal — never APPROVED, so a public-mode undo can never turn into a
+// whitelist add at the next flip ("adding is private-mode only").
+enum MarketingParticipantStatus {
+  APPROVED
+  REMOVED
+  CLEARED
 }
 
 // Only authored content scores. Pure reposts are dropped at fetch time and
@@ -5208,6 +5247,9 @@ model XAccount {
 // metadata route, from TokenLaunch.ticker) is what makes pre-launch posts
 // count; src/lib/marketing/poll.ts scores posts by whole-word ticker match and
 // the snapshot pays the on-chain allocation (fee-split pivot §6.2).
+// RETITLED 2026-10-17: the mechanic is "pre-launch marketing" and the pot the
+// "pre-launch marketing allocation" (docs/pre-launch-marketing-2026-10-17.md
+// §3.8); this model and its columns keep their names.
 // ✅ DECIDED (founder, 2026-10-17): the marketing allocation's key is the
 // HASHTAG, per the 2026-10-13 directive (X_AUTHORIZATION_SPEC.md §4.2 —
 // GrindHashtag kind MARKETING, `tag @unique` load-bearing, scored through
@@ -5215,10 +5257,13 @@ model XAccount {
 // and its poll (src/lib/marketing/poll.ts, whole-word ticker match) are the
 // path a user can run TODAY and stay live until the re-key lands; then they
 // are RETIRED IN PLACE — code stops reading them, nothing is dropped
-// (additive-only rule). The re-key is NOT built yet; the plan is
-// docs/creation-flow-audit-2026-10-17.md §10.2. Until it lands, audit high
-// #2's pre-signature refusal is against the ticker, because that is the key
-// the live registration enforces. The allocation itself is created by the
+// (additive-only rule). RE-KEYED 2026-10-17 (docs/pre-launch-marketing-
+// 2026-10-17.md §3.5): an Open / Whitelist registration writes `hashtag`
+// and its GrindHashtag row and is scored from GrindScore; a row with no
+// hashtag is a legacy ticker campaign the 7 PM poll still scores by ticker.
+// The ticker unique index STAYS (§4), so the pre-signature check
+// (GET /api/marketing/hashtag/check) refuses a taken hashtag AND a taken
+// ticker, in every mode (audit high #2). The allocation itself is created by the
 // launchpad inside the launch transaction (spec §1), which no route observes,
 // so `onchainAddress` and the clocks are nullable until the poll's first read
 // fills them in; `mint` is nullable for a registration whose launch tx has
@@ -5249,11 +5294,65 @@ model MarketingCampaign {
   // MarketingSnapshot row the chain currently pays against.
   lastSnapshotVersion Int                     @default(0)
   updatedAt           DateTime                @updatedAt
+  // ── Pre-launch marketing (founder, 2026-10-17;
+  //    docs/pre-launch-marketing-2026-10-17.md §3.5). Three columns added by
+  //    hand (prisma/sql/2026-10-17-pre-launch-marketing.sql), nothing
+  //    dropped or rewritten. ──
+  // The founder's INTENT (Open / Whitelist / Founder-curated). Not the
+  // enforced mode — that is the allocation's MarketingGate on chain; the poll
+  // publishes only when the two agree and the dashboard shows the drift.
+  // Existing rows read OPEN, which is what every pre-directive campaign is.
+  mode                MarketingMode           @default(OPEN)
+  // The campaign's KEY for Open / Whitelist (the 2026-10-13 directive,
+  // decided 2026-10-17): normalised by src/lib/marketing/hashtag.ts, the same
+  // form as GrindHashtag.tag, which the registration writes beside it. Null
+  // for a Founder-curated campaign (nothing to farm) and for a legacy
+  // ticker-keyed row. Unique — Postgres admits many NULLs.
+  hashtag             String?                 @unique
+  // When the dashboard last changed `mode` (the intent), for the audit line.
+  modeChangedAt       DateTime?
+  participants        MarketingParticipant[]
   postScores          XPostScore[]
   scores              XEngagementScore[]
   snapshots           MarketingSnapshot[]
 
   @@index([status])
+}
+
+// The dashboard's list for one campaign (founder, 2026-10-17: "each contract
+// the creator owns gets its own sub-section for adding and removing
+// participant wallets"). WALLET-keyed because the wallet is the only identity
+// the chain pays; `userId` is the Sigma account a wallet was added for (by
+// @handle, or the account that owns a pasted wallet), without a foreign key —
+// rows are never deleted, so a deleted user must not take the list's history
+// with it.
+//
+// THE CHAIN IS THE AUTHORITY ON MEMBERSHIP. Open / Whitelist: these rows are
+// the founder's staging; the founder signs set_marketing_member for exactly
+// the wallets on screen, and the poll reads the MarketingMember accounts, not
+// this table. Founder-curated: `sliceBps` is the slice in bps of SUPPLY (the
+// program's curated encoding — total_points = allocation_bps), the founder's
+// browser builds the tree from the APPROVED slices and signs the publish, and
+// /pre-launch/curated/record writes the snapshot only when the chain's root
+// is that tree. Never deleted: a removal is status REMOVED, an Open-mode undo
+// is CLEARED. Table added by hand: prisma/sql/2026-10-17-pre-launch-marketing.sql.
+model MarketingParticipant {
+  id         String                     @id @default(cuid())
+  campaignId String
+  campaign   MarketingCampaign          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  // Canonical stored form: base58 verbatim (Solana only today).
+  wallet     String
+  userId     String?
+  status     MarketingParticipantStatus
+  // Founder-curated only: the slice in whole bps of supply (1..allocationBps).
+  sliceBps   Int?
+  // The Sigma user who wrote the row — the creator (registration, dashboard).
+  addedById  String
+  addedAt    DateTime                   @default(now())
+  updatedAt  DateTime                   @updatedAt
+
+  @@unique([campaignId, wallet])
+  @@index([campaignId, status])
 }
 
 // A stored X post. Keyed by X's own post id so the metrics refresh is an
@@ -5359,10 +5458,12 @@ model MarketingSnapshotLeaf {
 //  ⚠️ UNRELATED TO `GrindedMint` ABOVE, which grinds Solana vanity keypairs
 //  ending in "sigma". Same word, different universe (spec §9.4).
 //
-//  ⚠️ NOT YET APPLIED TO ANY DATABASE. `prisma db push` is permanently
-//  retired on this project; these ship as hand-applied SQL —
-//  prisma/sql/2026-10-14-grind.sql. Until that runs, the pull cron probes
-//  with pgTableExistsStrict and answers NOT_MIGRATED.
+//  ✅ APPLIED — verified 2026-10-17 by a read-only catalog query
+//  (GrindHashtag, GrindScore, XPostObservation and XAccountLink all exist);
+//  this banner said "NOT YET APPLIED" until then. `prisma db push` is
+//  permanently retired on this project; these ship as hand-applied SQL —
+//  prisma/sql/2026-10-14-grind.sql. On a database where it has not run, the
+//  pull cron probes with pgTableExistsStrict and answers NOT_MIGRATED.
 // ═══════════════════════════════════════════════════════════════════════
 
 enum GrindKind {
@@ -5424,12 +5525,15 @@ model GrindHashtag {
   firstSeenAt  DateTime?
   registeredAt DateTime  @default(now())
   activeFrom   DateTime
-  /// Marketing window close or presale end.
+  /// Pre-launch marketing window close or presale end.
   activeUntil  DateTime
 
   lastPulledAt DateTime?
-  /// next_token, persisted so a timeout mid-hashtag resumes instead of
-  /// restarting and re-spending reads.
+  /// The stretches of this tag's history the pull has not read yet, as
+  /// `gaps:[[startISO,endISO],…]` (src/lib/marketing/poll.ts encodeGrindGaps);
+  /// null means nothing is unread. Each run reads the head (since the last
+  /// stamp, 1 h overlap) then these gaps, within its page budget. It no
+  /// longer carries X's next_token across runs (pre-launch build, 2026-10-17).
   lastCursor   String?
 
   @@index([activeUntil, lastPulledAt])

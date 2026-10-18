@@ -418,21 +418,28 @@ check(
 // launch could be written with no Community row while the gate said otherwise,
 // and /c/[mint] 404s. It also bound nothing about the gate identity, so gating
 // the room on the CREATOR's address instead of the token was equally green.
+// MOVED DELIBERATELY 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md
+// §3.2): the create carries the creator's three community choices — the
+// minimum hold (18 dp, 0 for No gate), the chat toggle and the gate's
+// explicit off — instead of a hardcoded `0n`. Still anchored on the create
+// shape and still gated on the TOKEN (gateMint: contractAddress).
 check(
-  /community:\s*\{\s*create:\s*\{ gateMint: contractAddress, minHoldRaw: 0n \}/.test(
+  /community:\s*\{[^{}]*create:\s*\{ gateMint: contractAddress, minHoldRaw: communityMinHoldRaw, chatEnabled: body\.chatEnabled, gated: body\.gated \}/.test(
     evmRecord
   ),
-  "a Robinhood launch auto-creates its community/chat room, gated on the token"
+  "a Robinhood launch auto-creates its community/chat room, gated on the token, with the creator's chat and gate choices"
 );
 // ⚠️ THE CREATE BRANCH SPECIFICALLY. `community: { … upsert:` also matches the
 // UPDATE branch further down the same call, so deleting the room creation from
 // the CREATE path left this green — and a NEW Solana launch got no room while
 // the gate said it did. Anchor on the create-side shape and require both.
+// MOVED DELIBERATELY 2026-10-17 (§3.2): the create also writes `chatEnabled`
+// and `gated` — the backend chat toggle and the true ungated state.
 check(
-  /community:\s*\{\s*create:\s*\{ gateMint: body\.mint, minHoldRaw: communityMinHoldRaw \}/.test(
+  /community:\s*\{\s*create:\s*\{ gateMint: body\.mint, minHoldRaw: communityMinHoldRaw, chatEnabled, gated \}/.test(
     metaSrc
   ),
-  "a NEW Solana launch creates its community/chat room"
+  "a NEW Solana launch creates its community/chat room, with the creator's chat and gate choices"
 );
 check(
   /community:\s*\{\s*upsert:\s*\{\s*create:/.test(metaSrc),

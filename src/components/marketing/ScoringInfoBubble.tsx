@@ -27,7 +27,6 @@ import {
   PAPERHANDS_TAX_BPS,
   TAX_PERIOD_SECS,
   THRESHOLD_WALLETS_PER_PERCENT,
-  X_TIER_WEIGHTS,
 } from "@/lib/marketing/constants";
 
 const CAP_PCT = (DEFAULT_WALLET_CAP_BPS / BPS_DENOMINATOR) * 100;
@@ -36,17 +35,27 @@ const TAX_PCT = (PAPERHANDS_TAX_BPS / BPS_DENOMINATOR) * 100;
 const TAX_DAYS = TAX_PERIOD_SECS / 86_400;
 
 /** The paper-hands rule, spec §7.5, shared by both bubbles so the board and
- *  the sell panel cannot describe the same rule two ways. The second sentence
- *  is the corollary the founder settled on 2026-10-02 (§11.2): the period is
- *  launch-relative, not claim-relative, so a late claim is simply never
- *  measured — said here rather than left for a claimant to infer. */
-export const PAPER_HANDS_RULE = `For ${TAX_DAYS} days after launch, moving more than ${FREE_PCT}% of your claim out of your wallet in a day is taxed ${TAX_PCT}% on the excess, paid to the founder. Claims made after day ${TAX_DAYS} are never taxed.`;
+ *  the sell panel cannot describe the same rule two ways.
+ *
+ *  2026-10-17: rewritten to what the chain does since the fee-split pivot.
+ *  The period runs from EACH WALLET'S FIRST CLAIM (PaperHandsRow
+ *  .first_claim_at, O11), not from launch — the old "claims made after day 7
+ *  are never taxed" was the retired launch-relative rule. And the tax is not
+ *  "paid to the founder": pay_paper_hands_tax divides it by the launch's own
+ *  fee split (O5) — the team share to the team wallet, the dev share paid
+ *  back to the creator (the founder's P7 wording), the holders' share
+ *  burned. */
+export const PAPER_HANDS_RULE = `For ${TAX_DAYS} days from your wallet's first claim, moving more than ${FREE_PCT}% of what you claimed out of your wallet in any 24 hours is taxed ${TAX_PCT}% on the excess. The tax is split by the launch's fee split: the team's share to the team wallet, the dev's share paid back to the creator, and the holders' share burned.`;
 
 /** The founder's standing (§11.3), in one sentence for both bubbles: the
  *  board is where a founder looks for a claim button it will not find, and
- *  the sell panel is where a claimant wonders where the tax went. */
+ *  the sell panel is where a claimant wonders where the tax went.
+ *
+ *  2026-10-17: this used to say the creator got the unclaimed share back when
+ *  the campaign closed — false since the fee-split pivot (§6 O11): both settle
+ *  paths BURN what is unclaimed, as the bullet beside it already said. */
 const FOUNDER_RULE =
-  "The launch creator can't claim from its own campaign vault; its share returns to it when the campaign closes.";
+  "The launch creator can't claim from its own campaign vault; whatever goes unclaimed burns when the campaign closes.";
 
 type Align = "left" | "right";
 
@@ -121,24 +130,24 @@ export function ScoringInfoBubble({
 }) {
   return (
     <InfoBubble label="How engagement is scored and paid" heading="How X engagement is scored" align={align} className={className}>
+      {/* 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md §3.5): a
+          campaign is keyed by its HASHTAG and scored by the grind pull
+          (src/lib/grind/scoring.ts) — the ticker-matching lines that used to
+          lead this list described the retired ticker scorer. The tiers are
+          stated by ORDER only: the weights are provisional and live
+          server-side so tuning them never ships a UI change (the scorer's own
+          rule). */}
       <ul className="mt-1.5 space-y-1">
+        <li>Connect X to be counted — tagging alone does not register you.</li>
         <li>
-          Per post: quotes ×{X_TIER_WEIGHTS.quote}, replies ×{X_TIER_WEIGHTS.reply},
-          reposts ×{X_TIER_WEIGHTS.repost}, likes ×{X_TIER_WEIGHTS.like}.
+          Each post tagging the campaign&apos;s hashtag earns a fixed amount for posting, then more
+          for its replies, its views and its likes, in that order — each on a diminishing scale, so
+          a pile of bought views can&apos;t outweigh real replies.
         </li>
-        <li>A post naming several registered tickers splits its points evenly between them.</li>
+        <li>A post tagging several Sigma campaign hashtags splits its points evenly between them; other hashtags don&apos;t count against it.</li>
         <li>
-          Tickers match as whole words only — <span className="font-mono">$CAT</span> or{" "}
-          <span className="font-mono">CAT</span>, never <span className="font-mono">category</span>.
-        </li>
-        <li>Only your standalone posts and quote posts count; pure reposts and replies do not.</li>
-        {/* "From", not "at": the poll STARTS at 7 PM and reads linked
-            accounts in hourly batches through 11 PM, recomputing scores
-            after each one (§11.5). On a big day the board moves at 8, 9,
-            10 and 11 PM too, so "once a day at 7 PM" was false. */}
-        <li>
-          Scores refresh daily from 7 PM Eastern — a day with many linked accounts is read in
-          hourly batches and finishes by 11 PM.
+          Scores are recomputed once a day, and the campaign&apos;s snapshot is taken from 7 PM
+          Eastern.
         </li>
       </ul>
       <span className="mt-2 block font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-400">
@@ -184,13 +193,12 @@ export function PaperHandsInfoBubble({ align = "left", className }: { align?: Al
           always does.
         </li>
         <li>
-          The tax is taken from your balance and sent to the founder in the same transaction as your
-          sell, so the sell goes through.
+          The tax is taken from your balance and paid out by the launch&apos;s fee split in the same
+          transaction as your sell, so the sell goes through.
         </li>
         <li>
-          The tax period is the first {TAX_DAYS} days after launch for everyone: a wallet that claims
-          after day {TAX_DAYS} is never measured, and one that claims late is measured only until day{" "}
-          {TAX_DAYS}.
+          The tax period is the {TAX_DAYS} days from your wallet&apos;s first claim — a wallet that
+          claims later starts its {TAX_DAYS} days later.
         </li>
         <li>{FOUNDER_RULE}</li>
       </ul>

@@ -1,4 +1,4 @@
-// GET /api/marketing/leaderboard?ticker&limit&q — the X engagement board.
+// GET /api/marketing/leaderboard?ticker|hashtag&limit&q — the X engagement board.
 //
 // Public and unauthenticated by design ("Leaderboards are public by design" is
 // the panel's own disabled-toggle tooltip). The viewer's session, when there
@@ -17,11 +17,18 @@
 // "Participants n / threshold wallets" line; without one, `campaigns` lists
 // the same pair per registered campaign (spec §5/§6). Both come from
 // fetchXLeaderboard and pass through untouched.
+//
+// `?hashtag=` (2026-10-17, docs/pre-launch-marketing-2026-10-17.md §3.5)
+// names a campaign by its key beside `?ticker=`, additively; either one
+// reaches the campaign's own scorer (GrindScore for a hashtag campaign,
+// XEngagementScore for a legacy ticker row), and the counts go through the
+// poll's mode planner. A hashtag wins when both are sent.
 
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { normalizeTicker } from "@/lib/marketing/campaigns";
+import { normalizeHashtag } from "@/lib/marketing/hashtag";
 import { nextSevenPmEastern } from "@/lib/marketing/eastern";
 import { clampLeaderboardLimit, fetchXLeaderboard } from "@/lib/marketing/leaderboard";
 
@@ -46,6 +53,11 @@ export async function GET(req: Request) {
   if (rawTicker && !ticker) {
     return NextResponse.json({ error: "BAD_TICKER" }, { status: 400 });
   }
+  const rawHashtag = searchParams.get("hashtag")?.trim() ?? "";
+  const hashtag = rawHashtag ? normalizeHashtag(rawHashtag) : null;
+  if (rawHashtag && !hashtag) {
+    return NextResponse.json({ error: "BAD_HASHTAG" }, { status: 400 });
+  }
   const limit = clampLeaderboardLimit(searchParams.get("limit"));
   const q = (searchParams.get("q") ?? "").trim().slice(0, MAX_QUERY_CHARS) || null;
 
@@ -53,10 +65,11 @@ export async function GET(req: Request) {
   const now = new Date();
 
   try {
-    const board = await fetchXLeaderboard({ ticker, limit, q, viewerUserId: me?.id ?? null });
+    const board = await fetchXLeaderboard({ ticker, hashtag, limit, q, viewerUserId: me?.id ?? null });
     return NextResponse.json({
       ...board,
-      ticker,
+      ticker: board.campaign?.ticker ?? ticker,
+      hashtag: board.campaign?.hashtag ?? hashtag,
       limit,
       q,
       viewer: me ? { userId: me.id, username: me.username } : null,

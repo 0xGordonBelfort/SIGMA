@@ -15,6 +15,14 @@
 // logged, not surfaced: a token Sigma no longer holds cannot be used by Sigma,
 // which is the guarantee the user is asking for.
 //
+// THE BINDING (XAccountLink, 2026-10-17 — docs/pre-launch-marketing-
+// 2026-10-17.md §3.5) is soft-released: `unlinkedAt` is stamped, the row
+// stays, and the X account stays bound to this Sigma account for good
+// (X_AUTHORIZATION_SPEC §3.5 — it can never bind to another account, and
+// re-connecting the same X account clears the stamp). Score already earned
+// stays attached: the grind pull attributes through live AND unlinked links.
+// Disconnecting stops Sigma holding a token; it does not take back points.
+//
 // Node runtime: AES-GCM decrypt (node:crypto) + Prisma.
 
 import { NextResponse } from "next/server";
@@ -34,6 +42,12 @@ export async function DELETE() {
   }
   const gate = rateLimit(`x:disconnect:${me.id}`, { max: 10, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  // The soft release first — idempotent, and true whatever the token row says.
+  await prisma.xAccountLink.updateMany({
+    where: { userId: me.id, unlinkedAt: null },
+    data: { unlinkedAt: new Date() },
+  });
 
   const row = await prisma.xAccount.findUnique({
     where: { userId: me.id },

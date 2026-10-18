@@ -180,6 +180,65 @@ async function main() {
     }
   }
 
+  // ── 4. SOURCE: the grind pull stays honest now that it also publishes ──
+  // 2026-10-17 (review [2]): /api/grind/cron/pull runs the poll's snapshot
+  // step for each MARKETING tag and repairs missing registry rows, and both
+  // are wrapped so one campaign's failure cannot cost the other boards. The
+  // wrapping must never become the outage-as-200 this gate exists for: the
+  // probe stays strict, the handler's catch answers 500, and the pull's OWN
+  // database reads and writes — the due list, the boards, the stamps — sit
+  // outside every catch that does not rethrow.
+  console.log("\n── 4. the grind pull answers 500 when the DB is unreachable ──");
+  {
+    const code = read("src/app/api/grind/cron/pull/route.ts")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^[ \t]*\/\/.*$/gm, "");
+    const iStrict = code.indexOf('pgTableExistsStrict("GrindHashtag")');
+    const iNotMig = code.indexOf('"NOT_MIGRATED"');
+    if (iStrict !== -1 && iNotMig > iStrict) ok("pull: NOT_MIGRATED is only reachable after the strict probe");
+    else bad("pull: NOT_MIGRATED is not gated behind pgTableExistsStrict");
+
+    const handler = code.slice(code.indexOf("async function handle("));
+    if (/catch \(e\) \{[\s\S]*?"PULL_FAILED"[\s\S]*?status: 500/.test(handler)) ok("pull: the handler's catch answers 500 PULL_FAILED");
+    else bad("pull: the handler's catch does not answer 500");
+
+    // The two swallowing catches (the snapshot step, the registry repair)
+    // must not enclose the pull's own Prisma work. 2026-10-17 (the follow-up
+    // to review [2]): the due list is now two reads — the last-chance tags,
+    // then the rest — so both are named, and the repair's span ends where
+    // the first of them begins.
+    const iDue = code.indexOf("const nextPull = nextGrindPullStart(now);");
+    const iRepair = code.indexOf("const repaired: TagSnapshot[] = [];");
+    const repairTry = iDue > iRepair && iRepair >= 0 ? code.slice(iRepair, iDue) : "";
+    const publishFn = code.slice(code.indexOf("const publishFor = async"), iRepair);
+    const own = [
+      "prisma.xPostObservation.upsert(",
+      "await recomputeBoard(",
+      "prisma.grindHashtag.update(",
+      "where: { activeUntil: { gt: now, lte: nextPull } }",
+      "where: { activeUntil: { gt: nextPull } }",
+    ];
+    const missing = own.filter((w) => !code.includes(w));
+    const enclosed = own.filter((w) => repairTry.includes(w) || publishFn.includes(w));
+    if (repairTry.length > 0 && publishFn.length > 0 && missing.length === 0 && enclosed.length === 0) ok("pull: the due list, the observations, the boards and the stamps are outside the swallowing catches");
+    else bad(`pull: ${missing.length ? `not found: ${missing.join(", ")}` : enclosed.join(", ") || "the catch blocks"} — the pull's own DB work must sit outside every catch that answers 2xx`);
+
+    // The walk's own catch handles X's failures by name and RETHROWS anything
+    // else: an observation upsert against an unreachable database lands in
+    // the handler's 500, never in a 2xx "completed" body.
+    const walkCatch = code.slice(code.indexOf("} catch (e) {", code.indexOf("for (const seg of plan.segments)")), code.indexOf("const walk = settleGrindWalk("));
+    if (/XCreditsDepletedError[\s\S]*status: 503[\s\S]*XRateLimitedError[\s\S]*throw e;\s*\}\s*$/.test(walkCatch)) ok("pull: the walk's catch answers X's failures by name (503 / a named stop) and rethrows everything else to the 500");
+    else bad("pull: the walk's catch no longer rethrows what is not an X failure — a DB outage could read as a finished run");
+
+    // The deferred publishes (finished campaigns this run is not the last
+    // chance for) go through the swallowing publishFor only — none of the
+    // pull's own writes rides inside that phase.
+    const deferred = code.slice(code.indexOf("const publishNotReached: string[] = [];"), code.indexOf("return NextResponse.json({\n    ok: true"));
+    const inDeferred = own.filter((w) => deferred.includes(w));
+    if (deferred.length > 0 && /await publishFor\(t\.tag, t\.mint\)/.test(deferred) && inDeferred.length === 0) ok("pull: the deferred publish phase carries no board, stamp or observation write");
+    else bad(`pull: the deferred publish phase ${deferred.length ? `holds ${inDeferred.join(", ")}` : "is missing"}`);
+  }
+
   console.log(`\n${fail === 0 ? "✅" : "❌"} ${pass} passed, ${fail} failed`);
   if (fail > 0) process.exitCode = 1;
 }

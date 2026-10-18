@@ -51,7 +51,17 @@ export type Notice = { tone: "ok" | "error"; text: string };
  *  rather than a guessed sentence. Exported so the leaderboard panel — the
  *  other page the callback can land on — reads the same three codes the same
  *  way instead of keeping a second copy. */
-export function noticeFor(code: string, handle: string | null): Notice | null {
+export function noticeFor(code: string, handle: string | null, reason?: string | null): Notice | null {
+  // The callback's companion `x_reason` (pre-launch marketing build,
+  // 2026-10-17): XAccountLink's binding is forever (X_AUTHORIZATION_SPEC
+  // §3.5), so an account bound to one X account cannot switch to another —
+  // say that, rather than the generic "try again" a retry can never fix.
+  if (code === "error" && reason === "bound_to_other_x") {
+    return {
+      tone: "error",
+      text: "This Sigma account is already bound to a different X account, and an account can't switch X accounts.",
+    };
+  }
   switch (code) {
     case "connected":
       return { tone: "ok", text: handle ? `X connected — @${handle}.` : "X connected." };
@@ -112,7 +122,7 @@ export function XConnectButton({
     const params = new URLSearchParams(window.location.search);
     const code = params.get("x");
     if (!code) return;
-    const n = noticeFor(code, xHandle);
+    const n = noticeFor(code, xHandle, params.get("x_reason"));
     if (n) setNotice(n);
     params.delete("x");
     // The callback's companion reason code travels with `x`; leaving it
