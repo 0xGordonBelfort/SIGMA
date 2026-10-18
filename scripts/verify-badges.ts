@@ -165,6 +165,17 @@ console.log("\n── 2. One glyph per badge, and copy that never says \"on top\
   check(CONTRACT_GLYPHS.bigRed.icon.displayName === "Target" && CONTRACT_GLYPHS.bigRed.tone === "rose", "Big Red is Target, rose");
   check(Object.keys(CONTRACT_GLYPHS).sort().join(",") === "bigRed,split", `the contract glyph set is exactly split + bigRed (${Object.keys(CONTRACT_GLYPHS).join(", ")}) — Cashback's HandCoins and Gold's Coins left with their kinds`);
   check(MARKETING_GLYPH.icon.displayName === "Megaphone" && MARKETING_GLYPH.tone === "blue", "Marketing is Megaphone, blue");
+  // The split glyph keeps "Split", not "Gold Standard" (docs/pre-launch-
+  // marketing-2026-10-17.md §3.1 read-back, checked 2026-10-17): the resolver's
+  // `split` is true for EVERY unarmed split row — a holders-0 launch whose Big
+  // Red is not armed (Robinhood, or a failed configure_big_red) included — so
+  // the label "Gold Standard" would name a Gold launch that pays holders
+  // nothing. Relabel only together with a resolver that tells the two apart.
+  const holdersZeroUnarmed = resolveTokenBadges({ teamBps: 10, devBps: 40, holdersBps: 0, chain: "solana" });
+  check(
+    holdersZeroUnarmed.contract === "split" && CONTRACT_GLYPHS.split.label === "Split",
+    `a holders-0 unarmed split resolves to the split glyph (${holdersZeroUnarmed.contract}), so its label stays "Split" (${CONTRACT_GLYPHS.split.label}), never "Gold Standard"`
+  );
   check(AGENT_GLYPH.icon.displayName === "Bot", "Agent is Bot");
   // lucide 0.451 ships CandlestickChart as an alias of ChartCandlestick (the
   // renamed icon), so the component reports the NEW name; either is the same
@@ -445,7 +456,22 @@ console.log("\n── 6. No user-visible fee copy says \"on top\" ──");
   check(info.length > 0, "TerminalTokenRow FEATURE_INFO was found");
   check(/Split:\s*BADGE_INFO\.split/.test(info), "FEATURE_INFO.Split is BADGE_INFO.split (one source: the creator fee divided team / dev / holders)");
   check(!/Cashback:/.test(info) && !/\bGold:/.test(info), "and it carries no Cashback or Gold entry — neither is a kind any more (Gold is the holders destination of every split)");
-  check(/"Big Red":\s*BADGE_INFO\.bigRed/.test(info) && /"Marketing Allocation":\s*BADGE_INFO\.marketing/.test(info), "and Big Red / Marketing read the same table");
+  // 2026-10-17 — MOVED BY DESIGN (the founder's retitle, docs/pre-launch-
+  // marketing-2026-10-17.md §3.8). This pinned the literal key
+  // "Marketing Allocation"; the label is now "Pre-launch marketing", and BOTH
+  // string-keyed lookups (this table and TokenTradingView's) are keyed by the
+  // glyph's own label so a future retitle cannot leave a popover with no
+  // sentence — a Record<string, string> miss is undefined, never a type error.
+  check(/"Big Red":\s*BADGE_INFO\.bigRed/.test(info) && /\[MARKETING_GLYPH\.label\]:\s*BADGE_INFO\.marketing/.test(info), "and Big Red / Pre-launch marketing read the same table (the marketing entry keyed by [MARKETING_GLYPH.label], never a literal)");
+  check(MARKETING_GLYPH.label === "Pre-launch marketing", `the marketing glyph's label is the founder's title, sentence case ("${MARKETING_GLYPH.label}")`);
+  const ttvInfo = stripComments(read("src/components/launchpad/TokenTradingView.tsx"));
+  check(/glyphTile\(MARKETING_GLYPH, FEATURE_INFO\[MARKETING_GLYPH\.label\]\)/.test(ttvInfo), "and TokenTradingView looks its marketing tile's sentence up by MARKETING_GLYPH.label, never a literal");
+  // No user-facing "Marketing Allocation" survives anywhere under src/: code
+  // identifiers keep `marketing` (MarketingAllocationConfig, the error names —
+  // no space, so they never match), comments may keep history, but no string
+  // or JSX text names the old title.
+  const oldTitle = SRC.filter((f) => /Marketing Allocation/.test(stripComments(read(f))));
+  check(oldTitle.length === 0, "no file under src/ prints the old title \"Marketing Allocation\" outside a comment", oldTitle.join(", "));
   check(!/"Golden Hour":/.test(info), "FEATURE_INFO carries no standalone \"Golden Hour\" entry");
   check(!/on top/i.test(info) && !/Not active|not available/i.test(info), "and FEATURE_INFO never says \"on top\" or \"not available\"");
   // The breakdown rows read the split's names.

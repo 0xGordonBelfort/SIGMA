@@ -832,6 +832,17 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
               </span>
     </>
   );
+  // CHAT OFF → THE COMMUNITY PAGE, NOT A JOIN (founder 2026-10-17: "The
+  // backend chat is a separate toggle, default on, with opt-out"; review fix
+  // the same day). The token still has its communities entry — /c/[mint] is
+  // public whatever the chat (§3.10 #19) — so the chip stays and links there,
+  // but its card offers what TradeViewV2's community bubble offers for the
+  // same token: "Community page" and one line saying the creator launched
+  // without a chat. No gate box (the gate guards a chat there is none of) and
+  // no Join toggle into a room the rooms API refuses (409 CHAT_DISABLED).
+  // `=== false`: only the explicit opt-out; sample rows and older payloads
+  // read as on — the column's own default.
+  const chatOff = entry.communityChatEnabled === false;
   const communitiesBadge = (
     <>
               {/* Communities — links to THIS token's community page, keyed
@@ -916,25 +927,53 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                       </div>
                     </div>
                   </div>
+                  {chatOff ? (
+                  <>
+                  <Link
+                    href={terminalLinks.community(launch.mint)}
+                    onClick={(e) => e.stopPropagation()}
+                    className="relative z-10 mt-3 flex w-full items-center justify-center rounded-lg bg-green-500 px-3.5 py-1.5 text-[11px] font-bold text-black shadow-[0_4px_14px_-4px_rgba(74,222,128,0.7)] transition-all duration-150 hover:bg-green-400 active:scale-[0.98]"
+                  >
+                    Community page
+                  </Link>
+                  <p className="relative z-10 mt-2 text-[10px] leading-snug text-ink-400">
+                    The creator launched ${launch.ticker} without a community chat.
+                  </p>
+                  </>
+                  ) : (
+                  <>
                   {/* Token-gating — Pump.fun "Coin Communities" style */}
                   <div className="relative z-10 mt-3 rounded-lg border border-ink-800 bg-white/[0.03] px-2.5 py-2">
+                    {/* Three states, matching the creator's three gate
+                        choices. "Open" (and the open padlock) belongs to the
+                        explicit "No gate" (Community.gated = false) alone —
+                        an any-holder community still requires a holding, so
+                        it wears a lock and says "Holders only" (it read
+                        "Open to holders" under an open padlock). */}
                     <div className="flex items-center gap-1.5 text-[10px] font-bold">
-                      {entry.communityMinHold > 0 ? (
+                      {entry.communityGated === false ? (
+                        <>
+                          <Unlock size={11} className="text-green-300" />
+                          <span className="text-green-300">Open</span>
+                        </>
+                      ) : entry.communityMinHold > 0 ? (
                         <>
                           <Lock size={11} className="text-yellow-300" />
                           <span className="text-yellow-300">Token-gated</span>
                         </>
                       ) : (
                         <>
-                          <Unlock size={11} className="text-green-300" />
-                          <span className="text-green-300">Open to holders</span>
+                          <Lock size={11} className="text-green-300" />
+                          <span className="text-green-300">Holders only</span>
                         </>
                       )}
                     </div>
                     <div className="mt-0.5 text-[10px] leading-snug text-ink-300">
-                      {entry.communityMinHold > 0
-                        ? `Hold ≥ ${fmtCompact(entry.communityMinHold)} $${launch.ticker} to join the chat.`
-                        : `Hold any amount of $${launch.ticker} to join the chat.`}
+                      {entry.communityGated === false
+                        ? `No token gate — anyone signed in can join the chat.`
+                        : entry.communityMinHold > 0
+                          ? `Hold ≥ ${fmtCompact(entry.communityMinHold)} $${launch.ticker} to join the chat.`
+                          : `Hold any amount of $${launch.ticker} to join the chat.`}
                     </div>
                   </div>
                   <button
@@ -953,6 +992,8 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   >
                     {joinedCommunity ? "Joined" : "Join Community"}
                   </button>
+                  </>
+                  )}
                   </>
                  ) : (
                   <>
@@ -2209,7 +2250,10 @@ function FeeBreakdown({
 export const FEATURE_INFO: Record<string, string> = {
   Split: BADGE_INFO.split,
   "Big Red": BADGE_INFO.bigRed,
-  "Marketing Allocation": BADGE_INFO.marketing,
+  // Keyed by the glyph's own label, never a literal: the founder's
+  // 2026-10-17 retitle ("Pre-launch marketing") moved the label, and a literal
+  // key would have left the popover with no sentence (verify-badges §6).
+  [MARKETING_GLYPH.label]: BADGE_INFO.marketing,
   "Tokenized Agent": BADGE_INFO.agent,
   "Stock pair": BADGE_INFO.stockPair,
   "USDC pair":

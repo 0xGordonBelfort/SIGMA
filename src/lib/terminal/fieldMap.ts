@@ -128,7 +128,7 @@ export const TERMINAL_FIELD_MAP: TerminalFieldMapping[] = [
   { entryField: "features.bigRed", bubble: "Big Red contract glyph", service: "sigma-db", endpoint: "board", responsePath: "features.bigRed", transform: "boolean" },
   { entryField: "features.goldenHour", bubble: "LEGACY standalone Golden Hour — folded into the Gold glyph", service: "sigma-db", endpoint: "board", responsePath: "features.goldenHour", transform: "boolean; resolver reads it as gold" },
   { entryField: "features.tokenizedAgent", bubble: "Tokenized Agent glyph", service: "sigma-db", endpoint: "board", responsePath: "features.tokenizedAgent", transform: "boolean" },
-  { entryField: "features.marketing", bubble: "Marketing Allocation glyph", service: "sigma-db", endpoint: "board", responsePath: "features.marketing", transform: "boolean — MarketingCampaign relation present (board include)" },
+  { entryField: "features.marketing", bubble: "Pre-launch marketing glyph", service: "sigma-db", endpoint: "board", responsePath: "features.marketing", transform: "boolean — MarketingCampaign relation present (board include)" },
   { entryField: "features.pairUsdc", bubble: "USDC pair feature icon", service: "sigma-db", endpoint: "board", responsePath: "features.pairUsdc", transform: "boolean; superseded by quoteAssetKey for the pair's truth" },
 
   // ── Token-side contract fields (docs/TOKEN_CONTRACTS_SPEC.md §5) ────

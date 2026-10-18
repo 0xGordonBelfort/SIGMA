@@ -711,7 +711,7 @@ function TopBar({
         : []),
     ...(badges.agent ? [glyphTile(AGENT_GLYPH, FEATURE_INFO["Tokenized Agent"])] : []),
     ...(badges.marketing
-      ? [glyphTile(MARKETING_GLYPH, FEATURE_INFO["Marketing Allocation"])]
+      ? [glyphTile(MARKETING_GLYPH, FEATURE_INFO[MARKETING_GLYPH.label])]
       : []),
     ...(badges.contract
       ? [

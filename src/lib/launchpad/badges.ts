@@ -234,10 +234,18 @@ export const CONTRACT_GLYPHS: Record<TokenContractBadge, BadgeGlyph> = {
 };
 
 /** The orthogonal badges: Marketing Megaphone blue · Agent Bot · STOCK
- *  candlestick. */
+ *  candlestick.
+ *
+ *  The marketing label is "Pre-launch marketing" since the founder's
+ *  2026-10-17 retitle (docs/pre-launch-marketing-2026-10-17.md §3.8; the key,
+ *  `marketing`, is unchanged). The label is also the KEY the popover tables
+ *  look the sentence up by — TerminalTokenRow's FEATURE_INFO and
+ *  TokenTradingView key it as `[MARKETING_GLYPH.label]`, never the literal, so
+ *  a retitle here can never leave a popover with no sentence
+ *  (scripts/verify-badges.ts §6 pins the computed key). */
 export const MARKETING_GLYPH: BadgeGlyph = {
   icon: Megaphone,
-  label: "Marketing Allocation",
+  label: "Pre-launch marketing",
   tone: "blue",
   cls: "text-sky-300",
   glow: "rgba(56,189,248,0.55)",
@@ -314,8 +322,13 @@ export const BADGE_INFO: Record<
   split: `The creator fee is divided at creation between the team wallet, the dev and holders — three whole-bps shares, locked, no setter. Holders are paid through Gold; one hour a day their share is waived and the trader keeps it. The ${TRADE_FEE_LABEL} total never rises.`,
   bigRed:
     "The dev share of the creator fee funds a buyback pot: a buyback leg buys on the chart, then a liquidity leg thickens the pool, split 20/80 to 80/20 as the creator set it. Fires at a target market cap or by hand from the dashboard; the team and holders shares are paid as usual.",
+  // Pre-launch marketing (retitled 2026-10-17). Mode-neutral on purpose: an
+  // Open or Whitelist campaign pays the wallets that earned by posting, a
+  // Founder-curated one pays the creator's fixed slices — and both settle
+  // paths BURN what is left (fee-split pivot §6 O11), so nothing returns to
+  // the creator.
   marketing:
-    "An extra share of the curve supply is minted into a vault for the marketers on the leaderboard; if the wallet threshold is not met in the window, the allocation burns. Solana only.",
+    "Extra supply is minted into a vault and paid to the wallets that promote the token — shares earned by posting, or fixed slices the creator assigns. A farmed campaign that misses its wallet threshold in the window burns the whole allocation; anything unclaimed at the close burns too. Solana only.",
   agent:
     "Backed by an autonomous AI agent whose actions and revenue are tied on-chain to this token.",
   stockPair:

@@ -57,9 +57,9 @@ export function XConnectModal({
       <div className="px-5 py-5">
         <p className="text-[13.5px] leading-relaxed text-ink-200">
           Sigma reads your public X posts (read-only) and credits engagement on
-          posts that name a registered ticker toward Sigma&apos;s marketing and
-          farming leaderboards. Your X handle is linked to your Sigma wallet.
-          Diamond points are the reward. One connection covers every
+          posts that use a registered hashtag toward Sigma&apos;s pre-launch
+          marketing and farming leaderboards. Your X handle is linked to your
+          Sigma wallet. Diamond points are the reward. One connection covers every
           leaderboard you appear on. Sigma never posts for you.
         </p>
 

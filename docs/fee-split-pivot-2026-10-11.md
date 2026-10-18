@@ -1,5 +1,14 @@
 # The fee-split pivot — Cashback scrapped, the creator leg divided at creation (2026-10-11)
 
+> **2026-10-17 — RETITLED.** The mechanic is **pre-launch marketing** and the
+> pot is the **pre-launch marketing allocation** (founder directive;
+> `docs/pre-launch-marketing-2026-10-17.md`). Code identifiers, DB names,
+> routes and error codes keep `marketing`; the founder's P2–P7 sentences stand
+> verbatim. Headings below are historical.
+>
+> Here that is the marketing bolt-on of §6.2 (and O11, P-numbers, `marketing`
+> everywhere below); the locked §6 contract is not edited by the retitle.
+
 **Status: decision document. Nothing is built, nothing is removed yet.** The
 founder's pivot laid against the code as built on `feat/marketing-allocation`
 at `ac2eeeaf`. §2 is what the founder's words settle; §3 is what they leave

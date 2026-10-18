@@ -1,5 +1,11 @@
 # Marketing Allocation + X Engagement Leaderboard — build spec (v2)
 
+> **2026-10-17 — RETITLED.** The mechanic is **pre-launch marketing** and the
+> pot is the **pre-launch marketing allocation** (founder directive;
+> `docs/pre-launch-marketing-2026-10-17.md`). Code identifiers, DB names,
+> routes and error codes keep `marketing`; the founder's P2–P7 sentences stand
+> verbatim. Headings below are historical.
+
 > **2026-10-11 — BUILT as the bolt-on on the launchpad** (working tree,
 > awaiting the founder's extend + redeploy) — see
 > [`docs/fee-split-pivot-2026-10-11.md`](fee-split-pivot-2026-10-11.md) §6.2

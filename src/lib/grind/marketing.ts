@@ -1,5 +1,6 @@
-// Marketing-allocation constants — the numbers the grind threshold is
-// computed from.
+// Pre-launch marketing constants (the marketing allocation, retitled by the
+// founder 2026-10-17; identifiers keep `marketing`) — the numbers the grind
+// threshold is computed from.
 //
 // ⚠️ CreateConsole.tsx CARRIES ITS OWN COPY of TOKENS_PER_PERCENT and
 // WALLETS_PER_PERCENT (~line 2182), written when the console was the only
@@ -9,8 +10,8 @@
 // Consolidating onto this module is a separate change against a working
 // surface — not done unasked.
 
-/** Tokens minted per whole percent of marketing allocation. EXTRA supply on
- *  top of the billion, not carved out of it. */
+/** Tokens minted per whole percent of pre-launch marketing allocation. EXTRA
+ *  supply on top of the billion, not carved out of it. */
 export const TOKENS_PER_PERCENT = 10_000_000;
 
 /** Qualifying wallets required per whole percent — THE THRESHOLD. Miss it
