@@ -71,8 +71,15 @@ export async function GET() {
     }
   }
 
-  // DEMO_MODE-ONLY: prepend shared placeholder spaces so the /feed Live
-  // tab matches /streams. Remove with the fake-live-spaces module.
+  // DEMO_MODE-ONLY: add shared placeholder spaces so the /feed Live tab
+  // matches /streams. Remove with the fake-live-spaces module.
+  //
+  // ⚠️ REAL SPACES FIRST. The placeholders used to be PREPENDED, and beta
+  // runs with DEMO_MODE on: seven fixtures filled the dock's six Live Spaces
+  // rows (LiveSpacesModule MAX_ROWS) and the top of every list built from
+  // this route, so a real space — the founder's own — could not be reached
+  // from any surface that opens the live room. Fixtures now follow the real
+  // rows; the shape of every row is unchanged.
   const fakeStreams = (DEMO_MODE ? FAKE_LIVE_SPACES : []).map((f) => ({
     id: f.id,
     title: f.title,
@@ -110,7 +117,6 @@ export async function GET() {
 
   return NextResponse.json({
     streams: [
-      ...fakeStreams,
       ...streams.map((s) => ({
         id: s.id,
         title: s.title,
@@ -139,6 +145,7 @@ export async function GET() {
         // column, so the type is real.
         coPilotEnabled: s.coPilotEnabled,
       })),
+      ...fakeStreams,
     ],
   });
 }
