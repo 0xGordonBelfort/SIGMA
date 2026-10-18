@@ -11,7 +11,14 @@ export function PairPickerSection() {
   const [pair, setPair] = React.useState("solana:sol");
   return (
     <>
-      <PairPicker value={pair} onChange={setPair} availabilityFor={availabilityForPair} />
+      {/* The /devnet page lists Solana pairs; the picker's chain prop is required
+          so a Robinhood launch is never shown Solana mints (pre-launch build). */}
+      <PairPicker
+        value={pair}
+        onChange={setPair}
+        chain="solana"
+        availabilityFor={(p) => availabilityForPair(p)}
+      />
       <p className="mt-2 font-mono text-xs text-ink-500">selected quote: {pair}</p>
     </>
   );

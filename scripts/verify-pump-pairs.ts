@@ -6,16 +6,35 @@
 // address that is wrong by one base58 character is not a broken link — it is a
 // market permanently denominated in a token that does not exist, and nothing
 // about it looks wrong in a diff. The list shrinking silently is the same class:
-// a picker that renders 40 rows instead of 93 still renders.
+// a picker that renders 40 rows instead of 155 still renders.
 //
 // Offline authority is the filesystem (shape, count, uniqueness, cross-checks
 // against quoteAssets.ts). --online authority is the chain: it re-reads every
 // mint and compares the DECIMALS and OWNER PROGRAM this file claims. That split
 // is deliberate — an RPC-dependent gate in a fail-fast chain produces false reds.
 
+import fs from "node:fs";
+import path from "node:path";
 import { PUMP_PAIRS, PUMP_PAIR_CLASSES, PUMP_PAIRS_CHECKED_ON, type PumpPair } from "../src/lib/launchpad/pumpPairs";
-import { availabilityForPair } from "../src/lib/launchpad/pairAvailability";
-import { TRANSPORT_SUPPORT } from "../src/lib/launchpad/quoteAssets";
+import { availabilityForPair, HOLDERS_ON_PAIR_SENTENCE } from "../src/lib/launchpad/pairAvailability";
+import {
+  TRANSPORT_SUPPORT,
+  PAIR_REASON,
+  disabledReasons,
+  quoteAssetsFor,
+} from "../src/lib/launchpad/quoteAssets";
+import {
+  PAIR_TABS,
+  PINNED_PAIR_CLASS,
+  pairPlacementOf,
+  pairRowsFor,
+  type PairAvailability,
+  type PairRow,
+} from "../src/lib/launchpad/pairTabs";
+const { stripComments } = require("./lib/strip-comments.mjs") as {
+  stripComments: (src: string, p?: string) => string;
+};
+const ROOT = path.resolve(__dirname, "..");
 
 /** ── THE KEYS THAT CAN STILL ACT ON A LIVE POOL ─────────────────────────────
  *  Read from mainnet 2026-09-22. Three counterparties hold every permanent
@@ -187,6 +206,235 @@ console.log("\n── 6. Listing is not enablement ──");
   }
   const t22 = PUMP_PAIRS.filter((p) => p.tokenProgram === "token-2022").length;
   check(true, `${t22} of ${PUMP_PAIRS.length} are Token-2022 — gated twice while transport token2022 is false`);
+}
+
+// ── 6b–6d ARRIVED WITH THE LIQUIDITY-PAIR STEP (pre-launch marketing,
+// 2026-10-17, docs/pre-launch-marketing-2026-10-17.md §3.7) ──
+// The picker gained a second chain, class tabs and a context argument on
+// availabilityForPair. Each of those is a new way to offer something the chain
+// refuses, so each is pinned here. Lettered rather than renumbered so §7/§8
+// (--online) keep the numbers the docs cite.
+const BOTH_CHAINS: readonly PairRow[] = [...pairRowsFor("solana"), ...pairRowsFor("robinhood")];
+const sameAnswer = (x: PairAvailability, y: PairAvailability) =>
+  x.selectable === y.selectable &&
+  x.reasons.length === y.reasons.length &&
+  x.reasons.every((r, i) => r === y.reasons[i]);
+
+console.log("\n── 6b. A holders share greys every pair row — and only when asked ──");
+{
+  // ⚠️ THE SECOND ARGUMENT MUST STAY OPTIONAL. §6 above and verify-quote-registry
+  // §3 call availabilityForPair(p) with ONE argument; the composer passes
+  // { holdersShare } when the launch is Gold Standard (holders > 0), because the
+  // program refuses a holders share on a pair market (SplitHoldersOnQuoteMarket,
+  // O6). These pin both halves: the default changes nothing, and the context
+  // greys every addressed row ON ITS OWN — not by riding on the transport
+  // reason, which would let it fall silent the day nonNative flips.
+  const drift = BOTH_CHAINS.filter(
+    (p) => !sameAnswer(availabilityForPair(p), availabilityForPair(p, { holdersShare: false }))
+  );
+  check(
+    drift.length === 0,
+    `holdersShare false equals the one-argument answer for all ${BOTH_CHAINS.length} rows, both chains`,
+    drift.map((p) => p.key).join(", ")
+  );
+  const addressed = BOTH_CHAINS.filter((p) => p.address !== null);
+  check(
+    addressed.length >= 150,
+    `it checked ${addressed.length} addressed row(s) — the two checks below are not vacuous`,
+    `only ${addressed.length} addressed rows across both chains`
+  );
+  const gold = addressed.map((p) => ({ p, a: availabilityForPair(p, { holdersShare: true }) }));
+  const open = gold.filter((g) => g.a.selectable);
+  check(
+    open.length === 0,
+    "with holdersShare true, NO addressed row is selectable",
+    open.map((g) => g.p.key).join(", ")
+  );
+  const unnamed = gold.filter((g) => !g.a.reasons.includes(HOLDERS_ON_PAIR_SENTENCE));
+  check(
+    unnamed.length === 0,
+    "and every one carries the holders sentence itself, so the grey holds whatever the transport flags say",
+    unnamed.map((g) => g.p.key).join(", ")
+  );
+  // A Gold Standard launch pairs against its chain's own coin; greying THAT
+  // would leave it no pair at all.
+  const natives = BOTH_CHAINS.filter((p) => p.address === null);
+  const nativeMoved = natives.filter(
+    (p) => !sameAnswer(availabilityForPair(p, { holdersShare: true }), availabilityForPair(p))
+  );
+  check(
+    natives.length === 2 && nativeMoved.length === 0 &&
+      natives.every((p) => availabilityForPair(p, { holdersShare: true }).selectable),
+    `and the native rows (${natives.map((p) => p.symbol).join(", ")}) answer the same with it — still selectable`,
+    nativeMoved.map((p) => p.key).join(", ") || `natives: ${natives.length}`
+  );
+  check(
+    HOLDERS_ON_PAIR_SENTENCE ===
+      "Gold Standard pays holders in the chain's native coin — a holders share can't ride on a pair market yet.",
+    "the holders sentence is the founder's 2026-10-17 wording, verbatim"
+  );
+  // ONE sentence, two surfaces: the composer's form refusal and the picker's
+  // grey row. A copy in launchSplit.ts is how the two drift — the picker's old
+  // "no quote vault" outlived the vault exactly that way.
+  const ls = stripComments(fs.readFileSync(path.join(ROOT, "src/lib/solana/launchSplit.ts"), "utf8"));
+  const imports =
+    /import\s*\{[^}]*\bHOLDERS_ON_PAIR_SENTENCE\b[^}]*\}\s*from\s*["'][^"']*launchpad\/pairAvailability["']/.test(ls);
+  const site = /code:\s*"SPLIT_HOLDERS_ON_PAIR"[\s\S]{0,400}?\}/.exec(ls)?.[0] ?? "";
+  check(
+    imports && /\bHOLDERS_ON_PAIR_SENTENCE\b/.test(site),
+    "launchSplit.ts's SPLIT_HOLDERS_ON_PAIR refusal reads HOLDERS_ON_PAIR_SENTENCE from pairAvailability.ts",
+    `import found: ${imports}; refusal site uses it: ${/\bHOLDERS_ON_PAIR_SENTENCE\b/.test(site)}. ` +
+      "The form would refuse in different words from the picker's grey row."
+  );
+}
+
+console.log("\n── 6c. Every class lands in exactly one place in the picker ──");
+{
+  // The tabs are a presentation choice — the founder's "stocks, cryptos, or
+  // other supported pairs", built as Stocks · Cryptos · Stables · Other with the
+  // native coin pinned above them — and the failure they invite is the one the
+  // catalogue printout below already caught once for the old category chips: a
+  // class the map does not list renders nowhere. pairTabs.ts falls back to
+  // "Other" so nothing can vanish at runtime, but this FAILS while any class
+  // depends on that fallback, so a new class is placed by a decision, not by
+  // default. Read from pairTabs.ts — the module PairPicker.tsx renders from,
+  // asserted at the end of this section — never from a copy typed here.
+  const labels = PAIR_TABS.map((t) => t.label).join(" · ");
+  check(labels === "Stocks · Cryptos · Stables · Other", `the tabs are ${labels}, in that order`);
+  const ids = PAIR_TABS.map((t) => t.id);
+  check(new Set(ids).size === ids.length, "and every tab id is unique", ids.join(", "));
+  const known = new Set<string>(PUMP_PAIR_CLASSES);
+  const stray = PAIR_TABS.flatMap((t) => t.classes.filter((c) => !known.has(c)).map((c) => `${t.label}:${c}`));
+  check(stray.length === 0, "and every class a tab lists is a real catalogue class", stray.join(", "));
+  const placements = PUMP_PAIR_CLASSES.map((c) => ({
+    c,
+    n: (c === PINNED_PAIR_CLASS ? 1 : 0) + PAIR_TABS.filter((t) => t.classes.includes(c)).length,
+  }));
+  const misplaced = placements.filter((x) => x.n !== 1);
+  check(
+    misplaced.length === 0,
+    `each of the ${PUMP_PAIR_CLASSES.length} classes is pinned or listed by exactly one tab — ` +
+      placements.map((x) => `${x.c}→${pairPlacementOf(x.c)}`).join(" "),
+    misplaced
+      .map((x) => `${x.c} placed ${x.n}x${x.n === 0 ? " (rides the Other fallback — list it in a tab deliberately)" : ""}`)
+      .join(", ")
+  );
+
+  for (const chain of ["solana", "robinhood"] as const) {
+    const rows = pairRowsFor(chain);
+    const pinned = rows.filter((r) => pairPlacementOf(r.class) === "pinned");
+    const perTab = PAIR_TABS.map((t) => rows.filter((r) => pairPlacementOf(r.class) === t.id).length);
+    const placed = pinned.length + perTab.reduce((a, b) => a + b, 0);
+    check(
+      placed === rows.length,
+      `${chain}: all ${rows.length} rows placed once — pinned ${pinned.length} · ` +
+        PAIR_TABS.map((t, i) => `${t.label} ${perTab[i]}`).join(" · ")
+    );
+    const coin = chain === "solana" ? "SOL" : "ETH";
+    check(
+      pinned.length === 1 && pinned[0]!.address === null && pinned[0]!.symbol === coin,
+      `${chain}: the pin is exactly the chain's own coin, ${coin}`,
+      pinned.map((r) => r.key).join(", ") || "nothing pinned"
+    );
+    const foreign = rows.filter((r) => !r.key.startsWith(`${chain}:`) || (r.chain ?? "solana") !== chain);
+    check(foreign.length === 0, `${chain}: every row listed is a ${chain} row`, foreign.map((r) => r.key).join(", "));
+  }
+
+  check(pairRowsFor("solana") === PUMP_PAIRS, "solana: the rows ARE the pump.fun catalogue, not a copy of it");
+  const rh = pairRowsFor("robinhood");
+  const rhReg = quoteAssetsFor("robinhood");
+  check(
+    rh.length === rhReg.length &&
+      rh.every((r, i) => r.key === rhReg[i]!.key && r.address === rhReg[i]!.address && r.decimals === rhReg[i]!.decimals),
+    `robinhood: the rows are the registry's ${rhReg.length} Robinhood entries, mapped once (key, address, decimals)`
+  );
+  // The composer passes availabilityForPair for these rows too, so it must
+  // answer them correctly: ETH selectable, every other row grey for exactly the
+  // registry's own reasons.
+  const eth = rh.find((r) => r.address === null);
+  check(!!eth && availabilityForPair(eth).selectable, "robinhood: ETH is selectable");
+  const others = rh.filter((r) => r.address !== null);
+  const offRegistry = others.filter((r) => {
+    const a = availabilityForPair(r);
+    const reg = rhReg.find((x) => x.key === r.key);
+    return a.selectable || !reg || !sameAnswer(a, { selectable: false, reasons: disabledReasons(reg) });
+  });
+  check(
+    others.length >= 1 && offRegistry.length === 0,
+    `robinhood: ${others.map((r) => r.symbol).join(", ")} grey with the registry's own disabledReasons`,
+    offRegistry.map((r) => `${r.key}: ${availabilityForPair(r).reasons.join(" | ")}`).join("\n        ")
+  );
+  // Fail closed across chains: a row without its `chain` is read as Solana, and
+  // "robinhood:native" would then pass every Solana check (no address,
+  // calibrated, fed). The registry's chain must win.
+  const smuggled = rh.filter((r) => {
+    const { chain: _chain, ...bare } = r;
+    return availabilityForPair(bare).selectable;
+  });
+  check(
+    smuggled.length === 0,
+    "a Robinhood row handed in without its chain is refused, not offered as a Solana pair",
+    smuggled.map((r) => r.key).join(", ")
+  );
+
+  // The picker owns no policy (§3.7): availability is INJECTED by its caller.
+  const picker = stripComments(
+    fs.readFileSync(path.join(ROOT, "src/components/launchpad/PairPicker.tsx"), "utf8")
+  );
+  check(
+    !/\bTRANSPORT_SUPPORT\b/.test(picker),
+    "PairPicker.tsx does not import or read TRANSPORT_SUPPORT"
+  );
+  check(
+    !/launchpad\/pairAvailability["']/.test(picker) && !/\bavailabilityForPair\b/.test(picker),
+    "and does not import the derivation either — its caller passes it in"
+  );
+  check(
+    /import\s*\{[^}]*\bPAIR_TABS\b[^}]*\}\s*from\s*["']@\/lib\/launchpad\/pairTabs["']/.test(picker),
+    "and renders its tabs from pairTabs.ts's PAIR_TABS — the constant this section proves"
+  );
+}
+
+console.log("\n── 6d. The reasons are true about the deployed program ──");
+{
+  // ⚠️ WHY THIS SECTION EXISTS. Until 2026-10-17 every addressed row's first
+  // reason was "the curve has no quote vault — it holds lamports on the Market
+  // PDA", and every Token-2022 row's was that Sigma programs bind the legacy SPL
+  // token program. The f294aa37 launchpad on devnet carries QuoteConfig, both
+  // quote vaults, init_quote_config and buy_v2/sell_v2, and its quote path takes
+  // the token interface — so both sentences were false while the rows they
+  // greyed were correctly grey. §6 cannot see that (it tests selectability, not
+  // words). This pins the retired claims out and the program's real refusals in.
+  const STALE = /no quote vault|lamports on the Market PDA|binds the legacy SPL|unholdable/i;
+  const stale = BOTH_CHAINS.flatMap((p) =>
+    [availabilityForPair(p), availabilityForPair(p, { holdersShare: true })]
+      .flatMap((a) => a.reasons)
+      .filter((r) => STALE.test(r))
+      .map((r) => `${p.key}: ${r}`)
+  );
+  check(stale.length === 0, "no derived reason repeats a retired claim about the program", [...new Set(stale)].slice(0, 5).join("\n        "));
+  const reasonsOf = (key: string) => availabilityForPair(BOTH_CHAINS.find((p) => p.key === key)!).reasons;
+  check(
+    reasonsOf("solana:usdc").includes(PAIR_REASON.scale(6)),
+    "USDC names the 6-decimal refusal init_quote_config would give (QuoteScaleUnsupported)",
+    reasonsOf("solana:usdc").join(" | ")
+  );
+  const strcx = reasonsOf("solana:strcx");
+  check(
+    strcx.includes(PAIR_REASON.scale(8)) && strcx.includes(PAIR_REASON.refusedExtension(["transfer-hook"])),
+    "STRCx names both of the program's refusals — 8 decimals and the transfer hook",
+    strcx.join(" | ")
+  );
+  // The 9-decimal legacy-SPL rows are the only ones the deployed program could
+  // admit; none may carry the scale reason, or the sentence is wrong about them.
+  const nineDp = PUMP_PAIRS.filter((p) => p.address !== null && p.decimals === 9);
+  const scaleSentences = new Set(Array.from({ length: 19 }, (_, d) => PAIR_REASON.scale(d)));
+  const misScaled = nineDp.filter((p) => availabilityForPair(p).reasons.some((r) => scaleSentences.has(r)));
+  check(
+    nineDp.length > 0 && misScaled.length === 0,
+    `and none of the ${nineDp.length} 9-decimal rows is told it has the wrong decimals`,
+    misScaled.map((p) => p.key).join(", ")
+  );
 }
 
 console.log("\n════ PAIRING CATALOGUE ════\n");

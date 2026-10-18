@@ -65,6 +65,21 @@ identical — the merged diff deletes zero non-comment lines under `programs/`.
 
 ## Not in this deploy
 
+> ⚠️ **NOTE 2026-10-17 — landed in a later deploy.** This section is true of the
+> 2026-09-23 v2 deploy recorded on this page and is kept as that record. The
+> spend half it says is missing has since shipped: in the `f294aa37` launchpad
+> on devnet since 2026-10-16 (`scripts/deployed-program-fingerprints.json`),
+> `execute_big_red` reads the pot from `big_red_quote_vault` on a quote market
+> and passes that vault as `user_quote` to all three legs (`sigma_dex::cpi::swap`
+> twice, `add_liquidity` once), and sigma-dex carries `init_pool_quote` /
+> `PoolQuote`, so a quote market can graduate into a quote pool. Pinned
+> structurally by `tests/big-red.ts` ("execute_big_red passes the Big Red quote
+> vault to swap, not None"); no quote market has been created through the
+> product: the web client builds no `init_quote_config`, `buy_v2` or `sell_v2`,
+> its DEX hook passes no quote leg (F216), and
+> `TRANSPORT_SUPPORT.solana.nonNative` is still false — see
+> `docs/quote-vault-phase-i.md`'s note.
+
 Big Red cannot yet FIRE on a quote market: `execute_big_red` references
 `big_red_quote_vault` zero times and its LEG A pays `sigma_dex::cpi::swap`, which
 is SOL/TOKEN by construction. Accrual is proven by the localnet test; the spend

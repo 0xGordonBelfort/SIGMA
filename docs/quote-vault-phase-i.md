@@ -1,5 +1,33 @@
 # Phase I — the quote vault
 
+> ⚠️ **CORRECTED 2026-10-17 — implemented and on devnet; the reason quoted below
+> is retired.** The status line under this note is the record of when the page
+> was written. Since then the launchpad and DEX builds deployed to devnet on
+> 2026-10-16 (`f294aa37`, the commit `scripts/deployed-program-fingerprints.json`
+> records) carry this design: `QuoteConfig` `["quote", mint]`, the curve's
+> `["quote_vault", mint]`, Big Red's `["bigred_vault", mint]`,
+> `init_quote_config`, `buy_v2` / `sell_v2`, `migrate`'s quote branch into
+> sigma-dex's `init_pool_quote` / `PoolQuote`, and `execute_big_red` paying all
+> three legs from the quote vault on a quote market (pinned structurally by
+> `tests/big-red.ts` "execute_big_red passes the Big Red quote vault to swap,
+> not None").
+>
+> `TRANSPORT_SUPPORT.solana.nonNative` stays **false**, and not for want of a
+> vault: the web client has no pair-market path (src/ builds no
+> `init_quote_config`, `buy_v2` or `sell_v2`, and the DEX hook passes no
+> `DexQuoteLeg` — F216) and trade accounting values every fill at the SOL rate
+> (F217). `scripts/verify-transport-claims.ts` §2c/§2d arm the moment it flips.
+> Even with both closed, the deployed program admits only 9-decimal pair assets
+> (`QuoteScaleUnsupported`) and refuses any mint with a transfer-fee or
+> transfer-hook extension, so USDC (6 dp) waits on the scale round and STRCx
+> (8 dp, transfer hook) on the scale round plus Phase E — both founder
+> decisions (`docs/pre-launch-marketing-2026-10-17.md` §5 item 7). No quote
+> market has been created through the product.
+>
+> The picker's reasons now live once, in `PAIR_REASON`
+> (`src/lib/launchpad/quoteAssets.ts`); the sentence quoted below is pinned out
+> of every derived reason by `scripts/verify-pump-pairs.ts` §6d.
+
 **Status: specified, not implemented. Blocked on a two-program deploy.**
 
 What makes 154 of 155 pairs unselectable is one derived reason:
