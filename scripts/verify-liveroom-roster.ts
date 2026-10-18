@@ -460,6 +460,22 @@ check(
 );
 
 // ─────────────────────────────────────────────────────────────────────────
+section("§5d  A real space can be reached at all");
+
+{
+  const live = read("src/app/api/streams/live/route.ts");
+  const body = live.slice(live.indexOf("streams: ["));
+  const realAt = body.indexOf("...streams.map(");
+  const fakeAt = body.indexOf("...fakeStreams");
+  // Seven demo spaces used to come FIRST, filling the dock's six rows, so no
+  // surface that opens the live room could show a real one.
+  check(
+    "/api/streams/live lists real spaces before the demo placeholders",
+    realAt > 0 && fakeAt > realAt
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 section("§6  deriveLiveAudience / collectLiveRoster, executed");
 
 const meta = (o: Record<string, unknown>) => JSON.stringify(o);
