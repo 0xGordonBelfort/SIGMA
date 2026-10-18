@@ -78,26 +78,12 @@ export default async function PortfolioPage() {
     <PortfolioView
       data={data}
       creator={creator}
-      // DEMO_MODE-only by construction: getCreatorRevenueDemo() returns null
-      // with the flag off and the component renders nothing.
       rewards={<ReferralsScreen {...referrals} />}
-      creatorRevenue={
-        /* The whitelist block needs the creator's own launches, and this
-           surface already has them in `creator`. Without this it renders its
-           honest empty state on the one page the founder actually manages
-           from. Filtered on `kind` — PUMP_MAX is a pre-sale, and only a
-           pre-sale has whitelist spots; a fair launch has none. */
-        <CreatorRevenueSections
-          launches={creator.launches
-            .filter((l) => l.kind === "PUMP_MAX")
-            .map((l) => ({
-              mint: l.mint,
-              name: l.name,
-              symbol: l.ticker,
-              kind: "presale" as const,
-            }))}
-        />
-      }
+      // DEMO_MODE-only by construction: getCreatorRevenueDemo() returns null
+      // with the flag off and the component renders nothing. The Managed
+      // lists box that used to ride inside it is REAL now and PortfolioView
+      // mounts it itself from `creator.launches` (founder 2026-10-17).
+      creatorRevenue={<CreatorRevenueSections />}
       founderTools={founder ? <FounderToolsSection /> : null}
     />
   );

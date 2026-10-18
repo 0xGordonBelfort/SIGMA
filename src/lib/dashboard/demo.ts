@@ -55,6 +55,9 @@ import type {
   DashboardData,
   CreatorLaunchVM,
   CreatorRevenueVM,
+  PreLaunchDetailVM,
+  PreLaunchMode,
+  PreLaunchRowVM,
   ReferredUserVM,
   SubscriberVM,
 } from "./types";
@@ -80,6 +83,10 @@ const CREATOR_LAUNCHES: {
   raisedSol: number;
   features: CreatorLaunchVM["features"];
   bigRed: CreatorLaunchVM["bigRed"];
+  /** The launch's pre-launch marketing fixture (founder 2026-10-17: the
+   *  dashboard's Pre-launch tab) — one per mode so /dashboard-preview shows
+   *  each sub-section. Expanded by preLaunchDemoDetail() below. */
+  preLaunch?: { mode: PreLaunchMode; allocationBps: number; windowDays: number; ageDays: number };
 }[] = [
   {
     ticker: "GOAT",
@@ -100,6 +107,8 @@ const CREATOR_LAUNCHES: {
       targetMcapUsd: 1_000_000_000,
       potNative: 42.6,
     },
+    // Open — scored wallets, one removal on chain, one staged and unsigned.
+    preLaunch: { mode: "OPEN", allocationBps: 500, windowDays: 7, ageDays: 3 },
   },
   {
     ticker: "MICHI",
@@ -122,6 +131,8 @@ const CREATOR_LAUNCHES: {
       targetMcapUsd: null,
       potNative: 18.2,
     },
+    // Whitelist — enforced on chain, with two adds and a removal not yet saved.
+    preLaunch: { mode: "WHITELIST", allocationBps: 300, windowDays: 14, ageDays: 5 },
   },
   {
     ticker: "FWOG",
@@ -147,6 +158,8 @@ const CREATOR_LAUNCHES: {
       targetMcapUsd: null,
       potNative: 0,
     },
+    // Founder-curated — published once, one wallet has claimed, an edit unpublished.
+    preLaunch: { mode: "CURATED", allocationBps: 200, windowDays: 21, ageDays: 2 },
   },
   {
     ticker: "NEBL",
@@ -217,13 +230,175 @@ function canonicalLaunches(): CreatorLaunchVM[] {
         // Solana launch. The VM no longer carries a native pair — it was
         // rendered through the USD formatter — so only the chain travels.
         chain: "solana" as const,
-        features: c.features,
+        // A fixture with a campaign wears the pre-launch marketing chip, as a
+        // real row with a MarketingCampaign does.
+        features: c.preLaunch ? { ...c.features, marketing: true } : c.features,
         bigRed: c.bigRed,
+        preLaunch: c.preLaunch
+          ? {
+              campaignId: `demo-campaign-${c.ticker.toLowerCase()}`,
+              ticker: c.ticker,
+              allocationBps: c.preLaunch.allocationBps,
+              thresholdWallets:
+                c.preLaunch.mode === "CURATED" ? 0 : (c.preLaunch.allocationBps / 100) * 5,
+              windowSeconds: c.preLaunch.windowDays * DAY_SECONDS,
+              launchAt: demoIso(-c.preLaunch.ageDays),
+              claimEnd: demoIso(c.preLaunch.windowDays - c.preLaunch.ageDays),
+              status: "FUNDED" as const,
+            }
+          : null,
         // No canonical launch has graduated, so there is no AMM pool to report.
         pool: null,
       },
     ];
   });
+}
+
+/* ══ Pre-launch marketing fixtures (DEMO_MODE) ════════════════════════════
+ *
+ * The GET /api/launchpad/[mint]/pre-launch body for each fixture launch with
+ * a campaign, so the dashboard's Pre-launch tab is reviewable without a
+ * session: one Open, one Whitelist with changes not yet saved on chain, one
+ * Founder-curated with an unpublished edit. Wallets are deterministic base58
+ * look-alikes — display only; nothing is ever signed against them (the
+ * sub-section disables every signature on a demo launch). Times are relative
+ * to now so a fixture window never closes on its own reviewer. */
+
+const DAY_SECONDS = 86_400;
+
+function demoIso(days: number): string {
+  // Whole hours, so two renders a second apart print the same minute.
+  const now = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+  return new Date(now + days * DAY_SECONDS * 1000).toISOString();
+}
+
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function demoWallet(seed: string): string {
+  let h = 2166136261;
+  let out = "";
+  for (let i = 0; out.length < 44; i++) {
+    h = Math.imul(h ^ seed.charCodeAt(i % seed.length) ^ i, 16777619) >>> 0;
+    out += B58[h % 58];
+  }
+  return out;
+}
+
+const DEMO_FOUNDER_WALLET = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+
+function demoRow(
+  username: string,
+  over: Partial<PreLaunchRowVM>
+): PreLaunchRowVM {
+  const persona =
+    PERSONAS.find((p) => p.username === username) ??
+    EXTRA_AUDIENCE.find((p) => p.username === username);
+  return {
+    wallet: demoWallet(username),
+    userId: persona?.id ?? null,
+    username: persona?.username ?? username,
+    avatarUrl: persona?.avatarUrl ?? null,
+    points: null,
+    desired: null,
+    onchain: null,
+    sliceBps: null,
+    claimedRaw: null,
+    source: "scorer",
+    ...over,
+  };
+}
+
+/** The fixture detail for one demo launch, or null when it has no campaign.
+ *  DEMO_MODE only — with the flag off there are no fixture campaigns. */
+export function preLaunchDemoDetail(mint: string): PreLaunchDetailVM | null {
+  if (!DEMO_MODE) return null;
+  const launch = canonicalLaunches().find((l) => l.mint === mint);
+  const pl = launch?.preLaunch;
+  const spec = CREATOR_LAUNCHES.find((c) => c.ticker === launch?.ticker)?.preLaunch;
+  if (!launch || !pl || !spec) return null;
+  const base = {
+    id: pl.campaignId,
+    mode: spec.mode,
+    hashtag: spec.mode === "CURATED" ? null : `${launch.ticker.toLowerCase()}szn`,
+    ticker: launch.ticker,
+    allocationBps: pl.allocationBps,
+    thresholdWallets: pl.thresholdWallets,
+    windowSeconds: pl.windowSeconds,
+    launchAt: pl.launchAt,
+    claimEnd: pl.claimEnd,
+    status: pl.status,
+    founderWallet: DEMO_FOUNDER_WALLET,
+    settled: false,
+  };
+  if (spec.mode === "OPEN") {
+    const rows = [
+      demoRow("shippingdaily", { points: 4_120 }),
+      demoRow("junodelta", { points: 3_870 }),
+      demoRow("tobimakes", { points: 2_960 }),
+      demoRow("kirawave", { points: 2_410 }),
+      demoRow("nightcap", { points: 1_380 }),
+      demoRow("miradev", { points: 940 }),
+      demoRow("inescode", { points: 610 }),
+      // Removed on chain — the claim already refuses it.
+      demoRow("echofm", { points: 5_200, desired: "REMOVED", onchain: "REMOVED" }),
+      // Removed here, signature not sent yet — the pending-changes bar.
+      demoRow("liorx", { points: 1_020, desired: "REMOVED" }),
+    ];
+    return {
+      campaign: { ...base, gate: null, drift: null, thresholdMet: false, wouldBeLeaves: 7, wouldBeCut: 0, curated: null },
+      rows,
+      pendingMemberWrites: [{ wallet: rows[8]!.wallet, status: "REMOVED" }],
+    };
+  }
+  if (spec.mode === "WHITELIST") {
+    const rows = [
+      demoRow("ariascout", { points: 2_240, desired: "APPROVED", onchain: "APPROVED", source: "list" }),
+      demoRow("ashbuilds", { points: 1_960, desired: "APPROVED", onchain: "APPROVED", source: "list" }),
+      demoRow("ronanmint", { points: 1_105, desired: "APPROVED", onchain: "APPROVED", source: "list" }),
+      demoRow("leofounder", { points: 0, desired: "APPROVED", onchain: "APPROVED", source: "list" }),
+      // Added here, not yet saved on chain.
+      demoRow("jasperj", { points: 0, desired: "APPROVED", source: "list" }),
+      demoRow("wrenwrites", { points: 0, desired: "APPROVED", source: "list" }),
+      // Removed here, still approved on chain until saved.
+      demoRow("remyhandles", { points: 730, desired: "REMOVED", onchain: "APPROVED", source: "list" }),
+    ];
+    return {
+      campaign: {
+        ...base,
+        gate: { mode: "WHITELIST", approvedCount: 5, version: 2 },
+        drift: null,
+        thresholdMet: false,
+        wouldBeLeaves: 4,
+        wouldBeCut: 0,
+        curated: null,
+      },
+      rows,
+      pendingMemberWrites: [
+        { wallet: rows[4]!.wallet, status: "APPROVED" },
+        { wallet: rows[5]!.wallet, status: "APPROVED" },
+        { wallet: rows[6]!.wallet, status: "REMOVED" },
+      ],
+    };
+  }
+  // CURATED. reserved = supply × 200 / 10_000 = 2e13 base units, so one bp of
+  // supply is 1e11 — the 4e12 claimed below is 40 bps, the slice's floor.
+  return {
+    campaign: {
+      ...base,
+      gate: null,
+      drift: null,
+      // A curated threshold is zero, latched by the first publish.
+      thresholdMet: true,
+      wouldBeLeaves: null,
+      wouldBeCut: null,
+      curated: { publishedVersion: 1, publishedRoot: "demo-published", draftRoot: "demo-draft", unpublished: true },
+    },
+    rows: [
+      demoRow("kirawave", { sliceBps: 80, desired: "APPROVED", claimedRaw: "4000000000000", source: "list" }),
+      demoRow("junodelta", { sliceBps: 70, desired: "APPROVED", source: "list" }),
+      demoRow("miradev", { sliceBps: 30, desired: "APPROVED", source: "list" }),
+    ],
+    pendingMemberWrites: [],
+  };
 }
 
 function canonicalDemo(): DashboardData {

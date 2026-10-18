@@ -73,7 +73,14 @@ export async function GET(
       // a bare row dropped the Marketing tile that the same token shows when
       // opened from the board — two answers for one token, the exact drift
       // spec §6.1 exists to prevent.
-      include: { marketingCampaign: { select: { id: true } } },
+      //
+      // And the community's chatEnabled: this is the read behind every
+      // communities ticket and the cold deep link, so the trading view knows
+      // when the creator launched without a chat (serialize.ts, 2026-10-17).
+      include: {
+        marketingCampaign: { select: { id: true } },
+        community: { select: { chatEnabled: true } },
+      },
     });
     if (!row) {
       // DB miss → the same fixture pools the /trade-view-v2 page resolves

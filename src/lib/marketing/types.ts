@@ -1,4 +1,4 @@
-// Shared TypeScript shapes for the marketing allocation feature.
+// Shared TypeScript shapes for pre-launch marketing (the allocation).
 //
 // ISOMORPHIC and dependency-free on purpose: the client components, the API
 // routes and the poll all describe the same on-chain accounts and the same
@@ -83,8 +83,14 @@ export interface AllocationAccount {
    *  the sell path quotes from it. */
   taxEnd: bigint;
   walletCapBps: number;
-  /** (bps / 100) × 5 — five real wallets per percent (P3). */
+  /** (bps / 100) × 5 — five real wallets per percent (P3); 0 on a
+   *  founder-curated allocation. */
   thresholdWallets: number;
+  /** Founder-curated (founder, 2026-10-17): `thresholdWallets === 0` — the
+   *  program's own signal (a farmed threshold is ≥ 5 on every legal bps). Its
+   *  slices are published by the founder's signature, its cap is the whole
+   *  bucket, and it has no gate and no member list. */
+  curated: boolean;
   thresholdMet: boolean;
   /** 64 hex chars; all zeros until the first publish_marketing_snapshot. */
   snapshotRoot: string;
@@ -110,6 +116,39 @@ export interface ClaimAccount {
   allocation: string;
   claimant: string;
   claimed: bigint;
+  bump: number;
+}
+
+/** The dashboard's (and `MarketingParticipantStatus`'s) words for a wallet's
+ *  standing on the founder's list; the chain stores 0 / 1 / 2
+ *  (`MEMBER_STATUS_CODE`). */
+export type MarketingMemberStatus = "CLEARED" | "APPROVED" | "REMOVED";
+
+/** Which mode the CHAIN enforces: the gate's mode, OPEN when the gate is
+ *  absent. (The campaign row's `mode` is the founder's intent; the two are
+ *  compared, never conflated — §3.5.) */
+export type MarketingGateMode = "OPEN" | "WHITELIST";
+
+/** Decode of a `MarketingGate` (PDA ["mgate", allocation] under the
+ *  LAUNCHPAD, 2026-10-17). Absent ⇔ open, version 0. */
+export interface MarketingGateAccount {
+  allocation: string;
+  mode: MarketingGateMode;
+  /** Program-maintained count of APPROVED members. */
+  approvedCount: number;
+  /** The compare-and-swap value the next set_marketing_mode must name. */
+  version: number;
+  updatedAt: bigint;
+  bump: number;
+}
+
+/** Decode of a `MarketingMember` (PDA ["mmember", allocation, wallet] under
+ *  the LAUNCHPAD). Absent ⇔ cleared. */
+export interface MarketingMemberAccount {
+  allocation: string;
+  wallet: string;
+  status: MarketingMemberStatus;
+  updatedAt: bigint;
   bump: number;
 }
 

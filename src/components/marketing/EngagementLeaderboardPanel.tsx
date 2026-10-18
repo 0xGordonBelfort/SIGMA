@@ -19,21 +19,43 @@
 // chain and the wallet bridge have each said yes, and each refusal names the
 // gate that refused (client/claim.ts). The founder's wallet is never offered
 // one: `claim` refuses it on chain (FounderCannotClaim, settled 2026-10-02)
-// and its share returns with the rest at sweep, so the panel says that in a
-// sentence instead of letting the program say it in an error. There is no
+// and whatever goes unclaimed BURNS at settle (fee-split pivot §6 O11 — both
+// settle paths burn), so the panel says that in a sentence instead of letting
+// the program say it in an error. There is no
 // Fund affordance: in v2 the launchpad mints the allocation into the campaign
 // vault at creation, so nothing is ever pulled from the founder.
 //
 // With a ticker selected the header carries "Participants n / threshold
 // wallets" and a thin meter, live from the leaderboard route — the number a
 // founder watches climb, and the one that decides whether claims open or the
-// vault returns to them. The meter's LABEL, though, never comes from that
+// allocation burns. The meter's LABEL, though, never comes from that
 // count: claims open only when publish_snapshot sets `threshold_met` on
 // chain, so the label reads the campaigns route's live Allocation
 // (`thresholdMet`, `swept`, `claimEnd`) and says "met" only when the chain
-// does. Under it, the founder's Return control: `sweep` is permissionless on
-// chain but somebody has to submit it, and nothing server-side signs (no hot
-// wallet), so the return the create card promises is founder-triggered here.
+// does. Under it, the founder's Settle control: `settle_marketing` is
+// permissionless on chain and BURNS the remainder (O11). The poll's settle
+// keeper sends it (docs/pre-launch-marketing-2026-10-17.md §3.5); this button
+// is the founder's manual fallback. 2026-10-17: it used to promise the
+// remainder went back to the founder's wallet — the retired sigma_marketing
+// sweep's copy, false since the pivot: `settle_marketing` burns and transfers
+// nothing.
+//
+// HASHTAG-AWARE (2026-10-17, docs/pre-launch-marketing-2026-10-17.md §3.5):
+// a pre-launch campaign is keyed by its hashtag, so the select names it
+// "#tag" and the board, the meter and the detail read are asked with
+// `?hashtag=`; a legacy ticker row (no hashtag) is still "$TICKER" and asked
+// with `?ticker=`. The ticker stays the select's value — every campaign row
+// has one, unique — and the claim path still finds the proof by it.
+//
+// FOUNDER-CURATED HAS A CLAIM HERE TOO (review fix, 2026-10-17). A curated
+// campaign has no board — its wallets get fixed slices — so the footer's
+// claim, which sat behind a scored X row, was unreachable for every curated
+// recipient, and every slice burned at claim_end + the grace. With a curated
+// campaign selected the footer now asks /api/marketing/proof for the
+// connected wallet whatever the X state, and shows the claim when it has a
+// leaf. ClaimAffordance is exported for the other two surfaces that offer a
+// claim: the token's community page (/c/[mint], curated) and the Pre-launch
+// board (GrindLeaderboard, Open / Whitelist), both leaf-only.
 //
 // Token-gating is deliberately a DISABLED control, not an absent one: the
 // founder's rule is that leaderboards are public by design, and a visible,
@@ -54,6 +76,7 @@ import type { MarketingCampaignStatus } from "@/lib/marketing/types";
 import { CLAIM_GRACE_SECS } from "@/lib/marketing/constants";
 import {
   buildSettleInstruction,
+  NOT_RECORDED_CLAIM_COPY,
   claimAllocation,
   describeClaimGate,
   estimateClaimPayout,
@@ -103,7 +126,7 @@ interface Participation {
   threshold: number;
 }
 /** The slice of the campaigns route's `onchain.live` (the Allocation PDA,
- *  read live, 30 s cache) that the meter label and the Return control
+ *  read live, 30 s cache) that the meter label and the Settle control
  *  decide from. Clocks cross as ISO. */
 interface LiveAllocation {
   founder: string;
@@ -126,6 +149,12 @@ interface SigmaViewer {
 }
 interface Campaign {
   ticker: string;
+  /** The campaign's key for Open / Whitelist (2026-10-17); null for a
+   *  founder-curated campaign or a legacy ticker row. Absent from an older
+   *  server. */
+  hashtag?: string | null;
+  /** The founder's intent: "OPEN" | "WHITELIST" | "CURATED". */
+  mode?: string;
   name: string | null;
   imageUrl: string | null;
   chain: string;
@@ -146,6 +175,12 @@ interface Campaign {
 interface Viewer {
   id: string;
   username: string;
+}
+
+/** How the panel names a campaign: its hashtag when it has one (its key),
+ *  else its ticker. */
+function campaignLabel(c: Pick<Campaign, "ticker" | "hashtag">): string {
+  return c.hashtag ? `#${c.hashtag}` : `$${c.ticker}`;
 }
 interface XMe {
   connected: boolean;
@@ -237,9 +272,16 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
   const [campaigns, setCampaigns] = useState<Campaign[] | null>(null);
   const [campaignsError, setCampaignsError] = useState(false);
   const [campaignsKey, setCampaignsKey] = useState(0);
+  // The selected campaign's hashtag (its key since 2026-10-17), once the list
+  // has it; null for a legacy ticker row or before the list loads — the
+  // ticker alone still addresses the campaign on every route.
+  const selectedHashtag = useMemo(
+    () => (ticker && campaigns ? campaigns.find((c) => c.ticker === ticker)?.hashtag ?? null : null),
+    [ticker, campaigns]
+  );
   // The selected campaign's live Allocation; null = no ticker, no Solana
-  // allocation, or the read failed. The meter and the Return control treat
-  // null as "unknown" and never print "met" or offer a sweep from it.
+  // allocation, or the read failed. The meter and the Settle control treat
+  // null as "unknown" and never print "met" or offer a settle from it.
   const [live, setLive] = useState<LiveAllocation | null>(null);
   const [liveKey, setLiveKey] = useState(0);
 
@@ -278,7 +320,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
     const params = new URLSearchParams(window.location.search);
     const code = params.get("x");
     if (!code) return;
-    const n = noticeFor(code, null);
+    const n = noticeFor(code, null, params.get("x_reason"));
     if (n) setXNotice(n);
     params.delete("x");
     params.delete("x_reason");
@@ -374,7 +416,8 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
     setLive(null);
     if (board !== "x" || !ticker) return;
     const ac = new AbortController();
-    fetch(`/api/marketing/campaigns?ticker=${encodeURIComponent(ticker)}`, {
+    const [qk, qv] = selectedHashtag ? ["hashtag", selectedHashtag] : ["ticker", ticker];
+    fetch(`/api/marketing/campaigns?${qk}=${encodeURIComponent(qv)}`, {
       cache: "no-store",
       signal: ac.signal,
     })
@@ -401,7 +444,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         if (!ac.signal.aborted) setLive(null);
       });
     return () => ac.abort();
-  }, [board, ticker, liveKey, reloadKey]);
+  }, [board, ticker, selectedHashtag, liveKey, reloadKey]);
 
   // The board itself.
   useEffect(() => {
@@ -412,7 +455,10 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
 
     async function loadX() {
       const params = new URLSearchParams({ limit: String(limit) });
-      if (ticker) params.set("ticker", ticker);
+      if (ticker) {
+        if (selectedHashtag) params.set("hashtag", selectedHashtag);
+        else params.set("ticker", ticker);
+      }
       if (dq) params.set("q", dq);
       const r = await fetch(`/api/marketing/leaderboard?${params.toString()}`, {
         cache: "no-store",
@@ -503,7 +549,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         if (!ac.signal.aborted) setLoading(false);
       });
     return () => ac.abort();
-  }, [board, limit, ticker, dq, viewer, reloadKey]);
+  }, [board, limit, ticker, selectedHashtag, dq, viewer, reloadKey]);
 
   const selectedCampaign = useMemo(
     () => (ticker && campaigns ? campaigns.find((c) => c.ticker === ticker) ?? null : null),
@@ -599,10 +645,10 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
             aria-label="Campaign"
             className={cn(FIELD, "min-w-0 max-w-full cursor-pointer")}
           >
-            <option value="">All tickers</option>
+            <option value="">All campaigns</option>
             {(campaigns ?? []).map((c) => (
               <option key={c.ticker} value={c.ticker}>
-                ${c.ticker}
+                {campaignLabel(c)}
               </option>
             ))}
           </select>
@@ -621,7 +667,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
       </div>
       {campaignsError && board === "x" && (
         <p role="alert" className="px-2.5 pt-1.5 text-[11px] text-red-400">
-          Couldn&apos;t load tickers.{" "}
+          Couldn&apos;t load campaigns.{" "}
           <button
             type="button"
             onClick={() => setCampaignsKey((k) => k + 1)}
@@ -663,7 +709,7 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
         />
       )}
 
-      {/* The founder's Return control — mounted here, not in the footer,
+      {/* The founder's Settle control — mounted here, not in the footer,
           because the footer only renders its campaign block for a scored,
           X-connected viewer, and the founder need be neither. */}
       {board === "x" && live && selectedCampaign?.chain === "solana" && selectedCampaign.mint && (
@@ -701,8 +747,10 @@ export function EngagementLeaderboardPanel({ className }: { className?: string }
               : board === "sigma"
                 ? "No engagement yet — be the first on the board."
                 : ticker
-                  ? `No scored posts for $${ticker} yet.`
-                  : "No scored posts yet. Connect X and post about a registered ticker — scores land daily from 7 PM ET."}
+                  ? selectedCampaign?.mode === "CURATED"
+                    ? `${campaignLabel(selectedCampaign)} is founder-curated — its wallets get fixed slices, so there is no board. A wallet with a slice claims it below.`
+                    : `No scored posts for ${selectedCampaign ? campaignLabel(selectedCampaign) : `$${ticker}`} yet.`
+                  : "No scored posts yet. Connect X and post with a registered hashtag — scores land daily from 7 PM ET."}
           </p>
         ) : (
           <ol className="space-y-1.5">
@@ -846,9 +894,15 @@ function ParticipationMeter({
   // through the grace; otherwise the window decides; the count only ever
   // says "waiting", never "met".
   const open = swept !== true && thresholdMet === true && !pastGrace;
+  // Settled = the remainder BURNED (O11). With the threshold never met that
+  // is the whole extra mint, so supply is back to the billion; with it met,
+  // what was claimed stays claimed and only the rest burned — "back to one
+  // billion" would then be false.
   const label =
     swept === true
-      ? "Closed — remainder returned to the founder"
+      ? thresholdMet === true
+        ? "Closed — the unclaimed remainder burned"
+        : "Closed — burned; supply is back to one billion"
       : thresholdMet === true
         ? open
           ? "Threshold met · claims open"
@@ -918,6 +972,24 @@ function PanelFooter({
   xNotice: Notice | null;
   onConnect: () => void;
 }) {
+  // FOUNDER-CURATED: no board, no X row — the claim is the wallet's alone.
+  // Decided before every identity branch below: a curated slice is paid to a
+  // wallet, never to an X account, so neither the sign-in nor the X state can
+  // stand between a recipient and its claim (review fix, 2026-10-17).
+  if (board === "x" && campaign?.mode === "CURATED" && campaign.chain === "solana" && campaign.mint) {
+    return (
+      <div className="mx-1 mb-1 mt-1 rounded-xl border border-ink-700/70 bg-ink-900/40 px-2.5 py-2">
+        <ClaimAffordance
+          ticker={campaign.ticker}
+          label={campaignLabel(campaign)}
+          curated
+          mint={campaign.mint}
+          founder={founder}
+        />
+      </div>
+    );
+  }
+
   // Identity still loading, or the read failed: say nothing rather than
   // guess "sign in" at someone who is signed in.
   if (viewer === undefined) return null;
@@ -1052,7 +1124,13 @@ function PanelFooter({
           // Every v2 Solana campaign has its allocation from the launch
           // transaction; the affordance decides from the chain, not from a
           // status the poll may not have written yet.
-          <ClaimAffordance ticker={campaign.ticker} mint={campaign.mint} founder={founder} />
+          <ClaimAffordance
+            ticker={campaign.ticker}
+            label={campaignLabel(campaign)}
+            curated={campaign.mode === "CURATED"}
+            mint={campaign.mint}
+            founder={founder}
+          />
         )}
         {campaign && campaign.chain !== "solana" && (
           // A pre-v2 row on another chain: the honest state of this panel is
@@ -1107,18 +1185,22 @@ function useSignerAddress(): string | null {
   return address;
 }
 
-/* ── Return (sweep) ──────────────────────────────────────────────────── */
+/* ── Settle (burn) ───────────────────────────────────────────────────── */
 
-/** The founder's "Return unclaimed $TICKER to your wallet" control, under the
- *  meter. `sweep` is permissionless on chain but someone must submit it, and
- *  there is deliberately no server signer (a hot wallet the branch rules
- *  forbid), so the create card's "you can return the vault" is honoured
- *  HERE. Shown to the connected wallet only when it is `allocation.founder`
- *  — anyone may legally sweep, but the tokens go to the founder regardless,
- *  and a stranger's button labelled "to your wallet" would be a lie. The
- *  gate is the program's (§2.2.3.5): not yet swept, and either the window
- *  closed unmet or the grace has run out. Before it opens nothing renders;
- *  once swept, a static line for everyone. */
+/** The founder's "Burn unclaimed $TICKER" control, under the meter.
+ *  `settle_marketing` is permissionless on chain and BURNS whatever is left
+ *  in the vault — both settle paths burn (fee-split pivot §6 O11); nothing
+ *  goes to the founder or anyone else. The poll's settle keeper sends it
+ *  (docs/pre-launch-marketing-2026-10-17.md §3.5); this is the founder's
+ *  manual fallback, so it is still shown only to `allocation.founder`. The
+ *  gate is the program's (`settle_allowed`): not yet settled, and either the
+ *  window closed unmet or the grace has run out. Before it opens nothing
+ *  renders; once settled, a static line for everyone.
+ *
+ *  2026-10-17: the button and its done-line used to promise the remainder went
+ *  back to the founder's wallet — the retired sweep's copy, false under O11
+ *  (described, not quoted, so a copy gate scanning for the old phrasing never
+ *  trips on this note). */
 function SweepAffordance({
   ticker,
   mint,
@@ -1170,7 +1252,9 @@ function SweepAffordance({
   if (live.swept || signature) {
     return (
       <p className="px-2.5 pb-1.5 text-[10.5px] leading-snug text-ink-500">
-        Unclaimed tokens were returned to the founder.
+        {live.thresholdMet
+          ? "The unclaimed remainder was burned."
+          : "The allocation was burned — supply is back to one billion."}
         {signature && (
           <>
             {" "}
@@ -1203,7 +1287,7 @@ function SweepAffordance({
         className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-green-400/40 bg-green-500/[0.08] text-[12px] font-bold text-green-300 transition hover:bg-green-500/[0.16] disabled:cursor-not-allowed disabled:opacity-60"
       >
         {sweeping && <Loader2 size={12} className="animate-spin" />}
-        Return unclaimed ${ticker} to your wallet
+        Burn unclaimed ${ticker}
       </button>
       {txError && (
         <p role="alert" className="mt-1 text-[10.5px] leading-snug text-red-400">
@@ -1216,15 +1300,46 @@ function SweepAffordance({
 
 /* ── Claim ───────────────────────────────────────────────────────────── */
 
-function ClaimAffordance({
+/** The claim control: the viewer's leaf from /api/marketing/proof, priced on
+ *  chain, one button. Exported (review fix, 2026-10-17) so every surface that
+ *  pays a pre-launch allocation offers the same control: this panel's footer,
+ *  the token's community page (founder-curated) and the Pre-launch board. */
+export function ClaimAffordance({
   ticker,
+  label,
+  curated,
   mint,
   founder,
+  leafOnly = false,
+  frame,
+  notRecordedFrame,
 }: {
+  /** The token's ticker — what a claim pays out, and the proof's lookup key. */
   ticker: string;
+  /** How the campaign is named ("#tag", or "$TICKER" for a legacy row). */
+  label: string;
+  /** Founder-curated: the founder publishes the slices, not the poll. */
+  curated: boolean;
   mint: string;
-  /** The live Allocation's founder, or null when the panel has no live read. */
+  /** The live Allocation's founder, or null when the caller has no live read
+   *  (the control then asks the chain). */
   founder: string | null;
+  /** Render NOTHING unless the connected wallet has a leaf in the published
+   *  snapshot (or has just claimed): the surfaces every visitor sees — the
+   *  community page, the board — offer the claim to its recipients and stay
+   *  silent for everyone else. This panel, where the viewer picked the
+   *  campaign, explains every other state instead. */
+  leafOnly?: boolean;
+  /** Wraps whatever this renders (leafOnly surfaces bring their own chrome,
+   *  which must not show around nothing). */
+  frame?: (children: React.ReactNode) => React.ReactNode;
+  /** A leafOnly surface's chrome for the one notice it shows WITHOUT a leaf:
+   *  the founder's slices are on chain but Sigma has not recorded them yet
+   *  (`not_recorded`), so nobody can tell yet whether this wallet holds one.
+   *  `frame` is not used for it — a leafOnly frame speaks to a recipient
+   *  ("You have a slice …"), which this viewer may not be. Without this prop a
+   *  leafOnly surface stays silent in that state, as before. */
+  notRecordedFrame?: (children: React.ReactNode) => React.ReactNode;
 }) {
   const wallet = useSignerAddress();
   // undefined = not asked yet; otherwise the proof route's named answer.
@@ -1295,11 +1410,24 @@ function ClaimAffordance({
     }
   }, [mint, lookup, state]);
 
-  if (!wallet) {
-    return <p className="mt-1.5 text-[10.5px] leading-snug text-ink-500">Connect your wallet to check your ${ticker} claim.</p>;
+  const out = (node: React.ReactNode) => (frame ? frame(node) : node);
+  // leafOnly: everything short of a leaf (or a claim just made) is silence —
+  // the recipient sees the control, nobody else sees a sentence about it.
+  // ONE EXCEPTION (integration, 2026-10-17): `not_recorded` — the slices are
+  // published on chain and Sigma records them by the next nightly run, so a
+  // recipient must not read silence as "nothing for you". It speaks only
+  // where the surface gave it a frame of its own (notRecordedFrame).
+  const hasLeaf = lookup?.kind === "leaf";
+  const notRecorded = lookup?.kind === "not_recorded";
+  if (leafOnly && !signature && (!wallet || state === null || (!hasLeaf && !(notRecorded && notRecordedFrame)))) {
+    return null;
   }
-  // The founder never claims from its own vault (FounderCannotClaim; its
-  // share returns with the rest at sweep). Decided from the live Allocation
+
+  if (!wallet) {
+    return out(<p className="mt-1.5 text-[10.5px] leading-snug text-ink-500">Connect your wallet to check your ${ticker} claim.</p>);
+  }
+  // The founder never claims from its own vault (FounderCannotClaim; what
+  // goes unclaimed burns at settle, O11). Decided from the live Allocation
   // when the panel has it and from the chain read when it does not, so a
   // failed live fetch cannot hand the founder a button the program refuses.
   // Decided at render, not in the effect above: `founder` arrives after the
@@ -1307,15 +1435,19 @@ function ClaimAffordance({
   // a round-trip to spare the one wallet that is not one.
   const isFounder = wallet === founder || (state != null && state.allocation.founder === wallet);
   if (isFounder) {
-    return (
+    // A founder has no leaf (the snapshot never carries the founder set), so
+    // a leafOnly surface reaches this only through `not_recorded` — and the
+    // founder holds no slice to wait for, so it stays silent there.
+    if (leafOnly) return null;
+    return out(
       <p className="mt-1.5 text-[10.5px] leading-snug text-ink-500">
-        This is your campaign. The creator&apos;s share isn&apos;t claimable here — whatever goes
-        unclaimed returns to your wallet when the campaign closes.
+        This is your campaign. The creator&apos;s wallet can&apos;t claim from it — whatever goes
+        unclaimed burns when the campaign closes.
       </p>
     );
   }
   if (readError) {
-    return (
+    return out(
       <p role="alert" className="mt-1.5 text-[10.5px] leading-snug text-red-400">
         {readError}{" "}
         <button type="button" onClick={() => setReadKey((k) => k + 1)} className="font-bold text-white hover:text-green-300">
@@ -1325,7 +1457,7 @@ function ClaimAffordance({
     );
   }
   if (lookup === undefined || (lookup.kind === "leaf" && state === undefined)) {
-    return (
+    return out(
       <p className="mt-1.5 inline-flex items-center gap-1.5 text-[10.5px] text-ink-500">
         <Loader2 size={10} className="animate-spin" /> Checking your ${ticker} claim…
       </p>
@@ -1335,23 +1467,32 @@ function ClaimAffordance({
   // exists yet" told as "you weren't in it" is the one thing the route
   // itself refuses to say.
   if (lookup.kind === "no_snapshot") {
-    return (
+    return out(
       <p className="mt-1.5 text-[10.5px] leading-snug text-ink-500">
-        No snapshot has been built for ${ticker} yet — the nightly poll builds the first one, from 7 PM ET.
+        {curated
+          ? `The founder hasn't published the ${label} slices yet — nothing can be claimed until they do.`
+          : `No snapshot has been built for ${label} yet — the nightly poll builds the first one, from 7 PM ET.`}
       </p>
     );
   }
+  // Founder-curated, published, not yet recorded: the proof exists on chain
+  // but Sigma cannot serve it until the poll records the slices. Not "you
+  // weren't in it" — nobody can say that yet.
+  if (lookup.kind === "not_recorded") {
+    const node = <p className="mt-1.5 text-[10.5px] leading-snug text-ink-500">{NOT_RECORDED_CLAIM_COPY}</p>;
+    return leafOnly ? (notRecordedFrame ?? out)(node) : out(node);
+  }
   if (lookup.kind === "not_found") {
-    return (
+    return out(
       <p className="mt-1.5 text-[10.5px] leading-snug text-ink-500">
-        ${ticker} isn&apos;t registered as a campaign.
+        {label} isn&apos;t registered as a campaign.
       </p>
     );
   }
   if (lookup.kind === "not_in_snapshot") {
-    return (
+    return out(
       <p className="mt-1.5 text-[10.5px] leading-snug text-ink-500">
-        This wallet isn&apos;t in the latest ${ticker} snapshot.
+        This wallet isn&apos;t in the latest {label} snapshot.
       </p>
     );
   }
@@ -1359,16 +1500,16 @@ function ClaimAffordance({
     // readClaimState answers null both for "no Allocation PDA" and for "no
     // program id configured in this bundle". Name each: on an unconfigured
     // client "no allocation" would be a claim about the chain nobody read.
-    return (
+    return out(
       <p className="mt-1.5 text-[10.5px] leading-snug text-ink-500">
         {isMarketingProgramConfigured()
           ? `No allocation was found on chain for $${ticker}.`
-          : `Claims for $${ticker} aren't available on this deployment yet — the marketing program isn't configured.`}
+          : `Claims for $${ticker} aren't available on this deployment yet — the launchpad program isn't configured.`}
       </p>
     );
   }
   if (signature) {
-    return (
+    return out(
       <p className="mt-1.5 text-[10.5px] leading-snug text-green-300">
         Claimed.{" "}
         <a
@@ -1385,7 +1526,7 @@ function ClaimAffordance({
   // No vesting in v2: the button pays the whole entitlement at once, so the
   // figure on it is the figure the chain moves.
   const ok = estimate?.gate === "OK";
-  return (
+  return out(
     <div className="mt-1.5">
       <button
         type="button"

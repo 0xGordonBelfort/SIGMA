@@ -105,6 +105,15 @@ export interface LaunchCardData {
   /** Gold's one UTC hour (0–23) in which the creator leg is not charged.
    *  null whenever the launch is not Gold. */
   goldHourUtc: number | null;
+  /** Community.chatEnabled — the creator's community-chat toggle (founder
+   *  2026-10-17, audit §9). false → the trading view offers no community
+   *  chat (the dock's footer Chat seat and TradeViewV2's "Join community"
+   *  stand down; the rooms API answers 409 CHAT_DISABLED anyway). ABSENT
+   *  when the caller's read did not include the relation — read as ON, the
+   *  column's default — exactly like `features.marketing`'s documented
+   *  limitation; /api/launchpad/[mint] (the cold deep link and every
+   *  communities ticket) includes it. */
+  chatEnabled?: boolean;
 }
 
 /** The raw contract flags a card carries. Shape shared with the badge
@@ -158,6 +167,9 @@ export type LaunchChain = "solana" | "base" | "bnb" | "robinhood" | "ethereum" |
  */
 export type CardLaunchRow = TokenLaunch & {
   marketingCampaign?: { id: string } | null;
+  /** Loaded → `chatEnabled` is on the wire; a launch with no Community row
+   *  reads chat ON (the back-fill creates one with the column defaults). */
+  community?: { chatEnabled: boolean } | null;
 };
 
 /** Map a Prisma TokenLaunch row into the same shape FakeSigmaLaunch
@@ -261,6 +273,9 @@ export function serializeForCard(row: CardLaunchRow): LaunchCardData {
     // that used to print 50 for it now has to say so.
     bigRedBuybackBps: row.bigRedBuybackBps,
     goldHourUtc: row.goldHourUtc,
+    // Only when the read included the relation, so every caller that does
+    // not keeps serializing exactly the payload it did.
+    ...(row.community !== undefined ? { chatEnabled: row.community?.chatEnabled ?? true } : {}),
   };
 }
 

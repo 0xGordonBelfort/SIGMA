@@ -28,63 +28,57 @@
 //
 // Kind parameterization (one component, two products):
 //   FAIR_LAUNCH → green accent, "No creation fee" economics.
-//   PUMP_MAX    → blue accent, "3 SOL fee · 1000 SOL graduation",
-//                 plus a required non-refundable ack near submit.
+//   PUMP_MAX    → blue accent, a fixed-raise presale, or a whitelist-gated
+//                 bonding curve once Whitelist Only Bonding Curve is on.
 //
-// Contracts (the cue cards — docs/fee-split-pivot-2026-10-11.md §6.7, which
-// replaced the one-of destination radio of docs/TOKEN_CONTRACTS_SPEC.md §6.3):
-//   • Tokenized Agent  — Automated buybacks and burns (expands into
-//                        the agent config: name / personality /
-//                        skills + .md upload / revenue share %)
-//   • THE SPLIT        — the creator leg of the 1.3% total is DIVIDED at
-//                        creation across the team wallet, the dev (you) and
-//                        holders by three whole-bps sliders whose sum must
-//                        equal the chain's leg (`creatorLegBpsFor`: 50 on
-//                        Solana, 70 on Robinhood — never typed here). Locked
-//                        on chain, no setter. Zeros are allowed on any share
-//                        (O8). The 1.3% never changes; Sigma's leg and the
-//                        liquidity leg are never touched.
-//       Team wallet    — REQUIRED iff the team share > 0 (O7): a verified
-//                        Sigma account's wallet on the launch's chain, pasted
-//                        or picked by @handle (`ReferralPartnerField`).
-//       Golden Hour    — shown iff the holders share > 0 (O4): one UTC hour a
-//                        day in which the HOLDERS share only is waived
-//                        (`GoldHourPicker`); `hourUtc = NO_GOLD_HOUR` otherwise.
-//       Big Red        — a post-launch ARMING toggle, not a destination: it
-//                        redirects the DEV share into a buyback vault with a
-//                        20–80 buyback / liquidity split (O3 — refused when
-//                        the dev share is 0). Solana: configure_big_red right
-//                        after the launch; Robinhood: inside createLaunchSplit.
-//   • Pairing          — 155 chain-verified quote assets (PairPicker). The
-//                        selected key is persisted so the stock badge has
-//                        data. A pair asset forces holders to 0 (O6).
-//   • Marketing Allocation — the bolt-on (docs/marketing-pivot-2026-10-11.md
-//                        §4.1): an airdrop allocation of 1–20% of supply minted
-//                        into a vault, a wallet threshold of five per percent,
-//                        a window of 24 h–21 d, the paper-hands tax. Solana
-//                        only on this curve; exclusive with nothing but a
-//                        fixed presale (which charges no trade fee).
-//   • Degen Mode       — "Coming soon": card rendered disabled; the
-//                        backend webhook scaffold waits for our agent
+// THE FOUR STEPS (founder's directive and handoff, 2026-10-17 —
+// docs/pre-launch-marketing-2026-10-17.md §1, §1a, §3.1–§3.2, §3.7). One
+// mount, in the main column, in this order at every width:
+//   1 Contract — the chain, then (presale) the Whitelist Only Bonding Curve
+//     card that decides whether there is a curve at all, then the ONE-OF pick
+//     ("picking exactly one contract — mutually exclusive, no combining"):
+//     Big Red or Gold Standard, with a third option shown and never
+//     selectable (CONTRACT_OPTIONS). Under the pick, its configuration: the
+//     split sliders (the creator leg divided team / dev / holders, summing to
+//     `creatorLegBpsFor` — 50 on Solana, 70 on Robinhood, never typed), the
+//     team wallet (required iff the team has a share, O7), and either the
+//     Golden Hour (Gold Standard: holders > 0) or Big Red's trigger and
+//     buyback split (Big Red: holders held at 0, the dev share redirected —
+//     the pick IS the arming, `bigRedButton` is derived from it). The chain
+//     stays the universal split (fee-split pivot §6); the exclusivity is a
+//     product-surface rule this form refuses to break (§2.1).
+//   2 Coin details & media — identity, art, socials, the launch timer, the
+//     community controls (Community chat, default on; the token gate with a
+//     true No-gate state), then the Tokenized agent and Degen Mode, which
+//     ride beside the contract rather than being one.
+//   3 Pre-launch marketing — locked until a contract is picked; Solana and a
+//     curve only. Toggle on, then one of three modes (Open · Whitelist ·
+//     Founder-curated), the hashtag for the farmed modes or the slice table
+//     for Curated, then the allocation bar and the window
+//     (MarketingAllocationConfig). The founder's P2–P7 sentences stay
+//     verbatim (docs/marketing-pivot-2026-10-11.md §4.1).
+//   4 Liquidity pair — PairPicker; a holders share greys every non-native
+//     pair (O6), with the reason, rather than being silently folded away.
 //
-// The cards are ONE element tree (`contractsTree`) mounted twice: in the
-// xl+ right rail under the preview, and inside the form as "Step 4 ·
-// Contracts" below xl — `hidden xl:block` / `block xl:hidden`, never both
-// visible, state shared because it lives up here. The rail is desktop-only;
-// a decision the creator has to make may not be.
+// The xl+ right rail shows the live preview and a READ-ONLY summary of the
+// four choices. It never holds a control: it is `hidden xl:block`, and a
+// decision mounted there did not exist below 1280px — so every decision
+// lives in a step, once.
 //
 // The on-chain submit path is ONE dispatch per chain: runFairLaunchPipeline
-// (create_launch_split, with the split, the team wallet, the hour and the
-// marketing bolt-on in the same transaction, then configure_big_red when Big
-// Red is armed) on Solana, and useEvmLaunch's split create on Robinhood. The
-// split rides along in the onSubmit callback payload so the page can build
-// per-feature logic next.
+// (create_launch_split with the split, the team wallet, the hour and the
+// pre-launch marketing allocation in one transaction; configure_big_red when
+// Big Red is the pick; the curated slices published after the metadata write)
+// on Solana, and useEvmLaunch's split create on Robinhood. The whole choice
+// rides along in the onSubmit callback payload.
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { COMMUNITY_TOKEN_DECIMALS } from "@/lib/communities/format";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
   Bot,
+  Briefcase,
   ChevronDown,
   CircleDollarSign,
   Coins,
@@ -94,29 +88,37 @@ import {
   Flame,
   Globe2,
   Handshake,
+  Hash,
   Image as ImageIcon,
   Info,
+  ListChecks,
   Loader2,
+  Lock,
   Megaphone,
+  MessageSquare,
+  Plus,
   Send,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Target,
+  Trash2,
   Twitter,
   Upload,
+  Users,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useSigma } from "@/lib/solana/useSigma";
 import { PairPicker } from "@/components/launchpad/PairPicker";
-import { PUMP_PAIRS } from "@/lib/launchpad/pumpPairs";
-import { availabilityForPair } from "@/lib/launchpad/pairAvailability";
+import { pairRowsFor, type PairRow } from "@/lib/launchpad/pairTabs";
+import { availabilityForPair, HOLDERS_ON_PAIR_SENTENCE } from "@/lib/launchpad/pairAvailability";
 import {
   BIG_RED_BUYBACK_BPS_MAX,
   BIG_RED_BUYBACK_BPS_MIN,
   describeStep,
+  MARKETING_NOT_READY_MESSAGE,
   PipelineError,
   runFairLaunchPipeline,
   type LaunchPipelineStep,
@@ -131,10 +133,16 @@ import {
   isValidMarketingBps,
   isValidMarketingWindow,
   MARKETING_WINDOW_DEFAULT_SECONDS,
+  MARKETING_WINDOW_MAX_SECONDS,
   validateLaunchSplit,
   type LaunchSplitInput,
   type MarketingInput,
+  type MarketingMode,
+  type MarketingSlice,
 } from "@/lib/solana/launchSplit";
+// The ONE hashtag normaliser (the registry, the scorer and the availability
+// check agree on what a tag is only because all three use this).
+import { displayHashtag, HASHTAG_MAX_LENGTH, inspectHashtag } from "@/lib/marketing/hashtag";
 import { CURVE_CAPABILITY_COPY } from "@/lib/evm/curveCapabilities";
 import { bigRedTargetDepthUsd } from "@/lib/launchpad/bigRed";
 // Every percentage on this screen is a LABEL derived from the tier table and
@@ -165,7 +173,10 @@ import {
 } from "@/lib/launchpad/whitelist";
 import { LaunchPreview } from "./LaunchPreview";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { MarketingAllocationConfig } from "@/components/marketing/MarketingAllocationConfig";
+import {
+  MarketingAllocationConfig,
+  marketingWindowLabel,
+} from "@/components/marketing/MarketingAllocationConfig";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 
@@ -203,10 +214,21 @@ export interface LaunchCreateSubmitPayload {
   /** The Golden Hour (UTC 0–23) in which the HOLDERS share is waived, or
    *  NO_GOLD_HOUR (255) when the holders share is 0 (O4). */
   hourUtc: number;
-  /** The marketing bolt-on as sent — whole percents as bps (100..2000) and
-   *  the window in seconds (86 400..1 814 400) — or null when off. */
+  /** The step-1 contract pick (docs/pre-launch-marketing-2026-10-17.md
+   *  §3.1) — null only for a fixed-raise presale, which has no curve and so no
+   *  contract. Derivable from `split` + `bigRed`, and sent anyway so the page
+   *  never has to re-derive what the creator picked. */
+  contract: ContractPick | null;
+  /** Pre-launch marketing as sent — whole percents as bps (100..2000), the
+   *  window in seconds (86 400..1 814 400), the mode, the hashtag (Open /
+   *  Whitelist) or the slices (Founder-curated) — or null when off. */
   marketing: MarketingInput | null;
-  /** Big Red arming config — present only when Big Red was armed (needs
+  /** The coin's community chat (the founder's "backend chat"), default on.
+   *  Off, the communities page opens the coin's trading view instead. */
+  chatEnabled: boolean;
+  /** False only for "No gate"; true for "Any holder" and "Minimum hold". */
+  gated: boolean;
+  /** Big Red arming config — present only when Big Red is the pick (needs
    *  `split.devBps > 0`, O3). `targetMcapUsd` is set only in TARGET_MCAP mode
    *  (null in MANUAL); `buybackBps` is the buyback / liquidity split,
    *  2000–8000. */
@@ -271,10 +293,30 @@ const VIDEO_MAX_BYTES = 30 * 1024 * 1024;
 // in the form and src/lib/pump-max.ts:18-20 ("don't reintroduce one").
 const PRESALE_GRADUATION_SOL = 1000;
 
-// Community-gate bounds: the launch mints a fixed 1B supply at 6 decimals,
-// so a min-hold is capped at 1B whole tokens (raw = tokens × 10^6).
+// Community-gate bounds: every launch mints a fixed 1B supply, so a min-hold
+// is capped at 1B whole tokens. The RAW figure depends on the chain's token
+// decimals — 6 on Solana (the launchpad's TOKEN_DECIMALS), 18 on Robinhood
+// (an ERC-20) — and is computed in BigInt: 1B × 10^18 is far past what a
+// Number holds exactly, and a rounded gate is a different gate (§3.2).
 const TOTAL_SUPPLY_TOKENS = 1_000_000_000;
-const TOKEN_RAW_PER_WHOLE = 1_000_000n;
+// Solana's figure is the one mirrored constant (verify-token-decimals pins it
+// to sigma-launchpad::TOKEN_DECIMALS), never a typed 6; Robinhood's is the
+// ERC-20 standard the launch token inherits (SigmaLaunchToken is an OZ ERC20,
+// whose decimals() is 18).
+const EVM_LAUNCH_TOKEN_DECIMALS = 18; // independent — the Robinhood ERC-20, not the Solana mint
+const GATE_DECIMALS_BY_CHAIN: Record<"solana" | "robinhood", number> = {
+  solana: COMMUNITY_TOKEN_DECIMALS,
+  robinhood: EVM_LAUNCH_TOKEN_DECIMALS,
+};
+/** Whole tokens → raw base units at `decimals`, as a decimal STRING (JSON
+ *  can't carry BigInt). `whole` is the digits-only input. */
+function wholeTokensToRaw(whole: string, decimals: number): string {
+  return (BigInt(whole) * 10n ** BigInt(decimals)).toString();
+}
+
+/** The community gate's three states (founder's handoff, 2026-10-17: "Token
+ *  gating is optional with a true ungated state"). */
+type GateMode = "none" | "any" | "min";
 
 // Launch-timer choices, in hours (0 = none; 24 = hard cap).
 const LAUNCH_TIMER_CHOICES = [0, 1, 3, 6, 12, 24] as const;
@@ -323,6 +365,209 @@ type HandlePick = {
   avatarUrl: string | null;
   badges: UserBadge[];
 };
+
+/* ── THE ONE-OF CONTRACT PICK (docs/pre-launch-marketing-2026-10-17.md §3.1) ──
+ * The founder, 2026-10-17: "step one is picking exactly one contract …
+ * Mutually exclusive, no combining." The three names are the /create
+ * console's (CreateConsole's CONTRACTS). Only two are PICKABLE: the third has
+ * no fee split on chain yet (audit 2026-10-17 high #4) and is shown, never
+ * selectable, from ONE entry below — its name appears nowhere else in this
+ * file (comments included), no state, payload, wire or route names it, and
+ * verify-fee-invariants §4d pins exactly that shape. Named contractPick / setContractPick, never a "destination"
+ * (verify-indexer §5e: the creator leg is DIVIDED, not routed). */
+export type ContractPick = "bigred" | "gold";
+type ContractOption =
+  | { pick: ContractPick; name: string; line: string; selectable: true }
+  | { key: string; name: string; line: string; selectable: false };
+const CONTRACT_OPTIONS: readonly ContractOption[] = [
+  {
+    pick: "bigred",
+    name: "Big Red",
+    line: "Your dev share is redirected into a buyback vault that buys your coin back on the chart and deepens its pool.",
+    selectable: true,
+  },
+  {
+    pick: "gold",
+    name: "Gold Standard",
+    line: "A share of every trade is reflected to your holders through Gold, waived one Golden Hour a day.",
+    selectable: true,
+  },
+  { key: "bagwork", name: "Bagwork", line: "Coming soon — its fee split isn't live yet.", selectable: false },
+];
+const CONTRACT_NAME: Record<ContractPick, string> = { bigred: "Big Red", gold: "Gold Standard" };
+/** Step 1's sentence when the chain offers no pickable contract (both
+ *  Robinhood factories unbound — docs/evm-bringup-2026-10-16.md: "unset means
+ *  that launch kind is unavailable"). Create stays disabled with it. */
+const NO_CONTRACT_ON_ROBINHOOD = "No contract can be created on Robinhood right now — launch on Solana";
+
+/** Pre-launch marketing's refusal codes in plain words (§3.4 / §3.5), in two
+ *  tenses. BEFORE SIGNING: the pipeline's availability check stopped the
+ *  launch, so nothing was minted. AFTER THE MINT: the coin and its allocation
+ *  are on chain but the metadata route could not register the campaign, so
+ *  nothing farms it until it is registered — and the window is the deadline,
+ *  because an allocation nobody earns burns (O11). Null for any other code.
+ *
+ *  FOUNDER-CURATED IS ITS OWN AFTER-MINT STORY. It has no hashtag, and the
+ *  pipeline signs no slices for a campaign that was not registered
+ *  (curatedPublishSkip), so its copy never promises a hashtag. Since the
+ *  register route accepts a curated allocation (founder §5.11, built
+ *  2026-10-17 — registered CURATED with no hashtag, the slices then added and
+ *  published on the dashboard), its recovery is that: register it from the
+ *  dashboard, add the slices and publish before the window closes. The one
+ *  refusal the dashboard cannot get past is a taken ticker — the register
+ *  route checks the ticker index in every mode (§4) — so TICKER_TAKEN keeps
+ *  its no-recovery sentence. */
+function marketingRefusalCopy(
+  code: string | undefined,
+  phase: "before-signing" | "after-mint",
+  curated = false
+): string | null {
+  const recover = curated
+    ? CURATED_NOT_REGISTERED_AFTER_MINT
+    : "It can still be registered under a different hashtag from your dashboard until the window closes — otherwise the allocation burns.";
+  switch (code) {
+    case "HASHTAG_TAKEN":
+      return phase === "before-signing"
+        ? "Another campaign already uses that hashtag — pick another one. Nothing was signed."
+        : `Pre-launch marketing was not registered: another campaign took that hashtag first. ${recover}`;
+    case "TICKER_TAKEN":
+      return phase === "before-signing"
+        ? "Another coin already ran a pre-launch campaign for this ticker, and a ticker can carry only one — change the ticker, or turn pre-launch marketing off. Nothing was signed."
+        : curated
+          ? "Pre-launch marketing was not registered: another coin already ran a campaign for this ticker, and a ticker can carry only one. Your slices were not signed and nothing can claim this allocation, so it burns when the window closes."
+          : "Pre-launch marketing was not registered: another coin already ran a campaign for this ticker, and a ticker can carry only one. Nothing can farm this allocation, so it burns when the window closes.";
+    case "INVALID_HASHTAG":
+      return phase === "before-signing"
+        ? "That hashtag isn't one X recognises — use letters, numbers and underscores, with at least one letter. Nothing was signed."
+        : `Pre-launch marketing was not registered: the hashtag isn't one X recognises. ${recover}`;
+    // A curated campaign sends no hashtag to the check, so its creator is
+    // told about the ticker alone (fix pass, 2026-10-17).
+    case "HASHTAG_CHECK_FAILED":
+      return phase === "before-signing"
+        ? `Sigma couldn't check whether ${curated ? "your ticker is" : "your ticker and hashtag are"} free, so nothing was signed. Try again in a moment.`
+        : `Pre-launch marketing was not registered: Sigma couldn't check the ${curated ? "ticker" : "hashtag"}. ${recover}`;
+    // Before signing only: the check route's 503 NOT_MIGRATED (the 2026-10-17
+    // SQL not applied yet). "Try again in a moment" would be false — every
+    // retry fails until the founder applies it — so the pipeline's own
+    // sentence: launch without marketing, or wait until it is available.
+    case "MARKETING_NOT_READY":
+      return phase === "before-signing" ? MARKETING_NOT_READY_MESSAGE : null;
+    // After-mint only — the metadata route registers after the mint and
+    // reports a bad slice set or mode as a reason, never a 400 that would
+    // leave the coin without its row (Part B, 2026-10-17).
+    // Curated only, and registered: false — the dashboard registers the
+    // allocation without slices, and the slices are entered there.
+    case "INVALID_SLICES":
+      return phase === "after-mint"
+        ? `Pre-launch marketing was not registered: the slices couldn't be saved. ${CURATED_NOT_REGISTERED_AFTER_MINT}`
+        : null;
+    // registerMarketingCampaign's INVALID_MODE is a mode off the roster (an
+    // older or hand-built body). The dashboard's registration takes the shape
+    // from the allocation on chain, so it recovers either kind.
+    case "INVALID_MODE":
+      return phase === "after-mint"
+        ? `Pre-launch marketing was not registered: Sigma didn't recognise the mode it was sent. ${
+            curated
+              ? CURATED_NOT_REGISTERED_AFTER_MINT
+              : "It can still be registered from your dashboard until the window closes — otherwise the allocation burns."
+          }`
+        : null;
+    // The dashboard's registration needs the same database update, so the
+    // recovery waits for it — and a curated one is never sent to a hashtag.
+    case "NOT_MIGRATED":
+      return phase === "after-mint"
+        ? curated
+          ? `Pre-launch marketing was not registered: Sigma's database isn't ready for it yet, so your slices were not signed. Once it is, ${CURATED_RECOVERY}.`
+          : "Pre-launch marketing was not registered: Sigma's database isn't ready for it yet. Once it is, the campaign can be registered from your dashboard until the window closes — otherwise the allocation burns."
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** A founder-curated campaign that did not register, after the mint: the
+ *  dashboard's registration (no hashtag), then the slices, then the publish —
+ *  all before claim_end, because an allocation never published burns (O11). */
+const CURATED_RECOVERY =
+  "register it from your dashboard, add the slices and publish before the window closes, or the allocation burns";
+const CURATED_NOT_REGISTERED_AFTER_MINT = `Your slices were not signed — ${CURATED_RECOVERY}.`;
+
+/* ── PRE-LAUNCH MARKETING: the three modes (§3.7) ──
+ * The founder's lines, then the sentence that makes each one true about what
+ * the code does. "Registering" is user-facing for connecting X on Sigma; the
+ * on-chain step is always called a claim (§3.3, review spec#9). */
+const MARKETING_MODE_OPTIONS: readonly {
+  mode: MarketingMode;
+  name: string;
+  line: string;
+  detail: string;
+}[] = [
+  {
+    mode: "OPEN",
+    name: "Open",
+    line: "Anyone tagging the hashtag can register and farm.",
+    detail: "Registering means connecting X on Sigma; tagging alone does not register you.",
+  },
+  {
+    mode: "WHITELIST",
+    name: "Whitelist",
+    line: "Only wallets you approve on your dashboard participate, enforced on chain.",
+    detail:
+      "After launch, add wallets on your dashboard and save the list on chain; nothing is paid until you do. Whitelisted wallets still earn by posting.",
+  },
+  {
+    mode: "CURATED",
+    name: "Founder-curated",
+    line: "You assign specific wallets fixed slices of the percentage directly — no farming, no points, no threshold.",
+    detail:
+      "A direct allocation, not a campaign: no open/whitelist switch and no wallet minimum. Each slice is a share of supply you set here.",
+  },
+];
+
+/** One row of the Founder-curated slice table: an @handle or a pasted wallet,
+ *  and its slice as a percent of SUPPLY (the founder's "slices of the
+ *  percentage"; points on chain are bps of supply, §3.3 "Curated encoding"). */
+type SliceRow = { id: number; who: string; pct: string };
+/** Entries per POST /api/marketing/resolve call — handles and pasted wallets
+ *  together, the route's own cap. */
+const RESOLVE_BATCH = 20;
+
+/** POST /api/marketing/resolve's verdict for one handle — the server's own
+ *  resolveWalletForUser rule, so the wallet shown is the wallet paid. */
+type HandleResolution =
+  | { status: "resolving" }
+  | { status: "ok"; wallet: string }
+  | { status: "refused"; reason: string }
+  | { status: "error"; reason: string };
+/** POST /api/marketing/resolve's verdict on one PASTED slice wallet
+ *  (`wallets` → `walletResults: [{ wallet, self }]`, review fix 2026-10-17):
+ *  whether it is one of the signed-in creator's own Sigma wallets. The
+ *  composer compared a pasted wallet with the CONNECTED one only, so a
+ *  creator's second linked wallet passed, was dropped by the metadata route
+ *  (FOUNDER_CANNOT_PARTICIPATE) — and the program, which refuses only
+ *  allocation.founder, would have paid it. Now it is refused beside its row,
+ *  before anything is signed. */
+type WalletCheck =
+  | { status: "checking" }
+  | { status: "ok" }
+  | { status: "self" }
+  | { status: "error"; reason: string };
+/** "7xKX…gAsU" — enough to recognise a wallet beside its handle. */
+function shortWallet(w: string): string {
+  return w.length > 12 ? `${w.slice(0, 4)}…${w.slice(-4)}` : w;
+}
+/** A slice input ("2", "0.5", "1.25") → bps of supply, or null. Two decimals
+ *  at most: one bps is 0.01% of supply, the program's smallest slice. */
+function slicePctToBps(pct: string): number | null {
+  const t = pct.trim();
+  if (!/^\d{1,2}(\.\d{1,2})?$|^\.\d{1,2}$/.test(t)) return null;
+  const bps = Math.round(Number(t) * 100);
+  return Number.isInteger(bps) && bps >= 1 ? bps : null;
+}
+/** bps of supply → "0.5%" / "2%" / "1.25%". */
+function bpsPctLabel(bps: number): string {
+  return `${Number((bps / 100).toFixed(2))}%`;
+}
 
 /** The split a launch opens on: the whole creator leg to the dev, nothing to
  *  the team wallet or holders — the shape a legacy market pays, and the one
@@ -445,12 +690,12 @@ export function LaunchCreateInline({
   // ── THE SPLIT (pivot §6.7) ────────────────────────────────────────────────
   // The creator leg is DIVIDED, not routed: three whole-bps shares — the team
   // wallet, the dev (the creator), holders through Gold — that must sum to
-  // the chain's leg. The old one-of destination radio is gone with the kind
-  // it defaulted to; every launch divides its leg, and "all of it to me" is
-  // simply team 0 / dev leg / holders 0, the shape this opens on. Each share
-  // may be 0 (O8). The sum is gated LIVE (`valid`) and AGAIN at submit
-  // through `splitSumIsValid`, and the whole input rule (`validateLaunchSplit`)
-  // runs before any signature is asked for.
+  // the chain's leg. Every launch divides its leg; the step-1 contract pick
+  // only CONSTRAINS the division (Big Red: holders 0, dev > 0; Gold Standard:
+  // holders > 0 — the effects below `contractPick`), it never routes it. The
+  // sum is gated LIVE (`valid`) and AGAIN at submit through `splitSumIsValid`,
+  // and the whole input rule (`validateLaunchSplit`) runs before any
+  // signature is asked for.
   const [split, setSplit] = useState<LaunchSplitInput>(() => defaultSplitFor("solana"));
   // The leg changes with the chain (50 → 70), so a split dragged on one chain
   // cannot sum on the other: re-derive the default rather than carry an
@@ -464,26 +709,15 @@ export function LaunchCreateInline({
    *  who never opens the picker gets a window that starts within the hour.
    *  Persisted as `goldHourUtc`; changeable later from the dashboard. */
   const [goldHourUtc, setGoldHourUtc] = useState<number>(() => defaultGoldHourUtc());
-  /** Big Red, ARMED or not — a post-launch toggle, not a destination. Armed,
-   *  the DEV share is redirected into the buyback vault (O3); it needs
-   *  `split.devBps > 0`, which the effect below enforces on the state itself
-   *  so the wire can read this flag literally. The name is the wire's
-   *  (`bigRedButton` on both write routes). */
-  const [bigRedButton, setBigRedButton] = useState(false);
-  useEffect(() => {
-    if (split.devBps === 0) setBigRedButton(false);
-  }, [split.devBps]);
   // ── WHAT THE ROBINHOOD CURVE CAN DO RIGHT NOW (audit 2026-10-17, high #1) ──
   // A holders share needs the curve's Gold factory and Big Red its Big Red
   // factory; with either unbound the chain reverts ZeroAddress AFTER the
-  // creator signs. The chains route reads the getters; here the controls go
-  // dark with the reason, and the hook re-reads before signing regardless.
+  // creator signs. The chains route reads the getters; here the contract that
+  // needs a missing factory is not pickable (with the reason), and the hook
+  // re-reads before signing regardless.
   const robinhoodCaps = isRobinhood ? chainOption?.capabilities ?? null : null;
   const goldUnavailable = isRobinhood && robinhoodCaps?.gold === false;
   const bigRedUnavailable = isRobinhood && robinhoodCaps?.bigRed === false;
-  useEffect(() => {
-    if (bigRedUnavailable) setBigRedButton(false);
-  }, [bigRedUnavailable]);
   useEffect(() => {
     if (!goldUnavailable) return;
     setSplit((s) =>
@@ -511,18 +745,50 @@ export function LaunchCreateInline({
    *  is denominated in the chain's native coin). The registry's `class` is
    *  the authority (`isPairMarket`); the Robinhood curve prices every market
    *  in its native coin by construction, so the Solana pick does not apply
-   *  there. While true the holders slider is disabled at 0 and the dev share
-   *  absorbs whatever holders had, so the sum still holds. */
+   *  there.
+   *
+   *  ⚠️ NO LONGER A SILENT FOLD (§3.7). This used to move a holders share
+   *  into the dev's whenever a pair was picked — which, with the contract
+   *  picked in step 1 and the pair in step 4, would have quietly turned a Gold
+   *  Standard launch into a dev-only one. Now the pair step is the one that
+   *  gives way: a holders share greys every pair it cannot ride on (the
+   *  `holdersShare` context of availabilityForPair), and a pair that a later
+   *  holders share makes unpickable is reset to the native coin with a note
+   *  (the effect below). `pairMarket` stays as the state the submit gates
+   *  read, never as a mutation. */
   const pairMarket = !isRobinhood && isPairMarket(quoteAssetKey);
+  /** The chain's own coin as a registry key — what every market is priced in
+   *  unless a supported pair is picked, and on Robinhood always (the curve
+   *  takes no quote parameter). */
+  const nativeQuoteKey = isRobinhood ? "robinhood:native" : "solana:sol";
+  /** Why the pair moved without the creator touching it — shown in step 4. */
+  const [pairNotice, setPairNotice] = useState<string | null>(null);
+  // A chain switch re-prices the market in the new chain's coin: a Solana
+  // pair key means nothing to the Robinhood curve, and carrying it over would
+  // send a quote the other chain cannot hold.
   useEffect(() => {
-    if (!pairMarket) return;
-    setSplit((s) =>
-      s.holdersBps === 0
-        ? s
-        : { teamBps: s.teamBps, devBps: s.devBps + s.holdersBps, holdersBps: 0 }
+    setQuoteAssetKey(nativeQuoteKey);
+    setPairNotice(null);
+  }, [nativeQuoteKey]);
+  // A holders share (Gold Standard) greys every pair it cannot ride on; if the
+  // CURRENT pair is one of them, it goes back to the native coin and step 4
+  // says why — the pair gives way, never the contract the creator picked.
+  useEffect(() => {
+    if (split.holdersBps === 0 || quoteAssetKey === nativeQuoteKey) return;
+    const rows = pairRowsFor(launchChain);
+    const current = rows.find((p) => p.key === quoteAssetKey);
+    // A key that is not a row of THIS chain is a chain switch in flight — the
+    // effect above resets it, and it must not read as the holders share's doing.
+    if (!current || availabilityForPair(current, { holdersShare: true }).selectable) return;
+    const native = rows.find((p) => p.key === nativeQuoteKey);
+    setQuoteAssetKey(nativeQuoteKey);
+    // The picker's own O6 sentence (pairAvailability's one copy), so the note
+    // and the grey row say the same thing.
+    setPairNotice(
+      `Your pair went back to ${native?.symbol ?? "the chain's native coin"}. ${HOLDERS_ON_PAIR_SENTENCE}`
     );
-  }, [pairMarket]);
-  // Big Red sub-config (only used while Big Red is armed).
+  }, [launchChain, split.holdersBps, quoteAssetKey, nativeQuoteKey]);
+  // Big Red sub-config (only used while Big Red is the pick).
   const [bigRedMode, setBigRedMode] = useState<"TARGET_MCAP" | "MANUAL">(
     "MANUAL"
   );
@@ -548,20 +814,52 @@ export function LaunchCreateInline({
    * 20–80 (spec §1.3): the share of each firing spent buying the coin back on
    * the chart; the rest thickens the pool right after. Opens on 50. */
   const [bigRedBuybackPct, setBigRedBuybackPct] = useState(BIG_RED_BUYBACK_DEFAULT_PCT);
-  /** Marketing allocation (docs/marketing-pivot-2026-10-11.md §4.1): enabled,
-   *  the launchpad mints the billion plus an airdrop allocation of 1–20% of
-   *  supply into a vault, with a wallet threshold of five per percent and a
-   *  window of the creator's choosing (24 h–21 d, default 7 d). The founder
-   *  never funds anything. Sent as `marketing: { bps, windowSeconds }`, or
-   *  null when off — and ALWAYS null on Robinhood: the bolt-on reaches the
-   *  EVM side through the 404 contract, not this curve (pivot §6.6). */
+  /** Pre-launch marketing (docs/marketing-pivot-2026-10-11.md §4.1, retitled
+   *  and given its three modes by the founder 2026-10-17 —
+   *  docs/pre-launch-marketing-2026-10-17.md §3.7): enabled, the launchpad
+   *  mints the billion plus an airdrop allocation of 1–20% of supply into a
+   *  vault, with a window of the creator's choosing (24 h–21 d, default 7 d;
+   *  21 d when Founder-curated is first picked). The founder never funds
+   *  anything. Sent as `marketing: MarketingInput`, or null when off — and
+   *  ALWAYS null on Robinhood, where step 3 is locked ("Pre-launch marketing
+   *  is Solana-only for now"). */
   const [marketingAllocation, setMarketingAllocation] = useState(false);
   const [marketingBps, setMarketingBps] = useState(MARKETING_BPS_DEFAULT);
   const [marketingWindowSeconds, setMarketingWindowSeconds] = useState(
     MARKETING_WINDOW_DEFAULT_SECONDS
   );
+  /** Open · Whitelist · Founder-curated. Open is today's mechanic keyed by
+   *  the hashtag; Whitelist is the same farm with an approved list the
+   *  dashboard builds and the chain enforces; Curated is fixed slices, set
+   *  below, published by the founder's own signature right after creation. */
+  const [marketingMode, setMarketingMode] = useState<MarketingMode>("OPEN");
+  /** The founder's §3.10 item 8: Curated defaults the window to 21 days — but
+   *  only the FIRST time it is picked, so a window chosen afterwards is never
+   *  overwritten by flipping modes. */
+  const curatedWindowSeeded = useRef(false);
+  /** The campaign hashtag (Open / Whitelist), as typed. Normalised through
+   *  `inspectHashtag` — the one rule the registry and the scorer share. */
+  const [marketingHashtag, setMarketingHashtag] = useState("");
+  /** GET /api/marketing/hashtag/check's verdict, stamped with the exact
+   *  ticker|tag key it was computed for (the reply is async and the creator
+   *  keeps typing — the referral check's discipline). */
+  const [hashtagCheck, setHashtagCheck] = useState<{
+    key: string;
+    status: "checking" | "available" | "unavailable" | "error";
+    code?: string;
+    reason?: string;
+  } | null>(null);
+  /** The Founder-curated slice table. Starts with one empty row — at least
+   *  one slice is required (a curated publish with no leaves is refused). */
+  const [sliceRows, setSliceRows] = useState<SliceRow[]>([{ id: 1, who: "", pct: "" }]);
+  const nextSliceId = useRef(2);
+  /** @handle → its resolution (lowercase, no "@"). */
+  const [handleResolutions, setHandleResolutions] = useState<Record<string, HandleResolution>>({});
+  /** Pasted wallet → whether it is one of the creator's own (the route's
+   *  `self`). Keyed by the address as typed (base58 is case-sensitive). */
+  const [walletChecks, setWalletChecks] = useState<Record<string, WalletCheck>>({});
   // `marketingOn` — the allocation as it will actually be SENT — is derived
-  // below `isCurveToken`, which it depends on.
+  // below `isCurveToken` and the contract pick, which it depends on.
 
   // ── THE TEAM WALLET (spec §1.6; the referral system became it, pivot F5) ─
   // ONE wallet, named at creation, paid `split.teamBps` of every trade OUT OF
@@ -711,9 +1009,8 @@ export function LaunchCreateInline({
 
   // ── The `@` picker (pivot F6): typeahead on /api/users/search ────────────
   // The DM recipient picker's pattern (NewMessageModal): 200 ms after the
-  // last keystroke, one request, the newest answer wins. State lives HERE,
-  // not in the field, because the contracts tree is mounted twice — a search
-  // owned by the leaf would run twice and could show two different lists.
+  // last keystroke, one request, the newest answer wins. State lives here,
+  // beside the verdict it feeds, so the field below only renders.
   const [handleResults, setHandleResults] = useState<HandlePick[]>([]);
   const [handleSearching, setHandleSearching] = useState(false);
   /** The username whose wallet is being resolved right now (one pick at a
@@ -818,15 +1115,99 @@ export function LaunchCreateInline({
   // See the note by `isPresale` above. Fair launch is always a curve; a
   // presale only becomes one when Whitelist is enabled.
   const isCurveToken = !isPresale || whitelistCurve;
-  /** Marketing Allocation as it will actually be SENT. Off on Robinhood (the
-   *  bolt-on reaches the EVM side through the 404 contract, not this curve)
+
+  // ── THE CONTRACT PICK (step 1 — docs/pre-launch-marketing-2026-10-17.md §3.1) ──
+  // Exactly one, mandatory for a curve token, and the thing every other
+  // contract control hangs from. A fixed-raise presale has no curve — no trade
+  // fee to divide, nothing to arm — so no contract applies to it (§3.10 item 2).
+  const [contractPick, setContractPick] = useState<ContractPick | null>(null);
+  /** Why a pick was cleared without the creator clearing it. Shown in step 1
+   *  until they pick again or change chain. */
+  const [pickNotice, setPickNotice] = useState<string | null>(null);
+  /** Can each contract be created HERE, now? On Robinhood each needs its
+   *  factory bound (the capability read); on a fixed presale neither applies. */
+  const bigRedSelectable = isCurveToken && !bigRedUnavailable;
+  const goldSelectable = isCurveToken && !goldUnavailable;
+  /** Nothing on this chain can be picked — Create stays disabled, and step 1
+   *  says so in one sentence (NO_CONTRACT_ON_ROBINHOOD). */
+  const noContractSelectable = isCurveToken && !bigRedSelectable && !goldSelectable;
+  /** Big Red, ARMED or not — DERIVED from the pick (§3.1: the pick is the
+   *  arming; the switch that used to sit on the Big Red card is gone). Armed,
+   *  the DEV share is redirected into the buyback vault (O3), which the
+   *  contract refusal below holds to `split.devBps > 0`. The name is the
+   *  wire's (`bigRedButton` on both write routes), and every verify-bigred C1
+   *  expression reads it unchanged. */
+  const bigRedButton = contractPick === "bigred" && isCurveToken && !bigRedUnavailable;
+  // A chain switch starts the explanation over: a notice about Robinhood's
+  // factories means nothing once the creator is back on Solana. Declared
+  // BEFORE the reset below so a reset in the same commit keeps its notice.
+  useEffect(() => {
+    setPickNotice(null);
+  }, [launchChain]);
+  // RESETS (§3.1, review spec#7). A pick that stops being creatable — a chain
+  // switch, the capability read arriving, the curve going away — goes back to
+  // null and step 1 says why. Never kept: a Big Red pick with no vault behind
+  // it would launch as a plain split, and on Robinhood that is permanent.
+  useEffect(() => {
+    if (contractPick === null) return;
+    if (!isCurveToken) {
+      setContractPick(null);
+      return;
+    }
+    if (contractPick === "bigred" && bigRedUnavailable) {
+      setContractPick(null);
+      setPickNotice(`Your Big Red pick was cleared. ${CURVE_CAPABILITY_COPY.bigRedUnavailable}`);
+    } else if (contractPick === "gold" && goldUnavailable) {
+      setContractPick(null);
+      setPickNotice(`Your Gold Standard pick was cleared. ${CURVE_CAPABILITY_COPY.goldUnavailable}`);
+    }
+  }, [contractPick, isCurveToken, bigRedUnavailable, goldUnavailable]);
+  // THE PICK CONSTRAINS THE SPLIT, on the state itself — the same shape as
+  // the capability fold above, so the wire reads the split literally:
+  //   Big Red → holders 0 (folded into the dev share, which Big Red redirects);
+  //   Gold Standard → a holders share, seeded floor((leg − team) / 2) when it
+  //   is 0, the dev the remainder, so the sum still holds.
+  // Re-run when the leg changes: a chain switch re-derives the default split
+  // (holders 0) in the effect declared above, and Gold must be seeded again.
+  useEffect(() => {
+    if (contractPick === "bigred") {
+      setSplit((s) =>
+        s.holdersBps === 0
+          ? s
+          : { teamBps: s.teamBps, devBps: s.devBps + s.holdersBps, holdersBps: 0 }
+      );
+    } else if (contractPick === "gold") {
+      setSplit((s) => {
+        if (s.holdersBps > 0) return s;
+        const holdersBps = Math.floor((leg - s.teamBps) / 2);
+        if (holdersBps <= 0) return s;
+        return { teamBps: s.teamBps, devBps: leg - s.teamBps - holdersBps, holdersBps };
+      });
+    }
+  }, [contractPick, leg]);
+  function pickContract(pick: ContractPick) {
+    setContractPick(pick);
+    setPickNotice(null);
+  }
+
+  /** Pre-launch marketing as it will actually be SENT. Off until a contract is
+   *  picked (founder's handoff: "the pre-launch marketing toggle unlocks only
+   *  after a contract is selected"), off on Robinhood (Solana-only for now),
    *  and off on a fixed presale, which charges no trade fee and so has nothing
-   *  to reflect (SPLIT_PRESALE_FIXED). Since the composite hook (pivot O1) it
-   *  is exclusive with NOTHING else: a holders share and an allocation ride
-   *  the same mint. Every reader below uses THIS, never the raw toggle, so a
-   *  toggle left on from a Solana draft cannot reach the Robinhood record
-   *  route as a request. */
-  const marketingOn = marketingAllocation && !isRobinhood && isCurveToken;
+   *  to reflect (SPLIT_PRESALE_FIXED). Every reader below uses THIS, never the
+   *  raw toggle, so a toggle left on from a Solana draft cannot reach the
+   *  Robinhood record route as a request. */
+  const marketingOn =
+    marketingAllocation && !isRobinhood && isCurveToken && contractPick !== null;
+  function pickMarketingMode(mode: MarketingMode) {
+    setMarketingMode(mode);
+    // 21 days = the window's ceiling (MARKETING_WINDOW_MAX_SECONDS), the
+    // Curated default (§3.10 item 8) — seeded once, never re-imposed.
+    if (mode === "CURATED" && !curatedWindowSeeded.current) {
+      curatedWindowSeeded.current = true;
+      setMarketingWindowSeconds(MARKETING_WINDOW_MAX_SECONDS);
+    }
+  }
 
   // ── Tokenized agent (expandable) ─────────────────────────────
   const [agentEnabled, setAgentEnabled] = useState(false);
@@ -841,10 +1222,14 @@ export function LaunchCreateInline({
   const [telegram, setTelegram] = useState("");
   const [website, setWebsite] = useState("");
 
-  // ── Community gate (collapsible) ─────────────────────────────
-  // Whole tokens required to enter the coin's community chat; "" or "0"
-  // = open to any holder (the server-side Community default).
-  const [communityGateOpen, setCommunityGateOpen] = useState(false);
+  // ── Community (step 2 — §3.2, the audit's §9 in this build) ────────────
+  // The founder's handoff: "The backend chat is a separate toggle, default
+  // on, with opt-out. Token gating is optional with a true ungated state."
+  // Both chains carry them (Robinhood's record body included — review spec#8).
+  const [chatEnabled, setChatEnabled] = useState(true);
+  /** No gate · Any holder (today's default: hold any amount) · Minimum hold. */
+  const [gateMode, setGateMode] = useState<GateMode>("any");
+  /** Whole tokens for "Minimum hold", digits only. */
   const [communityMinHold, setCommunityMinHold] = useState("");
 
   // ── Launch timer (collapsible) ───────────────────────────────
@@ -852,9 +1237,6 @@ export function LaunchCreateInline({
   // immediately). App-layer policy — the program has no time logic.
   const [timerOpen, setTimerOpen] = useState(false);
   const [launchTimerHours, setLaunchTimerHours] = useState(0);
-
-  // ── Required presale ack ─────────────────────────────────────
-  const [acknowledgeFee, setAcknowledgeFee] = useState(false);
 
   // ── Submission state ─────────────────────────────────────────
   const [submitting, setSubmitting] = useState(false);
@@ -875,6 +1257,9 @@ export function LaunchCreateInline({
      *  renders off and submitRobinhood sends 0 — the route's SOLANA_ONLY
      *  answer there is not a verdict on anything asked for. */
     marketingRequested: boolean;
+    /** Was what went over the wire Founder-curated? Its after-mint copy is
+     *  its own (no hashtag, no dashboard registration — marketingRefusalCopy). */
+    marketingCurated?: boolean;
     /** Solana Big Red: the configure_big_red SECOND transaction's outcome.
      *  The launch above it landed either way; a failure here means the vault
      *  is not yet armed and the dashboard's Configure is the fix — the pane
@@ -884,6 +1269,11 @@ export function LaunchCreateInline({
      *  rides in the create itself on both chains, so it cannot land apart
      *  from the launch. */
     bigRed?: { signature: string } | { error: string; code: string } | null;
+    /** Founder-curated only: publish_curated_snapshot's outcome after the
+     *  metadata write (§3.4). The coin and its allocation exist either way; a
+     *  failure means the slices are not on chain yet, the dashboard's
+     *  "Publish slices" is the fix, and the window is the deadline. */
+    curatedPublish?: { signature: string } | { error: string; code: string } | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -919,14 +1309,12 @@ export function LaunchCreateInline({
 
   // The split only applies to a curve token. When a presale isn't (yet) a
   // curve — i.e. Whitelist is off — fall back to the default division (the
-  // whole leg to the dev: no wallet, no hour, nothing to reflect) and disarm
-  // Big Red, so a hidden section can't smuggle a holders share or a vault
-  // into the submit payload of a market that charges no trade fee.
+  // whole leg to the dev: no wallet, no hour, nothing to reflect); the pick
+  // resets above and `bigRedButton` derives false, so a hidden section can't
+  // smuggle a holders share or a vault into the submit payload of a market
+  // that charges no trade fee.
   useEffect(() => {
-    if (!isCurveToken) {
-      setSplit(defaultSplitFor(launchChain));
-      setBigRedButton(false);
-    }
+    if (!isCurveToken) setSplit(defaultSplitFor(launchChain));
   }, [isCurveToken, launchChain]);
 
   // The team wallet is paid out of CURVE trade fees, so a launch with no curve
@@ -1025,14 +1413,25 @@ export function LaunchCreateInline({
       agentSkillsValid &&
       revenuePctValid);
 
-  // Community gate: the input only admits digits, so this just bounds it
-  // at the fixed 1B total supply. Empty = 0 = open to any holder.
+  // Community gate (§3.2). `gated` is false only for "No gate". "Minimum
+  // hold" needs a whole-token amount from 1 to the fixed 1B supply (the input
+  // only admits digits); its raw figure is BigInt string math at the chain's
+  // decimals — 6 on Solana, 18 on Robinhood — so the gate the room enforces
+  // is exactly the one typed.
+  const gated = gateMode !== "none";
   const communityMinHoldNum =
     communityMinHold === "" ? 0 : Number(communityMinHold);
   const communityMinHoldValid =
-    Number.isInteger(communityMinHoldNum) &&
-    communityMinHoldNum >= 0 &&
-    communityMinHoldNum <= TOTAL_SUPPLY_TOKENS;
+    gateMode !== "min" ||
+    (Number.isInteger(communityMinHoldNum) &&
+      communityMinHoldNum >= 1 &&
+      communityMinHoldNum <= TOTAL_SUPPLY_TOKENS);
+  /** Raw base units for "Minimum hold" at THIS chain's decimals; undefined
+   *  for "No gate" and "Any holder" (the server's 0 = any holder). */
+  const communityMinHoldRawFor = (chain: "solana" | "robinhood"): string | undefined =>
+    gateMode === "min" && communityMinHoldValid && communityMinHoldNum > 0
+      ? wholeTokensToRaw(communityMinHold, GATE_DECIMALS_BY_CHAIN[chain])
+      : undefined;
 
   // Whitelist curve, when on (Presale only), needs at least one handle —
   // either already added or a valid one sitting in the input.
@@ -1069,10 +1468,365 @@ export function LaunchCreateInline({
   const holdersOnPairValid = !(pairMarket && split.holdersBps > 0);
   /** O3: Big Red redirects the dev share — nothing to redirect at 0. */
   const bigRedValid = !bigRedButton || split.devBps > 0;
-  /** The founder's bounds (P2, P4): 1–20% in whole percents, 24 h–21 d. */
+
+  // ── THE PICK MUST HOLD (§3.1) ──
+  // What the pick promises, checked on the STATE: a Big Red pick is armed
+  // (its factory is bound), keeps holders at 0 and gives the dev something to
+  // redirect; a Gold Standard pick has a holders share. The same verdict
+  // gates the button live, is printed beside it, and refuses at submit as
+  // CONTRACT_UNAVAILABLE — a Big Red pick is never sent as a plain split.
+  // A FUNCTION, called live below and again in handleSubmit: a const would be
+  // narrowed to null there by `if (!valid) return` (TS aliases conditions),
+  // and the submit's own re-check is the point.
+  const refuseContract = (): {
+    code: "CONTRACT_REQUIRED" | "CONTRACT_UNAVAILABLE";
+    message: string;
+  } | null =>
+    !isCurveToken
+      ? null
+      : noContractSelectable
+        ? { code: "CONTRACT_UNAVAILABLE", message: NO_CONTRACT_ON_ROBINHOOD }
+        : contractPick === null
+          ? { code: "CONTRACT_REQUIRED", message: "Pick a contract in step 1 — Big Red or Gold Standard." }
+          : contractPick === "bigred"
+            ? !bigRedButton
+              ? { code: "CONTRACT_UNAVAILABLE", message: CURVE_CAPABILITY_COPY.bigRedUnavailable }
+              : split.holdersBps !== 0
+                ? { code: "CONTRACT_UNAVAILABLE", message: "Big Red keeps holders at 0 — the holders share must be 0 bps." }
+                : split.devBps === 0
+                  ? {
+                      code: "CONTRACT_UNAVAILABLE",
+                      message:
+                        "Big Red redirects your dev share, and this split gives the dev 0 bps — give yourself a share on the slider.",
+                    }
+                  : null
+            : goldUnavailable
+              ? { code: "CONTRACT_UNAVAILABLE", message: CURVE_CAPABILITY_COPY.goldUnavailable }
+              : split.holdersBps === 0
+                ? {
+                    code: "CONTRACT_UNAVAILABLE",
+                    message:
+                      "Gold Standard reflects a share to your holders — give holders at least 1 bps on the slider.",
+                  }
+                : null;
+  const contractRefusal = refuseContract();
+  const contractValid = contractRefusal === null;
+
+  // ── PRE-LAUNCH MARKETING (§3.7) ──
+  const marketingFarmed = marketingMode !== "CURATED";
+  /** The hashtag, through the one normaliser — required for Open and
+   *  Whitelist (the hashtag is the only way in), never sent for Curated. */
+  const hashtagVerdict = inspectHashtag(marketingHashtag);
+  const hashtagTag = marketingFarmed && hashtagVerdict.ok ? hashtagVerdict.tag : null;
+  // THE PRE-SIGNATURE AVAILABILITY CHECK, LIVE (review spec#1): the ticker in
+  // EVERY mode, the tag for the farmed modes. The allocation is minted by the
+  // create, before the metadata route registers anything, so a taken ticker
+  // or tag found only afterwards is a vault that can never be published and
+  // burns (audit high #2). The pipeline asks the same route again before any
+  // signature; this one is so the creator hears it while typing. Debounced
+  // like the @handle check at signup; the verdict is stamped with the key it
+  // answers so a reply about the previous keystroke is never shown.
+  const availabilityKey =
+    marketingOn && tickerValid && (!marketingFarmed || hashtagTag)
+      ? `${ticker.toUpperCase()}|${hashtagTag ?? ""}`
+      : null;
+  useEffect(() => {
+    if (!availabilityKey) {
+      setHashtagCheck(null);
+      return;
+    }
+    const key = availabilityKey;
+    const [tickerPart, tagPart] = key.split("|");
+    let alive = true;
+    setHashtagCheck({ key, status: "checking" });
+    const couldNot = "Couldn't check availability — it is checked again before you sign.";
+    const timer = setTimeout(() => {
+      const qs = new URLSearchParams({ ticker: tickerPart });
+      if (tagPart) qs.set("tag", tagPart);
+      fetch(`/api/marketing/hashtag/check?${qs.toString()}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+      })
+        .then(async (r) => {
+          const body = (await r.json().catch(() => null)) as {
+            available?: boolean;
+            code?: string;
+            reason?: string;
+          } | null;
+          if (!alive) return;
+          if (body?.available === true) setHashtagCheck({ key, status: "available" });
+          else if (body?.available === false && body.code)
+            setHashtagCheck({ key, status: "unavailable", code: body.code, reason: body.reason });
+          // A flood limit, a 503 or a body we cannot read is "we could not
+          // check" — never "taken".
+          else setHashtagCheck({ key, status: "error", reason: couldNot });
+        })
+        .catch(() => {
+          if (alive) setHashtagCheck({ key, status: "error", reason: couldNot });
+        });
+    }, 400);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [availabilityKey]);
+  const availability = hashtagCheck && hashtagCheck.key === availabilityKey ? hashtagCheck : null;
+
+  // ── FOUNDER-CURATED SLICES ──
+  // Each row: an @handle (resolved by the server to the wallet it will pay,
+  // shown beside the handle before anything is signed — §3.3 Trust) or a
+  // pasted Solana wallet, and its slice in percent of SUPPLY. The rules are
+  // the pipeline's (MARKETING_SLICES): at least one slice, each ≥ 1 bps,
+  // Σ ≤ the allocation, no wallet twice, never the founder's own wallet.
+  const sliceViews = sliceRows.map((row) => {
+    const who = row.who.trim();
+    const bps = slicePctToBps(row.pct);
+    let handle: string | null = null;
+    let wallet: string | null = null;
+    let issue: string | null = null;
+    let resolving = false;
+    let retryable = false;
+    if (!who) {
+      issue = "Add an @handle or a wallet.";
+    } else if (who.startsWith("@")) {
+      const h = normalizeHandle(who);
+      if (!isValidHandle(h)) {
+        issue = "That isn't a valid @handle.";
+      } else {
+        handle = h;
+        const res = handleResolutions[h];
+        if (!res || res.status === "resolving") resolving = true;
+        else if (res.status === "ok") wallet = res.wallet;
+        else {
+          issue = res.reason;
+          // "Could not resolve" (a transport or sign-in failure) can be asked
+          // again; a refusal ("that's you", "no wallet") cannot.
+          retryable = res.status === "error";
+        }
+      }
+    } else if (REFERRAL_SOLANA_SHAPE.test(who)) {
+      wallet = who;
+    } else {
+      issue = "Paste a Solana wallet address, or type @ and a Sigma handle.";
+    }
+    if (!issue && wallet && sigma.walletAddress && wallet === sigma.walletAddress) {
+      issue = "That's your own wallet — the founder can't take a slice.";
+    }
+    // A PASTED wallet is checked against every wallet of the signed-in
+    // account (the route's `self`), not only the connected one — and the row
+    // is not valid until that answer is in, so Create cannot sign over it.
+    if (!issue && wallet && !handle) {
+      const chk = walletChecks[wallet];
+      if (!chk || chk.status === "checking") resolving = true;
+      else if (chk.status === "self") issue = "That's one of your own wallets — the founder can't take a slice.";
+      else if (chk.status === "error") {
+        issue = chk.reason;
+        retryable = true;
+      }
+    }
+    if (!issue && !resolving) {
+      if (row.pct.trim() === "") issue = "Set its slice of supply.";
+      else if (bps === null) issue = "A slice is a percent of supply: at least 0.01%, two decimals at most.";
+    }
+    return { ...row, handle, wallet, bps, issue, resolving, retryable };
+  });
+  // No wallet twice (two handles can resolve to one wallet) and no handle
+  // twice — one slice per recipient.
+  {
+    const walletCount = new Map<string, number>();
+    const handleCount = new Map<string, number>();
+    for (const v of sliceViews) {
+      if (v.wallet) walletCount.set(v.wallet, (walletCount.get(v.wallet) ?? 0) + 1);
+      if (v.handle) handleCount.set(v.handle, (handleCount.get(v.handle) ?? 0) + 1);
+    }
+    for (const v of sliceViews) {
+      if (v.issue) continue;
+      if ((v.wallet && (walletCount.get(v.wallet) ?? 0) > 1) || (v.handle && (handleCount.get(v.handle) ?? 0) > 1)) {
+        v.issue = "Listed twice — each wallet takes one slice.";
+      }
+    }
+  }
+  const sliceTotalBps = sliceViews.reduce((t, v) => t + (v.bps ?? 0), 0);
+  const slicesResolving = sliceViews.some((v) => v.resolving);
+  const slicesOverAllocation = sliceTotalBps > marketingBps;
+  const slicesValid =
+    sliceViews.length > 0 &&
+    !slicesResolving &&
+    sliceViews.every((v) => v.issue === null && v.wallet !== null && v.bps !== null) &&
+    sliceTotalBps > 0 &&
+    !slicesOverAllocation;
+  /** Handles that have no resolution yet — resolved together, debounced. A
+   *  sorted, comma-joined STRING so the effect re-runs on a change of set,
+   *  not on every render. */
+  const pendingHandleKey = Array.from(
+    new Set(
+      sliceViews
+        .filter((v) => v.handle !== null && !handleResolutions[v.handle])
+        .map((v) => v.handle as string)
+    )
+  )
+    .sort()
+    .join(",");
+  /** Pasted wallets with no `self` answer yet — the same debounced batch. */
+  const pendingWalletKey = Array.from(
+    new Set(
+      sliceViews
+        .filter((v) => v.handle === null && v.wallet !== null && v.wallet !== sigma.walletAddress && !walletChecks[v.wallet])
+        .map((v) => v.wallet as string)
+    )
+  )
+    .sort()
+    .join(",");
+  /** POST /api/marketing/resolve — creator-authenticated; the server's own
+   *  marketing rule (resolveWalletForUser on Solana), so the wallet shown is
+   *  the wallet paid; and, for each PASTED wallet, whether it is one of the
+   *  caller's own (`wallets` → `walletResults: [{ wallet, self }]`). A
+   *  transport failure is "could not resolve / check", never a refusal and
+   *  never a pass: an unchecked pasted wallet keeps its row invalid. */
+  async function resolveSliceRecipients(
+    handles: string[],
+    wallets: string[]
+  ): Promise<{ handles: Record<string, HandleResolution>; wallets: Record<string, WalletCheck> }> {
+    // The route takes at most RESOLVE_BATCH entries per call, handles and
+    // wallets COMBINED (it pairs handles with wallets, so it is deliberately
+    // narrow); a longer slice table is resolved in batches rather than
+    // refused whole — handles first, then wallets, RESOLVE_BATCH at a time.
+    if (handles.length + wallets.length > RESOLVE_BATCH) {
+      const out = { handles: {} as Record<string, HandleResolution>, wallets: {} as Record<string, WalletCheck> };
+      const entries = [
+        ...handles.map((h) => ({ kind: "handle" as const, v: h })),
+        ...wallets.map((w) => ({ kind: "wallet" as const, v: w })),
+      ];
+      for (let i = 0; i < entries.length; i += RESOLVE_BATCH) {
+        const chunk = entries.slice(i, i + RESOLVE_BATCH);
+        const part = await resolveSliceRecipients(
+          chunk.filter((e) => e.kind === "handle").map((e) => e.v),
+          chunk.filter((e) => e.kind === "wallet").map((e) => e.v)
+        );
+        Object.assign(out.handles, part.handles);
+        Object.assign(out.wallets, part.wallets);
+      }
+      return out;
+    }
+    const out = { handles: {} as Record<string, HandleResolution>, wallets: {} as Record<string, WalletCheck> };
+    if (handles.length === 0 && wallets.length === 0) return out;
+    const couldNot = "Couldn't resolve this handle — try again.";
+    const couldNotCheck = "Couldn't check whether this wallet is yours — try again.";
+    try {
+      const r = await fetch("/api/marketing/resolve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(wallets.length > 0 ? { handles, wallets } : { handles }),
+      });
+      const body = (await r.json().catch(() => null)) as {
+        results?: { handle: string; wallet: string | null; self: boolean; reason?: string }[];
+        walletResults?: { wallet: string; self: boolean }[];
+      } | null;
+      if (!r.ok || !body) {
+        const reason = r.status === 401 ? "Sign in to resolve @handles." : couldNot;
+        const walletReason = r.status === 401 ? "Sign in to check pasted wallets." : couldNotCheck;
+        for (const h of handles) out.handles[h] = { status: "error", reason };
+        for (const w of wallets) out.wallets[w] = { status: "error", reason: walletReason };
+        return out;
+      }
+      for (const h of handles) {
+        const hit = Array.isArray(body.results) ? body.results.find((x) => normalizeHandle(x.handle) === h) : undefined;
+        if (!hit) out.handles[h] = { status: "error", reason: couldNot };
+        else if (hit.self) out.handles[h] = { status: "refused", reason: "That's you — the founder can't take a slice." };
+        else if (!hit.wallet)
+          out.handles[h] = { status: "refused", reason: hit.reason ?? `@${h} has no Solana wallet on Sigma yet.` };
+        else out.handles[h] = { status: "ok", wallet: hit.wallet };
+      }
+      for (const w of wallets) {
+        // A wallet the route did not answer for is UNCHECKED — never "not yours".
+        const hit = Array.isArray(body.walletResults)
+          ? body.walletResults.find((x) => x.wallet === w && typeof x.self === "boolean")
+          : undefined;
+        out.wallets[w] = !hit ? { status: "error", reason: couldNotCheck } : hit.self ? { status: "self" } : { status: "ok" };
+      }
+    } catch {
+      for (const h of handles) out.handles[h] = { status: "error", reason: couldNot };
+      for (const w of wallets) out.wallets[w] = { status: "error", reason: couldNotCheck };
+    }
+    return out;
+  }
+  useEffect(() => {
+    if (!marketingOn || marketingMode !== "CURATED" || (!pendingHandleKey && !pendingWalletKey)) return;
+    const handles = pendingHandleKey ? pendingHandleKey.split(",") : [];
+    const wallets = pendingWalletKey ? pendingWalletKey.split(",") : [];
+    // Only the TIMER is cancelled on a change: once sent, a reply is written
+    // whatever the table looks like by then (it is keyed by handle / wallet,
+    // so it can only ever describe what it was asked about).
+    const timer = setTimeout(() => {
+      setHandleResolutions((prev) => {
+        const next = { ...prev };
+        for (const h of handles) next[h] = { status: "resolving" };
+        return next;
+      });
+      setWalletChecks((prev) => {
+        const next = { ...prev };
+        for (const w of wallets) next[w] = { status: "checking" };
+        return next;
+      });
+      void resolveSliceRecipients(handles, wallets).then((out) => {
+        setHandleResolutions((prev) => ({ ...prev, ...out.handles }));
+        setWalletChecks((prev) => ({ ...prev, ...out.wallets }));
+      });
+    }, 500);
+    return () => clearTimeout(timer);
+    // resolveSliceRecipients reads nothing from render state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [marketingOn, marketingMode, pendingHandleKey, pendingWalletKey]);
+  /** Ask again for a row whose answer was "could not" — a handle or a pasted
+   *  wallet (the two key spaces cannot collide: a handle is lowercase with no
+   *  base58-only shape, and clearing a missing key is a no-op). */
+  function retrySliceHandle(key: string) {
+    setHandleResolutions((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setWalletChecks((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  /** Why step 3's toggle is locked, or null when it can be switched on. The
+   *  order is the order a creator can fix them in: the chain, the curve, the
+   *  pick. Robinhood says "Solana-only for now" and nothing more — the
+   *  EVM-side promise this card used to make is not a built contract. */
+  const marketingLock: { badge: string; reason: string } | null = isRobinhood
+    ? { badge: "Solana only", reason: "Pre-launch marketing is Solana-only for now." }
+    : !isCurveToken
+      ? {
+          badge: "Needs a curve",
+          reason:
+            "A fixed-raise presale charges no trade fee, so it has nothing to reflect and no paper-hands tax to route. Turn on Whitelist Only Bonding Curve, or launch a Fair Launch, to add pre-launch marketing.",
+        }
+      : contractPick === null
+        ? { badge: "Pick a contract first", reason: "Pick a contract first — pre-launch marketing unlocks once step 1 has one." }
+        : null;
+  const hashtagInputId = useId();
+  /** The picker's availability, with the launch's split as context (O6: a
+   *  holders share greys every pair it cannot ride on). Memoised so the
+   *  picker's own memo of its rows does not recompute every render. */
+  const pairAvailabilityFor = useCallback(
+    (p: PairRow) => availabilityForPair(p, { holdersShare: split.holdersBps > 0 }),
+    [split.holdersBps]
+  );
+
+  /** The founder's bounds (P2, P4): 1–20% in whole percents, 24 h–21 d; the
+   *  hashtag for the farmed modes; the slices for Curated; and no ticker or
+   *  tag the availability check has already said is taken. */
   const marketingValid =
     !marketingOn ||
-    (isValidMarketingBps(marketingBps) && isValidMarketingWindow(marketingWindowSeconds));
+    (isValidMarketingBps(marketingBps) &&
+      isValidMarketingWindow(marketingWindowSeconds) &&
+      (marketingFarmed ? hashtagTag !== null : slicesValid) &&
+      availability?.status !== "unavailable");
 
   const valid =
     nameValid &&
@@ -1086,6 +1840,7 @@ export function LaunchCreateInline({
     hourValid &&
     holdersOnPairValid &&
     bigRedValid &&
+    contractValid &&
     marketingValid &&
     communityMinHoldValid &&
     // ⚠️ GATED BEFORE THE CHAIN, NOT AFTER IT. Both images are required by
@@ -1219,12 +1974,24 @@ export function LaunchCreateInline({
           imageUrl: uploadedImageUrl,
           bannerUrl: uploadedBannerUrl,
           launchTimerHours,
-          // Always 0 here: the marketing bolt-on reaches the EVM side through
-          // the 404 contract, not this curve (the card is disabled on
-          // Robinhood) and the record route answers 400 MARKETING_SOLANA_ONLY
-          // to anything else. A toggle left on from a Solana draft must not
-          // turn a successful Robinhood launch into a failed record.
+          // Always 0 here: pre-launch marketing is Solana-only for now (step 3
+          // is locked on Robinhood) and the record route answers 400
+          // MARKETING_SOLANA_ONLY to anything else. A toggle left on from a
+          // Solana draft must not turn a successful Robinhood launch into a
+          // failed record.
           marketingAllocationBps: 0,
+          // ── THE COMMUNITY CONTROLS AND THE SOCIALS, ON THIS CHAIN TOO (§3.2,
+          // review spec#8). This body used to carry none of them, and the
+          // route wrote a hardcoded 0 gate — so a Robinhood creator who turned
+          // the chat off still got a chat, and one who picked No gate still
+          // got a gate. The minimum hold is raw at the ERC-20's 18 decimals,
+          // as a decimal string (BigInt math, never a Number).
+          chatEnabled,
+          gated,
+          communityMinHoldRaw: communityMinHoldRawFor("robinhood"),
+          twitterUrl: twitter.trim() || undefined,
+          telegramUrl: telegram.trim() || undefined,
+          websiteUrl: website.trim() || undefined,
           // ── THE SPLIT, as signed into createLaunchSplit (pivot §6.6) ──
           // The route re-validates the sum and the wallet rule through the
           // same `validateLaunchSplit` and reads `splits(token)` back, so
@@ -1302,18 +2069,20 @@ export function LaunchCreateInline({
     // scripted click, or any future caller that sets this state directly. The
     // authority for "can this be the quote" is the same derivation the picker
     // renders from, so ask it again here rather than trusting the button.
+    // The same context the picker was handed (a holders share greys every
+    // pair it cannot ride on), and the same per-chain rows.
     {
-      const picked = PUMP_PAIRS.find((p) => p.key === quoteAssetKey);
+      const picked = pairRowsFor(launchChain).find((p) => p.key === quoteAssetKey);
       if (!picked) {
         setError(`Unknown quote asset "${quoteAssetKey}". Pick a pair to continue.`);
         return;
       }
-      const avail = availabilityForPair(picked);
+      const avail = availabilityForPair(picked, { holdersShare: split.holdersBps > 0 });
       if (!avail.selectable) {
         // The registry's own words, never a message invented here — so the
         // reason a creator reads is the reason the chain would give.
         setError(
-          `${picked.symbol} cannot be the quote asset yet: ${avail.reasons.join("; ")}.`
+          `${picked.symbol} can't be the pair: ${avail.reasons.map((r) => r.replace(/\.\s*$/, "")).join("; ")}.`
         );
         return;
       }
@@ -1342,10 +2111,38 @@ export function LaunchCreateInline({
       );
       return;
     }
+    // ── THE PICK, AGAIN, AT SUBMIT (§3.1) ── the live verdict a second time,
+    // on the state: a pick whose promise does not hold (Big Red not armed,
+    // Gold Standard with no holders share) is refused, never sent as a plain
+    // split.
+    {
+      const refusal = refuseContract();
+      if (refusal) {
+        setError(`${refusal.message} (${refusal.code})`);
+        return;
+      }
+    }
     const teamWallet = split.teamBps > 0 ? referralWallet : null;
     const hourUtc = split.holdersBps > 0 ? goldHourUtc : NO_GOLD_HOUR;
+    // Pre-launch marketing as sent (§3.4 MarketingInput): the hashtag only
+    // for the farmed modes, the slices only for Founder-curated — points are
+    // bps of SUPPLY, the handle kept beside its wallet for the record route.
+    const curatedSlices: MarketingSlice[] | null =
+      marketingOn && marketingMode === "CURATED"
+        ? sliceViews.map((v) =>
+            v.handle
+              ? { wallet: v.wallet as string, points: v.bps as number, handle: v.handle }
+              : { wallet: v.wallet as string, points: v.bps as number }
+          )
+        : null;
     const marketing: MarketingInput | null = marketingOn
-      ? { bps: marketingBps, windowSeconds: marketingWindowSeconds }
+      ? {
+          bps: marketingBps,
+          windowSeconds: marketingWindowSeconds,
+          mode: marketingMode,
+          hashtag: marketingFarmed ? hashtagTag : null,
+          slices: curatedSlices,
+        }
       : null;
     const pendingHandle = normalizeHandle(whitelistInput);
     const allHandles =
@@ -1376,11 +2173,11 @@ export function LaunchCreateInline({
     // ── BIG RED'S CONFIG, BEFORE EITHER CHAIN ──
     // O3: Big Red redirects the DEV share only — a split that gives the dev
     // 0 bps has nothing to redirect, and both chains refuse it
-    // (BigRedNothingToRedirect). The effect on `split.devBps` disarms the
-    // toggle; this guards the state in case a submit races it.
+    // (BigRedNothingToRedirect). The contract refusal above already holds a
+    // Big Red pick to it; this guards the state in case a submit races it.
     if (bigRedButton && split.devBps === 0) {
       setError(
-        "Big Red redirects your dev share, and this split gives the dev 0 bps — there is nothing to redirect. Give the dev a share, or leave Big Red off."
+        "Big Red redirects your dev share, and this split gives the dev 0 bps — there is nothing to redirect. Give the dev a share, or pick Gold Standard."
       );
       return;
     }
@@ -1502,13 +2299,55 @@ export function LaunchCreateInline({
         }
       : undefined;
 
-    // Community gate: whole tokens → raw base units (6 decimals) as a
-    // decimal STRING — JSON can't carry BigInt. 0/empty → undefined so
-    // the server keeps its open-to-any-holder default.
-    const communityMinHoldRaw =
-      communityMinHoldValid && communityMinHoldNum > 0
-        ? (BigInt(communityMinHoldNum) * TOKEN_RAW_PER_WHOLE).toString()
-        : undefined;
+    // Community gate: "Minimum hold" in raw base units at Solana's 6
+    // decimals, as a decimal STRING (JSON can't carry BigInt); undefined for
+    // "No gate" and "Any holder", where `gated` says which.
+    const communityMinHoldRaw = communityMinHoldRawFor("solana");
+
+    // ── THE CURATED WALLETS, RESOLVED AGAIN BEFORE ANY SIGNATURE (§3.3 Trust) ──
+    // The table shows each @handle's wallet; the slices the founder publishes
+    // pay exactly those wallets. A handle whose wallet moved since it was
+    // shown — or that no longer resolves — stops the launch here, with the
+    // fresh answer on screen, rather than paying an address nobody looked at.
+    if (curatedSlices) {
+      const handles = Array.from(
+        new Set(curatedSlices.flatMap((sl) => (sl.handle ? [sl.handle] : [])))
+      );
+      // And every PASTED wallet is asked again whether it is one of the
+      // creator's own — the founder set is never paid, and the program
+      // refuses only allocation.founder, so this is the last place a second
+      // linked wallet can be stopped before it is signed into the tree.
+      const pasted = Array.from(
+        new Set(curatedSlices.flatMap((sl) => (sl.handle ? [] : [sl.wallet])))
+      );
+      if (handles.length > 0 || pasted.length > 0) {
+        const fresh = await resolveSliceRecipients(handles, pasted);
+        const moved = curatedSlices.filter((sl) => {
+          if (!sl.handle) return false;
+          const f = fresh.handles[sl.handle];
+          return !(f && f.status === "ok" && f.wallet === sl.wallet);
+        });
+        const own = pasted.filter((w) => fresh.wallets[w]?.status === "self");
+        const unchecked = pasted.filter((w) => fresh.wallets[w]?.status !== "ok" && fresh.wallets[w]?.status !== "self");
+        if (moved.length > 0 || own.length > 0 || unchecked.length > 0) {
+          setHandleResolutions((prev) => ({ ...prev, ...fresh.handles }));
+          setWalletChecks((prev) => ({ ...prev, ...fresh.wallets }));
+          setError(
+            moved.length > 0
+              ? `${moved.map((sl) => `@${sl.handle}`).join(", ")} ${
+                  moved.length === 1 ? "no longer resolves to the wallet" : "no longer resolve to the wallets"
+                } shown in your slice table. Check the table, then create again — nothing was signed.`
+              : own.length > 0
+                ? `${own.map(shortWallet).join(", ")} ${
+                    own.length === 1 ? "is one of your own wallets" : "are your own wallets"
+                  } — the founder can't take a slice. Remove ${own.length === 1 ? "it" : "them"}, then create again — nothing was signed.`
+                : "Sigma couldn't check whether the pasted wallets in your slice table are yours, so nothing was signed. Try again in a moment."
+          );
+          setSubmitting(false);
+          return;
+        }
+      }
+    }
 
     try {
       const result = await runFairLaunchPipeline(
@@ -1546,13 +2385,19 @@ export function LaunchCreateInline({
           // The Golden Hour — consulted only with a holders share; the
           // pipeline sends NO_GOLD_HOUR otherwise (O4).
           hourUtc,
-          // The marketing bolt-on (P1–P4): whole percents as bps and the
-          // creator's window in seconds, or null. `marketingOn` is already
-          // false on Robinhood and on a fixed presale.
+          // Pre-launch marketing (P1–P4 and the founder's three modes): the
+          // bps, the window, the mode, the hashtag or the slices — or null.
+          // `marketingOn` is already false on Robinhood, on a fixed presale
+          // and before a contract is picked. The pipeline checks the
+          // ticker/tag availability again before any signature, and publishes
+          // the curated slices after the metadata write.
           marketing,
           bigRed: bigRedConfig,
           whitelist: whitelistConfig,
           agent: agentConfig,
+          // The community controls (§3.2): the chat (default on) and the gate.
+          chatEnabled,
+          gated,
           communityMinHoldRaw,
           launchTimerHours: launchTimerHours > 0 ? launchTimerHours : undefined,
           // The Pairing step's selection, persisted so the stock badge has
@@ -1576,8 +2421,11 @@ export function LaunchCreateInline({
         // The same expression the pipeline call above sent, read once here
         // so the pane judges what went over the wire, not live form state.
         marketingRequested: marketing !== null,
+        marketingCurated: marketing?.mode === "CURATED",
         // configure_big_red's own outcome, when Big Red was armed.
         bigRed: result.bigRed ?? null,
+        // publish_curated_snapshot's own outcome, when the mode is Curated.
+        curatedPublish: result.curatedPublish ?? null,
       });
 
       if (onSubmit) {
@@ -1604,7 +2452,10 @@ export function LaunchCreateInline({
             split,
             teamWallet,
             hourUtc,
+            contract: isCurveToken ? contractPick : null,
             marketing,
+            chatEnabled,
+            gated,
             bigRed: bigRedConfig,
             quoteAssetKey,
             whitelist: whitelistConfig,
@@ -1620,7 +2471,16 @@ export function LaunchCreateInline({
 
       setTimeout(() => setSuccess(null), 8000);
     } catch (err) {
-      if (err instanceof PipelineError) {
+      // The pre-signature availability refusals read in the same plain words
+      // as the success pane's — the pipeline raises them before any wallet
+      // prompt, so the honest ending is that nothing was signed.
+      const beforeSigning =
+        err instanceof PipelineError
+          ? marketingRefusalCopy(err.code, "before-signing", marketing?.mode === "CURATED")
+          : null;
+      if (beforeSigning) {
+        setError(beforeSigning);
+      } else if (err instanceof PipelineError) {
         setError(
           `${describeStep(err.step).replace(/…$/, "")} — ${err.message}`
         );
@@ -1649,431 +2509,35 @@ export function LaunchCreateInline({
     return parts.join(" · ");
   })();
 
-  // ── The contracts cue cards — ONE element tree, mounted twice ───────────
-  // Rendered under the preview in the xl+ right rail AND inside the form as
-  // "Step 4 · Contracts" below xl (`hidden xl:block` / `block xl:hidden`), so
-  // the decisions here exist on a laptop — the rail is `hidden xl:block`, and
-  // for a long time anything in it simply did not exist below 1280px. The
-  // tree is built once so the two mounts cannot drift: every value is state
-  // that lives up here, every control calls the same setter. Per-mount ids
-  // (the sliders, the hour select) come from useId inside the leaf components,
-  // never from a literal, so the duplicate mount never duplicates an id.
-  //
-  // Memoised with every value it renders as a dep (same discipline the
-  // preview memo below is gated on): the rail effect re-runs whenever this
-  // changes, and a missing dep here freezes a readout in the rail while the
-  // thumb moves — the exact defect bigRedBuybackPct once had.
-  const contractsTree = useMemo(
-    () => (
-      <div className="flex flex-col gap-2.5">
-        {/* Whitelist — Presale only. It's the gating decision that
-            turns a fixed presale into a bonding-curve token, so it
-            leads the list. */}
-        {isPresale && (
-          <FeatureToggleCard
-            icon={<ShieldCheck size={18} />}
-            tone="blue"
-            title="Whitelist Only Bonding Curve"
-            subtitle="Only your listed @handles can buy on the curve."
-            info={
-              <div className="space-y-1.5">
-                <p>
-                  Restricts buying on the bonding curve to wallets
-                  linked to the @handles you list — same curve
-                  mechanics and graduation target as a normal launch,
-                  just a gated buyer set.
-                </p>
-                <p>
-                  Turning this on makes your presale a bonding-curve
-                  token, which unlocks the creator-fee split below.
-                </p>
-                <p>
-                  It auto-graduates after a maximum of{" "}
-                  <span className="font-bold text-ink-200">
-                    {DEFAULT_BONDING_MAX_DAYS} days
-                  </span>{" "}
-                  even if it hasn&apos;t hit the target — or earlier if
-                  you set a custom graduation date.
-                </p>
-              </div>
-            }
-            on={whitelistCurve}
-            onToggle={() => setWhitelistCurve((v) => !v)}
-            accent={A}
-          >
-            <WhitelistCurveConfig
-              handles={whitelistHandles}
-              input={whitelistInput}
-              setInput={setWhitelistInput}
-              commitInput={commitWhitelistInput}
-              removeHandle={removeWhitelistHandle}
-              customGradDate={customGradDate}
-              setCustomGradDate={setCustomGradDate}
-              accent={A}
-            />
-          </FeatureToggleCard>
-        )}
-
-        {/* Tokenized agent — both flows. */}
-        <FeatureToggleCard
-          icon={<Bot size={18} />}
-          tone="green"
-          title="Tokenized agent"
-          subtitle="Automated buybacks and burns."
-          info="Turns your coin into an AI agent that uses accumulated creator rewards to automatically buy back and burn supply over time."
-          on={agentEnabled}
-          onToggle={() => setAgentEnabled((v) => !v)}
-          accent={A}
-        />
-
-        {/* ── THE SPLIT (pivot §6.7) — only for a curve token (any Fair
-            Launch, or a Presale once Whitelist is on). A fixed presale has no
-            curve fees, so there is nothing to divide there. Three sliders,
-            the team wallet (required iff the team has a share), the Golden
-            Hour (shown iff holders have one) and Big Red as a post-launch
-            arming toggle (needs a dev share). */}
-        {isCurveToken && (
-          <div className="space-y-2">
-            <div className="flex items-center gap-2 px-0.5 pt-1">
-              <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-400">
-                Creator fee split
-              </span>
-              <span className="flex-1 h-px bg-ink-800" />
-              <span className="text-[10.5px] font-semibold text-ink-500">locked at launch</span>
-            </div>
-            {/* The total is the total. The sliders only divide the creator
-                leg of it; the liquidity and Sigma legs are never touched by
-                any of them. Stated once, up front, so no control has to
-                repeat the arithmetic — and none can misstate it. */}
-            <p className="px-0.5 text-[11px] leading-snug text-ink-500">
-              The {tradeFeeLabel} total trading fee never changes. This divides its{" "}
-              {feeLabel(leg)} creator leg between your team wallet, you and your holders, in
-              whole basis points that must add up to {leg}. Sigma&apos;s share and the
-              liquidity leg are untouched, and the division can&apos;t be changed after
-              launch.
-            </p>
-
-            <SplitSliders
-              split={split}
-              setSplit={setSplit}
-              leg={leg}
-              chain={launchChain}
-              pairMarket={pairMarket}
-              holdersLockReason={goldUnavailable ? CURVE_CAPABILITY_COPY.goldUnavailable : null}
-              accent={A}
-            />
-
-            {/* ── THE TEAM WALLET (spec §1.6, pivot F5/O7) ──────────────────
-                Under the sliders because it is where the team share goes:
-                required exactly when that share is above 0, a note otherwise.
-                Pasted, or picked by @handle and resolved to the wallet the
-                account holds on THIS chain. */}
-            <ReferralPartnerField
-              value={referralInput}
-              setValue={setReferralInput}
-              verdict={referralVerdict}
-              accent={A}
-              required={teamWalletRequired}
-              teamFeeLabel={teamFeeLabelFor(launchChain, split)}
-              devFeeLabel={devFeeLabelFor(launchChain, split)}
-              handleMode={handleMode}
-              handleQuery={handleQuery}
-              handleResults={handleResults}
-              handleSearching={handleSearching}
-              pickingHandle={pickingHandle}
-              onPickHandle={pickHandle}
-            />
-
-            {/* ── THE GOLDEN HOUR (O4) — iff holders have a share. The hour
-                waives the HOLDERS share only: team and dev are paid in it.
-                Hidden at holders 0, when NO_GOLD_HOUR is sent instead. */}
-            {split.holdersBps > 0 && (
-              <div className="rounded-2xl border border-amber-400/30 bg-ink-900/40 px-4 py-3.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-amber-300">
-                    <Crown size={16} />
-                  </span>
-                  <span className="text-[12.5px] font-bold text-ink-100">Golden Hour</span>
-                </div>
-                <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
-                  Your holders&apos; {holdersFeeLabelFor(launchChain, split)} is reflected to
-                  them through Gold on every trade. Pick one hour a day in which that
-                  holders share only is waived — traders pay{" "}
-                  {goldHourTradeFeeLabelFor(launchChain, split)} instead of {tradeFeeLabel}{" "}
-                  in it, and your team wallet and dev share are still paid.
-                </p>
-                <GoldHourPicker
-                  value={goldHourUtc}
-                  onChange={setGoldHourUtc}
-                  traderFeeInHourLabel={goldHourTradeFeeLabelFor(launchChain, split)}
-                  totalFeeLabel={tradeFeeLabel}
-                  className="mt-3"
-                />
-              </div>
-            )}
-
-            {/* ── BIG RED — an ARMING toggle (O3), not a destination. It
-                redirects the DEV share into the vault; the team wallet and
-                holders are paid exactly as the sliders say. Disabled, with a
-                note, while the dev share is 0: there is nothing to redirect,
-                and both chains refuse the arming.
-                The two chains differ in WHEN, and the copy says so (founder,
-                2026-10-17; audit §10.4). Solana arms it AFTER the create —
-                configure_big_red, a second signed transaction — and the
-                dashboard can re-split, retarget or disable it later. Robinhood
-                deploys the vault INSIDE the create transaction with every
-                setting `immutable`, and the curve has no arming or setter path
-                afterwards: a setter is a contract append, not yet written, so
-                until it lands this card tells the creation-only truth. */}
-            <FeatureToggleCard
-              icon={<Target size={18} />}
-              tone="rose"
-              title="Big Red"
-              subtitle={
-                isRobinhood
-                  ? "Redirect your dev share into a buyback vault — fixed when the market is created."
-                  : "Redirect your dev share into a buyback vault after launch."
-              }
-              disabled={split.devBps === 0 || bigRedUnavailable}
-              badge={
-                bigRedUnavailable
-                  ? "Not on Robinhood yet"
-                  : split.devBps === 0
-                    ? "Needs a dev share"
-                    : isRobinhood
-                      ? "Set at creation, permanent"
-                      : undefined
-              }
-              info={
-                bigRedUnavailable ? (
-                  <p>{CURVE_CAPABILITY_COPY.bigRedUnavailable}</p>
-                ) : split.devBps === 0 ? (
-                  <p>
-                    Big Red redirects your dev share{isRobinhood ? "" : " after launch"}, and
-                    this split gives the dev 0 bps — there is nothing to redirect. Give
-                    yourself a share on the slider above to arm it.
-                  </p>
-                ) : (
-                  <div className="space-y-1.5">
-                    <p>
-                      Big Red redirects your dev share{isRobinhood ? "" : " after launch"}:
-                      your {devFeeLabelFor(launchChain, split)} of every trade accrues in a
-                      vault instead of your wallet. Each firing has two legs, in order: the
-                      buyback leg buys your coin on the chart against the pool, then the
-                      liquidity leg thickens the pool right after through Sigma&apos;s DEX,
-                      so sellers face a deeper book. You control the bought tokens; the LP
-                      position is yours and shows in your dashboard. Your team wallet and
-                      holders are paid exactly as above.
-                    </p>
-                    {isRobinhood ? (
-                      <p>
-                        <span className="font-bold text-ink-200">Fixed at creation</span> — on
-                        Robinhood the vault is deployed inside the create transaction and its
-                        buyback split is permanent. It cannot be armed later, and it cannot be
-                        changed or disabled afterwards, so leaving Big Red off here is
-                        permanent too. Solana lets you arm, change or disable it from your
-                        dashboard at any time.
-                      </p>
-                    ) : (
-                      <p>
-                        <span className="font-bold text-ink-200">Target market cap</span>{" "}
-                        — set a market cap; at launch it is stored as the pool depth
-                        that cap means at graduation-depth liquidity, and the first
-                        time the pool reaches it the vault fires once. Liquidity added
-                        later deepens the pool, so the fire lands at about your cap.
-                      </p>
-                    )}
-                    <p>
-                      <span className="font-bold text-ink-200">Manual trigger</span> —
-                      press Big Red whenever you want, with whatever has accrued.
-                    </p>
-                  </div>
-                )
-              }
-              on={bigRedButton}
-              onToggle={() => setBigRedButton((v) => !v)}
-              accent={A}
-            >
-              <p className="mb-3 text-[11px] leading-snug text-ink-400">
-                Big Red redirects your dev share{isRobinhood ? "" : " after launch"} —{" "}
-                {devFeeLabelFor(launchChain, split)} of every trade goes to the vault instead
-                of you.{" "}
-                {isRobinhood
-                  ? "Deployed inside the create transaction and fixed from then on: it cannot be armed, changed or disabled later."
-                  : "Armed on chain right after your launch, in a second transaction you sign, and yours to change or disable from the dashboard."}
-              </p>
-              <BigRedConfig
-                mode={bigRedMode}
-                setMode={setBigRedMode}
-                targetMcap={bigRedTargetMcap}
-                setTargetMcap={setBigRedTargetMcap}
-                accent={A}
-                isRobinhood={isRobinhood}
-                solUsd={createSolUsd}
-                marketingBps={marketingOn ? marketingBps : 0}
-              />
-              <BigRedSplitControl
-                bigRedBuybackPct={bigRedBuybackPct}
-                setBigRedBuybackPct={setBigRedBuybackPct}
-                accent={A}
-                isRobinhood={isRobinhood}
-              />
-            </FeatureToggleCard>
-          </div>
-        )}
-
-        {/* Marketing Allocation — the bolt-on (docs/marketing-pivot-2026-10-11.md
-            §4.1, P1–P13). Enabled, create_launch_split mints the billion plus
-            the airdrop allocation into a vault, in the SAME transaction as
-            the split; nothing is carved out of the curve and the founder
-            never funds anything. The toggle's line, the slider copy, the
-            threshold line, the window copy, the warning, the burn notice and
-            the tax disclosure are the founder's exact strings — verify-
-            marketing pins each one.
-
-            Exclusive with nothing but a fixed presale (no trade fee, nothing
-            to reflect): since the composite hook, a holders share and an
-            allocation ride the same mint.
-
-            Solana only on this curve: the bolt-on reaches the EVM side
-            through the 404 contract (pivot §6.6), so on Robinhood the card is
-            the house "not yet" shape — disabled, badged, saying why — and
-            submitRobinhood sends 0. */}
-        <FeatureToggleCard
-          icon={<Megaphone size={18} />}
-          tone="blue"
-          title="Marketing Allocation"
-          subtitle="Add a marketing allocation. A token vault unlocks as you hit your wallet threshold — if you don't reach it in your chosen window, the allocation burns automatically."
-          disabled={isRobinhood || !isCurveToken}
-          badge={isRobinhood ? "Solana only" : !isCurveToken ? "Needs a curve" : undefined}
-          info={
-            isRobinhood ? (
-              <p>
-                On Robinhood the marketing allocation comes with the 404 contract, not
-                this curve. Launch on Solana to add one here.
-              </p>
-            ) : !isCurveToken ? (
-              <p>
-                A fixed presale charges no trade fee, so it has nothing to reflect and no
-                paper-hands tax to route. Turn on Whitelist Only Bonding Curve, or launch a
-                Fair Launch, to add a marketing allocation.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                <p>
-                  Enabled, the launchpad mints the billion plus your airdrop allocation into
-                  a vault at launch. The vault unlocks for claims once your wallet threshold
-                  is met inside your window; if it isn&apos;t, the allocation burns — no
-                  manual trigger, and whatever goes unclaimed after a met campaign burns
-                  too.
-                </p>
-                <p>
-                  Claimants who sell more than their free share of the allocation in any
-                  24-hour window pay the paper-hands tax, which routes to your team wallet
-                  and dev share by the same split you chose above — one rule for all
-                  creator-bound money.
-                </p>
-              </div>
-            )
-          }
-          on={marketingOn}
-          onToggle={() => setMarketingAllocation((v) => !v)}
-          accent={A}
-        >
-          <MarketingAllocationConfig
-            bps={marketingBps}
-            setBps={setMarketingBps}
-            windowSeconds={marketingWindowSeconds}
-            setWindowSeconds={setMarketingWindowSeconds}
-            accent={A}
-          />
-        </FeatureToggleCard>
-
-        {/* Pairing is NOT here. It is Step 3 in the main column: a DECISION
-            the creator has to make belongs in the form, and this tree is the
-            contracts that ride along with it. */}
-
-        {/* Degen Mode — Fair Launch only, and "Coming soon". */}
-        {!isPresale && (
-          <FeatureToggleCard
-            icon={<Dices size={18} />}
-            tone="green"
-            title="Degen Mode"
-            subtitle="Boosts visibility for the first 24 hours."
-            info="Boosts your coin's visibility during its first 24 hours live. Coming soon — we'll switch it on once our agent is connected."
-            on={degen}
-            onToggle={() => {}}
-            accent={A}
-            disabled={DEGEN_COMING_SOON}
-            badge="Coming soon"
-          />
-        )}
-
-        {/* Hint shown on a fixed presale (Whitelist off) so the creator
-            understands why the split isn't here yet. */}
-        {isPresale && !whitelistCurve && (
-          <div className="flex items-start gap-2.5 rounded-2xl border border-blue-400/25 bg-blue-500/[0.06] px-4 py-3">
-            <Info size={14} className="mt-0.5 shrink-0 text-blue-300" />
-            <p className="text-[11.5px] leading-relaxed text-blue-100/90">
-              Turn on{" "}
-              <span className="font-bold text-white">
-                Whitelist Only Bonding Curve
-              </span>{" "}
-              to make this a bonding-curve token and divide its creator fee
-              between your team wallet, you and your holders.
-            </p>
-          </div>
-        )}
-      </div>
-    ),
-    [
-      A,
-      DEGEN_COMING_SOON,
-      degen,
-      isPresale,
-      isCurveToken,
-      isRobinhood,
-      launchChain,
-      whitelistCurve,
-      whitelistHandles,
-      whitelistInput,
-      customGradDate,
-      agentEnabled,
-      // The split and everything derived from it: the sliders, the labels
-      // beside them, the hour's figure, Big Red's note. A missing dep here
-      // freezes a readout in the rail mount while the thumb moves in the
-      // form mount — the exact defect bigRedBuybackPct once had.
-      split,
-      leg,
-      pairMarket,
-      teamWalletRequired,
-      bigRedButton,
-      bigRedMode,
-      bigRedTargetMcap,
-      bigRedBuybackPct,
-      goldHourUtc,
-      marketingAllocation,
-      marketingOn,
-      marketingBps,
-      marketingWindowSeconds,
-      tradeFeeLabel,
-      createSolUsd,
-      // The team-wallet field renders from all of these: the typed string,
-      // the live verdict, and the @ picker's list and its in-flight states.
-      referralInput,
-      referralVerdict,
-      handleMode,
-      handleQuery,
-      handleResults,
-      handleSearching,
-      pickingHandle,
-    ]
-  );
-
-  // ── Live preview pushed into the xl+ right rail ──────────────
-  // The rail at xl and up: the preview, then the contracts tree. The same
-  // tree is mounted again as Step 4 below xl (see the form), which is why
-  // it is memoised separately above and simply referenced here.
+  // ── The xl+ right rail: the live preview and a READ-ONLY summary ───────
+  // Every decision lives in a step in the main column, mounted ONCE (§3.1:
+  // "no double mount" — the rail is `hidden xl:block`, and the contracts
+  // used to be mounted here as well as in the form). The rail only reads the
+  // four choices back. Each line is a STRING, so the memo below compares it
+  // by value: a fresh object every render would re-register the rail on
+  // every keystroke.
+  const summaryChain =
+    chainOptions?.find((c) => c.chain === launchChain)?.label ??
+    (isRobinhood ? "Robinhood" : "Solana");
+  const summaryContract = !isCurveToken
+    ? "None — a fixed-raise presale has no curve"
+    : contractPick === null
+      ? "Not picked yet"
+      : `${CONTRACT_NAME[contractPick]} · ${splitFeeCopy}`;
+  const summaryMarketing = !marketingOn
+    ? "Off"
+    : [
+        MARKETING_MODE_OPTIONS.find((m) => m.mode === marketingMode)?.name ?? marketingMode,
+        `${bpsPctLabel(marketingBps)} of supply`,
+        marketingWindowLabel(marketingWindowSeconds),
+        marketingFarmed
+          ? hashtagTag
+            ? displayHashtag(hashtagTag)
+            : "no hashtag yet"
+          : `${sliceRows.length} ${sliceRows.length === 1 ? "slice" : "slices"}`,
+      ].join(" · ");
+  const summaryPair =
+    pairRowsFor(launchChain).find((p) => p.key === quoteAssetKey)?.symbol ?? quoteAssetKey;
   const { setRightRail, setWideMode } = useRightRailOverride();
   const previewNode = useMemo(
     () => (
@@ -2086,16 +2550,12 @@ export function LaunchCreateInline({
             mediaIsVideo={mediaIsVideo}
             kind={kind}
           />
-          <div>
-            <div className="flex items-center gap-2 px-0.5 mb-3">
-              <Sparkles size={13} className="text-ink-400" />
-              <span className="text-[12px] uppercase font-extrabold tracking-wider text-ink-300">
-                Contracts
-              </span>
-              <span className="flex-1 h-px bg-ink-800" />
-            </div>
-            {contractsTree}
-          </div>
+          <LaunchSummary
+            chainLine={summaryChain}
+            contractLine={summaryContract}
+            marketingLine={summaryMarketing}
+            pairLine={summaryPair}
+          />
         </div>
       </div>
     ),
@@ -2105,7 +2565,10 @@ export function LaunchCreateInline({
       mediaUrl,
       mediaIsVideo,
       kind,
-      contractsTree,
+      summaryChain,
+      summaryContract,
+      summaryMarketing,
+      summaryPair,
     ]
   );
 
@@ -2168,11 +2631,17 @@ export function LaunchCreateInline({
         onSubmit={handleSubmit}
         className="mx-auto w-full max-w-[920px] pt-4 space-y-5"
       >
-        {/* ── Step 1 · Coin details ──────────────────────────── */}
+        {/* ── Step 1 · Contract ─────────────────────────────────
+            The founder, 2026-10-17: "step one is picking exactly one
+            contract". The chain leads it because the leg (50 / 70), the
+            Robinhood capabilities and pre-launch marketing all derive from
+            it; then the presale's Whitelist Only Bonding Curve card, which
+            decides whether there is a curve — and so a contract — at all;
+            then the pick; then the picked contract's configuration. */}
         <FormSection
           step={1}
-          title="Coin details"
-          subtitle="The name, ticker and story behind your coin."
+          title="Contract"
+          subtitle="Pick exactly one — it decides how your creator fee works, and it is locked at launch."
           accent={A}
         >
           <div className="space-y-4">
@@ -2233,6 +2702,328 @@ export function LaunchCreateInline({
                   </p>
                 ))}
             </FieldGroup>
+            {/* Whitelist — Presale only. It is the decision that turns a
+                fixed presale into a bonding-curve token, so it comes before
+                the pick it makes possible. */}
+            {isPresale && (
+              <FeatureToggleCard
+                icon={<ShieldCheck size={18} />}
+                tone="blue"
+                title="Whitelist Only Bonding Curve"
+                subtitle="Only your listed @handles can buy on the curve."
+                info={
+                  <div className="space-y-1.5">
+                    <p>
+                      Restricts buying on the bonding curve to wallets
+                      linked to the @handles you list — same curve
+                      mechanics and graduation target as a normal launch,
+                      just a gated buyer set.
+                    </p>
+                    <p>
+                      Turning this on makes your presale a bonding-curve
+                      token, which is what lets it carry a contract and a
+                      creator-fee split.
+                    </p>
+                    <p>
+                      It auto-graduates after a maximum of{" "}
+                      <span className="font-bold text-ink-200">
+                        {DEFAULT_BONDING_MAX_DAYS} days
+                      </span>{" "}
+                      even if it hasn&apos;t hit the target — or earlier if
+                      you set a custom graduation date.
+                    </p>
+                  </div>
+                }
+                on={whitelistCurve}
+                onToggle={() => setWhitelistCurve((v) => !v)}
+                accent={A}
+              >
+                <WhitelistCurveConfig
+                  handles={whitelistHandles}
+                  input={whitelistInput}
+                  setInput={setWhitelistInput}
+                  commitInput={commitWhitelistInput}
+                  removeHandle={removeWhitelistHandle}
+                  customGradDate={customGradDate}
+                  setCustomGradDate={setCustomGradDate}
+                  accent={A}
+                />
+              </FeatureToggleCard>
+            )}
+
+            {!isCurveToken ? (
+              // A fixed-raise presale has no curve and charges no trade fee:
+              // no leg to divide, nothing to reflect, nothing to arm. Exempt
+              // from "exactly one contract" (§3.10 item 2), and it says so.
+              <div className="flex items-start gap-2.5 rounded-2xl border border-blue-400/25 bg-blue-500/[0.06] px-4 py-3">
+                <Info size={14} className="mt-0.5 shrink-0 text-blue-300" />
+                <p className="text-[11.5px] leading-relaxed text-blue-100/90">
+                  This presale has a fixed raise and charges no trade fee, so no contract
+                  applies to it. Turn on{" "}
+                  <span className="font-bold text-white">Whitelist Only Bonding Curve</span>{" "}
+                  to make it a bonding-curve token — then pick a contract and divide its
+                  creator fee.
+                </p>
+              </div>
+            ) : noContractSelectable ? (
+              // Both Robinhood factories unbound (review spec#7): nothing can
+              // be picked, so nothing can be launched here — said once, plainly,
+              // with the two reasons under it. Create stays disabled with it.
+              <div className="rounded-2xl border border-rose-400/35 bg-rose-500/[0.07] px-4 py-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                  <p className="text-[12px] font-bold leading-snug text-rose-100">
+                    {NO_CONTRACT_ON_ROBINHOOD}.
+                  </p>
+                </div>
+                <ul className="mt-1.5 space-y-1 pl-6 text-[11px] leading-snug text-rose-200/80">
+                  <li>{CURVE_CAPABILITY_COPY.bigRedUnavailable}</li>
+                  <li>{CURVE_CAPABILITY_COPY.goldUnavailable}</li>
+                </ul>
+              </div>
+            ) : (
+              <FieldGroup label="Pick one contract">
+                <div
+                  role="radiogroup"
+                  aria-label="Contract"
+                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+                >
+                  {CONTRACT_OPTIONS.map((opt) => {
+                    if (!opt.selectable) {
+                      return (
+                        <ContractOptionCard
+                          key={opt.key}
+                          name={opt.name}
+                          line={opt.line}
+                          icon={<Briefcase size={18} />}
+                          tone="ink"
+                          selected={false}
+                          disabled
+                          accent={A}
+                        />
+                      );
+                    }
+                    const pick = opt.pick;
+                    const unavailable =
+                      pick === "bigred"
+                        ? bigRedUnavailable
+                          ? CURVE_CAPABILITY_COPY.bigRedUnavailable
+                          : null
+                        : goldUnavailable
+                          ? CURVE_CAPABILITY_COPY.goldUnavailable
+                          : null;
+                    return (
+                      <ContractOptionCard
+                        key={pick}
+                        name={opt.name}
+                        line={opt.line}
+                        icon={pick === "bigred" ? <Target size={18} /> : <Crown size={18} />}
+                        tone={pick === "bigred" ? "rose" : "gold"}
+                        selected={contractPick === pick}
+                        disabled={unavailable !== null}
+                        reason={unavailable}
+                        onPick={() => pickContract(pick)}
+                        accent={A}
+                      />
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] leading-snug text-ink-500">
+                  One contract per coin — they don&apos;t combine, and the pick can&apos;t be
+                  changed after launch.
+                </p>
+              </FieldGroup>
+            )}
+            {pickNotice && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-500/[0.07] px-3 py-2 text-[11.5px] leading-snug text-amber-100"
+              >
+                <AlertTriangle size={13} className="mt-0.5 shrink-0 text-amber-300" />
+                <span>{pickNotice}</span>
+              </div>
+            )}
+
+            {/* ── THE PICK'S CONFIGURATION — under the pick, only once there
+                is one. The split (pivot §6.7) for every curve token: three
+                sliders, the team wallet (required iff the team has a share),
+                then either the Golden Hour (Gold Standard) or Big Red's
+                trigger and buyback split (Big Red). */}
+            {isCurveToken && contractPick !== null && (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2 px-0.5 pt-1">
+                  <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-400">
+                    Creator fee split
+                  </span>
+                  <span className="flex-1 h-px bg-ink-800" />
+                  <span className="text-[10.5px] font-semibold text-ink-500">locked at launch</span>
+                </div>
+                {/* The total is the total. The sliders only divide the creator
+                    leg of it; the liquidity and Sigma legs are never touched by
+                    any of them. Stated once, up front, so no control has to
+                    repeat the arithmetic — and none can misstate it. */}
+                <p className="px-0.5 text-[11px] leading-snug text-ink-500">
+                  The {tradeFeeLabel} total trading fee never changes. This divides its{" "}
+                  {feeLabel(leg)} creator leg between your team wallet, you and your holders, in
+                  whole basis points that must add up to {leg}. Sigma&apos;s share and the
+                  liquidity leg are untouched, and the division can&apos;t be changed after
+                  launch.
+                </p>
+
+                <SplitSliders
+                  split={split}
+                  setSplit={setSplit}
+                  leg={leg}
+                  chain={launchChain}
+                  pairMarket={pairMarket}
+                  holdersLockReason={
+                    contractPick === "bigred"
+                      ? "Big Red keeps holders at 0 — it redirects your dev share, and Gold Standard is the contract that pays holders."
+                      : goldUnavailable
+                        ? CURVE_CAPABILITY_COPY.goldUnavailable
+                        : null
+                  }
+                  devNote={
+                    contractPick === "bigred"
+                      ? "Redirected into Big Red's vault — this is the share Big Red buys back with."
+                      : "Your share, paid to you on every trade."
+                  }
+                  accent={A}
+                />
+
+                {/* ── THE TEAM WALLET (spec §1.6, pivot F5/O7) ──────────────────
+                    Under the sliders because it is where the team share goes:
+                    required exactly when that share is above 0, a note otherwise.
+                    Pasted, or picked by @handle and resolved to the wallet the
+                    account holds on THIS chain. */}
+                <ReferralPartnerField
+                  value={referralInput}
+                  setValue={setReferralInput}
+                  verdict={referralVerdict}
+                  accent={A}
+                  required={teamWalletRequired}
+                  teamFeeLabel={teamFeeLabelFor(launchChain, split)}
+                  devFeeLabel={devFeeLabelFor(launchChain, split)}
+                  handleMode={handleMode}
+                  handleQuery={handleQuery}
+                  handleResults={handleResults}
+                  handleSearching={handleSearching}
+                  pickingHandle={pickingHandle}
+                  onPickHandle={pickHandle}
+                />
+
+                {/* ── GOLD STANDARD: THE GOLDEN HOUR (O4). The hour waives the
+                    HOLDERS share only: team and dev are paid in it. Shown while
+                    holders have a share, which Gold Standard requires. */}
+                {contractPick === "gold" && split.holdersBps > 0 && (
+                  <div className="rounded-2xl border border-amber-400/30 bg-ink-900/40 px-4 py-3.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-amber-300">
+                        <Crown size={16} />
+                      </span>
+                      <span className="text-[12.5px] font-bold text-ink-100">Golden Hour</span>
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
+                      Your holders&apos; {holdersFeeLabelFor(launchChain, split)} is reflected to
+                      them through Gold on every trade. Pick one hour a day in which that
+                      holders share only is waived — traders pay{" "}
+                      {goldHourTradeFeeLabelFor(launchChain, split)} instead of {tradeFeeLabel}{" "}
+                      in it, and your team wallet and dev share are still paid.
+                    </p>
+                    <GoldHourPicker
+                      value={goldHourUtc}
+                      onChange={setGoldHourUtc}
+                      traderFeeInHourLabel={goldHourTradeFeeLabelFor(launchChain, split)}
+                      totalFeeLabel={tradeFeeLabel}
+                      className="mt-3"
+                    />
+                  </div>
+                )}
+                {contractPick === "gold" && (
+                  <p className="px-0.5 text-[11px] leading-snug text-ink-500">
+                    Gold Standard and Big Red don&apos;t combine: this coin won&apos;t be offered
+                    Big Red later.
+                  </p>
+                )}
+
+                {/* ── BIG RED — the pick IS the arming (§3.1); there is no
+                    switch. It redirects the DEV share into the vault; the team
+                    wallet and holders (0 under Big Red) are paid exactly as the
+                    sliders say. The two chains differ in WHEN, and the copy says
+                    so (founder, 2026-10-17; audit §10.4): Solana arms it AFTER
+                    the create — configure_big_red, a second signed transaction —
+                    and the dashboard can re-split, retarget or disable it later.
+                    Robinhood deploys the vault INSIDE the create transaction
+                    with every setting `immutable` and no setter afterwards, so
+                    this panel tells the creation-only truth there. */}
+                {contractPick === "bigred" && (
+                  <div className="rounded-2xl border border-rose-400/30 bg-ink-900/40 px-4 py-3.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-rose-300">
+                        <Target size={16} />
+                      </span>
+                      <span className="text-[12.5px] font-bold text-ink-100">Big Red</span>
+                      {isRobinhood && (
+                        <span className="ml-auto inline-flex items-center rounded-full border border-ink-700 bg-ink-800/80 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-ink-400">
+                          Set at creation, permanent
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 mb-3 text-[11px] leading-snug text-ink-400">
+                      Big Red redirects your dev share{isRobinhood ? "" : " after launch"} —{" "}
+                      {devFeeLabelFor(launchChain, split)} of every trade goes to the vault
+                      instead of you. Each firing has two legs, in order: the buyback leg buys
+                      your coin on the chart against the pool, then the liquidity leg thickens
+                      the pool right after through Sigma&apos;s DEX, so sellers face a deeper
+                      book. You control the bought tokens; the LP position is yours and shows in
+                      your dashboard.{" "}
+                      {isRobinhood
+                        ? "On Robinhood the vault is deployed inside the create transaction and fixed from then on: it cannot be changed or disabled later."
+                        : "Armed on chain right after your launch, in a second transaction you sign, and yours to change or disable from the dashboard."}
+                    </p>
+                    <BigRedConfig
+                      mode={bigRedMode}
+                      setMode={setBigRedMode}
+                      targetMcap={bigRedTargetMcap}
+                      setTargetMcap={setBigRedTargetMcap}
+                      accent={A}
+                      isRobinhood={isRobinhood}
+                      solUsd={createSolUsd}
+                      marketingBps={marketingOn ? marketingBps : 0}
+                    />
+                    <BigRedSplitControl
+                      bigRedBuybackPct={bigRedBuybackPct}
+                      setBigRedBuybackPct={setBigRedBuybackPct}
+                      accent={A}
+                      isRobinhood={isRobinhood}
+                    />
+                  </div>
+                )}
+
+                {/* What the pick still needs, in one line — the same verdict
+                    the Create button is gated on and the submit refuses with. */}
+                {contractRefusal && (
+                  <p
+                    role="status"
+                    className="flex items-start gap-1.5 px-0.5 text-[11px] font-semibold leading-snug text-rose-300"
+                  >
+                    <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                    <span>{contractRefusal.message}</span>
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </FormSection>
+
+        {/* ── Step 2 · Coin details & media ─────────────────────── */}
+        <FormSection
+          step={2}
+          title="Coin details & media"
+          subtitle="The name, ticker, story and art behind your coin, and how its community works."
+          accent={A}
+        >
+          <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_170px] gap-3.5">
               <FieldGroup label="Coin name">
                 <ModernInput
@@ -2285,244 +3076,6 @@ export function LaunchCreateInline({
               />
             </FieldGroup>
 
-            {/* Add social links — collapsible */}
-            <Collapsible
-              open={socialsOpen}
-              onToggle={() => setSocialsOpen((v) => !v)}
-              label="Add social links"
-              optional
-            >
-              <div className="space-y-2.5">
-                <SocialInput
-                  icon={<Twitter size={13} />}
-                  value={twitter}
-                  onChange={setTwitter}
-                  placeholder="twitter.com/yourproject"
-                  ariaLabel="Twitter URL"
-                  accent={A}
-                />
-                <SocialInput
-                  icon={<Send size={13} />}
-                  value={telegram}
-                  onChange={setTelegram}
-                  placeholder="t.me/yourproject"
-                  ariaLabel="Telegram URL"
-                  accent={A}
-                />
-                <SocialInput
-                  icon={<Globe2 size={13} />}
-                  value={website}
-                  onChange={setWebsite}
-                  placeholder="yourproject.fun"
-                  ariaLabel="Website URL"
-                  accent={A}
-                />
-              </div>
-            </Collapsible>
-
-            {/* Community gate — collapsible */}
-            <Collapsible
-              open={communityGateOpen}
-              onToggle={() => setCommunityGateOpen((v) => !v)}
-              label="Community gate"
-              optional
-            >
-              <div className="space-y-2">
-                <FieldGroup
-                  label="Minimum hold to enter the community chat"
-                  hint="whole tokens"
-                >
-                  <ModernInput
-                    value={communityMinHold}
-                    onChange={(v) =>
-                      // Digits only, capped at the 1B supply's 10 digits.
-                      setCommunityMinHold(v.replace(/\D/g, "").slice(0, 10))
-                    }
-                    placeholder="0"
-                    mono
-                    invalid={!!communityMinHold && !communityMinHoldValid}
-                    focus={inputFocus}
-                  />
-                </FieldGroup>
-                <p className="text-[11px] text-ink-500 leading-snug">
-                  Default: hold any amount.
-                </p>
-              </div>
-            </Collapsible>
-
-            {/* Launch timer — collapsible */}
-            <Collapsible
-              open={timerOpen}
-              onToggle={() => setTimerOpen((v) => !v)}
-              label="Launch timer"
-              optional
-            >
-              <div className="space-y-2">
-                <FieldGroup label="Open trading in">
-                  <select
-                    value={launchTimerHours}
-                    onChange={(e) =>
-                      setLaunchTimerHours(Number(e.target.value))
-                    }
-                    aria-label="Open trading in"
-                    className={cn(
-                      "w-full h-12 rounded-2xl bg-ink-800/60 border px-4 text-[14.5px] text-white",
-                      "transition-all duration-150 focus:outline-none focus:bg-ink-800 [color-scheme:dark]",
-                      inputFocus,
-                      "border-ink-700/70 hover:border-ink-600"
-                    )}
-                  >
-                    {LAUNCH_TIMER_CHOICES.map((h) => (
-                      <option key={h} value={h}>
-                        {h === 0 ? "None — opens immediately" : `${h}h`}
-                      </option>
-                    ))}
-                  </select>
-                </FieldGroup>
-                <p className="text-[11px] text-ink-500 leading-snug">
-                  Sigma won&apos;t allow buys until the timer ends. This is
-                  app-layer policy — buys sent directly on-chain aren&apos;t
-                  blocked.
-                </p>
-              </div>
-            </Collapsible>
-          </div>
-        </FormSection>
-
-        {/* ── Tokenized agent config ─────────────────────────────
-            Expands here in the main column when the Tokenized agent
-            feature card (right rail) is switched on — the config is
-            too wide to live in the narrow rail. */}
-        {agentEnabled && (
-          <section className="space-y-3">
-            <div
-              className="rounded-3xl border border-green-500/30 bg-ink-800 p-5 sm:p-6 space-y-5"
-              style={{
-                boxShadow:
-                  "0 0 40px -18px rgba(74,222,128,0.35), inset 0 0 0 1px rgba(74,222,128,0.05)",
-              }}
-            >
-              <div className="flex items-center gap-3">
-                <span className="h-10 w-10 rounded-2xl inline-flex items-center justify-center shrink-0 bg-green-500/15 border border-green-400/45 text-green-300">
-                  <Bot size={18} />
-                </span>
-                <div className="min-w-0">
-                  <div className="text-[15px] font-extrabold text-white leading-tight tracking-tight">
-                    Agent configuration
-                  </div>
-                  <div className="text-[12px] text-ink-400 leading-snug mt-0.5">
-                    Its revenue buys back &amp; burns your token.
-                  </div>
-                </div>
-              </div>
-
-              <FieldGroup label="Agent name">
-                <ModernInput
-                  value={agentName}
-                  onChange={setAgentName}
-                  placeholder="Sigma Research Bot"
-                  maxLength={48}
-                  invalid={!!agentName && !agentNameValid}
-                  focus={inputFocus}
-                />
-              </FieldGroup>
-              <FieldGroup label="Description · personality">
-                <ModernTextarea
-                  value={agentPersonality}
-                  onChange={setAgentPersonality}
-                  placeholder="How should the agent behave? Tone, expertise, what it's for."
-                  rows={2}
-                  maxLength={400}
-                  focus={inputFocus}
-                />
-              </FieldGroup>
-              <FieldGroup
-                label="Skills · instructions"
-                rightAction={
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => skillsFileRef.current?.click()}
-                      className="inline-flex items-center gap-1 text-[11px] font-bold text-ink-300 hover:text-white transition"
-                    >
-                      <Upload size={11} /> Upload .md
-                    </button>
-                    <input
-                      ref={skillsFileRef}
-                      type="file"
-                      accept=".md,.txt,text/markdown,text/plain"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleSkillsFile(f);
-                        e.currentTarget.value = "";
-                      }}
-                    />
-                  </>
-                }
-              >
-                <textarea
-                  value={agentSkills}
-                  onChange={(e) => setAgentSkills(e.target.value)}
-                  placeholder={
-                    "# Skills\n- market_summary\n- analyze_chart\n\nInstructions: …"
-                  }
-                  rows={5}
-                  className={cn(
-                    "w-full rounded-2xl bg-ink-800/60 border px-4 py-3 text-[12.5px] font-mono leading-relaxed text-white placeholder-ink-500 resize-y",
-                    "transition-all duration-150 focus:outline-none focus:bg-ink-800",
-                    inputFocus,
-                    "border-ink-700/70 hover:border-ink-600"
-                  )}
-                />
-              </FieldGroup>
-
-              <div className="rounded-2xl border border-green-400/30 bg-green-500/[0.04] p-4 flex items-center gap-3">
-                <span className="h-10 w-10 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-400/45 shrink-0 text-green-300">
-                  <Flame size={16} />
-                </span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-extrabold text-white">
-                    Buyback &amp; burn
-                  </div>
-                  <p className="text-[11px] text-ink-400 leading-snug mt-0.5">
-                    Percentage of agent revenue used to buy back and burn
-                    your token.
-                  </p>
-                </div>
-                <div className="relative shrink-0 w-[100px]">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={revenueSharePct}
-                    onChange={(e) => setRevenueSharePct(e.target.value)}
-                    placeholder="30"
-                    className={cn(
-                      "w-full h-11 rounded-xl bg-ink-800 border px-3.5 pr-9 text-[15px] font-extrabold tabular-nums text-white text-right",
-                      "transition-all duration-150 focus:outline-none focus:ring-2",
-                      A.ring,
-                      revenuePctValid
-                        ? `border-ink-700/80 ${A.border}`
-                        : "border-rose-400/55"
-                    )}
-                  />
-                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[12px] font-bold text-ink-400 pointer-events-none">
-                    %
-                  </span>
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* ── Step 2 · Media ─────────────────────────────────── */}
-        <FormSection
-          step={2}
-          title="Media"
-          subtitle="A square image or short video that represents your coin."
-          accent={A}
-        >
-          <div className="space-y-4">
           <button
             type="button"
             onClick={() => mediaInputRef.current?.click()}
@@ -2730,6 +3283,308 @@ export function LaunchCreateInline({
               />
             </button>
           </Collapsible>
+            {/* Add social links — collapsible */}
+            <Collapsible
+              open={socialsOpen}
+              onToggle={() => setSocialsOpen((v) => !v)}
+              label="Add social links"
+              optional
+            >
+              <div className="space-y-2.5">
+                <SocialInput
+                  icon={<Twitter size={13} />}
+                  value={twitter}
+                  onChange={setTwitter}
+                  placeholder="twitter.com/yourproject"
+                  ariaLabel="Twitter URL"
+                  accent={A}
+                />
+                <SocialInput
+                  icon={<Send size={13} />}
+                  value={telegram}
+                  onChange={setTelegram}
+                  placeholder="t.me/yourproject"
+                  ariaLabel="Telegram URL"
+                  accent={A}
+                />
+                <SocialInput
+                  icon={<Globe2 size={13} />}
+                  value={website}
+                  onChange={setWebsite}
+                  placeholder="yourproject.fun"
+                  ariaLabel="Website URL"
+                  accent={A}
+                />
+              </div>
+            </Collapsible>
+
+            {/* Launch timer — collapsible */}
+            <Collapsible
+              open={timerOpen}
+              onToggle={() => setTimerOpen((v) => !v)}
+              label="Launch timer"
+              optional
+            >
+              <div className="space-y-2">
+                <FieldGroup label="Open trading in">
+                  <select
+                    value={launchTimerHours}
+                    onChange={(e) =>
+                      setLaunchTimerHours(Number(e.target.value))
+                    }
+                    aria-label="Open trading in"
+                    className={cn(
+                      "w-full h-12 rounded-2xl bg-ink-800/60 border px-4 text-[14.5px] text-white",
+                      "transition-all duration-150 focus:outline-none focus:bg-ink-800 [color-scheme:dark]",
+                      inputFocus,
+                      "border-ink-700/70 hover:border-ink-600"
+                    )}
+                  >
+                    {LAUNCH_TIMER_CHOICES.map((h) => (
+                      <option key={h} value={h}>
+                        {h === 0 ? "None — opens immediately" : `${h}h`}
+                      </option>
+                    ))}
+                  </select>
+                </FieldGroup>
+                <p className="text-[11px] text-ink-500 leading-snug">
+                  Sigma won&apos;t allow buys until the timer ends. This is
+                  app-layer policy — buys sent directly on-chain aren&apos;t
+                  blocked.
+                </p>
+              </div>
+            </Collapsible>
+            {/* ── COMMUNITY (§3.2) — the founder's "backend chat", default on
+                with opt-out, and the token gate with a true ungated state.
+                Both chains carry both (the Robinhood record body included). */}
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-2 px-0.5 pt-1">
+                <span className="text-[11px] uppercase font-extrabold tracking-wider text-ink-400">
+                  Community
+                </span>
+                <span className="flex-1 h-px bg-ink-800" />
+              </div>
+              <FeatureToggleCard
+                icon={<MessageSquare size={18} />}
+                tone="green"
+                title="Community chat"
+                subtitle="On by default. With it off, the communities page opens your coin's trading view instead of a chat room."
+                on={chatEnabled}
+                onToggle={() => setChatEnabled((v) => !v)}
+                accent={A}
+              />
+              <FieldGroup label="Token gate">
+                <div
+                  role="radiogroup"
+                  aria-label="Token gate"
+                  className="grid grid-cols-3 gap-1.5 rounded-2xl border border-ink-700/70 bg-ink-900/40 p-1"
+                >
+                  {(
+                    [
+                      ["none", "No gate"],
+                      ["any", "Any holder"],
+                      ["min", "Minimum hold"],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={gateMode === mode}
+                      onClick={() => setGateMode(mode)}
+                      className={cn(
+                        "h-9 rounded-xl text-[12px] font-bold transition-colors",
+                        gateMode === mode
+                          ? "bg-ink-700 text-white"
+                          : "text-ink-400 hover:text-white"
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {gateMode === "none" && (
+                  <p className="text-[11px] leading-snug text-ink-500">
+                    Anyone on Sigma can join your community — no tokens needed.
+                  </p>
+                )}
+                {gateMode === "any" && (
+                  <p className="text-[11px] leading-snug text-ink-500">
+                    Holding any amount of your coin gets someone in.
+                  </p>
+                )}
+                {gateMode === "min" && (
+                  <div className="space-y-1.5">
+                    <ModernInput
+                      value={communityMinHold}
+                      onChange={(v) =>
+                        // Digits only, capped at the 1B supply's 10 digits.
+                        setCommunityMinHold(v.replace(/\D/g, "").slice(0, 10))
+                      }
+                      placeholder="Whole tokens, e.g. 1000000"
+                      mono
+                      invalid={!!communityMinHold && !communityMinHoldValid}
+                      focus={inputFocus}
+                    />
+                    <p className="text-[11px] leading-snug text-ink-500">
+                      Holders of at least this many whole tokens get in — from 1 up to the
+                      1,000,000,000 supply.
+                    </p>
+                  </div>
+                )}
+              </FieldGroup>
+            </div>
+
+            {/* Tokenized agent and Degen Mode ride BESIDE the contract — they
+                are not contracts (BADGE_INFO), so they sit with the coin's own
+                details rather than in step 1. The agent's config opens right
+                under its card. */}
+            <FeatureToggleCard
+              icon={<Bot size={18} />}
+              tone="green"
+              title="Tokenized agent"
+              subtitle="Automated buybacks and burns."
+              info="Turns your coin into an AI agent that uses accumulated creator rewards to automatically buy back and burn supply over time."
+              on={agentEnabled}
+              onToggle={() => setAgentEnabled((v) => !v)}
+              accent={A}
+            />
+        {agentEnabled && (
+          <div className="space-y-3">
+            <div
+              className="rounded-2xl border border-green-500/30 bg-ink-800 p-4 sm:p-5 space-y-5"
+              style={{
+                boxShadow:
+                  "0 0 40px -18px rgba(74,222,128,0.35), inset 0 0 0 1px rgba(74,222,128,0.05)",
+              }}
+            >
+              <div className="flex items-center gap-3">
+                <span className="h-10 w-10 rounded-2xl inline-flex items-center justify-center shrink-0 bg-green-500/15 border border-green-400/45 text-green-300">
+                  <Bot size={18} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[15px] font-extrabold text-white leading-tight tracking-tight">
+                    Agent configuration
+                  </div>
+                  <div className="text-[12px] text-ink-400 leading-snug mt-0.5">
+                    Its revenue buys back &amp; burns your token.
+                  </div>
+                </div>
+              </div>
+
+              <FieldGroup label="Agent name">
+                <ModernInput
+                  value={agentName}
+                  onChange={setAgentName}
+                  placeholder="Sigma Research Bot"
+                  maxLength={48}
+                  invalid={!!agentName && !agentNameValid}
+                  focus={inputFocus}
+                />
+              </FieldGroup>
+              <FieldGroup label="Description · personality">
+                <ModernTextarea
+                  value={agentPersonality}
+                  onChange={setAgentPersonality}
+                  placeholder="How should the agent behave? Tone, expertise, what it's for."
+                  rows={2}
+                  maxLength={400}
+                  focus={inputFocus}
+                />
+              </FieldGroup>
+              <FieldGroup
+                label="Skills · instructions"
+                rightAction={
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => skillsFileRef.current?.click()}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-ink-300 hover:text-white transition"
+                    >
+                      <Upload size={11} /> Upload .md
+                    </button>
+                    <input
+                      ref={skillsFileRef}
+                      type="file"
+                      accept=".md,.txt,text/markdown,text/plain"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleSkillsFile(f);
+                        e.currentTarget.value = "";
+                      }}
+                    />
+                  </>
+                }
+              >
+                <textarea
+                  value={agentSkills}
+                  onChange={(e) => setAgentSkills(e.target.value)}
+                  placeholder={
+                    "# Skills\n- market_summary\n- analyze_chart\n\nInstructions: …"
+                  }
+                  rows={5}
+                  className={cn(
+                    "w-full rounded-2xl bg-ink-800/60 border px-4 py-3 text-[12.5px] font-mono leading-relaxed text-white placeholder-ink-500 resize-y",
+                    "transition-all duration-150 focus:outline-none focus:bg-ink-800",
+                    inputFocus,
+                    "border-ink-700/70 hover:border-ink-600"
+                  )}
+                />
+              </FieldGroup>
+
+              <div className="rounded-2xl border border-green-400/30 bg-green-500/[0.04] p-4 flex items-center gap-3">
+                <span className="h-10 w-10 rounded-full inline-flex items-center justify-center bg-green-500/15 border border-green-400/45 shrink-0 text-green-300">
+                  <Flame size={16} />
+                </span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[13px] font-extrabold text-white">
+                    Buyback &amp; burn
+                  </div>
+                  <p className="text-[11px] text-ink-400 leading-snug mt-0.5">
+                    Percentage of agent revenue used to buy back and burn
+                    your token.
+                  </p>
+                </div>
+                <div className="relative shrink-0 w-[100px]">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={revenueSharePct}
+                    onChange={(e) => setRevenueSharePct(e.target.value)}
+                    placeholder="30"
+                    className={cn(
+                      "w-full h-11 rounded-xl bg-ink-800 border px-3.5 pr-9 text-[15px] font-extrabold tabular-nums text-white text-right",
+                      "transition-all duration-150 focus:outline-none focus:ring-2",
+                      A.ring,
+                      revenuePctValid
+                        ? `border-ink-700/80 ${A.border}`
+                        : "border-rose-400/55"
+                    )}
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[12px] font-bold text-ink-400 pointer-events-none">
+                    %
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+            {/* Degen Mode — Fair Launch only, and "Coming soon". */}
+            {!isPresale && (
+              <FeatureToggleCard
+                icon={<Dices size={18} />}
+                tone="green"
+                title="Degen Mode"
+                subtitle="Boosts visibility for the first 24 hours."
+                info="Boosts your coin's visibility during its first 24 hours live. Coming soon — we'll switch it on once our agent is connected."
+                on={degen}
+                onToggle={() => {}}
+                accent={A}
+                disabled={DEGEN_COMING_SOON}
+                badge="Coming soon"
+              />
+            )}
           </div>
         </FormSection>
 
@@ -2742,7 +3597,6 @@ export function LaunchCreateInline({
             after creation.
           </p>
         </div>
-
         {/* NO CREATION FEE IS CHARGED (verified 2026-08-30).
             This was a checkbox making the creator agree that a
             "~$X creation fee is non-refundable" before submit was enabled.
@@ -2758,48 +3612,255 @@ export function LaunchCreateInline({
             blocked launches over a charge that never happens. The creator
             still pays Solana rent for the market/mint/vault accounts, which
             is what this now says. */}
-        {/* ── Step 3 · Pairing ────────────────────────────────────────────
-            IN THE MAIN COLUMN, DELIBERATELY. This began in the xl-only preview
-            rail, where it rendered on desktop and silently did not exist below
-            1280px — the same place the old "Pair with USDC" toggle lived, which
-            is why nobody noticed it was missing on a laptop. A preview can be
-            desktop-only. The step where a creator chooses what their coin is
-            denominated in cannot.
-
-            The registry is the same one /devnet reads; availability is derived,
-            not decided here. */}
+        {/* ── Step 3 · Pre-launch marketing (§3.7) ─────────────────
+            The toggle first — locked until step 1 has a pick (the founder's
+            handoff: "unlocks only after a contract is selected. It cannot be
+            toggled before."), Solana-only, curve-only — then, inside it, the
+            three modes, the hashtag (Open / Whitelist) or the slice table
+            (Founder-curated), and the bar and window. The toggle's line and
+            every sentence of the config are the founder's (P2–P7, pinned by
+            verify-marketing). Enabled, create_launch_split mints the billion
+            plus the allocation into a vault in the SAME transaction as the
+            split; nothing is carved out of the curve and the founder never
+            funds anything. */}
         <FormSection
           step={3}
-          title="Pairing"
-          subtitle="What your coin is priced and traded against. Permanent."
+          title="Pre-launch marketing"
+          subtitle="Optional. Extra supply for the people who market your coin — chosen now, fixed at creation."
+          accent={A}
+        >
+          <div className="space-y-2.5">
+            <FeatureToggleCard
+              icon={<Megaphone size={18} />}
+              tone="blue"
+              title="Pre-launch marketing allocation"
+              subtitle="Add a marketing allocation. A token vault unlocks as you hit your wallet threshold — if you don't reach it in your chosen window, the allocation burns automatically."
+              disabled={marketingLock !== null}
+              badge={marketingLock?.badge}
+              info={
+                <div className="space-y-2">
+                  <p>
+                    Enabled, the launchpad mints the billion plus your airdrop allocation into a
+                    vault when you create the coin. In Open and Whitelist the vault pays out once
+                    your wallet threshold is met inside your window; if it isn&apos;t, the
+                    allocation burns. In Founder-curated it pays the slices you set. Whatever goes
+                    unclaimed burns too — nothing returns to you.
+                  </p>
+                  <p>
+                    Claimants who sell more than their free share of the allocation in any
+                    24-hour window pay the paper-hands tax, which routes to your team wallet and
+                    dev share by the same split you chose in step 1 — one rule for all
+                    creator-bound money.
+                  </p>
+                </div>
+              }
+              on={marketingOn}
+              onToggle={() => setMarketingAllocation((v) => !v)}
+              accent={A}
+            >
+              <div className="space-y-3">
+                {/* The three modes — the founder's lines, then what makes
+                    each true about the code. */}
+                <div role="radiogroup" aria-label="Pre-launch marketing mode" className="space-y-2">
+                  {MARKETING_MODE_OPTIONS.map((m) => {
+                    const selected = marketingMode === m.mode;
+                    return (
+                      <button
+                        key={m.mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => pickMarketingMode(m.mode)}
+                        className={cn(
+                          "w-full text-left rounded-xl border px-3 py-2.5 transition-colors",
+                          selected
+                            ? "border-white/25 bg-ink-800"
+                            : "border-ink-700/70 bg-ink-800 hover:border-ink-600 hover:bg-ink-700"
+                        )}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={cn(
+                              "h-3.5 w-3.5 rounded-full border inline-flex items-center justify-center shrink-0",
+                              selected ? "border-white/60" : "border-ink-600"
+                            )}
+                            aria-hidden
+                          >
+                            {selected && (
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{ background: `rgb(${A.rgb})` }}
+                              />
+                            )}
+                          </span>
+                          <span className="text-ink-300" aria-hidden>
+                            {m.mode === "OPEN" ? (
+                              <Megaphone size={13} />
+                            ) : m.mode === "WHITELIST" ? (
+                              <ListChecks size={13} />
+                            ) : (
+                              <Users size={13} />
+                            )}
+                          </span>
+                          <span
+                            className={cn(
+                              "text-[12.5px] font-bold tracking-tight",
+                              selected ? "text-white" : "text-ink-200"
+                            )}
+                          >
+                            {m.name}
+                          </span>
+                        </div>
+                        <div className="mt-1 pl-[22px] text-[11.5px] leading-snug text-ink-300">
+                          {m.line}
+                        </div>
+                        <div className="mt-0.5 pl-[22px] text-[11px] leading-snug text-ink-500">
+                          {m.detail}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {marketingFarmed && (
+                  <p className="rounded-lg border border-ink-700/70 bg-ink-950/40 px-2.5 py-2 text-[11px] leading-snug text-ink-300">
+                    Open and Whitelist are switchable from your dashboard at any time. In Open you
+                    can remove wallets but never add — the hashtag is the only way in. In
+                    Whitelist, adding wallets is how the list gets built.
+                  </p>
+                )}
+
+                {/* The campaign hashtag (Open / Whitelist): required, checked
+                    for form live (`inspectHashtag`, the registry's own rule)
+                    and for availability against the server, debounced. */}
+                {marketingFarmed && (
+                  <div>
+                    <label
+                      htmlFor={hashtagInputId}
+                      className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-ink-400"
+                    >
+                      Campaign hashtag
+                    </label>
+                    <div
+                      className={cn(
+                        "flex items-center rounded-xl border bg-ink-950/60 transition-colors focus-within:border-ink-500",
+                        marketingHashtag && !hashtagVerdict.ok
+                          ? "border-rose-500/60"
+                          : "border-ink-700/80"
+                      )}
+                    >
+                      <span className="pl-3 pr-0.5 text-ink-500">
+                        <Hash size={13} />
+                      </span>
+                      <input
+                        id={hashtagInputId}
+                        value={marketingHashtag}
+                        onChange={(e) => setMarketingHashtag(e.target.value)}
+                        maxLength={HASHTAG_MAX_LENGTH + 1}
+                        placeholder={ticker ? ticker.toLowerCase() : "yourcoin"}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        aria-invalid={(!!marketingHashtag && !hashtagVerdict.ok) || undefined}
+                        className="flex-1 min-w-0 bg-transparent py-2 pr-3 text-[13px] text-white placeholder:text-ink-600 outline-none"
+                      />
+                    </div>
+                    <HashtagStatus
+                      typed={marketingHashtag.trim().length > 0}
+                      verdict={hashtagVerdict}
+                      tickerReady={tickerValid}
+                      availability={availability}
+                    />
+                  </div>
+                )}
+                {/* Curated still registers a ticker-keyed campaign, so the
+                    ticker is checked in every mode (review spec#1). */}
+                {!marketingFarmed && (
+                  <HashtagStatus
+                    typed={false}
+                    verdict={null}
+                    tickerReady={tickerValid}
+                    availability={availability}
+                  />
+                )}
+
+                <MarketingAllocationConfig
+                  bps={marketingBps}
+                  setBps={setMarketingBps}
+                  windowSeconds={marketingWindowSeconds}
+                  setWindowSeconds={setMarketingWindowSeconds}
+                  mode={marketingMode}
+                  accent={A}
+                />
+
+                {!marketingFarmed && (
+                  <CuratedSliceTable
+                    views={sliceViews}
+                    allocationBps={marketingBps}
+                    totalBps={sliceTotalBps}
+                    overAllocation={slicesOverAllocation}
+                    onChange={(id, field, value) =>
+                      setSliceRows((rows) =>
+                        rows.map((r) => (r.id === id ? { ...r, [field]: value } : r))
+                      )
+                    }
+                    onAdd={() =>
+                      setSliceRows((rows) => [
+                        ...rows,
+                        { id: nextSliceId.current++, who: "", pct: "" },
+                      ])
+                    }
+                    onRemove={(id) =>
+                      setSliceRows((rows) =>
+                        rows.length > 1 ? rows.filter((r) => r.id !== id) : rows
+                      )
+                    }
+                    onRetry={retrySliceHandle}
+                  />
+                )}
+              </div>
+            </FeatureToggleCard>
+            {marketingLock && (
+              <p className="flex items-start gap-1.5 px-0.5 text-[11.5px] leading-snug text-ink-400">
+                <Lock size={12} className="mt-0.5 shrink-0 text-ink-500" />
+                <span>{marketingLock.reason}</span>
+              </p>
+            )}
+          </div>
+        </FormSection>
+
+        {/* ── Step 4 · Liquidity pair (§3.7) ─────────────────────────────
+            IN THE MAIN COLUMN, DELIBERATELY: the step where a creator chooses
+            what their coin is denominated in cannot be desktop-only. The rows
+            are the chain's own (PairPicker `chain`), and selectability is
+            derived — availabilityForPair with the split as context, so a
+            holders share greys every pair it cannot ride on, with the reason.
+            The submit re-asks the same question with the same context. */}
+        <FormSection
+          step={4}
+          title="Liquidity pair"
+          subtitle="The asset your coin is priced and traded against — stocks, cryptos or other supported pairs. Permanent."
           accent={A}
         >
           <PairPicker
             value={quoteAssetKey}
-            onChange={setQuoteAssetKey}
-            availabilityFor={availabilityForPair}
+            onChange={(key) => {
+              setQuoteAssetKey(key);
+              setPairNotice(null);
+            }}
+            availabilityFor={pairAvailabilityFor}
+            chain={launchChain}
           />
+          {pairNotice && (
+            <p
+              role="status"
+              className="mt-2.5 flex items-start gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/[0.07] px-3 py-2 text-[11.5px] leading-snug text-amber-100"
+            >
+              <Info size={13} className="mt-0.5 shrink-0 text-amber-300" />
+              <span>{pairNotice}</span>
+            </p>
+          )}
         </FormSection>
-
-        {/* ── Step 4 · Contracts — BELOW xl ONLY ─────────────────────────
-            The same `contractsTree` the right rail mounts at xl and up. The
-            rail is `hidden xl:block`, so on a laptop or a phone every card in
-            it — the split, the team wallet, the Golden Hour, Big Red's split,
-            Marketing Allocation — simply did not exist; the creator launched
-            with the defaults and was never shown them. One element tree, two
-            mounts, never both visible: `block xl:hidden` here mirrors the
-            rail's `hidden xl:block`. State lives above both, so they cannot
-            fork. Nothing else in the form moves. */}
-        <div className="block xl:hidden">
-          <FormSection
-            step={4}
-            title="Contracts"
-            subtitle="How your creator fee is divided, and what rides along with your coin."
-            accent={A}
-          >
-            {contractsTree}
-          </FormSection>
-        </div>
 
         {isPresale && (
           <div className="flex items-start gap-3 px-4 py-3 rounded-2xl bg-ink-800 border border-ink-700">
@@ -2878,13 +3939,6 @@ export function LaunchCreateInline({
                 attached.
               </div>
             )}
-            {/* The card the founder just toggled says "Registered now"; when
-                the route said otherwise, the pane must too. Rendered only on
-                an explicit `registered: false` — unknown (no 200 body read)
-                and true both say nothing. Gated on what the form SENT
-                (`marketingRequested`), not on the toggle: on Robinhood the
-                card shows off and 0 bps goes over the wire, so the route's
-                SOLANA_ONLY there is no verdict on a request. */}
             {/* Big Red's configure_big_red is a SECOND transaction after the
                 launch (spec §1.3). The coin exists either way; a failure here
                 means the vault is not yet armed, which the dashboard's
@@ -2896,15 +3950,63 @@ export function LaunchCreateInline({
                 You can arm it from your dashboard — nothing accrues to the vault until then.
               </div>
             )}
+            {/* Founder-curated: publish_curated_snapshot runs after the
+                metadata write (§3.4). The coin and its allocation exist either
+                way; unpublished slices pay nobody, and an allocation nobody can
+                claim burns — so the deadline is part of the sentence. */}
+            {/* The pipeline also SKIPS the publish (nothing signed) unless the
+                metadata route saved every slice — curatedPublishSkip's codes.
+                The suffix is per code (integration, 2026-10-17):
+                CURATED_NOT_REGISTERED — no campaign, so the dashboard's
+                curated registration comes first; but the registration refusal
+                below always renders with it and words that recovery by its
+                reason (a taken ticker has none), so this box stays out of its
+                way. CURATED_SLICES_NOT_ALL_SAVED and
+                CURATED_REGISTRATION_UNKNOWN — the error already sends the
+                founder to the dashboard's slices, so only the deadline is
+                added; the separate own-wallet line that repeated the same
+                instruction is gone. Anything else is a failed publish
+                transaction: the slices are saved, so publish from the
+                dashboard. */}
+            {success.curatedPublish &&
+              "error" in success.curatedPublish &&
+              !(
+                success.curatedPublish.code === "CURATED_NOT_REGISTERED" &&
+                success.marketingRequested &&
+                success.marketing?.registered === false
+              ) && (
+              <div className="text-[11px] leading-relaxed text-amber-200">
+                Your coin is live, but your slices weren&apos;t published on chain
+                {success.curatedPublish.code ? ` (${success.curatedPublish.code})` : ""}:{" "}
+                {success.curatedPublish.error}{" "}
+                {success.curatedPublish.code === "CURATED_NOT_REGISTERED"
+                  ? "Register it from your dashboard, add the slices and publish before the window closes, or the allocation burns."
+                  : success.curatedPublish.code.startsWith("CURATED_")
+                    ? "Do it before the window closes, or the allocation burns."
+                    : "Publish your slices from the dashboard before the window closes, or the allocation burns."}
+              </div>
+            )}
+            {/* The metadata route's verdict on the pre-launch marketing
+                campaign. Rendered only on an explicit `registered: false` —
+                unknown (no 200 body read) and true both say nothing. Gated on
+                what the form SENT (`marketingRequested`), not on the toggle: on
+                Robinhood 0 bps goes over the wire, so the route's SOLANA_ONLY
+                there is no verdict on a request. Each named refusal reads in
+                plain words (marketingRefusalCopy); any other code is shown as
+                itself rather than guessed at. */}
+            {/* Registered, but a slice that named one of the creator's own
+                wallets was dropped server-side (FOUNDER_CANNOT_PARTICIPATE —
+                the founder can never take a share): the pipeline skipped the
+                publish with CURATED_SLICES_NOT_ALL_SAVED, and the box above
+                says so with its dashboard instruction and the deadline. Its
+                own line here repeated that instruction and was removed
+                (integration, 2026-10-17). */}
             {success.marketingRequested && success.marketing && success.marketing.registered === false && (
               <div className="text-[11px] leading-relaxed text-amber-200">
-                {success.marketing.reason === "TICKER_TAKEN"
-                  ? "Marketing allocation was not registered: another coin already runs a campaign for this ticker. Posts about it credit that campaign."
-                  : success.marketing.reason === "PENDING_RETRY"
-                    ? "Couldn't confirm the marketing allocation registered; check the Engagement leaderboard's campaign list."
-                    : `Marketing allocation was not registered${
-                        success.marketing.reason ? ` (${success.marketing.reason})` : ""
-                      }.`}
+                {marketingRefusalCopy(success.marketing.reason, "after-mint", success.marketingCurated === true) ??
+                  `Pre-launch marketing was not registered${
+                    success.marketing.reason ? ` (${success.marketing.reason})` : ""
+                  }.`}
               </div>
             )}
             <div className="text-[10.5px] font-mono text-white/80 break-all">
@@ -2982,6 +4084,18 @@ export function LaunchCreateInline({
               )}
             </button>
           </div>
+          {/* Create stays disabled while the pick does not hold — and says
+              why, rather than leaving a grey button to be guessed at (§3.1:
+              "Create is disabled with that reason"). */}
+          {contractRefusal && !submitting && (
+            <p
+              role="status"
+              className="mt-1 flex items-start justify-end gap-1.5 px-1 text-right text-[11px] font-semibold leading-snug text-rose-300"
+            >
+              <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+              <span>{contractRefusal.message}</span>
+            </p>
+          )}
         </div>
       </form>
     </div>
@@ -3369,9 +4483,9 @@ function FeatureToggleCard({
    *  on (e.g. Big Red's mode selector). */
   children?: React.ReactNode;
 }) {
-  // Every card is an independent on/off switch. The one-of "radio" variant
-  // this carried for the retired destination group is gone with it (pivot
-  // §6.7): the creator leg is divided by sliders now, not routed by a pick.
+  // Every card is an independent on/off switch. The one-of contract pick of
+  // step 1 is its own radio (ContractOptionCard), not a variant of this: the
+  // creator leg is divided by sliders, and the pick only constrains them.
   const [infoOpen, setInfoOpen] = useState(false);
   const iconDisc = disabled
     ? "bg-ink-800 border-ink-700 text-ink-500"
@@ -3507,6 +4621,378 @@ function FeatureToggleCard({
   );
 }
 
+/** One option of step 1's one-of contract pick (§3.1) — a radio, not a
+ *  switch: picking one is unpicking the other. A disabled option says why in
+ *  its own words (the capability sentence, or its entry's line). */
+function ContractOptionCard({
+  name,
+  line,
+  icon,
+  tone,
+  selected,
+  disabled = false,
+  reason = null,
+  onPick,
+  accent,
+}: {
+  name: string;
+  line: string;
+  icon: React.ReactNode;
+  tone: "rose" | "gold" | "ink";
+  selected: boolean;
+  disabled?: boolean;
+  /** Why this option cannot be picked here, when it is a chain fact. */
+  reason?: string | null;
+  onPick?: () => void;
+  accent: Accent;
+}) {
+  const disc = disabled
+    ? "bg-ink-800 border-ink-700 text-ink-500"
+    : tone === "rose"
+      ? "bg-rose-500/15 border-rose-400/45 text-rose-300"
+      : tone === "gold"
+        ? "bg-amber-500/15 border-amber-400/50 text-amber-300"
+        : "bg-ink-800 border-ink-700 text-ink-300";
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      aria-disabled={disabled || undefined}
+      disabled={disabled}
+      onClick={disabled ? undefined : onPick}
+      className={cn(
+        "flex h-full flex-col items-start gap-2 rounded-2xl border px-3.5 py-3 text-left transition-colors",
+        disabled
+          ? "cursor-not-allowed border-ink-700 bg-ink-800 opacity-60"
+          : selected
+            ? "bg-ink-800"
+            : "border-ink-700/80 bg-ink-800 hover:border-ink-600 hover:bg-ink-800/60"
+      )}
+      style={
+        !disabled && selected
+          ? {
+              borderColor: `rgba(${accent.rgb},0.55)`,
+              boxShadow: `0 0 28px -16px rgba(${accent.rgb},0.55), inset 0 0 0 1px rgba(${accent.rgb},0.06)`,
+            }
+          : undefined
+      }
+    >
+      <span className="flex w-full items-center gap-2.5">
+        <span
+          className={cn("h-9 w-9 rounded-xl inline-flex items-center justify-center shrink-0 border", disc)}
+          aria-hidden
+        >
+          {icon}
+        </span>
+        <span
+          className={cn(
+            "flex-1 text-[13.5px] font-extrabold tracking-tight leading-tight",
+            disabled ? "text-ink-300" : "text-white"
+          )}
+        >
+          {name}
+        </span>
+        <span
+          className={cn(
+            "h-4 w-4 rounded-full border inline-flex items-center justify-center shrink-0",
+            selected ? "border-white/60" : "border-ink-600"
+          )}
+          aria-hidden
+        >
+          {selected && (
+            <span className="h-2 w-2 rounded-full" style={{ background: `rgb(${accent.rgb})` }} />
+          )}
+        </span>
+      </span>
+      <span className="text-[11.5px] leading-snug text-ink-400">{line}</span>
+      {reason && <span className="text-[11px] leading-snug text-rose-200/80">{reason}</span>}
+    </button>
+  );
+}
+
+/** The rail's read-only summary under the preview: the four choices, read
+ *  back, never edited (§3.1). Takes finished strings so the rail memo can
+ *  compare them by value. */
+function LaunchSummary({
+  chainLine,
+  contractLine,
+  marketingLine,
+  pairLine,
+}: {
+  chainLine: string;
+  contractLine: string;
+  marketingLine: string;
+  pairLine: string;
+}) {
+  const rows: [string, string][] = [
+    ["Chain", chainLine],
+    ["Contract", contractLine],
+    ["Pre-launch marketing", marketingLine],
+    ["Liquidity pair", pairLine],
+  ];
+  return (
+    <div className="rounded-2xl border border-ink-700 bg-ink-800 px-4 py-3.5">
+      <div className="mb-2.5 flex items-center gap-2">
+        <Sparkles size={13} className="text-ink-400" />
+        <span className="text-[12px] uppercase font-extrabold tracking-wider text-ink-300">
+          Your launch
+        </span>
+        <span className="flex-1 h-px bg-ink-700" />
+      </div>
+      <dl className="space-y-2">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-[10.5px] font-bold uppercase tracking-wide text-ink-500">{label}</dt>
+            <dd className="text-[12px] leading-snug text-ink-200">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+/** The hashtag field's status line: the format verdict first (the registry's
+ *  own rule, live), then the server's availability answer for the ticker and
+ *  the tag. "Could not check" is its own state, never "taken" — the pipeline
+ *  asks again before any signature either way. With `verdict` null (Curated)
+ *  only the ticker's answer is shown. */
+function HashtagStatus({
+  typed,
+  verdict,
+  tickerReady,
+  availability,
+}: {
+  typed: boolean;
+  verdict: ReturnType<typeof inspectHashtag> | null;
+  tickerReady: boolean;
+  availability: { status: "checking" | "available" | "unavailable" | "error"; code?: string; reason?: string } | null;
+}) {
+  const line = "mt-1 flex items-start gap-1.5 text-[11px] leading-snug";
+  if (verdict && !typed) {
+    return (
+      <p className={cn(line, "text-ink-500")}>
+        Required — the tag people post with on X. Letters, numbers and underscores.
+      </p>
+    );
+  }
+  if (verdict && !verdict.ok) {
+    return (
+      <p className={cn(line, "text-rose-300")}>
+        <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+        <span>{verdict.reason}</span>
+      </p>
+    );
+  }
+  if (!tickerReady) {
+    return (
+      <p className={cn(line, "text-ink-500")}>
+        Set your ticker in step 2 — it is checked together with {verdict ? "the hashtag" : "the campaign"}.
+      </p>
+    );
+  }
+  const tag = verdict && verdict.ok ? displayHashtag(verdict.tag) : null;
+  if (!availability || availability.status === "checking") {
+    return (
+      <p className={cn(line, "text-ink-400")}>
+        <Loader2 size={12} className="mt-0.5 shrink-0 animate-spin" />
+        <span>{tag ? `Checking ${tag} and your ticker…` : "Checking your ticker is free for a campaign…"}</span>
+      </p>
+    );
+  }
+  if (availability.status === "available") {
+    return (
+      <p className={cn(line, "text-emerald-300")}>
+        <ShieldCheck size={12} className="mt-0.5 shrink-0" />
+        <span>{tag ? `${tag} and your ticker are free.` : "Your ticker is free for a campaign."}</span>
+      </p>
+    );
+  }
+  if (availability.status === "unavailable") {
+    const fallback =
+      availability.code === "TICKER_TAKEN"
+        ? "Another coin already ran a pre-launch campaign for this ticker — a ticker can carry only one."
+        : availability.code === "TAKEN"
+          ? `Another campaign already uses ${tag ?? "that hashtag"}.`
+          : "That hashtag can't be used.";
+    return (
+      <p className={cn(line, "text-rose-300")}>
+        <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+        <span>{availability.reason ?? fallback}</span>
+      </p>
+    );
+  }
+  return (
+    <p className={cn(line, "text-amber-200")}>
+      <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+      <span>{availability.reason ?? "Couldn't check availability."}</span>
+    </p>
+  );
+}
+
+/** The Founder-curated slice table (§3.7): an @handle or a pasted wallet and
+ *  its slice as a percent of SUPPLY per row, both units shown ("N% of supply
+ *  · M% of the allocation"), the resolved wallet beside each handle, and the
+ *  total against the allocation. Renders the parent's verdicts — every rule
+ *  lives in the parent, which the submit re-checks. */
+function CuratedSliceTable({
+  views,
+  allocationBps,
+  totalBps,
+  overAllocation,
+  onChange,
+  onAdd,
+  onRemove,
+  onRetry,
+}: {
+  views: {
+    id: number;
+    who: string;
+    pct: string;
+    handle: string | null;
+    wallet: string | null;
+    bps: number | null;
+    issue: string | null;
+    resolving: boolean;
+    retryable: boolean;
+  }[];
+  allocationBps: number;
+  totalBps: number;
+  overAllocation: boolean;
+  onChange: (id: number, field: "who" | "pct", value: string) => void;
+  onAdd: () => void;
+  onRemove: (id: number) => void;
+  /** Ask again for a "could not" answer — a handle, or a pasted wallet's
+   *  own-wallet check. */
+  onRetry: (key: string) => void;
+}) {
+  const ofAllocation = (bps: number) =>
+    `${Number(((bps / allocationBps) * 100).toFixed(2))}% of the allocation`;
+  return (
+    <div className="rounded-2xl border border-ink-700/70 bg-ink-900/40 px-4 py-3.5 space-y-3">
+      <div className="flex items-center gap-2">
+        <span className="text-ink-300">
+          <Users size={16} />
+        </span>
+        <span className="text-[12.5px] font-bold text-ink-100">Slices</span>
+        <span className="ml-auto text-[10.5px] font-semibold text-ink-500">% of supply</span>
+      </div>
+      <p className="text-[11px] leading-snug text-ink-400">
+        Give each wallet its slice as a percent of supply — an @handle is resolved to the
+        Solana wallet Sigma will pay, shown beside it before you sign. Your own wallets
+        can&apos;t take a slice. The slices are published on chain by your own signature right
+        after creation, and you can edit them from your dashboard until the window closes.
+      </p>
+      <div className="space-y-2.5">
+        {views.map((v, i) => (
+          <div key={v.id} className="space-y-1">
+            <div className="flex items-center gap-2">
+              <input
+                value={v.who}
+                onChange={(e) => onChange(v.id, "who", e.target.value)}
+                placeholder="@handle or wallet address"
+                aria-label={`Slice ${i + 1} recipient`}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                className={cn(
+                  "min-w-0 flex-1 rounded-xl border bg-ink-950/60 px-3 py-2 text-[12.5px] text-white placeholder:text-ink-600 outline-none transition-colors",
+                  v.who.trim().startsWith("@") ? "" : "font-mono",
+                  v.issue && v.who.trim() ? "border-rose-500/60" : "border-ink-700/80 focus:border-ink-500"
+                )}
+              />
+              <div className="relative w-[92px] shrink-0">
+                <input
+                  value={v.pct}
+                  onChange={(e) => onChange(v.id, "pct", e.target.value.replace(/[^0-9.]/g, "").slice(0, 5))}
+                  inputMode="decimal"
+                  placeholder="0.5"
+                  aria-label={`Slice ${i + 1} percent of supply`}
+                  className="w-full rounded-xl border border-ink-700/80 bg-ink-950/60 py-2 pl-3 pr-7 text-right text-[12.5px] font-bold tabular-nums text-white placeholder:text-ink-600 outline-none transition-colors focus:border-ink-500"
+                />
+                <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-ink-500">
+                  %
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onRemove(v.id)}
+                disabled={views.length <= 1}
+                aria-label={`Remove slice ${i + 1}`}
+                className="shrink-0 h-8 w-8 rounded-lg inline-flex items-center justify-center text-ink-400 hover:text-white hover:bg-ink-800 transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-0.5 text-[10.5px] leading-snug">
+              {v.handle && v.resolving && (
+                <span className="inline-flex items-center gap-1 text-ink-400">
+                  <Loader2 size={11} className="animate-spin" /> Resolving @{v.handle}…
+                </span>
+              )}
+              {!v.handle && v.wallet && v.resolving && (
+                <span className="inline-flex items-center gap-1 text-ink-400">
+                  <Loader2 size={11} className="animate-spin" /> Checking this wallet isn&apos;t one of yours…
+                </span>
+              )}
+              {v.handle && v.wallet && (
+                <span className="text-emerald-300" title={v.wallet}>
+                  @{v.handle} → <span className="font-mono">{shortWallet(v.wallet)}</span>
+                </span>
+              )}
+              {v.bps !== null && (
+                <span className="text-ink-400 tabular-nums">
+                  {bpsPctLabel(v.bps)} of supply · {ofAllocation(v.bps)}
+                </span>
+              )}
+              {v.issue && v.who.trim() && (
+                <span className="inline-flex items-center gap-1 text-rose-300">
+                  <AlertTriangle size={11} className="shrink-0" />
+                  {v.issue}
+                  {(v.handle || v.wallet) && v.retryable && (
+                    <button
+                      type="button"
+                      onClick={() => onRetry((v.handle ?? v.wallet) as string)}
+                      className="ml-1 font-bold underline decoration-dotted hover:text-white"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onAdd}
+          className="inline-flex items-center gap-1 rounded-lg border border-ink-600 px-2 py-1 text-[11px] font-bold text-ink-200 hover:border-ink-500 hover:text-white transition-colors"
+        >
+          <Plus size={12} /> Add a slice
+        </button>
+        <span
+          role="status"
+          className={cn(
+            "text-[11px] font-semibold tabular-nums",
+            overAllocation ? "text-rose-300" : "text-ink-300"
+          )}
+        >
+          Slices total {bpsPctLabel(totalBps)} of supply · {ofAllocation(totalBps)}
+        </span>
+      </div>
+      <p className={cn("text-[11px] leading-snug", overAllocation ? "text-rose-300" : "text-ink-500")}>
+        {overAllocation
+          ? `That is more than your ${bpsPctLabel(allocationBps)} allocation — lower a slice or raise the allocation above.`
+          : totalBps < allocationBps
+            ? `The ${bpsPctLabel(allocationBps - totalBps)} of supply you don't assign burns after the window.`
+            : "Every token of the allocation is assigned."}
+      </p>
+    </div>
+  );
+}
+
 /** The three sliders of the split (pivot §6.7): team wallet / you (dev) /
  *  holders, each 0..`leg` in whole bps, with the live sum line.
  *
@@ -3516,10 +5002,9 @@ function FeatureToggleCard({
  *  the "give the rest to you" button, which sets the dev share to whatever
  *  the other two leave — the dev is where rounding dust lands on chain too.
  *
- *  Its own component for the same reason as BigRedSplitControl: `useId`. The
- *  contracts tree is mounted twice (rail at xl, Step 4 below), and a literal
- *  id would be duplicated in the DOM with the label pointing at whichever
- *  input the browser found first — the hidden one half the time.
+ *  Its ids come from `useId` so each label binds its own input. (They were
+ *  minted per mount while the contract controls were mounted twice — rail and
+ *  form; step 1 now mounts them once, and the ids stay unique regardless.)
  *
  *  Every percentage printed here is a label from fees.ts's split helpers —
  *  the chain's leg divided by the slider's ratio — never a typed rate; and
@@ -3531,6 +5016,7 @@ function SplitSliders({
   chain,
   pairMarket,
   holdersLockReason = null,
+  devNote,
   accent,
 }: {
   split: LaunchSplitInput;
@@ -3541,10 +5027,12 @@ function SplitSliders({
   /** O6: a pair market cannot carry a holders share — the holders slider is
    *  held at 0 and disabled, and says so. */
   pairMarket: boolean;
-  /** A second reason the holders slider is held at 0 — the Robinhood curve has
-   *  no Gold factory bound (read from the chain). Shown in place of the pair
-   *  sentence. */
+  /** A second reason the holders slider is held at 0 — Big Red is the pick
+   *  (it keeps holders at 0), or the Robinhood curve has no Gold factory
+   *  bound. Shown in place of the pair sentence. */
   holdersLockReason?: string | null;
+  /** What the dev share is under the current pick (yours, or Big Red's). */
+  devNote: string;
   accent: Accent;
 }) {
   const holdersLocked = pairMarket || !!holdersLockReason;
@@ -3626,9 +5114,7 @@ function SplitSliders({
           className={cn(track, "cursor-pointer")}
           style={{ accentColor: `rgb(${accent.rgb})` }}
         />
-        <p className="mt-1 text-[10.5px] leading-snug text-ink-500">
-          Your share — or Big Red&apos;s vault, when you arm it below.
-        </p>
+        <p className="mt-1 text-[10.5px] leading-snug text-ink-500">{devNote}</p>
       </div>
 
       <div>
@@ -3707,10 +5193,8 @@ function SplitSliders({
  *  NO_VERIFICATION_BADGE, SELF_REFERRAL, NO_WALLET_ON_CHAIN — "ask them to
  *  sign in to Sigma once") and the badge rule has exactly one implementation.
  *
- *  Its own component for the same reason as BigRedSplitControl: `useId`. The
- *  contracts tree is mounted twice (rail at xl, Step 4 below), and a literal
- *  id would be duplicated in the DOM with the label pointing at whichever
- *  input the browser found first — the hidden one half the time.
+ *  Its ids come from `useId`, so the label binds its own input wherever it is
+ *  mounted.
  *
  *  ⚠️ THE COPY IS LOAD-BEARING AND IS NEVER "ON TOP". The partner is paid OUT
  *  OF the creator's own leg: the trader's total does not move, Sigma's leg
@@ -3751,8 +5235,7 @@ function ReferralPartnerField({
   /** The team share as a label ("0.10%") and what stays with the creator. */
   teamFeeLabel: string;
   devFeeLabel: string;
-  /** The `@` mode and its typeahead, owned by the parent (one search for the
-   *  two mounts). */
+  /** The `@` mode and its typeahead, owned by the parent beside the verdict. */
   handleMode: boolean;
   handleQuery: string;
   handleResults: HandlePick[];
@@ -3935,11 +5418,9 @@ function ReferralPartnerField({
 
 /** Big Red's buyback / liquidity split — the 20–80 slider (spec §1.3, D5).
  *
- *  Its own component for ONE reason: `useId`. The contracts tree is mounted
- *  twice (rail at xl, Step 4 below), and a literal id on this input would be
- *  duplicated in the DOM — the label would point at whichever input the
- *  browser found first, which is the hidden one half the time. An id minted
- *  per mount cannot collide.
+ *  Its own component so the input's id comes from `useId` (it was minted per
+ *  mount while the Big Red controls were mounted twice; step 1 mounts them
+ *  once now, under the Big Red pick).
  *
  *  The props keep the names of the state they bind (`bigRedBuybackPct` /
  *  `setBigRedBuybackPct`) so the control and its readout read as the state
@@ -4006,7 +5487,7 @@ function BigRedSplitControl({
   );
 }
 
-/** Big Red trigger config — shown below the Big Red card when on.
+/** Big Red trigger config — shown under the Big Red pick in step 1.
  *  Two modes: a target market cap (auto-fire once) or a manual press. */
 function BigRedConfig({
   mode,

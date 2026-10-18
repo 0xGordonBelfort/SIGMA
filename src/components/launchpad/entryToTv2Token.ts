@@ -76,6 +76,9 @@ export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
       chartSeries: l.chartSeries,
       launchedAt: l.launchedAt,
       socials: l.socials,
+      // The creator's community-chat choice, when the read carried it —
+      // never the fixture's (absent there, which reads as on).
+      chatEnabled: l.chatEnabled,
     },
     creator: {
       ...d.creator,

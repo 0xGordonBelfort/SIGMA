@@ -21,7 +21,10 @@ import { Avatar } from "@/components/ui/Avatar";
 import { BadgeIcon } from "@/components/org/BadgeIcon";
 import { PodiumRank } from "@/components/ui/PodiumRank";
 import { GRIND_WEIGHTS } from "@/lib/grind/scoring";
-import type { GrindBoardRow } from "@/lib/grind/types";
+import type { GrindBoardRow, GrindClaimVM } from "@/lib/grind/types";
+import { MAX_SNAPSHOT_LEAVES } from "@/lib/marketing/constants";
+import { ClaimAffordance } from "@/components/marketing/EngagementLeaderboardPanel";
+import { GrindXConnect, type GrindXCampaign } from "./GrindXConnect";
 
 /** Tier colours. Replies read green because they are the signal the whole
  *  weighting exists to privilege (spec §2) — if a row is mostly green, the
@@ -46,6 +49,10 @@ export function GrindLeaderboard({
   preview = false,
   totalPoints,
   participants,
+  cut = 0,
+  connectX = false,
+  campaign,
+  claim,
 }: {
   tag: string;
   rows: GrindBoardRow[];
@@ -59,8 +66,33 @@ export function GrindLeaderboard({
    *  that cohort. Shown where the preview chip used to sit. */
   totalPoints?: number;
   participants?: number;
+  /** Payable wallets past the snapshot's leaf cap (leaderboard.ts's `cut`;
+   *  MAX_SNAPSHOT_LEAVES — 2,048, proof depth 11). Non-zero → the board says
+   *  the next snapshot pays the top MAX_SNAPSHOT_LEAVES (§3.3 "Size": the
+   *  transaction-size limit), never silently. The figure is read from the
+   *  constant, never typed (review fix, 2026-10-17). */
+  cut?: number;
+  /** Render how to take part — the rule sentence and the Connect X control
+   *  (§3.5a). Every REAL board sets it; the dev /preview leaves it off. */
+  connectX?: boolean;
+  /** The campaign the board ranks: its mode decides the rule (a Whitelist
+   *  pays only the creator's approved wallets) and its mint is where Connect
+   *  X reads the viewer's standing before it ever says "Counted" (review fix,
+   *  2026-10-17). Real boards only. */
+  campaign?: GrindXCampaign;
+  /** The claim this board offers (lib/grind/preLaunch.ts fills it from the
+   *  campaign): rendered only for a connected wallet with a leaf in the
+   *  published snapshot — silence for everyone else (review fix,
+   *  2026-10-17: the Pre-launch board had no claim at all). */
+  claim?: GrindClaimVM;
 }) {
-  const top = rows[0]?.score ?? 0;
+  // A REAL board can carry fewer rows than people farming (the reader's row
+  // cap, lib/grind/preLaunch.ts): then it says so, and a search that misses
+  // says "not in the top N" rather than "not found" — the person may simply
+  // be further down. Real boards only (connectX): the fixture's cohort size
+  // was never a claim that its sample rows are the whole board.
+  const shownOf =
+    connectX && participants != null && participants > rows.length ? participants : null;
 
   /* Search exists because this board is meant to carry thousands (founder
      2026-10-16: "you'll need to search for your rank"). Matching on handle
@@ -108,8 +140,11 @@ export function GrindLeaderboard({
             {/* GRINDING ABOVE POINTS (founder 2026-10-16) — the cohort is the
                 context, the total is the payoff, so the eye lands on the
                 figure last. */}
+            {/* "farming", not "in airdrop" (2026-10-17): the count is every
+                scored author, and one who has not connected X is farming but
+                not yet payable — the rail's word (Part E's retitle). */}
             <span className="block text-[11.5px] font-semibold tabular-nums text-[#6f776f]">
-              {(participants ?? 0).toLocaleString()} in airdrop
+              {(participants ?? 0).toLocaleString()} farming
             </span>
             {/* White, not green: green reads as a gain here, and this is a
                 standing, not a move. */}
@@ -123,6 +158,14 @@ export function GrindLeaderboard({
           </span>
         ) : null}
       </div>
+
+      {cut > 0 ? (
+        <p className="mt-2 shrink-0 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] px-2.5 py-1.5 text-[11px] leading-snug text-amber-200/90">
+          {cut.toLocaleString()} more {cut === 1 ? "wallet has" : "wallets have"} earned
+          points than one snapshot can carry — the next snapshot pays the top{" "}
+          {MAX_SNAPSHOT_LEAVES.toLocaleString()} by points.
+        </p>
+      ) : null}
 
       {rows.length === 0 ? (
         <p className="mt-3 border-t border-[#232723] pt-3 text-[12px] text-[#6f776f]">
@@ -139,7 +182,9 @@ export function GrindLeaderboard({
         <ol className="mt-3 min-h-0 flex-1 overflow-y-auto border-t border-[#232723] pt-2">
           {visible.map((r) => (
             <li
-              key={r.handle}
+              // Rank, not handle: an author who has not connected X has no
+              // handle here (lib/grind/preLaunch.ts), and ranks are unique.
+              key={r.rank}
               className="grid grid-cols-[2.5rem_auto_1fr_auto] items-center gap-2.5 rounded-xl px-1 py-1.5 hover:bg-[#1b1f1b]"
             >
               <PodiumRank rank={r.rank} />
@@ -170,7 +215,7 @@ export function GrindLeaderboard({
                     elsewhere. The mechanic belongs in the fine print on the
                     community cue card, not stamped on a row. */}
                 <div className="truncate text-[11px] text-[#6f776f]">
-                  @{r.handle}
+                  {r.handle ? `@${r.handle}` : "Not on Sigma yet — points banked"}
                 </div>
               </div>
 
@@ -238,11 +283,63 @@ export function GrindLeaderboard({
                 </>
               ) : (
                 <span className="text-[#5b635b]">
-                  {query ? "Not found" : "Your rank"}
+                  {query
+                    ? shownOf != null
+                      ? `Not in the top ${rows.length.toLocaleString()}`
+                      : "Not found"
+                    : "Your rank"}
                 </span>
               )}
             </span>
           </div>
+          {shownOf != null ? (
+            <p className="mt-1.5 text-[10.5px] text-[#5b635b]">
+              Top {rows.length.toLocaleString()} of {shownOf.toLocaleString()} shown.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* THE CLAIM (review fix, 2026-10-17) — for a recipient only: the
+          control renders nothing until the connected wallet has a leaf in
+          the published snapshot, so the frame never shows around nothing.
+          Outside every gate, like the board itself. */}
+      {connectX && claim ? (
+        <ClaimAffordance
+          ticker={claim.ticker}
+          label={claim.label}
+          curated={false}
+          mint={claim.mint}
+          founder={null}
+          leafOnly
+          frame={(node) => (
+            <div className="mt-3 shrink-0 border-t border-[#232723] pt-2.5">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+                Your airdrop
+              </div>
+              {node}
+            </div>
+          )}
+          // "Published, not recorded yet" is founder-curated only and this
+          // board lists Open / Whitelist campaigns (§3.5a), so it should not
+          // arise here; if it does, it is said under a heading that claims
+          // no airdrop for the viewer (integration, 2026-10-17).
+          notRecordedFrame={(node) => (
+            <div className="mt-3 shrink-0 border-t border-[#232723] pt-2.5">
+              <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
+                Pre-launch allocation
+              </div>
+              {node}
+            </div>
+          )}
+        />
+      ) : null}
+
+      {/* HOW TO TAKE PART (§3.5a) — pinned under the board, outside every
+          gate: the room's gate guards its chat and its join, never this. */}
+      {connectX ? (
+        <div className="mt-3 shrink-0 border-t border-[#232723] pt-2.5">
+          <GrindXConnect variant="board" campaign={campaign} />
         </div>
       ) : null}
     </div>

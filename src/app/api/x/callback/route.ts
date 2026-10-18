@@ -10,22 +10,37 @@
 // rate limit below, so a loop of bogus codes cannot spend app-authenticated
 // POSTs at X's token endpoint unmetered. Outcomes reach the
 // profile button as `?x=connected | already_linked | error` with a short
-// `x_reason` on errors; a token, a code or an X response body never appears in
+// `x_reason` on errors (`bound_to_other_x` among them, below); a token, a code or an X response body never appears in
 // a query string or a log line — the log carries status + X's error code only.
 //
-// WHO OWNS AN X ACCOUNT
-// XAccount.xUserId is unique and is the identity (handles rename). Linking is
-// proof of control of that X account right now, so:
-//   • the same Sigma user re-linking (after a disconnect, or to refresh
-//     tokens) updates their row in place and keeps the poll cursor;
-//   • a Sigma user linking a DIFFERENT X account than before replaces their
-//     row — the old account's posts stop crediting them at the next poll,
-//     which is the honest outcome of unlinking it;
-//   • an X account currently linked to ANOTHER Sigma user is refused
-//     (`already_linked`) — the other link has to be disconnected first;
-//   • an X account whose link to another user was REVOKED moves to whoever
-//     proves control now, carrying its stored posts with it (they are that X
-//     account's posts; credit follows the account, not the abandoned link).
+// WHO OWNS AN X ACCOUNT — THE BINDING IS FOREVER (2026-10-17;
+// docs/pre-launch-marketing-2026-10-17.md §3.5; X_AUTHORIZATION_SPEC §3.5)
+// Pre-launch marketing is keyed on the HASHTAG, scored by the grind pull and
+// attributed through XAccountLink — so this callback now writes that link
+// beside XAccount, and the link's rule wins: one X account per Sigma account
+// AND one Sigma account per X account, across live and unlinked rows,
+// because "grind with A, bank the score, unlink, rebind A to a second
+// account, grind again" is the laundering vector the spec closes. Branch by
+// branch, every refusal BEFORE any write:
+//   • a link (live or unlinked) for ME and a DIFFERENT X account → refused,
+//     `x_reason=bound_to_other_x`: a Sigma account can no longer switch X
+//     accounts (§3.10 #16 — the founder confirms or corrects, §5 Q4);
+//   • a link for ANOTHER user and THIS X account, live or unlinked →
+//     `already_linked`. This REPLACES XAccount's old "a revoked X account
+//     moves to whoever proves control now": an XAccount row of another user,
+//     revoked or not, is `already_linked` too, so the two tables cannot
+//     disagree about who an X account belongs to;
+//   • the same pair → the link's `unlinkedAt` is cleared (a re-link resumes
+//     the original attribution) and XAccount is updated in place, keeping
+//     the poll cursor;
+//   • no link yet → one is created. A user with a pre-link XAccount for a
+//     different X account (linked before this rule) still replaces that row
+//     — the legacy switch — and is bound to the new account from here on.
+// A P2002 on either XAccountLink index (two callbacks racing) is re-read and
+// mapped to those outcomes, never to `storage`. Then BACK-ATTRIBUTION: every
+// GrindScore row for this X author that has no owner (or is already mine)
+// gets my userId, so posts tagged before I connected count from now on
+// (spec §6.6) — never a row another account owns.
 //
 // Node runtime: node:crypto (HMAC verify, AES-GCM) and Prisma.
 
@@ -138,34 +153,35 @@ export async function GET(req: NextRequest) {
     return fail("storage");
   }
 
-  let outcome: "connected" | "already_linked";
+  let outcome: "connected" | "already_linked" | "bound_to_other_x";
   try {
     outcome = await prisma.$transaction(async (tx) => {
+      // ── The binding first: refusals before any write (header). ──
+      const [linkMine, linkX] = await Promise.all([
+        tx.xAccountLink.findUnique({ where: { userId: me.id }, select: { xUserId: true } }),
+        tx.xAccountLink.findUnique({ where: { xUserId: xme.id }, select: { userId: true } }),
+      ]);
+      if (linkMine && linkMine.xUserId !== xme.id) return "bound_to_other_x" as const;
+      if (linkX && linkX.userId !== me.id) return "already_linked" as const;
+
       const byX = await tx.xAccount.findUnique({
         where: { xUserId: xme.id },
-        select: { id: true, userId: true, revokedAt: true },
+        select: { id: true, userId: true },
       });
-      if (byX && byX.userId !== me.id && !byX.revokedAt) return "already_linked" as const;
+      // Another user's XAccount for this X account, revoked or not: the
+      // revoked-move is gone — the X account stays theirs.
+      if (byX && byX.userId !== me.id) return "already_linked" as const;
 
       const mine = await tx.xAccount.findUnique({
         where: { userId: me.id },
         select: { id: true, xUserId: true },
       });
       if (mine && mine.xUserId !== xme.id) {
-        // Switching X accounts — see the header. Cascade drops the old
-        // account's posts and scores for this user.
+        // The LEGACY switch: an XAccount from before the binding existed (no
+        // link, checked above). Cascade drops the old account's posts and
+        // scores for this user — the honest outcome of leaving it — and the
+        // link written below binds this account from now on.
         await tx.xAccount.delete({ where: { id: mine.id } });
-      }
-
-      if (byX && byX.userId !== me.id) {
-        // Revoked elsewhere: the row (and its posts) moves to the user who
-        // proved control now. The cursor resets so the first poll re-walks
-        // the timeline from the earliest registration under the new owner.
-        await tx.xAccount.update({
-          where: { id: byX.id },
-          data: { ...stored, userId: me.id, linkedAt: now, pollSinceId: null, lastPolledAt: null },
-        });
-        return "connected" as const;
       }
 
       await tx.xAccount.upsert({
@@ -173,17 +189,61 @@ export async function GET(req: NextRequest) {
         create: { ...stored, userId: me.id, linkedAt: now },
         update: { ...stored, linkedAt: now },
       });
+      if (linkMine) {
+        // The same pair: resume the original attribution.
+        await tx.xAccountLink.update({
+          where: { userId: me.id },
+          data: { handle: xme.username, unlinkedAt: null },
+        });
+      } else {
+        await tx.xAccountLink.create({
+          data: { userId: me.id, xUserId: xme.id, handle: xme.username, linkedAt: now },
+        });
+      }
+      // Back-attribution (spec §6.6): unowned rows, or rows already mine —
+      // never one another account owns.
+      await tx.grindScore.updateMany({
+        where: { xAuthorId: xme.id, OR: [{ userId: null }, { userId: me.id }] },
+        data: { userId: me.id },
+      });
       return "connected" as const;
     });
   } catch (e) {
-    // P2002 here is two callbacks for the same X account racing; either way
-    // the row is not in the state this request was promised.
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+      // Two callbacks raced on an index. Re-read the binding the other one
+      // wrote and answer what it means for THIS request — never `storage`.
+      const raced = await classifyBindingRace(me.id, xme.id).catch(() => null);
+      if (raced) return finish(raced);
+    }
     console.error(
-      "[x/callback] XAccount write failed:",
+      "[x/callback] X binding write failed:",
       e instanceof Prisma.PrismaClientKnownRequestError ? e.code : e instanceof Error ? e.message : e
     );
     return fail("storage");
   }
 
-  return redirectClearingOAuthCookie(origin, withXResult(next, outcome));
+  return finish(outcome);
+
+  function finish(o: "connected" | "already_linked" | "bound_to_other_x") {
+    if (o === "bound_to_other_x") return fail("bound_to_other_x");
+    return redirectClearingOAuthCookie(origin, withXResult(next, o));
+  }
+}
+
+/** After a P2002: what the binding that won the race says about (me, x). */
+async function classifyBindingRace(
+  userId: string,
+  xUserId: string
+): Promise<"connected" | "already_linked" | "bound_to_other_x" | null> {
+  const [mine, theirs] = await Promise.all([
+    prisma.xAccountLink.findUnique({ where: { userId }, select: { xUserId: true } }),
+    prisma.xAccountLink.findUnique({ where: { xUserId }, select: { userId: true } }),
+  ]);
+  if (mine && mine.xUserId !== xUserId) return "bound_to_other_x";
+  if (theirs && theirs.userId !== userId) return "already_linked";
+  if (mine && mine.xUserId === xUserId) return "connected";
+  // An XAccount index fired instead (the other table): the same reading.
+  const byX = await prisma.xAccount.findUnique({ where: { xUserId }, select: { userId: true } });
+  if (byX && byX.userId !== userId) return "already_linked";
+  return null;
 }

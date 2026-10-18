@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { FEE_TIERS, BPS_DENOMINATOR } from "@/lib/launchpad/fees";
+import { PAPER_HANDS_TAX_DISCLOSURE } from "@/lib/marketing/client/disclosure";
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -805,7 +806,7 @@ export function CreateConsole({
             </>
           ) : null}
 
-          {/* Every launch gets a timer, marketing mechanic or not. */}
+          {/* Every launch gets a timer, pre-launch marketing or not. */}
           {kind !== "nfts" ? (
             <LaunchTimer hours={launchHours} setHours={setLaunchHours} />
           ) : null}
@@ -2168,7 +2169,9 @@ function HybridFields() {
   );
 }
 
-/** The marketing allocation — a BOLT-ON, not a contract (founder 2026-10-13:
+/** Pre-launch marketing (the founder's 2026-10-17 retitle of the marketing
+ *  allocation; docs/pre-launch-marketing-2026-10-17.md §3.8) — a BOLT-ON, not
+ *  a contract (founder 2026-10-13:
  *  "it attaches to any contract, coins or hybrid, never NFTs").
  *
  *  Mounted identically by the Coins tab and the Hybrid tab — one component,
@@ -2239,7 +2242,7 @@ function MarketingBoltOn({
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <FieldLabel>Marketing allocation</FieldLabel>
+        <FieldLabel>Pre-launch marketing</FieldLabel>
         <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
           Coming
         </span>
@@ -2373,11 +2376,14 @@ function MarketingBoltOn({
             </p>
           </div>
 
+          {/* P7 is the founder's sentence, printed from its ONE source
+              (disclosure.ts — the composer and the wallet print the same
+              string). This used to be a local paraphrase ("paid back to you
+              through your launch-time split") that drifted from the founder's
+              "paid back to the creator", outside every copy gate. */}
           <p className="mt-2.5 border-t border-[#232723] pt-2.5 text-[11px] leading-snug text-[#6f776f]">
-            Selling more than 20% of your airdrop allocation in any 24-hour
-            window triggers a 33% tax on the excess, paid back to you through
-            your launch-time split. Holders see this when the allocation lands,
-            not only here.
+            {PAPER_HANDS_TAX_DISCLOSURE} Holders see this when the allocation
+            lands, not only here.
           </p>
         </div>
       ) : null}

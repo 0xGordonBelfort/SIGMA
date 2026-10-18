@@ -26,7 +26,7 @@
 // can render an actionable message ("S3 upload failed", "RPC
 // rejected the tx", etc.).
 
-import { Keypair } from "@solana/web3.js";
+import { Keypair, PublicKey } from "@solana/web3.js";
 import type { UseSigmaApi } from "./useSigma";
 import { TxError } from "./useSigma";
 import { buildWhitelistRoot, toHex } from "@/lib/launchpad/merkleWhitelist";
@@ -42,7 +42,13 @@ import {
   validateLaunchSplit,
   type LaunchSplitInput,
   type MarketingInput,
+  type MarketingMode,
+  type MarketingSlice,
 } from "./launchSplit";
+import { normalizeHashtag } from "@/lib/marketing/hashtag";
+// The after-create curated publish's guard lives with the curated plan
+// (isomorphic, so verify-marketing executes it without React).
+import { curatedPublishSkip } from "@/lib/marketing/client/curated";
 
 // Re-exported for the create form, which deliberately does not import
 // @solana/web3.js (programs.ts does) and must render the same bounds the
@@ -60,6 +66,11 @@ export type LaunchPipelineStep =
    *  confirmed and before the metadata write (spec §1.3). The team wallet
    *  needs no second transaction any more — it rides in the create (pivot). */
   | "configuring-big-red"
+  /** Pre-launch marketing, before any signature: is the ticker (and, for
+   *  Open / Whitelist, the hashtag) free to register? (2026-10-17) */
+  | "checking-marketing"
+  /** Founder-curated only: publish_curated_snapshot, after the metadata write. */
+  | "publishing-slices"
   | "complete";
 
 export interface LaunchPipelineInput {
@@ -110,10 +121,18 @@ export interface LaunchPipelineInput {
   /** The Golden Hour, UTC 0–23, in which the HOLDERS share is waived (O4).
    *  Consulted only when split.holdersBps > 0; NO_GOLD_HOUR is sent otherwise. */
   hourUtc: number;
-  /** The marketing bolt-on (marketing-pivot P1–P4), or null for none: whole
-   *  percents as bps (100..2000) and the creator's window (24 h..21 d). Rides
-   *  the SAME create as two optional accounts — the composite hook. */
+  /** Pre-launch marketing (marketing-pivot P1–P4 and the founder's three
+   *  modes, 2026-10-17), or null for none: whole percents as bps (100..2000),
+   *  the creator's window (24 h..21 d), the mode, the hashtag (Open /
+   *  Whitelist) or the slices (Founder-curated). Rides the SAME create as two
+   *  optional accounts — v2 with marketing_mode 1 when curated. */
   marketing: MarketingInput | null;
+  /** The community chat (founder 2026-10-17: "the backend chat is a separate
+   *  toggle, default on, with opt-out"). Persisted as Community.chatEnabled. */
+  chatEnabled?: boolean;
+  /** False only for "No gate" — the true ungated state; persisted as
+   *  Community.gated beside `communityMinHoldRaw`. */
+  gated?: boolean;
   /** Big Red config — present when the creator ARMED Big Red at creation.
    *  Sent to configure_big_red right after the launch and persisted so the
    *  dashboard and the keeper can read it back. Needs split.devBps > 0 (O3). */
@@ -209,6 +228,17 @@ export interface LaunchPipelineResult {
    *  thrown. On failure the vault is not yet armed and nothing accrues to it
    *  until the creator configures it from the dashboard; the form says so. */
   bigRed?: { signature: string } | { error: string; code: string };
+  /** Founder-curated only: publish_curated_snapshot's outcome after the
+   *  metadata write — its signature (and whether the record POST landed), or
+   *  the error it failed with. Same contract as `bigRed`: the coin and its
+   *  allocation exist either way and nothing is thrown. On failure the slices
+   *  are not on chain yet — "Publish slices" on the dashboard is the fix, and
+   *  the window is the deadline (an allocation never published burns). The
+   *  publish is also SKIPPED — nothing signed, reported the same way — unless
+   *  the metadata route saved every slice (`curatedPublishSkip`: codes
+   *  CURATED_SLICES_NOT_ALL_SAVED, CURATED_NOT_REGISTERED,
+   *  CURATED_REGISTRATION_UNKNOWN). */
+  curatedPublish?: { signature: string; recorded: boolean } | { error: string; code: string };
 }
 
 // `isPairMarket` lives in ./launchSplit (isomorphic) — re-exported for the form.
@@ -245,7 +275,10 @@ export async function runFairLaunchPipeline(
   // a pair market cannot carry a holders share yet (SPLIT_HOLDERS_ON_PAIR,
   // O6); a fixed-raise presale has nothing to reflect (SPLIT_PRESALE_FIXED);
   // the marketing allocation is whole percents 1–20 (MARKETING_BPS) over a
-  // window of 24 h–21 d (MARKETING_WINDOW). Checked here, ahead of step 1,
+  // window of 24 h–21 d (MARKETING_WINDOW), in a mode on the roster
+  // (MARKETING_MODE), with a hashtag X recognises for Open / Whitelist
+  // (MARKETING_HASHTAG) or valid slices for Founder-curated
+  // (MARKETING_SLICES). Checked here, ahead of step 1,
   // because claiming a mint from the pool is not free to undo and the wallet
   // prompt would otherwise be the first place the creator learns of it. The
   // Gold program's "not configured on this cluster" refusal lives in
@@ -264,10 +297,29 @@ export async function runFairLaunchPipeline(
     hourUtc,
     pairMarket,
     presaleFixed,
-    marketing,
+    // The input as given (not the bps-filtered copy): a Founder-curated
+    // request with no allocation must be refused (MARKETING_MODE), never read
+    // as "marketing off".
+    marketing: input.marketing,
   });
   if (refusal) {
     throw new PipelineError({ step: "claiming-mint", code: refusal.code, message: refusal.message });
+  }
+  // Founder-curated: every slice wallet must DECODE before anything is signed —
+  // the slices are published right after the create, and a slice the tree
+  // cannot hash would leave a minted allocation nobody can claim from.
+  if (marketing && marketing.mode === "CURATED") {
+    for (const sl of marketing.slices ?? []) {
+      try {
+        new PublicKey(sl.wallet.trim());
+      } catch {
+        throw new PipelineError({
+          step: "claiming-mint",
+          code: "MARKETING_SLICES",
+          message: `"${sl.wallet}" is not a Solana wallet address — resolve the @handle, or paste the address.`,
+        });
+      }
+    }
   }
 
   // ── Big Red: the second transaction's arguments, resolved up front ──
@@ -351,6 +403,19 @@ export async function runFairLaunchPipeline(
       }
       bigRedTargetLamports = converted;
     }
+  }
+
+  // ── Pre-launch marketing: is the campaign registrable? BEFORE any signature ──
+  // (founder's handoff, 2026-10-17: "No hashtag availability route exists yet,
+  // so the composer's pre-signature check will need one"; review: the check
+  // runs in EVERY mode.) The campaign row is unique by ticker and, for the
+  // farmed modes, by hashtag; an allocation minted for a ticker that cannot
+  // register is an allocation nothing can ever pay out of (audit high #2) —
+  // so it is refused here, by name, while refusing still costs nothing. The
+  // metadata route re-checks on write; this is the honest early answer.
+  if (marketing) {
+    onStep?.("checking-marketing");
+    await checkMarketingAvailability(input.ticker, marketing);
   }
 
   // ── Step 1: claim a grinded mint ──────────────────────────
@@ -635,8 +700,12 @@ export async function runFairLaunchPipeline(
       agent: input.agent,
       communityMinHoldRaw: input.communityMinHoldRaw,
       launchTimerHours: input.launchTimerHours,
+      // The community controls (§3.2): the chat toggle and the gate.
+      chatEnabled: input.chatEnabled,
+      gated: input.gated,
       // The marketing campaign the route registers beside the row — the
-      // same bps and window create_launch_split minted and stamped.
+      // same bps and window create_launch_split minted and stamped, the mode,
+      // and the hashtag or the slices.
       marketing,
       // The open time AS THE CHAIN STAMPED IT. The route prefers this over its
       // own `Date.now() + hours` derivation — see /api/launchpad/metadata.
@@ -651,6 +720,46 @@ export async function runFairLaunchPipeline(
   // actually succeeded, and the retry it invites cannot re-create an `init`ed
   // mint. It is surfaced as `metadataFailed` instead.
 
+  // ── Step 5: Founder-curated — the founder publishes its own slices ──
+  // (2026-10-17, §3.4.) The create minted the allocation with no threshold;
+  // nothing is claimable until the founder signs publish_curated_snapshot with
+  // the slices from the composer — the tree built in this browser, never by a
+  // server. Then the record POST, so the dashboard and the proof route hold
+  // the leaves. NEITHER IS THROWN, by the configure_big_red rule: the coin is
+  // on chain; a failed publish is reported and "Publish slices" on the
+  // dashboard is the fix (the window is the deadline). A failed record is not
+  // even that: the route's GET runs the same reconcile from the chain.
+  //
+  // ONLY OVER A SET THE SERVER SAVED WHOLE (review fix, 2026-10-17). The
+  // composer's list is published only when the metadata route answered
+  // `registered: true` with NO reason — every slice accepted. Any other
+  // verdict means the server's slice rows are not the composer's list:
+  // FOUNDER_CANNOT_PARTICIPATE dropped a slice naming one of the creator's
+  // other wallets (which the program would pay — it refuses only
+  // allocation.founder), and a refused or unknown registration saved none.
+  // Publishing the raw list then would put payees on chain that Sigma holds
+  // no rows for (the record answers CURATED_ROOT_MISMATCH, the proof route
+  // NO_SNAPSHOT) and, for the dropped wallet, defeat the founder-set rule
+  // on chain. So nothing is signed and the founder is sent to the slices
+  // Sigma kept.
+  let curatedPublish: LaunchPipelineResult["curatedPublish"];
+  const curatedSkip = marketing && marketing.mode === "CURATED" ? curatedPublishSkip(marketingRegistration) : null;
+  if (curatedSkip) {
+    curatedPublish = curatedSkip;
+  } else if (marketing && marketing.mode === "CURATED" && marketing.slices && marketing.slices.length > 0) {
+    onStep?.("publishing-slices");
+    try {
+      const pub = await sigma.publishCuratedSnapshot(mintPubkey, marketing.slices);
+      const recorded = await recordCuratedPublish(mintPubkey.toBase58(), pub.signature);
+      curatedPublish = { signature: pub.signature, recorded };
+    } catch (e) {
+      curatedPublish =
+        e instanceof TxError
+          ? { error: e.message, code: e.code }
+          : { error: (e as Error).message, code: "UNKNOWN" };
+    }
+  }
+
   onStep?.("complete");
   return {
     mint: result.mint,
@@ -661,7 +770,121 @@ export async function runFairLaunchPipeline(
     marketing: marketingRegistration,
     ...(result.firstBuy ? { firstBuy: result.firstBuy } : {}),
     ...(bigRedOutcome ? { bigRed: bigRedOutcome } : {}),
+    ...(curatedPublish ? { curatedPublish } : {}),
   };
+}
+
+/* ── Pre-launch marketing helpers (2026-10-17) ──────────────────── */
+
+
+/** The MARKETING_NOT_READY sentence — exported so the composer shows exactly
+ *  this one (marketingRefusalCopy), not a paraphrase. */
+export const MARKETING_NOT_READY_MESSAGE =
+  "Pre-launch marketing isn't available on Sigma yet — launch with it off, or try again once it is. Nothing was signed.";
+
+/** GET /api/marketing/hashtag/check?ticker=…[&tag=…] — `{ available: true }`
+ *  or `{ available: false, code: "FORMAT" | "TAKEN" | "TICKER_TAKEN", reason }`
+ *  (§3.5). The tag rides only for Open / Whitelist: a curated campaign has no
+ *  hashtag, but its ticker must still be free. Refusals by name, before any
+ *  signature: HASHTAG_TAKEN, TICKER_TAKEN, INVALID_HASHTAG (the server's
+ *  FORMAT), MARKETING_NOT_READY (the route's 503 NOT_MIGRATED), and
+ *  HASHTAG_CHECK_FAILED for anything else that is not an answer — "could not
+ *  check" is never read as "free".
+ *
+ *  NOT_MIGRATED IS NOT "TRY AGAIN IN A MOMENT" (fix pass, 2026-10-17). Until
+ *  the founder applies prisma/sql/2026-10-17-pre-launch-marketing.sql the
+ *  route answers 503 { error: "NOT_MIGRATED" } on every call, so retrying
+ *  fails the same way for as long as that lasts. It keeps its own code and
+ *  says what is true: marketing is not available yet, the launch can go
+ *  without it, nothing was signed. A 503 without that body (a database the
+ *  route could not reach) stays HASHTAG_CHECK_FAILED — that one is
+ *  transient. */
+async function checkMarketingAvailability(ticker: string, marketing: MarketingInput): Promise<void> {
+  const qs = new URLSearchParams({ ticker: ticker.trim() });
+  if (marketing.mode !== "CURATED") {
+    const tag = normalizeHashtag(marketing.hashtag);
+    if (!tag) {
+      // validateLaunchSplit refused this already; belt to its braces.
+      throw new PipelineError({
+        step: "checking-marketing",
+        code: "INVALID_HASHTAG",
+        message: "That hashtag isn't one X recognises — use letters, numbers and underscores, with at least one letter.",
+      });
+    }
+    qs.set("tag", tag);
+  }
+  // A curated campaign sends no hashtag, so its creator is told about the
+  // ticker alone — never about a hashtag they did not enter.
+  const failed = (detail: string) =>
+    new PipelineError({
+      step: "checking-marketing",
+      code: "HASHTAG_CHECK_FAILED",
+      message: `Sigma couldn't check whether ${marketing.mode === "CURATED" ? "your ticker is" : "your ticker and hashtag are"} free (${detail}). Nothing was signed — try again in a moment.`,
+    });
+  let res: Response;
+  try {
+    res = await fetch(`/api/marketing/hashtag/check?${qs.toString()}`, { cache: "no-store" });
+  } catch (e) {
+    throw failed((e as Error).message);
+  }
+  const body = (await res.json().catch(() => null)) as
+    | { available?: unknown; code?: unknown; reason?: unknown; error?: unknown }
+    | null;
+  if (!res.ok) {
+    if (res.status === 503 && body?.error === "NOT_MIGRATED") {
+      throw new PipelineError({
+        step: "checking-marketing",
+        code: "MARKETING_NOT_READY",
+        message: MARKETING_NOT_READY_MESSAGE,
+      });
+    }
+    throw failed(`HTTP ${res.status}`);
+  }
+  if (body?.available === true) return;
+  if (body?.available !== false) throw failed("unexpected response");
+  const reason = typeof body.reason === "string" && body.reason ? body.reason : null;
+  switch (body.code) {
+    case "TAKEN":
+      throw new PipelineError({
+        step: "checking-marketing",
+        code: "HASHTAG_TAKEN",
+        message: reason ?? "Another campaign already uses that hashtag — pick another one. Nothing was signed.",
+      });
+    case "TICKER_TAKEN":
+      throw new PipelineError({
+        step: "checking-marketing",
+        code: "TICKER_TAKEN",
+        message:
+          reason ??
+          "Another coin already ran a pre-launch campaign for this ticker, and a ticker can carry only one. Nothing was signed.",
+      });
+    case "FORMAT":
+      throw new PipelineError({
+        step: "checking-marketing",
+        code: "INVALID_HASHTAG",
+        message: reason ?? "That hashtag isn't one X recognises. Nothing was signed.",
+      });
+    default:
+      throw failed("unexpected refusal");
+  }
+}
+
+/** POST /api/launchpad/<mint>/pre-launch/curated/record — the route reads the
+ *  allocation and, when its root is the tree of the approved slices, writes
+ *  the snapshot rows (idempotent; 409 CURATED_ROOT_MISMATCH otherwise).
+ *  Best effort: true when it answered 2xx. The route's GET runs the same
+ *  reconcile, so a false here loses nothing on chain. */
+async function recordCuratedPublish(mint: string, signature: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/launchpad/${encodeURIComponent(mint)}/pre-launch/curated/record`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ signature }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 /* ── Step implementations ────────────────────────────────────── */
@@ -785,6 +1008,8 @@ interface MetadataPayload {
   agent?: AgentPersonaConfig;
   communityMinHoldRaw?: string;
   launchTimerHours?: number;
+  chatEnabled?: boolean;
+  gated?: boolean;
   marketing: MarketingInput | null;
   /** `Market.trading_starts_at`, unix seconds, as the PROGRAM stamped it.
    *  Omitted when the read-back failed, which the route must treat as unknown
@@ -849,6 +1074,17 @@ interface MetadataWire {
   /** The marketing campaign (0 = none) and the creator's window in seconds. */
   marketingAllocationBps: number | undefined;
   marketingWindowSeconds: number | undefined;
+  /** Pre-launch marketing's mode (2026-10-17) — the founder's INTENT the
+   *  route writes to MarketingCampaign.mode; the chain enforces the gate. */
+  marketingMode: MarketingMode | undefined;
+  /** The normalised hashtag (Open / Whitelist only; undefined when curated). */
+  marketingHashtag: string | undefined;
+  /** Founder-curated only: the slices exactly as published (bps of supply),
+   *  written by the route as APPROVED participant rows. */
+  marketingSlices: MarketingSlice[] | undefined;
+  /** Community.chatEnabled / Community.gated (§3.2). */
+  chatEnabled: boolean | undefined;
+  gated: boolean | undefined;
   /** `Market.trading_starts_at`, unix seconds, as the program stamped it. */
   tradingStartsAt: number | undefined;
   createTxSig: string | undefined;
@@ -897,6 +1133,17 @@ async function postMetadata(payload: MetadataPayload): Promise<MarketingRegistra
         launchTimerHours: payload.launchTimerHours,
         marketingAllocationBps: payload.marketing?.bps ?? 0,
         marketingWindowSeconds: payload.marketing?.windowSeconds,
+        marketingMode: payload.marketing?.mode,
+        // The farmed modes' key only — a curated campaign has no hashtag, and
+        // a stale tag left in the form must not register one.
+        marketingHashtag:
+          payload.marketing && payload.marketing.mode !== "CURATED"
+            ? normalizeHashtag(payload.marketing.hashtag) ?? undefined
+            : undefined,
+        marketingSlices:
+          payload.marketing && payload.marketing.mode === "CURATED" ? payload.marketing.slices ?? undefined : undefined,
+        chatEnabled: payload.chatEnabled,
+        gated: payload.gated,
         // ⚠️ AND THIS IS THE THIRD SITE THE NOTE BELOW IS ABOUT. `tradingStartsAt`
         // is declared on MetadataPayload and passed by the caller; without it
         // named HERE the fetch would drop it and the route would fall back to
@@ -1056,6 +1303,10 @@ export function describeStep(step: LaunchPipelineStep): string {
       return "Sign the on-chain create transaction…";
     case "configuring-big-red":
       return "Sign the Big Red configuration…";
+    case "checking-marketing":
+      return "Checking the ticker and hashtag are free…";
+    case "publishing-slices":
+      return "Sign your founder-curated slices…";
     case "complete":
       return "Launch confirmed on-chain.";
   }

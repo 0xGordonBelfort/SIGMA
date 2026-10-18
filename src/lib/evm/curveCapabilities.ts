@@ -57,11 +57,19 @@ export async function readCurveCapabilities(
   };
 }
 
-/** The sentences the hook refuses with and the form disables with — one copy. */
+/** The sentences the hook refuses with and the form disables with — one copy.
+ *
+ *  Written for the composer's ONE-OF contract pick (founder, 2026-10-17:
+ *  "picking exactly one contract — mutually exclusive, no combining";
+ *  docs/pre-launch-marketing-2026-10-17.md §3.1). The pick is mandatory, so
+ *  the old ways round a missing factory — "leave it off", "give that share to
+ *  you or your team" — are not options any more: an unavailable contract is
+ *  simply not pickable on this chain, and Solana is where it can be. Each
+ *  sentence also reads as the hook's refusal ("… Nothing was sent."). */
 export const CURVE_CAPABILITY_COPY = {
   paused: "The Robinhood launchpad is paused right now — no launch can be created until the authority resumes it.",
   goldUnavailable:
-    "Gold isn't available on Robinhood yet — the launchpad has no Gold factory bound, so a holders share would be refused on chain. Holders is held at 0; give that share to you or your team, or launch on Solana.",
+    "Gold Standard isn't available on Robinhood yet — the launchpad has no Gold factory bound, so its holders share would be refused on chain. Launch on Solana to pick it.",
   bigRedUnavailable:
-    "Big Red isn't available on Robinhood yet — the launchpad has no Big Red factory bound, so arming it would be refused on chain. Leave it off, or launch on Solana.",
+    "Big Red isn't available on Robinhood yet — the launchpad has no Big Red factory bound, so its vault would be refused on chain. Launch on Solana to pick it.",
 } as const;

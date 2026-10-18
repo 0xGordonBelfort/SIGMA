@@ -1090,9 +1090,16 @@ check(
   // Eight since the token-contracts pass (2026-10-03): /api/launchpad/[mint]/bigred
   // (the Big Red chain read behind the dashboard panel) and
   // /api/launchpad/[mint]/gold-hour (the Gold Save window) joined the six.
+  // Thirteen since the pre-launch marketing build (2026-10-17): the creator's
+  // Pre-launch section reads and writes through five routes under
+  // /api/launchpad/[mint]/pre-launch — the view + intent (route.ts),
+  // participants (POST), participants/[wallet] (DELETE / PATCH), register
+  // (an allocation with no campaign) and curated/record (the founder's
+  // published slices). All five authorise through preLaunchAuth, which
+  // validates the mint with isValidMintParam like the rest.
   check(
-    routes.length === 8,
-    `found ${routes.length} routes under a [mint] segment (expected exactly 8)`,
+    routes.length === 13,
+    `found ${routes.length} routes under a [mint] segment (expected exactly 13)`,
     routes.join(", ")
   );
   // ⚠️ THIS FILTER LOOKED FOR A STRING THAT IS IN NONE OF THESE FILES. Once the

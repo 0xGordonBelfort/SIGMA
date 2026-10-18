@@ -124,8 +124,19 @@ export interface TerminalEntry {
    *  surfaced in the Communities-icon hover card. */
   communityMembers: number;
   /** Minimum token balance required to join/chat in the community. 0 means
-   *  "hold any amount" (open to all holders); >0 is a gated threshold. */
+   *  "hold any amount" (open to all holders); >0 is a gated threshold.
+   *  Meaningless when `communityGated` is false. */
   communityMinHold: number;
+  /** Community.chatEnabled (founder 2026-10-17: the backend chat is an
+   *  opt-out toggle). false → the row keeps its community chip, whose card
+   *  becomes a "Community page" link with a no-chat line instead of Join. Optional
+   *  so the sample generator and older payloads read as on — the column's
+   *  own default. */
+  communityChatEnabled?: boolean;
+  /** Community.gated. false → the creator's explicit "No gate": the chip's
+   *  card says the chat is open to anyone, with no holding requirement.
+   *  Optional; absent reads as gated. */
+  communityGated?: boolean;
   /** Normalized 0–1 price points (oldest→newest) for the bonding-curve
    *  hover mini-chart sparkline. ~24 samples. */
   priceSeries: number[];
@@ -297,6 +308,10 @@ function buildEntry(
 
   return {
     launch,
+    // The creator's chat choice rides on the launch (serializeForCard →
+    // FakeSigmaLaunch.chatEnabled); only an explicit false turns the row's
+    // community card into the no-chat "Community page" link — absent is on.
+    ...(launch.chatEnabled === false ? { communityChatEnabled: false } : {}),
     bucket,
     bondingPct,
     vol5mUsd,

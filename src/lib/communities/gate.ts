@@ -73,11 +73,15 @@ export interface CommunityGateResult {
  * `gateMint` across every associated token account and compares it to the
  * required threshold.
  *
- * Semantics:
+ * Semantics (for a GATED community — this function is only ever the holding
+ * read; whether a community is gated at all is Community.gated, decided by
+ * checkCommunityAccessForUser below, which never calls this for an ungated
+ * one):
  *   - minHoldRaw > 0  → must hold AT LEAST that many base units.
  *   - minHoldRaw == 0 → "any holder": must hold ≥ 1 base unit. A non-holder
  *     (zero balance) never passes — a token-gate with no holding requirement
- *     isn't a gate.
+ *     isn't a gate. "No gate" is its own state (gated = false), never a
+ *     threshold of zero.
  *
  * RAW comparison (BigInt) so it's exact and decimals-agnostic — the schema
  * stores the threshold in base units, and getParsedTokenAccountsByOwner
@@ -244,7 +248,15 @@ const GATE_TTL_MS = 30_000;
 /** Hard cap so a long-lived instance cannot grow this without bound. */
 const GATE_CACHE_MAX = 5_000;
 
-type GateAnswer = { allowed: boolean; balanceRaw: string; hasWallet: boolean };
+type GateAnswer = {
+  allowed: boolean;
+  balanceRaw: string;
+  hasWallet: boolean;
+  /** True when the community has NO token gate (Community.gated = false):
+   *  `allowed` came from the community's own setting, no wallet or balance
+   *  was read, and balanceRaw / hasWallet carry no information. */
+  ungated?: boolean;
+};
 const gateCache = new Map<string, { at: number; answer: GateAnswer }>();
 
 function gateCacheGet(key: string): GateAnswer | null {
@@ -267,20 +279,49 @@ function gateCacheSet(key: string, answer: GateAnswer): void {
   gateCache.set(key, { at: Date.now(), answer });
 }
 
+/** The answer for a community with no token gate. One value, so every
+ *  enforcement point that reaches it hands back the identical shape. */
+const UNGATED_ANSWER: GateAnswer = Object.freeze({
+  allowed: true,
+  balanceRaw: "0",
+  hasWallet: false,
+  ungated: true,
+});
+
 // Resolve a signed-in user's registered wallet(s) and check the community gate
 // against them — any wallet passing = allowed. THE single source of truth for
-// "can this user access this community", used by both the /c/[mint] page (to
-// render the gate vs hub) and the join endpoint (to authorize a Join), so the
-// gate is enforced identically. Wallets come from the User record, never from
-// client input.
+// "can this user access this community", used by the /c/[mint] page (to
+// render the gate vs hub), the join endpoint (to authorize a Join) and the
+// room-messages read path, so the gate is enforced identically. Wallets come
+// from the User record, never from client input.
 export async function checkCommunityAccessForUser(opts: {
   userId: string;
   gateMint: string;
   minHoldRaw: bigint;
+  /**
+   * Community.gated. REQUIRED, not defaulted, on purpose: every caller reads
+   * the row it is enforcing, so it has the flag in hand, and a defaulted
+   * parameter is how a fourth enforcement point would silently gate (or
+   * un-gate) a community against its creator's choice.
+   *
+   * false → the explicit "no gate" state (founder 2026-10-17: "Token gating
+   * is optional with a true ungated state"): access is granted with NO wallet
+   * lookup and NO chain read. minHoldRaw is ignored — it only has a meaning
+   * for a gated row, where 0 still means "hold at least one base unit".
+   */
+  gated: boolean;
   /** Skip the TTL cache and re-read the chain. Set by the JOIN path, which
    *  writes membership off this answer and should not act on a stale one. */
   fresh?: boolean;
 }): Promise<GateAnswer> {
+  // ── NO GATE: nothing to read ──
+  // Decided BEFORE the cache, the wallet query and the balance loop, so an
+  // ungated community costs no database or RPC work on any path (the room
+  // poll included) and no ungated answer is ever written into the cache a
+  // gated community could read back. `=== false`, not falsiness: only the
+  // explicit ungated state opens the door.
+  if (opts.gated === false) return UNGATED_ANSWER;
+
   // Threshold is part of the key: an admin lowering minHoldRaw must not be
   // masked by an entry computed against the old requirement.
   const cacheKey = `${opts.userId}:${opts.gateMint}:${opts.minHoldRaw}`;

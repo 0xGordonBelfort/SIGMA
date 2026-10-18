@@ -63,7 +63,14 @@ import {
   isReferralWalletShape,
 } from "@/app/api/launchpad/referral/check/route";
 // The split's ONE input rule (pivot §6.7) and the pair test the pipeline uses.
-import { NO_GOLD_HOUR, isPairMarket, validateLaunchSplit } from "@/lib/solana/launchSplit";
+import {
+  MARKETING_MODES,
+  NO_GOLD_HOUR,
+  isPairMarket,
+  validateLaunchSplit,
+  type MarketingMode,
+  type MarketingSlice,
+} from "@/lib/solana/launchSplit";
 import { CLAIM_WINDOW_DEFAULT_SECS } from "@/lib/marketing/constants";
 import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
 import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
@@ -182,8 +189,16 @@ interface MetadataPostBody {
   customGraduationAt?: string;
   /** Community-chat gate: minimum hold to enter, in RAW base units (the
    *  launch's 6 decimals) as a decimal STRING — JSON can't carry BigInt.
-   *  Absent/"0" = any holder (the Community schema default). */
+   *  Absent/"0" = any holder (the Community schema default). Ignored when
+   *  `gated` is false (stored as 0). */
   communityMinHoldRaw?: string;
+  /** The backend chat toggle (founder, 2026-10-17: "a separate toggle,
+   *  default on, with opt-out" — composer step 2, §3.2). Absent = true (an
+   *  older client, and the column default). */
+  chatEnabled?: boolean;
+  /** The token gate's explicit off (§3.2: "a true ungated state"). false =
+   *  No gate; true = Any holder / Minimum hold. Absent = true. */
+  gated?: boolean;
   /** Launch timer in hours (0–24). >0 stamps launchOpensAt = now + h;
    *  Sigma surfaces refuse buys before that instant (app-layer policy —
    *  the program has no time logic; see TokenLaunch.launchOpensAt). */
@@ -206,6 +221,16 @@ interface MetadataPostBody {
    *  Required when marketingAllocationBps > 0; the program's 7-day default
    *  stands in for an older client that omits it. */
   marketingWindowSeconds?: number;
+  /** Pre-launch marketing's mode (2026-10-17, §3.4): the founder's INTENT,
+   *  written to MarketingCampaign.mode. Absent with an allocation = OPEN —
+   *  an older client created a farmed allocation, which is what Open is. */
+  marketingMode?: MarketingMode;
+  /** Open / Whitelist: the campaign's hashtag (normalised by the pipeline;
+   *  normalised again at registration). */
+  marketingHashtag?: string;
+  /** Founder-curated: the slices exactly as the founder publishes them —
+   *  `points` in whole bps of supply — written as APPROVED participant rows. */
+  marketingSlices?: MarketingSlice[];
   /** Tokenized Agent persona — only read when tokenizedAgent is true.
    *  Launch metadata is frozen once the row leaves PENDING, so this
    *  write is the persona's only chance to be captured. Each field is
@@ -402,6 +427,16 @@ export async function POST(req: Request) {
   // minHold rides in as a digits-only string (raw base units); the 16-digit
   // cap admits every value up to the 1B×10^6 supply, and the BigInt compare
   // catches 16-digit values past it.
+  // The two community controls (§3.2). Booleans or absent; absent keeps the
+  // column defaults (true / true), which is what every older client meant.
+  if (body.chatEnabled != null && typeof body.chatEnabled !== "boolean") {
+    issues.push("chatEnabled must be a boolean");
+  }
+  if (body.gated != null && typeof body.gated !== "boolean") {
+    issues.push("gated must be a boolean");
+  }
+  const chatEnabled = body.chatEnabled !== false;
+  const gated = body.gated !== false;
   let communityMinHoldRaw = 0n;
   if (body.communityMinHoldRaw != null) {
     if (
@@ -419,6 +454,10 @@ export async function POST(req: Request) {
       communityMinHoldRaw = BigInt(body.communityMinHoldRaw);
     }
   }
+  // No gate ignores the minimum hold: the threshold column means nothing on
+  // an ungated community, and a stale minimum left in the form must not read
+  // as a gate if `gated` is ever flipped back by hand.
+  if (!gated) communityMinHoldRaw = 0n;
   // ── ⚠️ MIRRORED FROM THE CHAIN, NOT RECOMPUTED FROM THE HOURS ──
   // `create_launch` now takes `delay_seconds` and stamps
   // `Market.trading_starts_at`, and every swap path refuses until it elapses.
@@ -488,6 +527,37 @@ export async function POST(req: Request) {
       issues.push("marketingWindowSeconds must be an integer number of seconds");
     } else {
       marketingWindowSeconds = w;
+    }
+  }
+  // The mode, the hashtag, the slices (2026-10-17, §3.4). Shapes only here;
+  // the mode roster is the split rule's (below), and the hashtag's grammar
+  // and the slices' arithmetic are REGISTRATION's: this POST runs after the
+  // mint, so a launch with an unusable hashtag is recorded and its campaign
+  // refused by name (INVALID_HASHTAG / INVALID_SLICES, recoverable from the
+  // dashboard), never a 400 that strands a live market without its row.
+  const marketingMode: MarketingMode =
+    typeof body.marketingMode === "string" && (MARKETING_MODES as readonly string[]).includes(body.marketingMode)
+      ? body.marketingMode
+      : body.marketingMode == null
+        ? "OPEN"
+        : ("INVALID" as MarketingMode);
+  const marketingHashtag = typeof body.marketingHashtag === "string" ? body.marketingHashtag : null;
+  let marketingSlices: MarketingSlice[] | null = null;
+  if (body.marketingSlices != null) {
+    if (
+      !Array.isArray(body.marketingSlices) ||
+      body.marketingSlices.length > 2048 ||
+      !body.marketingSlices.every(
+        (x) => !!x && typeof x === "object" && typeof x.wallet === "string" && typeof x.points === "number"
+      )
+    ) {
+      issues.push("marketingSlices must be a list of { wallet, points } (at most 2048)");
+    } else {
+      marketingSlices = body.marketingSlices.map((x) => ({
+        wallet: x.wallet.trim(),
+        points: x.points,
+        ...(typeof x.handle === "string" ? { handle: x.handle } : {}),
+      }));
     }
   }
 
@@ -564,7 +634,21 @@ export async function POST(req: Request) {
     hourUtc,
     pairMarket: isPairMarket(typeof body.quoteAssetKey === "string" ? body.quoteAssetKey : null),
     presaleFixed: body.kind === "PUMP_MAX" && !wantsWhitelist,
-    marketing: marketingAllocationBps > 0 ? { bps: marketingAllocationBps, windowSeconds: marketingWindowSeconds } : null,
+    // The CHAIN's half of the rule (scope "chain"): bps, window and the mode
+    // roster are what create_launch_split(_v2) took, so a body the program
+    // would have refused is refused here too. The hashtag and the slices are
+    // not on-chain arguments — registration judges them (see above).
+    marketing:
+      marketingAllocationBps > 0
+        ? {
+            bps: marketingAllocationBps,
+            windowSeconds: marketingWindowSeconds,
+            mode: marketingMode,
+            hashtag: marketingMode === "CURATED" ? null : marketingHashtag,
+            slices: marketingMode === "CURATED" ? marketingSlices : null,
+          }
+        : null,
+    scope: "chain",
   });
   if (splitRefusal) {
     return NextResponse.json({ error: splitRefusal.code, message: splitRefusal.message }, { status: 400 });
@@ -692,20 +776,51 @@ export async function POST(req: Request) {
       // first save uses. Omitted when no allocation was requested, so the
       // legacy response shape is untouched.
       if (marketingAllocationBps > 0) {
+        // PAST PENDING IS NOT "ON CHAIN" (review [7], 2026-10-17). FAILED is
+        // past PENDING too — the janitor's verdict on a save nothing ever
+        // confirmed — and treating it as verified wrote a GrindHashtag for a
+        // coin that does not exist: up to MAX_PAGES_PER_TAG paid X reads a
+        // day on someone else's popular tag until the window ran out, every
+        // real post naming it split across the squat. So a FAILED launch
+        // registers nothing, and the registry row is written only for a
+        // launch the chain confirmed: LIVE or GRADUATED with the create
+        // signature on the row (createTxHash is stamped only by a verified
+        // create — the insert path below, or the indexer that watched it
+        // land). Anything else registers the campaign without the row; the
+        // pull's registry repair writes it from the ADOPTED allocation on
+        // chain (poll.ts syncGrindHashtag) — a coin that does not exist has
+        // none. The hashtag a PENDING save holds stays exactly as the design
+        // has it (§3.5): reserved on the campaign row, not iterated.
+        const launchFailed = existing.status === "FAILED";
+        const existingVerified =
+          (existing.status === "LIVE" || existing.status === "GRADUATED") && !!existing.createTxHash;
         let marketing: { registered: boolean; reason?: string };
-        try {
-          const r = await registerMarketingCampaign({
-            launchId: existing.id,
-            ticker: existing.ticker,
-            chain: "solana",
-            mint: existing.mint,
-            allocationBps: marketingAllocationBps,
-            createdById: user.id,
-          });
-          marketing = r.registered ? { registered: true } : { registered: false, reason: r.reason };
-        } catch (e) {
-          console.error("[launchpad/metadata] marketing registration threw (retry):", e);
-          marketing = { registered: false, reason: "WRITE_FAILED" };
+        if (launchFailed) {
+          marketing = { registered: false, reason: "LAUNCH_FAILED" };
+        } else {
+          try {
+            // The SAME fields as the insert path's call — the window too (a
+            // retry used to register the 7-day default, audit §4).
+            const r = await registerMarketingCampaign({
+              launchId: existing.id,
+              ticker: existing.ticker,
+              chain: "solana",
+              mint: existing.mint,
+              allocationBps: marketingAllocationBps,
+              windowSeconds: marketingWindowSeconds,
+              createdById: user.id,
+              mode: marketingMode,
+              hashtag: marketingHashtag,
+              slices: marketingSlices,
+              chainVerified: existingVerified,
+              launchCreatedAt: existing.createdAt,
+              founderWallet: existing.creatorAddress,
+            });
+            marketing = registrationVerdict(r);
+          } catch (e) {
+            console.error("[launchpad/metadata] marketing registration threw (retry):", e);
+            marketing = { registered: false, reason: "WRITE_FAILED" };
+          }
         }
         return NextResponse.json({ ok: true, launch: serializeLaunch(existing), alreadyRecorded: true, marketing });
       }
@@ -956,8 +1071,11 @@ export async function POST(req: Request) {
           // only on INSERT (not the PENDING-retry update branch below), so we
           // never double-create; the gate defaults to holding the coin itself,
           // at the creator's chosen minimum (0 = any holder).
+          // The backend chat toggle and the gate's explicit off ride the
+          // same create (§3.2): chat off keeps the communities entry, opens
+          // no room; No gate stores minHoldRaw 0 and `gated` false.
           community: {
-            create: { gateMint: body.mint, minHoldRaw: communityMinHoldRaw },
+            create: { gateMint: body.mint, minHoldRaw: communityMinHoldRaw, chatEnabled, gated },
           },
         },
         update: {
@@ -1014,8 +1132,8 @@ export async function POST(req: Request) {
           // nested-created Community.
           community: {
             upsert: {
-              create: { gateMint: body.mint, minHoldRaw: communityMinHoldRaw },
-              update: { minHoldRaw: communityMinHoldRaw },
+              create: { gateMint: body.mint, minHoldRaw: communityMinHoldRaw, chatEnabled, gated },
+              update: { minHoldRaw: communityMinHoldRaw, chatEnabled, gated },
             },
           },
         },
@@ -1088,11 +1206,19 @@ export async function POST(req: Request) {
           mint: row.mint,
           allocationBps: marketingAllocationBps,
           // The creator's window (P4); the threshold is derived from the bps
-          // inside (five wallets per percent, P3) — no new column for it.
+          // inside (five wallets per percent, P3; 0 for Founder-curated).
           windowSeconds: marketingWindowSeconds,
           createdById: user.id,
+          mode: marketingMode,
+          hashtag: marketingHashtag,
+          slices: marketingSlices,
+          // The GrindHashtag (the pull's registry row) only for a launch the
+          // chain confirmed — an unverified one may not exist (§3.5).
+          chainVerified,
+          launchCreatedAt: row.createdAt,
+          founderWallet: verifiedCreator ?? row.creatorAddress,
         });
-        marketing = r.registered ? { registered: true } : { registered: false, reason: r.reason };
+        marketing = registrationVerdict(r);
       } catch (e) {
         console.error("[launchpad/metadata] marketing registration threw:", e);
         marketing = { registered: false, reason: "WRITE_FAILED" };
@@ -1124,6 +1250,19 @@ export async function GET(req: Request) {
 }
 
 /* ── helpers ──────────────────────────────────────────────── */
+
+/** The response's `marketing` verdict from a registration. A curated
+ *  registration that dropped a slice naming the founder's own wallet is
+ *  registered — the allocation is manageable from the dashboard — and says
+ *  so by name, so the composer can tell the founder to publish the slices
+ *  the dashboard shows (the server refuses the founder set; the program
+ *  refuses only allocation.founder). */
+function registrationVerdict(
+  r: Awaited<ReturnType<typeof registerMarketingCampaign>>
+): { registered: boolean; reason?: string } {
+  if (!r.registered) return { registered: false, reason: r.reason };
+  return r.notice ? { registered: true, reason: r.notice } : { registered: true };
+}
 
 function isValidUrl(s: string): boolean {
   try {

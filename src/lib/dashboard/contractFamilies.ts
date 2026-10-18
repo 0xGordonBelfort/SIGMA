@@ -95,11 +95,15 @@ const NOT_BUILT: Omit<ChainChip, "label"> = {
 
 export const CONTRACT_FAMILIES: ContractFamily[] = [
   {
+    // Retitled "Pre-launch marketing" by the founder, 2026-10-17
+    // (docs/pre-launch-marketing-2026-10-17.md §3.8); the key stays
+    // "marketing", and the facts below keep the founder's own words
+    // ("Airdrop allocation", "Airdrop window").
     key: "marketing",
     lane: "launchpad",
-    title: "Marketing",
+    title: "Pre-launch marketing",
     subtitle:
-      "Mint extra supply into a marketing pot, then pay it to the people who actually posted about your token.",
+      "Mint extra supply into a pre-launch marketing allocation and pay it to the people who actually posted about your token — or, founder-curated, to the wallets you assign.",
     // The standalone sigma_marketing program on devnet is RETIRED (the
     // launchpad refuses its create path); the mechanic lives inside the
     // launchpad program since the fee-split pivot, which the deployed devnet

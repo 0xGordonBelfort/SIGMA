@@ -1,5 +1,11 @@
 # Marketing Allocation — the founder's pivot, read against the code (2026-10-11)
 
+> **2026-10-17 — RETITLED.** The mechanic is **pre-launch marketing** and the
+> pot is the **pre-launch marketing allocation** (founder directive;
+> `docs/pre-launch-marketing-2026-10-17.md`). Code identifiers, DB names,
+> routes and error codes keep `marketing`; the founder's P2–P7 sentences stand
+> verbatim. Headings below are historical.
+
 **Status: decision document. Nothing is built.** The founder's text — with the
 same-day correction on the timer — laid clause by clause against the mechanic
 as built on `feat/marketing-allocation` at `91b6771c`. Every claim about code
@@ -176,8 +182,10 @@ documents together.
 
 ### 4.1 Pinned by the founder's words (first text + correction + refinement)
 
-- **P1** A creation-flow toggle, "Marketing Allocation". Enabled, the
-  launchpad mints the billion plus the airdrop allocation into a vault.
+- **P1** A creation-flow toggle, "Marketing Allocation" (retitled
+  "Pre-launch marketing" 2026-10-17; the toggle's body P6 is unchanged).
+  Enabled, the launchpad mints the billion plus the airdrop allocation into a
+  vault.
 - **P2** Allocation slider 1–20% of supply, whole percents only, 10 M tokens
   per percent (the first text's 200 M is the 20% case). Copy: 'Airdrop
   allocation: 1–20% of supply.'

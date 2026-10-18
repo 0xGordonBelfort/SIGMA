@@ -55,6 +55,15 @@
 // while still printing green. Same reason it derives the instruction list from
 // the IDLs rather than a list in this file.
 //
+// Two more rules of the same kind (review [15], 2026-10-17 — both creates in
+// tests/marketing-bolt-on.ts had left the check through `const m =
+// launchpad.methods as any`, and nothing printed): a `.methods` that is
+// ALIASED rather than called is a FAILURE (SITE_RE / ALIAS_RE below), and
+// every launchpad instruction the tests call must have at least one scanned
+// site (the coverage block at the end). Measured against both mutations —
+// the alias restored, and `marketingAllocation` dropped from the v2 create —
+// each fails the gate by name.
+//
 // Usage: npx tsx scripts/verify-caller-accounts.ts [--verbose]
 
 import * as fs from "node:fs";
@@ -84,6 +93,11 @@ const IDL_NAMES = [
   // Gold shares `claim` with sigma_marketing and prediction_escrow and
   // `initialize` with nothing — listed for the same reason as the two above.
   "sigma_gold",
+  // Bagwork's own program (enroll, quote_holdings, withdraw_withheld_to_vault).
+  // Its tests call it through `(bagwork.methods as any).ix(…)`, a form this
+  // scanner did not read until 2026-10-17 (below) — so its sites were never
+  // judged, and without its IDL here they would now be judged against none.
+  "sigma_bagwork",
 ];
 
 let failures = 0;
@@ -261,12 +275,50 @@ type Site = {
   viaHelper?: string;
 };
 
+/** `.methods`, optionally through an inline `as any` cast, IMMEDIATELY called:
+ *  `X.methods.ix(` or `(X.methods as any).ix(` / `(X.methods as any)\n  .ix(`.
+ *
+ *  ⚠️ THE CAST FORM WAS INVISIBLE UNTIL 2026-10-17. The pattern used to be
+ *  `\.methods\s*\.?\s*ident\s*\(`, which reads `as` as the method name and
+ *  then needs a `(` — so every `(launchpad.methods as any).createLaunchBagwork(…)
+ *  .accountsPartial({…})` in the bagwork suites was silently not a site at
+ *  all: 27 call sites, never judged, while the gate printed green. */
+const SITE_RE = /\.methods(?:\s+as\s+any\s*\))?\s*\.?\s*([A-Za-z_$][\w$]*)\s*\(/g;
+
+/** Any `.methods` that is NOT immediately called — `const m = launchpad.methods
+ *  as any;`, `(prog.methods as any)[name](…)`, `const { buy } = p.methods` —
+ *  is an ALIAS, and every call made through it is a site this gate cannot
+ *  see. That is exactly how both creates in tests/marketing-bolt-on.ts left
+ *  the check on 2026-10-17 (review [15]): `m.createLaunchSplit(…)` matched
+ *  nothing, the output did not change, and dropping
+ *  `marketingAllocation: … : null` from the money-minting create would have
+ *  passed. A hidden site is a FAILURE, never a skip. */
+const ALIAS_RE = /\.methods(?!(?:\s+as\s+any\s*\))?\s*\.\s*[A-Za-z_$][\w$]*\s*\()/g;
+
+/** This file's own source names `.methods` inside the patterns above — text,
+ *  not a call. It is the only file excused from the alias check. */
+const SELF = "scripts/verify-caller-accounts.ts";
+
+function scanAliases(rel: string): { line: number; text: string }[] {
+  if (rel === SELF) return [];
+  const src = stripComments(fs.readFileSync(path.join(ROOT, rel), "utf8"), rel);
+  const out: { line: number; text: string }[] = [];
+  let m: RegExpExecArray | null;
+  ALIAS_RE.lastIndex = 0;
+  while ((m = ALIAS_RE.exec(src))) {
+    const line = src.slice(0, m.index).split("\n").length;
+    const text = src.slice(src.lastIndexOf("\n", m.index) + 1, src.indexOf("\n", m.index) < 0 ? undefined : src.indexOf("\n", m.index)).trim();
+    out.push({ line, text });
+  }
+  return out;
+}
+
 function scanFile(rel: string): Site[] {
   const raw = fs.readFileSync(path.join(ROOT, rel), "utf8");
   const src = stripComments(raw, rel);
   const sites: Site[] = [];
   // `.methods` … `.someIx(` … `.accounts|accountsPartial(`
-  const re = /\.methods\s*\.?\s*([A-Za-z_$][\w$]*)\s*\(/g;
+  const re = new RegExp(SITE_RE.source, "g");
   let m: RegExpExecArray | null;
   while ((m = re.exec(src))) {
     const method = m[1];
@@ -394,17 +446,26 @@ const files = [
 console.log("\n── Anchor call sites in tests/ and scripts/ ──");
 let sitesFound = 0;
 let complete = 0;
+/** camelCase instruction name → scanned sites in tests/ (for the coverage rule below). */
+const testSitesByIx = new Map<string, number>();
 
 for (const rel of files) {
   let sites: Site[];
   try {
     sites = scanFile(rel);
+    for (const a of scanAliases(rel)) {
+      fail(`${rel}:${a.line}`, `\`.methods\` is aliased, not called — every call through it is invisible to this gate: ${a.text}`,
+        "write each call as `<program>.methods.<ix>(…).accounts|accountsPartial({…})` " +
+        "(an inline `(<program>.methods as any).<ix>(…)` cast is fine), or route the " +
+        "accounts through a local helper that returns the object literal.");
+    }
   } catch (e) {
     fail(rel, `could not scan: ${e instanceof Error ? e.message : e}`);
     continue;
   }
   for (const s of sites) {
     sitesFound += 1;
+    if (rel.startsWith("tests/")) testSitesByIx.set(s.ix, (testSitesByIx.get(s.ix) ?? 0) + 1);
     const where = `${s.file}:${s.line} ${s.ix}()${s.viaHelper ? ` via ${s.viaHelper}()` : ""}`;
     const idlName = snake(s.ix);
     const owners = byIx.get(idlName);
@@ -456,6 +517,41 @@ for (const rel of files) {
       "program receives Some(account) where the caller meant None — measured on " +
       "seed_pool.pool_quote_vault. State every optional explicitly, null " +
       "included. A spread can only ADD keys, so it cannot rescue a missing one.");
+  }
+}
+
+/* ── Coverage: every LAUNCHPAD instruction the tests call has a scanned site ──
+ * (review [15], 2026-10-17.) The alias rule catches the one way a site was
+ * seen to vanish; this catches the rest — a call spelled any way the scanner
+ * does not read (`.methods.x(…).signers([…]).accounts({…})`, a dynamic name, a
+ * new helper shape). The launchpad is the money program, so for each of its
+ * instructions: if tests/ calls `.<ix>(` anywhere and NO scanned site in
+ * tests/ names it, that call is unmeasured — a FAILURE. Derived from the IDL,
+ * so a new instruction joins the rule the moment a test calls it. */
+{
+  const lp = loaded.find((l) => l.name === "sigma_launchpad");
+  if (!lp) {
+    fail("coverage/sigma_launchpad", "the launchpad IDL is not loaded — the coverage rule cannot run");
+  } else {
+    const testSrc = files
+      .filter((f) => f.startsWith("tests/"))
+      .map((f) => [f, stripComments(fs.readFileSync(path.join(ROOT, f), "utf8"), f)] as const);
+    let covered = 0;
+    for (const ix of lp.idl.instructions as { name: string }[]) {
+      const name = camel(ix.name);
+      const call = new RegExp(`\\.${name}\\s*\\(`);
+      const callers = testSrc.filter(([, src]) => call.test(src)).map(([f]) => f);
+      if (callers.length === 0) continue;
+      if ((testSitesByIx.get(name) ?? 0) === 0) {
+        fail(`coverage/${ix.name}`, `tests call \`.${name}(\` (${callers.join(", ")}) but no call site of it was scanned`,
+          "the call is spelled in a form this gate does not read, so its accounts are unchecked — " +
+          "write it as `launchpad.methods." + name + "(…).accountsPartial({…})`.");
+        continue;
+      }
+      covered += 1;
+      pass(`coverage/${ix.name}`, `${testSitesByIx.get(name)} scanned site(s) in tests/`);
+    }
+    console.log(`\n  launchpad coverage: ${covered} instruction(s) called by tests/, each with ≥ 1 scanned site.`);
   }
 }
 

@@ -47,7 +47,7 @@ export default async function CommunityProfilePage({
       createdById: true,
       creatorAddress: true,
       createdBy: { select: { username: true, avatarUrl: true } },
-      community: { select: { memberCount: true } },
+      community: { select: { memberCount: true, chatEnabled: true } },
     },
   });
 
@@ -138,6 +138,10 @@ export default async function CommunityProfilePage({
     },
     motif: extras.motif,
     hue: extras.hue,
+    // The creator's chat choice. A launch with no Community row yet has not
+    // made one: /c/[mint] back-fills it with the schema default (chat on), so
+    // the profile says the same.
+    chatEnabled: launch.community?.chatEnabled ?? true,
   };
 
   return <CommunityProfile data={data} />;

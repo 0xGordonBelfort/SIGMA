@@ -299,6 +299,20 @@ product gap is closed in this pass:
   stub wording (keep the module if anything imports it).
 
 ### 1.4 Marketing Allocation — Solana only, by design
+
+> **2026-10-17 — RETITLED.** The mechanic is **pre-launch marketing** and the
+> pot is the **pre-launch marketing allocation** (founder directive;
+> `docs/pre-launch-marketing-2026-10-17.md`). Code identifiers, DB names,
+> routes and error codes keep `marketing`; the founder's P2–P7 sentences stand
+> verbatim. Headings below are historical.
+>
+> **SUPERSEDED.** This section's body ("reverts to the founder; nothing is
+> burned", "100 unique wallets") is replaced by
+> `docs/fee-split-pivot-2026-10-11.md` §6 O11: both settle paths BURN what is
+> unclaimed, and the wallet threshold is five wallets per percent. (Its tax
+> "routed to the founder" is likewise replaced by §6.1 O5, the three-way tax.)
+> Kept as written for the record.
+
 Unchanged in mechanism. The slider means **an extra X% of the CURVE supply**
 minted into the vault (20% on a 1e9 curve supply = 200,000,000 tokens; the true
 total becomes 1.2e9) — never "16.7% of total supply". The vault is a pass-through:

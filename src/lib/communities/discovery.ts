@@ -1,8 +1,10 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getBadgesForUsers } from "@/lib/badges";
 import type { UserBadge } from "@/components/org/BadgeIcon";
-import { demoExtrasFor, seedFrom } from "@/lib/communities/demo";
+import { demoExtrasFor, demoGatedFor } from "@/lib/communities/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 // DEMO_MODE-ONLY (see demoCommunityCards at the foot of this file):
 // `demoFairLaunches()` is the canonical demo market cohort — the six fair
 // FAKE_SIGMA_LAUNCHES rows plus the shared registry the Terminal board and
@@ -17,7 +19,8 @@ import { getPersonaByHandle } from "@/lib/mock-content";
 //
 // REAL fields: mint/name/ticker/imageUrl (launch metadata), memberCount
 // (cached join count), holderCount + marketCapUsd + change24hPct (indexer),
-// ageDays (Community.createdAt), gated (minHoldRaw), creator identity when
+// ageDays (Community.createdAt), gated + chatEnabled (the creator's two
+// Community choices), chain (TokenLaunch.chain), creator identity when
 // the launch resolves to a Sigma user, live (creator hosts a LIVE stream),
 // badges (getBadgesForUsers — founder gold check / org / Δ, data-driven).
 // DEMO fields (deterministic per ticker, see lib/communities/demo.ts):
@@ -35,8 +38,21 @@ export interface CommunityCardVM {
   change24hPct: number;
   /** Whole days since the community was created (0 = today). */
   ageDays: number;
-  /** minHoldRaw > 0 → requires a threshold; false → open to any holder. */
+  /** Community.gated — true for BOTH gated states ("any holder", which is
+   *  still at least one base unit, and a minimum hold); false only for the
+   *  creator's explicit "No gate". It used to be `minHoldRaw > 0`, which
+   *  labelled every any-holder community "Open" while the server refused a
+   *  non-holder — the card promised a door the gate kept shut. */
   gated: boolean;
+  /** Community.chatEnabled — the creator's backend-chat toggle (founder
+   *  2026-10-17). false → the card opens the token's trading view instead of
+   *  a room (/communities branches on it). Absent → chat on: only the
+   *  pre-launch demo cohort and the dev /preview fixture build cards without
+   *  it, and both have their rooms. */
+  chatEnabled?: boolean;
+  /** The launch's chain (TokenLaunch.chain). Absent → Solana, for the same
+   *  two fixture builders. */
+  chain?: "solana" | "robinhood";
   /** Creator identity — real Sigma user when resolvable, demo otherwise. */
   creator: {
     handle: string;
@@ -99,37 +115,62 @@ function demoBadges(extras: { verified: boolean; delta: boolean }): UserBadge[] 
   return out;
 }
 
+/** What one card is built from — getCommunities and getCommunityCardsByMint
+ *  read exactly this, so a card is the same object whichever reader made it. */
+const CARD_SELECT = {
+  memberCount: true,
+  createdAt: true,
+  chatEnabled: true,
+  gated: true,
+  launch: {
+    select: {
+      mint: true,
+      chain: true,
+      name: true,
+      ticker: true,
+      imageUrl: true,
+      holderCount: true,
+      marketCapUsd: true,
+      change24hPct: true,
+      createdById: true,
+      // Real on-chain creator — the honest fallback when no Sigma
+      // user owns the launch (see the creator mapping below).
+      creatorAddress: true,
+      createdBy: {
+        select: { username: true, avatarUrl: true },
+      },
+    },
+  },
+} as const satisfies Prisma.CommunitySelect;
+type CardRow = Prisma.CommunityGetPayload<{ select: typeof CARD_SELECT }>;
+
 // Every token community (1:1 with a launch), newest first. Excludes FAILED
 // launches. Capped — the client view does search / filter / sort over this
 // set. holderCount + marketCapUsd + change24hPct are indexer-driven (real);
 // memberCount is the cached join count (0 until members actually join).
+//
+// EVERY community is listed, chat or no chat, gated or not (founder
+// 2026-10-17: "Every token gets a communities-page entry by default") — the
+// two flags change what a click OPENS, never whether the entry exists.
 export async function getCommunities(): Promise<CommunityCardVM[]> {
   const [rows, liveStreams] = await Promise.all([
     prisma.community.findMany({
-      where: { launch: { status: { not: "FAILED" } } },
-      select: {
-        minHoldRaw: true,
-        memberCount: true,
-        createdAt: true,
+      // ⚠️ THE ROBINHOOD NETWORK FILTER, THROUGH THE LAUNCH RELATION. One
+      // database serves both Robinhood networks (src/lib/launchpad/
+      // evmNetwork.ts), and this reader listed every community whatever its
+      // launch's network — so a community created on the testnet-pointed
+      // beta would surface on production as a mainnet token whose contract
+      // has no code there. Community has no chain column of its own; the
+      // launch does. scripts/verify-robinhood-network.ts §4 scans
+      // community.findMany for this since 2026-10-17 (it scanned only
+      // tokenLaunch.findMany, which is how this one was missed).
+      where: {
         launch: {
-          select: {
-            mint: true,
-            name: true,
-            ticker: true,
-            imageUrl: true,
-            holderCount: true,
-            marketCapUsd: true,
-            change24hPct: true,
-            createdById: true,
-            // Real on-chain creator — the honest fallback when no Sigma
-            // user owns the launch (see the creator mapping below).
-            creatorAddress: true,
-            createdBy: {
-              select: { username: true, avatarUrl: true },
-            },
-          },
+          status: { not: "FAILED" },
+          OR: [...ROBINHOOD_NETWORK_FILTER.OR],
         },
       },
+      select: CARD_SELECT,
       orderBy: { createdAt: "desc" },
       take: 200,
     }),
@@ -140,6 +181,70 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
     }),
   ]);
 
+  const cards = await toCards(rows, new Set(liveStreams.map((s) => s.creatorId)));
+
+  // REAL ROWS ALWAYS WIN. Only when the query came back completely empty
+  // AND DEMO_MODE is on does the demo directory stand in — one real
+  // community in the database means the page shows that one community and
+  // nothing else. With the flag off this is `cards` verbatim, so
+  // /communities keeps rendering its honest "No communities yet" state.
+  const list = cards.length > 0 || !DEMO_MODE ? cards : demoCommunityCards();
+
+  // Assign trending ranks (top 8 by the deterministic heuristic).
+  [...list]
+    .sort((a, b) => trendingScore(b) - trendingScore(a))
+    .slice(0, 8)
+    .forEach((c, i) => {
+      c.rank = i + 1;
+    });
+
+  return list;
+}
+
+/**
+ * The cards for exactly these mints — getCommunities' select, network filter
+ * and mapping, without its 200-newest cap, its demo stand-in or its trending
+ * ranks (rank stays null: the trending rail ranks the directory, not this).
+ *
+ * WHY IT EXISTS (2026-10-17, review fix): the Pre-launch tab renders each
+ * campaign as its directory card, and a 21-day airdrop window can outlive the
+ * directory's 200-newest cap on a busy launchpad — the campaign then had no
+ * card and vanished from the tab while it was still farming. The tab's reader
+ * (src/lib/grind/preLaunch.ts) asks here for the cards the directory did not
+ * carry, so a running campaign is listed however old its community is. A
+ * FAILED launch, or a Robinhood row of the other network, has no card here
+ * either — the same rule the directory keeps.
+ */
+export async function getCommunityCardsByMint(mints: readonly string[]): Promise<CommunityCardVM[]> {
+  const wanted = [...new Set(mints)];
+  if (wanted.length === 0) return [];
+  const rows = await prisma.community.findMany({
+    // The directory's own where, narrowed to the asked mints (§4 of
+    // verify-robinhood-network scans this call like the one above).
+    where: {
+      launch: {
+        mint: { in: wanted },
+        status: { not: "FAILED" },
+        OR: [...ROBINHOOD_NETWORK_FILTER.OR],
+      },
+    },
+    select: CARD_SELECT,
+  });
+  const creatorIds = [
+    ...new Set(rows.map((r) => r.launch.createdById).filter((id): id is string => id != null)),
+  ];
+  const liveStreams =
+    creatorIds.length > 0
+      ? await prisma.stream.findMany({
+          where: { status: "LIVE", creatorId: { in: creatorIds } },
+          select: { creatorId: true },
+        })
+      : [];
+  return toCards(rows, new Set(liveStreams.map((s) => s.creatorId)));
+}
+
+/** The one mapping from a Community row to its card (both readers above). */
+async function toCards(rows: CardRow[], liveCreatorIds: ReadonlySet<string>): Promise<CommunityCardVM[]> {
   // Real, batched badge source (founder gold check / org / Δ) for every
   // resolvable creator — same pipeline the streams cards use.
   const creatorIds = [
@@ -150,11 +255,9 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
     ),
   ];
   const badgeMap = await getBadgesForUsers(creatorIds);
-
-  const liveCreatorIds = new Set(liveStreams.map((s) => s.creatorId));
   const now = Date.now();
 
-  const cards = rows.map((r): CommunityCardVM => {
+  return rows.map((r): CommunityCardVM => {
     const extras = demoExtrasFor(r.launch.ticker);
     const realCreator = r.launch.createdBy;
     return {
@@ -172,7 +275,9 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
         0,
         Math.floor((now - r.createdAt.getTime()) / 86_400_000)
       ),
-      gated: r.minHoldRaw > 0n,
+      gated: r.gated,
+      chatEnabled: r.chatEnabled,
+      chain: r.launch.chain === "robinhood" ? "robinhood" : "solana",
       // Creator identity, in descending order of truth:
       //   1. the Sigma user who owns the launch (links to their profile);
       //   2. the REAL on-chain creator wallet, truncated (no profile to
@@ -220,26 +325,9 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
       diamonds: DEMO_MODE ? extras.diamonds : 0,
       motif: extras.motif,
       hue: extras.hue,
-      rank: null, // filled below
+      rank: null, // getCommunities fills the trending ranks; by-mint cards keep null
     };
   });
-
-  // REAL ROWS ALWAYS WIN. Only when the query came back completely empty
-  // AND DEMO_MODE is on does the demo directory stand in — one real
-  // community in the database means the page shows that one community and
-  // nothing else. With the flag off this is `cards` verbatim, so
-  // /communities keeps rendering its honest "No communities yet" state.
-  const list = cards.length > 0 || !DEMO_MODE ? cards : demoCommunityCards();
-
-  // Assign trending ranks (top 8 by the deterministic heuristic).
-  [...list]
-    .sort((a, b) => trendingScore(b) - trendingScore(a))
-    .slice(0, 8)
-    .forEach((c, i) => {
-      c.rank = i + 1;
-    });
-
-  return list;
 }
 
 /* ── DEMO_MODE fallback directory ───────────────────────────────────── */
@@ -290,9 +378,13 @@ function demoCommunityCards(): CommunityCardVM[] {
         Math.floor((now - Date.parse(l.launchedAt)) / 86_400_000)
       ),
       // Deterministic per ticker (~3 in 4 gated) so BOTH the "Token-gated"
-      // and "Open" filter chips return results. Nothing else in the app
-      // publishes a gate threshold for these mints, so nothing contradicts.
-      gated: seedFrom(`gate-${l.ticker}`) % 4 !== 0,
+      // and "Open" filter chips return results. The /c/[mint] demo fallback
+      // reads the SAME helper, so the card's lock and the room's agree.
+      gated: demoGatedFor(l.ticker),
+      // Every demo community keeps its chat: the cohort carries no creator
+      // choice to honour, and a sample opt-out would be an invented one.
+      chatEnabled: true,
+      chain: l.chain === "robinhood" ? "robinhood" : "solana",
       creator: {
         // The launch's own creator handle — the exact @handle the cue card,
         // the DEX rail and the detail modal print for this token.

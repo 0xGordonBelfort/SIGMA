@@ -87,6 +87,7 @@ import {
   type CreatorSubsState,
 } from "@/app/(app)/settings/CreatorSubsCard";
 import type { DashboardTab } from "./DashboardTabs";
+import { CONTRACT_READ_BACK_LABEL, contractReadBack } from "@/lib/dashboard/readBack";
 
 /* ── Local formatters ──────────────────────────────────────────────── */
 
@@ -695,6 +696,9 @@ function BigRedCard({
   );
 
   const eligible = launch.phase !== "presale";
+  // "Exactly one contract" (founder, 2026-10-17): a Gold Standard launch is
+  // not offered Big Red here, though the chain would accept the arming.
+  const readBack = contractReadBack(launch.features);
 
   return (
     <div className="space-y-3">
@@ -735,6 +739,14 @@ function BigRedCard({
         <span className="h-2.5 w-2.5 rounded-sm bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
         <h2 className="text-lg font-bold text-white">Big Red Button</h2>
         <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
+        {/* The launch's one contract, read back off the row (founder
+            2026-10-17; lib/dashboard/readBack.ts). */}
+        <span
+          className="rounded-md bg-ink-900 px-1.5 py-px text-[10px] font-bold uppercase tracking-wider text-ink-400"
+          title="The contract this launch was created with"
+        >
+          {CONTRACT_READ_BACK_LABEL[readBack]}
+        </span>
         <span className="ml-auto flex items-center gap-2">
           {preview ? <DemoChip /> : null}
           {!preview ? (
@@ -751,6 +763,12 @@ function BigRedCard({
         </span>
       </div>
 
+      {readBack === "goldStandard" ? (
+        <p className="max-w-xl text-[13px] leading-relaxed text-ink-400">
+          This launch is Gold Standard — its holders share is its contract — so Big Red isn&rsquo;t offered on it.
+        </p>
+      ) : null}
+
       {!eligible ? (
         <EmptyState
           icon={<Flame size={22} />}
@@ -762,6 +780,7 @@ function BigRedCard({
       ) : isSolana ? (
         <SolanaBigRedCard
           launch={launch}
+          goldStandard={readBack === "goldStandard"}
           usd={usd}
           read={read}
           loading={loading}
@@ -844,6 +863,10 @@ function PreviewBigRedCard({ launch, usd }: { launch: CreatorLaunchVM; usd: Retu
 
 function SolanaBigRedCard(props: {
   launch: CreatorLaunchVM;
+  /** The read-back says Gold Standard: Big Red is not offered (no Enable, no
+   *  top-up of a pot that would never fire). Disable / Reclaim stay for a row
+   *  the chain already carries Big Red on. */
+  goldStandard: boolean;
   usd: ReturnType<typeof useUsdDisplay>;
   read: BigRedReadPayload | null;
   loading: boolean;
@@ -958,6 +981,11 @@ function SolanaBigRedCard(props: {
   const legacyGold = launch.features.devBps === undefined && Boolean(launch.features.gold || launch.features.goldenHour);
   const devShareIsZero = launch.features.devBps === 0;
   const enableBlocked = (legacyGold || devShareIsZero) && !v.state.enabled;
+  // The product rule over the chain's: a Gold Standard launch (holders > 0,
+  // or the legacy whole-leg Gold row above) is not OFFERED Big Red at all —
+  // the Enable button is withheld rather than greyed, and so is the top-up of
+  // a pot that cannot fire while Big Red is off (review spec#14).
+  const notOffered = props.goldStandard && !v.state.enabled;
 
   const parseTopUp = (): bigint | null => {
     const n = Number(props.topUpInput);
@@ -1004,7 +1032,9 @@ function SolanaBigRedCard(props: {
           step={BIG_RED_BUYBACK_BPS_STEP / 100}
           value={Math.min(BIG_RED_BUYBACK_BPS_MAX / 100, Math.max(BIG_RED_BUYBACK_BPS_MIN / 100, buyback))}
           onChange={(e) => props.setSplitDraft(Number(e.target.value) * 100)}
-          disabled={!isCreator || busy !== null}
+          // Saving a split sends configure_big_red(enabled=true) — an arming,
+          // so it is withheld exactly where Enable is.
+          disabled={!isCreator || busy !== null || notOffered}
           aria-label="Buyback share"
           className="w-full accent-[#fb3b3b] disabled:opacity-40"
           title={isCreator ? "Drag, then Save split to write it on chain" : "Only the creator can change the split"}
@@ -1014,7 +1044,7 @@ function SolanaBigRedCard(props: {
             <span className="text-[#fb7185]">●</span> {buyback}% buyback → your wallet ·{" "}
             <span className="text-[#a78bfa]">●</span> {lp}% liquidity → your LP
           </span>
-          {isCreator && splitChanged ? (
+          {isCreator && splitChanged && !notOffered ? (
             <ActionButton
               icon={<Settings size={13} />}
               label={busy === "configure" ? "Saving…" : "Save split"}
@@ -1086,8 +1116,8 @@ function SolanaBigRedCard(props: {
           primary
           icon={<Flame size={15} />}
           label={busy === "fire" ? "Firing…" : autoArmed && canAuto ? "Fire (auto trigger met)" : "Fire now"}
-          disabled={busy !== null || !(canAuto || canManual)}
-          title={fireTitle}
+          disabled={busy !== null || notOffered || !(canAuto || canManual)}
+          title={notOffered ? "Big Red isn't offered on a Gold Standard launch" : fireTitle}
           onClick={props.onFire}
         />
         <div className="inline-flex items-stretch overflow-hidden rounded-xl ring-1 ring-inset ring-white/5">
@@ -1099,16 +1129,18 @@ function SolanaBigRedCard(props: {
             placeholder={isQuote ? "amount" : "SOL"}
             value={props.topUpInput}
             onChange={(e) => props.setTopUpInput(e.target.value)}
-            disabled={busy !== null || !walletAddress}
+            disabled={busy !== null || notOffered || !walletAddress}
             aria-label={isQuote ? "Top-up amount in the pair asset" : "Top-up amount in SOL"}
             className="w-24 bg-ink-900/70 px-3 text-[13px] tabular-nums text-white placeholder:text-ink-600 focus:outline-none disabled:opacity-50"
           />
           <ActionButton
             icon={<Plus size={15} />}
             label={busy === "topup" ? "Sending…" : "Top up"}
-            disabled={busy !== null || !walletAddress || topUpAmount === null}
+            disabled={busy !== null || notOffered || !walletAddress || topUpAmount === null}
             title={
-              !walletAddress
+              notOffered
+                ? "Big Red isn't offered on a Gold Standard launch"
+                : !walletAddress
                 ? "Connect your Sigma wallet"
                 : topUpAmount === null
                   ? "Enter an amount above zero"
@@ -1125,7 +1157,7 @@ function SolanaBigRedCard(props: {
           title={reclaimTitle}
           onClick={props.onReclaim}
         />
-        {isCreator ? (
+        {isCreator && !notOffered ? (
           <ActionButton
             icon={<Settings size={15} />}
             label={busy === "configure" ? "Saving…" : v.state.enabled ? "Disable Big Red" : "Enable Big Red"}

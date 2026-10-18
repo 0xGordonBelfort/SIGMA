@@ -668,8 +668,19 @@ export function SemiActionBar({
   bolt,
   onBolt,
   boltRef,
+  chatIcon,
+  chatLabel,
+  chatActive,
+  chatDisabled,
 }: {
   onChat: () => void;
+  /** The chat seat's overrides, passed straight to LiveActionBar — set only
+   *  by the token modal for a community without a chat (2026-10-17): the
+   *  seat then holds the pre-launch airdrop board, or stands disabled. */
+  chatIcon?: React.ReactNode;
+  chatLabel?: string;
+  chatActive?: boolean;
+  chatDisabled?: boolean;
   onHolders: () => void;
   holdersActive: boolean;
   holdersLabel?: string;
@@ -700,6 +711,10 @@ export function SemiActionBar({
         micActive={holdersActive}
         viewMode="AUDIO"
         onOpenChat={onChat}
+        chatIcon={chatIcon}
+        chatSlotLabel={chatLabel}
+        chatActive={chatActive}
+        chatDisabled={chatDisabled}
         // Σ's job in THIS modal (round 12): tap 1 arms Quick Buy — the
         // face swaps to the ⚡ — and the bolt's tap 2 fires. No Super Chat.
         onOpenSuperChat={onArm}

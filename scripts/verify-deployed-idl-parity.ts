@@ -72,7 +72,15 @@ const RECORDING = process.argv.includes("--record");
  *  chain dump before the record was written), from a tree whose programs/ is
  *  identical to this commit's — the merge of main that follows it touched no
  *  program. PROGRAMDATA moved with it (the two extends above). */
-const DEPLOYED_COMMIT = "f294aa37617fcad2ad6362cfc025efbfa9ce1aa2";
+/** Moved again 2026-10-18: the pre-launch marketing build — the launchpad
+ *  ONLY (create_launch_split_v2, set_marketing_mode, set_marketing_member,
+ *  claim_marketing_v2, publish_curated_snapshot appended; errors 6093–6102;
+ *  claim_marketing v1 retired in its body) — was deployed to devnet on the
+ *  founder's go, its .so (sha256 a58ffae0…) verified byte-for-byte against a
+ *  chain dump before this record was written. Gold and the DEX did not change
+ *  (their builds are byte-identical to the 2026-10-16 record). PROGRAMDATA did
+ *  not move: the new launchpad .so is 1_504_344 B of 1_612_928 B. */
+const DEPLOYED_COMMIT = "6911205127a03bb0a12a4e3a7c8dad9e387105ca";
 
 /** Devnet programdata lengths — the account's Data Length, which is what
  *  `solana program extend` raises. The programdata ACCOUNT is 45 bytes larger

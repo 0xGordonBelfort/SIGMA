@@ -37,10 +37,20 @@ export interface RoomFetchResult {
  *  on this rather than drop the room onto the local demo layer. */
 export const ROOM_FETCH_RETRY = "retry" as const;
 
+/** The room's community EXISTS but its creator launched without a chat
+ *  (the rooms API's 409 CHAT_DISABLED — founder 2026-10-17: the backend chat
+ *  is an opt-out toggle). A permanent answer like `null`, and NOT the same
+ *  answer: `null` sends the room to its local demo layer, where a viewer
+ *  would read seeded filler and type into a room nobody else can see — the
+ *  exact silent failure the p-<mint> split was made to end. Callers must say
+ *  the chat is off instead. */
+export const ROOM_CHAT_DISABLED = "chat-disabled" as const;
+
 export type RoomFetchOutcome =
   | RoomFetchResult
   | null
-  | typeof ROOM_FETCH_RETRY;
+  | typeof ROOM_FETCH_RETRY
+  | typeof ROOM_CHAT_DISABLED;
 
 export async function fetchRoomMessages(
   roomKey: string,
@@ -56,6 +66,12 @@ export async function fetchRoomMessages(
     // ever a signed-in user who has too many rooms open — a verdict about the
     // rate, never about this room.
     if (res.status === 429 || res.status >= 500) return ROOM_FETCH_RETRY;
+    if (res.status === 409) {
+      // Only the named code is "chat off"; any other conflict keeps the old
+      // meaning (no backend for this mount).
+      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      return body?.error === "CHAT_DISABLED" ? ROOM_CHAT_DISABLED : null;
+    }
     if (!res.ok) return null;
     const data = (await res.json()) as {
       ok?: boolean;

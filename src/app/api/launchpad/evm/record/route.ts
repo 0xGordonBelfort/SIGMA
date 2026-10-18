@@ -27,6 +27,22 @@ const BIG_RED_BUYBACK_BPS_MIN = 2000;
 const BIG_RED_BUYBACK_BPS_MAX = 8000;
 const BIG_RED_BUYBACK_BPS_STEP = 100;
 
+/** 1B tokens × 10^18 — the ERC-20's whole supply in raw units, the upper bound
+ *  of a Minimum-hold gate (the Solana route's TOTAL_RAW_SUPPLY at 6 dp). */
+const EVM_TOTAL_RAW_SUPPLY = 10n ** 27n;
+
+/** Shape test for a social link — the Solana metadata route's isValidUrl:
+ *  parses as a URL (https assumed when no scheme) with a host. Not an
+ *  allowlist; it keeps javascript:/data: and empty hosts out of the row. */
+function isValidSocialUrl(s: string): boolean {
+  try {
+    const u = new URL(s.startsWith("http") ? s : `https://${s}`);
+    return !!u.hostname && (u.protocol === "https:" || u.protocol === "http:");
+  } catch {
+    return false;
+  }
+}
+
 /**
  * POST /api/launchpad/evm/record — record a Robinhood launch that is ALREADY
  * on chain.
@@ -195,6 +211,24 @@ const Body = z.object({
       message: "referralWallet must be a Solana (base58) or Robinhood (0x…) address",
     })
     .optional(),
+
+  // ── THE COMMUNITY CONTROLS AND THE SOCIALS (founder, 2026-10-17;
+  //    docs/pre-launch-marketing-2026-10-17.md §3.2) — the same three the
+  //    Solana route writes. This route used to write a hardcoded `0n` gate
+  //    and no socials, so a Robinhood creator who turned the chat off still
+  //    got a chat and one who picked No gate still got a gate. Optional: an
+  //    older client keeps the column defaults (chat on, gated, any holder).
+  /** The backend chat toggle; false = the communities entry with no room. */
+  chatEnabled: z.boolean().optional().default(true),
+  /** The gate's explicit off; false = No gate (minHoldRaw stored 0). */
+  gated: z.boolean().optional().default(true),
+  /** Minimum hold, RAW at the ERC-20's 18 decimals, as a non-negative integer
+   *  string (BigInt math in the composer, never a Number). Present only for
+   *  Minimum hold; absent = any holder. */
+  communityMinHoldRaw: z.string().regex(/^\d{1,28}$/).optional(),
+  twitterUrl: z.string().max(600).optional(),
+  telegramUrl: z.string().max(600).optional(),
+  websiteUrl: z.string().max(600).optional(),
 });
 
 export async function POST(req: Request) {
@@ -216,6 +250,32 @@ export async function POST(req: Request) {
   // client re-posts without the allocation.
   if (body.marketingAllocationBps > 0) {
     return NextResponse.json({ error: "MARKETING_SOLANA_ONLY" }, { status: 400 });
+  }
+
+  // ── The community controls and the socials, checked before any write ──
+  // A refusal here withholds the LISTING (the market is already on chain),
+  // like every other refusal in this route; the client re-posts.
+  let communityMinHoldRaw = 0n;
+  if (body.communityMinHoldRaw != null) {
+    const raw = BigInt(body.communityMinHoldRaw);
+    if (raw > EVM_TOTAL_RAW_SUPPLY) {
+      return NextResponse.json(
+        { error: "INVALID_BODY", message: "communityMinHoldRaw must not exceed the 1B-token total supply (18 decimals)." },
+        { status: 400 }
+      );
+    }
+    communityMinHoldRaw = raw;
+  }
+  // No gate ignores the minimum hold (the Solana route's rule).
+  if (!body.gated) communityMinHoldRaw = 0n;
+  for (const [field, url] of [
+    ["twitterUrl", body.twitterUrl],
+    ["telegramUrl", body.telegramUrl],
+    ["websiteUrl", body.websiteUrl],
+  ] as const) {
+    if (url && !isValidSocialUrl(url)) {
+      return NextResponse.json({ error: "INVALID_BODY", message: `${field} must be a valid URL.` }, { status: 400 });
+    }
   }
 
   // ── THE FEE SPLIT (pivot §6.7), re-validated for the record ──
@@ -403,6 +463,10 @@ export async function POST(req: Request) {
       quoteAssetKey: body.quoteAssetKey ? (quoteAssetByKey(body.quoteAssetKey)?.key ?? null) : null,
       // Verified above (§1.6 / F5). Null when the team has no share.
       referralWallet,
+      // The socials (§3.2), shape-checked above; blank → null like Solana.
+      twitterUrl: body.twitterUrl?.trim() || null,
+      telegramUrl: body.telegramUrl?.trim() || null,
+      websiteUrl: body.websiteUrl?.trim() || null,
       // Every launch gets its community/chat room at creation, exactly as the
       // Solana path does via its own nested create. Doing it here rather than
       // in a follow-up write means there is no window in which a launch exists
@@ -411,9 +475,11 @@ export async function POST(req: Request) {
       // gateMint is the market's own identity on this chain (the contract
       // address), mirroring Solana where it is the mint.
       community: {
-        // minHoldRaw is BigInt: 0n means "any holder", not "ungated" — the gate
-        // reads it as at least one base unit. Same default the Solana path uses.
-        create: { gateMint: contractAddress, minHoldRaw: 0n },
+        // minHoldRaw is BigInt: 0n means "any holder" on a GATED community —
+        // the gate reads it as at least one base unit; `gated: false` is the
+        // true ungated state (§3.2). `chatEnabled: false` keeps this entry
+        // and opens no room. The creator's three choices, as on Solana.
+        create: { gateMint: contractAddress, minHoldRaw: communityMinHoldRaw, chatEnabled: body.chatEnabled, gated: body.gated },
       },
     },
     select: { id: true },

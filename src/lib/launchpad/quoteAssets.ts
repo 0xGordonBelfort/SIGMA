@@ -139,14 +139,27 @@ export type QuoteAsset = {
 };
 
 /**
- * ⚠️ WHAT THE PROGRAMS CAN ACTUALLY HOLD TODAY. Enablement is derived from this
- * table, so flipping a flag is a claim about DEPLOYED CODE, not an intention.
+ * ⚠️ WHAT THE PRODUCT MAY OFFER TODAY. Enablement is derived from this table, so
+ * flipping a flag is a claim about DEPLOYED CODE AND THE CLIENT, not an intention.
  *
- * `nonNative` is false for a reason wider than Token-2022: there is no quote
- * vault of any kind. Solana's curve holds lamports on the Market PDA and the
- * EVM curve takes `msg.value`, so no SPL quote works either.
- */
-/**
+ * ⚠️ CORRECTED 2026-10-17 (pre-launch marketing, the liquidity-pair step). This
+ * block used to say `nonNative` is false because "there is no quote vault of any
+ * kind" and "Solana's curve holds lamports on the Market PDA". That stopped being
+ * true on Solana: the launchpad build on devnet since 2026-10-16 (f294aa37, the
+ * commit scripts/deployed-program-fingerprints.json records) carries
+ * `QuoteConfig` ["quote", mint], the curve's ["quote_vault", mint], Big Red's
+ * ["bigred_vault", mint], `init_quote_config`, `buy_v2` / `sell_v2`, migrate's
+ * quote branch into sigma-dex's `init_pool_quote`, and `execute_big_red`'s quote
+ * pot. The picker's grey reason kept saying "no quote vault" for a release after
+ * the vault existed — which is why the sentences now live once, in `PAIR_REASON`.
+ *
+ * `solana.nonNative` stays false for the CLIENT and ACCOUNTING halves, F216 and
+ * F217 (items 2 and 3 below). Even with both closed, the program itself admits
+ * only QUOTE_DECIMALS_SUPPORTED-decimal pair assets and refuses any mint carrying
+ * a transfer-fee or transfer-hook extension — so USDC (6dp) and STRCx (8dp, hook)
+ * stay refused until the scale round and Phase E, whatever this flag says.
+ * EVM is unchanged: the curve takes `msg.value` and has no pair-asset path.
+ *
  * ⚠️ `solana.nonNative` IS AN INTERLOCK, NOT A SWITCH. ITS REAL STATE IS THE
  *    CONJUNCTION OF THE GATES BELOW — READING THE BOOLEAN TELLS YOU ALMOST
  *    NOTHING.
@@ -155,7 +168,8 @@ export type QuoteAsset = {
  * ENFORCED so that flipping early fails a build rather than shipping a defect.
  * Do not flip this and run the suite; run `npm run verify:all` and read these:
  *
- *   1. BOTH programs carry a quote vault.
+ *   1. BOTH programs carry a quote vault — TRUE since f294aa37; the check stays
+ *      as the guard against a rollback.
  *        scripts/verify-transport-claims.ts §1
  *   2. The Diamonds/payout path can tell a quote fill from a SOL one.
  *        §2c — TokenTrade.solLamports is a MIXED-UNIT column the moment this is
@@ -183,8 +197,13 @@ export type QuoteAsset = {
 export const TRANSPORT_SUPPORT: Readonly<
   Record<QuoteChain, { readonly nonNative: boolean; readonly token2022: boolean }>
 > = {
-  // Plan Phase I flips `nonNative`; Phase E flips `token2022` (the
-  // Interface<TokenInterface> surgery across three programs).
+  // Phase I's PROGRAM half is deployed (above); `nonNative` flips when F216 and
+  // F217 close. `token2022` flips with Phase E, which is now a DECISION, not
+  // surgery: the quote path already types the mint and both vaults through the
+  // token interface, and what refuses a Token-2022 pair asset is the
+  // transfer-fee / transfer-hook check (`reject_hazardous_quote_mint`) plus the
+  // undecided list of extensions to tolerate. (This comment said "the
+  // Interface<TokenInterface> surgery across three programs" until 2026-10-17.)
   solana: { nonNative: false, token2022: false },
   // Plan Phase G flips `nonNative`. `token2022` has no meaning on EVM and no
   // EVM row asks for it.
@@ -233,7 +252,9 @@ export const SOL_USD_POLICY_REFERENCE = 90;
  * and `init_quote_config` require!s against it with
  * `LaunchpadError::QuoteScaleUnsupported`. The mirror exists so the pair picker
  * refuses the same assets the chain refuses instead of offering one the chain
- * rejects; scripts/verify-quote-registry.ts §9 fails if the two drift.
+ * rejects; scripts/verify-quote-registry.ts §10 fails if the two drift (this
+ * said §9 until 2026-10-17 — that gate's sections were renumbered and §9 is the
+ * probe-shape section).
  *
  * WHY 9 IS A RESTRICTION AND NOT A CHOICE: the program carries the curve's scale
  * as two lamport literals (INIT_VIRTUAL_SOL, GRADUATION_SOL_THRESHOLD). A quote
@@ -246,6 +267,93 @@ export const SOL_USD_POLICY_REFERENCE = 90;
  * trust, which means an authority-written on-chain registry), not an edit here.
  */
 export const QUOTE_DECIMALS_SUPPORTED = 9;
+
+const CHAIN_LABEL: Readonly<Record<QuoteChain, string>> = {
+  solana: "Solana",
+  robinhood: "Robinhood",
+};
+
+/**
+ * THE REASON SENTENCES — every "why can't this be the pair" the product says,
+ * stated ONCE.
+ *
+ * `disabledReasons()` below and `availabilityForPair()`
+ * (src/lib/launchpad/pairAvailability.ts) both read these, so the registry's
+ * refusal, the picker's grey row and the composer's submit refusal are the same
+ * words. Two copies of a reason is how one of them goes stale, and both copies
+ * did: "the curve has no quote vault" outlived the vault by a release.
+ *
+ * Each is a claim about the DEPLOYED programs (launchpad f294aa37) and the web
+ * client as they stood on 2026-10-17 — reword it here when the fact moves, never
+ * at a call site. Fragments, lower-case, no full stop: callers join them
+ * ("USDC can't be used as a pair asset: a; b.").
+ *
+ * ⚠️ PLAIN WORDS FOR THE CREATOR, REFERENCES FOR THE NEXT DEVELOPER. These
+ * render on the picker's grey rows, so the sentences say what is true in words a
+ * creator can use; the finding numbers, plan phases and gates that keep them
+ * true sit in the comment beside each one. (F216/F217 live on /audit, which is
+ * dev-only — a code in the sentence would point a creator at nothing.)
+ */
+export const PAIR_REASON: {
+  /** `TRANSPORT_SUPPORT[chain].nonNative` is false. */
+  readonly pairsOff: Readonly<Record<QuoteChain, string>>;
+  /** `TRANSPORT_SUPPORT.solana.token2022` is false. */
+  readonly token2022: string;
+  /** A Solana pair asset whose decimals the launchpad's require! refuses. */
+  readonly scale: (decimals: number) => string;
+  /** A Solana pair asset whose recorded extensions the launchpad refuses outright. */
+  readonly refusedExtension: (hazards: readonly ("transfer-fee" | "transfer-hook")[]) => string;
+  readonly noCalibration: string;
+  readonly noFeed: string;
+  /** A catalogue row the hand-curated registry does not know. */
+  readonly notInRegistry: string;
+  /** A row offered on a chain it does not belong to. */
+  readonly wrongChain: (assetChain: QuoteChain, launchChain: QuoteChain) => string;
+} = {
+  pairsOff: {
+    // ⚠️ READ BEFORE FLIPPING `solana.nonNative` ON THE STRENGTH OF "THE VAULT
+    //    EXISTS". It does (TRANSPORT_SUPPORT's docblock); this sentence is NOT
+    //    "no quote vault" any more. What is missing is the client and the
+    //    accounting:
+    //      • src/ builds no `init_quote_config`, `buy_v2` or `sell_v2`, and the
+    //        DEX hook passes no DexQuoteLeg, so every pair-pool swap after
+    //        graduation reverts — F216, scripts/verify-transport-claims.ts §2d;
+    //      • trade accounting values every fill at the SOL rate and Diamonds mint
+    //        from that sum — F217, the same gate's §2c.
+    //    Both arm the moment the flag flips.
+    solana:
+      "pair markets aren't switched on yet — Sigma's app can't trade a pair market, and its trade accounting only counts SOL",
+    // The EVM curve takes `msg.value`; there is no pair-asset path at all
+    // (plan Phase G, docs/custom-pairs-plan.md).
+    robinhood: "Robinhood's curve takes only ETH — it can't hold a pair asset yet",
+  },
+  // Not "every Sigma program binds the legacy SPL token program" (true until
+  // Phase I, stale since): the quote path takes the token interface. What
+  // refuses is `reject_hazardous_quote_mint` in the launchpad and
+  // `reject_hazardous_mint_extensions` in sigma-dex — both refuse a transfer fee
+  // and a transfer hook — and the tolerated-extension list nobody has decided
+  // (plan Phase E, docs/custom-pairs-plan.md §1.2 item 12).
+  token2022:
+    "Token-2022 pair assets aren't admitted yet — Sigma's programs refuse any mint with a transfer fee or transfer hook, and which other Token-2022 extensions to accept is still undecided",
+  // `init_quote_config` require!s `quote_mint.decimals == QUOTE_DECIMALS_SUPPORTED`
+  // (QuoteScaleUnsupported) — see QUOTE_DECIMALS_SUPPORTED above for why. Lifted
+  // only by the scale round (pre-launch marketing §5 item 7, a founder redeploy).
+  scale: (decimals) =>
+    `the launchpad only admits ${QUOTE_DECIMALS_SUPPORTED}-decimal pair assets and this one has ${decimals} — Sigma can't scale a curve to it yet`,
+  // Independent of every flag: `reject_hazardous_quote_mint` refuses on the
+  // extension's PRESENCE (an inert hook included), so flipping `token2022`
+  // would not admit this mint.
+  refusedExtension: (hazards) =>
+    `the launchpad refuses this mint outright — it carries ${hazards
+      .map((h) => (h === "transfer-fee" ? "a transfer fee" : "a transfer hook"))
+      .join(" and ")}`,
+  noCalibration: "no curve calibration yet — this asset's curve scale is unset",
+  noFeed: "no USD price feed yet — a market in it couldn't be priced",
+  notInRegistry:
+    "not calibrated — listed for pairing, but Sigma has no curve scale or USD price for it yet",
+  wrongChain: (assetChain, launchChain) =>
+    `this is a ${CHAIN_LABEL[assetChain]} asset — a ${CHAIN_LABEL[launchChain]} launch can't pair against it`,
+};
 
 /**
  * THE calibration rule, executable rather than described:
@@ -293,10 +401,10 @@ export const QUOTE_ASSETS: readonly QuoteAsset[] = [
   // ── Solana ───────────────────────────────────────────────────────────────
   {
     // ⚠️ MUST MATCH pumpPairs.ts's key for this mint, not a prettier name.
-    // `availabilityForPair` resolves this registry with
-    // `QUOTE_ASSETS.find((a) => a.key === p.key)`, so a key the catalogue does
-    // not use makes that lookup return undefined and silently skips this row's
-    // calibration and feed checks. This read `solana:native` and the catalogue
+    // `availabilityForPair` resolves this registry BY KEY
+    // (`quoteAssetByKey(p.key)`), so a key the catalogue does not use makes
+    // that lookup return null and silently skips this row's calibration and
+    // feed checks. This read `solana:native` and the catalogue
     // reads `solana:sol`; SOL passed the picker anyway, but only because
     // `address === null` skips the branch that would have caught it.
     // verify-quote-registry §8 now matches the two BY ADDRESS and fails on drift.
@@ -508,30 +616,32 @@ const byKey = new Map(QUOTE_ASSETS.map((a) => [a.key, a]));
  * `TRANSPORT_SUPPORT[chain].token2022` — a claim about deployed code — and that
  * flip enables NOTHING on its own, because the calibration and feed
  * preconditions still hold. There is no single edit that turns a market on.
+ *
+ * ⚠️ AND THE PROGRAM'S OWN REFUSALS ARE HERE TOO (2026-10-17). The decimals
+ * require! and the transfer-fee / transfer-hook refusal are facts about the
+ * deployed launchpad that hold whatever `TRANSPORT_SUPPORT` says, so they are
+ * stated for Solana pair assets independently of both flags. Before this the
+ * scale reason lived only in the picker and the extension refusal nowhere —
+ * USDC's admission error named the transport and not the 6 decimals the chain
+ * would refuse it for. Adding a reason can only DISABLE, and nothing it touches
+ * was enabled before (no Solana pair asset was). Order is the order a creator should read them in — the widest blocker first,
+ * because the picker shows `reasons[0]` inline.
  */
 export function disabledReasons(a: QuoteAsset): string[] {
   const out: string[] = [];
   const cap = TRANSPORT_SUPPORT[a.chain];
-  if (a.class !== "native" && !cap.nonNative) {
-    out.push(
-      `${a.chain} has no non-native quote transport yet — the curve holds only the ` +
-        `chain's own coin (plan Phase ${a.chain === "solana" ? "I" : "G"})`
-    );
+  const pairAsset = a.class !== "native";
+  if (pairAsset && !cap.nonNative) out.push(PAIR_REASON.pairsOff[a.chain]);
+  if (a.tokenProgram === "token-2022" && !cap.token2022) out.push(PAIR_REASON.token2022);
+  if (a.chain === "solana" && pairAsset) {
+    if (a.decimals !== QUOTE_DECIMALS_SUPPORTED) out.push(PAIR_REASON.scale(a.decimals));
+    // The hazard list records the extension's PRESENCE, which is exactly what
+    // `reject_hazardous_quote_mint` refuses on.
+    const refused = (["transfer-fee", "transfer-hook"] as const).filter((h) => a.hazards.includes(h));
+    if (refused.length > 0) out.push(PAIR_REASON.refusedExtension(refused));
   }
-  if (a.tokenProgram === "token-2022" && !cap.token2022) {
-    out.push(
-      "Token-2022 is unholdable: every Sigma program binds the legacy SPL token " +
-        "program, so the mint fails to deserialize before any handler runs (plan Phase E)"
-    );
-  }
-  if (a.initVirtualQuoteRaw === null) {
-    out.push(
-      "no curve calibration — launching on a null scale is the permanently-wrong-trigger failure"
-    );
-  }
-  if (a.usdFeed === null) {
-    out.push("no USD feed — under the fail-closed rule the market would be unpriceable");
-  }
+  if (a.initVirtualQuoteRaw === null) out.push(PAIR_REASON.noCalibration);
+  if (a.usdFeed === null) out.push(PAIR_REASON.noFeed);
   return out;
 }
 
@@ -581,7 +691,7 @@ export function quoteAdmissionError(chain: QuoteChain, key: string): string | nu
   }
   const why = disabledReasons(a);
   if (why.length > 0) {
-    return `${a.symbol} cannot be used as a quote asset yet: ${why.join("; ")}.`;
+    return `${a.symbol} can't be used as a pair asset: ${why.join("; ")}.`;
   }
   return null;
 }

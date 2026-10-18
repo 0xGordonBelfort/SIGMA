@@ -25,7 +25,10 @@
 // 2026-10-11.md §6.2, §6.3): their tables are gone with them. The marketing
 // refusals are launchpad rows (6072–6090), the retired creates answer 6090 /
 // 6091, a split record left off a trade is 6092 (DEX 6028), and the
-// paper-hands refusal is a Gold row (6007) now.
+// paper-hands refusal is a Gold row (6007) now. Pre-launch marketing's three
+// modes (founder, 2026-10-17) append 6093–6102: the mode byte, the founder's
+// Open ↔ Whitelist switch and member list, the retired v1 claim, and the
+// founder-curated publish (6102 its compare-and-swap on what has been claimed).
 
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { goldProgramId, isGoldProgramConfigured } from "@/lib/gold/pda";
@@ -34,7 +37,8 @@ import { DEX_PROGRAM_ID, isDexConfigured } from "./dexPrograms";
 import type { ProgramError } from "./txErrorLogs";
 
 /** sigma-launchpad — the Big Red rows (6022–6031, 6037) and, since the pivot,
- *  the split rows (6062–6071, 6091–6092) and the marketing bolt-on's (6072–6090) in
+ *  the split rows (6062–6071, 6091–6092), the marketing bolt-on's (6072–6090)
+ *  and pre-launch marketing's modes (6093–6102) in
  *  declaration order (programs/sigma-launchpad/src/errors.rs; the IDL agrees).
  *  The launchpad is DEPLOYED, so these numbers are fixed: appends only. The
  *  trade-path codes before 6062 stay generic on purpose — the panels that
@@ -80,7 +84,7 @@ const LAUNCHPAD: Record<number, [name: string, sentence: string]> = {
   6067: ["BigRedNothingToRedirect", "Big Red redirects your dev share, and this launch gives the dev 0 bps — there is nothing to redirect."],
   6068: ["SplitMintNotFresh", "The launch mint is not fresh (it needs zero supply, 6 decimals, the market as authority and no freeze authority). Retry the launch."],
   6069: ["SplitMintExtensions", "The launch mint must carry exactly one extension — the sigma-gold transfer hook with no authority. Retry the launch."],
-  6070: ["SplitPresaleFixedUnsupported", "A fixed-raise presale charges no trade fee, so it has nothing to reflect: set holders to 0 and turn the Marketing Allocation off."],
+  6070: ["SplitPresaleFixedUnsupported", "A fixed-raise presale charges no trade fee, so it has nothing to reflect: set holders to 0 and turn pre-launch marketing off."],
   6071: ["SplitConfigMismatch", "The split record passed with this transaction is not this market's. Retry — the client derives the real one; nothing moved."],
 
   // ── The marketing bolt-on (pivot §6.5; Stream M) ──
@@ -98,13 +102,28 @@ const LAUNCHPAD: Record<number, [name: string, sentence: string]> = {
   6083: ["MarketingSettleNotYetAllowed", "Settle is not allowed yet: the vault burns at the deadline if the threshold was never met, or 7 days after it when it was."],
   6084: ["MarketingNotAClaimant", "Only a wallet that has claimed from this allocation can owe the paper-hands tax."],
   6085: ["MarketingNothingDue", "No paper-hands tax is due — the excess is zero."],
-  6086: ["MarketingFounderCannotClaim", "The launch creator cannot claim from their own airdrop allocation."],
+  6086: ["MarketingFounderCannotClaim", "The launch creator cannot claim from their own airdrop allocation, or be put on its list."],
   6087: ["MarketingSnapshotNotMonotonic", "A replacement snapshot cannot shrink the total points — refresh and try again."],
-  6088: ["MarketingUnauthorized", "Only the marketing authority may publish snapshots, and only the launchpad config authority may set it."],
-  6089: ["MarketingAllocationMissing", "This launch has a marketing allocation and its accounts were not passed. Retry — the client appends them; nothing moved."],
-  6090: ["MarketingRetiredUseSplit", "That launch instruction is retired — launch with the split create and set the marketing allocation there. Refresh and retry."],
+  6088: [
+    "MarketingUnauthorized",
+    "Only the pre-launch marketing authority may publish snapshots, only the launchpad config authority may set it, and only the launch's founder may change its list, its mode or its curated slices.",
+  ],
+  6089: ["MarketingAllocationMissing", "This launch has a pre-launch marketing allocation and its accounts were not passed. Retry — the client appends them; nothing moved."],
+  6090: ["MarketingRetiredUseSplit", "That launch instruction is retired — launch with the split create and set pre-launch marketing there. Refresh and retry."],
   6091: ["GoldRetiredUseSplit", "That launch instruction is retired — a holders-only launch is the split create with team 0 / dev 0 / holders 50 and an hour. Refresh and retry."],
   6092: ["SplitMissing", "This launch's split record was not passed with the trade. Retry — the client sends the split record; nothing moved."],
+
+  // ── Pre-launch marketing's three modes (founder, 2026-10-17) ──
+  6093: ["MarketingModeInvalid", "That pre-launch marketing mode isn't one the launchpad accepts, or Founder-curated was picked with no allocation to curate."],
+  6094: ["MarketingGateCurated", "A founder-curated allocation has no open/whitelist switch and no member list — its slices are published by the founder instead."],
+  6095: ["MarketingNotWhitelisted", "This allocation pays only the wallets its founder approved, and this wallet isn't on that list."],
+  6096: ["MarketingMemberRemoved", "The founder removed this wallet from this allocation, so it can't claim."],
+  6097: ["MarketingClaimUseV2", "That claim instruction is retired. Refresh and claim again — the page sends the current one; nothing moved."],
+  6098: ["MarketingGateStale", "The list's mode changed since this page loaded. Reload and try again; nothing moved."],
+  6099: ["MarketingWhitelistEmpty", "Whitelist mode needs at least one approved wallet saved on chain — save the list first, then switch."],
+  6100: ["MarketingCuratedFounderPublish", "A founder-curated allocation is published by its founder's own signature, not by the leaderboard's snapshot."],
+  6101: ["MarketingNotCurated", "Only a founder-curated allocation takes published slices — this one is filled by the leaderboard."],
+  6102: ["MarketingCuratedClaimsMoved", "A claim landed while you were publishing — review the slices and publish again."],
 };
 
 export interface DescribableTxError {
@@ -228,6 +247,35 @@ const SELF_DESCRIBING = new Set([
   "SPLIT_PRESALE_FIXED",
   "MARKETING_BPS",
   "MARKETING_WINDOW",
+  "MARKETING_MODE",
+  "MARKETING_HASHTAG",
+  "MARKETING_SLICES",
+  // Pre-launch marketing's founder writes (useSigma.setMarketingMode /
+  // setMarketingMembers / publishCuratedSnapshot) — each refusal written for
+  // the founder before the prompt.
+  "GATE_CURATED",
+  "NOT_FOUNDER",
+  "SETTLED",
+  "WINDOW_CLOSED",
+  "GATE_STALE",
+  "WHITELIST_EMPTY",
+  "MEMBER_INVALID",
+  "CLAIMS_READ_FAILED",
+  "NOT_CURATED",
+  "SLICE_BELOW_CLAIMED",
+  "SLICES_EXCEED",
+  "TOO_MANY_SLICES",
+  // The claims read and the allocation read disagreed (a claim landing
+  // between them, or a lagging node), and the publish refused on chain
+  // because a claim landed after the plan's read (6102, re-planned).
+  "CLAIMS_INCONSISTENT",
+  "CURATED_CLAIMS_MOVED",
+  // The create pipeline's pre-signature availability check (2026-10-17).
+  "HASHTAG_TAKEN",
+  "TICKER_TAKEN",
+  "INVALID_HASHTAG",
+  "HASHTAG_CHECK_FAILED",
+  "MARKETING_NOT_READY",
 ]);
 
 /**

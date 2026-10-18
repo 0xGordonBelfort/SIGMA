@@ -1,9 +1,11 @@
-// POST   /api/communities/[mint]/join  → join (only if the session wallet passes the gate)
+// POST   /api/communities/[mint]/join  → join (only if the session wallet passes the gate;
+//                                        an ungated community has none to pass)
 // DELETE /api/communities/[mint]/join  → leave
 //
 // Both require auth and return { joined, memberCount }. Joining re-runs the
 // token gate server-side against the user's registered wallet — a row in
-// CommunityMembership therefore always means "passed the gate at join time".
+// CommunityMembership therefore always means "passed the gate at join time"
+// (for an ungated community, that the community had no gate then).
 //
 // memberCount is kept correct with an ATOMIC +1 / -1 on the Community row,
 // applied ONLY when a membership row is actually inserted/deleted. Postgres
@@ -28,19 +30,26 @@ export async function POST(
   const { mint } = await params;
   const community = await prisma.community.findFirst({
     where: { launch: { mint } },
-    select: { id: true, gateMint: true, minHoldRaw: true },
+    select: { id: true, gateMint: true, minHoldRaw: true, gated: true },
   });
   if (!community) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
 
-  // Re-check the gate server-side: only holders may join (requirement #3).
-  // `fresh` skips the 30s TTL cache the read paths use: this call grants a
-  // PERSISTENT membership row, and membership skips the gate entirely from then
-  // on, so it must be decided on a live read rather than an answer that may be
-  // up to half a minute old.
+  // Re-check the gate server-side: on a gated community only holders may join
+  // (requirement #3); an ungated one (Community.gated = false, founder
+  // 2026-10-17) admits anyone signed in, decided by the same function with no
+  // holding read. `fresh` skips the 30s TTL cache the read paths use: this
+  // call grants a PERSISTENT membership row, and membership skips the gate
+  // entirely from then on, so it must be decided on a live read rather than an
+  // answer that may be up to half a minute old.
+  //
+  // Joining does not depend on Community.chatEnabled: the membership is the
+  // community's, not the room's, and a chat-off community has no room to post
+  // in anyway (the rooms API answers 409 CHAT_DISABLED).
   const access = await checkCommunityAccessForUser({
     userId: user.id,
     gateMint: community.gateMint,
     minHoldRaw: community.minHoldRaw,
+    gated: community.gated,
     fresh: true,
   });
   if (!access.allowed) {

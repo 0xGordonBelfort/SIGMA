@@ -81,10 +81,20 @@ import {
   launchSplitKeys,
   readLaunchSplit,
   type LaunchSplitSnapshot,
-  // ── The marketing bolt-on (pivot §6.2) ──
-  buildClaimMarketingInstruction,
+  // ── The marketing bolt-on (pivot §6.2) and its pre-launch modes (2026-10-17) ──
+  buildClaimMarketingV2Instruction,
+  buildPublishCuratedSnapshotInstruction,
   buildPublishMarketingSnapshotInstruction,
+  buildSetMarketingMemberInstruction,
+  buildSetMarketingModeInstruction,
   buildSettleMarketingInstruction,
+  SIGMA_PROGRAM_ID,
+  decodeMarketingGateAccount,
+  deriveMarketingAllocation,
+  deriveMarketingGate,
+  readMarketingAllocation,
+  type MarketingGateModeName,
+  type MarketingMemberStatusName,
   deriveSigmaConfig,
   deriveSigmaContribution,
   deriveSigmaMarket,
@@ -109,7 +119,15 @@ import {
   type BigRedChainView,
 } from "./programs";
 import { deriveDexLpMint, deriveDexPool } from "./dexPrograms";
-import { NO_GOLD_HOUR, validateLaunchSplit, type LaunchSplitInput, type MarketingInput } from "./launchSplit";
+import {
+  NO_GOLD_HOUR,
+  validateLaunchSplit,
+  type LaunchSplitInput,
+  type MarketingInput,
+  type MarketingSlice,
+} from "./launchSplit";
+import { MEMBER_WRITES_PER_TX } from "@/lib/marketing/constants";
+import { CURATED_CLAIMS_MOVED_MESSAGE, planCuratedPublish, readAllocationClaims } from "@/lib/marketing/client/curated";
 // ── The composite Gold hook (docs/fee-split-pivot-2026-10-11.md §6.3) ──
 // EVERY launch mint since the pivot carries the sigma-gold transfer hook; its
 // accounts are five PDAs of that program and are derived locally (no RPC), so
@@ -837,10 +855,44 @@ export interface UseSigmaApi {
 
   /* ── The marketing bolt-on (pivot §6.2) ─────────────────────────────── */
 
-  /** `claim_marketing(points, proof)` — the connected wallet claims its
+  /** `claim_marketing_v2(points, proof)` — the connected wallet claims its
    *  entitlement from the launch's allocation; the first claim creates its
-   *  ["mclaim"] row and its paper-hands row (rent from the claimant). */
+   *  ["mclaim"] row and its paper-hands row (rent from the claimant). v2
+   *  carries the allocation's gate and the wallet's member account (v1 is
+   *  retired on chain). The leaderboard's Claim button goes through
+   *  src/lib/marketing/client/claim.ts, which pre-flights every gate; this
+   *  is the hook-shaped twin. */
   claimMarketing: (mint: PublicKey, args: { points: bigint; proof: Uint8Array[] }) => Promise<SigmaTxResult>;
+  /** `set_marketing_mode(expected_version, mode)` — the founder flips the
+   *  allocation between Open and Whitelist (2026-10-17). Compare-and-swap:
+   *  `expectedVersion` is the gate version the dashboard displayed. Refused
+   *  before the prompt, by name, for a curated allocation (GATE_CURATED), a
+   *  wallet that is not the founder (NOT_FOUNDER), a settled one (SETTLED), a
+   *  closed window (WINDOW_CLOSED), a stale version (GATE_STALE) and an empty
+   *  whitelist (WHITELIST_EMPTY). */
+  setMarketingMode: (
+    mint: PublicKey,
+    args: { expectedVersion: number; mode: MarketingGateModeName }
+  ) => Promise<SigmaTxResult>;
+  /** `set_marketing_member` for each entry — the founder writes the list,
+   *  MEMBER_WRITES_PER_TX per transaction, ONE SIGNATURE PER CHUNK, in order.
+   *  Refused before the first prompt like setMarketingMode (curated, founder,
+   *  settled, window) plus a duplicate wallet or the founder's own
+   *  (MEMBER_INVALID). A chunk that fails stops the run and the error says
+   *  how many entries had already landed (`written` on the TxError's
+   *  message); the dashboard re-reads the chain and resumes. */
+  setMarketingMembers: (
+    mint: PublicKey,
+    entries: { wallet: string; status: MarketingMemberStatusName }[]
+  ) => Promise<{ signatures: string[]; written: number; mint: string }>;
+  /** `publish_curated_snapshot` — the founder publishes its own slices
+   *  (bps of supply); the tree is built HERE, in the browser, from the slices
+   *  handed in (snapshotTree.ts). Every refusal planCuratedPublish names is
+   *  raised before the prompt, including a slice cut below what its wallet
+   *  already claimed. The publish carries the total_claimed the plan read
+   *  (a compare-and-swap); a claim landing while the prompt is open is
+   *  refused on chain and surfaces as CURATED_CLAIMS_MOVED, re-planned. */
+  publishCuratedSnapshot: (mint: PublicKey, slices: MarketingSlice[]) => Promise<SigmaTxResult>;
   /** `settle_marketing()` — permissionless: BURNS the vault's remainder once
    *  the window closed unmet or the grace after a met window ran out. */
   settleMarketing: (mint: PublicKey) => Promise<SigmaTxResult>;
@@ -1422,7 +1474,8 @@ export function useSigma(): UseSigmaApi {
         hourUtc: args.hourUtc,
         pairMarket: !!args.pairMarket,
         presaleFixed: mode === LAUNCH_MODE_PRESALE_FIXED,
-        marketing,
+        // As given: a curated request with bps 0 is MARKETING_MODE, not "off".
+        marketing: args.marketing,
       });
       if (refusal) throw new TxError({ message: refusal.message, code: refusal.code });
       const [market] = deriveSigmaMarket(mint);
@@ -1465,6 +1518,9 @@ export function useSigma(): UseSigmaApi {
           holdersBps: args.split.holdersBps,
           marketingBps: marketing ? marketing.bps : 0,
           marketingWindowSeconds: marketing ? marketing.windowSeconds : 0,
+          // Founder-curated → create_launch_split_v2 (marketing_mode 1); the
+          // farmed modes keep v1's deployed wire.
+          marketingMode: marketing ? marketing.mode : undefined,
           pairMarket: !!args.pairMarket,
         }),
       ];
@@ -2188,7 +2244,7 @@ export function useSigma(): UseSigmaApi {
       const user = new PublicKey(wallet.address);
       const mintInfo = await readMintInfoOrLegacy(connection, mint);
       requireKnownHook(mintInfo, mint);
-      const ix = buildClaimMarketingInstruction({
+      const ix = buildClaimMarketingV2Instruction({
         mint,
         claimant: user,
         points: args.points,
@@ -2234,7 +2290,7 @@ export function useSigma(): UseSigmaApi {
       // read), never from input: the program pins both destinations.
       const quote = await quotePaperHandsTax({ connection, mint, wallet: user, amount: 0n });
       if (!quote.founder) {
-        throw new TxError({ message: "This coin has no marketing allocation on chain.", code: "MARKET_NOT_FOUND" });
+        throw new TxError({ message: "This coin has no pre-launch marketing allocation on chain.", code: "MARKET_NOT_FOUND" });
       }
       const userToken = getAssociatedTokenAddressSync(mint, user, false, mintInfo.tokenProgram);
       const ix = buildPayPaperHandsTaxInstruction({
@@ -2270,6 +2326,205 @@ export function useSigma(): UseSigmaApi {
       return { signature, mint: mint.toBase58() };
     },
     [wallet.address, sendInstructions]
+  );
+
+  /* ── Pre-launch marketing: the founder's switch, list and slices
+     (2026-10-17; docs/pre-launch-marketing-2026-10-17.md §3.3–§3.4) ── */
+
+  /** The allocation the founder is about to write, checked the program's way
+   *  before any prompt. Curated allocations take the curated path. */
+  const readFounderAllocation = useCallback(
+    async (mint: PublicKey, founder: PublicKey, purpose: "list" | "slices") => {
+      let allocation: Awaited<ReturnType<typeof readMarketingAllocation>>;
+      try {
+        allocation = await readMarketingAllocation(connection, mint);
+      } catch (e) {
+        throw new TxError({ message: `Couldn't read the allocation: ${(e as Error).message}`, code: "RPC_FAILED" });
+      }
+      if (!allocation) {
+        throw new TxError({ message: "This coin has no pre-launch marketing allocation on chain.", code: "MARKET_NOT_FOUND" });
+      }
+      if (purpose === "list" && allocation.curated) {
+        throw new TxError({
+          message: "A founder-curated allocation has no open/whitelist switch and no member list — publish its slices instead.",
+          code: "GATE_CURATED",
+        });
+      }
+      if (allocation.founder !== founder.toBase58()) {
+        throw new TxError({
+          message: `Only the launch's founder can change its pre-launch marketing — connect ${allocation.founder.slice(0, 4)}…${allocation.founder.slice(-4)}.`,
+          code: "NOT_FOUNDER",
+        });
+      }
+      if (allocation.settled) {
+        throw new TxError({ message: "This allocation has been settled — its remainder was burned.", code: "SETTLED" });
+      }
+      if (BigInt(Math.floor(Date.now() / 1000)) >= allocation.claimEnd) {
+        throw new TxError({
+          message: "The window has closed: the list and the slices are frozen with the final snapshot.",
+          code: "WINDOW_CLOSED",
+        });
+      }
+      return allocation;
+    },
+    [connection]
+  );
+
+  const setMarketingMode = useCallback(
+    async (mint: PublicKey, args: { expectedVersion: number; mode: MarketingGateModeName }): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const founder = new PublicKey(wallet.address);
+      await readFounderAllocation(mint, founder, "list");
+      const [gateAddr] = deriveMarketingGate(deriveMarketingAllocation(mint)[0]);
+      const info = await connection.getAccountInfo(gateAddr, "confirmed").catch((e: unknown) => {
+        throw new TxError({ message: `Couldn't read the gate: ${(e as Error).message}`, code: "RPC_FAILED" });
+      });
+      const gate = info && info.owner.equals(SIGMA_PROGRAM_ID) ? decodeMarketingGateAccount(info.data) : null;
+      const version = gate?.version ?? 0;
+      if (version !== args.expectedVersion) {
+        throw new TxError({
+          message: "The list's mode changed since this page loaded — reload and try again.",
+          code: "GATE_STALE",
+        });
+      }
+      if (args.mode === "WHITELIST" && (gate?.approvedCount ?? 0) === 0) {
+        throw new TxError({
+          message: "Whitelist mode needs at least one approved wallet saved on chain — save the list first.",
+          code: "WHITELIST_EMPTY",
+        });
+      }
+      const ix = buildSetMarketingModeInstruction({ founder, mint, expectedVersion: args.expectedVersion, mode: args.mode });
+      const signature = await sendInstructions([ix], wallet.address);
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions, connection, readFounderAllocation]
+  );
+
+  const setMarketingMembers = useCallback(
+    async (
+      mint: PublicKey,
+      entries: { wallet: string; status: MarketingMemberStatusName }[]
+    ): Promise<{ signatures: string[]; written: number; mint: string }> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const founder = new PublicKey(wallet.address);
+      const allocation = await readFounderAllocation(mint, founder, "list");
+      const seen = new Set<string>();
+      const parsed = entries.map((e) => {
+        let pk: PublicKey;
+        try {
+          pk = new PublicKey(e.wallet);
+        } catch {
+          throw new TxError({ message: `"${e.wallet}" is not a valid Solana address.`, code: "MEMBER_INVALID" });
+        }
+        const key = pk.toBase58();
+        if (seen.has(key)) throw new TxError({ message: `${key} is listed twice — save it once.`, code: "MEMBER_INVALID" });
+        seen.add(key);
+        if (key === allocation.founder) {
+          throw new TxError({
+            message: "The founder's own wallet cannot be on its list — the founder never claims.",
+            code: "MEMBER_INVALID",
+          });
+        }
+        return { wallet: pk, status: e.status };
+      });
+      const signatures: string[] = [];
+      let written = 0;
+      for (let i = 0; i < parsed.length; i += MEMBER_WRITES_PER_TX) {
+        const chunk = parsed.slice(i, i + MEMBER_WRITES_PER_TX);
+        const ixs = chunk.map((c) => buildSetMarketingMemberInstruction({ founder, mint, wallet: c.wallet, status: c.status }));
+        try {
+          signatures.push(await sendInstructions(ixs, wallet.address));
+        } catch (e) {
+          const err = e instanceof TxError ? e : new TxError({ message: (e as Error).message, code: "UNKNOWN" });
+          throw new TxError({
+            message: `${written} of ${parsed.length} changes were saved on chain before this one failed: ${err.message}`,
+            code: err.code,
+            signature: err.signature,
+            logs: err.logs,
+            programError: err.programError,
+          });
+        }
+        written += chunk.length;
+      }
+      return { signatures, written, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions, readFounderAllocation]
+  );
+
+  const publishCuratedSnapshot = useCallback(
+    async (mint: PublicKey, slices: MarketingSlice[]): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      const founder = new PublicKey(wallet.address);
+      // ONE PASS: the allocation, then every claim of it, planned only when
+      // Σ claimed equals the allocation's total_claimed (planCuratedPublish's
+      // CLAIMS_INCONSISTENT) — that total_claimed is what the publish sends
+      // as its compare-and-swap (review fix, 2026-10-17). A claim landing
+      // between the two reads makes them disagree; the pair is re-read a
+      // couple of times before the plan names it.
+      const planNow = async () => {
+        let plan: Awaited<ReturnType<typeof planCuratedPublish>> | null = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt > 0) await new Promise((r) => setTimeout(r, 800 * attempt));
+          const allocation = await readFounderAllocation(mint, founder, "slices");
+          // Nothing can have been claimed before the first publish (claims
+          // need a snapshot), so the composer's publish right after the create
+          // skips the scan — the plan still checks total_claimed is 0.
+          let claimed = new Map<string, bigint>();
+          if (allocation.snapshotVersion > 0 || allocation.totalClaimed > 0n) {
+            try {
+              claimed = await readAllocationClaims(connection, mint);
+            } catch (e) {
+              throw new TxError({
+                message: `Couldn't read what has already been claimed, so the slices were not published: ${(e as Error).message}`,
+                code: "CLAIMS_READ_FAILED",
+              });
+            }
+          }
+          plan = await planCuratedPublish({ allocation, signer: founder.toBase58(), slices, claimed });
+          if (plan.ok || plan.code !== "CLAIMS_INCONSISTENT") break;
+        }
+        return plan!;
+      };
+      const plan = await planNow();
+      if (!plan.ok) throw new TxError({ message: plan.message, code: plan.code });
+      const ix = buildPublishCuratedSnapshotInstruction({
+        founder,
+        mint,
+        root: plan.root,
+        participantCount: plan.participantCount,
+        expectedTotalClaimed: plan.expectedTotalClaimed,
+      });
+      try {
+        const signature = await sendInstructions([ix], wallet.address);
+        return { signature, mint: mint.toBase58() };
+      } catch (e) {
+        // MarketingCuratedClaimsMoved (6102): a claim landed under the live
+        // root while the wallet prompt was open, so these slices were planned
+        // without it. Nothing moved. Re-plan against the claims as they are
+        // now, so the founder is told whether the same slices still fit, and
+        // hand it back to review rather than re-prompting a signature over a
+        // set it has not looked at again.
+        const pe = e instanceof TxError ? e.programError : null;
+        if (!(e instanceof TxError) || !pe || pe.programId !== SIGMA_PROGRAM_ID.toBase58() || pe.code !== 6102) throw e;
+        let replan: Awaited<ReturnType<typeof planCuratedPublish>> | null = null;
+        try {
+          replan = await planNow();
+        } catch {
+          replan = null;
+        }
+        throw new TxError({
+          message:
+            replan && !replan.ok ? `${CURATED_CLAIMS_MOVED_MESSAGE} ${replan.message}` : CURATED_CLAIMS_MOVED_MESSAGE,
+          code: "CURATED_CLAIMS_MOVED",
+          signature: e.signature,
+          logs: e.logs,
+        });
+      }
+    },
+    [wallet.address, sendInstructions, connection, readFounderAllocation]
   );
 
   /* ── Read side ──────────────────────────────────────────── */
@@ -2382,6 +2637,10 @@ export function useSigma(): UseSigmaApi {
     settleMarketing,
     payPaperHandsTax,
     publishMarketingSnapshot,
+    // Pre-launch marketing's founder writes (2026-10-17)
+    setMarketingMode,
+    setMarketingMembers,
+    publishCuratedSnapshot,
     // The LEGACY launch referral (spec §1.6) — kept for legacy markets; the
     // pipeline no longer sends it (the team wallet rides in the create).
     setLaunchReferral,

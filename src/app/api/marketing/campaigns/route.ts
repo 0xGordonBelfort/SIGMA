@@ -15,7 +15,7 @@
 //     `participants` (wallets with points > 0) is LIVE and layered on after
 //     the cache — it is the number a founder watches climb to `threshold`,
 //     and a minute-stale count there reads as the threshold moving back.
-//   • DETAIL (?ticker=) — one campaign, plus a LIVE read of the Solana
+//   • DETAIL (?ticker= or ?hashtag=) — one campaign, plus a LIVE read of the Solana
 //     Allocation PDA under `onchain.live`, cached 30 s per ticker. That read
 //     is what tells the panel whether the threshold is met, how much has been
 //     claimed and which root the chain pays against; when the RPC fails the
@@ -32,12 +32,24 @@
 //     A robinhood campaign never gets a live read: the EVM twin is deferred.
 //
 // bigint fields cross as decimal strings and clocks as ISO — JSON has no u64.
+//
+// PRE-LAUNCH MARKETING (2026-10-17, docs/pre-launch-marketing-2026-10-17.md
+// §3.5): every campaign carries `hashtag` (its key for Open / Whitelist; null
+// for a curated campaign or a legacy ticker row) and `mode` (the founder's
+// INTENT — the enforced mode is the allocation's gate on chain). `?hashtag=`
+// addresses a campaign beside `?ticker=`, additively. DEPLOY ORDER: until
+// prisma/sql/2026-10-17-pre-launch-marketing.sql is applied those columns do
+// not exist, so the select leaves them out and every row reads hashtag null,
+// mode OPEN — which is what every row then is — instead of a 500 on the
+// communities page.
 
 import { NextResponse } from "next/server";
 import { unstable_cache } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
-import { normalizeTicker, resolveAllWalletsForUser } from "@/lib/marketing/campaigns";
+import { normalizeTicker, preLaunchSchemaReady, resolveAllWalletsForUser } from "@/lib/marketing/campaigns";
+import { normalizeHashtag } from "@/lib/marketing/hashtag";
+import type { MarketingMode } from "@/lib/solana/launchSplit";
 import { countCampaignParticipants, fetchCampaignParticipation } from "@/lib/marketing/leaderboard";
 import { allocationMatchesRegistration } from "@/lib/marketing/poll";
 
@@ -80,10 +92,18 @@ interface OnchainLive {
   totalClaimed: string;
   claimantCount: number;
   swept: boolean;
+  /** Founder-curated (threshold 0, cap 10 000) — the founder publishes. */
+  curated: boolean;
+  /** The remainder was burned (settle_marketing); `swept` is its old name. */
+  settled: boolean;
 }
 
 interface CampaignJson {
   ticker: string;
+  /** The campaign's key for Open / Whitelist; null for curated / legacy. */
+  hashtag: string | null;
+  /** The founder's intent (§3.5); the chain's gate is the enforced mode. */
+  mode: MarketingMode;
   name: string | null;
   imageUrl: string | null;
   chain: string;
@@ -125,10 +145,36 @@ const CAMPAIGN_SELECT = {
 
 type CampaignRow = Awaited<ReturnType<typeof loadCampaignRows>>[number];
 
-function loadCampaignRows() {
+/** Every campaign, with `hashtag` / `mode` once the 2026-10-17 SQL is in
+ *  (see the header) and the pre-SQL truth (null / OPEN) before. */
+async function loadCampaignRows() {
+  if (!(await preLaunchSchemaReady())) {
+    const rows = await prisma.marketingCampaign.findMany({ select: CAMPAIGN_SELECT, orderBy: { registeredAt: "asc" } });
+    return rows.map((r) => ({ ...r, hashtag: null as string | null, mode: "OPEN" as MarketingMode }));
+  }
   return prisma.marketingCampaign.findMany({
-    select: CAMPAIGN_SELECT,
+    select: { ...CAMPAIGN_SELECT, hashtag: true, mode: true },
     orderBy: { registeredAt: "asc" },
+  });
+}
+
+/** One campaign by ticker or hashtag, the same pre-SQL care. */
+async function loadCampaignRow(key: { ticker: string } | { hashtag: string }): Promise<CampaignRow | null> {
+  const ready = await preLaunchSchemaReady();
+  if ("hashtag" in key) {
+    if (!ready) return null; // no column, so no campaign has a hashtag yet
+    return prisma.marketingCampaign.findUnique({
+      where: { hashtag: key.hashtag },
+      select: { ...CAMPAIGN_SELECT, hashtag: true, mode: true },
+    });
+  }
+  if (!ready) {
+    const r = await prisma.marketingCampaign.findUnique({ where: { ticker: key.ticker }, select: CAMPAIGN_SELECT });
+    return r ? { ...r, hashtag: null, mode: "OPEN" } : null;
+  }
+  return prisma.marketingCampaign.findUnique({
+    where: { ticker: key.ticker },
+    select: { ...CAMPAIGN_SELECT, hashtag: true, mode: true },
   });
 }
 
@@ -138,6 +184,8 @@ const secsToIso = (secs: bigint): string => new Date(Number(secs) * 1000).toISOS
 function toJson(c: CampaignRow): CampaignJson {
   return {
     ticker: c.ticker,
+    hashtag: c.hashtag,
+    mode: c.mode,
     name: c.launch?.name ?? null,
     imageUrl: c.launch?.imageUrl ?? null,
     chain: c.chain,
@@ -170,16 +218,18 @@ function toJson(c: CampaignRow): CampaignJson {
 
 const getCampaignList = unstable_cache(
   async (): Promise<CampaignJson[]> => (await loadCampaignRows()).map(toJson),
-  ["marketing-campaign-list"],
+  ["marketing-campaign-list-v2"],
   { revalidate: 60 }
 );
 
 const getCampaign = unstable_cache(
-  async (ticker: string): Promise<CampaignJson | null> => {
-    const c = await prisma.marketingCampaign.findUnique({ where: { ticker }, select: CAMPAIGN_SELECT });
+  async (cacheKey: string): Promise<CampaignJson | null> => {
+    const c = await loadCampaignRow(
+      cacheKey.startsWith("h:") ? { hashtag: cacheKey.slice(2) } : { ticker: cacheKey.slice(2) }
+    );
     return c ? toJson(c) : null;
   },
-  ["marketing-campaign-detail"],
+  ["marketing-campaign-detail-v2"],
   { revalidate: 60 }
 );
 
@@ -214,9 +264,11 @@ const getLiveAllocation = unstable_cache(
       totalClaimed: a.totalClaimed.toString(),
       claimantCount: a.claimantCount,
       swept: a.swept,
+      curated: a.curated,
+      settled: a.settled,
     };
   },
-  ["marketing-campaign-live"],
+  ["marketing-campaign-live-v2"],
   { revalidate: 30 }
 );
 
@@ -227,10 +279,12 @@ export async function GET(req: Request) {
   const gate = rateLimit(`marketing:campaigns:ip:${ip}`, { max: 120, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
-  const rawTicker = new URL(req.url).searchParams.get("ticker")?.trim() ?? "";
+  const params = new URL(req.url).searchParams;
+  const rawTicker = params.get("ticker")?.trim() ?? "";
+  const rawHashtag = params.get("hashtag")?.trim() ?? "";
 
   try {
-    if (!rawTicker) {
+    if (!rawTicker && !rawHashtag) {
       // The cached list plus the live counts, joined by ticker. A campaign
       // absent from the participation map (a race with a registration the
       // cache has not seen) shows 0, which is what its board shows too.
@@ -241,10 +295,21 @@ export async function GET(req: Request) {
       });
     }
 
-    const ticker = normalizeTicker(rawTicker);
-    if (!ticker) return NextResponse.json({ error: "BAD_TICKER" }, { status: 400 });
-    const [campaign, participants] = await Promise.all([getCampaign(ticker), countCampaignParticipants(ticker)]);
+    // ?hashtag= wins when both are given (it is the campaign's key now).
+    let key: { ticker: string } | { hashtag: string };
+    if (rawHashtag) {
+      const tag = normalizeHashtag(rawHashtag);
+      if (!tag) return NextResponse.json({ error: "BAD_HASHTAG" }, { status: 400 });
+      key = { hashtag: tag };
+    } else {
+      const ticker = normalizeTicker(rawTicker);
+      if (!ticker) return NextResponse.json({ error: "BAD_TICKER" }, { status: 400 });
+      key = { ticker };
+    }
+    const cacheKey = "hashtag" in key ? `h:${key.hashtag}` : `t:${key.ticker}`;
+    const [campaign, participants] = await Promise.all([getCampaign(cacheKey), countCampaignParticipants(key)]);
     if (!campaign) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    const ticker = campaign.ticker;
 
     let live: OnchainLive | null = null;
     let liveError = false;
@@ -269,7 +334,12 @@ export async function GET(req: Request) {
       const candidates = campaign.createdById
         ? await resolveAllWalletsForUser(campaign.createdById, "solana")
         : [(await import("@/lib/marketing/onchain/solana")).authorityAddress()].filter((w): w is string => !!w);
-      matchesRegistration = allocationMatchesRegistration(campaign, live, candidates, "solana").ok;
+      matchesRegistration = allocationMatchesRegistration(
+        { allocationBps: campaign.allocationBps, mode: campaign.mode },
+        live,
+        candidates,
+        "solana"
+      ).ok;
     }
 
     // Known (poll-discovered) fields first, then the live read layered on.

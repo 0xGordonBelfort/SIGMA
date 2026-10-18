@@ -611,9 +611,18 @@ describe("fee-split — create_launch_split and the 10/20/20 money path on the c
     const info = await connection.getAccountInfo(splitPda(mint), "confirmed");
     assert.equal(info!.data.length, 79, "LaunchSplit is 79 bytes: 8 + 32 + 32 + 2 + 2 + 2 + 1");
     assert.ok(info!.owner.equals(LAUNCHPAD_ID));
-    // Immutable: the only instruction that knows the word is the create.
+    // Immutable: the only instructions that know the word are the creates.
     const splitIxs = (launchpadIdl.instructions as { name: string }[]).map((i) => i.name).filter((n) => n.includes("split"));
-    assert.deepEqual(splitIxs, ["create_launch_split"], "no setter, no admin path — the lock is the product");
+    // Two CREATE doors and nothing else (pre-launch marketing build,
+    // 2026-10-17): create_launch_split_v2 is create_launch_split plus the
+    // founder-curated marketing mode, appended so the deployed v1 wire never
+    // moves. Neither can touch an existing ['split', mint] — init only — so the
+    // lock still holds: no setter, no admin path.
+    assert.deepEqual(
+      splitIxs,
+      ["create_launch_split", "create_launch_split_v2"],
+      "no setter, no admin path — the lock is the product"
+    );
     const g = await goldAccount.goldConfig.fetch(goldConfigPda(mint), "confirmed");
     assert.equal(g.hourUtc, args.hourUtc, "the hour lives in the Gold config the CPI opened");
     assert.equal(g.creator.toBase58(), creator.publicKey.toBase58(), "the launch creator owns the hour");

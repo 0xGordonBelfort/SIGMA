@@ -20,6 +20,12 @@
  *      through the decoders, the 11 / 9 / 12 account lists of claim / sweep /
  *      pay_paper_hands_tax, and every list against the rebuilt IDLs
  *      (sigma_marketing AND sigma_paperhands — a missing IDL is a hard fail).
+ *   6d. Pre-launch marketing (2026-10-17): the fixed snapshot vector through
+ *      the browser's Web Crypto builder (snapshotTree.ts), the server's
+ *      merkle.ts and the Rust pins; the founder-curated publish plan's
+ *      refusals; and the 1,232-byte packet — claim_marketing_v2 at proof
+ *      depth 11 with every account it carries, the member-write chunk
+ *      (MEMBER_WRITES_PER_TX, the most that fit) and the curated create.
  *   6b. The paper-hands worked vector (spec §2.1) through the TS mirror of the
  *      hook's arithmetic: free floor, +1 refused, excess/tax quote, grant →
  *      tax → sell sequence, 24 h reset, tax ceil, period end inclusive.
@@ -61,6 +67,20 @@
  *      with unread accounts but no active campaign still reports the recount
  *      the gate admitted it on, never the initialiser's zero; vercel.json
  *      carries exactly the six UTC slots that are ever 7–11 PM in New York.
+ *      2026-10-17 review fixes: every run records an adopted curated
+ *      publish (review [6]); the grind pull's publish is the poll's own step
+ *      (runTagSnapshot), and for every registration time across a day a
+ *      window of 24 h or more holds its last-chance pull followed by that
+ *      publish — except the one band a daily cadence cannot close, pinned
+ *      so it never widens (review [2]). Its follow-up: last-chance tags are
+ *      walked and published first and the rest round-robin (a 41-tag load
+ *      model: no last-chance tag missed, no tag starved); every run reads the
+ *      head, then the carried unread intervals, and a convergence model over
+ *      posts-per-day bands shows a tag complete after every run up to the
+ *      per-tag ceiling (GRIND_TAG_DAILY_CEILING, 1,920/day), honestly never
+ *      above it, and never called complete with a post unread; and a
+ *      registration that re-reads its own row returns the curated notice
+ *      from the saved slices (executed against a stubbed Prisma).
  *
  * ── RUNNING ──
  *   npx tsx scripts/verify-marketing.ts      # or: npm run verify:marketing
@@ -391,7 +411,7 @@ async function main(): Promise<void> {
   try {
   for (const n of [0, 1, 3, 7]) {
     const proof = Array.from({ length: n }, (_, i) => new Uint8Array(32).fill(i + 1));
-    eq(encode.encodeClaim({ points: 1n, proof }).length, 8 + 8 + 4 + 32 * n, `claim_marketing with ${n} proof nodes = ${8 + 8 + 4 + 32 * n} bytes`);
+    eq(encode.encodeClaim({ points: 1n, proof }).length, 8 + 8 + 4 + 32 * n, `claim_marketing_v2 with ${n} proof nodes = ${8 + 8 + 4 + 32 * n} bytes`);
   }
   eq(encode.encodePublishSnapshot({ root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }).length, 52, "publish_marketing_snapshot = 52 bytes");
   eq(encode.encodeSettle().length, 8, "settle_marketing = 8 bytes (the discriminator alone — permissionless, no argument)");
@@ -403,7 +423,30 @@ async function main(): Promise<void> {
     const disc = (name: string) => createHash("sha256").update(`global:${name}`).digest().subarray(0, 8).toString("hex");
     eq(b.subarray(0, 8).toString("hex"), disc("pay_paper_hands_tax"), "…discriminator is sha256('global:pay_paper_hands_tax')[..8]");
     eq(encode.encodeSettle().toString("hex"), disc("settle_marketing"), "settle_marketing's discriminator is sha256('global:settle_marketing')[..8] — settle, not sweep");
-    eq(encode.encodeClaim({ points: 1n, proof: [] }).subarray(0, 8).toString("hex"), disc("claim_marketing"), "claim_marketing's discriminator is sha256('global:claim_marketing')[..8] — the launchpad's name, not sigma_marketing's `claim`");
+    // The LIVE claim is v2 since 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md
+    // §3.4): v1 is refused on chain (MarketingClaimUseV2), so an encoder that
+    // still emitted it would sign and pay for a guaranteed refusal.
+    eq(encode.encodeClaim({ points: 1n, proof: [] }).subarray(0, 8).toString("hex"), disc("claim_marketing_v2"), "encodeClaim's discriminator is sha256('global:claim_marketing_v2')[..8] — the live claim moved to v2 (v1 is retired on chain)");
+    eq(encode.encodeSetMarketingMode(7, "WHITELIST").length, 13, "set_marketing_mode = 8 + 4 + 1 = 13 bytes");
+    eq([encode.encodeSetMarketingMode(7, "WHITELIST").readUInt32LE(8), encode.encodeSetMarketingMode(7, "WHITELIST")[12], encode.encodeSetMarketingMode(0, "OPEN")[12]], [7, 1, 0], "…expected_version u32 LE, then the mode byte (open 0, whitelist 1)");
+    eq(encode.encodeSetMarketingMode(0, "OPEN").subarray(0, 8).toString("hex"), disc("set_marketing_mode"), "…discriminator sha256('global:set_marketing_mode')[..8]");
+    {
+      const w = new PublicKey(Buffer.alloc(32, 0x44));
+      const m = encode.encodeSetMarketingMember(w, "REMOVED");
+      eq(m.length, 41, "set_marketing_member = 8 + 32 + 1 = 41 bytes");
+      eq([m.subarray(8, 40).toString("hex"), m[40]], [Buffer.alloc(32, 0x44).toString("hex"), 2], "…the wallet, then status (removed = 2)");
+      eq([encode.encodeSetMarketingMember(w, "CLEARED")[40], encode.encodeSetMarketingMember(w, "APPROVED")[40]], [0, 1], "…cleared 0, approved 1");
+      eq(m.subarray(0, 8).toString("hex"), disc("set_marketing_member"), "…discriminator sha256('global:set_marketing_member')[..8]");
+    }
+    // MOVED BY DESIGN (review fix, 2026-10-17): 44 → 52 bytes. The
+    // instruction is not deployed, so its wire could still take the
+    // compare-and-swap on total_claimed (MarketingCuratedClaimsMoved, 6102).
+    {
+      const c = encode.encodePublishCuratedSnapshot(new Uint8Array(32).fill(3), 4, 0x0102_0304_0506_0708n);
+      eq(c.length, 52, "publish_curated_snapshot = 8 + 32 + 4 + 8 = 52 bytes — no total_points (the program fixes it at allocation_bps), then expected_total_claimed");
+      eq([c.subarray(8, 40).toString("hex"), c.readUInt32LE(40), c.readBigUInt64LE(44)], [Buffer.alloc(32, 3).toString("hex"), 4, 0x0102_0304_0506_0708n], "…root, participant_count u32 LE, expected_total_claimed u64 LE — the compare-and-swap figure");
+      eq(c.subarray(0, 8).toString("hex"), disc("publish_curated_snapshot"), "…discriminator sha256('global:publish_curated_snapshot')[..8]");
+    }
   }
   await throws(() => encode.encodePayPaperHandsTax(0n), "excess 0 refused client-side (program: MarketingNothingDue)", /NothingDue/);
   check(!("encodeSweep" in encode) && !("sweepKeys" in encode) && !("ixSweep" in encode), "no sweep builder survives — the allocation SETTLES (both paths burn; nobody is paid)");
@@ -460,6 +503,20 @@ async function main(): Promise<void> {
       eq([a.totalClaimed, a.claimantCount, a.settled, a.vaultBump, a.bump], [12_345n, 2, false, 254, 255], "…claim counters, settled, bumps");
       eq([a.swept, a.taxEnd], [a.settled, a.launchAt + BigInt(constants.TAX_PERIOD_SECS)], "…the v1 names the UI still reads are DERIVED: swept == settled, taxEnd == launch_at + 7 d (the binding per-wallet period lives in the ph row)");
     }
+    check(!!a && a.curated === false, "…a farmed allocation (threshold 100) decodes curated: false");
+    {
+      // Founder-curated (2026-10-17): the SAME 178 bytes, threshold 0 and cap
+      // 10,000 — curated ⇔ threshold_wallets == 0, the program's own signal
+      // (a farmed threshold is ≥ 5 on every legal bps; pinned in the Rust
+      // host tests). No field was added: the layout is deployed wire.
+      const cb = Buffer.from(b);
+      cb.writeUInt16LE(constants.CURATED_WALLET_CAP_BPS, o.walletCapBps);
+      cb.writeUInt16LE(0, o.thresholdWallets);
+      const ca = encode.decodeAllocation(cb);
+      check(!!ca && ca.curated === true && ca.thresholdWallets === 0 && ca.walletCapBps === 10_000, "a synthetic CURATED allocation (threshold 0, cap 10,000) decodes curated: true from the same 178 bytes");
+      const progs = programs.decodeMarketingAllocationAccount(cb);
+      check(!!progs && progs.curated === true, "…and programs.ts's decoder agrees (the one decodeAllocation wraps)");
+    }
     eq(encode.decodeAllocation(b.subarray(0, 177)), null, "a 177-byte buffer decodes to null, never to shifted fields");
     eq(encode.decodeAllocation(Buffer.concat([b, Buffer.alloc(4)])), null, "a v1-length (182) buffer decodes to null too — the decoder holds the exact size");
     const wrongDisc = Buffer.from(b);
@@ -485,6 +542,46 @@ async function main(): Promise<void> {
     }
     eq(encode.decodePaperHandsRow(b.subarray(0, 105)), null, "a v1-length (105) row → null, never a row with the clock fields shifted");
   }
+  {
+    // ── The founder's switch and list (2026-10-17): MarketingGate (58 B) and
+    // MarketingMember (82 B), launchpad state.rs. Absent is the common case
+    // (open; cleared) and the readers say so; PRESENT bytes that are not one
+    // decode to null — never to "open", which over a drift would pay wallets
+    // the chain refuses.
+    eq([encode.GATE_ACCOUNT_LEN, encode.GATE_OFFSETS.bump + 1], [58, 58], "MarketingGate is 8 + 50 = 58 bytes, bump last");
+    eq(Object.keys(encode.GATE_OFFSETS), ["allocation", "mode", "approvedCount", "version", "updatedAt", "bump"], "MarketingGate field order is state.rs's");
+    eq([encode.MEMBER_ACCOUNT_LEN, encode.MEMBER_OFFSETS.bump + 1], [82, 82], "MarketingMember is 8 + 74 = 82 bytes, bump last — the getProgramAccounts dataSize the member reader filters on");
+    eq(Object.keys(encode.MEMBER_OFFSETS), ["allocation", "wallet", "status", "updatedAt", "bump"], "MarketingMember field order is state.rs's");
+    const g = Buffer.alloc(encode.GATE_ACCOUNT_LEN);
+    accountDisc("MarketingGate").copy(g, 0);
+    Buffer.alloc(32, 0x11).copy(g, encode.GATE_OFFSETS.allocation);
+    g[encode.GATE_OFFSETS.mode] = 1;
+    g.writeUInt32LE(7, encode.GATE_OFFSETS.approvedCount);
+    g.writeUInt32LE(3, encode.GATE_OFFSETS.version);
+    g.writeBigInt64LE(1_800_000_123n, encode.GATE_OFFSETS.updatedAt);
+    g[encode.GATE_OFFSETS.bump] = 251;
+    const gd = encode.decodeGate(g);
+    eq(gd ? [gd.allocation, gd.mode, gd.approvedCount, gd.version, gd.updatedAt, gd.bump] : null, [pk(0x11), "WHITELIST", 7, 3, 1_800_000_123n, 251], "a synthetic MarketingGate decodes every field at its offset (whitelist, 7 approved, version 3)");
+    const gBad = Buffer.from(g);
+    gBad[encode.GATE_OFFSETS.mode] = 2;
+    eq(encode.decodeGate(gBad), null, "a gate mode the program never writes (2) → null, never 'open'");
+    eq(encode.decodeGate(g.subarray(0, 57)), null, "a 57-byte gate → null");
+    const m = Buffer.alloc(encode.MEMBER_ACCOUNT_LEN);
+    accountDisc("MarketingMember").copy(m, 0);
+    Buffer.alloc(32, 0x11).copy(m, encode.MEMBER_OFFSETS.allocation);
+    Buffer.alloc(32, 0x33).copy(m, encode.MEMBER_OFFSETS.wallet);
+    m[encode.MEMBER_OFFSETS.status] = 2;
+    m.writeBigInt64LE(1_800_000_456n, encode.MEMBER_OFFSETS.updatedAt);
+    m[encode.MEMBER_OFFSETS.bump] = 250;
+    const md = encode.decodeMember(m);
+    eq(md ? [md.allocation, md.wallet, md.status, md.updatedAt, md.bump] : null, [pk(0x11), pk(0x33), "REMOVED", 1_800_000_456n, 250], "a synthetic MarketingMember decodes every field (removed)");
+    const mBad = Buffer.from(m);
+    mBad[encode.MEMBER_OFFSETS.status] = 3;
+    eq(encode.decodeMember(mBad), null, "a member status the program never writes (3) → null");
+    const wrong = Buffer.from(m);
+    wrong[0] ^= 1;
+    eq(encode.decodeMember(wrong), null, "a wrong member discriminator → null");
+  }
 
   // Account lists — the launchpad IDL's, slot by slot (named accounts only:
   // the composite hook's five extras travel as remaining accounts the client
@@ -501,8 +598,9 @@ async function main(): Promise<void> {
   const roles = (keys: AccountKey[]) => keys.map((k) => `${k.isSigner ? "s" : "-"}${k.isWritable ? "w" : "-"}`).join(" ");
   {
     const keys = encode.ixClaim({ mint: MINT, claimant: CLAIMANT, points: 1n, proof: [] }).keys;
-    eq(keys.length, 12, "claim_marketing = 12 named accounts — the hook's extras travel as remaining accounts");
-    eq(roles(keys), "-w -- -w -- -w sw -w -w -- -- -- --", "claim slot roles: allocation w · market · claim w · mint · vault w · claimant sw · claimant_token w · row w · gold_program · token · ata · system");
+    eq(keys.length, 14, "claim_marketing_v2 = 14 named accounts (v1's twelve + the gate + the member) — the hook's extras travel as remaining accounts");
+    eq(roles(keys), "-w -- -w -- -w sw -w -w -- -- -- -- -- --", "claim slot roles: allocation w · market · claim w · mint · vault w · claimant sw · claimant_token w · row w · gold_program · token · ata · system · gate · member");
+    check(keys[12]!.pubkey.equals(pda.gatePda(MINT)) && keys[13]!.pubkey.equals(pda.memberPda(MINT, CLAIMANT)), "claim slots 12/13 are ['mgate', allocation] and ['mmember', allocation, claimant] — read-only (the claim never writes the founder's list)");
     check(keys[0]!.pubkey.equals(allocation), "claim slot 0 is the ['allocation', mint] ledger under the LAUNCHPAD");
     check(keys[1]!.pubkey.equals(market), "claim slot 1 is the market PDA — it signs the vault → claimant transfer and the enroll_allocation CPI");
     check(keys[2]!.pubkey.equals(pda.claimPda(allocation, CLAIMANT)), "claim slot 2 is ['mclaim', allocation, claimant]");
@@ -558,6 +656,10 @@ async function main(): Promise<void> {
     check(pda.vaultPda(MINT).equals(wantVault), "vaultPda = ['marketing_vault', mint] under the launchpad id");
     const [wantClaim] = PublicKey.findProgramAddressSync([Buffer.from("mclaim"), allocation.toBuffer(), CLAIMANT.toBuffer()], LAUNCHPAD_ID);
     check(pda.claimPda(allocation, CLAIMANT).equals(wantClaim), "claimPda = ['mclaim', allocation, claimant] under the launchpad id");
+    const [wantGate] = PublicKey.findProgramAddressSync([Buffer.from("mgate"), allocation.toBuffer()], LAUNCHPAD_ID);
+    check(pda.gatePda(MINT).equals(wantGate), "gatePda = ['mgate', allocation] under the launchpad id");
+    const [wantMember] = PublicKey.findProgramAddressSync([Buffer.from("mmember"), allocation.toBuffer(), CLAIMANT.toBuffer()], LAUNCHPAD_ID);
+    check(pda.memberPda(MINT, CLAIMANT).equals(wantMember), "memberPda = ['mmember', allocation, wallet] under the launchpad id");
     const [wantMetas] = PublicKey.findProgramAddressSync([Buffer.from("extra-account-metas"), MINT.toBuffer()], GOLD_ID);
     check(pda.extraAccountMetasPda(MINT).equals(wantMetas), "extraAccountMetasPda = ['extra-account-metas', mint] under the GOLD id (the composite hook's validation list)");
     const [wantRow] = PublicKey.findProgramAddressSync([Buffer.from("ph"), MINT.toBuffer(), CLAIMANT.toBuffer()], GOLD_ID);
@@ -594,7 +696,11 @@ async function main(): Promise<void> {
     if (lpIdl) {
       const lpId = new PublicKey(lpIdl.address);
       const built: Record<string, AccountKey[]> = {
-        claim_marketing: encode.ixClaim({ mint: MINT, claimant: CLAIMANT, points: 1n, proof: [] }).keys,
+        claim_marketing_v2: encode.ixClaim({ mint: MINT, claimant: CLAIMANT, points: 1n, proof: [] }).keys,
+        claim_marketing: programs.buildClaimMarketingInstructionRetiredV1({ mint: MINT, claimant: CLAIMANT, points: 1n, proof: [] }).keys,
+        set_marketing_mode: encode.ixSetMarketingMode({ founder: FOUNDER_PK, mint: MINT, expectedVersion: 0, mode: "WHITELIST" }).keys,
+        set_marketing_member: encode.ixSetMarketingMember({ founder: FOUNDER_PK, mint: MINT, wallet: CLAIMANT, status: "APPROVED" }).keys,
+        publish_curated_snapshot: encode.ixPublishCuratedSnapshot({ founder: FOUNDER_PK, mint: MINT, root: new Uint8Array(32).fill(1), participantCount: 1, expectedTotalClaimed: 0n }).keys,
         settle_marketing: encode.ixSettle({ mint: MINT }).keys,
         pay_paper_hands_tax: encode.ixPayPaperHandsTax({ mint: MINT, payer: CLAIMANT, founder: FOUNDER_PK, teamWallet: null, excess: 1n }).keys,
         publish_marketing_snapshot: encode.ixPublishSnapshot({ authority: CLAIMANT, mint: MINT, root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }).keys,
@@ -625,6 +731,8 @@ async function main(): Promise<void> {
       eq(idlFields(lpIdl, "MarketingAllocation"), Object.keys(encode.ALLOCATION_OFFSETS).map(snake), "IDL `MarketingAllocation` field order == ALLOCATION_OFFSETS (the decoder's byte positions)");
       eq(idlFields(lpIdl, "MarketingClaim"), ["allocation", "claimant", "claimed", "bump"], "IDL `MarketingClaim` field order == the decoder's");
       eq(idlFields(lpIdl, "MarketingAuthority"), ["authority", "bump"], "IDL `MarketingAuthority` field order == the decoder's");
+      eq(idlFields(lpIdl, "MarketingGate"), Object.keys(encode.GATE_OFFSETS).map(snake), "IDL `MarketingGate` field order == GATE_OFFSETS");
+      eq(idlFields(lpIdl, "MarketingMember"), Object.keys(encode.MEMBER_OFFSETS).map(snake), "IDL `MarketingMember` field order == MEMBER_OFFSETS");
       eq(lpIdl.address, LAUNCHPAD_ID.toBase58(), "launchpad IDL address == the id the client resolves (NEXT_PUBLIC_SIGMA_PROGRAM_ID)");
     }
 
@@ -641,6 +749,210 @@ async function main(): Promise<void> {
 
   } catch (e) {
     check(false, "§6 threw — the marketing encoders or their layouts moved out from under this section; re-pin it", String(e instanceof Error ? e.stack ?? e.message : e));
+  }
+
+  /* ── 6d. Pre-launch marketing (founder, 2026-10-17): the browser's tree, the
+   *      curated plan, and the packet ─────────────────────────────────── */
+  console.log("\n── 6d. Pre-launch marketing: the snapshot tree vector, the curated publish plan, the 1,232-byte packet ──");
+  // Wrapped like §6: a section that cannot run is a FAIL line, never a crash.
+  try {
+    const st = await import("../src/lib/marketing/snapshotTree");
+    const curated = await import("../src/lib/marketing/client/curated");
+    const claimClient = await import("../src/lib/marketing/client/claim");
+    const { ComputeBudgetProgram, Keypair, SystemProgram: SysProg, Transaction } = await import("@solana/web3.js");
+    const spl = await import("@solana/spl-token");
+
+    // ── THE FIXED VECTOR (§3.4): wallets [1;32], [2;32], [3;32], points
+    // 100 / 200 / 300 → da7b734a… — pinned in the Rust host tests
+    // (marketing/mod.rs `the_snapshot_tree_vector_is_pinned`, with each leaf),
+    // reproduced here by the browser's Web Crypto builder AND the server's
+    // node:crypto builder. Three implementations, one root.
+    const RUST_LEAVES = [
+      "3704030f95718ebf350aa5d54e466fa2134818d26c4267f65d70d1a7421cbcb7",
+      "9e091d64e946a11b24ba07fc41cf12c8a66894a45598b74679c931f44cdf2478",
+      "ca08e03b71dc8792c1a5848bb06ddc7f3b0d8775ba95af7e52267df4137074c3",
+    ];
+    const vec = [
+      { wallet: pk(1), points: 100n },
+      { wallet: pk(2), points: 200n },
+      { wallet: pk(3), points: 300n },
+    ];
+    const t = await st.buildSnapshotTree(vec);
+    eq(st.snapshotHex(t.root), FIXTURE_ROOT_HEX, "snapshotTree.ts (Web Crypto, the browser's curated publish) reproduces the fixed vector's root");
+    eq(t.leaves.map((l) => st.snapshotHex(l.hash)), RUST_LEAVES, "…and each leaf byte-for-byte as the Rust host test pins it");
+    eq(fixture.map((l) => hex(l.hash)), RUST_LEAVES, "…and the server's merkle.ts hashes the same three leaves");
+    const lpMod = readFileSync(join(ROOT, "programs/sigma-launchpad/src/marketing/mod.rs"), "utf8");
+    check(lpMod.includes(`"${FIXTURE_ROOT_HEX}"`) && RUST_LEAVES.every((h) => lpMod.includes(`"${h}"`)), "programs/sigma-launchpad/src/marketing/mod.rs pins the same root and the same three leaves");
+    eq(t.depth, 2, "…three leaves: depth 2 (the odd leaf promoted)");
+    for (const l of vec) {
+      const proof = t.proofFor(l.wallet)!;
+      check(await st.verifySnapshotProof(await st.snapshotLeaf(l.wallet, l.points), proof, t.root), `…the browser's proof for ${l.points} verifies`);
+      eq(proof.map(hex), tree.proofFor(tree.indexOf(new PublicKey(l.wallet).toBytes())).map(hex), `…and equals merkle.ts's proof for the same leaf`);
+    }
+    eq(t.proofFor(pk(9)), null, "…a wallet not in the tree has no proof");
+    eq(st.snapshotHex((await st.buildSnapshotTree([vec[2]!, vec[0]!, vec[1]!])).root), FIXTURE_ROOT_HEX, "…the root is independent of input order (sorted by wallet bytes, merkle.ts's rule)");
+    await throws(() => st.buildSnapshotTree([]), "…an empty set throws (the zero root is the program's 'no snapshot')", /at least one leaf/);
+    await throws(() => st.buildSnapshotTree([vec[0]!, { wallet: pk(1), points: 5n }]), "…a duplicate wallet throws", /duplicate wallet/);
+    check(!("whitelistLeaf" in st), "snapshotTree.ts exports no `whitelistLeaf` — that name is the presale whitelist's untagged leaf (merkleWhitelist.ts)");
+    {
+      // A random 37-leaf set: the two builders agree on the root and every proof.
+      const many = Array.from({ length: 37 }, (_, i) => ({ wallet: new PublicKey(createHash("sha256").update(`w${i}`).digest()).toBase58(), points: BigInt(1 + i * 7919) }));
+      const a = await st.buildSnapshotTree(many);
+      const b = merkle.buildTree(many.map((m) => merkle.leafSolana(m.wallet, m.points)));
+      eq(st.snapshotHex(a.root), hex(b.root), "a 37-leaf set: snapshotTree.ts and merkle.ts build the same root");
+      check(many.every((m) => a.proofFor(m.wallet)!.map(hex).join() === b.proofFor(b.indexOf(new PublicKey(m.wallet).toBytes())).map(hex).join()), "…and the same proof for every leaf");
+    }
+    {
+      // THE DEPTH THE SERVER PUBLISHES: 2,048 leaves is depth 11; one more is 12.
+      eq([constants.MAX_SNAPSHOT_PROOF_DEPTH, constants.MAX_SNAPSHOT_LEAVES], [11, 2048], "MAX_SNAPSHOT_PROOF_DEPTH 11 ⇔ MAX_SNAPSHOT_LEAVES 2,048 (§3.3 'Size')");
+      const leaves = Array.from({ length: constants.MAX_SNAPSHOT_LEAVES + 1 }, (_, i) => ({ wallet: new PublicKey(createHash("sha256").update(`d${i}`).digest()).toBase58(), points: 1n }));
+      eq((await st.buildSnapshotTree(leaves.slice(0, constants.MAX_SNAPSHOT_LEAVES))).depth, 11, "a 2,048-leaf tree has depth 11 — the deepest proof a claim carries");
+      eq((await st.buildSnapshotTree(leaves)).depth, 12, "…2,049 leaves would be depth 12, which is why the server caps the snapshot at 2,048");
+    }
+
+    // ── THE CURATED PUBLISH PLAN (§3.3 'Curated encoding'): slices in bps of
+    // SUPPLY; Σ ≤ allocation_bps; never below what a wallet already claimed;
+    // Σ max(slice, claimed) ≤ allocation_bps (claims are sunk).
+    const FOUNDER = pk(0x55);
+    const view = { founder: FOUNDER, allocationBps: 1000, reserved: 100_000_000_000_000n, curated: true, settled: false, claimEnd: 4_000_000_000n, totalClaimed: 0n };
+    const slices = [{ wallet: pk(1), points: 600 }, { wallet: pk(2), points: 250 }, { wallet: pk(3), points: 100 }];
+    const okPlan = await curated.planCuratedPublish({ allocation: view, signer: FOUNDER, slices, claimed: new Map(), nowSec: 1_900_000_000 });
+    check(okPlan.ok && hex(okPlan.root) === hex((await st.buildSnapshotTree(slices.map((x) => ({ wallet: x.wallet, points: BigInt(x.points) })))).root) && okPlan.participantCount === 3 && okPlan.totalBps === 950 && okPlan.expectedTotalClaimed === 0n,
+      "planCuratedPublish: three slices (6% / 2.5% / 1% of supply) → the snapshotTree root, participant_count 3, 9.5% assigned (the rest burns at settle), expected_total_claimed 0");
+    const refused = async (label: string, args: Partial<Parameters<typeof curated.planCuratedPublish>[0]>, code: string) => {
+      const r = await curated.planCuratedPublish({ allocation: view, signer: FOUNDER, slices, claimed: new Map(), nowSec: 1_900_000_000, ...args });
+      check(!r.ok && r.code === code, `planCuratedPublish refuses ${label} (${code}) before the prompt`, r.ok ? "planned" : `${r.code}: ${r.message}`);
+    };
+    await refused("a farmed allocation", { allocation: { ...view, curated: false } }, "NOT_CURATED");
+    await refused("a signer that is not the founder", { signer: pk(0x56) }, "NOT_FOUNDER");
+    await refused("a settled allocation", { allocation: { ...view, settled: true } }, "SETTLED");
+    await refused("a closed window", { nowSec: 4_000_000_000 }, "WINDOW_CLOSED");
+    await refused("no slice", { slices: [] }, "MARKETING_SLICES");
+    await refused("a wallet twice", { slices: [...slices, { wallet: pk(1), points: 1 }] }, "MARKETING_SLICES");
+    await refused("the founder's own wallet", { slices: [...slices, { wallet: FOUNDER, points: 10 }] }, "MARKETING_SLICES");
+    await refused("Σ above the allocation", { slices: [...slices, { wallet: pk(4), points: 51 }] }, "MARKETING_SLICES");
+    await refused("a zero or fractional slice", { slices: [{ wallet: pk(1), points: 0.5 }] }, "MARKETING_SLICES");
+    // k2 claimed its 2.5% (2.5e13 base units): a cut to 2% strands it; giving
+    // 1% to a new wallet while k2 keeps 2.5% overflows once 6% + 2.5% + 1% +
+    // the new 1% exceeds 10%… and a removed claimant's share stays sunk.
+    const claimed = new Map([[pk(2), 25_000_000_000_000n]]);
+    const viewClaimed = { ...view, totalClaimed: 25_000_000_000_000n };
+    await refused("a slice cut below what its wallet already claimed", { allocation: viewClaimed, slices: [slices[0]!, { wallet: pk(2), points: 200 }, slices[2]!], claimed }, "SLICE_BELOW_CLAIMED");
+    await refused("removing a claimant and re-assigning its share", { allocation: viewClaimed, slices: [slices[0]!, slices[2]!, { wallet: pk(4), points: 300 }], claimed }, "SLICES_EXCEED");
+    // THE COMPARE-AND-SWAP (review fix, 2026-10-17; publish_curated_snapshot's
+    // expected_total_claimed, MarketingCuratedClaimsMoved 6102). The plan
+    // carries the total_claimed it was checked against, and refuses to plan
+    // when the claims it read do not add up to it — in either direction: a
+    // claim seen in the scan but not the allocation read (it landed between
+    // them), or one the allocation counts that a lagging scan missed (the CAS
+    // would otherwise vouch for a plan built without it).
+    {
+      const p = await curated.planCuratedPublish({ allocation: viewClaimed, signer: FOUNDER, slices, claimed, nowSec: 1_900_000_000 });
+      check(p.ok && p.expectedTotalClaimed === 25_000_000_000_000n, "planCuratedPublish carries the total_claimed it read (2.5e13) as expectedTotalClaimed — the figure the publish sends", p.ok ? String(p.expectedTotalClaimed) : `${p.code}: ${p.message}`);
+    }
+    await refused("claims that add up to more than the allocation read (a claim landed between the reads)", { allocation: view, claimed }, "CLAIMS_INCONSISTENT");
+    await refused("an allocation read that counts a claim the scan missed (a lagging claims node)", { allocation: { ...view, totalClaimed: 25_000_000_000_001n }, claimed }, "CLAIMS_INCONSISTENT");
+    eq(curated.sumClaimed(new Map([[pk(1), 3n], [pk(2), 4n]])), 7n, "sumClaimed adds every claim — what total_claimed must equal in one pass");
+    eq(curated.CURATED_CLAIMS_MOVED_MESSAGE, "A claim landed while you were publishing — review the slices and publish again.", "the 6102 refusal's sentence (useSigma re-plans and raises CURATED_CLAIMS_MOVED with it)");
+    {
+      const dtx = readFileSync(join(ROOT, "src/lib/solana/describeTxError.ts"), "utf8");
+      check(dtx.includes(`6102: ["MarketingCuratedClaimsMoved", "${curated.CURATED_CLAIMS_MOVED_MESSAGE}"]`), "describeTxError's 6102 row is MarketingCuratedClaimsMoved with the same sentence");
+      const us = readFileSync(join(ROOT, "src/lib/solana/useSigma.ts"), "utf8");
+      check(/expectedTotalClaimed:\s*plan\.expectedTotalClaimed/.test(us), "useSigma.publishCuratedSnapshot sends the PLAN's expectedTotalClaimed — never a figure fetched at send time (that would compare the chain with itself)");
+      check(/pe\.code !== 6102/.test(us) && /code: "CURATED_CLAIMS_MOVED"/.test(us), "…and on 6102 it re-plans and raises CURATED_CLAIMS_MOVED for the founder to review");
+    }
+    // ── THE AFTER-CREATE PUBLISH RUNS ONLY OVER A SET THE SERVER SAVED WHOLE
+    // (review fix, 2026-10-17). The composer's slices are signed only on
+    // `registered: true` with NO reason; every other verdict skips the publish
+    // (nothing signed) and sends the founder to the slices Sigma kept —
+    // publishing the raw list over a pruned set would pay a creator's second
+    // wallet on chain (the program refuses only allocation.founder) and leave
+    // the kept slices without rows (CURATED_ROOT_MISMATCH → NO_SNAPSHOT).
+    {
+      const skip = curated.curatedPublishSkip;
+      eq(skip({ registered: true }), null, "curatedPublishSkip: registered with no reason → the publish runs (every slice was saved)");
+      const pruned = skip({ registered: true, reason: "FOUNDER_CANNOT_PARTICIPATE" });
+      check(pruned?.code === "CURATED_SLICES_NOT_ALL_SAVED" && /publish the slices shown on your dashboard/.test(pruned.error), "…registered but a slice dropped (FOUNDER_CANNOT_PARTICIPATE) → skipped, sent to the dashboard's kept slices", JSON.stringify(pruned));
+      for (const reason of ["TICKER_TAKEN", "NOT_MIGRATED", "WRITE_FAILED"]) {
+        const r = skip({ registered: false, reason });
+        check(r?.code === "CURATED_NOT_REGISTERED" && r.error.includes(reason), `…registration refused (${reason}) → skipped: no campaign, no rows to serve a proof from`, JSON.stringify(r));
+      }
+      const unknown = skip(null);
+      check(unknown?.code === "CURATED_REGISTRATION_UNKNOWN" && /publish the slices shown on your dashboard/.test(unknown.error), "…no verdict (the metadata write never answered) → skipped, sent to the dashboard", JSON.stringify(unknown));
+      const pipeSrc = readFileSync(join(ROOT, "src/lib/solana/launchPipeline.ts"), "utf8");
+      const step5 = pipeSrc.slice(pipeSrc.indexOf("// ── Step 5: Founder-curated"));
+      check(
+        /const curatedSkip = marketing && marketing\.mode === "CURATED" \? curatedPublishSkip\(marketingRegistration\) : null;/.test(step5) &&
+          step5.indexOf("curatedPublishSkip(marketingRegistration)") < step5.indexOf("sigma.publishCuratedSnapshot("),
+        "the pipeline consults curatedPublishSkip with the metadata route's verdict BEFORE sigma.publishCuratedSnapshot — no curated publish without a whole save"
+      );
+      eq((step5.match(/sigma\.publishCuratedSnapshot\(/g) ?? []).length, 1, "…and that guarded call is the pipeline's only curated publish");
+    }
+    eq(curated.claimedSliceBps(25_000_000_000_000n, 1000, 100_000_000_000_000n), 250, "claimedSliceBps: 2.5e13 of a 10% bucket (1e14) is 250 bps of supply");
+    eq(curated.claimedSliceBps(1n, 1000, 100_000_000_000_000n), 1, "…and rounds UP — one base unit claimed is a 1-bp floor");
+
+    // ── THE PACKET (§3.3 'Size'). Every claim is a LEGACY transaction (no
+    // lookup table) and must fit 1,232 bytes, at the deepest proof the server
+    // publishes, with every account it carries — the fourteen named, the
+    // composite hook's extras appended by the live path
+    // (client/claim.ts buildClaimInstruction), and the two compute-budget
+    // instructions the send adds. Serialised, not estimated.
+    const PACKET = 1232;
+    const sizeOf = (payer: InstanceType<typeof PublicKey>, ixs: InstanceType<typeof import("@solana/web3.js").TransactionInstruction>[]) => {
+      // The wire size of the signed transaction: shortvec(signature count) +
+      // 64 per signature + the message. Computed rather than `serialize()`d,
+      // because web3.js refuses to serialise anything over the packet — and
+      // the "one more would not fit" checks below need the over-size number.
+      const tx = new Transaction({ feePayer: payer, recentBlockhash: Keypair.generate().publicKey.toBase58() });
+      tx.add(...ixs);
+      const message = tx.compileMessage();
+      const sigs = message.header.numRequiredSignatures;
+      return (sigs < 0x80 ? 1 : 2) + 64 * sigs + message.serialize().length;
+    };
+    const priceIx = ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000_000 });
+    {
+      const mint = Keypair.generate().publicKey;
+      const claimant = Keypair.generate().publicKey;
+      const proof = Array.from({ length: constants.MAX_SNAPSHOT_PROOF_DEPTH }, (_, i) => new Uint8Array(32).fill(i + 1));
+      const ix = claimClient.buildClaimInstruction({ mint, claimant, tokenProgram: TOKEN_2022_PROGRAM_ID, points: 1_000_000_000n, proof });
+      const named = 14;
+      eq(ix.keys.length - named, 6, "the live claim carries v2's 14 named accounts + the composite hook's 6 new metas (gold config, gold vault, two holder rows, the market's ph row, the validation list)");
+      const bytes = sizeOf(claimant, [priceIx, ComputeBudgetProgram.setComputeUnitLimit({ units: constants.CLAIM_COMPUTE_UNITS }), ix]);
+      check(bytes <= PACKET, `claim_marketing_v2 at proof depth ${constants.MAX_SNAPSHOT_PROOF_DEPTH} with all ${ix.keys.length} accounts and both compute-budget instructions serialises to ${bytes} bytes ≤ ${PACKET}`, `${bytes} > ${PACKET}: the deepest published leaf could not be claimed`);
+      const deeper = claimClient.buildClaimInstruction({ mint, claimant, tokenProgram: TOKEN_2022_PROGRAM_ID, points: 1n, proof: [...proof, new Uint8Array(32).fill(99), new Uint8Array(32).fill(98)] });
+      console.log(`        ····  (depth 13 would be ${sizeOf(claimant, [priceIx, ComputeBudgetProgram.setComputeUnitLimit({ units: constants.CLAIM_COMPUTE_UNITS }), deeper])} bytes — the margin the 2,048 cap keeps)`);
+    }
+    {
+      // The founder's member writes: MEMBER_WRITES_PER_TX per transaction,
+      // measured at the WORST case useSigma's send can produce — the priority
+      // fee AND a sniper preset's tip transfer to a block-engine account.
+      const mint = Keypair.generate().publicKey;
+      const founder = Keypair.generate().publicKey;
+      const tip = SysProg.transfer({ fromPubkey: founder, toPubkey: Keypair.generate().publicKey, lamports: 10_000 });
+      const chunk = (n: number) => sizeOf(founder, [priceIx, tip, ...Array.from({ length: n }, () => programs.buildSetMarketingMemberInstruction({ founder, mint, wallet: Keypair.generate().publicKey, status: "APPROVED" }))]);
+      const n = constants.MEMBER_WRITES_PER_TX;
+      check(chunk(n) <= PACKET, `MEMBER_WRITES_PER_TX = ${n}: a chunk of ${n} set_marketing_member + the fee and tip instructions is ${chunk(n)} bytes ≤ ${PACKET}`);
+      check(chunk(n + 1) > PACKET, `…and it is the MOST that fit: ${n + 1} would be ${chunk(n + 1)} bytes`, "raise MEMBER_WRITES_PER_TX — the founder signs more transactions than it must");
+    }
+    {
+      // The curated create: create_launch_split_v2 is v1 + one byte, inside the
+      // same hooked launch transaction (mint account, hook, mint init, create).
+      const creator = Keypair.generate().publicKey;
+      const mint = Keypair.generate().publicKey;
+      const space = spl.getMintLen([spl.ExtensionType.TransferHook]);
+      const create = programs.buildCreateLaunchSplitInstruction({ mint, creator, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0, hourUtc: 9, teamWallet: Keypair.generate().publicKey, teamBps: 10, devBps: 20, holdersBps: 20, marketingBps: 2000, marketingWindowSeconds: 21 * 86_400, marketingMode: "CURATED" });
+      const bytes = sizeOf(creator, [
+        priceIx,
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
+        SysProg.createAccount({ fromPubkey: creator, newAccountPubkey: mint, space, lamports: 1_000_000, programId: TOKEN_2022_PROGRAM_ID }),
+        spl.createInitializeTransferHookInstruction(mint, PublicKey.default, pda.paperhandsProgramId(), TOKEN_2022_PROGRAM_ID),
+        spl.createInitializeMint2Instruction(mint, 6, programs.deriveSigmaMarket(mint)[0], null, TOKEN_2022_PROGRAM_ID),
+        create,
+      ]);
+      check(bytes <= PACKET, `the Founder-curated launch transaction (create_launch_split_v2 with a team wallet and a 20% allocation, both signers) is ${bytes} bytes ≤ ${PACKET}`);
+    }
+  } catch (e) {
+    check(false, "§6d threw — the pre-launch builders, the tree or the plan moved out from under this section; re-pin it", String(e instanceof Error ? e.stack ?? e.message : e));
   }
 
   /* ── 6b. Paper-hands worked vector ─────────────────────────────────── */
@@ -759,7 +1071,8 @@ async function main(): Promise<void> {
     // underscores, whitespace and * + are admitted, so this is arithmetic on
     // literals, never code execution.
     const rustConst = (src: string | null, name: string): number | null => {
-      const m = src ? new RegExp(`pub const ${name}: (?:u16|u32|u64|i64)\\s*=\\s*([0-9_\\s*+]+);`).exec(src) : null;
+      // u8 admitted 2026-10-17: the pre-launch mode bytes and member statuses are u8.
+      const m = src ? new RegExp(`pub const ${name}: (?:u8|u16|u32|u64|i64)\\s*=\\s*([0-9_\\s*+]+);`).exec(src) : null;
       if (!m) return null;
       const expr = m[1]!.replace(/_/g, "").replace(/\s+/g, "");
       if (!/^[0-9*+]+$/.test(expr)) return null;
@@ -793,6 +1106,16 @@ async function main(): Promise<void> {
       ["sigma-launchpad", lpConst, "MARKETING_CLAIM_GRACE_SECONDS", ["MARKETING_CLAIM_GRACE_SECS", "CLAIM_GRACE_SECS"]],
       ["sigma-launchpad", lpConst, "MARKETING_WALLET_CAP_BPS", ["MARKETING_WALLET_CAP_BPS", "DEFAULT_WALLET_CAP_BPS", "WALLET_CAP_BPS"]],
       ["sigma-launchpad", lpConst, "PAPER_HANDS_TAX_BPS", ["PAPER_HANDS_TAX_BPS", "PAPERHANDS_TAX_BPS"]],
+      // Pre-launch marketing's on-chain bytes (2026-10-17): the mode the create
+      // takes, the curated cap, the gate's modes and the member statuses.
+      ["sigma-launchpad", lpConst, "MARKETING_MODE_FARMED", ["MARKETING_MODE_FARMED"]],
+      ["sigma-launchpad", lpConst, "MARKETING_MODE_CURATED", ["MARKETING_MODE_CURATED"]],
+      ["sigma-launchpad", lpConst, "MARKETING_CURATED_WALLET_CAP_BPS", ["CURATED_WALLET_CAP_BPS", "MARKETING_CURATED_WALLET_CAP_BPS"]],
+      ["sigma-launchpad", lpConst, "MARKETING_GATE_OPEN", ["GATE_MODE_OPEN"]],
+      ["sigma-launchpad", lpConst, "MARKETING_GATE_WHITELIST", ["GATE_MODE_WHITELIST"]],
+      ["sigma-launchpad", lpConst, "MARKETING_MEMBER_CLEARED", ["MEMBER_STATUS_CLEARED"]],
+      ["sigma-launchpad", lpConst, "MARKETING_MEMBER_APPROVED", ["MEMBER_STATUS_APPROVED"]],
+      ["sigma-launchpad", lpConst, "MARKETING_MEMBER_REMOVED", ["MEMBER_STATUS_REMOVED"]],
       ["sigma-gold", goldConst, "FREE_BPS", ["PAPERHANDS_FREE_BPS", "PAPER_HANDS_FREE_BPS"]],
       ["sigma-gold", goldConst, "TAX_BPS", ["PAPERHANDS_TAX_BPS", "PAPER_HANDS_TAX_BPS"]],
       ["sigma-gold", goldConst, "WINDOW_SECONDS", ["PAPERHANDS_WINDOW_SECS", "PAPER_HANDS_WINDOW_SECS"]],
@@ -814,6 +1137,10 @@ async function main(): Promise<void> {
     check(n("MARKETING_WALLETS_PER_PERCENT") === 5, "the wallet threshold is five per percent (MARKETING_WALLETS_PER_PERCENT 5)");
     check(n("MARKETING_MIN_WINDOW_SECONDS") === 86_400 && n("MARKETING_MAX_WINDOW_SECONDS") === 21 * 86_400, "the window is 24 hours to 21 days (MARKETING_MIN/MAX_WINDOW_SECONDS)");
     check(n("MARKETING_CLAIM_GRACE_SECONDS") === 7 * 86_400 && n("MARKETING_WALLET_CAP_BPS") === 500, "claims stay open 7 days past the window; no wallet takes more than 5 % (MARKETING_CLAIM_GRACE_SECONDS, MARKETING_WALLET_CAP_BPS)");
+    check(n("MARKETING_CURATED_WALLET_CAP_BPS") === 10_000 && n("MARKETING_MODE_FARMED") === 0 && n("MARKETING_MODE_CURATED") === 1,
+      "Founder-curated is marketing_mode 1 with the whole bucket as its cap (MARKETING_CURATED_WALLET_CAP_BPS 10,000) — a slice is paid in full; farmed is mode 0");
+    check(n("MARKETING_GATE_OPEN") === 0 && n("MARKETING_GATE_WHITELIST") === 1 && n("MARKETING_MEMBER_CLEARED") === 0 && n("MARKETING_MEMBER_APPROVED") === 1 && n("MARKETING_MEMBER_REMOVED") === 2,
+      "the gate is open 0 / whitelist 1 and a member cleared 0 / approved 1 / removed 2 — 0 is the ABSENT state in both, so a missing account and a zeroed one read alike");
     check(n("PAPER_HANDS_TAX_BPS") === 3300 && rustConst(goldConst, "TAX_BPS") === 3300 && rustConst(goldConst, "FREE_BPS") === 2000 && rustConst(goldConst, "WINDOW_SECONDS") === 86_400 && rustConst(goldConst, "TAX_PERIOD_SECONDS") === 7 * 86_400,
       "the paper-hands rule is 33 % of the excess over 20 % free per rolling 24 h, for 7 days — the same 3300 in the launchpad (the payer) and sigma_gold (the hook)");
     const windowDefault = mirror(["MARKETING_DEFAULT_WINDOW_SECS", "DEFAULT_CLAIM_WINDOW_SECS", "CLAIM_WINDOW_SECS"]);
@@ -1112,6 +1439,9 @@ async function main(): Promise<void> {
     claimEnd: null,
     taxEnd: null,
     lastSnapshotVersion: 0,
+    // A legacy ticker row (the pre-2026-10-17 shape): no hashtag, OPEN.
+    hashtag: null as string | null,
+    mode: "OPEN" as import("../src/lib/solana/launchSplit").MarketingMode,
     ...extra,
   });
   const CAT = camp("c-cat", "CAT", "2026-09-01T00:00:00Z");
@@ -1227,6 +1557,13 @@ async function main(): Promise<void> {
         snapshotRoot: "0".repeat(64),
         snapshotVersion: 0,
         swept: false,
+        // The farmed shape at 500 bps (2026-10-17 fields): (5 × 5) wallets,
+        // the 5 % cap, no publish yet.
+        totalPoints: 0n,
+        thresholdWallets: 25,
+        walletCapBps: 500,
+        curated: false,
+        settled: false,
         ...over,
       },
     });
@@ -1259,6 +1596,181 @@ async function main(): Promise<void> {
     eq(built.participantCount, 3, "participantCount 3");
   }
 
+  // ── 9 (2026-10-17). Pre-launch marketing's planner, floor, cap and gates ──
+  // docs/pre-launch-marketing-2026-10-17.md §3.5. planModeLeaves is what the
+  // poll publishes AND what the board and the dashboard count, so its rules
+  // are pinned here as data: the founder set out, REMOVED (by any of a user's
+  // wallets) out in Open, only APPROVED paid in Whitelist (primary preferred),
+  // then the 2,048-leaf cap; the publish floor never moves the root; intent
+  // vs the chain's gate; the adoption rule's MODE_MISMATCH; the settle
+  // keeper's clock; the grind pull's completeness.
+  /** Distinct wallets past pk()'s 256 (a 4-byte index, then a fill). */
+  const pkN = (n: number) => {
+    const b = Buffer.alloc(32, 0x5a);
+    b.writeUInt32BE(n, 0);
+    return new PublicKey(b).toBase58();
+  };
+  {
+    const A = pk(0x41), B = pk(0x42), C = pk(0x43), D = pk(0x44), P = pk(0x50), Q = pk(0x51), R = pk(0x52), S = pk(0x53);
+    const scores = [
+      { userId: "u1", points: "3" },
+      { userId: "u2", points: "4" },
+      { userId: "u3", points: "5" },
+      { userId: "u4", points: "6" },
+      { userId: "u5", points: "0.0001" },
+      { userId: "u6", points: "2" },
+    ];
+    const wallets = new Map<string, string[]>([
+      ["u1", [A]],
+      ["u2", [B, C]], // primary B; C was REMOVED on chain
+      ["u3", [D]], // D is one of the creator's wallets
+      // u4: no wallet
+      ["u5", [P]],
+      ["u6", [Q, R]],
+    ]);
+    const open = poll.planModeLeaves({
+      mode: "OPEN",
+      scores,
+      wallets,
+      members: [
+        { wallet: C, status: "REMOVED" },
+        { wallet: Q, status: "CLEARED" },
+      ],
+      founderWallets: [D, FOUNDER],
+      chain: "solana",
+    });
+    eq(
+      open.leaves.map((l) => [l.wallet, l.points.toString()]).sort(),
+      [[A, "3000"], [Q, "2000"]].sort(),
+      "planModeLeaves OPEN: u1 at A and u6 at its primary Q (a CLEARED member is not removed); u2 is out though only its SECOND wallet is REMOVED — a changed primary cannot escape a prune"
+    );
+    eq(open.skipped, { noWallet: 1, zero: 1, removed: 1, notApproved: 0, founder: 1 }, "…u3 (a creator wallet) is the founder set's, u4 has no wallet, u5 rounds to 0");
+    eq([open.eligible, open.cut], [2, 0], "…two payable wallets, nothing cut");
+
+    const wl = poll.planModeLeaves({
+      mode: "WHITELIST",
+      scores: [
+        { userId: "w1", points: "1" },
+        { userId: "w2", points: "1" },
+        { userId: "w3", points: "1" },
+        { userId: "w4", points: "1" },
+        { userId: "w5", points: "1" },
+      ],
+      wallets: new Map<string, string[]>([
+        ["w1", [A, B]], // only the non-primary B is approved
+        ["w2", [P, Q]], // both approved → the primary P
+        ["w3", [R]], // not on the list
+        ["w4", [S]], // REMOVED
+        ["w5", [D, C]], // shares D with the founder set; C approved
+      ]),
+      members: [
+        { wallet: B, status: "APPROVED" },
+        { wallet: P, status: "APPROVED" },
+        { wallet: Q, status: "APPROVED" },
+        { wallet: S, status: "REMOVED" },
+        { wallet: C, status: "APPROVED" },
+      ],
+      founderWallets: [D],
+      chain: "solana",
+    });
+    eq(
+      wl.leaves.map((l) => l.wallet).sort(),
+      [B, P].sort(),
+      "planModeLeaves WHITELIST: w1 paid at its APPROVED wallet B (not its unapproved primary), w2 at its primary P (both approved — primary preferred)"
+    );
+    eq(wl.skipped, { noWallet: 0, zero: 0, removed: 0, notApproved: 2, founder: 1 }, "…w3 (never listed) and w4 (REMOVED) are not approved; w5 shares a wallet with the founder set, so even its approved wallet is never paid");
+
+    // The cap: the top MAX_SNAPSHOT_LEAVES by points, ties on the wallet string.
+    eq(constants.MAX_SNAPSHOT_LEAVES, 2048, "MAX_SNAPSHOT_LEAVES is 2,048 (proof depth 11 — the deepest claim that fits 1,232 bytes, §6d)");
+    const many = Array.from({ length: 2050 }, (_, i) => ({ userId: `c${i}`, points: i < 2 ? "1" : "9" }));
+    const manyWallets = new Map(many.map((m, i) => [m.userId, [pkN(i)]] as const));
+    const capped = poll.planModeLeaves({ mode: "OPEN", scores: many, wallets: manyWallets, members: [], founderWallets: [], chain: "solana" });
+    eq([capped.leaves.length, capped.eligible, capped.cut], [2048, 2050, 2], "2,050 payable wallets → 2,048 published, 2 cut (the two lowest)");
+    check(!capped.leaves.some((l) => l.wallet === pkN(0) || l.wallet === pkN(1)), "…the cut is the two 1-point wallets, not an arbitrary two");
+    const tie = poll.capSnapshotLeaves(
+      [
+        { wallet: pk(3), userId: null, points: 5n },
+        { wallet: pk(1), userId: null, points: 5n },
+        { wallet: pk(2), userId: null, points: 5n },
+      ],
+      2
+    );
+    const tieOrder = [pk(1), pk(2), pk(3)].sort();
+    eq([tie.leaves.map((l) => l.wallet), tie.cut], [tieOrder.slice(0, 2), 1], "capSnapshotLeaves: equal points break on the wallet string ascending — the same scores always cut the same wallet");
+
+    // The floor: max(Σ leaves, on-chain total); the ROOT never moves.
+    const fixture = [
+      { wallet: pk(3), userId: "u3", points: 300n },
+      { wallet: pk(1), userId: "u1", points: 100n },
+      { wallet: pk(2), userId: "u2", points: 200n },
+    ];
+    const floored = poll.buildSnapshot(fixture, "solana", 900n);
+    eq([floored.rootHex, floored.totalPoints.toString(), floored.leafPoints.toString()], [FIXTURE_ROOT_HEX, "900", "600"], "buildSnapshot floor 900 over Σ 600: total_points 900 (snapshot_monotonic), the fixture root unchanged");
+    eq(poll.buildSnapshot(fixture, "solana", 100n).totalPoints.toString(), "600", "…a floor below Σ leaves is Σ");
+    eq(poll.buildSnapshot(fixture, "solana").totalPoints.toString(), "600", "…and the default floor is 0n (every pre-floor caller unchanged)");
+
+    // Intent vs enforced.
+    eq(
+      [poll.gateDrift("OPEN", null), poll.gateDrift("OPEN", { mode: "OPEN" }), poll.gateDrift("WHITELIST", { mode: "WHITELIST" })],
+      [null, null, null],
+      "gateDrift: Open with no gate (open, version 0) or an open gate, and Whitelist with a whitelist gate, agree"
+    );
+    eq(
+      [poll.gateDrift("WHITELIST", null), poll.gateDrift("WHITELIST", { mode: "OPEN" }), poll.gateDrift("OPEN", { mode: "WHITELIST" }), poll.gateDrift("CURATED", { mode: "WHITELIST" })],
+      ["GATE_NOT_ON_CHAIN", "GATE_NOT_ON_CHAIN", "GATE_MODE_DRIFT", null],
+      "…intent Whitelist over an open chain is GATE_NOT_ON_CHAIN, intent Open over a whitelist gate GATE_MODE_DRIFT; curated has no gate"
+    );
+
+    // The adoption rule learns the mode.
+    const m = poll.allocationMatchesRegistration;
+    const farmed = { founder: FOUNDER, allocationBps: 500, thresholdWallets: 25, walletCapBps: 500 };
+    const curatedShape = { founder: FOUNDER, allocationBps: 500, thresholdWallets: 0, walletCapBps: 10_000 };
+    eq(m({ allocationBps: 500, mode: "OPEN" }, farmed, [FOUNDER], "solana"), { ok: true }, "OPEN registration over a farmed allocation (threshold (bps/100)×5, cap 500) → adopted");
+    eq(m({ allocationBps: 500, mode: "WHITELIST" }, farmed, [FOUNDER], "solana"), { ok: true }, "…WHITELIST is the same farmed allocation");
+    eq(m({ allocationBps: 500, mode: "CURATED" }, curatedShape, [FOUNDER], "solana"), { ok: true }, "CURATED registration over threshold 0, cap 10 000 → adopted");
+    eq(m({ allocationBps: 500, mode: "CURATED" }, farmed, [FOUNDER], "solana"), { ok: false, reason: "MODE_MISMATCH" }, "CURATED registration over a farmed allocation → MODE_MISMATCH (not adopted)");
+    eq(m({ allocationBps: 500, mode: "OPEN" }, curatedShape, [FOUNDER], "solana"), { ok: false, reason: "MODE_MISMATCH" }, "OPEN registration over a curated allocation → MODE_MISMATCH");
+
+    // The settle keeper's clock (math.rs settle_allowed).
+    const nowSecs = BigInt(Math.floor(now.getTime() / 1000));
+    const al = (over: Partial<import("../src/lib/marketing/poll").AllocationView>) => ({
+      claimEnd: nowSecs + 60n,
+      thresholdMet: false,
+      settled: false,
+      swept: false,
+      ...over,
+    });
+    eq(
+      [
+        poll.settleDue(al({}), now),
+        poll.settleDue(al({ claimEnd: nowSecs }), now),
+        poll.settleDue(al({ claimEnd: nowSecs, thresholdMet: true }), now),
+        poll.settleDue(al({ claimEnd: nowSecs - BigInt(CLAIM_GRACE_SECS), thresholdMet: true }), now),
+        poll.settleDue(al({ claimEnd: nowSecs - 1n, settled: true, swept: true }), now),
+      ],
+      [false, true, false, true, false],
+      "settleDue: not before claim_end; at claim_end when the threshold was never met; with it met only once the grace is over; never twice"
+    );
+
+    // The grind pull's completeness gate.
+    const pullAt = new Date(Date.UTC(2026, 8, 30, poll.GRIND_PULL_UTC_HOUR));
+    eq(poll.latestGrindPullStart(now).toISOString(), pullAt.toISOString(), `latestGrindPullStart at 23:00Z is the same day's ${poll.GRIND_PULL_UTC_HOUR}:00Z`);
+    eq(poll.latestGrindPullStart(T("2026-10-01T03:30:00Z")).toISOString(), pullAt.toISOString(), "…and at 03:30Z the next UTC day it is still the previous day's pull");
+    eq(
+      [
+        poll.grindPullComplete({ lastPulledAt: new Date(pullAt.getTime() + 1000), lastCursor: null }, now),
+        poll.grindPullComplete({ lastPulledAt: new Date(pullAt.getTime() - 1000), lastCursor: null }, now),
+        poll.grindPullComplete({ lastPulledAt: new Date(pullAt.getTime() + 1000), lastCursor: "next" }, now),
+        poll.grindPullComplete({ lastPulledAt: null, lastCursor: null }, now),
+        poll.grindPullComplete(null, now),
+      ],
+      [true, false, false, false, false],
+      "grindPullComplete: only a tag the latest pull walked to the end (lastPulledAt ≥ its start, lastCursor null) — a stale pull, a page-capped one, a never-pulled tag and a missing row all wait"
+    );
+    const pollWindow = [23, 0, 1, 2, 3, 4];
+    check(!pollWindow.includes(poll.GRIND_PULL_UTC_HOUR), `GRIND_PULL_UTC_HOUR (${poll.GRIND_PULL_UTC_HOUR}) is outside the poll's 23:00–04:00 UTC window`);
+  }
+
   console.log("\n── 10. Poll: a full run against a stub IO ──");
   {
     const log: string[] = [];
@@ -1280,6 +1792,13 @@ async function main(): Promise<void> {
       snapshotRoot: "0".repeat(64),
       snapshotVersion: 0,
       swept: false,
+      // 2026-10-17: the farmed shape the adoption rule now checks (MODE_MISMATCH
+      // otherwise), and the floor the publish carries (0 before any publish).
+      totalPoints: 0n,
+      thresholdWallets: constants.thresholdWalletsForBps(500),
+      walletCapBps: constants.DEFAULT_WALLET_CAP_BPS,
+      curated: false,
+      settled: false,
     };
     const acct = (id: string, handle: string): import("../src/lib/marketing/poll").PollAccount => ({
       id,
@@ -1373,9 +1892,32 @@ async function main(): Promise<void> {
       async loadScores(campaignId) {
         return campaignId === "c-cat" ? [{ userId: "user-b", points: "5" }, { userId: "nobody", points: "7" }] : [];
       },
-      async resolveWallets(userIds, chain) {
-        rec("resolveWallets", userIds, chain);
-        return new Map([["user-b", pk(9)]]);
+      async resolveWalletLists(userIds, chain) {
+        rec("resolveWalletLists", userIds, chain);
+        return new Map([["user-b", [pk(9)]]]);
+      },
+      // ── 2026-10-17 seams (pre-launch marketing): a legacy ticker campaign
+      // never asks for grind scores; the gate is absent (Open, version 0) and
+      // nobody is on the list unless a case says so; no key, no settle. ──
+      async loadGrindScores(tag) {
+        rec("loadGrindScores", tag);
+        return [];
+      },
+      async syncGrindHashtag(c) {
+        rec("syncGrindHashtag", c.hashtag);
+        return null;
+      },
+      async readGate(c) {
+        rec("readGate", c.ticker);
+        return null;
+      },
+      async readMembers(c) {
+        rec("readMembers", c.ticker);
+        return [];
+      },
+      async settle(c) {
+        rec("settle", c.ticker);
+        return null;
       },
       async resolveAllWalletsForUser(userId, chain) {
         rec("resolveAllWalletsForUser", userId, chain);
@@ -1394,8 +1936,14 @@ async function main(): Promise<void> {
         rec("updateCampaign", id, patch);
       },
       async writeSnapshot(campaignId, snapshot, version) {
+        // The real one bumps lastSnapshotVersion in the same transaction
+        // (review [3]); the stub records the version it was asked to write.
         rec("writeSnapshot", campaignId, version, snapshot.rootHex, snapshot.totalPoints.toString(), snapshot.participantCount);
         return "snap-1";
+      },
+      async reconcileCurated(c, a) {
+        rec("reconcileCurated", c.ticker, a.snapshotVersion);
+        return { ok: false as const, code: "NOT_PUBLISHED" };
       },
       async publish() {
         rec("publish");
@@ -1468,10 +2016,12 @@ async function main(): Promise<void> {
       );
     }
     check(!calls.updateCampaign?.some((a) => a[0] === "c-dog"), "DOG (unfunded) is left alone");
-    eq(calls.resolveWallets, [[["user-b", "nobody"], "solana"]], "wallets resolved for CAT's scorers on solana");
+    eq(calls.resolveWalletLists, [[["user-b", "nobody"], "solana"]], "wallets resolved for CAT's scorers on solana (every wallet, payout order)");
     const expectedLeaf = merkle.leafSolana(pk(9), 5000n);
     eq(calls.writeSnapshot, [["c-cat", 3, hex(expectedLeaf.hash), "5000", 1]], "snapshot v3 (chain v2 + 1): one leaf (user-b, 5000 mp), root == leaf, 'nobody' had no wallet");
-    check(calls.updateCampaign?.some((a) => a[0] === "c-cat" && (a[1] as { lastSnapshotVersion?: number }).lastSnapshotVersion === 3), "lastSnapshotVersion bumped to 3");
+    // Review [3]: the bump rides writeSnapshot's transaction (pinned in §11),
+    // never a separate update that can fail after the row landed.
+    check(!calls.updateCampaign?.some((a) => (a[1] as { lastSnapshotVersion?: number }).lastSnapshotVersion !== undefined), "lastSnapshotVersion is never a separate updateCampaign — writeSnapshot(v3) carries the bump in one transaction");
     eq(calls.publish?.length, 1, "publish attempted once");
     eq([s.snapshotsWritten, s.snapshotsPublished, s.publishSkipped], [1, 0, 1], "written 1, published 0, skipped 1 — no key, no pretending");
     check(!calls.markSnapshotPublished, "markSnapshotPublished never called without a tx");
@@ -1904,7 +2454,7 @@ async function main(): Promise<void> {
       eq(s12.campaigns, 2, "summary.campaigns counts ACTIVE campaigns only");
       eq(calls.recomputeScores, [[["c-cat", "c-dog"]]], "recomputeScores never names the CLOSED id");
       check(!calls.readAllocation?.some((a) => a[0] === "OLD"), "no allocation read for the CLOSED campaign");
-      check(!calls.resolveWallets?.some((a) => (a[0] as string[]).length && a[1] === "OLD"), "no wallet resolution for it either");
+      check(!calls.resolveWalletLists?.some((a) => (a[0] as string[]).length && a[1] === "OLD"), "no wallet resolution for it either");
       eq(calls.savePosts?.[0]?.[2], ["c-cat", "c-dog"], "savePosts receives the active ids only, so closed rows are frozen");
       eq(calls.fetchPosts?.[1]?.[2], "2026-09-01T00:00:00.000Z", "the fetch floor is the earliest ACTIVE registration (Sep 1), not the closed campaign's Aug 1");
     }
@@ -2010,6 +2560,657 @@ async function main(): Promise<void> {
       if ("skipped" in s18) return;
       eq(calls.markSnapshotPublished, [["snap-1", "SIG2"]], "CLAIM_WINDOW_CLOSED (grace window) → the reconcile still runs, so claims can be served against the right root");
       check(!calls.writeSnapshot, "…and no new snapshot is built after claim_end");
+    }
+
+    // ── 2026-10-17: pre-launch marketing in the run (§3.5) ──
+    // A HASHTAG campaign scores from GrindScore, waits on the grind pull (not
+    // the account recount), publishes only when intent and gate agree, pays
+    // through planModeLeaves with the floor and the cap; a CURATED one is
+    // never published by the server; a mode the allocation's shape does not
+    // match is not adopted; the settle keeper burns what the program lets
+    // burn.
+    for (const k of Object.keys(calls)) delete calls[k];
+    {
+      const pulled = { lastPulledAt: new Date(poll.latestGrindPullStart(now).getTime() + 60_000), lastCursor: null as string | null };
+      const HASH = camp("c-hash", "HSH", "2026-09-01T00:00:00Z", { hashtag: "hashcoin", mode: "OPEN", mint: pk(0x7a) });
+      const ALICE = pk(0x61), BOB = pk(0x62), CAROL = pk(0x63);
+      const hashIo = (over: Partial<typeof io> = {}): typeof io => ({
+        ...io,
+        // Three unread accounts and no ticker campaign: the recount says 3,
+        // and that must NOT defer a hashtag campaign.
+        loadAccounts: loadFrom(() => [acct("a", "broken"), acct("b", "poster"), acct("c", "unreadable")]),
+        async loadCampaigns() {
+          return [HASH];
+        },
+        async readAllocation(c) {
+          rec("readAllocation", c.ticker);
+          return { address: "HashPda", allocation: { ...V2_ALLOC } };
+        },
+        async syncGrindHashtag(c, clock) {
+          rec("syncGrindHashtag", c.hashtag, clock.activeUntil.toISOString());
+          return pulled;
+        },
+        async loadGrindScores(tag) {
+          rec("loadGrindScores", tag);
+          return [
+            { userId: "alice", points: "100.5" },
+            { userId: "bob", points: "50" },
+            { userId: "carol", points: "7" },
+          ];
+        },
+        async loadScores(id) {
+          rec("loadScores", id);
+          return [];
+        },
+        async resolveWalletLists(userIds, chain) {
+          rec("resolveWalletLists", userIds, chain);
+          return new Map([
+            ["alice", [ALICE]],
+            ["bob", [BOB]],
+            ["carol", [CAROL]],
+          ]);
+        },
+        async readMembers(c) {
+          rec("readMembers", c.ticker);
+          return [{ wallet: BOB, status: "REMOVED" as const }];
+        },
+        ...over,
+      });
+      const before = log.length;
+      table = [acct("a", "broken"), acct("b", "poster"), acct("c", "unreadable")]; // all unread since the start
+      const h1 = await poll.runMarketingPoll({ now, force: true, io: hashIo(), deadline: new Date(0) });
+      if ("skipped" in h1) return;
+      check(!calls.fetchPosts, "hashtag-only day: no timeline is fetched (nothing is scored by ticker)");
+      check(log.slice(before).some((l) => l.includes("no active campaigns scored by ticker")), "…and the log says no campaign is scored by ticker");
+      eq([h1.accountsRemaining, h1.snapshotsDeferred], [3, 0], "three accounts unread, yet nothing deferred — the account recount binds ticker campaigns only");
+      eq(calls.syncGrindHashtag, [["hashcoin", new Date(Number(V2_ALLOC.claimEnd) * 1000).toISOString()]], "the GrindHashtag is synced to the allocation's claim_end");
+      eq(calls.loadGrindScores, [["hashcoin"]], "scores come from GrindScore for the tag…");
+      check(!calls.loadScores, "…never from XEngagementScore");
+      const alice = merkle.leafSolana(ALICE, 100_500n);
+      const carol = merkle.leafSolana(CAROL, 7_000n);
+      const hashRoot = hex(merkle.buildTree([alice, carol]).root);
+      eq(calls.writeSnapshot, [["c-hash", 1, hashRoot, "107500", 2]], "the snapshot pays alice and carol; bob is REMOVED on chain and gets no leaf");
+
+      // The floor: the chain already published a larger total.
+      for (const k of Object.keys(calls)) delete calls[k];
+      const h2 = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async readAllocation(c) {
+            rec("readAllocation", c.ticker);
+            return { address: "HashPda", allocation: { ...V2_ALLOC, snapshotVersion: 1, snapshotRoot: "11".repeat(32), totalPoints: 150_500n, thresholdMet: true, participantCount: 3 } };
+          },
+        }),
+      });
+      if ("skipped" in h2) return;
+      eq(calls.writeSnapshot?.[0]?.slice(3), ["150500", 2], "after a prune the publish keeps the on-chain total_points (150 500 > Σ 107 500) — the pruned share burns, it is not redistributed");
+
+      // The grind pull has not finished the tag → deferred, by name.
+      for (const k of Object.keys(calls)) delete calls[k];
+      const h3 = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async syncGrindHashtag(c) {
+            rec("syncGrindHashtag", c.hashtag);
+            return { lastPulledAt: pulled.lastPulledAt, lastCursor: "more" };
+          },
+        }),
+      });
+      if ("skipped" in h3) return;
+      eq(h3.deferrals, [{ campaign: "#hashcoin ($HSH)", reason: "GRIND_PULL_INCOMPLETE" }], "a page-capped pull defers the hashtag snapshot as GRIND_PULL_INCOMPLETE, named in the summary");
+      check(!calls.loadGrindScores && !calls.writeSnapshot, "…and no score is read, nothing written");
+
+      // Intent vs enforced.
+      for (const k of Object.keys(calls)) delete calls[k];
+      const h4 = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({ async loadCampaigns() { return [{ ...HASH, mode: "WHITELIST" as const }]; } }),
+      });
+      if ("skipped" in h4) return;
+      eq(h4.deferrals, [{ campaign: "#hashcoin ($HSH)", reason: "GATE_NOT_ON_CHAIN" }], "intent WHITELIST with no gate on chain → deferred GATE_NOT_ON_CHAIN (Open leaves would pay wallets the founder meant to exclude)");
+      check(!calls.writeSnapshot && !calls.publish, "…nothing written or published");
+      for (const k of Object.keys(calls)) delete calls[k];
+      const h5 = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async readGate(c) {
+            rec("readGate", c.ticker);
+            return { mode: "WHITELIST" as const, version: 1, approvedCount: 1 };
+          },
+        }),
+      });
+      if ("skipped" in h5) return;
+      eq(h5.deferrals, [{ campaign: "#hashcoin ($HSH)", reason: "GATE_MODE_DRIFT" }], "intent OPEN with a whitelist gate on chain → deferred GATE_MODE_DRIFT");
+      // …and agreeing: Whitelist intent, whitelist gate, only approved wallets.
+      for (const k of Object.keys(calls)) delete calls[k];
+      await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async loadCampaigns() { return [{ ...HASH, mode: "WHITELIST" as const }]; },
+          async readGate() { return { mode: "WHITELIST" as const, version: 1, approvedCount: 1 }; },
+          async readMembers() { return [{ wallet: CAROL, status: "APPROVED" as const }]; },
+        }),
+      });
+      eq(calls.writeSnapshot?.[0]?.slice(2), [hex(carol.hash), "7000", 1], "Whitelist agreed on chain: only carol (APPROVED) is a leaf");
+
+      // The founder set never earns a leaf.
+      for (const k of Object.keys(calls)) delete calls[k];
+      await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async readMembers() { return []; },
+          async resolveAllWalletsForUser(userId, chain) {
+            rec("resolveAllWalletsForUser", userId, chain);
+            return userId === "creator" ? [ALICE, FOUNDER] : [];
+          },
+        }),
+      });
+      check(
+        calls.writeSnapshot?.[0]?.[2] === hex(merkle.buildTree([merkle.leafSolana(BOB, 50_000n), carol]).root),
+        "a scorer whose wallet is one of the creator's (alice here) is the founder set's — no leaf, and not in participant_count"
+      );
+
+      // The 2,048-leaf cap, in the run: logged and counted.
+      for (const k of Object.keys(calls)) delete calls[k];
+      const big = Array.from({ length: 2050 }, (_, i) => ({ userId: `g${i}`, points: String(10_000 - i) }));
+      const bLog = log.length;
+      const h6 = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async loadGrindScores() { return big; },
+          async resolveWalletLists(userIds) { return new Map(userIds.map((u) => [u, [pkN(Number(u.slice(1)))]] as const)); },
+          async readMembers() { return []; },
+        }),
+      });
+      if ("skipped" in h6) return;
+      eq([calls.writeSnapshot?.[0]?.[4], h6.leavesCut], [2048, 2], "2,050 earners: the snapshot carries 2,048 leaves and the summary counts 2 cut");
+      check(log.slice(bLog).some((l) => l.includes("2050 wallets earned a leaf") && l.includes("2 cut by the 2048-leaf limit")), "…and the log names the cut");
+
+      // Founder-curated: never published by the server; a mode the shape
+      // does not match is not adopted.
+      const CUR = camp("c-cur", "CUR", "2026-09-01T00:00:00Z", { mode: "CURATED", mint: pk(0x7b) });
+      const curatedAlloc = { ...V2_ALLOC, thresholdWallets: 0, walletCapBps: 10_000, curated: true };
+      for (const k of Object.keys(calls)) delete calls[k];
+      const cLog = log.length;
+      await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async loadCampaigns() { return [CUR]; },
+          async readAllocation() { return { address: "CurPda", allocation: curatedAlloc }; },
+        }),
+      });
+      check(!calls.writeSnapshot && !calls.publish && !calls.readGate, "a founder-curated campaign is never built or published by the server (6100 refuses the authority)");
+      check(log.slice(cLog).some((l) => l.includes("founder-curated — the founder publishes its slices")), "…and the log says the founder publishes");
+      check(calls.updateCampaign?.some((a) => a[0] === "c-cur" && (a[1] as { status?: string }).status === "FUNDED"), "…but it is discovered (its clocks are what the dashboard's window reads)");
+      // Review [6]: the founder's own publish is recorded by its browser's
+      // request, which can lag the chain or never arrive — every run records
+      // it from the chain (preLaunchServer's reconcileCurated, the GET's rule).
+      eq(calls.reconcileCurated, [["CUR", 0]], "…and every run reconciles its curated record from the chain (nothing published yet here, so nothing written)");
+      for (const k of Object.keys(calls)) delete calls[k];
+      const publishedCur = { ...curatedAlloc, snapshotVersion: 1, snapshotRoot: "22".repeat(32), totalPoints: 500n, thresholdMet: true, participantCount: 2 };
+      const cr = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async loadCampaigns() { return [CUR]; },
+          async readAllocation() { return { address: "CurPda", allocation: publishedCur }; },
+          async reconcileCurated(c, a) {
+            rec("reconcileCurated", c.ticker, a.snapshotVersion);
+            return { ok: true as const, recorded: true, version: a.snapshotVersion };
+          },
+        }),
+      });
+      if ("skipped" in cr) return;
+      eq([calls.reconcileCurated, cr.curatedRecorded], [[["CUR", 1]], 1], "a curated publish whose record request never landed (the browser's RPC was ahead, the tab closed) is recorded by the next run — its recipients' proofs exist");
+      eq(calls.latestSnapshotForRoot?.[0]?.[1], "22".repeat(32), "…then the publish reconcile looks the chain's root up, to fill a signature the record could not find");
+      check(!calls.writeSnapshot && !calls.publish, "…and still nothing is built or published by the server");
+      for (const k of Object.keys(calls)) delete calls[k];
+      const cr2 = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async loadCampaigns() { return [CUR]; },
+          async readAllocation() { return { address: "CurPda", allocation: publishedCur }; },
+          async reconcileCurated() { throw new Error("pooler blip"); },
+        }),
+      });
+      if ("skipped" in cr2) return;
+      check(cr2.errors.some((e) => e.includes("curated record failed") && e.includes("pooler blip") && e.includes("retried next run")) && cr2.curatedRecorded === 0, "a failed curated record is this run's error, not a crash — the next run retries it");
+      for (const k of Object.keys(calls)) delete calls[k];
+      const mm = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async loadCampaigns() { return [CUR]; },
+          async readAllocation() { return { address: "CurPda", allocation: { ...V2_ALLOC } }; },
+        }),
+      });
+      if ("skipped" in mm) return;
+      check(mm.errors.some((e) => e.includes("MODE_MISMATCH") && e.includes("not adopted")), "a CURATED registration over a farmed allocation → MODE_MISMATCH, not adopted");
+      check(!calls.updateCampaign, "…no discovery write");
+
+      // The settle keeper.
+      const unmet = { ...V2_ALLOC, claimEnd: nowS - 10n, thresholdMet: false };
+      for (const k of Object.keys(calls)) delete calls[k];
+      const st = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({
+          async readAllocation() { return { address: "HashPda", allocation: unmet }; },
+          async settle(c) {
+            rec("settle", c.ticker);
+            return "SETTLESIG";
+          },
+        }),
+      });
+      if ("skipped" in st) return;
+      eq([calls.settle, st.settlesSent], [[["HSH"]], 1], "threshold unmet at claim_end → the keeper sends settle_marketing (the allocation burns, supply back to one billion)");
+      check(calls.updateCampaign?.some((a) => a[0] === "c-hash" && (a[1] as { status?: string }).status === "CLOSED"), "…and the campaign is closed after the confirmed settle");
+      for (const k of Object.keys(calls)) delete calls[k];
+      const sLog = log.length;
+      const st2 = await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({ async readAllocation() { return { address: "HashPda", allocation: { ...V2_ALLOC, claimEnd: nowS - BigInt(CLAIM_GRACE_SECS), thresholdMet: true } }; } }),
+      });
+      if ("skipped" in st2) return;
+      eq(calls.settle, [["HSH"]], "met threshold, grace over → the keeper settles too");
+      check(!calls.updateCampaign?.some((a) => (a[1] as { status?: string }).status === "CLOSED"), "…no key configured (null) → NOT closed: the next run tries again — closing would leave a vault nobody burns");
+      check(log.slice(sLog).some((l) => l.includes("settle due but not sent") && l.includes("left open")), "…and the log says so");
+      for (const k of Object.keys(calls)) delete calls[k];
+      await poll.runMarketingPoll({
+        now,
+        force: true,
+        deadline: new Date(0),
+        io: hashIo({ async readAllocation() { return { address: "HashPda", allocation: { ...V2_ALLOC, claimEnd: nowS - 10n, thresholdMet: true } }; } }),
+      });
+      check(!calls.settle, "met threshold inside the grace → no settle (claims are still being paid)");
+
+      // ── THE PULL PUBLISHES (review [2], 2026-10-17) ──
+      // The grind pull runs ONCE a day at GRIND_PULL_UTC_HOUR — the 24 h
+      // cadence is a founder decision (X_AUTHORIZATION_SPEC §5.3) — and right
+      // after a MARKETING tag's board lands it runs the poll's own snapshot
+      // step for that one campaign (runTagSnapshot → snapshotCampaign).
+      // First, the step is the same step: a campaign found by its tag, the
+      // completeness gate, the planner, the publish.
+      for (const k of Object.keys(calls)) delete calls[k];
+      const ts = await poll.runTagSnapshot("hashcoin", HASH.mint, { now, io: hashIo(), campaigns: [HASH] });
+      eq([ts.campaign, ts.summary.snapshotsWritten, calls.loadGrindScores], ["#hashcoin ($HSH)", 1, [["hashcoin"]]], "runTagSnapshot runs THE poll's snapshot step for the campaign that owns the tag (GrindScore, planModeLeaves — one implementation)");
+      eq(calls.writeSnapshot?.[0]?.[2], hashRoot, "…and builds exactly the root the 7 PM run builds (bob REMOVED, alice and carol paid)");
+      const none = await poll.runTagSnapshot("presaletag", null, { now, io: hashIo(), campaigns: [HASH] });
+      eq([none.campaign, none.summary.campaigns], [null, 0], "a tag no active campaign holds (a presale's, a closed one's) runs nothing");
+      for (const k of Object.keys(calls)) delete calls[k];
+      const tsInc = await poll.runTagSnapshot("hashcoin", HASH.mint, {
+        now,
+        campaigns: [HASH],
+        io: hashIo({ async syncGrindHashtag() { return { lastPulledAt: pulled.lastPulledAt, lastCursor: "more" }; } }),
+      });
+      eq([tsInc.summary.deferrals, calls.writeSnapshot], [[{ campaign: "#hashcoin ($HSH)", reason: "GRIND_PULL_INCOMPLETE" }], undefined], "…and its completeness gate is the same gate: a page-capped board is deferred, never published");
+
+      // Then the arithmetic, for registration times across a whole UTC day.
+      // A window that opens at T closes at T + W. Its LAST-CHANCE pull is the
+      // last scheduled start strictly before the close (lastGrindPullBefore).
+      // The model: that run reaches the tag, walks it, lands its board and
+      // publishes within PROCESS_MS of its start — the last-chance-first order
+      // puts the tag behind only last-chance tags that close no later than it
+      // does, and publishes it inline as soon as its board lands.
+      const PROCESS_MS = 90_000;
+      const DAY_MS = 86_400_000;
+      const dayStart = Date.UTC(2026, 9, 1, 0, 0, 0);
+      const pullStart = (t: number) => poll.latestGrindPullStart(new Date(t)).getTime();
+      const windows = [86_400, 2 * 86_400, 7 * 86_400, 21 * 86_400];
+      let opensBefore = 0;
+      let inside = 0;
+      for (let t = dayStart; t < dayStart + DAY_MS; t += 60_000) {
+        for (const w of windows) {
+          const L = poll.lastGrindPullBefore(new Date(t + w * 1000)).getTime();
+          if (L >= t) opensBefore++;
+          if (L < t + w * 1000) inside++;
+        }
+      }
+      eq([opensBefore, inside], [1440 * windows.length, 1440 * windows.length], "for every minute of a day and every legal window (24 h, 2 d, 7 d, 21 d), the window holds its last-chance pull start, at or after it opened — so the tag is in that run's due list");
+      {
+        // THE ORDER (review [2]'s follow-up, 2026-10-17). A run at `now` walks
+        // its LAST-CHANCE tags first — their window closes at or before the
+        // next scheduled pull, so this run is the last that can publish them —
+        // closing soonest first (a tie: never-pulled, then pulled longest ago);
+        // then EVERY OTHER tag round-robin (never-pulled, then pulled longest
+        // ago; closing soonest only breaks a tie). Pure closing-soonest starved
+        // later-closing tags whenever a run could not reach every tag.
+        const at = (iso: string) => T(iso);
+        const runAt = at("2026-10-01T20:00:30Z");
+        const tags = [
+          { tag: "later-recent", activeUntil: at("2026-10-03T00:00:00Z"), lastPulledAt: at("2026-09-30T20:00:20Z") },
+          { tag: "soon-pulled", activeUntil: at("2026-10-02T19:00:00Z"), lastPulledAt: at("2026-09-30T20:00:10Z") },
+          { tag: "later-old", activeUntil: at("2026-10-09T00:00:00Z"), lastPulledAt: at("2026-09-28T20:00:10Z") },
+          { tag: "edge", activeUntil: at("2026-10-02T20:00:00Z"), lastPulledAt: at("2026-09-30T20:00:05Z") },
+          { tag: "soon-new", activeUntil: at("2026-10-02T19:00:00Z"), lastPulledAt: null },
+          { tag: "later-new", activeUntil: at("2026-10-20T00:00:00Z"), lastPulledAt: null },
+          { tag: "just-after", activeUntil: new Date(at("2026-10-02T20:00:00Z").getTime() + 1), lastPulledAt: at("2026-09-30T20:00:15Z") },
+          { tag: "soonest", activeUntil: at("2026-10-02T00:00:00Z"), lastPulledAt: at("2026-09-30T20:00:01Z") },
+          { tag: "later-tie", activeUntil: at("2026-10-05T00:00:00Z"), lastPulledAt: at("2026-09-28T20:00:10Z") },
+        ];
+        if (typeof poll.grindPullOrder === "function" && poll.grindPullOrder.length === 1 && typeof poll.isLastChancePull === "function") {
+          eq(
+            [...tags].sort(poll.grindPullOrder(runAt)).map((x) => x.tag),
+            ["soonest", "soon-new", "soon-pulled", "edge", "later-new", "later-tie", "later-old", "just-after", "later-recent"],
+            "grindPullOrder(now): last-chance tags first (closing at or before the next pull start; soonest, then never-pulled, then pulled longest ago), then the rest ROUND-ROBIN (never-pulled, then pulled longest ago; closing soonest breaks a tie)"
+          );
+          // The route's two SQL reads split on activeUntil ≤ nextGrindPullStart(now);
+          // the comparator's class is isLastChancePull. They must be one rule.
+          let splitDrift = 0;
+          for (let n = Date.UTC(2026, 9, 1, 0, 0, 7); n < Date.UTC(2026, 9, 2); n += 37 * 60_000) {
+            const nowD = new Date(n);
+            for (let au = n + 60_000; au < n + 3 * DAY_MS; au += 13 * 60_000 + 1) {
+              if (poll.isLastChancePull(new Date(au), nowD) !== au <= poll.nextGrindPullStart(nowD).getTime()) splitDrift++;
+            }
+          }
+          eq(splitDrift, 0, "isLastChancePull ⇔ activeUntil ≤ nextGrindPullStart(now) — the route's SQL split is the comparator's class, for every run time of a day");
+
+          // Starvation, modelled: 30 long-window tags plus a 24 h tag opening
+          // every day, and a run that can walk only 10 tags. Round-robin
+          // reaches every due tag at least every ⌈30/10⌉ = 3 runs, and every
+          // last-chance tag on its last-chance run; the closing-soonest order
+          // it replaced (modelled beside it) leaves the latest-closing tags
+          // unwalked for the whole span.
+          type StarveTag = { tag: string; activeFrom: number; activeUntil: Date; lastPulledAt: Date | null; walks: number[] };
+          const starve = (order: (now: Date) => (a: StarveTag, b: StarveTag) => number) => {
+            const pool: StarveTag[] = Array.from({ length: 30 }, (_, k) => ({
+              tag: `long-${k}`,
+              activeFrom: Date.UTC(2026, 9, 1, 9),
+              activeUntil: new Date(Date.UTC(2026, 9, 15 + k, 9)),
+              lastPulledAt: null,
+              walks: [],
+            }));
+            for (let d = 0; d < 12; d++) {
+              pool.push({ tag: `day-${d}`, activeFrom: Date.UTC(2026, 9, 1 + d, 21), activeUntil: new Date(Date.UTC(2026, 9, 2 + d, 21)), lastPulledAt: null, walks: [] });
+            }
+            let missedLastChance = 0;
+            let worstWait = 0;
+            for (let d = 0; d < 12; d++) {
+              const run = Date.UTC(2026, 9, 1 + d, 20);
+              const nowD = new Date(run);
+              const due = pool.filter((t) => t.activeFrom <= run && t.activeUntil.getTime() > run).sort(order(nowD));
+              const walked = new Set(due.slice(0, 10).map((t) => t.tag));
+              for (const t of due) {
+                if (walked.has(t.tag)) {
+                  t.lastPulledAt = new Date(run + 60_000);
+                  t.walks.push(d);
+                } else if (poll.isLastChancePull(t.activeUntil, nowD)) {
+                  missedLastChance++;
+                }
+              }
+            }
+            for (const t of pool.filter((p) => p.tag.startsWith("long-"))) {
+              const marks = [-1, ...t.walks, 12];
+              for (let k = 1; k < marks.length; k++) worstWait = Math.max(worstWait, marks[k]! - marks[k - 1]! - 1);
+            }
+            return { missedLastChance, worstWait };
+          };
+          // One slot a run goes to the day's last-chance tag, so the 30 long
+          // tags share 9: a full turn is ⌈30 / 9⌉ = 4 runs — at most 3 waited.
+          const rr = starve(poll.grindPullOrder);
+          eq(rr, { missedLastChance: 0, worstWait: Math.ceil(30 / 9) - 1 }, "under load (up to 31 due tags, 10 walked a run): every last-chance tag is walked on its last-chance run, and no long-window tag waits more than one round-robin turn (3 runs) between walks");
+          const soonest = starve(() => (a, b) => a.activeUntil.getTime() - b.activeUntil.getTime());
+          check(soonest.worstWait >= 10, `…where closing-soonest for every tag (the order this replaced) left a later-closing tag unwalked for ${soonest.worstWait} of 12 runs`);
+        } else {
+          check(false, "grindPullOrder(now) / isLastChancePull / nextGrindPullStart are exported by poll.ts (last-chance first, then round-robin)");
+        }
+      }
+      // The publish, through the real step, at the last-chance run + PROCESS_MS.
+      let published = 0;
+      const residual: number[] = [];
+      const wrong: string[] = [];
+      for (let t = dayStart; t < dayStart + DAY_MS; t += 30_000) {
+        const closes = t + DAY_MS;
+        const L = poll.lastGrindPullBefore(new Date(closes)).getTime();
+        const runNow = new Date(L + PROCESS_MS);
+        const alloc = { ...V2_ALLOC, launchAt: BigInt(t / 1000), claimEnd: BigInt(closes / 1000) };
+        let wrote = 0;
+        let sent = 0;
+        const r = await poll.runTagSnapshot("hashcoin", HASH.mint, {
+          now: runNow,
+          campaigns: [HASH],
+          io: hashIo({
+            async readAllocation() { return { address: "HashPda", allocation: alloc }; },
+            async syncGrindHashtag() { return { lastPulledAt: new Date(L + PROCESS_MS / 2), lastCursor: null }; },
+            async writeSnapshot() { wrote++; return "snap"; },
+            async publish() { sent++; return "PUBSIG"; },
+            async markSnapshotPublished() {},
+            log: () => undefined,
+          }),
+        });
+        const slack = closes - L;
+        const shouldPublish = slack > PROCESS_MS;
+        const did = r.summary.snapshotsPublished === 1 && wrote === 1 && sent === 1;
+        if (did) published++;
+        else residual.push((t - pullStart(t) + DAY_MS) % DAY_MS);
+        if (did !== shouldPublish) wrong.push(new Date(t).toISOString());
+      }
+      eq(wrong, [], "the snapshot step publishes exactly when the last-chance run gets there before claim_end — the step's own claim_end gate, nothing else, decides");
+      // THE ONE GAP A DAILY CADENCE CANNOT CLOSE: a 24 h window that opens
+      // within PROCESS_MS after a pull STARTS closes within PROCESS_MS after
+      // the next one starts — its only pull is at its very end. Pinned so it
+      // can never silently widen; closing it needs the founder (a longer
+      // minimum window for Open / Whitelist, or a second pull — §5.3).
+      check(
+        residual.length === PROCESS_MS / 30_000 && residual.every((off) => off > 0 && off <= PROCESS_MS),
+        `every 24 h window gets a pull-then-publish (${published} of ${published + residual.length} half-minute registration times) except those opening in the first ${PROCESS_MS / 1000} s after the ${poll.GRIND_PULL_UTC_HOUR}:00 UTC pull starts (${residual.length} of them) — the residual the 24 h cadence leaves`,
+        `residual offsets (ms after the pull start): ${residual.slice(0, 8).join(", ")}`
+      );
+      {
+        // 48 h and longer: every registration time gets a pull-then-publish
+        // with at least a day of slack (their first pull is never their last).
+        let longOk = 0;
+        for (let t = dayStart; t < dayStart + DAY_MS; t += 60_000) {
+          const firstPull = pullStart(t) < t ? pullStart(t) + DAY_MS : pullStart(t);
+          if (t + 2 * DAY_MS - firstPull >= DAY_MS) longOk++;
+        }
+        eq(longOk, 1440, "a window of 48 h or more always has a pull with ≥ 24 h of slack before it closes — the gap is a 24 h window's only");
+      }
+      // ── HEAD, THEN TAIL: what "complete" means for a tag, and when it is
+      // reachable (review [10]'s follow-up, 2026-10-17) ──
+      // The withheld-stamp rule (a run that only resumed an old next_token
+      // read none of the posts made since, so it was not stamped complete)
+      // was right about the hole and wrong about the cure: a tag whose fresh
+      // 3-day walk always hit the page cap (~670+ posts a day) alternated
+      // capped / resumed and NEVER completed, and burned. Now every run reads
+      // the head (since the previous stamp, minus the 1 h overlap), then the
+      // carried intervals; the board is complete when nothing is left.
+      // Modelled against a fake recent search: posts evenly spread at V a
+      // day, newest first, 100 a page, end_time exclusive, nothing younger
+      // than 30 s returned (X's default end_time), one pull a day at
+      // GRIND_PULL_UTC_HOUR, the stamp 60 s after the run starts.
+      if (typeof poll.planGrindWalk === "function" && typeof poll.settleGrindWalk === "function") {
+        const PAGE = poll.GRIND_RECENT_PAGE_POSTS;
+        const CAP = poll.GRIND_MAX_PAGES_PER_TAG;
+        const LAG = 30_000;
+        const BOARD = 60_000;
+        const firstRun = Date.UTC(2026, 9, 1, poll.GRIND_PULL_UTC_HOUR);
+        type Sim = { complete: boolean[]; lies: number; maxGaps: number; maxPages: number };
+        const simulate = (perDay: number, o: { activeFrom?: number; days?: number; spike?: { from: number; to: number; posts: number } } = {}): Sim => {
+          const activeFrom = o.activeFrom ?? Date.UTC(2026, 9, 1, 9);
+          const end = firstRun + (o.days ?? 21) * DAY_MS;
+          const times: number[] = [];
+          for (let k = 0; ; k++) {
+            const t = Math.floor(activeFrom + (k * DAY_MS) / perDay);
+            if (t >= end) break;
+            times.push(t);
+          }
+          if (o.spike) for (let k = 0; k < o.spike.posts; k++) times.push(Math.floor(o.spike.from + (k * (o.spike.to - o.spike.from)) / o.spike.posts));
+          times.sort((x, y) => x - y);
+          const seen = new Uint8Array(times.length);
+          // First index with times[i] >= t.
+          const lower = (t: number) => {
+            let lo = 0;
+            let hi = times.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >> 1;
+              if (times[mid]! < t) lo = mid + 1;
+              else hi = mid;
+            }
+            return lo;
+          };
+          const row = { activeFrom: new Date(activeFrom), lastPulledAt: null as Date | null, lastCursor: null as string | null };
+          const out: Sim = { complete: [], lies: 0, maxGaps: 0, maxPages: 0 };
+          for (let run = firstRun; run < end; run += DAY_MS) {
+            const plan = poll.planGrindWalk(row, new Date(run));
+            let budget = CAP;
+            const outcomes = plan.segments.map((seg) => {
+              const r = { pages: 0, finished: false, oldestRead: null as Date | null };
+              if (budget <= 0) return r;
+              const lo = lower(seg.start.getTime());
+              let i = lower(Math.min(seg.end ? seg.end.getTime() : Infinity, run - LAG)) - 1;
+              do {
+                const stop = Math.max(lo - 1, i - PAGE);
+                for (; i > stop; i--) {
+                  seen[i] = 1;
+                  r.oldestRead = new Date(times[i]!);
+                }
+                r.pages++;
+                budget--;
+              } while (i >= lo && budget > 0);
+              r.finished = i < lo;
+              return r;
+            });
+            const s = poll.settleGrindWalk(plan, outcomes);
+            row.lastPulledAt = new Date(run + BOARD);
+            row.lastCursor = s.lastCursor;
+            const complete = poll.grindPullComplete(row, new Date(run + 2 * BOARD));
+            out.complete.push(complete);
+            out.maxGaps = Math.max(out.maxGaps, s.gaps.length);
+            out.maxPages = Math.max(out.maxPages, CAP - budget);
+            if (complete) {
+              const due = lower(run - LAG);
+              for (let k = lower(activeFrom); k < due; k++) {
+                if (!seen[k]) {
+                  out.lies++;
+                  break;
+                }
+              }
+            }
+          }
+          return out;
+        };
+        const ceiling = poll.GRIND_TAG_DAILY_CEILING;
+        eq(ceiling, Math.floor((CAP * PAGE * 24) / 25), `the per-tag daily ceiling is ⌊${CAP} pages × ${PAGE} posts × 24 h / 25 h⌋ = ${ceiling} posts a day (a run must read the 24 h since the last one plus the 1 h overlap)`);
+        // Every band the cap can carry converges — complete after EVERY run,
+        // from the first, never with a post unread.
+        const carried = [50, 300, 666, 700, 1000, 1300, 1500, 1800, ceiling];
+        const conv = carried.map((v) => [v, simulate(v)] as const);
+        const notEvery = conv.filter(([, r]) => !r.complete.every(Boolean)).map(([v, r]) => `${v}/day: ${r.complete.filter(Boolean).length} of ${r.complete.length}`);
+        eq(notEvery, [], `every volume up to the ceiling is complete after every daily run over a 21-day window (${carried.join(", ")} posts/day) — the 700–1,300/day band the withheld-stamp rule never completed included`);
+        eq(conv.map(([, r]) => r.lies), carried.map(() => 0), "…and a run is never called complete with a post before it unread (the board's claim is true)");
+        eq(conv.filter(([, r]) => r.maxPages > CAP).length, 0, `…within ${CAP} pages per tag per run, head and tail together`);
+        // Above the ceiling NO order of head and tail completes once a full
+        // day is due — the head alone is bigger than a run — and it says so.
+        const over = [ceiling + 30, 2500, 5000].map((v) => [v, simulate(v)] as const);
+        eq(over.map(([v, r]) => [v, r.complete.slice(1).some(Boolean), r.lies]), over.map(([v]) => [v, false, 0]), `above the ceiling (${over.map(([v]) => v).join(", ")} posts/day) no run after the first completes — honestly incomplete (GRIND_PULL_INCOMPLETE), never a short pie; lifting it is the founder's read-budget call (§8)`);
+        check(over.every(([, r]) => r.maxGaps <= poll.GRIND_MAX_GAPS), `…and the unread intervals it keeps stay bounded (≤ ${poll.GRIND_MAX_GAPS})`);
+        // A spike above the ceiling for one day: the run it lands on is not
+        // complete; the runs after it read the head and then the carried
+        // tail, and the tag is complete again within days — and stays so.
+        const spikeDay = firstRun + 5 * DAY_MS;
+        const sp = simulate(600, { spike: { from: spikeDay - 20 * 3_600_000, to: spikeDay - 3_600_000, posts: 6000 } });
+        const firstMiss = sp.complete.indexOf(false);
+        const back = sp.complete.indexOf(true, firstMiss);
+        check(
+          firstMiss === 5 && back > firstMiss && back - firstMiss <= 6 && sp.complete.slice(back).every(Boolean) && sp.lies === 0,
+          `a one-day spike of 6,000 posts on a 600/day tag: incomplete on the run it lands on, complete again ${back - firstMiss} run(s) later and every run after (the tail is read behind the head, inside the page budget)`,
+          JSON.stringify(sp.complete)
+        );
+        // Review [2]'s starved first pull: a tag first walked six days into
+        // its window reads its history in one run at 300/day — and, were it
+        // capped, would finish behind the next head rather than never.
+        const late = simulate(300, { activeFrom: firstRun - 6 * DAY_MS, days: 3 });
+        eq([late.complete, late.lies], [[true, true, true], 0], "a tag first walked six days into its window (300/day) is complete from its first run");
+        const lateHeavy = simulate(1500, { activeFrom: firstRun - 2 * DAY_MS, days: 8 });
+        check(!lateHeavy.complete[0] && lateHeavy.complete.indexOf(true) > 0 && lateHeavy.complete.slice(lateHeavy.complete.indexOf(true)).every(Boolean) && lateHeavy.lies === 0, `…and one whose first walk is capped (two days of 1,500/day) completes ${lateHeavy.complete.indexOf(true)} run(s) later, the backlog read behind each head`, JSON.stringify(lateHeavy.complete));
+
+        // The pieces, executed.
+        const af = T("2026-10-01T00:00:00Z");
+        const g = (a: string, b: string) => ({ start: T(a), end: T(b) });
+        const enc = poll.encodeGrindGaps([g("2026-10-02T00:00:00Z", "2026-10-02T06:00:00Z")]);
+        eq(
+          poll.decodeGrindGaps({ activeFrom: af, lastPulledAt: T("2026-10-03T20:01:00Z"), lastCursor: enc }, T("2026-10-04T20:00:00Z")),
+          [g("2026-10-02T00:00:00Z", "2026-10-02T06:00:00Z")],
+          "lastCursor round-trips the unread intervals (encodeGrindGaps / decodeGrindGaps); nothing unread ⇔ null"
+        );
+        eq(poll.encodeGrindGaps([]), null, "…an empty set encodes as null — the completeness test's 'lastCursor null'");
+        eq(
+          poll.decodeGrindGaps({ activeFrom: af, lastPulledAt: T("2026-10-03T20:01:00Z"), lastCursor: "b26v89c19zqg8o3fpdyt" }, T("2026-10-04T20:00:00Z")),
+          [g("2026-10-01T00:00:00Z", "2026-10-03T20:01:00Z")],
+          "a raw next_token from before the fix (or a damaged value) reads as 'everything up to the last stamp is unread' — re-reads, never a hole"
+        );
+        const head = poll.planGrindWalk({ activeFrom: af, lastPulledAt: T("2026-10-03T20:01:00Z"), lastCursor: enc }, T("2026-10-04T20:00:00Z"));
+        eq(
+          head.segments.map((s) => [s.kind, s.start.toISOString(), s.end?.toISOString() ?? null, s.coverFrom.toISOString()]),
+          [
+            ["head", "2026-10-03T19:01:00.000Z", null, "2026-10-03T19:01:00.000Z"],
+            ["gap", "2026-10-02T00:00:00.000Z", "2026-10-02T06:00:00.000Z", "2026-10-02T00:00:00.000Z"],
+          ],
+          "with an interval carried: the head first (since the stamp minus the 1 h overlap, no refresh), then the interval as its own bounded search"
+        );
+        const fresh = poll.planGrindWalk({ activeFrom: af, lastPulledAt: T("2026-10-05T20:01:00Z"), lastCursor: null }, T("2026-10-06T20:00:00Z"));
+        eq(
+          fresh.segments.map((s) => [s.kind, s.start.toISOString(), s.coverFrom.toISOString()]),
+          [["head", "2026-10-03T20:00:00.000Z", "2026-10-05T19:01:00.000Z"]],
+          "with nothing carried: one head reaching on to the 3-day freeze window, of which only the span since the stamp (minus the overlap) must be read"
+        );
+        const capped = poll.settleGrindWalk(fresh, [{ pages: CAP, finished: false, oldestRead: T("2026-10-05T03:00:00Z") }]);
+        eq([capped.complete, capped.refreshCut], [true, true], "…so a cap inside the refresh leaves nothing unread (complete; the refresh cut is reported)");
+        const short = poll.settleGrindWalk(fresh, [{ pages: CAP, finished: false, oldestRead: T("2026-10-06T07:30:00.400Z") }]);
+        eq(short.gaps, [g("2026-10-05T19:01:00Z", "2026-10-06T07:30:01Z")], "…and a cap above it leaves [coverFrom, the oldest post's second + 1 s) — end_time is exclusive, so a post sharing that second is read again, never skipped");
+        const untouched = poll.settleGrindWalk(head, [{ pages: CAP, finished: true, oldestRead: null }, { pages: 0, finished: false, oldestRead: null }]);
+        eq(untouched.gaps, [g("2026-10-02T00:00:00Z", "2026-10-02T06:00:00Z")], "an interval the page budget never reached stays whole");
+        const many = Array.from({ length: poll.GRIND_MAX_GAPS + 4 }, (_, k) => ({ start: new Date(af.getTime() + k * 3_600_000), end: new Date(af.getTime() + k * 3_600_000 + 60_000 * (k + 1)) }));
+        const merged = poll.mergeGrindGaps(many);
+        check(
+          merged.length === poll.GRIND_MAX_GAPS && many.every((m) => merged.some((x) => x.start <= m.start && x.end >= m.end)),
+          `more than ${poll.GRIND_MAX_GAPS} intervals merge the closest pairs — a superset of every one (re-reads, never a missed post)`
+        );
+        const clipped = poll.planGrindWalk(
+          { activeFrom: af, lastPulledAt: T("2026-10-03T20:01:00Z"), lastCursor: poll.encodeGrindGaps([g("2026-10-03T18:00:00Z", "2026-10-03T19:30:00Z")]) },
+          T("2026-10-04T20:00:00Z")
+        );
+        eq(clipped.segments.map((s) => [s.kind, s.end?.toISOString() ?? null]), [["head", null], ["gap", "2026-10-03T19:01:00.000Z"]], "a carried interval the head already covers is clipped where the head's span begins (no double read)");
+        const ragged = poll.planGrindWalk(
+          { activeFrom: T("2026-10-01T00:00:00.250Z"), lastPulledAt: T("2026-10-03T20:01:07.640Z"), lastCursor: poll.encodeGrindGaps([g("2026-10-02T00:00:00.700Z", "2026-10-02T06:00:00.100Z")]) },
+          T("2026-10-04T20:00:00.900Z")
+        );
+        eq(
+          ragged.segments.map((s) => [s.start.toISOString(), s.end?.toISOString() ?? null, s.coverFrom.toISOString()]),
+          [
+            ["2026-10-03T19:01:07.000Z", null, "2026-10-03T19:01:07.000Z"],
+            ["2026-10-02T00:00:00.000Z", "2026-10-02T06:00:01.000Z", "2026-10-02T00:00:00.000Z"],
+          ],
+          "every edge sent to X is a whole second moved OUTWARD (start down, end up) — rounding widens an interval, never drops a post"
+        );
+        check(poll.GRIND_RECENT_REACH_MS < 7 * DAY_MS && poll.planGrindWalk({ activeFrom: T("2026-09-27T21:00:00Z"), lastPulledAt: null, lastCursor: null }, T("2026-10-04T20:30:00Z")).segments[0]!.archive, "a start within an hour of recent search's 7-day line already goes to full-archive (never a refused start_time)");
+      } else {
+        check(false, "poll.ts exports planGrindWalk / settleGrindWalk — every run reads the head, then the carried intervals (review [10]'s follow-up)");
+      }
     }
 
     // ── §11.5: continuation runs — the day starts at 7 PM and continues hourly to 11 PM ──
@@ -2238,10 +3439,21 @@ async function main(): Promise<void> {
     const wanted = [...new Set([...summer, ...winter])].sort((a, b) => a - b);
     const scheduled = pollSlots.map((s) => Number(/^0 (\d+) \* \* \*$/.exec(s)?.[1])).sort((a, b) => a - b);
     eq(scheduled, wanted, "the scheduled UTC hours == the union of both DST faces (0,1,2,3,4,23) — nothing missing, nothing extra");
+    // 2026-10-17 (§3.5): a hashtag campaign's snapshot reads GrindScore, which
+    // the grind pull recomputes — so the pull may never run inside the poll's
+    // window, or a snapshot could read a board mid-recompute. It used to run
+    // at 03:00 UTC, the 11 PM EDT poll hour. Pinned to poll.ts's constant,
+    // which the completeness gate (grindPullComplete) reads.
+    const pullSlots = vercel.crons.filter((c) => c.path === "/api/grind/cron/pull").map((c) => c.schedule);
+    eq(pullSlots, [`0 ${poll.GRIND_PULL_UTC_HOUR} * * *`], `one /api/grind/cron/pull entry, daily at ${poll.GRIND_PULL_UTC_HOUR}:00 UTC (GRIND_PULL_UTC_HOUR)`);
+    check(!wanted.includes(poll.GRIND_PULL_UTC_HOUR), "…an hour that is never a poll hour on either DST face");
   }
 
   /* ── 11. Hygiene ───────────────────────────────────────────────────── */
   console.log("\n── 11. Hygiene ──");
+  /** Source with comments removed — a pin on CODE must not be satisfied (or
+   *  broken) by a comment that merely names the identifier. */
+  const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "");
   {
     const files = [
       "src/lib/marketing/x/tokenCrypto.ts",
@@ -2253,6 +3465,8 @@ async function main(): Promise<void> {
       "src/lib/marketing/onchain/solana.ts",
       "src/lib/marketing/onchain/evm.ts",
       "src/lib/marketing/merkle.ts",
+      // 2026-10-17: the pre-launch dashboard's server half (Prisma + RPC).
+      "src/lib/marketing/preLaunchServer.ts",
     ];
     for (const f of files) {
       const src = readFileSync(join(ROOT, f), "utf8");
@@ -2264,7 +3478,9 @@ async function main(): Promise<void> {
     }
     // The isomorphic modules the client bundles must stay free of server
     // imports; the tax mirror in particular must be pure (bigint only).
-    for (const f of ["src/lib/marketing/constants.ts", "src/lib/marketing/types.ts", "src/lib/marketing/pda.ts", "src/lib/marketing/onchain/encode.ts", "src/lib/marketing/onchain/paperHandsMath.ts"]) {
+    // hashtag.ts (2026-10-17): the one normaliser the composer, the check
+    // route, registration and the pull's registry share — the browser imports it.
+    for (const f of ["src/lib/marketing/constants.ts", "src/lib/marketing/types.ts", "src/lib/marketing/pda.ts", "src/lib/marketing/onchain/encode.ts", "src/lib/marketing/onchain/paperHandsMath.ts", "src/lib/marketing/hashtag.ts"]) {
       const src = readFileSync(join(ROOT, f), "utf8");
       check(!/import "server-only"|from "@\/lib\/prisma"|from "node:/.test(src), `${f} is isomorphic (no server-only, Prisma or node: imports)`);
     }
@@ -2281,6 +3497,369 @@ async function main(): Promise<void> {
       const already = route.slice(route.indexOf("alreadyRecorded: true"), route.indexOf("alreadyRecorded: true") + 1800);
       check(/registerMarketingCampaign\(\{\s*launchId: existing\.id/.test(route) && already.includes("alreadyRecorded: true, marketing"), "the alreadyRecorded retry re-attempts registration and returns the `marketing` verdict");
       check((route.match(/registerMarketingCampaign\(\{/g) ?? []).length === 2, "exactly two registration call sites: the alreadyRecorded retry and the insert/PENDING path");
+      // 2026-10-17 (§3.5): BOTH sites carry the same pre-launch fields — the
+      // window too (the retry used to register the 7-day default, audit §4),
+      // the mode, the hashtag, the slices and whether the chain verified the
+      // launch (only then is the GrindHashtag written).
+      const sites = route.split(/registerMarketingCampaign\(\{/).slice(1).map((chunk) => chunk.slice(0, chunk.indexOf("});")));
+      for (const [i, site] of sites.entries()) {
+        const name = i === 0 ? "the alreadyRecorded retry" : "the insert/PENDING path";
+        check(/windowSeconds: marketingWindowSeconds/.test(site), `${name} passes the creator's window`);
+        check(/mode: marketingMode/.test(site) && /hashtag: marketingHashtag/.test(site) && /slices: marketingSlices/.test(site), `${name} passes the mode, the hashtag and the slices`);
+        check(/chainVerified/.test(site) && /launchCreatedAt:/.test(site), `${name} passes chainVerified and the launch's clock (activeFrom = TokenLaunch.createdAt)`);
+      }
+      // Registration classifies a P2002 by the index only AFTER the per-launch
+      // re-read, and names the hashtag apart from the ticker.
+      const p2002 = campaigns.slice(campaigns.indexOf('e.code === "P2002"'));
+      check(
+        p2002.indexOf("findUnique({ where: { launchId } })") > -1 &&
+          p2002.indexOf("findUnique({ where: { launchId } })") < p2002.indexOf("p2002Target(e)"),
+        "on P2002 registration re-reads by launchId BEFORE classifying the index"
+      );
+      check(/"HASHTAG_TAKEN"/.test(p2002) && /"TICKER_TAKEN"/.test(p2002), "…then classifies HASHTAG_TAKEN apart from TICKER_TAKEN");
+      check(/thresholdWallets: curated \? 0 : thresholdWalletsForBps\(bps\)/.test(campaigns) && /walletCapBps: curated \? CURATED_WALLET_CAP_BPS : DEFAULT_WALLET_CAP_BPS/.test(campaigns), "a CURATED registration writes threshold 0 and the 10 000 cap (the chain's shape)");
+    }
+    // ── A registration that finds its OWN row carries the curated notice
+    // (review [11] / [16] follow-up, 2026-10-17) — EXECUTED ──
+    // The pipeline publishes the composer's slices on chain only on a bare
+    // `registered: true` (client/curated.ts curatedPublishSkip). Both
+    // idempotent re-read branches — the per-launch lookup a retried metadata
+    // POST takes, and the P2002 lost to our own concurrent insert — used to
+    // answer that bare yes, so a retry after a lost 200 published the raw
+    // list, the founder slice the first save dropped included. Run against a
+    // stubbed Prisma: no database is contacted (the URL below refuses on
+    // port 1, so anything left unstubbed fails fast instead).
+    {
+      process.env.DATABASE_URL = "postgresql://gate:gate@127.0.0.1:1/none";
+      const { Prisma } = await import("@prisma/client");
+      const { prisma } = await import("../src/lib/prisma");
+      const reg = await import("../src/lib/marketing/campaigns");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const db = prisma as any;
+      const keys = ["$queryRawUnsafe", "$transaction", "wallet", "user", "marketingCampaign", "marketingParticipant", "grindHashtag"] as const;
+      const orig = Object.fromEntries(keys.map((k) => [k, db[k]]));
+      const W2 = pk(0x31); // the creator's second linked wallet
+      const F = pk(0x32);
+      const mint = pk(0x33);
+      const mine = { id: "camp-cur", launchId: "launch-cur", ticker: "CUR", mode: "CURATED", hashtag: null, mint, chain: "solana", claimWindowSecs: 21 * 86_400, registeredAt: new Date(), claimEnd: null };
+      const st = { reads: [] as unknown[], lookups: 0, mineOnLookup: [] as Array<unknown>, saved: [] as Array<{ wallet: string; sliceBps: number | null }> | Error, txThrows: null as unknown };
+      db.$queryRawUnsafe = async () => [{ exists: true }];
+      db.wallet = { findMany: async (a: { where: { userId?: string } }) => (a.where.userId === "creator" ? [{ address: W2 }] : []) };
+      db.user = { findUnique: async () => ({ embeddedWalletAddress: null }), findMany: async () => [] };
+      db.marketingCampaign = {
+        findUnique: async () => {
+          const r = st.mineOnLookup[st.lookups] ?? null;
+          st.lookups++;
+          return r;
+        },
+        create: () => ({ campaign: "create" }),
+      };
+      db.marketingParticipant = {
+        findMany: async (a: unknown) => {
+          st.reads.push(a);
+          if (st.saved instanceof Error) throw st.saved;
+          return st.saved;
+        },
+      };
+      db.grindHashtag = { findUnique: async () => ({ id: "gh", mint }), create: () => ({ catch: () => undefined }) };
+      db.$transaction = async () => {
+        if (st.txThrows) throw st.txThrows;
+        return [mine];
+      };
+      const input = (slices: Array<{ wallet: string; points: number }>, mode: "CURATED" | "OPEN" = "CURATED") => ({
+        launchId: "launch-cur",
+        ticker: "CUR",
+        chain: "solana",
+        mint,
+        allocationBps: 1000,
+        windowSeconds: 21 * 86_400,
+        createdById: "creator",
+        mode,
+        hashtag: mode === "OPEN" ? "curcoin" : null,
+        slices,
+        chainVerified: true,
+        launchCreatedAt: new Date(),
+        founderWallet: pk(0x34),
+      });
+      const run = async (o: { slices: Array<{ wallet: string; points: number }>; saved: typeof st.saved; lookups: unknown[]; tx?: unknown; mode?: "CURATED" | "OPEN" }) => {
+        st.reads = [];
+        st.lookups = 0;
+        st.mineOnLookup = o.lookups;
+        st.saved = o.saved;
+        st.txThrows = o.tx ?? null;
+        const r = (await reg.registerMarketingCampaign(input(o.slices, o.mode))) as { registered: boolean; notice?: string; reason?: string };
+        return [r.registered, r.notice ?? r.reason ?? null];
+      };
+      try {
+        const both = [{ wallet: W2, points: 200 }, { wallet: F, points: 600 }];
+        eq(await run({ slices: both, saved: [{ wallet: F, sliceBps: 600 }], lookups: [mine] }), [true, "FOUNDER_CANNOT_PARTICIPATE"], "the per-launch re-read (a retried metadata POST after a lost 200): the first save dropped the creator's own wallet → registered WITH the notice, so the pipeline publishes nothing");
+        eq(st.reads.length === 1 ? (st.reads[0] as { where: unknown }).where : null, { campaignId: "camp-cur", status: "APPROVED", wallet: { in: [W2, F] } }, "…the notice is recomputed from the campaign's SAVED APPROVED rows for the wallets sent — the truth, not the founder set again");
+        eq(await run({ slices: [{ wallet: F, points: 600 }], saved: [{ wallet: F, sliceBps: 600 }], lookups: [mine] }), [true, null], "…every slice saved as sent → the bare yes, and the pipeline publishes");
+        eq(await run({ slices: [{ wallet: F, points: 600 }], saved: [{ wallet: F, sliceBps: 500 }], lookups: [mine] }), [true, "FOUNDER_CANNOT_PARTICIPATE"], "…a slice saved at another figure is not saved as sent — the notice, never a publish of the composer's figure");
+        const logged: string[] = [];
+        const consoleError = console.error;
+        console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+        let failedRead: unknown;
+        try {
+          failedRead = await run({ slices: both, saved: new Error("pool timeout"), lookups: [mine] });
+        } finally {
+          console.error = consoleError;
+        }
+        eq([failedRead, logged.some((l) => /saved curated slices failed: pool timeout/.test(l))], [[true, "FOUNDER_CANNOT_PARTICIPATE"], true], "…a re-read that fails answers with the notice (and logs why): 'could not confirm' sends the founder to the dashboard, never to a blind publish");
+        const p2002 = new Prisma.PrismaClientKnownRequestError("Unique constraint failed on the fields: (`launchId`)", {
+          code: "P2002",
+          clientVersion: Prisma.prismaVersion.client,
+          meta: { target: ["launchId"] },
+        });
+        eq(await run({ slices: both, saved: [{ wallet: F, sliceBps: 600 }], lookups: [null, mine], tx: p2002 }), [true, "FOUNDER_CANNOT_PARTICIPATE"], "the P2002 re-read (our own concurrent insert won): the same notice from the saved rows");
+        eq([await run({ slices: [], saved: [], lookups: [mine], mode: "OPEN" }), st.reads.length], [[true, null], 0], "an Open re-read answers the bare yes and reads no slices");
+      } finally {
+        for (const k of keys) db[k] = orig[k];
+      }
+      if (typeof reg.unsavedSlices === "function") {
+        const sent = [{ wallet: "a", points: 100 }, { wallet: " b ", points: 200 }];
+        eq(
+          [reg.unsavedSlices(sent, [{ wallet: "a", sliceBps: 100 }, { wallet: "b", sliceBps: 200 }]), reg.unsavedSlices(sent, [{ wallet: "a", sliceBps: 100 }]), reg.unsavedSlices(sent, [{ wallet: "a", sliceBps: 100 }, { wallet: "b", sliceBps: null }])],
+          [0, 1, 1],
+          "unsavedSlices: a slice counts as saved only at its own wallet (trimmed) and figure"
+        );
+      } else {
+        check(false, "campaigns.ts exports unsavedSlices (the re-read's notice rule)");
+      }
+    }
+    // ── The pre-signature check runs in EVERY mode (2026-10-17, review:server
+    // #3): a curated launch on a taken ticker would otherwise mint an
+    // allocation no campaign can register. The ticker always rides; only the
+    // tag is mode-dependent. And it runs before the first signature.
+    {
+      const pipe = readFileSync(join(ROOT, "src/lib/solana/launchPipeline.ts"), "utf8");
+      check(
+        /if \(marketing\) \{\s*onStep\?\.\("checking-marketing"\);\s*await checkMarketingAvailability\(input\.ticker, marketing\);/.test(pipe),
+        "the pipeline calls the availability check whenever marketing is on — no mode condition"
+      );
+      const fn = pipe.slice(pipe.indexOf("async function checkMarketingAvailability"));
+      check(/new URLSearchParams\(\{ ticker: ticker\.trim\(\) \}\)/.test(fn.slice(0, 400)), "…with ?ticker= always (only &tag= depends on the mode)");
+      check(pipe.indexOf("await checkMarketingAvailability(") < pipe.indexOf("// ── Step 1: claim a grinded mint"), "…before the grinded mint is claimed and before any signature");
+      check(/\/api\/marketing\/hashtag\/check\?/.test(fn), "…against GET /api/marketing/hashtag/check");
+    }
+    // ── The pre-launch routes' refusals (§3.5) — each one where it belongs ──
+    {
+      const r = (f: string) => readFileSync(join(ROOT, f), "utf8");
+      const base = "src/app/api/launchpad/[mint]/pre-launch";
+      const top = r(`${base}/route.ts`);
+      const add = r(`${base}/participants/route.ts`);
+      const one = r(`${base}/participants/[wallet]/route.ts`);
+      const rec = r(`${base}/curated/record/route.ts`);
+      const reg = r(`${base}/register/route.ts`);
+      const lib = r("src/lib/marketing/preLaunchServer.ts");
+      check(/"OPEN_MODE_REMOVE_ONLY"/.test(add) && /campaign\.mode === "OPEN"/.test(add), "POST participants refuses an add in Open (OPEN_MODE_REMOVE_ONLY — the hashtag is the only entry)");
+      check(/"FOUNDER_CANNOT_PARTICIPATE"/.test(add) && /founderWalletSet\(/.test(add), "…and the founder set (allocation.founder ∪ every creator wallet) in every mode");
+      check(/"SLICE_REQUIRED"/.test(add) && /"NO_WALLET_ON_CHAIN"/.test(add), "…a curated add needs sliceBps; a user with no Solana wallet is NO_WALLET_ON_CHAIN");
+      // Review [12] (2026-10-17), BY DESIGN: this pin used to require the
+      // route's WHITELIST_EMPTY refusal. "Open and private are switchable
+      // from the dashboard at any time" — an Open campaign nobody had earned
+      // on yet could never go private (Open cannot add). The intent now flips
+      // with an empty seed (seeded: 0, drift GATE_NOT_ON_CHAIN); the CHAIN
+      // switch stays gated by approved_count > 0 (MarketingWhitelistEmpty,
+      // 6099) and by the dashboard's approvedCount check.
+      const topCode = stripComments(top);
+      check(/"MODE_LOCKED"/.test(topCode) && !/"WHITELIST_EMPTY"/.test(topCode), "PATCH pre-launch: CURATED is MODE_LOCKED both ways; an empty whitelist seed is no longer refused (review [12])");
+      check(/seeded: seeds\.length, changed: true, drift: gateDrift\(mode, chain\.gate\)/.test(topCode), "…the flip answers its seed count and the drift (GATE_NOT_ON_CHAIN until the founder saves a list and switches on chain)");
+      check(/"SLICE_BELOW_CLAIMED"/.test(one) && /chain\.claims\.get\(wallet\)/.test(one), "DELETE a curated slice that has claimed → SLICE_BELOW_CLAIMED (read from the MarketingClaim PDAs)");
+      check(/"SLICE_BELOW_CLAIMED"/.test(lib) && /"SLICES_EXCEED"/.test(lib) && /claimedSliceBps\(/.test(lib), "…and the slice rule floors every slice at its claimed bps and caps Σ max(slice, claimed) at the allocation");
+      check(/body\.status !== "CLEARED"/.test(one) && /"BAD_STATUS"/.test(one), "PATCH a wallet's status accepts only CLEARED — an Open undo never becomes an APPROVED add");
+      check(/"CURATED_ROOT_MISMATCH"/.test(lib) && /reconcileCurated\(/.test(rec) && /reconcileCurated\(/.test(top), "curated/record writes only when the chain's root is the APPROVED slices' tree, and the GET runs the same reconcile");
+      check(/"WINDOW_CLOSED"/.test(lib) && [add, one, top, reg].every((f) => /windowClosed\(/.test(f)), "every pre-launch write is refused WINDOW_CLOSED from claim_end");
+      check(/max: 60, windowMs: 60_000/.test(lib) && /"NOT_CREATOR"/.test(lib) && /"NO_CAMPAIGN"/.test(lib), "creator-only (NOT_CREATOR), NO_CAMPAIGN, writes rate-limited 60 / min / user");
+      check(!/marketingParticipant\.(delete|deleteMany)\(/.test([top, add, one, rec, reg, lib].join("\n")), "no pre-launch route ever deletes a participant row");
+    }
+    // ── The settle keeper exists and is wired (§3.5) ──
+    {
+      const pollSrc = readFileSync(join(ROOT, "src/lib/marketing/poll.ts"), "utf8");
+      check(/settleDue\(read\.allocation, now\)/.test(pollSrc) && /await io\.settle\(campaign\)/.test(pollSrc), "the poll sends settle_marketing for an adopted allocation the program lets burn");
+      check(/encode\.ixSettle\(/.test(pollSrc) && /solana\.authorityKeypair\(\)/.test(pollSrc), "…built with the shared settle builder and paid by the publish authority's key");
+    }
+    // ── The review fixes of 2026-10-17 (Part B), pinned where they live ──
+    {
+      const r = (f: string) => stripComments(readFileSync(join(ROOT, f), "utf8"));
+      const base = "src/app/api/launchpad/[mint]/pre-launch";
+      const pollCode = r("src/lib/marketing/poll.ts");
+      const lib = r("src/lib/marketing/preLaunchServer.ts");
+      const top = r(`${base}/route.ts`);
+      const add = r(`${base}/participants/route.ts`);
+      const one = r(`${base}/participants/[wallet]/route.ts`);
+      const pull = r("src/app/api/grind/cron/pull/route.ts");
+      const check_ = r("src/app/api/marketing/hashtag/check/route.ts");
+      const resolve = r("src/app/api/marketing/resolve/route.ts");
+      // Raw, not comment-stripped: this route's comments carry "/*" inside
+      // paths (src/app/api/…/*), which the block-comment strip would read as
+      // an opener and eat code with. The patterns below are code-only.
+      const meta = readFileSync(join(ROOT, "src/app/api/launchpad/metadata/route.ts"), "utf8");
+      const proof = r("src/app/api/marketing/proof/route.ts");
+      const fn = (src: string, head: string) => {
+        const i = src.indexOf(head);
+        if (i < 0) return "";
+        const j = src.indexOf("\n    },\n", i);
+        return src.slice(i, j < 0 ? undefined : j);
+      };
+
+      // [3] No new column is read back before the probe, and no orphan version row.
+      const upd = fn(pollCode, "async updateCampaign(campaignId, patch)");
+      check(/marketingCampaign\.update\(\{ where: \{ id: campaignId \}, data: patch, select: \{ id: true \} \}\)/.test(upd), "[3] the poll's updateCampaign selects { id } only — a row read back would name the 2026-10-17 columns and throw before the SQL is applied");
+      const ws = fn(pollCode, "async writeSnapshot(campaignId, snapshot, version, now)");
+      check(/\$transaction\(\[/.test(ws) && /marketingSnapshot\.create\(/.test(ws) && /marketingCampaign\.update\(\{[\s\S]*data: \{ lastSnapshotVersion: version \},\s*select: \{ id: true \}/.test(ws), "[3] writeSnapshot writes the version row AND the lastSnapshotVersion bump in ONE transaction");
+      check(!/io\.updateCampaign\(campaign\.id, \{ lastSnapshotVersion/.test(pollCode), "[3] …and the snapshot step never bumps the version in a separate write");
+      for (const [name, src] of [["poll.ts", pollCode], ["preLaunchServer.ts", lib], ["pre-launch/route.ts", top]] as const) {
+        const updates = src.match(/marketingCampaign\.update\(\{[\s\S]*?\}\)/g) ?? [];
+        check(updates.length > 0 && updates.every((u) => /select: \{ id: true \}/.test(u)), `[3] every marketingCampaign.update in ${name} selects { id } (${updates.length})`);
+      }
+
+      // [6] The poll records every adopted curated publish; the proof is the chain's root.
+      check(/campaign\.mode === "CURATED" && read\.allocation\.curated[\s\S]{0,80}reconcileCuratedRecord\(/.test(pollCode) && /preLaunch\.reconcileCurated\(/.test(pollCode), "[6] every poll run reconciles an adopted curated allocation's record (preLaunchServer.reconcileCurated)");
+      check(
+        /campaign\.mode === "CURATED"/.test(proof) && /readAllocation\(campaign\.mint\)/.test(proof) && /where: \{ campaignId: campaign\.id, root: chainRoot \}/.test(proof) && /"CHAIN_UNREADABLE"/.test(proof),
+        "[6] a curated proof is served from the snapshot whose root IS the chain's root (503 when the chain cannot be read, never a guess)"
+      );
+
+      // [7] Past PENDING is not "on chain".
+      const retrySite = meta.slice(meta.indexOf("const launchFailed"), meta.indexOf("alreadyRecorded: true, marketing"));
+      check(/const launchFailed = existing\.status === "FAILED"/.test(retrySite) && /reason: "LAUNCH_FAILED"/.test(retrySite) && retrySite.indexOf('"LAUNCH_FAILED"') < retrySite.indexOf("registerMarketingCampaign("), "[7] a FAILED launch's resave registers nothing (LAUNCH_FAILED)");
+      check(
+        /\(existing\.status === "LIVE" \|\| existing\.status === "GRADUATED"\) && !!existing\.createTxHash/.test(retrySite) && /chainVerified: existingVerified/.test(retrySite) && !/chainVerified: true/.test(meta),
+        "[7] the resave is chain-verified only for a LIVE / GRADUATED row with its create signature — no call site passes chainVerified: true"
+      );
+
+      // [9] The dashboard routes are no wallet-clustering oracle.
+      check(!/resolveAllWalletsForUser\(/.test(add) && /const paid = await resolveWalletForUser\(byUser, "solana"\)/.test(add), "[9] a Whitelist add by user approves the user's PAYOUT wallet only (planModeLeaves pays any approved wallet of theirs)");
+      check(/const userId: string \| null = byUser;/.test(add) && /ownerOfWallet\(wallet\)/.test(add) && !/userId = await ownerOfWallet/.test(add), "[9] …a pasted wallet's owner is read only for the founder-set test — never stored on the row");
+      check(!/ownerOfWallet|resolveAllWalletsForUser/.test(one), "[9] DELETE / PATCH a wallet never look up who owns it, nor that account's other wallets");
+      check(/campaign\.mode === "OPEN" && !facts\.staged && !facts\.onchain && !facts\.scorer/.test(one) && /"NOT_A_PARTICIPANT"/.test(one), "[9] an Open removal needs a participant — the board's scorer wallet, a staged row or a member on chain — else 409 NOT_A_PARTICIPANT");
+      check(/removed: 1 \}/.test(one) && /cleared: 1 \}/.test(one) && /written: 1 \}/.test(one) && /written: 1 \}/.test(add) && !/removed: wallets|cleared: targets|written: wallets/.test(one + add), "[9] write responses carry counts, never a wallet the caller did not send");
+      const view = lib.slice(lib.indexOf("export async function buildPreLaunchView"), lib.indexOf("export async function ownerOfWallet"));
+      check(view.length > 0 && !/wallet\.findMany|ownerOfWallet/.test(view) && /scorerWallets\(campaign\.mode, scores, lists, chain\.members\)/.test(view), "[9] the GET names a row only from its own userId or the board's scorer — never 'whoever owns the wallet'");
+      check(/scorerWallets\(campaign\.mode, scores, lists, members\)/.test(lib) && /loadScorerWallets\(campaign, chain\.members\)/.test(one), "[9] …and the writes' 'is it on the board' test is the GET's own scorer rule");
+
+      // [13]/[17] Not migrated is not available.
+      const probeAt = check_.indexOf("preLaunchSchemaReady()");
+      check(probeAt > 0 && probeAt < check_.indexOf("checkCampaignKeyAvailability({") && /error: "NOT_MIGRATED"[\s\S]{0,200}status: 503/.test(check_), "[13] the hashtag check answers 503 NOT_MIGRATED before any lookup while the 2026-10-17 SQL is missing — the pipeline stops before signing");
+
+      // Resolve: a pasted wallet asks one question — is it mine?
+      check(/walletResults = pasted\.map\(\(wallet\) => \(\{ wallet, self: myWallets\.has\(wallet\) \}\)\)/.test(resolve) && /rawHandles\.length \+ rawWallets\.length > MAX_HANDLES/.test(resolve), "resolve: `wallets` (≤ 20 with the handles) answers { wallet, self } and nothing else about a wallet");
+
+      // [2]/[10] The pull: last-chance first, then round-robin; per tag the
+      // head, then the carried intervals; a board then its stamp; the publish.
+      // (Re-pinned 2026-10-17 by the follow-up to [2] and [10]: the
+      // closing-soonest SQL order, the withheld `resumed` stamp and the
+      // inline publish of every finished tag were the regressions; §10 models
+      // the new behaviour, these pins hold the route to it.)
+      check(
+        /where: \{ activeUntil: \{ gt: now, lte: nextPull \} \},\s*orderBy: \[\{ activeUntil: "asc" \}, \{ lastPulledAt: \{ sort: "asc", nulls: "first" \} \}\]/.test(pull) &&
+          /const nextPull = nextGrindPullStart\(now\)/.test(pull),
+        "[2] the pull reads every LAST-CHANCE tag first (activeUntil ≤ the next scheduled pull start), closing soonest first"
+      );
+      check(
+        /where: \{ activeUntil: \{ gt: nextPull \} \},\s*orderBy: \[\{ lastPulledAt: \{ sort: "asc", nulls: "first" \} \}, \{ activeUntil: "asc" \}\]/.test(pull) &&
+          /\.sort\(grindPullOrder\(now\)\)/.test(pull),
+        "[2] …then every other tag ROUND-ROBIN (never-pulled, then pulled longest ago), and the walk is grindPullOrder(now) — the order §10 models"
+      );
+      const loop = pull.slice(pull.indexOf("for (let i = 0; i < due.length; i++)"), pull.indexOf("for (const tag of dirty)"));
+      const iBoard = loop.indexOf("await recomputeBoard(h.tag)");
+      const iStamp = loop.indexOf("lastPulledAt: boardAt");
+      const iPub = loop.indexOf("if (lastChance) snapshots.push(await publishFor(h.tag, h.mint))");
+      check(iBoard > 0 && iStamp > iBoard && iPub > iStamp, "[10] per tag: its board lands, THEN its stamp, THEN (on its last-chance run) its publish — before the next tag is touched");
+      check(
+        /const plan = planGrindWalk\(h, now\)/.test(loop) && /for \(const seg of plan\.segments\)/.test(loop) && /const walk = settleGrindWalk\(plan, outcomes\)/.test(loop),
+        "[10] each tag's walk is poll.ts's plan — the head, then the carried intervals, one page budget — settled by poll.ts"
+      );
+      check(
+        /startTime: seg\.start,\s*endTime: seg\.end \?\? undefined,\s*cursor,\s*archive: seg\.archive/.test(loop) && /let cursor: string \| null = null;/.test(loop) && !/h\.lastCursor/.test(pull),
+        "[10] every interval is its own bounded search (start_time / end_time) — X's next_token never outlives the run"
+      );
+      check(
+        /lastCursor: walk\.lastCursor,/.test(loop) && /lastPulledAt: boardAt,/.test(loop) && !/resumed/.test(pull) && !/updateMany\(\{[^)]*lastPulledAt/.test(pull),
+        "[10] every walked tag is stamped (its head mark) with its unread intervals — no withheld stamp, no end-of-run stamp"
+      );
+      check(
+        /if \(at >= seg\.start\.getTime\(\) && \(out\.oldestRead === null \|\| at < out\.oldestRead\.getTime\(\)\)\)/.test(loop) &&
+          loop.indexOf("out.oldestRead = p.postedAt") < loop.indexOf("if (tags.length === 0) continue;"),
+        "[10] an interval's progress mark counts every post the search returned, before the unscored ones are skipped"
+      );
+      check(
+        /if \(h\.kind === "MARKETING" && walk\.complete\) \{\s*if \(lastChance\) snapshots\.push\(await publishFor\(h\.tag, h\.mint\)\);\s*else publishLater\.push\(\{ tag: h\.tag, mint: h\.mint \}\);/.test(loop) &&
+          /const lastChance = isLastChancePull\(h\.activeUntil, now\)/.test(loop) &&
+          /runTagSnapshot\(tag, mint, \{ now: new Date\(\), io, campaigns \}\)/.test(pull),
+        "[2] a finished MARKETING board is published inline (poll.ts runTagSnapshot) only on its LAST-CHANCE run; the others wait for the walk phase to end"
+      );
+      const tail = pull.slice(pull.indexOf("for (const tag of dirty)"), pull.indexOf("return NextResponse.json({\n    ok: true"));
+      check(
+        tail.indexOf("for (let i = 0; i < publishLater.length; i++)") > tail.indexOf("prisma.xPostObservation.updateMany(") &&
+          /if \(Date\.now\(\) >= deadline\) \{\s*publishNotReached\.push\(/.test(tail) &&
+          /console\.warn\([\s\S]{0,160}left to the 7 PM poll: \$\{nameTags\(publishNotReached\)\}/.test(tail) &&
+          /publishNotReached,\s*errors,/.test(pull),
+        "[2] the deferred publishes run after every walk, board and the freeze, inside the run's budget; what they do not reach is named (publishNotReached + a warning) — no silent cap"
+      );
+      check(
+        /leaveUnwalked\(due\.slice\(i\), `tag budget spent/.test(loop) &&
+          /leaveUnwalked\(due\.slice\(i \+ 1\), `rate-limited/.test(loop) &&
+          /isLastChancePull\(t\.activeUntil, now\)[\s\S]{0,400}this run was their last chance to publish/.test(pull),
+        "[2] tags left unwalked (the budget, a rate limit, a credits stop) are named, and a last-chance one loudly"
+      );
+      check(!/planModeLeaves\(|buildSnapshot\(|publishSnapshot\(|capSnapshotLeaves\(/.test(pull), "[2] …and the pull has no snapshot code of its own — one implementation");
+      check(loop.indexOf("Date.now() >= deadline") > 0 && loop.indexOf("Date.now() >= deadline") < loop.indexOf("await searchHashtag("), "[2] no tag is started past TAG_PHASE_BUDGET_MS (the platform never kills a run between a board and its stamp)");
+      check(pull.indexOf("repaired.push(await publishFor(") > 0 && pull.indexOf("repaired.push(await publishFor(") < pull.indexOf("const nextPull = nextGrindPullStart(now)"), "[2] a hashtag campaign missing its registry row is given one (the step's chain-backed sync) BEFORE the due list is read");
+      {
+        // The route's header says the ceiling plainly, in the constant's own figure.
+        const rawPull = readFileSync(join(ROOT, "src/app/api/grind/cron/pull/route.ts"), "utf8");
+        const fig = poll.GRIND_TAG_DAILY_CEILING.toLocaleString("en-US");
+        check(
+          rawPull.includes(`ABOVE ~${fig} POSTS A DAY, SUSTAINED, NO ORDER OF`) && rawPull.includes(`GRIND_TAG_DAILY_CEILING ≈ ${fig}`) && /founder's\s*\/\/\s*read-budget decision \(X_AUTHORIZATION_SPEC §8, §5\.3\)/.test(rawPull),
+          `[10] the pull's header names the per-tag ceiling (${fig} posts/day, from the constant) and whose decision lifting it is`
+        );
+      }
+      const tagStep = pollCode.slice(pollCode.indexOf("export async function runTagSnapshot"));
+      check(/await snapshotCampaign\(campaign, now, io, summary\)/.test(tagStep.slice(0, tagStep.indexOf("\n}\n"))), "[2] runTagSnapshot is snapshotCampaign — the 7 PM run's step, not a copy");
+    }
+    // ── hashtag.ts ≡ resolveTags (the module says a gate proves it) ──
+    {
+      const hashtag = await import("../src/lib/marketing/hashtag");
+      const grindScoring = await import("../src/lib/grind/scoring");
+      const corpus = ["#MyCoin", "##Double", "mycoin", "MYCOIN", "#a_b_1", "#Ünïcode", "#İSTANBUL", "#ß", "#", "", "###", "#ＦＵＬＬ", "# space", "#2026", "#mixed_Case_99"];
+      const drift: string[] = [];
+      for (const raw of corpus) {
+        const stored = hashtag.stripHashtag(raw);
+        // resolveTags returns its own normal form only when the registry
+        // holds it — so a registry of exactly stripHashtag's form proves the
+        // two transforms agree on this input.
+        const got = grindScoring.resolveTags([raw], new Set([stored]));
+        if (stored !== "" && (got.length !== 1 || got[0] !== stored)) drift.push(raw);
+        if (grindScoring.resolveTags([raw], new Set([`${stored}x`])).length !== 0) drift.push(`${raw} (false match)`);
+      }
+      eq(drift, [], `stripHashtag ≡ resolveTags' transform over ${corpus.length} inputs (leading #s, case, Unicode) — the registry key the composer checks is the key the pull scores`);
+      for (const raw of corpus) {
+        const v = hashtag.inspectHashtag(raw);
+        if (v.ok && grindScoring.resolveTags([raw], new Set([v.tag])).join() !== v.tag) drift.push(raw);
+      }
+      eq(drift, [], "…and every hashtag inspectHashtag accepts is scored under exactly its stored form");
+    }
+    // ── The X callback's binding branches (§3.5), statically ──
+    {
+      const cb = stripComments(readFileSync(join(ROOT, "src/app/api/x/callback/route.ts"), "utf8"));
+      const tx = cb.slice(cb.indexOf("outcome = await prisma.$transaction(async (tx) => {"), cb.indexOf('return "connected" as const;'));
+      const firstWrite = Math.min(
+        ...["tx.xAccount.delete(", "tx.xAccount.upsert(", "tx.xAccountLink.create(", "tx.xAccountLink.update(", "tx.grindScore.updateMany("].map((w) => {
+          const i = tx.indexOf(w);
+          return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+        })
+      );
+      const iBound = tx.indexOf('if (linkMine && linkMine.xUserId !== xme.id) return "bound_to_other_x" as const;');
+      const iTheirs = tx.indexOf('if (linkX && linkX.userId !== me.id) return "already_linked" as const;');
+      const iByX = tx.indexOf('if (byX && byX.userId !== me.id) return "already_linked" as const;');
+      check(tx.length > 0 && iBound > 0 && iBound < firstWrite && firstWrite < Number.MAX_SAFE_INTEGER, "X callback: a live or unlinked link to a DIFFERENT X account is refused bound_to_other_x before any write");
+      check(iTheirs > 0 && iTheirs < firstWrite && iByX > 0 && iByX < firstWrite, "X callback: another account's link, or another account's XAccount (revoked or not), for this X account is already_linked before any write — no revoked-move");
+      const caught = cb.slice(cb.indexOf("} catch (e) {", cb.indexOf("outcome = await prisma.$transaction")));
+      check(/e\.code === "P2002"[\s\S]*classifyBindingRace\(me\.id, xme\.id\)[\s\S]*if \(raced\) return finish\(raced\);/.test(caught) && caught.indexOf("classifyBindingRace(") < caught.indexOf('fail("storage")'), "X callback: a P2002 is classified from the binding before any storage answer");
+      const race = cb.slice(cb.indexOf("async function classifyBindingRace"));
+      check(/xAccountLink\.findUnique\(\{ where: \{ userId \}/.test(race) && /xAccountLink\.findUnique\(\{ where: \{ xUserId \}/.test(race) && /"bound_to_other_x"/.test(race) && /"already_linked"/.test(race) && /"connected"/.test(race), "X callback: …reading BOTH XAccountLink indexes, so a race on either maps to bound_to_other_x / already_linked / connected, never to storage");
     }
     // The production graduation keeper admits a hooked mint (F28/F33): token
     // program from the mint's owner, pool ATA under it, hook accounts on
@@ -2337,7 +3916,452 @@ async function main(): Promise<void> {
       // And the retired framing is gone from the same files: nothing "reverts
       // to the founder" (both paths BURN now), and the 100-wallet / 7-day
       // constants of the retired program are not typed into copy.
-      check(!/reverts? to the founder|return the vault to your wallet|nothing is burned/i.test(corpus), "and no marketing copy still says the allocation reverts to the founder — both paths burn (O11)");
+      // Widened 2026-10-17 (the retitle's copy audit): every way the copy used
+      // to say the unclaimed share goes back to the founder.
+      check(
+        !/reverts? to the founder|returned to the founder|returns? to (?:your|its) wallet|share returns to it|return the vault to your wallet|nothing is burned/i.test(corpus),
+        "and no marketing copy still says the allocation reverts or returns to the founder — both paths burn (O11)"
+      );
+      // The directive's own sentence, built from the constants in the composer.
+      const { THRESHOLD_BURN_SENTENCE } = await import("../src/components/marketing/MarketingAllocationConfig");
+      eq(
+        THRESHOLD_BURN_SENTENCE,
+        "Every one percent carries a five-wallet minimum threshold that must be met, or that allocation burns and supply reverts to one billion.",
+        "THRESHOLD_BURN_SENTENCE is the founder's directive sentence, exactly"
+      );
+    }
+  }
+  // ── 11 (2026-10-17, integration): the composer's curated story, the
+  // dashboard's empty whitelist and its rows, the claim's NOT_RECORDED ──
+  // docs/pre-launch-marketing-2026-10-17.md §3.4–§3.7, the build review's
+  // [5] [12] [13], and what the integration's UI pass changed: a founder-
+  // curated allocation that failed to register is registered from the
+  // dashboard (founder §5.11), so the composer's after-mint copy now names
+  // that recovery; the claim client has a NOT_RECORDED state; a row without a
+  // username no longer claims "No Sigma account". Decisions are EXECUTED —
+  // the composer's pure helpers are module-private in a client component
+  // this gate cannot import, so they are lifted out of the source by the
+  // compiler's parser and run; the dashboard helpers and the claim client are
+  // imported. A sentence is pinned verbatim only where it IS the promise.
+  {
+    console.log("  ── 11 (integration): the curated after-mint story, the empty whitelist, the not-recorded claim ──");
+    // The exact stripper (scripts/lib/strip-comments.mjs), not §11's local
+    // regex — new pins should not inherit the failure that module documents.
+    const { stripComments: exactStrip } = require("./lib/strip-comments.mjs") as { stripComments: (src: string, p?: string) => string };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tsc: any = require("typescript");
+    const codeOf = (rel: string) => exactStrip(readFileSync(join(ROOT, rel), "utf8"), rel);
+    /** Lift named top-level-or-nested declarations out of a source file and
+     *  run them: `deps` are the free names they read (imports, `fetch`). */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const lift = (rel: string, names: string[], deps: Record<string, unknown> = {}): Record<string, any> => {
+      const abs = join(ROOT, rel);
+      const sf = tsc.createSourceFile(abs, readFileSync(abs, "utf8"), tsc.ScriptTarget.Latest, true, rel.endsWith(".tsx") ? tsc.ScriptKind.TSX : tsc.ScriptKind.TS);
+      const found = new Map<string, string>();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const visit = (n: any) => {
+        if (tsc.isFunctionDeclaration(n) && n.name && names.includes(n.name.text) && !found.has(n.name.text)) found.set(n.name.text, n.getText(sf));
+        else if (tsc.isVariableStatement(n)) {
+          for (const d of n.declarationList.declarations) {
+            if (tsc.isIdentifier(d.name) && names.includes(d.name.text) && !found.has(d.name.text)) found.set(d.name.text, n.getText(sf));
+          }
+        }
+        tsc.forEachChild(n, visit);
+      };
+      visit(sf);
+      const missing = names.filter((x) => !found.has(x));
+      if (missing.length > 0) throw new Error(`${rel}: ${missing.join(", ")} not found`);
+      const src = names.map((x) => (found.get(x) as string).replace(/^export\s+/, "")).join("\n");
+      const js = tsc.transpileModule(src, { compilerOptions: { target: tsc.ScriptTarget.ES2020, module: tsc.ModuleKind.None, jsx: tsc.JsxEmit.React } }).outputText;
+      return new Function(...Object.keys(deps), `${js}\nreturn { ${names.join(", ")} };`)(...Object.values(deps));
+    };
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    const LCI = "src/components/launchpad/LaunchCreateInline.tsx";
+    const lci = codeOf(LCI);
+
+    // [13] The composer's after-mint refusals: a curated campaign never has a
+    // hashtag, so its copy never promises one, and every recoverable refusal
+    // names the dashboard's registration — which the register route below
+    // really performs.
+    try {
+      const { marketingRefusalCopy: copy, CURATED_NOT_REGISTERED_AFTER_MINT } = lift(LCI, ["CURATED_RECOVERY", "CURATED_NOT_REGISTERED_AFTER_MINT", "marketingRefusalCopy"]);
+      eq(
+        CURATED_NOT_REGISTERED_AFTER_MINT,
+        "Your slices were not signed — register it from your dashboard, add the slices and publish before the window closes, or the allocation burns.",
+        "[13] CURATED_NOT_REGISTERED_AFTER_MINT is the recovery as built (founder §5.11: register from the dashboard, add the slices, publish)"
+      );
+      const CODES = ["HASHTAG_TAKEN", "TICKER_TAKEN", "INVALID_HASHTAG", "HASHTAG_CHECK_FAILED", "INVALID_SLICES", "INVALID_MODE", "NOT_MIGRATED"];
+      // A curated registration carries no hashtag (campaigns.ts
+      // registerMarketingCampaign), so neither the hashtag's format nor its
+      // index can refuse one: these are the after-mint codes it CAN answer.
+      const CURATED_REACHABLE = ["TICKER_TAKEN", "HASHTAG_CHECK_FAILED", "INVALID_SLICES", "INVALID_MODE", "NOT_MIGRATED"];
+      const after = (c: string, curated: boolean): string => copy(c, "after-mint", curated) ?? "";
+      eq(CODES.filter((c) => after(c, true) === ""), [], "[13] every after-mint code has a curated sentence");
+      eq(CODES.filter((c) => /different hashtag|another hashtag|pick another|under a hashtag/i.test(after(c, true))), [], "[13] no curated after-mint sentence promises a hashtag — a curated campaign never has one");
+      eq(CURATED_REACHABLE.filter((c) => /hashtag/i.test(after(c, true))), [], "[13] …and the codes a curated registration can answer never mention a hashtag at all");
+      eq(
+        CURATED_REACHABLE.filter((c) => c !== "TICKER_TAKEN" && !/register it from your dashboard, add the slices and publish before the window closes, or the allocation burns/.test(after(c, true))),
+        [],
+        "[13] …each recoverable one names the dashboard's registration, the slices and the publish, before the window closes"
+      );
+      check(
+        !/dashboard/i.test(after("TICKER_TAKEN", true)) && /burns when the window closes/.test(after("TICKER_TAKEN", true)),
+        "[13] …TICKER_TAKEN alone offers no recovery: the register route checks the ticker in every mode, so it says the allocation burns",
+        after("TICKER_TAKEN", true)
+      );
+      eq(
+        CODES.filter((c) => c !== "TICKER_TAKEN" && !/dashboard/.test(after(c, false))),
+        [],
+        "[13] a farmed after-mint refusal (INVALID_MODE included) names the dashboard's registration — none says nothing can be done"
+      );
+      const before = (c: string, curated: boolean) => copy(c, "before-signing", curated);
+      eq(
+        CODES.map((c) => [c, before(c, false) === null ? "null" : /[Nn]othing was signed/.test(before(c, false) as string) ? "unsigned" : "?"]),
+        [["HASHTAG_TAKEN", "unsigned"], ["TICKER_TAKEN", "unsigned"], ["INVALID_HASHTAG", "unsigned"], ["HASHTAG_CHECK_FAILED", "unsigned"], ["INVALID_SLICES", "null"], ["INVALID_MODE", "null"], ["NOT_MIGRATED", "null"]],
+        "[13] before signing, the pipeline's four codes each say nothing was signed; the after-mint-only three are null"
+      );
+      check(copy("SOMETHING_ELSE", "after-mint", true) === null && copy(undefined, "before-signing", false) === null, "[13] an unknown code is null — the caller shows the route's own reason, never a guess");
+    } catch (e) {
+      check(false, "[13] the composer's marketingRefusalCopy lifts and runs", e instanceof Error ? e.message : String(e));
+    }
+    check(!/can only be registered when the coin is created/.test(lci), "[13] the retired 'can only be registered when the coin is created' is gone from the composer");
+    check(/marketingRefusalCopy\(success\.marketing\.reason, "after-mint", success\.marketingCurated === true\)/.test(lci), "[13] the success pane words a curated launch's refusal with the curated story");
+    {
+      const reg = codeOf("src/app/api/launchpad/[mint]/pre-launch/register/route.ts");
+      check(
+        /const curated = allocation\.curated;/.test(reg) &&
+          /if \(!curated\) \{[\s\S]{0,200}inspectHashtag\(/.test(reg) &&
+          /mode: curated \? "CURATED" : "OPEN"/.test(reg) &&
+          /hashtag,\s*slices: curated \? \[\] : null,/.test(reg),
+        "[13] the register route takes the shape from the chain and registers a curated allocation CURATED, with no hashtag and no slices yet — the recovery the composer names is real"
+      );
+      const iFree = reg.indexOf("checkCampaignKeyAvailability({ ticker: auth.launch.ticker, tag: hashtag })");
+      check(iFree > 0 && iFree < reg.indexOf("registerMarketingCampaign("), "[13] …and checks the ticker before it registers, in every mode — so a taken ticker has no recovery there, as TICKER_TAKEN says");
+    }
+
+    // [5] The composer refuses a pasted wallet of the creator's own BEFORE
+    // signing: resolve's `walletResults` answer it, executed against a stub.
+    try {
+      const { normalizeHandle } = await import("../src/lib/launchpad/whitelist");
+      const calls: { url: string; body: { handles?: string[]; wallets?: string[] } }[] = [];
+      let respond: (body: { handles?: string[]; wallets?: string[] }) => Response = () => json(500, {});
+      const stubFetch = async (url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body));
+        calls.push({ url, body });
+        return respond(body);
+      };
+      const { resolveSliceRecipients } = lift(LCI, ["RESOLVE_BATCH", "resolveSliceRecipients"], { normalizeHandle, fetch: stubFetch });
+      const MINE = pk(0x51), THEIRS = pk(0x52), SILENT = pk(0x53), ODD = pk(0x54);
+      respond = (b) =>
+        json(200, {
+          results: (b.handles ?? []).map((handle) => ({ handle, wallet: pk(0x60), self: false })),
+          walletResults: [{ wallet: MINE, self: true }, { wallet: THEIRS, self: false }, { wallet: ODD, self: "no" }],
+        });
+      const r = await resolveSliceRecipients(["alice"], [MINE, THEIRS, SILENT, ODD]);
+      check(
+        calls.length === 1 && calls[0].url === "/api/marketing/resolve" && ser(calls[0].body.wallets) === ser([MINE, THEIRS, SILENT, ODD]) && ser(calls[0].body.handles) === ser(["alice"]),
+        "[5] pasted slice wallets go to POST /api/marketing/resolve as `wallets`, beside the handles"
+      );
+      eq(
+        [r.wallets[MINE]?.status, r.wallets[THEIRS]?.status, r.wallets[SILENT]?.status, r.wallets[ODD]?.status, r.handles.alice?.status],
+        ["self", "ok", "error", "error", "ok"],
+        "[5] …read back from walletResults: one of mine → self (refused), not mine → ok, unanswered or malformed → UNCHECKED, never ok"
+      );
+      calls.length = 0;
+      await resolveSliceRecipients(["bob"], []);
+      check(calls.length === 1 && !("wallets" in calls[0].body), "[5] …no `wallets` key when nothing was pasted");
+      respond = () => json(401, { error: "UNAUTHORIZED" });
+      check((await resolveSliceRecipients([], [THEIRS])).wallets[THEIRS]?.status === "error", "[5] …a 401 leaves a pasted wallet unchecked");
+      respond = () => {
+        throw new Error("network down");
+      };
+      check((await resolveSliceRecipients([], [THEIRS])).wallets[THEIRS]?.status === "error", "[5] …and so does a transport failure");
+      calls.length = 0;
+      respond = (b) => json(200, { results: [], walletResults: (b.wallets ?? []).map((wallet) => ({ wallet, self: false })) });
+      const many = Array.from({ length: 25 }, (_, i) => pk(0x80 + i));
+      const m = await resolveSliceRecipients([], many);
+      check(
+        calls.length === 2 && calls.every((c) => (c.body.handles?.length ?? 0) + (c.body.wallets?.length ?? 0) <= 20) && many.every((w) => m.wallets[w]?.status === "ok"),
+        "[5] …in batches the route accepts (≤ 20 handles + wallets a call), every wallet answered"
+      );
+    } catch (e) {
+      check(false, "[5] the composer's resolveSliceRecipients lifts and runs", e instanceof Error ? e.message : String(e));
+    }
+    check(
+      /if \(!issue && wallet && !handle\) \{\s*const chk = walletChecks\[wallet\];\s*if \(!chk \|\| chk\.status === "checking"\) resolving = true;\s*else if \(chk\.status === "self"\)/.test(lci) &&
+        /const slicesValid =\s*sliceViews\.length > 0 &&\s*!slicesResolving &&/.test(lci),
+      "[5] a pasted wallet's row is not valid until checked, is refused when it is the creator's, and Create waits for it"
+    );
+    {
+      const iFresh = lci.indexOf("const fresh = await resolveSliceRecipients(handles, pasted);");
+      const iOwn = lci.indexOf('const own = pasted.filter((w) => fresh.wallets[w]?.status === "self");');
+      const iPipe = lci.indexOf("await runFairLaunchPipeline(");
+      const stop = lci.slice(iOwn, iPipe);
+      check(
+        /const pasted = Array\.from\(\s*new Set\(curatedSlices\.flatMap\(\(sl\) => \(sl\.handle \? \[\] : \[sl\.wallet\]\)\)\)\s*\);/.test(lci) &&
+          iFresh > 0 && iOwn > iFresh && iPipe > iOwn &&
+          /const unchecked = pasted\.filter\(\(w\) => fresh\.wallets\[w\]\?\.status !== "ok" && fresh\.wallets\[w\]\?\.status !== "self"\);/.test(stop) &&
+          /if \(moved\.length > 0 \|\| own\.length > 0 \|\| unchecked\.length > 0\) \{[\s\S]*?setSubmitting\(false\);\s*return;/.test(stop),
+        "[5] submit asks again for every pasted wallet BEFORE the pipeline, and stops on an own or unchecked one — before any signature"
+      );
+      check((lci.match(/runFairLaunchPipeline\(/g) ?? []).length === 1, "[5] …and that is the composer's only pipeline call");
+    }
+
+    // [12] The dashboard: an empty Whitelist is a list to build, and the
+    // burn line says what the chain counts.
+    const SEC = "src/components/dashboard/PreLaunchCampaignSection.tsx";
+    const sec = codeOf(SEC);
+    check(
+      /const emptyList = toWhitelist && approvable === 0;/.test(sec) && /const switchBlock = emptyList \? "Add at least one wallet, then save on chain\." : signBlock;/.test(sec),
+      "[12] an empty Whitelist is a list to build: the drift banner's switch waits for an approved wallet and asks for one"
+    );
+    const client = await import("../src/lib/dashboard/preLaunchClient");
+    const dash = await import("../src/lib/dashboard/preLaunch");
+    type Detail = import("../src/lib/dashboard/types").PreLaunchDetailVM;
+    type Row = import("../src/lib/dashboard/types").PreLaunchRowVM;
+    const rowOf = (o: Partial<Row>): Row => ({ wallet: pk(0x70), userId: null, username: null, avatarUrl: null, points: null, desired: null, onchain: null, sliceBps: null, claimedRaw: null, source: null, ...o });
+    const detailOf = (c: Partial<Detail["campaign"]> = {}, rows: Row[] = []): Detail => ({
+      campaign: {
+        id: "c1", mode: "OPEN", hashtag: "dogeszn", ticker: "DOGE", allocationBps: 500, thresholdWallets: 25, windowSeconds: 7 * 86_400,
+        launchAt: null, claimEnd: null, status: "FUNDED", founderWallet: null, gate: null, drift: null, thresholdMet: false, settled: false,
+        wouldBeLeaves: 0, wouldBeCut: 0, curated: null, ...c,
+      },
+      rows,
+      pendingMemberWrites: [],
+    });
+    check(!/WHITELIST_EMPTY/.test(codeOf("src/lib/dashboard/preLaunchClient.ts")), "[12] the demo twin never refuses an empty whitelist");
+    {
+      const empty = client.demoPreLaunchApi(detailOf());
+      const w = await empty.setIntent("WHITELIST");
+      const l = await empty.load();
+      check(
+        w.ok && l.kind === "ok" && l.detail.campaign.mode === "WHITELIST" && l.detail.campaign.drift === "GATE_NOT_ON_CHAIN" && l.detail.rows.length === 0,
+        "[12] EXECUTED: an Open campaign nobody earned on flips to Whitelist with an empty list, drift GATE_NOT_ON_CHAIN until a wallet is added and the switch signed"
+      );
+      const drift: string[] = [];
+      for (const intent of ["OPEN", "WHITELIST"] as const) {
+        for (const gate of [null, { mode: "OPEN" as const, approvedCount: 0, version: 1 }, { mode: "WHITELIST" as const, approvedCount: 2, version: 3 }]) {
+          const api = client.demoPreLaunchApi(detailOf({ gate }));
+          await api.setIntent(intent);
+          const got = await api.load();
+          const want = poll.gateDrift(intent, gate);
+          if (got.kind !== "ok" || got.detail.campaign.drift !== want) drift.push(`${intent} vs ${gate?.mode ?? "absent"}: ${got.kind === "ok" ? got.detail.campaign.drift : got.kind}, want ${want}`);
+        }
+      }
+      eq(drift, [], "[12] …the twin's drift is poll.ts gateDrift(intent, gate) for every intent and gate");
+      const A = pk(0x71), B = pk(0x72), C = pk(0x73), D = pk(0x74), E = pk(0x75);
+      const seeded = client.demoPreLaunchApi(
+        detailOf({}, [
+          rowOf({ wallet: A, points: 10 }),
+          rowOf({ wallet: B, points: 5, desired: "REMOVED" }),
+          rowOf({ wallet: C, points: 0 }),
+          rowOf({ wallet: D, points: 3, desired: "CLEARED" }),
+          rowOf({ wallet: E, points: 7, onchain: "REMOVED" }),
+        ])
+      );
+      await seeded.setIntent("WHITELIST");
+      const s = await seeded.load();
+      eq(
+        s.kind === "ok" ? s.detail.rows.map((x) => x.desired) : null,
+        ["APPROVED", "REMOVED", null, "APPROVED", null],
+        "[12] …and seeds like the route: earned rows with no staged status (or CLEARED) become APPROVED; a removal — staged or on chain — stays"
+      );
+      const cur = client.demoPreLaunchApi(detailOf({ mode: "CURATED", hashtag: null, thresholdWallets: 0 }));
+      const locked = await cur.setIntent("OPEN");
+      check(!locked.ok && locked.code === "MODE_LOCKED", "[12] …a founder-curated allocation has no switch (MODE_LOCKED)");
+    }
+    {
+      const now = Date.parse("2026-10-17T00:00:00Z");
+      const end = "2026-10-20T00:00:00Z";
+      const at = dash.formatWhen(end);
+      const burn = (o: Partial<Parameters<typeof dash.burnStatus>[0]> = {}, t = now) =>
+        dash.burnStatus({ settled: false, thresholdMet: false, claimEnd: end, thresholdWallets: 10, mode: "OPEN", ...o }, t);
+      const unmet = { tone: "warn", text: `Burns at ${at} unless 10 wallets have earned by the last daily snapshot before then.` };
+      eq([burn(), burn({ mode: "WHITELIST" })], [unmet, unmet], "[12] burnStatus, EXECUTED: an unmet Open / Whitelist threshold names the last daily snapshot as the deadline — the chain counts published snapshots, not points earned after them");
+      eq(burn({ mode: "CURATED", thresholdWallets: 0 }), { tone: "warn", text: `Burns at ${at} unless your slices are published by then.` }, "[12] …an unpublished curated allocation burns unless the founder publishes");
+      check(burn({}, Date.parse(end)).tone === "warn" && /burns/.test(burn({}, Date.parse(end)).text), "[12] …a window closed short says the whole allocation burns");
+      eq(burn({ settled: true }), { tone: "done", text: "Burned — supply is back to 1,000,000,000." }, "[12] …a settled, unmet allocation: supply is back to one billion");
+      check(burn({ settled: null }).tone === "info" && burn({ thresholdMet: null }).tone === "info", "[12] …and an unreadable allocation is 'unknown', never a guess");
+    }
+
+    // The integration's own: NOT_RECORDED, the curated registration, the rows.
+    {
+      const claimMod = await import("../src/lib/marketing/client/claim");
+      eq(
+        claimMod.NOT_RECORDED_CLAIM_COPY,
+        "The founder's slices are published on chain — Sigma records them by the next nightly run; check back then.",
+        "NOT_RECORDED_CLAIM_COPY is one sentence, verbatim, on every claim surface (true because [6] reconciles a curated record on every poll run)"
+      );
+      const realFetch = globalThis.fetch;
+      try {
+        const mapped: string[] = [];
+        for (const error of ["NOT_RECORDED", "NO_SNAPSHOT", "NOT_IN_SNAPSHOT", "NOT_FOUND"]) {
+          globalThis.fetch = (async () => json(404, { error })) as unknown as typeof fetch;
+          // A throw is recorded, not propagated — a mapping that broke must
+          // read as this check failing, not as the gate crashing.
+          mapped.push(await claimMod.fetchClaimProof("DOGE", pk(1)).then((x) => x.kind, (e: unknown) => `threw ${e instanceof Error ? e.message : String(e)}`));
+        }
+        eq(mapped, ["not_recorded", "no_snapshot", "not_in_snapshot", "not_found"], "fetchClaimProof, EXECUTED: a 404 NOT_RECORDED is its own named state (published on chain, not yet recorded), beside the three it had");
+        globalThis.fetch = (async () => json(404, { error: "SOMETHING_ELSE" })) as unknown as typeof fetch;
+        await throws(() => claimMod.fetchClaimProof("DOGE", pk(1)), "…and an unnamed 404 still throws — never read as excluded");
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+      const proofRoute = codeOf("src/app/api/marketing/proof/route.ts");
+      const iRoot = proofRoute.indexOf("where: { campaignId: campaign.id, root: chainRoot }");
+      const iNr = proofRoute.indexOf('if (!snapshot) return NextResponse.json({ error: "NOT_RECORDED" }, { status: 404 });');
+      check(iRoot > 0 && iNr > iRoot && proofRoute.slice(iRoot, iNr).length < 300, "the proof route answers 404 NOT_RECORDED only for a curated root the chain holds that Sigma has not recorded");
+    }
+    {
+      const rc = sec.slice(sec.indexOf("function RegisterCampaign("));
+      const iCurated = rc.indexOf("if (curated) {");
+      const iInput = rc.indexOf('aria-label="Campaign hashtag"');
+      check(
+        /const curated = summary\.curated === true;/.test(rc) && iCurated > 0 && iInput > iCurated &&
+          /const hashtag = curated \? null : tag;/.test(rc) && /await api\.register\(hashtag\)/.test(rc),
+        "the dashboard's registration has a founder-curated branch: it returns before the hashtag field and registers with null"
+      );
+      check(/const key = closed \? null : curated \? `\$\{ticker\}\|` : tag \? `\$\{ticker\}\|\$\{tag\}` : null;/.test(rc), "…its live availability check is ticker-only (the ticker index applies in every mode, §4)");
+      check(
+        /const a = decodeMarketingAllocationAccount\(info\.data\);[\s\S]{0,400}curated: a\.curated,/.test(codeOf("src/components/dashboard/ManagedListsSection.tsx")),
+        "…and which branch shows is the allocation's shape read from the chain (threshold 0 ⇔ curated)"
+      );
+      const sent: { url: string; method?: string; body?: string }[] = [];
+      const realFetch = globalThis.fetch;
+      try {
+        globalThis.fetch = (async (url: string, init: RequestInit) => {
+          sent.push({ url, method: init.method, body: init.body as string | undefined });
+          return json(200, { ok: true });
+        }) as unknown as typeof fetch;
+        const api = client.preLaunchApiFor(pk(7));
+        await api.register(null);
+        await api.register("dogeszn");
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+      eq(
+        sent.map((x) => [x.url, x.method, x.body]),
+        [
+          [`/api/launchpad/${pk(7)}/pre-launch/register`, "POST", "{}"],
+          [`/api/launchpad/${pk(7)}/pre-launch/register`, "POST", '{"hashtag":"dogeszn"}'],
+        ],
+        "…EXECUTED: register(null) posts {} — the route reads the shape from the chain — and a farmed one posts its hashtag"
+      );
+    }
+    try {
+      const { rowName, rowDetail } = lift(SEC, ["rowName", "rowDetail"], { shortWallet: dash.shortWallet });
+      const W = pk(9);
+      const short = dash.shortWallet(W);
+      eq(
+        [rowName({ username: null, wallet: W }), rowDetail({ username: null, wallet: W }, "120 pts"), rowName({ username: "kira", wallet: W }), rowDetail({ username: "kira", wallet: W }, "80 pts", null, false)],
+        [short, "120 pts", "@kira", `${short} · 80 pts`],
+        "rows, EXECUTED: no username → the short wallet, not repeated underneath; a handle → @handle with the short wallet underneath"
+      );
+    } catch (e) {
+      check(false, "the section's rowName / rowDetail lift and run", e instanceof Error ? e.message : String(e));
+    }
+    check(!/No Sigma account/i.test(sec), "…and the section never says \"No Sigma account\" — since review [9] it does not look the owner up, so it cannot know");
+    eq(
+      [dash.preLaunchRefusalCopy("NOT_A_PARTICIPANT", "CURATED"), /hashtag is the only way in/.test(dash.preLaunchRefusalCopy("NOT_A_PARTICIPANT", "OPEN") ?? ""), dash.preLaunchRefusalCopy("NOT_REMOVED") !== null],
+      [null, true, true],
+      "the refusal table: NOT_A_PARTICIPANT on a curated list is null (the route's 'holds no slice' shows, not the hashtag rule); NOT_REMOVED has its sentence"
+    );
+
+    // ── Client fix pass (2026-10-17): NOT_MIGRATED is its own refusal, and a
+    // curated creator is never told about a hashtag ──
+    // Until the founder applies prisma/sql/2026-10-17-pre-launch-marketing.sql
+    // the check route answers 503 { error: "NOT_MIGRATED" } ([13] above pins
+    // the route). The pipeline read every non-200 as HASHTAG_CHECK_FAILED and
+    // the composer worded that as "try again in a moment" — false for as long
+    // as the SQL is missing — and told a Founder-curated creator about a
+    // hashtag they never entered. EXECUTED: the pipeline's
+    // checkMarketingAvailability is lifted out of the source and run against a
+    // stubbed fetch; the composer's marketingRefusalCopy is lifted and run.
+    try {
+      const { normalizeHashtag } = await import("../src/lib/marketing/hashtag");
+      class PipelineError extends Error {
+        step: string;
+        code: string;
+        constructor(o: { step: string; code: string; message: string }) {
+          super(o.message);
+          this.step = o.step;
+          this.code = o.code;
+        }
+      }
+      let answer: () => Response = () => json(200, { available: true });
+      const urls: string[] = [];
+      const stubFetch = async (url: string) => {
+        urls.push(url);
+        return answer();
+      };
+      const PIPE = "src/lib/solana/launchPipeline.ts";
+      const { checkMarketingAvailability, MARKETING_NOT_READY_MESSAGE } = lift(PIPE, ["MARKETING_NOT_READY_MESSAGE", "checkMarketingAvailability"], {
+        normalizeHashtag,
+        PipelineError,
+        fetch: stubFetch,
+      });
+      eq(
+        MARKETING_NOT_READY_MESSAGE,
+        "Pre-launch marketing isn't available on Sigma yet — launch with it off, or try again once it is. Nothing was signed.",
+        "MARKETING_NOT_READY's sentence, verbatim: not available yet, launch without it, nothing was signed — never 'try again in a moment'"
+      );
+      const OPEN = { bps: 500, windowSeconds: 86_400, mode: "OPEN", hashtag: "dogeszn", slices: null };
+      const CURATED = { bps: 500, windowSeconds: 86_400 * 21, mode: "CURATED", hashtag: null, slices: [{ wallet: pk(0x81), points: 100 }] };
+      const outcome = async (respond: () => Response, m: unknown): Promise<[string, string]> => {
+        answer = respond;
+        try {
+          await checkMarketingAvailability("DOGE", m);
+          return ["available", ""];
+        } catch (e) {
+          return e instanceof PipelineError ? [e.code, e.message] : ["threw", e instanceof Error ? e.message : String(e)];
+        }
+      };
+      const notMigrated = () => json(503, { error: "NOT_MIGRATED", message: "Pre-launch marketing isn't set up on this deployment yet." });
+      const [nmOpen, nmCurated] = [await outcome(notMigrated, OPEN), await outcome(notMigrated, CURATED)];
+      eq(
+        [nmOpen, nmCurated],
+        [["MARKETING_NOT_READY", MARKETING_NOT_READY_MESSAGE], ["MARKETING_NOT_READY", MARKETING_NOT_READY_MESSAGE]],
+        "the pipeline maps the route's 503 NOT_MIGRATED to MARKETING_NOT_READY in every mode, before any signature"
+      );
+      const transient = [
+        await outcome(() => json(503, { error: "CHECK_FAILED", message: "Couldn't check availability right now — try again in a moment." }), OPEN),
+        await outcome(() => new Response("upstream down", { status: 503 }), OPEN),
+        await outcome(() => json(200, { error: "NOT_MIGRATED" }), OPEN),
+        await outcome(() => json(429, { error: "NOT_MIGRATED" }), OPEN),
+      ].map(([code]) => code);
+      eq(
+        transient,
+        ["HASHTAG_CHECK_FAILED", "HASHTAG_CHECK_FAILED", "HASHTAG_CHECK_FAILED", "HASHTAG_CHECK_FAILED"],
+        "…only that exact answer: an unreachable database (503 CHECK_FAILED), an unreadable 503, a 200 that is no verdict and a 429 stay HASHTAG_CHECK_FAILED — 'could not check' is never 'free' and never 'not ready'"
+      );
+      eq(await outcome(() => json(200, { available: true }), OPEN), ["available", ""], "…and an available answer still passes");
+      const [, farmedFailed] = await outcome(() => json(503, { error: "CHECK_FAILED" }), OPEN);
+      const [curatedCode, curatedFailed] = await outcome(() => json(503, { error: "CHECK_FAILED" }), CURATED);
+      check(
+        curatedCode === "HASHTAG_CHECK_FAILED" && !/hashtag/i.test(curatedFailed) && /your ticker is free/.test(curatedFailed) && /your ticker and hashtag are free/.test(farmedFailed),
+        "the pipeline's HASHTAG_CHECK_FAILED names the ticker alone for a curated launch, the ticker and hashtag for a farmed one",
+        `${curatedFailed} | ${farmedFailed}`
+      );
+      check(urls.length > 0 && urls.every((u) => u.startsWith("/api/marketing/hashtag/check?")), "…every call went to the one availability route");
+      const { marketingRefusalCopy: copy } = lift(LCI, ["CURATED_RECOVERY", "CURATED_NOT_REGISTERED_AFTER_MINT", "marketingRefusalCopy"], { MARKETING_NOT_READY_MESSAGE });
+      eq(
+        [copy("MARKETING_NOT_READY", "before-signing", false), copy("MARKETING_NOT_READY", "before-signing", true), copy("MARKETING_NOT_READY", "after-mint", false), copy("MARKETING_NOT_READY", "after-mint", true)],
+        [MARKETING_NOT_READY_MESSAGE, MARKETING_NOT_READY_MESSAGE, null, null],
+        "the composer shows the pipeline's own MARKETING_NOT_READY sentence before signing (null after a mint — the metadata route answers NOT_MIGRATED there)"
+      );
+      const cBefore = copy("HASHTAG_CHECK_FAILED", "before-signing", true) ?? "";
+      const fBefore = copy("HASHTAG_CHECK_FAILED", "before-signing", false) ?? "";
+      check(
+        !/hashtag/i.test(cBefore) && /your ticker is free/.test(cBefore) && /[Nn]othing was signed/.test(cBefore) && /your ticker and hashtag are free/.test(fBefore),
+        "the composer's before-signing HASHTAG_CHECK_FAILED is mode-aware: a curated creator reads 'couldn't check whether your ticker is free', never a hashtag",
+        `${cBefore} | ${fBefore}`
+      );
+      check(
+        /marketingRefusalCopy\(err\.code, "before-signing", marketing\?\.mode === "CURATED"\)/.test(lci),
+        "…and the submit's catch passes the launch's own mode, so the curated sentence is the one a curated launch shows"
+      );
+    } catch (e) {
+      check(false, "the pipeline's checkMarketingAvailability and the composer's marketingRefusalCopy lift and run", e instanceof Error ? e.message : String(e));
     }
   }
 

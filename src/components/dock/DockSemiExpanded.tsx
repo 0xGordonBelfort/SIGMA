@@ -242,6 +242,9 @@ import {
   Send,
   Star,
   TrendingUp,
+  // 2026-10-17 — the chat seat's face when a chat-off pre-launch docks its
+  // airdrop board there (see `chatOffPanel`).
+  Trophy,
   Lock,
   UserRound,
   // 2026-08-07 — the token hero's control row (✕ at the far right, the
@@ -5545,11 +5548,14 @@ function DockTokenSemiRedesign({
   aggregated,
   ads,
   favoriteKey,
+  chatOffPanel,
 }: {
   token: Tv2TokenData;
   /** Forwarded to the watchlist star — see SemiTokenWatchlistControl's note
    *  on why an aggregated pair's favourites key is not its mint. */
   favoriteKey?: string;
+  /** See DockTokenSemiView. */
+  chatOffPanel?: SemiChatOffPanel;
   onExpand: () => void;
   onClose?: () => void;
   /** AGGREGATED PAIR — a token Sigma lists but did not launch (a
@@ -6295,8 +6301,12 @@ function DockTokenSemiRedesign({
      checkCommunityAccessForUser via the join POST; the client read is
      presentational and fail-closed) PLUS the founder's follow
      requirement — both must pass before a gated chat unlocks. */
-  const [chatOpen, setChatOpen] = useState(false);
-  const [chatEverOpen, setChatEverOpen] = useState(false);
+  // A chat-off token's seat may open on mount when the host asks (the
+  // Pre-launch tab's board — see SemiChatOffPanel.openInitially).
+  const seatOpensOnMount =
+    !presale && l.chatEnabled === false && chatOffPanel?.openInitially === true;
+  const [chatOpen, setChatOpen] = useState(seatOpensOnMount);
+  const [chatEverOpen, setChatEverOpen] = useState(seatOpensOnMount);
   /* ── Swap drawer (founder round 19) — the far-right $ button. Same
      shell, same height, same slide as the chat drawer; the two are
      mutually exclusive (opening one closes the other, the room's own
@@ -6522,6 +6532,18 @@ function DockTokenSemiRedesign({
     ? tradeMarks.some((m) => m.side === "buy")
     : (chatHeldRaw ?? 0n) > 0n;
   const chatWall = !presale && chatGated && !(chatHoldsOk && following);
+  /* ── NO COMMUNITY CHAT (founder 2026-10-17, audit §9) ──
+     The creator launched without one (LaunchCardData.chatEnabled === false):
+     there is no c-<mint> room, the rooms API answers 409 CHAT_DISABLED, and
+     the Chat seat must not open a drawer onto a chat that does not exist. The
+     seat holds what the host gives it instead — /communities gives a
+     pre-launch its airdrop board (§3.5a: "a pre-launch card whose chat is off
+     opens the dock's trading view with the board") — and without one it
+     stands disabled. A PRE-SALE keeps its seat either way: its thread is the
+     open comments room p-<mint> (or the creator's frat), which the chat
+     toggle does not close (§5 q9). */
+  const chatOff = !presale && l.chatEnabled === false;
+  const chatSeatPanel = chatOff ? (chatOffPanel ?? null) : null;
 
   return (
     <Tv2TokenProvider value={token}>
@@ -7133,6 +7155,33 @@ function DockTokenSemiRedesign({
                  roomKey c-<mint>): its built-in pinned strip carries the
                  main room's pins verbatim. ─────────────────────────── */}
           <SemiDrawer open={chatOpen} testid="dock-semi-chat-drawer">
+            {chatOff ? (
+              /* The chat seat's stand-in (see chatOff above): the host's
+                 panel under a plain header, never a ChatRoom. */
+              <>
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-ink-800/60 px-3 py-2">
+                  <div className="min-w-0 flex-1 leading-tight">
+                    <div className="truncate text-[13px] font-extrabold text-white">{l.name}</div>
+                    <div className="truncate text-[10.5px] font-bold text-ink-400">
+                      {chatSeatPanel?.label ?? "No community chat"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setChatOpen(false)}
+                    aria-label="Close"
+                    title="Close"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-ink-700 bg-ink-900/60 text-ink-300 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <div className="relative flex min-h-0 flex-1 flex-col p-2" data-testid="dock-semi-chat-off-panel">
+                  {chatEverOpen && chatSeatPanel ? chatSeatPanel.content : null}
+                </div>
+              </>
+            ) : (
+            <>
               {/* Header: room identity · Follow ⇄ Subscribe · ✕. The
                   follow button is the SAME lifted state as the banner's —
                   following here also satisfies the gate's follow leg. */}
@@ -7279,6 +7328,8 @@ function DockTokenSemiRedesign({
                   </div>
                 )}
               </div>
+            </>
+            )}
           </SemiDrawer>
           {/* ── Trade drawer (founder rounds 19 + 19b) — the $ button's
                  bottom drawer: same height + slide as the chat drawer.
@@ -7341,6 +7392,15 @@ function DockTokenSemiRedesign({
                chat · Holders · Σ bolt · σ · $ (LiveActionBar, 76px). ── */}
         <SemiActionBar
           onChat={toggleChat}
+          {...(chatOff
+            ? chatSeatPanel
+              ? {
+                  chatIcon: <Trophy size={16} />,
+                  chatLabel: chatSeatPanel.label,
+                  chatActive: chatOpen,
+                }
+              : { chatLabel: "No community chat", chatDisabled: true }
+            : {})}
           onHolders={toggleHolders}
           holdersActive={holdersOpen}
           holdersLabel={presale ? "Backers" : "Holders"}
@@ -7399,11 +7459,19 @@ export function DockTokenSemiView({
   aggregated,
   ads,
   favoriteKey,
+  chatOffPanel,
 }: {
   /** The watchlist identity, when it differs from the mint. Hosts that open
    *  this view on an AGGREGATED row must pass it — see
    *  SemiTokenWatchlistControl's note. Sigma-launched subjects omit it. */
   favoriteKey?: string;
+  /** What the footer's Chat seat opens for a token whose creator launched
+   *  WITHOUT a community chat (token.launch.chatEnabled === false; founder
+   *  2026-10-17). /communities passes a pre-launch's airdrop board here
+   *  (§3.5a). Ignored while the token has its chat; omitted on a chat-off
+   *  token, the seat is disabled rather than opening a room that is not
+   *  there. */
+  chatOffPanel?: SemiChatOffPanel;
   /** Prepared by the Terminal via its entryToTv2Token mapper — the same
    *  value the r29 rail fed Tv2TokenProvider. */
   token: Tv2TokenData;
@@ -7447,9 +7515,22 @@ export function DockTokenSemiView({
       aggregated={aggregated}
       favoriteKey={favoriteKey}
       ads={ads}
+      chatOffPanel={chatOffPanel}
     />
   );
 }
+
+/** The chat seat's stand-in on a chat-off token — see DockTokenSemiView. */
+export type SemiChatOffPanel = {
+  /** The seat's label and the drawer's subtitle ("Airdrop leaderboard"). */
+  label: string;
+  /** The drawer's body; it fills the drawer and owns its own scrolling. */
+  content: React.ReactNode;
+  /** Open the seat's drawer when the view mounts — the Pre-launch tab's
+   *  click is a request for the board, so it is on screen at once, one ✕
+   *  from the chart. */
+  openInitially?: boolean;
+};
 
 /* ── Prediction market ──────────────────────────────────────────── */
 

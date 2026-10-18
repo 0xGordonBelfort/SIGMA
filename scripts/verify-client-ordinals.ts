@@ -238,6 +238,13 @@ const CASES: Case[] = [
     build: () => lp.buildCreateLaunchSplitInstruction({ ...SPLIT_ARGS, hourUtc: 255, teamWallet: null, teamBps: 0, devBps: 50, holdersBps: 0, marketingBps: 0, marketingWindowSeconds: 0 }) },
   { ix: "create_launch_split", idl: lpIdl, via: "buildCreateLaunchSplitInstruction (team 10 / dev 20 / holders 20, hour 9, marketing 20% over 7 d)",
     build: () => lp.buildCreateLaunchSplitInstruction({ ...SPLIT_ARGS, hourUtc: 9, teamWallet: TEAM_WALLET, teamBps: 10, devBps: 20, holdersBps: 20, marketingBps: 2000, marketingWindowSeconds: 7 * 86_400 }) },
+  // Founder-curated (2026-10-17, docs/pre-launch-marketing-2026-10-17.md
+  // §3.3): the SAME builder emits create_launch_split_v2 — the same 17
+  // accounts, the ten args and `marketing_mode: u8` (91 bytes, exact under
+  // 2c). The farmed modes stay on v1 (the two cases above); 2f pins which
+  // discriminator each mode sends.
+  { ix: "create_launch_split_v2", idl: lpIdl, via: "buildCreateLaunchSplitInstruction (marketing 10% founder-curated — v2 wire, 91 B)",
+    build: () => lp.buildCreateLaunchSplitInstruction({ ...SPLIT_ARGS, hourUtc: 255, teamWallet: null, teamBps: 0, devBps: 50, holdersBps: 0, marketingBps: 1000, marketingWindowSeconds: 21 * 86_400, marketingMode: "CURATED" }) },
   { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: false)",
     build: () => lp.buildBuyInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, solIn: 1n, minTokensOut: 0n, proof: [] }) },
   { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: true)",
@@ -429,15 +436,21 @@ const MORE: Case[] = [
   { ix: "publish_marketing_snapshot", idl: lpIdl, via: "ixPublishSnapshot",
     build: () => mkt.ixPublishSnapshot({ authority: USER, mint: MINT,
       root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }) },
-  // ⚠️ NAMED ACCOUNTS ONLY for the two hooked instructions. claim_marketing and
-  // pay_paper_hands_tax end in Token-2022 transfers that invoke the composite
-  // hook, whose five extras travel as REMAINING accounts the client appends at
-  // send time (goldHookAccountMetas). The IDL lists the named accounts only,
-  // so the bare builder is exactly what to measure here — the same shape as
-  // diamonds' proof-less cases above. settle_marketing BURNS, and a burn never
-  // runs a hook: its five are the whole wire. Empty proof: `proof` is a Vec,
-  // so the arg check is a lower bound (2c).
-  { ix: "claim_marketing", idl: lpIdl, via: "ixClaim",
+  // ⚠️ NAMED ACCOUNTS ONLY for the two hooked instructions. claim_marketing_v2
+  // and pay_paper_hands_tax end in Token-2022 transfers that invoke the
+  // composite hook, whose five extras travel as REMAINING accounts the client
+  // appends at send time (goldHookAccountMetas). The IDL lists the named
+  // accounts only, so the bare builder is exactly what to measure here — the
+  // same shape as diamonds' proof-less cases above. settle_marketing BURNS,
+  // and a burn never runs a hook: its five are the whole wire. Empty proof:
+  // `proof` is a Vec, so the arg check is a lower bound (2c).
+  //
+  // THE LIVE CLAIM IS v2 SINCE 2026-10-17 (the claim button → claimAllocation
+  // → buildClaimInstruction → ixClaim): v1's twelve accounts, then the
+  // allocation's ["mgate"] and the claimant's ["mmember"]. v1 is retired on
+  // chain (MarketingClaimUseV2) and keeps ONE case below, through its renamed
+  // builder, so the deployed wire it refuses on is still measured.
+  { ix: "claim_marketing_v2", idl: lpIdl, via: "ixClaim",
     build: () => mkt.ixClaim({ mint: MINT, claimant: USER, points: 1n, proof: [] }) },
   { ix: "settle_marketing", idl: lpIdl, via: "ixSettle",
     build: () => mkt.ixSettle({ mint: MINT }) },
@@ -451,8 +464,23 @@ const MORE: Case[] = [
     build: () => lp.buildSetMarketingAuthorityInstruction({ authority: USER, newAuthority: P1 }) },
   { ix: "publish_marketing_snapshot", idl: lpIdl, via: "buildPublishMarketingSnapshotInstruction",
     build: () => lp.buildPublishMarketingSnapshotInstruction({ authority: USER, mint: MINT, root: new Uint8Array(32).fill(1), totalPoints: 1n, participantCount: 1 }) },
-  { ix: "claim_marketing", idl: lpIdl, via: "buildClaimMarketingInstruction",
-    build: () => lp.buildClaimMarketingInstruction({ mint: MINT, claimant: USER, points: 1n, proof: [] }) },
+  { ix: "claim_marketing_v2", idl: lpIdl, via: "buildClaimMarketingV2Instruction",
+    build: () => lp.buildClaimMarketingV2Instruction({ mint: MINT, claimant: USER, points: 1n, proof: [] }) },
+  { ix: "claim_marketing", idl: lpIdl, via: "buildClaimMarketingInstructionRetiredV1 (the retired v1 wire — used only by the retirement spec)",
+    build: () => lp.buildClaimMarketingInstructionRetiredV1({ mint: MINT, claimant: USER, points: 1n, proof: [] }) },
+  // ── Pre-launch marketing's founder writes (2026-10-17) — both modules ──
+  { ix: "set_marketing_mode", idl: lpIdl, via: "buildSetMarketingModeInstruction",
+    build: () => lp.buildSetMarketingModeInstruction({ founder: CREATOR, mint: MINT, expectedVersion: 0, mode: "WHITELIST" }) },
+  { ix: "set_marketing_mode", idl: lpIdl, via: "ixSetMarketingMode",
+    build: () => mkt.ixSetMarketingMode({ founder: CREATOR, mint: MINT, expectedVersion: 3, mode: "OPEN" }) },
+  { ix: "set_marketing_member", idl: lpIdl, via: "buildSetMarketingMemberInstruction",
+    build: () => lp.buildSetMarketingMemberInstruction({ founder: CREATOR, mint: MINT, wallet: K(27), status: "APPROVED" }) },
+  { ix: "set_marketing_member", idl: lpIdl, via: "ixSetMarketingMember",
+    build: () => mkt.ixSetMarketingMember({ founder: CREATOR, mint: MINT, wallet: K(27), status: "REMOVED" }) },
+  { ix: "publish_curated_snapshot", idl: lpIdl, via: "buildPublishCuratedSnapshotInstruction",
+    build: () => lp.buildPublishCuratedSnapshotInstruction({ founder: CREATOR, mint: MINT, root: new Uint8Array(32).fill(1), participantCount: 3, expectedTotalClaimed: 7n }) },
+  { ix: "publish_curated_snapshot", idl: lpIdl, via: "ixPublishCuratedSnapshot",
+    build: () => mkt.ixPublishCuratedSnapshot({ founder: CREATOR, mint: MINT, root: new Uint8Array(32).fill(1), participantCount: 3, expectedTotalClaimed: 7n }) },
   { ix: "settle_marketing", idl: lpIdl, via: "buildSettleMarketingInstruction",
     build: () => lp.buildSettleMarketingInstruction({ mint: MINT }) },
   { ix: "pay_paper_hands_tax", idl: lpIdl, via: "buildPayPaperHandsTaxInstruction",
@@ -710,6 +738,58 @@ console.log("\n── 2d. Big Red's optional slots carry the RIGHT ACCOUNTS, bot
     "  └ reclaim_big_red token-only residue passes the token slots and leaves lp_mint None");
 }
 
+console.log("\n── 2g. Pre-launch marketing (2026-10-17): the claim names THIS allocation's gate and THIS claimant's member; the founder's writes carry the wallet as an arg ──");
+{
+  // Section 2 sees claim_marketing_v2 as fourteen slots with the right roles;
+  // it cannot see that the last two are the RIGHT PDAs. A builder that passed
+  // another wallet's member (or another allocation's gate) would be refused
+  // by the seeds on chain — after the prompt — and one that passed nothing
+  // would not build. So assert content, as 2e/2f do.
+  try {
+    const alloc: PublicKey = lp.deriveMarketingAllocation(MINT)[0];
+    const gate: PublicKey = lp.deriveMarketingGate(alloc)[0];
+    const member: PublicKey = lp.deriveMarketingMember(alloc, USER)[0];
+    const v2: TransactionInstruction = mkt.ixClaim({ mint: MINT, claimant: USER, points: 7n, proof: [new Uint8Array(32).fill(9)] });
+    const v1: TransactionInstruction = lp.buildClaimMarketingInstructionRetiredV1({ mint: MINT, claimant: USER, points: 7n, proof: [new Uint8Array(32).fill(9)] });
+    const g = v2.keys[12], m = v2.keys[13];
+    check(v2.keys.length === 14 && !!g && g.pubkey.equals(gate) && !g.isWritable && !g.isSigner && !!m && m.pubkey.equals(member) && !m.isWritable && !m.isSigner,
+      "the live claim (ixClaim) ends in ['mgate', allocation] and ['mmember', allocation, claimant] — read-only, unsigned",
+      `slot 12 ${g?.pubkey.toBase58().slice(0, 8)}… slot 13 ${m?.pubkey.toBase58().slice(0, 8)}…`);
+    check(v2.keys.slice(0, 12).every((k, i) => k.pubkey.equals(v1.keys[i]!.pubkey) && k.isWritable === v1.keys[i]!.isWritable && k.isSigner === v1.keys[i]!.isSigner),
+      "  └ and its first twelve are v1's, slot for slot (the IDL's v2 list is v1's then the two)");
+    check(Buffer.from(v2.data.subarray(8)).equals(Buffer.from(v1.data.subarray(8))),
+      "  └ and its args are v1's byte for byte (points u64, proof Vec) — only the discriminator differs");
+    const mem: TransactionInstruction = lp.buildSetMarketingMemberInstruction({ founder: CREATOR, mint: MINT, wallet: K(27), status: "REMOVED" });
+    check(Buffer.from(mem.data.subarray(8, 40)).equals(K(27).toBuffer()) && mem.data[40] === 2 && mem.data.length === 41,
+      "set_marketing_member: the 32 bytes after the discriminator are the WALLET, then status 2 (removed) — 41 bytes");
+    check(mem.keys[2]!.pubkey.equals(lp.deriveMarketingMember(alloc, K(27))[0]) && mem.keys[1]!.pubkey.equals(gate),
+      "  └ and its member slot is ['mmember', allocation, THAT wallet], its gate slot this allocation's gate");
+    const signers = mem.keys.filter((k) => k.isSigner).map((k) => k.pubkey.toBase58());
+    check(signers.length === 1 && signers[0] === CREATOR.toBase58(), "  └ and the founder is the one and only signer (it pays both rents)");
+    let founderMsg = "";
+    try { lp.buildSetMarketingMemberInstruction({ founder: CREATOR, mint: MINT, wallet: CREATOR, status: "APPROVED" }); } catch (e) { founderMsg = String((e as Error).message); }
+    check(/MARKETING_FOUNDER_MEMBER/.test(founderMsg), "  └ the founder's own wallet is refused client-side (the program's MarketingFounderCannotClaim)", founderMsg || "built");
+    const mode: TransactionInstruction = lp.buildSetMarketingModeInstruction({ founder: CREATOR, mint: MINT, expectedVersion: 0x01020304, mode: "WHITELIST" });
+    check(mode.data.length === 13 && mode.data.readUInt32LE(8) === 0x01020304 && mode.data[12] === 1,
+      "set_marketing_mode: expected_version u32 LE then mode 1 (whitelist) — 13 bytes");
+    // MOVED BY DESIGN (review fix, 2026-10-17): 44 → 52 bytes — the
+    // undeployed instruction took expected_total_claimed, the compare-and-swap
+    // a claim landing mid-publish trips (MarketingCuratedClaimsMoved, 6102).
+    const pub: TransactionInstruction = lp.buildPublishCuratedSnapshotInstruction({ founder: CREATOR, mint: MINT, root: new Uint8Array(32).fill(5), participantCount: 9, expectedTotalClaimed: 0x0a0b_0c0d_0e0f_1011n });
+    check(pub.keys[0]!.pubkey.equals(alloc) && pub.keys[0]!.isWritable && pub.keys[1]!.pubkey.equals(CREATOR) && pub.keys[1]!.isSigner && pub.data.length === 52 && pub.data.readUInt32LE(40) === 9 && pub.data.readBigUInt64LE(44) === 0x0a0b_0c0d_0e0f_1011n,
+      "publish_curated_snapshot: the allocation (writable) and the FOUNDER signing; root, participant_count, then expected_total_claimed u64 LE — 52 bytes");
+    let casMsg = "";
+    try { lp.buildPublishCuratedSnapshotInstruction({ founder: CREATOR, mint: MINT, root: new Uint8Array(32).fill(5), participantCount: 9, expectedTotalClaimed: -1n }); } catch (e) { casMsg = String((e as Error).message); }
+    check(/expectedTotalClaimed must be a bigint/.test(casMsg), "  └ a negative compare-and-swap figure is refused client-side, never wrapped into a u64", casMsg || "built");
+  } catch (e) {
+    check(false, "the pre-launch marketing builders are callable",
+      `${String((e as Error).message).slice(0, 200)}\n` +
+      `        programs.ts must export buildClaimMarketingV2Instruction, buildClaimMarketingInstructionRetiredV1, ` +
+      `buildSetMarketingModeInstruction, buildSetMarketingMemberInstruction, buildPublishCuratedSnapshotInstruction, ` +
+      `deriveMarketingGate and deriveMarketingMember — docs/pre-launch-marketing-2026-10-17.md §3.4.`);
+  }
+}
+
 console.log("\n── 2e. set_launch_referral carries the PARTNER's wallet, not some other key ──");
 {
   // The 2b/2d lesson again: a count and a length cannot tell a correct builder
@@ -800,6 +880,34 @@ console.log("\n── 2f. The split (pivot §6.3): the create carries the ['spli
     refuse("a holders share on a pair market", { devBps: 30, holdersBps: 20, hourUtc: 9, pairMarket: true }, /SPLIT_HOLDERS_ON_PAIR/);
     refuse("a marketing allocation above 20 %", { marketingBps: 2100, marketingWindowSeconds: 7 * 86_400 }, /MARKETING_BPS/);
     refuse("a marketing window under 24 h", { marketingBps: 1000, marketingWindowSeconds: 3600 }, /MARKETING_WINDOW/);
+    // Pre-launch marketing's modes (2026-10-17): Founder-curated without an
+    // allocation is the program's MarketingModeInvalid, refused here first;
+    // a mode off the roster likewise.
+    refuse("Founder-curated with no allocation", { marketingBps: 0, marketingWindowSeconds: 0, marketingMode: "CURATED" }, /MARKETING_MODE/);
+    refuse("a marketing mode off the roster", { marketingBps: 1000, marketingWindowSeconds: 7 * 86_400, marketingMode: "FARMED" }, /MARKETING_MODE/);
+    // WHICH create each mode sends — by discriminator and length, against the
+    // IDL. A curated launch on v1 would be silently FARMED by the program
+    // (Anchor ignores trailing bytes; v1 has no mode arg): the one mistake a
+    // count cannot see.
+    {
+      const v1Disc = Buffer.from(spec.discriminator ?? []);
+      const v2Spec = lpIdl.instructions.find((i) => i.name === "create_launch_split_v2");
+      const v2Disc = Buffer.from(v2Spec?.discriminator ?? []);
+      const farmed = { ...bare, marketingBps: 1000, marketingWindowSeconds: 7 * 86_400 };
+      for (const mode of [undefined, "OPEN", "WHITELIST"] as const) {
+        const f: TransactionInstruction = lp.buildCreateLaunchSplitInstruction({ ...farmed, ...(mode ? { marketingMode: mode } : {}) });
+        check(Buffer.from(f.data.subarray(0, 8)).equals(v1Disc) && f.data.length === 90,
+          `  └ marketing mode ${mode ?? "(default)"} sends create_launch_split v1 — the deployed 90-byte wire`,
+          `disc ${Array.from(f.data.subarray(0, 8)).join(",")} length ${f.data.length}`);
+      }
+      const c: TransactionInstruction = lp.buildCreateLaunchSplitInstruction({ ...farmed, marketingMode: "CURATED" });
+      check(!!v2Spec && Buffer.from(c.data.subarray(0, 8)).equals(v2Disc) && c.data.length === 91 && c.data[90] === 1
+        && v2Spec.accounts.map((a) => a.name).join(",") === spec.accounts.map((a) => a.name).join(","),
+        "  └ Founder-curated sends create_launch_split_v2 — the same 17 accounts as v1, the ten args, then marketing_mode = 1 (91 bytes)",
+        `disc ${Array.from(c.data.subarray(0, 8)).join(",")} length ${c.data.length} last byte ${c.data[c.data.length - 1]}`);
+      check(c.keys[idx("marketing_allocation")]!.pubkey.equals(lp.deriveMarketingAllocation(MINT)[0]) && c.keys[idx("marketing_vault")]!.isWritable,
+        "  └ …and carries the allocation and its vault, writable — curated is a mode OF an allocation");
+    }
 
     // The trade side. launchSplitKeys is the ONE helper the trade builders
     // use: the record (read-only), the team destination (writable, only with
@@ -1011,6 +1119,15 @@ check(compared > 0, `${compared} builder(s) were actually built and compared`);
   // `build*Instruction` (launchpad/dex), `ix*` (escrow/bagwork),
   // `build*Ix` (diamonds). Matching all three is what stops a module being
   // enumerated as empty, which would read as "all covered".
+  const covered = new Set(CASES.map((c) => c.via.split(" ")[0]));
+  // The launchpad module's retired v1 claim builder ends in `RetiredV1`, so
+  // the `Instruction$` pattern does not enumerate it; it is listed by name so
+  // it can never lose its one case unnoticed.
+  check(typeof lp.buildClaimMarketingInstructionRetiredV1 === "function" && covered.has("buildClaimMarketingInstructionRetiredV1"),
+    "the retired v1 claim builder (buildClaimMarketingInstructionRetiredV1) still has its one case",
+    "the deployed claim_marketing wire must stay measured while the program refuses it (MarketingClaimUseV2)");
+  check(typeof lp.buildClaimMarketingInstruction !== "function",
+    "and nothing still exports the old name buildClaimMarketingInstruction — no call site can keep sending v1");
   const MODULES: { label: string; mod: any; re: RegExp }[] = [
     { label: "launchpad", mod: lp, re: /^build.*Instruction$/ },
     { label: "dex", mod: dex, re: /^build.*Instruction$/ },
@@ -1019,7 +1136,6 @@ check(compared > 0, `${compared} builder(s) were actually built and compared`);
     { label: "diamonds", mod: dia, re: /^build.*Ix$/ },
     { label: "marketing bolt-on (launchpad)", mod: mkt, re: /^ix[A-Z]/ },
   ];
-  const covered = new Set(CASES.map((c) => c.via.split(" ")[0]));
   let totalExported = 0;
   for (const m of MODULES) {
     const exported = Object.keys(m.mod).filter((k) => m.re.test(k) && typeof m.mod[k] === "function");

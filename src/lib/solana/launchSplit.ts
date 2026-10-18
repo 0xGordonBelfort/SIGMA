@@ -9,12 +9,18 @@
 // and then have the chain refuse it, and a hand-built POST cannot skip a rule
 // the form enforces. The refusal CODES are the pipeline's vocabulary
 // (SPLIT_SUM, SPLIT_TEAM_WALLET_REQUIRED, SPLIT_HOUR, SPLIT_HOLDERS_ON_PAIR,
-// SPLIT_PRESALE_FIXED, MARKETING_BPS, MARKETING_WINDOW); each mirrors one
-// program refusal (SplitSumMismatch 6062, SplitTeamWalletRequired 6063,
-// SplitHourInvalid 6064, SplitHoldersOnQuoteMarket 6066,
+// SPLIT_PRESALE_FIXED, MARKETING_BPS, MARKETING_WINDOW, MARKETING_MODE); each
+// mirrors one program refusal (SplitSumMismatch 6062, SplitTeamWalletRequired
+// 6063, SplitHourInvalid 6064, SplitHoldersOnQuoteMarket 6066,
 // SplitPresaleFixedUnsupported 6070, MarketingBpsOutOfRange 6043,
-// MarketingWindowOutOfRange 6072) and is raised BEFORE a mint is consumed or
-// a wallet prompt is shown.
+// MarketingWindowOutOfRange 6072, MarketingModeInvalid 6093) and is raised
+// BEFORE a mint is consumed or a wallet prompt is shown. Two more are the
+// pre-launch marketing modes' own input rules (founder, 2026-10-17;
+// docs/pre-launch-marketing-2026-10-17.md §3.4) and have no program twin,
+// because neither the hashtag nor the curated slices are a create argument:
+// MARKETING_HASHTAG (Open and Whitelist need a hashtag X recognises) and
+// MARKETING_SLICES (Founder-curated needs at least one slice, whole bps of
+// supply, Σ ≤ the allocation, no wallet twice, never the founder's own).
 //
 // THE NUMBERS ARE THE INPUT RULE, NOT THE ON-CHAIN ARITHMETIC (T1). The
 // sliders take whole bps summing to the chain's creator leg — 50 on the
@@ -25,6 +31,13 @@
 
 import { feeLabel, platformFeeLabelFor } from "@/lib/launchpad/fees";
 import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+// The holders-on-a-pair sentence is the picker's (Part D, 2026-10-17): ONE
+// sentence for the composer's refusal and the picker's grey row, so the two
+// cannot drift (verify-pump-pairs pins the import).
+import { HOLDERS_ON_PAIR_SENTENCE } from "@/lib/launchpad/pairAvailability";
+// The one hashtag normaliser every part shares (X's grammar, resolveTags's
+// transform) — the composer, this rule, the availability route.
+import { inspectHashtag } from "@/lib/marketing/hashtag";
 
 /** Which chain's creator leg the sliders divide. */
 export type SplitChain = "solana" | "robinhood";
@@ -106,11 +119,44 @@ export interface LaunchSplitInput {
   holdersBps: number;
 }
 
+/** Pre-launch marketing's three modes (founder, 2026-10-17):
+ *   • OPEN — anyone tagging the hashtag can register and farm;
+ *   • WHITELIST — only wallets the founder approves (on chain, from the
+ *     dashboard) are paid; they still earn by posting the hashtag;
+ *   • CURATED — the founder assigns wallets slices of the percentage directly:
+ *     no farming, no points, no threshold. Fixed at creation
+ *     (`create_launch_split_v2`, marketing_mode 1).
+ *  OPEN and WHITELIST are the same on-chain allocation (farmed); which one is
+ *  enforced is the allocation's gate, flipped from the dashboard. */
+export type MarketingMode = "OPEN" | "WHITELIST" | "CURATED";
+
+/** The three modes, in the composer's order. */
+export const MARKETING_MODES: readonly MarketingMode[] = ["OPEN", "WHITELIST", "CURATED"];
+
+/** One founder-curated slice. `points` is the slice in whole bps of SUPPLY
+ *  (the program's curated encoding: total_points = the allocation's bps, so
+ *  `entitlement = reserved × points / allocation_bps` is exactly that share
+ *  of the billion). `handle` rides beside the wallet for the record route;
+ *  the wallet is what is paid. */
+export interface MarketingSlice {
+  wallet: string;
+  points: number;
+  handle?: string;
+}
+
 export interface MarketingInput {
   /** Whole percents as bps: 100..2000 step 100. */
   bps: number;
   /** 86_400..=1_814_400. */
   windowSeconds: number;
+  mode: MarketingMode;
+  /** The campaign's hashtag (any form `inspectHashtag` accepts) — required for
+   *  OPEN and WHITELIST; a CURATED allocation has none (nothing to farm) and
+   *  this is ignored there. */
+  hashtag: string | null;
+  /** CURATED only, at least one: the founder's slices. Ignored for the farmed
+   *  modes. */
+  slices: MarketingSlice[] | null;
 }
 
 export type SplitRefusalCode =
@@ -120,7 +166,10 @@ export type SplitRefusalCode =
   | "SPLIT_HOLDERS_ON_PAIR"
   | "SPLIT_PRESALE_FIXED"
   | "MARKETING_BPS"
-  | "MARKETING_WINDOW";
+  | "MARKETING_WINDOW"
+  | "MARKETING_MODE"
+  | "MARKETING_HASHTAG"
+  | "MARKETING_SLICES";
 
 export interface SplitRefusal {
   code: SplitRefusalCode;
@@ -144,6 +193,11 @@ export interface ValidateLaunchSplitArgs {
    *  to reflect): holders and marketing must both be 0. */
   presaleFixed: boolean;
   marketing: MarketingInput | null;
+  /** "full" (the default — the form, the pipeline, the routes) checks every
+   *  rule; "chain" checks only what the CREATE carries, for the instruction
+   *  builder, which is handed no hashtag and no slices because neither is an
+   *  on-chain argument. */
+  scope?: "full" | "chain";
 }
 
 function sameWallet(chain: SplitChain, a: string, b: string): boolean {
@@ -207,8 +261,23 @@ export function validateLaunchSplit(a: ValidateLaunchSplitArgs): SplitRefusal | 
   if (a.pairMarket && holdersBps > 0) {
     return {
       code: "SPLIT_HOLDERS_ON_PAIR",
-      message:
-        "A holders share cannot ride on a pair market yet — the holders vault is SOL-denominated. Set holders to 0, or pair with SOL.",
+      message: `${HOLDERS_ON_PAIR_SENTENCE} Set holders to 0, or pair with the native coin.`,
+    };
+  }
+  // A mode off the roster, or Founder-curated with no allocation to curate —
+  // the program's MarketingModeInvalid (6093). Checked before the "is it on"
+  // test below, because a curated request with bps 0 must be refused, never
+  // read as "marketing off".
+  if (a.marketing && a.marketing.bps > 0 && !MARKETING_MODES.includes(a.marketing.mode)) {
+    return {
+      code: "MARKETING_MODE",
+      message: "Pick a pre-launch marketing mode: Open, Whitelist or Founder-curated.",
+    };
+  }
+  if (a.marketing && a.marketing.mode === "CURATED" && !(a.marketing.bps > 0)) {
+    return {
+      code: "MARKETING_MODE",
+      message: "Founder-curated needs an allocation to curate: set the percentage, or turn pre-launch marketing off.",
     };
   }
   const m = a.marketing && a.marketing.bps > 0 ? a.marketing : null;
@@ -216,7 +285,7 @@ export function validateLaunchSplit(a: ValidateLaunchSplitArgs): SplitRefusal | 
     return {
       code: "SPLIT_PRESALE_FIXED",
       message:
-        "A fixed-raise presale charges no trade fee, so it has nothing to reflect: set holders to 0 and turn the Marketing Allocation off, or use a Fair Launch or a whitelist presale.",
+        "A fixed-raise presale charges no trade fee, so it has nothing to reflect: set holders to 0 and turn pre-launch marketing off, or use a Fair Launch or a whitelist presale.",
     };
   }
   if (m && !isValidMarketingBps(m.bps)) {
@@ -230,6 +299,62 @@ export function validateLaunchSplit(a: ValidateLaunchSplitArgs): SplitRefusal | 
       code: "MARKETING_WINDOW",
       message: "Airdrop window: 24 hours to 21 days.",
     };
+  }
+  if (m && (a.scope ?? "full") === "full") {
+    if (m.mode !== "CURATED") {
+      const tag = inspectHashtag(m.hashtag);
+      if (!tag.ok) {
+        return { code: "MARKETING_HASHTAG", message: tag.reason };
+      }
+    } else {
+      const refusal = curatedSlicesRefusal(a.chain, m.bps, m.slices, a.creatorWallet ?? null);
+      if (refusal) return { code: "MARKETING_SLICES", message: refusal };
+    }
+  }
+  return null;
+}
+
+/** Founder-curated's slice rule (founder, 2026-10-17: "you assign specific
+ *  wallets slices of the percentage directly"), or null when the slices are
+ *  ones the program would pay in full: at least one; each a whole number of
+ *  bps of supply, at least 1; Σ ≤ the allocation (the rest burns at settle —
+ *  a larger Σ would make the last claims insolvent, MarketingInsolvent);
+ *  no wallet twice (one leaf per wallet); never the founder's own wallet (the
+ *  program refuses the founder's claim on identity, so its slice would only
+ *  burn). Exported for the dashboard's slice editor, which applies the same
+ *  rule before its publish. */
+export function curatedSlicesRefusal(
+  chain: SplitChain,
+  allocationBps: number,
+  slices: readonly MarketingSlice[] | null | undefined,
+  founderWallet: string | null
+): string | null {
+  if (!slices || slices.length === 0) {
+    return "Founder-curated needs at least one slice: name a wallet and the share of supply it receives.";
+  }
+  const seen = new Set<string>();
+  let total = 0;
+  for (const s of slices) {
+    const wallet = (s.wallet ?? "").trim();
+    if (!wallet) return "Every slice needs a wallet — resolve each @handle before launching.";
+    // Shape only (this module carries no web3.js): base58, 32–44 characters.
+    // The pipeline decodes each one before any signature.
+    if (chain === "solana" && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) {
+      return `"${wallet}" is not a Solana wallet address — resolve the @handle, or paste the address.`;
+    }
+    if (!Number.isInteger(s.points) || s.points < 1) {
+      return "Each slice is a whole number of basis points of supply, at least 0.01%.";
+    }
+    const key = chain === "robinhood" ? wallet.toLowerCase() : wallet;
+    if (seen.has(key)) return "A wallet can hold only one slice — merge the duplicate.";
+    seen.add(key);
+    if (founderWallet && sameWallet(chain, wallet, founderWallet)) {
+      return "Your own wallet cannot hold a slice — the founder never claims from its own allocation.";
+    }
+    total += s.points;
+  }
+  if (total > allocationBps) {
+    return `The slices total ${(total / 100).toFixed(2)}% of supply, more than the ${(allocationBps / 100).toFixed(0)}% allocation. Lower a slice, or raise the allocation.`;
   }
   return null;
 }

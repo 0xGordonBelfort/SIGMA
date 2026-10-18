@@ -1,4 +1,4 @@
-// The marketing allocation on Solana — the server's reader and publisher,
+// The pre-launch marketing allocation on Solana — the server's reader and publisher,
 // against the LAUNCHPAD since the fee-split pivot (sigma-marketing is retired;
 // the allocation is ["allocation", mint] under the launchpad and the row is
 // sigma-gold's ["ph", mint, wallet] — src/lib/marketing/pda.ts).
@@ -41,13 +41,28 @@ import {
 import { getConnection } from "@/lib/solanaConfig";
 import {
   allocationPda,
+  gatePda,
   isMarketingProgramConfigured,
   isPaperhandsProgramConfigured,
+  marketingProgramId,
   paperHandsRowPda,
   vaultPda,
 } from "@/lib/marketing/pda";
-import { decodeAllocation, decodePaperHandsRow, ixPublishSnapshot } from "@/lib/marketing/onchain/encode";
-import type { AllocationAccount, PaperHandsRowAccount } from "@/lib/marketing/types";
+import {
+  MEMBER_ACCOUNT_LEN,
+  MEMBER_OFFSETS,
+  decodeAllocation,
+  decodeGate,
+  decodeMember,
+  decodePaperHandsRow,
+  ixPublishSnapshot,
+} from "@/lib/marketing/onchain/encode";
+import type {
+  AllocationAccount,
+  MarketingGateAccount,
+  MarketingMemberAccount,
+  PaperHandsRowAccount,
+} from "@/lib/marketing/types";
 
 const AUTHORITY_ENV = "MARKETING_AUTHORITY_SECRET_KEY";
 
@@ -163,6 +178,73 @@ export async function readPaperHandsRow(
   return row;
 }
 
+/* ── The founder's switch and list (2026-10-17) ──────────────────────── */
+//
+// The CHAIN is the authority on which mode is enforced and who is on the
+// list (docs/pre-launch-marketing-2026-10-17.md §3.5): the campaign row's
+// `mode` is the founder's intent and the participant rows are the dashboard's
+// staging. The poll publishes only when intent and gate agree, and the
+// snapshot's leaves drop every member REMOVED here — so these two reads are
+// what the server compares against, never a cached copy.
+
+export interface MarketingGateRead {
+  /** The gate PDA. */
+  address: string;
+  /** null ⇔ absent ⇔ the chain enforces OPEN at version 0. */
+  gate: MarketingGateAccount | null;
+}
+
+/**
+ * The allocation's gate for `mint`, or `gate: null` when none exists (open,
+ * version 0 — the common case). Null overall when the program is not
+ * configured. Bytes at the PDA that do not decode THROW (the readAllocation
+ * stance): guessing "open" over a drift would let the poll publish Open leaves
+ * while the chain enforces a whitelist.
+ */
+export async function readMarketingGate(
+  connection: Connection,
+  mint: PublicKey | string
+): Promise<MarketingGateRead | null> {
+  if (!isMarketingProgramConfigured()) return null;
+  const mintPk = typeof mint === "string" ? new PublicKey(mint) : mint;
+  const address = gatePda(mintPk);
+  const info = await connection.getAccountInfo(address, "confirmed");
+  if (!info || !info.owner.equals(marketingProgramId())) return { address: address.toBase58(), gate: null };
+  const gate = decodeGate(info.data);
+  if (!gate) throw new Error(`marketing gate ${address.toBase58()} did not decode (${info.data.length} bytes)`);
+  if (gate.allocation !== allocationPda(mintPk).toBase58()) {
+    throw new Error(`marketing gate ${address.toBase58()} names another allocation (${gate.allocation})`);
+  }
+  return { address: address.toBase58(), gate };
+}
+
+/**
+ * EVERY member account of `mint`'s allocation — one getProgramAccounts
+ * filtered by size (82) and by the allocation at offset 8. Members whose
+ * status is CLEARED are returned too (the dashboard shows an undo as such).
+ * Empty when the founder never wrote the list. An RPC failure throws — "could
+ * not read the list" is not "nobody is removed".
+ */
+export async function readMarketingMembers(
+  connection: Connection,
+  mint: PublicKey | string
+): Promise<MarketingMemberAccount[]> {
+  if (!isMarketingProgramConfigured()) return [];
+  const mintPk = typeof mint === "string" ? new PublicKey(mint) : mint;
+  const allocation = allocationPda(mintPk).toBase58();
+  const rows = await connection.getProgramAccounts(marketingProgramId(), {
+    commitment: "confirmed",
+    filters: [{ dataSize: MEMBER_ACCOUNT_LEN }, { memcmp: { offset: MEMBER_OFFSETS.allocation, bytes: allocation } }],
+  });
+  const out: MarketingMemberAccount[] = [];
+  for (const r of rows) {
+    const m = decodeMember(r.account.data);
+    if (!m) throw new Error(`marketing member ${r.pubkey.toBase58()} did not decode (${r.account.data.length} bytes)`);
+    if (m.allocation === allocation) out.push(m);
+  }
+  return out.sort((a, b) => (a.wallet < b.wallet ? -1 : a.wallet > b.wallet ? 1 : 0));
+}
+
 /* ── Publish ─────────────────────────────────────────────────────────── */
 
 export interface PublishSnapshotSolanaArgs {
@@ -176,7 +258,10 @@ export interface PublishSnapshotSolanaArgs {
 }
 
 /**
- * Send `publish_snapshot` signed by the authority. Returns the confirmed
+ * Send `publish_marketing_snapshot` signed by the authority — FARMED
+ * allocations only: the program refuses a founder-curated one
+ * (MarketingCuratedFounderPublish, 6100; the founder publishes its own
+ * slices). Returns the confirmed
  * signature, or null when no authority key is configured (the caller logs
  * "skipped"). Throws on a rejected or unconfirmed transaction — the poll
  * records the message on the summary and leaves `publishedTx` null, so the

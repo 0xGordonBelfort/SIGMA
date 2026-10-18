@@ -109,6 +109,10 @@ export async function GET(req: Request) {
         // Its PRESENCE is `features.marketing` (serializeForCard reads the
         // relation; without the include the flag can only be false).
         marketingCampaign: { select: { id: true } },
+        // The creator's chat toggle → the card's `chatEnabled` (loaded only
+        // with the relation), so a chat-off token never offers "Join
+        // community" into a chat that was turned off (review fix, 2026-10-17).
+        community: { select: { chatEnabled: true } },
       },
     });
   } catch (e) {

@@ -7,6 +7,9 @@ register of **open questions** that refuses to answer them, because every one ha
 a default that gets chosen silently by whoever writes the first line of code. One
 has now been answered by the founder; the other fourteen have not.
 
+> ⚠️ **2026-10-17:** "Nothing built" above is no longer true of Solana — the
+> program half of the quote asset is built and on devnet. See §2.1's note.
+
 > ⚠️ **CODE-STATE ADDENDUM, 2026-09-21.** §2 below records what the code did on
 > 2026-09-20, and three of its premises have since changed. The DECISIONS are
 > untouched; only the terrain they were surveyed on moved.
@@ -72,6 +75,25 @@ that the rest is fine too.
 Verified against source on 2026-09-20. Every citation below was opened.
 
 ### 2.1 Neither chain has any concept of a quote asset
+
+> ⚠️ **CORRECTED 2026-10-17 — Solana now has one; EVM still does not.** The
+> table below is the code of 2026-09-20 and stays as that record. Since the
+> Phase I round (on devnet since 2026-10-16 in the `f294aa37` launchpad and DEX
+> builds), `sigma-launchpad` carries `QuoteConfig` `["quote", mint]` with an SPL
+> quote vault beside the lamport path, `buy_v2` / `sell_v2`, and a quote branch
+> of `migrate` into sigma-dex's `init_pool_quote` / `PoolQuote`; Big Red accrues
+> into and fires from `["bigred_vault", mint]` on a quote market. The two
+> `SigmaBondingCurve` / `SigmaPool` / `SigmaBigRed` rows are unchanged — the EVM
+> side still takes `msg.value` only.
+>
+> Nothing beyond SOL is selectable yet, for reasons that are now about the
+> client and the program's admission rules rather than a missing vault: the web
+> client has no pair-market path (no `init_quote_config` / `buy_v2` / `sell_v2`
+> builders, and the DEX hook passes no quote leg — F216) and trade accounting is
+> SOL-only (F217);
+> the launchpad admits only 9-decimal pair assets and refuses transfer-fee /
+> transfer-hook mints. Current state: `docs/quote-vault-phase-i.md`'s note and
+> `TRANSPORT_SUPPORT` / `PAIR_REASON` in `src/lib/launchpad/quoteAssets.ts`.
 
 | | Quote side | Where it lives |
 | --- | --- | --- |

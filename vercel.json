@@ -94,7 +94,7 @@
     },
     {
       "path": "/api/grind/cron/pull",
-      "schedule": "0 3 * * *"
+      "schedule": "0 20 * * *"
     }
   ]
 }

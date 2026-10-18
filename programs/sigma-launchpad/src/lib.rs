@@ -848,6 +848,244 @@ fn open_market(
     Ok(())
 }
 
+/// The ONE create body behind `create_launch_split` (v1, farmed) and
+/// `create_launch_split_v2` (any mode) — moved here VERBATIM from the v1
+/// handler on 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md §3.3) so the
+/// two doors cannot drift, the same rule as `open_market`. Crate-level and
+/// OUTSIDE `pub mod sigma_launchpad` on purpose: Anchor 0.31.1 turns every fn
+/// inside the program mod into an instruction (or the fallback), whatever its
+/// visibility, so a helper there would be a third public create door. Two
+/// lines are new against the v1 body: the curated-needs-an-allocation refusal
+/// beside the args/accounts agreement, and `curated` passed into the fill
+/// (which sets threshold 0 / cap 10_000 BEFORE `MarketingAllocated` is
+/// emitted).
+#[allow(clippy::too_many_arguments)]
+fn create_launch_split_impl(
+    ctx: Context<CreateLaunchSplit>,
+    mode: LaunchMode,
+    whitelist_root: [u8; 32],
+    delay_seconds: u32,
+    hour_utc: u8,
+    team_wallet: Pubkey,
+    team_bps: u16,
+    dev_bps: u16,
+    holders_bps: u16,
+    marketing_bps: u16,
+    marketing_window_seconds: u32,
+    curated: bool,
+) -> Result<()> {
+    require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
+    require!(
+        (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
+        LaunchpadError::DelayTooLong
+    );
+    // The split: whole bps summing to the leg; a team share needs a real
+    // wallet that is not the creator; the hour exists iff holders do.
+    let sum = (team_bps as u32) + (dev_bps as u32) + (holders_bps as u32);
+    require!(sum == LEG_BPS as u32, LaunchpadError::SplitSumMismatch);
+    if team_bps > 0 {
+        require!(
+            team_wallet != Pubkey::default() && team_wallet != ctx.accounts.creator.key(),
+            LaunchpadError::SplitTeamWalletRequired
+        );
+    }
+    if holders_bps > 0 {
+        require!(hour_utc <= 23, LaunchpadError::SplitHourInvalid);
+    } else {
+        require!(hour_utc == NO_GOLD_HOUR, LaunchpadError::SplitHourInvalid);
+    }
+    // A fixed-raise presale charges no trade fee: nothing to reflect to
+    // holders, and no leg for the marketing tax to ride — both must be 0.
+    if matches!(mode, LaunchMode::PresaleFixed) {
+        require!(holders_bps == 0 && marketing_bps == 0, LaunchpadError::SplitPresaleFixedUnsupported);
+    }
+    require!(
+        ctx.accounts.token_program.key() == anchor_spl::token_2022::ID,
+        LaunchpadError::SplitMintExtensions
+    );
+    let mint_key = ctx.accounts.mint.key();
+    {
+        let mint = &ctx.accounts.mint;
+        require!(
+            mint.supply == 0
+                && mint.decimals == TOKEN_DECIMALS
+                && mint.mint_authority == COption::Some(ctx.accounts.market.key())
+                && mint.freeze_authority.is_none(),
+            LaunchpadError::SplitMintNotFresh
+        );
+    }
+    {
+        // Exactly [TransferHook → sigma_gold, authority None]: the one hook
+        // every launch wears. A second extension or a mutable hook
+        // authority would put unaudited code on the value path.
+        let mint_ai = ctx.accounts.mint.to_account_info();
+        let data = mint_ai.try_borrow_data()?;
+        let st = StateWithExtensions::<
+            anchor_spl::token_interface::spl_token_2022::state::Mint,
+        >::unpack(&data)?;
+        let types = st.get_extension_types()?;
+        require!(
+            types.len() == 1 && types[0] == ExtensionType::TransferHook,
+            LaunchpadError::SplitMintExtensions
+        );
+        let hook = st
+            .get_extension::<TransferHook>()
+            .map_err(|_| LaunchpadError::SplitMintExtensions)?;
+        require!(
+            Option::<Pubkey>::from(hook.program_id) == Some(sigma_gold::ID)
+                && Option::<Pubkey>::from(hook.authority).is_none(),
+            LaunchpadError::SplitMintExtensions
+        );
+    }
+    // The marketing bolt-on's arguments and accounts agree: both present,
+    // or neither.
+    let marketing_on = marketing_bps > 0;
+    require!(
+        ctx.accounts.marketing_allocation.is_some() == marketing_on
+            && ctx.accounts.marketing_vault.is_some() == marketing_on,
+        LaunchpadError::MarketingAllocationMissing
+    );
+    // Founder-curated is a mode OF an allocation: with none there is nothing
+    // to curate, and a curated flag that quietly did nothing would be a lie on
+    // the wire (2026-10-17).
+    require!(marketing_on || !curated, LaunchpadError::MarketingModeInvalid);
+
+    let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
+
+    // 1. Open the Gold config (the hour, or 255), fund its vault's rent
+    //    floor and write the composite hook's validation account. The
+    //    market PDA signs — the Gold program accepts no other opener.
+    sigma_gold::cpi::initialize(
+        CpiContext::new_with_signer(
+            ctx.accounts.gold_program.to_account_info(),
+            sigma_gold::cpi::accounts::Initialize {
+                market: ctx.accounts.market.to_account_info(),
+                payer: ctx.accounts.creator.to_account_info(),
+                mint: ctx.accounts.mint.to_account_info(),
+                config: ctx.accounts.gold_config.to_account_info(),
+                vault: ctx.accounts.gold_vault.to_account_info(),
+                extra_account_meta_list: ctx.accounts.extra_account_meta_list.to_account_info(),
+                system_program: ctx.accounts.system_program.to_account_info(),
+            },
+            &[market_seeds],
+        ),
+        hour_utc,
+    )?;
+
+    // 2. The split — once, for the life of the token.
+    {
+        let s = &mut ctx.accounts.launch_split;
+        s.mint = mint_key;
+        s.team_wallet = if team_bps > 0 { team_wallet } else { Pubkey::default() };
+        s.team_bps = team_bps;
+        s.dev_bps = dev_bps;
+        s.holders_bps = holders_bps;
+        s.bump = ctx.bumps.launch_split;
+    }
+
+    // 3. The curve's supply, exactly as `create_launch` mints it. Mint-to
+    //    is not a transfer, so the hook does not run.
+    token_interface::mint_to(
+        CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            MintTo {
+                mint: ctx.accounts.mint.to_account_info(),
+                to: ctx.accounts.vault_token.to_account_info(),
+                authority: ctx.accounts.market.to_account_info(),
+            },
+            &[market_seeds],
+        ),
+        TOTAL_SUPPLY,
+    )?;
+
+    // 4. The marketing allocation: the ledger, then the bucket minted on
+    //    top of the curve supply into the vault the market PDA controls.
+    let now = Clock::get()?.unix_timestamp;
+    let mut marketing_reserved: u64 = 0;
+    if marketing_on {
+        let alloc = ctx.accounts.marketing_allocation.as_mut().ok_or(LaunchpadError::MarketingAllocationMissing)?;
+        let vault = ctx.accounts.marketing_vault.as_ref().ok_or(LaunchpadError::MarketingAllocationMissing)?;
+        marketing_reserved = marketing::reserved_for(marketing_bps)?;
+        let alloc_bump = ctx.bumps.marketing_allocation.ok_or(LaunchpadError::MarketingAllocationMissing)?;
+        let vault_bump = ctx.bumps.marketing_vault.ok_or(LaunchpadError::MarketingAllocationMissing)?;
+        marketing::init_allocation(
+            &mut ***alloc,
+            mint_key,
+            ctx.accounts.creator.key(),
+            marketing_bps,
+            marketing_reserved,
+            marketing_window_seconds,
+            now,
+            alloc_bump,
+            vault_bump,
+            curated,
+        )?;
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: vault.to_account_info(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            marketing_reserved,
+        )?;
+    }
+
+    // 5. Revoke mint authority → fixed supply forever.
+    token_interface::set_authority(
+        CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            SetAuthority {
+                current_authority: ctx.accounts.market.to_account_info(),
+                account_or_mint: ctx.accounts.mint.to_account_info(),
+            },
+            &[market_seeds],
+        ),
+        AuthorityType::MintTokens,
+        None,
+    )?;
+
+    open_market(
+        &mut ctx.accounts.market,
+        &mut ctx.accounts.big_red_state,
+        &ctx.accounts.config,
+        mint_key,
+        ctx.accounts.creator.key(),
+        mode,
+        whitelist_root,
+        delay_seconds,
+        ctx.bumps.vault,
+        ctx.bumps.market,
+        ctx.bumps.big_red_state,
+    )?;
+
+    let cfg_mut = &mut ctx.accounts.config;
+    cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
+
+    let m = &ctx.accounts.market;
+    emit!(MarketCreated {
+        mint: mint_key,
+        creator: m.creator,
+        launch_mode: mode,
+        virtual_sol: m.virtual_sol,
+        virtual_token: m.virtual_token,
+    });
+    emit!(LaunchSplitSet {
+        mint: mint_key,
+        creator: m.creator,
+        team_wallet: ctx.accounts.launch_split.team_wallet,
+        team_bps,
+        dev_bps,
+        holders_bps,
+        hour_utc,
+    });
+    // `marketing::init_allocation` emitted MarketingAllocated itself.
+    Ok(())
+}
+
 #[program]
 pub mod sigma_launchpad {
     use super::*;
@@ -1388,211 +1626,37 @@ pub mod sigma_launchpad {
         marketing_bps: u16,
         marketing_window_seconds: u32,
     ) -> Result<()> {
-        require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
-        require!(
-            (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
-            LaunchpadError::DelayTooLong
-        );
-        // The split: whole bps summing to the leg; a team share needs a real
-        // wallet that is not the creator; the hour exists iff holders do.
-        let sum = (team_bps as u32) + (dev_bps as u32) + (holders_bps as u32);
-        require!(sum == LEG_BPS as u32, LaunchpadError::SplitSumMismatch);
-        if team_bps > 0 {
-            require!(
-                team_wallet != Pubkey::default() && team_wallet != ctx.accounts.creator.key(),
-                LaunchpadError::SplitTeamWalletRequired
-            );
-        }
-        if holders_bps > 0 {
-            require!(hour_utc <= 23, LaunchpadError::SplitHourInvalid);
-        } else {
-            require!(hour_utc == NO_GOLD_HOUR, LaunchpadError::SplitHourInvalid);
-        }
-        // A fixed-raise presale charges no trade fee: nothing to reflect to
-        // holders, and no leg for the marketing tax to ride — both must be 0.
-        if matches!(mode, LaunchMode::PresaleFixed) {
-            require!(holders_bps == 0 && marketing_bps == 0, LaunchpadError::SplitPresaleFixedUnsupported);
-        }
-        require!(
-            ctx.accounts.token_program.key() == anchor_spl::token_2022::ID,
-            LaunchpadError::SplitMintExtensions
-        );
-        let mint_key = ctx.accounts.mint.key();
-        {
-            let mint = &ctx.accounts.mint;
-            require!(
-                mint.supply == 0
-                    && mint.decimals == TOKEN_DECIMALS
-                    && mint.mint_authority == COption::Some(ctx.accounts.market.key())
-                    && mint.freeze_authority.is_none(),
-                LaunchpadError::SplitMintNotFresh
-            );
-        }
-        {
-            // Exactly [TransferHook → sigma_gold, authority None]: the one hook
-            // every launch wears. A second extension or a mutable hook
-            // authority would put unaudited code on the value path.
-            let mint_ai = ctx.accounts.mint.to_account_info();
-            let data = mint_ai.try_borrow_data()?;
-            let st = StateWithExtensions::<
-                anchor_spl::token_interface::spl_token_2022::state::Mint,
-            >::unpack(&data)?;
-            let types = st.get_extension_types()?;
-            require!(
-                types.len() == 1 && types[0] == ExtensionType::TransferHook,
-                LaunchpadError::SplitMintExtensions
-            );
-            let hook = st
-                .get_extension::<TransferHook>()
-                .map_err(|_| LaunchpadError::SplitMintExtensions)?;
-            require!(
-                Option::<Pubkey>::from(hook.program_id) == Some(sigma_gold::ID)
-                    && Option::<Pubkey>::from(hook.authority).is_none(),
-                LaunchpadError::SplitMintExtensions
-            );
-        }
-        // The marketing bolt-on's arguments and accounts agree: both present,
-        // or neither.
-        let marketing_on = marketing_bps > 0;
-        require!(
-            ctx.accounts.marketing_allocation.is_some() == marketing_on
-                && ctx.accounts.marketing_vault.is_some() == marketing_on,
-            LaunchpadError::MarketingAllocationMissing
-        );
+        create_launch_split_impl(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, false)
+    }
 
-        let market_seeds: &[&[u8]] = &[MARKET_SEED, mint_key.as_ref(), &[ctx.bumps.market]];
-
-        // 1. Open the Gold config (the hour, or 255), fund its vault's rent
-        //    floor and write the composite hook's validation account. The
-        //    market PDA signs — the Gold program accepts no other opener.
-        sigma_gold::cpi::initialize(
-            CpiContext::new_with_signer(
-                ctx.accounts.gold_program.to_account_info(),
-                sigma_gold::cpi::accounts::Initialize {
-                    market: ctx.accounts.market.to_account_info(),
-                    payer: ctx.accounts.creator.to_account_info(),
-                    mint: ctx.accounts.mint.to_account_info(),
-                    config: ctx.accounts.gold_config.to_account_info(),
-                    vault: ctx.accounts.gold_vault.to_account_info(),
-                    extra_account_meta_list: ctx.accounts.extra_account_meta_list.to_account_info(),
-                    system_program: ctx.accounts.system_program.to_account_info(),
-                },
-                &[market_seeds],
-            ),
-            hour_utc,
-        )?;
-
-        // 2. The split — once, for the life of the token.
-        {
-            let s = &mut ctx.accounts.launch_split;
-            s.mint = mint_key;
-            s.team_wallet = if team_bps > 0 { team_wallet } else { Pubkey::default() };
-            s.team_bps = team_bps;
-            s.dev_bps = dev_bps;
-            s.holders_bps = holders_bps;
-            s.bump = ctx.bumps.launch_split;
-        }
-
-        // 3. The curve's supply, exactly as `create_launch` mints it. Mint-to
-        //    is not a transfer, so the hook does not run.
-        token_interface::mint_to(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                MintTo {
-                    mint: ctx.accounts.mint.to_account_info(),
-                    to: ctx.accounts.vault_token.to_account_info(),
-                    authority: ctx.accounts.market.to_account_info(),
-                },
-                &[market_seeds],
-            ),
-            TOTAL_SUPPLY,
-        )?;
-
-        // 4. The marketing allocation: the ledger, then the bucket minted on
-        //    top of the curve supply into the vault the market PDA controls.
-        let now = Clock::get()?.unix_timestamp;
-        let mut marketing_reserved: u64 = 0;
-        if marketing_on {
-            let alloc = ctx.accounts.marketing_allocation.as_mut().ok_or(LaunchpadError::MarketingAllocationMissing)?;
-            let vault = ctx.accounts.marketing_vault.as_ref().ok_or(LaunchpadError::MarketingAllocationMissing)?;
-            marketing_reserved = marketing::reserved_for(marketing_bps)?;
-            let alloc_bump = ctx.bumps.marketing_allocation.ok_or(LaunchpadError::MarketingAllocationMissing)?;
-            let vault_bump = ctx.bumps.marketing_vault.ok_or(LaunchpadError::MarketingAllocationMissing)?;
-            marketing::init_allocation(
-                &mut ***alloc,
-                mint_key,
-                ctx.accounts.creator.key(),
-                marketing_bps,
-                marketing_reserved,
-                marketing_window_seconds,
-                now,
-                alloc_bump,
-                vault_bump,
-            )?;
-            token_interface::mint_to(
-                CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
-                    MintTo {
-                        mint: ctx.accounts.mint.to_account_info(),
-                        to: vault.to_account_info(),
-                        authority: ctx.accounts.market.to_account_info(),
-                    },
-                    &[market_seeds],
-                ),
-                marketing_reserved,
-            )?;
-        }
-
-        // 5. Revoke mint authority → fixed supply forever.
-        token_interface::set_authority(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                SetAuthority {
-                    current_authority: ctx.accounts.market.to_account_info(),
-                    account_or_mint: ctx.accounts.mint.to_account_info(),
-                },
-                &[market_seeds],
-            ),
-            AuthorityType::MintTokens,
-            None,
-        )?;
-
-        open_market(
-            &mut ctx.accounts.market,
-            &mut ctx.accounts.big_red_state,
-            &ctx.accounts.config,
-            mint_key,
-            ctx.accounts.creator.key(),
-            mode,
-            whitelist_root,
-            delay_seconds,
-            ctx.bumps.vault,
-            ctx.bumps.market,
-            ctx.bumps.big_red_state,
-        )?;
-
-        let cfg_mut = &mut ctx.accounts.config;
-        cfg_mut.launch_count = cfg_mut.launch_count.checked_add(1).ok_or(LaunchpadError::MathOverflow)?;
-
-        let m = &ctx.accounts.market;
-        emit!(MarketCreated {
-            mint: mint_key,
-            creator: m.creator,
-            launch_mode: mode,
-            virtual_sol: m.virtual_sol,
-            virtual_token: m.virtual_token,
-        });
-        emit!(LaunchSplitSet {
-            mint: mint_key,
-            creator: m.creator,
-            team_wallet: ctx.accounts.launch_split.team_wallet,
-            team_bps,
-            dev_bps,
-            holders_bps,
-            hour_utc,
-        });
-        // `marketing::init_allocation` emitted MarketingAllocated itself.
-        Ok(())
+    /// `create_launch_split` with the pre-launch marketing MODE (founder,
+    /// 2026-10-17): the same accounts and ten arguments, then `marketing_mode:
+    /// u8` — 0 farmed (Open or Whitelist; the five-wallets-per-percent
+    /// threshold and the 5% per-wallet cap), 1 founder-curated (threshold 0,
+    /// cap 10_000: the founder's slices, published by the founder's own
+    /// signature with `publish_curated_snapshot`). A NEW instruction rather
+    /// than an eleventh arg on v1, because v1 is deployed wire and Anchor's
+    /// dispatch ignores trailing bytes: a curated request sent to the old
+    /// program would silently become a farmed allocation. With v2, a client
+    /// that ships before the redeploy fails loudly (InstructionFallbackNotFound,
+    /// nothing written). A mode off the roster, or curated with no allocation,
+    /// is `MarketingModeInvalid`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_launch_split_v2(
+        ctx: Context<CreateLaunchSplit>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        hour_utc: u8,
+        team_wallet: Pubkey,
+        team_bps: u16,
+        dev_bps: u16,
+        holders_bps: u16,
+        marketing_bps: u16,
+        marketing_window_seconds: u32,
+        marketing_mode: u8,
+    ) -> Result<()> {
+        create_launch_split_impl(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, marketing::curated_from_mode(marketing_mode)?)
     }
 
     /* ── Marketing bolt-on (docs/marketing-pivot-2026-10-11.md) — the handlers
@@ -1609,6 +1673,9 @@ pub mod sigma_launchpad {
     ) -> Result<()> {
         marketing::publish_marketing_snapshot(ctx, root, total_points, participant_count)
     }
+    // RETIRED 2026-10-17 — refuses `MarketingClaimUseV2` before any write
+    // (a `//` comment, not `///`: the deployed instruction's IDL docs stay as
+    // they were).
     pub fn claim_marketing<'info>(
         ctx: Context<'_, '_, '_, 'info, ClaimMarketing<'info>>,
         points: u64,
@@ -1624,6 +1691,36 @@ pub mod sigma_launchpad {
         excess: u64,
     ) -> Result<()> {
         marketing::pay_paper_hands_tax(ctx, excess)
+    }
+
+    /* ── Pre-launch marketing — the three modes (founder, 2026-10-17;
+       docs/pre-launch-marketing-2026-10-17.md §3.3). APPENDED; the handlers
+       live in `marketing/`, these are one-line doors. ───────────────────── */
+
+    pub fn set_marketing_mode(ctx: Context<SetMarketingMode>, expected_version: u32, mode: u8) -> Result<()> {
+        marketing::set_marketing_mode(ctx, expected_version, mode)
+    }
+    pub fn set_marketing_member(ctx: Context<SetMarketingMember>, wallet: Pubkey, status: u8) -> Result<()> {
+        marketing::set_marketing_member(ctx, wallet, status)
+    }
+    pub fn claim_marketing_v2<'info>(
+        ctx: Context<'_, '_, '_, 'info, ClaimMarketingV2<'info>>,
+        points: u64,
+        proof: Vec<[u8; 32]>,
+    ) -> Result<()> {
+        marketing::claim_marketing_v2(ctx, points, proof)
+    }
+    /// The founder publishes a curated allocation's slices. `expected_total_claimed`
+    /// is the allocation's `total_claimed` as the founder's plan read it — a
+    /// compare-and-swap, refused (`MarketingCuratedClaimsMoved`) when a claim
+    /// landed since (marketing::publish_curated_snapshot).
+    pub fn publish_curated_snapshot(
+        ctx: Context<PublishCuratedSnapshot>,
+        root: [u8; 32],
+        participant_count: u32,
+        expected_total_claimed: u64,
+    ) -> Result<()> {
+        marketing::publish_curated_snapshot(ctx, root, participant_count, expected_total_claimed)
     }
 
     /// Create a BAGWORK launch (BAGWORK_CONTRACT_SPEC.md): the same curve, the

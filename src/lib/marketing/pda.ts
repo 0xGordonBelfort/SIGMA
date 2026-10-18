@@ -27,6 +27,8 @@ import {
   deriveMarketingAllocation,
   deriveMarketingAuthority,
   deriveMarketingClaim,
+  deriveMarketingGate,
+  deriveMarketingMember,
   deriveMarketingVault,
   isSigmaConfigured,
 } from "@/lib/solana/programs";
@@ -101,7 +103,7 @@ export function isPaperhandsProgramConfigured(): boolean {
 export class MarketingProgramNotConfiguredError extends Error {
   code = "MARKETING_NOT_DEPLOYED" as const;
   constructor(
-    msg = "The launchpad program is not configured on this cluster (NEXT_PUBLIC_SIGMA_PROGRAM_ID), so the marketing allocation cannot be reached."
+    msg = "The launchpad program is not configured on this cluster (NEXT_PUBLIC_SIGMA_PROGRAM_ID), so the pre-launch marketing allocation cannot be reached."
   ) {
     super(msg);
     this.name = "MarketingProgramNotConfiguredError";
@@ -126,6 +128,10 @@ export const VAULT_SEED = Buffer.from("marketing_vault");
  *  changed with the owner (Stream M §2). */
 export const CLAIM_SEED = Buffer.from("mclaim");
 export const MARKETING_AUTHORITY_SEED = Buffer.from("marketing_authority");
+/** The founder's switch and list (2026-10-17): ["mgate", allocation] and
+ *  ["mmember", allocation, wallet]. */
+export const GATE_SEED = Buffer.from("mgate");
+export const MEMBER_SEED = Buffer.from("mmember");
 export const EXTRA_ACCOUNT_METAS_SEED = Buffer.from("extra-account-metas");
 export const PAPERHANDS_ROW_SEED = GOLD_PH_SEED;
 
@@ -153,6 +159,18 @@ export function claimPda(allocation: PublicKey, claimant: PublicKey): PublicKey 
 /** ["marketing_authority"] — the snapshot publisher. */
 export function marketingAuthorityPda(): PublicKey {
   return deriveMarketingAuthority()[0];
+}
+
+/** The allocation's Open ↔ Whitelist switch for `mint`: ["mgate", allocation].
+ *  Absent ⇔ open, version 0. Takes the MINT (the allocation is derived). */
+export function gatePda(mint: PublicKey): PublicKey {
+  return deriveMarketingGate(allocationPda(mint))[0];
+}
+
+/** `wallet`'s standing on `mint`'s list: ["mmember", allocation, wallet].
+ *  Absent ⇔ cleared. */
+export function memberPda(mint: PublicKey, wallet: PublicKey): PublicKey {
+  return deriveMarketingMember(allocationPda(mint), wallet)[0];
 }
 
 /* ── Paper-hands PDAs (sigma-gold-owned) ─────────────────────────────── */

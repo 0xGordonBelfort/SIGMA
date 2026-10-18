@@ -13,7 +13,7 @@
 // the ticker's procedural hue gradient — paint, never data.
 
 import Link from "next/link";
-import { ArrowLeft, MessageCircle, Twitter, Send, Globe2, ExternalLink, Users } from "lucide-react";
+import { ArrowLeft, CandlestickChart, MessageCircle, Twitter, Send, Globe2, ExternalLink, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -43,6 +43,11 @@ export interface CommunityProfileData {
   /** Procedural-art recipe for the ticker (paint fallback only). */
   motif: string;
   hue: number;
+  /** Community.chatEnabled (founder 2026-10-17: the backend chat is an
+   *  opt-out toggle). false → no "Open chat" anywhere on this page: the back
+   *  link names the community, and the CTA is the trading view instead.
+   *  Absent → chat on (the column's default, and the demo cohort's). */
+  chatEnabled?: boolean;
 }
 
 /** Trust the stored media type, fall back to the URL extension — the DEX
@@ -72,17 +77,22 @@ function Stat({ label, value, valueClass }: { label: string; value: string; valu
 
 export function CommunityProfile({ data }: { data: CommunityProfileData }) {
   const up = (data.change24hPct ?? 0) >= 0;
+  const chatOn = data.chatEnabled !== false;
   const hasSocials = !!(
     data.socials.twitter || data.socials.telegram || data.socials.website
   );
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-16">
+      {/* Back to /c/[mint] either way — that page is the community's public
+          entry, and with the chat off it says so and offers the trading
+          view. Only the LABEL depends on the chat: it must never promise a
+          room the creator chose not to have. */}
       <Link
         href={`/c/${data.mint}`}
         className="mb-4 mt-4 inline-flex items-center gap-1.5 text-sm text-ink-400 transition hover:text-white"
       >
-        <ArrowLeft size={16} /> {data.name} chat
+        <ArrowLeft size={16} /> {data.name} {chatOn ? "chat" : "community"}
       </Link>
 
       {/* Banner — the user profile's rounded plate. bannerUrl (image/GIF in
@@ -135,7 +145,8 @@ export function CommunityProfile({ data }: { data: CommunityProfileData }) {
       </div>
 
       {/* Stagger band — square token art half over the banner edge, the
-          Open-chat CTA right-aligned on the same eye-line. */}
+          CTA right-aligned on the same eye-line (Open chat, or the trading
+          view when the creator launched without a chat). */}
       <div className="flex items-end justify-between gap-3">
         <div className="relative -mt-12 ml-2 shrink-0">
           <span className="relative block h-24 w-24 overflow-hidden rounded-2xl bg-ink-900 ring-4 ring-ink-900">
@@ -149,12 +160,24 @@ export function CommunityProfile({ data }: { data: CommunityProfileData }) {
           </span>
         </div>
         <div className="pt-3">
-          <Link
-            href={`/c/${data.mint}`}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-semibold text-black transition hover:bg-ink-200"
-          >
-            <MessageCircle size={14} /> Open chat
-          </Link>
+          {chatOn ? (
+            <Link
+              href={`/c/${data.mint}`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-semibold text-black transition hover:bg-ink-200"
+            >
+              <MessageCircle size={14} /> Open chat
+            </Link>
+          ) : (
+            // No chat → the CTA is the thing that IS here: the token's
+            // trading view (the same ?v2= resolver /c/[mint]'s Chart tab
+            // routes to without a dock).
+            <Link
+              href={`/launchpad?tab=dex&v2=${data.mint}`}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-semibold text-black transition hover:bg-ink-200"
+            >
+              <CandlestickChart size={14} /> Trade ${data.ticker}
+            </Link>
+          )}
         </div>
       </div>
 

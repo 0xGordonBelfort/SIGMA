@@ -1,8 +1,12 @@
 -- 2026-10-14-grind.sql — the X grind pipeline tables.
 -- Spec: X_AUTHORIZATION_SPEC.md §4.
 --
--- ⚠️ NOT YET APPLIED. Until it runs, /api/grind/cron/pull probes with
---    pgTableExistsStrict and answers 200 {skipped:"NOT_MIGRATED"}.
+-- ✅ APPLIED to the project database — verified 2026-10-17 by a read-only
+--    catalog query: GrindHashtag, GrindScore, XPostObservation and
+--    XAccountLink all exist. (This banner said "NOT YET APPLIED" until then;
+--    it was stale.) On a database where it has NOT run (a fresh environment),
+--    /api/grind/cron/pull probes with pgTableExistsStrict and answers
+--    200 {skipped:"NOT_MIGRATED"}; the commands below are for that case.
 --
 --   npx prisma db execute --file ./prisma/sql/2026-10-14-grind.sql --schema ./prisma/schema.prisma
 --   npx prisma generate

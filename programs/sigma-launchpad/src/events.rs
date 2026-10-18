@@ -254,3 +254,28 @@ pub struct PaperHandsTaxPaid {
 pub struct MarketingAuthoritySet {
     pub authority: Pubkey,
 }
+
+// ── pre-launch marketing's Open ↔ Whitelist switch and member list
+// (docs/pre-launch-marketing-2026-10-17.md §3.3) — APPENDED ──
+
+/// The founder flipped (or re-signed) the allocation's gate.
+/// `version` is the gate's NEW version — the compare-and-swap value the next
+/// flip must name; `approved_count` is the program-maintained count the
+/// whitelist mode was checked against.
+#[event]
+pub struct MarketingModeSet {
+    pub mint: Pubkey,
+    pub mode: u8,
+    pub version: u32,
+    pub approved_count: u32,
+}
+
+/// The founder wrote one wallet's standing (0 cleared, 1 approved, 2 removed).
+/// `approved_count` is the gate's count AFTER this write.
+#[event]
+pub struct MarketingMemberSet {
+    pub mint: Pubkey,
+    pub wallet: Pubkey,
+    pub status: u8,
+    pub approved_count: u32,
+}

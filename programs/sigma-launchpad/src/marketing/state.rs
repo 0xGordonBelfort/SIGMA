@@ -1,4 +1,4 @@
-//! The marketing bolt-on's three accounts, all launchpad-owned
+//! The marketing bolt-on's accounts, all launchpad-owned
 //! (docs/fee-split-pivot-2026-10-11.md §6.2). Ported from `sigma-marketing`'s
 //! `Allocation` / `Claim` / `Config` with the pivot's renames: the window is
 //! per-launch (`window_seconds`), `tax_end` is gone (the tax period anchors
@@ -62,6 +62,19 @@ pub struct MarketingAllocation {
     pub bump: u8,
 }
 
+/// A founder-curated allocation is the one created with no threshold
+/// (`create_launch_split_v2`, `marketing_mode` 1 — founder, 2026-10-17: "no
+/// farming, no points, no threshold"). A METHOD, not a field: the layout is
+/// the deployed wire and stays 178 bytes, and the inference is sound because a
+/// farmed threshold is (bps / 100) × 5 with bps a whole percent from 1 to 20 —
+/// at least 5, never 0 (pinned on the grid in the host tests). The curated
+/// fill also lifts `wallet_cap_bps` to 10_000, a second, redundant signal.
+impl MarketingAllocation {
+    pub fn is_curated(&self) -> bool {
+        self.threshold_wallets == 0
+    }
+}
+
 /// One wallet's running claim tally — PDA ["mclaim", allocation, claimant]
 /// (`MARKETING_CLAIM_SEED`; not "claim", which the launchpad's own namespace
 /// could confuse with a presale claim). `claim_marketing` pays only the delta
@@ -86,6 +99,48 @@ pub struct MarketingClaim {
 #[derive(InitSpace)]
 pub struct MarketingAuthority {
     pub authority: Pubkey,
+    pub bump: u8,
+}
+
+/// The allocation's Open ↔ Whitelist switch — PDA ["mgate", allocation]
+/// (`MARKETING_GATE_SEED`). Written only by the allocation's founder
+/// (`set_marketing_mode`, `set_marketing_member`, both `init_if_needed`);
+/// ABSENT ⇔ open, version 0, so a launch whose founder never touches its list
+/// behaves exactly as before the founder's 2026-10-17 directive. Read by
+/// `claim_marketing_v2` and by nothing else — `pay_paper_hands_tax` and
+/// `settle_marketing` never take it. A farmed allocation only: a curated one
+/// refuses both writes (`MarketingGateCurated`).
+#[account]
+#[derive(InitSpace)]
+pub struct MarketingGate {
+    pub allocation: Pubkey,
+    /// `MARKETING_GATE_OPEN` (0) or `MARKETING_GATE_WHITELIST` (1).
+    pub mode: u8,
+    /// Members whose status is APPROVED — PROGRAM-MAINTAINED, exact across
+    /// every member write, so whitelist mode can refuse an empty list
+    /// (`MarketingWhitelistEmpty`) without trusting a figure anyone asserts.
+    pub approved_count: u32,
+    /// Bumped by every `set_marketing_mode` (never by a member write): the
+    /// compare-and-swap value — a flip naming a stale version is refused
+    /// (`MarketingGateStale`), so two tabs cannot both land a flip.
+    pub version: u32,
+    pub updated_at: i64,
+    pub bump: u8,
+}
+
+/// One wallet's standing on the founder's list — PDA ["mmember", allocation,
+/// wallet] (`MARKETING_MEMBER_SEED`). ABSENT ⇔ cleared. REMOVED is refused at
+/// claim in either mode (an Open-mode prune is on chain and immediate);
+/// whitelist mode pays only APPROVED. Each wallet is an instruction argument
+/// in the founder's own signed transaction, so a server cannot add a payee.
+#[account]
+#[derive(InitSpace)]
+pub struct MarketingMember {
+    pub allocation: Pubkey,
+    pub wallet: Pubkey,
+    /// `MARKETING_MEMBER_CLEARED` (0), `_APPROVED` (1) or `_REMOVED` (2).
+    pub status: u8,
+    pub updated_at: i64,
     pub bump: u8,
 }
 
@@ -124,6 +179,23 @@ pub const MC_BUMP_OFFSET: usize = 80;
 /// 8 + 33.
 pub const MARKETING_AUTHORITY_LEN: usize = 8 + MarketingAuthority::INIT_SPACE;
 
+/// 8 + 50.
+pub const MARKETING_GATE_LEN: usize = 8 + MarketingGate::INIT_SPACE;
+pub const MG_ALLOCATION_OFFSET: usize = 8;
+pub const MG_MODE_OFFSET: usize = 40;
+pub const MG_APPROVED_COUNT_OFFSET: usize = 41;
+pub const MG_VERSION_OFFSET: usize = 45;
+pub const MG_UPDATED_AT_OFFSET: usize = 49;
+pub const MG_BUMP_OFFSET: usize = 57;
+
+/// 8 + 74.
+pub const MARKETING_MEMBER_LEN: usize = 8 + MarketingMember::INIT_SPACE;
+pub const MM_ALLOCATION_OFFSET: usize = 8;
+pub const MM_WALLET_OFFSET: usize = 40;
+pub const MM_STATUS_OFFSET: usize = 72;
+pub const MM_UPDATED_AT_OFFSET: usize = 73;
+pub const MM_BUMP_OFFSET: usize = 81;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +216,67 @@ mod tests {
     #[test]
     fn marketing_authority_is_41_bytes() {
         assert_eq!(MARKETING_AUTHORITY_LEN, 41);
+    }
+
+    /// The two pre-launch accounts (2026-10-17): 58 and 82 bytes, bump last —
+    /// the sizes src/lib/solana/programs.ts decodes against and the
+    /// getProgramAccounts dataSize filter readMarketingMembers uses.
+    #[test]
+    fn marketing_gate_is_58_bytes_and_member_82() {
+        assert_eq!(MARKETING_GATE_LEN, 58);
+        assert_eq!(MG_BUMP_OFFSET + 1, MARKETING_GATE_LEN);
+        assert_eq!(MARKETING_MEMBER_LEN, 82);
+        assert_eq!(MM_BUMP_OFFSET + 1, MARKETING_MEMBER_LEN);
+    }
+
+    /// sha256("account:MarketingGate")[..8] / sha256("account:MarketingMember")[..8],
+    /// pinned so the client keys on the same bytes (and a rename fails here).
+    #[test]
+    fn the_pre_launch_discriminators_are_pinned() {
+        use anchor_lang::solana_program::hash::hash;
+        assert_eq!(MarketingGate::DISCRIMINATOR, &[62, 88, 245, 181, 226, 249, 231, 98]);
+        assert_eq!(MarketingMember::DISCRIMINATOR, &[98, 152, 20, 87, 117, 205, 94, 204]);
+        assert_eq!(MarketingGate::DISCRIMINATOR, &hash(b"account:MarketingGate").to_bytes()[..8]);
+        assert_eq!(MarketingMember::DISCRIMINATOR, &hash(b"account:MarketingMember").to_bytes()[..8]);
+    }
+
+    #[test]
+    fn gate_and_member_offsets_match_a_real_serialization() {
+        let g = MarketingGate {
+            allocation: Pubkey::new_from_array([1u8; 32]),
+            mode: 0x02,
+            approved_count: 0x0303_0303,
+            version: 0x0404_0404,
+            updated_at: 0x0505_0505_0505_0505,
+            bump: 0x06,
+        };
+        let mut buf = Vec::new();
+        g.try_serialize(&mut buf).unwrap();
+        assert_eq!(buf.len(), MARKETING_GATE_LEN);
+        assert_eq!(&buf[..8], MarketingGate::DISCRIMINATOR);
+        assert_eq!(&buf[MG_ALLOCATION_OFFSET..MG_ALLOCATION_OFFSET + 32], &[1u8; 32]);
+        assert_eq!(buf[MG_MODE_OFFSET], 0x02);
+        assert_eq!(u32::from_le_bytes(buf[MG_APPROVED_COUNT_OFFSET..MG_APPROVED_COUNT_OFFSET + 4].try_into().unwrap()), 0x0303_0303);
+        assert_eq!(u32::from_le_bytes(buf[MG_VERSION_OFFSET..MG_VERSION_OFFSET + 4].try_into().unwrap()), 0x0404_0404);
+        assert_eq!(u64::from_le_bytes(buf[MG_UPDATED_AT_OFFSET..MG_UPDATED_AT_OFFSET + 8].try_into().unwrap()), 0x0505_0505_0505_0505);
+        assert_eq!(buf[MG_BUMP_OFFSET], 0x06);
+
+        let m = MarketingMember {
+            allocation: Pubkey::new_from_array([1u8; 32]),
+            wallet: Pubkey::new_from_array([2u8; 32]),
+            status: 0x03,
+            updated_at: 0x0404_0404_0404_0404,
+            bump: 0x05,
+        };
+        let mut buf = Vec::new();
+        m.try_serialize(&mut buf).unwrap();
+        assert_eq!(buf.len(), MARKETING_MEMBER_LEN);
+        assert_eq!(&buf[..8], MarketingMember::DISCRIMINATOR);
+        assert_eq!(&buf[MM_ALLOCATION_OFFSET..MM_ALLOCATION_OFFSET + 32], &[1u8; 32]);
+        assert_eq!(&buf[MM_WALLET_OFFSET..MM_WALLET_OFFSET + 32], &[2u8; 32]);
+        assert_eq!(buf[MM_STATUS_OFFSET], 0x03);
+        assert_eq!(u64::from_le_bytes(buf[MM_UPDATED_AT_OFFSET..MM_UPDATED_AT_OFFSET + 8].try_into().unwrap()), 0x0404_0404_0404_0404);
+        assert_eq!(buf[MM_BUMP_OFFSET], 0x05);
     }
 
     /// The contract's bytes (§6.2): sha256("account:MarketingAllocation")[..8]

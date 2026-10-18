@@ -192,6 +192,10 @@ export function LiveActionBar({
   micSlotLabel,
   onMicClick,
   micActive,
+  chatIcon,
+  chatSlotLabel,
+  chatActive,
+  chatDisabled,
 }: {
   isHost: boolean;
   micOn: boolean;
@@ -279,6 +283,15 @@ export function LiveActionBar({
   micSlotLabel?: string;
   onMicClick?: () => void;
   micActive?: boolean;
+  /** Additive CHAT-slot overrides (dock semi, 2026-10-17): a token whose
+   *  creator launched without a community chat has no room to open, so the
+   *  semi-expanded modal either points the seat at the pre-launch airdrop
+   *  board (a face + label + active state) or disables it. All omitted
+   *  everywhere else, and the Chat button is byte-identical. */
+  chatIcon?: React.ReactNode;
+  chatSlotLabel?: string;
+  chatActive?: boolean;
+  chatDisabled?: boolean;
 }) {
   const micOnClick = isHost ? toggleMic : toggleSpeakRequest;
   // The bolt only takes the centre slot when BOTH the linked-token state and
@@ -364,9 +377,11 @@ export function LiveActionBar({
           )}
         >
           <RoundIconButton
-            label="Open chat"
+            label={chatSlotLabel ?? "Open chat"}
             onClick={onOpenChat}
-            icon={<MessageCircle size={16} />}
+            active={chatActive}
+            disabled={chatDisabled}
+            icon={chatIcon ?? <MessageCircle size={16} />}
             size="sm"
           />
         </span>

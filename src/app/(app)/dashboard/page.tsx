@@ -18,6 +18,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { loadCreatorHub } from "@/lib/dashboard/loadCreatorHub";
 import { DashboardView } from "@/components/dashboard/DashboardView";
+import { ManagedListsSection } from "@/components/dashboard/ManagedListsSection";
 import { FounderToolsSection } from "./FounderToolsSection";
 import { CreatorRevenueSections } from "./CreatorRevenueSections";
 
@@ -42,28 +43,16 @@ export default async function DashboardPage() {
   return (
     <>
       <DashboardView data={data} />
+      {/* Managed lists — Pre-launch · NFTs · Pre-sales (founder 2026-10-17).
+          REAL, so it sits outside the DEMO band below: the Pre-launch tab
+          reads its routes and the founder signs the chain writes. It takes
+          the hub's launches whole and derives its own rows. */}
+      <ManagedListsSection launches={data.launches} demo={data.demo} />
       {/* Earnings-over-time, referral performance, subscribers and payouts.
           DEMO_MODE-only by construction (getCreatorRevenueDemo returns null with
           the flag off and the component renders nothing), because none of the
           four has a read layer — see CreatorRevenueSections. */}
-      {/* The whitelist block needs the creator's own launches — this is the
-          only mount site that has them. COLLECTIONS ARE MISSING: they are not
-          in CreatorLaunchVM at all, so the block's NFTs tab is empty until the
-          loader also reads the creator's Collection rows. Widen the loader
-          rather than guessing a kind from the shape. */}
-      <CreatorRevenueSections
-        launches={data.launches
-          // Only a PRE-SALE has whitelist spots to manage — a fair launch has
-          // none. Filtered on `kind` rather than `phase` because kind is fixed
-          // at creation and phase moves as the launch progresses.
-          .filter((l) => l.kind === "PUMP_MAX")
-          .map((l) => ({
-            mint: l.mint,
-            name: l.name,
-            symbol: l.ticker,
-            kind: "presale" as const,
-          }))}
-      />
+      <CreatorRevenueSections />
       {founder ? <FounderToolsSection /> : null}
     </>
   );

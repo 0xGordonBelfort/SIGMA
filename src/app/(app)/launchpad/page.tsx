@@ -93,6 +93,9 @@ export default async function LaunchpadPage({
           { createdAt: "desc" },
         ],
         take: 100,
+        // The creator's chat choice, so a dock ticket opened from this list
+        // shows chat-off honestly (serializeForCard emits it only when read).
+        include: { community: { select: { chatEnabled: true } } },
       }),
       prisma.tokenLaunch.findMany({
         where: {
@@ -104,6 +107,7 @@ export default async function LaunchpadPage({
         },
         orderBy: { createdAt: "desc" },
         take: 100,
+        include: { community: { select: { chatEnabled: true } } },
       }),
     ]);
     fairLaunches = fairRows.map(serializeForCard);

@@ -16,8 +16,8 @@ use anchor_lang::prelude::*;
 
 use crate::constants::{
     BPS_DENOMINATOR, LEG_BPS, MARKETING_CLAIM_GRACE_SECONDS, MARKETING_MAX_BPS,
-    MARKETING_MAX_WINDOW_SECONDS, MARKETING_MIN_BPS, MARKETING_MIN_WINDOW_SECONDS,
-    MARKETING_WALLETS_PER_PERCENT, PAPER_HANDS_TAX_BPS, TOTAL_SUPPLY,
+    MARKETING_MAX_WINDOW_SECONDS, MARKETING_MEMBER_APPROVED, MARKETING_MIN_BPS,
+    MARKETING_MIN_WINDOW_SECONDS, MARKETING_WALLETS_PER_PERCENT, PAPER_HANDS_TAX_BPS, TOTAL_SUPPLY,
 };
 use crate::errors::LaunchpadError;
 
@@ -103,6 +103,22 @@ pub fn reserved_for(bps: u16) -> Result<u64> {
 pub fn claim_end(now: i64, window_seconds: u32) -> Result<i64> {
     now.checked_add(window_seconds as i64)
         .ok_or(LaunchpadError::MathOverflow.into())
+}
+
+/// The gate's `approved_count` after one member write moves a wallet from
+/// `prior` to `next` (2026-10-17): +1 into APPROVED, −1 out of it, unchanged
+/// otherwise — so the count is exact across every transition, including a
+/// rewrite of the same status. A count that would wrap is an invariant break
+/// (`MathOverflow`), never a silent zero.
+pub fn approved_count_after(count: u32, prior: u8, next: u8) -> Result<u32> {
+    let was = prior == MARKETING_MEMBER_APPROVED;
+    let is = next == MARKETING_MEMBER_APPROVED;
+    match (was, is) {
+        (false, true) => count.checked_add(1),
+        (true, false) => count.checked_sub(1),
+        _ => Some(count),
+    }
+    .ok_or(LaunchpadError::MathOverflow.into())
 }
 
 /* ── The campaign clock, pure so the timeline can be pinned on the host ───
