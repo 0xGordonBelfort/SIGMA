@@ -29,6 +29,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 /** Profile chips cap at two — the row is built for exactly two side by side.
  *  NOT exported: an App Router route module may only export route handlers and
@@ -55,7 +56,17 @@ export async function GET() {
   }
 
   const memberships = await prisma.communityMembership.findMany({
-    where: { userId: me.id },
+    // ⚠️ THE ROBINHOOD NETWORK FILTER, THROUGH THE COMMUNITY'S LAUNCH. One
+    // database serves both Robinhood networks (src/lib/launchpad/
+    // evmNetwork.ts), so a membership of a testnet community would offer a
+    // production profile a chip for a token whose contract has no code on
+    // mainnet. The directory (discovery.ts) filters the same way;
+    // scripts/verify-robinhood-network.ts §4 scans communityMembership
+    // .findMany for it since 2026-10-17.
+    where: {
+      userId: me.id,
+      community: { launch: { OR: [...ROBINHOOD_NETWORK_FILTER.OR] } },
+    },
     orderBy: { createdAt: "desc" },
     select: {
       community: {

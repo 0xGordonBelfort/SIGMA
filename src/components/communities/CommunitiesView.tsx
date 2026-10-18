@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Hash, Heart, Lock, Plus, Search, Swords, Users } from "lucide-react";
+import { Coins, Hash, Heart, Lock, Plus, Search, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
@@ -14,10 +14,13 @@ import { RAIL_LIST_CLASS, RAIL_ROW_CLASS } from "./railChrome";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { CUE_GRID_3COL_CLASS } from "@/components/cuecards/PageChrome";
 import { useRouter } from "next/navigation";
-import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
+import { DockTokenSemiView, type SemiChatOffPanel } from "@/components/dock/DockSemiExpanded";
+import { TakeoverModalShell } from "@/components/dock/useDockOrModal";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import type { Tv2TokenData } from "@/components/launchpad/tradeViewV2/tokenContext";
 import { LivePill } from "@/components/streams/LivePill";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
@@ -42,6 +45,7 @@ import {
 } from "@/lib/frats/store";
 import { CommunityArt } from "./CommunityArt";
 import { PreLaunchTab, GrindPeek } from "@/components/grind/PreLaunchTab";
+import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
 import { demoGrindProjects } from "@/lib/grind/demo";
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { CommunitySpark } from "./CommunitySpark";
@@ -62,9 +66,11 @@ import type { HeartTapRects } from "./CommunityReactions";
 // moves into the Docking Station while the dock is open. Heart taps ride the
 // shared useCardEngagement store — the app-wide DiamondRewards bus, the
 // CueHeart ledger and the standard once-per-hour per-community cooldown.
-// Every community surface routes to the community PROFILE (/c/[mint]) —
-// never a chart or trading view; only creator avatars/@handles route to
-// /profile.
+// A community card opens its room at /c/[mint] — UNLESS its creator launched
+// without a chat (Community.chatEnabled = false, founder 2026-10-17), in
+// which case the click opens the token's semi-expanded trading view: in the
+// Docking Station where one exists, in its modal seat everywhere else. Only
+// creator avatars/@handles route to /profile.
 
 type GateFilter = "all" | "gated" | "open";
 type Sort = "trending" | "members" | "holders" | "mcap" | "new";
@@ -131,19 +137,23 @@ function parsePageTab(v: string | null): PageTab {
 
    STATUS, 2026-10-15 — the pipeline now EXISTS but holds nothing:
      • BUILT: lib/grind/scoring (log-compressed weights 50/30/5/1),
-       lib/grind/xSearch, /api/grind/cron/pull at 03:00 UTC, and the four
-       tables, applied. Spec: X_AUTHORIZATION_SPEC.md.
+       lib/grind/xSearch, /api/grind/cron/pull (daily, GRIND_PULL_UTC_HOUR in
+       lib/marketing/poll.ts), and the four tables, applied. Spec:
+       X_AUTHORIZATION_SPEC.md.
      • ⛔ BLOCKED: X API credits are at zero, so every search returns 402 and
        GrindScore is empty. The cron answers 503 BUDGET_EXHAUSTED rather than
        a false 200.
-     • STILL MISSING: X OAuth. There is no authorisation button on the profile
-       page and Privy stays `loginMethods: ["email"]` — the binding goes
-       through SUPABASE linkIdentity (spec §3.2), and it is not built.
 
-   ⚠️ SO THE REAL ROUTE RENDERS AN EMPTY GRINDING TAB, AND THAT IS CORRECT.
-   The `grindProjects` prop is absent here and passed only by /preview. Do not
-   wire demo data into the real page to make it look populated: a leaderboard
-   that invents grinders claims people earned allocation they did not. */
+   STATUS, 2026-10-17 — CONVERGED (docs/pre-launch-marketing-2026-10-17.md
+   §3.5a). The tab lists the REAL campaigns the composer's pre-launch
+   marketing step registers: the communities page passes them as
+   `grindProjects` (lib/grind/preLaunch.ts — hashtag campaigns, Open or
+   Whitelist, window open). X OAuth exists (the XConnectModal round trip) and
+   the peek and the board carry its control. Until credits land the real
+   boards are honestly empty; the threshold meter is the chain's count. Do
+   not wire demo data into a real row to make it look populated: a
+   leaderboard that invents grinders claims people earned allocation they
+   did not. */
 const GATE_FILTERS: { key: GateFilter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "gated", label: "Token-gated" },
@@ -180,12 +190,12 @@ export function CommunitiesView({
    *  cohort via demoSyndicates()); the dev-only /preview route passes the
    *  fixture directly. */
   syndicates?: SyndicateVM[];
-  /** Pre-launch grinds for the Pre-launch tab — SAME CONTRACT AGAIN. Absent on
-   *  the real route, where the tab renders its honest empty state because
-   *  GrindScore holds nothing until X API credits are purchased
-   *  (X_AUTHORIZATION_SPEC.md §1.0a). The dev-only /preview route passes the
-   *  fixture. Never wire this to demo data on the real page: a leaderboard
-   *  that invents grinders claims people earned allocation they did not. */
+  /** Pre-launch grinds for the Pre-launch tab. The real route passes the
+   *  real campaigns (lib/grind/preLaunch.ts) whenever there is at least one;
+   *  absent, the tab stands in the DEMO_MODE cohort (flag off: the honest
+   *  empty state) — real and fixture rows never share the grid, and only a
+   *  fixture row (`sample`) wears the preview chip. The dev-only /preview
+   *  route passes the fixture directly. */
   grindProjects?: GrindProjectVM[];
 }) {
   // ── Search / filter / sort, MIRRORED IN THE URL ──────────────────────
@@ -270,8 +280,8 @@ export function CommunitiesView({
      mint is not registered swallows every tap SILENTLY — no count, no
      animation, no error. That is exactly what happened when the Pre-launch
      grid first got its heart: the button rendered, the click landed, and
-     nothing moved. Absent on the real route, where grindProjects is
-     undefined and this reduces to the communities list. */
+     nothing moved. The tab's rows below are whichever cohort it shows —
+     the real campaigns, or the DEMO_MODE stand-in when there are none. */
   /* Resolved ONCE and used by both the engagement baselines and the tab, so
      the two can never disagree about which projects exist. They did disagree
      once: baselines read `grindProjects ?? []` while the tab had moved on to
@@ -324,23 +334,192 @@ export function CommunitiesView({
   // with no dock column — never switch to the dock-open layout there.
   const railInDock = wideDesktop && dockExtended && providerPresent;
   const router = useRouter();
+  // ONE ticket slot for every card-opened trading view, so the single dock
+  // effect below can arbitrate it against the + Create flow and the Top
+  // Communities panel. `seat` is decided when the ticket opens and never
+  // re-decided: a dock ticket whose dock goes away (the window narrows) waits
+  // for it to come back rather than leaping into a modal nobody asked for,
+  // and a modal ticket stays a modal if the window widens under it.
+  const [dockTicket, setDockTicket] = useState<{
+    mint: string;
+    token: Tv2TokenData;
+    seat: "dock" | "modal";
+    /** A chat-off PRE-LAUNCH card's project: its airdrop board rides the
+     *  ticket's chat seat (§3.5a — "a pre-launch card whose chat is off
+     *  opens the dock's trading view with the board"). */
+    preLaunch?: GrindProjectVM;
+  } | null>(null);
+  const canDock = wideDesktop && providerPresent;
+
   // Gated-community "peek" (founder 2026-08-18): clicking a token-gated
   // card does NOT enter the chat — it opens the dock with the token's
-  // semi-expanded chart. State (not a direct setDockOverride call) so the
-  // single override effect below can arbitrate chart vs. panel.
-  const [dockChartMint, setDockChartMint] = useState<string | null>(null);
-
+  // semi-expanded chart. UNCHANGED, and still DEMO-ONLY: it resolves the mint
+  // through the demo registry, so a real gated card falls straight through to
+  // its room at /c/[mint] — where the room docks the same trading view beside
+  // the chat on its own (CommunityPage, founder 2026-10-16). A chat-ON card
+  // keeps today's behaviour exactly; the chat-OFF branch is below.
   const peekGatedChart = (c: CommunityCardVM, e: React.MouseEvent) => {
     if (!c.gated) return; // open community → the room docks its own chart
     if (!wideDesktop) return; // no dock below 1200 — fall through to the gate wall
     // Second click on the card whose chart is ALREADY docked → enter (the
     // founder's post-buy path: the server gate decides at /c/[mint]).
-    if (dockChartMint === c.mint) return;
+    if (dockTicket?.mint === c.mint) return;
     const launch = demoFairLaunches().find((l) => l.mint === c.mint);
     if (!launch) return; // mint outside the terminal registry — gate wall
     e.preventDefault();
-    setDockChartMint(c.mint);
+    setDockTicket({
+      mint: launch.mint,
+      token: entryToTv2Token(terminalEntryFromLaunch(launch, "new")),
+      seat: "dock",
+    });
     setDockExtended(true);
+  };
+
+  // ── NO CHAT → THE TRADING VIEW (founder 2026-10-17, audit §9) ──
+  // "A token with no backend chat, when clicked from the communities page,
+  // opens the extended semi-expanded trading modal in the docking station
+  // instead." There is no room to enter, so the click never navigates: it
+  // opens the REAL token's ticket at EVERY width — the dock where one exists,
+  // the same ticket in its modal shell where it does not (useOpenTokenSemi's
+  // platform rule; never a dead click).
+  //
+  // The token is resolved from the CARD'S OWN MINT through the one by-mint
+  // reader every cold deep link uses (/api/launchpad/[mint] →
+  // terminalEntryFromLaunch → entryToTv2Token, CommunityPage's exact chain),
+  // never through the demo registry the peek above reads — which held no real
+  // token, so a real card could never open there. That route also answers the
+  // demo fixtures under DEMO_MODE, so a walkthrough takes the same path.
+  // If it cannot resolve the token, the click routes to the token's own page
+  // (its cold ?v2= resolver) rather than open an empty ticket.
+  const ticketSeq = useRef(0);
+  const openTradingTicket = (
+    c: CommunityCardVM,
+    e: React.MouseEvent,
+    preLaunch?: GrindProjectVM
+  ) => {
+    e.preventDefault();
+    // Already open for this card. A second click must still SHOW it: the
+    // viewer may have retracted the dock (the orb), or narrowed the window
+    // until the dock went away — either way the ticket is held but unseen.
+    if (dockTicket?.mint === c.mint) {
+      if (dockTicket.seat === "modal") return; // on screen already
+      if (canDock) {
+        setDockExtended(true);
+        return;
+      }
+      setDockTicket({ ...dockTicket, seat: "modal" });
+      return;
+    }
+    const seat: "dock" | "modal" = canDock ? "dock" : "modal";
+    const seq = ++ticketSeq.current;
+    void (async () => {
+      let launch: FakeSigmaLaunch | null = null;
+      try {
+        const res = await fetch(`/api/launchpad/${encodeURIComponent(c.mint)}`, {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const body = (await res.json()) as { launch?: FakeSigmaLaunch };
+          launch = body.launch ?? null;
+        }
+      } catch {
+        launch = null;
+      }
+      if (seq !== ticketSeq.current) return; // a newer click superseded this one
+      if (!launch) {
+        router.push(`/launchpad?tab=dex&v2=${c.mint}`, { scroll: false });
+        return;
+      }
+      // Bucket from lifecycle phase — the board's grouping, as CommunityPage
+      // and the launchpad's cold deep-link resolver map it.
+      const bucket =
+        launch.phase === "graduated"
+          ? ("graduated" as const)
+          : launch.phase === "live"
+            ? ("mid" as const)
+            : ("new" as const);
+      const token = entryToTv2Token(terminalEntryFromLaunch(launch, bucket));
+      setDockTicket({
+        mint: c.mint,
+        // The click branched on the CARD's chat flag, so the ticket says the
+        // same thing even if the by-mint read did not carry the community
+        // (its chatEnabled is optional on the wire): the view then offers no
+        // chat — and, for a pre-launch, docks the board in that seat.
+        token:
+          c.chatEnabled === false
+            ? { ...token, launch: { ...token.launch, chatEnabled: false } }
+            : token,
+        seat,
+        preLaunch,
+      });
+      if (seat === "dock") setDockExtended(true);
+    })();
+  };
+
+  /** A Pre-launch card's click. Chat ON → the card's Link opens the room,
+   *  whose dock hosts the board (no interception). Chat OFF → there is no
+   *  room, so the trading view opens with the board in its chat seat — the
+   *  communities grid's own no-chat path (openTradingTicket), extended with
+   *  the board rather than forked. The board is never behind the gate: the
+   *  gate guards a chat and a join, and this path has neither. */
+  const onPreLaunchNavigate =
+    (proj: GrindProjectVM) => (c: CommunityCardVM, e: React.MouseEvent) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      if (c.chatEnabled === false) openTradingTicket(c, e, proj);
+    };
+
+  /** The chat seat's board for a pre-launch ticket — the room's own
+   *  GrindLeaderboard, totals and Connect X included. */
+  const boardSeat = (proj: GrindProjectVM | undefined): SemiChatOffPanel | undefined =>
+    proj
+      ? {
+          label: "Airdrop leaderboard",
+          openInitially: true,
+          content: (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <GrindLeaderboard
+                key={`grind-${proj.card.mint}`}
+                tag={proj.hashtag}
+                rows={proj.board}
+                totalPoints={proj.totalPoints}
+                participants={proj.participants}
+                cut={proj.cut}
+                connectX={!proj.sample}
+                // Who is paid and where the viewer stands, plus the claim for
+                // a wallet with a leaf (review fix, 2026-10-17).
+                campaign={{ mint: proj.card.mint, mode: proj.mode, viewerIsCreator: proj.viewerIsCreator }}
+                claim={proj.claim}
+              />
+            </div>
+          ),
+        }
+      : undefined;
+
+  /** THE card click: chat off → the trading view; chat on → today's path
+   *  (the demo peek, else the Link navigates to the room). `chatEnabled`
+   *  absent reads as on — the column's default. */
+  const onCardNavigate = (c: CommunityCardVM, e: React.MouseEvent) => {
+    // A modified or non-primary click (new tab, new window) is the viewer
+    // asking for the LINK — /c/[mint], the community's public entry, which
+    // says plainly when there is no chat. Never hijack it.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    if (c.chatEnabled === false) {
+      openTradingTicket(c, e);
+      return;
+    }
+    peekGatedChart(c, e);
+  };
+  // The Top Communities panel can be docked, and a docked node is a snapshot
+  // taken when the dock effect last ran — so its rows call through a ref that
+  // always holds this render's handler, never a stale one.
+  const onCardNavigateRef = useRef(onCardNavigate);
+  onCardNavigateRef.current = onCardNavigate;
+  const navigateFromPanel = useRef(
+    (c: CommunityCardVM, e: React.MouseEvent) => onCardNavigateRef.current(c, e)
+  ).current;
+  const closeTicket = () => {
+    ticketSeq.current += 1; // a fetch still in flight must not reopen it
+    setDockTicket(null);
   };
 
   // ── Syndicates tab ───────────────────────────────────────────────────
@@ -457,7 +636,6 @@ export function CommunitiesView({
     [communities]
   );
 
-  const canDock = wideDesktop && providerPresent;
   // One station-open per create-flow ENTRY — re-runs of the effect (tab
   // switches, orb retract flipping railInDock) must not force the column
   // back open against the user's explicit retract.
@@ -483,25 +661,24 @@ export function CommunitiesView({
       setDockOverride(null);
       return;
     }
-    // Chart peek outranks the panel; ✕ (or the peeked mint vanishing)
-    // hands the dock to Top Communities, then to the module stack.
-    const peekLaunch = dockChartMint
-      ? demoFairLaunches().find((l) => l.mint === dockChartMint)
-      : undefined;
-    if (peekLaunch) {
-      const entry = terminalEntryFromLaunch(peekLaunch, "new");
+    // A card's ticket (the demo peek, or a chat-off card's trading view)
+    // outranks the panel; ✕ hands the dock to Top Communities, then to the
+    // module stack. A MODAL-seat ticket is not the dock's to show.
+    if (dockTicket && dockTicket.seat === "dock") {
+      const ticketMint = dockTicket.mint;
       setDockOverride(
         <DockTokenSemiView
           // key: a FRESH semi-view per token — internal chart state must
-          // never carry over from the previously peeked mint.
-          key={peekLaunch.mint}
-          token={entryToTv2Token(entry)}
+          // never carry over from the previously opened mint.
+          key={ticketMint}
+          token={dockTicket.token}
+          chatOffPanel={boardSeat(dockTicket.preLaunch)}
           onExpand={() =>
-            router.push(`/launchpad?tab=dex&v2=${peekLaunch.mint}`, {
+            router.push(`/launchpad?tab=dex&v2=${ticketMint}`, {
               scroll: false,
             })
           }
-          onClose={() => setDockChartMint(null)}
+          onClose={closeTicket}
         />
       );
     } else if (tab === "communities" && topCommunities.length > 0) {
@@ -509,6 +686,7 @@ export function CommunitiesView({
         <TopCommunitiesPanel
           topCommunities={topCommunities}
           onToast={showToast}
+          onNavigate={navigateFromPanel}
         />
       );
     } else {
@@ -518,7 +696,7 @@ export function CommunitiesView({
     // Handlers are per-render identities; the states that MATTER are
     // createOpen/canDock — same suppression recipe as the room hooks.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [createOpen, canDock, railInDock, dockChartMint, tab, topCommunities, showToast, setDockOverride, router]);
+  }, [createOpen, canDock, railInDock, dockTicket, tab, topCommunities, showToast, setDockOverride, router]);
 
   const empty = communities.length === 0;
   const noMatch = !empty && visible.length === 0;
@@ -593,8 +771,7 @@ export function CommunitiesView({
               <Swords size={14} strokeWidth={2.5} />
               Frats
             </button>
-            {/* Pre-launch — tokens running the marketing allocation before
-                they go live.
+            {/* Pre-launch — tokens whose pre-launch marketing window is open.
                 The amber family rather than Frats' green: this tab is about a
                 deadline and a threshold that can be missed, not a cohort. */}
             <button
@@ -649,10 +826,11 @@ export function CommunitiesView({
             />
           </div>
         ) : tab === "prelaunch" ? (
-          /* ── Pre-launch — tokens running the marketing
-                allocation before they go live. Cue cards left, the selected project's
-                leaderboard right. Empty on the real route until credits
-                land; see the grindProjects prop. ── */
+          /* ── Pre-launch — tokens whose pre-launch marketing window is
+                open (2026-10-17: the airdrop window, not "not trading" —
+                §3.5a). Cards left, the Top Pre-launches rail right; each
+                card's board lives in its room's dock. Real campaigns, else
+                the DEMO_MODE stand-in; see the grindProjects prop. ── */
           /* The SAME side cushion the communities band gets below the
              carousel — "ONLY the carousel is full bleed", per the note on
              that wrapper. Without it this tab ran 48px wider than the other,
@@ -660,15 +838,11 @@ export function CommunitiesView({
              the grid constant alone could not have fixed that. */
           <div className="px-1 sm:px-6 min-[1440px]:px-10">
           <PreLaunchTab
-            /* Host fixture (/preview, flag-off) OR the DEMO_MODE cohort
-               (beta). Empty in real production, which is the honest state
-               until the X pull has credits. */
+            /* The real campaigns (lib/grind/preLaunch.ts, via the page), else
+               the host fixture (/preview) or the DEMO_MODE cohort (beta) —
+               never a mix. The preview chip follows the rows' own `sample`
+               mark (PreLaunchTab), so it shows on fixtures only. */
             projects={preLaunchProjects}
-            /* Sample EITHER WAY — these rows are a fixture in both paths, so
-               the board carries its chip on beta too rather than only on
-               /preview. Marking only the preview would have let beta read
-               the same invented standings as real. */
-            preview
             /* The card is THIS component's own CommunityGridCard, fed a real
                CommunityCardVM — not a lookalike rebuilt inside the tab.
                Selection rides the card's existing onNavigate seam, the same
@@ -698,18 +872,23 @@ export function CommunitiesView({
               >
                 <CommunityGridCard
                   c={proj.card}
-                  /* NO preventDefault — the card is a real Link and clicking
-                     it now OPENS THE ROOM (founder 2026-10-16). It used to
-                     swallow the click to drive a rail selection; that rail is
-                     gone, and the room's dock hosts the grind board instead. */
-                  onNavigate={() => {}}
+                  /* Chat ON: no preventDefault — the card is a real Link and
+                     clicking it OPENS THE ROOM (founder 2026-10-16), whose
+                     dock hosts the grind board. Chat OFF (2026-10-17): no
+                     room exists, so the click docks the trading view with
+                     the board in its chat seat (onPreLaunchNavigate). */
+                  onNavigate={onPreLaunchNavigate(proj)}
                   hearts={heartsOf(proj.card.mint, proj.card.hearts)}
                   hearted={isHearted(proj.card.mint)}
                   onHeart={onHeart}
                   onToast={showToast}
                   onDemoProfile={onDemoProfile}
                   peek={<GrindPeek p={proj} />}
-                  hideMarket
+                  /* The market row only where there is no market to show:
+                     the fixture has none (marketCapUsd null by design), and a
+                     REAL campaign trades from its first day (§3.5a), so its
+                     card keeps the figure the Communities grid shows. */
+                  hideMarket={proj.card.marketCapUsd == null}
                 />
               </div>
             )}
@@ -806,7 +985,7 @@ export function CommunitiesView({
           {empty ? (
             <EmptyState
               title="No communities yet"
-              body="Every new token launch gets a token-gated community — they'll show up here as coins launch."
+              body="Every new token launch gets a community here — they'll show up as coins launch."
             />
           ) : noMatch ? (
             <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-ink-700 bg-ink-900/40 py-16 text-center">
@@ -849,7 +1028,7 @@ export function CommunitiesView({
                 <CommunityGridCard
                   key={c.mint}
                   c={c}
-                  onNavigate={peekGatedChart}
+                  onNavigate={onCardNavigate}
                   hearts={heartsOf(c.mint, c.hearts)}
                   hearted={isHearted(c.mint)}
                   onHeart={onHeart}
@@ -874,6 +1053,7 @@ export function CommunitiesView({
               <TopCommunitiesPanel
                 topCommunities={topCommunities}
                 onToast={showToast}
+                onNavigate={onCardNavigate}
               />
             )}
           </aside>
@@ -907,6 +1087,30 @@ export function CommunitiesView({
         </div>
       )}
 
+      {/* A chat-off card's trading view where there is no dock — the same
+          ticket in the platform's modal seat (useOpenTokenSemi's shell and
+          recipe), so the click is never dead below 1200px. */}
+      {dockTicket?.seat === "modal" && (
+        <TakeoverModalShell
+          icon={<Coins size={14} />}
+          title="Creator token"
+          ariaLabel="Creator token ticket"
+          onClose={closeTicket}
+        >
+          <DockTokenSemiView
+            key={dockTicket.mint}
+            token={dockTicket.token}
+            chatOffPanel={boardSeat(dockTicket.preLaunch)}
+            onClose={closeTicket}
+            onExpand={() => {
+              const m = dockTicket.mint;
+              closeTicket();
+              router.push(`/launchpad?tab=dex&v2=${m}`, { scroll: false });
+            }}
+          />
+        </TakeoverModalShell>
+      )}
+
       {/* Bottom-center toast (house pattern — local portal, no library). */}
       {toastPortal}
     </div>
@@ -922,9 +1126,13 @@ export function CommunitiesView({
 function TopCommunitiesPanel({
   topCommunities,
   onToast,
+  onNavigate,
 }: {
   topCommunities: CommunityCardVM[];
   onToast: (msg: ReactNode) => void;
+  /** The page's card click, so a chat-off row opens its trading view here
+   *  too instead of a room it does not have. */
+  onNavigate: (c: CommunityCardVM, e: React.MouseEvent) => void;
 }) {
   return (
     <section className="rounded-2xl border border-ink-700 bg-ink-800 p-1.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
@@ -952,7 +1160,8 @@ function TopCommunitiesPanel({
               </span>
               <Link
                 href={`/c/${c.mint}`}
-                aria-label={`${c.name} community`}
+                aria-label={cardLinkLabel(c)}
+                onClick={(e) => onNavigate(c, e)}
                 className="relative block h-9 w-9 shrink-0 overflow-hidden rounded-[5px] bg-black ring-1 ring-ink-700 transition hover:ring-green-400/60"
               >
                 <CommunityArt
@@ -966,6 +1175,7 @@ function TopCommunitiesPanel({
               <span className="min-w-0 flex-1">
                 <Link
                   href={`/c/${c.mint}`}
+                  onClick={(e) => onNavigate(c, e)}
                   className="block max-w-full truncate text-left text-[12.5px] font-bold text-white transition hover:text-green-300"
                 >
                   {c.name}
@@ -997,6 +1207,14 @@ function TopCommunitiesPanel({
       </ol>
     </section>
   );
+}
+
+/** What a card's links actually open, for assistive tech: the room, or —
+ *  for a community whose creator launched without a chat — the trading view. */
+function cardLinkLabel(c: CommunityCardVM): string {
+  return c.chatEnabled === false
+    ? `${c.name} — open the trading view (no community chat)`
+    : `${c.name} community`;
 }
 
 // ── Grid card ──────────────────────────────────────────────────────────
@@ -1083,7 +1301,7 @@ function CommunityGridCard({
       <div className="relative">
       <Link
         href={`/c/${c.mint}`}
-        aria-label={`${c.name} community`}
+        aria-label={cardLinkLabel(c)}
         onClick={(e) => onNavigate(c, e)}
         className="relative block aspect-square w-full cursor-pointer overflow-hidden rounded-xl bg-black transition-shadow duration-200 group-hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.7)]"
       >
@@ -1101,10 +1319,13 @@ function CommunityGridCard({
         {c.gated && (
           // Gate lock — upsized chip (founder 2026-08-17): 28px, soft gold
           // inset ring + faint glow so it reads as a premium seal, still
-          // the house dark-translucent chip underneath.
+          // the house dark-translucent chip underneath. Shown for EVERY gated
+          // community, "any holder" included (that is still a holding
+          // requirement); only the creator's "No gate" drops it, and only
+          // those cards land under the "Open" filter.
           <span
             className="absolute right-2 top-2 grid h-7 w-7 place-items-center rounded-lg bg-black/65 text-yellow-300 ring-1 ring-inset ring-yellow-300/25 backdrop-blur-md shadow-[0_0_10px_-2px_rgba(253,224,71,0.35)]"
-            title="Token-gated"
+            title={c.chatEnabled === false ? "Token-gated · no chat" : "Token-gated"}
           >
             <Lock size={14} strokeWidth={2.25} />
           </span>

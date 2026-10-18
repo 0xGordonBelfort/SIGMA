@@ -91,6 +91,18 @@ export function demoExtrasFor(ticker: string): DemoCommunityExtras {
   };
 }
 
+/**
+ * DEMO_MODE-only: whether a demo-cohort community wears a token gate.
+ * Deterministic per ticker (~3 in 4 gated) so both the "Token-gated" and the
+ * "Open" filter chips return results on a walkthrough. ONE definition shared
+ * by the /communities card (discovery.ts) and the /c/[mint] demo fallback, so
+ * a card that shows a lock never opens a room without one, or the reverse.
+ * Never read for a real community — those carry Community.gated.
+ */
+export function demoGatedFor(ticker: string): boolean {
+  return seedFrom(`gate-${ticker}`) % 4 !== 0;
+}
+
 // (The old right-rail "Recent Payouts"/"Top Earners" demo adapters lived
 // here — removed with those panels. Their replacement, the "Top Communities"
 // leaderboard, ranks by REAL market cap and needs nothing from this module.)

@@ -340,11 +340,20 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
     tokens: tokensFor(p.pct),
     walletsRequired: walletsRequiredFor(p.pct),
     walletsQualified: p.qualified,
+    // The fixture has no chain and no snapshot, so its "latched" threshold is
+    // its own sample count — the real reader reads published snapshots.
+    thresholdMet: p.qualified >= walletsRequiredFor(p.pct),
+    // Every fixture farms in the open (the mode anyone can take part in).
+    mode: "OPEN",
     windowHours: p.windowHours,
     hoursLeft: p.hoursLeft,
     participants: card.memberCount,
-    // Pre-launch by definition; a live token leaves this cohort entirely.
+    // Every fixture's window is open (hoursLeft > 0), so none has left the
+    // tab. `live` means "the window has closed" since 2026-10-17 (types.ts).
     live: false,
+    // The preview chip's one source (PreLaunchTab): a fixture says it is one
+    // wherever it renders, and a real row never carries this.
+    sample: true,
     // DERIVED from the board, never hand-set: the rail's number and the
     // board's rows are then the same claim, and tuning the weights moves
     // both together.
@@ -361,20 +370,20 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
  *  same contract as demoSyndicates(). Empty with the flag off. */
 export function demoGrindProjects(): GrindProjectVM[] {
   if (!DEMO_MODE) return [];
-  /* ⚠️ PRE-LAUNCH MEANS NOT LIVE, AND THAT IS WHAT MAKES THE MIGRATION WORK
-     (founder 2026-10-16: "pre-launch tokens need to migrate to the
-     communities tab once they go live").
- 
+  /* ⚠️ THE MIGRATION IS A FILTER (founder 2026-10-16: "pre-launch tokens need
+     to migrate to the communities tab once they go live").
+
      There is no move to perform — the migration IS this filter plus the
-     Communities list's own query. A token that goes live stops matching
-     here and starts matching there, and everything that travels with it
-     (its room, its chat history, its members, its hashtag and the airdrop
-     board those points were earned on) travels because all of it is keyed
-     on the MINT, which does not change at launch. Nothing is copied and
-     nothing is rebuilt; only which tab lists it changes.
- 
-     Today every fixture is pre-launch, so this filter removes nothing. It
-     is here so the rule is executable rather than implied — when a real
-     launch flips `live`, the behaviour is already written down. */
+     Communities list's own query. Everything that travels with a token (its
+     room, its chat history, its members, its hashtag and the airdrop board
+     those points were earned on) travels because all of it is keyed on the
+     MINT. Nothing is copied and nothing is rebuilt; only which tab lists it
+     changes.
+
+     2026-10-17 (§3.5a): `live` now means the AIRDROP WINDOW HAS CLOSED, not
+     "trading" — a real campaign trades from its first day while its window
+     runs for up to 21 more, so "not trading yet" would have excluded every
+     real row. The real reader (lib/grind/preLaunch.ts) applies the same rule
+     in its query. Every fixture's window is open, so this removes nothing. */
   return PREVIEW_GRIND_PROJECTS.filter((p) => !p.live);
 }

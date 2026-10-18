@@ -256,6 +256,11 @@ export interface Tv2Display {
   communityImageUrl: string | null;
   communityBannerUrl: string | null;
   communityHref: string;
+  /** The creator launched WITH a community chat — LaunchCardData.chatEnabled,
+   *  absent read as on (the column's default). false → the community card
+   *  offers the community page, never a "Join community" into a chat that
+   *  does not exist (founder 2026-10-17, audit §9; §3.10 #19). */
+  communityChat: boolean;
 }
 
 export function useTv2Display(): Tv2Display {
@@ -308,5 +313,6 @@ export function useTv2Display(): Tv2Display {
     communityImageUrl: l.imageUrl,
     communityBannerUrl: l.bannerUrl,
     communityHref: `/c/${l.mint}`,
+    communityChat: l.chatEnabled !== false,
   };
 }

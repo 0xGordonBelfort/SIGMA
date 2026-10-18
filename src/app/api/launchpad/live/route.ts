@@ -70,7 +70,16 @@ export async function GET(req: Request) {
       // payload by mint, so a real Marketing Allocation launch read as "no
       // allocation" there while the Terminal board (which includes it) showed
       // the Megaphone for the same mint. Spec §6.1: one data path, one answer.
-      include: { marketingCampaign: { select: { id: true } } },
+      //
+      // `community.chatEnabled` beside it (review fix, 2026-10-17): the
+      // creator's chat toggle reaches the card as `chatEnabled` only when the
+      // relation is loaded (serializeForCard), and TradeViewV2 opened by a
+      // screener row offered "Join community" into a chat the creator turned
+      // off. Loaded, a chat-off token's view offers the community page.
+      include: {
+        marketingCampaign: { select: { id: true } },
+        community: { select: { chatEnabled: true } },
+      },
     });
     return NextResponse.json({
       launches: rows.map(serializeForCard),

@@ -112,6 +112,9 @@ export default async function TradeViewV2MintPage({
             bannerUrl: true,
           },
         },
+        // The creator's chat choice — serializeForCard carries it to the
+        // trading view, which then offers no chat for a chat-off token.
+        community: { select: { chatEnabled: true } },
       },
     })
     .catch(() => null);

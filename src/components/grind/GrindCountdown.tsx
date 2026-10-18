@@ -11,8 +11,10 @@
 // read "504:00:00" on a 21-day window, which is a number nobody parses.
 // formatCountdown collapses that to "20d 23h".
 //
-// The window is whatever the creator picked when they bolted the marketing
-// mechanic on: 24h at the short end, 21d at the long one.
+// The window is whatever the creator picked when they switched on pre-launch
+// marketing (the founder's 2026-10-17 retitle): 24h at the short end, 21d at
+// the long one. "Airdrop window" in the chip's hover is the founder's own P4
+// word for it and stays.
 
 import { useBandCountdown } from "@/components/dock/semiShared";
 import { formatCountdown } from "@/lib/bagwork/format";

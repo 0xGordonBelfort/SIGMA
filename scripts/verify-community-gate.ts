@@ -399,6 +399,7 @@ async function main() {
       userId: "u1",
       gateMint: EVM_MINT,
       minHoldRaw: 1n,
+      gated: true,
       fresh: true,
     });
     check(walletQueries.length === 1, "an EVM gate queries the Wallet table", `${walletQueries.length} query(s)`);
@@ -429,6 +430,7 @@ async function main() {
       userId: "u1",
       gateMint: SOL_MINT,
       minHoldRaw: 1n,
+      gated: true,
       fresh: true,
     });
     check(
@@ -451,6 +453,7 @@ async function main() {
       userId: "u1",
       gateMint: SOL_MINT,
       minHoldRaw: 1n,
+      gated: true,
     });
     check(
       walletQueries.length === 1,
@@ -470,14 +473,14 @@ async function main() {
     walletRows = [];
     walletQueries.length = 0;
     userQueries.length = 0;
-    const first = await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n });
+    const first = await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n, gated: true });
     check(first.allowed === false && first.hasWallet === false, "a user with no wallet is denied, and told they have none", JSON.stringify(first));
     check(walletQueries.length === 1, "  and that answer came from a real query", `${walletQueries.length}`);
     walletQueries.length = 0;
-    await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n });
+    await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n, gated: true });
     check(walletQueries.length === 0, "a second, non-fresh call is served from the cache", `${walletQueries.length} query(s)`);
     walletQueries.length = 0;
-    await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n, fresh: true });
+    await checkCommunityAccessForUser({ userId: "u-fresh", gateMint: EVM_MINT, minHoldRaw: 1n, gated: true, fresh: true });
     check(walletQueries.length === 1, "and `fresh: true` BYPASSES that cache — the JOIN path never acts on a stale answer", `${walletQueries.length} query(s)`);
   }
 
@@ -524,13 +527,796 @@ async function main() {
     );
   }
 
+  console.log("\n── 5. NO GATE: Community.gated = false grants access with NO holding read at all ──");
+  {
+    // Founder 2026-10-17: "Token gating is optional with a true ungated
+    // state." Until then there was none — minHoldRaw 0 meant "any holder"
+    // (still one base unit), and every enforcement point read a balance. The
+    // ungated state is its own column, so this proves the function every
+    // enforcement point calls honours it WITHOUT reading anything: the
+    // wallets and holdings below would FAIL a gate (a 0 balance against a
+    // threshold of 5), so `allowed: true` can only have come from the flag,
+    // and the query/read counters prove nothing was even asked.
+    const { prisma } = await import("../src/lib/prisma");
+    const { checkCommunityAccessForUser } = await import("../src/lib/communities/gate");
+    const walletQueries: unknown[] = [];
+    const userQueries: unknown[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (prisma as any).wallet = {
+      findMany: async (q: { where?: { chainType?: string } }) => {
+        walletQueries.push(q);
+        // The chain's own wallet, so a gated read here is a clean 0-balance
+        // refusal rather than a wrong-chain shape error.
+        return [{ address: q.where?.chainType === "EVM" ? EVM_WALLET : SOL_WALLET }];
+      },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (prisma as any).user = {
+      findUnique: async (q: unknown) => {
+        userQueries.push(q);
+        return { embeddedWalletAddress: SOL_WALLET, walletAddress: null };
+      },
+    };
+    solHoldings.set(SOL_WALLET, ["0"]);
+    evmHoldings.set(EVM_WALLET, 0n);
+    for (const [label, gateMint] of [["Solana", SOL_MINT], ["EVM", EVM_MINT]] as const) {
+      for (const fresh of [false, true]) {
+        const before = { w: walletQueries.length, u: userQueries.length, s: solReads.length, e: evmReads.length };
+        const a = await checkCommunityAccessForUser({ userId: "u-open", gateMint, minHoldRaw: 5n, gated: false, fresh });
+        const tag = `${label}${fresh ? ", fresh" : ""}`;
+        check(a.allowed === true && a.ungated === true, `${tag}: an ungated community admits a wallet holding none of the token`, JSON.stringify(a));
+        check(
+          walletQueries.length === before.w && userQueries.length === before.u,
+          `  └ ${tag}: no wallet lookup — neither the Wallet table nor the deprecated mirrors`,
+          `${walletQueries.length - before.w} wallet + ${userQueries.length - before.u} user query(s)`
+        );
+        check(
+          solReads.length === before.s && evmReads.length === before.e,
+          `  └ ${tag}: no chain read on either chain`,
+          `${solReads.length - before.s} Solana + ${evmReads.length - before.e} EVM read(s)`
+        );
+      }
+    }
+    // The ungated answer is never CACHED: the cache key is (user, mint,
+    // threshold), and a gated read of that exact key — a creator's community
+    // whose row says gated, read right after an ungated one with the same
+    // threshold — must be decided by the chain, not served the open answer.
+    {
+      const before = walletQueries.length;
+      const g = await checkCommunityAccessForUser({ userId: "u-open", gateMint: SOL_MINT, minHoldRaw: 5n, gated: true });
+      check(
+        walletQueries.length === before + 1 && g.allowed === false && g.ungated !== true,
+        "the same user, mint and threshold, GATED: queried afresh and refused — no ungated answer was cached",
+        JSON.stringify({ ...g, queries: walletQueries.length - before })
+      );
+    }
+    // Only an explicit `false` opens the door. The parameter is a required
+    // boolean, so TypeScript callers cannot omit it — this is the JS-shaped
+    // hole (a row read without the column selected comes back undefined).
+    {
+      const before = walletQueries.length;
+      const g = await checkCommunityAccessForUser({
+        userId: "u-open-undef",
+        gateMint: SOL_MINT,
+        minHoldRaw: 5n,
+        gated: undefined as unknown as boolean,
+        fresh: true,
+      });
+      check(
+        g.allowed === false && g.ungated !== true && walletQueries.length === before + 1,
+        "an undefined `gated` is treated as GATED — the holding is read and the non-holder refused",
+        JSON.stringify(g)
+      );
+    }
+  }
+
+  console.log("\n── 5b. GATED with minHoldRaw 0 (\"any holder\"): one base unit is still required ──");
+  {
+    // The other half of the same change: "No gate" is the column, so a
+    // GATED row's zero threshold keeps its old meaning exactly. Driven
+    // through checkCommunityAccessForUser this time — the function the three
+    // enforcement points call — on both chains, against the stubbed reads.
+    const { prisma } = await import("../src/lib/prisma");
+    const { checkCommunityAccessForUser } = await import("../src/lib/communities/gate");
+    let rows: { address: string }[] = [{ address: SOL_WALLET }];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (prisma as any).wallet = { findMany: async () => rows };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (prisma as any).user = { findUnique: async () => ({ embeddedWalletAddress: null, walletAddress: null }) };
+    for (const [held, want, why] of [
+      [[] as string[], false, "no token account at all"],
+      [["0"], false, "a token account holding 0"],
+      [["1"], true, "exactly one base unit"],
+    ] as const) {
+      solHoldings.set(SOL_WALLET, [...held]);
+      const before = solReads.length;
+      const a = await checkCommunityAccessForUser({ userId: "u-any", gateMint: SOL_MINT, minHoldRaw: 0n, gated: true, fresh: true });
+      check(
+        a.allowed === want && a.ungated !== true && solReads.length === before + 1,
+        `Solana, gated, minHoldRaw 0, ${why} -> ${want}`,
+        JSON.stringify({ ...a, reads: solReads.length - before })
+      );
+    }
+    rows = [{ address: EVM_WALLET }];
+    for (const [held, want] of [[0n, false], [1n, true]] as const) {
+      evmHoldings.set(EVM_WALLET, held);
+      const before = evmReads.length;
+      const a = await checkCommunityAccessForUser({ userId: "u-any", gateMint: EVM_MINT, minHoldRaw: 0n, gated: true, fresh: true });
+      check(
+        a.allowed === want && a.ungated !== true && evmReads.length === before + 1,
+        `EVM,    gated, minHoldRaw 0, holds ${held} -> ${want}`,
+        JSON.stringify({ ...a, reads: evmReads.length - before })
+      );
+    }
+  }
+
+  console.log("\n── 6. THE CHAT IS OPTIONAL — every enforcement point reads both flags ──");
+  {
+    // Founder 2026-10-17: "The backend chat is a separate toggle, default on,
+    // with opt-out." Community.chatEnabled = false means there is no room:
+    // the rooms API refuses every method with 409 CHAT_DISABLED (fail closed,
+    // before membership or the gate), /c/[mint] never back-fills one, and the
+    // client shows "chat is off" instead of falling back to its local layer.
+    //
+    // The route handlers cannot be executed here (requireUser reads the
+    // request's cookies), so these are AST pins on the exact shapes — each
+    // one names what it would let through if it went.
+    const parse = (rel: string) => {
+      const abs = path.join(GATE_ROOT, rel);
+      return ts.createSourceFile(abs, fs.readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true, rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const walk = (n: any, f: (n: any) => void): void => {
+      f(n);
+      ts.forEachChild(n, (c: unknown) => walk(c, f));
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const prop = (obj: any, name: string): any =>
+      obj && ts.isObjectLiteralExpression(obj)
+        ? obj.properties.find((p: { name?: { text?: string } }) => p.name?.text === name)
+        : undefined;
+    /** Every call of `callee` under `root`, a node of source file `sf`. */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const callsTo = (root: any, sf: any, callee: string): any[] => {
+      const out: unknown[] = [];
+      walk(root, (n) => {
+        if (ts.isCallExpression(n) && n.expression.getText(sf) === callee) out.push(n);
+      });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return out as any[];
+    };
+
+    // ── 6a. the rooms API ──
+    const ROOMS = "src/app/api/rooms/[roomKey]/messages/route.ts";
+    const rooms = parse(ROOMS);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let resolveAccess: any;
+    walk(rooms, (n) => {
+      if (ts.isFunctionDeclaration(n) && n.name?.text === "resolveAccess") resolveAccess = n;
+    });
+    check(!!resolveAccess, `${ROOMS}: resolveAccess exists`);
+    if (resolveAccess) {
+      const find = callsTo(resolveAccess, rooms, "prisma.community.findFirst")[0];
+      const select = prop(find?.arguments[0], "select")?.initializer;
+      check(
+        prop(select, "chatEnabled")?.initializer?.getText(rooms) === "true" && prop(select, "gated")?.initializer?.getText(rooms) === "true",
+        "  the community lookup selects chatEnabled and gated"
+      );
+      // The refusal: `if (!community.chatEnabled) return { ok: false, status: 409, error: "CHAT_DISABLED" }`,
+      // and it must come BEFORE the write/read split — otherwise one of the
+      // two paths runs for a chat-off room.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const ifs: any[] = [];
+      walk(resolveAccess, (n) => {
+        if (ts.isIfStatement(n)) ifs.push(n);
+      });
+      const off = ifs.find((n) => n.expression.getText(rooms) === "!community.chatEnabled");
+      const offText = off ? off.thenStatement.getText(rooms) : "";
+      check(
+        !!off && /status:\s*409/.test(offText) && /error:\s*"CHAT_DISABLED"/.test(offText),
+        "  a chat-off community is refused with 409 CHAT_DISABLED",
+        offText || "no `if (!community.chatEnabled)` in resolveAccess"
+      );
+      const writeIf = ifs.find((n) => n.expression.getText(rooms) === "write");
+      const memberIf = ifs.find((n) => n.expression.getText(rooms) === "joined || admin");
+      check(
+        !!off && !!writeIf && !!memberIf && off.getStart() < writeIf.getStart() && off.getStart() < memberIf.getStart(),
+        "  └ before the send path AND the read path (membership and admin included) — read and write alike",
+        `chatEnabled check at ${off?.getStart()}, write split at ${writeIf?.getStart()}, member skip at ${memberIf?.getStart()}`
+      );
+      const gateCall = callsTo(resolveAccess, rooms, "checkCommunityAccessForUser")[0];
+      check(
+        prop(gateCall?.arguments[0], "gated")?.initializer?.getText(rooms) === "community.gated",
+        "  the read gate is asked with the row's own `gated: community.gated` — the route never decides \"ungated\" itself"
+      );
+      const code = stripComments(resolveAccess.getText(rooms), "resolveAccess");
+      check(!/minHoldRaw\s*===\s*0n/.test(code), "  and the retired `minHoldRaw === 0n` short-circuit is not back");
+    }
+
+    // ── 6b. the join route ──
+    const JOIN = "src/app/api/communities/[mint]/join/route.ts";
+    const join = parse(JOIN);
+    const joinCall = callsTo(join, join, "checkCommunityAccessForUser")[0];
+    check(
+      prop(joinCall?.arguments[0], "gated")?.initializer?.getText(join) === "community.gated" &&
+        prop(joinCall?.arguments[0], "fresh")?.initializer?.getText(join) === "true",
+      `${JOIN}: the join asks the gate with the row's \`gated\`, fresh`
+    );
+
+    // ── 6c. /c/[mint]: the back-fill can never turn a chat back on ──
+    const PAGE = "src/app/(app)/c/[mint]/page.tsx";
+    const page = parse(PAGE);
+    const upsert = callsTo(page, page, "prisma.community.upsert");
+    check(upsert.length === 1, `${PAGE}: exactly one community upsert (the legacy back-fill)`, `${upsert.length}`);
+    if (upsert[0]) {
+      const arg = upsert[0].arguments[0];
+      const update = prop(arg, "update")?.initializer;
+      const create = prop(arg, "create")?.initializer;
+      // An upsert whose UPDATE names no column writes no column: an existing
+      // row — a creator's chat-off row included — keeps every value it has.
+      check(
+        !!update && ts.isObjectLiteralExpression(update) && update.properties.length === 0,
+        "  its UPDATE branch is `{}` — an existing row's chatEnabled and gated are never written",
+        update?.getText(page)
+      );
+      const createNames = create && ts.isObjectLiteralExpression(create)
+        ? create.properties.map((p: { name?: { text?: string } }) => p.name?.text)
+        : [];
+      check(
+        createNames.length > 0 && !createNames.includes("chatEnabled") && !createNames.includes("gated"),
+        "  its CREATE branch names neither flag — a pre-feature launch gets the schema defaults, as before",
+        createNames.join(", ")
+      );
+      // And it is only reached when the launch has NO row at all: the nearest
+      // enclosing binary expression is `launch.community ?? (await …)`.
+      let bin = upsert[0].parent;
+      while (bin && !ts.isBinaryExpression(bin)) bin = bin.parent;
+      check(
+        !!bin && bin.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && bin.left.getText(page) === "launch.community",
+        "  and it runs only as `launch.community ?? …` — a row that exists (chat off or on) is never upserted",
+        bin ? bin.getText(page).slice(0, 80) : "no enclosing binary expression"
+      );
+    }
+    const pageGate = callsTo(page, page, "checkCommunityAccessForUser")[0];
+    check(
+      prop(pageGate?.arguments[0], "gated")?.initializer?.getText(page) === "community.gated",
+      "  the page's gate read passes the row's `gated`"
+    );
+    const pageSrc = stripComments(fs.readFileSync(path.join(GATE_ROOT, PAGE), "utf8"), "page.tsx");
+    check(
+      /chatEnabled=\{community\.chatEnabled\}/.test(pageSrc) && /gated=\{community\.gated\}/.test(pageSrc),
+      "  and hands both flags to CommunityPage, which mounts no room when the chat is off"
+    );
+    const cp = stripComments(fs.readFileSync(path.join(GATE_ROOT, "src/components/communities/CommunityPage.tsx"), "utf8"), "CommunityPage.tsx");
+    check(
+      /\{!chatEnabled \? \(\s*<NoChatPanel/.test(cp) && (cp.match(/<ChatRoom\b/g) ?? []).length === 1,
+      "  └ CommunityPage: its one <ChatRoom> sits behind `!chatEnabled ? <NoChatPanel …/> :`"
+    );
+
+    // ── 6d. EVERY caller passes `gated` ──
+    // Required in the signature, so TypeScript already refuses an omission;
+    // this names the callers, so a fourth enforcement point is seen.
+    const srcFiles: string[] = [];
+    const collect = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) collect(p);
+        else if (/\.(ts|tsx)$/.test(e.name)) srcFiles.push(p);
+      }
+    };
+    collect(path.join(GATE_ROOT, "src"));
+    const callers: string[] = [];
+    const missing: string[] = [];
+    for (const f of srcFiles) {
+      const text = fs.readFileSync(f, "utf8");
+      if (!text.includes("checkCommunityAccessForUser(")) continue;
+      const rel = path.relative(GATE_ROOT, f);
+      const sf = parse(rel);
+      for (const c of callsTo(sf, sf, "checkCommunityAccessForUser")) {
+        callers.push(rel);
+        if (!prop(c.arguments[0], "gated")) missing.push(rel);
+      }
+    }
+    check(
+      callers.length >= 3 && missing.length === 0,
+      `every checkCommunityAccessForUser call in src passes \`gated\` (${callers.length - missing.length}/${callers.length})`,
+      missing.join(", ")
+    );
+
+    // ── 6e. discovery: the card's flags are the row's, not a threshold ──
+    const disc = stripComments(fs.readFileSync(path.join(GATE_ROOT, "src/lib/communities/discovery.ts"), "utf8"), "discovery.ts");
+    check(
+      /gated: r\.gated,/.test(disc) && /chatEnabled: r\.chatEnabled,/.test(disc) && !/minHoldRaw > 0n/.test(disc),
+      "discovery's card carries Community.gated and Community.chatEnabled (never `minHoldRaw > 0n`, which labelled any-holder rooms \"Open\")"
+    );
+
+    // ── 6f. the client half: CHAT_DISABLED is not "no backend" ──
+    // Executed. serverSync is the only reader of the rooms API's answers, and
+    // its `null` sends a room to the local demo layer — seeded filler and
+    // messages nobody can read. The chat-off answer must come back as its own
+    // value, and only for the named code.
+    const sync = await import("../src/lib/chat/serverSync");
+    const realFetch = globalThis.fetch;
+    const answer = (status: number, body: unknown) =>
+      (async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+    try {
+      globalThis.fetch = answer(409, { ok: false, error: "CHAT_DISABLED" });
+      check((await sync.fetchRoomMessages("c-x")) === sync.ROOM_CHAT_DISABLED, "a 409 CHAT_DISABLED reads as ROOM_CHAT_DISABLED");
+      globalThis.fetch = answer(409, { ok: false, error: "SOMETHING_ELSE" });
+      check((await sync.fetchRoomMessages("c-x")) === null, "  └ any other 409 keeps the old meaning (null)");
+      globalThis.fetch = answer(403, { ok: false, error: "GATE_NOT_MET" });
+      check((await sync.fetchRoomMessages("c-x")) === null, "  └ a 403 is still null — the gate's answer is unchanged");
+      globalThis.fetch = answer(429, { ok: false });
+      check((await sync.fetchRoomMessages("c-x")) === sync.ROOM_FETCH_RETRY, "  └ and a 429 is still a retry");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    const room = stripComments(fs.readFileSync(path.join(GATE_ROOT, "src/components/chat/ChatRoom.tsx"), "utf8"), "ChatRoom.tsx");
+    check(
+      (room.match(/=== ROOM_CHAT_DISABLED/g) ?? []).length >= 2 && /if \(chatOff\) \{/.test(room),
+      "ChatRoom handles it on the first fetch AND the poll, and renders the chat-off state instead of the room"
+    );
+  }
+
+  console.log("\n── 7. PRE-LAUNCH ON THE PUBLIC SURFACES — the claim, the Whitelist rule, the chain's own tone ──");
+  {
+    // Integration, 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md §3.5a
+    // and the build review's product findings [1] [11] [18], with the gaps
+    // the fix wave closed). The surfaces every visitor sees — the token's
+    // community page, the Pre-launch board, the /communities tab, the
+    // Terminal row — must (1) offer the claim to a wallet that holds a leaf
+    // and say nothing about one to anybody else, (2) never present a
+    // Whitelist campaign as open, nor say "Counted" before the CHAIN says the
+    // wallet is paid, and (3) read "met" from the threshold the chain latched
+    // on a published snapshot — never from the would-be count of the next.
+    //
+    // Where the rule is a DECISION it is executed: the claim control's
+    // leaf-only guard, GrindXConnect's status ladder and the reader's
+    // thresholdMet are lifted out of the source by the compiler's parser and
+    // run over every combination of their inputs, so rewording a sentence
+    // moves nothing here and a changed decision cannot pass. A sentence is
+    // pinned verbatim only where the sentence IS the promise.
+    const sf7 = (rel: string) => {
+      const abs = path.join(GATE_ROOT, rel);
+      return ts.createSourceFile(abs, fs.readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true, rel.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    };
+    const code7 = (rel: string) => stripComments(fs.readFileSync(path.join(GATE_ROOT, rel), "utf8"), rel);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const walk7 = (n: any, f: (n: any) => void): void => {
+      f(n);
+      ts.forEachChild(n, (c: unknown) => walk7(c, f));
+    };
+    /** Lifted source → a callable, through the compiler (TypeScript syntax and all). */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const compile = (params: string[], bodySrc: string): ((...a: any[]) => any) => {
+      const js = ts.transpile(`function __lifted(${params.join(", ")}) {\n${bodySrc}\n}`, { target: ts.ScriptTarget.ES2020 });
+      return new Function(`${js}\nreturn __lifted;`)();
+    };
+    const tsxUnder = (dir: string, out: string[] = []): string[] => {
+      for (const e of fs.readdirSync(path.join(GATE_ROOT, dir), { withFileTypes: true })) {
+        const rel = path.join(dir, e.name);
+        if (e.isDirectory()) tsxUnder(rel, out);
+        else if (/\.tsx$/.test(e.name)) out.push(rel);
+      }
+      return out;
+    };
+
+    // ── 7a. a claim surface for every pre-launch recipient ([1]) ──
+    const PANEL = "src/components/marketing/EngagementLeaderboardPanel.tsx";
+    const panel = code7(PANEL);
+    check(/export function ClaimAffordance\(/.test(panel), `${PANEL}: ClaimAffordance is exported — one claim control on every surface that pays a pre-launch allocation`);
+    {
+      const footer = panel.slice(panel.indexOf("function PanelFooter("));
+      const curated = footer.search(/campaign\?\.mode === "CURATED"[\s\S]{0,200}<ClaimAffordance/);
+      const viewerGate = footer.indexOf("if (viewer === undefined) return null;");
+      check(
+        curated > 0 && viewerGate > 0 && curated < viewerGate,
+        "  the panel's footer offers a founder-curated claim BEFORE any sign-in or X-state branch — a slice is paid to a wallet, never to an X account"
+      );
+    }
+    {
+      // THE LEAF-ONLY GUARD, EXECUTED. Lifted with the lines that derive its
+      // inputs (between `const out` and the guard), so a guard rewritten in
+      // other words but deciding the same is still green.
+      const psf = sf7(PANEL);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let ca: any;
+      walk7(psf, (n) => {
+        if (ts.isFunctionDeclaration(n) && n.name?.text === "ClaimAffordance") ca = n;
+      });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const body: any[] = ca?.body ? [...ca.body.statements] : [];
+      const outAt = body.findIndex(
+        (s) => ts.isVariableStatement(s) && s.declarationList.declarations.some((d: { name: { getText: (x: unknown) => string } }) => d.name.getText(psf) === "out")
+      );
+      const guardAt = body.findIndex(
+        (s, i) =>
+          i > outAt &&
+          ts.isIfStatement(s) &&
+          /^leafOnly\b/.test(s.expression.getText(psf)) &&
+          /^\{?\s*return null;?\s*\}?$/.test(s.thenStatement.getText(psf))
+      );
+      const earlier = guardAt > 0 ? body.slice(0, guardAt).filter((s) => ts.isReturnStatement(s) || ts.isIfStatement(s)) : [];
+      check(
+        outAt >= 0 && guardAt > outAt && earlier.length === 0,
+        "  ClaimAffordance's leaf-only guard is its FIRST decision — nothing renders before it",
+        `out at ${outAt}, guard at ${guardAt}, ${earlier.length} earlier return/if statement(s)`
+      );
+      if (outAt >= 0 && guardAt > outAt) {
+        const lifted = body.slice(outAt + 1, guardAt).map((s) => s.getText(psf)).join("\n");
+        const silent = compile(
+          ["leafOnly", "signature", "wallet", "state", "lookup", "notRecordedFrame", "frame"],
+          `${lifted}\nreturn !!(${body[guardAt].expression.getText(psf)});`
+        );
+        const wrong: string[] = [];
+        let cases = 0;
+        for (const leafOnly of [true, false])
+          for (const signature of [null, "sig"])
+            for (const wallet of [null, SOL_WALLET])
+              for (const state of [undefined, null, { claimed: 0n }])
+                for (const kind of [undefined, "leaf", "not_recorded", "no_snapshot", "not_in_snapshot", "not_found"])
+                  for (const nrf of [undefined, (x: unknown) => x]) {
+                    cases += 1;
+                    const want =
+                      leafOnly && !signature && !(wallet && state !== null && (kind === "leaf" || (kind === "not_recorded" && !!nrf)));
+                    let got: boolean | string;
+                    try {
+                      got = silent(leafOnly, signature, wallet, state, kind ? { kind } : undefined, nrf, undefined);
+                    } catch (e) {
+                      got = `threw ${(e as Error).message}`;
+                    }
+                    if (got !== want) {
+                      wrong.push(
+                        `leafOnly=${leafOnly} sig=${!!signature} wallet=${!!wallet} state=${state === undefined ? "undefined" : state === null ? "null" : "read"} lookup=${kind} notRecordedFrame=${!!nrf}: silent=${got}, want ${want}`
+                      );
+                    }
+                  }
+        check(
+          wrong.length === 0,
+          `  the leaf-only guard, EXECUTED over ${cases} cases: a leaf-only surface is silent unless the wallet has a leaf (or has just claimed), or the slices are published but not yet recorded AND the surface framed that notice itself`,
+          wrong.slice(0, 3).join("\n        ")
+        );
+      }
+    }
+    check(
+      /if \(lookup\.kind === "not_recorded"\) \{[\s\S]{0,300}?\{NOT_RECORDED_CLAIM_COPY\}[\s\S]{0,200}?return leafOnly \? \(notRecordedFrame \?\? out\)\(node\) : out\(node\);/.test(panel),
+      "  the not-recorded notice is NOT_RECORDED_CLAIM_COPY; on a leaf-only surface it wears the surface's notRecordedFrame, never the recipient's frame"
+    );
+    check(/if \(isFounder\) \{\s*if \(leafOnly\) return null;/.test(panel), "  and the founder — no slice to wait for — stays silent on a leaf-only surface");
+    {
+      // Every <ClaimAffordance leafOnly …> in src, by the parser. Its
+      // notRecordedFrame is the one frame a visitor who may hold NOTHING sees,
+      // so it claims nothing for the viewer — no "you", no "your" (the room's
+      // own frame, "You have a slice of …", is exactly what it must not be).
+      const sites: { rel: string; frame: boolean; nrf: string | null }[] = [];
+      for (const rel of [...tsxUnder("src/components"), ...tsxUnder("src/app")]) {
+        if (!fs.readFileSync(path.join(GATE_ROOT, rel), "utf8").includes("<ClaimAffordance")) continue;
+        const s = sf7(rel);
+        walk7(s, (n) => {
+          if (!(ts.isJsxSelfClosingElement(n) || ts.isJsxOpeningElement(n)) || n.tagName.getText(s) !== "ClaimAffordance") return;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const attrs = new Map<string, any>(n.attributes.properties.filter(ts.isJsxAttribute).map((a: any) => [a.name.getText(s), a]));
+          if (!attrs.has("leafOnly")) return;
+          const nrf = attrs.get("notRecordedFrame");
+          sites.push({ rel, frame: attrs.has("frame"), nrf: nrf ? stripComments(nrf.initializer?.getText(s) ?? "", rel) : null });
+        });
+      }
+      const at = (f: string) => sites.filter((x) => x.rel.endsWith(f));
+      const board = at("src/components/grind/GrindLeaderboard.tsx");
+      const room = at("src/components/communities/CommunityPage.tsx");
+      check(
+        sites.length >= 2 && sites.every((x) => x.frame),
+        `  ${sites.length} leaf-only claim site(s) in src, each with its own frame (${sites.map((x) => path.basename(x.rel)).join(", ")})`
+      );
+      check(board.length === 1 && board[0].nrf !== null, "  the Pre-launch board's claim frames the not-recorded notice itself (notRecordedFrame)");
+      check(room.length === 1, "  the room's claim strip is leaf-only — with no notRecordedFrame it stays silent in that state, with one it says so neutrally");
+      const claiming = sites.filter((x) => x.nrf !== null && /\byou(r)?\b/i.test(x.nrf));
+      check(
+        claiming.length === 0,
+        "  └ no notRecordedFrame claims anything for the viewer (no \"you\" / \"your\") — it is shown to a visitor who may hold nothing",
+        claiming.map((x) => x.rel).join(", ")
+      );
+    }
+    const board = code7("src/components/grind/GrindLeaderboard.tsx");
+    check(/claim\?: GrindClaimVM/.test(board) && /\{connectX && claim \? \(\s*<ClaimAffordance/.test(board), "the Pre-launch board renders its claim from its `claim` prop, beside Connect X (outside every gate)");
+    const room = code7("src/components/communities/CommunityPage.tsx");
+    check(/allocationClaim && !preLaunch \? \(\s*<ClaimAffordance[\s\S]{0,300}leafOnly/.test(room), "the room shows its leaf-only claim strip only when no board carries the claim");
+    check(/claim=\{preLaunch\.claim\}/.test(room), "  └ and hands its dock board the claim");
+    const cPage = code7("src/app/(app)/c/[mint]/page.tsx");
+    check(
+      /getRoomClaim\(launch\.mint\)/.test(cPage) && /allocationClaim=\{!preLaunchProject && roomClaim \? roomClaim : undefined\}/.test(cPage) && /claim: preLaunchProject\.claim,/.test(cPage),
+      "/c/[mint] reads the token's campaign claim and passes it to the strip only when there is no board (the board gets the project's own)"
+    );
+    check(/claim=\{proj\.claim\}/.test(code7("src/components/communities/CommunitiesView.tsx")), "the chat-off docked board on /communities carries the claim too");
+    const pl = code7("src/lib/grind/preLaunch.ts");
+    check(/claim: \{ ticker: c\.ticker, mint: c\.mint as string, label: `#\$\{tag\}` \}/.test(pl), "preLaunch.ts fills the board's claim from the campaign (the ticker is the proof route's key)");
+    {
+      const fn = pl.slice(pl.indexOf("export async function getRoomClaim("), pl.indexOf("export async function getRoomClaim(") + 900);
+      const where = /where: \{([^}]*\{[^}]*\}[^}]*)\}/.exec(fn)?.[1] ?? "";
+      check(
+        /chain: "solana"/.test(where) && /\bmint\b/.test(where) && /status: \{ not: "CLOSED" \}/.test(where) && !/\bmode\b/.test(where),
+        "getRoomClaim reads the token's unsettled Solana campaign in ANY mode — a founder-curated slice has no board, so this is its only public claim",
+        where
+      );
+    }
+    check(
+      /can claim from the coin's community page/.test(code7("src/components/dashboard/PreLaunchCampaignSection.tsx")),
+      "the dashboard's publish notice names where the slices are claimed — the community page's strip, above"
+    );
+
+    // ── 7b. Whitelist is never shown as open; "Counted" is the chain's ([11]) ──
+    const types = code7("src/lib/grind/types.ts");
+    check(/mode: "OPEN" \| "WHITELIST";/.test(types) && /thresholdMet: boolean;/.test(types) && /claim\?: GrindClaimVM;/.test(types), "GrindProjectVM carries the mode, the chain's thresholdMet and the claim");
+    check(/mode: c\.mode === "WHITELIST" \? "WHITELIST" : "OPEN"/.test(pl), "preLaunch.ts maps the campaign's mode onto the VM");
+    check(
+      /viewerIsCreator:\s*viewer != null && \(viewer\.id === c\.createdById \|\| viewer\.id === launch\.createdById\)/.test(pl),
+      "  └ and whether the viewer launched it (the campaign's or the launch's creator)"
+    );
+    const XC = "src/components/grind/GrindXConnect.tsx";
+    const xc = code7(XC);
+    // The two rules a visitor reads, verbatim — each IS the promise.
+    check(
+      /export const CONNECT_X_TO_BE_COUNTED =\s*"Connect X to be counted — tagging alone does not register you\.";/.test(xc),
+      "CONNECT_X_TO_BE_COUNTED is §3.5a's sentence, verbatim"
+    );
+    check(
+      /export const WHITELIST_ONLY_APPROVED =\s*"Only wallets the creator approves are paid — connecting X and posting earns points, but you must be on the creator's list\.";/.test(xc),
+      "WHITELIST_ONLY_APPROVED is the plain Whitelist rule, verbatim"
+    );
+    {
+      // GrindXConnect's status ladder, EXECUTED: the if / else-if chain that
+      // sets `status`, lifted by the parser — each assignment becomes the
+      // label of what it renders ("Counted" or anything else) — and run over
+      // every viewer, chain standing and campaign mode.
+      const xsf = sf7(XC);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let ladder: any;
+      walk7(xsf, (n) => {
+        if (!ladder && ts.isIfStatement(n) && n.expression.getText(xsf) === "creator" && /\bstatus =/.test(n.thenStatement.getText(xsf))) ladder = n;
+      });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const toJs = (n: any): string => {
+        if (!n) return "";
+        if (ts.isIfStatement(n)) return `if (${n.expression.getText(xsf)}) {\n${toJs(n.thenStatement)}\n} else {\n${toJs(n.elseStatement)}\n}`;
+        if (ts.isBlock(n)) return n.statements.map(toJs).join("\n");
+        if (ts.isExpressionStatement(n) && ts.isBinaryExpression(n.expression) && n.expression.left.getText(xsf) === "status") {
+          return `return ${JSON.stringify(/Counted\{as\}/.test(n.expression.right.getText(xsf)) ? "COUNTED" : "OTHER")};`;
+        }
+        return "";
+      };
+      check(!!ladder && (xc.match(/Counted\{as\}/g) ?? []).length === 1, `${XC}: "Counted" is said in ONE place, inside the status ladder`);
+      if (ladder) {
+        const decide = compile(["creator", "s", "chain", "campaign"], `${toJs(ladder)}\nreturn "NONE";`);
+        const viewers: unknown[] = [undefined, null, { kind: "signed-out" }, { kind: "unknown" }];
+        for (const connected of [true, false])
+          for (const wallet of [null, SOL_WALLET])
+            for (const configured of [true, false]) viewers.push({ kind: "known", connected, handle: "h", wallet, configured });
+        const standings: unknown[] = [null, { kind: "unknown" }];
+        for (const founder of [SOL_WALLET, SOL_MINT])
+          for (const gateMode of ["OPEN", "WHITELIST"])
+            for (const memberStatus of ["CLEARED", "APPROVED", "REMOVED"]) standings.push({ kind: "known", founder, gateMode, memberStatus });
+        const campaigns: unknown[] = [undefined, { mint: SOL_MINT, mode: "OPEN" }, { mint: SOL_MINT, mode: "WHITELIST" }];
+        const wrong: string[] = [];
+        let cases = 0;
+        for (const creator of [true, false])
+          for (const s of viewers)
+            for (const chain of standings)
+              for (const campaign of campaigns) {
+                cases += 1;
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const v = s as any, c = chain as any, k = campaign as any;
+                const want =
+                  !creator &&
+                  v?.kind === "known" && v.connected && !!v.wallet &&
+                  c?.kind === "known" && c.founder !== v.wallet && c.memberStatus !== "REMOVED" &&
+                  !((k?.mode === "WHITELIST" || c.gateMode === "WHITELIST") && c.memberStatus !== "APPROVED");
+                let got: string;
+                try {
+                  got = decide(creator, s, chain, campaign);
+                } catch (e) {
+                  got = `threw ${(e as Error).message}`;
+                }
+                if ((got === "COUNTED") !== want) wrong.push(`creator=${creator} viewer=${JSON.stringify(s)} chain=${JSON.stringify(chain)} campaign=${k?.mode}: ${got}, want ${want ? "COUNTED" : "not counted"}`);
+              }
+        check(
+          wrong.length === 0,
+          `  the ladder, EXECUTED over ${cases} cases: "Counted" only for a connected non-creator with a payout wallet whose standing the CHAIN answered — not the founder wallet, not REMOVED, and APPROVED wherever the intent or the gate says whitelist`,
+          wrong.slice(0, 3).join("\n        ")
+        );
+      }
+    }
+    check(
+      /const standingKey = campaignMint && wallet && !creator \? `\$\{campaignMint\}:\$\{wallet\}` : null;/.test(xc),
+      "  └ and the chain is asked only for a campaign, a connected wallet and a non-creator — without a campaign there is no standing, so never \"Counted\""
+    );
+    check(/campaign\?\.mode === "WHITELIST" \? WHITELIST_ONLY_APPROVED : CONNECT_X_TO_BE_COUNTED/.test(xc), "the board's rule line is the Whitelist one for a whitelist");
+    const tab = code7("src/components/grind/PreLaunchTab.tsx");
+    check(/p\.mode === "WHITELIST" \? WHITELIST_ONLY_APPROVED : CONNECT_X_TO_BE_COUNTED/.test(tab), "the /communities peek's fine print is the Whitelist one for a whitelist");
+    check(
+      /<GrindXConnect[\s\S]{0,120}campaign=\{\{ mint: p\.card\.mint, mode: p\.mode, viewerIsCreator: p\.viewerIsCreator \}\}/.test(tab),
+      "  └ and its Connect X knows the campaign (mode and creator), so its status ladder above applies"
+    );
+
+    // ── 7c. "met" is what the chain latched ([18]) ──
+    check(/const met = p\.thresholdMet;/.test(tab), "the peek's met tone is p.thresholdMet");
+    {
+      // The would-be count may be SHOWN — labelled as the next snapshot's —
+      // but nothing under src/components compares it to the threshold, and
+      // only the peek reads it at all.
+      const readers = tsxUnder("src/components").filter((rel) => /\bwalletsQualified\b/.test(code7(rel)));
+      check(
+        readers.length === 1 && readers[0].endsWith("PreLaunchTab.tsx") &&
+          !/walletsQualified\s*>=?\s*[\w.]*walletsRequired|walletsRequired\s*<=?\s*[\w.]*walletsQualified/.test(tab),
+        "  └ the would-be count (walletsQualified) is read only by the peek, and never compared to the threshold",
+        readers.join(", ")
+      );
+    }
+    check(/would qualify at the next snapshot/.test(tab), "  └ and where it is shown it is labelled as the next snapshot's");
+    check(
+      /marketingSnapshot\.groupBy\(\{[\s\S]{0,200}publishedTx: \{ not: null \}[\s\S]{0,80}_max: \{ participantCount: true \}/.test(pl) &&
+        /const maxAsserted = new Map\(latched\.map\(\(l\) => \[l\.campaignId, l\._max\.participantCount \?\? 0\]\)\)/.test(pl),
+      "the reader's latch input is the largest participantCount any PUBLISHED snapshot asserted (no RPC)"
+    );
+    {
+      const psf = sf7("src/lib/grind/preLaunch.ts");
+      const inits: string[] = [];
+      walk7(psf, (n) => {
+        if (ts.isPropertyAssignment(n) && n.name.getText(psf) === "thresholdMet") inits.push(n.initializer.getText(psf));
+      });
+      check(inits.length === 1, "  └ thresholdMet is assigned once in the reader", `${inits.length} assignment(s)`);
+      if (inits.length === 1) {
+        const met = compile(["c", "maxAsserted"], `return (${inits[0]});`);
+        const wrong: string[] = [];
+        let cases = 0;
+        for (const threshold of [0, 5, 10, 25, 100])
+          for (const asserted of [undefined, 0, 4, 5, 9, 10, 24, 25, 99, 100, 5000]) {
+            cases += 1;
+            const id = "camp";
+            const map = new Map(asserted === undefined ? [] : [[id, asserted]]);
+            const want = threshold > 0 && (asserted ?? 0) >= threshold;
+            let got: unknown;
+            try {
+              got = met({ id, thresholdWallets: threshold }, map);
+            } catch (e) {
+              got = `threw ${(e as Error).message}`;
+            }
+            if (got !== want) wrong.push(`threshold ${threshold}, asserted ${asserted}: ${got}, want ${want}`);
+          }
+        check(
+          wrong.length === 0,
+          `  └ EXECUTED over ${cases} cases: met ⇔ a published snapshot asserted ≥ thresholdWallets (the program's latch); no snapshot, or a 0 threshold, never reads met`,
+          wrong.slice(0, 3).join("; ")
+        );
+      }
+    }
+
+    // ── 7d. the gaps: cards by mint, chat-off everywhere, the leaf cap ──
+    const disc = code7("src/lib/communities/discovery.ts");
+    check(/export async function getCommunityCardsByMint\(/.test(disc), "discovery exports getCommunityCardsByMint");
+    {
+      const fn = disc.slice(disc.indexOf("export async function getCommunityCardsByMint("));
+      check(
+        /community\.findMany\(\{[\s\S]{0,300}mint: \{ in: wanted \}[\s\S]{0,80}status: \{ not: "FAILED" \}[\s\S]{0,80}ROBINHOOD_NETWORK_FILTER[\s\S]{0,80}select: CARD_SELECT/.test(fn),
+        "  └ the directory's own where (not FAILED, the Robinhood network filter) and select, narrowed to the asked mints"
+      );
+      check(/return toCards\(/.test(fn) && /const cards = await toCards\(rows/.test(disc), "  └ and the directory's one mapping (toCards) — a card by mint is the card the directory would show");
+    }
+    check(
+      /const missingMints = opts\.cards\s*\?\s*campaigns\.map\(\(c\) => c\.mint as string\)\.filter\(\(m\) => !opts\.cards!\.has\(m\)\)/.test(pl) &&
+        /getCommunityCardsByMint\(missingMints\)/.test(pl) &&
+        /for \(const card of extraCards\) opts\.cards\?\.set\(card\.mint, card\);/.test(pl),
+      "preLaunch.ts reads the cards the 200-newest directory did not carry, by mint, and adds them to the list's map"
+    );
+    for (const f of ["src/app/api/launchpad/live/route.ts", "src/app/api/launchpad/newest/route.ts", "src/app/api/terminal/board/route.ts"]) {
+      const src = code7(f);
+      check(
+        /community:\s*\{\s*select:\s*\{[^}]*chatEnabled:\s*true/.test(src) && /marketingCampaign:\s*\{\s*select:\s*\{\s*id:\s*true\s*\}\s*\}/.test(src),
+        `${f} loads community.chatEnabled beside marketingCampaign`
+      );
+    }
+    check(
+      /\.\.\.\(row\.community !== undefined \? \{ chatEnabled: row\.community\?\.chatEnabled \?\? true \} : \{\}\)/.test(code7("src/lib/launchpad/serialize.ts")),
+      "  └ /live and /newest carry it on the card (serializeForCard), only where the read included the relation"
+    );
+    check(
+      /chatEnabled: row\.community\.chatEnabled,/.test(code7("src/app/api/terminal/board/route.ts")) &&
+        /communityChatEnabled: api\.community\?\.chatEnabled !== false,/.test(code7("src/lib/terminal/source.ts")),
+      "  └ the Terminal board answers it and the Terminal source maps it to communityChatEnabled (only an explicit false is off)"
+    );
+    const row = code7("src/components/launchpad/TerminalTokenRow.tsx");
+    check(
+      !/communityChatEnabled === false \? null/.test(row) && /const chatOff = entry\.communityChatEnabled === false;/.test(row),
+      "TerminalTokenRow keeps the community chip for a chat-off token (every token has its communities entry)"
+    );
+    check(/chatOff \? \([\s\S]{0,900}Community page[\s\S]{0,400}without a community chat\./.test(row), "  └ and its card offers the community page, not a join into a room the rooms API refuses");
+    {
+      const { MAX_SNAPSHOT_LEAVES } = await import("../src/lib/marketing/constants");
+      check(
+        MAX_SNAPSHOT_LEAVES === 2048 && !/\b2,048\b|\b2_?048\b/.test(board) && /\{cut > 0 \? \([\s\S]{0,600}\{MAX_SNAPSHOT_LEAVES\.toLocaleString\(\)\}/.test(board),
+        "the board's cut notice shows only when wallets were cut, and reads MAX_SNAPSHOT_LEAVES (2,048 — proof depth 11), never a typed number"
+      );
+    }
+
+    // ── 7e. a ticket opened from the Terminal board reads the creator's chat choice ──
+    // Fix pass, 2026-10-17 (the verification's one open gap). The board row
+    // read `communityChatEnabled`, but a ticket opened from the board — the
+    // rail's openTokenV2, the dock's TradeViewV2 — is built by
+    // entryToTv2Token, which reads only `entry.launch.chatEnabled`, and
+    // mapApiTokenToEntry built that launch without it: every ticket from the
+    // board read chat ON and offered "Join community" into a room the rooms
+    // API refuses (409 CHAT_DISABLED). EXECUTED end to end: a board row goes
+    // through the real mapper, then the real entryToTv2Token body (lifted, the
+    // demo fixture stubbed with a value that must never leak through), then
+    // the view's own reading of the flag.
+    {
+      const { mapApiTokenToEntry } = await import("../src/lib/terminal/source");
+      const tvSf = sf7("src/components/launchpad/entryToTv2Token.ts");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let tvFn: any = null;
+      walk7(tvSf, (n) => {
+        if (ts.isFunctionDeclaration(n) && n.name?.text === "entryToTv2Token") tvFn = n;
+      });
+      check(tvFn !== null, "entryToTv2Token is found in its own module");
+      const FIXTURE = "the demo fixture's own value";
+      const toTv2 = tvFn ? compile(["entry", "TV2_DEMO_TOKEN"], tvFn.body.getText(tvSf)) : null;
+      const view = code7("src/components/launchpad/tradeViewV2/tokenContext.tsx");
+      check(/communityChat: l\.chatEnabled !== false,/.test(view), "  └ the trading view reads communityChat as `launch.chatEnabled !== false` (only the explicit opt-out is off)");
+      const boardRow = (community: unknown) => ({
+        mintAddress: SOL_MINT,
+        chain: "solana" as const,
+        symbol: "DOGE",
+        name: "Doge",
+        imageUrl: null,
+        priceUsd: 0,
+        marketCapUsd: 0,
+        volumeUsd24h: 0,
+        change24hPct: 0,
+        holderCount: 0,
+        createdAt: "2026-10-17T00:00:00Z",
+        bondingCurvePct: null,
+        graduated: false,
+        creator: { handle: "kira", followers: 0, following: 0 },
+        dev: { wallet: SOL_WALLET, migrated: false, soldAgoMinutes: null },
+        holders: { top10Pct: 0, breakdown: [], proTraders: 0 },
+        risk: { insiderPct: 0, snipers: 0, bundlePct: 0 },
+        engagement: { hearts: 0, diamonds: 0, views: 0, retweets: 0, comments: 0 },
+        features: { gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false, pairUsdc: false },
+        community,
+      });
+      const cases: [string, unknown, boolean | undefined, boolean][] = [
+        ["chat off", { members: 3, chatEnabled: false }, false, false],
+        ["chat on", { members: 3, chatEnabled: true }, true, true],
+        ["a payload from before the column", { members: 3 }, undefined, true],
+        ["no community", null, undefined, true],
+      ];
+      const wrong: string[] = [];
+      for (const [label, community, wantLaunch, wantChat] of cases) {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const entry = mapApiTokenToEntry(boardRow(community) as any);
+          const tv2 = toTv2 ? toTv2(entry, { launch: { chatEnabled: FIXTURE }, creator: {} }) : null;
+          const got = [entry.launch.chatEnabled, entry.communityChatEnabled, tv2?.launch?.chatEnabled, tv2?.launch?.chatEnabled !== false];
+          const want = [wantLaunch, wantChat, wantLaunch, wantChat];
+          if (JSON.stringify(got.map(String)) !== JSON.stringify(want.map(String))) wrong.push(`${label}: got ${got.map(String).join("/")}, want ${want.map(String).join("/")}`);
+        } catch (e) {
+          wrong.push(`${label}: threw ${(e as Error).message}`);
+        }
+      }
+      check(
+        wrong.length === 0,
+        "  └ EXECUTED: a board row's chatEnabled rides onto entry.launch and through entryToTv2Token to the ticket — chat off reads off, on reads on, absent stays absent (on), and the demo fixture's value never leaks through",
+        wrong.join("; ")
+      );
+    }
+  }
+
 }
 
 main()
   .then(() => {
     console.log(
       failures === 0
-        ? "\nThe gate branches on chain, and refuses a wallet from the wrong one.\n"
+        ? "\nThe gate branches on chain, refuses a wallet from the wrong one, opens only for an ungated community, and a chat-off community has no room; every pre-launch surface offers the claim to its recipients only and says what the chain counts.\n"
         : `\n${failures} check(s) FAILED.\n`
     );
     process.exit(failures === 0 ? 0 : 1);

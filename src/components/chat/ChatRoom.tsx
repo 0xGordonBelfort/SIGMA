@@ -38,6 +38,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  MessageCircleOff,
   MoreHorizontal,
   MoreVertical,
   Paperclip,
@@ -71,6 +72,7 @@ import {
   type ChatMessageVM,
 } from "@/lib/chat/store";
 import {
+  ROOM_CHAT_DISABLED,
   ROOM_FETCH_RETRY,
   fetchRoomMessages,
   isServerMessageId,
@@ -712,6 +714,11 @@ export function ChatRoom({
   const serverOkRef = useRef<boolean | null>(null);
   const lastServerIdRef = useRef<string | null>(null);
   const seenServerIdsRef = useRef<Set<string>>(new Set());
+  /** The server says this room's creator launched without a chat (409
+   *  CHAT_DISABLED). Renders the "chat is off" state in place of the feed and
+   *  the composer — never the local demo layer, which would invent a
+   *  conversation and accept messages nobody can read. */
+  const [chatOff, setChatOff] = useState(false);
 
   const mergeServerBatch = useCallback(
     (batch: ServerRoomMessage[]) => {
@@ -837,6 +844,7 @@ export function ChatRoom({
     serverOkRef.current = null;
     lastServerIdRef.current = null;
     seenServerIdsRef.current = new Set();
+    setChatOff(false);
     let stop = false;
     let timer: ReturnType<typeof setInterval> | null = null;
     (async () => {
@@ -853,6 +861,13 @@ export function ChatRoom({
       // (401/403/404) settles the room onto the local layer.
       const first = await fetchRoomMessages(roomKey);
       if (stop) return;
+      if (first === ROOM_CHAT_DISABLED) {
+        // Settled like a null (nothing syncs, nothing is sent), but shown as
+        // what it is. No poll: the answer is permanent for this room.
+        serverOkRef.current = false;
+        setChatOff(true);
+        return;
+      }
       if (first === null) {
         serverOkRef.current = false;
         return;
@@ -866,6 +881,15 @@ export function ChatRoom({
         if (document.visibilityState !== "visible") return;
         const inc = await fetchRoomMessages(roomKey, lastServerIdRef.current);
         if (stop || inc === ROOM_FETCH_RETRY) return;
+        if (inc === ROOM_CHAT_DISABLED) {
+          // A throttled first fetch finally answering (nothing can turn a
+          // chat off after creation today, but a later setter would land
+          // here too): stop syncing and say so, whatever was shown before.
+          serverOkRef.current = false;
+          setChatOff(true);
+          if (timer) clearInterval(timer);
+          return;
+        }
         if (!inc) {
           // A null AFTER a confirmed sync is a blip on a live room — ignored
           // exactly as before. A null while the flag is still unresolved is
@@ -1339,6 +1363,27 @@ export function ChatRoom({
     pinStack.length > 0
       ? pinStack[Math.min(pinnedIdx, pinStack.length - 1)]
       : null;
+
+  // ── CHAT OFF: no feed, no composer ──
+  // After every hook (an early return above any of them would change the
+  // hook order between renders). Plain and final: the room is not loading and
+  // not empty — its creator chose not to have one.
+  if (chatOff) {
+    return (
+      <div
+        className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center"
+        data-testid="chat-room-off"
+      >
+        <span className="grid h-10 w-10 place-items-center rounded-xl bg-white/[0.04] text-ink-300 ring-1 ring-inset ring-white/10">
+          <MessageCircleOff size={18} />
+        </span>
+        <p className="text-[13.5px] font-bold text-white">Chat is off</p>
+        <p className="max-w-xs text-[12px] leading-snug text-ink-400">
+          The creator launched {roomName} without a community chat.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">

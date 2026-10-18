@@ -39,6 +39,10 @@ export interface FakeSigmaLaunch {
    *  here and then to a SOLANA pill downstream (badgeChainFrom's fixture
    *  default) — Pepe on Ethereum wore a Solana graphic. */
   chain?: "solana" | "base" | "bnb" | "robinhood" | "ethereum" | "hyperevm";
+  /** Community.chatEnabled, as /api/launchpad/[mint] serializes it
+   *  (LaunchCardData.chatEnabled). Absent → chat ON: fixtures and every
+   *  read that does not include the community. */
+  chatEnabled?: boolean;
   /** Ticker symbol — uppercase, 3–6 chars. */
   ticker: string;
   /** Long-form token name. */

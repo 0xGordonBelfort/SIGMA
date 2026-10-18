@@ -10,8 +10,14 @@
 //   PATCH /api/rooms/[roomKey]/messages                     moderate (pin/unpin/delete)
 //
 // Room-key grammar (exactly what lib/chat/store.ts computes):
-//   c-<mint>       community room  → read: joined OR gate-pass (NOT "open" —
-//                                    every community is gated, see resolveAccess);
+//   c-<mint>       community room  → only while Community.chatEnabled: a room
+//                                    the creator turned off answers 409
+//                                    CHAT_DISABLED to every method (read, send,
+//                                    moderate), admin included.
+//                                    read: joined OR gate-pass, where an
+//                                    UNGATED community (Community.gated =
+//                                    false) passes with no holding read — see
+//                                    resolveAccess;
 //                                    send: joined members only (Join first —
 //                                    same rule the composer's join gate shows)
 //   sq-<fratId>    frat room       → read/send: the frat's creator or a
@@ -71,18 +77,20 @@ function parseRoomKey(roomKey: string): RoomRef | null {
   }
   // ── PRE-SALE COMMENTS ARE THEIR OWN ROOM, AND HAVE TO BE ──
   // The pre-sale comment box used to mount c-<mint>, the launch's COMMUNITY
-  // room, on the stated grounds that "comments are open". They are not: every
-  // launch auto-creates a token-gated community, and a pre-sale buyer holds
+  // room, on the stated grounds that "comments are open". They were not: every
+  // launch auto-created a token-gated community, and a pre-sale buyer holds
   // nothing (purchases are escrowed until graduation), so reading returned 403
   // GATE_NOT_MET for every participant except the launch creator. ChatRoom
   // treats a 403 exactly like "no backend" and silently falls back to
   // device-local storage, so each viewer typed into their own localStorage,
   // nobody saw anyone else, and the UI reported nothing wrong.
   //
-  // Opening the community room instead was not an option — this route argues
-  // at length below that there is no such thing as an ungated community. So
+  // Opening the community room instead was not an option — at the time no
+  // community could be ungated (see the history note in resolveAccess). So
   // the open door gets its own key, on the same rule the founder approved for
-  // market comments.
+  // market comments. It stays its own key now that a creator CAN launch an
+  // ungated community: a gated launch's pre-sale buyers still hold nothing,
+  // and a launch with its chat turned off still has pre-sale comments.
   if (roomKey.startsWith("p-")) {
     return { kind: "presale", mint: roomKey.slice(2) };
   }
@@ -157,47 +165,74 @@ async function resolveAccess(
       id: true,
       gateMint: true,
       minHoldRaw: true,
+      chatEnabled: true,
+      gated: true,
       launch: { select: { createdById: true } },
       members: { where: { userId }, select: { id: true } },
     },
   });
   if (!community) return { ok: false, status: 404, error: "NOT_FOUND" };
+
+  // ── THE CHAT IS OPTIONAL, AND OFF MEANS THERE IS NO ROOM ──
+  // Founder 2026-10-17: "The backend chat is a separate toggle, default on,
+  // with opt-out." A creator who launched without a chat gets no room: every
+  // method — read, send, moderate — answers 409 CHAT_DISABLED, the creator
+  // included, before membership or the gate is even looked at. Fail closed:
+  // nothing below this line runs for a chat-off community, so no message row
+  // can ever be written under its key and none is ever served.
+  //
+  // A distinct code, not the 404 an unknown room gets: the community EXISTS
+  // (its communities-page entry and trading view are public), and the client
+  // renders "the creator turned chat off" rather than settling onto its
+  // local demo layer, which is what a 404 means to it (lib/chat/serverSync).
+  if (!community.chatEnabled) {
+    return { ok: false, status: 409, error: "CHAT_DISABLED" };
+  }
+
   const admin = community.launch.createdById === userId;
   const joined = community.members.length > 0;
 
   if (write) {
     // Sending requires membership — the composer's Join gate, enforced.
-    // (Admins post in their own room without a membership row.)
+    // (Admins post in their own room without a membership row.) Unchanged
+    // for an ungated community: there the Join itself is free (the join
+    // route asks the same gate, which passes), but the room is still for
+    // people who joined it.
     if (!joined && !admin) {
       return { ok: false, status: 403, error: "JOIN_REQUIRED" };
     }
     return { ok: true, admin };
   }
 
-  // ── READING: THERE IS NO SUCH THING AS AN UNGATED COMMUNITY ──
-  // This used to short-circuit on `community.minHoldRaw === 0n`, reading it
-  // as "open community, nothing to check". It is not. Community.gateMint is
-  // NON-NULLABLE (schema.prisma:2737) and defaults to the launch's own mint,
-  // so every community is gated; minHoldRaw is only the THRESHOLD, and it
-  // defaults to 0 (schema.prisma:2740). checkCommunityGate reads 0 as
-  // `requiredRaw = 1n` — gate.ts:19-21 spells it out: "minHoldRaw == 0 →
-  // 'any holder': must hold >= 1 base unit. A non-holder (zero balance)
-  // never passes — a token-gate with no holding requirement isn't a gate."
+  // ── READING: THE GATE IS Community.gated, NEVER minHoldRaw === 0 ──
+  // HISTORY, kept because the mistake is an easy one to make again. This
+  // used to short-circuit on `community.minHoldRaw === 0n`, reading it as
+  // "open community, nothing to check". It was not: Community.gateMint is
+  // non-nullable and defaults to the launch's own mint, minHoldRaw is only the
+  // THRESHOLD and defaults to 0, and checkCommunityGate reads 0 as "any
+  // holder" — hold at least one base unit. So that short-circuit opened the
+  // DEFAULT: any signed-in user could read any community created without an
+  // explicit threshold, holding none of its token. Until 2026-10-17 there was
+  // no such thing as an ungated community at all, and this note said so.
   //
-  // So the short-circuit did not open an edge case, it opened the DEFAULT:
-  // any signed-in user could read any community created without an explicit
-  // threshold, holding none of its token. The schema's own comment is what
-  // invites the mistake — "0 == any holder (effectively open to holders)" —
-  // and "effectively open to holders" is not "open".
+  // WHAT IS TRUE NOW (founder 2026-10-17: "Token gating is optional with a
+  // true ungated state"). An ungated community is its own column,
+  // Community.gated = false, chosen by the creator at launch ("No gate").
+  // checkCommunityAccessForUser honours it — access with no wallet lookup and
+  // no chain read — so this route asks the same question every other
+  // enforcement point asks, and never decides "ungated" for itself. A gated
+  // row keeps exactly the old meaning: minHoldRaw 0 = any holder = at least
+  // one base unit.
   //
-  // Only membership and ownership skip the gate now.
+  // Membership and ownership skip the gate, as before.
   if (joined || admin) {
     return { ok: true, admin };
   }
   // ⚠️ COST NOTE, because this path is no longer rare. /c/[mint] gates the PAGE
   // on access.allowed rather than on membership, so a gate-passing non-member
   // mounts ChatRoom and polls this endpoint every 6s. Members and admins
-  // short-circuit above and never touch the RPC.
+  // short-circuit above and never touch the RPC; so does every viewer of an
+  // ungated community (the gate answers before any read).
   //
   // That poll used to re-run the gate EVERY time — 1-2
   // getParsedTokenAccountsByOwner per wallet, i.e. 10-20 RPC calls a minute per
@@ -215,6 +250,7 @@ async function resolveAccess(
     userId,
     gateMint: community.gateMint,
     minHoldRaw: community.minHoldRaw,
+    gated: community.gated,
   });
   if (!access.allowed) return { ok: false, status: 403, error: "GATE_NOT_MET" };
   return { ok: true, admin };

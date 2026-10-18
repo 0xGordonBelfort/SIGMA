@@ -63,13 +63,19 @@ function toQuotedLaunch(c: CommunityCardVM): LaunchCardData {
     heartCount: null,
     holders: c.holderCount,
     raisedSol: null,
-    graduationSol: 85, // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure
+    // Solana GRADUATION_SOL_THRESHOLD; 116 was never either chain's figure.
+    // A Robinhood row gets serializeForCard's own 0 (its curve graduates in
+    // ETH, not on this figure), now that the VM carries the chain.
+    graduationSol: c.chain === "robinhood" ? 0 : 85,
     chartSeries: [],
     launchedAt: new Date(Date.now() - c.ageDays * 86_400_000).toISOString(),
     degen: false,
     degenUntil: null,
     presaleEndsAt: null,
-    chain: "solana",
+    // The card's real chain (discovery reads TokenLaunch.chain). It was a
+    // hardcoded "solana", so quoting a Robinhood community embedded a Solana
+    // Q-card. Absent on the fixture builders only, which are Solana.
+    chain: c.chain ?? "solana",
     // The discovery VM records no fee split, pair or Big Red — all false /
     // absent reads as a legacy PLAIN row, no contract glyph (T4); the nulls
     // are "not recorded".

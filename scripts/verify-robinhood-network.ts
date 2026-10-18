@@ -90,16 +90,33 @@ console.log("\n── 3. Nothing else holds a second copy of the chain id ──
     "chains.ts declares both networks, and the testnet's money gates false, in source");
 }
 
-console.log("\n── 4. One table, two networks: the record route stamps evmChainId and every Robinhood-capable reader filters on it ──");
+console.log("\n── 4. One table, two networks: the record route stamps evmChainId and every Robinhood-capable reader (communities and memberships included) filters on it ──");
 {
   const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
   const record = strip(readFileSync(path.join(ROOT, "src/app/api/launchpad/evm/record/route.ts"), "utf8"));
   check(/tokenLaunch\.create\(\{[\s\S]{0,600}?evmChainId: ACTIVE_EVM_CHAIN_ID,/.test(record),
     "the record route stamps evmChainId: ACTIVE_EVM_CHAIN_ID on every new Robinhood row (inside tokenLaunch.create)");
   check(/from "@\/lib\/launchpad\/evmNetwork"/.test(record), "  └ and takes it from src/lib/launchpad/evmNetwork.ts, not a literal");
-  // Every tokenLaunch.findMany under src/: either Solana-only (chain: "solana"
-  // in its where) or carrying one of the two network fragments. A new reader
-  // that lists Robinhood rows without the filter fails here the day it lands.
+  // Every tokenLaunch.findMany AND every community.findMany under src/: either
+  // Solana-only (chain: "solana" in its where) or carrying one of the two
+  // network fragments. A new reader that lists Robinhood rows without the
+  // filter fails here the day it lands.
+  //
+  // ⚠️ community.findMany SINCE 2026-10-17 (audit §9). A Community row is 1:1
+  // with a launch and has no chain column of its own, so the /communities
+  // directory (src/lib/communities/discovery.ts) listed every community
+  // whatever its launch's network — testnet communities surfaced on mainnet —
+  // and this scan, reading only tokenLaunch.findMany, could not see it. For a
+  // community the fragment rides the LAUNCH relation (`launch: { …, OR:
+  // [...ROBINHOOD_NETWORK_FILTER.OR] }`); TypeScript refuses `chain` at the
+  // Community level, so the name appearing in the where is enough.
+  //
+  // ⚠️ communityMembership.findMany SINCE 2026-10-17 too (pre-launch
+  // marketing build, Part H). /api/me/communities listed every community the
+  // viewer joined, whatever its launch's network — the profile's featured-
+  // community picker offered testnet tokens on production — and this scan,
+  // reading launches and communities only, could not see a membership
+  // reader. The fragment rides `community: { launch: { OR: … } }`.
   const walk = (dir: string, out: string[] = []): string[] => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const p = path.join(dir, e.name);
@@ -108,15 +125,15 @@ console.log("\n── 4. One table, two networks: the record route stamps evmCha
     }
     return out;
   };
-  let sites = 0;
+  const sites = { tokenLaunch: 0, community: 0, communityMembership: 0 };
   const bad: string[] = [];
   for (const f of walk(path.join(ROOT, "src"))) {
     const src = strip(readFileSync(f, "utf8"));
     const rel = path.relative(ROOT, f);
-    const re = /tokenLaunch\.findMany\(/g;
+    const re = /\b(tokenLaunch|community|communityMembership)\.findMany\(/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(src))) {
-      sites++;
+      sites[m[1] as keyof typeof sites]++;
       // The call's argument object, up to its `select:` / `include:` / `orderBy:`
       // or the closing of the call — enough to hold the whole `where`.
       const tail = src.slice(m.index, m.index + 1200);
@@ -124,12 +141,46 @@ console.log("\n── 4. One table, two networks: the record route stamps evmCha
       const whereText = end > 0 ? tail.slice(0, end) : tail;
       const solanaOnly = /chain:\s*"solana"/.test(whereText);
       const filtered = /ROBINHOOD_NETWORK_FILTER|ROBINHOOD_ROWS_OF_THIS_NETWORK/.test(whereText);
-      if (!solanaOnly && !filtered) bad.push(`${rel}:${src.slice(0, m.index).split("\n").length}`);
+      if (!solanaOnly && !filtered) bad.push(`${rel}:${src.slice(0, m.index).split("\n").length} (${m[1]})`);
     }
   }
-  check(sites >= 30, `the scan found the readers — ${sites} tokenLaunch.findMany site(s), floor 30`);
-  check(bad.length === 0, `every reader that can return a Robinhood row filters on the active network (or is Solana-only)`,
-    bad.join(", ") + "\n        AND ROBINHOOD_NETWORK_FILTER (mixed) or ROBINHOOD_ROWS_OF_THIS_NETWORK (Robinhood-only) into its where — src/lib/launchpad/evmNetwork.ts");
+  check(sites.tokenLaunch >= 30, `the scan found the readers — ${sites.tokenLaunch} tokenLaunch.findMany site(s), floor 30`);
+  // Floor 2 SINCE 2026-10-17 (pre-launch marketing integration): the
+  // Pre-launch tab reads the cards its running campaigns need beyond the
+  // directory's 200 newest by mint (discovery.ts getCommunityCardsByMint), a
+  // second community reader with the directory's own where. A floor of 1
+  // would stay green if the scan stopped seeing either of them.
+  check(sites.community >= 2, `  └ and ${sites.community} community.findMany site(s), floor 2 — the /communities directory and getCommunityCardsByMint`);
+  check(sites.communityMembership >= 1, `  └ and ${sites.communityMembership} communityMembership.findMany site(s), floor 1 — /api/me/communities`);
+  // The Pre-launch tab's reader (2026-10-17, docs/pre-launch-marketing-
+  // 2026-10-17.md §3.5a) reads MarketingCampaign, which the scan above does
+  // not walk — so it is pinned by name: its campaign read is Solana-only (the
+  // registration refuses every other chain), it reads no launch or community
+  // of its own, and the /communities page hands it the directory discovery
+  // already filtered — so every card it lists came through the scan above.
+  // The cards its campaigns need beyond the directory's 200 newest come from
+  // discovery too (getCommunityCardsByMint, 2026-10-17), the second
+  // community.findMany site the floor above counts — still through the scan.
+  {
+    const pl = strip(readFileSync(path.join(ROOT, "src/lib/grind/preLaunch.ts"), "utf8"));
+    const page = strip(readFileSync(path.join(ROOT, "src/app/(app)/communities/page.tsx"), "utf8"));
+    check(
+      /marketingCampaign\.findMany\(\{\s*where:\s*\{\s*chain:\s*"solana",/.test(pl) &&
+        !/\b(tokenLaunch|community|communityMembership)\.find(Many|First|Unique)\(/.test(pl),
+      "the Pre-launch tab's reader (src/lib/grind/preLaunch.ts) reads Solana-only campaigns and no launch or community of its own"
+    );
+    check(
+      /getPreLaunchProjects\(communities\)/.test(page) && /const communities = await getCommunities\(\)/.test(page),
+      "  └ and /communities builds its cards from discovery's network-filtered directory (getPreLaunchProjects(communities))"
+    );
+    check(
+      /import \{[^}]*\bgetCommunityCardsByMint\b[^}]*\} from "@\/lib\/communities\/discovery"/.test(pl) &&
+        /getCommunityCardsByMint\(missingMints\)/.test(pl),
+      "  └ and the cards beyond the directory's 200 newest are read through discovery's getCommunityCardsByMint (a scanned reader)"
+    );
+  }
+  check(bad.length === 0, `every reader that can return a Robinhood row (launches, and communities through their launch) filters on the active network (or is Solana-only)`,
+    bad.join(", ") + "\n        AND ROBINHOOD_NETWORK_FILTER (mixed) or ROBINHOOD_ROWS_OF_THIS_NETWORK (Robinhood-only) into its where — for a community, inside `launch:`; for a membership, inside `community: { launch: … }` — src/lib/launchpad/evmNetwork.ts");
 }
 
 console.log(failures === 0 ? "\nverify-robinhood-network: all checks passed.\n" : `\nverify-robinhood-network: ${failures} check(s) FAILED.\n`);

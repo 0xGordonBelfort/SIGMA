@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Diamond, Info, Lock, Search, Users } from "lucide-react";
+import { ArrowLeft, Diamond, Info, Lock, MessageCircleOff, Search, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatCompact, formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
@@ -29,7 +29,8 @@ import { SemiReminderBell, SEMI_TOGGLE_OFF } from "@/components/dock/semiShared"
 import { GRIND_WEIGHTS } from "@/lib/grind/scoring";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { CommunityArt } from "@/components/communities/CommunityArt";
-import type { GrindBoardRow } from "@/lib/grind/types";
+import { ClaimAffordance } from "@/components/marketing/EngagementLeaderboardPanel";
+import type { GrindBoardRow, GrindClaimVM } from "@/lib/grind/types";
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import {
   terminalEntryFromLaunch,
@@ -50,6 +51,13 @@ import { useEffect } from "react";
 // IS the community. When real gated chat data lands it must be fetched
 // from endpoints that re-run this server gate, never shipped to the
 // client and hidden behind the wall.
+//
+// UNLESS THE CREATOR TURNED THE CHAT OFF (founder 2026-10-17: "The backend
+// chat is a separate toggle, default on, with opt-out"). Then there is no
+// room to render: no ChatRoom mounts (the rooms API would answer 409
+// CHAT_DISABLED anyway), and the page is the community's public entry — the
+// header, one honest line saying the creator launched without a chat, and the
+// token's trading view, which docks exactly as it does beside a room.
 
 export function CommunityPage({
   mint,
@@ -68,9 +76,12 @@ export function CommunityPage({
   devWallet,
   creatorLive = false,
   preLaunch,
+  allocationClaim,
   marketCapUsd,
   change24hPct,
   demo = false,
+  gated = true,
+  chatEnabled = true,
 }: {
   mint: string;
   name: string;
@@ -80,15 +91,35 @@ export function CommunityPage({
   minHoldRaw: string;
   memberCount: number;
   allowed: boolean;
-  /** PRE-LAUNCH ROOM (founder 2026-10-16). Present only for the Pre-launch
-   *  cohort, whose tokens have no curve, no price and no chart — so the dock
-   *  hosts THIS hashtag's grind leaderboard instead of the trading modal,
-   *  under the trading modal's OWN header. Absent on every real community,
-   *  which keeps its chart.
+  /** PRE-LAUNCH ROOM (founder 2026-10-16). Present while the token's
+   *  pre-launch marketing window is open — the dock hosts THIS hashtag's
+   *  grind leaderboard under the trading modal's OWN header, and the room
+   *  opens on it.
+   *
+   *  TWO KINDS SINCE 2026-10-17 (§3.5a). The DEMO fixture has no curve, no
+   *  price and no chart, so its dock offers the board alone. A REAL campaign
+   *  (lib/grind/preLaunch.ts, `trades: true`) is a token that trades while
+   *  it farms — "pre-launch" names the airdrop window, not the market — so
+   *  its room keeps the chart beside the board.
    *
    *  One object rather than five loose props: they are meaningless apart,
    *  and the presence of this field is what the dock branches on. */
   preLaunch?: {
+    /** The token has a curve: the Chart tab and the docked trading view
+     *  stay (every real campaign). Absent on the fixture. */
+    trades?: boolean;
+    /** The fixture (lib/grind/demo) — its share control says it is a
+     *  sample, and it gets no Connect X (there is no campaign to count in). */
+    sample?: boolean;
+    /** Payable wallets past the snapshot cap — the board says so. */
+    cut?: number;
+    /** Who is paid (a Whitelist pays only the creator's approved wallets)
+     *  and whether the viewer launched the coin — the board's rule and its
+     *  "Counted" (review fix, 2026-10-17). Absent on the fixture. */
+    mode?: "OPEN" | "WHITELIST";
+    viewerIsCreator?: boolean;
+    /** The board's claim, for a wallet with a leaf. Absent on the fixture. */
+    claim?: GrindClaimVM;
     tag: string;
     board: GrindBoardRow[];
     /** Creator bio → the header's blurb line. */
@@ -105,6 +136,16 @@ export function CommunityPage({
     /** "24h" / "7d" / "21d" — the window the creator chose. */
     windowLabel: string;
   };
+  /** THE ALLOCATION'S CLAIM WHEN NO BOARD CARRIES IT (review fix,
+   *  2026-10-17). A founder-curated campaign has no board, so this page had
+   *  no claim for its recipients and every slice burned unclaimed; a farmed
+   *  campaign's board leaves the room when its window closes, while claims
+   *  stay open through the grace. Present for the token's unsettled campaign
+   *  whenever `preLaunch` (whose board carries its own claim) is absent; the
+   *  strip under the header renders only for a connected wallet with a leaf
+   *  in the published snapshot — everyone else sees nothing. Outside the
+   *  gate: the gate guards the chat and the join, never a payout. */
+  allocationClaim?: GrindClaimVM & { curated: boolean };
   hasWallet: boolean;
   balanceRaw: string;
   joined: boolean;
@@ -126,6 +167,13 @@ export function CommunityPage({
    *  join/leave endpoint would 404 on every click. Same shape as BagWork's
    *  `bounty.demo` guard: say so instead of failing. */
   demo?: boolean;
+  /** Community.gated. false = the creator chose "No gate": the header shows
+   *  no lock and no requirement. Defaults to the column's own default. */
+  gated?: boolean;
+  /** Community.chatEnabled. false = the creator launched without a chat: no
+   *  room mounts, the page says so and offers the trading view. Defaults to
+   *  the column's own default. */
+  chatEnabled?: boolean;
 }) {
   const router = useRouter();
   const [isMember, setIsMember] = useState(joined);
@@ -185,7 +233,9 @@ export function CommunityPage({
     // needs the buy panel, so withholding it from them was backwards.
     // A pre-launch has no launch row to fetch; skipping also stops the 404
     // from setting entry:null, which would demote the panel to chat.
-    if (!canDock || hasDockChart || preLaunch) return;
+    // A REAL pre-launch trades (§3.5a), so it resolves its chart like any
+    // real launch; only the fixture skips.
+    if (!canDock || hasDockChart || (preLaunch && !preLaunch.trades)) return;
     if (realChart?.mint === mint) return;
     let cancelled = false;
     (async () => {
@@ -464,9 +514,19 @@ export function CommunityPage({
                   </span>
                 </>
               }
-              onShare={() =>
-                setError("Sample pre-launch — sharing opens with the real launch.")
-              }
+              onShare={() => {
+                if (preLaunch.sample) {
+                  setError("Sample pre-launch — sharing opens with the real launch.");
+                  return;
+                }
+                // A real campaign: the room's own link (the community's
+                // public entry), copied — the same share every token gets.
+                const url = `${window.location.origin}/c/${mint}`;
+                void navigator.clipboard
+                  ?.writeText(url)
+                  .then(() => setError("Link copied."))
+                  .catch(() => setError("Couldn't copy the link."));
+              }}
               shareLabel={`Share #${preLaunch.tag}`}
               /* No ⤢: the same reading a pre-sale takes — there is no fully
                  expanded view of a pre-launch, so none renders. */
@@ -678,6 +738,17 @@ export function CommunityPage({
               rows={preLaunch.board}
               totalPoints={preLaunch.totalPoints}
               participants={preLaunch.participants}
+              cut={preLaunch.cut}
+              /* How to take part, with the control (§3.5a). This frame is
+                 the dock's and the sheet's, both outside the chat's gate —
+                 the board, Connect X and the claim are never gated. */
+              connectX={!preLaunch.sample}
+              campaign={
+                preLaunch.mode
+                  ? { mint, mode: preLaunch.mode, viewerIsCreator: preLaunch.viewerIsCreator }
+                  : undefined
+              }
+              claim={preLaunch.claim}
             />
           </div>
         </div>
@@ -952,7 +1023,11 @@ export function CommunityPage({
             <span className="inline-flex shrink-0 items-center gap-1">
               <Users size={11} /> {formatCount(members)}
             </span>
-            {hasThreshold && (
+            {/* The lock follows Community.gated, not the threshold: "any
+                holder" (minHoldRaw 0) IS a gate — hold at least one base
+                unit — and showing no lock for it told a non-holder the room
+                was open. Only the explicit "No gate" state drops it. */}
+            {gated && (
               <span
                 className="inline-flex shrink-0 items-center"
                 role="img"
@@ -1007,6 +1082,39 @@ export function CommunityPage({
         )}
       </header>
 
+      {allocationClaim && !preLaunch ? (
+        <ClaimAffordance
+          ticker={allocationClaim.ticker}
+          label={allocationClaim.label}
+          curated={allocationClaim.curated}
+          mint={allocationClaim.mint}
+          founder={null}
+          leafOnly
+          frame={(node) => (
+            <div
+              className="mx-3 mt-2 shrink-0 rounded-2xl border border-green-400/40 bg-green-500/[0.07] px-3 py-2"
+              data-testid="community-allocation-claim"
+            >
+              <div className="text-[11px] font-bold text-green-200">
+                {allocationClaim.curated
+                  ? `You have a slice of the ${allocationClaim.label} pre-launch allocation`
+                  : `You earned a share of the ${allocationClaim.label} pre-launch allocation`}
+              </div>
+              {node}
+            </div>
+          )}
+          // The founder's slices are on chain but not yet recorded: shown to
+          // every connected visitor, so this frame says nothing about "you"
+          // (verify-community-gate §7a) — only which allocation it is.
+          notRecordedFrame={(node) => (
+            <div className="mx-3 mt-2 shrink-0 rounded-2xl border border-ink-700/70 bg-ink-900/40 px-3 py-2">
+              <div className="text-[11px] font-bold text-ink-200">{`The ${allocationClaim.label} pre-launch allocation`}</div>
+              {node}
+            </div>
+          )}
+        />
+      ) : null}
+
       {error && (
         <div
           role="alert"
@@ -1016,6 +1124,37 @@ export function CommunityPage({
         </div>
       )}
 
+      {!chatEnabled ? (
+        <NoChatPanel
+          name={name}
+          ticker={ticker}
+          mint={mint}
+          /* The same dispatch the room's Chart / Leaderboard tabs use: docks
+             where a dock exists, routes to the token page (or opens the
+             centered board sheet) where it does not — never a dead button.
+             Re-extending first covers the one case selectPanel cannot: the
+             view is already docked but the viewer retracted the station, so
+             the mode does not change and nothing would re-open it. */
+          onOpen={() => {
+            if (canDock) setDockExtended(true);
+            selectPanel(preLaunch ? "leaderboard" : "chart");
+          }}
+          openLabel={preLaunch ? "Open the leaderboard" : "Open the trading view"}
+          /* A REAL pre-launch trades too (§3.5a): with no chat there is no
+             tab strip to switch on, so the panel offers both views. */
+          secondary={
+            preLaunch?.trades
+              ? {
+                  label: "Open the trading view",
+                  onOpen: () => {
+                    if (canDock) setDockExtended(true);
+                    selectPanel("chart");
+                  },
+                }
+              : undefined
+          }
+        />
+      ) : (
       <ChatRoom
         roomKey={`c-${mint}`}
         roomName={name}
@@ -1041,9 +1180,11 @@ export function CommunityPage({
         panelTabs={{
           // Live on every surface — selectPanel decides dock vs the
           // route-away / centered-sheet fallbacks (dead tabs were the bug).
-          /* No chart tab while pre-launch — a toggle to a view that cannot
-             exist is a dead control. It returns when the token goes live. */
-          options: preLaunch ? ["leaderboard"] : ["chart", "leaderboard"],
+          /* No chart tab for the FIXTURE pre-launch — a toggle to a view
+             that cannot exist is a dead control. A real campaign trades
+             while it farms (§3.5a), so it keeps both. */
+          options:
+            preLaunch && !preLaunch.trades ? ["leaderboard"] : ["chart", "leaderboard"],
           active: panelMode,
           onSelect: selectPanel,
         }}
@@ -1069,6 +1210,7 @@ export function CommunityPage({
             : undefined
         }
       />
+      )}
 
       {/* Leaderboard fallback — FratRoom's centered-sheet recipe: when
           the dock can't host the board (narrow viewport or a
@@ -1108,6 +1250,71 @@ export function CommunityPage({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The body of a community whose creator launched without a chat. Plain and
+ *  honest: what is missing, why, and the two things that ARE here — the
+ *  trading view and the community profile. No join control: membership is
+ *  meaningless without a room to post in, and offering it would read as a
+ *  door to a chat that does not exist. */
+function NoChatPanel({
+  name,
+  ticker,
+  mint,
+  onOpen,
+  openLabel,
+  secondary,
+}: {
+  name: string;
+  ticker: string;
+  mint: string;
+  onOpen: () => void;
+  openLabel: string;
+  /** A second view to open — a real pre-launch's trading view beside its
+   *  board (2026-10-17). */
+  secondary?: { label: string; onOpen: () => void };
+}) {
+  return (
+    <div
+      className="flex min-h-0 flex-1 items-center justify-center px-4 py-8"
+      data-testid="community-no-chat"
+    >
+      <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-ink-700 bg-ink-900/60 px-6 py-8 text-center">
+        <span className="grid h-11 w-11 place-items-center rounded-xl bg-white/[0.04] text-ink-300 ring-1 ring-inset ring-white/10">
+          <MessageCircleOff size={20} />
+        </span>
+        <h2 className="text-[15px] font-bold text-white">No community chat</h2>
+        <p className="text-[13px] leading-snug text-ink-400">
+          The creator launched {name} (${ticker}) without a community chat.
+          The community page and the trading view are open to everyone.
+        </p>
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={onOpen}
+            className="inline-flex h-9 items-center rounded-xl bg-green-500 px-4 text-[13px] font-bold text-black transition hover:bg-green-400 active:scale-[0.98]"
+          >
+            {openLabel}
+          </button>
+          {secondary ? (
+            <button
+              type="button"
+              onClick={secondary.onOpen}
+              className="inline-flex h-9 items-center rounded-xl bg-ink-800 px-4 text-[13px] font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700"
+            >
+              {secondary.label}
+            </button>
+          ) : null}
+          <Link
+            href={`/c/${mint}/profile`}
+            className="inline-flex h-9 items-center rounded-xl bg-ink-800 px-4 text-[13px] font-bold text-white ring-1 ring-inset ring-white/5 transition hover:bg-ink-700"
+          >
+            Community profile
+          </Link>
+        </div>
+      </div>
     </div>
   );
 }

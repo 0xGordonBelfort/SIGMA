@@ -210,6 +210,14 @@ export interface TerminalApiToken {
      *  mapper below divides. Reading this as a token balance is what published
      *  "Hold >= 1B $TICKER" for a creator who asked for 1,000. */
     minHold?: number | null;
+    /** Community.chatEnabled — false: the creator launched without a chat.
+     *  The row keeps its community chip (every token has its communities
+     *  entry) but the chip's card offers the community page instead of a
+     *  Join, and a ticket opened from the row has no chat seat. Absent → on. */
+    chatEnabled?: boolean;
+    /** Community.gated — false: the creator's explicit "No gate". Absent →
+     *  gated (minHold 0 then still means "hold any amount"). */
+    gated?: boolean;
   } | null;
 
   /** Normalized 0–1 price points (oldest→newest) for the bonding-curve
@@ -253,6 +261,17 @@ export function mapApiTokenToEntry(
     // Carried onto the launch object the cards actually read. Absent here it
     // defaults to Solana downstream, which is silently wrong for Robinhood.
     chain: api.chain ?? "solana",
+    // THE CREATOR'S CHAT CHOICE RIDES ON THE LAUNCH TOO (founder 2026-10-17:
+    // "The backend chat is a separate toggle, default on, with opt-out"; fix
+    // pass the same day). The row reads `communityChatEnabled` below, but a
+    // ticket opened from the board — the rail's openTokenV2, the dock's
+    // TradeViewV2 — goes through entryToTv2Token, which reads only
+    // `launch.chatEnabled`. Without this the board answered chat-off and every
+    // ticket built from it still offered "Join community" into a room the
+    // rooms API refuses (409 CHAT_DISABLED). Absent stays absent — a payload
+    // from before the column, or a row with no community, reads as on, the
+    // column's own default; only the explicit false turns it off.
+    chatEnabled: api.community?.chatEnabled,
     ticker: api.symbol,
     name: api.name,
     emoji: api.emoji ?? "🪙",
@@ -311,6 +330,10 @@ export function mapApiTokenToEntry(
     devPositionAgoMin: api.dev.soldAgoMinutes ?? api.dev.lastActionAgoMinutes ?? 0,
     hasCommunity: api.community != null,
     communityMembers: api.community?.members ?? api.holderCount,
+    // `!== false`: only the explicit opt-out turns either off, so a payload
+    // from before the columns existed reads exactly as it always did.
+    communityChatEnabled: api.community?.chatEnabled !== false,
+    communityGated: api.community?.gated !== false,
     // ── RAW BASE UNITS IN, WHOLE TOKENS OUT ──
     // Community.minHoldRaw is raw base units at the launch's 6 decimals, and
     // /api/terminal/board hands it out unscaled. `communityMinHold` is declared

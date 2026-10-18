@@ -41,7 +41,12 @@ const BOARD_INCLUDE = {
   },
   _count: { select: { trades: true } },
   // 1:1 auto-created community — drives the card's community chip + /c/[mint] link.
-  community: { select: { memberCount: true, minHoldRaw: true } },
+  // chatEnabled / gated are the creator's two choices (founder 2026-10-17): a
+  // chat-off community keeps its chip with a "Community page" card instead of
+  // Join, and an ungated one is labelled open.
+  community: {
+    select: { memberCount: true, minHoldRaw: true, chatEnabled: true, gated: true },
+  },
   // 1:1 optional marketing campaign — its PRESENCE is the Marketing glyph
   // (docs/TOKEN_CONTRACTS_SPEC.md §6.1). Nothing on TokenLaunch itself records
   // an allocation, so without this include the flag could only be false.
@@ -206,6 +211,8 @@ function serializeBoardToken(
       ? {
           members: row.community.memberCount,
           minHold: Number(row.community.minHoldRaw),
+          chatEnabled: row.community.chatEnabled,
+          gated: row.community.gated,
         }
       : null,
     priceSeries: null,

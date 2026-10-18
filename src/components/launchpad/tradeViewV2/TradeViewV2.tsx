@@ -3350,22 +3350,31 @@ function CommunityCard() {
                 </span>{" "}
                 <span className="text-[#8b938b]">Members</span>
               </div>
+              {/* Chat off (the creator's choice, 2026-10-17): the page is
+                  still the community's public entry, but there is no room to
+                  join — so the button names the page, not a join. */}
               <a
                 href={TOKEN.communityHref}
                 className="mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-[#4ade80] text-[12.5px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
               >
-                Join community <ArrowRight size={14} />
+                {TOKEN.communityChat ? "Join community" : "Community page"} <ArrowRight size={14} />
               </a>
+              {!TOKEN.communityChat && (
+                <p className="mt-2 text-[11.5px] leading-snug text-[#8b938b]">
+                  The creator launched {TOKEN.ticker} without a community chat.
+                </p>
+              )}
             </div>
           </div>
         )}
       </div>
-      {/* Main CTA — navigates to the token's community page (#3). */}
+      {/* Main CTA — navigates to the token's community page (#3). With the
+          chat off it is the page, not a join (see the bubble above). */}
       <a
         href={TOKEN.communityHref}
         className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#4ade80] text-[13.5px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
       >
-        Join community <ArrowRight size={15} />
+        {TOKEN.communityChat ? "Join community" : "Community page"} <ArrowRight size={15} />
       </a>
     </div>
   );

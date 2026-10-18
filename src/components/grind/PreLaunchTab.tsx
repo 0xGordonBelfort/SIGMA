@@ -1,10 +1,17 @@
 "use client";
 
-// PreLaunchTab — /communities → Pre-launch. Tokens that are NOT LIVE YET but
-// are running the marketing allocation, so you can grind for them before they
-// launch. (Named Grinding for a day; founder renamed it 2026-10-15 — the tab
-// is about the token's STATE, which is what a browser scans for, not about
-// the activity.)
+// PreLaunchTab — /communities → Pre-launch. Tokens running pre-launch
+// marketing (the founder's 2026-10-17 retitle of the marketing allocation)
+// whose AIRDROP WINDOW IS OPEN, so you can grind for them while it runs.
+// (Named Grinding for a day; founder renamed it 2026-10-15 — the tab is about
+// the token's STATE, which is what a browser scans for, not about the
+// activity.)
+//
+// ⚠️ "PRE-LAUNCH" IS THE AIRDROP WINDOW, NOT "NOT TRADING" (2026-10-17,
+// §3.5a). The rows are the real campaigns (lib/grind/preLaunch.ts) — every
+// one of which trades from its first day while its window runs 24 h to 21 d
+// — or, only when there are none, the DEMO_MODE fixture. A row leaves the
+// tab when its window closes.
 //
 // ⚠️ THE CARDS ARE THE COMMUNITY CARDS. NOT LOOKALIKES (founder 2026-10-15).
 // This file owns NO card markup. The host passes `renderCard`, and
@@ -23,7 +30,7 @@
 // paints — #0e100e, #151815, #232723 — so it sits flush with its ink-*
 // neighbours on the real page and looks the same where it gets reviewed.
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Hash, Search } from "lucide-react";
 import { CommunityArt } from "@/components/communities/CommunityArt";
@@ -42,19 +49,27 @@ import {
 } from "@/components/communities/cardGrid";
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { cn } from "@/lib/utils";
+import { CONNECT_X_TO_BE_COUNTED, GrindXConnect, WHITELIST_ONLY_APPROVED } from "./GrindXConnect";
 
 export function PreLaunchTab({
   projects,
-  preview = false,
   renderCard,
 }: {
   projects: GrindProjectVM[];
-  preview?: boolean;
   /** Supplied by the host so the card stays the host's own component —
-   *  CommunityGridCard, fed a real CommunityCardVM. Clicking it navigates to
-   *  the project's room, where the dock carries its grind board. */
+   *  CommunityGridCard, fed a real CommunityCardVM. Clicking it opens the
+   *  project's room, where the dock carries its grind board — or, for a
+   *  token launched without a chat, the trading view with the board in its
+   *  chat seat (§3.5a). */
   renderCard: (project: GrindProjectVM) => ReactNode;
 }) {
+  /* THE PREVIEW CHIP FOLLOWS THE ROWS, NOT THE ROUTE (2026-10-17, §3.5a).
+     It used to be a host flag the communities page set unconditionally,
+     because every row this tab could show was a fixture. Real campaigns now
+     reach it (lib/grind/preLaunch.ts), and the page never mixes the two —
+     so the fixture's own `sample` mark decides, and a real row can never
+     wear the chip. */
+  const sample = projects.some((p) => p.sample === true);
   if (projects.length === 0) {
     // The honest empty state this file's own grammar calls for: name what is
     // missing rather than implying nobody is grinding.
@@ -62,8 +77,9 @@ export function PreLaunchTab({
       <div className="mt-5 flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#232723] bg-[#0e100e]/40 py-16 text-center">
         <Hash size={30} className="text-[#6f776f]" />
         <p className="max-w-sm text-sm text-[#8d968d]">
-          No pre-launch airdrops running yet. Tokens that switch on the marketing
-          allocation appear here before they go live, with their leaderboard.
+          No pre-launch marketing running yet. Tokens that switch on pre-launch
+          marketing appear here while their window is open, with their
+          leaderboard.
         </p>
       </div>
     );
@@ -94,7 +110,7 @@ export function PreLaunchTab({
             now opens that pre-launch's room with its own leaderboard docked
             — so the rail ranks projects and the dock ranks people, instead of
             two boards competing for the same column. */}
-        <TopPreLaunchesPanel projects={projects} />
+        <TopPreLaunchesPanel projects={projects} sample={sample} />
       </aside>
     </div>
   );
@@ -109,9 +125,30 @@ export function PreLaunchTab({
       is revealing information must not strand keyboard and touch users. ── */
 export function GrindPeek({ p }: { p: GrindProjectVM }) {
   const [open, setOpen] = useState(false);
+  // Pointer and focus are tracked on the WRAPPER (button + bubble), not the
+  // button: the bubble now carries a control (Connect X, §3.5a), and with
+  // the handlers on the button alone the bubble closed the moment the
+  // pointer or the focus moved onto it — a control nobody could reach.
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  // A tap fires (emulated) mouseenter and focus BEFORE its click, both of
+  // which open the bubble — so a bare toggle on click shut it again in the
+  // same gesture. An open that happened a moment ago is the tap's own, and
+  // the click keeps it.
+  const openedAt = useRef(0);
+  const show = () => {
+    if (!open) openedAt.current = Date.now();
+    setOpen(true);
+  };
 
-  const met = p.walletsQualified >= p.walletsRequired;
-  const pct = Math.min(100, (p.walletsQualified / p.walletsRequired) * 100);
+  /* MET IS WHAT THE CHAIN LATCHED, NOT THE WOULD-BE COUNT (review fix,
+     2026-10-17). `walletsQualified` is what the NEXT snapshot would assert;
+     a publish the poll defers (the founder's Whitelist not yet saved on
+     chain, an incomplete X pull) asserts nothing, so a would-be count above
+     the threshold used to paint "Threshold met" green over an allocation
+     that then burned. `thresholdMet` is read from the published snapshots
+     (lib/grind/preLaunch.ts) — the publish at which the program latches. */
+  const met = p.thresholdMet;
+  const pct = met ? 100 : Math.min(100, (p.walletsQualified / p.walletsRequired) * 100);
 
   // "At risk" is deliberately not just "behind": it is behind AND nearly out
   // of time. The burn is the consequence that needs to be legible BEFORE it
@@ -129,22 +166,28 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
     // 2026-10-15). It takes the ⋮'s own geometry — h-6 w-6, rounded-[5px],
     // shrink-0 — so the two read as a matched pair of trailing affordances
     // rather than one control wearing a different hat.
-    <span className="relative inline-flex shrink-0">
+    <span
+      ref={wrapRef}
+      className="relative inline-flex shrink-0"
+      onMouseEnter={show}
+      onMouseLeave={() => setOpen(false)}
+      onFocus={show}
+      onBlur={(e) => {
+        if (!wrapRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+      }}
+    >
       <button
         type="button"
-        onMouseEnter={() => setOpen(true)}
-        onMouseLeave={() => setOpen(false)}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
         onClick={(e) => {
           // Touch has no hover: a tap must latch it, and must not reach the
           // card underneath and navigate away from the thing being read.
           e.preventDefault();
           e.stopPropagation();
-          setOpen((v) => !v);
+          if (Date.now() - openedAt.current < 400) setOpen(true);
+          else setOpen((v) => !v);
         }}
         aria-expanded={open}
-        aria-label={`${p.name} — pre-launch airdrop details`}
+        aria-label={`${p.name} — pre-launch marketing details`}
         /* The ⋮'s geometry verbatim, in green. Green is the app's "you can
            act on this" colour, and with the selection border gone this icon
            is the card's ONLY affordance signal. */
@@ -159,21 +202,26 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
       </button>
 
       {/* The bubble. Right-anchored so it cannot push the card's own layout
-          around, and z-30 to clear the neighbouring cards' hover lift. */}
+          around, and z-30 to clear the neighbouring cards' hover lift.
+          `top-6 pt-1` rather than `top-7`: the 4px between the glyph and
+          the panel is the bubble's own padding, so a pointer travelling down
+          into it never crosses a gap that reads as leaving. Not
+          role="tooltip" any more — a tooltip holds no controls. */}
       <span
-        role="tooltip"
         aria-hidden={!open}
         className={cn(
-          "absolute right-0 top-7 z-30 w-[260px] rounded-xl border border-[#232723] bg-[#151815] p-3 text-left shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)] transition-opacity duration-150",
-          open ? "opacity-100" : "pointer-events-none opacity-0"
+          "absolute right-0 top-6 z-30 w-[260px] pt-1 text-left transition-opacity duration-150",
+          open ? "opacity-100" : "pointer-events-none invisible opacity-0"
         )}
       >
+      <span className="block rounded-xl border border-[#232723] bg-[#151815] p-3 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]">
         <span className="flex items-baseline justify-between gap-2">
           <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#6f776f]">
             Threshold
           </span>
           <span className={cn("text-[12px] font-extrabold tabular-nums", tone.text)}>
-            {p.walletsQualified}/{p.walletsRequired} wallets
+            {/* The fixture has no chain to have latched anything. */}
+            {met ? (p.sample ? "Met" : "Met on chain") : `${p.walletsQualified}/${p.walletsRequired} wallets`}
           </span>
         </span>
 
@@ -184,28 +232,58 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
           />
         </span>
 
+        {/* The would-be count, labelled as one — never the met signal. */}
+        <span className="mt-1 block text-[10.5px] tabular-nums leading-snug text-[#8d968d]">
+          {p.walletsQualified.toLocaleString()} of {p.walletsRequired.toLocaleString()}{" "}
+          {p.walletsRequired === 1 ? "wallet" : "wallets"} would qualify at the next snapshot.
+        </span>
+
         <span className="mt-2 block text-[11px] leading-snug text-[#c7cec7]">
           <span className="font-bold text-white">
             {p.allocationPct}% · {p.tokens.toLocaleString()} {p.ticker}
           </span>{" "}
-          minted as extra supply on top of the billion if {p.walletsRequired}{" "}
-          wallets qualify inside the {windowLabel(p.windowHours)} window.
+          minted as extra supply on top of the billion; it pays out only if{" "}
+          {p.walletsRequired} wallets qualify inside the{" "}
+          {windowLabel(p.windowHours)} window.
         </span>
 
         <span className={cn("mt-1.5 block text-[11px] font-semibold leading-snug", tone.text)}>
           {met
-            ? `Threshold met — ${p.hoursLeft}h left to add more.`
-            : `${p.hoursLeft}h left; miss it and the whole allocation is burned.`}
+            ? `Threshold met${p.sample ? "" : " on chain"} — it stays met. ${hoursLeftLabel(p.hoursLeft)} left to earn more.`
+            : `${hoursLeftLabel(p.hoursLeft)} left; unless a snapshot carries ${p.walletsRequired} wallets by then, the whole allocation is burned.`}
         </span>
 
         <span className="mt-2 block border-t border-[#232723] pt-2 text-[10.5px] leading-snug text-[#6f776f]">
           Tag <span className="font-bold text-[#8d968d]">#{p.hashtag}</span> on X
-          to qualify — not the ticker. Counted every 24 hours; a post tagging
-          more than one project splits its points evenly.
+          — not the ticker.{" "}
+          {/* A Whitelist is never presented as open to anyone who connects
+              X (review fix, 2026-10-17): the founder's "only dashboard-
+              approved wallets participate", and the claim refuses the rest. */}
+          {p.mode === "WHITELIST" ? WHITELIST_ONLY_APPROVED : CONNECT_X_TO_BE_COUNTED}{" "}
+          Scores update every 24 hours; a post tagging more than one project
+          splits its points evenly.
         </span>
+        {/* The control the line above names (§3.5a), plus the viewer's own
+            state — "Counted" only on the chain's say-so. Asks /api/x/me (and
+            the chain) only once a peek is opened. A fixture has no campaign
+            to be counted in, so it gets none. */}
+        {p.sample ? null : (
+          <GrindXConnect
+            variant="peek"
+            active={open}
+            campaign={{ mint: p.card.mint, mode: p.mode, viewerIsCreator: p.viewerIsCreator }}
+          />
+        )}
+      </span>
       </span>
     </span>
   );
+}
+
+/** Whole hours left, floored by the reader — "under 1h" for the last one,
+ *  never a "0h" that reads as already closed. */
+function hoursLeftLabel(h: number): string {
+  return h < 1 ? "under 1h" : `${h}h`;
 }
 
 
@@ -216,7 +294,14 @@ export function GrindPeek({ p }: { p: GrindProjectVM }) {
       for exactly that reason). This rail ranks PROJECTS; the per-project
       board, which ranks PEOPLE and keeps the tilted gold/silver/bronze
       crowns, lives in the dock. ── */
-function TopPreLaunchesPanel({ projects }: { projects: GrindProjectVM[] }) {
+function TopPreLaunchesPanel({
+  projects,
+  sample,
+}: {
+  projects: GrindProjectVM[];
+  /** Fixture rows — the chip says so (see PreLaunchTab). */
+  sample: boolean;
+}) {
   const ranked = [...projects].sort((a, b) => b.totalPoints - a.totalPoints);
 
   return (
@@ -225,9 +310,15 @@ function TopPreLaunchesPanel({ projects }: { projects: GrindProjectVM[] }) {
         <span className="text-[13px] font-extrabold tracking-tight text-white">
           Top Pre-launches
         </span>
-        <span className="ml-auto text-[10.5px] font-semibold text-[#6f776f]">
-          by total points
-        </span>
+        {sample ? (
+          <span className="ml-auto rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+            Preview — sample data
+          </span>
+        ) : (
+          <span className="ml-auto text-[10.5px] font-semibold text-[#6f776f]">
+            by total points
+          </span>
+        )}
       </div>
       <ol className={RAIL_LIST_CLASS}>
         {ranked.map((p, i) => (
@@ -276,7 +367,7 @@ function TopPreLaunchesPanel({ projects }: { projects: GrindProjectVM[] }) {
                 {formatCount(p.totalPoints)}
               </span>
               <span className="mt-px block text-[10px] font-extrabold text-[#6f776f]">
-                {formatCount(p.participants)} in airdrop
+                {formatCount(p.participants)} farming
               </span>
             </span>
           </li>
