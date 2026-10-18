@@ -193,7 +193,12 @@ fi
 # Bagwork mint. A validator without it loaded does not fail in bagwork.ts's own
 # specs — it fails inside the token program on the first transfer, naming an
 # account that does not exist rather than a missing program.
-PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork)
+# sigma_nft_royalty joined 2026-10-18, when the founder's three reserved steps
+# (tests/sigma-nft-royalty.test.ts header) were done: its keypair is kept in
+# ~/.sigma-keys/, Anchor.toml and declare_id! carry its id, and the build writes
+# its IDL. Before that its suite skipped on the missing IDL; without it here the
+# suite would run against a validator that never loaded the program.
+PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty)
 PROGRAMS=()
 for NAME in "${PROGRAM_NAMES[@]}"; do
   IDL="target/idl/${NAME}.json"

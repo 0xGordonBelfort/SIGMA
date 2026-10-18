@@ -1,6 +1,6 @@
 {
-  "recordedAt": "2026-10-18T12:44:32.959Z",
-  "deployedCommit": "6911205127a03bb0a12a4e3a7c8dad9e387105ca",
+  "recordedAt": "2026-10-18T17:30:17.359Z",
+  "deployedCommit": "0468e7e3dbb9b0b9d8336defe397d506e0d8281a",
   "programs": {
     "sigma_launchpad": {
       "so": {
@@ -42,6 +42,20 @@
       "baselineIdl": {
         "bytes": 40794,
         "sha256": "db660b951f2298226a206da0d91c56d6e3672b4514771005b09b7d84f47681f8"
+      }
+    },
+    "sigma_nft_royalty": {
+      "so": {
+        "bytes": 208208,
+        "sha256": "0cc40a195963bc6fcda8b2ccd6c4c72af310170d776b9599951036c4d6992d13"
+      },
+      "idl": {
+        "bytes": 8357,
+        "sha256": "36a2ff051ec810a99e31f690917459489ed96e9b2b00845dbfc5b2b80957d4fb"
+      },
+      "baselineIdl": {
+        "bytes": 8357,
+        "sha256": "36a2ff051ec810a99e31f690917459489ed96e9b2b00845dbfc5b2b80957d4fb"
       }
     }
   }

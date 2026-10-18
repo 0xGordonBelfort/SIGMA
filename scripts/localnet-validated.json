@@ -1,10 +1,10 @@
 {
-  "validatedAt": "2026-10-18T04:04:34Z",
+  "validatedAt": "2026-10-18T13:59:02Z",
   "fullSuite": true,
   "firingSuites": true,
   "graduationSuites": true,
-  "passingSpecs": 288,
-  "pendingSpecs": 22,
+  "passingSpecs": 297,
+  "pendingSpecs": 13,
   "programs": {
     "sigma_launchpad": "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma",
     "sigma_dex": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma",
@@ -13,6 +13,7 @@
     "sigma_marketing": "Aj6URzsSQHM5HtYfQBSBphPHs1SD4UphTgJzKdFEa7mQ",
     "sigma_paperhands": "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2",
     "sigma_gold": "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz",
-    "sigma_bagwork": "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm"
+    "sigma_bagwork": "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm",
+    "sigma_nft_royalty": "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V"
   }
 }

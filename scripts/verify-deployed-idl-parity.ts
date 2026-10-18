@@ -80,7 +80,14 @@ const RECORDING = process.argv.includes("--record");
  *  chain dump before this record was written. Gold and the DEX did not change
  *  (their builds are byte-identical to the 2026-10-16 record). PROGRAMDATA did
  *  not move: the new launchpad .so is 1_504_344 B of 1_612_928 B. */
-const DEPLOYED_COMMIT = "6911205127a03bb0a12a4e3a7c8dad9e387105ca";
+/** Moved again 2026-10-18 (evening): sigma_nft_royalty deployed to devnet for
+ *  the first time at EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V (the keypair
+ *  adopted that day — docs/KEY-MIGRATION.md addendum), .so verified
+ *  byte-for-byte against a chain dump (sha256 0cc40a19…). This commit carries
+ *  that source; launchpad, DEX and gold are identical here to the previous
+ *  pin, 69112051 (`git diff 69112051 0468e7e3 -- programs/sigma-launchpad
+ *  programs/sigma-dex programs/sigma-gold` is empty). */
+const DEPLOYED_COMMIT = "0468e7e3dbb9b0b9d8336defe397d506e0d8281a";
 
 /** Devnet programdata lengths — the account's Data Length, which is what
  *  `solana program extend` raises. The programdata ACCOUNT is 45 bytes larger
@@ -114,6 +121,13 @@ const PROGRAMDATA: Record<string, number> = {
   // composite hook (its .so is 341_624 B), up from 303_496 — the figure that
   // was its .so size exactly.
   sigma_gold: 434_568,
+  // First deployed 2026-10-18 at exactly its .so (programdata
+  // A4fhc82aeWZdkYpYXU2oekcq3ejTHVeai1adRVu6UJwW, upgrade authority the deploy
+  // wallet). ZERO HEADROOM, like every first deploy (docs/KEY-MIGRATION.md §3):
+  // the next build that grows by one byte needs
+  // `solana program extend EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V <bytes>`
+  // first; raise this figure when that happens, never before.
+  sigma_nft_royalty: 208_208,
   // Deployed 2026-10-04 at exactly its then .so; the local build is already
   // 824 B larger (SnapshotNotMonotonic 6020 was appended after the deploy), so
   // this row is RED until an extend — a true statement about a build that could
@@ -137,7 +151,9 @@ const PROGRAMDATA: Record<string, number> = {
  *  only that its build still fits on chain: PROGRAMDATA alone is enough.
  *  sigma_gold joined 2026-10-11: it is deployed (zero accounts, zero headroom)
  *  and the fee-split pivot appends to it, so its pre-existing wire is pinned. */
-const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_gold"];
+/** sigma_nft_royalty joined 2026-10-18 with its first deploy: a baseline exists
+ *  at DEPLOYED_COMMIT, so its wire is pinned from the start. */
+const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_gold", "sigma_nft_royalty"];
 
 /** Deployed and capacity-checked but outside wire parity: everything in
  *  PROGRAMDATA that PROGRAMS does not cover. DERIVED, so a program added to the

@@ -608,3 +608,16 @@ are public by construction, since `NEXT_PUBLIC_*` is inlined into client JS.
   does not match this machine's `4.0.0` layout — needs `SOLANA_BIN` set.
 - **`NEXT_PUBLIC_LAUNCHPAD_BIGRED` must stay unset.** Verified on-chain: the
   launchpad id runs `sigma_launchpad.so`, not the fork.
+
+---
+
+## Addendum 2026-10-18 — sigma_nft_royalty's program keypair
+
+Public key **`EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V`**. Kept, like the others, in `~/.sigma-keys/sigma_nft_royalty-keypair.json` and `~/Desktop/sigma-keypairs-private/sigma_nft_royalty-keypair.json`, with the working copy in `target/deploy/` (git-ignored — the build reads it there and would generate a new random key if it were missing). The three copies are byte-identical. **Not in git.**
+
+How it came to exist: a full `anchor build` on 2026-10-17 found no royalty keypair in `target/deploy/` and generated this one as a side effect. The program had declared `EsTt8fNzfobd9cW79G7zEi9UiRoCMCygZ4dY8GNwx7Wg` since it was written (cd9f50e8), but no keypair for that id exists anywhere — not in either key folder, not in any checkout — so the program could never have been deployed there. On the founder's instruction (2026-10-18) the generated key was adopted: `Anchor.toml` and `declare_id!` now carry `EytkXB53…`, the localnet runner loads the program, and `tests/sigma-nft-royalty.test.ts` passes 9/9.
+
+**Deployed to devnet 2026-10-18** on the founder's go, after a dry run: programdata `A4fhc82aeWZdkYpYXU2oekcq3ejTHVeai1adRVu6UJwW`, 208,208 B — exactly the binary, zero headroom (§3), so `solana program extend` before the first upgrade. Upgrade authority: the deploy wallet `2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp`, as for gold, bagwork and both escrows (the launchpad and DEX use keeper keys — `docs/ops-secrets.md`; moving this one to a keeper is a `set-upgrade-authority` away). The chain dump hashes to the build (sha256 `0cc40a19…`), and `verify-deployed-idl-parity` now holds the program to its wire and its fingerprint. Not on mainnet-beta; the program keypair has done its one job (signing the first deploy) and grants no upgrade power.
+
+Back this key up off-machine with the rest of `~/.sigma-keys/` (§4).
+

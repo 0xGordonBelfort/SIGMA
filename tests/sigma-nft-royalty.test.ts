@@ -3,8 +3,13 @@
  * Program under test: programs/sigma-nft-royalty (the exact split behind a
  * basic mpl-core collection's Royalties plugin).
  *
- * ⚠️ STAGED, NOT YET RUN. This file has never executed, and it cannot until
- * three steps the user has reserved for themselves are done — in this order,
+ * ✅ RUN 2026-10-18: the three steps below are done and this file passes 9/9
+ * against the program loaded at EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V
+ * by scripts/test-localnet.sh (which now loads sigma_nft_royalty). Step 1's
+ * keypair is the one `anchor build` generated on 2026-10-17, kept in
+ * ~/.sigma-keys/ and ~/Desktop/sigma-keypairs-private/ — never in git; the
+ * first declared id, EsTt8fNz…, had no keypair anywhere. Deployed to devnet
+ * 2026-10-18; not on mainnet. The steps, as they were reserved — in this order,
  * because `anchor keys sync` rewrites `declare_id!` FROM Anchor.toml and
  * `anchor build` GENERATES a keypair as a side effect:
  *

@@ -81,6 +81,13 @@ sigma_gold = "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz"
 # loader instead of failing a gate. Add it to that table in the same change that
 # makes this program's deploys routine.
 sigma_bagwork = "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm"
+# sigma_nft_royalty — the Solana royalty splitter (tests/sigma-nft-royalty.test.ts
+# header, the founder's three reserved steps; done 2026-10-18). Its first id,
+# EsTt8fNz…, had no keypair anywhere, so it could never have been deployed; this
+# id is the keypair the build generated on 2026-10-17, now kept in ~/.sigma-keys/
+# and ~/Desktop/sigma-keypairs-private/ beside the others. Deployed to devnet
+# 2026-10-18 (upgrade authority: the deploy wallet); not on mainnet.
+sigma_nft_royalty = "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V"
 
 [programs.devnet]
 prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
