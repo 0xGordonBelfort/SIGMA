@@ -48,6 +48,15 @@ export const MIC_COPY = {
    *  push is therefore a no-op. */
   notPermitted:
     "You're in this space as a listener, so your mic can't go on air — nothing was published. A host has to bring you up to the stage first.",
+  /** The server has this person ON STAGE but their running session still
+   *  holds a listener grant (the live push failed, or LiveKit isn't
+   *  configured server-side). The host has nothing left to do; a fresh
+   *  session picks the grant up. */
+  onStageNoGrant:
+    "You're on stage, but this session hasn't picked up your mic yet — close the space and reopen it to speak. Nothing was published.",
+  /** On stage but force-muted by a host. */
+  onStageMuted:
+    "A host muted you, so your mic can't go on air — nothing was published.",
   /** Browser permission prompt was denied or previously blocked. */
   blocked:
     "Microphone access is blocked in your browser — allow it in site settings and tap the mic again. Nothing was published.",

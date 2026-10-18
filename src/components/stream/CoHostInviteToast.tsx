@@ -5,10 +5,11 @@
 // Mounted globally inside AppShell so listeners anywhere in the app see the prompt.
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Loader2, Mic, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Avatar } from "@/components/ui/Avatar";
+import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 
 interface IncomingInvite {
   id: string;
@@ -91,7 +92,35 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
   const [invite, setInvite] = useState<IncomingInvite | null>(null);
   const [busy, setBusy] = useState(false);
   const router = useRouter();
+  const pathname = usePathname();
   const supabase = createClient();
+  // The app-wide v2 room, when one is mounted. An invite almost always
+  // arrives while the invitee is LISTENING in that room, so accepting must
+  // keep them there: navigating to /streams/[id] mounted the legacy room
+  // under the same LiveKit identity while the v2 session was still
+  // connected, and LiveKit evicts one of two sessions with one identity.
+  const liveRoom = useOptionalLiveRoom();
+
+  /** Take the invitee to the space without leaving the v2 room behind. */
+  function goToSpace(streamId: string) {
+    // Already on that space's legacy page (a share or studio link): stay. That
+    // room refetches its hosts on host_added itself, and opening the v2 room
+    // over it would put a second session under the same LiveKit identity.
+    if (pathname === `/streams/${streamId}`) return;
+    if (liveRoom) {
+      // Already in it: stay put — the room refetches its stage on the
+      // server's host_added broadcast and switches them to a mic.
+      if (liveRoom.roomId === streamId) {
+        liveRoom.restore();
+        return;
+      }
+      liveRoom.openRoom(streamId, {
+        surface: liveRoom.dockSlotEl ? "dock" : "modal",
+      });
+      return;
+    }
+    router.push(`/streams/${streamId}`);
+  }
 
   useEffect(() => {
     const channel = supabase
@@ -123,7 +152,26 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
         }
       );
       if (res.ok && action === "accept") {
-        router.push(`/streams/${invite.streamId}`);
+        const j = await res.json().catch(() => null);
+        // Only a session ALREADY connected to this space keeps its listener
+        // grant when the live push misses. A room opened fresh below mints its
+        // token after the host row committed, so its mic already works and
+        // the warning would be false. Read before goToSpace changes anything.
+        const wasInSpace =
+          pathname === `/streams/${invite.streamId}` ||
+          liveRoom?.roomId === invite.streamId;
+        goToSpace(invite.streamId);
+        const live = j?.live?.status;
+        if (wasInSpace && (live === "failed" || live === "not_configured"))
+          // Deferred one tick so the room's restore paints before the alert
+          // blocks the thread.
+          window.setTimeout(
+            () =>
+              window.alert(
+                "You're on stage — close the space and reopen it to unlock your mic."
+              ),
+            0
+          );
       }
     } finally {
       setBusy(false);
@@ -134,7 +182,18 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
   if (!invite) return null;
 
   return (
-    <div className="fixed bottom-20 lg:bottom-6 right-4 z-50 w-80 max-w-[90vw] bg-ink-800 border border-ink-400 rounded-2xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom">
+    // z-[130]: ABOVE every live-room surface (dock z-[85], modal backdrop
+    // z-[118], modal z-[119], bubble z-[120] in LiveRoomController). At z-50
+    // the invite rendered BEHIND the room it was inviting someone into, and a
+    // click on it landed on the modal backdrop, which minimizes the room.
+    // role="alertdialog": the DOCKED room minimizes on any pointerdown outside
+    // itself unless the target sits inside a dialog-type role
+    // (LiveRoomController's outside-tap listener), so without it every tap on
+    // this toast — Decline included — minimized the room being joined.
+    <div
+      role="alertdialog"
+      aria-label="Co-host invitation"
+      className="fixed bottom-20 lg:bottom-6 right-4 z-[130] w-80 max-w-[90vw] bg-ink-800 border border-ink-400 rounded-2xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom">
       <div className="px-4 pt-4 pb-3 border-b border-ink-600">
         <div className="flex items-center gap-2">
           <Mic size={14} className="text-white" />
@@ -164,6 +223,13 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
             </div>
             <Link
               href={`/streams/${invite.streamId}`}
+              onClick={(e) => {
+                // Same rule as Accept: open the space in the app's room
+                // rather than navigating to the legacy page under it.
+                if (!liveRoom) return;
+                e.preventDefault();
+                goToSpace(invite.streamId);
+              }}
               className="text-xs text-white truncate hover:underline"
             >
               "{invite.streamTitle}"

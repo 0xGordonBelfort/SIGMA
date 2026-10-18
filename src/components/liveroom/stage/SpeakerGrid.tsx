@@ -10,9 +10,46 @@
 // derivation. It renders each human via <SpeakerTile> (the verbatim
 // copy of SpacesTile) and Max via the standalone <MaxCoHostTile />.
 
+import { memo, type ComponentProps } from "react";
 import { MaxCoHostTile } from "@/components/max/MaxCoHostTile";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
+import type { UserBadge } from "@/components/org/BadgeIcon";
 import { SpeakerTile } from "./SpeakerTile";
+
+/* ── MEMOIZED TILES ─────────────────────────────────────────────────────────
+   A real space renders one tile per connected listener, and the room above
+   this grid has no memo boundary — every heart, timer or roster change
+   re-renders it. Comparing the few fields a tile actually draws lets an
+   unchanged tile skip its render. Host objects are rebuilt by the room on
+   every render, so they are compared by content, not identity. */
+function sameBadges(a?: UserBadge[], b?: UserBadge[]): boolean {
+  if (a === b) return true;
+  const la = a?.length ?? 0;
+  const lb = b?.length ?? 0;
+  if (la !== lb) return false;
+  if (la === 0) return true;
+  return a!.every((x, i) => x === b![i]);
+}
+type TileProps = ComponentProps<typeof SpeakerTile>;
+const GridTile = memo(
+  SpeakerTile,
+  (p: TileProps, n: TileProps) =>
+    p.host.userId === n.host.userId &&
+    p.host.username === n.host.username &&
+    p.host.displayName === n.host.displayName &&
+    p.host.avatarUrl === n.host.avatarUrl &&
+    p.host.isCreator === n.host.isCreator &&
+    sameBadges(p.host.badges, n.host.badges) &&
+    p.isSpeaker === n.isSpeaker &&
+    p.role === n.role &&
+    p.raisedHand === n.raisedHand &&
+    p.micOn === n.micOn &&
+    p.reactionEmoji === n.reactionEmoji &&
+    p.reactionKey === n.reactionKey &&
+    p.pendingRequest === n.pendingRequest &&
+    p.cameraTrackByIdentity === n.cameraTrackByIdentity &&
+    p.onTap === n.onTap
+);
 
 export function SpeakerGrid({
   hosts,
@@ -92,7 +129,7 @@ export function SpeakerGrid({
                 : "listener";
             const isMe = h.userId === currentUserId;
             return (
-              <SpeakerTile
+              <GridTile
                 key={key}
                 host={h}
                 isSpeaker={onStage}

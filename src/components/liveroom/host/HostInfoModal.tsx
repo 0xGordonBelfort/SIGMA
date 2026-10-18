@@ -98,6 +98,7 @@ export function HostInfoModal({
   isCurrentHost,
   isCreator = false,
   coHosts,
+  canHandOff = true,
   onTransfer,
   onHandOffLeave,
   onLeave,
@@ -119,6 +120,10 @@ export function HostInfoModal({
   isCreator?: boolean;
   /** Current co-hosts — the hand-off targets. */
   coHosts: MobileHost[];
+  /** False hides Transfer Host / Hand Off & Leave. A real space has no
+   *  server route that moves host authority, so a transfer there would be a
+   *  local fiction that the next refetch contradicts. Leave stays. */
+  canHandOff?: boolean;
   /** Transfer host, staying as a co-host. */
   onTransfer: (userId: string) => void;
   /** Hand off host AND leave the space. */
@@ -484,20 +489,24 @@ export function HostInfoModal({
                   <div className="text-[10px] font-bold uppercase tracking-wider text-ink-400">
                     Host controls
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setPicker("transfer")}
-                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-ink-500 text-[13px] font-extrabold text-white transition hover:border-white hover:bg-ink-700/60"
-                  >
-                    <UserCog size={15} /> Transfer Host
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPicker("handoff")}
-                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-ink-500 text-[13px] font-extrabold text-white transition hover:border-white hover:bg-ink-700/60"
-                  >
-                    <LogOut size={15} /> Hand Off &amp; Leave
-                  </button>
+                  {canHandOff && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPicker("transfer")}
+                        className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-ink-500 text-[13px] font-extrabold text-white transition hover:border-white hover:bg-ink-700/60"
+                      >
+                        <UserCog size={15} /> Transfer Host
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPicker("handoff")}
+                        className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-ink-500 text-[13px] font-extrabold text-white transition hover:border-white hover:bg-ink-700/60"
+                      >
+                        <LogOut size={15} /> Hand Off &amp; Leave
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

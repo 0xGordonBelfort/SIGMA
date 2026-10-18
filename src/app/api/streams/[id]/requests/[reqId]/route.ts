@@ -89,6 +89,46 @@ export async function PATCH(
   if (reqRow.stream.creatorId !== me.id)
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
 
+  // Only a PENDING request can be promoted. A second Accept (a double tap, or
+  // a stale Requests row on a slow screen) used to run the create below
+  // again and hit StreamHost's (streamId, userId) unique as an opaque 500 —
+  // telling the host it failed when the first one had worked.
+  if (reqRow.status !== "PENDING")
+    return NextResponse.json({ error: "ALREADY_RESOLVED" }, { status: 409 });
+
+  // Every request this person still has open is settled by the same act.
+  // PROMOTED, never CANCELED/DISMISSED: in a private space a SPEAK + PROMOTED
+  // row is the durable access grant (token route), so an admitted speaker
+  // must keep it after leaving the stage. Only PENDING rows are touched, so
+  // nothing already PROMOTED can be downgraded.
+  const settleOpenRequests = prisma.speakRequest.updateMany({
+    where: { streamId: id, userId: reqRow.userId, status: "PENDING" },
+    data: { status: "PROMOTED", resolvedAt: new Date() },
+  });
+
+  // Already on stage (accepted an invite meanwhile, or promoted from another
+  // request row): settle the requests and make sure the running room lets
+  // them publish — the same answer the invite-accept route gives.
+  if (reqRow.stream.hosts.some((h) => h.userId === reqRow.userId)) {
+    await settleOpenRequests;
+    const live = await projectHostPublishPermission({
+      streamId: id,
+      roomName: reqRow.stream.roomName,
+      creatorId: reqRow.stream.creatorId,
+      userId: reqRow.userId,
+      scope: "requests/promote(already-host)",
+    });
+    await supabaseAdmin
+      .channel(`stream:${id}:requests`)
+      .send({
+        type: "broadcast",
+        event: "request_resolved",
+        payload: { id: reqId },
+      })
+      .catch(() => {});
+    return NextResponse.json({ ok: true, alreadyHost: true, live });
+  }
+
   if (reqRow.stream.hosts.length >= 4)
     return NextResponse.json({ error: "MAX_HOSTS_REACHED" }, { status: 400 });
 
@@ -97,15 +137,29 @@ export async function PATCH(
   let slot = 0;
   while (slot < 4 && taken.has(slot)) slot += 1;
 
-  await prisma.$transaction([
-    prisma.streamHost.create({
-      data: { streamId: id, userId: reqRow.userId, slot },
-    }),
-    prisma.speakRequest.update({
-      where: { id: reqId },
-      data: { status: "PROMOTED", resolvedAt: new Date() },
-    }),
-  ]);
+  try {
+    await prisma.$transaction([
+      prisma.streamHost.create({
+        data: { streamId: id, userId: reqRow.userId, slot },
+      }),
+      settleOpenRequests,
+    ]);
+  } catch (e) {
+    // P2002 is a clean conflict, not a server error — but StreamHost has TWO
+    // uniques and they mean different things. (streamId, userId): a
+    // concurrent Accept or invite accept seated this person first.
+    // (streamId, slot): someone else took the seat this read computed, and
+    // this person is NOT on stage — the host should simply try again.
+    const err = e as { code?: string; meta?: { target?: unknown } };
+    if (err.code === "P2002") {
+      const onSlot = String(err.meta?.target ?? "").includes("slot");
+      return NextResponse.json(
+        { error: onSlot ? "STAGE_CHANGED" : "ALREADY_HOST" },
+        { status: 409 }
+      );
+    }
+    throw e;
+  }
 
   // Row is committed — now make it true in the running room, so the promoted
   // listener's mic works without leaving and rejoining. Awaited (bounded by a

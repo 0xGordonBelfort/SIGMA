@@ -107,6 +107,12 @@ export interface SpeakRequest {
   requestedAt: number;
   /** Org badges (gold check + Δ) — rendered next to the @handle like a profile. */
   badges?: UserBadge[];
+  /** The server's SpeakRequest.id (the newest open row), in a REAL space.
+   *  Accept promotes this row; demo-room requests have none. */
+  requestId?: string;
+  /** Any older open rows of the same person (a HAND next to a SPEAK).
+   *  Cancel and Decline settle these too, so none resurfaces later. */
+  otherRequestIds?: string[];
 }
 
 /** Room-side accept limits. The old code only ever capped co-hosts (creator +

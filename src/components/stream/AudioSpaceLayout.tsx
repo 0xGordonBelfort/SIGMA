@@ -80,6 +80,7 @@ import type {
   PinnedStateSnapshot,
 } from "@/lib/pinned-state";
 import { createClient } from "@/lib/supabase/client";
+import { onBroadcast } from "@/lib/realtime/sharedBroadcast";
 import { formatPoints } from "@/lib/points";
 import { cn } from "@/lib/utils";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
@@ -750,17 +751,21 @@ export function AudioSpaceLayout({
   );
 
   // Realtime subscriptions
-  useEffect(() => {
-    const ch = supabase
-      .channel(`stream:${streamId}:hosts`)
-      .on("broadcast", { event: "host_added" }, () => refetch())
-      .on("broadcast", { event: "host_removed" }, () => refetch())
-      .subscribe();
-    return () => {
-      supabase.removeChannel(ch);
-    };
+  // :hosts and :requests go through onBroadcast because the app-wide v2 room
+  // listens on the SAME topics. The browser client hands both callers one
+  // shared channel, so a raw removeChannel() here (on leaving this page)
+  // used to silently cut the v2 room off from host and request events, and
+  // vice versa. onBroadcast reference-counts the topic instead.
+  useEffect(
+    () =>
+      onBroadcast(
+        `stream:${streamId}:hosts`,
+        ["host_added", "host_removed"],
+        () => refetch()
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streamId]);
+    [streamId]
+  );
 
   useEffect(() => {
     const ch = supabase
@@ -801,17 +806,16 @@ export function AudioSpaceLayout({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamId]);
 
-  useEffect(() => {
-    const ch = supabase
-      .channel(`stream:${streamId}:requests`)
-      .on("broadcast", { event: "request_created" }, () => refetch())
-      .on("broadcast", { event: "request_resolved" }, () => refetch())
-      .subscribe();
-    return () => {
-      supabase.removeChannel(ch);
-    };
+  useEffect(
+    () =>
+      onBroadcast(
+        `stream:${streamId}:requests`,
+        ["request_created", "request_resolved"],
+        () => refetch()
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streamId]);
+    [streamId]
+  );
 
   // Reactions — receive incoming emojis from the room. The
   // channel is also reused for SENDING via `sendReaction` below
