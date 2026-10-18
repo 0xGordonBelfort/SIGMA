@@ -48,6 +48,19 @@ export class XRateLimitedError extends Error {
   }
 }
 
+/** X refused THIS request — any 4xx but the three above: a query it will not
+ *  run (400), an endpoint the project's access does not include (403 — full-
+ *  archive search needs pay-per-use, X_AUTHORIZATION_SPEC §1). Unlike those
+ *  three it says nothing about the next request, so the grind pull answers it
+ *  per tag (skipped, named, walked again next run) and walks every other tag.
+ *  A 5xx stays a plain Error: X failing is not one tag's fault. */
+export class XRequestRejectedError extends Error {
+  readonly kind = "REQUEST_REJECTED" as const;
+  constructor(readonly status: number, readonly detail: string) {
+    super(`X API ${status}: ${detail}`);
+  }
+}
+
 function bearer(): string {
   const t = process.env.X_BEARER_TOKEN;
   if (!t) throw new XUnauthorizedError();
@@ -66,6 +79,9 @@ async function call<T>(path: string, params: Record<string, string>): Promise<T>
   if (res.status === 429) {
     const reset = res.headers.get("x-rate-limit-reset");
     throw new XRateLimitedError(reset ? new Date(Number(reset) * 1000) : null);
+  }
+  if (res.status >= 400 && res.status < 500) {
+    throw new XRequestRejectedError(res.status, (await res.text()).slice(0, 300));
   }
   if (!res.ok) {
     throw new Error(`X API ${res.status}: ${(await res.text()).slice(0, 300)}`);

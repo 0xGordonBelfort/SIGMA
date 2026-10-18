@@ -81,6 +81,12 @@
  *      above it, and never called complete with a post unread; and a
  *      registration that re-reads its own row returns the curated notice
  *      from the saved slices (executed against a stubbed Prisma).
+ *      2026-10-18: the pull's own GET, executed against a stubbed Prisma
+ *      and a stubbed X — a 400 (or a full-archive 403) on one tag skips
+ *      that tag with its stamp and unread intervals unchanged, and every
+ *      other tag is still walked, boarded, stamped and reaches its publish;
+ *      401 / 402 / 429 still stop the run, and a database failure or a 5xx
+ *      is still the 500.
  *
  * ── RUNNING ──
  *   npx tsx scripts/verify-marketing.ts      # or: npm run verify:marketing
@@ -3213,6 +3219,211 @@ async function main(): Promise<void> {
       }
     }
 
+    // ── ONE TAG'S REFUSAL IS THAT TAG'S (2026-10-18) — the pull itself, EXECUTED ──
+    // X refusing one tag's search — a 400 for a query it will not run, a 403
+    // on full-archive search (pay-per-use, X_AUTHORIZATION_SPEC §1) — used to
+    // be the whole run's 500, and the last-chance / round-robin order brings
+    // the same tag up early again every day: one bad tag stalled the pull for
+    // every campaign, and a campaign never walked never publishes and burns.
+    // The route's own GET runs here against a stubbed Prisma and a stubbed X
+    // (fetch): no database and no network — the URL below refuses on port 1,
+    // so anything left unstubbed fails fast instead.
+    {
+      process.env.DATABASE_URL = "postgresql://gate:gate@127.0.0.1:1/none";
+      const { Prisma } = await import("@prisma/client");
+      const { prisma } = await import("../src/lib/prisma");
+      const pullRoute = await import("../src/app/api/grind/cron/pull/route");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const db = prisma as any;
+      const keys = ["$queryRawUnsafe", "$transaction", "marketingCampaign", "grindHashtag", "xPostObservation", "xAccountLink", "grindScore"] as const;
+      const orig = Object.fromEntries(keys.map((k) => [k, db[k]]));
+      const envKeys = ["CRON_SECRET", "X_BEARER_TOKEN"] as const;
+      const origEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+      const realFetch = globalThis.fetch;
+      const consoleWarn = console.warn;
+      const consoleError = console.error;
+      const HOUR = 3_600_000;
+      const DAY = 86_400_000;
+      const t0 = Date.now();
+      const nextPull = poll.nextGrindPullStart(new Date(t0));
+      type GateRow = {
+        id: string;
+        tag: string;
+        mint: string;
+        collectionId: null;
+        kind: "MARKETING";
+        activeFrom: Date;
+        activeUntil: Date;
+        lastPulledAt: Date | null;
+        lastCursor: string | null;
+        firstSeenAt: Date | null;
+      };
+      // A last-chance tag by default: its window closes at the next pull start.
+      const row = (tag: string, o: Partial<GateRow> = {}): GateRow => ({
+        id: `gh-${tag}`,
+        tag,
+        mint: pk(0x40 + tag.length),
+        collectionId: null,
+        kind: "MARKETING",
+        activeFrom: new Date(t0 - 3 * DAY),
+        activeUntil: nextPull,
+        lastPulledAt: new Date(t0 - DAY),
+        lastCursor: null,
+        firstSeenAt: new Date(t0 - 3 * DAY),
+        ...o,
+      });
+      const xRes = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+      const page = (tag: string, also: string[] = []) =>
+        xRes(200, {
+          data: [
+            {
+              id: `${tag}-1`,
+              author_id: `author-${tag}`,
+              created_at: new Date(t0 - HOUR).toISOString(),
+              entities: { hashtags: [tag, ...also].map((t) => ({ tag: t })) },
+              public_metrics: { reply_count: 1, impression_count: 100, like_count: 2 },
+            },
+          ],
+          meta: { result_count: 1 },
+        });
+      type Reply = (tag: string, archive: boolean) => Response;
+      const refuse = (who: string, status: number): Reply => (tag) =>
+        tag === who ? xRes(status, { title: "Invalid Request", detail: `gate ${status}` }) : page(tag);
+      type PullTag = { tag: string; truncated: boolean; posts: number; rejected?: { status: number; detail: string } };
+      type PullBody = {
+        ok: boolean;
+        error?: string;
+        tags?: PullTag[];
+        snapshots?: { tag: string }[];
+        notReached?: string[];
+        errors?: string[];
+        totals?: { rejected: number };
+      };
+      type Obs = { xPostId: string; xAuthorId: string; tags: string[]; sigmaTagCount: number; replyCount: number; impressionCount: number; likeCount: number };
+      /** One run of the route's GET: what it searched, which rows it stamped,
+       *  which boards it recomputed (in order), the observations it wrote. */
+      const runPull = async (rows: GateRow[], reply: Reply, dbDownAt?: string) => {
+        const st = { searches: [] as string[], updates: [] as string[], boards: [] as string[], observations: new Map<string, Obs>(), warns: [] as string[] };
+        db.$queryRawUnsafe = async () => [{ exists: true }];
+        db.$transaction = async (ops: unknown[]) => ops;
+        db.marketingCampaign = { findMany: async () => [] };
+        db.grindHashtag = {
+          findMany: async (a: { where: { activeUntil?: { gt: Date; lte?: Date } } }) => {
+            const w = a.where.activeUntil;
+            return w ? rows.filter((r) => r.activeUntil > w.gt && (!w.lte || r.activeUntil <= w.lte)) : [];
+          },
+          update: async (a: { where: { id: string } }) => {
+            st.updates.push(rows.find((r) => r.id === a.where.id)?.tag ?? a.where.id);
+            return {};
+          },
+        };
+        db.xPostObservation = {
+          upsert: async (a: { create: Obs }) => {
+            if (dbDownAt && a.create.tags.includes(dbDownAt)) {
+              throw new Prisma.PrismaClientKnownRequestError("Can't reach database server at `127.0.0.1:1`", { code: "P1001", clientVersion: Prisma.prismaVersion.client });
+            }
+            st.observations.set(a.create.xPostId, a.create);
+            return {};
+          },
+          findMany: async (a: { where: { tags: { has: string } } }) => {
+            st.boards.push(a.where.tags.has);
+            return [...st.observations.values()].filter((o) => o.tags.includes(a.where.tags.has));
+          },
+          updateMany: async () => ({ count: 0 }),
+        };
+        db.xAccountLink = { findMany: async () => [] };
+        db.grindScore = { upsert: (a: unknown) => a };
+        globalThis.fetch = (async (input: string | URL) => {
+          const u = new URL(String(input));
+          if (u.pathname === "/2/usage/tweets") return xRes(200, { data: { project_cap: "3000000", project_usage: "1000", cap_reset_day: 19, project_id: "gate" } });
+          const m = /^\/2\/tweets\/search\/(recent|all)$/.exec(u.pathname);
+          if (!m) throw new Error(`unstubbed fetch ${u.pathname}`);
+          const tag = (u.searchParams.get("query") ?? "").split(" ")[0]!.replace(/^#/, "");
+          st.searches.push(`${tag}:${m[1]}`);
+          return reply(tag, m[1] === "all");
+        }) as unknown as typeof fetch;
+        console.warn = (...a: unknown[]) => void st.warns.push(a.map(String).join(" "));
+        console.error = (...a: unknown[]) => void st.warns.push(a.map(String).join(" "));
+        process.env.CRON_SECRET = "gate-cron-secret";
+        process.env.X_BEARER_TOKEN = "gate-bearer";
+        try {
+          const res = await pullRoute.GET(new Request("https://sigma.test/api/grind/cron/pull", { headers: { authorization: "Bearer gate-cron-secret" } }));
+          return { status: res.status, body: (await res.json()) as PullBody, ...st };
+        } finally {
+          console.warn = consoleWarn;
+          console.error = consoleError;
+        }
+      };
+      const tagsOf = (b: PullBody) => (b.tags ?? []).map((t) => [t.tag, t.rejected?.status ?? null, t.truncated]);
+      try {
+        // Handed over shuffled: the route orders them. badtag and goodtag are
+        // both last-chance; badtag was pulled longest ago, so it is walked
+        // FIRST — the position the order gives a failing tag every day.
+        const bad = row("badtag", {
+          lastPulledAt: new Date(t0 - 2 * DAY),
+          lastCursor: poll.encodeGrindGaps([{ start: new Date(t0 - 2.5 * DAY), end: new Date(t0 - 2.2 * DAY) }]),
+        });
+        const good = row("goodtag");
+        const later = row("latertag", { activeUntil: new Date(nextPull.getTime() + 5 * DAY) });
+        const three = [later, good, bad];
+
+        const r400 = await runPull(three, refuse("badtag", 400));
+        eq([r400.status, r400.body.ok, r400.body.errors], [200, true, []], "the pull, EXECUTED: a 400 on one tag (a query X will not run) is not the run's failure — 200, ok, no error");
+        eq(r400.searches, ["badtag:recent", "goodtag:recent", "latertag:recent"], "…the refused tag, walked FIRST (where the order puts it every day), costs one request, and the walk goes on to the next tag");
+        eq(tagsOf(r400.body), [["badtag", 400, true], ["goodtag", null, false], ["latertag", null, false]], "…every tag after it is walked to complete; the refused one is named in its result (rejected: 400) and is not complete");
+        eq([r400.updates, r400.boards], [["goodtag", "latertag"], ["goodtag", "latertag"]], "…and it writes nothing — no board, no stamp: its stamp and unread intervals stay as they were, so the next run plans the same walk and nothing publishes from it");
+        eq([r400.body.totals?.rejected, r400.body.notReached], [1, []], "…totals.rejected counts it, and no tag is left unwalked");
+        check(
+          r400.warns.some((w) => w.includes("#badtag: X refused the search (400)")) && r400.warns.some((w) => w.includes("#badtag closes before the next pull")),
+          "…a warning line names it, and says so loudly when the run was its last chance to publish"
+        );
+        eq((r400.body.snapshots ?? []).map((s) => s.tag), ["goodtag", "latertag"], "…and the campaigns behind it still reach their publish step — the last-chance one inline, the other after the walk phase");
+
+        // A 403 on full-archive search, for one tag's carried interval older
+        // than recent search's 7 days, after its head read a post that also
+        // names #goodtag — whose board had already landed.
+        const arch = row("archtag", {
+          activeFrom: new Date(t0 - 10 * DAY),
+          activeUntil: later.activeUntil,
+          lastPulledAt: new Date(t0 - 2 * DAY),
+          lastCursor: poll.encodeGrindGaps([{ start: new Date(t0 - 9 * DAY), end: new Date(t0 - 8.5 * DAY) }]),
+        });
+        const r403 = await runPull([later, arch, good], (tag, archive) =>
+          tag !== "archtag" ? page(tag) : archive ? xRes(403, { title: "Forbidden", detail: "gate 403" }) : page("archtag", ["goodtag"])
+        );
+        eq(
+          [r403.status, r403.searches],
+          [200, ["goodtag:recent", "archtag:recent", "archtag:all", "latertag:recent"]],
+          "a 403 on full-archive search (pay-per-use, X_AUTHORIZATION_SPEC §1) for one tag's carried interval: the same — 200, and the next tag is walked"
+        );
+        eq(tagsOf(r403.body), [["goodtag", null, false], ["archtag", 403, true], ["latertag", null, false]], "…the refused tag is named (rejected: 403)");
+        eq(
+          [r403.updates, r403.boards, r403.observations.has("archtag-1")],
+          [["goodtag", "latertag"], ["goodtag", "latertag", "goodtag"], true],
+          "…what its head read before the refusal is kept as observations, and the OTHER board it touched (#goodtag, already landed) is recomputed at the end; its own board and stamp are not written"
+        );
+
+        // The global failures still stop the run; everything else still fails it.
+        const r402 = await runPull(three, refuse("badtag", 402));
+        eq([r402.status, r402.body.error, r402.body.notReached, r402.updates], [503, "CREDITS_DEPLETED", ["badtag", "goodtag", "latertag"], []], "a 402 (credits) still STOPS the run — 503, every tag named unwalked: it is every tag's failure, not one tag's");
+        const r401 = await runPull(three, refuse("badtag", 401));
+        eq([r401.status, r401.body.error, r401.updates], [503, "UNAUTHORIZED", []], "…so does a 401 (the bearer)");
+        const r429 = await runPull(three, refuse("badtag", 429));
+        eq([r429.status, r429.searches, r429.body.notReached, r429.updates], [200, ["badtag:recent"], ["goodtag", "latertag"], []], "…and a 429 is still the named stop: nothing after it is started");
+        const rDb = await runPull(three, refuse("badtag", 400), "goodtag");
+        eq([rDb.status, rDb.body.error, rDb.updates], [500, "PULL_FAILED", []], "a DATABASE failure still fails the run: an observation write that cannot reach the database, after a refused tag was skipped, is the 500 PULL_FAILED — never a skipped tag (verify-cron-db-honesty §4)");
+        const r5xx = await runPull(three, refuse("badtag", 503));
+        eq([r5xx.status, r5xx.body.error, r5xx.searches], [500, "PULL_FAILED", ["badtag:recent"]], "…and a 5xx is X's own failure, not the tag's: still the 500");
+      } finally {
+        for (const k of keys) db[k] = orig[k];
+        for (const k of envKeys) {
+          if (origEnv[k] === undefined) delete process.env[k];
+          else process.env[k] = origEnv[k];
+        }
+        globalThis.fetch = realFetch;
+      }
+    }
+
     // ── §11.5: continuation runs — the day starts at 7 PM and continues hourly to 11 PM ──
     for (const k of Object.keys(calls)) delete calls[k];
     {
@@ -3803,6 +4014,11 @@ async function main(): Promise<void> {
           /leaveUnwalked\(due\.slice\(i \+ 1\), `rate-limited/.test(loop) &&
           /isLastChancePull\(t\.activeUntil, now\)[\s\S]{0,400}this run was their last chance to publish/.test(pull),
         "[2] tags left unwalked (the budget, a rate limit, a credits stop) are named, and a last-chance one loudly"
+      );
+      check(
+        /if \(e instanceof XRequestRejectedError\) \{[\s\S]*?rejected: \{ status: e\.status, detail: e\.detail \}[\s\S]*?continue;\s*\}\s*throw e;/.test(loop) &&
+          /rejected: results\.filter\(\(r\) => r\.rejected\)\.length/.test(pull),
+        "[2026-10-18] X refusing ONE tag's search (XRequestRejectedError: a 4xx but 401 / 402 / 429) skips that tag — named in its result and totals.rejected — and the walk goes on; everything else still rethrows (§10 runs it)"
       );
       check(!/planModeLeaves\(|buildSnapshot\(|publishSnapshot\(|capSnapshotLeaves\(/.test(pull), "[2] …and the pull has no snapshot code of its own — one implementation");
       check(loop.indexOf("Date.now() >= deadline") > 0 && loop.indexOf("Date.now() >= deadline") < loop.indexOf("await searchHashtag("), "[2] no tag is started past TAG_PHASE_BUDGET_MS (the platform never kills a run between a board and its stamp)");

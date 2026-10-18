@@ -230,6 +230,56 @@ async function main() {
     if (/XCreditsDepletedError[\s\S]*status: 503[\s\S]*XRateLimitedError[\s\S]*throw e;\s*\}\s*$/.test(walkCatch)) ok("pull: the walk's catch answers X's failures by name (503 / a named stop) and rethrows everything else to the 500");
     else bad("pull: the walk's catch no longer rethrows what is not an X failure — a DB outage could read as a finished run");
 
+    // 2026-10-18: X refusing ONE tag's search (XRequestRejectedError — any
+    // 4xx but 401 / 402 / 429) skips that tag and the run goes on, so one bad
+    // tag cannot stall every campaign's pull. That is a catch which does NOT
+    // rethrow, so it is held to this gate's rule: it is entered by name and
+    // by name only — no condition in the walk's catch reads a status, a
+    // message or a code, nor tests a bare Error, which a database error could
+    // satisfy — and the skip writes nothing (no board, no stamp, no Prisma
+    // call: the tag's state stays as it was), ending in `continue;`.
+    const iRej = walkCatch.indexOf("if (e instanceof XRequestRejectedError) {");
+    const iThrow = walkCatch.lastIndexOf("throw e;");
+    const skip = iRej >= 0 && iThrow > iRej ? walkCatch.slice(iRej, iThrow) : "";
+    if (skip && /continue;\s*\}\s*$/.test(skip) && /\bif \(e instanceof XRequestRejectedError\) \{/.test(skip)) ok("pull: a per-tag refusal is caught by name (XRequestRejectedError), right before the rethrow, and the run continues with the next tag");
+    else bad("pull: no `if (e instanceof XRequestRejectedError) { … continue; }` just before the walk catch's `throw e;`");
+    const writes = [...own, "prisma.", "recomputeBoard("].filter((w) => skip.includes(w));
+    if (skip && writes.length === 0) ok("pull: the per-tag skip writes nothing — no observation, board, stamp or other Prisma call inside it");
+    else bad(`pull: the per-tag skip ${skip ? `holds ${writes.join(", ")}` : "is missing"} — a swallowing branch must not do the pull's own DB work`);
+    // An ALLOWLIST, not a list of bad patterns: every `if` condition in the
+    // walk's catch that mentions `e` is exactly `e instanceof X…Error`, joined
+    // by `||` — and `e` is never cast or switched on, the ways around it.
+    const conds = [...walkCatch.matchAll(/\bif \(/g)].map((m) => {
+      let depth = 1;
+      let j = m.index! + m[0].length;
+      const from = j;
+      for (; j < walkCatch.length && depth > 0; j++) depth += walkCatch[j] === "(" ? 1 : walkCatch[j] === ")" ? -1 : 0;
+      return walkCatch.slice(from, j - 1).trim();
+    });
+    const onError = conds.filter((c) => /\be\b/.test(c));
+    const sniffing = [
+      ...onError.filter((c) => !/^e instanceof X[A-Za-z]+Error( \|\| e instanceof X[A-Za-z]+Error)*$/.test(c)),
+      ...(walkCatch.match(/\(e as\b[^)]*\)|\bswitch \([^)]*\be\b/g) ?? []),
+    ];
+    if (onError.length >= 3 && sniffing.length === 0 && /\bif \(e instanceof XCreditsDepletedError \|\| e instanceof XUnauthorizedError\) \{/.test(walkCatch) && /\bif \(e instanceof XRateLimitedError\) \{/.test(walkCatch)) ok(`pull: every branch of the walk's catch is entered by \`instanceof\` a named X error — no status, message or code sniffing, no cast (${onError.length} condition(s) on the error)`);
+    else bad(`pull: the walk's catch decides by ${sniffing.length ? sniffing.join(" / ") : "something other than the named X errors"} — a database error could be swallowed as a tag's refusal`);
+
+    // …and the name means what it says: xSearch throws XRequestRejectedError
+    // only for a 4xx, only after 401 / 402 / 429 have taken theirs, and a 5xx
+    // still falls through to the plain Error the walk rethrows.
+    const xs = read("src/lib/grind/xSearch.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*\/\/.*$/gm, "");
+    const callBody = xs.slice(xs.indexOf("async function call<T>("), xs.indexOf("export async function getUsage"));
+    const at = (s: string) => callBody.indexOf(s);
+    const i4xx = at("if (res.status >= 400 && res.status < 500) {");
+    if (
+      i4xx > 0 &&
+      [at("res.status === 401"), at("res.status === 402"), at("res.status === 429")].every((i) => i > 0 && i < i4xx) &&
+      at("throw new XRequestRejectedError(res.status,") > i4xx &&
+      at("if (!res.ok) {") > i4xx &&
+      (xs.match(/new XRequestRejectedError\(/g) ?? []).length === 1
+    ) ok("xSearch: XRequestRejectedError is thrown once, for a 4xx only, after 401 / 402 / 429 — a 5xx stays the plain Error the pull rethrows");
+    else bad("xSearch: XRequestRejectedError is not confined to the 4xx after 401 / 402 / 429 — a global or 5xx failure could be skipped as one tag's");
+
     // The deferred publishes (finished campaigns this run is not the last
     // chance for) go through the swallowing publishFor only — none of the
     // pull's own writes rides inside that phase.
