@@ -608,3 +608,16 @@ are public by construction, since `NEXT_PUBLIC_*` is inlined into client JS.
   does not match this machine's `4.0.0` layout — needs `SOLANA_BIN` set.
 - **`NEXT_PUBLIC_LAUNCHPAD_BIGRED` must stay unset.** Verified on-chain: the
   launchpad id runs `sigma_launchpad.so`, not the fork.
+
+---
+
+## Addendum 2026-10-18 — sigma_nft_royalty's program keypair
+
+Public key **`EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V`**. Kept, like the others, in `~/.sigma-keys/sigma_nft_royalty-keypair.json` and `~/Desktop/sigma-keypairs-private/sigma_nft_royalty-keypair.json`, with the working copy in `target/deploy/` (git-ignored — the build reads it there and would generate a new random key if it were missing). The three copies are byte-identical. **Not in git.**
+
+How it came to exist: a full `anchor build` on 2026-10-17 found no royalty keypair in `target/deploy/` and generated this one as a side effect. The program had declared `EsTt8fNzfobd9cW79G7zEi9UiRoCMCygZ4dY8GNwx7Wg` since it was written (cd9f50e8), but no keypair for that id exists anywhere — not in either key folder, not in any checkout — so the program could never have been deployed there. On the founder's instruction (2026-10-18) the generated key was adopted: `Anchor.toml` and `declare_id!` now carry `EytkXB53…`, the localnet runner loads the program, and `tests/sigma-nft-royalty.test.ts` passes 9/9.
+
+**Not deployed on any cluster** (devnet and mainnet-beta both answer AccountNotFound for both ids). Before a devnet deploy: the keypair signs the first deploy only; choose an upgrade authority (the launchpad and DEX use keeper keys — see `docs/ops-secrets.md`), and remember §3's warning that a first deploy's programdata equals the binary exactly, so extend before the first upgrade.
+
+Back this key up off-machine with the rest of `~/.sigma-keys/` (§4).
+

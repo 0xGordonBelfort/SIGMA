@@ -98,6 +98,12 @@ const IDL_NAMES = [
   // scanner did not read until 2026-10-17 (below) — so its sites were never
   // judged, and without its IDL here they would now be judged against none.
   "sigma_bagwork",
+  // Joined 2026-10-18 with the founder's three reserved steps (its keypair,
+  // its id in Anchor.toml and declare_id!, its IDL). Until then the gate had no
+  // royalty IDL to read, matched tests/sigma-nft-royalty.test.ts's `initialize`
+  // against gold's and bagwork's and found no `split` at all — 13 reds that were
+  // the gate's blind spot, not missing accounts.
+  "sigma_nft_royalty",
 ];
 
 let failures = 0;

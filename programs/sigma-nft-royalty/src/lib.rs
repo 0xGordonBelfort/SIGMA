@@ -124,7 +124,11 @@
 
 use anchor_lang::prelude::*;
 
-declare_id!("EsTt8fNzfobd9cW79G7zEi9UiRoCMCygZ4dY8GNwx7Wg");
+// The program id is the keypair kept in ~/.sigma-keys/sigma_nft_royalty-keypair.json
+// (2026-10-18, the founder's reserved step 2 — what `anchor keys sync` would
+// write). The first id, EsTt8fNz…, had no keypair anywhere and could never have
+// been deployed. Not deployed on any cluster yet.
+declare_id!("EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V");
 
 /// Sigma's transactional layer, in bps. Hardcoded, not a parameter: the whole
 /// 1% is Sigma's on these basic collections. Same figure on both chains.
