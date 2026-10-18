@@ -258,6 +258,23 @@ async function main(): Promise<void> {
       check(!withMarketing.keys[names.indexOf("marketing_allocation")]!.pubkey.equals(lpId) && withMarketing.keys[names.indexOf("marketing_allocation")]!.isWritable && withMarketing.keys[names.indexOf("marketing_vault")]!.isWritable, "…and with a marketing allocation both optional slots carry the real PDAs, writable (created here)");
       eq([Buffer.from(withMarketing.data).readUInt16LE(84), Buffer.from(withMarketing.data).readUInt32LE(86)], [2000, 7 * 86_400], "…marketing_bps and marketing_window_seconds close the data (offsets 84 / 86)");
     }
+    // create_launch_split_v2 (pre-launch marketing, founder 2026-10-17;
+    // docs/pre-launch-marketing-2026-10-17.md §3.3): an APPEND, so v1's pins
+    // above stay exactly as deployed. v2 is v1's account list and ten args
+    // plus `marketing_mode: u8` — eleven args, 91 bytes — and it is what a
+    // Founder-curated launch sends (the Gold leg is the same leg either way).
+    const v2 = lpIdl.instructions.find((i) => i.name === "create_launch_split_v2");
+    check(!!v2, "sigma_launchpad IDL has create_launch_split_v2 (the pre-launch marketing mode's create, appended)");
+    if (v2 && g) {
+      eq(v2.accounts.map((a) => a.name), g.accounts.map((a) => a.name), "…its accounts are create_launch_split's seventeen, in order (one CreateLaunchSplit struct)");
+      eq(v2.args.map((a) => a.name), [...g.args.map((a) => a.name), "marketing_mode"], "…args are the split's ten, then marketing_mode — eleven");
+      eq(programs.CREATE_LAUNCH_SPLIT_V2_DATA_BYTES, 91, "…CREATE_LAUNCH_SPLIT_V2_DATA_BYTES is 91 (v1's 90 + the mode byte)");
+      const curated = programs.buildCreateLaunchSplitInstruction({ mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0, hourUtc: 9, teamWallet: null, teamBps: 0, devBps: 30, holdersBps: 20, marketingBps: 1000, marketingWindowSeconds: 21 * 86_400, marketingMode: "CURATED" });
+      const cd = Buffer.from(curated.data);
+      check(cd.subarray(0, 8).equals(Buffer.from(v2.discriminator)), "…a Founder-curated build starts with v2's IDL discriminator");
+      eq(cd.length, 91, "…and is 91 data bytes");
+      eq([cd[45], cd.readUInt16LE(78), cd.readUInt16LE(80), cd.readUInt16LE(82), cd.readUInt16LE(84), cd[90]], [9, 0, 30, 20, 1000, 1], "…with v1's offsets unchanged (hour 45, team/dev/holders 78/80/82, marketing_bps 84) and marketing_mode = 1 at offset 90");
+    }
     // ⚠️ THE EXPECTATION IS THE SIX GOLD CODES, NOT "EVERYTHING FROM 6046 UP".
     // An open-ended filter against a closed list makes this gate fail on the
     // next append by ANY other pass — which is what the launch referral's

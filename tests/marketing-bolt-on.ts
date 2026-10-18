@@ -28,6 +28,21 @@
  * outflow), the same sell then passes and nothing of the allowance survives
  * it; `settle_marketing` before `claim_end`.
  *
+ * ── PRE-LAUNCH MARKETING'S MODES (founder, 2026-10-17;
+ *    docs/pre-launch-marketing-2026-10-17.md §3.3) ──
+ * Every claim here is `claim_marketing_v2` — v1's accounts plus the
+ * allocation's ["mgate"] and the claimant's ["mmember"] — and v1 is pinned
+ * RETIRED (MarketingClaimUseV2, before any write). Two describes follow the
+ * farmed suite: Founder-curated (create_launch_split_v2 with marketing_mode 1:
+ * threshold 0, cap 10,000, the founder's own publish_curated_snapshot, a 60%
+ * slice paid exactly, a claim landing mid-publish refused by the publish's
+ * compare-and-swap (MarketingCuratedClaimsMoved), a republish raising a
+ * slice, the founder still refused,
+ * the paper-hands rule unchanged, the settle refusal), and the founder's list
+ * (set_marketing_mode compare-and-swap, set_marketing_member with an exact
+ * approved_count, whitelist enforced at claim, an Open-mode removal immediate,
+ * CLEARED as the undo, and a removed claimant still able to pay its tax).
+ *
  * ── WHAT THE VALIDATOR CANNOT DO ──
  * It cannot move its clock, and nothing here is shorter than 24 hours: the
  * window reset (24 h), the tax period's end (7 d from the first claim), and
@@ -133,6 +148,15 @@ const MARKETING_MAX_WINDOW_SECONDS = 1_814_400; // mirrors sigma-launchpad::MARK
 const MARKETING_CLAIM_GRACE_SECONDS = 604_800; // mirrors sigma-launchpad::MARKETING_CLAIM_GRACE_SECONDS
 const MARKETING_WALLET_CAP_BPS = 500; // mirrors sigma-launchpad::MARKETING_WALLET_CAP_BPS
 const PAPER_HANDS_TAX_BPS = 3_300; // mirrors sigma-launchpad::PAPER_HANDS_TAX_BPS
+// Pre-launch marketing's modes (founder, 2026-10-17; docs/pre-launch-marketing-2026-10-17.md §3.3).
+const MARKETING_MODE_FARMED = 0; // mirrors sigma-launchpad::MARKETING_MODE_FARMED
+const MARKETING_MODE_CURATED = 1; // mirrors sigma-launchpad::MARKETING_MODE_CURATED
+const MARKETING_CURATED_WALLET_CAP_BPS = 10_000; // mirrors sigma-launchpad::MARKETING_CURATED_WALLET_CAP_BPS
+const MARKETING_GATE_OPEN = 0; // mirrors sigma-launchpad::MARKETING_GATE_OPEN
+const MARKETING_GATE_WHITELIST = 1; // mirrors sigma-launchpad::MARKETING_GATE_WHITELIST
+const MARKETING_MEMBER_CLEARED = 0; // mirrors sigma-launchpad::MARKETING_MEMBER_CLEARED
+const MARKETING_MEMBER_APPROVED = 1; // mirrors sigma-launchpad::MARKETING_MEMBER_APPROVED
+const MARKETING_MEMBER_REMOVED = 2; // mirrors sigma-launchpad::MARKETING_MEMBER_REMOVED
 const BPS = 10_000; // mirrors sigma-launchpad::BPS_DENOMINATOR
 const FREE_BPS = 2_000; // mirrors sigma-gold::FREE_BPS
 const TAX_BPS = 3_300; // mirrors sigma-gold::TAX_BPS
@@ -163,6 +187,22 @@ const TAX_BURNED = 132_000_000; // local — the holders' 20/50 of the tax, burn
 const FOUNDER_POINTS = 1_000n; // local — the founder's leaf under tree E: half the board, if it could claim at all
 const BUY_LAMPORTS = 1_000_000_000; // local — 1 SOL on the curve, so the curve has SOL for the claimants' sells
 const CU_LIMIT = 1_000_000; // local — launchpad → sigma_gold CPI + Token-2022 → the composite hook, twice on the tax
+// The founder-curated fixture: a 10% allocation, slices in bps of SUPPLY over total_points = allocation_bps.
+const CURATED_WINDOW_SECONDS = 1_814_400; // local — the 21-day default the composer gives a curated launch
+const K1_SLICE = 600n; // local — 6% of supply = 60% of the 10% allocation, paid whole (the 5% cap would have burned most of it)
+const K2_SLICE = 250n; // local — 2.5% of supply
+const K2_RAISED = 300n; // local — the republish raises k2 to 3%
+const K3_SLICE = 100n; // local — 1% of supply
+const K3_CUT = 50n; // local — the third publish trims k3 to 0.5% to seat the founder's leaf
+const FOUNDER_SLICE = 50n; // local — the founder on its own slice list: refused on identity all the same
+const BP_OF_SUPPLY = 100_000_000_000; // local — one bp of the billion at 6 dp: 1e11 base units
+const K1_PAID = 60_000_000_000_000; // local — K1_SLICE × BP_OF_SUPPLY: 6e13, exactly the slice
+const K1_FREE = 12_000_000_000_000; // local — 20% of K1_PAID: k1's untaxed daily move
+// The membership fixture: a 1% allocation (threshold 5), three wallets on the board.
+const W_POINTS = 100n; // local — each of w1 / w2 / w3's points under tree W
+const W_COUNT = 5; // local — the server-asserted participant count that latches 1%'s threshold of five
+const W_PAID = 500_000_000_000; // local — 5% of the 1% bucket (1e13): the per-wallet cap binds a third-of-the-board share
+const MEMBER_EXCESS = 1_000_000n; // local — the excess a removed claimant prepays tax on (it must stay able to)
 
 /* ── PDA helpers (mirror the programs' seeds) ── */
 const seed = (s: string) => Buffer.from(s);
@@ -183,6 +223,9 @@ const marketingVaultPda = (mint: PublicKey) => lp([seed("marketing_vault"), mint
 /** ["mclaim", allocation, claimant] — NOT sigma-marketing's "claim". */
 const claimPda = (mint: PublicKey, claimant: PublicKey) => lp([seed("mclaim"), allocationPda(mint).toBuffer(), claimant.toBuffer()]);
 const marketingAuthorityPda = lp([seed("marketing_authority")]);
+/** ["mgate", allocation] / ["mmember", allocation, wallet] — the founder's switch and list (2026-10-17). */
+const gatePda = (mint: PublicKey) => lp([seed("mgate"), allocationPda(mint).toBuffer()]);
+const memberPda = (mint: PublicKey, wallet: PublicKey) => lp([seed("mmember"), allocationPda(mint).toBuffer(), wallet.toBuffer()]);
 // sigma-gold (the composite hook)
 const goldConfigPda = (mint: PublicKey) => pdaOf([seed("gold"), mint.toBuffer()], GOLD_ID);
 const goldVaultPda = (mint: PublicKey) => pdaOf([seed("gold_vault"), mint.toBuffer()], GOLD_ID);
@@ -242,6 +285,12 @@ const c2 = Keypair.generate(); // claimant: the 2% share (receives the slack tra
 const c3 = Keypair.generate(); // claimant: the capped 97% share, the plain-transfer spec
 const rando = Keypair.generate(); // buys on the curve, never claims: never measured
 const stranger = Keypair.generate(); // signs nothing it may
+const k1 = Keypair.generate(); // curated slice: 6% of supply
+const k2 = Keypair.generate(); // curated slice: 2.5%, raised to 3% by a republish
+const k3 = Keypair.generate(); // curated slice: 1%, trimmed to 0.5%
+const w1 = Keypair.generate(); // membership: approved, claims in whitelist mode, later removed — still pays its tax
+const w2 = Keypair.generate(); // membership: approved, then removed (refused in both modes), then cleared (claims)
+const w3 = Keypair.generate(); // membership: never listed — refused in whitelist, claims in open
 
 /* ── utilities ── */
 async function fund(pk: PublicKey, sol: number) {
@@ -363,25 +412,60 @@ async function hookedMintIxs(payer: PublicKey, mint: PublicKey, mintAuthority: P
     createInitializeMintInstruction(mint, DECIMALS, mintAuthority, null, TOKEN_2022_PROGRAM_ID),
   ];
 }
-type CreateArgs = { marketingBps: number; windowSeconds: number; hourUtc?: number; team?: number; dev?: number; holders?: number; teamWallet?: PublicKey };
+type CreateArgs = { marketingBps: number; windowSeconds: number; hourUtc?: number; team?: number; dev?: number; holders?: number; teamWallet?: PublicKey; mode?: number };
 /** `create_launch_split` with the marketing arm: the allocation and its vault
  *  are OPTIONAL accounts — passed when marketing_bps > 0, `null` (Anchor's
  *  None, the program id) otherwise. `withAccounts` lets a spec send the wrong
- *  pairing to drive `MarketingAllocationMissing`. */
+ *  pairing to drive `MarketingAllocationMissing`. With `mode` set the same
+ *  accounts and ten args go to `create_launch_split_v2` with the mode byte
+ *  appended (0 farmed, 1 founder-curated — 2026-10-17).
+ *
+ *  ⚠️ TWO LITERAL CALL SITES, ON PURPOSE (review fix, 2026-10-17). This was
+ *  one site through `const m = launchpad.methods as any`, and that alias hid
+ *  BOTH creates from verify-caller-accounts: an edit dropping
+ *  `marketingAllocation: … : null` (Anchor then derives the PDA and sends
+ *  Some where None was meant) would not have moved the gate. Each branch is
+ *  now `launchpad.methods.<ix>(…).accountsPartial({…})` the scanner reads,
+ *  and the gate fails on a `.methods` alias. Keep the two literals equal. */
 function createIx(mint: PublicKey, launcher: PublicKey, a: CreateArgs, withAccounts: boolean) {
+  const args = [
+    { fairLaunch: {} },
+    Array(32).fill(0),
+    0,
+    a.hourUtc ?? 0,
+    a.teamWallet ?? team.publicKey,
+    a.team ?? 10,
+    a.dev ?? 20,
+    a.holders ?? 20,
+    a.marketingBps,
+    a.windowSeconds,
+  ] as const;
+  if (a.mode === undefined) {
+    return launchpad.methods
+      .createLaunchSplit(...args)
+      .accountsPartial({
+        config: lpConfig,
+        market: marketPda(mint),
+        mint,
+        vaultToken: vaultTokenPda(mint),
+        vault: vaultAuthPda(mint),
+        creator: launcher,
+        bigRedState: bigRedStatePda(mint),
+        goldConfig: goldConfigPda(mint),
+        goldVault: goldVaultPda(mint),
+        extraAccountMetaList: goldExtraMetasPda(mint),
+        launchSplit: splitPda(mint),
+        marketingAllocation: withAccounts ? allocationPda(mint) : null,
+        marketingVault: withAccounts ? marketingVaultPda(mint) : null,
+        goldProgram: GOLD_ID,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
+      })
+      .instruction() as Promise<TransactionInstruction>;
+  }
   return launchpad.methods
-    .createLaunchSplit(
-      { fairLaunch: {} },
-      Array(32).fill(0),
-      0,
-      a.hourUtc ?? 0,
-      a.teamWallet ?? team.publicKey,
-      a.team ?? 10,
-      a.dev ?? 20,
-      a.holders ?? 20,
-      a.marketingBps,
-      a.windowSeconds
-    )
+    .createLaunchSplitV2(...args, a.mode)
     .accountsPartial({
       config: lpConfig,
       market: marketPda(mint),
@@ -537,7 +621,35 @@ async function publishSnapshot(signer: Keypair, mint: PublicKey, root: Buffer, t
     .instruction();
   return send([ix], [signer]);
 }
+/** THE claim since 2026-10-17: `claim_marketing_v2` — v1's twelve accounts
+ *  plus the allocation's ["mgate"] and the claimant's ["mmember"] (both may
+ *  be absent: open, cleared). Every account named explicitly —
+ *  verify-caller-accounts reads the literal, and a spread cannot prove one. */
 async function claimTx(o: { mint: PublicKey; claimant: Keypair; points: bigint; proof: Buffer[] }) {
+  const ix: TransactionInstruction = await launchpad.methods
+    .claimMarketingV2(new BN(o.points.toString()), bytesOf(o.proof))
+    .accountsPartial({
+      allocation: allocationPda(o.mint),
+      market: marketPda(o.mint),
+      claim: claimPda(o.mint, o.claimant.publicKey),
+      mint: o.mint,
+      vault: marketingVaultPda(o.mint),
+      claimant: o.claimant.publicKey,
+      claimantToken: ata(o.mint, o.claimant.publicKey),
+      row: phRowPda(o.mint, o.claimant.publicKey),
+      goldProgram: GOLD_ID,
+      tokenProgram: TOKEN_2022_PROGRAM_ID,
+      associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+      marketingGate: gatePda(o.mint),
+      marketingMember: memberPda(o.mint, o.claimant.publicKey),
+    })
+    .remainingAccounts(goldHookMetas(o.mint, marketPda(o.mint), [o.claimant.publicKey]))
+    .instruction();
+  return send([ix], [o.claimant]);
+}
+/** The RETIRED v1 door — used only by the spec that pins its refusal. */
+async function claimV1Tx(o: { mint: PublicKey; claimant: Keypair; points: bigint; proof: Buffer[] }) {
   const ix: TransactionInstruction = await launchpad.methods
     .claimMarketing(new BN(o.points.toString()), bytesOf(o.proof))
     .accountsPartial({
@@ -558,6 +670,54 @@ async function claimTx(o: { mint: PublicKey; claimant: Keypair; points: bigint; 
     .instruction();
   return send([ix], [o.claimant]);
 }
+/** The founder's switch: set_marketing_mode(expected_version, mode). */
+async function setModeTx(signer: Keypair, mint: PublicKey, expectedVersion: number, mode: number) {
+  const ix: TransactionInstruction = await launchpad.methods
+    .setMarketingMode(expectedVersion, mode)
+    .accountsPartial({
+      allocation: allocationPda(mint),
+      marketingGate: gatePda(mint),
+      founder: signer.publicKey,
+      systemProgram: SystemProgram.programId,
+    })
+    .instruction();
+  return send([ix], [signer]);
+}
+/** The founder's list: one set_marketing_member per entry, all in ONE
+ *  transaction (the dashboard chunks; the gate is created on first use). */
+async function setMembersTx(signer: Keypair, mint: PublicKey, entries: { wallet: PublicKey; status: number }[]) {
+  const ixs: TransactionInstruction[] = [];
+  for (const e of entries) {
+    ixs.push(
+      await launchpad.methods
+        .setMarketingMember(e.wallet, e.status)
+        .accountsPartial({
+          allocation: allocationPda(mint),
+          marketingGate: gatePda(mint),
+          marketingMember: memberPda(mint, e.wallet),
+          founder: signer.publicKey,
+          systemProgram: SystemProgram.programId,
+        })
+        .instruction()
+    );
+  }
+  return send(ixs, [signer]);
+}
+/** The founder's own curated publish: publish_curated_snapshot(root, count,
+ *  expected_total_claimed). The last arg is the compare-and-swap on the
+ *  allocation's total_claimed (review fix, 2026-10-17): omitted, it is read
+ *  fresh right before the send — the honest client's figure; a spec passes a
+ *  stale one to drive MarketingCuratedClaimsMoved. */
+async function publishCuratedTx(signer: Keypair, mint: PublicKey, root: Buffer, participantCount: number, expectedTotalClaimed?: bigint) {
+  const expected = expectedTotalClaimed ?? big((await fetchAllocation(mint)).totalClaimed);
+  const ix: TransactionInstruction = await launchpad.methods
+    .publishCuratedSnapshot(bytes(root), participantCount, new BN(expected.toString()))
+    .accountsPartial({ allocation: allocationPda(mint), founder: signer.publicKey })
+    .instruction();
+  return send([ix], [signer]);
+}
+const fetchGate = (mint: PublicKey) => lpAccount.marketingGate.fetch(gatePda(mint), "confirmed");
+const fetchMember = (mint: PublicKey, wallet: PublicKey) => lpAccount.marketingMember.fetch(memberPda(mint, wallet), "confirmed");
 const settleTx = (mint: PublicKey) =>
   launchpad.methods
     .settleMarketing()
@@ -617,6 +777,7 @@ describe("marketing bolt-on — the airdrop allocation on create_launch_split, t
       fund(c3.publicKey, 10),
       fund(rando.publicKey, 10),
       fund(stranger.publicKey, 5),
+      ...[k1, k2, k3, w1, w2, w3].map((k) => fund(k.publicKey, 5)),
     ]);
     // The singleton is claimed only when nobody has, with the SHARED authority
     // every suite uses — `set_marketing_authority` is the one instruction in
@@ -819,6 +980,13 @@ describe("marketing bolt-on — the airdrop allocation on create_launch_split, t
       assert.equal(big(a.totalPoints), POINTS_TOTAL);
       assert.isTrue(oneEvent(logs, "MarketingSnapshotPublished", "marketingSnapshotPublished").thresholdMet);
       await expectFail(publishSnapshot(snapshotter, mint, treeC.root, POINTS_TOTAL - 1n, THRESHOLD_WALLETS), "MarketingSnapshotNotMonotonic");
+    });
+
+    it("claim_marketing (v1) is RETIRED: c1's valid leaf under the latched tree → MarketingClaimUseV2, before any write (no ['mclaim'], no ['ph'] row, no ATA)", async () => {
+      await expectFail(claimV1Tx({ mint, claimant: c1, points: C1_POINTS, proof: treeC.proofs[0] }), "MarketingClaimUseV2");
+      assert.isFalse(await exists(claimPda(mint, c1.publicKey)), "the init_if_needed claim row rolled back with the refusal");
+      assert.isFalse(await exists(phRowPda(mint, c1.publicKey)));
+      assert.isFalse(await exists(ata(mint, c1.publicKey)));
     });
 
     it("claim refuses a tampered proof, a neighbour's proof, wrong points (MarketingInvalidProof) and zero points (MarketingInvalidPoints)", async () => {
@@ -1029,5 +1197,252 @@ describe("marketing bolt-on — the airdrop allocation on create_launch_split, t
     });
 
     it("PENDING: after claim_end with the threshold unmet the WHOLE vault burns and settled = true; after claim_end + 7 d with it met the remainder burns; a second settle → MarketingAlreadySettled — the validator cannot move its clock; pinned in marketing/math.rs `claim_timeline_opens_and_closes_on_the_second`, `the_timeline_holds_at_both_window_ends` (the predicate `settle_allowed` calls)");
+  });
+
+  /* ── founder-curated (founder, 2026-10-17) ─────────────────────────────── */
+  // "you assign specific wallets slices of the percentage directly, no
+  // farming, no points, no threshold". create_launch_split_v2 with
+  // marketing_mode 1: threshold 0, cap 10,000; the founder publishes its own
+  // slices (bps of SUPPLY over total_points = allocation_bps), so every
+  // entitlement is exactly the slice of the billion.
+  describe("founder-curated — create_launch_split_v2 with marketing_mode 1, publish_curated_snapshot", () => {
+    let curated: PublicKey;
+    let treeK1: ReturnType<typeof buildTree>; // [k1 600, k2 250, k3 100]
+    let treeK2: ReturnType<typeof buildTree>; // [k1 600, k2 300, k3 100] — k2 raised
+    let treeK3: ReturnType<typeof buildTree>; // [k1 600, k2 300, k3 50, founder 50]
+
+    before(() => {
+      treeK1 = buildTree([leaf(k1.publicKey, K1_SLICE), leaf(k2.publicKey, K2_SLICE), leaf(k3.publicKey, K3_SLICE)]);
+      treeK2 = buildTree([leaf(k1.publicKey, K1_SLICE), leaf(k2.publicKey, K2_RAISED), leaf(k3.publicKey, K3_SLICE)]);
+      treeK3 = buildTree([leaf(k1.publicKey, K1_SLICE), leaf(k2.publicKey, K2_RAISED), leaf(k3.publicKey, K3_CUT), leaf(creator.publicKey, FOUNDER_SLICE)]);
+    });
+
+    it("HAPPY PATH CURATED at 10%: threshold_wallets 0, wallet_cap_bps 10,000, MarketingAllocated.threshold_wallets 0; the same 1e14 bucket, vault and supply as the farmed row", async () => {
+      const created = await createTx(creator, { marketingBps: MARKETING_BPS, windowSeconds: CURATED_WINDOW_SECONDS, mode: MARKETING_MODE_CURATED });
+      curated = created.mint;
+      const info = await connection.getAccountInfo(allocationPda(curated), "confirmed");
+      assert.equal(info!.data.length, 178, "the layout did not move: curated ⇔ threshold 0");
+      const a = await fetchAllocation(curated);
+      assert.equal(a.thresholdWallets, 0, "no threshold");
+      assert.equal(a.walletCapBps, MARKETING_CURATED_WALLET_CAP_BPS, "a slice is paid whole");
+      assert.equal(big(a.reserved), BigInt(RESERVED));
+      assert.equal(a.windowSeconds, CURATED_WINDOW_SECONDS);
+      assert.isFalse(a.thresholdMet, "the latch is the first publish's");
+      assert.equal(await bal(marketingVaultPda(curated)), BigInt(RESERVED));
+      assert.equal(await supplyOf(curated), BigInt(TOTAL_SUPPLY) + BigInt(RESERVED));
+      const ev = oneEvent(created.logs, "MarketingAllocated", "marketingAllocated");
+      assert.equal(ev.thresholdWallets, 0, "the event carries the curated threshold — the fill set it before the emit");
+    });
+
+    it("the mode byte: 2 → MarketingModeInvalid; curated with marketing_bps 0 → MarketingModeInvalid; v2 with mode 0 is the farmed fill (50 / 500)", async () => {
+      await expectFail(createTx(creator, { marketingBps: MARKETING_BPS, windowSeconds: CAMPAIGN_WINDOW_SECONDS, mode: 2 }), "MarketingModeInvalid", "a mode off the roster");
+      await expectFail(createTx(creator, { marketingBps: 0, windowSeconds: 0, mode: MARKETING_MODE_CURATED }), "MarketingModeInvalid", "nothing to curate");
+      const farmed = await createTx(creator, { marketingBps: MARKETING_BPS, windowSeconds: CAMPAIGN_WINDOW_SECONDS, mode: MARKETING_MODE_FARMED });
+      const a = await fetchAllocation(farmed.mint);
+      assert.deepEqual([a.thresholdWallets, a.walletCapBps], [THRESHOLD_WALLETS, MARKETING_WALLET_CAP_BPS]);
+    });
+
+    it("the marketing authority cannot publish a curated allocation (MarketingCuratedFounderPublish); a stranger cannot publish its slices (MarketingUnauthorized); a zero root or count → MarketingInvalidSnapshot; a claim before the founder publishes → MarketingNoSnapshot", async () => {
+      await expectFail(publishSnapshot(snapshotter, curated, treeK1.root, BigInt(MARKETING_BPS), 3), "MarketingCuratedFounderPublish");
+      await expectFail(publishCuratedTx(stranger, curated, treeK1.root, 3), "MarketingUnauthorized");
+      await expectFail(publishCuratedTx(creator, curated, Buffer.alloc(32, 0), 3), "MarketingInvalidSnapshot");
+      await expectFail(publishCuratedTx(creator, curated, treeK1.root, 0), "MarketingInvalidSnapshot");
+      await expectFail(claimTx({ mint: curated, claimant: k1, points: K1_SLICE, proof: treeK1.proofs[0] }), "MarketingNoSnapshot");
+    });
+
+    it("publish_curated_snapshot on a FARMED allocation → MarketingNotCurated", async () => {
+      await expectFail(publishCuratedTx(creator, mint, treeC.root, 3), "MarketingNotCurated");
+    });
+
+    it("the founder publishes its slices: total_points = allocation_bps (1,000), the threshold (0) latches on the first publish, version 1", async () => {
+      const { logs } = await publishCuratedTx(creator, curated, treeK1.root, 3);
+      const a = await fetchAllocation(curated);
+      assert.deepEqual(a.snapshotRoot, bytes(treeK1.root));
+      assert.equal(big(a.totalPoints), BigInt(MARKETING_BPS), "the denominator is the allocation's bps, fixed");
+      assert.equal(a.participantCount, 3);
+      assert.equal(a.snapshotVersion, 1);
+      assert.isTrue(a.thresholdMet, "no threshold: 3 ≥ 0");
+      assert.isTrue(oneEvent(logs, "MarketingSnapshotPublished", "marketingSnapshotPublished").thresholdMet);
+    });
+
+    it("k1's 60%-of-the-allocation slice is paid EXACTLY: 6e13 = 6% of supply — the 5% cap does not bind; claimant_count 1", async () => {
+      await claimTx({ mint: curated, claimant: k1, points: K1_SLICE, proof: treeK1.proofs[0] });
+      assert.equal(await bal(ata(curated, k1.publicKey)), BigInt(K1_PAID));
+      assert.equal(BigInt(K1_PAID), K1_SLICE * BigInt(BP_OF_SUPPLY), "the slice of the billion, no dust");
+      const a = await fetchAllocation(curated);
+      assert.equal(a.claimantCount, 1);
+      assert.equal(big(a.totalClaimed), BigInt(K1_PAID));
+      assert.equal((await fetchRow(curated, k1.publicKey)).claimed, BigInt(K1_PAID), "the hook measures k1 at its whole slice");
+    });
+
+    // THE COMPARE-AND-SWAP (review fix, 2026-10-17). The founder's plan reads
+    // the claims and total_claimed in one pass; a claim landing under the
+    // still-live root before the publish lands makes that plan stale (the
+    // "never undercut a claim" rule was checked without it), so the program
+    // refuses it rather than publish slices the last claims could not be paid
+    // from. The client re-reads and re-plans (useSigma: CURATED_CLAIMS_MOVED).
+    it("a claim that lands between the founder's read and the publish → MarketingCuratedClaimsMoved (6102): nothing written; the slices stay at v1", async () => {
+      const read = big((await fetchAllocation(curated)).totalClaimed);
+      assert.equal(read, BigInt(K1_PAID), "the founder's plan read k1's 6e13");
+      // k2 claims its 2.5% under v1 while the founder's wallet prompt is open.
+      await claimTx({ mint: curated, claimant: k2, points: K2_SLICE, proof: treeK1.proofs[1] });
+      assert.equal(await bal(ata(curated, k2.publicKey)), K2_SLICE * BigInt(BP_OF_SUPPLY));
+      await expectFail(publishCuratedTx(creator, curated, treeK2.root, 3, read), "MarketingCuratedClaimsMoved", "planned before k2's claim");
+      const a = await fetchAllocation(curated);
+      assert.equal(a.snapshotVersion, 1, "the refused publish wrote nothing");
+      assert.deepEqual(a.snapshotRoot, bytes(treeK1.root));
+      assert.equal(big(a.totalClaimed), read + K2_SLICE * BigInt(BP_OF_SUPPLY), "total_claimed only grows — which is what makes equality a proof");
+      // A figure AHEAD of the chain is refused too: the check is equality.
+      await expectFail(publishCuratedTx(creator, curated, treeK2.root, 3, big(a.totalClaimed) + 1n), "MarketingCuratedClaimsMoved");
+    });
+
+    it("the re-read figure publishes: a republish raises k2's slice (250 → 300): the denominator stays 1,000, k2 (paid 2.5e13 above) is paid the 5e12 delta; k1's re-claim pays nothing more", async () => {
+      await publishCuratedTx(creator, curated, treeK2.root, 3);
+      const a = await fetchAllocation(curated);
+      assert.equal(a.snapshotVersion, 2);
+      assert.equal(big(a.totalPoints), BigInt(MARKETING_BPS), "monotonic on equality — every curated publish has the same denominator");
+      await claimTx({ mint: curated, claimant: k2, points: K2_RAISED, proof: treeK2.proofs[1] });
+      assert.equal(await bal(ata(curated, k2.publicKey)), K2_RAISED * BigInt(BP_OF_SUPPLY), "the raised slice, whole");
+      await expectFail(claimTx({ mint: curated, claimant: k1, points: K1_SLICE, proof: treeK2.proofs[0] }), "MarketingNothingToClaim");
+    });
+
+    it("the founder on its own slice list is still refused (MarketingFounderCannotClaim), on identity, with a valid proof", async () => {
+      await publishCuratedTx(creator, curated, treeK3.root, 4);
+      await expectFail(claimTx({ mint: curated, claimant: creator, points: FOUNDER_SLICE, proof: treeK3.proofs[3] }), "MarketingFounderCannotClaim");
+      assert.isFalse(await exists(claimPda(curated, creator.publicKey)));
+    });
+
+    it("the paper-hands rule is unchanged for a curated claimant: k1 moves exactly its free 20% (1.2e13); one unit more is refused by the hook (PaperHandsTaxDue)", async () => {
+      const dest = ata(curated, k2.publicKey);
+      await plainTransfer(curated, k1, dest, BigInt(K1_FREE));
+      assert.equal((await fetchRow(curated, k1.publicKey)).windowOutflow, BigInt(K1_FREE));
+      await expectFail(plainTransfer(curated, k1, dest, 1n), "PaperHandsTaxDue");
+    });
+
+    it("settle with a published (latched) snapshot before claim_end + 7 d → MarketingSettleNotYetAllowed: the publish put it on the met path", async () => {
+      await expectFail(settleTx(curated), "MarketingSettleNotYetAllowed");
+      assert.isFalse((await fetchAllocation(curated)).settled);
+    });
+
+    it("a curated allocation has no switch and no list: set_marketing_mode and set_marketing_member → MarketingGateCurated, nothing created", async () => {
+      await expectFail(setModeTx(creator, curated, 0, MARKETING_GATE_WHITELIST), "MarketingGateCurated");
+      await expectFail(setMembersTx(creator, curated, [{ wallet: k1.publicKey, status: MARKETING_MEMBER_REMOVED }]), "MarketingGateCurated");
+      assert.isFalse(await exists(gatePda(curated)));
+      assert.isFalse(await exists(memberPda(curated, k1.publicKey)));
+    });
+
+    it("PENDING: a curated allocation never published burns whole at claim_end — the validator cannot move its clock; pinned in marketing/math.rs `claim_timeline_opens_and_closes_on_the_second` (settle_allowed's unmet arm)");
+  });
+
+  /* ── the founder's list on chain (founder, 2026-10-17) ─────────────────── */
+  // "only dashboard-approved wallets participate; the dashboard manages the
+  // list and the contract enforces it on-chain". A 1% farmed allocation
+  // (threshold 5), the board [w1, w2, w3] at 100 points each.
+  describe("Open ↔ Whitelist — set_marketing_mode, set_marketing_member, enforced by claim_marketing_v2", () => {
+    let wm: PublicKey;
+    let treeW: ReturnType<typeof buildTree>;
+
+    before(async () => {
+      ({ mint: wm } = await createTx(creator, { marketingBps: MARKETING_MIN_BPS, windowSeconds: CAMPAIGN_WINDOW_SECONDS }));
+      treeW = buildTree([leaf(w1.publicKey, W_POINTS), leaf(w2.publicKey, W_POINTS), leaf(w3.publicKey, W_POINTS)]);
+      await publishSnapshot(snapshotter, wm, treeW.root, 3n * W_POINTS, W_COUNT);
+      assert.isTrue((await fetchAllocation(wm)).thresholdMet, "fixture: 5 ≥ 5 at 1%");
+      await createAssociatedTokenAccountIdempotent(connection, wallet, wm, team.publicKey, TX, TOKEN_2022_PROGRAM_ID);
+    });
+
+    it("only the allocation's founder writes the switch or the list: a stranger → MarketingUnauthorized; nothing created", async () => {
+      await expectFail(setModeTx(stranger, wm, 0, MARKETING_GATE_WHITELIST), "MarketingUnauthorized");
+      await expectFail(setMembersTx(stranger, wm, [{ wallet: w1.publicKey, status: MARKETING_MEMBER_APPROVED }]), "MarketingUnauthorized");
+      assert.isFalse(await exists(gatePda(wm)), "absent ⇔ open, version 0");
+    });
+
+    it("set_marketing_mode is compare-and-swap (expected 1 on an absent gate → MarketingGateStale); a mode off the roster → MarketingModeInvalid; whitelist with zero approved → MarketingWhitelistEmpty", async () => {
+      await expectFail(setModeTx(creator, wm, 1, MARKETING_GATE_WHITELIST), "MarketingGateStale");
+      await expectFail(setModeTx(creator, wm, 0, 2), "MarketingModeInvalid");
+      await expectFail(setModeTx(creator, wm, 0, MARKETING_GATE_WHITELIST), "MarketingWhitelistEmpty");
+      assert.isFalse(await exists(gatePda(wm)), "every refusal rolled the init_if_needed back");
+    });
+
+    it("set_marketing_member refuses the founder's own key (MarketingFounderCannotClaim) and a status off the roster (MarketingModeInvalid)", async () => {
+      await expectFail(setMembersTx(creator, wm, [{ wallet: creator.publicKey, status: MARKETING_MEMBER_APPROVED }]), "MarketingFounderCannotClaim");
+      await expectFail(setMembersTx(creator, wm, [{ wallet: w1.publicKey, status: 3 }]), "MarketingModeInvalid");
+    });
+
+    it("the founder approves w1 and w2 in ONE transaction: the gate is created OPEN at version 0 with approved_count 2; each member is 82 B, approved; two MarketingMemberSet", async () => {
+      const { logs } = await setMembersTx(creator, wm, [
+        { wallet: w1.publicKey, status: MARKETING_MEMBER_APPROVED },
+        { wallet: w2.publicKey, status: MARKETING_MEMBER_APPROVED },
+      ]);
+      const gInfo = await connection.getAccountInfo(gatePda(wm), "confirmed");
+      assert.equal(gInfo!.data.length, 58, "MarketingGate is 58 bytes");
+      const g = await fetchGate(wm);
+      assert.equal(g.allocation.toBase58(), allocationPda(wm).toBase58());
+      assert.deepEqual([g.mode, g.approvedCount, g.version], [MARKETING_GATE_OPEN, 2, 0], "a member write never bumps the version");
+      const mInfo = await connection.getAccountInfo(memberPda(wm, w1.publicKey), "confirmed");
+      assert.equal(mInfo!.data.length, 82, "MarketingMember is 82 bytes");
+      const m = await fetchMember(wm, w1.publicKey);
+      assert.equal(m.wallet.toBase58(), w1.publicKey.toBase58());
+      assert.equal(m.status, MARKETING_MEMBER_APPROVED);
+      assert.lengthOf(named(events(logs), "MarketingMemberSet", "marketingMemberSet"), 2);
+    });
+
+    it("whitelist (expected 0 → version 1, MarketingModeSet); a second flip naming version 0 → MarketingGateStale; w1 claims; w3 (never listed) → MarketingNotWhitelisted", async () => {
+      const { logs } = await setModeTx(creator, wm, 0, MARKETING_GATE_WHITELIST);
+      const ev = oneEvent(logs, "MarketingModeSet", "marketingModeSet");
+      assert.deepEqual([ev.mode, ev.version, ev.approvedCount], [MARKETING_GATE_WHITELIST, 1, 2]);
+      assert.deepEqual([(await fetchGate(wm)).mode, (await fetchGate(wm)).version], [MARKETING_GATE_WHITELIST, 1]);
+      await expectFail(setModeTx(creator, wm, 0, MARKETING_GATE_OPEN), "MarketingGateStale", "two tabs cannot both land a flip");
+      await claimTx({ mint: wm, claimant: w1, points: W_POINTS, proof: treeW.proofs[0] });
+      assert.equal(await bal(ata(wm, w1.publicKey)), BigInt(W_PAID));
+      await expectFail(claimTx({ mint: wm, claimant: w3, points: W_POINTS, proof: treeW.proofs[2] }), "MarketingNotWhitelisted");
+      assert.isFalse(await exists(claimPda(wm, w3.publicKey)));
+    });
+
+    it("w2 removed in whitelist mode → MarketingMemberRemoved (named as a removal); approved_count 1", async () => {
+      await setMembersTx(creator, wm, [{ wallet: w2.publicKey, status: MARKETING_MEMBER_REMOVED }]);
+      assert.equal((await fetchGate(wm)).approvedCount, 1);
+      await expectFail(claimTx({ mint: wm, claimant: w2, points: W_POINTS, proof: treeW.proofs[1] }), "MarketingMemberRemoved");
+    });
+
+    it("back to Open (expected 1 → version 2): w2, still REMOVED, is refused in Open too (MarketingMemberRemoved — the prune is on chain and immediate); w3 (cleared) claims", async () => {
+      await setModeTx(creator, wm, 1, MARKETING_GATE_OPEN);
+      assert.deepEqual([(await fetchGate(wm)).mode, (await fetchGate(wm)).version], [MARKETING_GATE_OPEN, 2]);
+      await expectFail(claimTx({ mint: wm, claimant: w2, points: W_POINTS, proof: treeW.proofs[1] }), "MarketingMemberRemoved");
+      await claimTx({ mint: wm, claimant: w3, points: W_POINTS, proof: treeW.proofs[2] });
+      assert.equal(await bal(ata(wm, w3.publicKey)), BigInt(W_PAID));
+    });
+
+    it("CLEARED restores (the Open-mode undo): w2 claims; approved_count stays exact (removed → cleared moves nothing)", async () => {
+      await setMembersTx(creator, wm, [{ wallet: w2.publicKey, status: MARKETING_MEMBER_CLEARED }]);
+      assert.equal((await fetchMember(wm, w2.publicKey)).status, MARKETING_MEMBER_CLEARED);
+      assert.equal((await fetchGate(wm)).approvedCount, 1);
+      await claimTx({ mint: wm, claimant: w2, points: W_POINTS, proof: treeW.proofs[1] });
+      assert.equal(await bal(ata(wm, w2.publicKey)), BigInt(W_PAID));
+      assert.equal((await fetchAllocation(wm)).claimantCount, 3);
+    });
+
+    it("approved_count is exact through approve / re-approve / remove / clear: w3 approved → 2, re-approved → 2, w1 removed → 1, w3 cleared → 0", async () => {
+      await setMembersTx(creator, wm, [{ wallet: w3.publicKey, status: MARKETING_MEMBER_APPROVED }]);
+      assert.equal((await fetchGate(wm)).approvedCount, 2);
+      await setMembersTx(creator, wm, [{ wallet: w3.publicKey, status: MARKETING_MEMBER_APPROVED }]);
+      assert.equal((await fetchGate(wm)).approvedCount, 2, "a rewrite does not double-count");
+      await setMembersTx(creator, wm, [{ wallet: w1.publicKey, status: MARKETING_MEMBER_REMOVED }]);
+      assert.equal((await fetchGate(wm)).approvedCount, 1);
+      await setMembersTx(creator, wm, [{ wallet: w3.publicKey, status: MARKETING_MEMBER_CLEARED }]);
+      assert.equal((await fetchGate(wm)).approvedCount, 0);
+      assert.equal((await fetchGate(wm)).version, 2, "member writes never moved the version");
+    });
+
+    it("a REMOVED wallet that claimed earlier keeps what it claimed and can still pay its paper-hands tax (pay_paper_hands_tax never reads the gate or the member)", async () => {
+      assert.equal((await fetchMember(wm, w1.publicKey)).status, MARKETING_MEMBER_REMOVED, "fixture: w1 is removed");
+      const held = await bal(ata(wm, w1.publicKey));
+      const tax = taxFor(MEMBER_EXCESS);
+      const { logs } = await payTaxTx({ mint: wm, payer: w1, excess: MEMBER_EXCESS });
+      assert.equal(held - (await bal(ata(wm, w1.publicKey))), tax, "the whole tax left the removed claimant");
+      assert.equal(big(oneEvent(logs, "PaperHandsTaxPaid", "paperHandsTaxPaid").tax), tax);
+      assert.equal((await fetchClaim(wm, w1.publicKey)).claimed.toString(), String(W_PAID), "its claim stands: no clawback exists");
+    });
+
+    it("PENDING: both writes refuse MarketingSnapshotClosed from claim_end (the list freezes with the snapshot) — the validator cannot move its clock; the predicate is marketing/math.rs `snapshot_open`, pinned by `claim_timeline_opens_and_closes_on_the_second`");
   });
 });

@@ -259,4 +259,29 @@ pub enum LaunchpadError {
     GoldRetiredUseSplit,
     #[msg("this mint is a split launch: pass its ['split', mint] record with the trade — omitting it would route the creator leg around the locked split")]
     SplitMissing,
+    // ── 6093–6102 — pre-launch marketing's three modes (founder, 2026-10-17;
+    // docs/pre-launch-marketing-2026-10-17.md §3.3), appended after SplitMissing
+    // in the design's order; 6102 appended the same day by the review's fix
+    // wave (publish_curated_snapshot's compare-and-swap on total_claimed).
+    // APPEND ONLY below `MarketingCuratedClaimsMoved`. ──
+    #[msg("marketing_mode must be 0 (farmed) or 1 (founder-curated, which needs an allocation); a gate mode must be 0 (open) or 1 (whitelist); a member status must be 0 (cleared), 1 (approved) or 2 (removed)")]
+    MarketingModeInvalid,
+    #[msg("a founder-curated allocation has no open/whitelist switch and no member list: its slices are the founder's own published snapshot")]
+    MarketingGateCurated,
+    #[msg("this allocation is in whitelist mode and this wallet is not on the founder's approved list")]
+    MarketingNotWhitelisted,
+    #[msg("the founder removed this wallet from the allocation's list: it cannot claim in either mode")]
+    MarketingMemberRemoved,
+    #[msg("claim_marketing is retired: claim with claim_marketing_v2, which carries the allocation's gate and this wallet's member account")]
+    MarketingClaimUseV2,
+    #[msg("the gate's version moved since it was read: re-read the gate and sign the mode change again")]
+    MarketingGateStale,
+    #[msg("whitelist mode needs at least one approved wallet on chain: save the list first, then switch")]
+    MarketingWhitelistEmpty,
+    #[msg("a founder-curated allocation's snapshot is published by the founder's own signature (publish_curated_snapshot), never by the marketing authority")]
+    MarketingCuratedFounderPublish,
+    #[msg("publish_curated_snapshot is for a founder-curated allocation only: a farmed allocation's snapshot comes from the marketing authority")]
+    MarketingNotCurated,
+    #[msg("a claim landed after the founder read the claims: total_claimed no longer equals expected_total_claimed — re-read the claims, re-check the slices and publish again")]
+    MarketingCuratedClaimsMoved,
 }

@@ -1,5 +1,13 @@
-// The launchpad's `claim_marketing` — the leaderboard panel's Claim button
+// The launchpad's `claim_marketing_v2` — the leaderboard panel's Claim button
 // (docs/fee-split-pivot-2026-10-11.md §6.2; sigma-marketing is retired).
+//
+// v2 SINCE 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md §3.3–§3.4).
+// The founder's whitelist and removals are enforced ON CHAIN: the claim
+// carries the allocation's ["mgate"] and the claimant's ["mmember"] accounts,
+// and v1 is retired (the program refuses it, 6097). This file reads both
+// before the wallet prompt and names the refusal (NOT_WHITELISTED, REMOVED)
+// exactly where the program would raise it, so a removed or unlisted wallet
+// is never asked to sign and pay for a claim the chain will refuse.
 //
 // CLIENT-ONLY. The flow is: fetch the viewer's leaf + proof from
 // /api/marketing/proof (the server built the tree; the browser never hashes),
@@ -20,11 +28,16 @@
 // checks (swept, no snapshot, threshold, window, zero payout) is checked
 // first and named, so a refused click has a reason instead of an Anchor code.
 
-import { Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
-import { ixClaim, ixSettle, decodeAllocation, decodeClaim } from "@/lib/marketing/onchain/encode";
-import { allocationPda, claimPda, isMarketingProgramConfigured } from "@/lib/marketing/pda";
-import { BPS_DENOMINATOR, CLAIM_GRACE_SECS } from "@/lib/marketing/constants";
-import type { AllocationAccount, SnapshotProof } from "@/lib/marketing/types";
+import { ComputeBudgetProgram, Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { ixClaim, ixSettle, decodeAllocation, decodeClaim, decodeGate, decodeMember } from "@/lib/marketing/onchain/encode";
+import { allocationPda, claimPda, gatePda, isMarketingProgramConfigured, memberPda } from "@/lib/marketing/pda";
+import { BPS_DENOMINATOR, CLAIM_COMPUTE_UNITS, CLAIM_GRACE_SECS } from "@/lib/marketing/constants";
+import type {
+  AllocationAccount,
+  MarketingGateMode,
+  MarketingMemberStatus,
+  SnapshotProof,
+} from "@/lib/marketing/types";
 import { appendGoldHookAccounts } from "@/lib/gold/hookAccounts";
 import { deriveSigmaMarket } from "@/lib/solana/programs";
 import {
@@ -54,15 +67,22 @@ export function proofHexToBytes(hex: string): Uint8Array {
 /* ── Proof lookup ────────────────────────────────────────────────────── */
 
 /** What /api/marketing/proof said about this wallet. The route answers 404
- *  for THREE different states and goes out of its way to keep them apart
+ *  for FOUR different states and goes out of its way to keep them apart
  *  (it 409s an empty snapshot rather than let it read as "left out"), so the
- *  client keeps them apart too: "no snapshot exists yet" and "the campaign is
- *  not registered" must never be shown as "you weren't in the snapshot". */
+ *  client keeps them apart too: "no snapshot exists yet", "the campaign is
+ *  not registered" and "published but not recorded yet" must never be shown
+ *  as "you weren't in the snapshot". */
 export type ClaimProofLookup =
   | { kind: "leaf"; proof: SnapshotProof }
   | { kind: "not_in_snapshot" }
   /** No poll has built a snapshot for this campaign yet. */
   | { kind: "no_snapshot" }
+  /** Founder-curated only: the chain holds a published slice tree that Sigma
+   *  has no snapshot row for yet (the record POST never landed — a closed
+   *  tab, an RPC blip). The poll records a published curated snapshot every
+   *  run, so the next nightly run serves the proof. Whether THIS wallet holds
+   *  a slice is unknown until then — never "not in the snapshot". */
+  | { kind: "not_recorded" }
   /** No MarketingCampaign row for this ticker. */
   | { kind: "not_found" };
 
@@ -80,6 +100,7 @@ export async function fetchClaimProof(
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     if (body.error === "NOT_IN_SNAPSHOT") return { kind: "not_in_snapshot" };
     if (body.error === "NO_SNAPSHOT") return { kind: "no_snapshot" };
+    if (body.error === "NOT_RECORDED") return { kind: "not_recorded" };
     if (body.error === "NOT_FOUND") return { kind: "not_found" };
     // An unnamed 404 is not "excluded" — refuse to guess.
     throw new MarketingTxError({
@@ -108,6 +129,10 @@ export interface ClaimState {
   allocation: AllocationAccount;
   /** Base units this wallet has already been paid (0n when no Claim PDA). */
   claimed: bigint;
+  /** The mode the CHAIN enforces: the gate's, OPEN when it is absent. */
+  gateMode: MarketingGateMode;
+  /** This wallet's standing on the founder's list: CLEARED when absent. */
+  memberStatus: MarketingMemberStatus;
   /** The mint's decimals — for printing the estimate. */
   decimals: number;
   tokenProgram: PublicKey;
@@ -125,9 +150,11 @@ export async function readClaimState(
 ): Promise<ClaimState | null> {
   if (!isMarketingProgramConfigured()) return null;
   const allocation = allocationPda(mint);
-  const [allocInfo, claimInfo, mintInfo] = await Promise.all([
+  const [allocInfo, claimInfo, gateInfo, memberInfo, mintInfo] = await Promise.all([
     connection.getAccountInfo(allocation, "confirmed"),
     connection.getAccountInfo(claimPda(allocation, claimant), "confirmed"),
+    connection.getAccountInfo(gatePda(mint), "confirmed"),
+    connection.getAccountInfo(memberPda(mint, claimant), "confirmed"),
     connection.getParsedAccountInfo(mint, "confirmed"),
   ]);
   if (!allocInfo) return null;
@@ -136,6 +163,23 @@ export async function readClaimState(
     throw new MarketingTxError({ message: "Allocation account has an unexpected layout.", code: "BAD_ACCOUNT" });
   }
   const claim = claimInfo ? decodeClaim(claimInfo.data) : null;
+  // The program's own reading: a gate or member is read only when it is a
+  // well-formed launchpad account of THIS allocation (and wallet); anything
+  // else is absent — open, cleared. Bytes that ARE ours but do not decode are
+  // a layout drift, and guessing "open" there could show a Claim button the
+  // chain refuses, so it throws like the allocation does.
+  const ours = (info: { owner: PublicKey } | null) => !!info && info.owner.equals(allocInfo.owner);
+  const gate = ours(gateInfo) ? decodeGate(gateInfo!.data) : null;
+  if (ours(gateInfo) && !gate) {
+    throw new MarketingTxError({ message: "The allocation's gate account has an unexpected layout.", code: "BAD_ACCOUNT" });
+  }
+  const member = ours(memberInfo) ? decodeMember(memberInfo!.data) : null;
+  if (ours(memberInfo) && !member) {
+    throw new MarketingTxError({ message: "This wallet's member account has an unexpected layout.", code: "BAD_ACCOUNT" });
+  }
+  const gateMode: MarketingGateMode = gate && gate.allocation === allocation.toBase58() ? gate.mode : "OPEN";
+  const memberStatus: MarketingMemberStatus =
+    member && member.allocation === allocation.toBase58() && member.wallet === claimant.toBase58() ? member.status : "CLEARED";
   // getParsedAccountInfo hands back the mint's owner AND decimals in one read;
   // fall back to the raw owner check if the RPC did not parse it.
   const parsed = mintInfo.value?.data;
@@ -148,7 +192,7 @@ export async function readClaimState(
   } else {
     tokenProgram = await resolveMintTokenProgram(connection, mint);
   }
-  return { allocation: decoded, claimed: claim?.claimed ?? 0n, decimals, tokenProgram };
+  return { allocation: decoded, claimed: claim?.claimed ?? 0n, gateMode, memberStatus, decimals, tokenProgram };
 }
 
 /* ── §2.2.3.4 math, bigint ───────────────────────────────────────────── */
@@ -159,6 +203,12 @@ export type ClaimGate =
   | "NO_SNAPSHOT"
   | "THRESHOLD_NOT_MET"
   | "WINDOW_CLOSED"
+  /** The founder removed this wallet from the allocation's list (program:
+   *  MarketingMemberRemoved, 6096) — refused in either mode. */
+  | "REMOVED"
+  /** The allocation is in whitelist mode and this wallet is not approved
+   *  (program: MarketingNotWhitelisted, 6095). */
+  | "NOT_WHITELISTED"
   /** The proof's tree is not the tree the chain holds (program: InvalidProof
    *  / InvalidPoints). The poll's publish and its DB "published" mark are two
    *  steps, so the server's latest published leaf and the stored root can
@@ -214,6 +264,10 @@ export function estimateClaimPayout(
   // MarketingClaimsClosed is `now >= claim_end + CLAIM_GRACE_SECONDS`).
   if (now >= a.claimEnd + BigInt(CLAIM_GRACE_SECS)) return none("WINDOW_CLOSED");
   if (points <= 0n) return none("NOTHING_TO_CLAIM");
+  // The membership rule, where the program checks it: after the clock and
+  // the points, before the proof (claim_marketing_v2 → membership_allows).
+  if (state.memberStatus === "REMOVED") return none("REMOVED");
+  if (state.gateMode === "WHITELIST" && state.memberStatus !== "APPROVED") return none("NOT_WHITELISTED");
   if (proofRoot !== undefined && !sameRoot(proofRoot, a.snapshotRoot)) return none("SNAPSHOT_MISMATCH");
   // A leaf larger than the whole tree can only come from a tree the chain does
   // not hold (the program says InvalidPoints), so it is a mismatch, not
@@ -228,6 +282,12 @@ export function estimateClaimPayout(
   if (payout === 0n) return { gate: "NOTHING_TO_CLAIM", payout: 0n, entitlement };
   return { gate: "OK", payout, entitlement };
 }
+
+/** The sentence for a `not_recorded` lookup — one constant, shown by every
+ *  claim surface (the leaderboard panel, the token's community page, the
+ *  Pre-launch board) so none of them words the wait differently. */
+export const NOT_RECORDED_CLAIM_COPY =
+  "The founder's slices are published on chain — Sigma records them by the next nightly run; check back then.";
 
 /** The user-facing sentence for a non-OK gate. */
 export function describeClaimGate(gate: ClaimGate): string {
@@ -244,6 +304,10 @@ export function describeClaimGate(gate: ClaimGate): string {
       return "The wallet threshold hasn't been met yet, so claims are locked.";
     case "WINDOW_CLOSED":
       return "The claim window has closed.";
+    case "REMOVED":
+      return "The founder removed this wallet from this allocation, so it can't claim.";
+    case "NOT_WHITELISTED":
+      return "This allocation pays only the wallets its founder approved, and this wallet isn't on that list.";
     case "SNAPSHOT_MISMATCH":
       // Not "the next 7 PM refresh fixes it": the poll does not reconcile a
       // published-but-unmarked row, so promising a time would be a guess.
@@ -271,7 +335,7 @@ export interface ClaimAllocationResult {
 }
 
 /**
- * The `claim_marketing` instruction with the composite hook's extras appended
+ * The `claim_marketing_v2` instruction with the composite hook's extras appended
  * for the vault → claimant_token transfer. The source owner is the MARKET PDA
  * (the vault's authority), which has no paper-hands row, so the hook passes
  * that half; the accounts are still required because Token-2022 invokes the
@@ -310,7 +374,7 @@ export async function claimAllocation(args: ClaimAllocationArgs): Promise<ClaimA
   const state = args.state ?? (await readClaimState(connection, mint, claimant));
   if (!state) {
     throw new MarketingTxError({
-      message: "This coin has no marketing allocation on chain.",
+      message: "This coin has no pre-launch marketing allocation on chain.",
       code: "NO_ALLOCATION",
     });
   }
@@ -327,7 +391,12 @@ export async function claimAllocation(args: ClaimAllocationArgs): Promise<ClaimA
     points,
     proof: args.proof.proof.map(proofHexToBytes),
   });
-  const signature = await sendMarketingTx([ix], signer.address);
+  // An explicit ceiling (CLAIM_COMPUTE_UNITS): the claim runs a Gold CPI and
+  // a hooked transfer, and must not fail on the 200k default after the prompt.
+  const signature = await sendMarketingTx(
+    [ComputeBudgetProgram.setComputeUnitLimit({ units: CLAIM_COMPUTE_UNITS }), ix],
+    signer.address
+  );
   return { signature, expectedPayout: est.payout };
 }
 

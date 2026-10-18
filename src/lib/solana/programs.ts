@@ -52,7 +52,17 @@ import {
 } from "@/lib/gold/pda";
 // The split's INPUT rule, shared with the form, the pipeline and both write
 // routes — one function, so the builder refuses exactly what they refuse.
-import { NO_GOLD_HOUR, SPLIT_LEG_BPS_SOLANA, validateLaunchSplit } from "./launchSplit";
+import { NO_GOLD_HOUR, SPLIT_LEG_BPS_SOLANA, validateLaunchSplit, type MarketingMode } from "./launchSplit";
+// Pre-launch marketing's on-chain bytes (mode, gate mode, member status) —
+// the isomorphic mirrors of the program's constants, pinned by verify-marketing.
+import {
+  GATE_MODE_OPEN,
+  GATE_MODE_WHITELIST,
+  MARKETING_MODE_CURATED,
+  MEMBER_STATUS_APPROVED,
+  MEMBER_STATUS_CLEARED,
+  MEMBER_STATUS_REMOVED,
+} from "@/lib/marketing/constants";
 
 /* ── Program IDs ─────────────────────────────────────────────── */
 //
@@ -417,6 +427,22 @@ export function deriveMarketingClaim(allocation: PublicKey, claimant: PublicKey)
  *  once by the launchpad Config.authority (set_marketing_authority). */
 export function deriveMarketingAuthority(): [PublicKey, number] {
   return PublicKey.findProgramAddressSync([Buffer.from("marketing_authority")], SIGMA_PROGRAM_ID);
+}
+
+/** ["mgate", allocation] — the allocation's Open ↔ Whitelist switch (58
+ *  bytes, 2026-10-17). Absent ⇔ open, version 0. Takes the ALLOCATION, as the
+ *  claim row's derivation does. */
+export function deriveMarketingGate(allocation: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync([Buffer.from("mgate"), allocation.toBuffer()], SIGMA_PROGRAM_ID);
+}
+
+/** ["mmember", allocation, wallet] — one wallet's standing on the founder's
+ *  list (82 bytes). Absent ⇔ cleared. */
+export function deriveMarketingMember(allocation: PublicKey, wallet: PublicKey): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("mmember"), allocation.toBuffer(), wallet.toBuffer()],
+    SIGMA_PROGRAM_ID
+  );
 }
 
 /** Derive the prediction-market PDA. The market_id is a freshly
@@ -1321,12 +1347,17 @@ export function launchSplitKeys(
 // compares these eight bytes against the IDL; a pasted constant can be
 // pasted wrong, and InstructionFallbackNotFound names none of this).
 const IX_CREATE_LAUNCH_SPLIT_DISCRIMINATOR = Uint8Array.from([147, 136, 33, 198, 139, 84, 125, 52]);
+// create_launch_split_v2 — the same accounts and ten args, then the
+// pre-launch marketing mode byte (2026-10-17). Verbatim from the IDL.
+const IX_CREATE_LAUNCH_SPLIT_V2_DISCRIMINATOR = Uint8Array.from([117, 36, 42, 177, 238, 149, 147, 190]);
 
 /** Named accounts of create_launch_split, in IDL order (two of them optional). */
 export const CREATE_LAUNCH_SPLIT_ACCOUNT_COUNT = 17;
 /** disc 8 + mode u8 + root [u8;32] + delay u32 + hour u8 + team_wallet pubkey
  *  + team u16 + dev u16 + holders u16 + marketing_bps u16 + window u32. */
 export const CREATE_LAUNCH_SPLIT_DATA_BYTES = 8 + 1 + 32 + 4 + 1 + 32 + 2 + 2 + 2 + 2 + 4;
+/** create_launch_split_v2: v1's 90 bytes + `marketing_mode: u8`. */
+export const CREATE_LAUNCH_SPLIT_V2_DATA_BYTES = CREATE_LAUNCH_SPLIT_DATA_BYTES + 1;
 
 export interface CreateLaunchSplitInstructionArgs {
   mint: PublicKey;
@@ -1349,6 +1380,11 @@ export interface CreateLaunchSplitInstructionArgs {
   marketingBps: number;
   /** 86_400..=1_814_400 when marketingBps > 0; ignored (sent as 0) otherwise. */
   marketingWindowSeconds: number;
+  /** Pre-launch marketing's mode (default OPEN). OPEN and WHITELIST are the
+   *  farmed allocation and keep v1's 90-byte wire; CURATED is
+   *  `create_launch_split_v2` with marketing_mode 1 (threshold 0, cap
+   *  10,000), refused without an allocation (MARKETING_MODE). */
+  marketingMode?: MarketingMode;
   /** True when the market will be quoted in a pair asset: a holders share is
    *  refused (SplitHoldersOnQuoteMarket, O6). The create itself takes no
    *  quote mint; init_quote_config follows and re-refuses. */
@@ -1357,7 +1393,10 @@ export interface CreateLaunchSplitInstructionArgs {
 
 /** sigma_launchpad::create_launch_split(mode, whitelist_root, delay_seconds,
  *  hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps,
- *  marketing_window_seconds) — 90 data bytes. THE one create.
+ *  marketing_window_seconds) — 90 data bytes. THE one create. With
+ *  `marketingMode: "CURATED"` it is create_launch_split_v2 instead: the same
+ *  seventeen accounts and ten args, then marketing_mode 1 — 91 bytes. The
+ *  farmed modes stay on v1 so a farmed launch's wire is the deployed one.
  *
  *  ⚠️ THE MINT IS NOT A SIGNER HERE, UNLIKE create_launch. The program does
  *  not `init` the mint: it must already exist as a Token-2022 mint carrying
@@ -1392,7 +1431,12 @@ export function buildCreateLaunchSplitInstruction(args: CreateLaunchSplitInstruc
       `delaySeconds must be an integer in 0..${MAX_LAUNCH_DELAY_SECONDS}, got ${args.delaySeconds}`
     );
   }
+  const marketingMode: MarketingMode = args.marketingMode ?? "OPEN";
+  const curated = marketingMode === "CURATED";
   const marketing = args.marketingBps > 0 ? { bps: args.marketingBps, windowSeconds: args.marketingWindowSeconds } : null;
+  // "chain" scope: the hashtag and the slices are not create arguments, so
+  // the builder is handed neither; a curated request with no allocation is
+  // still refused here (MARKETING_MODE — the program's MarketingModeInvalid).
   const refusal = validateLaunchSplit({
     chain: "solana",
     split: { teamBps: args.teamBps, devBps: args.devBps, holdersBps: args.holdersBps },
@@ -1401,7 +1445,11 @@ export function buildCreateLaunchSplitInstruction(args: CreateLaunchSplitInstruc
     hourUtc: args.hourUtc,
     pairMarket: !!args.pairMarket,
     presaleFixed: args.mode === LAUNCH_MODE_PRESALE_FIXED,
-    marketing,
+    marketing:
+      marketing || curated
+        ? { bps: args.marketingBps, windowSeconds: args.marketingWindowSeconds, mode: marketingMode, hashtag: null, slices: null }
+        : null,
+    scope: "chain",
   });
   if (refusal) throw new Error(`${refusal.code}: ${refusal.message}`);
   // The Gold program id is named as an account and seeds three PDAs. A
@@ -1443,7 +1491,7 @@ export function buildCreateLaunchSplitInstruction(args: CreateLaunchSplitInstruc
     ],
     data: Buffer.from(
       concatBytes(
-        IX_CREATE_LAUNCH_SPLIT_DISCRIMINATOR,
+        curated ? IX_CREATE_LAUNCH_SPLIT_V2_DISCRIMINATOR : IX_CREATE_LAUNCH_SPLIT_DISCRIMINATOR,
         encodeU8(args.mode),
         args.whitelistRoot,
         encodeU32(args.delaySeconds),
@@ -1453,7 +1501,11 @@ export function buildCreateLaunchSplitInstruction(args: CreateLaunchSplitInstruc
         encodeU16(args.devBps),
         encodeU16(args.holdersBps),
         encodeU16(marketing ? marketing.bps : 0),
-        encodeU32(marketing ? marketing.windowSeconds : 0)
+        encodeU32(marketing ? marketing.windowSeconds : 0),
+        // v2 only: the mode byte (1 = founder-curated). Never sent on v1 — an
+        // extra byte there would be ignored by Anchor's dispatch and the
+        // allocation silently farmed.
+        curated ? encodeU8(MARKETING_MODE_CURATED) : new Uint8Array(0)
       )
     ),
   });
@@ -1530,8 +1582,11 @@ export interface MarketingAllocationSnapshot {
   /** The creator's window, 86_400..=1_814_400. */
   windowSeconds: number;
   walletCapBps: number;
-  /** (bps / 100) × 5 — five real wallets per percent. */
+  /** (bps / 100) × 5 — five real wallets per percent; 0 when curated. */
   thresholdWallets: number;
+  /** Founder-curated ⇔ `thresholdWallets === 0` (the layout has no mode
+   *  field; a farmed threshold is ≥ 5 on every legal bps — 2026-10-17). */
+  curated: boolean;
   thresholdMet: boolean;
   /** 64 hex chars; all zeros until the first publish. */
   snapshotRoot: string;
@@ -1572,6 +1627,7 @@ export function decodeMarketingAllocationAccount(data: Buffer | Uint8Array): Mar
     windowSeconds: b.readUInt32LE(o.windowSeconds),
     walletCapBps: b.readUInt16LE(o.walletCapBps),
     thresholdWallets: b.readUInt16LE(o.thresholdWallets),
+    curated: b.readUInt16LE(o.thresholdWallets) === 0,
     thresholdMet: b[o.thresholdMet] === 1,
     snapshotRoot: b.subarray(o.snapshotRoot, o.snapshotRoot + 32).toString("hex"),
     totalPoints: b.readBigUInt64LE(o.totalPoints),
@@ -1646,9 +1702,117 @@ export function decodeMarketingAuthorityAccount(data: Buffer | Uint8Array): Mark
   return { authority: new PublicKey(b.subarray(8, 40)).toBase58(), bump: b[40]! };
 }
 
+/* ── Pre-launch marketing's switch and list (founder, 2026-10-17;
+ *    docs/pre-launch-marketing-2026-10-17.md §3.3) ───────────────────────
+ * Two launchpad accounts the founder alone writes, read by
+ * claim_marketing_v2 and nothing else: the gate (Open ↔ Whitelist, with a
+ * program-maintained approved count and a compare-and-swap version) and one
+ * member per listed wallet (cleared / approved / removed). Both ABSENT is the
+ * common case — open, cleared — and every reader here returns that state for
+ * a missing account, never an error. */
+
+/** `account:MarketingGate` / `account:MarketingMember` (state.rs pins both). */
+const MARKETING_GATE_DISCRIMINATOR = Uint8Array.from([62, 88, 245, 181, 226, 249, 231, 98]);
+const MARKETING_MEMBER_DISCRIMINATOR = Uint8Array.from([98, 152, 20, 87, 117, 205, 94, 204]);
+/** 8 + allocation 32 + mode 1 + approved_count 4 + version 4 + updated_at 8 + bump 1. */
+export const MARKETING_GATE_ACCOUNT_SIZE = 58;
+export const MARKETING_GATE_OFFSETS = { allocation: 8, mode: 40, approvedCount: 41, version: 45, updatedAt: 49, bump: 57 } as const;
+/** 8 + allocation 32 + wallet 32 + status 1 + updated_at 8 + bump 1 — also the
+ *  getProgramAccounts dataSize filter the member reader uses. */
+export const MARKETING_MEMBER_ACCOUNT_SIZE = 82;
+export const MARKETING_MEMBER_OFFSETS = { allocation: 8, wallet: 40, status: 72, updatedAt: 73, bump: 81 } as const;
+
+export type MarketingGateModeName = "OPEN" | "WHITELIST";
+export type MarketingMemberStatusName = "CLEARED" | "APPROVED" | "REMOVED";
+
+export interface MarketingGateSnapshot {
+  allocation: string;
+  mode: MarketingGateModeName;
+  /** Program-maintained count of APPROVED members. */
+  approvedCount: number;
+  /** The value the next set_marketing_mode must name as `expected_version`. */
+  version: number;
+  updatedAt: bigint;
+  bump: number;
+}
+
+export interface MarketingMemberSnapshot {
+  allocation: string;
+  wallet: string;
+  status: MarketingMemberStatusName;
+  updatedAt: bigint;
+  bump: number;
+}
+
+/** The gate the chain reads when there is none: open, nothing approved, version 0. */
+export function absentMarketingGate(allocation: PublicKey | string): MarketingGateSnapshot {
+  return {
+    allocation: typeof allocation === "string" ? allocation : allocation.toBase58(),
+    mode: "OPEN",
+    approvedCount: 0,
+    version: 0,
+    updatedAt: 0n,
+    bump: 0,
+  };
+}
+
+/** Decode a MarketingGate, or null for a wrong-length / wrong-type buffer or a
+ *  mode byte the program never writes (a drift must not read as "open"). */
+export function decodeMarketingGateAccount(data: Buffer | Uint8Array): MarketingGateSnapshot | null {
+  const b = asBuffer(data);
+  if (b.length !== MARKETING_GATE_ACCOUNT_SIZE || !hasDisc(b, MARKETING_GATE_DISCRIMINATOR)) return null;
+  const o = MARKETING_GATE_OFFSETS;
+  const modeByte = b[o.mode];
+  const mode: MarketingGateModeName | null =
+    modeByte === GATE_MODE_OPEN ? "OPEN" : modeByte === GATE_MODE_WHITELIST ? "WHITELIST" : null;
+  if (mode === null) return null;
+  return {
+    allocation: new PublicKey(b.subarray(o.allocation, o.allocation + 32)).toBase58(),
+    mode,
+    approvedCount: b.readUInt32LE(o.approvedCount),
+    version: b.readUInt32LE(o.version),
+    updatedAt: b.readBigInt64LE(o.updatedAt),
+    bump: b[o.bump]!,
+  };
+}
+
+/** Decode a MarketingMember, or null (same stance as the gate). */
+export function decodeMarketingMemberAccount(data: Buffer | Uint8Array): MarketingMemberSnapshot | null {
+  const b = asBuffer(data);
+  if (b.length !== MARKETING_MEMBER_ACCOUNT_SIZE || !hasDisc(b, MARKETING_MEMBER_DISCRIMINATOR)) return null;
+  const o = MARKETING_MEMBER_OFFSETS;
+  const statusByte = b[o.status];
+  const status: MarketingMemberStatusName | null =
+    statusByte === MEMBER_STATUS_CLEARED
+      ? "CLEARED"
+      : statusByte === MEMBER_STATUS_APPROVED
+        ? "APPROVED"
+        : statusByte === MEMBER_STATUS_REMOVED
+          ? "REMOVED"
+          : null;
+  if (status === null) return null;
+  return {
+    allocation: new PublicKey(b.subarray(o.allocation, o.allocation + 32)).toBase58(),
+    wallet: new PublicKey(b.subarray(o.wallet, o.wallet + 32)).toBase58(),
+    status,
+    updatedAt: b.readBigInt64LE(o.updatedAt),
+    bump: b[o.bump]!,
+  };
+}
+
+/** The on-chain byte for a member status word. */
+export function memberStatusByte(status: MarketingMemberStatusName): number {
+  return status === "APPROVED" ? MEMBER_STATUS_APPROVED : status === "REMOVED" ? MEMBER_STATUS_REMOVED : MEMBER_STATUS_CLEARED;
+}
+
 // Discriminators, VERBATIM from target/idl/sigma_launchpad.json (pinned by
 // verify-client-ordinals §2c against the IDL).
 const IX_CLAIM_MARKETING_DISCRIMINATOR = Uint8Array.from([160, 136, 12, 157, 28, 199, 50, 252]);
+// The pre-launch appends (2026-10-17), verbatim from the IDL.
+const IX_CLAIM_MARKETING_V2_DISCRIMINATOR = Uint8Array.from([183, 223, 248, 98, 215, 52, 40, 158]);
+const IX_SET_MARKETING_MODE_DISCRIMINATOR = Uint8Array.from([250, 153, 46, 17, 73, 76, 108, 85]);
+const IX_SET_MARKETING_MEMBER_DISCRIMINATOR = Uint8Array.from([110, 36, 186, 172, 221, 130, 27, 216]);
+const IX_PUBLISH_CURATED_SNAPSHOT_DISCRIMINATOR = Uint8Array.from([210, 71, 105, 201, 113, 78, 243, 196]);
 const IX_SETTLE_MARKETING_DISCRIMINATOR = Uint8Array.from([78, 223, 40, 229, 39, 187, 196, 141]);
 const IX_PAY_PAPER_HANDS_TAX_DISCRIMINATOR = Uint8Array.from([118, 174, 146, 174, 129, 11, 9, 210]);
 const IX_PUBLISH_MARKETING_SNAPSHOT_DISCRIMINATOR = Uint8Array.from([144, 163, 3, 132, 136, 55, 145, 78]);
@@ -1668,50 +1832,87 @@ function marketingAta(mint: PublicKey, owner: PublicKey, tokenProgram: PublicKey
   return getAssociatedTokenAddressSync(mint, owner, true, tokenProgram);
 }
 
-/** sigma_launchpad::claim_marketing(points: u64, proof: Vec<[u8;32]>) — 8 + 8
- *  + 4 + 32·n data bytes; twelve named accounts (Stream M §3):
+/** v1's twelve named accounts, shared by both claim builders (v2 appends two):
  *  allocation · market · claim · mint · vault · claimant · claimant_token ·
  *  row · gold_program · token_program · associated_token_program ·
  *  system_program. `claim` and the claimant's `row` are created on the first
- *  claim (rent from the claimant), hence writable even when absent.
- *  REMAINING accounts: the composite hook's extras for the vault → claimant
- *  transfer, source owner = the MARKET PDA, destination owner = the claimant
- *  (goldHookAccountMetas(mint, market, claimant)) — appended by the caller. */
-export function buildClaimMarketingInstruction(args: {
+ *  claim (rent from the claimant), hence writable even when absent. */
+function claimMarketingKeys(mint: PublicKey, claimant: PublicKey, tp: PublicKey): AccountMeta[] {
+  const [allocation] = deriveMarketingAllocation(mint);
+  const [market] = deriveSigmaMarket(mint);
+  return [
+    META(allocation, true),
+    META(market, false),
+    META(deriveMarketingClaim(allocation, claimant)[0], true),
+    META(mint, false),
+    META(deriveMarketingVault(mint)[0], true),
+    { pubkey: claimant, isSigner: true, isWritable: true },
+    META(marketingAta(mint, claimant, tp), true),
+    META(paperHandsRowPda(mint, claimant), true),
+    META(goldProgramId(), false),
+    META(tp, false),
+    META(ASSOCIATED_TOKEN_PROGRAM_ID, false),
+    META(SystemProgram.programId, false),
+  ];
+}
+
+interface ClaimMarketingBuildArgs {
   mint: PublicKey;
   claimant: PublicKey;
-  /** Millipoints from the snapshot leaf; > 0. */
+  /** The snapshot leaf's points (millipoints farmed; bps of supply curated); > 0. */
   points: bigint;
   /** Sibling hashes bottom-up; empty for a single-participant snapshot. */
   proof: Uint8Array[];
   /** Token-2022 unless a test says otherwise — every split mint is. */
   tokenProgram?: PublicKey;
-}): TransactionInstruction {
-  requireGoldForMarketing();
+}
+
+function claimMarketingData(disc: Uint8Array, args: ClaimMarketingBuildArgs): Buffer {
   if (args.points <= 0n) throw new Error("points must be > 0 (program: MarketingInvalidPoints)");
   args.proof.forEach((n, i) => {
     if (n.length !== 32) throw new Error(`proof[${i}] must be 32 bytes, got ${n.length}`);
   });
+  return Buffer.from(concatBytes(disc, encodeU64(args.points), encodeProofVec(args.proof)));
+}
+
+/** sigma_launchpad::claim_marketing — RETIRED 2026-10-17: the program refuses
+ *  it (MarketingClaimUseV2, 6097) before any write. Kept, renamed, ONLY so the
+ *  retirement can be pinned (verify-client-ordinals keeps one case on the
+ *  deployed wire); no app surface may send it — every claim is
+ *  buildClaimMarketingV2Instruction. Twelve named accounts, 8 + 8 + 4 + 32·n
+ *  data bytes. */
+export function buildClaimMarketingInstructionRetiredV1(args: ClaimMarketingBuildArgs): TransactionInstruction {
+  requireGoldForMarketing();
+  const tp = args.tokenProgram ?? TOKEN_2022_PROGRAM_ID;
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: claimMarketingKeys(args.mint, args.claimant, tp),
+    data: claimMarketingData(IX_CLAIM_MARKETING_DISCRIMINATOR, args),
+  });
+}
+
+/** sigma_launchpad::claim_marketing_v2(points: u64, proof: Vec<[u8;32]>) —
+ *  THE claim since 2026-10-17. v1's twelve named accounts, then the
+ *  allocation's ["mgate", allocation] and the claimant's ["mmember",
+ *  allocation, claimant], both READ-ONLY and both usually absent (open,
+ *  cleared) — the program reads each only as a well-formed launchpad account
+ *  and refuses a REMOVED member (6096) in either mode and an unlisted wallet
+ *  in whitelist mode (6095). 66 bytes over v1 on the wire, no second proof.
+ *  REMAINING accounts: the composite hook's extras for the vault → claimant
+ *  transfer, source owner = the MARKET PDA, destination owner = the claimant
+ *  (goldHookAccountMetas(mint, market, claimant)) — appended by the caller. */
+export function buildClaimMarketingV2Instruction(args: ClaimMarketingBuildArgs): TransactionInstruction {
+  requireGoldForMarketing();
   const tp = args.tokenProgram ?? TOKEN_2022_PROGRAM_ID;
   const [allocation] = deriveMarketingAllocation(args.mint);
-  const [market] = deriveSigmaMarket(args.mint);
   return new TransactionInstruction({
     programId: SIGMA_PROGRAM_ID,
     keys: [
-      META(allocation, true),
-      META(market, false),
-      META(deriveMarketingClaim(allocation, args.claimant)[0], true),
-      META(args.mint, false),
-      META(deriveMarketingVault(args.mint)[0], true),
-      { pubkey: args.claimant, isSigner: true, isWritable: true },
-      META(marketingAta(args.mint, args.claimant, tp), true),
-      META(paperHandsRowPda(args.mint, args.claimant), true),
-      META(goldProgramId(), false),
-      META(tp, false),
-      META(ASSOCIATED_TOKEN_PROGRAM_ID, false),
-      META(SystemProgram.programId, false),
+      ...claimMarketingKeys(args.mint, args.claimant, tp),
+      META(deriveMarketingGate(allocation)[0], false),
+      META(deriveMarketingMember(allocation, args.claimant)[0], false),
     ],
-    data: Buffer.from(concatBytes(IX_CLAIM_MARKETING_DISCRIMINATOR, encodeU64(args.points), encodeProofVec(args.proof))),
+    data: claimMarketingData(IX_CLAIM_MARKETING_V2_DISCRIMINATOR, args),
   });
 }
 
@@ -1853,6 +2054,127 @@ export function buildSetMarketingAuthorityInstruction(args: {
       META(SystemProgram.programId, false),
     ],
     data: Buffer.from(concatBytes(IX_SET_MARKETING_AUTHORITY_DISCRIMINATOR, args.newAuthority.toBytes())),
+  });
+}
+
+/** sigma_launchpad::set_marketing_mode(expected_version: u32, mode: u8) — 13
+ *  data bytes; four named accounts: allocation · marketing_gate (writable,
+ *  init_if_needed) · founder (signer, pays the gate's rent) · system_program.
+ *  Founder-signed (MarketingUnauthorized otherwise). COMPARE-AND-SWAP:
+ *  `expectedVersion` is the gate's current version (0 when absent) or the
+ *  program refuses MarketingGateStale (6098); WHITELIST with no approved
+ *  member on chain is MarketingWhitelistEmpty (6099); a curated allocation has
+ *  no switch (6094); from claim_end the list is frozen (6073). */
+export function buildSetMarketingModeInstruction(args: {
+  founder: PublicKey;
+  mint: PublicKey;
+  expectedVersion: number;
+  mode: MarketingGateModeName;
+}): TransactionInstruction {
+  if (!Number.isInteger(args.expectedVersion) || args.expectedVersion < 0 || args.expectedVersion > 0xffff_ffff) {
+    throw new Error(`expectedVersion must be a u32, got ${args.expectedVersion}`);
+  }
+  if (args.mode !== "OPEN" && args.mode !== "WHITELIST") throw new Error(`mode must be OPEN or WHITELIST, got ${String(args.mode)}`);
+  const [allocation] = deriveMarketingAllocation(args.mint);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      META(allocation, false),
+      META(deriveMarketingGate(allocation)[0], true),
+      { pubkey: args.founder, isSigner: true, isWritable: true },
+      META(SystemProgram.programId, false),
+    ],
+    data: Buffer.from(
+      concatBytes(
+        IX_SET_MARKETING_MODE_DISCRIMINATOR,
+        encodeU32(args.expectedVersion),
+        encodeU8(args.mode === "WHITELIST" ? GATE_MODE_WHITELIST : GATE_MODE_OPEN)
+      )
+    ),
+  });
+}
+
+/** sigma_launchpad::set_marketing_member(wallet: Pubkey, status: u8) — 41 data
+ *  bytes; five named accounts: allocation · marketing_gate (writable,
+ *  init_if_needed) · marketing_member (writable, init_if_needed) · founder
+ *  (signer, pays both rents) · system_program. The wallet travels as an ARG in
+ *  the founder's own signed transaction — a server cannot add a payee. The
+ *  founder's own key is refused (MarketingFounderCannotClaim); several of
+ *  these share one transaction (MEMBER_WRITES_PER_TX, pinned by
+ *  verify-marketing §6 against the 1,232-byte packet). */
+export function buildSetMarketingMemberInstruction(args: {
+  founder: PublicKey;
+  mint: PublicKey;
+  wallet: PublicKey;
+  status: MarketingMemberStatusName;
+}): TransactionInstruction {
+  if (args.status !== "CLEARED" && args.status !== "APPROVED" && args.status !== "REMOVED") {
+    throw new Error(`status must be CLEARED, APPROVED or REMOVED, got ${String(args.status)}`);
+  }
+  if (args.wallet.equals(args.founder)) {
+    throw new Error("MARKETING_FOUNDER_MEMBER: the founder's own wallet cannot be on its list (program: MarketingFounderCannotClaim)");
+  }
+  const [allocation] = deriveMarketingAllocation(args.mint);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      META(allocation, false),
+      META(deriveMarketingGate(allocation)[0], true),
+      META(deriveMarketingMember(allocation, args.wallet)[0], true),
+      { pubkey: args.founder, isSigner: true, isWritable: true },
+      META(SystemProgram.programId, false),
+    ],
+    data: Buffer.from(
+      concatBytes(IX_SET_MARKETING_MEMBER_DISCRIMINATOR, args.wallet.toBytes(), encodeU8(memberStatusByte(args.status)))
+    ),
+  });
+}
+
+/** sigma_launchpad::publish_curated_snapshot(root: [u8;32], participant_count:
+ *  u32, expected_total_claimed: u64) — 52 data bytes; two named accounts:
+ *  allocation (writable) · founder (signer). The founder publishes its OWN
+ *  slices (2026-10-17): the leaves are snapshot leaves (wallet, slice in bps
+ *  of supply), the program fixes total_points at the allocation's bps, and
+ *  the threshold (0) latches on the first publish. Curated only
+ *  (MarketingNotCurated, 6101); the root is built in the browser from the
+ *  slices on screen (src/lib/marketing/snapshotTree.ts).
+ *
+ *  `expectedTotalClaimed` is the allocation's `total_claimed` exactly as the
+ *  plan read it beside the claims (planCuratedPublish's
+ *  `expectedTotalClaimed`) — a compare-and-swap: a claim that lands between
+ *  that read and this publish moves it, and the program refuses
+ *  (MarketingCuratedClaimsMoved, 6102) rather than publish slices planned
+ *  without that claim. Never a value fetched separately at send time — that
+ *  would compare the chain against itself. */
+export function buildPublishCuratedSnapshotInstruction(args: {
+  founder: PublicKey;
+  mint: PublicKey;
+  root: Uint8Array;
+  participantCount: number;
+  expectedTotalClaimed: bigint;
+}): TransactionInstruction {
+  if (args.root.length !== 32) throw new Error(`root must be 32 bytes, got ${args.root.length}`);
+  if (args.root.every((b) => b === 0)) throw new Error("root must not be all zeros (program: MarketingInvalidSnapshot)");
+  if (!Number.isInteger(args.participantCount) || args.participantCount < 1 || args.participantCount > 0xffff_ffff) {
+    throw new Error(`participantCount must be an integer in 1..4294967295, got ${args.participantCount}`);
+  }
+  if (typeof args.expectedTotalClaimed !== "bigint" || args.expectedTotalClaimed < 0n || args.expectedTotalClaimed > 0xffff_ffff_ffff_ffffn) {
+    throw new Error(`expectedTotalClaimed must be a bigint in 0..2^64-1, got ${String(args.expectedTotalClaimed)}`);
+  }
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      META(deriveMarketingAllocation(args.mint)[0], true),
+      { pubkey: args.founder, isSigner: true, isWritable: false },
+    ],
+    data: Buffer.from(
+      concatBytes(
+        IX_PUBLISH_CURATED_SNAPSHOT_DISCRIMINATOR,
+        args.root,
+        encodeU32(args.participantCount),
+        encodeU64(args.expectedTotalClaimed)
+      )
+    ),
   });
 }
 

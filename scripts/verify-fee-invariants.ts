@@ -1405,19 +1405,31 @@ function main() {
     // the LEGACY branch with the whole creator leg routed the old way — the
     // one shape §4c exists to forbid. Founder, 2026-10-17: "Bagwork split
     // waits for the program append — no surface offers it until then." This
-    // pins the rule where it would be broken first: the composer, the Solana
-    // pipeline, the EVM hook and both write routes name no bagwork field, and
-    // the console's chip stays unbuilt. A surface that starts offering it
-    // fails here by design and must land WITH the program append.
+    // pins the rule where it would be broken first: the Solana pipeline, the
+    // EVM hook and both write routes name no bagwork field, the composer only
+    // LISTS it, and the console's chip stays unbuilt. A surface that starts
+    // offering it fails here by design and must land WITH the program append.
+    //
+    // RE-PINNED 2026-10-17, BY DESIGN (docs/pre-launch-marketing-2026-10-17.md
+    // §3.1, §3.10 item 3). The founder's directive makes step 1 of the
+    // composer "picking exactly one contract — Big Red, Gold Standard, or
+    // Bagwork", so the composer now SHOWS Bagwork as a third option that can
+    // never be selected. That is listing, not offering, and the pin moves to
+    // exactly that shape rather than being loosened: the composer may say the
+    // word in ONE place only — its non-selectable CONTRACT_OPTIONS entry
+    // (`selectable: false`, "Coming soon — its fee split isn't live yet.") —
+    // and nowhere else, comments included; and `ContractPick`, the type every
+    // state, payload and wire field of the pick is built from, has no member
+    // for it. The other four surfaces keep the bare ban unchanged.
+    const COMPOSER = "src/components/launchpad/LaunchCreateInline.tsx";
     const NO_BAGWORK_SURFACE = [
-      "src/components/launchpad/LaunchCreateInline.tsx",
       "src/lib/solana/launchPipeline.ts",
       "src/lib/evm/useEvmLaunch.ts",
       "src/app/api/launchpad/metadata/route.ts",
       "src/app/api/launchpad/evm/record/route.ts",
     ];
     // A file that moved is a failure of THIS pin, not a crash of the whole gate.
-    const missingSurface = NO_BAGWORK_SURFACE.filter((f) => !existsSync(join(ROOT, f)));
+    const missingSurface = [COMPOSER, ...NO_BAGWORK_SURFACE].filter((f) => !existsSync(join(ROOT, f)));
     check(
       missingSurface.length === 0,
       "§4d every pinned creation surface exists at its path",
@@ -1428,9 +1440,39 @@ function main() {
     );
     check(
       offering.length === 0,
-      "§4d no creation surface, builder or write route offers Bagwork (create_launch_bagwork writes no LaunchSplit yet — founder 2026-10-17)",
+      "§4d no builder or write route offers Bagwork (create_launch_bagwork writes no LaunchSplit yet — founder 2026-10-17)",
       offering.length ? `offering it: ${offering.join(", ")}` : undefined
     );
+    {
+      const composerSrc = existsSync(join(ROOT, COMPOSER)) ? readFileSync(join(ROOT, COMPOSER), "utf8") : "";
+      // The ONE entry, whole: its key, its name, its line and `selectable:
+      // false`. Raw source (not comment-stripped) on purpose — the remainder
+      // check below must see comments too.
+      const BAGWORK_ENTRY =
+        /\{\s*key: "bagwork",\s*name: "Bagwork",\s*line: "Coming soon — its fee split isn't live yet\.",\s*selectable: false,?\s*\}/g;
+      const entries = composerSrc.match(BAGWORK_ENTRY) ?? [];
+      check(
+        entries.length === 1,
+        "§4d the composer lists Bagwork from exactly ONE CONTRACT_OPTIONS entry, and that entry carries `selectable: false` (\"Coming soon — its fee split isn't live yet.\")",
+        `found ${entries.length} such entr${entries.length === 1 ? "y" : "ies"}`
+      );
+      const rest = composerSrc.replace(BAGWORK_ENTRY, "");
+      const strays = rest
+        .split("\n")
+        .map((ln, i) => ({ ln, i }))
+        .filter(({ ln }) => /bagwork/i.test(ln));
+      check(
+        strays.length === 0,
+        "§4d and the composer names it NOWHERE else — no state, payload, wire field, branch or comment",
+        strays.map((x) => `L${x.i + 1}: ${x.ln.trim().slice(0, 100)}`).join("\n        ")
+      );
+      const pickType = stripComments(composerSrc, ".tsx").match(/type ContractPick = ([^;]+);/);
+      check(
+        pickType !== null && pickType[1].replace(/\s+/g, " ").trim() === '"bigred" | "gold"',
+        "§4d ContractPick is exactly \"bigred\" | \"gold\" — the pick's type has no member for Bagwork, so no state or payload can carry it",
+        pickType ? `ContractPick = ${pickType[1].trim()}` : "type ContractPick not found in the composer"
+      );
+    }
     const consoleSrc = readFileSync(join(ROOT, "src/components/create/CreateConsole.tsx"), "utf8");
     check(
       /id: "bagwork",\s*name: "Bagwork",\s*line: "[^"]*",\s*built: false,/.test(consoleSrc),
@@ -1513,13 +1555,65 @@ function main() {
     // trades without its split (omission is REFUSED, never routed — the only
     // omission that still folds is the legacy plain-mint referral).
     const RETIREMENTS = ["MarketingRetiredUseSplit", "GoldRetiredUseSplit", "SplitMissing"];
+    // 6093–6102 — pre-launch marketing's three modes (founder, 2026-10-17;
+    // docs/pre-launch-marketing-2026-10-17.md §3.3), appended after
+    // SplitMissing in the design's order. MOVED BY DESIGN on 2026-10-17: the
+    // roster below was exact at 6092 and these nine are a deliberate append
+    // (verify-deployed-idl-parity §B proves the ordinals follow the deployed
+    // tail), not a renumbering. MOVED BY DESIGN again the same day: 6102
+    // MarketingCuratedClaimsMoved, publish_curated_snapshot's compare-and-swap
+    // on total_claimed (the review's fix wave; the instruction is undeployed,
+    // so its wire could still take the argument) — one more append.
+    const PRE_LAUNCH_ERRORS = [
+      "MarketingModeInvalid", "MarketingGateCurated", "MarketingNotWhitelisted", "MarketingMemberRemoved",
+      "MarketingClaimUseV2", "MarketingGateStale", "MarketingWhitelistEmpty", "MarketingCuratedFounderPublish",
+      "MarketingNotCurated", "MarketingCuratedClaimsMoved",
+    ];
     const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
     const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
-      tailAt === 61 && JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS]),
-      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), then MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092 — in §6.5's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+      tailAt === 61 &&
+        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102) — in §6.5's and the 2026-10-17 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
       `appended: ${lpTail.join(", ")}`
     );
+    // ── The launchpad's INSTRUCTION roster, exact (as verify-gold pins gold's) ──
+    // Anchor 0.31.1 turns EVERY fn inside `#[program] mod sigma_launchpad`
+    // into an instruction (or the fallback), whatever its visibility — so a
+    // helper written inside the mod is a public door no review asked for, and
+    // §B of verify-deployed-idl-parity accepts it silently as an "append". The
+    // shared create body (create_launch_split_impl) and the shared claim body
+    // (marketing::pay_claim) live OUTSIDE the mod for exactly this reason; this
+    // pins that nothing else slipped in. Read from the built IDL — run
+    // `anchor build` first. Moved deliberately on 2026-10-17 by the five
+    // pre-launch appends (create_launch_split_v2, set_marketing_mode,
+    // set_marketing_member, claim_marketing_v2, publish_curated_snapshot).
+    {
+      const idlPath = join(ROOT, "target/idl/sigma_launchpad.json");
+      const LAUNCHPAD_INSTRUCTIONS = [
+        "buy", "buy_v2", "claim_marketing", "claim_marketing_v2", "claim_presale", "claim_reflections",
+        "configure_big_red", "create_launch", "create_launch_bagwork", "create_launch_gold", "create_launch_marketing",
+        "create_launch_split", "create_launch_split_v2", "execute_big_red", "graduate", "init_big_red_state",
+        "init_quote_config", "initialize_config", "migrate", "pay_paper_hands_tax", "publish_curated_snapshot",
+        "publish_marketing_snapshot", "reclaim_big_red", "sell", "sell_v2", "set_launch_referral",
+        "set_marketing_authority", "set_marketing_member", "set_marketing_mode", "settle_marketing",
+        "sweep_stalled_lp_reserve", "top_up_big_red", "update_config",
+      ];
+      const lpIdlIx = existsSync(idlPath)
+        ? ((JSON.parse(readFileSync(idlPath, "utf8")) as { instructions: { name: string }[] }).instructions ?? []).map((i) => i.name).sort()
+        : null;
+      check(
+        lpIdlIx !== null && JSON.stringify(lpIdlIx) === JSON.stringify([...LAUNCHPAD_INSTRUCTIONS].sort()),
+        `the launchpad IDL's instruction roster is exactly the ${LAUNCHPAD_INSTRUCTIONS.length} named — no helper inside the #[program] mod became a door`,
+        lpIdlIx === null
+          ? "target/idl/sigma_launchpad.json is missing — run `anchor build`"
+          : `extra: ${lpIdlIx.filter((n) => !LAUNCHPAD_INSTRUCTIONS.includes(n)).join(", ") || "none"}; missing: ${LAUNCHPAD_INSTRUCTIONS.filter((n) => !lpIdlIx.includes(n)).join(", ") || "none"}`
+      );
+      check(
+        /\nfn create_launch_split_impl\(/.test(lpLib) && lpLib.indexOf("fn create_launch_split_impl(") < lpLib.indexOf("pub mod sigma_launchpad"),
+        "the shared create body (fn create_launch_split_impl) is crate-level, declared before `pub mod sigma_launchpad` — not a third create door"
+      );
+    }
     check(
       /return Err\(LaunchpadError::GoldRetiredUseSplit\.into\(\)\)/.test(lpLib) &&
         /return Err\(LaunchpadError::MarketingRetiredUseSplit\.into\(\)\)/.test(lpLib),

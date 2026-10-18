@@ -15,6 +15,14 @@
 // callers change what they SEND and nothing about how they call. `sweep` is
 // gone: both end-of-window paths BURN now (`ixSettle`, O11).
 //
+// THE CLAIM IS v2 (founder's pre-launch marketing directive, 2026-10-17;
+// docs/pre-launch-marketing-2026-10-17.md §3.3–§3.4): `encodeClaim` / `ixClaim`
+// emit `claim_marketing_v2`, which carries the allocation's gate and the
+// claimant's member account so the founder's whitelist and removals are
+// enforced on chain. v1 is retired (the program refuses it, 6097) — this
+// module never builds it. Three founder-signed appends sit beside it:
+// `ixSetMarketingMode`, `ixSetMarketingMember`, `ixPublishCuratedSnapshot`.
+//
 // HOOKED TRANSFERS. `claim_marketing` ends in a vault → claimant transfer and
 // `pay_paper_hands_tax` in up to two payer → team / payer → founder transfers,
 // each invoking the composite Gold hook, whose FIVE extras are derived
@@ -33,14 +41,23 @@ import {
   MARKETING_ALLOCATION_OFFSETS,
   MARKETING_AUTHORITY_ACCOUNT_SIZE,
   MARKETING_CLAIM_ACCOUNT_SIZE,
-  buildClaimMarketingInstruction,
+  MARKETING_GATE_ACCOUNT_SIZE,
+  MARKETING_GATE_OFFSETS,
+  MARKETING_MEMBER_ACCOUNT_SIZE,
+  MARKETING_MEMBER_OFFSETS,
+  buildClaimMarketingV2Instruction,
   buildPayPaperHandsTaxInstruction,
+  buildPublishCuratedSnapshotInstruction,
   buildPublishMarketingSnapshotInstruction,
   buildSetMarketingAuthorityInstruction,
+  buildSetMarketingMemberInstruction,
+  buildSetMarketingModeInstruction,
   buildSettleMarketingInstruction,
   decodeMarketingAllocationAccount,
   decodeMarketingAuthorityAccount,
   decodeMarketingClaimAccount,
+  decodeMarketingGateAccount,
+  decodeMarketingMemberAccount,
 } from "@/lib/solana/programs";
 import {
   PAPERHANDS_ROW_ACCOUNT_LEN as GOLD_PAPERHANDS_ROW_ACCOUNT_LEN,
@@ -53,6 +70,10 @@ import type {
   AllocationAccount,
   ClaimAccount,
   MarketingAuthorityAccount,
+  MarketingGateAccount,
+  MarketingGateMode,
+  MarketingMemberAccount,
+  MarketingMemberStatus,
   PaperHandsRowAccount,
 } from "@/lib/marketing/types";
 
@@ -100,10 +121,12 @@ export interface ClaimArgs {
   proof: readonly Uint8Array[];
 }
 
-/** claim_marketing(points: u64, proof: Vec<[u8;32]>) — 8 + 8 + 4 + 32·n bytes. */
+/** claim_marketing_v2(points: u64, proof: Vec<[u8;32]>) — 8 + 8 + 4 + 32·n
+ *  bytes (the same args as the retired v1; only the discriminator and the two
+ *  trailing accounts differ). */
 export function encodeClaim(a: ClaimArgs): Buffer {
   assertU64("points", a.points);
-  return buildClaimMarketingInstruction({
+  return buildClaimMarketingV2Instruction({
     mint: THROWAWAY,
     claimant: THROWAWAY,
     points: a.points,
@@ -137,6 +160,26 @@ export function encodeSetMarketingAuthority(newAuthority: PublicKey): Buffer {
   return buildSetMarketingAuthorityInstruction({ authority: THROWAWAY, newAuthority }).data;
 }
 
+/** set_marketing_mode(expected_version: u32, mode: u8) — 8 + 4 + 1 = 13 bytes. */
+export function encodeSetMarketingMode(expectedVersion: number, mode: MarketingGateMode): Buffer {
+  return buildSetMarketingModeInstruction({ founder: THROWAWAY, mint: THROWAWAY, expectedVersion, mode }).data;
+}
+
+/** set_marketing_member(wallet: Pubkey, status: u8) — 8 + 32 + 1 = 41 bytes. */
+export function encodeSetMarketingMember(wallet: PublicKey, status: MarketingMemberStatus): Buffer {
+  // The founder slot only has to differ from the wallet for the builder's
+  // founder refusal; the data does not carry it.
+  const founder = wallet.equals(THROWAWAY) ? new PublicKey(new Uint8Array(32).fill(1)) : THROWAWAY;
+  return buildSetMarketingMemberInstruction({ founder, mint: THROWAWAY, wallet, status }).data;
+}
+
+/** publish_curated_snapshot(root: [u8;32], participant_count: u32,
+ *  expected_total_claimed: u64) — 8 + 32 + 4 + 8 = 52 bytes. The last field is
+ *  the compare-and-swap on the allocation's total_claimed (6102). */
+export function encodePublishCuratedSnapshot(root: Uint8Array, participantCount: number, expectedTotalClaimed: bigint): Buffer {
+  return buildPublishCuratedSnapshotInstruction({ founder: THROWAWAY, mint: THROWAWAY, root, participantCount, expectedTotalClaimed }).data;
+}
+
 /* ── Instruction builders (the old names, the launchpad's instructions) ── */
 
 export type AccountKey = { pubkey: PublicKey; isSigner: boolean; isWritable: boolean };
@@ -155,10 +198,11 @@ export interface ClaimAccounts {
   tokenProgram?: PublicKey;
 }
 
-/** Named accounts only — append the composite hook's extras for the vault →
- *  claimant transfer (source owner = the MARKET PDA) before sending. */
+/** claim_marketing_v2 — named accounts only (v1's twelve, then the gate and
+ *  the member); append the composite hook's extras for the vault → claimant
+ *  transfer (source owner = the MARKET PDA) before sending. */
 export function ixClaim(a: ClaimAccounts & ClaimArgs): TransactionInstruction {
-  return buildClaimMarketingInstruction({ ...a, proof: [...a.proof] });
+  return buildClaimMarketingV2Instruction({ ...a, proof: [...a.proof] });
 }
 
 /** settle_marketing — permissionless, no remaining accounts (a burn is not a
@@ -192,6 +236,38 @@ export function ixSetMarketingAuthority(a: { authority: PublicKey; newAuthority:
   return buildSetMarketingAuthorityInstruction(a);
 }
 
+/** The founder's Open ↔ Whitelist flip — compare-and-swap on the gate's version. */
+export function ixSetMarketingMode(a: {
+  founder: PublicKey;
+  mint: PublicKey;
+  expectedVersion: number;
+  mode: MarketingGateMode;
+}): TransactionInstruction {
+  return buildSetMarketingModeInstruction(a);
+}
+
+/** One wallet's standing on the founder's list. */
+export function ixSetMarketingMember(a: {
+  founder: PublicKey;
+  mint: PublicKey;
+  wallet: PublicKey;
+  status: MarketingMemberStatus;
+}): TransactionInstruction {
+  return buildSetMarketingMemberInstruction(a);
+}
+
+/** The founder's own curated publish — `expectedTotalClaimed` is the
+ *  total_claimed the plan read beside the claims (the compare-and-swap). */
+export function ixPublishCuratedSnapshot(a: {
+  founder: PublicKey;
+  mint: PublicKey;
+  root: Uint8Array;
+  participantCount: number;
+  expectedTotalClaimed: bigint;
+}): TransactionInstruction {
+  return buildPublishCuratedSnapshotInstruction(a);
+}
+
 /* ── Account decoders (the old names, the new layouts) ───────────────── */
 
 /** Field offsets INCLUDING the 8-byte discriminator — Stream M §2's. */
@@ -202,6 +278,11 @@ export const ALLOCATION_ACCOUNT_LEN = MARKETING_ALLOCATION_ACCOUNT_SIZE;
 export const CLAIM_ACCOUNT_LEN = MARKETING_CLAIM_ACCOUNT_SIZE;
 /** 8 + 32 + 1. */
 export const MARKETING_AUTHORITY_ACCOUNT_LEN = MARKETING_AUTHORITY_ACCOUNT_SIZE;
+/** MarketingGate: 8 + 50; MarketingMember: 8 + 74 (2026-10-17). */
+export const GATE_OFFSETS = MARKETING_GATE_OFFSETS;
+export const GATE_ACCOUNT_LEN = MARKETING_GATE_ACCOUNT_SIZE;
+export const MEMBER_OFFSETS = MARKETING_MEMBER_OFFSETS;
+export const MEMBER_ACCOUNT_LEN = MARKETING_MEMBER_ACCOUNT_SIZE;
 /** sigma-gold's PaperHandsRow: 8 + 105 (Stream G). */
 export const PAPERHANDS_ROW_OFFSETS = GOLD_PAPERHANDS_ROW_OFFSETS;
 export const PAPERHANDS_ROW_ACCOUNT_LEN = GOLD_PAPERHANDS_ROW_ACCOUNT_LEN;
@@ -222,6 +303,17 @@ export function decodeClaim(data: Buffer | Uint8Array): ClaimAccount | null {
 
 export function decodeMarketingAuthority(data: Buffer | Uint8Array): MarketingAuthorityAccount | null {
   return decodeMarketingAuthorityAccount(data);
+}
+
+/** A MarketingGate, or null for bytes that are not one. ABSENCE (no account)
+ *  is the caller's "open, version 0". */
+export function decodeGate(data: Buffer | Uint8Array): MarketingGateAccount | null {
+  return decodeMarketingGateAccount(data);
+}
+
+/** A MarketingMember, or null for bytes that are not one. ABSENCE is "cleared". */
+export function decodeMember(data: Buffer | Uint8Array): MarketingMemberAccount | null {
+  return decodeMarketingMemberAccount(data);
 }
 
 /** A paper-hands row, or null for a wrong-length / wrong-type buffer. The

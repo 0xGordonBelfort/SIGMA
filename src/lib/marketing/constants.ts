@@ -1,4 +1,4 @@
-// Marketing allocation + X engagement — shared constants.
+// Pre-launch marketing (the allocation) + X engagement — shared constants.
 //
 // ISOMORPHIC. Imported by the create form (slider bounds, helper copy), the
 // leaderboard panel (refresh line, threshold copy), the poll route, the sell
@@ -81,6 +81,62 @@ export const PAPERHANDS_FREE_BPS = 2000;
 /** mirrors sigma_paperhands::TAX_BPS — 33% of the excess, rounded UP, paid in
  *  the launch token to the founder. */
 export const PAPERHANDS_TAX_BPS = 3300;
+
+// ── Pre-launch marketing's modes (founder, 2026-10-17;
+//    docs/pre-launch-marketing-2026-10-17.md §3.3) — mirrors of
+//    programs/sigma-launchpad/src/constants.rs, pinned by verify-marketing §6 ──
+
+/** create_launch_split_v2's `marketing_mode` byte (mirrors
+ *  sigma-launchpad::MARKETING_MODE_FARMED / MARKETING_MODE_CURATED). Open and
+ *  Whitelist are both FARMED on chain; the gate decides which is enforced. */
+export const MARKETING_MODE_FARMED = 0;
+export const MARKETING_MODE_CURATED = 1;
+/** A curated allocation's wallet cap — the whole bucket, so a slice is paid
+ *  in full (mirrors sigma-launchpad::MARKETING_CURATED_WALLET_CAP_BPS). */
+export const CURATED_WALLET_CAP_BPS = 10_000;
+/** MarketingGate.mode (mirrors sigma-launchpad::MARKETING_GATE_OPEN / _WHITELIST). */
+export const GATE_MODE_OPEN = 0;
+export const GATE_MODE_WHITELIST = 1;
+/** MarketingMember.status (mirrors sigma-launchpad::MARKETING_MEMBER_*). */
+export const MEMBER_STATUS_CLEARED = 0;
+export const MEMBER_STATUS_APPROVED = 1;
+export const MEMBER_STATUS_REMOVED = 2;
+/** The dashboard's (and the DB enum's) words for the member status, to the
+ *  on-chain byte. */
+export const MEMBER_STATUS_CODE = {
+  CLEARED: MEMBER_STATUS_CLEARED,
+  APPROVED: MEMBER_STATUS_APPROVED,
+  REMOVED: MEMBER_STATUS_REMOVED,
+} as const;
+
+/** THE DEEPEST SNAPSHOT TREE THE SERVER PUBLISHES (§3.3 "Size"): depth 11 →
+ *  2,048 leaves. A claim_marketing_v2 at this depth, with every account it
+ *  carries (fourteen named, the composite hook's six) and the two
+ *  compute-budget instructions the claim path adds, is the largest claim a
+ *  wallet sends — verify-marketing §6d serialises exactly that transaction:
+ *  1,222 of 1,232 bytes, so depth 12 (1,254) cannot be claimed at all. A
+ *  deeper tree would publish leaves no wallet could claim, so the poll
+ *  publishes the top MAX_SNAPSHOT_LEAVES by points (deterministic ties) and
+ *  logs the cut. */
+export const MAX_SNAPSHOT_PROOF_DEPTH = 11;
+export const MAX_SNAPSHOT_LEAVES = 2 ** MAX_SNAPSHOT_PROOF_DEPTH;
+
+/** set_marketing_member instructions per founder-signed transaction — the most
+ *  that fit the 1,232-byte packet at the WORST case useSigma's send produces
+ *  (the priority-fee instruction AND a sniper preset's tip transfer). Each
+ *  write adds one 32-byte member key and a ~49-byte instruction; the
+ *  allocation, the gate, the founder and the programs are shared. Measured
+ *  and pinned by verify-marketing §6d, which serialises a chunk of exactly
+ *  this many (1,165 bytes) and asserts one more would not fit (1,246). */
+export const MEMBER_WRITES_PER_TX = 10;
+
+/** Compute units for a claim: a sigma-gold CPI (the row is created on a first
+ *  claim) plus a hooked transfer, two init_if_needed accounts and, since v2,
+ *  two seed checks on the gate and the member. Set explicitly so a claim does
+ *  not fail on the 200k default after the wallet prompt — the same ceiling the
+ *  launch and useSigma's claim already use (MARKETING_LAUNCH_COMPUTE_UNITS).
+ *  Not a measurement of the v2 path: the localnet suite runs it under 1,000,000. */
+export const CLAIM_COMPUTE_UNITS = 600_000;
 
 /** Merkle domain separators (§2.5). A leaf hash and a node hash can never
  *  collide because their first byte differs. Same bytes on both chains. */

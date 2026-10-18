@@ -398,6 +398,46 @@ pub const MARKETING_WALLET_CAP_BPS: u16 = 500;
 pub const PAPER_HANDS_TAX_BPS: u64 = 3_300;
 
 // ──────────────────────────────────────────────────────────────────────────
+// Pre-launch marketing — the three modes (founder's directive and handoff,
+// 2026-10-17; design docs/pre-launch-marketing-2026-10-17.md §3.3). APPENDED.
+// The allocation's 178-byte layout does not change: a founder-curated
+// allocation is the one whose threshold is 0 (a farmed threshold is five per
+// percent, ≥ 5 on every legal bps), and the Open ↔ Whitelist switch lives in
+// a sibling account, so no deployed account moved.
+// ──────────────────────────────────────────────────────────────────────────
+
+/// `create_launch_split_v2`'s `marketing_mode`: the farmed campaign (Open or
+/// Whitelist — the hashtag decides who scores, the gate decides who is paid).
+pub const MARKETING_MODE_FARMED: u8 = 0;
+/// `create_launch_split_v2`'s `marketing_mode`: founder-curated — the
+/// founder's own slices, no farming, no points, no threshold. Fixed at
+/// creation (threshold 0, cap `MARKETING_CURATED_WALLET_CAP_BPS`); not
+/// switchable, exactly as the directive says.
+pub const MARKETING_MODE_CURATED: u8 = 1;
+/// A curated slice is paid whole: the 5% per-wallet cap exists against farmed
+/// whale concentration, and here the founder is the allocator — a slice above
+/// 5% capped at 5% would burn its own remainder at settle with no error.
+pub const MARKETING_CURATED_WALLET_CAP_BPS: u16 = 10_000;
+/// ["mgate", allocation] — the Open ↔ Whitelist switch the founder signs.
+/// Absent ⇔ open, version 0.
+pub const MARKETING_GATE_SEED: &[u8] = b"mgate";
+/// ["mmember", allocation, wallet] — one wallet's standing on the list the
+/// founder signs. Absent ⇔ cleared.
+pub const MARKETING_MEMBER_SEED: &[u8] = b"mmember";
+/// `MarketingGate.mode`: anyone the snapshot pays may claim (a REMOVED member
+/// excepted — an Open-mode prune is on chain and immediate).
+pub const MARKETING_GATE_OPEN: u8 = 0;
+/// `MarketingGate.mode`: only an APPROVED member may claim.
+pub const MARKETING_GATE_WHITELIST: u8 = 1;
+/// `MarketingMember.status` — the absent state, and the Open-mode undo.
+pub const MARKETING_MEMBER_CLEARED: u8 = 0;
+/// `MarketingMember.status` — on the founder's list (counted in
+/// `MarketingGate.approved_count`).
+pub const MARKETING_MEMBER_APPROVED: u8 = 1;
+/// `MarketingMember.status` — refused at claim in either mode.
+pub const MARKETING_MEMBER_REMOVED: u8 = 2;
+
+// ──────────────────────────────────────────────────────────────────────────
 // Bagwork — BAGWORK_CONTRACT_SPEC.md. The rules live in programs/sigma-bagwork;
 // what is here is only what the VENUE needs to open the launch and pay a claim.
 // APPENDED.
