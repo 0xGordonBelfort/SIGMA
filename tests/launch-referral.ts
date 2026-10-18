@@ -82,15 +82,36 @@ import {
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
+import { PollingConnection } from "./lib/polling-connection";
 import * as fs from "fs";
 import * as path from "path";
 
-const provider = anchor.AnchorProvider.env();
-anchor.setProvider(provider);
-const connection = provider.connection;
+/** ⚠️ ONE CONNECTION FOR THE WHOLE FILE, AND IT CONFIRMS OVER HTTP.
+ *  This file used to confirm on TWO connections. `fund`, the spl-token helpers
+ *  and `send` used its own `AnchorProvider.env()` one, while every `.rpc()`
+ *  went through `anchor.workspace.SigmaLaunchpad`. That is a process-wide cache
+ *  bound to the provider that was global at FIRST access, which in a full run
+ *  is tests/big-red.ts's (tests/bagwork.ts and tests/bagwork-reflections.ts
+ *  record the same trap, measured). On 2026-10-18 the file's own connection
+ *  stopped delivering signature notifications partway through two full runs.
+ *  Every airdrop confirm after that point timed out, so each later spec died in
+ *  its first `fund` before any of its `.rpc()` calls ran.
+ *  So the Programs are built on this provider, nothing global is set, and the
+ *  connection is a PollingConnection (tests/lib/polling-connection.ts). Every
+ *  confirmation here then asks `getSignatureStatuses` and never waits on a
+ *  websocket subscription. "confirmed" throughout, for the reason bagwork.ts
+ *  gives: one commitment for every read, write and preflight. */
+const envProvider = anchor.AnchorProvider.env();
+const connection = new PollingConnection(envProvider.connection.rpcEndpoint, "confirmed");
+const provider = new anchor.AnchorProvider(connection, envProvider.wallet, {
+  commitment: "confirmed",
+  preflightCommitment: "confirmed",
+});
 const wallet = provider.wallet;
+const idlOf = (name: string) =>
+  JSON.parse(fs.readFileSync(path.join(process.cwd(), "target", "idl", `${name}.json`), "utf8"));
 
-const launchpad = anchor.workspace.SigmaLaunchpad as Program<any>;
+const launchpad = new Program(idlOf("sigma_launchpad"), provider) as Program<any>;
 // An `any` IDL gives TS nothing to map over, so `launchpad.account.market` is a
 // type error that resolves fine at runtime. One narrow cast instead of `as any`
 // at every read — the same shape tests/big-red.ts uses.
@@ -150,7 +171,9 @@ const referralPda = (mint: PublicKey) => pda([seed("referral"), mint.toBuffer()]
  *  race that moves around between runs. Measured here: two of seventeen specs
  *  died that way on the first run, both in `create_launch`, neither having
  *  anything to do with the referral. Pinning both to `confirmed` asks for a
- *  blockhash the validator has definitely banked. */
+ *  blockhash the validator has definitely banked. The provider at the top of
+ *  the file is now built at `confirmed` as well; TX still states it on every
+ *  call, because the spl-token helpers only get the options they are passed. */
 const TX = { commitment: "confirmed" as const, preflightCommitment: "confirmed" as const };
 
 const sol = (n: number) => new BN(n * LAMPORTS_PER_SOL);
@@ -181,8 +204,12 @@ async function tokenBal(addr: PublicKey, programId = TOKEN_PROGRAM_ID): Promise<
  *  fail for a reason that has nothing to do with the referral, and an
  *  `expectFail` spec would read as proof of a gate that is not there. */
 async function fund(pk: PublicKey, amountSol: number) {
-  const sig = await connection.requestAirdrop(pk, amountSol * LAMPORTS_PER_SOL);
-  await connection.confirmTransaction(sig, "confirmed");
+  // The faucet signs with a blockhash a few slots behind finalized, older than
+  // this one, so this lastValidBlockHeight outlasts the airdrop's real expiry
+  // and can only make the wait longer, never shorter.
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+  const signature = await connection.requestAirdrop(pk, amountSol * LAMPORTS_PER_SOL);
+  await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
 }
 
 /** The clock the program reads (`Clock::get`), not the host's. */
@@ -1858,7 +1885,7 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
   // path, not the fee model, would decide where the slice landed.
   const AMM_IN = BigInt(LAMPORTS_PER_SOL);
 
-  const dex = anchor.workspace.SigmaDex as Program<any>;
+  const dex = new Program(idlOf("sigma_dex"), provider) as Program<any>;
   const dexAccount = dex.account as unknown as Fetchable;
   const dexPda = (seeds: (Buffer | Uint8Array)[]) =>
     PublicKey.findProgramAddressSync(seeds, dex.programId)[0];
