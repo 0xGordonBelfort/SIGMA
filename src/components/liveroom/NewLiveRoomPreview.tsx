@@ -19,6 +19,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -43,7 +44,7 @@ import { getConnection as getSolanaConnection } from "@/lib/solanaConfig";
 import { useRoomChat } from "./hooks/useRoomChat";
 import { useRoomConnection } from "./hooks/useRoomConnection";
 import { RoomAudioProvider } from "./RoomAudioProvider";
-import { describeAudioFailure } from "./audioCopy";
+import { describeAudioFailure, MIC_COPY } from "./audioCopy";
 // The subscriber gate is the legacy room's, verbatim — same blurred lock
 // card, same Subscribe CTA, same checkout sheet. Importing it keeps ONE
 // implementation of the paid-room wall rather than a second, thinner one.
@@ -148,6 +149,12 @@ import {
 import type { VideoParticipant } from "./stage/VideoStageGrid";
 import { setSpeakingVideoId } from "./stage/speakingVideoStore";
 import { RoomSpeakingBridge } from "./stage/RoomSpeakingBridge";
+import { RoomParticipantsBridge } from "./stage/RoomParticipantsBridge";
+import {
+  deriveLiveAudience,
+  type LiveParticipantRow,
+} from "./stage/liveAudience";
+import { onBroadcast } from "@/lib/realtime/sharedBroadcast";
 import { useCustomOverlays } from "@/lib/liveroom/useCustomOverlays";
 import {
   useLiveAds,
@@ -299,6 +306,35 @@ const SEED_REQUESTS: SpeakRequest[] = [
   mkReq(LISTENER_RONAN, "speak", 3),
   mkReq(LISTENER_LEO, "video", 1),
 ];
+
+// The server's stage cap for a REAL space: StreamHost rows, the creator's
+// slot-0 row included (requests/[reqId] and cohost-invites both refuse at 4).
+const SERVER_MAX_HOST_ROWS = 4;
+
+// Server error codes from the stage routes → words a host can act on.
+function stageErrorCopy(code: unknown, fallback: string): string {
+  switch (code) {
+    case "MAX_HOSTS_REACHED":
+    case "STAGE_FULL":
+      return "The stage is full — remove someone first.";
+    case "ALREADY_HOST":
+      return "They're already on stage.";
+    case "ALREADY_RESOLVED":
+      return "That request was already handled.";
+    case "STAGE_CHANGED":
+      return "The stage just changed — try again.";
+    case "USER_NOT_FOUND":
+      return "That account no longer exists.";
+    case "FORBIDDEN":
+      return "Only the space's creator can do that.";
+    case "UNAUTHORIZED":
+      return "Sign in to do that.";
+    case "NOT_FOUND":
+      return "That request is gone — it may have been cancelled.";
+    default:
+      return fallback;
+  }
+}
 
 // Mock incoming Super Chats (from OTHER viewers) — the preview cycles through
 // these to fire the public slide-in notification. The real room feeds these
@@ -498,16 +534,39 @@ export function NewLiveRoomPreview({
       }
     : MOCK_CREATOR;
 
+  // The space's creator and title as the SERVER reports them (written by
+  // hydrateStage, real spaces only). Display-only fallbacks for a room that
+  // was opened without the opener's meta — accepting a co-host invite from
+  // the toast, for one — which otherwise showed a literal "@host" with no
+  // face. Never an input to viewerIsRoomHost: they decide nothing.
+  const [serverCreator, setServerCreator] = useState<{
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  } | null>(null);
+  const [serverTitle, setServerTitle] = useState<string | null>(null);
+
   // The REAL host of a joined embedded room, built from the opener's meta —
-  // never the viewer. Badges stay empty (we don't know the host's real badges;
-  // fabricating the gold check here would be dishonest).
+  // never the viewer — with the server's creator filling any gap. Badges stay
+  // empty (we don't know the host's real badges; fabricating the gold check
+  // here would be dishonest).
+  const roomHostUsername =
+    roomMeta?.hostUsername ??
+    serverCreator?.username ??
+    roomMeta?.hostName ??
+    "host";
   const roomHost: MobileHost | null =
     embedded && !viewerIsRoomHost
       ? {
-          userId: `room-host:${roomMeta?.hostUsername ?? roomMeta?.hostName ?? "host"}`,
-          username: roomMeta?.hostUsername ?? roomMeta?.hostName ?? "host",
-          displayName: roomMeta?.hostName ?? roomMeta?.hostUsername ?? null,
-          avatarUrl: roomMeta?.hostAvatarUrl ?? null,
+          userId: `room-host:${roomHostUsername}`,
+          username: roomHostUsername,
+          displayName:
+            roomMeta?.hostName ??
+            serverCreator?.displayName ??
+            roomMeta?.hostUsername ??
+            serverCreator?.username ??
+            null,
+          avatarUrl: roomMeta?.hostAvatarUrl ?? serverCreator?.avatarUrl ?? null,
           isCreator: true,
           badges: [],
         }
@@ -1947,19 +2006,36 @@ export function NewLiveRoomPreview({
   // Bumped whenever 25 hearts award a diamond — drives the top-bar green
   // explosion + the diamond that flutters onto the diamond counter.
   const [diamondAwardKey, setDiamondAwardKey] = useState(0);
+  /* ── IS THIS A REAL SPACE, OR DEMO FURNITURE? ────────────────────────────
+     Hoisted above the request AND stage state because both SEEDS depend on
+     it. Same `space-` prefix test the reactions and ads persistence already
+     use: an embedded room with a real stream id is a real space; the
+     standalone preview and `space-…` demo rooms are not. */
+  const moderationLive =
+    embedded && typeof roomId === "string" && !roomId.startsWith("space-");
   // Pending incoming requests from listeners.
   // SEED_REQUESTS / the seeded stage below are demo furniture: invented
   // people (some gold-verified) shown as if they were really in the room.
+  // ⚠️ DEMO SURFACES ONLY. This used to check DEMO_MODE alone, and beta runs
+  // with DEMO_MODE on — so every REAL space opened with Ronan and Leo already
+  // waiting in the host's Requests tab, and accepting one put a fixture
+  // account on stage. A real space fills this from the server instead (see
+  // hydrateStage below).
   const [speakRequests, setSpeakRequests] = useState<SpeakRequest[]>(
-    DEMO_MODE ? SEED_REQUESTS : []
+    DEMO_MODE && !moderationLive ? SEED_REQUESTS : []
   );
-  /* ── IS THIS A REAL SPACE, OR DEMO FURNITURE? ────────────────────────────
-     Hoisted above the stage state because the SEED depends on it. Same
-     `space-` prefix test the reactions and ads persistence already use: an
-     embedded room with a real stream id is a real space; the standalone
-     preview and `space-…` demo rooms are not. */
-  const moderationLive =
-    embedded && typeof roomId === "string" && !roomId.startsWith("space-");
+  /* ── WHO IS REALLY HERE ──────────────────────────────────────────────────
+     Remote LiveKit participants, reported by RoomParticipantsBridge (mounted
+     inside RoomAudioProvider below). Real spaces build their listener list
+     from this; demo rooms never mount the bridge. */
+  const [liveParticipants, setLiveParticipants] = useState<
+    LiveParticipantRow[]
+  >([]);
+  // Server facts the real roster needs, written by hydrateStage: the
+  // stream's creator (so they are never listed as a listener), and how many
+  // StreamHost rows exist (the server's seat cap is 4 rows, creator included).
+  const [serverCreatorId, setServerCreatorId] = useState<string | null>(null);
+  const [serverHostCount, setServerHostCount] = useState(0);
 
   /* Everyone on stage (NOT the host), each with INDEPENDENT flags.
      ⚠️ THE FIXTURE SEED IS FOR DEMO SURFACES ONLY, AND THAT MATTERS NOW.
@@ -2023,8 +2099,31 @@ export function NewLiveRoomPreview({
       : null,
   });
 
+  /* ── ORDERED, NOT RACED ───────────────────────────────────────────────────
+     Several reads can be in flight at once (an action's own follow-up, a
+     broadcast, a reconnect), and whichever answered LAST used to win — so a
+     slow read taken before a promotion could land after a fresh one and pull
+     the new speaker back off stage, or bring an accepted request back for a
+     second Accept. Each read now carries a sequence number and is applied
+     only if nothing newer has been applied. An optimistic edit (Accept,
+     Decline, Request to Speak, Remove) invalidates every read already in
+     flight, because each of those read the database before the tap. */
+  const hydrateSeq = useRef(0);
+  const hydrateApplied = useRef(0);
+  const invalidateHydrates = () => {
+    hydrateApplied.current = ++hydrateSeq.current;
+  };
+  // Request ids an Accept / Decline is settling right now: never re-shown by
+  // a read that raced the action.
+  const settlingRequestIds = useRef(new Set<string>());
+  // The listener's own Request to Speak while its POST / DELETE is in flight,
+  // so a read that raced it neither drops the lit button nor relights it.
+  const ownSpeakPending = useRef<"raise" | "cancel" | null>(null);
+  const viewerId = viewer.userId;
+
   const hydrateStage = useCallback(async () => {
     if (!moderationLive || !roomId) return;
+    const seq = ++hydrateSeq.current;
     try {
       /* TWO SOURCES, ON PURPOSE.
          · /api/streams/[id]      — public, unauthenticated: who is on stage,
@@ -2032,14 +2131,19 @@ export function NewLiveRoomPreview({
          · …/moderation (GET)     — host-gated: who is force-muted. `mutedAt`
                                     is deliberately NOT in the public payload
                                     (see that route's `select` note), so mute
-                                    state has to come from here. A non-host
-                                    gets 403 and simply has no mute overlay —
-                                    which is correct, because the roster's
-                                    moderation controls are host-only anyway. */
-      const [streamRes, modRes] = await Promise.all([
-        fetch(`/api/streams/${roomId}`),
-        fetch(`/api/streams/${roomId}/moderation`).catch(() => null),
-      ]);
+                                    state has to come from here.
+         Only the creator and stage members may read the mute list. Every
+         listener runs this on every broadcast, so a listener no longer sends
+         the guaranteed-403 moderation GET at all; the creator starts both at
+         once. no-store throughout: a cached answer would replay the roster
+         from before the change that triggered the read. */
+      const readModeration = () =>
+        fetch(`/api/streams/${roomId}/moderation`, {
+          cache: "no-store",
+        }).catch(() => null);
+      const streamReq = fetch(`/api/streams/${roomId}`, { cache: "no-store" });
+      const earlyMod = viewerIsRoomHost ? readModeration() : null;
+      const streamRes = await streamReq;
       if (!streamRes.ok) return;
       const json = await streamRes.json();
 
@@ -2051,13 +2155,102 @@ export function NewLiveRoomPreview({
       const rows: any[] = Array.isArray(stream?.hosts) ? stream.hosts : [];
       const creatorId: string | null = stream?.creatorId ?? null;
 
+      const modRes = earlyMod
+        ? await earlyMod
+        : rows.some((h) => h?.userId === viewerId)
+          ? await readModeration()
+          : null;
       let mutedIds = new Set<string>();
       if (modRes && modRes.ok) {
         const mod = await modRes.json().catch(() => null);
         mutedIds = new Set(
           (mod?.mutedSpeakers ?? []).map((m: any) => m.userId)
         );
+      } else if (
+        modRes &&
+        modRes.status === 403 &&
+        rows.some((h) => h?.userId === viewerId)
+      ) {
+        // The moderation GET refuses a stage member ONLY when their own row
+        // is force-muted (its predicate is `mutedAt == null`). That refusal
+        // is the one way a muted speaker learns it: without this their own
+        // row read unmuted, and their mic notice told them to reopen the
+        // space — which mints the same muted grant, forever.
+        mutedIds.add(viewerId);
       }
+
+      // A newer read already painted: this one saw an older database.
+      if (seq <= hydrateApplied.current) return;
+      hydrateApplied.current = seq;
+
+      setServerCreatorId(creatorId);
+      setServerHostCount(rows.length);
+      const creator = stream?.creator;
+      setServerCreator(
+        typeof creator?.username === "string" && creator.username
+          ? {
+              username: creator.username,
+              displayName: creator.displayName ?? null,
+              avatarUrl: creator.avatarUrl ?? null,
+            }
+          : null
+      );
+      setServerTitle(
+        typeof stream?.title === "string" && stream.title ? stream.title : null
+      );
+
+      /* REAL REQUESTS. The same payload carries every PENDING speak request
+         for a host (creator or StreamHost row) and only the viewer's OWN rows
+         for anyone else — which is exactly what each side renders: the
+         host's Requests tab, and a listener's lit "Request to Speak" button
+         surviving a reload. Server kinds are HAND / SPEAK; both mean "let me
+         speak" here. One entry per person (newest row's id first, the rest
+         kept so a Cancel or Decline settles all of them), and nobody already
+         on stage. */
+      const onStage = new Set(rows.map((h) => h?.userId));
+      const reqRows: any[] = Array.isArray(stream?.speakRequests)
+        ? stream.speakRequests
+        : [];
+      const byUser = new Map<string, SpeakRequest>();
+      const idsByUser = new Map<string, { id: string; at: number }[]>();
+      for (const r of reqRows) {
+        const u = r?.user;
+        if (!u?.username || typeof r?.userId !== "string") continue;
+        if (r.status && r.status !== "PENDING") continue;
+        if (onStage.has(r.userId)) continue;
+        if (typeof r.id !== "string" || settlingRequestIds.current.has(r.id))
+          continue;
+        const requestedAt = Date.parse(r.createdAt) || 0;
+        const ids = idsByUser.get(r.userId) ?? [];
+        ids.push({ id: r.id, at: requestedAt });
+        idsByUser.set(r.userId, ids);
+        const prior = byUser.get(r.userId);
+        if (prior && prior.requestedAt >= requestedAt) continue;
+        byUser.set(r.userId, {
+          userId: r.userId,
+          username: u.username,
+          displayName: u.displayName ?? null,
+          avatarUrl: u.avatarUrl ?? null,
+          kind: "speak",
+          requestedAt,
+        });
+      }
+      const serverRequests: SpeakRequest[] = [...byUser.values()].map((r) => {
+        const ids = (idsByUser.get(r.userId) ?? [])
+          .sort((a, b) => b.at - a.at)
+          .map((x) => x.id);
+        return { ...r, requestId: ids[0], otherRequestIds: ids.slice(1) };
+      });
+      setSpeakRequests((prev) => {
+        const own = ownSpeakPending.current;
+        if (own === "cancel")
+          return serverRequests.filter((r) => r.userId !== viewerId);
+        if (own === "raise" && !serverRequests.some((r) => r.userId === viewerId)) {
+          const mine = prev.find((r) => r.userId === viewerId);
+          if (mine) return [...serverRequests, mine];
+        }
+        return serverRequests;
+      });
 
       setStage((prev) =>
         rows
@@ -2083,11 +2276,125 @@ export function NewLiveRoomPreview({
       // Offline / transient — keep whatever the roster already shows rather
       // than blanking a host's stage list on one failed poll.
     }
-  }, [moderationLive, roomId]);
+  }, [moderationLive, roomId, viewerId, viewerIsRoomHost]);
 
   useEffect(() => {
     void hydrateStage();
   }, [hydrateStage]);
+
+  /* ── LIVE UPDATES FOR THE STAGE AND THE REQUESTS QUEUE ───────────────────
+     The server already broadcasts every change that moves someone on or off
+     stage or into the queue — host_added / host_removed on :hosts (promote,
+     invite accept, removal), request_created / request_resolved on
+     :requests, and the moderation verbs on :moderation. Nothing in this room
+     listened, so a promotion showed up on nobody's screen until a reload and
+     the promoted listener kept a raise-hand button.
+
+     ⚠️ SIGNALS, NEVER DATA. These channels are public and forgeable (anyone
+     with the bundled anon key can send on them), so an event carries nothing
+     into this room: onBroadcast hands the callback no message at all, and
+     each event only schedules a re-read of the authoritative GET.
+
+     THE SCHEDULE IS BOUNDED BOTH WAYS, because a forged or merely busy
+     stream of events must neither starve the room nor flood the server:
+       · trailing debounce (250 ms, plus up to 500 ms of per-listener jitter
+         so a full room does not refetch in the same tick) — a burst costs
+         one read;
+       · MAX_WAIT — a read is guaranteed within 1.5 s of the first event of a
+         burst, so a steady stream can no longer reset the timer forever and
+         swallow a real host_added; it also caps forged load at one read per
+         1.5 s per client;
+       · one read in flight at a time, plus exactly one follow-up if events
+         arrived meanwhile.
+
+     MISSED EVENTS. A broadcast is fire-and-forget: a listener whose socket
+     blinked during host_added would keep a raise-hand over a live mic grant.
+     So the room also re-reads when a channel (re)joins, when the tab becomes
+     visible again, and on LiveKit's own stateful signals (reconnect, any
+     permission change — see RoomParticipantsBridge's onResync). */
+  const hydrateRef = useRef(hydrateStage);
+  hydrateRef.current = hydrateStage;
+  const refetchSoonRef = useRef<(() => void) | null>(null);
+  const requestRefetch = useCallback(() => refetchSoonRef.current?.(), []);
+  useEffect(() => {
+    if (!moderationLive || !roomId) return;
+    const DEBOUNCE_MS = 250;
+    const MAX_WAIT_MS = 1500;
+    const HOLD_MS = 8000;
+    const jitterMs = viewerIsRoomHost ? 0 : Math.floor(Math.random() * 500);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let burstStart = 0;
+    let running = false;
+    let again = false;
+    let disposed = false;
+    const run = async () => {
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
+      let holdTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        // A read that hangs (a dead cellular link, a slow access check) must
+        // not hold every catch-up hostage. After HOLD_MS the guard is
+        // released; if the slow read ever lands, the sequence check drops it
+        // whenever a newer read has already painted.
+        await Promise.race([
+          hydrateRef.current(),
+          new Promise<void>((resolve) => {
+            holdTimer = setTimeout(resolve, HOLD_MS);
+          }),
+        ]);
+      } finally {
+        if (holdTimer !== null) clearTimeout(holdTimer);
+        running = false;
+        if (again && !disposed) {
+          again = false;
+          schedule();
+        }
+      }
+    };
+    const schedule = () => {
+      if (disposed) return;
+      const now = Date.now();
+      if (timer === null) burstStart = now;
+      else clearTimeout(timer);
+      const wait = Math.max(
+        0,
+        Math.min(DEBOUNCE_MS + jitterMs, burstStart + MAX_WAIT_MS - now)
+      );
+      timer = setTimeout(() => {
+        timer = null;
+        void run();
+      }, wait);
+    };
+    refetchSoonRef.current = schedule;
+    const offs = [
+      onBroadcast(`stream:${roomId}:hosts`, ["host_added", "host_removed"], schedule, {
+        onSubscribed: schedule,
+      }),
+      onBroadcast(
+        `stream:${roomId}:requests`,
+        ["request_created", "request_resolved"],
+        schedule,
+        { onSubscribed: schedule }
+      ),
+      onBroadcast(`stream:${roomId}:moderation`, "*", schedule, {
+        onSubscribed: schedule,
+      }),
+    ];
+    const onVisible = () => {
+      if (document.visibilityState === "visible") schedule();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      disposed = true;
+      if (timer !== null) clearTimeout(timer);
+      if (refetchSoonRef.current === schedule) refetchSoonRef.current = null;
+      for (const off of offs) off();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [moderationLive, roomId, viewerIsRoomHost]);
   // Which participant is the room host (hand-off flips this). A joined
   // embedded room seeds the REAL host from the opener's meta — the viewer is
   // the host only in their own room (key={roomId} remounts per room, so the
@@ -2252,10 +2559,18 @@ export function NewLiveRoomPreview({
   // Look up any known participant by id — covers all mock users (+ the real
   // host of a joined embedded room) so a handed-off host (removed from
   // `stage`) is still resolvable.
+  // A REAL space resolves only real people: the viewer, the room's host and
+  // whoever the server has on stage. The fixture cast exists only in demo
+  // rooms — in a real one, a fixture id here would be a Kick/Ban/hand-off
+  // target that belongs to nobody.
   const participantsById = new Map<string, MobileHost>(
-    [viewer, ...(roomHost ? [roomHost] : []), COHOST, SPEAKER_ARIA, ...LISTENERS].map(
-      (p) => [p.userId, p]
-    )
+    [
+      viewer,
+      ...(roomHost ? [roomHost] : []),
+      ...(moderationLive
+        ? stage.map((p) => p.host)
+        : [COHOST, SPEAKER_ARIA, ...LISTENERS]),
+    ].map((p) => [p.userId, p])
   );
   // Current room host (display) — isCreator:true so the grid renders "Host".
   const currentHost: MobileHost = {
@@ -2286,22 +2601,105 @@ export function NewLiveRoomPreview({
   // (they joined as a listener) — that's also what anchors their self-reaction
   // pops + the lit "Request to Speak" state to a real tile.
   const stageIds = new Set(stage.map((p) => p.host.userId));
-  const audience = [
-    ...(embedded &&
-    !isHost &&
-    viewer.userId !== currentHostId &&
-    !stageIds.has(viewer.userId)
-      ? [{ ...viewer, isCreator: false }]
-      : []),
-    // LISTENERS are three fixture accounts (Ash / Ronan / Leo). Padding a real
-    // room's audience with people who aren't there overstates the room and
-    // makes the listener count a lie — demo seam only.
-    ...(DEMO_MODE
-      ? LISTENERS.filter(
-          (l) => !stageIds.has(l.userId) && l.userId !== currentHostId
-        )
-      : []),
-  ];
+  /* ── THE LISTENER LIST ──────────────────────────────────────────────────
+     REAL SPACE: everyone LiveKit says is connected (RoomParticipantsBridge),
+     minus the host and the stage, plus the viewer's own tile when they are a
+     listener. This is what was missing: the list used to be the viewer plus
+     three fixtures, so the host never saw a real joiner and had nobody real
+     to invite.
+     DEMO ROOM / STANDALONE PREVIEW: unchanged — the viewer's self-branch,
+     padded with the fixture listeners in DEMO_MODE. */
+  // Memoized: the real list is rebuilt only when its inputs change, so the
+  // room's other re-renders (hearts, timers) hand the grid the SAME tiles and
+  // its memoized tiles skip. `viewer` is a fresh object every render, so its
+  // content stands in for it in the deps.
+  const stageKey = stage.map((p) => p.host.userId).join("|");
+  const viewerTileKey = [
+    viewer.userId,
+    viewer.username,
+    viewer.displayName ?? "",
+    viewer.avatarUrl ?? "",
+    viewer.badges?.length ?? 0,
+  ].join("\u0000");
+  const roomHostName = roomHost?.username ?? null;
+  const realAudience = useMemo(
+    () =>
+      moderationLive
+        ? deriveLiveAudience({
+            live: liveParticipants,
+            creatorId: serverCreatorId,
+            roomHostUsername: roomHostName,
+            stageIds: new Set(stageKey ? stageKey.split("|") : []),
+            viewer,
+            isHost,
+            currentHostId,
+          })
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      moderationLive,
+      liveParticipants,
+      serverCreatorId,
+      roomHostName,
+      stageKey,
+      viewerTileKey,
+      isHost,
+      currentHostId,
+    ]
+  );
+  const audience: MobileHost[] = realAudience
+    ? realAudience
+    : [
+        ...(embedded &&
+        !isHost &&
+        viewer.userId !== currentHostId &&
+        !stageIds.has(viewer.userId)
+          ? [{ ...viewer, isCreator: false }]
+          : []),
+        // LISTENERS are three fixture accounts (Ash / Ronan / Leo). Padding a
+        // real room's audience with people who aren't there overstates the
+        // room and makes the listener count a lie — demo seam only.
+        ...(DEMO_MODE
+          ? LISTENERS.filter(
+              (l) => !stageIds.has(l.userId) && l.userId !== currentHostId
+            )
+          : []),
+      ];
+  // A listener the host promoted is on stage now: their action bar must
+  // offer a real mic instead of the raise-hand. UI ROLE IS NOT CHANGED — the
+  // Requests tab, End and the broadcast menu stay with the creator, and the
+  // server's publish grant (RoomMicBridge reads it live) is still the gate.
+  const viewerOnStage = moderationLive && stageIds.has(viewer.userId);
+  // The mic button follows the SERVER's stage rows, but the publish right
+  // comes from LiveKit — and the live push can miss (a failed or
+  // unconfigured projection, a token minted before the promotion). Then the
+  // generic "you're a listener, a host has to bring you up" would be false:
+  // they ARE up, and the fix is theirs, not the host's.
+  const myStageRow = viewerOnStage
+    ? stage.find((p) => p.host.userId === viewer.userId)
+    : undefined;
+  const shownMicNotice =
+    micNotice === MIC_COPY.notPermitted && myStageRow
+      ? myStageRow.muted
+        ? MIC_COPY.onStageMuted
+        : MIC_COPY.onStageNoGrant
+      : micNotice;
+  // Tapping a tile. Stable identity (the logic lives in a ref) so the grid's
+  // memoized tiles are not invalidated by a new closure every render.
+  // Inviting to stage is a host/co-host action — never available to a plain
+  // listener, and never targeting yourself. Tapping an AUDIENCE member opens
+  // the quick-invite sheet (X-Spaces style); on-stage tiles and your own tile
+  // do nothing here.
+  const tapUserRef = useRef<(h: MobileHost) => void>(() => {});
+  tapUserRef.current = (h: MobileHost) => {
+    if (!isHost) return;
+    if (h.userId === currentUserId) return;
+    if (audience.some((a) => a.userId === h.userId)) setInviteTarget(h);
+  };
+  const onTapUser = useCallback(
+    (h: MobileHost) => tapUserRef.current(h),
+    []
+  );
   const hosts: MobileHost[] = [
     currentHost,
     ...stage.map((p) => ({ ...p.host, isCreator: false })),
@@ -2315,7 +2713,15 @@ export function NewLiveRoomPreview({
     // The acting host's tile mirrors the viewer's real mic when that host
     // IS the viewer; other hosts stay unmuted (no remote mic state yet).
     [currentHost.username, currentHost.userId === currentUserId ? micOn : true],
-    ...stage.map((p) => [p.host.username, !p.muted] as [string, boolean]),
+    ...stage.map(
+      (p) =>
+        [
+          p.host.username,
+          // The viewer's OWN stage tile shows their real mic; other speakers
+          // show unmuted unless force-muted (no remote mic state yet).
+          p.host.userId === currentUserId ? !p.muted && micOn : !p.muted,
+        ] as [string, boolean]
+    ),
   ]);
   // Raised-hand (✋) + pending-dot indicators track the live requests.
   const raisedHandUserIds = new Set(
@@ -2435,9 +2841,45 @@ export function NewLiveRoomPreview({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [videoTileKey, paused, contentMode, realSpeakingExpected]);
 
-  // ── Requests-tab actions (mock) ───────────────────────────────────────
+  // ── Requests-tab actions ──────────────────────────────────────────────
+  // Local removal only. Real rooms reconcile from the server right after.
   const dropRequest = (userId: string) =>
     setSpeakRequests((prev) => prev.filter((r) => r.userId !== userId));
+  const allRequestIds = (r: SpeakRequest | undefined): string[] =>
+    r?.requestId ? [r.requestId, ...(r.otherRequestIds ?? [])] : [];
+  // The host's Decline. In a real space every open row of theirs is
+  // DISMISSED on the server too, or it would reappear on the next refetch.
+  const declineRequest = (userId: string) => {
+    const req = speakRequests.find((r) => r.userId === userId);
+    dropRequest(userId);
+    const ids = allRequestIds(req);
+    if (!moderationLive || !roomId || ids.length === 0) return;
+    invalidateHydrates();
+    for (const id of ids) settlingRequestIds.current.add(id);
+    void Promise.all(
+      ids.map((id) =>
+        fetch(`/api/streams/${roomId}/requests/${id}`, { method: "DELETE" })
+          .then(async (res) => {
+            if (res.ok || res.status === 404) return true;
+            const json = await res.json().catch(() => null);
+            sayBolt(stageErrorCopy(json?.error, "Couldn't decline that request."));
+            return false;
+          })
+          .catch(() => false)
+      )
+    ).finally(() => {
+      for (const id of ids) settlingRequestIds.current.delete(id);
+      invalidateHydrates();
+      void hydrateStage();
+    });
+  };
+  // The in-flight Request to Speak POST, resolving to the new row's id — so a
+  // Cancel tapped before it answers still reaches the server.
+  const speakPostRef = useRef<Promise<string | null> | null>(null);
+  // Bumped on every Request to Speak tap: an older tap's follow-up must not
+  // undo a newer one (raise → cancel → raise inside one round trip used to
+  // let the cancel's delayed DELETE kill the re-raise).
+  const speakGen = useRef(0);
   // Audience "Request to Speak" (bottom-nav mic). Toggles MY pending speak
   // request on/off — the button illuminates while it's live (myRequestPending)
   // and stays lit until a host/co-host accepts me from the Requests tab, which
@@ -2449,11 +2891,117 @@ export function NewLiveRoomPreview({
     // (standalone preview's Audience toggle) — both resolve from the map.
     const me = participantsById.get(currentUserId);
     if (!me) return;
+    const mine = speakRequests.find((r) => r.userId === currentUserId);
     setSpeakRequests((prev) =>
       prev.some((r) => r.userId === currentUserId)
         ? prev.filter((r) => r.userId !== currentUserId)
         : [...prev, mkReq(me, "speak", Date.now())]
     );
+    /* REAL SPACE: the request has to reach the host. This used to stop at
+       the local list above, so a raised hand lit the listener's own button
+       and nothing else — the host's Requests tab never heard of it. The
+       local edit stays as the optimistic update; the server's answer
+       replaces it (and a refusal puts the button back). */
+    if (!moderationLive || !roomId) return;
+    invalidateHydrates();
+    const gen = ++speakGen.current;
+    const base = `/api/streams/${roomId}/requests`;
+
+    if (!mine) {
+      ownSpeakPending.current = "raise";
+      const raise = (kind: "SPEAK" | "HAND") =>
+        fetch(base, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind }),
+        });
+      const failed = (json: any) =>
+        sayBolt(stageErrorCopy(json?.error, "Couldn't send your request. Try again."));
+      const idOf = (json: any): string | null =>
+        typeof json?.request?.id === "string" ? json.request.id : null;
+      /* SPEAK FIRST, HAND WHEN SPEAK IS THE ACCESS GRANT. In a private
+         (request-access) space the token route admits a listener only on a
+         SPEAK row that is PROMOTED — so every listener there already holds
+         one, and the route answers a second SPEAK with 409 ALREADY_APPROVED
+         to protect that grant. Treating that as "nothing to raise" made the
+         button light, go dark, and never reach the host, for every listener
+         in every private space. A HAND row is never the grant, so the raise
+         goes there instead; SPEAK stays first because for someone outside a
+         private space it IS the access request. */
+      const p: Promise<string | null> = raise("SPEAK")
+        .then(async (res) => {
+          const json = await res.json().catch(() => null);
+          if (res.ok) return idOf(json);
+          if (res.status === 409 && json?.error === "ALREADY_APPROVED") {
+            const retry = await raise("HAND");
+            const retryJson = await retry.json().catch(() => null);
+            if (retry.ok) return idOf(retryJson);
+            failed(retryJson);
+            return null;
+          }
+          failed(json);
+          return null;
+        })
+        .catch(() => {
+          failed(null);
+          return null;
+        });
+      speakPostRef.current = p;
+      void p.then((id) => {
+        if (speakPostRef.current === p) speakPostRef.current = null;
+        if (gen === speakGen.current && ownSpeakPending.current === "raise")
+          ownSpeakPending.current = null;
+        // Attach the id to the optimistic row (if it is still there) so a
+        // Cancel goes straight to the server instead of waiting on a read.
+        // Only the LATEST tap may attach its id: an older raise's id on a newer
+        // optimistic row made a following Cancel skip waiting for the newer
+        // POST, which then revived the request it was cancelling.
+        if (id && gen === speakGen.current)
+          setSpeakRequests((prev) =>
+            prev.map((r) =>
+              r.userId === currentUserId && !r.requestId
+                ? { ...r, requestId: id }
+                : r
+            )
+          );
+        // Any read that started before this answered may predate the commit.
+        invalidateHydrates();
+        void hydrateStage();
+      });
+      return;
+    }
+
+    // Cancel. With the POST still in flight there is no id yet: wait for it,
+    // then cancel what it created — otherwise the request reached the host
+    // anyway and the next read relit the listener's button.
+    ownSpeakPending.current = "cancel";
+    const known = allRequestIds(mine);
+    const idsP: Promise<string[]> = known.length
+      ? Promise.resolve(known)
+      : (speakPostRef.current ?? Promise.resolve(null)).then((id) =>
+          // A later tap re-raised: it revives this same row, so deleting it
+          // now would cancel the listener's LAST intent.
+          id && gen === speakGen.current ? [id] : []
+        );
+    void idsP
+      .then((ids) =>
+        Promise.all(
+          ids.map((id) =>
+            fetch(`${base}/${id}`, { method: "DELETE" }).then(async (res) => {
+              if (res.ok || res.status === 404) return;
+              const json = await res.json().catch(() => null);
+              sayBolt(stageErrorCopy(json?.error, "Couldn't cancel your request."));
+            })
+          )
+        )
+      )
+      .catch(() => {})
+      .finally(() => {
+        if (gen === speakGen.current && ownSpeakPending.current === "cancel")
+          ownSpeakPending.current = null;
+        invalidateHydrates();
+        void hydrateStage();
+      });
   };
   // Accept → add to the stage. A "wants to join video" request is granted WITH
   // video: the request's kind used to be ignored here, so accepting a video
@@ -2466,6 +3014,51 @@ export function NewLiveRoomPreview({
     userId: string,
     kind: SpeakRequest["kind"] = "speak"
   ) => {
+    /* REAL SPACE: promote on the server. PATCH …/requests/[reqId] writes the
+       StreamHost row, settles the person's other open requests, grants
+       publish on the running LiveKit room and broadcasts host_added — so the
+       listener's tile moves to the stage on every screen and their mic works
+       without rejoining. Nothing is added locally: the stage fills from the
+       refetch, never from a guess. A second tap while the first is in flight
+       is ignored rather than sent. */
+    if (moderationLive && roomId) {
+      const req = speakRequests.find((r) => r.userId === userId);
+      const id = req?.requestId;
+      if (!req || !id) {
+        void hydrateStage();
+        return;
+      }
+      if (settlingRequestIds.current.has(id)) return;
+      const ids = allRequestIds(req);
+      for (const x of ids) settlingRequestIds.current.add(x);
+      invalidateHydrates();
+      dropRequest(userId);
+      void fetch(`/api/streams/${roomId}/requests/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "promote" }),
+      })
+        .then(async (res) => {
+          const json = await res.json().catch(() => null);
+          if (!res.ok) {
+            sayBolt(stageErrorCopy(json?.error, "Couldn't bring them on stage."));
+          } else if (
+            json?.live?.status === "failed" ||
+            json?.live?.status === "not_configured"
+          ) {
+            sayBolt(
+              `@${req.username} is on stage — their mic unlocks when they rejoin.`
+            );
+          }
+        })
+        .catch(() => sayBolt("Couldn't bring them on stage."))
+        .finally(() => {
+          for (const x of ids) settlingRequestIds.current.delete(x);
+          invalidateHydrates();
+          void hydrateStage();
+        });
+      return;
+    }
     if (stage.length >= MAX_SPEAKERS) return;
     const listener = LISTENERS.find((l) => l.userId === userId);
     if (listener && !stage.some((p) => p.host.userId === userId)) {
@@ -2620,6 +3213,8 @@ export function NewLiveRoomPreview({
   const removeFromStage = (userId: string) => {
     setStage((prev) => prev.filter((p) => p.host.userId !== userId));
     if (!moderationLive || !roomId) return;
+    // A read already in flight saw them on stage; don't let it put them back.
+    invalidateHydrates();
     void fetch(`/api/streams/${roomId}/hosts/${userId}`, {
       method: "DELETE",
     })
@@ -2629,6 +3224,7 @@ export function NewLiveRoomPreview({
           console.warn("[liveroom/moderation] removeFromStage", json?.error ?? res.status);
           // The demotion did NOT happen — put them back rather than leaving
           // the roster claiming a change the server rejected.
+          invalidateHydrates();
           void hydrateStage();
           return;
         }
@@ -2637,6 +3233,7 @@ export function NewLiveRoomPreview({
             "Removed from stage — but they may still be audible.\n\nThe change is recorded and applies when they reconnect, but the live room did not confirm they went silent."
           );
         }
+        invalidateHydrates();
         void hydrateStage();
       })
       .catch(() => {});
@@ -2660,6 +3257,32 @@ export function NewLiveRoomPreview({
   // Audience quick-invite (X-Spaces style): tap a listener → invite them
   // straight onto the stage as a Speaker (or Co-Host), no request needed.
   const inviteToStage = (userId: string, asCohost: boolean) => {
+    /* REAL SPACE: send a real invitation. POST …/cohost-invites delivers it
+       to that listener's CoHostInviteToast; when they accept, the server
+       writes the StreamHost row, grants publish and broadcasts host_added,
+       and the stage fills from the refetch. Speaker and Co-Host produce the
+       same row — StreamHost is the only stage role the server has. */
+    if (moderationLive && roomId) {
+      setInviteTarget(null);
+      const target = audience.find((a) => a.userId === userId);
+      void fetch(`/api/streams/${roomId}/cohost-invites`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ userId }),
+      })
+        .then(async (res) => {
+          const json = await res.json().catch(() => null);
+          if (!res.ok) {
+            sayBolt(stageErrorCopy(json?.error, "Couldn't send the invite."));
+            return;
+          }
+          sayBolt(
+            `Invite sent${target ? ` to @${target.username}` : ""} — they join the stage when they accept.`
+          );
+        })
+        .catch(() => sayBolt("Couldn't send the invite."));
+      return;
+    }
     if (stage.length >= MAX_SPEAKERS) return;
     if (asCohost && cohostCount >= MAX_COHOSTS) return;
     const listener = LISTENERS.find((l) => l.userId === userId);
@@ -2899,6 +3522,11 @@ export function NewLiveRoomPreview({
   // Host hand-off: the target co-host becomes host; the old host is added back
   // to the stage as a co-host. "handoff" mode leaves immediately after.
   const handOff = (targetUserId: string, mode: "transfer" | "handoff") => {
+    // A REAL space has no server route that moves host authority. A local
+    // transfer there dropped the new host from every list, drew the creator
+    // twice, and was undone by the next refetch — so it is not offered (see
+    // HostInfoModal's canHandOff) and refused here as well.
+    if (moderationLive) return;
     const target = stage.find(
       (p) => p.host.userId === targetUserId && p.cohost
     );
@@ -2958,9 +3586,16 @@ export function NewLiveRoomPreview({
   // the controller's own title-bar fallback); the standalone preview keeps its
   // demo values.
   const roomTitle = embedded
-    ? (roomMeta?.title ?? "Live Room")
+    ? (roomMeta?.title ?? serverTitle ?? "Live Room")
     : "Sigma Live — The Social Σxchange";
-  const listenerCount = embedded ? (roomMeta?.listenerCount ?? 0) : 1284;
+  // A REAL space counts the real listener list once LiveKit is connected;
+  // before that (or with no audio in this environment) it shows the count
+  // the opener knew.
+  const listenerCount = embedded
+    ? moderationLive && connection.status === "connected"
+      ? audience.length
+      : (roomMeta?.listenerCount ?? 0)
+    : 1284;
   // Chart identity for the Chart / Video + Chart modes follows the linked
   // token (null → no chart until a token is attached).
   const activeChart: ChartToken | null = attachedToken
@@ -3008,6 +3643,14 @@ export function NewLiveRoomPreview({
           active-speaker events when a session exists — through the external
           store, so it can never re-render this tree. */}
       <RoomSpeakingBridge identityToUserId={speakingIdentityMap} />
+      {/* Renders nothing. Reports who is really connected, so a real space's
+          listener list is real people (demo rooms never mount it). */}
+      {moderationLive && (
+        <RoomParticipantsBridge
+          onChange={setLiveParticipants}
+          onResync={requestRefetch}
+        />
+      )}
       {/* Audio failure notice — NON-BLOCKING (founder 2026-08-09: the old
           full-width red bar sat over the room's top edge). Now a compact
           floating pill low in the frame: dismissible, auto-hides after 10s,
@@ -3039,13 +3682,13 @@ export function NewLiveRoomPreview({
           rose: the room is fine, the mic isn't. Same slot as the audio pill
           and mutually exclusive with it (a room with no session says the
           bigger thing first). Self-clears after 6s. */}
-      {micNotice && (
+      {shownMicNotice && (
         <div
           role="status"
           className="pointer-events-none absolute inset-x-0 bottom-28 z-50 flex justify-center px-4"
         >
           <div className="pointer-events-auto inline-flex max-w-full items-start gap-2 rounded-2xl border border-amber-400/30 bg-amber-950/90 py-1.5 pl-3.5 pr-1.5 text-[11px] font-semibold text-amber-100 shadow-[0_10px_30px_-10px_rgba(0,0,0,0.8)] backdrop-blur-sm">
-            <span className="max-w-[300px] leading-snug">{micNotice}</span>
+            <span className="max-w-[300px] leading-snug">{shownMicNotice}</span>
             <button
               type="button"
               onClick={connection.dismissMicError}
@@ -3385,16 +4028,7 @@ export function NewLiveRoomPreview({
               pendingRequestUserIds={pendingRequestUserIds}
               selfReactionEmoji={selfReaction?.emoji ?? null}
               selfReactionKey={selfReaction?.key}
-              onTapUser={(h) => {
-                // Inviting to stage is a host/co-host action — never available
-                // to a plain listener, and never targeting yourself. Tapping an
-                // AUDIENCE member opens the quick-invite sheet (X-Spaces style);
-                // on-stage tiles and your own tile do nothing here.
-                if (!isHost) return;
-                if (h.userId === currentUserId) return;
-                if (audience.some((a) => a.userId === h.userId))
-                  setInviteTarget(h);
-              }}
+              onTapUser={onTapUser}
               onOpenMaxCoPilotChat={() => setMaxChatOpen(true)}
             />
             <ChatDrawer
@@ -3415,7 +4049,7 @@ export function NewLiveRoomPreview({
               cohostCount={cohostCount}
               videoCount={videoCount}
               onAccept={acceptRequest}
-              onDecline={dropRequest}
+              onDecline={declineRequest}
               onToggleCohost={toggleCohost}
               onToggleVideo={toggleVideo}
               onToggleMute={toggleMute}
@@ -3517,7 +4151,9 @@ export function NewLiveRoomPreview({
         {/* Bottom action bar (absolute, transparent variant) — pinned to the
             BOTTOM of the 520×910 composition, as authored. */}
         <LiveActionBar
-          isHost={isHost}
+          // `isHost` here only chooses mic vs raise-hand. A listener the host
+          // promoted gets the mic; nothing else about their chrome changes.
+          isHost={isHost || viewerOnStage}
           micOn={micOn}
           toggleMic={() => {
             // Publishes (or unpublishes) the real mic track through
@@ -3756,6 +4392,7 @@ export function NewLiveRoomPreview({
           isCurrentHost={isHost && isCurrentHost}
           isCreator={isCreator}
           coHosts={coHosts}
+          canHandOff={!moderationLive}
           onTransfer={(userId) => handOff(userId, "transfer")}
           onHandOffLeave={(userId) => handOff(userId, "handoff")}
           onLeave={onLeaveSpace}
@@ -3794,8 +4431,18 @@ export function NewLiveRoomPreview({
           onClose={() => setInviteTarget(null)}
           onInviteSpeaker={(userId) => inviteToStage(userId, false)}
           onInviteCohost={(userId) => inviteToStage(userId, true)}
-          speakersFull={speakerCount >= MAX_SPEAKERS}
-          cohostsFull={cohostCount >= MAX_COHOSTS}
+          // A real space is capped by the SERVER: 4 StreamHost rows, the
+          // creator's included. Offering a fifth seat would only 400.
+          speakersFull={
+            moderationLive
+              ? serverHostCount >= SERVER_MAX_HOST_ROWS
+              : speakerCount >= MAX_SPEAKERS
+          }
+          cohostsFull={
+            moderationLive
+              ? serverHostCount >= SERVER_MAX_HOST_ROWS
+              : cohostCount >= MAX_COHOSTS
+          }
         />
       </div>
     </div>

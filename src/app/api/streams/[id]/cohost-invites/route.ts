@@ -42,6 +42,15 @@ export async function POST(
   if (userId === me.id)
     return NextResponse.json({ error: "Cannot invite yourself" }, { status: 400 });
 
+  // A userId that names nobody used to reach the upsert and fail its foreign
+  // key as an opaque 500. Same existence check the moderation route runs.
+  const invitee = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true },
+  });
+  if (!invitee)
+    return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+
   // Skip if already a host
   const alreadyHost = stream.hosts.some((h) => h.userId === userId);
   if (alreadyHost)

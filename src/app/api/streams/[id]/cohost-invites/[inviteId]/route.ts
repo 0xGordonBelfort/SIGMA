@@ -67,11 +67,24 @@ export async function POST(
   // unique and 500, leaving the invite PENDING forever — the invitee could
   // never clear it and the host saw a stale outstanding invite. Treat it as
   // success and just settle the invite.
-  if (hosts.some((h) => h.userId === me.id)) {
-    await prisma.coHostInvite.update({
-      where: { id: inviteId },
-      data: { status: "ACCEPTED", respondedAt: new Date() },
+  // Going on stage settles every speak request they still have open, or
+  // the host's Requests tab would show their hand again the moment they are
+  // taken off stage. PROMOTED (not CANCELED): in a private space SPEAK +
+  // PROMOTED is the access grant, and only PENDING rows are touched.
+  const settleOpenRequests = () =>
+    prisma.speakRequest.updateMany({
+      where: { streamId: id, userId: me.id, status: "PENDING" },
+      data: { status: "PROMOTED", resolvedAt: new Date() },
     });
+
+  if (hosts.some((h) => h.userId === me.id)) {
+    await prisma.$transaction([
+      prisma.coHostInvite.update({
+        where: { id: inviteId },
+        data: { status: "ACCEPTED", respondedAt: new Date() },
+      }),
+      settleOpenRequests(),
+    ]);
     // They are already a host on paper but may have JOINED as a listener, so
     // the running room still has them at canPublish:false. Project anyway —
     // this is exactly the "I was promoted but my mic is dead" case.
@@ -104,6 +117,7 @@ export async function POST(
       where: { id: inviteId },
       data: { status: "ACCEPTED", respondedAt: new Date() },
     }),
+    settleOpenRequests(),
   ]);
 
   // Row is committed — grant publish on the running room so the new co-host
