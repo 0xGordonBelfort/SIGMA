@@ -610,7 +610,9 @@ section("§5e  The creator can end a real space, and everyone leaves when it end
     "tap 1 only arms (turns green); tap 2 on the armed face ends the space",
     /if \(!armed\) \{[\s\S]{0,120}setArmed\(true\);\s*return;/.test(btn) &&
       /void Promise\.resolve\(onEnd\(\)\)/.test(btn) &&
-      /armed\s*\?\s*"[^"]*border-green-400/.test(btn) &&
+      // Armed is a SOLID brand-green fill with black text (founder
+      // 2026-10-19), not a tint.
+      /armed\s*\?\s*"bg-green-400 text-black border-green-400/.test(btn) &&
       !/window\.confirm|confirm\(/.test(btn)
   );
   check(

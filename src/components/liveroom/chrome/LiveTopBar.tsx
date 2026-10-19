@@ -642,10 +642,12 @@ function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
  * "End", in the same resting treatment as the bar's other charcoal controls
  * (the content-drawer toggle's ink-800 body and ink-700 border).
  *
- * TWO TAPS, NO MODAL. Tap 1 arms it: the face turns the room's lit green
- * (the same green-400 border, green-300 text and soft glow the action bar's
- * live buttons wear). Tap 2 on the green face ends the space. There is no
- * confirmation copy — the colour change IS the warning, by design.
+ * TWO TAPS, NO MODAL. Tap 1 arms it: the face fills SOLID brand green
+ * (founder 2026-10-19: "solid green end button in second state, stay on
+ * brand") — green-400 (#4ade80) with black text, the same fill-and-ink pair
+ * the app's solid green buttons and live badges use, plus a soft green glow.
+ * Tap 2 on the green face ends the space. There is no confirmation copy —
+ * the colour change IS the warning, by design.
  *
  * What the spec leaves implicit, and this keeps safe:
  *   · an armed button falls back to charcoal after END_ARM_MS, so a stray
@@ -697,7 +699,7 @@ function EndSpaceButton({ onEnd }: { onEnd: () => void | Promise<void> }) {
       className={cn(
         "shrink-0 h-[26px] px-3 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
         armed
-          ? "bg-green-500/20 text-green-300 border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.4)]"
+          ? "bg-green-400 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.45)]"
           : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
       )}
     >
