@@ -42,6 +42,7 @@ import {
   Trash2,
   Unlink,
   Video,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { bondingPctOf } from "@/lib/clip-studio";
@@ -300,7 +301,9 @@ export function LiveTopBar({
           <div
             className={cn(
               "flex items-center gap-2 shrink-0",
-              isCreator && endSpace ? "mr-3" : "mr-2"
+              // On phone widths End is a 26px square, so the gap to it
+              // tightens to 8px as well.
+              isCreator && endSpace ? "mr-3 max-[430px]:mr-2" : "mr-2"
             )}
           >
             {/* Green ad dot — shown ONLY to the host when an ad is enabled, at
@@ -656,6 +659,15 @@ function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
  * Tap 2 on the green face ends the space. There is no confirmation copy —
  * the colour change IS the warning, by design.
  *
+ * PHONE WIDTHS (founder 2026-10-19): at 430px and below — the 375-430px
+ * phones, where the room is a full-width modal and a linked token's $ticker
+ * would otherwise shrink away beside the counts — the "End" label becomes an
+ * X and the button a 26px square with the same rounded corners. Same
+ * charcoal / solid green faces, same two taps and the same timers. It is a
+ * viewport rule, not a token rule, so the button never changes shape when a
+ * token is linked or unlinked mid-space; the desktop dock and modal render
+ * the authored 520px frame and always show the label.
+ *
  * What the spec leaves implicit, and this keeps safe:
  *   · an armed button falls back to charcoal after END_ARM_MS, so a stray
  *     tap minutes later cannot end a space nobody meant to end;
@@ -714,13 +726,19 @@ function EndSpaceButton({ onEnd }: { onEnd: () => void | Promise<void> }) {
         // -my-[3px]: a 26px face in a 20px margin box, the same overhang the
         // 32px avatar uses, so row 1 (and the title + video below it) stays
         // exactly where it is for the creator.
-        "shrink-0 -my-[3px] h-[26px] px-3 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
+        "shrink-0 -my-[3px] h-[26px] px-3 max-[430px]:w-[26px] max-[430px]:px-0 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
         armed
           ? "bg-green-400 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.45)]"
           : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
       )}
     >
-      End
+      <span className="max-[430px]:hidden">End</span>
+      <X
+        size={14}
+        strokeWidth={3}
+        aria-hidden
+        className="hidden max-[430px]:block"
+      />
     </button>
   );
 }

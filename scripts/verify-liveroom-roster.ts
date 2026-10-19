@@ -624,6 +624,12 @@ section("§5e  The creator can end a real space, and everyone leaves when it end
       /if \(e\.repeat && \(e\.key === "Enter" \|\| e\.key === " "\)\) e\.preventDefault\(\)/.test(btn)
   );
   check(
+    "on phone widths (≤430px) End is a 26px rounded square with an X, not the label",
+    /max-\[430px\]:w-\[26px\] max-\[430px\]:px-0 rounded-md/.test(btn) &&
+      /<span className="max-\[430px\]:hidden">End<\/span>/.test(btn) &&
+      /<X[\s\S]{0,80}className="hidden max-\[430px\]:block"/.test(btn)
+  );
+  check(
     "End overhangs row 1 instead of making it taller (the creator's title and video stay put)",
     /"shrink-0 -my-\[3px\] h-\[26px\]/.test(btn)
   );
