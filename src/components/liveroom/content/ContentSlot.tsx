@@ -19,7 +19,9 @@
 //                  overlaid at full opacity on a transparent chart canvas
 // (Pinned + Super Chat content now live in the pull-down ContentDrawer.)
 
-import { DEMO_MODE } from "@/lib/demoMode";
+// Demo furniture is the ROOM's call (the viewer's demo switch AND not a real
+// space), read at render — never a module constant.
+import { useRoomDemoFurniture } from "../roomDemo";
 import { useRouter } from "next/navigation";
 import { createPortal } from "react-dom";
 import { terminalLinks } from "@/lib/terminal/source";
@@ -3484,7 +3486,7 @@ const HOLDER_HANDLES = [
   "junipr",
   "stormrider",
 ];
-function deriveTokenMetrics(token: FakeSigmaLaunch) {
+function deriveTokenMetrics(token: FakeSigmaLaunch, demo: boolean) {
   // Holder ROWS are seeded fiction (invented handles, invented balances,
   // some wearing gold checks). The numeric metrics below are derived from
   // the token itself and stay; only the invented people are withheld —
@@ -3515,11 +3517,12 @@ function deriveTokenMetrics(token: FakeSigmaLaunch) {
     // Identity: Dev / LP holders stay anon wallets; most others are known
     // @handles with seeded org badges (gold check / Δ affiliate).
     // The invented @handle (and the seeded gold check / Δ that ride with
-    // it) only exist under DEMO_MODE. With the flag off every row stays an
-    // anonymous wallet — the numbers are token-derived, but attaching a
-    // fabricated PERSON to them, badged as verified, is the part that lies.
+    // it) only exist in a demo room (`demo`, the room's demoFurniture).
+    // Otherwise every row stays an anonymous wallet — the numbers are
+    // token-derived, but attaching a fabricated PERSON to them, badged as
+    // verified, is the part that lies.
     const named =
-      DEMO_MODE && tag !== "Dev" && tag !== "LP" && r[20 + i] > 0.22;
+      demo && tag !== "Dev" && tag !== "LP" && r[20 + i] > 0.22;
     const username = named
       ? HOLDER_HANDLES[(nameStart + i) % HOLDER_HANDLES.length]
       : null;
@@ -3663,7 +3666,8 @@ function TokenMetricsPanel({
   token: FakeSigmaLaunch;
   onOpenMenu: (rect: DOMRect, label: string) => void;
 }) {
-  const m = deriveTokenMetrics(token);
+  const demo = useRoomDemoFurniture();
+  const m = deriveTokenMetrics(token, demo);
   const changePos = m.change24h >= 0;
   // USD-first, at THIS token's OWN chain's rate. BondingBar used to multiply
   // by useSolUsd() itself — correct only while every launch was on Solana, and
@@ -4753,11 +4757,13 @@ function TokenTradesPanel({
   // Three independent seeded values per row (side / size / jitter) so trade size
   // isn't correlated with age.
   // An invented buy/sell tape reads as live market activity, which is the
-  // most misleading thing on this panel — so with the flag off there is no
-  // tape at all and the panel shows its empty state.
-  const n = DEMO_MODE ? TRADE_WALLET_SEEDS.length : 0;
+  // most misleading thing on this panel — so outside a demo room (a real
+  // space included, demo switch or not) there is no tape at all and the
+  // panel shows its empty state.
+  const demo = useRoomDemoFurniture();
+  const n = demo ? TRADE_WALLET_SEEDS.length : 0;
   const r = seededStream(token.mint + "trades", Math.max(n, 1) * 3);
-  const trades = (DEMO_MODE ? TRADE_WALLET_SEEDS : []).map((s, i) => {
+  const trades = (demo ? TRADE_WALLET_SEEDS : []).map((s, i) => {
     const buy = r[i] > 0.42;
     // USD-first: the fixture generates DOLLARS directly — the old
     // hardcoded ~168 SOL rate is gone with the SOL display.
@@ -4878,16 +4884,17 @@ function ContentDrawer({
   // Rendering fabricated money into every real room reads as real revenue that
   // never happened, so the seed is demo-only; a real room shows only the Super
   // Chats it actually received.
+  const demo = useRoomDemoFurniture();
   const superChats = [
     ...receivedSuperChats.map((s) => ({ ...s, warn: false })),
-    ...(DEMO_MODE ? DRAWER_SUPERCHATS : []),
+    ...(demo ? DRAWER_SUPERCHATS : []),
   ].filter((s) => !dismissed.includes(s.id));
   // DRAWER_PINNED is demo furniture — invented pins including a GOLD-VERIFIED
   // "gm degens … drop your wallets 👇" post attributed to a made-up Sigma-badged
   // account. Shipping that into every real room is a scam-solicitation pattern
   // wearing official verification, so it is demo-only; a real room shows only
   // what its host actually pinned.
-  const pinnedItems = (DEMO_MODE ? DRAWER_PINNED : []).filter(
+  const pinnedItems = (demo ? DRAWER_PINNED : []).filter(
     (p) => !dismissed.includes(p.id)
   );
   // Token-linked tab strip (top-right). Only rendered when a token is attached;

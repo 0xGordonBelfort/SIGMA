@@ -39,6 +39,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { checkCommunityAccessForUser } from "@/lib/communities/gate";
 import { CommunityPage } from "@/components/communities/CommunityPage";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { DEMO_ROOM_ID_PREFIXES, TEST_AUDIO_SPACE_ID } from "@/lib/streams/demoRoomIds";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
 import { demoExtrasFor, demoGatedFor } from "@/lib/communities/demo";
 import { demoGrindProjects } from "@/lib/grind/demo";
@@ -183,7 +185,9 @@ export default async function TokenCommunityPage({
         joined={false}
         viewerHandle={demoViewer?.username ?? null}
         devWallet={null}
-        creatorLive={demoLaunch.isLive === true}
+        // The demo pin opens a synthesized space-<handle> room, so it shows
+        // only for a viewer whose demo switch is on (no cookie = off).
+        creatorLive={(await getDemoMode()) && demoLaunch.isLive === true}
         creator={{
           handle: demoLaunch.creator,
           avatarUrl: demoLaunch.mockHost?.avatarUrl ?? persona?.avatarUrl ?? null,
@@ -254,13 +258,33 @@ export default async function TokenCommunityPage({
       : { allowed: !community.gated, balanceRaw: "0", hasWallet: false };
 
   // Creator-is-live (the discovery cards' real signal): one cheap LIVE
-  // stream lookup for this creator.
-  const creatorLive =
-    launch.createdById != null &&
-    (await prisma.stream.findFirst({
-      where: { creatorId: launch.createdById, status: "LIVE" },
-      select: { id: true },
-    })) != null;
+  // stream lookup for this creator. The id and title travel to the pin so it
+  // opens THAT space; reducing this to a boolean is what sent viewers of a
+  // really-live creator into a made-up space-<handle> demo room. Bridge rows
+  // and the audio harness are LIVE rows but never real spaces
+  // (isListableStreamId), so the query leaves them out.
+  const creatorLiveRow =
+    launch.createdById != null
+      ? await prisma.stream.findFirst({
+          where: {
+            creatorId: launch.createdById,
+            status: "LIVE",
+            NOT: [
+              ...DEMO_ROOM_ID_PREFIXES.map((p) => ({ id: { startsWith: p } })),
+              { id: TEST_AUDIO_SPACE_ID },
+            ],
+          },
+          orderBy: { startedAt: "desc" },
+          select: {
+            id: true,
+            title: true,
+            creatorId: true,
+            creator: {
+              select: { username: true, displayName: true, avatarUrl: true },
+            },
+          },
+        })
+      : null;
 
   const joined =
     user != null &&
@@ -291,7 +315,22 @@ export default async function TokenCommunityPage({
       joined={joined}
       viewerHandle={user?.username ?? null}
       devWallet={launch.creatorAddress ?? null}
-      creatorLive={creatorLive}
+      creatorLive={creatorLiveRow != null}
+      creatorStreamId={creatorLiveRow?.id ?? null}
+      creatorStreamTitle={creatorLiveRow?.title ?? null}
+      // The live room decides host chrome from the opener's meta alone, so
+      // the pin carries the stream's REAL creator — not the community's
+      // display handle, which can be a truncated wallet.
+      creatorStreamHost={
+        creatorLiveRow
+          ? {
+              id: creatorLiveRow.creatorId,
+              username: creatorLiveRow.creator.username,
+              displayName: creatorLiveRow.creator.displayName,
+              avatarUrl: creatorLiveRow.creator.avatarUrl,
+            }
+          : null
+      }
       // Creator identity in descending order of truth — the discovery
       // cards' exact rules (Sigma owner → on-chain wallet, truncated →
       // DEMO_MODE demo handle → empty ⇒ "Creator unknown").

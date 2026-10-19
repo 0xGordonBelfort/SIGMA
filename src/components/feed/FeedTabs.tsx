@@ -131,6 +131,11 @@ import {
 } from "@/lib/mock-content";
 import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
 import { DEMO_MODE } from "@/lib/demoMode";
+// The viewer's demo switch (beta header toggle) gates the LIVE SPACES in the
+// demo seed only; the rest of the seed stays on the build flag.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { BetaHeaderControls } from "@/components/beta/BetaHeaderControls";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { cn } from "@/lib/utils";
 
 /** The TWO SURFACES this page switches between (founder 2026-10-09, which
@@ -279,14 +284,19 @@ const DEMO_FOLLOWING_POSTS: PostCardData[] = DEMO_MODE
  *  already quoted by the pinned Q-cards at the top of the feed — the same
  *  token twice in one scroll reads as a duplicate), the DEMO_MODE-gated
  *  prediction board, and the canonical live spaces. Ids carry the slot so two
- *  cycles over a short source list can never collide on a React key. */
+ *  cycles over a short source list can never collide on a React key.
+ *
+ *  `spaces` is the viewer's demo switch: with it off the space slots are
+ *  skipped (an empty source contributes nothing), so a beta viewer with demo
+ *  content off never meets a fixture live space in the feed. */
 function buildDemoDiscoveryDeck(
-  count: number
+  count: number,
+  opts: { spaces: boolean }
 ): Exclude<FeedItem, { kind: "post" }>[] {
   if (!DEMO_MODE || count <= 0) return [];
   const launches = FAKE_SIGMA_LAUNCHES.slice(3);
   const markets = demoPredictionMarkets();
-  const spaces = MOCK_LIVE_SPACES;
+  const spaces = opts.spaces ? MOCK_LIVE_SPACES : [];
   const out: Exclude<FeedItem, { kind: "post" }>[] = [];
   // Bounded: an empty source contributes nothing to its slot, so the loop
   // needs a hard ceiling rather than trusting `out.length` to advance.
@@ -335,8 +345,9 @@ function buildDemoDiscoveryDeck(
  *
  *  dedupeFeedItems runs over the WHOLE composition — /preview hands
  *  DEV_PREVIEW_QCARDS + MOCK_FOR_YOU_POSTS in as `initialForYou`, and those
- *  same rows are appended again here. */
-function seedDemoForYou(initial: FeedItem[]): FeedItem[] {
+ *  same rows are appended again here. `demoOn` (the viewer's demo switch)
+ *  decides whether the deck's live-space slots run. */
+function seedDemoForYou(initial: FeedItem[], demoOn: boolean): FeedItem[] {
   const pinned = PHASE2_DEMO_QCARDS.map((post) => ({
     kind: "post" as const,
     post,
@@ -352,7 +363,8 @@ function seedDemoForYou(initial: FeedItem[]): FeedItem[] {
     if (composed[i].kind === "post") organic++;
   }
   const deck = buildDemoDiscoveryDeck(
-    Math.floor(organic / DEMO_DISCOVERY_EVERY)
+    Math.floor(organic / DEMO_DISCOVERY_EVERY),
+    { spaces: demoOn }
   );
   if (!deck.length) return composed;
 
@@ -463,6 +475,9 @@ export function FeedTabs({
   railColumns?: TerminalColumns;
 }) {
   const drawer = useNavDrawer();
+  // From the (app) layout's provider, so the SSR render and the hydrating
+  // client agree — safe to read inside the useState initializer below.
+  const demoOn = useDemoMode();
   // Trenches opens the page (founder 2026-10-06).
   const [tab, setTab] = useState<Tab>("creators");
   const swipeRef = useRef<HTMLDivElement>(null);
@@ -481,7 +496,7 @@ export function FeedTabs({
   // in the feed is acceptable for beta"). seedDemoForYou is the identity
   // function with the flag OFF, so the real path is `initialForYou` unchanged.
   const [forYouItems, setForYouItems] = useState<FeedItem[]>(() =>
-    DEMO_MODE ? seedDemoForYou(initialForYou) : initialForYou
+    DEMO_MODE ? seedDemoForYou(initialForYou, demoOn) : initialForYou
   );
   const [forYouCursor, setForYouCursor] = useState<number | null>(initialForYouCursor);
   const [forYouDone, setForYouDone] = useState(initialForYouCursor === null);
@@ -768,6 +783,14 @@ export function FeedTabs({
             label="Thesis"
             dense
           />
+        </div>
+        {/* Beta controls (demo switch + feedback pad) — MobileTopBar hides
+            itself on /feed, so this bar carries its own copy. Outside the
+            grid, so the hand-counted grid-cols-3 above is unchanged.
+            empty:hidden: the control renders null off a beta build, and the
+            wrapper must not leave its margin behind. */}
+        <div className="shrink-0 self-center mr-2 empty:hidden">
+          <BetaHeaderControls variant="mobile" />
         </div>
       </div>
 
@@ -1226,6 +1249,13 @@ export function DiscoveryCard({
   // (see the LaunchDetailModal / ExpandedMarketModal note at the imports).
   // One flag: only one branch of this card can be rendered at a time.
   const [chatOpen, setChatOpen] = useState(false);
+  const demoOn = useDemoMode();
+  // BACKSTOP, after every hook: a fixture live space never renders for a
+  // viewer whose demo switch is off, whichever source slipped it in (the
+  // seeded deck and the server's discovery fallback are both gated already).
+  if (!demoOn && item.kind === "space" && isDemoRoomId(item.space.id)) {
+    return null;
+  }
   return (
     <div className="border-b border-ink-600 px-4 py-3">
       <div className="mb-2 inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-ink-400">

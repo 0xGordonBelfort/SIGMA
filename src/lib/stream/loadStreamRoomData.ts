@@ -1,10 +1,10 @@
-// Shared server-side loader that builds the exact prop set
-// `<StreamRoom>` needs for a given stream id. Used by BOTH the
-// `/streams/[id]` page AND the in-modal `EmbeddedLiveExperience`
-// so the live room renders 1:1 in either context — same hosts,
-// badges, current user, pinned state, view mode, and bridge
-// hydration. Keeping one loader is the only way to guarantee the
-// embedded experience matches the standalone route.
+// RETIRED 2026-10-19 — no importers. It built the prop set the OLD room
+// (`<StreamRoom>`) needed, for the `/streams/[id]` page and the in-modal
+// `EmbeddedLiveExperience`. /streams/[id] is now a resolver that opens the
+// app-wide live room, and EmbeddedLiveExperience is deleted. Kept in the
+// tree only until the old-room cleanup; note that under DEMO_MODE it
+// UPSERTED a LIVE `sigma-live-*` row with the viewer as creator, which is
+// why those ids are classed as demo rooms (src/lib/streams/demoRoomIds.ts).
 
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";

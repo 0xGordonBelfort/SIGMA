@@ -12,11 +12,30 @@
 // provider) persist across soft navigation, the open room seeds its state
 // once per mount, the live-chat store is module state and the dock poller
 // holds its last fetch; router.refresh() would leave all of those stale.
+//
+// ⚠️ SO THE PROVIDER SERVES THE VALUE THE PAGE FIRST RENDERED WITH, for the
+// life of the page. router.refresh() (RefreshOnFocus on /streams, the auction
+// settle poll, CommunityPage) re-renders the (app) layout on the server,
+// which re-reads the cookie and hands this provider a NEW `on` prop: served
+// as-is, that is exactly the soft flip above — the open room drops its demo
+// furniture and empties its chat while keeping the seeded stage. A new prop,
+// or a cookie another tab (or the 12 h expiry) changed, is never served; it
+// schedules a reload instead.
+//
+// THAT RELOAD WAITS while it would destroy something: an open live room (a
+// host's LiveKit session, the listeners on it) or feedback-pad notes that
+// only live in memory because this browser is not saving them. It re-checks
+// when the tab comes back into view, on window focus, when the prop changes
+// and when the room closes. The explicit switch (BetaDemoSwitch) asks first
+// in the same two cases instead of waiting.
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useRef,
+  useState,
   type ReactNode,
 } from "react";
 import {
@@ -24,6 +43,35 @@ import {
   DEMO_COOKIE_MAX_AGE_S,
   DEMO_MODE,
 } from "@/lib/demoMode";
+import { unsavedFeedback } from "@/lib/beta/feedbackNotes";
+
+/** On <html> while a live room is open — LiveRoomProvider sets it whenever
+ *  its roomId is non-null (minimized included). This provider sits ABOVE
+ *  LiveRoomProvider (it wraps AppShell from the layout), so it cannot read
+ *  the room context; the document is the shared ground. */
+export const LIVEROOM_OPEN_ATTR = "data-liveroom-open";
+/** Dispatched on window when the open room closes (roomId back to null), so
+ *  a reload that waited for the room runs as soon as it can. */
+export const LIVEROOM_CLOSED_EVENT = "sigma:liveroom-closed";
+
+function liveRoomIsOpen(): boolean {
+  try {
+    return document.documentElement.hasAttribute(LIVEROOM_OPEN_ATTR);
+  } catch {
+    return false;
+  }
+}
+
+/** What a reload would throw away right now. Empty means a reload is safe. */
+export function reloadLosses(): { room: boolean; notes: number; draft: boolean } {
+  const fb = unsavedFeedback();
+  return { room: liveRoomIsOpen(), notes: fb.notes, draft: fb.draft };
+}
+
+function reloadWouldLoseWork(): boolean {
+  const l = reloadLosses();
+  return l.room || l.notes > 0 || l.draft;
+}
 
 interface DemoModeValue {
   /** Demo content ON for this viewer (build ceiling AND cookie). */
@@ -43,20 +91,53 @@ export function DemoModeProvider({
   controls: boolean;
   children: ReactNode;
 }) {
-  // A second tab that flipped the switch: when this tab comes back into view
-  // with a cookie that no longer matches what it rendered, reload so it does
-  // not keep showing the other mode.
+  // The value this page first rendered with. A state initializer, so it is
+  // captured once per mount and never follows the prop.
+  const [firstOn] = useState(on);
+  // The newest prop, for the re-checks below (written in an effect, never
+  // during render).
+  const latestOn = useRef(on);
+
+  // Reload when the prop or the cookie disagrees with what this page
+  // rendered — unless that would close an open room or lose unsaved notes;
+  // then the next trigger tries again.
+  const settle = useCallback(() => {
+    if (!DEMO_MODE) return;
+    if (document.visibilityState !== "visible") return;
+    if (latestOn.current === firstOn && readDemoCookieClient() === firstOn) {
+      return;
+    }
+    if (reloadWouldLoseWork()) return;
+    window.location.reload();
+  }, [firstOn]);
+
+  // A soft refresh handed down a different value. Only a real change
+  // triggers: the mount itself never reloads (the server just read the same
+  // cookie), so no reading quirk can turn into a reload loop on load.
+  useEffect(() => {
+    latestOn.current = on;
+    if (on !== firstOn) settle();
+  }, [on, firstOn, settle]);
+
+  // Another tab flipped the switch, or the cookie expired. visibilitychange
+  // covers tab switches; focus covers switching between two visible windows
+  // (which is also when RefreshOnFocus fires); the room-closed event runs a
+  // reload that waited for the room.
   useEffect(() => {
     if (!DEMO_MODE) return;
-    const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      if (readDemoCookieClient() !== on) window.location.reload();
+    document.addEventListener("visibilitychange", settle);
+    window.addEventListener("focus", settle);
+    window.addEventListener(LIVEROOM_CLOSED_EVENT, settle);
+    return () => {
+      document.removeEventListener("visibilitychange", settle);
+      window.removeEventListener("focus", settle);
+      window.removeEventListener(LIVEROOM_CLOSED_EVENT, settle);
     };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [on]);
+  }, [settle]);
 
-  return <Ctx.Provider value={{ on, controls }}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={{ on: firstOn, controls }}>{children}</Ctx.Provider>
+  );
 }
 
 /** Is demo content ON for this viewer? Outside the (app) layout (dev

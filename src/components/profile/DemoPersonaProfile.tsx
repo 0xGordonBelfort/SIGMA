@@ -54,10 +54,14 @@ export function DemoPersonaProfile({
   identity,
   tab,
   viewerUserId,
+  demo,
 }: {
   identity: DemoProfileIdentity;
   tab: ProfileTab;
   viewerUserId?: string | null;
+  /** The VIEWER's demo switch (getDemoMode() on the page), not the build
+   *  flag. Gates the fixture ended-space posts below. */
+  demo: boolean;
 }) {
   const { stats } = identity;
   const { mutualFollowers, mutualCount } = demoMutualFollowers(
@@ -74,8 +78,11 @@ export function DemoPersonaProfile({
 
   // Ended + recorded spaces, so the green "Clip" button is exercisable on
   // this profile exactly as it is on a real user's. Posts tab only, same
-  // as the database-backed page.
-  const endedPosts = tab === "posts" ? buildFakeEndedPosts(author) : [];
+  // as the database-backed page — and, like it, only with the viewer's
+  // switch ON: each post is nothing but a `__fake_ended_*` space embed,
+  // which PostCard drops with the switch off, leaving a blank shell.
+  const endedPosts =
+    tab === "posts" && demo ? buildFakeEndedPosts(author) : [];
   const posts = tab === "posts" ? demoProfilePosts(author, "posts") : [];
 
   // The newest post doubles as the pinned one, so the "Pinned post" header

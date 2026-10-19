@@ -92,7 +92,6 @@ import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import { BondingCurveBar, DiamondGlyph as BondDiamondGlyph } from "./BondingCurveBar";
 import { LaunchCandleChart } from "./LaunchCandleChart";
 import { flashItemToast } from "./standardItemActions";
-import { LaunchDetailModal } from "./LaunchDetailModal";
 import {
   CreatorBadges,
   CreatorPfp,
@@ -136,6 +135,8 @@ import { KickStyleChatBody } from "./KickStyleChat";
 import { useLiveRooms } from "./useLiveRooms";
 import { buildLiveSpaces } from "./liveSpaces";
 import { LiveSpacesDrawer } from "./LiveSpacesDrawer";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 // Canonical revenue model — the single source of truth for every fee tier
 // (1.30% bonding / 1.30% DEX <$15M / 0.30% DEX ≥$15M) and how it splits.
 import {
@@ -305,10 +306,6 @@ export function TokenTradingView({
       });
   };
 
-  // LIVE → open the existing live experience (LaunchDetailModal, which enters
-  // its live stream view automatically for a streaming token).
-  const [liveOpen, setLiveOpen] = useState(false);
-
   /* Derived display values. Several have no first-class field yet — they
      are clearly-derived placeholders so the layout reads as fully
      populated; the real source for each lands when we flip to live data
@@ -342,7 +339,6 @@ export function TokenTradingView({
         supply={supply}
         liquidityUsd={liquidityUsd}
         onBack={onBack}
-        onOpenLive={() => setLiveOpen(true)}
         onAddLiquidity={onAddLiquidity}
       />
 
@@ -468,13 +464,6 @@ export function TokenTradingView({
         }}
         onClose={() => setSelectedCallout(null)}
       />
-
-      {/* LIVE → existing live experience (auto-enters live for this token) */}
-      <LaunchDetailModal
-        open={liveOpen}
-        onClose={() => setLiveOpen(false)}
-        launch={liveOpen ? launch : null}
-      />
     </>
   );
 }
@@ -537,14 +526,12 @@ function TopBar({
   supply,
   liquidityUsd,
   onBack,
-  onOpenLive,
   onAddLiquidity,
 }: {
   entry: TerminalEntry;
   supply: number;
   liquidityUsd: number;
   onBack: () => void;
-  onOpenLive: () => void;
   onAddLiquidity?: (mint: string) => void;
 }) {
   const { launch } = entry;
@@ -555,7 +542,12 @@ function TopBar({
   // the button's pulsing badge and the bottom drawer it opens. The badge
   // shows TOTAL listeners across all rooms (not the number of rooms).
   const live = useLiveRooms(launch.mint, launch.creator);
-  const spaces = useMemo(() => buildLiveSpaces(launch, live), [launch, live]);
+  const demo = useDemoMode();
+  const spaces = useMemo(
+    () => buildLiveSpaces(launch, live, demo),
+    [launch, live, demo]
+  );
+  const { openRoom } = useLiveRoom();
   const [spacesOpen, setSpacesOpen] = useState(false);
   const liveSpacesBtnRef = useRef<HTMLButtonElement>(null);
   const totalListeners = spaces.totalListeners;
@@ -794,9 +786,24 @@ function TopBar({
         ticker={launch.ticker}
         spaces={spaces}
         anchorRef={liveSpacesBtnRef}
-        onJoin={() => {
+        // Join the room that was CLICKED. This used to drop the room and open
+        // the token modal in Trading View with no live source at all, so a
+        // real space listed here could never be entered from it. Same opener
+        // as TradeViewV2's scoped drawer; a demo row (no streamId) opens as
+        // its space-<handle> demo room.
+        onJoin={(room) => {
           setSpacesOpen(false);
-          onOpenLive();
+          openRoom(room.streamId ?? `space-${room.handle}`, {
+            surface: "modal",
+            meta: {
+              title: room.title ?? `@${room.handle}'s space`,
+              hostName: room.displayName ?? room.handle,
+              hostUsername: room.handle,
+              hostUserId: room.hostUserId ?? undefined,
+              hostAvatarUrl: room.avatarUrl ?? null,
+              listenerCount: room.listeners,
+            },
+          });
         }}
         onCreate={() => {
           setSpacesOpen(false);

@@ -49,6 +49,9 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
 import { demoRoomListeners } from "@/components/launchpad/liveSpaces";
+// The viewer's demo switch (beta header toggle) for the LIVE pill's demo
+// halves only; the rest of this file's fixtures stay on the build flag.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   FAKE_SIGMA_LAUNCHES,
   type FakeSigmaLaunch,
@@ -554,8 +557,9 @@ export function DockMarketSemiRedesign({
   // a live fixture creator with this handle). Same click as the token.
   const liveRoomCtl = useOptionalLiveRoom();
   const liveInfo = useLiveRooms(null, c.handle);
+  const demo = useDemoMode();
   const demoLive =
-    DEMO_MODE &&
+    demo &&
     c.handle != null &&
     FAKE_SIGMA_LAUNCHES.some((f) => f.isLive && f.creator === c.handle);
   const creatorIsLive =
@@ -571,17 +575,18 @@ export function DockMarketSemiRedesign({
         hostAvatarUrl: c.avatarUrl ?? null,
         ...(liveInfo.totalListeners
           ? { listenerCount: liveInfo.totalListeners }
-          : DEMO_MODE
+          : demo
             ? {
                 listenerCount: demoRoomListeners(
                   market.id,
-                  Number.parseFloat(market.volumeUsdc) || 0
+                  Number.parseFloat(market.volumeUsdc) || 0,
+                  true
                 ),
               }
             : {}),
       },
     });
-  }, [c, liveRoomCtl, liveInfo, market.id, market.volumeUsdc]);
+  }, [c, liveRoomCtl, liveInfo, market.id, market.volumeUsdc, demo]);
 
   // Share — the market's deep link (the Predictions page reads ?market=).
   const shareMarket = useCallback(async () => {

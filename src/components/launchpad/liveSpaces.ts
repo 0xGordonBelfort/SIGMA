@@ -14,10 +14,16 @@
 //   2. DEMO — when nothing is live yet, a deterministic per-mint fallback so
 //      the drawer is always testable. (Drop the demo call once live data is
 //      the norm; the real path needs no further work.)
+//
+// THE DEMO SWITCH IS AN ARGUMENT. Every builder here takes a REQUIRED
+// trailing `demo` — the viewer's switch (useDemoMode() on the client,
+// getDemoMode() on the server) — instead of reading the build flag. These are
+// pure functions shared by both sides, and the switch is per viewer, so it
+// cannot live in module scope; making it required turns a caller that forgot
+// to pass it into a compile error rather than a silent demo leak.
 
 import type { LiveRoomsInfo } from "./useLiveRooms";
 import type { UserBadge } from "@/components/org/BadgeIcon";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { EXTRA_AUDIENCE, PERSONAS } from "@/lib/mock-content";
 import { FAKE_SIGMA_LAUNCHES } from "./fakeLaunches";
 
@@ -62,6 +68,11 @@ export interface LiveSpaceRoom {
   displayName?: string | null;
   /** Host avatar; null → the drawer derives one from the handle. */
   avatarUrl?: string | null;
+  /** The host's REAL user id, when the source knows it (real rows only).
+   *  The live room decides host identity from its opener meta alone, so a
+   *  creator joining their own space from a drawer without this lands as
+   *  audience: no End, no Requests, no moderation. Demo rows leave it unset. */
+  hostUserId?: string | null;
   /** Everyone currently in this room. ONE word app-wide — "listeners" —
    *  whether the host is on a mic or a camera. */
   listeners: number;
@@ -167,15 +178,16 @@ function seeded(seed: string, min: number, max: number): number {
  * drawer does — a token whose card says 14,200 viewers and whose drawer row
  * says 340 listeners is one screenshot away from being noticed.
  *
- * Returns 0 outside DEMO_MODE. Nothing calls it there (both call sites are
- * behind their own flag check), but a fabricated audience size must not be
- * derivable with the flag off.
+ * Returns 0 when `demo` is off. Every call site is already behind its own
+ * check, but a fabricated audience size must not be derivable with the
+ * viewer's demo switch off.
  */
 export function demoRoomListeners(
   mint: string,
-  marketCapUsd?: number | null
+  marketCapUsd: number | null | undefined,
+  demo: boolean
 ): number {
-  if (!DEMO_MODE) return 0;
+  if (!demo) return 0;
   const mc = marketCapUsd ?? 0;
   if (mc >= 1_000_000_000) return seeded(`lst:${mint}`, 6_400, 15_200);
   if (mc >= 250_000_000) return seeded(`lst:${mint}`, 2_100, 6_300);
@@ -204,17 +216,18 @@ const COMMUNITY_ROOM_TITLES = [
 /**
  * DEMO-ONLY room title for a token room. Exported for the same reason
  * demoRoomListeners is: /streams and the drawer render the same room and
- * must name it identically. Empty string outside DEMO_MODE.
+ * must name it identically. Empty string when `demo` is off.
  */
 export function demoRoomTitle(
   ticker: string,
   mint: string,
-  kind: "creator" | "community" = "creator",
+  kind: "creator" | "community",
   /** Distinguishes a token's SECOND community room from its first, so the
    *  board never lists one token twice under an identical title. */
-  variant = 0
+  variant: number,
+  demo: boolean
 ): string {
-  if (!DEMO_MODE) return "";
+  if (!demo) return "";
   const pool = kind === "creator" ? CREATOR_ROOM_TITLES : COMMUNITY_ROOM_TITLES;
   const t = pool[(hashStr(`${kind}:${mint}`) + variant) % pool.length];
   return t.replace("%", `$${ticker}`);
@@ -222,7 +235,8 @@ export function demoRoomTitle(
 
 export function buildLiveSpaces(
   launch: SpacesAnchor,
-  live?: LiveRoomsInfo
+  live: LiveRoomsInfo | undefined,
+  demo: boolean
 ): LiveSpaces {
   // REAL path — the endpoint returned actual LIVE rooms for this token, with
   // real hosts + live listener counts. Use them.
@@ -230,13 +244,13 @@ export function buildLiveSpaces(
     return buildFromRealRooms(live);
   }
   // DEMO fallback — deterministic per-mint rooms so the drawer is fully
-  // testable for any token even when nothing is live yet. DEMO_MODE only:
-  // on the real beta, no live rooms means an HONEST empty drawer (and a 0
-  // badge) — never invented hosts with invented listener counts.
-  if (!DEMO_MODE) {
+  // testable for any token even when nothing is live yet. Demo switch only:
+  // with it off, no live rooms means an HONEST empty drawer (and a 0 badge)
+  // — never invented hosts with invented listener counts.
+  if (!demo) {
     return { creator: null, community: [], totalListeners: 0 };
   }
-  return buildDemoSpaces(launch);
+  return buildDemoSpaces(launch, demo);
 }
 
 /** Map the endpoint's real rooms into the creator/community split. The
@@ -250,6 +264,7 @@ function buildFromRealRooms(live: LiveRoomsInfo): LiveSpaces {
     handle: r.host.username ?? "host",
     displayName: r.host.displayName,
     avatarUrl: r.host.avatarUrl,
+    hostUserId: r.host.id,
     listeners: r.listeners,
     isCreator,
   });
@@ -278,11 +293,11 @@ function buildFromRealRooms(live: LiveRoomsInfo): LiveSpaces {
  *  (COMMUNITY_HOSTS) with their real faces, display names and badges, and
  *  the counts are market-cap tiered via demoRoomListeners rather than the
  *  old flat 2–30 band that made every token on the platform look dead. */
-function buildDemoSpaces(launch: SpacesAnchor): LiveSpaces {
+function buildDemoSpaces(launch: SpacesAnchor, demo: boolean): LiveSpaces {
   const h = hashStr(launch.mint);
   const communityN = 2 + (h % 4); // 2..5 demo community rooms
 
-  const creatorListeners = demoRoomListeners(launch.mint, launch.marketCapUsd);
+  const creatorListeners = demoRoomListeners(launch.mint, launch.marketCapUsd, demo);
 
   // The canonical launch registry (lib/launchpad/demoLaunches.ts) makes
   // several hero PERSONAS token creators — @junodelta launched $AI16Z,
@@ -295,7 +310,12 @@ function buildDemoSpaces(launch: SpacesAnchor): LiveSpaces {
   const creator: LiveSpaceRoom | null = CONTENT_ROOM_HOSTS.has(launch.creator)
     ? null
     : {
-        streamId: launch.activeStreamId ?? null,
+        // NEVER the anchor's activeStreamId. On the fixture launches that is
+        // a `sigma-live-*` id, which the drawers handed straight to openRoom
+        // as if it were a real stream (and the old room upserted as a LIVE
+        // row with the viewer as creator). A demo room has no stream: null
+        // opens it as the synthesized `space-<handle>` demo room.
+        streamId: null,
         handle: launch.creator,
         displayName: launch.mockHost?.displayName ?? null,
         avatarUrl:
@@ -347,12 +367,12 @@ function buildDemoSpaces(launch: SpacesAnchor): LiveSpaces {
 
 /* ── Round 36: the GLOBAL all-spaces list ─────────────────────────
  * Backs the header drawer's new default (list EVERY live space, not one
- * token's). DEMO-LABELED: no global live-rooms endpoint exists yet, so
- * this aggregates the same deterministic per-mint demo rooms across the
- * Terminal's launch pool, tagging each with its token's ticker + a
- * derived room title (the search facets). Swap the aggregation for a
- * real "all live rooms" endpoint when one lands — the drawer's global
- * mode consumes plain LiveSpaceRoom[]s either way. */
+ * token's). DEMO-LABELED: this aggregates the same deterministic per-mint
+ * demo rooms across the Terminal's launch pool, tagging each with its
+ * token's ticker + a derived room title (the search facets). The REAL
+ * global rows come from /api/streams/live (useLiveSpacesFeed in
+ * src/lib/liveSpaces/liveSpacesFeed.ts) and the drawers put them FIRST;
+ * this list only follows them, and only with the demo switch on. */
 
 /**
  * Snap an anchor onto the CANONICAL launch row for its ticker, when one
@@ -394,12 +414,13 @@ function canonicalAnchor<T extends SpacesAnchor & { ticker: string }>(
 const GLOBAL_ROOM_CAP = 18;
 
 export function buildGlobalDemoSpaces(
-  launches: ReadonlyArray<SpacesAnchor & { ticker: string }>
+  launches: ReadonlyArray<SpacesAnchor & { ticker: string }>,
+  demo: boolean
 ): LiveSpaceRoom[] {
-  // Same honesty gate as buildLiveSpaces: fabricated global rooms are a
-  // DEMO_MODE seam. The real beta's header drawer shows its empty state
-  // (and the badge shows 0) until a global live-rooms endpoint exists.
-  if (!DEMO_MODE) return [];
+  // Same honesty gate as buildLiveSpaces: fabricated global rooms exist only
+  // behind the viewer's demo switch. The real rooms the header drawers list
+  // come from /api/streams/live and are prepended by the caller.
+  if (!demo) return [];
   const rooms: LiveSpaceRoom[] = [];
   // ONE ROOM PER HOST. Without this the board listed @chartwizard hosting
   // both the $WIF and the $BONK room simultaneously (dexScreenerData hands
@@ -415,12 +436,12 @@ export function buildGlobalDemoSpaces(
   // market caps rather than the same handful of names.
   for (const raw of launches.slice(0, 14)) {
     const l = canonicalAnchor(raw);
-    const s = buildDemoSpaces(l);
+    const s = buildDemoSpaces(l, demo);
     if (s.creator) {
-      take(s.creator, l.ticker, demoRoomTitle(l.ticker, l.mint, "creator"));
+      take(s.creator, l.ticker, demoRoomTitle(l.ticker, l.mint, "creator", 0, demo));
     }
     s.community.slice(0, 2).forEach((c, i) => {
-      take(c, l.ticker, demoRoomTitle(l.ticker, l.mint, "community", i));
+      take(c, l.ticker, demoRoomTitle(l.ticker, l.mint, "community", i, demo));
     });
   }
   // Busiest rooms first, capped so the drawer stays scannable.

@@ -63,7 +63,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useSigma } from "@/lib/solana/useSigma";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 import {
@@ -256,10 +256,11 @@ interface LaunchDetailModalProps {
    *  used for token-less content streams that have no chart/swap to trade.
    *  Defaults true (every existing caller has a token). */
   hasTradeView?: boolean;
-  /** Real live-media source for the Full Video + Voice Chat tabs, supplied by
-   *  the /streams page (StreamsView). Carries the real DB Stream id (for the
-   *  LiveKit listener token) + the egress HLS url (for the video tab). Omitted
-   *  by the launchpad right-rail callers, which keep the existing mock preview.
+  /** Real media source for the Full Video tab, supplied by the /streams page
+   *  (StreamsView) for a RECORDED hero item only — a live stream opens the v2
+   *  room, never this modal. Carries the real DB Stream id + the egress HLS
+   *  url (for the video tab). Omitted by the launchpad right-rail callers,
+   *  which keep the existing mock preview.
    *    • streamId — real Stream.id → POST /api/streams/[id]/token
    *    • hlsUrl   — Stream.hlsUrl (egress .m3u8); null until egress publishes
    *    • isLive   — false for a recorded replay surfaced here (no live audio) */
@@ -322,7 +323,30 @@ export function LaunchDetailModal({
   //                 Self-contained; does NOT embed StreamRoom.
   // All three modes share the modal's permanent chrome (header,
   // top-right cluster, ActionBar at the bottom, right column).
-  const [viewMode, setViewMode] = useState<DetailViewMode>(initialViewMode);
+  //
+  // ── VOICE IS A DEMO VIEW, AND NEVER FOR A REAL STREAM ──
+  // SigmaVoiceCenter is a hardcoded roster (buildSigmaVoiceRoster) over a
+  // listen-only LiveKit join: nothing a viewer does there reaches the host,
+  // and the people on screen never asked to be there. A real live space
+  // opens in the v2 room instead (StreamsView → openRoom), so this view is
+  // offered only with the viewer's demo switch on and never when a
+  // liveSource is behind the modal — live OR recorded. Every liveSource is
+  // a real DB Stream (StreamsView passes one only for a recording), and the
+  // old `!liveSource?.isLive` test let a recording through: with the switch
+  // ON, a real creator's replay got the fixture cast on stage under its
+  // real host. Every way into "voice" (the initial mode, the reset on
+  // open, the layout menu) goes through the clamp, so a caller that still
+  // asks for it lands on Trading View or Full Video.
+  const demoOn = useDemoMode();
+  const voiceAllowed = demoOn && liveSource == null;
+  const clampMode = useCallback(
+    (m: DetailViewMode): DetailViewMode =>
+      m === "voice" && !voiceAllowed ? (hasTradeView ? "trading" : "video") : m,
+    [voiceAllowed, hasTradeView]
+  );
+  const [viewMode, setViewMode] = useState<DetailViewMode>(() =>
+    clampMode(initialViewMode)
+  );
 
   // Chart timeframe for the LIVE trading view. Lifted out of
   // LaunchMiniChart so the selector can sit on the ATH eyeline (next
@@ -462,9 +486,10 @@ export function LaunchDetailModal({
   // is opened from the title-bar 3-dot menu.
   // seedJoinRequests invents pending "let me on stage" requests from mock
   // viewers so the host can exercise Accept/Decline. Demo seam only — a real
-  // creator must never see requests from people who never asked.
+  // creator must never see requests from people who never asked. Gated on
+  // the viewer's demo switch here AND in the per-token re-seed below.
   const [joinRequests, setJoinRequests] = useState<SpeakRequest[]>(() =>
-    DEMO_MODE ? seedJoinRequests(launch?.mint ?? "") : []
+    demoOn ? seedJoinRequests(launch?.mint ?? "") : []
   );
   const [stageGuests, setStageGuests] = useState<StageGuest[]>([]);
   const [requestsModalOpen, setRequestsModalOpen] = useState(false);
@@ -547,13 +572,15 @@ export function LaunchDetailModal({
     setJoinRequests((reqs) => reqs.filter((r) => r.userId !== userId));
   }, []);
   // Re-seed the join-request flow + clear the stage when the modal
-  // swaps to a different token.
+  // swaps to a different token. This effect also runs on MOUNT, so an
+  // ungated seed here put the fake requests back for a real creator even
+  // after the initializer above declined to — the gate has to be on both.
   useEffect(() => {
-    setJoinRequests(seedJoinRequests(launchMint));
+    setJoinRequests(demoOn ? seedJoinRequests(launchMint) : []);
     setStageGuests([]);
     setRequestsModalOpen(false);
     stageGuestDiamondsRef.current = {};
-  }, [launchMint]);
+  }, [launchMint, demoOn]);
   // Pinned items — the modal's top pinned area. Typed via the
   // PinnedItem union so any panel can pin any content kind.
   const [pinnedItems, setPinnedItems] = useState<PinnedItem[]>([]);
@@ -951,11 +978,12 @@ export function LaunchDetailModal({
   // initialViewMode (default "trading"). Token cue cards leave it at
   // "trading"; the /streams page passes "video"/"voice" for content
   // streams and "trading" only for token streams whose creator enabled
-  // Show-Trading-View-by-default.
+  // Show-Trading-View-by-default. Clamped like the initial state, so a
+  // "voice" request outside demo lands on a real view.
   useEffect(() => {
     if (!open) return;
-    setViewMode(initialViewMode);
-  }, [open, initialViewMode]);
+    setViewMode(clampMode(initialViewMode));
+  }, [open, initialViewMode, clampMode]);
 
   // ── Scale-to-fit for narrow viewports ──────────────────────────
   // The frame's composition is AUTHORED at 520 (676 widened) × 920 and
@@ -1114,9 +1142,10 @@ export function LaunchDetailModal({
               setLayoutMenuOpen(false);
             }}
             hasTradeView={hasTradeView}
+            showVoice={voiceAllowed}
             viewMode={viewMode}
             onSetViewMode={(m) => {
-              setViewMode(m);
+              setViewMode(clampMode(m));
               setLayoutMenuOpen(false);
             }}
           />
@@ -1406,8 +1435,8 @@ export function LaunchDetailModal({
               </div>
             )}
 
-            {viewMode === "voice" ? (
-              // ── VOICE CHAT ──
+            {viewMode === "voice" && voiceAllowed ? (
+              // ── VOICE CHAT ── (demo only; see voiceAllowed)
               // The Voice Chat layout SWAPS the main chart block —
               // everything above (PinnedTokenDrawer with video
               // preview + three-dot menu, ATH bar, dropdowns) is
@@ -1419,7 +1448,8 @@ export function LaunchDetailModal({
               // The controller wraps the grid in LiveKitAudioWrapper for a real
               // /streams live room (remote audio plays; the grid is unchanged)
               // and lazy-loads @livekit only when this Voice tab activates.
-              // Launchpad callers (no liveSource) just get the mock grid.
+              // voiceAllowed admits no liveSource at all, so today only the
+              // launchpad callers reach this, and they get the mock grid.
               <LiveStreamTabController
                 activeTab="voice"
                 liveSource={liveSource}
@@ -4274,6 +4304,7 @@ function LayoutMenu({
   widened,
   onToggleWiden,
   hasTradeView,
+  showVoice,
   viewMode,
   onSetViewMode,
 }: {
@@ -4284,6 +4315,10 @@ function LayoutMenu({
   onToggleWiden: () => void;
   /** When false, hide the Trading View option (token-less content streams). */
   hasTradeView: boolean;
+  /** When false, hide Voice Chat — its roster is a fixture, so it is offered
+   *  only with demo on and never over a real stream, live or recorded
+   *  (voiceAllowed). */
+  showVoice: boolean;
   viewMode: DetailViewMode;
   onSetViewMode: (m: DetailViewMode) => void;
 }) {
@@ -4359,8 +4394,9 @@ function LayoutMenu({
 
           {/* View modes, in order: Trading View · Full Video · Voice Chat.
               Trading View is hidden for token-less content streams (no chart /
-              swap to trade); the other two modes keep the modal's permanent
-              ActionBar + right column visible. */}
+              swap to trade) and Voice Chat outside demo (showVoice); the
+              other modes keep the modal's permanent ActionBar + right column
+              visible. */}
           {hasTradeView && (
             <LayoutMenuItem
               icon={<LineChart size={14} className="text-green-300" />}
@@ -4375,12 +4411,14 @@ function LayoutMenu({
             active={viewMode === "video"}
             onClick={() => onSetViewMode("video")}
           />
-          <LayoutMenuItem
-            icon={<Headphones size={14} className="text-green-300" />}
-            label="Voice Chat"
-            active={viewMode === "voice"}
-            onClick={() => onSetViewMode("voice")}
-          />
+          {showVoice && (
+            <LayoutMenuItem
+              icon={<Headphones size={14} className="text-green-300" />}
+              label="Voice Chat"
+              active={viewMode === "voice"}
+              onClick={() => onSetViewMode("voice")}
+            />
+          )}
         </div>
       )}
     </div>

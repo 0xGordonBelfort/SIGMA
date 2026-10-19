@@ -27,6 +27,7 @@ import { TokenPickerPanel, type PickedToken } from "@/components/chat/TokenPicke
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import { formatCompact, formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
@@ -492,6 +493,10 @@ export function FratRoom({
   const [roomDiamonds, setRoomDiamonds] = useState(0);
   const diamondRef = useRef<HTMLSpanElement>(null);
   const { openRoom } = useLiveRoom();
+  // Frat liveness is demo-only (lib/frats/demo.ts) and its pin opens a
+  // space-<handle> demo room, so it follows the viewer's demo switch.
+  // Membership below stays on the build flag: it is access, not content.
+  const demoOn = useDemoMode();
 
   const linkedRow = demoRowFor(linkedMint) ?? null;
   const roomRouter = useRouter();
@@ -646,7 +651,7 @@ export function FratRoom({
         tokenPin={tokenPin}
         announceRef={announceRef}
         livePin={
-          s.isLive && founder
+          demoOn && s.isLive && founder
             ? {
                 label: `@${founder.handle} is live — ${s.name} space`,
                 listeners: liveListeners,

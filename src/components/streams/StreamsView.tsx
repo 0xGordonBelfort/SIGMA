@@ -23,6 +23,7 @@ import {
 } from "./streamToLaunch";
 import type { DetailViewMode } from "@/components/launchpad/LaunchDetailModal";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import type {
   ClipCardVM,
   LiveStreamCardVM,
@@ -68,30 +69,63 @@ export function StreamsView({
   const [q, setQ] = useState("");
   const norm = q.trim().toLowerCase();
 
-  // The live room a card/hero click opened — the canonical LaunchDetailModal,
-  // with its default view computed from the stream (token + creator's
-  // Show-Trading-View-by-default → Trading View; else Video/Voice). null = closed.
+  // ── A LIVE CARD OPENS THE ROOM, NOT THE TOKEN MODAL ──
+  // Every live card and hero item used to mount LaunchDetailModal, whose
+  // Voice tab is a hardcoded roster over a listen-only LiveKit join: the
+  // viewer was connected, but the host never saw them and Request to Speak
+  // never left the browser. A live broadcast now opens the ONE v2 room the
+  // rest of the app opens (dock list, feed cards, drawers), with the host's
+  // identity in meta so the creator lands with host chrome. Demo cards take
+  // the same call; the controller classifies their ids as demo rooms.
+  //
+  // Only a RECORDED item surfaced in the hero (isLive === false) still opens
+  // the token modal, for its Full Video replay. It is never live there and
+  // never in Voice, which the modal reserves for demo.
+  const live = useLiveRoom();
   const [room, setRoom] = useState<{
     launch: FakeSigmaLaunch;
     mode: DetailViewMode;
     hasTradeView: boolean;
     liveSource: { streamId: string; hlsUrl: string | null; isLive: boolean };
   } | null>(null);
-  const openRoom = useCallback((s: LiveStreamCardVM) => {
-    setRoom({
-      launch: streamToLaunch(s),
-      mode: initialModeFor(s),
-      hasTradeView: streamHasToken(s),
-      // Real-media seam for the Full Video (HLS) + Voice Chat (LiveKit) tabs:
-      // the real Stream id (→ listener token) + egress HLS url (null until it
-      // publishes). isLive is false for a recorded replay surfaced in the hero.
-      liveSource: {
-        streamId: s.id,
-        hlsUrl: s.videoUrl ?? null,
-        isLive: s.isLive !== false,
-      },
-    });
-  }, []);
+  const openRoom = useCallback(
+    (s: LiveStreamCardVM) => {
+      if (s.isLive !== false) {
+        // Host identity is the stream's CREATOR, not the card's displayed
+        // host: s.host is hosts[0], which can be a co-host, and the room
+        // grants host chrome (End Space, Requests, moderation) to whoever
+        // meta names. A demo card carries no creatorId and falls back to
+        // s.host, as before. Name and face follow the same identity so the
+        // room never pairs a co-host's face with the creator's handle.
+        const viaCreator = s.creatorId != null;
+        live.openRoom(s.id, {
+          surface: "dock",
+          meta: {
+            title: s.title,
+            hostName: viaCreator
+              ? s.creatorDisplayName ?? s.creatorUsername ?? s.host.username
+              : s.host.displayName ?? s.host.username,
+            hostUsername: s.creatorUsername ?? s.host.username,
+            hostUserId: s.creatorId ?? s.host.id,
+            hostAvatarUrl: viaCreator ? s.creatorAvatarUrl ?? null : s.host.avatarUrl,
+            listenerCount: s.viewerCount,
+          },
+        });
+        return;
+      }
+      const m = initialModeFor(s);
+      setRoom({
+        launch: streamToLaunch(s),
+        mode: m === "voice" ? (streamHasToken(s) ? "trading" : "video") : m,
+        hasTradeView: streamHasToken(s),
+        // The recording's Stream id and its HLS url (null until egress
+        // published one). isLive: false — this is a replay, never a live
+        // listener join.
+        liveSource: { streamId: s.id, hlsUrl: s.videoUrl ?? null, isLive: false },
+      });
+    },
+    [live]
+  );
 
   // Derived shelves are memoized on (source, query) so typing only recomputes
   // the filter when `norm` actually changes — and, paired with the memoized
@@ -222,10 +256,10 @@ export function StreamsView({
         )}
       </div>
 
-      {/* Live-room modal — opened by a card/hero click. Lazy chunk, so it only
-          loads when a viewer actually enters a room. The default view is computed
-          per stream (token + Show-Trading-View-by-default → Trading View; else
-          Video/Voice). */}
+      {/* Token modal for a RECORDED hero item only — live cards open the v2
+          room through the controller above. Lazy chunk, so it loads only when
+          a replay is opened. It lands on Trading View or Full Video, never
+          Voice (openRoom maps a "voice" default away before it gets here). */}
       {room && (
         <Suspense fallback={null}>
           <LaunchDetailModal

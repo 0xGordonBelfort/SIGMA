@@ -16,6 +16,7 @@ import dynamic from "next/dynamic";
 import { Radio } from "lucide-react";
 import { useLiveRooms, type LiveRoom } from "@/components/launchpad/useLiveRooms";
 import { useIsTokenCreator } from "./useIsTokenCreator";
+import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 
 const HostCameraPreview = dynamic(
   () =>
@@ -151,6 +152,7 @@ function AdCarousel({ media, goLiveHref }: { media: AdMedia[]; goLiveHref?: stri
 /** The creator's LIVE video feed, replacing the ad. */
 function LiveOverride({ room }: { room: LiveRoom }) {
   const hostName = room.host.displayName ?? room.host.username ?? "Creator";
+  const { openRoom } = useLiveRoom();
   return (
     <div className={cx(AD_CARD, "relative h-full min-h-[130px] overflow-hidden p-0")}>
       {/* blurred host avatar behind the camera — shows until the LiveKit track attaches */}
@@ -182,9 +184,26 @@ function LiveOverride({ room }: { room: LiveRoom }) {
         </span>
         Live
       </span>
-      <a
-        href={`/streams/${room.streamId}`}
-        className="absolute inset-x-3.5 bottom-3 flex items-center gap-2"
+      {/* Opens the v2 room over this view. A plain link here was a full page
+          load into the standalone room route, dropping the trade view and
+          every bit of in-memory state. hostUserId lets the creator, watching
+          their own token, land in their room as its host. */}
+      <button
+        type="button"
+        onClick={() =>
+          openRoom(room.streamId, {
+            surface: "modal",
+            meta: {
+              title: room.title,
+              hostUserId: room.host.id,
+              hostUsername: room.host.username ?? undefined,
+              hostName,
+              hostAvatarUrl: room.host.avatarUrl,
+              listenerCount: room.listeners,
+            },
+          })
+        }
+        className="absolute inset-x-3.5 bottom-3 flex items-center gap-2 text-left"
       >
         {room.host.avatarUrl && (
           // eslint-disable-next-line @next/next/no-img-element
@@ -201,7 +220,7 @@ function LiveOverride({ room }: { room: LiveRoom }) {
             watch
           </div>
         </div>
-      </a>
+      </button>
     </div>
   );
 }

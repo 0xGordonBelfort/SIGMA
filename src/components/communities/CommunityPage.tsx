@@ -75,6 +75,9 @@ export function CommunityPage({
   viewerHandle,
   devWallet,
   creatorLive = false,
+  creatorStreamId = null,
+  creatorStreamTitle = null,
+  creatorStreamHost = null,
   preLaunch,
   allocationClaim,
   marketCapUsd,
@@ -160,6 +163,19 @@ export function CommunityPage({
   /** The creator currently hosts a LIVE stream tagging this token —
    *  auto-pins the "Creator is Live" bar (founder 2026-08-18). */
   creatorLive?: boolean;
+  /** That LIVE stream's real id and title, when the page found one. The pin
+   *  opens this exact space. Absent on the demo-cohort page, whose pin opens
+   *  the synthesized space-<handle> room instead. */
+  creatorStreamId?: string | null;
+  creatorStreamTitle?: string | null;
+  /** The live stream's real creator (server-read), for the room's host
+   *  identity. Null on the demo pin. */
+  creatorStreamHost?: {
+    id: string;
+    username: string;
+    displayName: string | null;
+    avatarUrl: string | null;
+  } | null;
   marketCapUsd: number | null;
   change24hPct: number;
   /** This page was synthesized from the demo cohort (see the DEMO FALLBACK
@@ -1198,14 +1214,36 @@ export function CommunityPage({
           creatorLive && creator.handle
             ? {
                 label: `@${creator.handle} is live — $${ticker} space`,
-                // Demo-layer listener count (seeded per mint) until the
-                // real streamId + LiveKit participant count is threaded.
-                listeners:
-                  140 + Math.floor(mulberry32(seedFrom(`live-${mint}`))() * 1080),
-                // The app-wide v2 live room; the mock-room id convention
-                // (space-<handle>) resolves the preview room until the
-                // real streamId is threaded (LiveSpaceCard's rule).
-                onJoin: () => openRoom(`space-${creator.handle}`),
+                // A seeded count only on the DEMO pin. A real space shows no
+                // number rather than an invented one: this page has no
+                // LiveKit participant count to give it.
+                listeners: creatorStreamId
+                  ? undefined
+                  : 140 + Math.floor(mulberry32(seedFrom(`live-${mint}`))() * 1080),
+                // The app-wide v2 live room. A real creator's pin opens THEIR
+                // stream, with host identity in meta so the room recognises
+                // the creator (it decides host chrome from meta alone). The
+                // demo-cohort pin keeps the space-<handle> demo convention.
+                onJoin: () =>
+                  creatorStreamId
+                    ? openRoom(creatorStreamId, {
+                        surface: "dock",
+                        meta: {
+                          title: creatorStreamTitle ?? undefined,
+                          hostUserId: creatorStreamHost?.id,
+                          hostUsername:
+                            creatorStreamHost?.username ?? creator.handle,
+                          hostName:
+                            creatorStreamHost?.displayName ??
+                            creatorStreamHost?.username ??
+                            creator.handle,
+                          hostAvatarUrl:
+                            creatorStreamHost?.avatarUrl ??
+                            creator.avatarUrl ??
+                            null,
+                        },
+                      })
+                    : openRoom(`space-${creator.handle}`),
               }
             : undefined
         }

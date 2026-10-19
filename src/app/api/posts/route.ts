@@ -18,6 +18,7 @@ import {
   visibleAuthorWhere,
 } from "@/lib/posts";
 import { buildForYouPage } from "@/lib/feed/scoring";
+import { getDemoMode } from "@/lib/demoModeServer";
 import {
   createNotification,
   fanoutMentions,
@@ -84,6 +85,9 @@ export async function GET(req: Request) {
     viewer: me,
     page,
     limit,
+    // Same per-viewer switch the SSR first page used, so page 2+ never
+    // brings fixture spaces back for a viewer whose demo content is off.
+    demo: await getDemoMode(),
   });
   return NextResponse.json({ items, nextCursor });
 }

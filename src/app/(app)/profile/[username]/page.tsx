@@ -33,6 +33,10 @@ import {
   type PostCardData,
 } from "@/components/post/PostCard";
 import { DEMO_MODE } from "@/lib/demoMode";
+// The viewer's demo switch (beta header toggle), read per request. Only the
+// fixture ENDED-space posts follow it here; the rest of this page's fixtures
+// stay on the build flag.
+import { getDemoMode } from "@/lib/demoModeServer";
 // DEMO_MODE-ONLY: shared placeholder data for ENDED + recorded spaces.
 // See src/lib/fake-ended-spaces.ts — remove the import + the
 // `mockEndedPosts` block in the render before shipping.
@@ -111,7 +115,7 @@ export default async function ProfilePage({
     ? rawTab
     : DEFAULT_PROFILE_TAB;
 
-  const [me, user] = await Promise.all([
+  const [me, user, demo] = await Promise.all([
     getCurrentUser(),
     prisma.user.findUnique({
       where: { username },
@@ -125,6 +129,7 @@ export default async function ProfilePage({
         xAccount: { select: { handle: true, revokedAt: true } },
       },
     }),
+    getDemoMode(),
   ]);
   if (!user) {
     // DEMO_MODE-ONLY: the eight canonical personas are the cast of every
@@ -141,6 +146,7 @@ export default async function ProfilePage({
           identity={persona}
           tab={tab}
           viewerUserId={me?.id ?? null}
+          demo={demo}
         />
       );
     }
@@ -634,8 +640,12 @@ export default async function ProfilePage({
           // exercise the green "Clip" button on ended cards.
           // Removed in production once real recordings populate
           // the DB. See src/lib/fake-ended-spaces.ts.
+          // Gated on the VIEWER's switch (`demo`), not the build flag: each
+          // of these posts is nothing but a `__fake_ended_*` space embed,
+          // which PostCard drops with the switch off — so the build-flag
+          // gate left three blank post shells atop every real profile.
           const mockEndedPosts =
-            canSeePosts && tab === "posts" && DEMO_MODE
+            canSeePosts && tab === "posts" && demo
               ? buildFakeEndedPosts({
                   id: user.id,
                   username: user.username,

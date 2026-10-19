@@ -14,8 +14,20 @@
 //   · the invite toast sat BELOW the room (z-50 under z-[119]) and, on
 //     accept, navigated to the legacy room under the same LiveKit identity.
 //
+// ── AND THEN (2026-10-19, the beta demo switch) ──
+// Demo content became a per-VIEWER switch (a cookie over the DEMO_MODE build
+// ceiling), so the room can no longer gate fixtures on a module constant. It
+// now decides once, at the top: `moderationLive` (an embedded room whose id is
+// NOT a demo id — every prefix in src/lib/streams/demoRoomIds.ts, where the
+// old test knew only `space-` and opened every other fixture id as a broken
+// REAL room) and `demoFurniture = demoOn && !moderationLive`. A real space
+// never shows fixtures, switch or not. Two parity gaps closed with it: the
+// creator's End Space never reached the server (the row stayed LIVE), and
+// nobody else's room left when a space ended.
+//
 // This gate pins each of those shut. Static checks read comment-stripped
-// source; the executed part runs the pure roster helper over fixtures.
+// source; the executed parts run the pure roster helper and the demo-id
+// contract over fixtures.
 //
 //   npm run verify:liveroom-roster
 
@@ -30,6 +42,13 @@ import {
   type LiveParticipantRow,
 } from "../src/components/liveroom/stage/liveAudience";
 import type { MobileHost } from "../src/components/stream/MobileLiveLayout";
+import {
+  isDemoRoomId,
+  isListableStreamId,
+  TEST_AUDIO_SPACE_ID,
+} from "../src/lib/streams/demoRoomIds";
+import { FAKE_LIVE_SPACES } from "../src/lib/fake-live-spaces";
+import { MOCK_LIVE_SPACES } from "../src/lib/mock-content";
 
 const ROOT = join(__dirname, "..");
 const read = (rel: string) =>
@@ -80,14 +99,16 @@ const uses: number[] = [];
 roomLines.forEach((l, i) => {
   if (FIXTURE.test(l) && !DECL.test(l)) uses.push(i);
 });
-// Every use must sit under a real-room guard: `moderationLive` on the line or
-// within the enclosing branch above it, or the standalone preview's
-// `embedded ||` (a real space is always embedded).
+// Every use must sit under a real-room guard: `moderationLive` or
+// `demoFurniture` on the line or within the enclosing branch above it, or the
+// standalone preview's `embedded ||` (a real space is always embedded).
+// `demoFurniture` counts as a guard ONLY because it is pinned below to be
+// `demoOn && !moderationLive` — false in every real space.
 const GUARD_WINDOW = 45;
 const unguarded = uses.filter((i) => {
   if (/embedded \|\|/.test(roomLines[i])) return false;
   for (let j = i; j >= Math.max(0, i - GUARD_WINDOW); j -= 1) {
-    if (/moderationLive/.test(roomLines[j])) return false;
+    if (/moderationLive|demoFurniture/.test(roomLines[j])) return false;
   }
   return true;
 });
@@ -113,13 +134,86 @@ check(
   "moderationLive is declared before the request and stage state",
   modDecl > 0 && reqState > modDecl && stageState > modDecl
 );
+{
+  // The room decides ONCE, at the top, and every seed reads that answer.
+  const demoDecl = room.indexOf("const demoFurniture = demoOn && !moderationLive;");
+  const diamondSeed = room.indexOf("useState(demoFurniture ? 430");
+  check(
+    "demoFurniture is demoOn && !moderationLive, declared after moderationLive and before the first seed",
+    modDecl > 0 && demoDecl > modDecl && diamondSeed > demoDecl
+  );
+  check(
+    "demoOn is the viewer's switch (useDemoMode), not the build flag",
+    /const demoOn = useDemoMode\(\);/.test(room) && demoDecl > room.indexOf("const demoOn = useDemoMode();")
+  );
+  check(
+    "moderationLive is any embedded room whose id is not a demo id (isDemoRoomId)",
+    /const moderationLive =\s*embedded && typeof roomId === "string" && !isDemoRoomId\(roomId\);/.test(room)
+  );
+  check(
+    "the room has no `space-`-only demo test left",
+    !/startsWith\(\s*"space-"\s*\)/.test(room)
+  );
+  // Demo-room host chrome: only an OPENED demo id with the switch on. Never a
+  // real space (demoFurniture is false there), and never an embedded mount
+  // with no id (the bench's audience role must stay audience).
+  const hostAt = room.indexOf("const viewerIsRoomHost =");
+  const hostDecl = hostAt > 0 ? room.slice(hostAt, room.indexOf(";", hostAt)) : "";
+  check(
+    "demo-room host chrome is demoFurniture && isDemoRoomId(roomId), nothing wider",
+    /\(demoFurniture && isDemoRoomId\(roomId\)\) \|\|/.test(hostDecl) &&
+      !/\bdemoOn\b/.test(hostDecl) &&
+      !/\bdemoFurniture \|\|/.test(hostDecl)
+  );
+}
 check(
-  "the request seed is DEMO_MODE && !moderationLive",
-  /useState<SpeakRequest\[\]>\(\s*DEMO_MODE && !moderationLive \? SEED_REQUESTS : \[\]\s*\)/.test(room)
+  "the request seed is demoFurniture",
+  /useState<SpeakRequest\[\]>\(\s*demoFurniture \? SEED_REQUESTS : \[\]\s*\)/.test(room)
 );
 check(
-  "the stage seed is DEMO_MODE && !moderationLive",
-  /useState<StageParticipant\[\]>\(\s*DEMO_MODE && !moderationLive/.test(room)
+  "the stage seed is demoFurniture",
+  /useState<StageParticipant\[\]>\(\s*demoFurniture/.test(room)
+);
+check(
+  "a demo id never mints a LiveKit token (enabled: moderationLive)",
+  /useRoomConnection\(roomId, "AUDIO", \{[\s\S]{0,400}?\benabled: moderationLive,/.test(room)
+);
+check(
+  "hearts / diamonds read and write only in a real space",
+  /const reactionsPersist = moderationLive;/.test(room)
+);
+check(
+  "the chat store is seeded with the room's demoFurniture",
+  /resetLiveChatForRoom\(roomId \?\? "__no_room__", demoFurniture\)/.test(room) &&
+    /export function resetLiveChatForRoom\(roomId: string, demo: boolean\)/.test(read("src/components/liveroom/chat/liveChatStore.ts"))
+);
+{
+  const provOpen = room.indexOf("<RoomDemoProvider value={demoFurniture}>");
+  const provClose = room.indexOf("</RoomDemoProvider>");
+  check(
+    "the room hands demoFurniture to every drawer (RoomDemoProvider around the whole tree)",
+    provOpen > 0 &&
+      provOpen < room.indexOf("<RoomAudioProvider") &&
+      provClose > room.indexOf("</RoomAudioProvider>")
+  );
+}
+for (const rel of [
+  ROOM,
+  "src/components/liveroom/chat/liveChatStore.ts",
+  "src/components/liveroom/chat/ChatDrawer.tsx",
+  "src/components/liveroom/decks/DecksDrawer.tsx",
+  "src/components/liveroom/content/ContentSlot.tsx",
+  "src/components/liveroom/max/MaxChatModal.tsx",
+]) {
+  // A module constant cannot follow a per-viewer switch, and the build flag
+  // alone cannot tell a real space from a demo room.
+  check(`${rel}: no DEMO_MODE read (the room's demoFurniture decides)`, !/\bDEMO_MODE\b/.test(read(rel)));
+}
+check(
+  "with the switch off, no demo id opens from any entry point (openRoom's first line)",
+  /const demoOn = useDemoMode\(\);/.test(controller) &&
+    /const openRoom = useCallback\(\(id: string, opts\?: OpenOpts\) => \{\s*if \(isDemoRoomId\(id\) && !demoOn\) return;/.test(controller) &&
+    /setOpenChatSignal\(\(n\) => \(opts\?\.openChat \? n \+ 1 : 0\)\);\s*\}, \[demoOn\]\);/.test(controller)
 );
 check(
   "the audience is deriveLiveAudience in a real space",
@@ -476,6 +570,40 @@ section("§5d  A real space can be reached at all");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+section("§5e  The creator can end a real space, and everyone leaves when it ends");
+
+{
+  // End used to be `endSpace={onClose}`: the surface closed, the row stayed
+  // LIVE, the Max bot and egress kept running, the LiveKit room lived on.
+  const end = handlerBody(room, "endSpace");
+  const postAt = end.indexOf("/api/streams/${roomId}/end`");
+  const okAt = end.search(/res\.ok/);
+  const failAt = end.indexOf("sayBolt(");
+  check(
+    "End Space POSTs /api/streams/[id]/end in a real space",
+    postAt > 0 &&
+      /if \(!moderationLive \|\| !roomId \|\| !viewerIsRoomHost\) \{\s*onClose\?\.\(\);\s*return;\s*\}/.test(end) &&
+      /method: "POST"/.test(end.slice(postAt))
+  );
+  check(
+    "…closes only on a settled answer, and stays open with a notice otherwise",
+    okAt > postAt &&
+      failAt > okAt &&
+      (end.match(/onClose\?\.\(\)/g) ?? []).length === 2 &&
+      !/onClose/.test(end.slice(failAt))
+  );
+  check("the ⋯ menu's End Space is wired to it", /endSpace=\{endSpace\}/.test(room) && !/endSpace=\{onClose/.test(room));
+}
+check(
+  "the room listens for `ended` on stream:<id> through onBroadcast",
+  /onBroadcast\(\s*`stream:\$\{roomId\}`,\s*\["ended"\],/.test(room)
+);
+check(
+  "…and leaves only once GET /api/streams/[id] confirms ENDED (the topic is forgeable)",
+  /const confirmEnded = async \(\) => \{[\s\S]{0,200}?fetch\(`\/api\/streams\/\$\{roomId\}`, \{ cache: "no-store" \}\)[\s\S]{0,120}?if \(!res\.ok\) return;[\s\S]{0,200}?status !== "ENDED"\) return;[\s\S]{0,120}?catch \{\s*return;\s*\}\s*if \(!disposed\) onCloseRef\.current\?\.\(\);/.test(room)
+);
+
+// ─────────────────────────────────────────────────────────────────────────
 section("§6  deriveLiveAudience / collectLiveRoster, executed");
 
 const meta = (o: Record<string, unknown>) => JSON.stringify(o);
@@ -675,7 +803,37 @@ void (async () => {
   await sleep(1100);
   check("the channel is removed once the last subscriber has been gone a moment", removed === 1);
 })()
-  .catch((e) => check("§7 ran without throwing", false, String(e)))
+  .then(() => {
+    // ─────────────────────────────────────────────────────────────────────
+    // After §7's async checks so the sections print in order.
+    section("§8  The demo-room id contract, executed");
+    // Every fixture a list can inject must classify as a demo room, or the
+    // room opens it as a REAL space (token POST 404, empty roster) — and a
+    // new fixture prefix is caught here, not in a tester's session.
+    const fake = FAKE_LIVE_SPACES.map((s) => s.id);
+    const mock = MOCK_LIVE_SPACES.map((s) => s.id);
+    check(
+      `every FAKE_LIVE_SPACES id is a demo id (${fake.length})`,
+      fake.length > 0 && fake.every((id) => isDemoRoomId(id)),
+      fake.filter((id) => !isDemoRoomId(id)).join(", ")
+    );
+    check(
+      `every MOCK_LIVE_SPACES id is a demo id (${mock.length})`,
+      mock.length > 0 && mock.every((id) => isDemoRoomId(id)),
+      mock.filter((id) => !isDemoRoomId(id)).join(", ")
+    );
+    for (const id of ["space-x", "__demo_token_GOAT__", "sigma-live-goat"]) {
+      check(`'${id}' is a demo id`, isDemoRoomId(id));
+    }
+    const cuid = "clz9k2m0x0000abcd1234efgh";
+    check("a real stream id (a cuid) is not a demo id, and is listable", !isDemoRoomId(cuid) && isListableStreamId(cuid));
+    check("null / undefined / '' are not demo ids", !isDemoRoomId(null) && !isDemoRoomId(undefined) && !isDemoRoomId(""));
+    check(
+      "the admin audio harness row is not a demo room but is never listable",
+      !isDemoRoomId(TEST_AUDIO_SPACE_ID) && !isListableStreamId(TEST_AUDIO_SPACE_ID)
+    );
+  })
+  .catch((e) => check("§7 / §8 ran without throwing", false, String(e)))
   .finally(() => {
     console.log(`\n${passes} passed, ${failures} failed`);
     if (failures > 0) process.exit(1);

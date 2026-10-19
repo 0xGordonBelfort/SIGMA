@@ -43,7 +43,9 @@ import {
   useStickyBag,
   type StickyBag,
 } from "../drawerContentMount";
-import { DEMO_MODE } from "@/lib/demoMode";
+// Whether the deck shows its fixture inventory is the ROOM's call (the
+// viewer's demo switch AND not a real space) — see useDeckFixtures.
+import { useRoomDemoFurniture } from "../roomDemo";
 import {
   CandlestickChart,
   Droplet,
@@ -168,11 +170,17 @@ const SIGMA_TOKEN: FakeSigmaLaunch = {
 // DEMO SEAM. Every card tab below is fixture inventory — invented prices,
 // market caps, raises, APRs and odds. Rendering those beside Buy / Add
 // Liquidity / Swap controls in a REAL room presents fabricated numbers as
-// market data, so outside demo the universes are empty and the panels say why
-// (DeckNoFeed). Same call PurchaseDexBoostsModal makes for its boostable-token
-// picker: fixtures are fine as a showcase, never as a money surface.
-const DEX_TOKENS: FakeSigmaLaunch[] = DEMO_MODE ? [SIGMA_TOKEN, ..._fair] : [];
-const PRESALES: FakeSigmaLaunch[] = DEMO_MODE ? activePresales() : [];
+// market data, so outside a demo room the universes are empty and the panels
+// say why (DeckNoFeed). Same call PurchaseDexBoostsModal makes for its
+// boostable-token picker: fixtures are fine as a showcase, never as a money
+// surface.
+//
+// The DEMO_* arrays are unconditional fixtures; WHICH set a panel renders is
+// chosen at render by useDeckFixtures(). They used to be `DEMO_MODE ? … : []`
+// at module scope, which cannot follow a per-viewer switch — and a REAL space
+// must get the empty set even with the switch on.
+export const DEMO_DEX_TOKENS: FakeSigmaLaunch[] = [SIGMA_TOKEN, ..._fair];
+export const DEMO_PRESALES: FakeSigmaLaunch[] = activePresales();
 // The real demo Diamond Marketplace (12 collectibles + market stats). Client-safe
 // (types-only import); the drawer's ◆ tab renders these + the real buy flow.
 // demoDiamondMarket() is fixture inventory with a fixture SOL balance, and
@@ -180,9 +188,9 @@ const PRESALES: FakeSigmaLaunch[] = DEMO_MODE ? activePresales() : [];
 // marks the bundle owned — then renders "Purchased! … is now in your
 // collection." No listing is bought and nothing enters the user's wallet.
 // Demo seam only; outside demo the drawer says so and points at /diamonds,
-// which runs the real market.
+// which runs the real market. (Whether the fixture source is live is
+// useDeckFixtures().diamondLive.)
 const DIAMOND_MARKET = demoDiamondMarket();
-const DIAMOND_MARKET_LIVE = DEMO_MODE;
 
 export interface DeckMarket {
   id: string;
@@ -199,7 +207,7 @@ export interface DeckMarket {
    *  launches' `creator`. */
   creator: string;
 }
-const DEMO_MARKETS: DeckMarket[] = [
+export const DEMO_MARKETS: DeckMarket[] = [
   {
     id: "m-sol",
     creator: "tobimakes",
@@ -242,7 +250,6 @@ const DEMO_MARKETS: DeckMarket[] = [
     series: [45, 48, 52, 50, 53, 54, 56, 55],
   },
 ];
-export const MARKETS: DeckMarket[] = DEMO_MODE ? DEMO_MARKETS : [];
 
 interface DeckPool {
   id: string;
@@ -256,24 +263,53 @@ interface DeckPool {
 // Pools reuse the real fair-launch tokens, each paired with SOL or USDC. TVL /
 // APR / volume are derived deterministically from the token's own numbers (no
 // RNG — stays SSR-stable).
-export const POOLS: DeckPool[] = !DEMO_MODE
-  ? []
-  : liveFairLaunches()
-      .slice(0, 8)
-      .map((l, i) => {
-        const tvlUsd = Math.max(5000, Math.round(l.marketCapUsd * 0.28));
-        const feePct = i % 3 === 0 ? 0.3 : i % 3 === 1 ? 1 : 0.05;
-        const apr = ((l.volumeUsd24h * (feePct / 100) * 365) / tvlUsd) * 100;
-        return {
-          id: `pool-${l.mint}`,
-          launch: l,
-          quote: i % 2 === 0 ? ("SOL" as const) : ("USDC" as const),
-          tvlUsd,
-          volume24hUsd: l.volumeUsd24h,
-          aprPct: Math.min(280, Math.max(6, Math.round(apr))),
-          feePct,
-        };
-      });
+export const DEMO_POOLS: DeckPool[] = liveFairLaunches()
+  .slice(0, 8)
+  .map((l, i) => {
+    const tvlUsd = Math.max(5000, Math.round(l.marketCapUsd * 0.28));
+    const feePct = i % 3 === 0 ? 0.3 : i % 3 === 1 ? 1 : 0.05;
+    const apr = ((l.volumeUsd24h * (feePct / 100) * 365) / tvlUsd) * 100;
+    return {
+      id: `pool-${l.mint}`,
+      launch: l,
+      quote: i % 2 === 0 ? ("SOL" as const) : ("USDC" as const),
+      tvlUsd,
+      volume24hUsd: l.volumeUsd24h,
+      aprPct: Math.min(280, Math.max(6, Math.round(apr))),
+      feePct,
+    };
+  });
+
+/** The deck's universes for THIS room: the demo inventory in a demo room,
+ *  empty everywhere else (a real space included, whatever the switch says). */
+export interface DeckFixtures {
+  dexTokens: FakeSigmaLaunch[];
+  presales: FakeSigmaLaunch[];
+  /** The diamond market is fixture inventory with a local-only buy. */
+  diamondLive: boolean;
+  markets: DeckMarket[];
+  pools: DeckPool[];
+}
+// Two module constants, so the hook hands back the SAME object on every
+// render — the panels' memoized baselines and the drawer's resolver can depend
+// on it without recomputing.
+const DECK_FIXTURES_DEMO: DeckFixtures = {
+  dexTokens: DEMO_DEX_TOKENS,
+  presales: DEMO_PRESALES,
+  diamondLive: true,
+  markets: DEMO_MARKETS,
+  pools: DEMO_POOLS,
+};
+const DECK_FIXTURES_NONE: DeckFixtures = {
+  dexTokens: [],
+  presales: [],
+  diamondLive: false,
+  markets: [],
+  pools: [],
+};
+export function useDeckFixtures(): DeckFixtures {
+  return useRoomDemoFurniture() ? DECK_FIXTURES_DEMO : DECK_FIXTURES_NONE;
+}
 
 /* ── Formatting ───────────────────────────────────────────────────────── */
 
@@ -548,9 +584,9 @@ export function DecksDrawer({
    *    1. WHAT YOU SEE IS WHAT YOU BUY. The bolt buys the room's linked row;
    *       if the drawer charted a same-ticker fixture instead, the chart under
    *       the confirm tap would be a different token's.
-   *    2. The deck's own universes are `DEMO_MODE ? … : []` (deliberately — see
-   *       DEX_TOKENS), so outside demo a ticker lookup finds nothing and the
-   *       deep link lands on a bare tab. The room's linked token is not fixture
+   *    2. The deck's own universes are empty outside a demo room (deliberately
+   *       — see useDeckFixtures), so there a ticker lookup finds nothing and
+   *       the deep link lands on a bare tab. The room's linked token is not fixture
    *       inventory, so it resolves in every mode. */
   linkedToken?: FakeSigmaLaunch | null;
   /** Fires whenever the drawer's open SUBJECT changes — the room reads this to
@@ -574,6 +610,7 @@ export function DecksDrawer({
    *  only signal, never spend directly). */
   diamondFireNonce?: number;
 }) {
+  const fixtures = useDeckFixtures();
   const [tab, setTab] = useState<Tab>("dex");
   const [detail, setDetail] = useState<Subject | null>(null);
   /* ⚠️ EVERY WRITE TO `detail` GOES THROUGH HERE — there is no bare
@@ -672,7 +709,9 @@ export function DecksDrawer({
       const linked = linkedTokenRef.current;
       if (linked && linked.ticker.toLowerCase() === tk.toLowerCase())
         return linked;
-      return DEX_TOKENS.find((x) => x.ticker.toLowerCase() === tk.toLowerCase());
+      return fixtures.dexTokens.find(
+        (x) => x.ticker.toLowerCase() === tk.toLowerCase()
+      );
     };
     switch (target.kind) {
       case "diamonds":
@@ -706,7 +745,7 @@ export function DecksDrawer({
         setTab("dex");
         const tok =
           findTok(target.ticker) ??
-          PRESALES.find(
+          fixtures.presales.find(
             (x) => x.ticker.toLowerCase() === target.ticker.toLowerCase()
           );
         if (tok)
@@ -1013,7 +1052,7 @@ export function DecksDrawer({
      state kept there would evaporate mid-flight.
 
      ⚠️ RESOLUTION IS THE HARD PART, AND THE DECK'S OWN INVENTORY IS EMPTY IN
-     PRODUCTION (`DEX_TOKENS`/`PRESALES` are `DEMO_MODE ? … : []`). Matching a
+     PRODUCTION (useDeckFixtures is empty outside a demo room). Matching a
      callout against those alone would make every card dead outside demo. So
      the ladder ends at the real per-mint route, and NEVER at a same-ticker
      fixture: charting a different token than the one called — under a bolt
@@ -1032,8 +1071,8 @@ export function DecksDrawer({
       if (linked?.mint === mint) return linked;
       // 2. The demo cohort (WIF/BONK/… are fair launches).
       const local =
-        DEX_TOKENS.find((l) => l.mint === mint) ??
-        PRESALES.find((l) => l.mint === mint);
+        fixtures.dexTokens.find((l) => l.mint === mint) ??
+        fixtures.presales.find((l) => l.mint === mint);
       if (local) return local;
       // 3. The real row. `serializeForCard` is the shape every launch surface
       //    consumes, and the route answers fixture mints behind the demo seam
@@ -1060,7 +1099,7 @@ export function DecksDrawer({
       launchInflight.current.set(mint, p);
       return p;
     },
-    []
+    [fixtures]
   );
 
   /* ⚠️ THE RESOLVE IS ASYNC, SO THE TAP THAT STARTED IT MAY NO LONGER BE THE
@@ -1625,7 +1664,7 @@ export function DecksDrawer({
                   />
                 ) : tab === "creator" ? (
                   <CardGridPanel
-                    launches={DEX_TOKENS}
+                    launches={fixtures.dexTokens}
                     tone="green"
                     query={query}
                     onOpen={openDetail}
@@ -1633,7 +1672,7 @@ export function DecksDrawer({
                   />
                 ) : tab === "presales" ? (
                   <CardGridPanel
-                    launches={PRESALES}
+                    launches={fixtures.presales}
                     tone="blue"
                     query={query}
                     onOpen={openDetail}
@@ -2126,8 +2165,9 @@ function LinkTokenPanel({
   /** Fires with the token the "Link" button was tapped on. */
   onSelect: (token: FakeSigmaLaunch) => void;
 }) {
+  const { dexTokens } = useDeckFixtures();
   const [q, setQ] = useState("");
-  const shown = DEX_TOKENS.filter(
+  const shown = dexTokens.filter(
     (t) =>
       !q ||
       t.ticker.toLowerCase().includes(q.toLowerCase()) ||
@@ -2194,7 +2234,7 @@ function LinkTokenPanel({
           </button>
         ))}
         {shown.length === 0 &&
-          (DEX_TOKENS.length === 0 ? (
+          (dexTokens.length === 0 ? (
             <DeckNoFeed />
           ) : (
             <div className="pt-8 text-center text-[12px] text-ink-500">
@@ -3247,8 +3287,9 @@ export function DexPanel({
    *  could never survive the round trip. */
   selectedMint?: string | null;
 }) {
+  const { dexTokens } = useDeckFixtures();
   const q = query.trim().toLowerCase();
-  const rows = DEX_TOKENS.filter(
+  const rows = dexTokens.filter(
     (t) =>
       !q ||
       t.ticker.toLowerCase().includes(q) ||
@@ -3373,7 +3414,7 @@ export function DexPanel({
           );
         })}
         {rows.length === 0 &&
-          (DEX_TOKENS.length === 0 ? (
+          (dexTokens.length === 0 ? (
             <DeckNoFeed />
           ) : (
             <div className="pt-8 text-center text-[12px] text-ink-500">
@@ -4154,16 +4195,17 @@ function PredictionsPanel({
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
+  const { markets } = useDeckFixtures();
   const q = query.trim().toLowerCase();
-  const shown = MARKETS.filter((m) => !q || m.question.toLowerCase().includes(q));
+  const shown = markets.filter((m) => !q || m.question.toLowerCase().includes(q));
   const engagementBaseline = useMemo<EngagementBaseline[]>(
     () =>
-      MARKETS.map((m) => ({
+      markets.map((m) => ({
         id: m.id,
         hearts: marketHeartsFor(m),
         diamonds: marketDiamondsFor(m),
       })),
-    []
+    [markets]
   );
   return (
     <CardEngagementScope items={engagementBaseline}>
@@ -4180,7 +4222,7 @@ function PredictionsPanel({
           ))}
         </div>
         {shown.length === 0 &&
-          (MARKETS.length === 0 ? (
+          (markets.length === 0 ? (
             <DeckNoFeed />
           ) : (
             // Same distinction every other deck draws: an empty FEED and an
@@ -4383,8 +4425,9 @@ function LiquidityPanel({
   onOpen: (s: Subject) => void;
   onMenu: (rect: DOMRect) => void;
 }) {
+  const { pools } = useDeckFixtures();
   const q = query.trim().toLowerCase();
-  const shown = POOLS.filter(
+  const shown = pools.filter(
     (p) =>
       !q ||
       p.launch.ticker.toLowerCase().includes(q) ||
@@ -4393,12 +4436,12 @@ function LiquidityPanel({
   );
   const engagementBaseline = useMemo<EngagementBaseline[]>(
     () =>
-      POOLS.map((p) => ({
+      pools.map((p) => ({
         id: p.id,
         hearts: heartsFor(p.launch),
         diamonds: poolDiamondsFor(p),
       })),
-    []
+    [pools]
   );
   return (
     <CardEngagementScope items={engagementBaseline}>
@@ -4411,7 +4454,7 @@ function LiquidityPanel({
             ))}
           </div>
           {shown.length === 0 &&
-            (POOLS.length === 0 ? (
+            (pools.length === 0 ? (
               <DeckNoFeed />
             ) : (
               <div className="pt-8 text-center text-[12px] text-ink-500">

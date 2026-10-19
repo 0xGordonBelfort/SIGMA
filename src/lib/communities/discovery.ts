@@ -5,6 +5,7 @@ import type { UserBadge } from "@/components/org/BadgeIcon";
 import { demoExtrasFor, demoGatedFor } from "@/lib/communities/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
+import { DEMO_ROOM_ID_PREFIXES, TEST_AUDIO_SPACE_ID } from "@/lib/streams/demoRoomIds";
 // DEMO_MODE-ONLY (see demoCommunityCards at the foot of this file):
 // `demoFairLaunches()` is the canonical demo market cohort — the six fair
 // FAKE_SIGMA_LAUNCHES rows plus the shared registry the Terminal board and
@@ -12,6 +13,19 @@ import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 // `getPersonaByHandle` is the canonical eight-persona cast.
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import { getPersonaByHandle } from "@/lib/mock-content";
+
+// Creator-is-live reads only REAL spaces. The `sigma-live-*` bridge rows
+// the old room upserted under DEMO_MODE (LIVE, never ended, the VISITING
+// viewer as creator) and the admin harness's `test-audio-space` are LIVE
+// Stream rows but never real spaces (isListableStreamId in demoRoomIds.ts).
+// Counted, they lit a card's LIVE pill that the c/[mint] page — which leaves
+// them out with this same NOT clause — then refused to pin. Read-side only.
+const REAL_SPACE_ONLY = {
+  NOT: [
+    ...DEMO_ROOM_ID_PREFIXES.map((p) => ({ id: { startsWith: p } })),
+    { id: TEST_AUDIO_SPACE_ID },
+  ],
+} satisfies Prisma.StreamWhereInput;
 
 // One discovery card on /communities. PLAIN serializable types only (no
 // Prisma Decimal / BigInt) so the view-model can cross into the client
@@ -176,7 +190,7 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
     }),
     // Creator-is-live: one cheap scan of LIVE streams → set of creator ids.
     prisma.stream.findMany({
-      where: { status: "LIVE" },
+      where: { status: "LIVE", ...REAL_SPACE_ONLY },
       select: { creatorId: true },
     }),
   ]);
@@ -236,7 +250,7 @@ export async function getCommunityCardsByMint(mints: readonly string[]): Promise
   const liveStreams =
     creatorIds.length > 0
       ? await prisma.stream.findMany({
-          where: { status: "LIVE", creatorId: { in: creatorIds } },
+          where: { status: "LIVE", creatorId: { in: creatorIds }, ...REAL_SPACE_ONLY },
           select: { creatorId: true },
         })
       : [];

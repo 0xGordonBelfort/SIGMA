@@ -24,7 +24,13 @@ import {
   useState,
 } from "react";
 import { X } from "lucide-react";
-import { DEMO_MODE } from "@/lib/demoMode";
+// The viewer's demo switch (beta header toggle over the DEMO_MODE build
+// ceiling) and the one contract for which room ids are demo rooms. Together
+// they decide `demoFurniture` below, which the room hands to every drawer
+// through RoomDemoProvider.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import { RoomDemoProvider } from "./roomDemo";
 // ONE CAST, ONE STORY — the eight canonical demo personas (and the audience
 // extras) that the feed, the leaderboard, the callout board and the live-space
 // cards all read from. The room's mock participants are built from these, so a
@@ -244,20 +250,21 @@ function mockParticipant(handle: string, isCreator = false): MobileHost {
   };
 }
 
-// Fallback host, used ONLY when nobody is signed in. It renders with the flag
+// Fallback host, used ONLY when nobody is signed in. It renders with demo
 // OFF too (a logged-out viewer still needs a host object), so the canonical
-// identity is gated and the flag-off fallback is left byte-identical to what
-// it has always been rather than swapped for a different invented name.
-const MOCK_CREATOR: MobileHost = DEMO_MODE
-  ? mockParticipant("tobimakes", true)
-  : {
-      userId: "u-max",
-      username: "max",
-      displayName: "Max",
-      avatarUrl: null,
-      isCreator: true,
-      badges: SIGMA_BADGES,
-    };
+// identity is the demo variant and the demo-off fallback is left
+// byte-identical to what it has always been rather than swapped for a
+// different invented name. The component picks one by the viewer's switch —
+// a module constant cannot know which viewer it is serving.
+const MOCK_CREATOR_DEMO: MobileHost = mockParticipant("tobimakes", true);
+const MOCK_CREATOR_PLAIN: MobileHost = {
+  userId: "u-max",
+  username: "max",
+  displayName: "Max",
+  avatarUrl: null,
+  isCreator: true,
+  badges: SIGMA_BADGES,
+};
 
 // Juno — Delta Labs partner. Co-hosts with Tobi and Aria on the feed's
 // office-hours space too, so the seeded stage is a trio that really works
@@ -469,7 +476,7 @@ export function NewLiveRoomPreview({
   tokenState?: LiveRoomTokenState;
   /** OPTIONAL dev/bench seam: bump this number to fire ONE incoming Super Chat
    *  (the same event the standalone review bar's "Incoming SC →" button fires,
-   *  and the same one DEMO_MODE fires on a timer). It exists so an EMBEDDED
+   *  and the same one a demo room fires on a timer). It exists so an EMBEDDED
    *  mount — where that review bar is suppressed — can still drive the Super
    *  Chat overlay banner on demand. Omitted → never fires. Purely additive:
    *  it triggers an inbound-content animation, never a control or a grant. */
@@ -492,6 +499,24 @@ export function NewLiveRoomPreview({
    *  true. Omitted → nothing changes. */
   onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
+  /* ── IS THIS A REAL SPACE, OR DEMO FURNITURE? ────────────────────────────
+     Decided FIRST, because the host chrome, the token mint, the chat store
+     and every fixture seed below depend on it.
+
+     moderationLive — an embedded room whose id is a real stream. Every demo
+       id shape (space-, __fake_, __demo_, ls_, sigma-live-; see
+       demoRoomIds.ts) is NOT one: those have no Stream row, so a token POST
+       404s and server chat binds to nothing. The old test was a `space-`
+       prefix alone, which opened every other fixture id as a broken REAL
+       room. The standalone preview (not embedded) is never a real space.
+     demoFurniture — the viewer's demo switch is ON *and* this is not a real
+       space. A REAL space never shows fixtures, even with the switch on;
+       that is what keeps a real space from filling with invented people. */
+  const demoOn = useDemoMode();
+  const moderationLive =
+    embedded && typeof roomId === "string" && !isDemoRoomId(roomId);
+  const demoFurniture = demoOn && !moderationLive;
+
   // Is the signed-in viewer this room's creator? The standalone preview page
   // defaults to the Host toggle; EMBEDDED rooms (opened via openRoom) are
   // host-role ONLY when the opener said so (a Go Live / own-room path) —
@@ -504,14 +529,15 @@ export function NewLiveRoomPreview({
     !embedded ||
     Boolean(roomMeta?.viewerIsHost) ||
     // DEMO showcase (founder 2026-08-10): fixture spaces — drawer/board rows
-    // with no real stream behind them open under the synthesized
-    // `space-<handle>` id — run with FULL host chrome, the way the
-    // standalone preview always demoed, so the ⋯ menu shows the complete
-    // broadcast set (Advanced, Overlays, OBS, Max AI, Mute All, …; all
-    // stubs in these mock rooms). Real streams (DB ids) keep the
-    // deny-by-default audience gate, and the flag keeps this out of any
-    // non-demo build.
-    (DEMO_MODE && typeof roomId === "string" && roomId.startsWith("space-")) ||
+    // with no real stream behind them, opened under a demo id — run with FULL
+    // host chrome, the way the standalone preview always demoed, so the ⋯
+    // menu shows the complete broadcast set (Advanced, Overlays, OBS, Max AI,
+    // Mute All, …; all stubs in these mock rooms). Real streams (DB ids) keep
+    // the deny-by-default audience gate, and demoFurniture keeps this out of
+    // a viewer with the switch off and out of any non-demo build. Only an
+    // OPENED demo room: an embedded mount with no id (the live-spaces bench's
+    // role toggle) keeps the role its opener asked for.
+    (demoFurniture && isDemoRoomId(roomId)) ||
     Boolean(
       currentUser &&
         ((roomMeta?.hostUserId && roomMeta.hostUserId === currentUser.id) ||
@@ -532,7 +558,9 @@ export function NewLiveRoomPreview({
         isCreator: viewerIsRoomHost,
         badges: currentUser.badges ?? [],
       }
-    : MOCK_CREATOR;
+    : demoOn
+      ? MOCK_CREATOR_DEMO
+      : MOCK_CREATOR_PLAIN;
 
   // The space's creator and title as the SERVER reports them (written by
   // hydrateStage, real spaces only). Display-only fallbacks for a room that
@@ -699,9 +727,9 @@ export function NewLiveRoomPreview({
   // diamond-explosion celebration (bumped on every send so it re-fires).
   const [superChatOpen, setSuperChatOpen] = useState(false);
   // Demo seed only — a real room hydrates this from
-  // GET /api/streams/[id]/diamonds below. Outside DEMO_MODE it starts at 0
+  // GET /api/streams/[id]/diamonds below. Outside a demo room it starts at 0
   // rather than inventing engagement the room never earned.
-  const [diamondTotal, setDiamondTotal] = useState(DEMO_MODE ? 430 : 0);
+  const [diamondTotal, setDiamondTotal] = useState(demoFurniture ? 430 : 0);
   const [superChatAward, setSuperChatAward] = useState<SuperChatAward | null>(
     null
   );
@@ -751,9 +779,15 @@ export function NewLiveRoomPreview({
   // was on screen at minimize-time still clears (not frozen on restore).
   // Scope the shared chat log to THIS room — the store is module-scoped, so
   // without this the previous room's messages stayed on screen after a switch.
+  // The room's demoFurniture rides along: the store cannot read the viewer's
+  // switch itself, so this is the only way its seed learns it. That makes this
+  // call the store's ONLY seed (it starts empty), so a mount with no id — the
+  // standalone preview, the bench, the cue-card backdrop — scopes the log to
+  // one shared no-room key instead of skipping, or its demo chat would be
+  // empty.
   useEffect(() => {
-    if (roomId) resetLiveChatForRoom(roomId);
-  }, [roomId]);
+    resetLiveChatForRoom(roomId ?? "__no_room__", demoFurniture);
+  }, [roomId, demoFurniture]);
 
   // REAL LiveKit session. Until this landed, the v2 room — the only live room
   // in the app — never opened a connection at all, so "joining" a live space
@@ -777,11 +811,11 @@ export function NewLiveRoomPreview({
     asHost: true,
     // Don't mint a token for the standalone design preview (no real stream
     // row behind it) — only for rooms actually opened in the app. Fixture
-    // spaces (`space-<handle>` — drawer/board rows with no Stream row) are
+    // spaces (every demo id shape — no Stream row behind any of them) are
     // excluded too: their POST /token is GUARANTEED to fail, which lit the
     // red "audio couldn't connect" notice on every demo-room open and
     // spammed a failed request per join (founder 2026-08-10).
-    enabled: embedded && roomId != null && !roomId.startsWith("space-"),
+    enabled: moderationLive,
   });
 
   // The viewer's own mic. THE connection's publish intent is the only source
@@ -819,16 +853,16 @@ export function NewLiveRoomPreview({
   }, [superChatPing]);
   useEffect(() => {
     if (paused) return;
-    // Invented Super Chats from invented senders, fired into every real room
-    // (and read aloud by the Max co-host). Demo seam only.
-    if (!DEMO_MODE) return;
+    // Invented Super Chats from invented senders, which used to fire into
+    // every real room (and be read aloud by the Max co-host). Demo rooms only.
+    if (!demoFurniture) return;
     const first = window.setTimeout(() => fireIncomingRef.current(), 3500);
     const iv = window.setInterval(() => fireIncomingRef.current(), 13000);
     return () => {
       clearTimeout(first);
       clearInterval(iv);
     };
-  }, [paused]);
+  }, [paused, demoFurniture]);
   // On UNMOUNT only, clear any follow-up (setState) timeouts still pending.
   useEffect(
     () => () => {
@@ -858,7 +892,7 @@ export function NewLiveRoomPreview({
   }, [connection.status]);
   // The one sentence the room says about missing audio, or null when there is
   // nothing honest to say. `status === "idle"` means no session was ever meant
-  // to exist here (the standalone design preview, fixture `space-` rooms), so
+  // to exist here (the standalone design preview, demo-id fixture rooms), so
   // the room stays quiet about it — announcing "audio couldn't connect" in a
   // room that never tried is its own kind of lie.
   const audioFailureNotice =
@@ -1999,30 +2033,27 @@ export function NewLiveRoomPreview({
   const selfReactionNonce = useRef(0);
   // Room heart counter (top bar) — hearts sent via the emoji picker's heart.
   // Demo seed only; a real room hydrates from GET /api/streams/[id]/hearts.
-  const [heartTotal, setHeartTotal] = useState(DEMO_MODE ? 9200 : 0);
+  const [heartTotal, setHeartTotal] = useState(demoFurniture ? 9200 : 0);
   // Hearts sent this session toward the next diamond (every 25 → a diamond for
   // the sender AND the host). Ref so rapid taps don't race a state update.
   const heartsAccruedRef = useRef(0);
   // Bumped whenever 25 hearts award a diamond — drives the top-bar green
   // explosion + the diamond that flutters onto the diamond counter.
   const [diamondAwardKey, setDiamondAwardKey] = useState(0);
-  /* ── IS THIS A REAL SPACE, OR DEMO FURNITURE? ────────────────────────────
-     Hoisted above the request AND stage state because both SEEDS depend on
-     it. Same `space-` prefix test the reactions and ads persistence already
-     use: an embedded room with a real stream id is a real space; the
-     standalone preview and `space-…` demo rooms are not. */
-  const moderationLive =
-    embedded && typeof roomId === "string" && !roomId.startsWith("space-");
+  // `moderationLive` / `demoFurniture` are declared at the top of the
+  // component (IS THIS A REAL SPACE, OR DEMO FURNITURE?) — above the request
+  // AND stage state, because both SEEDS depend on them.
   // Pending incoming requests from listeners.
   // SEED_REQUESTS / the seeded stage below are demo furniture: invented
   // people (some gold-verified) shown as if they were really in the room.
   // ⚠️ DEMO SURFACES ONLY. This used to check DEMO_MODE alone, and beta runs
   // with DEMO_MODE on — so every REAL space opened with Ronan and Leo already
   // waiting in the host's Requests tab, and accepting one put a fixture
-  // account on stage. A real space fills this from the server instead (see
-  // hydrateStage below).
+  // account on stage. demoFurniture is false in a real space whatever the
+  // viewer's switch says; a real space fills this from the server instead
+  // (see hydrateStage below).
   const [speakRequests, setSpeakRequests] = useState<SpeakRequest[]>(
-    DEMO_MODE && !moderationLive ? SEED_REQUESTS : []
+    demoFurniture ? SEED_REQUESTS : []
   );
   /* ── WHO IS REALLY HERE ──────────────────────────────────────────────────
      Remote LiveKit participants, reported by RoomParticipantsBridge (mounted
@@ -2045,7 +2076,7 @@ export function NewLiveRoomPreview({
      ("u-junodelta") belong to nobody. Real spaces therefore start EMPTY and
      fill from the host rows. */
   const [stage, setStage] = useState<StageParticipant[]>(
-    DEMO_MODE && !moderationLive
+    demoFurniture
       ? [
           // Seeded video-ON so the Video content mode shows a populated
           // 3-tile grid (host + Juno + Aria) out of the box.
@@ -2084,7 +2115,7 @@ export function NewLiveRoomPreview({
   /* ── REAL CHAT ───────────────────────────────────────────────────────────
      Same `moderationLive` gate as the roster and the moderation actions: a
      real stream id gets the server-backed chat (history + broadcast + POST),
-     a demo `space-` room keeps the local log and its fixture cast.
+     a demo room keeps the local log and its fixture cast.
 
      Binding this also switches liveChatStore out of demo-furniture mode, so a
      real room stops seeding a fabricated conversation and stops pushing an
@@ -2120,6 +2151,19 @@ export function NewLiveRoomPreview({
   // so a read that raced it neither drops the lit button nor relights it.
   const ownSpeakPending = useRef<"raise" | "cancel" | null>(null);
   const viewerId = viewer.userId;
+  // Is THIS room instance still mounted? The room is keyed on roomId, so
+  // switching from room A to room B unmounts A while one of its reads may
+  // still be in flight — and the close it reaches is the controller's
+  // room-agnostic close(), which would tear down B. Set true in the effect
+  // body (not only at init) so StrictMode's mount → unmount → mount ends
+  // alive.
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   const hydrateStage = useCallback(async () => {
     if (!moderationLive || !roomId) return;
@@ -2154,6 +2198,17 @@ export function NewLiveRoomPreview({
       const stream = json?.stream ?? json;
       const rows: any[] = Array.isArray(stream?.hosts) ? stream.hosts : [];
       const creatorId: string | null = stream?.creatorId ?? null;
+      // The `ended` broadcast is fire-and-forget: a listener whose socket
+      // blinked at that moment would sit in a dead room. Every re-read (a
+      // channel rejoin, a visible tab, a LiveKit resync) checks the row too.
+      // Only while this instance is mounted: a late read from a room the
+      // viewer already left must not close the one they switched to (the
+      // sequence check below cannot tell rooms apart; confirmEnded has its
+      // own `disposed`).
+      if (stream?.status === "ENDED") {
+        if (aliveRef.current) onCloseRef.current?.();
+        return;
+      }
 
       const modRes = earlyMod
         ? await earlyMod
@@ -2314,6 +2369,10 @@ export function NewLiveRoomPreview({
      permission change — see RoomParticipantsBridge's onResync). */
   const hydrateRef = useRef(hydrateStage);
   hydrateRef.current = hydrateStage;
+  // The surface's close, read through a ref so the subscription below is not
+  // torn down and re-joined whenever the opener hands down a new function.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const refetchSoonRef = useRef<(() => void) | null>(null);
   const requestRefetch = useCallback(() => refetchSoonRef.current?.(), []);
   useEffect(() => {
@@ -2369,7 +2428,26 @@ export function NewLiveRoomPreview({
       }, wait);
     };
     refetchSoonRef.current = schedule;
+    /* THE SPACE ENDED. The creator's End (end/route.ts) broadcasts `ended` on
+       the room's base topic; this room never listened, so everyone else sat
+       in a space that was over. Same rule as the legacy room
+       (AudioSpaceLayout): the topic is public and forgeable, so the event
+       only triggers a read, and the room closes only when the REST route
+       confirms ENDED. A failed or unreachable read is not evidence the room
+       ended — it stays open. */
+    const confirmEnded = async () => {
+      try {
+        const res = await fetch(`/api/streams/${roomId}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as { stream?: { status?: string } };
+        if (data?.stream?.status !== "ENDED") return;
+      } catch {
+        return;
+      }
+      if (!disposed) onCloseRef.current?.();
+    };
     const offs = [
+      onBroadcast(`stream:${roomId}`, ["ended"], () => void confirmEnded()),
       onBroadcast(`stream:${roomId}:hosts`, ["host_added", "host_removed"], schedule, {
         onSubscribed: schedule,
       }),
@@ -2414,9 +2492,9 @@ export function NewLiveRoomPreview({
   // total + receive wallets). Local so Fast Refresh always re-evaluates it.
   // These addresses are INVENTED. Rendering them with copy buttons in a
   // real room invites an audience member to send SOL to a wallet nobody
-  // controls, so outside DEMO_MODE there is no address to copy — the Host
+  // controls, so outside a demo room there is no address to copy — the Host
   // Info modal falls back to "not shared" (see the modal's null handling).
-  const HOST_INFO_DEMO = DEMO_MODE
+  const HOST_INFO_DEMO = demoFurniture
     ? {
         points: 128_400,
         walletAddress: "8sX2kQ9mVnQ4rT7pZ1cLbW3hJ6yD5fA2gN0uE8sHkRq",
@@ -2608,7 +2686,7 @@ export function NewLiveRoomPreview({
      three fixtures, so the host never saw a real joiner and had nobody real
      to invite.
      DEMO ROOM / STANDALONE PREVIEW: unchanged — the viewer's self-branch,
-     padded with the fixture listeners in DEMO_MODE. */
+     padded with the fixture listeners when demoFurniture. */
   // Memoized: the real list is rebuilt only when its inputs change, so the
   // room's other re-renders (hearts, timers) hand the grid the SAME tiles and
   // its memoized tiles skip. `viewer` is a fresh object every render, so its
@@ -2659,7 +2737,7 @@ export function NewLiveRoomPreview({
         // LISTENERS are three fixture accounts (Ash / Ronan / Leo). Padding a
         // real room's audience with people who aren't there overstates the
         // room and makes the listener count a lie — demo seam only.
-        ...(DEMO_MODE
+        ...(demoFurniture
           ? LISTENERS.filter(
               (l) => !stageIds.has(l.userId) && l.userId !== currentHostId
             )
@@ -2796,8 +2874,8 @@ export function NewLiveRoomPreview({
   // honest answer: an expected-but-unconnected room shows the audio notice, not
   // invented conversation.
   //
-  // Otherwise (the standalone design preview, and `space-<handle>` fixture
-  // rooms in DEMO_MODE — neither of which has a Stream row to connect to) the
+  // Otherwise (the standalone design preview, and demo-id fixture rooms —
+  // neither of which has a Stream row to connect to) the
   // preview rotator runs exactly as before: cycle the "talking" tile every 2.8s
   // so each non-active tile sits silent long enough (>4s) to fade its bubbles
   // out, then snaps them back on its turn. Re-arms only when the on-camera set
@@ -3102,9 +3180,9 @@ export function NewLiveRoomPreview({
      optimistic update (the roster must not lag a network round trip), and it
      is the ONLY behaviour in demo/mock spaces, which have no stream row to
      moderate. `moderationLive` is what tells those apart — the same
-     `space-` prefix test the reactions and ads persistence already use. */
-  // (`moderationLive` is declared up with the stage state — the seed depends
-  // on it.)
+     demo-id test (isDemoRoomId) the token mint and reactions persistence use. */
+  // (`moderationLive` is declared at the top of the component — the host
+  // chrome, the token mint and the seeds all depend on it.)
 
   const callModeration = useCallback(
     async (body: Record<string, unknown>) => {
@@ -3302,15 +3380,16 @@ export function NewLiveRoomPreview({
   // is a separate follow-up.
   const handleSuperChatSend = (send: SuperChatSend) => {
     // No payment is taken and no diamonds are actually granted here (the money
-    // + grant path is a separate follow-up), so outside DEMO_MODE this must
+    // + grant path is a separate follow-up), so outside a demo room this must
     // not tick the viewer's real diamond counter or fire an award animation —
     // that reads as a completed purchase that never happened.
     //
-    // The composer is no longer mounted outside DEMO_MODE (see the mount site
-    // below), so this guard is now belt-and-braces. It closes FIRST either way:
-    // the old ordering returned before `setSuperChatOpen(false)`, so a Send
-    // press left the sheet sitting open with no response of any kind.
-    if (!DEMO_MODE) {
+    // The composer is no longer mounted outside a demo room (see the mount
+    // site below), so this guard is now belt-and-braces. It closes FIRST
+    // either way: the old ordering returned before `setSuperChatOpen(false)`,
+    // so a Send press left the sheet sitting open with no response of any
+    // kind.
+    if (!demoFurniture) {
       setSuperChatOpen(false);
       return;
     }
@@ -3372,8 +3451,9 @@ export function NewLiveRoomPreview({
   // (LiveCardReactions); hearting INSIDE the room used to move a local
   // number only, so the same gesture had two different data outcomes. Both
   // surfaces now hit the same endpoints. Only a real room persists — the
-  // standalone design preview has no stream row behind it.
-  const reactionsPersist = embedded && Boolean(roomId);
+  // standalone design preview has no stream row behind it, and neither does
+  // any demo id (a hearts GET/POST for `space-x` could only 404).
+  const reactionsPersist = moderationLive;
 
   // Seed both counters from the server so the top bar shows the room's real
   // engagement instead of an invented number.
@@ -3519,6 +3599,32 @@ export function NewLiveRoomPreview({
     setHostInfoOpen(false);
     onClose?.();
   };
+  /* ⋯ → END SPACE (the creator's item). It used to only close the surface, so
+     in a real space the row stayed LIVE, the Max bot and the HLS egress kept
+     running and the LiveKit room was never deleted — end/route.ts does all of
+     that, and its only caller was the legacy room, which no host reaches any
+     more. Now:
+       · a demo room / the standalone preview has no row → just close;
+       · ok → the space is over: close (everyone else gets `ended`);
+       · 403 → not the creator (a co-host an opener granted host chrome):
+         nothing of theirs to end, so leave;
+       · 404 → no row left to end, so leave;
+       · anything else (401, 5xx, offline) → STAY OPEN and say so. Closing
+         would leave a LIVE row and a running room behind the host's back. */
+  const endSpace = async () => {
+    if (!moderationLive || !roomId || !viewerIsRoomHost) {
+      onClose?.();
+      return;
+    }
+    const res = await fetch(`/api/streams/${roomId}/end`, {
+      method: "POST",
+    }).catch(() => null);
+    if (res && (res.ok || res.status === 403 || res.status === 404)) {
+      onClose?.();
+      return;
+    }
+    sayBolt("Couldn't end the space — try again.");
+  };
   // Host hand-off: the target co-host becomes host; the old host is added back
   // to the stage as a co-host. "handoff" mode leaves immediately after.
   const handOff = (targetUserId: string, mode: "transfer" | "handoff") => {
@@ -3624,9 +3730,13 @@ export function NewLiveRoomPreview({
     : null;
 
   return (
+    // RoomDemoProvider hands this room's demoFurniture to every drawer inside
+    // it (chat, decks, content slot, Max), so none of them can disagree with
+    // the room about whether this is a demo room.
     // RoomAudioProvider mounts the ONE <LiveKitRoom> + <RoomAudioRenderer>
     // for this room. It renders children unwrapped until a token exists, so
     // the room chrome never blocks on the connection.
+    <RoomDemoProvider value={demoFurniture}>
     <RoomAudioProvider connection={connection}>
     <div
       className={
@@ -3916,7 +4026,7 @@ export function NewLiveRoomPreview({
             onOpenRequests={isHost ? noop : undefined}
             muteAllSpeakers={() => setAllSpeakersMuted(true)}
             unmuteAllSpeakers={() => setAllSpeakersMuted(false)}
-            endSpace={onClose ?? noop}
+            endSpace={endSpace}
             // Non-creator Leave Space must CLOSE the embedded room surface
             // (same controller close() as End Space) — a bare navigation left
             // the room modal open over the /streams page underneath. The
@@ -4259,7 +4369,8 @@ export function NewLiveRoomPreview({
             Apple Pay top-up, 15% rake, diamond rewards). Scoped to the frame.
             The production money component (`SuperChatComposer`) is untouched.
 
-            OUTSIDE DEMO_MODE the composer is not mounted at all. It is a
+            OUTSIDE A DEMO ROOM the composer is not mounted at all — a real
+            space included, whatever the demo switch says. It is a
             design-facing mock: it prices against hardcoded balances and its
             Send cannot move money, so a real viewer used to compose a whole
             tip and press a button that did nothing — no payment, no error,
@@ -4267,7 +4378,7 @@ export function NewLiveRoomPreview({
             (blocked on reconciling its 25% rake against this surface's
             15%/85% copy), say so plainly instead of taking the input. */}
         {superChatOpen &&
-          (DEMO_MODE ? (
+          (demoFurniture ? (
             <SuperChatModal
               hostUsername={currentHost.username}
               hostAvatarUrl={currentHost.avatarUrl}
@@ -4402,7 +4513,9 @@ export function NewLiveRoomPreview({
           // attribution system, so a code copied out of a real room credits
           // nobody. Demo furniture only; the modal hides the field when unset.
           referralCode={
-            DEMO_MODE ? `SIGMA-${currentHost.username.toUpperCase()}` : undefined
+            demoFurniture
+              ? `SIGMA-${currentHost.username.toUpperCase()}`
+              : undefined
           }
           walletAddress={HOST_INFO_DEMO.walletAddress}
           charityWalletAddress={HOST_INFO_DEMO.charityWalletAddress}
@@ -4447,5 +4560,6 @@ export function NewLiveRoomPreview({
       </div>
     </div>
     </RoomAudioProvider>
+    </RoomDemoProvider>
   );
 }

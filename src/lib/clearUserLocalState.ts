@@ -26,6 +26,13 @@
 // is cleared automatically instead of silently becoming the next leak. Only
 // the `sigma:` namespace is touched — third-party storage (Privy, Supabase's
 // own auth keys) is left alone, since Supabase manages its own lifecycle.
+//
+// DELIBERATELY NOT SWEPT: `sigmabeta.*` (beta feedback notes, their draft and
+// the pad's open flag; src/lib/beta/feedbackNotes.ts). The prefix is a
+// different string, not a sub-namespace, so `startsWith("sigma:")` never
+// matches it. Notes typed during a tester or investor session must survive a
+// mid-demo sign-out or account switch; each note records who typed it
+// instead. Do not widen PREFIX to "sigma" without carving them out.
 
 const PREFIX = "sigma:";
 

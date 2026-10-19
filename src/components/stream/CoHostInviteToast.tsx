@@ -5,7 +5,7 @@
 // Mounted globally inside AppShell so listeners anywhere in the app see the prompt.
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Loader2, Mic, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Avatar } from "@/components/ui/Avatar";
@@ -92,21 +92,20 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
   const [invite, setInvite] = useState<IncomingInvite | null>(null);
   const [busy, setBusy] = useState(false);
   const router = useRouter();
-  const pathname = usePathname();
   const supabase = createClient();
   // The app-wide v2 room, when one is mounted. An invite almost always
   // arrives while the invitee is LISTENING in that room, so accepting must
-  // keep them there: navigating to /streams/[id] mounted the legacy room
-  // under the same LiveKit identity while the v2 session was still
-  // connected, and LiveKit evicts one of two sessions with one identity.
+  // keep them there, in the same session: a second session under the same
+  // LiveKit identity gets one of the two evicted.
+  //
+  // /streams/[id] no longer hosts a room of its own (it resolves to this
+  // controller, then replaces itself with /streams), so there is no page
+  // room to special-case here; the controller's roomId is the only "already
+  // in it" signal.
   const liveRoom = useOptionalLiveRoom();
 
   /** Take the invitee to the space without leaving the v2 room behind. */
   function goToSpace(streamId: string) {
-    // Already on that space's legacy page (a share or studio link): stay. That
-    // room refetches its hosts on host_added itself, and opening the v2 room
-    // over it would put a second session under the same LiveKit identity.
-    if (pathname === `/streams/${streamId}`) return;
     if (liveRoom) {
       // Already in it: stay put — the room refetches its stage on the
       // server's host_added broadcast and switches them to a mic.
@@ -119,6 +118,8 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
       });
       return;
     }
+    // No controller above (a provider-less page): the space's URL, whose
+    // resolver opens the v2 room wherever one is mounted.
     router.push(`/streams/${streamId}`);
   }
 
@@ -157,9 +158,7 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
         // grant when the live push misses. A room opened fresh below mints its
         // token after the host row committed, so its mic already works and
         // the warning would be false. Read before goToSpace changes anything.
-        const wasInSpace =
-          pathname === `/streams/${invite.streamId}` ||
-          liveRoom?.roomId === invite.streamId;
+        const wasInSpace = liveRoom?.roomId === invite.streamId;
         goToSpace(invite.streamId);
         const live = j?.live?.status;
         if (wasInSpace && (live === "failed" || live === "not_configured"))
@@ -225,7 +224,7 @@ export function CoHostInviteToast({ userId }: { userId: string }) {
               href={`/streams/${invite.streamId}`}
               onClick={(e) => {
                 // Same rule as Accept: open the space in the app's room
-                // rather than navigating to the legacy page under it.
+                // rather than navigating away from the page under it.
                 if (!liveRoom) return;
                 e.preventDefault();
                 goToSpace(invite.streamId);

@@ -41,6 +41,7 @@ import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
 import { buildLiveSpaces } from "@/components/launchpad/liveSpaces";
 import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import Tv2AdPanel from "./Tv2AdPanel";
 import { CreatorBadges } from "@/components/launchpad/TerminalTokenRow";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -3554,6 +3555,9 @@ export function TradeViewV2() {
   const [spacesOpen, setSpacesOpen] = useState(false);
   const spacesBtnRef = useRef<HTMLButtonElement>(null);
   const liveRooms = useLiveRooms(TOKEN.mint, TOKEN.creator);
+  // The viewer's demo switch gates the per-mint demo fallback (an empty
+  // token with demo content off lists nothing rather than invented rooms).
+  const demo = useDemoMode();
   const spaces = useMemo(
     () =>
       buildLiveSpaces(
@@ -3562,9 +3566,10 @@ export function TradeViewV2() {
           creator: TOKEN.creator.replace(/^@/, ""),
           imageUrl: TOKEN.imageUrl,
         },
-        liveRooms
+        liveRooms,
+        demo
       ),
-    [TOKEN.mint, TOKEN.creator, TOKEN.imageUrl, liveRooms]
+    [TOKEN.mint, TOKEN.creator, TOKEN.imageUrl, liveRooms, demo]
   );
   const { openRoom } = useLiveRoom();
   const bareTicker = TOKEN.ticker.replace(/^\$/, "");
@@ -3613,6 +3618,9 @@ export function TradeViewV2() {
               title: `@${room.handle}'s space`,
               hostName: room.displayName ?? room.handle,
               hostUsername: room.handle,
+              // Real rows carry the host's account id: without it the token's
+              // creator opening their own space here joined as audience.
+              hostUserId: room.hostUserId ?? undefined,
               hostAvatarUrl: room.avatarUrl ?? null,
               listenerCount: room.listeners,
             },

@@ -67,7 +67,8 @@ import { useSigmaOverlaysEnabled } from "@/lib/liveroom/useSigmaOverlays";
 // The voice layer's silence gate. This drawer owns the PRIVATE axis — see the
 // effect in StageChatTab for why it is pushed rather than read.
 import { setVoiceGate } from "@/components/max/maxVoice";
-import { DEMO_MODE } from "@/lib/demoMode";
+// Demo furniture is the ROOM's call (demo switch AND not a real space).
+import { useRoomDemoFurniture } from "../roomDemo";
 // The canonical demo cast — the same eight personas the feed, the leaderboard
 // and the live-space cards use. The room's seeded stage chat reads from here
 // instead of inventing its own handles.
@@ -165,41 +166,41 @@ type CurrentUser = {
  * canonical mock-content personas, rendered with their real display names and
  * avatars so the rows show faces instead of letter tiles.
  *
- * DEMO_MODE. These three messages are fabricated — a real room must not open
- * with a conversation nobody had — so the seed is gated the same way the live
- * chat's SEED is in liveChatStore. With the flag off the stage chat starts
- * genuinely empty and only real sends appear. */
+ * DEMO FURNITURE. These three messages are fabricated — a real room must not
+ * open with a conversation nobody had — so StageChatTab seeds them only when
+ * the room says demo furniture is allowed (useRoomDemoFurniture), the same
+ * answer the live chat's SEED follows in liveChatStore. The fixture itself is
+ * unconditional: a module constant cannot know which viewer it is serving.
+ * Otherwise the stage chat starts genuinely empty and only real sends appear. */
 const stageFace = (handle: string) =>
   getPersonaByHandle(handle)?.avatarUrl ?? null;
 
-const SEED_STAGE: StageMsg[] = DEMO_MODE
-  ? [
-      {
-        id: "s1",
-        kind: "user",
-        body: "Max, summarize the last 5 min for anyone just joining?",
-        senderUsername: "junodelta",
-        senderDisplayName: "Juno",
-        senderAvatarUrl: stageFace("junodelta"),
-        role: "cohost",
-      },
-      {
-        id: "s2",
-        kind: "max",
-        body: "On it — the host walked through the buyback design, MC crossed $2M, and two co-hosts joined to talk liquidity. Ask me to go deeper on any of it.",
-      },
-      {
-        id: "s3",
-        kind: "user",
-        body: "psst — keep the next drop quiet until we're ready to announce",
-        senderUsername: "ariascout",
-        senderDisplayName: "Aria",
-        senderAvatarUrl: stageFace("ariascout"),
-        role: "speaker",
-        private: true,
-      },
-    ]
-  : [];
+const DEMO_SEED_STAGE: StageMsg[] = [
+  {
+    id: "s1",
+    kind: "user",
+    body: "Max, summarize the last 5 min for anyone just joining?",
+    senderUsername: "junodelta",
+    senderDisplayName: "Juno",
+    senderAvatarUrl: stageFace("junodelta"),
+    role: "cohost",
+  },
+  {
+    id: "s2",
+    kind: "max",
+    body: "On it — the host walked through the buyback design, MC crossed $2M, and two co-hosts joined to talk liquidity. Ask me to go deeper on any of it.",
+  },
+  {
+    id: "s3",
+    kind: "user",
+    body: "psst — keep the next drop quiet until we're ready to announce",
+    senderUsername: "ariascout",
+    senderDisplayName: "Aria",
+    senderAvatarUrl: stageFace("ariascout"),
+    role: "speaker",
+    private: true,
+  },
+];
 
 /* ── Component ────────────────────────────────────────────────────────── */
 
@@ -644,7 +645,7 @@ export function LiveChatTab({
   // Follow the newest message — but NOT on the mount pass, where the restore
   // above owns the offset (otherwise every reopen yanked the log to the bottom
   // and threw away where the reader was), and NOT while the reader has scrolled
-  // back: DEMO_MODE pushes a message every 2400ms, so an unconditional
+  // back: a demo room pushes a message every 2400ms, so an unconditional
   // force-scroll made scrollback impossible (yanked to the bottom within 2.4s,
   // every time). The sticky-offset restore on line above is untouched.
   const scrolledOnce = useRef(false);
@@ -929,10 +930,11 @@ export function StageChatTab({
    *  throw the whole stage conversation away. */
   bag?: StickyBag;
 }) {
+  const demo = useRoomDemoFurniture();
   const [messages, setMessages] = useStickyState<StageMsg[]>(
     bag,
     "stage.messages",
-    SEED_STAGE
+    demo ? DEMO_SEED_STAGE : []
   );
   const [draft, setDraft] = useStickyState(bag, "stage.draft", "");
   // Old stage-chat mechanic: each message is Public (Max replies) or Private

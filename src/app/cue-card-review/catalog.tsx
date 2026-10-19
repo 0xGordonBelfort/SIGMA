@@ -101,9 +101,13 @@ import {
   PredictionCard as DecksPredictionCard,
   PoolCard as DecksPoolCard,
   NftCard as DecksNftCard,
-  MARKETS as DECKS_MARKETS,
-  POOLS as DECKS_POOLS,
+  // The unconditional fixtures, not the room's per-viewer universes: this
+  // dev-only catalog reviews the CARD, so it always has a row to mount.
+  DEMO_MARKETS as DECKS_MARKETS,
+  DEMO_POOLS as DECKS_POOLS,
 } from "@/components/liveroom/decks/DecksDrawer";
+import { resetLiveChatForRoom } from "@/components/liveroom/chat/liveChatStore";
+import { useRoomDemoFurniture } from "@/components/liveroom/roomDemo";
 import { DiamondAccountProvider } from "@/components/diamonds/DiamondAccountProvider";
 import {
   LiveChatTab,
@@ -532,6 +536,18 @@ const decksNftBundle = demoDiamondMarket().bundles[0] ?? null;
 
 // Chat surfaces + requests roster.
 const chatUser = { username: "satoshi", avatarUrl: null };
+
+/** The live-chat log is a module store that starts EMPTY and is seeded only by
+ *  a room's reset (resetLiveChatForRoom). This card stands in for the room:
+ *  it scopes the log to itself and seeds it under the same demo answer a room
+ *  would get here — no room provider, so the build flag decides, as before. */
+function ReviewLiveChatTab() {
+  const demo = useRoomDemoFurniture();
+  useEffect(() => {
+    resetLiveChatForRoom("cue-card-review", demo);
+  }, [demo]);
+  return <LiveChatTab currentUser={chatUser} open />;
+}
 const mkHost = (username: string, displayName: string): MobileHost => ({
   userId: `review-${username}`,
   username,
@@ -1561,7 +1577,7 @@ export const reviewVariants: ReviewVariant[] = [
     renderWidth: 360,
     render: () => (
       <div className="flex h-[360px] w-full flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#0d1310]">
-        <LiveChatTab currentUser={chatUser} open />
+        <ReviewLiveChatTab />
       </div>
     ),
   },

@@ -11,7 +11,7 @@ import "server-only";
 
 import { prisma } from "@/lib/prisma";
 import { listParticipantsCached } from "./liveParticipantsCache";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { isDemoRoomId, isListableStreamId } from "./demoRoomIds";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
 import { EXTRA_AUDIENCE, tunedInFor } from "@/lib/mock-content";
 import { canonicalDemoHost } from "./demoHosts";
@@ -59,8 +59,8 @@ const DEMO_SAMPLE_VIDEO =
 /** DEMO-only: deterministically give some demo hosts a verification badge so the
  *  preview shows the founder gold check + org-tile variety. Prod badges come from
  *  getBadgesForUsers (real founder/org data), never this. */
-function demoBadges(seed: string): UserBadge[] {
-  if (!DEMO_MODE) return [];
+function demoBadges(seed: string, demo: boolean): UserBadge[] {
+  if (!demo) return [];
   const r = demoSeed(`badge:${seed}`, 0, 99);
   if (r < 34)
     return [
@@ -109,7 +109,13 @@ function fetchLive() {
     where: { status: "LIVE" },
     include: {
       creator: true,
-      hosts: { include: { user: true } },
+      // slot asc: the creator's StreamHost row is written at slot 0 and
+      // co-hosts take the next free slot, so hosts[0] — the card's displayed
+      // host — is the creator in every normal flow. Without an orderBy
+      // Postgres returns the rows in physical order, which a deleted-and-
+      // reused StreamHost slot can flip. The card's HOST IDENTITY for the
+      // room does not rely on this (see creatorId in toLiveCard).
+      hosts: { include: { user: true }, orderBy: { slot: "asc" } },
       // Denormalized (stream, mint, role) index — lets us pick the primary
       // surfaced token without scanning pinnedState JSON.
       streamTokens: true,
@@ -388,6 +394,15 @@ function toLiveCard(
       avatarUrl: host.avatarUrl ?? null,
       badges: badgeMap.get(host.id),
     },
+    // The stream's CREATOR, straight from Stream.creatorId — the identity
+    // the room's host chrome keys on (End Space, Requests, moderation).
+    // `host` above is hosts[0] for display, and hosts[0] can be a co-host
+    // (the creator's row removed through removeHost, or a reordered slot),
+    // which handed a co-host End and left the creator as audience.
+    creatorId: s.creatorId,
+    creatorUsername: s.creator.username,
+    creatorDisplayName: s.creator.displayName ?? null,
+    creatorAvatarUrl: s.creator.avatarUrl ?? null,
     viewerCount: info?.count ?? 0,
     audienceSample: info?.sample ?? [],
     startedAt: s.startedAt ? s.startedAt.toISOString() : null,
@@ -400,9 +415,11 @@ function toLiveCard(
     showTradingViewDefault:
       (s as { showTradingViewDefault?: boolean }).showTradingViewDefault ?? false,
     isBridge: s.roomName.startsWith("sigma-live-"),
-    // DEMO seeds for the preview; prod uses real StreamHeart/StreamDiamond totals.
-    heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
-    diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : engagement.get(s.id)?.diamonds ?? 0,
+    // REAL StreamHeart/StreamDiamond totals, always. This is a real row: a
+    // seeded count here dressed a real space in a fabricated audience with
+    // demo content on, and the room itself shows the real totals on open.
+    heartCount: engagement.get(s.id)?.hearts ?? 0,
+    diamondCount: engagement.get(s.id)?.diamonds ?? 0,
     // Per-card HLS preview (prod): the LiveKit egress webhook fills Stream.hlsUrl;
     // undefined until egress is configured, so the card just shows its cover.
     //
@@ -444,9 +461,10 @@ function isBetterLiveCard(a: LiveStreamCardVM, b: LiveStreamCardVM): boolean {
 
 /* ── DEMO COHORT ───────────────────────────────────────────────────────
  *
- * Everything below is DEMO_MODE-only and draws its people from the ONE
- * canonical cohort in src/lib/mock-content.ts (the eight hero PERSONAS +
- * the EXTRA_AUDIENCE extras) and its tokens from FAKE_SIGMA_LAUNCHES —
+ * Everything below is demo-only (the viewer's switch, passed in as `demo`)
+ * and draws its people from the ONE canonical cohort in
+ * src/lib/mock-content.ts (the eight hero PERSONAS + the EXTRA_AUDIENCE
+ * extras) and its tokens from FAKE_SIGMA_LAUNCHES —
  * the same rows the cue cards, the callout ledger and the Live Spaces
  * drawer render.
  *
@@ -464,6 +482,7 @@ function isBetterLiveCard(a: LiveStreamCardVM, b: LiveStreamCardVM): boolean {
  *  still shows the founder check / org tile variety the design expects. */
 function demoHostIdentity(
   username: string,
+  demo: boolean,
   fallback?: {
     displayName?: string | null;
     avatarUrl?: string | null;
@@ -475,7 +494,7 @@ function demoHostIdentity(
     // A launch that seeded its own mockHost badges keeps them (that is the
     // badge row the token's trade view already prints for this creator);
     // everyone else falls back to the deterministic demo seed.
-    badges: fallback?.badges ?? demoBadges(username),
+    badges: fallback?.badges ?? demoBadges(username, demo),
   });
   return {
     id: h.id,
@@ -487,7 +506,7 @@ function demoHostIdentity(
 }
 
 /**
- * DEMO_MODE-only token lives — one room per canonical launch.
+ * Demo-only token lives — one room per canonical launch.
  *
  * THE SAME ROOMS THE LIVE SPACES DRAWER LISTS. Title and listener count both
  * come from the shared demo seam in components/launchpad/liveSpaces.ts
@@ -497,8 +516,11 @@ function demoHostIdentity(
  * before this they were @chartwizard/151 in one place and a made-up $USOL
  * room in the other.
  */
-function demoTokenLives(contentRoomHosts: ReadonlySet<string>): LiveStreamCardVM[] {
-  if (!DEMO_MODE) return [];
+function demoTokenLives(
+  contentRoomHosts: ReadonlySet<string>,
+  demo: boolean
+): LiveStreamCardVM[] {
+  if (!demo) return [];
   // The canonical ten first, then the DEX cohort (the 50 synthesized rows the
   // Terminal's screener table renders) for every OTHER ticker, biggest cap
   // first. Two reasons for the second pass: the Live page's "Creator Tokens"
@@ -544,17 +566,17 @@ function demoTokenLives(contentRoomHosts: ReadonlySet<string>): LiveStreamCardVM
       l.liveMode === "audio" || i % 4 === 3 ? "AUDIO" : "VIDEO";
     return {
       id,
-      title: demoRoomTitle(l.ticker, l.mint, "creator"),
+      title: demoRoomTitle(l.ticker, l.mint, "creator", 0, demo),
       backgroundUrl: `https://picsum.photos/seed/sigma-room-${l.ticker}/1280/720`,
       mode,
-      host: demoHostIdentity(l.creator, {
+      host: demoHostIdentity(l.creator, demo, {
         displayName: l.mockHost?.displayName ?? null,
         // Same precedence the drawer's demo creator room uses, so a token
         // creator wears one face on both surfaces.
         avatarUrl: l.imageUrl ?? l.mockHost?.avatarUrl ?? null,
         badges: l.mockHost?.badges ?? null,
       }),
-      viewerCount: demoRoomListeners(l.mint, l.marketCapUsd),
+      viewerCount: demoRoomListeners(l.mint, l.marketCapUsd, demo),
       audienceSample: [],
       startedAt: new Date(Date.now() - (11 + i * 17) * 60_000).toISOString(),
       spaceType: "CREATOR",
@@ -578,7 +600,7 @@ function demoTokenLives(contentRoomHosts: ReadonlySet<string>): LiveStreamCardVM
 }
 
 /**
- * DEMO_MODE-only content rooms for the three hero personas that the shared
+ * Demo-only content rooms for the three hero personas that the shared
  * FAKE_LIVE_SPACES fixture never gave a room: Tobi, Ronan and Leo. Without
  * them the live grid shows five of the eight people the rest of the demo
  * talks about.
@@ -627,11 +649,11 @@ const DEMO_CONTENT_ROOMS: {
   },
 ];
 
-/** DEMO_MODE-only placeholder live cards: token lives + the shared content
+/** Demo-only placeholder live cards: token lives + the shared content
  *  fakes (hosts re-identified onto the canonical cohort) + the three hero
  *  personas the shared fixture leaves out. */
-function demoLiveCards(): LiveStreamCardVM[] {
-  if (!DEMO_MODE) return [];
+function demoLiveCards(demo: boolean): LiveStreamCardVM[] {
+  if (!demo) return [];
   // Everyone hosting a content room. A token room is never built for one of
   // these handles (see demoTokenLives) — one live space per account.
   const contentRoomHosts = new Set<string>([
@@ -647,7 +669,7 @@ function demoLiveCards(): LiveStreamCardVM[] {
     // @ariascout, @kirawave, @ashbuilds, @nightcap) but its OWN ids and
     // avatar seeds, so Maya wore one face here and a different one on the
     // feed. Re-identify against the cohort: same handle ⇒ same person.
-    host: demoHostIdentity(f.creator.username, {
+    host: demoHostIdentity(f.creator.username, demo, {
       displayName: f.creator.displayName,
       avatarUrl: f.creator.avatarUrl,
     }),
@@ -668,7 +690,7 @@ function demoLiveCards(): LiveStreamCardVM[] {
     title: r.title,
     backgroundUrl: `https://picsum.photos/seed/${r.coverSeed}/1280/720`,
     mode: r.mode,
-    host: demoHostIdentity(r.host),
+    host: demoHostIdentity(r.host, demo),
     viewerCount: r.listeners,
     audienceSample: EXTRA_AUDIENCE.slice(0, 5).map((a) => ({
       id: a.id,
@@ -685,7 +707,7 @@ function demoLiveCards(): LiveStreamCardVM[] {
     diamondCount: demoSeed(`d${r.id}`, 500, 11000),
     videoUrl: r.mode === "VIDEO" ? DEMO_SAMPLE_VIDEO : undefined,
   }));
-  return [...demoTokenLives(contentRoomHosts), ...content, ...heroes];
+  return [...demoTokenLives(contentRoomHosts, demo), ...content, ...heroes];
 }
 
 /* ── Replays ──────────────────────────────────────────────────────────
@@ -735,10 +757,10 @@ const DEMO_REPLAYS: {
   { id: "__demo_replay_zara__", host: "zaramints", title: "Mint night — what actually sold out, and why", mode: "VIDEO", hoursAgo: 134, durationSec: 4_080, coverSeed: "replay-mint-night" },
 ];
 
-function demoReplayCards(): ReplayCardVM[] {
-  if (!DEMO_MODE) return [];
+function demoReplayCards(demo: boolean): ReplayCardVM[] {
+  if (!demo) return [];
   return DEMO_REPLAYS.map((s, i): ReplayCardVM => {
-    const host = demoHostIdentity(s.host);
+    const host = demoHostIdentity(s.host, demo);
     return {
       id: s.id,
       title: s.title,
@@ -755,18 +777,36 @@ function demoReplayCards(): ReplayCardVM[] {
   });
 }
 
+/** Real rows before demo cards: the PRIMARY key of every ordering on the
+ *  page. Demo counts run into the thousands while a real space has its
+ *  actual handful of LiveKit listeners, so ranking by viewers alone buried
+ *  every real space under the fixtures with demo content on. A stable 0/1
+ *  key, so each group keeps its own secondary order. */
+const realFirst = (a: { id: string }, b: { id: string }) =>
+  Number(isDemoRoomId(a.id)) - Number(isDemoRoomId(b.id));
+
 export async function getLivePageData(
   /** Who is looking. Null = signed out, which is entitled to nothing gated. */
-  viewerId: string | null = null
+  viewerId: string | null,
+  /** The viewer's demo switch, read per request by the caller
+   *  (getDemoMode()). REQUIRED so no caller can forget it and fall back to
+   *  showing fixtures. */
+  { demo }: { demo: boolean }
 ): Promise<LivePageData> {
   const [liveResult, recordingsResult] = await Promise.allSettled([
     fetchLive(),
     fetchRecordings(),
   ]);
-  const liveRows: LiveRow[] =
-    liveResult.status === "fulfilled" ? liveResult.value : [];
-  const recordingRows =
-    recordingsResult.status === "fulfilled" ? recordingsResult.value : [];
+  // isListableStreamId: the `sigma-live-*` bridge rows the old room upserted
+  // (LIVE, the viewer as creator, never ended) and the admin harness's
+  // `test-audio-space` are real rows but not real spaces. Dropped here,
+  // before anything resolves listeners, tokens or badges for them.
+  const liveRows: LiveRow[] = (
+    liveResult.status === "fulfilled" ? liveResult.value : []
+  ).filter((s) => isListableStreamId(s.id));
+  const recordingRows = (
+    recordingsResult.status === "fulfilled" ? recordingsResult.value : []
+  ).filter((s) => isListableStreamId(s.id));
   const failed =
     liveResult.status === "rejected" || recordingsResult.status === "rejected";
   if (liveResult.status === "rejected")
@@ -814,7 +854,7 @@ export async function getLivePageData(
   ]);
 
   const rawLiveCards: LiveStreamCardVM[] = [
-    ...demoLiveCards(),
+    ...demoLiveCards(demo),
     ...liveRows.map((s) =>
       toLiveCard(
         s,
@@ -842,11 +882,12 @@ export async function getLivePageData(
     if (!cur || isBetterLiveCard(c, cur)) bestByHost.set(c.host.id, c);
   }
   const liveCards = [...bestByHost.values()].sort(
-    (a, b) => b.viewerCount - a.viewerCount
+    (a, b) => realFirst(a, b) || b.viewerCount - a.viewerCount
   );
 
+  // Real replays first: the demo shelf is twelve cards and the row shows six,
+  // so with the fixtures in front a real replay could never be seen.
   const replays: ReplayCardVM[] = [
-    ...demoReplayCards(),
     ...recordingRows.map((s): ReplayCardVM => {
       const host = s.hosts[0]?.user ?? s.creator;
       return {
@@ -872,12 +913,14 @@ export async function getLivePageData(
             ? Math.max(0, Math.round((s.endedAt.getTime() - s.startedAt.getTime()) / 1000))
             : undefined,
         endedAt: s.endedAt ? s.endedAt.toISOString() : null,
-        // Real peak concurrent listeners (Stream.peakListenerCount) in prod; demo seed otherwise.
-        tunedInTotal: DEMO_MODE ? tunedInFor(s.id) : (s.peakListenerCount ?? null),
-        heartCount: DEMO_MODE ? demoSeed(`h${s.id}`, 200, 6000) : engagement.get(s.id)?.hearts ?? 0,
-        diamondCount: DEMO_MODE ? demoSeed(`d${s.id}`, 500, 11000) : engagement.get(s.id)?.diamonds ?? 0,
+        // Real peak concurrent listeners (Stream.peakListenerCount) and real
+        // engagement totals, always — a real replay is never dressed in seeds.
+        tunedInTotal: s.peakListenerCount ?? null,
+        heartCount: engagement.get(s.id)?.hearts ?? 0,
+        diamondCount: engagement.get(s.id)?.diamonds ?? 0,
       };
     }),
+    ...demoReplayCards(demo),
   ];
 
   // Ended VIDEO streams as cards, newest first (isLive:false → REPLAY badge).
@@ -924,11 +967,17 @@ export async function getLivePageData(
   const playableRank = (c: LiveStreamCardVM) =>
     c.mode === "VIDEO" && !!c.videoUrl ? 1 : 0;
   const byViewers = [...liveCards, ...recordedVideoCards].sort(
-    (a, b) => b.viewerCount - a.viewerCount || playableRank(b) - playableRank(a)
+    (a, b) =>
+      realFirst(a, b) ||
+      b.viewerCount - a.viewerCount ||
+      playableRank(b) - playableRank(a)
   );
   const tokenLives = byViewers
     .filter((c) => c.isTokenLive && c.token?.marketCapUsd != null)
-    .sort((a, b) => b.token!.marketCapUsd! - a.token!.marketCapUsd!);
+    .sort(
+      (a, b) =>
+        realFirst(a, b) || b.token!.marketCapUsd! - a.token!.marketCapUsd!
+    );
 
   const sections: LiveSection[] = [];
   if (byViewers.length)
@@ -946,12 +995,13 @@ export async function getLivePageData(
     .filter((c) => !c.isTokenLive)
     .sort(
       (a, b) =>
+        realFirst(a, b) ||
         (followerCounts.get(b.host.id) ?? 0) - (followerCounts.get(a.host.id) ?? 0)
     );
 
   // "Trending clips": DEMO mock; prod reads real Clip rows (empty until clips are
   // seeded or recorded — clip creation is gated on the video pipeline).
-  const clips: ClipCardVM[] = DEMO_MODE
+  const clips: ClipCardVM[] = demo
     ? demoReelClips().slice(0, 10).map((c) => ({
         id: c.id,
         title: c.title,
@@ -968,30 +1018,35 @@ export async function getLivePageData(
           username: c.authorUsername,
           displayName: c.authorDisplayName,
           avatarUrl: c.authorAvatarUrl,
-          badges: demoBadges(c.authorUsername),
+          badges: demoBadges(c.authorUsername, demo),
         },
       }))
     : (await fetchClips()).map(toClipCard);
 
-  // Featured = the hero (item 0) + the thumbnail strip. With demo on, the hero
-  // defaults to the operator's MOST RECENT stream — even if that one only has its
-  // uploaded graphic (no recording) — followed by their recorded videos, then demo
-  // cards fill the rest of the strip. endedVideoCards is newest-first, so [0] is
-  // the latest stream; recorded ones (which hover-play) come next.
+  // Featured = the hero (item 0) + the thumbnail strip. With demo on, REAL
+  // live spaces lead (they were never in the hero before: the operator's ended
+  // video took slot 0 and demo counts outranked them for the rest), then the
+  // operator's MOST RECENT stream — even if that one only has its uploaded
+  // graphic (no recording) — then their recorded videos, then demo cards fill
+  // the rest of the strip. endedVideoCards is newest-first, so [0] is the
+  // latest stream; recorded ones (which hover-play) come next. With demo off
+  // the page holds real cards only and byViewers is the whole answer.
   let featured: LiveStreamCardVM[];
-  if (DEMO_MODE && endedVideoCards.length) {
-    const front: LiveStreamCardVM[] = [];
+  if (demo) {
     const seen = new Set<string>();
-    for (const c of [endedVideoCards[0], ...recordedVideoCards]) {
+    featured = [];
+    for (const c of [
+      ...liveCards.filter((c) => !isDemoRoomId(c.id)),
+      endedVideoCards[0],
+      ...recordedVideoCards,
+      ...byViewers,
+    ]) {
       if (c && !seen.has(c.id)) {
         seen.add(c.id);
-        front.push(c);
+        featured.push(c);
       }
     }
-    featured = [
-      ...front,
-      ...byViewers.filter((c) => !seen.has(c.id)),
-    ].slice(0, 6);
+    featured = featured.slice(0, 6);
   } else {
     featured = byViewers.slice(0, 6);
   }

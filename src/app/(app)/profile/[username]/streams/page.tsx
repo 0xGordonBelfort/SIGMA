@@ -10,8 +10,9 @@ import { cn } from "@/lib/utils";
 // DEMO_MODE-ONLY. Both return null/[] with the flag off, so the notFound()
 // and the empty state below are untouched in production.
 import { demoPersonaProfile } from "@/lib/profile-demo";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
+import { DEMO_ROOM_ID_PREFIXES, TEST_AUDIO_SPACE_ID } from "@/lib/streams/demoRoomIds";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +28,23 @@ export default async function ProfileStreamsPage({
   const user = await prisma.user.findUnique({
     where: { username },
     include: {
+      // Bridge rows and the audio harness are Stream rows this user may own
+      // but never real spaces (isListableStreamId): under DEMO_MODE the old
+      // room upserted a LIVE, never-ended `sigma-live-<mint>` row with the
+      // VISITING viewer as creator, and the admin harness upserts a LIVE
+      // `test-audio-space`. Listed, they showed as glowing LIVE cards the
+      // user never hosted, linking to /streams/sigma-live-*, which the room
+      // resolver now redirects to /streams. The query leaves them out (the
+      // c/[mint] creator-live pin's NOT clause), so the fixture fallback's
+      // length check, the empty state and the list all see listable rows
+      // only. Read-side only: the rows themselves are left in place.
       ownedStreams: {
+        where: {
+          NOT: [
+            ...DEMO_ROOM_ID_PREFIXES.map((p) => ({ id: { startsWith: p } })),
+            { id: TEST_AUDIO_SPACE_ID },
+          ],
+        },
         orderBy: { createdAt: "desc" },
         include: {
           hosts: {
@@ -57,13 +74,18 @@ export default async function ProfileStreamsPage({
   //
   // Rendered as NON-LINK cards on purpose: there is no Stream row behind them,
   // so a <Link href={`/streams/${id}`}> would be a dead end on stage.
+  //
+  // A REAL account's fixture fallback follows the viewer's demo switch (no
+  // cookie = OFF): these are fake spaces credited to a real person. The
+  // persona branch stays on the build flag — a persona is demo content in its
+  // own right, and it has no Stream rows to fall back to.
   const fallbackHost = persona
     ? {
         id: persona.id,
         username: persona.username,
         avatarUrl: persona.avatarUrl,
       }
-    : user && user.ownedStreams.length === 0 && DEMO_MODE
+    : user && user.ownedStreams.length === 0 && (await getDemoMode())
       ? { id: user.id, username: user.username, avatarUrl: user.avatarUrl }
       : null;
 

@@ -21,6 +21,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Avatar } from "@/components/ui/Avatar";
 import { FratsChatDropdown } from "@/components/chrome/FratsChatDropdown";
+import { BetaHeaderControls } from "@/components/beta/BetaHeaderControls";
 import {
   WalletIdentityHeader,
   useWalletMe,
@@ -119,8 +120,9 @@ function fmtCompactUsd(n: number): string {
    over both the panel and its inset-0 scrim: the menu is hidden and clicks
    over the room can't even dismiss it. Portal to <body> at the shared menu
    tier (scrim z-[209], panel z-[210]) like the bar's other surfaces
-   (LiveSpacesDrawer z-[320], WithdrawModal z-[130]). */
-function TopBarMenuPortal({
+   (LiveSpacesDrawer z-[320], WithdrawModal z-[130]).
+   Exported for the beta demo switch (BetaHeaderControls), unchanged. */
+export function TopBarMenuPortal({
   anchor,
   open,
   onClose,
@@ -636,6 +638,12 @@ export function SigmaTopBar({
 
       {/* Quick Buy + Wallet + Live Spaces cluster — right-aligned */}
       <div className="ml-auto flex h-10 shrink-0 items-stretch gap-2">
+        {/* Beta controls (demo switch + feedback notes), FIRST in the
+            cluster so the bubble slot below stays directly left of the gold
+            Σ. Renders nothing outside a beta build or signed out, and is
+            lg-only so TradeViewV2's mobile copy of this bar never doubles
+            MobileTopBar's control. */}
+        <BetaHeaderControls variant="desktop" />
         {/* Minimized live-room bubble lands HERE — immediately left of the
             gold Σ (founder 2026-08-10). `display: contents` so the slot
             itself generates no box: while empty it adds neither width nor a
