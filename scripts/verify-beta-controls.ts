@@ -1102,7 +1102,7 @@ async function sectionF() {
     const room = read(ROOM);
     check(
       "a late read from an unmounted room cannot close the room that replaced it",
-      /if \(aliveRef\.current\) onCloseRef\.current\?\.\(\)/.test(room),
+      /if \(aliveRef\.current && !endingRef\.current\) \{[\s\S]{0,120}?\(onEndedRef\.current \?\? onCloseRef\.current\)\?\.\(\);/.test(room),
       why(ROOM, "the ENDED close in hydrateStage must be guarded by aliveRef")
     );
     const pad = read(PAD);

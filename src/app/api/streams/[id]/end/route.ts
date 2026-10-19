@@ -24,6 +24,12 @@ export async function POST(
   if (stream.creatorId !== me.id)
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
 
+  // Already over: answer ok and change nothing. A second End (a reopened
+  // stale room, a double submit) used to overwrite endedAt with the later
+  // tap and re-run the broadcast and LiveKit teardown.
+  if (stream.status === "ENDED")
+    return NextResponse.json({ ok: true, alreadyEnded: true });
+
   await prisma.stream.update({
     where: { id },
     data: { status: "ENDED", endedAt: new Date() },

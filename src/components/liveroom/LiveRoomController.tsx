@@ -38,6 +38,9 @@ import {
   useDemoMode,
 } from "@/components/beta/DemoModeContext";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import { useRouter } from "next/navigation";
+import { reloadLiveSpaces } from "@/lib/liveSpaces/liveSpacesFeed";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import type { PreviewCurrentUser } from "./NewLiveRoomPreview";
 
 // The heavy room graph stays out of the shared layout chunk — it only loads
@@ -114,6 +117,10 @@ interface LiveRoomContextValue {
   restore: () => void;
   /** Fully leave the room (unmounts it). */
   close: () => void;
+  /** The space itself is OVER (the host ended it, or it was found ended):
+   *  close the room, refuse to reopen this id for the rest of the session,
+   *  and refresh every live list so no stale "LIVE" card offers it again. */
+  closeEnded: (id: string) => void;
   /** The Docking Station column registers its element so the dock surface can
    *  be positioned exactly over it. */
   registerDockSlot: (el: HTMLElement | null) => void;
@@ -135,8 +142,19 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
   // audit missed, or a stale card rendered before the switch flipped.
   const demoOn = useDemoMode();
 
+  // Spaces known to have ENDED in this session. A list can still show one as
+  // LIVE for a moment (the dock polls every 20 s; server-rendered pages hold
+  // their last render), and reopening it put the host back in a dead room
+  // with a working End button — the second "end" the founder saw.
+  const endedIdsRef = useRef(new Set<string>());
+  const router = useRouter();
+
   const openRoom = useCallback((id: string, opts?: OpenOpts) => {
     if (isDemoRoomId(id) && !demoOn) return;
+    if (endedIdsRef.current.has(id)) {
+      flashItemToast("That space has ended.");
+      return;
+    }
     setRoomId(id);
     setHomeSurface(opts?.surface ?? "modal");
     setMeta(opts?.meta ?? null);
@@ -154,6 +172,17 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
     setMinimized(false);
     setMeta(null);
   }, []);
+  const closeEnded = useCallback(
+    (id: string) => {
+      endedIdsRef.current.add(id);
+      close();
+      // Every list drops it now: the shared live feed (dock + both header
+      // drawers) and any server-rendered page (the Live page, For You).
+      reloadLiveSpaces();
+      router.refresh();
+    },
+    [close, router]
+  );
   const registerDockSlot = useCallback(
     (el: HTMLElement | null) => setDockSlotEl(el),
     []
@@ -196,6 +225,7 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
       minimize,
       restore,
       close,
+      closeEnded,
       registerDockSlot,
       dockSlotEl,
     }),
@@ -208,6 +238,7 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
       minimize,
       restore,
       close,
+      closeEnded,
       registerDockSlot,
       dockSlotEl,
     ]
@@ -238,6 +269,7 @@ export function useLiveRoom(): LiveRoomContextValue {
     minimize: () => {},
     restore: () => {},
     close: () => {},
+    closeEnded: () => {},
     registerDockSlot: () => {},
     dockSlotEl: null,
   };
@@ -294,6 +326,7 @@ export function LiveRoomHost({
     minimize,
     restore,
     close,
+    closeEnded,
     dockSlotEl,
   } = useLiveRoom();
 
@@ -603,6 +636,7 @@ export function LiveRoomHost({
               paused={surface === "minimized"}
               onMinimize={minimize}
               onClose={close}
+              onEnded={() => closeEnded(roomId)}
               onFullscreenChange={setRoomFullscreen}
             />
           </div>
