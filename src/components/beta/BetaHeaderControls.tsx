@@ -18,6 +18,7 @@ import { FlaskConical, NotebookPen } from "lucide-react";
 import {
   reloadLosses,
   setDemoModeAndReload,
+  DEMO_RELOAD_ACCEPTED_ATTR,
   useBetaControls,
 } from "@/components/beta/DemoModeContext";
 import { TopBarMenuPortal } from "@/components/chrome/SigmaTopBar";
@@ -93,23 +94,36 @@ export function BetaDemoSwitch({ on }: { on: boolean }) {
         disabled={pending}
         onClick={(e) => {
           if (e.detail > 1) return;
+          // Re-read what a reload would lose NOW: the user may have started a
+          // post during the warning. Consent covers only what it named.
+          const w = reloadWarning();
           if (warning) {
             if (performance.now() - armedAt.current < ARM_GRACE_MS) return;
-          } else {
-            const w = reloadWarning();
-            if (w) {
+            if (w && w !== warning) {
               armedAt.current = performance.now();
               setWarning(w);
               return;
             }
+          } else if (w) {
+            armedAt.current = performance.now();
+            setWarning(w);
+            return;
           }
           setWarning(null);
           setPending(true);
+          // The warning above already took consent, so the composer's
+          // beforeunload guard must not ask a second time: a "Stay" there
+          // would leave the cookie flipped under a switch showing the old
+          // value. The marker is read by CreatePostModal's guard.
+          document.documentElement.setAttribute(DEMO_RELOAD_ACCEPTED_ATTR, "");
           setDemoModeAndReload(!on);
-          // Still here after a moment: something (a browser "Leave site?"
-          // the user answered Stay) refused the reload. Re-enable the
+          // Still here after a moment: the reload did not happen. Clear the
+          // marker (a later tab close must still prompt) and re-enable the
           // switch so it is never stuck disabled.
-          window.setTimeout(() => setPending(false), 1500);
+          window.setTimeout(() => {
+            document.documentElement.removeAttribute(DEMO_RELOAD_ACCEPTED_ATTR);
+            setPending(false);
+          }, 1500);
         }}
         className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-md border transition disabled:opacity-60 ${
           warning

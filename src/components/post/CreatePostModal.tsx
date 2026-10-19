@@ -325,6 +325,11 @@ export function CreatePostModal({
     };
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!dirtyRef.current) return;
+      // The beta demo switch already warned that this reload discards the
+      // post and the user confirmed there; a second prompt would only let a
+      // "Stay" strand the switch half-flipped.
+      if (document.documentElement.hasAttribute("data-demo-reload-accepted"))
+        return;
       e.preventDefault();
       e.returnValue = "";
     };

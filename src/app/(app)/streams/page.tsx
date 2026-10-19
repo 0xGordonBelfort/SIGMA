@@ -68,6 +68,7 @@ export default async function StreamsPage() {
         clips={{ title: "Trending clips", items: data.clips }}
         replays={{ title: "Popular past streams", items: data.replays }}
         failed={data.failed}
+        dataDemo={demo}
       />
     </>
   );

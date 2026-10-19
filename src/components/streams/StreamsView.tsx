@@ -61,12 +61,16 @@ export function StreamsView({
   clips,
   replays: replaysIn,
   failed,
+  dataDemo = false,
 }: {
   featured: LiveStreamCardVM[];
   rows: LiveRowData[];
   clips?: { title: string; items: ClipCardVM[] };
   replays?: { title: string; items: ReplayCardVM[] };
   failed?: boolean;
+  /** The demo value the server built this data with (the request cookie).
+   *  Differs from useDemoMode() only while this tab waits to reload. */
+  dataDemo?: boolean;
 }) {
   const [q, setQ] = useState("");
   const norm = q.trim().toLowerCase();
@@ -198,12 +202,16 @@ export function StreamsView({
 
   const filteredClips = useMemo(() => {
     if (!clips) return [];
+    // Clip ids carry no demo prefix, so they cannot be filtered one by one:
+    // data built in demo mode holds only the demo reel. A tab whose switch
+    // still reads OFF shows no clips until it reloads.
+    if (dataDemo && !demo) return [];
     const match = (c: ClipCardVM) =>
       !norm ||
       c.title.toLowerCase().includes(norm) ||
       c.author.username.toLowerCase().includes(norm);
     return clips.items.filter(match).slice(0, PER_ROW);
-  }, [clips, norm]);
+  }, [clips, norm, dataDemo, demo]);
 
   const nothing =
     !filteredRows.length && !filteredClips.length && !filteredReplays.length;

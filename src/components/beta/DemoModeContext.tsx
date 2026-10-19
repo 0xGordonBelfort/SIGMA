@@ -62,6 +62,11 @@ function liveRoomIsOpen(): boolean {
   }
 }
 
+/** Set on <html> by the demo switch right before an accepted reload, so the
+ *  composer's beforeunload guard does not ask a second time (the switch's
+ *  own warning already named the post it discards). */
+export const DEMO_RELOAD_ACCEPTED_ATTR = "data-demo-reload-accepted";
+
 /** Set on <html> by CreatePostModal while it holds an unsaved post. */
 const UNSAVED_POST_ATTR = "data-unsaved-post";
 

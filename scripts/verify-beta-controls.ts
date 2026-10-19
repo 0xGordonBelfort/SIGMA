@@ -1119,8 +1119,19 @@ async function sectionF() {
     );
     check(
       "a LiveKit stall cannot hold the live list (listener counts run under a time budget)",
-      /withinBudget\(\s*listParticipantsCached\(/.test(read(LIVE_ROUTE)) && /COUNT_BUDGET_MS = \d+/.test(read(LIVE_ROUTE)),
+      /withinBudget\(\s*s\.roomName,\s*listParticipantsCached\(/.test(read(LIVE_ROUTE)) && /COUNT_BUDGET_MS = \d+/.test(read(LIVE_ROUTE)),
       why(LIVE_ROUTE, "each listParticipantsCached count must be wrapped in withinBudget(…)")
+    );
+    check(
+      "one consent per reload: the switch marks an accepted reload and the composer's guard honours it",
+      /setAttribute\(\s*DEMO_RELOAD_ACCEPTED_ATTR/.test(read(CONTROLS)) &&
+        /hasAttribute\(\s*"data-demo-reload-accepted"\s*\)/.test(read("src/components/post/CreatePostModal.tsx")),
+      why(CONTROLS, "the switch must set DEMO_RELOAD_ACCEPTED_ATTR before reloading, and CreatePostModal's beforeunload must skip when it is set")
+    );
+    check(
+      "a tab whose switch reads OFF shows no demo-reel clips while it waits to reload",
+      /if \(dataDemo && !demo\) return \[\];/.test(read(STREAMS_VIEW)) && /dataDemo=\{demo\}/.test(read("src/app/(app)/streams/page.tsx")),
+      why(STREAMS_VIEW, "expected the dataDemo guard on clips and the page passing dataDemo={demo}")
     );
     const scoring = read("src/lib/feed/scoring.ts");
     const disc = scoring.slice(scoring.indexOf("function fetchDiscoverySpaces"));

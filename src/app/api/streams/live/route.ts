@@ -20,6 +20,11 @@ import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
 // DEMO-ONLY: one identity per @handle across every live surface.
 import { canonicalDemoHost } from "@/lib/streams/demoHosts";
 
+// Last listener count per LiveKit room, per server instance — the fallback a
+// poll serves when LiveKit is slower than its time budget. Bounded by the
+// number of rooms that have been live on this instance; a count, not data.
+const lastListenerCount = new Map<string, number>();
+
 export async function GET() {
   // The viewer's demo switch (a cookie under the build ceiling), read
   // per request: the dock, the header drawer and the Terminal drawer all list
@@ -95,25 +100,38 @@ export async function GET() {
   // dock and both drawers: a LiveKit stall must not hold real spaces back.
   // After COUNT_BUDGET_MS a room counts 0; the cached promise keeps running,
   // so the next poll inside its 12 s window gets the real number.
+  // A poll that runs out of budget answers with the room's LAST known count
+  // (kept per instance below), which the late result still updates — the
+  // 20 s client poll is longer than the 12 s cache TTL, so without it a lone
+  // viewer would read 0 on every poll while LiveKit stays slow.
   const COUNT_BUDGET_MS = 1500;
-  const withinBudget = (p: Promise<number>): Promise<number> => {
+  const withinBudget = (
+    roomName: string,
+    p: Promise<number>
+  ): Promise<number> => {
     let t: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
       p,
       new Promise<number>((resolve) => {
-        t = setTimeout(() => resolve(0), COUNT_BUDGET_MS);
+        t = setTimeout(
+          () => resolve(lastListenerCount.get(roomName) ?? 0),
+          COUNT_BUDGET_MS
+        );
       }),
     ]).finally(() => clearTimeout(t));
   };
   const listenerCounts = await Promise.all(
     streams.map((s) =>
       withinBudget(
+        s.roomName,
         listParticipantsCached(s.roomName)
           .then((participants) => {
             const hostIds = new Set(s.hosts.map((h) => h.userId));
-            return participants.filter(
+            const n = participants.filter(
               (p) => !p.isCreator && p.userId && !hostIds.has(p.userId)
             ).length;
+            lastListenerCount.set(s.roomName, n);
+            return n;
           })
           .catch(() => 0)
       )
