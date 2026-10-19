@@ -89,16 +89,34 @@ export async function GET() {
   // however many tabs poll. Same rule as livePageData: drop the creator's
   // own participant, anonymous identities and every stream host. Any room
   // that errors counts 0 rather than failing the list.
+  //
+  // ⚠️ A TIME BUDGET, not just a catch. The shared RoomServiceClient has the
+  // SDK's 60 s default timeout, and this route is the only list behind the
+  // dock and both drawers: a LiveKit stall must not hold real spaces back.
+  // After COUNT_BUDGET_MS a room counts 0; the cached promise keeps running,
+  // so the next poll inside its 12 s window gets the real number.
+  const COUNT_BUDGET_MS = 1500;
+  const withinBudget = (p: Promise<number>): Promise<number> => {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      p,
+      new Promise<number>((resolve) => {
+        t = setTimeout(() => resolve(0), COUNT_BUDGET_MS);
+      }),
+    ]).finally(() => clearTimeout(t));
+  };
   const listenerCounts = await Promise.all(
     streams.map((s) =>
-      listParticipantsCached(s.roomName)
-        .then((participants) => {
-          const hostIds = new Set(s.hosts.map((h) => h.userId));
-          return participants.filter(
-            (p) => !p.isCreator && p.userId && !hostIds.has(p.userId)
-          ).length;
-        })
-        .catch(() => 0)
+      withinBudget(
+        listParticipantsCached(s.roomName)
+          .then((participants) => {
+            const hostIds = new Set(s.hosts.map((h) => h.userId));
+            return participants.filter(
+              (p) => !p.isCreator && p.userId && !hostIds.has(p.userId)
+            ).length;
+          })
+          .catch(() => 0)
+      )
     )
   );
 

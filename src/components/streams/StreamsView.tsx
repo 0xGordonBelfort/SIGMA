@@ -24,6 +24,8 @@ import {
 import type { DetailViewMode } from "@/components/launchpad/LaunchDetailModal";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import type {
   ClipCardVM,
   LiveStreamCardVM,
@@ -54,10 +56,10 @@ export interface LiveRowData {
 const PER_ROW = 6;
 
 export function StreamsView({
-  featured,
-  rows,
+  featured: featuredIn,
+  rows: rowsIn,
   clips,
-  replays,
+  replays: replaysIn,
   failed,
 }: {
   featured: LiveStreamCardVM[];
@@ -68,6 +70,32 @@ export function StreamsView({
 }) {
   const [q, setQ] = useState("");
   const norm = q.trim().toLowerCase();
+
+  // The page data follows the request's cookie, but RefreshOnFocus can
+  // re-render it after another tab flipped the switch while this tab waits
+  // (an open room) to reload. Cards follow THIS tab's switch until then.
+  const demo = useDemoMode();
+  const featured = useMemo(
+    () => (demo ? featuredIn : featuredIn.filter((s) => !isDemoRoomId(s.id))),
+    [demo, featuredIn]
+  );
+  const rows = useMemo(
+    () =>
+      demo
+        ? rowsIn
+        : rowsIn.map((r) => ({
+            ...r,
+            items: r.items.filter((s) => !isDemoRoomId(s.id)),
+          })),
+    [demo, rowsIn]
+  );
+  const replays = useMemo(
+    () =>
+      demo || !replaysIn
+        ? replaysIn
+        : { ...replaysIn, items: replaysIn.items.filter((r) => !isDemoRoomId(r.id)) },
+    [demo, replaysIn]
+  );
 
   // ── A LIVE CARD OPENS THE ROOM, NOT THE TOKEN MODAL ──
   // Every live card and hero item used to mount LaunchDetailModal, whose

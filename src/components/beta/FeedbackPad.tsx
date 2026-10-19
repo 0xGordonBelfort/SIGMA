@@ -263,6 +263,16 @@ function FeedbackPad({ username }: { username: string }) {
     fallbackRef.current?.focus();
     fallbackRef.current?.select();
   }, [fallback]);
+  // The phone export box stays open while the session goes on; it must
+  // follow the notes, or a copy taken from it later silently drops every
+  // note added since the tap. Only download-check refreshes: it never takes
+  // focus, so rebuilding it cannot pull focus off the composer.
+  useEffect(() => {
+    setFallback((f) =>
+      f?.reason === "download-check" ? { ...f, text: compile(new Date()) } : f
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notes]);
 
   const roomCtx: FeedbackRoomContext | null = room.roomId
     ? {

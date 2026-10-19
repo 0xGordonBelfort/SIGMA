@@ -37,6 +37,10 @@ import { DEMO_MODE } from "@/lib/demoMode";
 // fixture ENDED-space posts follow it here; the rest of this page's fixtures
 // stay on the build flag.
 import { getDemoMode } from "@/lib/demoModeServer";
+import {
+  DEMO_ROOM_ID_PREFIXES,
+  TEST_AUDIO_SPACE_ID,
+} from "@/lib/streams/demoRoomIds";
 // DEMO_MODE-ONLY: shared placeholder data for ENDED + recorded spaces.
 // See src/lib/fake-ended-spaces.ts — remove the import + the
 // `mockEndedPosts` block in the render before shipping.
@@ -122,7 +126,22 @@ export default async function ProfilePage({
       include: {
         // Relation counts only — the old `ownedStreams: { take: 5 }`
         // include silently capped the Streams stat at 5.
-        _count: { select: { ownedStreams: true, referrals: true } },
+        // The Streams tile counts what the Streams page lists: bridge rows the
+        // old room upserted (viewer as creator) and the audio harness row are
+        // never real spaces, and that page leaves them out.
+        _count: {
+          select: {
+            ownedStreams: {
+              where: {
+                NOT: [
+                  ...DEMO_ROOM_ID_PREFIXES.map((p) => ({ id: { startsWith: p } })),
+                  { id: TEST_AUDIO_SPACE_ID },
+                ],
+              },
+            },
+            referrals: true,
+          },
+        },
         // Linked X account for the header's X tile. `revokedAt` comes along
         // because a disconnected row keeps its handle — showing it would
         // claim a link the user removed.
@@ -384,7 +403,12 @@ export default async function ProfilePage({
   const shownFollowing = zeroFill(followingCount, demoStats?.followingCount);
   const shownPostCount = zeroFill(postCount, demoStats?.postCount);
   const shownSubscribers = zeroFill(subscriberCount, demoStats?.subscriberCount);
-  const shownStreams = zeroFill(user._count.ownedStreams, demoStats?.streamCount);
+  // The fixture top-up follows the viewer's switch, like the Streams page's
+  // fallback list, so the tile never reads a count over "No streams yet".
+  const shownStreams = zeroFill(
+    user._count.ownedStreams,
+    demo ? demoStats?.streamCount : undefined
+  );
   const shownReferrals = zeroFill(user._count.referrals, demoStats?.referralCount);
   const shownPoints = zeroFill(points, demoStats?.points);
 

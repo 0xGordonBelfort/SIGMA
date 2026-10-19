@@ -46,7 +46,11 @@ function reloadWarning(): string | null {
       : l.draft
         ? "loses the unsaved draft"
         : null;
-  const parts = [l.room ? "closes the open room" : null, notes].filter(Boolean);
+  const parts = [
+    l.room ? "closes the open room" : null,
+    notes,
+    l.post ? "discards the post you're writing" : null,
+  ].filter(Boolean);
   if (parts.length === 0) return null;
   return `Reloading ${parts.join(" and ")}. Press again to switch.`;
 }
@@ -102,6 +106,10 @@ export function BetaDemoSwitch({ on }: { on: boolean }) {
           setWarning(null);
           setPending(true);
           setDemoModeAndReload(!on);
+          // Still here after a moment: something (a browser "Leave site?"
+          // the user answered Stay) refused the reload. Re-enable the
+          // switch so it is never stuck disabled.
+          window.setTimeout(() => setPending(false), 1500);
         }}
         className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-md border transition disabled:opacity-60 ${
           warning

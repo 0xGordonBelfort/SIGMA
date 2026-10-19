@@ -30,7 +30,9 @@
 // (and always after the real rows). Nothing here adds or filters fixtures —
 // callers that mix in their OWN demo rooms filter by isDemoRoomId first.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
 import type { LiveSpaceRoom } from "@/components/launchpad/liveSpaces";
 
@@ -130,7 +132,17 @@ export function useLiveSpacesFeed(opts?: { enabled?: boolean }): LiveSpacesFeedS
     getSnapshot,
     getServerSnapshot
   );
-  return { spaces: s.spaces, failed: s.failed, reload };
+  // The server decides demo rows per request from the COOKIE, but this tab
+  // may still be showing the value it first rendered with: a flip in another
+  // tab waits for an open room to close before reloading here. Until then
+  // the rows follow this tab's switch, so a tab that reads OFF never lists
+  // demo spaces (which its room controller would refuse to open anyway).
+  const demo = useDemoMode();
+  const spaces = useMemo(
+    () => (demo || !s.spaces ? s.spaces : s.spaces.filter((x) => !isDemoRoomId(x.id))),
+    [demo, s.spaces]
+  );
+  return { spaces, failed: s.failed, reload };
 }
 
 /** True at Tailwind's `lg` (min-width: 1024px) — the only viewports where

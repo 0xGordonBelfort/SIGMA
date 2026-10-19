@@ -62,15 +62,36 @@ function liveRoomIsOpen(): boolean {
   }
 }
 
+/** Set on <html> by CreatePostModal while it holds an unsaved post. */
+const UNSAVED_POST_ATTR = "data-unsaved-post";
+
+function unsavedPostOpen(): boolean {
+  try {
+    return document.documentElement.hasAttribute(UNSAVED_POST_ATTR);
+  } catch {
+    return false;
+  }
+}
+
 /** What a reload would throw away right now. Empty means a reload is safe. */
-export function reloadLosses(): { room: boolean; notes: number; draft: boolean } {
+export function reloadLosses(): {
+  room: boolean;
+  notes: number;
+  draft: boolean;
+  post: boolean;
+} {
   const fb = unsavedFeedback();
-  return { room: liveRoomIsOpen(), notes: fb.notes, draft: fb.draft };
+  return {
+    room: liveRoomIsOpen(),
+    notes: fb.notes,
+    draft: fb.draft,
+    post: unsavedPostOpen(),
+  };
 }
 
 function reloadWouldLoseWork(): boolean {
   const l = reloadLosses();
-  return l.room || l.notes > 0 || l.draft;
+  return l.room || l.notes > 0 || l.draft || l.post;
 }
 
 interface DemoModeValue {

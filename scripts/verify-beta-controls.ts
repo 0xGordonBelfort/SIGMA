@@ -583,6 +583,9 @@ section("§C  No module-level runtime reads; every reader is on the removal list
     "src/app/(app)/profile/[username]/page.tsx",
     COMMUNITY_ROUTE,
     // client lists and entry points
+    // the shared live-list hook filters rows by the tab's pinned switch
+    "src/lib/liveSpaces/liveSpacesFeed.ts",
+    STREAMS_VIEW,
     TOP_BAR_CTX,
     LAUNCHPAD_LAYOUT,
     TRADE_VIEW_V2,
@@ -1101,6 +1104,23 @@ async function sectionF() {
       "the header and Terminal drawers poll the live list only where it can be seen",
       /useLiveSpacesFeed\(\s*\{\s*enabled:/.test(read(TOP_BAR_CTX)) && /useLiveSpacesFeed\(\s*\{\s*enabled:/.test(read(LAUNCHPAD_LAYOUT)),
       why(TOP_BAR_CTX, "expected useLiveSpacesFeed({ enabled: … }) in both drawers")
+    );
+    check(
+      "an unsaved post blocks a demo reload (the composer marks <html>, the provider counts it)",
+      /toggleAttribute\(\s*"data-unsaved-post"/.test(read("src/components/post/CreatePostModal.tsx")) &&
+        /hasAttribute\(\s*UNSAVED_POST_ATTR\s*\)/.test(ctx) && /l\.post\b/.test(ctx),
+      why(CTX, "reloadLosses() must count the composer's data-unsaved-post marker")
+    );
+    check(
+      "a tab waiting to reload lists rows by ITS switch (feed hook and Live page filter demo ids when off)",
+      /isDemoRoomId\(x\.id\)/.test(read("src/lib/liveSpaces/liveSpacesFeed.ts")) &&
+        /featuredIn\.filter\(\(s\) => !isDemoRoomId\(s\.id\)\)/.test(read(STREAMS_VIEW)),
+      why("src/lib/liveSpaces/liveSpacesFeed.ts", "useLiveSpacesFeed and StreamsView must drop demo ids when the pinned switch is off")
+    );
+    check(
+      "a LiveKit stall cannot hold the live list (listener counts run under a time budget)",
+      /withinBudget\(\s*listParticipantsCached\(/.test(read(LIVE_ROUTE)) && /COUNT_BUDGET_MS = \d+/.test(read(LIVE_ROUTE)),
+      why(LIVE_ROUTE, "each listParticipantsCached count must be wrapped in withinBudget(…)")
     );
     const scoring = read("src/lib/feed/scoring.ts");
     const disc = scoring.slice(scoring.indexOf("function fetchDiscoverySpaces"));
