@@ -303,7 +303,7 @@ export function LiveTopBar({
               "flex items-center gap-2 shrink-0",
               // On phone widths End is a 26px square, so the gap to it
               // tightens to 8px as well.
-              isCreator && endSpace ? "mr-3 max-[430px]:mr-2" : "mr-2"
+              isCreator && endSpace ? "mr-3 max-[480px]:mr-2" : "mr-2"
             )}
           >
             {/* Green ad dot — shown ONLY to the host when an ad is enabled, at
@@ -311,14 +311,13 @@ export function LiveTopBar({
                 Tap = open the Advertisements manager window. */}
             {hasAd && onOpenAds && <AdDot onClick={onOpenAds} />}
             <ListenerCount n={listenerCount} />
-            {/* PHONE WIDTHS (≤430px, founder 2026-10-19): no heart counter.
+            {/* PHONE WIDTHS (≤480px, founder 2026-10-19): no heart counter.
                 Diamonds already stand for accumulated hearts at 25:1, so on a
                 small screen the raw heart count is redundant; the diamond
                 counter stays. The dot that separated hearts goes with it, so
-                the row reads listeners · diamonds. The "+N" heart burst
-                re-anchors on the diamond counter while this one is hidden
-                (TopBarRewardFx). */}
-            <MetricDot className="max-[430px]:hidden" />
+                the row reads listeners · diamonds. The "+N" heart burst is
+                skipped while this one is hidden (TopBarRewardFx). */}
+            <MetricDot className="max-[480px]:hidden" />
             <HeartCount ref={heartCountRef} n={heartTotal} />
             <MetricDot />
             <DiamondCount
@@ -666,8 +665,8 @@ function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
  * Tap 2 on the green face ends the space. There is no confirmation copy —
  * the colour change IS the warning, by design.
  *
- * PHONE WIDTHS (founder 2026-10-19): at 430px and below — the 375-430px
- * phones, where the room is a full-width modal and a linked token's $ticker
+ * PHONE WIDTHS (founder 2026-10-19): at 480px and below — every phone held
+ * upright, the 440px Pro Max models included, where the room is a full-width modal and a linked token's $ticker
  * would otherwise shrink away beside the counts — the "End" label becomes an
  * X and the button a 26px square with the same rounded corners. Same
  * charcoal / solid green faces, same two taps and the same timers. It is a
@@ -733,18 +732,18 @@ function EndSpaceButton({ onEnd }: { onEnd: () => void | Promise<void> }) {
         // -my-[3px]: a 26px face in a 20px margin box, the same overhang the
         // 32px avatar uses, so row 1 (and the title + video below it) stays
         // exactly where it is for the creator.
-        "shrink-0 -my-[3px] h-[26px] px-3 max-[430px]:w-[26px] max-[430px]:px-0 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
+        "shrink-0 -my-[3px] h-[26px] px-3 max-[480px]:w-[26px] max-[480px]:px-0 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
         armed
           ? "bg-green-400 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.45)]"
           : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
       )}
     >
-      <span className="max-[430px]:hidden">End</span>
+      <span className="max-[480px]:hidden">End</span>
       <X
         size={14}
         strokeWidth={3}
         aria-hidden
-        className="hidden max-[430px]:block"
+        className="hidden max-[480px]:block"
       />
     </button>
   );
@@ -811,8 +810,8 @@ const HeartCount = forwardRef<HTMLSpanElement, { n: number }>(
     return (
       <span
         ref={ref}
-        // Hidden on phone widths (≤430px): see the metrics cluster note.
-        className="inline-flex items-center gap-1 text-[13px] font-bold text-pink-300 shrink-0 tabular-nums max-[430px]:hidden"
+        // Hidden on phone widths (≤480px): see the metrics cluster note.
+        className="inline-flex items-center gap-1 text-[13px] font-bold text-pink-300 shrink-0 tabular-nums max-[480px]:hidden"
         title={`${n.toLocaleString()} hearts`}
         style={{ textShadow: "0 0 6px rgba(244, 114, 182, 0.4)" }}
       >

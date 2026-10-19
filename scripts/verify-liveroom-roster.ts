@@ -624,22 +624,22 @@ section("§5e  The creator can end a real space, and everyone leaves when it end
       /if \(e\.repeat && \(e\.key === "Enter" \|\| e\.key === " "\)\) e\.preventDefault\(\)/.test(btn)
   );
   check(
-    "on phone widths (≤430px) End is a 26px rounded square with an X, not the label",
-    /max-\[430px\]:w-\[26px\] max-\[430px\]:px-0 rounded-md/.test(btn) &&
-      /<span className="max-\[430px\]:hidden">End<\/span>/.test(btn) &&
-      /<X[\s\S]{0,80}className="hidden max-\[430px\]:block"/.test(btn)
+    "on phone widths (≤480px, every phone upright) End is a 26px rounded square with an X, not the label",
+    /max-\[480px\]:w-\[26px\] max-\[480px\]:px-0 rounded-md/.test(btn) &&
+      /<span className="max-\[480px\]:hidden">End<\/span>/.test(btn) &&
+      /<X[\s\S]{0,80}className="hidden max-\[480px\]:block"/.test(btn)
   );
   // Phone widths drop the raw heart count (diamonds stand for hearts at
   // 25:1) and keep diamonds; the "+N" burst re-anchors on diamonds.
   check(
     "on phone widths the heart counter (and its dot) hide, the diamond counter stays",
-    /<MetricDot className="max-\[430px\]:hidden" \/>\s*<HeartCount\b/.test(bar) &&
-      /text-pink-300 shrink-0 tabular-nums max-\[430px\]:hidden/.test(bar) &&
-      !/DiamondCount[\s\S]{0,400}max-\[430px\]:hidden/.test(bar.slice(bar.indexOf("const DiamondCount")))
+    /<MetricDot className="max-\[480px\]:hidden" \/>\s*<HeartCount\b/.test(bar) &&
+      /text-pink-300 shrink-0 tabular-nums max-\[480px\]:hidden/.test(bar) &&
+      !/DiamondCount[\s\S]{0,400}max-\[480px\]:hidden/.test(bar.slice(bar.indexOf("const DiamondCount")))
   );
   check(
-    "the heart \"+N\" burst anchors on diamonds while the heart counter is hidden",
-    /heartEl\.getClientRects\(\)\.length > 0\s*\?\s*heartEl\s*:\s*diamondRef\.current/.test(
+    "no heart \"+N\" burst while the heart counter is hidden (it collided with the diamond \"+1\")",
+    /if \(!hrt \|\| hrt\.getClientRects\(\)\.length === 0\) return;/.test(
       read("src/components/liveroom/chrome/TopBarRewardFx.tsx")
     )
   );
