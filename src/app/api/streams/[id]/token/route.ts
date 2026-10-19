@@ -44,6 +44,13 @@ export async function POST(
     include: { hosts: true },
   });
   if (!stream) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  // An ENDED space is over for everyone. Minting here let a reopened stale
+  // room (or a listener's reconnect after the host ended) bring a fresh
+  // LiveKit room back up behind a space the app says has ended. The room
+  // closes itself on its first read of the row; this keeps it off LiveKit
+  // in the meantime.
+  if (stream.status === "ENDED")
+    return NextResponse.json({ error: "ENDED" }, { status: 409 });
 
   // ── BAN GATE — FIRST, AND ABOVE THE HOST CHECK ──────────────────────────
   // This is the choke point that makes a ban durable. Kicking someone only

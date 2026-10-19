@@ -590,6 +590,8 @@ section("§5e  The creator can end a real space, and everyone leaves when it end
     okAt > postAt &&
       failAt > okAt &&
       (end.match(/onClose\?\.\(\)/g) ?? []).length === 2 &&
+      // (onEnded ?? onClose) is the success close; plain onClose is the demo
+      // branch and the 403 leave.
       !/onClose/.test(end.slice(failAt))
   );
   check("the room hands that handler to the top bar's End", /endSpace=\{endSpace\}/.test(room) && !/endSpace=\{onClose/.test(room));
@@ -659,8 +661,49 @@ check(
 );
 check(
   "…and leaves only once GET /api/streams/[id] confirms ENDED (the topic is forgeable)",
-  /const confirmEnded = async \(\) => \{[\s\S]{0,200}?fetch\(`\/api\/streams\/\$\{roomId\}`, \{ cache: "no-store" \}\)[\s\S]{0,120}?if \(!res\.ok\) return;[\s\S]{0,200}?status !== "ENDED"\) return;[\s\S]{0,120}?catch \{\s*return;\s*\}\s*if \(!disposed\) onCloseRef\.current\?\.\(\);/.test(room)
+  /const confirmEnded = async \(\) => \{[\s\S]{0,200}?fetch\(`\/api\/streams\/\$\{roomId\}`, \{ cache: "no-store" \}\)[\s\S]{0,120}?if \(!res\.ok\) return;[\s\S]{0,200}?status !== "ENDED"\) return;[\s\S]{0,120}?catch \{\s*return;\s*\}\s*if \(disposed \|\| endingRef\.current\) return;[\s\S]{0,120}?\(onEndedRef\.current \?\? onCloseRef\.current\)\?\.\(\);/.test(room)
 );
+
+// END THAT LOOKS LIKE IT WORKED (founder 2026-10-19: "tapping green again does
+// nothing — the space stays live"). The end DID land on the first green tap;
+// the room just vanished with no word, the dock kept a stale LIVE card for up
+// to 20 s, and reopening it put the host back in a dead room with a working
+// End. Pinned: a confirmation, a close-for-good, refreshed lists, no reopen,
+// no token for an ended space, and an idempotent /end.
+{
+  const end = handlerBody(room, "endSpace");
+  check(
+    "a successful End says so and closes the space for good (onEnded), not just the panel",
+    /if \(res && \(res\.ok \|\| res\.status === 404\)\) \{\s*flashItemToast\("Space ended"\);\s*\(onEnded \?\? onClose\)\?\.\(\);/.test(end)
+  );
+  const ctl = read("src/components/liveroom/LiveRoomController.tsx");
+  check(
+    "the controller refuses to reopen a space that ended this session",
+    /if \(endedIdsRef\.current\.has\(id\)\) \{[\s\S]{0,80}return;/.test(ctl) &&
+      /onEnded=\{\(\) => closeEnded\(roomId\)\}/.test(ctl)
+  );
+  check(
+    "…and refreshes every live list the moment one ends",
+    /endedIdsRef\.current\.add\(id\);\s*close\(\);[\s\S]{0,240}reloadLiveSpaces\(\);\s*router\.refresh\(\);/.test(ctl)
+  );
+  check(
+    "…and a refresh asked for mid-poll runs after that poll instead of being dropped",
+    /if \(inFlight\) \{\s*if \(initial\) again = true;\s*return;\s*\}/.test(read("src/lib/liveSpaces/liveSpacesFeed.ts")) &&
+      /finally \{\s*inFlight = false;\s*if \(again\) \{\s*again = false;\s*void load\(true\);/.test(read("src/lib/liveSpaces/liveSpacesFeed.ts"))
+  );
+  check(
+    "no LiveKit token for an ENDED space",
+    /if \(stream\.status === "ENDED"\)\s*return NextResponse\.json\(\{ error: "ENDED" \}, \{ status: 409 \}\);/.test(
+      read("src/app/api/streams/[id]/token/route.ts")
+    )
+  );
+  check(
+    "/end is idempotent: a repeat end changes nothing (keeps the true endedAt)",
+    /if \(stream\.status === "ENDED"\)\s*return NextResponse\.json\(\{ ok: true, alreadyEnded: true \}\);/.test(
+      read("src/app/api/streams/[id]/end/route.ts")
+    )
+  );
+}
 
 // ─────────────────────────────────────────────────────────────────────────
 section("§6  deriveLiveAudience / collectLiveRoster, executed");

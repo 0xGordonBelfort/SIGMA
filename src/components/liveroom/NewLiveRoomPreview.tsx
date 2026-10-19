@@ -175,6 +175,7 @@ import { AudienceInviteSheet } from "./host/AudienceInviteSheet";
 // dynamic import of this module): the opened room's identity meta.
 import type { LiveRoomMeta } from "./LiveRoomController";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 
 const noop = () => {};
 
@@ -427,6 +428,7 @@ export function NewLiveRoomPreview({
   superChatPing,
   onMinimize,
   onClose,
+  onEnded,
   onFullscreenChange,
 }: {
   currentUser?: PreviewCurrentUser | null;
@@ -490,8 +492,12 @@ export function NewLiveRoomPreview({
   /** Minimize-to-bubble (the room's X). Wired by LiveRoomHost's surface
    *  chrome; the room stays mounted so audio keeps playing. */
   onMinimize?: () => void;
-  /** Fully leave/close the room (the ⋯ → End Space action when embedded). */
+  /** Fully leave/close the room (Leave Space, and the fallback for End). */
   onClose?: () => void;
+  /** The space is OVER (ended by its host, or found ended on a re-read).
+   *  The controller closes the room, refuses to reopen it this session and
+   *  refreshes the live lists. Falls back to onClose when absent. */
+  onEnded?: () => void;
   /** Reports the room's fullscreen/theater state to the hosting surface.
    *  LiveRoomHost's dock surface scales the room with a CSS transform, and a
    *  transform ancestor would trap the frame's `fixed inset-0` fullscreen
@@ -2206,7 +2212,10 @@ export function NewLiveRoomPreview({
       // sequence check below cannot tell rooms apart; confirmEnded has its
       // own `disposed`).
       if (stream?.status === "ENDED") {
-        if (aliveRef.current) onCloseRef.current?.();
+        if (aliveRef.current && !endingRef.current) {
+          flashItemToast("This space has ended.");
+          (onEndedRef.current ?? onCloseRef.current)?.();
+        }
         return;
       }
 
@@ -2373,6 +2382,14 @@ export function NewLiveRoomPreview({
   // torn down and re-joined whenever the opener hands down a new function.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onEndedRef = useRef(onEnded);
+  onEndedRef.current = onEnded;
+  // True while THIS viewer's own End is in flight. The end route broadcasts
+  // `ended` before it answers, so the host's own room can hear it first; the
+  // End path owns that moment (its "Space ended" toast and close), and the
+  // listener paths below stand down instead of announcing "the host ended
+  // this space" to the host.
+  const endingRef = useRef(false);
   const refetchSoonRef = useRef<(() => void) | null>(null);
   const requestRefetch = useCallback(() => refetchSoonRef.current?.(), []);
   useEffect(() => {
@@ -2444,7 +2461,9 @@ export function NewLiveRoomPreview({
       } catch {
         return;
       }
-      if (!disposed) onCloseRef.current?.();
+      if (disposed || endingRef.current) return;
+      flashItemToast("The host ended this space.");
+      (onEndedRef.current ?? onCloseRef.current)?.();
     };
     const offs = [
       onBroadcast(`stream:${roomId}`, ["ended"], () => void confirmEnded()),
@@ -3616,13 +3635,25 @@ export function NewLiveRoomPreview({
       onClose?.();
       return;
     }
+    endingRef.current = true;
     const res = await fetch(`/api/streams/${roomId}/end`, {
       method: "POST",
     }).catch(() => null);
-    if (res && (res.ok || res.status === 403 || res.status === 404)) {
+    // OK / 404: the space is over (404 = no row left). Say so — the room
+    // just disappearing read as "End did nothing" — then close it for good:
+    // no reopening it from a list that has not caught up yet.
+    if (res && (res.ok || res.status === 404)) {
+      flashItemToast("Space ended");
+      (onEnded ?? onClose)?.();
+      return;
+    }
+    // 403: not the creator (a co-host an opener granted host chrome) — the
+    // space goes on without them; they just leave.
+    if (res && res.status === 403) {
       onClose?.();
       return;
     }
+    endingRef.current = false;
     sayBolt("Couldn't end the space — try again.");
   };
   // Host hand-off: the target co-host becomes host; the old host is added back

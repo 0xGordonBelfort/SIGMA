@@ -53,6 +53,10 @@ let state: LiveSpacesFeedState = SERVER_SNAPSHOT;
 const listeners = new Set<() => void>();
 let timer: number | null = null;
 let inFlight = false;
+// A forced load that arrived mid-fetch. That fetch may have read the rows
+// before the change the caller is announcing (a space that just ended), so
+// one more fetch runs after it instead of the request being dropped.
+let again = false;
 // The last successful payload, serialized: the unchanged-poll check.
 let lastKey: string | null = null;
 
@@ -64,7 +68,10 @@ function emit(next: LiveSpacesFeedState) {
 }
 
 async function load(initial = false): Promise<void> {
-  if (inFlight) return;
+  if (inFlight) {
+    if (initial) again = true;
+    return;
+  }
   // Hidden tab: skip interval ticks (the house poller rule); the
   // visibilitychange handler catches up on refocus. The first fetch goes
   // through regardless, so a tab opened in the background has data on arrival.
@@ -85,6 +92,10 @@ async function load(initial = false): Promise<void> {
     if (!state.failed) emit({ spaces: state.spaces, failed: true });
   } finally {
     inFlight = false;
+    if (again) {
+      again = false;
+      void load(true);
+    }
   }
 }
 
@@ -115,6 +126,14 @@ const noopSubscribe = () => () => {};
 const getSnapshot = () => state;
 const getServerSnapshot = () => SERVER_SNAPSHOT;
 const reload = () => void load(true);
+
+/** Fetch the live list now, outside any component — the live-room
+ *  controller calls it the moment a space ends, so the dock and both drawers
+ *  drop it at once instead of up to one poll (20 s) later. A stale "LIVE"
+ *  card is exactly how an ended space got reopened and "ended" again. */
+export function reloadLiveSpaces(): void {
+  reload();
+}
 
 /** The live spaces the app can open right now, real rows first (the route's
  *  order). `reload` forces a fetch now (the Retry button).
