@@ -15,6 +15,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { MessageCircle } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { BetaHeaderControls } from "@/components/beta/BetaHeaderControls";
 
 export function MobileTopBar({
   onOpenDrawer,
@@ -34,19 +35,25 @@ export function MobileTopBar({
       >
         <SigmaMark size={28} />
       </button>
-      {/* Direct Messages shortcut — small chat icon on the right
-          of the top bar. Same eye line as the Sigma drawer
-          trigger on the left. Uses MessageCircle (chat symbol)
-          instead of Mail for consistency with the rest of the
-          app's DM affordances. */}
-      <Link
-        href="/messages"
-        aria-label="Direct messages"
-        title="Direct messages"
-        className="h-10 w-10 rounded-2xl hover:bg-ink-700 inline-flex items-center justify-center text-ink-200 hover:text-white transition"
-      >
-        <MessageCircle size={20} />
-      </Link>
+      <div className="flex items-center gap-1">
+        {/* Beta feedback pad (and, in its header, the demo switch). Renders
+            nothing outside a beta build or signed out, leaving the DM link
+            alone on the right exactly as before. */}
+        <BetaHeaderControls variant="mobile" />
+        {/* Direct Messages shortcut — small chat icon on the right
+            of the top bar. Same eye line as the Sigma drawer
+            trigger on the left. Uses MessageCircle (chat symbol)
+            instead of Mail for consistency with the rest of the
+            app's DM affordances. */}
+        <Link
+          href="/messages"
+          aria-label="Direct messages"
+          title="Direct messages"
+          className="h-10 w-10 rounded-2xl hover:bg-ink-700 inline-flex items-center justify-center text-ink-200 hover:text-white transition"
+        >
+          <MessageCircle size={20} />
+        </Link>
+      </div>
     </header>
   );
 }

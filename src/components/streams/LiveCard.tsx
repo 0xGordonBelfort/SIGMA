@@ -117,11 +117,14 @@ export const LiveCard = memo(function LiveCard({
           )}
 
           {/* top row: LIVE (L) + market cap (R). pointer-events-none so clicks fall
-              through to the card link; z-20 keeps them above the chart. */}
+              through to the card link; z-20 keeps them above the chart. The
+              pill is gated on isLiveNow for the same reason the host ring is:
+              a LIVE badge on a recording is a lie. */}
           <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2.5">
-            <LivePill />
+            {isLiveNow && <LivePill />}
             {showMcap && (
-              <span className="inline-flex items-center rounded-md bg-gradient-to-b from-black/85 to-black/55 px-1.5 py-0.5 text-[11px] font-extrabold tabular-nums text-white backdrop-blur-md">
+              // ml-auto holds the chip right when there is no pill beside it.
+              <span className="ml-auto inline-flex items-center rounded-md bg-gradient-to-b from-black/85 to-black/55 px-1.5 py-0.5 text-[11px] font-extrabold tabular-nums text-white backdrop-blur-md">
                 {formatCompactUsd(token.marketCapUsd!)}
               </span>
             )}

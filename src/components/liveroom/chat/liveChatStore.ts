@@ -12,7 +12,6 @@
 // Date.now / Math.random) so SSR + hydration stay stable.
 
 import { useSyncExternalStore } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { PERSONAS, EXTRA_AUDIENCE } from "@/lib/mock-content";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
@@ -37,7 +36,7 @@ export type LiveChatMsg = {
  *
  * The avatar comes from the persona record too, so chat rows render real
  * faces instead of letter tiles. Purely a data swap: message count, shape
- * (including the one replyTo row) and every DEMO_MODE gate below are
+ * (including the one replyTo row) and every demo gate below are
  * unchanged. */
 const FACES: ReadonlyMap<string, string> = new Map(
   [...PERSONAS, ...EXTRA_AUDIENCE].map((p) => [p.username, p.avatarUrl])
@@ -113,7 +112,12 @@ const EMPTY: LiveChatMsg[] = [];
 // used to be the initial state of EVERY room, so a real room opened with a
 // chat log nobody wrote — and, because this store is module-scoped, that log
 // then persisted across rooms. Demo seam only.
-let messages: LiveChatMsg[] = DEMO_MODE ? SEED : [];
+//
+// ⚠️ THE STORE STARTS EMPTY AND IS SEEDED ONLY BY resetLiveChatForRoom. The
+// demo switch is per VIEWER now (beta header toggle), and module scope is the
+// one place that cannot know which viewer it is serving — so this module never
+// reads the switch itself. The room hands its answer in as an argument.
+let messages: LiveChatMsg[] = EMPTY;
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
 let autoIdx = 0;
@@ -132,6 +136,10 @@ let seq = 0;
    Set by useRoomChat when it binds to a real stream. Module-scoped like the
    rest of this store, and reset per room by resetLiveChatForRoom. */
 let realRoom = false;
+/* The room's own answer to "may this room show demo furniture?" — the
+   viewer's demo switch AND not a real space (NewLiveRoomPreview's
+   `demoFurniture`). Written only by resetLiveChatForRoom. */
+let demoFurniture = false;
 
 /** Mark the current room as server-backed: no seed, no ambient invention. */
 export function setLiveChatRealRoom(isReal: boolean): void {
@@ -149,7 +157,7 @@ export function setLiveChatRealRoom(isReal: boolean): void {
 
 /** True when fabricated content is allowed (demo furniture, not a real room). */
 function demoFurnitureAllowed(): boolean {
-  return DEMO_MODE && !realRoom;
+  return demoFurniture && !realRoom;
 }
 
 /**
@@ -157,16 +165,27 @@ function demoFurnitureAllowed(): boolean {
  * messages from the last room were still on screen after switching rooms
  * (LiveRoomController remounts the room via key={roomId}, but a module-level
  * array survives that). Call from an effect, never during render.
+ *
+ * `demo` is the room's demoFurniture. A flip of the viewer's switch reloads
+ * the page, so in practice it changes only with the room — but a change of
+ * either one re-scopes the log.
  */
-export function resetLiveChatForRoom(roomId: string): void {
-  if (currentRoomId === roomId) return;
+export function resetLiveChatForRoom(roomId: string, demo: boolean): void {
+  if (currentRoomId === roomId && demoFurniture === demo) return;
   currentRoomId = roomId;
+  demoFurniture = demo;
   // `realRoom` is per-room state: the next room may be a demo space even if
   // this one wasn't. useRoomChat re-asserts it on bind.
   realRoom = false;
-  messages = DEMO_MODE ? SEED : EMPTY;
+  messages = demo ? SEED : EMPTY;
   autoIdx = 0;
   seq = 0;
+  // The drawer and the Fast Chat overlay subscribe in their own (child)
+  // effects, which run BEFORE the room's reset effect — so the first
+  // subscriber met the PREVIOUS room's flag. Settle the ambient stream on
+  // this room's answer now rather than on whatever that subscriber saw.
+  if (demoFurnitureAllowed() && listeners.size > 0) startStream();
+  else stopStream();
   emit();
 }
 
@@ -289,11 +308,9 @@ export function useLiveChat(): LiveChatMsg[] {
     subscribe,
     () => messages,
     // Server snapshot must match the client's initial state or hydration
-    // mismatches; both are empty outside DEMO_MODE. Deliberately still keyed
-    // on DEMO_MODE alone and NOT on `realRoom`: `realRoom` is set by a client
-    // effect after mount, so folding it in here would make the server and the
-    // first client render disagree — the exact hydration bug the round-33 note
-    // above records. The real room's seed is cleared on bind instead.
-    () => (DEMO_MODE ? SEED : EMPTY)
+    // mismatches. Both are EMPTY now: the store starts empty and is seeded
+    // only by the room's reset effect, after mount. (The room tree is
+    // client-only anyway — LiveRoomController loads it with ssr:false.)
+    () => EMPTY
   );
 }

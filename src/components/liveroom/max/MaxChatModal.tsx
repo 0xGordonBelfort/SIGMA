@@ -15,7 +15,9 @@
 // overlays — not portalled to document.body like the shared MaxAIModal.
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+// Canned replies are demo furniture — the ROOM decides (demo switch AND not a
+// real space).
+import { useRoomDemoFurniture } from "../roomDemo";
 import {
   X,
   MoreVertical,
@@ -154,6 +156,7 @@ export function MaxChatModal({
   /** Whether the viewer may Pin (host / co-host / speaker). */
   canPin: boolean;
 }) {
+  const demo = useRoomDemoFurniture();
   const [messages, setMessages] = useState<MaxMsg[]>(SEED);
   const [draft, setDraft] = useState("");
   const [msgMenu, setMsgMenu] = useState<{
@@ -201,9 +204,10 @@ export function MaxChatModal({
     const base = messages.length;
     setMessages((m) => [...m, { id: `u-${base}`, kind: "user", body }]);
     setDraft("");
-    // Outside demo, do not invent a market read. Say plainly that the
+    // Outside a demo room, do not invent a market read — and a REAL space
+    // counts as outside even with the demo switch on. Say plainly that the
     // in-room assistant isn't wired to the Max backend yet.
-    const reply = DEMO_MODE
+    const reply = demo
       ? MAX_REPLIES[replyIdx.current % MAX_REPLIES.length]
       : "I'm not connected in this room yet — I can't answer about the token or the market here.";
     replyIdx.current += 1;

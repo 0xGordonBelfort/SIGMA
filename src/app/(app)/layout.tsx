@@ -1,6 +1,9 @@
 import { AppShell } from "@/components/nav/AppShell";
 import { PaperHandsDisclosureAckHost } from "@/components/wallet/PaperHandsDisclosureAck";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
+import { DemoModeProvider } from "@/components/beta/DemoModeContext";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaster";
 import { getCurrentUser, isFrozenSession } from "@/lib/auth";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
@@ -267,7 +270,14 @@ export default async function AppLayout({
       ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${referralCode}`
       : null;
 
+  // The viewer's demo switch (beta header toggle). Read once here and handed
+  // to the client as a prop, so server render and hydration agree.
+  const demoOn = await getDemoMode();
+
   return (
+    // Admin-only (founder 2026-10-19): testers flipping demo mid-session
+    // would muddy their feedback, so the switch and the pad are for admins.
+    <DemoModeProvider on={demoOn} controls={DEMO_MODE && isAdminUser(user)}>
     <TerminalModeProvider>
     <AppShell
       username={user.username}
@@ -298,5 +308,6 @@ export default async function AppLayout({
       <PaperHandsDisclosureAckHost />
     </AppShell>
     </TerminalModeProvider>
+    </DemoModeProvider>
   );
 }

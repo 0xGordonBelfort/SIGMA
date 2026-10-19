@@ -25,13 +25,16 @@
 // drift apart. The art-forward LiveSpaceCard still owns /streams and the
 // timeline embeds; the dock is a LIST.
 //
-// Data + refresh + demo fallback are unchanged from before, and still
-// mirror LiveSpacesGrid exactly: /api/streams/live on mount, best-effort
-// re-fetch every 20s, and the MOCK_LIVE_SPACES fixture only when the list
-// is empty under DEMO_MODE. On the real beta (DEMO_MODE off) an empty
-// board renders the honest empty state — never invented rooms.
+// Data + refresh come from the SHARED live-spaces feed
+// (src/lib/liveSpaces/liveSpacesFeed.ts): /api/streams/live on mount,
+// best-effort re-fetch every 20s, one poller for the dock and both header
+// drawers. The route decides demo rows per viewer (its fixtures only with
+// the viewer's demo switch on, always after the real rows), so this module
+// adds no fixture of its own: an empty board renders the honest empty
+// state. The old mock-content fallback (an empty list under the build flag)
+// is gone with it: the route is the one place that decides demo rows.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 import Link from "next/link";
 import { ArrowUpRight, RotateCw } from "lucide-react";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
@@ -40,10 +43,8 @@ import {
   type LiveSpaceBubbleData,
 } from "@/components/launchpad/LiveSpacesDrawer";
 import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
-import { DEMO_MODE } from "@/lib/demoMode";
-import { MOCK_LIVE_SPACES } from "@/lib/mock-content";
+import { useLiveSpacesFeed } from "@/lib/liveSpaces/liveSpacesFeed";
 
-const REFRESH_MS = 20_000;
 const MAX_ROWS = 6;
 
 /** Adapt the live-spaces endpoint's card payload into the shared bubble
@@ -118,43 +119,10 @@ export function LiveSpacesBubbleList({
 }
 
 export function LiveSpacesModule() {
-  const [spaces, setSpaces] = useState<LiveSpaceCardData[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  // Same 20s cadence and document.hidden gate as before, now one shared loop
+  // (a skipped tick catches up on visibilitychange).
+  const { spaces, failed, reload } = useLiveSpacesFeed();
   const { openRoom } = useLiveRoom();
-
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch("/api/streams/live");
-      if (!res.ok) throw new Error("BAD_STATUS");
-      const data = (await res.json()) as { streams?: LiveSpaceCardData[] };
-      setSpaces(data.streams ?? []);
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  // Auto-refresh — same 20s cadence as LiveSpacesGrid, and the same
-  // document.hidden gate: a backgrounded tab shouldn't hammer the route
-  // all night. A skipped tick catches up on visibilitychange.
-  useEffect(() => {
-    const t = setInterval(() => {
-      if (document.hidden) return;
-      void load();
-    }, REFRESH_MS);
-    const onVisible = () => {
-      if (!document.hidden) void load();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(t);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [load]);
 
   // The canonical join: the dock module opens the room INSIDE the dock
   // column (same call TopBarContext's drawer onJoin makes with
@@ -187,7 +155,7 @@ export function LiveSpacesModule() {
             label, rounded-lg, no glow. */}
         <button
           type="button"
-          onClick={() => void load()}
+          onClick={reload}
           className="mt-2 inline-flex items-center gap-1 px-2.5 h-7 rounded-lg bg-green-500 text-[10px] font-extrabold text-black transition hover:bg-green-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-300 focus-visible:ring-offset-2 focus-visible:ring-offset-ink-950"
         >
           <RotateCw size={10} />
@@ -221,11 +189,9 @@ export function LiveSpacesModule() {
     );
   }
 
-  // Design-review fallback (DEMO_MODE only) — identical guard to
-  // LiveSpacesGrid so the two surfaces always agree.
-  const display = (
-    spaces.length > 0 ? spaces : DEMO_MODE ? MOCK_LIVE_SPACES : []
-  ).slice(0, MAX_ROWS);
+  // Server order is real-first, so the cap can never push a real space out
+  // in favour of a fixture.
+  const display = (spaces ?? []).slice(0, MAX_ROWS);
 
   return (
     <LiveSpacesBubbleList

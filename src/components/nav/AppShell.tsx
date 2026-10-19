@@ -13,7 +13,7 @@ import { BottomMobileNav } from "./BottomMobileNav";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileNavDrawer } from "./MobileNavDrawer";
 import { NavDrawerProvider } from "./NavDrawerContext";
-import { MiniLiveProvider, useMiniLive } from "./MiniLiveContext";
+import { MiniLiveProvider } from "./MiniLiveContext";
 import {
   LiveRoomProvider,
   LiveRoomHost,
@@ -25,6 +25,7 @@ import {
   useRightRailOverride,
 } from "./RightRailOverrideContext";
 import { CoHostInviteToast } from "@/components/stream/CoHostInviteToast";
+import { FeedbackPadHost } from "@/components/beta/FeedbackPad";
 import { FollowFounderBanner } from "@/components/onboarding/FollowFounderBanner";
 import {
   QuoteComposeProvider,
@@ -58,11 +59,12 @@ import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
-// Both modals are split so their (heavy) module graphs — CreatePostModal
-// pulls PostCard → clip editor, DesktopLiveRoomModal pulls the live-room
-// stack — stay out of the shared layout chunk that every authed page ships.
-// They're mounted only once their open flag flips (composeOpen /
-// modalSpaceId below), and warmed on idle after mount so opening is instant.
+// The compose modal is split so its (heavy) module graph — CreatePostModal
+// pulls PostCard → clip editor — stays out of the shared layout chunk that
+// every authed page ships. It is mounted only once composeOpen flips, and
+// warmed on idle after mount so opening is instant. (The v1
+// DesktopLiveRoomModal used to be split the same way; it was dead once v2
+// became the app-wide room and was removed on 2026-10-19.)
 //
 // warmableLazy, not next/dynamic: idle-warming already removed the FETCH
 // from the click, but dynamic() also charges a ~330ms Suspense hop that a
@@ -76,14 +78,8 @@ const createPost = warmableLazy(
 const CreatePostModal = createPost.Component;
 const loadCreatePostModal = createPost.warm;
 
-const liveRoomModal = warmableLazy(
-  () => import("./DesktopLiveRoomModal"),
-  (m) => m.DesktopLiveRoomModal
-);
-const DesktopLiveRoomModal = liveRoomModal.Component;
-const loadDesktopLiveRoomModal = liveRoomModal.warm;
 // DockStation pulls the dock module registry (live tokens / trending /
-// live spaces content), so it's dynamic-imported like the modals above
+// live spaces content), so it's dynamic-imported like the modal above
 // to keep that graph out of the shared layout chunk — it only loads on
 // dock pages (see DOCK_PAGE_PREFIXES), where its column renders.
 const DockStation = dynamic(
@@ -185,7 +181,6 @@ export function AppShell({
   useIdleWarm([
     preloadGoLiveChunk, // ← priority: the Go Live composer, alone, first
     loadCreatePostModal,
-    loadDesktopLiveRoomModal,
     warmTopBarSurfaces, // Dex Boosts (Go Live is already resolved by here)
     preloadMaxSurfaces, // Max console AND Max modal — separate chunks
     preloadBadgesStorefront,
@@ -434,12 +429,6 @@ export function AppShell({
             now lives at the top of the left-nav Create menu (same openCompose
             action). The mobile bottom-nav Σ button still handles posting. */}
 
-        {/* Legacy desktop live-room modal slot (v1). Kept mounted for the
-            planned cleanup pass, but it is dead in practice — its only trigger
-            (setModalSpaceId) is no longer called now that v2 is the app-wide
-            live room. */}
-        <DesktopLiveRoomModalSlot />
-
         {/* v2 LIVE ROOM — the single, app-wide room. One persistent instance
             presented as a mid-screen modal, docked into the Docking Station
             column, or minimized to a floating bubble (audio keeps playing).
@@ -456,6 +445,11 @@ export function AppShell({
             } satisfies PreviewCurrentUser
           }
         />
+
+        {/* Beta feedback pad: right after the room so it can read the open
+            room (useLiveRoom) for each note's context, and portalled above
+            every room surface. Renders nothing outside a beta build. */}
+        <FeedbackPadHost username={username} />
 
         {/* Round 33 (items 3-6): Max's orb floats top-right in the
             header gap band on EVERY page. On dock pages (≥1200px) it
@@ -791,16 +785,6 @@ export function DockColumn({
       </div>
     </aside>
   );
-}
-
-/** Mount-gates the dynamic DesktopLiveRoomModal on `modalSpaceId` so
- *  its chunk stays out of the initial render path. Mirrors the first
- *  check of the modal's own memoized Gate (which still handles
- *  unresolvable ids), so rendered output is identical. */
-function DesktopLiveRoomModalSlot() {
-  const { modalSpaceId } = useMiniLive();
-  if (!modalSpaceId) return null;
-  return <DesktopLiveRoomModal />;
 }
 
 /** Right-rail slot. The default X-style right sidebar (Trending /

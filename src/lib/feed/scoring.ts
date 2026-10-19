@@ -32,6 +32,11 @@
 import { prisma } from "@/lib/prisma";
 import { DEMO_MODE } from "@/lib/demoMode";
 import {
+  DEMO_ROOM_ID_PREFIXES,
+  TEST_AUDIO_SPACE_ID,
+  isListableStreamId,
+} from "@/lib/streams/demoRoomIds";
+import {
   blockedAuthorIdsFor,
   feedPostInclude,
   shapePosts,
@@ -161,10 +166,16 @@ export async function buildForYouPage({
   viewer,
   page,
   limit,
+  demo,
 }: {
   viewer: { id: string } | null;
   page: number;
   limit: number;
+  /** The viewer's demo switch (getDemoMode(), read per request by the
+   *  caller). Only the live-space discovery fallback follows it; the token
+   *  and market fixtures still follow the build flag. REQUIRED so a caller
+   *  cannot forget it. */
+  demo: boolean;
 }): Promise<ForYouPage> {
   const now = Date.now();
   const since = new Date(now - FEED_SCORE_WINDOW_DAYS * 86_400_000);
@@ -405,7 +416,7 @@ export async function buildForYouPage({
     if (s) organic.push({ kind: "post", post: { ...s, repostedBy: e.repostedBy } });
   }
 
-  const items = await injectDiscovery(organic, start);
+  const items = await injectDiscovery(organic, start, demo);
   const nextCursor =
     pageEntries.length === limit && start + limit < ranked.length
       ? page + 1
@@ -418,10 +429,12 @@ export async function buildForYouPage({
 // pages so the cadence survives pagination) one discovery card is
 // injected, rotating token → market → live-space. Real rows only; with
 // nothing real to show a slot is skipped (demo fixtures only under
-// DEMO_MODE).
+// DEMO_MODE for tokens/markets, and under the viewer's demo switch for
+// live spaces).
 async function injectDiscovery(
   organic: ForYouFeedItem[],
-  startIndex: number
+  startIndex: number,
+  demo: boolean
 ): Promise<ForYouFeedItem[]> {
   const plan: { afterIndex: number; slot: number }[] = [];
   for (let i = 0; i < organic.length; i++) {
@@ -432,7 +445,7 @@ async function injectDiscovery(
   }
   if (!plan.length) return organic;
 
-  const cards = await buildDiscoveryCards(plan.map((p) => p.slot));
+  const cards = await buildDiscoveryCards(plan.map((p) => p.slot), demo);
   if (!cards.size) return organic;
 
   const out: ForYouFeedItem[] = [];
@@ -449,13 +462,14 @@ async function injectDiscovery(
 }
 
 async function buildDiscoveryCards(
-  slots: number[]
+  slots: number[],
+  demo: boolean
 ): Promise<Map<number, ForYouFeedItem>> {
   const types = new Set(slots.map((s) => s % 3));
   const [tokens, markets, spaces] = await Promise.all([
     types.has(0) ? fetchDiscoveryTokens() : Promise.resolve([]),
     types.has(1) ? fetchDiscoveryMarkets() : Promise.resolve([]),
-    types.has(2) ? fetchDiscoverySpaces() : Promise.resolve([]),
+    types.has(2) ? fetchDiscoverySpaces(demo) : Promise.resolve([]),
   ]);
 
   const out = new Map<number, ForYouFeedItem>();
@@ -586,11 +600,24 @@ async function fetchDiscoveryMarkets(): Promise<LivePredictionCardData[]> {
 
 /** Currently-LIVE spaces in the LiveSpaceCardData shape the feed's
  *  live-space cards already render. */
-async function fetchDiscoverySpaces(): Promise<LiveSpaceCardData[]> {
+async function fetchDiscoverySpaces(demo: boolean): Promise<LiveSpaceCardData[]> {
   try {
-    const rows = await prisma.stream.findMany({
-      where: { status: "LIVE" },
-      orderBy: { startedAt: "desc" },
+    // The `sigma-live-*` bridge rows and the admin harness's
+    // `test-audio-space` are LIVE rows but not real spaces, and the query
+    // itself leaves them out (the same NOT clause the c/[mint] creator-live
+    // pin uses). Filtering after a `take` was not enough: neither kind ever
+    // sets startedAt, and Postgres sorts NULLs FIRST under DESC, so a handful
+    // of them filled every fetched slot and hid each real space. `nulls:
+    // "last"` keeps any other row without a start time behind the real ones.
+    const found = await prisma.stream.findMany({
+      where: {
+        status: "LIVE",
+        NOT: [
+          ...DEMO_ROOM_ID_PREFIXES.map((p) => ({ id: { startsWith: p } })),
+          { id: TEST_AUDIO_SPACE_ID },
+        ],
+      },
+      orderBy: { startedAt: { sort: "desc", nulls: "last" } },
       take: 3,
       include: {
         creator: {
@@ -615,6 +642,9 @@ async function fetchDiscoverySpaces(): Promise<LiveSpaceCardData[]> {
         },
       },
     });
+    // Second check, cheap: the same contract in code, so a prefix added to
+    // demoRoomIds can never reach this rail even if the query drifts.
+    const rows = found.filter((s) => isListableStreamId(s.id));
     if (rows.length) {
       return rows.map((s) => ({
         id: s.id,
@@ -630,7 +660,9 @@ async function fetchDiscoverySpaces(): Promise<LiveSpaceCardData[]> {
   } catch {
     /* fall through */
   }
-  if (!DEMO_MODE) return [];
+  // The fixture fallback follows the viewer's demo switch, not the build
+  // flag: no cookie means real spaces only.
+  if (!demo) return [];
   return FAKE_LIVE_SPACES.slice(0, 3).map((f) => ({
     id: f.id,
     title: f.title,

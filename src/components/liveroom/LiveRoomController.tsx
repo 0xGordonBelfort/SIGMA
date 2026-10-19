@@ -32,6 +32,12 @@ import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { X, Radio } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  LIVEROOM_CLOSED_EVENT,
+  LIVEROOM_OPEN_ATTR,
+  useDemoMode,
+} from "@/components/beta/DemoModeContext";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import type { PreviewCurrentUser } from "./NewLiveRoomPreview";
 
 // The heavy room graph stays out of the shared layout chunk — it only loads
@@ -124,8 +130,13 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
   const [dockSlotEl, setDockSlotEl] = useState<HTMLElement | null>(null);
   // One-shot "land with chat open" signal — see OpenOpts.openChat.
   const [openChatSignal, setOpenChatSignal] = useState(0);
+  // The viewer's demo switch. THE ONE CHOKE POINT for demo rooms: with the
+  // switch off, no demo id opens from ANY entry point — including one a list
+  // audit missed, or a stale card rendered before the switch flipped.
+  const demoOn = useDemoMode();
 
   const openRoom = useCallback((id: string, opts?: OpenOpts) => {
+    if (isDemoRoomId(id) && !demoOn) return;
     setRoomId(id);
     setHomeSurface(opts?.surface ?? "modal");
     setMeta(opts?.meta ?? null);
@@ -135,7 +146,7 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
     // room A from its comment (signal 1) and then room B from its card body
     // would mount B with a still-truthy signal and pop B's chat unasked.
     setOpenChatSignal((n) => (opts?.openChat ? n + 1 : 0));
-  }, []);
+  }, [demoOn]);
   const minimize = useCallback(() => setMinimized(true), []);
   const restore = useCallback(() => setMinimized(false), []);
   const close = useCallback(() => {
@@ -147,6 +158,26 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
     (el: HTMLElement | null) => setDockSlotEl(el),
     []
   );
+
+  // THE OPEN-ROOM MARKER for the beta demo switch (DemoModeContext). That
+  // provider sits above this one, so it reads the document instead of this
+  // context: it never auto-reloads while the marker is on <html> (a reload
+  // would end a host's LiveKit session and strand its listeners), and the
+  // event below lets a reload that waited run once the room is closed.
+  // Minimized counts as open — the room is still mounted and connected.
+  const hadRoomRef = useRef(false);
+  useEffect(() => {
+    const root = document.documentElement;
+    const open = roomId != null;
+    root.toggleAttribute(LIVEROOM_OPEN_ATTR, open);
+    if (hadRoomRef.current && !open) {
+      window.dispatchEvent(new Event(LIVEROOM_CLOSED_EVENT));
+    }
+    hadRoomRef.current = open;
+    return () => {
+      if (open) root.removeAttribute(LIVEROOM_OPEN_ATTR);
+    };
+  }, [roomId]);
 
   // If the room's home is the dock but the dock isn't currently mounted (user
   // navigated off a dock page or shrank below the dock breakpoint), fall back
@@ -185,9 +216,10 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
-/** Access the live-room controller. Falls back to a hard navigation to the
- *  legacy /streams/[id] route if used outside the provider (shouldn't happen
- *  inside AppShell, but keeps stray call sites safe). */
+/** Access the live-room controller. Falls back to a hard navigation to
+ *  /streams/[id] if used outside the provider (shouldn't happen inside
+ *  AppShell, but keeps stray call sites safe). That route is now a resolver
+ *  that opens this same room, so the fallback never reaches the old room. */
 export function useLiveRoom(): LiveRoomContextValue {
   const ctx = useContext(Ctx);
   if (ctx) return ctx;

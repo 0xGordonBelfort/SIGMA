@@ -282,6 +282,16 @@ export function CreatePostModal({
     dirtyRef.current = body.trim().length > 0 || media.length > 0;
     onCloseRef.current = onClose;
   });
+  // Advertise an unsaved post on <html> so the beta demo switch
+  // (src/components/beta/DemoModeContext.tsx) never reloads over it: that
+  // reload would trip the beforeunload guard below and, if the user stays,
+  // be retried on every focus.
+  const hasUnsavedPost = open && (body.trim().length > 0 || media.length > 0);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.toggleAttribute("data-unsaved-post", hasUnsavedPost);
+    return () => root.removeAttribute("data-unsaved-post");
+  }, [hasUnsavedPost]);
   // `armed` = one of our markers is on top of the stack. Retiring it is
   // DEFERRED by a tick so React's Strict-Mode mount→unmount→mount can cancel
   // it: retiring synchronously pushed a marker, popped it back, and the pop
@@ -315,6 +325,11 @@ export function CreatePostModal({
     };
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!dirtyRef.current) return;
+      // The beta demo switch already warned that this reload discards the
+      // post and the user confirmed there; a second prompt would only let a
+      // "Stay" strand the switch half-flipped.
+      if (document.documentElement.hasAttribute("data-demo-reload-accepted"))
+        return;
       e.preventDefault();
       e.returnValue = "";
     };

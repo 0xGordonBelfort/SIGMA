@@ -42,11 +42,17 @@ export function BottomMobileNav({ username, onCompose }: Props) {
   const pathname = usePathname();
   const unread = useUnreadNotifications();
 
-  // Live-room detection: `/streams/<id>` but NOT the `/streams` index.
-  // Inside a live room we hide the entire nav — the in-room ActionBar
-  // takes over the bottom strip there.
+  // Full-screen /streams sub-routes that own the bottom strip themselves.
+  // `/streams/<id>` USED to be the old room, whose in-room ActionBar took
+  // this strip; it is now a resolver that opens the app-wide live room (an
+  // overlay with its own bar) or shows a scheduled / replay / ended card, so
+  // the nav stays. Still hidden: the admin audio harness, the Go Live
+  // composer and a space's edit form — exactly the pages that hid it before.
+  const seg = pathname.split("/");
   const inLiveRoom =
-    pathname.startsWith("/streams/") && pathname !== "/streams";
+    seg[1] === "streams" &&
+    seg.length > 2 &&
+    (seg[2] === "test-audio-space" || seg[2] === "new" || seg.length > 3);
 
   // Bail early so the nav doesn't render at all inside live rooms.
   // MobileLiveLayout's ActionBar provides the chat / mic / Σ super

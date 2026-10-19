@@ -12,6 +12,7 @@
 // assembler enforces one-live-per-account (dedupe by host). Empty rows are
 // omitted by StreamsView.
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { getLivePageData } from "@/lib/streams/livePageData";
 import { StreamsView, type LiveRowData } from "@/components/streams/StreamsView";
 import { RefreshOnFocus } from "@/components/streams/RefreshOnFocus";
@@ -21,9 +22,14 @@ export const dynamic = "force-dynamic";
 export default async function StreamsPage() {
   // The viewer decides which GATED rooms' streams and replays are playable on
   // this page — a subscriber-only space is dark for everyone else. Signed out
-  // resolves to null, which is entitled to nothing gated.
-  const me = await getCurrentUser().catch(() => null);
-  const data = await getLivePageData(me?.id ?? null);
+  // resolves to null, which is entitled to nothing gated. The viewer's demo
+  // switch decides whether any fixture card is on the page at all (no
+  // cookie = real spaces only).
+  const [me, demo] = await Promise.all([
+    getCurrentUser().catch(() => null),
+    getDemoMode(),
+  ]);
+  const data = await getLivePageData(me?.id ?? null, { demo });
 
   const sectionItems = (key: string) =>
     data.sections.find((s) => s.key === key)?.items ?? [];
@@ -62,6 +68,7 @@ export default async function StreamsPage() {
         clips={{ title: "Trending clips", items: data.clips }}
         replays={{ title: "Popular past streams", items: data.replays }}
         failed={data.failed}
+        dataDemo={demo}
       />
     </>
   );

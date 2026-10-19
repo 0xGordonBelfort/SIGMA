@@ -79,6 +79,11 @@ const LaunchDetailModal = dynamic(
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
+// The viewer's demo switch (beta header toggle): fixture LIVE SPACE embeds,
+// and a post that is nothing but one, only. The rest of this file's
+// fixtures stay on the build flag.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
 import { cn } from "@/lib/utils";
 import { RelativeTime } from "@/components/ui/RelativeTime";
@@ -343,6 +348,8 @@ export const PostCard = memo(function PostCard({
   /** The author's @handle in the byline — the reward's second
    *  destination (the creator's diamond). */
   const creatorRef = useRef<HTMLSpanElement>(null);
+  /** The viewer's demo switch — read for the whole-post backstop below. */
+  const demoOn = useDemoMode();
 
   /**
    * Fire the reward — ONLY on a genuine no-react → reacted transition.
@@ -538,6 +545,28 @@ export const PostCard = memo(function PostCard({
       setReposted(!next);
       setRepostCount((c) => c - (next ? 1 : -1));
     }
+  }
+
+  // Whole-post backstop for the viewer's demo switch, after every hook
+  // (hook order). LiveSpaceCardOverlay drops a fixture space's EMBED when
+  // the switch is off, but a fixture post whose only content IS that embed
+  // (buildFakeEndedPosts' `__fake_ended_*` shares: no body, no media, no
+  // quote) would then draw as an empty shell — author row, a months-old
+  // date and a bare engagement bar. Any caller that still hands one in
+  // with the switch off gets nothing instead. A post with anything else
+  // to show keeps rendering; only its embed goes.
+  if (
+    !demoOn &&
+    post.stream &&
+    isDemoRoomId(post.stream.id) &&
+    !post.body &&
+    post.media.length === 0 &&
+    !post.quotedPost &&
+    !post.quotedLaunch &&
+    !post.quotedMarket &&
+    !post.gated
+  ) {
+    return null;
   }
 
   // Embedded variant — used inside a quote post. Skip action buttons.
@@ -1441,6 +1470,11 @@ export function LiveSpaceCardOverlay({
   // fallback hard-navigates to /streams/[id], which is exactly what
   // this card's href did before.
   const { openRoom } = useLiveRoom();
+  const demoOn = useDemoMode();
+  // After every hook (hook order): a fixture space — the For You seed's
+  // `ls_*` embed, the `__fake_*` ended spaces — never renders for a viewer
+  // whose demo switch is off. Its post still renders; only the embed goes.
+  if (!demoOn && isDemoRoomId(stream.id)) return null;
 
   // 2026-08-03 (founder reference screenshot) — REVERSES round 38 item 2.
   // R38 moved LIVE timeline shares onto the canonical LiveSpaceCard
@@ -1481,12 +1515,17 @@ export function LiveSpaceCardOverlay({
     "group mt-4 block rounded-2xl overflow-hidden border border-ink-600 relative hover:border-white transition";
 
   if (isLive || isEnded) {
-    // Total tuned-in count for ENDED cards — derived from the
-    // stream id so the number is stable across renders. No real
-    // peak-listener tracking in the schema yet, so outside demo
-    // mode there's no value to show and the chip is omitted.
+    // Total tuned-in count for ENDED cards. A FIXTURE space gets a
+    // number derived from its id (stable across renders); a REAL ended
+    // space gets none and the chip is omitted — the seed used to key on
+    // the build flag, so every real replay shared as a post wore an
+    // invented "N total tuned in" while /streams showed its real peak.
+    // No demoOn check needed: the early return above already drops a
+    // fixture id when the viewer's switch is off. (LinkedStream carries
+    // no peakListenerCount yet; wiring it through src/lib/posts.ts is
+    // what would put the real number here.)
     const tunedInTotal = isEnded
-      ? DEMO_MODE
+      ? isDemoRoomId(stream.id)
         ? tunedInFor(stream.id)
         : null
       : listenerCount;

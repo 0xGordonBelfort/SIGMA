@@ -40,6 +40,14 @@ export interface LiveStreamCardVM {
      *  paid-org badge). From getBadgesForUsers; omitted when the host has none. */
     badges?: UserBadge[];
   };
+  /** The stream's CREATOR (Stream.creatorId), set on REAL rows only. `host`
+   *  is hosts[0] for display and can be a co-host; opening the room keys
+   *  host chrome (End Space, Requests, moderation) on these instead. Demo
+   *  cards leave them undefined and the opener falls back to `host`. */
+  creatorId?: string;
+  creatorUsername?: string;
+  creatorDisplayName?: string | null;
+  creatorAvatarUrl?: string | null;
   /** Live audience count (LiveKit participants minus hosts). 0 if unknown
    *  (bridge rooms, LiveKit miss). NOTE: runtime-only — not persisted. */
   viewerCount: number;

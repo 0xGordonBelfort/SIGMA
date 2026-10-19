@@ -40,6 +40,7 @@ import { serializeForCard } from "@/lib/launchpad/serialize";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
+import { DEMO_ROOM_ID_PREFIXES, TEST_AUDIO_SPACE_ID } from "@/lib/streams/demoRoomIds";
 
 export const dynamic = "force-dynamic";
 
@@ -132,8 +133,20 @@ export async function GET(req: Request) {
       .map((r) => r.createdById)
       .filter((v): v is string => Boolean(v));
     if (creatorIds.length > 0) {
+      // Real spaces only: the `sigma-live-*` bridge rows the old room
+      // upserted under DEMO_MODE (LIVE, never ended, the VISITING viewer as
+      // creator) and the admin harness's `test-audio-space` are LIVE rows
+      // but never real spaces (isListableStreamId). Counted, they lit a LIVE
+      // pill the c/[mint] page — same NOT clause — then refused to pin.
       const live = await prisma.stream.findMany({
-        where: { status: "LIVE", creatorId: { in: creatorIds } },
+        where: {
+          status: "LIVE",
+          creatorId: { in: creatorIds },
+          NOT: [
+            ...DEMO_ROOM_ID_PREFIXES.map((p) => ({ id: { startsWith: p } })),
+            { id: TEST_AUDIO_SPACE_ID },
+          ],
+        },
         select: { creatorId: true },
       });
       liveCreatorIds = new Set(live.map((s) => s.creatorId));

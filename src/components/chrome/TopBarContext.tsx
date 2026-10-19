@@ -60,6 +60,13 @@ import {
   buildLiveSpaces,
 } from "@/components/launchpad/liveSpaces";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import {
+  liveSpaceCardToRoom,
+  useLgViewport,
+  useLiveSpacesFeed,
+} from "@/lib/liveSpaces/liveSpacesFeed";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import {
   getTerminalEntryByMint,
@@ -590,18 +597,52 @@ export function ShellTopBar({
   // back to router.push("/streams") while the badge advertised the kit's
   // mock "69". Now every page gets the Terminal's LiveSpacesDrawer in
   // global mode, with the badge counting what the drawer actually lists.
+  //
+  // REAL ROWS FIRST. This list used to be built from fixtures alone, so it
+  // never listed a real space in either mode — and with demo content off it
+  // was empty while real spaces were live. The real rows now come from
+  // /api/streams/live through the shared feed (one poller with the dock);
+  // the route's own fixture rows are dropped here because this drawer has
+  // its own demo rooms, which follow only with the viewer's demo switch on.
+  //
+  // POLL ONLY WHERE THIS DRAWER CAN OPEN. The bar is mounted on every (app)
+  // page but shown only at lg, so an unconditional subscription had every
+  // phone polling the route every 20s for a drawer it can never render.
+  // The feed runs here only at lg, with the bar shown, and when the page
+  // brought no Live Spaces handler of its own (then the base drawer below is
+  // never mounted). Off, the hook keeps the store's last snapshot.
   const { openRoom } = useLiveRoom();
+  const demo = useDemoMode();
+  const isLg = useLgViewport();
+  const barHidden = !!slots?.hidden;
+  const feed = useLiveSpacesFeed({
+    enabled: isLg && !barHidden && !slots?.onLiveSpaces,
+  });
   const [baseSpacesOpen, setBaseSpacesOpen] = useState(false);
   const baseSpacesBtnRef = useRef<HTMLButtonElement>(null);
   const baseSpaceRows = useMemo(() => buildDexRows(), []);
+  const realRooms = useMemo(
+    () =>
+      (feed.spaces ?? [])
+        .filter((s) => !isDemoRoomId(s.id))
+        .map(liveSpaceCardToRoom),
+    [feed.spaces]
+  );
   const baseGlobalRooms = useMemo(
-    () => buildGlobalDemoSpaces(baseSpaceRows.map((r) => r.launch)),
-    [baseSpaceRows]
+    () => [
+      ...realRooms,
+      ...buildGlobalDemoSpaces(
+        baseSpaceRows.map((r) => r.launch),
+        demo
+      ),
+    ],
+    [realRooms, baseSpaceRows, demo]
   );
   const baseSpacesAnchor = baseSpaceRows[0]?.launch ?? null;
   const baseSpaces = useMemo(
-    () => (baseSpacesAnchor ? buildLiveSpaces(baseSpacesAnchor) : null),
-    [baseSpacesAnchor]
+    () =>
+      baseSpacesAnchor ? buildLiveSpaces(baseSpacesAnchor, undefined, demo) : null,
+    [baseSpacesAnchor, demo]
   );
   const baseLiveCount = useMemo(
     () => baseGlobalRooms.reduce((s, r) => s + r.listeners, 0),
@@ -614,7 +655,6 @@ export function ShellTopBar({
   // handler grammar as LaunchpadPageLayout's Terminal binding.
   const baseSearchRef = useRef<HTMLInputElement>(null);
   const hasPageSearchRef = !!slots?.searchInputRef;
-  const barHidden = !!slots?.hidden;
   useEffect(() => {
     if (hasPageSearchRef || barHidden) return;
     const onKey = (e: KeyboardEvent) => {
@@ -742,9 +782,13 @@ export function ShellTopBar({
             openRoom(room.streamId ?? `space-${room.handle}`, {
               surface: "dock",
               meta: {
-                title: `@${room.handle}'s space`,
+                // A real row carries the stream's own title and the host's
+                // account id; without the id a creator opening their own
+                // space from here joined it as audience (no End, no Requests).
+                title: room.title ?? `@${room.handle}'s space`,
                 hostName: room.displayName ?? room.handle,
                 hostUsername: room.handle,
+                hostUserId: room.hostUserId ?? undefined,
                 hostAvatarUrl: room.avatarUrl ?? null,
                 listenerCount: room.listeners,
               },

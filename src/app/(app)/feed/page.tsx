@@ -4,6 +4,7 @@
 // serve identical item shapes. Following + Clips populate lazily on
 // tab switch inside FeedTabs.
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { buildForYouPage } from "@/lib/feed/scoring";
 import { FeedTabs } from "@/components/feed/FeedTabs";
 
@@ -17,6 +18,8 @@ export default async function FeedPage() {
     viewer: me,
     page: 0,
     limit: PAGE_SIZE,
+    // The viewer's demo switch: gates the discovery rail's fixture spaces.
+    demo: await getDemoMode(),
   });
 
   return (

@@ -71,6 +71,13 @@ import {
 } from "@/components/launchpad/liveSpaces";
 import { LiveSpacesDrawer } from "@/components/launchpad/LiveSpacesDrawer";
 import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import {
+  liveSpaceCardToRoom,
+  useLgViewport,
+  useLiveSpacesFeed,
+} from "@/lib/liveSpaces/liveSpacesFeed";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { cn } from "@/lib/utils";
 // LaunchCreateInline is only rendered in create mode (?create=…), yet it
 // statically pulls in the whole Solana stack (launchPipeline → @solana/web3.js
@@ -933,13 +940,17 @@ export function LaunchpadPageLayout({
   // still opens).
   const { openRoom } = useLiveRoom();
   const openLiveRoomFromDrawer = useCallback(
-    (room: { streamId: string | null; handle: string; displayName?: string | null; avatarUrl?: string | null; listeners?: number }) => {
+    (room: { streamId: string | null; handle: string; displayName?: string | null; avatarUrl?: string | null; listeners?: number; title?: string | null; hostUserId?: string | null }) => {
       openRoom(room.streamId ?? `space-${room.handle}`, {
         surface: "dock",
         meta: {
-          title: `@${room.handle}'s space`,
+          // Real rows carry the stream's own title and the host's account
+          // id — without the id a creator opening their own space from this
+          // drawer joined it as audience (no End, no Requests).
+          title: room.title ?? `@${room.handle}'s space`,
           hostName: room.displayName ?? room.handle,
           hostUsername: room.handle,
+          hostUserId: room.hostUserId ?? undefined,
           hostAvatarUrl: room.avatarUrl ?? null,
           listenerCount: room.listeners,
         },
@@ -1137,30 +1148,60 @@ export function LaunchpadPageLayout({
   const anchorLaunch = fairLaunches[0] ?? presales[0] ?? null;
   const liveRooms = useLiveRooms(anchorLaunch?.mint, anchorLaunch?.creator);
   // Round 36 (item 4): the header drawer's DEFAULT listing is GLOBAL —
-  // all live spaces across the Terminal's launch pool (demo-labeled
-  // aggregation until a global live-rooms endpoint exists). The
-  // per-token scoped listing applies ONLY inside an expanded trading
-  // view: TradeViewV2 mounts its own scoped drawer, and the predictions
-  // embed's MarketViewV2 scopes THIS drawer via predictionsV2Market.
+  // all live spaces. The per-token scoped listing applies ONLY inside an
+  // expanded trading view: TradeViewV2 mounts its own scoped drawer, and the
+  // predictions embed's MarketViewV2 scopes THIS drawer via
+  // predictionsV2Market.
+  //
+  // REAL ROWS FIRST, the same composition as the app header's drawer
+  // (TopBarContext). Global mode hides the real per-token list, and the
+  // global list used to be the demo aggregation alone, so the Terminal's
+  // drawer could not list a real space and was empty with demo content off.
+  // Real rows come from the shared /api/streams/live feed (the route's own
+  // fixture rows dropped: this drawer brings its own demo rooms, and only
+  // with the viewer's demo switch on).
+  //
+  // Polled only at lg: this drawer hangs off the desktop header bar
+  // (`hidden lg:block`), so on a phone nothing can show what it fetched,
+  // and an unconditional subscription kept the 20s loop alive there by
+  // itself. Off, the hook still returns the store's last snapshot.
+  const demo = useDemoMode();
+  const isLg = useLgViewport();
+  const liveFeed = useLiveSpacesFeed({ enabled: isLg });
+  const realRooms = useMemo(
+    () =>
+      (liveFeed.spaces ?? [])
+        .filter((s) => !isDemoRoomId(s.id))
+        .map(liveSpaceCardToRoom),
+    [liveFeed.spaces]
+  );
   const globalSpaceRooms = useMemo(
-    () => buildGlobalDemoSpaces([...liveFair, ...livePresales]),
-    [liveFair, livePresales]
+    () => [
+      ...realRooms,
+      ...buildGlobalDemoSpaces([...liveFair, ...livePresales], demo),
+    ],
+    [realRooms, liveFair, livePresales, demo]
   );
   const marketSpaces = useMemo(
     () =>
       predictionsV2Market
-        ? buildLiveSpaces({
-            mint: `market-${predictionsV2Market.id}`,
-            creator:
-              predictionsV2Market.category?.toLowerCase() || "predictions",
-            imageUrl: predictionsV2Market.imageUrl,
-          })
+        ? buildLiveSpaces(
+            {
+              mint: `market-${predictionsV2Market.id}`,
+              creator:
+                predictionsV2Market.category?.toLowerCase() || "predictions",
+              imageUrl: predictionsV2Market.imageUrl,
+            },
+            undefined,
+            demo
+          )
         : null,
-    [predictionsV2Market]
+    [predictionsV2Market, demo]
   );
   const liveSpaces = useMemo(
-    () => (anchorLaunch ? buildLiveSpaces(anchorLaunch, liveRooms) : null),
-    [anchorLaunch, liveRooms]
+    () =>
+      anchorLaunch ? buildLiveSpaces(anchorLaunch, liveRooms, demo) : null,
+    [anchorLaunch, liveRooms, demo]
   );
   const [spacesOpen, setSpacesOpen] = useState(false);
   const liveSpacesBtnRef = useRef<HTMLButtonElement>(null);

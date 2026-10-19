@@ -388,6 +388,9 @@ import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
 import { FAKE_SIGMA_LAUNCHES, type FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { demoRoomListeners } from "@/components/launchpad/liveSpaces";
+// The viewer's demo switch (beta header toggle) for the LIVE pill's demo
+// halves only; every other fixture read in this file stays on the build flag.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 // Round 17 — the live room's bonding-curve / ATH mechanic. The BAR ONLY
 // (founder: no label above, no SOL footer below): the BondingCurveBar
 // engine BondingBar wraps, mounted with BondingBar's exact skins — green
@@ -5644,6 +5647,7 @@ function DockTokenSemiRedesign({
      restores it on minimize) — never clear the override here. */
   const liveRoomCtl = useOptionalLiveRoom();
   const liveInfo = useLiveRooms(l.mint, c.handle);
+  const demo = useDemoMode();
   const fixtureLaunch = useMemo(
     () => FAKE_SIGMA_LAUNCHES.find((f) => f.mint === l.mint),
     [l.mint]
@@ -5694,7 +5698,7 @@ function DockTokenSemiRedesign({
   const creatorIsLive =
     c.handle != null &&
     liveRoomCtl != null &&
-    (liveInfo.creatorLive || (DEMO_MODE && !!fixtureLaunch?.isLive));
+    (liveInfo.creatorLive || (demo && !!fixtureLaunch?.isLive));
   const joinCreatorSpace = useCallback(() => {
     if (!c.handle || !liveRoomCtl) return;
     // Real cuid when a LIVE Stream row exists; the space-<handle> demo id
@@ -5711,15 +5715,17 @@ function DockTokenSemiRedesign({
           hostUsername: c.handle,
           hostAvatarUrl:
             fixtureLaunch?.mockHost?.avatarUrl ?? c.avatarUrl ?? null,
+          // The invented count only for the demo target: a REAL stream
+          // reporting 0 (LiveKit listing failed or is empty) stays unset.
           ...(liveInfo.totalListeners
             ? { listenerCount: liveInfo.totalListeners }
-            : DEMO_MODE
-              ? { listenerCount: demoRoomListeners(l.mint, l.marketCapUsd) }
+            : demo && !liveInfo.creatorStreamId
+              ? { listenerCount: demoRoomListeners(l.mint, l.marketCapUsd, true) }
               : {}),
         },
       }
     );
-  }, [c.handle, c.displayName, c.avatarUrl, liveRoomCtl, liveInfo, fixtureLaunch, l.mint, l.marketCapUsd]);
+  }, [c.handle, c.displayName, c.avatarUrl, liveRoomCtl, liveInfo, fixtureLaunch, l.mint, l.marketCapUsd, demo]);
 
   /* ── Quick Buy bolt (founder round 12) ─────────────────────────────
      Σ in the footer arms (tap 1) and swaps to the ⚡; the bolt's second
