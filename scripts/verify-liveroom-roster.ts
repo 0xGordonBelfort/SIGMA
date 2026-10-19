@@ -618,7 +618,19 @@ section("§5e  The creator can end a real space, and everyone leaves when it end
   check(
     "an armed End falls back to charcoal on its own, and a double-tap cannot fire it",
     /setTimeout\(\(\) => setArmed\(false\), END_ARM_MS\)/.test(btn) &&
-      /e\.detail > 1 \|\| performance\.now\(\) - armedAt\.current < END_GRACE_MS/.test(btn)
+      /if \(performance\.now\(\) - armedAt\.current < END_GRACE_MS\) return;/.test(btn) &&
+      // Time only: a click-count guard locks out slow double-click settings.
+      !/e\.detail/.test(btn) &&
+      /if \(e\.repeat && \(e\.key === "Enter" \|\| e\.key === " "\)\) e\.preventDefault\(\)/.test(btn)
+  );
+  check(
+    "End overhangs row 1 instead of making it taller (the creator's title and video stay put)",
+    /"shrink-0 -my-\[3px\] h-\[26px\]/.test(btn)
+  );
+  check(
+    "a narrow row truncates the identity instead of running it under the counts",
+    /min-w-0 ml-\[15px\] overflow-x-clip/.test(bar) &&
+      /className="min-w-0 truncate font-extrabold tracking-wide leading-none text-\[14px\]/.test(bar)
   );
 }
 check(

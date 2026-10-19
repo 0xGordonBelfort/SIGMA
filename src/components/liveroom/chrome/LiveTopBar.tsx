@@ -272,8 +272,11 @@ export function LiveTopBar({
         <div className="flex items-center justify-between gap-2 w-full pointer-events-auto">
           {/* Dynamic identity — TOKEN attached → token avatar + $ticker + a
               small who-tagged-it badge; NO token → the host's avatar + @handle.
-              Nudged right 15px. */}
-          <div className="flex items-center gap-2 min-w-0 ml-[15px]">
+              Nudged right 15px. overflow-x-clip (not overflow-hidden, which
+              would clip the avatar's -my-[6px] overhang): when the creator's
+              End widens the right cluster on a phone-width modal, the
+              identity truncates instead of running under the counts. */}
+          <div className="flex items-center gap-2 min-w-0 ml-[15px] overflow-x-clip">
             {token ? (
               <>
                 {/* Avatar → the token's community page (/c/[mint]); the $ticker
@@ -545,7 +548,9 @@ function TokenTicker({
       onClick={onClick}
       title={`Trade $${ticker}`}
       aria-label={`Open trading for $${ticker}`}
-      className="shrink-0 font-extrabold tracking-wide leading-none text-[14px] text-green-300/60 hover:text-green-300 transition"
+      // min-w-0 + truncate: the last thing to give way on a narrow row (the
+      // tag goes first), clipped with an ellipsis rather than spilling.
+      className="min-w-0 truncate font-extrabold tracking-wide leading-none text-[14px] text-green-300/60 hover:text-green-300 transition"
       style={{
         fontFamily: "var(--font-ticker), ui-sans-serif, system-ui, sans-serif",
       }}
@@ -624,7 +629,9 @@ function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
   const c = TAG_CONFIG[type];
   return (
     <span
-      className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none"
+      // Gives up its width first on a narrow row (shrink-[4]), so the $ticker
+      // stays readable longer.
+      className="min-w-0 shrink-[4] truncate rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none"
       style={{
         color: c.color,
         opacity: 0.5, // very low-opacity, almost-subtle text
@@ -653,8 +660,12 @@ function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
  *   · an armed button falls back to charcoal after END_ARM_MS, so a stray
  *     tap minutes later cannot end a space nobody meant to end;
  *   · a second tap within END_GRACE_MS of arming is the tail of a
- *     double-tap (some touch browsers report each tap with detail 1), never
- *     a decision made after seeing green — it is ignored;
+ *     double-tap, never a decision made after seeing green — it is ignored.
+ *     The guard is TIME-based only: a click-count (event.detail) check
+ *     would also refuse a deliberate second click from someone with a slow
+ *     OS double-click setting, so End could never fire for them;
+ *   · a HELD Enter / Space auto-repeats clicks; repeats are dropped, so a
+ *     keyboard user needs two separate presses, like everyone else;
  *   · while the end request is in flight the button is busy, and if the
  *     server refuses (the room says so in its notice) it drops back to
  *     charcoal so the host can try again. */
@@ -681,15 +692,18 @@ function EndSpaceButton({ onEnd }: { onEnd: () => void | Promise<void> }) {
       disabled={busy}
       data-testid="liveroom-end"
       data-armed={armed ? "true" : "false"}
-      onClick={(e) => {
+      onKeyDown={(e) => {
+        // A held key's auto-repeat would arm and then end in one press.
+        if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+      }}
+      onClick={() => {
         if (busy) return;
         if (!armed) {
           armedAt.current = performance.now();
           setArmed(true);
           return;
         }
-        if (e.detail > 1 || performance.now() - armedAt.current < END_GRACE_MS)
-          return;
+        if (performance.now() - armedAt.current < END_GRACE_MS) return;
         setBusy(true);
         void Promise.resolve(onEnd()).finally(() => {
           setBusy(false);
@@ -697,7 +711,10 @@ function EndSpaceButton({ onEnd }: { onEnd: () => void | Promise<void> }) {
         });
       }}
       className={cn(
-        "shrink-0 h-[26px] px-3 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
+        // -my-[3px]: a 26px face in a 20px margin box, the same overhang the
+        // 32px avatar uses, so row 1 (and the title + video below it) stays
+        // exactly where it is for the creator.
+        "shrink-0 -my-[3px] h-[26px] px-3 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
         armed
           ? "bg-green-400 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.45)]"
           : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
