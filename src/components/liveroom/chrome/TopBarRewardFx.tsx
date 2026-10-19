@@ -89,8 +89,14 @@ export function TopBarRewardFx({
     if (delta <= 0) return;
     burstAccum.current += delta;
     burstKey.current += 1;
-    const root = rootRef.current;
+    // Phone widths hide the heart counter (diamonds stand for hearts at
+    // 25:1). With no count on screen there is nothing for "+N" to add to —
+    // drawn over the diamond counter instead, it sat on the green "+1"
+    // diamond pop and read as "+N diamonds". The sender still sees their
+    // own reaction, and every 25th heart still pays out the diamond burst.
     const hrt = heartRef.current;
+    if (!hrt || hrt.getClientRects().length === 0) return;
+    const root = rootRef.current;
     let at: Pt = { x: 0, y: 0 };
     if (root && hrt) {
       const r = root.getBoundingClientRect();

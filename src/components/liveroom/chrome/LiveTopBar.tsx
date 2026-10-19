@@ -42,6 +42,7 @@ import {
   Trash2,
   Unlink,
   Video,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { bondingPctOf } from "@/lib/clip-studio";
@@ -272,8 +273,11 @@ export function LiveTopBar({
         <div className="flex items-center justify-between gap-2 w-full pointer-events-auto">
           {/* Dynamic identity — TOKEN attached → token avatar + $ticker + a
               small who-tagged-it badge; NO token → the host's avatar + @handle.
-              Nudged right 15px. */}
-          <div className="flex items-center gap-2 min-w-0 ml-[15px]">
+              Nudged right 15px. overflow-x-clip (not overflow-hidden, which
+              would clip the avatar's -my-[6px] overhang): when the creator's
+              End widens the right cluster on a phone-width modal, the
+              identity truncates instead of running under the counts. */}
+          <div className="flex items-center gap-2 min-w-0 ml-[15px] overflow-x-clip">
             {token ? (
               <>
                 {/* Avatar → the token's community page (/c/[mint]); the $ticker
@@ -287,21 +291,41 @@ export function LiveTopBar({
               <HostIdentity host={host} />
             ) : null}
           </div>
-          {/* Listener • Hearts • Diamonds — grouped top-right. mr-2 indents
-              the cluster 8px inward from the right edge. Horizontal-only. */}
-          <div className="flex items-center gap-2 shrink-0 mr-2">
+          {/* Listener • Hearts • Diamonds — grouped top-right, then the
+              creator's End button at the very top-right edge (founder
+              2026-10-19). Without End, mr-2 indents the cluster 8px inward
+              from the right edge as before; with it, the whole cluster —
+              diamonds included — shifts left to clear End plus a 12px gap.
+              Horizontal-only. */}
+          <div className="flex items-center shrink-0">
+          <div
+            className={cn(
+              "flex items-center gap-2 shrink-0",
+              // On phone widths End is a 26px square, so the gap to it
+              // tightens to 8px as well.
+              isCreator && endSpace ? "mr-3 max-[480px]:mr-2" : "mr-2"
+            )}
+          >
             {/* Green ad dot — shown ONLY to the host when an ad is enabled, at
                 the FAR LEFT of the metrics cluster (left of the listeners icon).
                 Tap = open the Advertisements manager window. */}
             {hasAd && onOpenAds && <AdDot onClick={onOpenAds} />}
             <ListenerCount n={listenerCount} />
-            <MetricDot />
+            {/* PHONE WIDTHS (≤480px, founder 2026-10-19): no heart counter.
+                Diamonds already stand for accumulated hearts at 25:1, so on a
+                small screen the raw heart count is redundant; the diamond
+                counter stays. The dot that separated hearts goes with it, so
+                the row reads listeners · diamonds. The "+N" heart burst is
+                skipped while this one is hidden (TopBarRewardFx). */}
+            <MetricDot className="max-[480px]:hidden" />
             <HeartCount ref={heartCountRef} n={heartTotal} />
             <MetricDot />
             <DiamondCount
               ref={diamondCountRef}
               n={diamondTotal + bonusDiamonds}
             />
+          </div>
+          {isCreator && endSpace && <EndSpaceButton onEnd={endSpace} />}
           </div>
         </div>
 
@@ -533,7 +557,9 @@ function TokenTicker({
       onClick={onClick}
       title={`Trade $${ticker}`}
       aria-label={`Open trading for $${ticker}`}
-      className="shrink-0 font-extrabold tracking-wide leading-none text-[14px] text-green-300/60 hover:text-green-300 transition"
+      // min-w-0 + truncate: the last thing to give way on a narrow row (the
+      // tag goes first), clipped with an ellipsis rather than spilling.
+      className="min-w-0 truncate font-extrabold tracking-wide leading-none text-[14px] text-green-300/60 hover:text-green-300 transition"
       style={{
         fontFamily: "var(--font-ticker), ui-sans-serif, system-ui, sans-serif",
       }}
@@ -612,7 +638,9 @@ function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
   const c = TAG_CONFIG[type];
   return (
     <span
-      className="shrink-0 rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none"
+      // Gives up its width first on a narrow row (shrink-[4]), so the $ticker
+      // stays readable longer.
+      className="min-w-0 shrink-[4] truncate rounded px-1 py-0.5 text-[9px] font-bold uppercase tracking-wider leading-none"
       style={{
         color: c.color,
         opacity: 0.5, // very low-opacity, almost-subtle text
@@ -624,10 +652,110 @@ function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
   );
 }
 
-/* Small muted dot separating the right-side metrics. */
-function MetricDot() {
+/* ── END — the creator's own button (founder 2026-10-19) ────────────────
+ * Pulled out of the ⋯ menu and placed at the very top-right edge of the
+ * room. A charcoal rounded rectangle with a hairline border, labelled just
+ * "End", in the same resting treatment as the bar's other charcoal controls
+ * (the content-drawer toggle's ink-800 body and ink-700 border).
+ *
+ * TWO TAPS, NO MODAL. Tap 1 arms it: the face fills SOLID brand green
+ * (founder 2026-10-19: "solid green end button in second state, stay on
+ * brand") — green-400 (#4ade80) with black text, the same fill-and-ink pair
+ * the app's solid green buttons and live badges use, plus a soft green glow.
+ * Tap 2 on the green face ends the space. There is no confirmation copy —
+ * the colour change IS the warning, by design.
+ *
+ * PHONE WIDTHS (founder 2026-10-19): at 480px and below — every phone held
+ * upright, the 440px Pro Max models included, where the room is a full-width modal and a linked token's $ticker
+ * would otherwise shrink away beside the counts — the "End" label becomes an
+ * X and the button a 26px square with the same rounded corners. Same
+ * charcoal / solid green faces, same two taps and the same timers. It is a
+ * viewport rule, not a token rule, so the button never changes shape when a
+ * token is linked or unlinked mid-space; the desktop dock and modal render
+ * the authored 520px frame and always show the label.
+ *
+ * What the spec leaves implicit, and this keeps safe:
+ *   · an armed button falls back to charcoal after END_ARM_MS, so a stray
+ *     tap minutes later cannot end a space nobody meant to end;
+ *   · a second tap within END_GRACE_MS of arming is the tail of a
+ *     double-tap, never a decision made after seeing green — it is ignored.
+ *     The guard is TIME-based only: a click-count (event.detail) check
+ *     would also refuse a deliberate second click from someone with a slow
+ *     OS double-click setting, so End could never fire for them;
+ *   · a HELD Enter / Space auto-repeats clicks; repeats are dropped, so a
+ *     keyboard user needs two separate presses, like everyone else;
+ *   · while the end request is in flight the button is busy, and if the
+ *     server refuses (the room says so in its notice) it drops back to
+ *     charcoal so the host can try again. */
+const END_ARM_MS = 4000;
+const END_GRACE_MS = 400;
+
+function EndSpaceButton({ onEnd }: { onEnd: () => void | Promise<void> }) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const armedAt = useRef(0);
+
+  useEffect(() => {
+    if (!armed || busy) return;
+    const t = window.setTimeout(() => setArmed(false), END_ARM_MS);
+    return () => window.clearTimeout(t);
+  }, [armed, busy]);
+
   return (
-    <span aria-hidden className="text-ink-500 text-[12px] leading-none">
+    <button
+      type="button"
+      aria-label={armed ? "End space — tap again to end it" : "End space"}
+      aria-pressed={armed}
+      aria-busy={busy || undefined}
+      disabled={busy}
+      data-testid="liveroom-end"
+      data-armed={armed ? "true" : "false"}
+      onKeyDown={(e) => {
+        // A held key's auto-repeat would arm and then end in one press.
+        if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+      }}
+      onClick={() => {
+        if (busy) return;
+        if (!armed) {
+          armedAt.current = performance.now();
+          setArmed(true);
+          return;
+        }
+        if (performance.now() - armedAt.current < END_GRACE_MS) return;
+        setBusy(true);
+        void Promise.resolve(onEnd()).finally(() => {
+          setBusy(false);
+          setArmed(false);
+        });
+      }}
+      className={cn(
+        // -my-[3px]: a 26px face in a 20px margin box, the same overhang the
+        // 32px avatar uses, so row 1 (and the title + video below it) stays
+        // exactly where it is for the creator.
+        "shrink-0 -my-[3px] h-[26px] px-3 max-[480px]:w-[26px] max-[480px]:px-0 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
+        armed
+          ? "bg-green-400 text-black border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.45)]"
+          : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
+      )}
+    >
+      <span className="max-[480px]:hidden">End</span>
+      <X
+        size={14}
+        strokeWidth={3}
+        aria-hidden
+        className="hidden max-[480px]:block"
+      />
+    </button>
+  );
+}
+
+/* Small muted dot separating the right-side metrics. */
+function MetricDot({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn("text-ink-500 text-[12px] leading-none", className)}
+    >
       ·
     </span>
   );
@@ -682,7 +810,8 @@ const HeartCount = forwardRef<HTMLSpanElement, { n: number }>(
     return (
       <span
         ref={ref}
-        className="inline-flex items-center gap-1 text-[13px] font-bold text-pink-300 shrink-0 tabular-nums"
+        // Hidden on phone widths (≤480px): see the metrics cluster note.
+        className="inline-flex items-center gap-1 text-[13px] font-bold text-pink-300 shrink-0 tabular-nums max-[480px]:hidden"
         title={`${n.toLocaleString()} hearts`}
         style={{ textShadow: "0 0 6px rgba(244, 114, 182, 0.4)" }}
       >
@@ -2109,30 +2238,32 @@ function LiveTitleRowMenu({
                   </>
                 )}
 
-                {/* 7. End Space (red, creator) / Leave Space (else). */}
-                <div
-                  className="my-1 mx-2 h-px bg-white/10"
-                  role="separator"
-                  aria-hidden
-                />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpen(false);
-                    if (isCreator) {
-                      if (endSpace) void endSpace();
-                    } else {
-                      leaveSpace();
-                    }
-                  }}
-                  className={cn(
-                    itemBase,
-                    isCreator ? "text-red-400 hover:bg-red-500/10" : itemEnabled
-                  )}
-                >
-                  {isCreator ? "End Space" : "Leave Space"}
-                </button>
+                {/* 7. Leave Space — everyone but the creator. The creator's
+                    End moved out of this menu to its own two-tap button at
+                    the top-right edge of the room (EndSpaceButton, founder
+                    2026-10-19). A creator whose room passes no end handler
+                    still gets Leave here, so nobody is left without a way
+                    out. */}
+                {!(isCreator && endSpace) && (
+                  <>
+                    <div
+                      className="my-1 mx-2 h-px bg-white/10"
+                      role="separator"
+                      aria-hidden
+                    />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpen(false);
+                        leaveSpace();
+                      }}
+                      className={cn(itemBase, itemEnabled)}
+                    >
+                      Leave Space
+                    </button>
+                  </>
+                )}
               </>
             )}
           </div>

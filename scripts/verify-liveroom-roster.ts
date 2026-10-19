@@ -592,7 +592,66 @@ section("§5e  The creator can end a real space, and everyone leaves when it end
       (end.match(/onClose\?\.\(\)/g) ?? []).length === 2 &&
       !/onClose/.test(end.slice(failAt))
   );
-  check("the ⋯ menu's End Space is wired to it", /endSpace=\{endSpace\}/.test(room) && !/endSpace=\{onClose/.test(room));
+  check("the room hands that handler to the top bar's End", /endSpace=\{endSpace\}/.test(room) && !/endSpace=\{onClose/.test(room));
+
+  // END IS ITS OWN BUTTON (founder 2026-10-19): out of the ⋯ menu, at the very
+  // top-right edge of row 1, after the diamonds. Two taps, no modal: the first
+  // turns it green, the second ends the space.
+  const bar = read("src/components/liveroom/chrome/LiveTopBar.tsx");
+  const diamondsAt = bar.search(/<DiamondCount\b/);
+  const endAt = bar.search(/\{isCreator && endSpace && <EndSpaceButton onEnd=\{endSpace\} \/>\}/);
+  check(
+    "the creator's End renders at the right end of row 1, after the diamonds",
+    diamondsAt > 0 && endAt > diamondsAt && bar.indexOf("<LiveTitleRowMenu") > endAt
+  );
+  check("the ⋯ menu no longer offers End Space", !/End Space/.test(bar));
+  const btn = bar.slice(bar.indexOf("function EndSpaceButton"), bar.indexOf("function MetricDot"));
+  check(
+    "tap 1 only arms (turns green); tap 2 on the armed face ends the space",
+    /if \(!armed\) \{[\s\S]{0,120}setArmed\(true\);\s*return;/.test(btn) &&
+      /void Promise\.resolve\(onEnd\(\)\)/.test(btn) &&
+      // Armed is a SOLID brand-green fill with black text (founder
+      // 2026-10-19), not a tint.
+      /armed\s*\?\s*"bg-green-400 text-black border-green-400/.test(btn) &&
+      !/window\.confirm|confirm\(/.test(btn)
+  );
+  check(
+    "an armed End falls back to charcoal on its own, and a double-tap cannot fire it",
+    /setTimeout\(\(\) => setArmed\(false\), END_ARM_MS\)/.test(btn) &&
+      /if \(performance\.now\(\) - armedAt\.current < END_GRACE_MS\) return;/.test(btn) &&
+      // Time only: a click-count guard locks out slow double-click settings.
+      !/e\.detail/.test(btn) &&
+      /if \(e\.repeat && \(e\.key === "Enter" \|\| e\.key === " "\)\) e\.preventDefault\(\)/.test(btn)
+  );
+  check(
+    "on phone widths (≤480px, every phone upright) End is a 26px rounded square with an X, not the label",
+    /max-\[480px\]:w-\[26px\] max-\[480px\]:px-0 rounded-md/.test(btn) &&
+      /<span className="max-\[480px\]:hidden">End<\/span>/.test(btn) &&
+      /<X[\s\S]{0,80}className="hidden max-\[480px\]:block"/.test(btn)
+  );
+  // Phone widths drop the raw heart count (diamonds stand for hearts at
+  // 25:1) and keep diamonds; the "+N" burst re-anchors on diamonds.
+  check(
+    "on phone widths the heart counter (and its dot) hide, the diamond counter stays",
+    /<MetricDot className="max-\[480px\]:hidden" \/>\s*<HeartCount\b/.test(bar) &&
+      /text-pink-300 shrink-0 tabular-nums max-\[480px\]:hidden/.test(bar) &&
+      !/DiamondCount[\s\S]{0,400}max-\[480px\]:hidden/.test(bar.slice(bar.indexOf("const DiamondCount")))
+  );
+  check(
+    "no heart \"+N\" burst while the heart counter is hidden (it collided with the diamond \"+1\")",
+    /if \(!hrt \|\| hrt\.getClientRects\(\)\.length === 0\) return;/.test(
+      read("src/components/liveroom/chrome/TopBarRewardFx.tsx")
+    )
+  );
+  check(
+    "End overhangs row 1 instead of making it taller (the creator's title and video stay put)",
+    /"shrink-0 -my-\[3px\] h-\[26px\]/.test(btn)
+  );
+  check(
+    "a narrow row truncates the identity instead of running it under the counts",
+    /min-w-0 ml-\[15px\] overflow-x-clip/.test(bar) &&
+      /className="min-w-0 truncate font-extrabold tracking-wide leading-none text-\[14px\]/.test(bar)
+  );
 }
 check(
   "the room listens for `ended` on stream:<id> through onBroadcast",
