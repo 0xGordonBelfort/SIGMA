@@ -629,6 +629,20 @@ section("§5e  The creator can end a real space, and everyone leaves when it end
       /<span className="max-\[430px\]:hidden">End<\/span>/.test(btn) &&
       /<X[\s\S]{0,80}className="hidden max-\[430px\]:block"/.test(btn)
   );
+  // Phone widths drop the raw heart count (diamonds stand for hearts at
+  // 25:1) and keep diamonds; the "+N" burst re-anchors on diamonds.
+  check(
+    "on phone widths the heart counter (and its dot) hide, the diamond counter stays",
+    /<MetricDot className="max-\[430px\]:hidden" \/>\s*<HeartCount\b/.test(bar) &&
+      /text-pink-300 shrink-0 tabular-nums max-\[430px\]:hidden/.test(bar) &&
+      !/DiamondCount[\s\S]{0,400}max-\[430px\]:hidden/.test(bar.slice(bar.indexOf("const DiamondCount")))
+  );
+  check(
+    "the heart \"+N\" burst anchors on diamonds while the heart counter is hidden",
+    /heartEl\.getClientRects\(\)\.length > 0\s*\?\s*heartEl\s*:\s*diamondRef\.current/.test(
+      read("src/components/liveroom/chrome/TopBarRewardFx.tsx")
+    )
+  );
   check(
     "End overhangs row 1 instead of making it taller (the creator's title and video stay put)",
     /"shrink-0 -my-\[3px\] h-\[26px\]/.test(btn)

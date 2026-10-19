@@ -311,7 +311,14 @@ export function LiveTopBar({
                 Tap = open the Advertisements manager window. */}
             {hasAd && onOpenAds && <AdDot onClick={onOpenAds} />}
             <ListenerCount n={listenerCount} />
-            <MetricDot />
+            {/* PHONE WIDTHS (≤430px, founder 2026-10-19): no heart counter.
+                Diamonds already stand for accumulated hearts at 25:1, so on a
+                small screen the raw heart count is redundant; the diamond
+                counter stays. The dot that separated hearts goes with it, so
+                the row reads listeners · diamonds. The "+N" heart burst
+                re-anchors on the diamond counter while this one is hidden
+                (TopBarRewardFx). */}
+            <MetricDot className="max-[430px]:hidden" />
             <HeartCount ref={heartCountRef} n={heartTotal} />
             <MetricDot />
             <DiamondCount
@@ -744,9 +751,12 @@ function EndSpaceButton({ onEnd }: { onEnd: () => void | Promise<void> }) {
 }
 
 /* Small muted dot separating the right-side metrics. */
-function MetricDot() {
+function MetricDot({ className }: { className?: string }) {
   return (
-    <span aria-hidden className="text-ink-500 text-[12px] leading-none">
+    <span
+      aria-hidden
+      className={cn("text-ink-500 text-[12px] leading-none", className)}
+    >
       ·
     </span>
   );
@@ -801,7 +811,8 @@ const HeartCount = forwardRef<HTMLSpanElement, { n: number }>(
     return (
       <span
         ref={ref}
-        className="inline-flex items-center gap-1 text-[13px] font-bold text-pink-300 shrink-0 tabular-nums"
+        // Hidden on phone widths (≤430px): see the metrics cluster note.
+        className="inline-flex items-center gap-1 text-[13px] font-bold text-pink-300 shrink-0 tabular-nums max-[430px]:hidden"
         title={`${n.toLocaleString()} hearts`}
         style={{ textShadow: "0 0 6px rgba(244, 114, 182, 0.4)" }}
       >

@@ -90,7 +90,14 @@ export function TopBarRewardFx({
     burstAccum.current += delta;
     burstKey.current += 1;
     const root = rootRef.current;
-    const hrt = heartRef.current;
+    // On phone widths the heart counter is hidden (display:none, a zero
+    // rect), and diamonds stand for accumulated hearts — so the "+N" rises
+    // from the diamond counter instead of flying to the frame's corner.
+    const heartEl = heartRef.current;
+    const hrt =
+      heartEl && heartEl.getClientRects().length > 0
+        ? heartEl
+        : diamondRef.current;
     let at: Pt = { x: 0, y: 0 };
     if (root && hrt) {
       const r = root.getBoundingClientRect();
@@ -110,7 +117,7 @@ export function TopBarRewardFx({
       setBurst(null);
       burstAccum.current = 0;
     }, 850);
-  }, [heartTotal, heartRef, rootRef]);
+  }, [heartTotal, heartRef, diamondRef, rootRef]);
 
   // ── Diamond explosion + fly-to-counter (every 25 hearts) ──────────────
   const [award, setAward] = useState<Award | null>(null);
