@@ -592,7 +592,32 @@ section("§5e  The creator can end a real space, and everyone leaves when it end
       (end.match(/onClose\?\.\(\)/g) ?? []).length === 2 &&
       !/onClose/.test(end.slice(failAt))
   );
-  check("the ⋯ menu's End Space is wired to it", /endSpace=\{endSpace\}/.test(room) && !/endSpace=\{onClose/.test(room));
+  check("the room hands that handler to the top bar's End", /endSpace=\{endSpace\}/.test(room) && !/endSpace=\{onClose/.test(room));
+
+  // END IS ITS OWN BUTTON (founder 2026-10-19): out of the ⋯ menu, at the very
+  // top-right edge of row 1, after the diamonds. Two taps, no modal: the first
+  // turns it green, the second ends the space.
+  const bar = read("src/components/liveroom/chrome/LiveTopBar.tsx");
+  const diamondsAt = bar.search(/<DiamondCount\b/);
+  const endAt = bar.search(/\{isCreator && endSpace && <EndSpaceButton onEnd=\{endSpace\} \/>\}/);
+  check(
+    "the creator's End renders at the right end of row 1, after the diamonds",
+    diamondsAt > 0 && endAt > diamondsAt && bar.indexOf("<LiveTitleRowMenu") > endAt
+  );
+  check("the ⋯ menu no longer offers End Space", !/End Space/.test(bar));
+  const btn = bar.slice(bar.indexOf("function EndSpaceButton"), bar.indexOf("function MetricDot"));
+  check(
+    "tap 1 only arms (turns green); tap 2 on the armed face ends the space",
+    /if \(!armed\) \{[\s\S]{0,120}setArmed\(true\);\s*return;/.test(btn) &&
+      /void Promise\.resolve\(onEnd\(\)\)/.test(btn) &&
+      /armed\s*\?\s*"[^"]*border-green-400/.test(btn) &&
+      !/window\.confirm|confirm\(/.test(btn)
+  );
+  check(
+    "an armed End falls back to charcoal on its own, and a double-tap cannot fire it",
+    /setTimeout\(\(\) => setArmed\(false\), END_ARM_MS\)/.test(btn) &&
+      /e\.detail > 1 \|\| performance\.now\(\) - armedAt\.current < END_GRACE_MS/.test(btn)
+  );
 }
 check(
   "the room listens for `ended` on stream:<id> through onBroadcast",

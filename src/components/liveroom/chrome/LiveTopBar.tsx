@@ -287,9 +287,19 @@ export function LiveTopBar({
               <HostIdentity host={host} />
             ) : null}
           </div>
-          {/* Listener • Hearts • Diamonds — grouped top-right. mr-2 indents
-              the cluster 8px inward from the right edge. Horizontal-only. */}
-          <div className="flex items-center gap-2 shrink-0 mr-2">
+          {/* Listener • Hearts • Diamonds — grouped top-right, then the
+              creator's End button at the very top-right edge (founder
+              2026-10-19). Without End, mr-2 indents the cluster 8px inward
+              from the right edge as before; with it, the whole cluster —
+              diamonds included — shifts left to clear End plus a 12px gap.
+              Horizontal-only. */}
+          <div className="flex items-center shrink-0">
+          <div
+            className={cn(
+              "flex items-center gap-2 shrink-0",
+              isCreator && endSpace ? "mr-3" : "mr-2"
+            )}
+          >
             {/* Green ad dot — shown ONLY to the host when an ad is enabled, at
                 the FAR LEFT of the metrics cluster (left of the listeners icon).
                 Tap = open the Advertisements manager window. */}
@@ -302,6 +312,8 @@ export function LiveTopBar({
               ref={diamondCountRef}
               n={diamondTotal + bonusDiamonds}
             />
+          </div>
+          {isCreator && endSpace && <EndSpaceButton onEnd={endSpace} />}
           </div>
         </div>
 
@@ -621,6 +633,76 @@ function TagBadge({ type }: { type: "creator" | "team" | "community" }) {
     >
       {c.label}
     </span>
+  );
+}
+
+/* ── END — the creator's own button (founder 2026-10-19) ────────────────
+ * Pulled out of the ⋯ menu and placed at the very top-right edge of the
+ * room. A charcoal rounded rectangle with a hairline border, labelled just
+ * "End", in the same resting treatment as the bar's other charcoal controls
+ * (the content-drawer toggle's ink-800 body and ink-700 border).
+ *
+ * TWO TAPS, NO MODAL. Tap 1 arms it: the face turns the room's lit green
+ * (the same green-400 border, green-300 text and soft glow the action bar's
+ * live buttons wear). Tap 2 on the green face ends the space. There is no
+ * confirmation copy — the colour change IS the warning, by design.
+ *
+ * What the spec leaves implicit, and this keeps safe:
+ *   · an armed button falls back to charcoal after END_ARM_MS, so a stray
+ *     tap minutes later cannot end a space nobody meant to end;
+ *   · a second tap within END_GRACE_MS of arming is the tail of a
+ *     double-tap (some touch browsers report each tap with detail 1), never
+ *     a decision made after seeing green — it is ignored;
+ *   · while the end request is in flight the button is busy, and if the
+ *     server refuses (the room says so in its notice) it drops back to
+ *     charcoal so the host can try again. */
+const END_ARM_MS = 4000;
+const END_GRACE_MS = 400;
+
+function EndSpaceButton({ onEnd }: { onEnd: () => void | Promise<void> }) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const armedAt = useRef(0);
+
+  useEffect(() => {
+    if (!armed || busy) return;
+    const t = window.setTimeout(() => setArmed(false), END_ARM_MS);
+    return () => window.clearTimeout(t);
+  }, [armed, busy]);
+
+  return (
+    <button
+      type="button"
+      aria-label={armed ? "End space — tap again to end it" : "End space"}
+      aria-pressed={armed}
+      aria-busy={busy || undefined}
+      disabled={busy}
+      data-testid="liveroom-end"
+      data-armed={armed ? "true" : "false"}
+      onClick={(e) => {
+        if (busy) return;
+        if (!armed) {
+          armedAt.current = performance.now();
+          setArmed(true);
+          return;
+        }
+        if (e.detail > 1 || performance.now() - armedAt.current < END_GRACE_MS)
+          return;
+        setBusy(true);
+        void Promise.resolve(onEnd()).finally(() => {
+          setBusy(false);
+          setArmed(false);
+        });
+      }}
+      className={cn(
+        "shrink-0 h-[26px] px-3 rounded-md border text-[12px] font-extrabold tracking-wide inline-flex items-center justify-center transition active:scale-95 disabled:opacity-60",
+        armed
+          ? "bg-green-500/20 text-green-300 border-green-400 shadow-[0_0_10px_rgba(74,222,128,0.4)]"
+          : "bg-ink-800 text-ink-200 border-ink-700 hover:bg-ink-700"
+      )}
+    >
+      End
+    </button>
   );
 }
 
@@ -2109,30 +2191,32 @@ function LiveTitleRowMenu({
                   </>
                 )}
 
-                {/* 7. End Space (red, creator) / Leave Space (else). */}
-                <div
-                  className="my-1 mx-2 h-px bg-white/10"
-                  role="separator"
-                  aria-hidden
-                />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpen(false);
-                    if (isCreator) {
-                      if (endSpace) void endSpace();
-                    } else {
-                      leaveSpace();
-                    }
-                  }}
-                  className={cn(
-                    itemBase,
-                    isCreator ? "text-red-400 hover:bg-red-500/10" : itemEnabled
-                  )}
-                >
-                  {isCreator ? "End Space" : "Leave Space"}
-                </button>
+                {/* 7. Leave Space — everyone but the creator. The creator's
+                    End moved out of this menu to its own two-tap button at
+                    the top-right edge of the room (EndSpaceButton, founder
+                    2026-10-19). A creator whose room passes no end handler
+                    still gets Leave here, so nobody is left without a way
+                    out. */}
+                {!(isCreator && endSpace) && (
+                  <>
+                    <div
+                      className="my-1 mx-2 h-px bg-white/10"
+                      role="separator"
+                      aria-hidden
+                    />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpen(false);
+                        leaveSpace();
+                      }}
+                      className={cn(itemBase, itemEnabled)}
+                    >
+                      Leave Space
+                    </button>
+                  </>
+                )}
               </>
             )}
           </div>

@@ -188,13 +188,13 @@ export const GATE_ROWS: GateRow[] = [
     note: "Only renders when a token is actually linked — invisible in the not-linked view for every role.",
   },
   {
-    control: "⋯ → End Space  /  Leave Space",
-    surface: "Top bar ⋯ menu",
-    predicate: 'isCreator ? "End Space" : "Leave Space"',
-    source: "LiveTopBar.tsx:1428",
+    control: "End (top-right button)  /  ⋯ → Leave Space",
+    surface: "Top bar, row 1 right edge / ⋯ menu",
+    predicate: 'isCreator && endSpace ? <EndSpaceButton/> (two taps: charcoal → green → end) : "Leave Space"',
+    source: "LiveTopBar.tsx EndSpaceButton",
     grants: ALL_ROLES,
     intent: ["host", "cohost", "speaker", "audience"],
-    note: "Present for everyone, but only the host gets the destructive End Space; everyone else gets Leave.",
+    note: "Everyone has a way out, but only the host gets the destructive End: its own button at the top-right edge (founder 2026-10-19), armed by the first tap and fired by the second. Everyone else keeps Leave in the ⋯ menu.",
   },
   {
     control: "⋯ → Host Info · Share Space",
