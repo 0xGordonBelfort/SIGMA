@@ -36,6 +36,7 @@ import {
 // fixture on this page follows it — the persona profile, the zero-fill stats,
 // the Posts / Positions / Call Outs / Launches rows, the ended-space posts.
 import { getDemoMode } from "@/lib/demoModeServer";
+import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 import {
   DEMO_ROOM_ID_PREFIXES,
   TEST_AUDIO_SPACE_ID,
@@ -333,14 +334,25 @@ export default async function ProfilePage({
   ]);
 
   // Round 37 (item 3): the Call Outs tab reads the user's REAL callout
-  // record (the Callout model the 📣 flow writes), newest first.
+  // record (the Callout model the 📣 flow writes), newest first. With the
+  // viewer's demo switch off, calls on FIXTURE subjects
+  // (src/lib/callouts/fixtureSubject.ts — the rows GET /api/callouts and the
+  // callout board drop) stay out: that token or market does not exist for
+  // this viewer, and its multiple came off the seeded curve. With it on, the
+  // read is unchanged.
   const calloutRows =
     tab === "callouts"
-      ? await prisma.callout.findMany({
-          where: { userId: user.id },
-          orderBy: { createdAt: "desc" },
-          take: 30,
-        })
+      ? await (demo ? Promise.resolve<string[]>([]) : fixtureCalloutIds()).then(
+          (fixtureIds) =>
+            prisma.callout.findMany({
+              where: {
+                userId: user.id,
+                ...(fixtureIds.length > 0 ? { id: { notIn: fixtureIds } } : {}),
+              },
+              orderBy: { createdAt: "desc" },
+              take: 30,
+            })
+        )
       : [];
 
   // Privacy gate — `isPrivate` is a CONTENT toggle, not merely the

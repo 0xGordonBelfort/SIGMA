@@ -91,7 +91,13 @@ function toLaunch(token: BoardToken): FakeSigmaLaunch {
     raisedSol: null,
     graduationSol: 0,
     chartSeries: [],
-    launchedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    // The row's real pair-creation time; unknown stays empty (unparseable),
+    // never an invented "launched yesterday". Only a fixture fallback row
+    // (`sample`, which exists only behind the viewer's demo switch) keeps
+    // today's 1-day demo age.
+    launchedAt:
+      token.pairCreatedAt ??
+      (token.sample ? new Date(Date.now() - 86_400_000).toISOString() : ""),
   };
 }
 

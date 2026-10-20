@@ -1,11 +1,16 @@
 // Which Callout subjects are FIXTURES — the one rule the resolver cron, the
-// callout board and the GET /api/callouts feed share (founder 2026-10-19).
+// callout board, the GET /api/callouts feed, the bell (the CALLOUT fan-out
+// and its reads), the points board and the profile Call Outs tab share
+// (founder 2026-10-19).
 //
 // A fixture subject is something that only exists in demo content:
-//   TOKEN   a mint from the fixture catalog POST /api/callouts backfills its
-//           baseline from (FAKE_SIGMA_LAUNCHES), or an over-length …sigma
-//           terminal fixture (isFixtureMint past 44 chars — no real key is
-//           that long, whereas a real ground mint can end in "sigma").
+//   TOKEN   a mint from the fixture catalog — the FAKE_SIGMA_LAUNCHES mints
+//           (what POST /api/callouts backfills its baseline from) plus the
+//           demo board cohort (DEMO_MARKET_ROWS and DEMO_PRESALE_ROWS, minted
+//           by demoMintForTicker: exactly 44 chars ending "sigma") — listed
+//           explicitly, never by shape, since a real ground mint can end in
+//           "sigma" too; or an over-length …sigma terminal fixture
+//           (isFixtureMint past 44 chars — no real key is that long).
 //   MARKET  the demo prediction cohort (`demo-market-…`, demoPredictions.ts)
 //           or a demo live-space room (isDemoRoomId). MarketEngagementRow
 //           posts a MARKET call with subjectId = market.id for both. Real
@@ -23,6 +28,11 @@
 
 import { prisma } from "@/lib/prisma";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
+import {
+  DEMO_MARKET_ROWS,
+  DEMO_PRESALE_ROWS,
+  demoMintForTicker,
+} from "@/lib/launchpad/demoLaunches";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { DEMO_ROOM_ID_PREFIXES, isDemoRoomId } from "@/lib/streams/demoRoomIds";
@@ -30,10 +40,16 @@ import { DEMO_ROOM_ID_PREFIXES, isDemoRoomId } from "@/lib/streams/demoRoomIds";
 /** The demo prediction cohort's market id prefix (demoPredictions.ts toCard). */
 const DEMO_MARKET_ID_PREFIX = "demo-market-";
 
-/** The fixture catalog's mints. Built per call (a handful of entries); a loop
+/** The fixture catalog's mints: FAKE_SIGMA_LAUNCHES plus the demo board
+ *  cohort, by the same builder the board mints them with (demoRowToLaunch /
+ *  demoPresaleRowToLaunch). Built per call (a few dozen entries); a loop
  *  builds it once and passes it to isFixtureCalloutSubject. */
 export function fixtureCatalogMints(): Set<string> {
-  return new Set(FAKE_SIGMA_LAUNCHES.map((l) => l.mint));
+  return new Set([
+    ...FAKE_SIGMA_LAUNCHES.map((l) => l.mint),
+    ...DEMO_MARKET_ROWS.map((r) => demoMintForTicker(r.ticker)),
+    ...DEMO_PRESALE_ROWS.map((r) => demoMintForTicker(`MAX${r.ticker}`)),
+  ]);
 }
 
 /** Is this call's subject a fixture by its shape? The real-row-wins check for

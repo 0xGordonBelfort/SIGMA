@@ -23,7 +23,11 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, Coins, Crown, Plus, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { PAYOUT_MIN_VERIFIED, verifiedMemberCount } from "@/lib/frats/demo";
+import {
+  PAYOUT_MIN_VERIFIED,
+  verifiedMemberCount,
+  type FratBoardRowVM,
+} from "@/lib/frats/demo";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { Avatar } from "@/components/ui/Avatar";
@@ -77,6 +81,18 @@ function pnlClasses(value: number, isNew: boolean) {
 
 function pnlGlow(value: number, isNew: boolean) {
   return isNew ? undefined : value >= 0 ? GREEN_GLOW : ROSE_GLOW;
+}
+
+/** No P&L was ever read for this row (a server frat — no P&L pipeline
+ *  yet): its 0 is a placeholder, so the row prints "— PNL", takes the
+ *  neutral money grammar (no "New" chip) and is never crowned on it. */
+function isUntracked(s: FratBoardRowVM) {
+  return s.pnlUntracked === true;
+}
+
+/** The PNL figure, or "—" when it was never measured. */
+function pnlText(s: FratBoardRowVM, value: number) {
+  return isUntracked(s) ? "\u2014" : formatPnlUsd(value);
 }
 
 /** Overlapping member avatar cluster (square-rounded house Avatar). */
@@ -231,14 +247,17 @@ function BoardRow({
   value,
   demo,
 }: {
-  s: SyndicateVM;
+  s: FratBoardRowVM;
   rank: number;
   value: number;
   /** The viewer's demo switch — the mock cast's Verified attestation. */
   demo: boolean;
 }) {
   const isNew = s.isLocal === true;
-  const medal = rank <= 3 ? MEDAL_TONES[rank - 1] : null;
+  // The neutral (unmeasured) money grammar: a fresh local crew, or a row
+  // whose P&L was never read. Only a local crew wears the "New" chip.
+  const neutral = isNew || isUntracked(s);
+  const medal = rank <= 3 && !isUntracked(s) ? MEDAL_TONES[rank - 1] : null;
   return (
     <li>
       <Link
@@ -302,14 +321,14 @@ function BoardRow({
           <span
             className={cn(
               "block font-mono text-[13px] font-extrabold tabular-nums",
-              pnlClasses(value, isNew)
+              pnlClasses(value, neutral)
             )}
-            style={pnlGlow(value, isNew)}
+            style={pnlGlow(value, neutral)}
           >
             {/* "PNL" rides INSIDE the money span so it is pixel-identical
                 in size, font and color to the amount (founder spec). */}
-            {formatPnlUsd(value)} PNL
-            <Delta24h s={s} isNew={isNew} />
+            {pnlText(s, value)} PNL
+            <Delta24h s={s} isNew={neutral} />
           </span>
           <span className="mt-1 flex justify-end">
             <MemberStack syndicate={s} size={16} max={3} ringClass="ring-ink-800" />
@@ -325,8 +344,8 @@ export function SyndicatesBoard({
   syndicates,
   onCreate,
 }: {
-  /** Already-merged (demo + locally created) list — any order. */
-  syndicates: SyndicateVM[];
+  /** Already-merged (demo + locally created + server) list — any order. */
+  syndicates: FratBoardRowVM[];
   onCreate: () => void;
 }) {
   const [tf, setTf] = useState<SyndicateTimeframe>("7d");
@@ -337,7 +356,13 @@ export function SyndicatesBoard({
     () =>
       syndicates
         .map((s) => ({ s, value: pnlForTimeframe(s, tf) }))
-        .sort((a, b) => b.value - a.value),
+        // Unmeasured rows sit below every measured one (stable among
+        // themselves) — a placeholder 0 never outranks a real figure.
+        .sort(
+          (a, b) =>
+            Number(isUntracked(a.s)) - Number(isUntracked(b.s)) ||
+            b.value - a.value
+        ),
     [syndicates, tf]
   );
 
@@ -481,11 +506,11 @@ export function SyndicatesBoard({
               <span
                 className={cn(
                   "mt-0.5 block font-mono text-[13px] font-extrabold tabular-nums",
-                  pnlClasses(mine.value, mine.s.isLocal === true)
+                  pnlClasses(mine.value, mine.s.isLocal === true || isUntracked(mine.s))
                 )}
-                style={pnlGlow(mine.value, mine.s.isLocal === true)}
+                style={pnlGlow(mine.value, mine.s.isLocal === true || isUntracked(mine.s))}
               >
-                {formatPnlUsd(mine.value)} PNL
+                {pnlText(mine.s, mine.value)} PNL
               </span>
             </span>
           </Link>

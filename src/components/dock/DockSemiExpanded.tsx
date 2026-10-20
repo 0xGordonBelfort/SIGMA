@@ -614,6 +614,13 @@ export const DOCK_FRAME_H = "h-[min(884px,calc(100vh-118px))]";
  *  for any host that is not the dock shell. No oscillation is possible —
  *  a VERTICAL scrollbar changes clientWidth, not clientHeight, so this
  *  height can never be the cause of its own input. */
+/** Hover title for a launch age: the timestamp, or nothing when it is
+ *  unknown ("Invalid Date" would be a broken readout). */
+function launchedTitle(iso: string): string | undefined {
+  const at = new Date(iso).getTime();
+  return Number.isFinite(at) ? new Date(at).toLocaleString() : undefined;
+}
+
 export function useDockFrameHeight(ref: React.RefObject<HTMLElement | null>): number | null {
   const [h, setH] = useState<number | null>(null);
   useEffect(() => {
@@ -2945,7 +2952,7 @@ function DockPresaleFacts({ token }: { token: Tv2TokenData }) {
         <DockFact
           label="Age"
           value={tv2Ago(l.launchedAt).replace(" ago", "")}
-          title={new Date(l.launchedAt).toLocaleString()}
+          title={launchedTitle(l.launchedAt)}
         />
         <DockFact
           label="Launch"
@@ -5379,10 +5386,10 @@ function DockPresaleRaiseChart({
   const toY = (native: number) => (usdMode ? native * (nativeUsd as number) : native);
   // USD-only flow: with no oracle the figures are WITHHELD, never SOL.
   const fmtY = (v: number) => (usdMode ? `$${auditCompact(v)}` : "—");
-  const ageDays = Math.max(
-    1,
-    Math.round((Date.now() - new Date(l.launchedAt).getTime()) / 86_400_000)
-  );
+  const launchedMs = new Date(l.launchedAt).getTime();
+  const ageDays = Number.isFinite(launchedMs)
+    ? Math.max(1, Math.round((Date.now() - launchedMs) / 86_400_000))
+    : 1;
   const days = Math.min(30, ageDays);
   const series = useMemo(() => {
     const rng = auditRng(`${l.mint}:raise-walk`);
@@ -6657,7 +6664,7 @@ function DockTokenSemiRedesign({
               {/* Creation metric — directly right of the title (round 14). */}
               <span
                 className="shrink-0 text-[12px] font-extrabold text-ink-400"
-                title={new Date(l.launchedAt).toLocaleString()}
+                title={launchedTitle(l.launchedAt)}
               >
                 {tv2Ago(l.launchedAt).replace(" ago", "")}
               </span>

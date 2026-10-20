@@ -255,8 +255,9 @@ export function marketTokenToDexRow(
     raisedSol: null,
     graduationSol: 0,
     chartSeries: [],
-    launchedAt:
-      t.pairCreatedAt ?? new Date(Date.now() - 86_400_000).toISOString(),
+    // An unknown creation time stays unknown (empty = unparseable, the dock's
+    // own convention) — never an invented "launched a day ago".
+    launchedAt: t.pairCreatedAt ?? "",
     // The REAL contract flags and pair key off the joined TokenLaunch row,
     // so every badge rebuilt from this shim resolves the SAME set as
     // `features` below. An external pair has no facts: no flags, a null

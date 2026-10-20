@@ -2522,7 +2522,9 @@ export function NewLiveRoomPreview({
         charityWalletAddress: "So1anaG1veF0rGoodC4useV4u1tPubKey11111111111",
       }
     : {
-        points: 0,
+        // No points read behind a real host: the modal hides the PTS pill
+        // (never a hardcoded "0 PTS").
+        points: undefined as number | undefined,
         walletAddress: null as string | null,
         charityWalletAddress: null as string | null,
       };

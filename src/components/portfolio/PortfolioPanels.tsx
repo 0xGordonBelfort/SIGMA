@@ -809,7 +809,9 @@ export function CollectiblesPanel({ data }: { data: PortfolioData }) {
         title="Your collectibles"
         action={
           <span className="text-sm font-semibold text-ink-400">
-            {data.collectibles.length} owned · floor {usd.compact(data.collectiblesFloorSol)}
+            {/* A 0 floor is the unknown slot (no floor feed), not a price: "—". */}
+            {data.collectibles.length} owned · floor{" "}
+            {data.collectiblesFloorSol > 0 ? usd.compact(data.collectiblesFloorSol) : "\u2014"}
           </span>
         }
       />

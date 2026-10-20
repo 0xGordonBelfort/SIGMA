@@ -70,7 +70,9 @@ export function TokenChatHoldersPanel({
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
   // The viewer's demo switch: a stock face stands in for an author with no
-  // avatar only in demo; otherwise the slot falls back to its monogram.
+  // avatar only in demo; otherwise the slot falls back to its monogram. With
+  // it off nothing streams into this chat (LiveChatBody's seed and simulator
+  // are demo-only), so the pulsing "Live" marker shows only in demo.
   const demo = useDemoMode();
 
   return (
@@ -119,7 +121,7 @@ export function TokenChatHoldersPanel({
           // small live pulse sits just before it so the "live" signal
           // survives the relocation. Replaces the old bottom footer.
           <div className="flex items-center gap-3">
-            {mode === "chat" && (
+            {mode === "chat" && demo && (
               <span className="relative flex h-1.5 w-1.5 shrink-0" aria-label="Live">
                 <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />
                 <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-rose-400" />
@@ -133,7 +135,7 @@ export function TokenChatHoldersPanel({
             />
           </div>
         ) : (
-          mode === "chat" && (
+          mode === "chat" && demo && (
             <span className="inline-flex items-center gap-1 text-[9px] uppercase font-extrabold tracking-wider text-ink-300">
               <span className="relative flex h-1.5 w-1.5">
                 <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />

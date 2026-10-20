@@ -18,7 +18,11 @@ import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { demoRecentCallouts } from "@/lib/mock-content";
-import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
+import {
+  fixtureCalloutIds,
+  fixtureCatalogMints,
+  isFixtureCalloutSubject,
+} from "@/lib/callouts/fixtureSubject";
 
 const Schema = z.object({
   subjectKind: z.enum(["TOKEN", "MARKET"]),
@@ -181,6 +185,10 @@ export async function POST(req: Request) {
   // an unknown mint honestly records 0 rather than a fixture number.
   // Prediction markets don't carry an MC → 0.
   let calledAtMarketCapUsd = 0;
+  // Whether the subject has a TokenLaunch row — a real row always wins over
+  // the fixture catalog (src/lib/callouts/fixtureSubject.ts). Read again by
+  // the fan-out guard below.
+  let launched = false;
   if (body.subjectKind === "TOKEN") {
     const launch = await prisma.tokenLaunch
       .findUnique({
@@ -188,6 +196,7 @@ export async function POST(req: Request) {
         select: { marketCapUsd: true },
       })
       .catch(() => null);
+    launched = launch != null;
     if (launch?.marketCapUsd != null) {
       calledAtMarketCapUsd = Number(launch.marketCapUsd);
     } else if (DEMO_MODE) {
@@ -274,9 +283,19 @@ export async function POST(req: Request) {
 
   // Notify the caller's followers ("<caller> just called <subject>").
   // Fire-and-forget — a fan-out hiccup shouldn't fail the call itself.
-  fanoutCallout({ callerId: user.id, calloutId: outcome.calloutId }).catch((e) => {
-    console.error("[callouts] fanout failed:", e);
-  });
+  //
+  // Never for a FIXTURE subject (a fixture-catalog mint with no TokenLaunch
+  // row, a demo market or a demo room — only an admin with the demo switch
+  // on can see one to call it): those rows are stored and sent to other
+  // users, whose switch is off and for whom the subject does not exist. The
+  // call itself, its baseline and its base reward are recorded as before.
+  const fixtureSubject =
+    isFixtureCalloutSubject(body, fixtureCatalogMints()) && !launched;
+  if (!fixtureSubject) {
+    fanoutCallout({ callerId: user.id, calloutId: outcome.calloutId }).catch((e) => {
+      console.error("[callouts] fanout failed:", e);
+    });
+  }
 
   return NextResponse.json({ ok: true, calloutId: outcome.calloutId, reward });
 }

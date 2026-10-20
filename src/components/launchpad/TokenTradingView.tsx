@@ -2585,7 +2585,9 @@ function TradeRail({
         </div>
         {/* An unindexed entry (a real launch with no indexer behind it,
             terminalEntryFromLaunch with the demo switch off) has no measured
-            holder / risk figures — those cells read "—" instead of a 0. */}
+            holder / risk figures — those cells read "—" instead of a 0, and
+            the dev-holding / LP-burn / authority checks read "—" rather than
+            a green verdict no read stands behind. */}
         <div className="grid grid-cols-3 gap-1.5">
           <SecurityCell
             label="Top 10 H."
@@ -2595,8 +2597,8 @@ function TradeRail({
           />
           <SecurityCell
             label="Dev Holding"
-            value={entry.devMigrated ? "0%" : "—"}
-            tone="green"
+            value={unmeasured ? "—" : entry.devMigrated ? "0%" : "—"}
+            tone={unmeasured ? undefined : "green"}
           />
           <SecurityCell
             label="Snipers"
@@ -2613,13 +2615,25 @@ function TradeRail({
             value={unmeasured ? "—" : `${entry.bundlePct.toFixed(0)}%`}
             tone={unmeasured ? undefined : entry.bundlePct > 10 ? "amber" : "green"}
           />
-          <SecurityCell label="Burned Liq." value="100%" tone="green" />
+          <SecurityCell
+            label="Burned Liq."
+            value={unmeasured ? "—" : "100%"}
+            tone={unmeasured ? undefined : "green"}
+          />
           <SecurityCell
             label="Pro Traders"
             value={unmeasured ? "—" : `${entry.proHolders}`}
           />
-          <SecurityCell label="Mint Auth." value="No" tone="green" />
-          <SecurityCell label="Freeze Auth." value="No" tone="green" />
+          <SecurityCell
+            label="Mint Auth."
+            value={unmeasured ? "—" : "No"}
+            tone={unmeasured ? undefined : "green"}
+          />
+          <SecurityCell
+            label="Freeze Auth."
+            value={unmeasured ? "—" : "No"}
+            tone={unmeasured ? undefined : "green"}
+          />
         </div>
 
         {/* Addresses */}

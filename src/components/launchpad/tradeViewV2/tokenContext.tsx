@@ -114,9 +114,13 @@ export function tv2Pct(n: number): string {
   return `${s}${n.toFixed(2)}%`;
 }
 
-/** "3m ago" / "2h ago" / "5d ago" from an ISO timestamp. */
+/** "3m ago" / "2h ago" / "5d ago" from an ISO timestamp; "—" when the
+ *  timestamp is unknown (an external pair with no indexed creation time —
+ *  never an invented age). */
 export function tv2Ago(iso: string): string {
-  const secs = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  const at = new Date(iso).getTime();
+  if (!Number.isFinite(at)) return "—";
+  const secs = Math.max(0, Math.floor((Date.now() - at) / 1000));
   if (secs < 60) return `${secs}s ago`;
   const m = Math.floor(secs / 60);
   if (m < 60) return `${m}m ago`;

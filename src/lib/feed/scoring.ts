@@ -50,6 +50,7 @@ import {
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
+import { listParticipantsCached } from "@/lib/streams/liveParticipantsCache";
 // Demo-switch-only: one identity per @handle across every live surface.
 import { canonicalDemoHost } from "@/lib/streams/demoHosts";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
@@ -646,16 +647,32 @@ async function fetchDiscoverySpaces(demo: boolean): Promise<LiveSpaceCardData[]>
     // demoRoomIds can never reach this rail even if the query drifts.
     const rows = found.filter((s) => isListableStreamId(s.id));
     if (rows.length) {
-      return rows.map((s) => ({
-        id: s.id,
-        title: s.title,
-        mode: s.mode,
-        backgroundUrl: s.backgroundUrl,
-        startedAt: s.startedAt?.toISOString() ?? null,
-        creator: s.creator,
-        hosts: s.hosts.map((h) => h.user),
-        listenerEstimate: 0,
-      }));
+      // The listener chip shows a READ, never a fixed number: the same
+      // LiveKit count (12 s cache) and the same participant filter as
+      // /api/streams/live, so this card agrees with the Live page and dock.
+      return await Promise.all(
+        rows.map(async (s) => {
+          const hostIds = new Set(s.hosts.map((h) => h.userId));
+          const listenerEstimate = await listParticipantsCached(s.roomName)
+            .then(
+              (participants) =>
+                participants.filter(
+                  (p) => !p.isCreator && p.userId && !hostIds.has(p.userId)
+                ).length
+            )
+            .catch(() => 0);
+          return {
+            id: s.id,
+            title: s.title,
+            mode: s.mode,
+            backgroundUrl: s.backgroundUrl,
+            startedAt: s.startedAt?.toISOString() ?? null,
+            creator: s.creator,
+            hosts: s.hosts.map((h) => h.user),
+            listenerEstimate,
+          };
+        })
+      );
     }
   } catch {
     /* fall through */

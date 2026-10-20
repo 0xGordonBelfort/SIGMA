@@ -1946,11 +1946,17 @@ function DexRowItem({
         flashItemToast(chainBlock.message);
         return;
       }
+      // Every other block is final too. Screener rows are real market tokens
+      // whose mint is `${chain}:${tokenAddress}` (dexScreenerData), so they
+      // answer "not-an-address" — they used to fall through to the old fixture
+      // branch and fire the purchase reward for a buy that never happened.
+      if (chainBlock) {
+        flashItemToast(chainBlock.message);
+        return;
+      }
       // REAL launch + configured program → on-chain buy at the preset
       // amount, with the active preset's slippage passed through as the
       // min_tokens_out guard; the reward fires only after the tx confirms.
-      // The 50 fabricated rows (dexScreenerData mints like "goatsigmadex")
-      // never parse as pubkeys, so they keep the instant animation below.
       const usdIn = h.buyAmountUsd;
       let mintPk: PublicKey | null = null;
       try {
@@ -2005,9 +2011,10 @@ function DexRowItem({
             : "Quick buy unavailable — the launchpad isn’t configured here"
         );
       } else {
-        // Fixture rows only (dexScreenerData mints like "goatsigmadex"), which
-        // are not addresses on any chain — the demo animation is the point.
-        fireReward();
+        // Passed the base58 check but is not a 32-byte key — still not a mint
+        // this path can buy. No fixture row reaches this table any more, so
+        // there is no demo animation to play; say so instead.
+        flashItemToast(`$${launch.ticker} has no tradable mint address — nothing was charged.`);
       }
     }
   };
@@ -2504,9 +2511,12 @@ function applyFilters(rows: DexRow[], f: DexFilters): DexRow[] {
 function TimeRangeSelector({
   value,
   onChange,
+  options,
 }: {
   value: VolWindow;
   onChange: (v: VolWindow) => void;
+  /** The windows on offer — only the measured 24h with the demo switch off. */
+  options: VolWindow[];
 }) {
   return (
     <div
@@ -2515,7 +2525,7 @@ function TimeRangeSelector({
       title="Time range — drives the Volume column and the 24h Volume / TXNS totals"
       className="inline-flex h-10 shrink-0 items-center gap-0.5 rounded-xl border border-ink-700 bg-ink-800 p-1"
     >
-      {VOL_WINDOWS.map((w) => {
+      {options.map((w) => {
         const active = value === w;
         return (
           <button
@@ -2896,6 +2906,10 @@ export function DexScreener({
   const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
   const demo = useDemoMode();
+  // 4h/6h/12h volume and txns are VOL_FACTOR ratios of the 24h figures, and
+  // the 4h/12h % are interpolations. None of them was measured, so they show
+  // only behind the viewer's demo switch; off, the window is pinned to 24h.
+  const windowShown: VolWindow = demo ? volWindow : "24h";
   const presetsState = useTradePresets();
   // Round 20: the shared Quick Buy store (header ⚡ Trade Settings).
   const quickBuy = useQuickBuy();
@@ -2944,7 +2958,7 @@ export function DexScreener({
     }
     return { baseVolume: v, baseTxns: t };
   }, [rows]);
-  const rangeFactor = VOL_FACTOR[volWindow];
+  const rangeFactor = VOL_FACTOR[windowShown];
   const totalVolume = baseVolume * rangeFactor;
   const totalTxns = baseTxns * rangeFactor;
 
@@ -2969,7 +2983,7 @@ export function DexScreener({
     sigma,
     slippagePct: presetsState.presets[presetsState.active].slippagePct,
     solUsdLive: liveSolUsd,
-    volWindow,
+    volWindow: windowShown,
     compact,
     narrow,
     demo,
@@ -3123,7 +3137,11 @@ export function DexScreener({
             clears the cluster; ml-0 would put the selector straight on top
             of the Filter button. */}
         <div className="ml-[176px] shrink-0 lg:ml-[221px]">
-          <TimeRangeSelector value={volWindow} onChange={setVolWindow} />
+          <TimeRangeSelector
+            value={windowShown}
+            onChange={setVolWindow}
+            options={demo ? VOL_WINDOWS : ["24h"]}
+          />
         </div>
 
         {/* sub-tab pill — flows right from the Time Range selector.
@@ -3157,8 +3175,8 @@ export function DexScreener({
               to the selected Time Range. Informational, so they yield first:
               hidden below 1440px where the row runs out of width. */}
           <span className="hidden items-center gap-3 min-[1440px]:inline-flex">
-            <NavStat label={`${volWindow} Volume`} value={fmtUsd(totalVolume)} />
-            <NavStat label={`${volWindow} TXNS`} value={fmtCompact(totalTxns)} />
+            <NavStat label={`${windowShown} Volume`} value={fmtUsd(totalVolume)} />
+            <NavStat label={`${windowShown} TXNS`} value={fmtCompact(totalTxns)} />
           </span>
 
           {/* Round 20: the Instant Buy toggle + amount cluster is GONE —
@@ -3216,7 +3234,7 @@ export function DexScreener({
                 so the header row keeps the rows' exact column count. */}
             <span aria-hidden />
             {/* Volume reflects the Time Range selected in the second nav. */}
-            <span className="text-left">{`Vol ${volWindow}`}</span>
+            <span className="text-left">{`Vol ${windowShown}`}</span>
             <span className="text-right">Social / Actions</span>
           </div>
 

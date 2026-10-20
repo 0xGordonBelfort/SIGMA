@@ -554,11 +554,14 @@ export const PostCard = memo(function PostCard({
   // quote) would then draw as an empty shell — author row, a months-old
   // date and a bare engagement bar. Any caller that still hands one in
   // with the switch off gets nothing instead. A post with anything else
-  // to show keeps rendering; only its embed goes.
+  // to show keeps rendering; only its embed goes. Same for a share whose
+  // fixture subject never resolved at all: a ⇄ repost of a fixture token
+  // (`quotedLaunchMint` only — shapePosts resolves fixture mints for the
+  // switch only) or of a demo room (no Stream row, so `stream` is null)
+  // arrives with nothing to draw.
   if (
     !demoOn &&
-    post.stream &&
-    isDemoRoomId(post.stream.id) &&
+    (!post.stream || isDemoRoomId(post.stream.id)) &&
     !post.body &&
     post.media.length === 0 &&
     !post.quotedPost &&

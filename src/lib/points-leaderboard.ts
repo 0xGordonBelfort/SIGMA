@@ -25,6 +25,7 @@ import { unstable_cache } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { computePointsForUsers } from "@/lib/points";
 import { demoPointsLeaderboard } from "@/lib/mock-content";
+import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 
 export type RankedUser = {
   id: string;
@@ -42,19 +43,29 @@ function byPoints(a: RankedUser, b: RankedUser): number {
 
 /** The raw ranked scan — every user, scored via computePointsForUsers,
  *  sorted points desc with a stable username tie-break. REAL rows only
- *  (see mergeDemoLeaderboardRows). Throws on DB failure; callers degrade
- *  (the page shows its banner, Max says he can't see the board right
- *  now). */
+ *  (see mergeDemoLeaderboardRows): Diamond Points from calls on FIXTURE
+ *  subjects (src/lib/callouts/fixtureSubject.ts — priced on the seeded
+ *  curve, the same rows the callout board drops) are left out of the
+ *  displayed totals; the ledger keeps them. Throws on DB failure; callers
+ *  degrade (the page shows its banner, Max says he can't see the board
+ *  right now). A failed fixture read alone sums every reward rather than
+ *  failing the board. */
 export async function fetchRankedLeaderboard(): Promise<RankedUser[]> {
-  const allUsers = await prisma.user.findMany({
-    select: {
-      id: true,
-      username: true,
-      displayName: true,
-      avatarUrl: true,
-    },
-  });
-  const pointsMap = await computePointsForUsers(allUsers.map((u) => u.id));
+  const [allUsers, fixtureIds] = await Promise.all([
+    prisma.user.findMany({
+      select: {
+        id: true,
+        username: true,
+        displayName: true,
+        avatarUrl: true,
+      },
+    }),
+    fixtureCalloutIds().catch(() => [] as string[]),
+  ]);
+  const pointsMap = await computePointsForUsers(
+    allUsers.map((u) => u.id),
+    { excludeCalloutIds: fixtureIds }
+  );
   return allUsers
     .map((u) => ({ ...u, points: pointsMap.get(u.id) ?? 0 }))
     .sort(byPoints);

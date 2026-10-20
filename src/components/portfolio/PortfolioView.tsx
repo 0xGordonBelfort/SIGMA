@@ -716,8 +716,11 @@ export function PortfolioView({
         <KpiTile
           label="Collectibles"
           value={unread ? "\u2014" : `${viewData.collectibles.length} NFTs`}
+          // No diamond floor feed: only the sample carries a floor (> 0). The
+          // real path (and the zeroed slot once real collectibles land) is
+          // unknown, so "—", never "floor $0.00".
           sub={
-            unread || solUsd == null
+            unread || solUsd == null || !(viewData.collectiblesFloorSol > 0)
               ? "floor \u2014"
               : `floor ${formatUsd(viewData.collectiblesFloorSol * solUsd)}`
           }

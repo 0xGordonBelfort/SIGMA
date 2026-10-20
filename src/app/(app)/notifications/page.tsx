@@ -17,6 +17,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 import {
   demoNotifications,
   type NotificationRowData,
@@ -28,9 +29,23 @@ export const dynamic = "force-dynamic";
 export default async function NotificationsPage() {
   const me = await requireUser();
   const demo = await getDemoMode();
+  // With the switch off, CALLOUT rows about a FIXTURE subject (a call an
+  // admin made on demo content — src/lib/callouts/fixtureSubject.ts) stay
+  // out: that token or market does not exist for this viewer. POST
+  // /api/callouts no longer fans those out; this covers rows written before.
+  // The `calloutId: null` arm keeps every non-callout row (a bare `notIn`
+  // never matches NULL). A failed fixture read leaves the feed as it was.
+  const fixtureIds = demo
+    ? []
+    : await fixtureCalloutIds().catch(() => [] as string[]);
 
   const rows = await prisma.notification.findMany({
-    where: { recipientId: me.id },
+    where: {
+      recipientId: me.id,
+      ...(fixtureIds.length > 0
+        ? { OR: [{ calloutId: null }, { calloutId: { notIn: fixtureIds } }] }
+        : {}),
+    },
     orderBy: { createdAt: "desc" },
     take: 50,
     include: {

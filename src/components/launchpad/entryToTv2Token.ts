@@ -31,34 +31,62 @@
 // should import from THIS module; the re-export exists for compatibility,
 // not as a second blessed path.
 //
-// The move itself changed nothing — the only later edit to the body is the
-// creator follower/banner override noted inline below. Its only dependencies
-// are the TV2_DEMO_TOKEN fixture and two types, which is precisely what makes
-// it safe to lift out.
+// The move itself changed nothing — the later edits to the body are the
+// creator follower/banner override and the field-by-field launch (no fixture
+// spread), both noted inline below. Its only dependencies are the
+// TV2_DEMO_TOKEN fixture and types, which is precisely what makes it safe to
+// lift out.
 
 import { TV2_DEMO_TOKEN } from "./tradeViewV2/TradeViewV2";
 import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
 import type { TerminalEntry } from "./terminalData";
+import type { LaunchCardData } from "@/lib/launchpad/serialize";
+
+/** The serialized-launch facts a real row carries on its (structurally typed)
+ *  launch object at runtime — a LaunchCardData handed through
+ *  terminalEntryFromLaunch keeps them; a board or fixture launch has none. */
+type LaunchWithCardFacts = TerminalEntry["launch"] &
+  Partial<
+    Pick<
+      LaunchCardData,
+      | "degen"
+      | "degenUntil"
+      | "presaleEndsAt"
+      | "launchOpensAt"
+      | "bigRedBuybackBps"
+      | "goldHourUtc"
+    >
+  >;
 
 /** TerminalEntry → Tv2TokenData (round 15). The V2 view's context wants
  *  the serialized-launch shape + creator; our board entries carry the
- *  fixture twin of that shape, so real fields map across directly and the
- *  gaps (creator socials/avatars, ad media, description) fall back to the
- *  TV2_DEMO_TOKEN fixture — the same source the /trade-view-v2 design
- *  sandbox renders. Honest-null fields stay null so the view hides them. */
+ *  fixture twin of that shape, so real fields map across directly. The
+ *  launch is the token's own fields only; the creator still spreads the
+ *  TV2_DEMO_TOKEN fixture under its overrides — the same source the
+ *  /trade-view-v2 design sandbox renders. Honest-null fields stay null so the
+ *  view hides them. */
 export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
   const l = entry.launch;
+  const r = l as LaunchWithCardFacts;
+  const f = entry.features;
   const d = TV2_DEMO_TOKEN;
   return {
     ...d,
+    // Built field by field (the fakeLaunchToTv2Token shape), NOT on top of the
+    // fixture launch: spreading TV2_DEMO_TOKEN.launch gave every real token
+    // the $Bread fixture's chain ("solana"), its all-false contract flags and
+    // null pair key, and no presale deadline / Degen window / media type.
+    // Every field is the token's own; an absent one takes the same honest
+    // default the fixture held (false / null), never the fixture's data.
     launch: {
-      ...d.launch,
       mint: l.mint,
       ticker: l.ticker,
       name: l.name,
       emoji: l.emoji,
       imageUrl: l.logoUrl ?? l.imageUrl ?? null,
       bannerUrl: l.bannerUrl ?? null,
+      imageMediaType: l.imageMediaType,
+      bannerMediaType: l.bannerMediaType,
       tagline: l.tagline,
       creator: l.creator,
       kind: l.kind,
@@ -76,6 +104,27 @@ export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
       chartSeries: l.chartSeries,
       launchedAt: l.launchedAt,
       socials: l.socials,
+      degen: r.degen ?? false,
+      degenUntil: r.degenUntil ?? null,
+      presaleEndsAt: r.presaleEndsAt ?? null,
+      launchOpensAt: r.launchOpensAt ?? null,
+      // Chainless launches are Sigma → Solana (fakeLaunchToTv2Token's rule).
+      chain: l.chain ?? "solana",
+      // The entry's REAL flags (the board's API features, or featuresFromLaunch
+      // for a deep-linked / fixture launch) — never hashed, never the fixture's.
+      features: {
+        teamBps: f.teamBps,
+        devBps: f.devBps,
+        holdersBps: f.holdersBps,
+        gold: Boolean(f.gold),
+        bigRed: f.bigRed,
+        goldenHour: f.goldenHour,
+        tokenizedAgent: f.tokenizedAgent,
+        marketing: Boolean(f.marketing),
+      },
+      quoteAssetKey: f.quoteAssetKey ?? null,
+      bigRedBuybackBps: r.bigRedBuybackBps ?? null,
+      goldHourUtc: r.goldHourUtc ?? null,
       // The creator's community-chat choice, when the read carried it —
       // never the fixture's (absent there, which reads as on).
       chatEnabled: l.chatEnabled,

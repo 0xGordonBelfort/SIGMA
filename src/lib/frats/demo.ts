@@ -168,7 +168,13 @@ export function fratFromSyndicate(s: SyndicateVM): FratVM {
   };
 }
 
-export function boardRowFromFrat(f: FratVM): SyndicateVM {
+/** A board row that also says whether its P&L was ever measured. Server
+ *  frats (GET /api/frats) carry no P&L (there is no P&L pipeline yet), so
+ *  their 0 below is a placeholder, not a reading: `pnlUntracked` marks it
+ *  and the board renders "— PNL" and never ranks or crowns on it. */
+export type FratBoardRowVM = SyndicateVM & { pnlUntracked?: true };
+
+export function boardRowFromFrat(f: FratVM): FratBoardRowVM {
   return {
     id: f.id,
     name: f.name,
@@ -179,6 +185,7 @@ export function boardRowFromFrat(f: FratVM): SyndicateVM {
     hue: f.hue,
     pnl7dUsd: f.pnl7dUsd ?? 0,
     pnl7dPct: f.pnl7dPct ?? 0,
+    ...(f.pnl7dUsd == null ? { pnlUntracked: true as const } : {}),
     members: f.members.map((m) => ({
       handle: m.handle,
       displayName: m.displayName,
