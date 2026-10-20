@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getDemoMode } from "@/lib/demoModeServer";
-import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
+import { cachedFixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 
 export async function GET() {
   const me = await getCurrentUser();
@@ -18,7 +18,7 @@ export async function GET() {
   // filter. Only paid when something is unread, so the common 0 stays one
   // query; a failed fixture read keeps the plain count.
   if (count > 0 && !(await getDemoMode())) {
-    const fixtureIds = await fixtureCalloutIds().catch(() => [] as string[]);
+    const fixtureIds = await cachedFixtureCalloutIds().catch(() => [] as string[]);
     if (fixtureIds.length > 0) {
       count = await prisma.notification.count({
         where: {

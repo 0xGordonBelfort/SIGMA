@@ -26,6 +26,7 @@
 // DEMO_MODE build; the board and the feed drop it for a viewer whose demo
 // switch is off.
 
+import { unstable_cache } from "next/cache";
 import { prisma } from "@/lib/prisma";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import {
@@ -108,3 +109,12 @@ export async function fixtureCalloutIds(): Promise<string[]> {
     .filter((c) => !(c.subjectKind === "TOKEN" && launched.has(c.subjectId)))
     .map((c) => c.id);
 }
+
+/** fixtureCalloutIds behind a 5-minute shared cache, for the bell's hot
+ *  paths (the unread badge polls every 30 s per signed-in tab). The ids are
+ *  real rows and the same for every viewer, so sharing them is safe; the
+ *  feed, board and profile keep the uncached read, where a stale list would
+ *  let a brand-new fixture call through for one window. */
+export const cachedFixtureCalloutIds = unstable_cache(fixtureCalloutIds, ["fixture-callout-ids"], {
+  revalidate: 300,
+});

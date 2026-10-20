@@ -561,7 +561,10 @@ export const PostCard = memo(function PostCard({
   // arrives with nothing to draw.
   if (
     !demoOn &&
-    (!post.stream || isDemoRoomId(post.stream.id)) &&
+    // An EMBEDDED quote is shaped with no stream and no quoted launch, so a
+    // quote of a real go-live post or token repost arrives bare and must
+    // still draw; only a top-level card with nothing to show is dropped.
+    (post.stream ? isDemoRoomId(post.stream.id) : !embedded) &&
     !post.body &&
     post.media.length === 0 &&
     !post.quotedPost &&

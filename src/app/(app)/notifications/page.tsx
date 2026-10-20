@@ -17,7 +17,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { getDemoMode } from "@/lib/demoModeServer";
-import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
+import { cachedFixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 import {
   demoNotifications,
   type NotificationRowData,
@@ -37,7 +37,7 @@ export default async function NotificationsPage() {
   // never matches NULL). A failed fixture read leaves the feed as it was.
   const fixtureIds = demo
     ? []
-    : await fixtureCalloutIds().catch(() => [] as string[]);
+    : await cachedFixtureCalloutIds().catch(() => [] as string[]);
 
   const rows = await prisma.notification.findMany({
     where: {

@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { getDemoMode } from "@/lib/demoModeServer";
-import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
+import { cachedFixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 
 export async function GET(req: Request) {
   let me;
@@ -43,7 +43,7 @@ export async function GET(req: Request) {
   // out. `calloutId: null` keeps every non-callout row (`notIn` never matches
   // NULL). A failed fixture read leaves the feed as it was.
   if (!(await getDemoMode())) {
-    const fixtureIds = await fixtureCalloutIds().catch(() => [] as string[]);
+    const fixtureIds = await cachedFixtureCalloutIds().catch(() => [] as string[]);
     if (fixtureIds.length > 0) {
       where.OR = [{ calloutId: null }, { calloutId: { notIn: fixtureIds } }];
     }

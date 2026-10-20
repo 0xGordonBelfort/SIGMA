@@ -12,6 +12,7 @@
 import { createContext, useContext } from "react";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import { toFeeChain, type FeeChain } from "@/lib/launchpad/fees";
+import { dexChainMeta } from "../dexScreenerData";
 import {
   bondingProgressPct,
   GRADUATION_TARGET_RAW,
@@ -281,7 +282,14 @@ export function useTv2Display(): Tv2Display {
     // The launch's REAL chain, never a constant. This read `chain: "Solana"`
     // while serializeForCard was already stamping the true value one field
     // away, so every Robinhood token wore a Solana badge.
-    chain: feeChain === "robinhood" ? "Robinhood" : "Solana",
+    // An external pair carries its own chain (base, bnb, …); feeChain folds
+    // every EVM chain into one fee schedule, so it only names Sigma's two.
+    chain:
+      l.chain === "robinhood"
+        ? "Robinhood"
+        : !l.chain || l.chain === "solana"
+          ? "Solana"
+          : dexChainMeta(l.chain).label,
     imageUrl: l.imageUrl,
     bannerUrl: l.bannerUrl,
     tagline: l.tagline,

@@ -653,7 +653,7 @@ async function fetchDiscoverySpaces(demo: boolean): Promise<LiveSpaceCardData[]>
       return await Promise.all(
         rows.map(async (s) => {
           const hostIds = new Set(s.hosts.map((h) => h.userId));
-          const listenerEstimate = await listParticipantsCached(s.roomName)
+          const counted = listParticipantsCached(s.roomName)
             .then(
               (participants) =>
                 participants.filter(
@@ -661,6 +661,16 @@ async function fetchDiscoverySpaces(demo: boolean): Promise<LiveSpaceCardData[]>
                 ).length
             )
             .catch(() => 0);
+          // The For You request must not wait on a LiveKit stall: the same
+          // 1.5 s budget /api/streams/live gives a room, after which it
+          // counts 0 (the cached read keeps running for the next request).
+          let t: ReturnType<typeof setTimeout> | undefined;
+          const listenerEstimate = await Promise.race([
+            counted,
+            new Promise<number>((resolve) => {
+              t = setTimeout(() => resolve(0), 1500);
+            }),
+          ]).finally(() => clearTimeout(t));
           return {
             id: s.id,
             title: s.title,
