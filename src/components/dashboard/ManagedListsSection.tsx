@@ -22,14 +22,14 @@
 // would have seen "Nebula Networks" and "Green Candle Club" as their own. The
 // NFTs and Pre-sales tabs now show the creator's REAL pre-sales (and no
 // collections — CreatorLaunchVM carries none, so that tab says so) or the
-// empty line; the sample renders only under DEMO_MODE. Neither tab persists
+// empty line; the sample renders only under the demo switch. Neither tab persists
 // anything yet, and each says so: "Lists here are not saved yet".
 
 import { useEffect, useMemo, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
 import { ListChecks, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { getConnection } from "@/lib/solanaConfig";
 import {
   decodeMarketingAllocationAccount,
@@ -171,7 +171,7 @@ export function ManagedListsSection({
   const apis = useMemo(() => {
     const m = new Map<string, PreLaunchApi>();
     for (const mint of apiKey ? apiKey.split(",") : []) {
-      const fixture = demo ? preLaunchDemoDetail(mint) : null;
+      const fixture = preLaunchDemoDetail(mint, demo);
       m.set(mint, fixture ? demoPreLaunchApi(fixture) : preLaunchApiFor(mint));
     }
     return m;
@@ -261,8 +261,8 @@ export function ManagedListsSection({
 
 type ManagedLaunch = { mint: string; name: string; symbol: string; kind: "presale" | "collection" };
 
-/** Shape-only sample — DEMO_MODE only, and only for a scope the host has no
- *  real rows for. Never reaches a production creator. */
+/** Shape-only sample — the viewer's demo switch only, and only for a scope the
+ *  host has no real rows for. Never reaches a production creator. */
 const DEMO_WHITELISTS: ManagedLaunch[] = [
   { mint: "demo-nebl", name: "Nebula Networks", symbol: "NEBL", kind: "presale" },
   { mint: "demo-pyr", name: "Pyrite Finance", symbol: "PYR", kind: "presale" },
@@ -271,6 +271,7 @@ const DEMO_WHITELISTS: ManagedLaunch[] = [
 ];
 
 function GrindListTab({ scope, launches }: { scope: "presale" | "collection"; launches: CreatorLaunchVM[] }) {
+  const demo = useDemoMode();
   // Only a PRE-SALE has whitelist spots — filtered on `kind` (fixed at
   // creation), not `phase`. COLLECTIONS ARE NOT IN CreatorLaunchVM, so the
   // NFTs tab has no real rows to list until the loader reads Collection rows.
@@ -280,7 +281,7 @@ function GrindListTab({ scope, launches }: { scope: "presale" | "collection"; la
           .filter((l) => l.kind === "PUMP_MAX")
           .map((l) => ({ mint: l.mint, name: l.name, symbol: l.ticker, kind: "presale" as const }))
       : [];
-  const sample = DEMO_MODE && real.length === 0 ? DEMO_WHITELISTS.filter((l) => l.kind === scope) : [];
+  const sample = demo && real.length === 0 ? DEMO_WHITELISTS.filter((l) => l.kind === scope) : [];
   const rows = real.length > 0 ? real : sample;
 
   const [openMint, setOpenMint] = useState<string | null>(null);

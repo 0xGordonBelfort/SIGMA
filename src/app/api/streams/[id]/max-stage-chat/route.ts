@@ -412,6 +412,9 @@ export async function POST(
           await routeReply(body, {
             spaceContext: stream.coPilotContext ?? undefined,
             lore,
+            // Broadcast to every stage member — never one viewer's demo
+            // fixtures.
+            demo: false,
           })
         )?.trim() || null;
     } catch (routerErr) {

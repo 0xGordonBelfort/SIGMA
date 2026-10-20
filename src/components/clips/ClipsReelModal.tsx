@@ -21,16 +21,15 @@
 //   • loaded — ClipViewerModal with the full reel, starting on the
 //     most-viewed clip (API order).
 //
-// In demo mode an empty/errored fetch falls back to MOCK_CLIPS so
-// investor demos never show a dead end. Unlike the /clips page
-// (mock-first: DEMO_MODE always shows MOCK_CLIPS), this surface is
-// real-first — real clips win whenever they exist.
+// With the viewer's demo switch on an empty/errored fetch falls back to
+// the demo reel so investor demos never show a dead end. Like the /clips
+// page, this surface is real-first — real clips win whenever they exist.
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { ClipViewerModal } from "@/components/post/ClipViewerModal";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { demoReelClips } from "@/lib/clips/demoClips";
 import type { MockClip } from "@/lib/mock-content";
 
@@ -74,7 +73,7 @@ function relTime(iso: string): string {
   return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
 }
 
-function shapeClip(c: ApiClip): MockClip {
+function shapeClip(c: ApiClip, demo: boolean): MockClip {
   return {
     id: c.id,
     // Threads the backing post through so the reel's quote/repost actions
@@ -82,10 +81,10 @@ function shapeClip(c: ApiClip): MockClip {
     postId: c.postId ?? undefined,
     title: c.title,
     // Same rule as /clips: never substitute a random stock photo for a real
-    // clip's poster. Demo seam only.
+    // clip's poster. Demo seam only (the viewer's switch).
     thumbnailUrl:
       c.thumbnailUrl ??
-      (DEMO_MODE ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
+      (demo ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
     videoUrl: c.videoUrl,
     durationSec: c.durationSec ?? 0,
     views: c.views,
@@ -100,8 +99,9 @@ function shapeClip(c: ApiClip): MockClip {
 
 /** Fetch + shape the reel's clips from GET /api/clips while `active`.
  *  Returns `null` while the fetch is in flight; an empty array is a
- *  real (honest) result. Real-first — MOCK_CLIPS only backfill an
- *  empty/errored fetch in demo mode. Resets to `null` when inactive so
+ *  real (honest) result. Real-first — the demo reel only backfills an
+ *  empty/errored fetch with the viewer's demo switch on (read here from
+ *  the page's pinned switch). Resets to `null` when inactive so
  *  a re-activation can never surface a stale reel. Shared by this
  *  modal and the dock's ClipsModule. */
 export function useFetchedClips(active: boolean): {
@@ -115,6 +115,7 @@ export function useFetchedClips(active: boolean): {
   // the same "No clips yet" copy with no retry.
   const [loadError, setLoadError] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const demo = useDemoMode();
 
   useEffect(() => {
     if (!active) {
@@ -130,7 +131,7 @@ export function useFetchedClips(active: boolean): {
         const res = await fetch("/api/clips");
         if (res.ok) {
           const data = (await res.json()) as { clips?: ApiClip[] };
-          shaped = (data.clips ?? []).map(shapeClip);
+          shaped = (data.clips ?? []).map((c) => shapeClip(c, demo));
         } else {
           failed = true;
         }
@@ -139,15 +140,16 @@ export function useFetchedClips(active: boolean): {
       }
       if (!cancelled) {
         setLoadError(failed);
-        // demoReelClips() is itself DEMO_MODE-gated (returns [] with the
-        // flag off), so this can never backfill a real empty reel.
-        setClips(shaped.length === 0 && DEMO_MODE ? demoReelClips() : shaped);
+        // demoReelClips(demo) is itself gated on the viewer's switch
+        // (returns [] with it off), so this can never backfill a real
+        // empty reel.
+        setClips(shaped.length === 0 && demo ? demoReelClips(demo) : shaped);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [active, reloadKey]);
+  }, [active, reloadKey, demo]);
 
   return {
     clips,

@@ -24,17 +24,20 @@
 //      board right now", never a made-up name and never a positive
 //      claim about a state we couldn't observe.
 //
-//      ONE EXCEPTION, AND ONLY BEHIND DEMO_MODE. When the flag is on
-//      AND the real query came back genuinely empty, the live-spaces
-//      and trending fetchers fall back to the SAME fixtures the
-//      surfaces themselves render (MOCK_LIVE_SPACES /
-//      FAKE_SIGMA_LAUNCHES — see ./demoPlatformData). The leaderboard
-//      fetcher has already behaved this way since fetchRankedLeaderboard
-//      started merging demoPointsLeaderboard(), so Max was in the odd
-//      position of naming the demo cohort's #1 while insisting the token
-//      board was empty and no one was live. A real row ALWAYS wins, a DB
-//      failure still returns null (never a fixture), and with DEMO_MODE
-//      off this module is byte-for-byte the honest fetcher it was.
+//      ONE EXCEPTION, AND ONLY BEHIND THE CALLER'S `demo`. Every
+//      fetcher takes a REQUIRED `demo` (the viewer's switch on the
+//      private /api/max/chat; false on anything broadcast or persisted
+//      — stage chat, @max mentions). When it is true AND the real query
+//      came back genuinely empty, the live-spaces and trending fetchers
+//      fall back to the SAME fixtures the surfaces themselves render
+//      (MOCK_LIVE_SPACES / FAKE_SIGMA_LAUNCHES — see ./demoPlatformData),
+//      and the leaderboard merges the demo cohort exactly as the
+//      /leaderboard page does. The fallback is applied AFTER the cache
+//      below, which holds REAL rows only — it is shared by every
+//      request in the instance, so a fixture inside it would reach
+//      viewers whose switch is off. A real row ALWAYS wins, a DB
+//      failure still returns null (never a fixture), and with `demo`
+//      false this module is byte-for-byte the honest fetcher it was.
 //   2. Bounded — every query is take:MAX_ROWS (5) except the
 //      leaderboard scan, which is the page's own cached-by-design
 //      full scan sliced to 5.
@@ -54,8 +57,10 @@
 // client code could ever share types with.
 
 import { prisma } from "@/lib/prisma";
-import { fetchRankedLeaderboard } from "@/lib/points-leaderboard";
-import { DEMO_MODE } from "@/lib/demoMode";
+import {
+  fetchRankedLeaderboard,
+  mergeDemoLeaderboardRows,
+} from "@/lib/points-leaderboard";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { demoLiveSpacesForMax, demoTrendingForMax } from "./demoPlatformData";
 
@@ -109,9 +114,11 @@ function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
  *  listeners. One row per host (mirrors livePageData's bestByHost
  *  guard so Max never names a stale duplicate/ghost room that
  *  /streams hides). [] on none-live; null on DB failure (logged). */
-export async function getLiveSpacesForMax(): Promise<MaxLiveSpace[] | null> {
+export async function getLiveSpacesForMax(
+  demo: boolean
+): Promise<MaxLiveSpace[] | null> {
   try {
-    return await cached("live-spaces", async () => {
+    const real = await cached("live-spaces", async () => {
       const streams = await prisma.stream.findMany({
         where: { status: "LIVE" },
         orderBy: { startedAt: "desc" },
@@ -143,11 +150,13 @@ export async function getLiveSpacesForMax(): Promise<MaxLiveSpace[] | null> {
         spaces.push({ host, title: s.title, listeners: s.peakListenerCount });
         if (spaces.length === MAX_ROWS) break;
       }
-      // Nothing live in the DB, demo build → speak the same rooms the Live
-      // rail is showing. A real LIVE row always wins; [] with the flag off.
-      if (spaces.length === 0 && DEMO_MODE) return demoLiveSpacesForMax();
       return spaces;
     });
+    // Nothing live in the DB, caller in demo → speak the same rooms the
+    // Live rail is showing. Outside the cache, per caller; a real LIVE row
+    // always wins; [] with `demo` false.
+    if (real.length === 0 && demo) return demoLiveSpacesForMax(demo);
+    return real;
   } catch (err) {
     console.error("[max/platform-data] live spaces fetch failed:", err);
     return null;
@@ -157,11 +166,11 @@ export async function getLiveSpacesForMax(): Promise<MaxLiveSpace[] | null> {
 /** Top launches by 24h volume — the terminal board's "trending"
  *  ordering over LIVE/GRADUATED rows. [] on none; null on DB
  *  failure (logged). */
-export async function getTrendingLaunchesForMax(): Promise<
-  MaxTrendingLaunch[] | null
-> {
+export async function getTrendingLaunchesForMax(
+  demo: boolean
+): Promise<MaxTrendingLaunch[] | null> {
   try {
-    return await cached("trending-launches", async () => {
+    const real = await cached("trending-launches", async () => {
       const rows = await prisma.tokenLaunch.findMany({
         where: { status: { in: ["LIVE", "GRADUATED"] }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
         orderBy: [
@@ -178,9 +187,6 @@ export async function getTrendingLaunchesForMax(): Promise<
           volume24hUsd: true,
         },
       });
-      // Indexer has nothing, demo build → speak the same board the Terminal
-      // renders. A real TokenLaunch row always wins; [] with the flag off.
-      if (rows.length === 0 && DEMO_MODE) return demoTrendingForMax();
       return rows.map((r) => ({
         name: r.name,
         ticker: r.ticker,
@@ -190,6 +196,11 @@ export async function getTrendingLaunchesForMax(): Promise<
         volume24hUsd: r.volume24hUsd ? Number(r.volume24hUsd) : null,
       }));
     });
+    // Indexer has nothing, caller in demo → speak the same board the
+    // Terminal renders. Outside the cache, per caller; a real TokenLaunch
+    // row always wins; [] with `demo` false.
+    if (real.length === 0 && demo) return demoTrendingForMax(demo);
+    return real;
   } catch (err) {
     console.error("[max/platform-data] trending launches fetch failed:", err);
     return null;
@@ -199,16 +210,17 @@ export async function getTrendingLaunchesForMax(): Promise<
 /** Top of the real points leaderboard — same scan /leaderboard
  *  renders, sliced to 5. [] on empty board; null on DB failure
  *  (logged) — "can't see the board" is not "board is empty". */
-export async function getLeaderboardForMax(): Promise<
-  MaxLeaderboardRow[] | null
-> {
+export async function getLeaderboardForMax(
+  demo: boolean
+): Promise<MaxLeaderboardRow[] | null> {
   try {
-    return await cached("leaderboard", async () => {
-      const ranked = await fetchRankedLeaderboard();
-      return ranked
-        .slice(0, MAX_ROWS)
-        .map((u) => ({ username: u.username, points: u.points }));
-    });
+    // The cache holds the REAL ranked scan; the demo cohort joins per
+    // caller after it (the same merge the /leaderboard page applies), so
+    // a persona never sits in an entry another request reads.
+    const ranked = await cached("leaderboard", () => fetchRankedLeaderboard());
+    return mergeDemoLeaderboardRows(ranked, demo)
+      .slice(0, MAX_ROWS)
+      .map((u) => ({ username: u.username, points: u.points }));
   } catch (err) {
     console.error("[max/platform-data] leaderboard fetch failed:", err);
     return null;

@@ -4,10 +4,10 @@ import "server-only";
 // Loads OPEN listings (plus anything the viewer posted or claimed), bundles
 // each bounty's live claims to derive slot counts + the viewer's own claim,
 // and builds a token-aware RewardVM with a best-effort USD estimate.
-// Resilient: falls back to demo rows if the tables don't exist yet.
+// Resilient: falls back to demo rows if the tables don't exist yet — only
+// for a viewer whose demo switch is on (`demo`, read by the caller).
 
 import { prisma } from "@/lib/prisma";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { getBadgesForUsers } from "@/lib/badges";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { demoBounties } from "./demo";
@@ -163,7 +163,8 @@ function toVM(r: Row, viewerId: string | null, badges: BadgeMap, solUsd: number 
 }
 
 export async function getBounties(
-  viewerId: string | null
+  viewerId: string | null,
+  demo: boolean
 ): Promise<{ available: BountyVM[]; mine: BountyVM[] }> {
   const userSelect = {
     select: {
@@ -215,8 +216,8 @@ export async function getBounties(
     const available = vms.filter((v) => v.escrowStatus === "FUNDED" && v.status === "OPEN");
     const mine = viewerId ? vms.filter((v) => v.viewerIsPoster || v.viewerClaim) : [];
 
-    if (available.length === 0 && DEMO_MODE) {
-      const d = demoBounties(viewerId);
+    if (available.length === 0 && demo) {
+      const d = demoBounties(viewerId, demo);
       return { available: d.available, mine: mine.length ? mine : d.mine };
     }
     return { available, mine };
@@ -225,8 +226,8 @@ export async function getBounties(
     // (e.g. tables not yet `prisma db push`ed) must read as an empty board,
     // not a live marketplace.
     console.warn("[bagwork] getBounties failed:", err instanceof Error ? err.message : err);
-    if (DEMO_MODE) {
-      const d = demoBounties(viewerId);
+    if (demo) {
+      const d = demoBounties(viewerId, demo);
       return { available: d.available, mine: d.mine };
     }
     return { available: [], mine: [] };

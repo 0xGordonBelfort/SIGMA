@@ -261,7 +261,9 @@ export interface CreatorEarningsVM {
 /** The full Creator Dashboard view model handed to DashboardView. */
 export interface DashboardData {
   launches: CreatorLaunchVM[];
-  earnings: CreatorEarningsVM;
+  /** null = not tracked: there is no earnings read layer yet, so only the
+   *  viewer's demo switch carries a (fixture) figure. Render "—", never $0. */
+  earnings: CreatorEarningsVM | null;
   /** True when the launches / earnings are demo fallback rather than the
    *  creator's real on-chain/DB data — surfaces a "Preview data" chip. */
   demo: boolean;

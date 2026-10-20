@@ -8,6 +8,7 @@ import {
   viewerMaySeePostsOf,
   visibleAuthorWhere,
 } from "@/lib/posts";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { PostCard } from "@/components/post/PostCard";
 import { CommentThread } from "./CommentThread";
 
@@ -19,7 +20,7 @@ export default async function PostDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const me = await getCurrentUser();
+  const [me, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
 
   // The main post + its replies (with counts + viewer state). Neither query
   // reads the other's result, so they go out together rather than as two
@@ -98,7 +99,8 @@ export default async function PostDetailPage({
   // Replies are shaped too so each shows its own engagement counts.
   const [shapedTop, ...shapedComments] = await shapePosts(
     [postRow, ...commentRows],
-    me
+    me,
+    demo
   );
 
   return (

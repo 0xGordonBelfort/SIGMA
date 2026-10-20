@@ -10,7 +10,7 @@
 //     row. Back returns to the list.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   ArrowLeft,
   ChevronDown,
@@ -50,12 +50,13 @@ export function DexTokenList({
   const [scope, setScope] = useState<DexScope>("creators");
   const [query, setQuery] = useState("");
   const [selectedMint, setSelectedMint] = useState<string | null>(null);
+  const demo = useDemoMode();
 
   const tokens = useMemo(() => {
-    // FAKE_SIGMA_LAUNCHES is a fixture universe — demo seam only. Outside
-    // demo this list stays empty (honest empty state below) rather than
-    // presenting invented tokens as a real browsable DEX.
-    if (!DEMO_MODE) return [];
+    // FAKE_SIGMA_LAUNCHES is a fixture universe — the viewer's demo switch
+    // only. Otherwise this list stays empty (honest empty state below) rather
+    // than presenting invented tokens as a real browsable DEX.
+    if (!demo) return [];
     const base = [...FAKE_SIGMA_LAUNCHES].sort(
       (a, b) => b.volumeUsd24h - a.volumeUsd24h
     );
@@ -77,11 +78,16 @@ export function DexTokenList({
         t.name.toLowerCase().includes(q) ||
         t.mint.toLowerCase().includes(q)
     );
-  }, [scope, query]);
+  }, [scope, query, demo]);
 
+  // The selection resolves against the same fixture universe, so it is
+  // gated the same way (a switch-off list has nothing to select anyway).
   const selectedToken = useMemo(
-    () => FAKE_SIGMA_LAUNCHES.find((t) => t.mint === selectedMint) ?? null,
-    [selectedMint]
+    () =>
+      demo
+        ? (FAKE_SIGMA_LAUNCHES.find((t) => t.mint === selectedMint) ?? null)
+        : null,
+    [selectedMint, demo]
   );
 
   // DETAIL takeover — replaces the entire list.

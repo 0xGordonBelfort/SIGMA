@@ -7,16 +7,17 @@
 //
 // Data is mock for now — see mockNews.ts. The headlines are fabricated
 // but attributed to real outlets (NYT/CNN/Reuters/…), so they render
-// ONLY under DEMO_MODE. With demo off (the beta/prod default) this
-// component is empty. Real-world plan: an admin-curated per-market news
-// table OR a category-keyed RSS pull. Pick on a separate slice.
+// ONLY with the viewer's demo switch on. With it off (the beta/prod
+// default) the tab shows its empty line. Real-world plan: an
+// admin-curated per-market news table OR a category-keyed RSS pull.
+// Pick on a separate slice.
 
 import {
-  MOCK_NEWS_BY_CATEGORY,
   formatNewsAge,
+  newsForCategory,
   newspaperIconForSource,
 } from "./mockNews";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn } from "@/lib/utils";
 
 export interface PredictionNewsFeedProps {
@@ -27,11 +28,16 @@ export interface PredictionNewsFeedProps {
 
 export function PredictionNewsFeed({ category }: PredictionNewsFeedProps) {
   // Fabricated headlines carry real-outlet bylines — never show them as
-  // real content. Demo mode only; empty (component hides) otherwise.
-  const items = DEMO_MODE
-    ? MOCK_NEWS_BY_CATEGORY[category] ?? MOCK_NEWS_BY_CATEGORY.GENERAL
-    : [];
-  if (items.length === 0) return null;
+  // real content. The viewer's demo switch only; the empty line otherwise.
+  const demo = useDemoMode();
+  const items = newsForCategory(category, demo);
+  if (items.length === 0) {
+    return (
+      <p className="px-2 py-6 text-center text-[11px] text-ink-500">
+        No news for this market yet.
+      </p>
+    );
+  }
   return (
     <div className="space-y-1.5">
       {items.map((item, i) => (

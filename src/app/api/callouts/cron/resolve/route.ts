@@ -9,12 +9,11 @@
 // as the subscription crons) still works via POST. Both paths share
 // the auth check + resolve logic below.
 //
-// The multiple is SIMULATED (deterministic seeded climb) since the
-// mock tokens never move — see simulateCalloutMultiple. That curve only
-// runs under DEMO_MODE; without it the cron no-ops (callouts stay OPEN)
-// so simulated climbs can't mint real Diamond Points. Swap it for
-// `currentMarketCap / calledAtMarketCapUsd` once real indexed prices
-// flow.
+// The multiple is `currentMarketCap / calledAtMarketCapUsd` from the
+// indexer. The ONE exception is a FIXTURE subject on a DEMO_MODE build (a
+// mock token never moves): that call climbs on the deterministic seeded
+// curve — see simulateCalloutMultiple. A real call is never simulated, so a
+// simulated climb can't mint a real call's Diamond Points.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -22,6 +21,10 @@ import { isCronAuthorized } from "@/lib/cronAuth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
+import {
+  fixtureCatalogMints,
+  isFixtureCalloutSubject,
+} from "@/lib/callouts/fixtureSubject";
 import {
   CALLOUT_MAX_MULTIPLE,
   CALLOUT_RESOLVE_WINDOW_MS,
@@ -47,9 +50,11 @@ async function runResolve() {
   // ("Swap this out for currentMarketCap / calledAtMarketCap once real indexed
   // prices are flowing").
   //
-  // The seeded time curve is now reachable ONLY under DEMO_MODE. It is a
-  // deterministic xorshift of elapsed minutes — every call climbs regardless of
-  // price — and it was minting real CalloutReward rows into the points balance.
+  // The seeded time curve is now reachable ONLY under DEMO_MODE, and ONLY for
+  // fixture subjects (founder 2026-10-19 — see isFixtureSubject below). It is
+  // a deterministic xorshift of elapsed minutes — every call climbs regardless
+  // of price — and it was minting real CalloutReward rows into the points
+  // balance, real users' calls on real tokens included.
   const now = Date.now();
   const open = await prisma.callout.findMany({
     where: { status: "OPEN" },
@@ -73,6 +78,9 @@ async function runResolve() {
     new Set(open.filter((c) => c.subjectKind === "TOKEN").map((c) => c.subjectId))
   );
   const capByMint = new Map<string, number>();
+  // Every mint that HAS a TokenLaunch row, priced or not — a real row always
+  // wins over the fixture catalog, exactly as it does for the POST baseline.
+  const launchedMints = new Set<string>();
   if (tokenMints.length > 0) {
     const launches = await prisma.tokenLaunch.findMany({
       where: {
@@ -90,6 +98,7 @@ async function runResolve() {
       select: { mint: true, marketCapUsd: true },
     });
     for (const l of launches) {
+      launchedMints.add(l.mint);
       const cap = l.marketCapUsd == null ? null : Number(l.marketCapUsd);
       // A null or non-finite cap is a REFUSAL to price, never a zero — the
       // same rule the alerts engine states at lib/alerts.ts:102.
@@ -97,8 +106,26 @@ async function runResolve() {
     }
   }
 
+  // FIXTURE SUBJECTS — the only calls the seeded curve may price (founder
+  // 2026-10-19), by the one rule the callout board and feed also use
+  // (src/lib/callouts/fixtureSubject.ts): a TOKEN call on a fixture-catalog
+  // mint (FAKE_SIGMA_LAUNCHES, which POST /api/callouts backfills its baseline
+  // from) or an over-length …sigma terminal fixture, with no TokenLaunch row;
+  // or a MARKET call on a demo prediction market (`demo-market-…`) or a demo
+  // room — MarketEngagementRow posts both with the switch on. A MARKET id is
+  // never a mint, so the launch check passes it through. Built per run and
+  // only on a DEMO_MODE build; off it nothing is simulated.
+  const fixtureLaunchMints = DEMO_MODE ? fixtureCatalogMints() : null;
+  const isFixtureSubject = (c: { subjectKind: string; subjectId: string }) =>
+    fixtureLaunchMints !== null &&
+    !launchedMints.has(c.subjectId) &&
+    isFixtureCalloutSubject(c, fixtureLaunchMints);
+
   let skippedNoPrice = 0;
   let expired = 0;
+  // Per-row price source, reported below: how many rows each source priced.
+  let pricedIndexed = 0;
+  let pricedSimulated = 0;
 
   // Retire a callout we cannot price once its resolve window has elapsed.
   //
@@ -133,11 +160,13 @@ async function runResolve() {
     try {
       const calledAtMs = c.createdAt.getTime();
 
-      // DEMO_MODE keeps the seeded curve so the demo board still animates.
-      // Everything else is priced from real indexed data or is not priced.
+      // A fixture subject on a DEMO_MODE build keeps the seeded curve so the
+      // demo board still animates. Every real call — whatever the flag — is
+      // priced from real indexed data or is not priced.
       let multiple: number;
-      if (DEMO_MODE) {
+      if (isFixtureSubject(c)) {
         multiple = simulateCalloutMultiple(c.id, calledAtMs, now);
+        pricedSimulated++;
       } else {
         // MARKET calls measure from marketPriceCents, not a market cap, and
         // there is no current-price feed for them here — they are left OPEN
@@ -158,6 +187,7 @@ async function runResolve() {
           continue;
         }
         multiple = current / baseline;
+        pricedIndexed++;
       }
 
       // Floor to the whole multiple, never below 1, and NEVER ABOVE
@@ -273,7 +303,12 @@ async function runResolve() {
     // Unpriceable rows retired at their window deadline so they stop
     // occupying the OPEN queue. Reported, not silent.
     expired,
-    priceSource: DEMO_MODE ? "SIMULATED_DEMO_CURVE" : "INDEXED_MARKET_CAP",
+    // Per row now, not per build: real calls are always INDEXED_MARKET_CAP;
+    // only fixture subjects on a DEMO_MODE build are SIMULATED_DEMO_CURVE.
+    priceSource: {
+      INDEXED_MARKET_CAP: pricedIndexed,
+      SIMULATED_DEMO_CURVE: pricedSimulated,
+    },
   });
 }
 

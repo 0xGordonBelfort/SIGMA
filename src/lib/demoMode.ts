@@ -8,15 +8,18 @@
 // and the app renders only real data. Real-data code paths (pagination,
 // cursors, payments, on-chain calls) must never depend on this flag.
 //
-// ⚠️ THE LIVE-SPACES DOMAIN IS PER VIEWER (beta header toggle, 2026-10-19).
-// Demo live spaces, demo rosters and demo speak requests no longer follow
-// this constant directly: they follow the viewer's `sigma_demo` cookie, read
-// ONLY through getDemoMode() (server, src/lib/demoModeServer.ts) or
-// useDemoMode() (client, src/components/beta/DemoModeContext.tsx). The
-// runtime value is `DEMO_MODE && cookie === "1"`, so a build without the
-// flag can never show demo content and the cookie is ignored there. No
-// cookie means OFF: real data only. The rest of the app still reads
-// DEMO_MODE directly.
+// ⚠️ DEMO CONTENT IS PER VIEWER (beta header toggle, 2026-10-19; app-wide
+// since the same day). Fixture content — DMs, notifications, posts, profiles,
+// leaderboards, tokens, live spaces, every surface — no longer follows this
+// constant directly: it follows the viewer's `sigma_demo` cookie, read ONLY
+// through getDemoMode() (server, src/lib/demoModeServer.ts) or useDemoMode()
+// (client, src/components/beta/DemoModeContext.tsx), passed down as a
+// REQUIRED `demo` argument. The runtime value is `DEMO_MODE && cookie ===
+// "1"` (admins only), so a build without the flag can never show demo content
+// and the cookie is ignored there. No cookie means OFF: real data only.
+// DEMO_MODE itself is read directly only by authority / money paths, which
+// must never follow a cookie, and by dev previews — scripts/verify-demo-gate.ts
+// pins that list.
 //
 // NEXT_PUBLIC_* is inlined at build time, so the flag is safe to read in
 // both server and client modules.

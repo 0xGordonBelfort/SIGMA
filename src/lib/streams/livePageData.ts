@@ -533,7 +533,7 @@ function demoTokenLives(
   const seenHost = new Set<string>();
   const pool = [
     ...FAKE_SIGMA_LAUNCHES,
-    ...buildDexRows()
+    ...buildDexRows(demo)
       .map((r) => r.launch)
       .filter((l) => !canonicalTickers.has(l.ticker))
       .sort((a, b) => b.marketCapUsd - a.marketCapUsd)
@@ -1002,7 +1002,7 @@ export async function getLivePageData(
   // "Trending clips": DEMO mock; prod reads real Clip rows (empty until clips are
   // seeded or recorded — clip creation is gated on the video pipeline).
   const clips: ClipCardVM[] = demo
-    ? demoReelClips().slice(0, 10).map((c) => ({
+    ? demoReelClips(demo).slice(0, 10).map((c) => ({
         id: c.id,
         title: c.title,
         // Reel thumbnails are portrait (600x900); the card is 16:9, so use a

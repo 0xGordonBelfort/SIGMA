@@ -1,4 +1,4 @@
-// DemoPersonaProfile — DEMO_MODE-ONLY profile page for one of the eight
+// DemoPersonaProfile — demo-switch-only profile page for one of the eight
 // canonical personas (@tobimakes, @shippingdaily, @kirawave, @junodelta,
 // @ariascout, @ashbuilds, @ronanmint, @leofounder).
 //
@@ -17,9 +17,11 @@
 //
 // GATING. The only call site is the `!user` branch of
 // src/app/(app)/profile/[username]/page.tsx, which reaches for
-// demoPersonaProfile() (null unless DEMO_MODE) and falls through to
-// notFound() when that returns null. With the flag off this file renders
-// nowhere and the 404 behaviour is byte-identical to before.
+// demoPersonaProfile(handle, demo) (null unless the viewer's demo switch is
+// on) and falls through to notFound() when that returns null. With the switch
+// off this file renders nowhere and a persona handle 404s like any unknown
+// one. `demo` still reaches every fixture call below, so nothing here can
+// render fixture rows on its own say-so.
 //
 // Nothing here is writable: the persona has no User row, so Follow, DM and
 // Subscribe all fail against the real endpoints exactly as they would for
@@ -60,12 +62,13 @@ export function DemoPersonaProfile({
   tab: ProfileTab;
   viewerUserId?: string | null;
   /** The VIEWER's demo switch (getDemoMode() on the page), not the build
-   *  flag. Gates the fixture ended-space posts below. */
+   *  flag. Passed to every fixture below. */
   demo: boolean;
 }) {
   const { stats } = identity;
   const { mutualFollowers, mutualCount } = demoMutualFollowers(
-    identity.username
+    identity.username,
+    demo
   );
 
   const author = {
@@ -83,7 +86,7 @@ export function DemoPersonaProfile({
   // which PostCard drops with the switch off, leaving a blank shell.
   const endedPosts =
     tab === "posts" && demo ? buildFakeEndedPosts(author) : [];
-  const posts = tab === "posts" ? demoProfilePosts(author, "posts") : [];
+  const posts = tab === "posts" ? demoProfilePosts(author, "posts", demo) : [];
 
   // The newest post doubles as the pinned one, so the "Pinned post" header
   // is on screen without inventing a second copy of a card.
@@ -138,8 +141,8 @@ export function DemoPersonaProfile({
             // Personas have no X account on file; null keeps the X tile
             // hidden rather than inventing a handle.
             xHandle: null,
-            portfolio: demoProfilePortfolio(identity.username),
-            trading: demoProfileTrading(identity.username),
+            portfolio: demoProfilePortfolio(identity.username, demo),
+            trading: demoProfileTrading(identity.username, demo),
           }}
           isOwner={false}
         />
@@ -151,23 +154,25 @@ export function DemoPersonaProfile({
           <ProfileTabs username={identity.username} active={tab} />
 
           {tab === "callouts" && (
-            <ProfileCalloutsList rows={demoProfileCallouts(identity.username)} />
+            <ProfileCalloutsList
+              rows={demoProfileCallouts(identity.username, demo)}
+            />
           )}
           {/* Positions — the live book. Holdings — the same rows plus the
               closed archive. Launches — what this persona created. Same
               bodies the database-backed page renders. */}
           {tab === "positions" && (
-            <ProfileHoldings rows={demoProfileHoldings(identity.username)} />
+            <ProfileHoldings rows={demoProfileHoldings(identity.username, demo)} />
           )}
           {tab === "holdings" && (
             <ProfileHoldings
-              rows={demoProfileHoldings(identity.username)}
-              closedRows={demoProfileClosedPositions(identity.username)}
+              rows={demoProfileHoldings(identity.username, demo)}
+              closedRows={demoProfileClosedPositions(identity.username, demo)}
             />
           )}
           {tab === "launches" && (
             <ProfileLaunches
-              rows={demoProfileLaunches(identity.username)}
+              rows={demoProfileLaunches(identity.username, demo)}
               username={identity.username}
             />
           )}

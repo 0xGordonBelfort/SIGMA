@@ -7,6 +7,7 @@
 // every section is screenshotable without a session. Demo mode never
 // mutates. Hard-404s outside `next dev`.
 import { notFound } from "next/navigation";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { MembershipDemo } from "@/components/wallet/PanelMembershipTab";
 import type { CreatorSubsState } from "@/app/(app)/settings/CreatorSubsCard";
@@ -52,7 +53,9 @@ const CREATOR_SUBS: CreatorSubsState = {
 
 export default function DashboardPreviewPage() {
   if (process.env.NODE_ENV !== "development") notFound();
-  const data = getDashboardDemo();
+  // Preview route outside (app): the build flag stands in for the viewer's
+  // demo switch. With the flag off this is the EMPTY hub (no legacy sample).
+  const data = getDashboardDemo(DEMO_MODE);
   return (
     <div className="min-h-screen bg-[#0e100e] px-6 py-8 font-sans text-white antialiased">
       <DashboardView

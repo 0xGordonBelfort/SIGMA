@@ -28,6 +28,7 @@ import { Heart, Quote, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
@@ -68,16 +69,18 @@ export function PoolEngagementRow({
   className?: string;
 }) {
   const rewards = useDiamondRewards();
+  // The viewer's demo switch: seeded baselines only with it on (0 off).
+  const demo = useDemoMode();
   const heartRef = useRef<HTMLButtonElement>(null);
   const diamondRef = useRef<HTMLSpanElement>(null);
 
-  const baseHearts = seedHearts(poolId);
-  const baseShares = seedShares(poolId);
+  const baseHearts = seedHearts(poolId, demo);
+  const baseShares = seedShares(poolId, demo);
   const { hearts, hearted } = usePoolEngagement(poolId, baseHearts, baseShares);
   // A heart mints a diamond (the cue-card economy): the displayed metric is
   // the seed plus every heart earned over the baseline, so it increments in
   // lockstep with the flight landing on the counter — on every surface.
-  const diamonds = seedDiamonds(poolId) + Math.max(0, hearts - baseHearts);
+  const diamonds = seedDiamonds(poolId, demo) + Math.max(0, hearts - baseHearts);
 
   const onHeart = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -167,10 +170,11 @@ export function PoolItemMenu({
   label: string;
   buildRepost: (kind: "repost" | "quote", note?: string) => RepostPayload;
 }) {
+  const demo = useDemoMode();
   const { reposted } = usePoolEngagement(
     poolId,
-    seedHearts(poolId),
-    seedShares(poolId)
+    seedHearts(poolId, demo),
+    seedShares(poolId, demo)
   );
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteText, setQuoteText] = useState("");

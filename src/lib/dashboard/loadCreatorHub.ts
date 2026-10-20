@@ -24,7 +24,6 @@
 // cosmetic — dropping one throws at render with a message that does not name
 // the column.
 import "server-only";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { prisma } from "@/lib/prisma";
 import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, DashboardData, LaunchPhase } from "@/lib/dashboard/types";
@@ -208,20 +207,25 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
 
 /** The creator hub's view model for one user.
  *
- *  Real launches when the creator has any; the demo sample otherwise so the hub
- *  is always demonstrable under DEMO_MODE. Earnings + the Big Red pot stay demo
- *  either way (no read layer yet) and are flagged "Preview" in the UI
- *  regardless of the flag.
+ *  Real launches when the creator has any; the demo sample otherwise, but only
+ *  under the viewer's demo switch (`demo`, from getDemoMode()). Earnings have no
+ *  read layer yet: the fixture figure rides along only under the switch (and is
+ *  flagged "Preview" in the UI); otherwise they are null, "not tracked".
  *
  *  ⚠️ THE `rows.length > 0` BRANCH IS A TRUTHFULNESS FIX, NOT A STYLE CHOICE. A
  *  creator with no launches used to get the ENTIRE demo object, so the KPI
  *  tiles reported someone else's launches as their own numbers. Outside demo
  *  they now get a truthful empty hub. Do not collapse the three branches. */
-export async function loadCreatorHub(userId: string): Promise<DashboardData> {
+export async function loadCreatorHub(userId: string, demo: boolean): Promise<DashboardData> {
   const rows = await loadLaunches(userId);
-  const demo = getDashboardDemo();
 
-  if (rows.length > 0) return { ...demo, launches: rows.map(mapLaunch), demo: false };
-  if (DEMO_MODE) return demo;
-  return { ...demo, launches: [], demo: false };
+  if (rows.length > 0) {
+    return {
+      launches: rows.map(mapLaunch),
+      earnings: demo ? getDashboardDemo(true).earnings : null,
+      demo: false,
+    };
+  }
+  if (demo) return getDashboardDemo(true);
+  return { launches: [], earnings: null, demo: false };
 }

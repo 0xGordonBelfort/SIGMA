@@ -191,10 +191,16 @@ export async function traitCategoriesFor(
  *
  * @param key     collection id or slug
  * @param viewerId the signed-in user, or null — browse surfaces never 401
+ * @param demo    the viewer's demo switch (the route's getDemoMode(), REQUIRED).
+ *                On, the header's floor / listed count come off the
+ *                synthesized book and the seeded offer levels count toward the
+ *                top offer; off, the floor is null, nothing is listed, and the
+ *                top offer is the best offer a user actually placed.
  */
 export async function getMarketCollection(
   key: string,
-  viewerId: string | null
+  viewerId: string | null,
+  demo: boolean
 ): Promise<MarketCollection | null> {
   const resolved = await resolveCollectionKey(key);
   if (!resolved) return null;
@@ -217,9 +223,10 @@ export async function getMarketCollection(
       .catch(() => [] as string[]),
   ]);
 
-  // Listings are synthesized today; the source stamps itself, so the header's
-  // floor and listed count carry the same provenance as the grid's prices.
-  const listings = listingSource(async () => row.supply);
+  // Listings are synthesized for a demo viewer only (empty otherwise); the
+  // source stamps itself, so the header's floor and listed count carry the
+  // same provenance as the grid's prices.
+  const listings = listingSource(async () => row.supply, demo);
   const summary = await listings.summary(row.id);
 
   // ⚠️ THE TOP OFFER COMES FROM THE SAME BOOK THE OFFERS TAB RENDERS.
@@ -230,7 +237,7 @@ export async function getMarketCollection(
   // populated book, and a reader would rightly have trusted neither. One
   // source per figure, read by the header, the trait card and the tab alike —
   // the same single-pipeline discipline the item list already holds.
-  const offers = offerSource(async () => summary.floorUsd);
+  const offers = offerSource(async () => summary.floorUsd, demo);
   const book = await offers.list(row.id).catch(() => []);
   const topOfferUsd = book.length
     ? Math.max(...book.map((o) => o.priceUsd))
@@ -307,8 +314,8 @@ export async function getMarketCollection(
       listings.gaps,
       offers.gaps,
       [
-        GAP_FLOOR(true),
-        GAP_LISTINGS(true),
+        GAP_FLOOR(demo),
+        GAP_LISTINGS(demo),
         GAP_SECONDARY_SALES(),
         GAP_TRANSFERS(),
         GAP_ROYALTY(),

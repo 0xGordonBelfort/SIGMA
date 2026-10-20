@@ -14,6 +14,7 @@
 
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { getMarketCollection } from "@/lib/marketplace/collection";
 
 export const dynamic = "force-dynamic";
@@ -30,10 +31,13 @@ export async function GET(_req: Request, ctx: { params: Promise<{ key: string }>
   // Browse surface: optional auth, never a 401. The viewer id only decides
   // `viewerIsCreator`-shaped facts, not visibility.
   const user = await getCurrentUser();
+  // The viewer's demo switch, per request: whether the header's floor, listed
+  // count and top offer include the synthesized book and the seeded offers.
+  const demo = await getDemoMode();
 
   let collection;
   try {
-    collection = await getMarketCollection(key, user?.id ?? null);
+    collection = await getMarketCollection(key, user?.id ?? null, demo);
   } catch (err) {
     // Degrade inside a 200 rather than 5xx, so the client can tell a failed
     // read from a collection that does not exist — those want an inline retry

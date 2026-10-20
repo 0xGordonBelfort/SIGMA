@@ -47,7 +47,9 @@ export function LandingShell({
         {children}
       </div>
 
-      {showBubbles && <ActivityBubbles />}
+      {/* The bubbles are fixtures: off for every real visitor (login,
+          signup and onboarding are outside the demo switch's reach). */}
+      {showBubbles && <ActivityBubbles demo={false} />}
     </main>
   );
 }

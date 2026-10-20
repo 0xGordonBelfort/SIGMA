@@ -29,6 +29,7 @@ import { ItemActionsMenu, type ItemAction } from "./ItemActionsMenu";
 import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
 import { useOverlayDrag, type OverlayPos } from "./useOverlayDrag";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 // Shared height for EVERY pinned slide (leading ticker, token bubbles,
 // and non-token bubbles) so the carousel reads as one consistent strip
@@ -83,6 +84,7 @@ export function PinnedItemsBar({
 }) {
   const { items, unpin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
+  const demo = useDemoMode();
   const scrollerRef = useRef<HTMLDivElement>(null);
   // Mouse-only drag bookkeeping. `active` here means "a real drag began"
   // (past the threshold) — so a plain click on the ⋯ button or a card's
@@ -109,7 +111,7 @@ export function PinnedItemsBar({
           item={item}
           onUnpin={() => unpin(item.id)}
           onOverlay={onOverlayItem ? () => onOverlayItem(item) : undefined}
-          onSendDM={() => shareViaDM(payloadForItem(item))}
+          onSendDM={() => shareViaDM(payloadForItem(item, demo))}
           onActivate={onActivateItem ? () => onActivateItem(item) : undefined}
         />
       ),
@@ -305,8 +307,11 @@ type PinnedData = {
   imageUrl?: string | null;
   emoji?: string;
   username?: string | null;
+  /** The person's REAL avatar when the pinned row carried one (a caller,
+   *  a chat author, a holder). */
+  avatarUrl?: string | null;
   wallet?: string;
-  author?: { username?: string | null };
+  author?: { username?: string | null; avatarUrl?: string | null };
   // Token (FakeSigmaLaunch) fields — used to render a token's pinned
   // bubble like the main ticker card (image · ticker+name · MC · 24h
   // + sparkline). `trendingRank` drives the "#N Trending" fine print.
@@ -568,26 +573,33 @@ export function AgentPinnedBubble({
   );
 }
 
+/** A pinned item's face. People: their REAL avatar when the row carried
+ *  one; else a stock face only with the viewer's demo switch on (`demo`),
+ *  otherwise their monogram (rendered in the emoji slot). */
 function resolveFace(
   kind: PinnedItem["kind"],
   d: PinnedData,
-  label: string
+  label: string,
+  demo: boolean
 ): { img?: string; emoji?: string } {
   if (kind === "token") {
     if (d.imageUrl) return { img: d.imageUrl };
     return { emoji: d.emoji ?? "🪙" };
   }
+  const real = d.avatarUrl ?? d.author?.avatarUrl;
+  if (real) return { img: real };
   const handle =
     d.username ?? d.author?.username ?? d.wallet ?? label.replace(/^[@$]/, "");
-  return { img: pravatarFor(handle, 68) };
+  if (demo) return { img: pravatarFor(handle, 68) };
+  return { emoji: (handle.charAt(0) || "?").toUpperCase() };
 }
 
 /** Derive a Share-via-DM payload from a pinned item — tokens get the
  *  rich "$ticker · MC · 24h" framing, everything else falls back to its
  *  label + sublabel. */
-function payloadForItem(item: PinnedItem): ShareDMPayload {
+function payloadForItem(item: PinnedItem, demo: boolean): ShareDMPayload {
   const d = (item.data ?? {}) as PinnedData;
-  const face = resolveFace(item.kind, d, item.label);
+  const face = resolveFace(item.kind, d, item.label, demo);
   if (item.kind === "token") {
     const ticker = d.ticker ?? item.label.replace(/^\$/, "");
     const name = d.name ?? item.sublabel ?? "";
@@ -631,7 +643,8 @@ function PinnedBubble({
   onActivate?: () => void;
 }) {
   const d = (item.data ?? {}) as PinnedData;
-  const face = resolveFace(item.kind, d, item.label);
+  const demo = useDemoMode();
+  const face = resolveFace(item.kind, d, item.label, demo);
 
   // Overlay / Unpin / Send-via-DM — the same action set the panel rows
   // use, reused for both token cards and generic bubbles.
@@ -752,7 +765,8 @@ export function PinnedOverlayBubble({
   onDragMove?: (pos: OverlayPos) => void;
 }) {
   const d = (item.data ?? {}) as PinnedData;
-  const face = resolveFace(item.kind, d, item.label);
+  const demo = useDemoMode();
+  const face = resolveFace(item.kind, d, item.label, demo);
   const { handlers, dragStyle, consumeClick } = useOverlayDrag({
     enabled: draggable,
     position,

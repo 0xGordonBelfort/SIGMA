@@ -16,7 +16,6 @@
 
 import { prisma } from "@/lib/prisma";
 import { getOpenPredictionMarkets } from "@/lib/predictions/getOpenMarkets";
-import { DEMO_MODE } from "@/lib/demoMode";
 import {
   demoFairLaunches,
   demoPresales,
@@ -175,7 +174,7 @@ function toPresaleVM(row: LaunchRow): PresaleCueCardVM {
   };
 }
 
-/* ── DEMO_MODE stand-ins ───────────────────────────────────────────
+/* ── Demo stand-ins (the caller's `demo`) ──────────────────────────
  *
  * The TokenLaunch table is EMPTY in this environment (frozen database), so
  * every query below returns [] and both cue-card pages render their empty
@@ -185,8 +184,10 @@ function toPresaleVM(row: LaunchRow): PresaleCueCardVM {
  * so a ticker carries the same market cap and creator on the cue card as it
  * does on the board.
  *
- * They return [] with the flag off, and every caller only reaches them when
- * its own query came back empty — one real launch and the real launch wins.
+ * They return [] unless the page passes `demo` (these pages are dev-only
+ * previews outside the (app) layout, so they pass DEMO_MODE), and every
+ * caller only reaches them when its own query came back empty — one real
+ * launch and the real launch wins.
  */
 
 function demoTokenVM(l: FakeSigmaLaunch): TokenCueCardVM {
@@ -240,24 +241,24 @@ function demoPresaleVM(l: FakeSigmaLaunch): PresaleCueCardVM {
   };
 }
 
-/** EMPTY unless DEMO_MODE. */
-function demoCreatorCards(): TokenCueCardVM[] {
-  if (!DEMO_MODE) return [];
-  return demoFairLaunches().map(demoTokenVM);
+/** EMPTY unless `demo`. */
+function demoCreatorCards(demo: boolean): TokenCueCardVM[] {
+  if (!demo) return [];
+  return demoFairLaunches(demo).map(demoTokenVM);
 }
 
-/** EMPTY unless DEMO_MODE. */
-function demoPresaleCards(): PresaleCueCardVM[] {
-  if (!DEMO_MODE) return [];
-  return demoPresales().map(demoPresaleVM);
+/** EMPTY unless `demo`. */
+function demoPresaleCards(demo: boolean): PresaleCueCardVM[] {
+  if (!demo) return [];
+  return demoPresales(demo).map(demoPresaleVM);
 }
 
-/** EMPTY unless DEMO_MODE. Reuses the SAME fixture feed the Terminal's
+/** EMPTY unless `demo`. Reuses the SAME fixture feed the Terminal's
  *  Predictions tab renders, so the cue grid and the tab can't disagree
  *  about a market's odds, volume or author. */
-function demoMarketCards(): MarketCueCardVM[] {
-  if (!DEMO_MODE) return [];
-  return demoPredictionMarkets().flatMap((m): MarketCueCardVM[] => {
+function demoMarketCards(demo: boolean): MarketCueCardVM[] {
+  if (!demo) return [];
+  return demoPredictionMarkets(demo).flatMap((m): MarketCueCardVM[] => {
     const yes = m.outcomes.find((o) => o.label.toLowerCase() === "yes");
     const no = m.outcomes.find((o) => o.label.toLowerCase() === "no");
     if (!yes || !no) return [];
@@ -301,7 +302,7 @@ function demoMarketCards(): MarketCueCardVM[] {
  *  plus graduated PUMP_MAX (a graduated pre-sale trades like any token).
  *  Active pre-sales are EXCLUDED — strict type-per-page separation (user
  *  review 2026-07-16); they render only on the Pre-Sales page. */
-export async function getCreatorsGrid(): Promise<TokenCueCardVM[]> {
+export async function getCreatorsGrid(demo: boolean): Promise<TokenCueCardVM[]> {
   const [rows, liveStreams] = await Promise.all([
     prisma.tokenLaunch.findMany({
       where: {
@@ -323,26 +324,26 @@ export async function getCreatorsGrid(): Promise<TokenCueCardVM[]> {
     }),
   ]);
   const liveCreatorIds = new Set(liveStreams.map((s) => s.creatorId));
-  if (rows.length === 0) return demoCreatorCards();
+  if (rows.length === 0) return demoCreatorCards(demo);
   return rows.map((r) => toTokenVM(r, liveCreatorIds));
 }
 
 /** Pre-Sales page: active PUMP_MAX raises, biggest fill first. */
-export async function getPresaleCards(): Promise<PresaleCueCardVM[]> {
+export async function getPresaleCards(demo: boolean): Promise<PresaleCueCardVM[]> {
   const rows = await prisma.tokenLaunch.findMany({
     where: { kind: "PUMP_MAX", status: { in: ["PENDING", "LIVE"] }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
     select: LAUNCH_SELECT,
     orderBy: [{ raisedLamports: "desc" }, { createdAt: "desc" }],
     take: 100,
   });
-  if (rows.length === 0) return demoPresaleCards();
+  if (rows.length === 0) return demoPresaleCards(demo);
   return rows.map((r) => toPresaleVM(r));
 }
 
 /** Prediction markets — real OPEN rows via the app's shared feed helper. */
-export async function getMarketCards(): Promise<MarketCueCardVM[]> {
-  const markets = await getOpenPredictionMarkets();
-  if (markets.length === 0) return demoMarketCards();
+export async function getMarketCards(demo: boolean): Promise<MarketCueCardVM[]> {
+  const markets = await getOpenPredictionMarkets(demo);
+  if (markets.length === 0) return demoMarketCards(demo);
   // getOpenPredictionMarkets doesn't join the author — one lean batch query
   // fills the creator row (real Sigma users; markets always have one).
   const creators = await prisma.predictionMarket.findMany({

@@ -23,17 +23,17 @@
 // mints and harvest balances for every user who has ever made a call.
 
 //
-// DEMO_MODE. The Callout table is empty here, so no timeline Q-card ever
-// shows the callout header and the trade view's Callouts table is blank.
-// Behind the flag this route also answers for the two FIXTURE mints (WIF and
-// BONK — the only two whose mints pass MINT_RE below), using the shared
-// persona cohort. demoCalloutsForMint() returns [] with the flag off AND for
-// every mint it has no seed for, so a REAL mint is never contaminated:
-// a real token's callers still come only from the database.
+// THE DEMO SWITCH. The Callout table is empty here, so no timeline Q-card
+// ever shows the callout header and the trade view's Callouts table is blank.
+// With the viewer's demo switch on, this route also answers for the two
+// FIXTURE mints (WIF and BONK — the only two whose mints pass MINT_RE below),
+// using the shared persona cohort. demoCalloutsForMint() returns [] with the
+// switch off AND for every mint it has no seed for, so a REAL mint is never
+// contaminated: a real token's callers still come only from the database.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { demoCalloutsForMint } from "@/lib/mock-content";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
@@ -48,7 +48,7 @@ export async function GET(req: Request) {
   const mint = searchParams.get("mint") ?? "";
   // Terminal-board fixture mints (…sigma suffixes) fail MINT_RE by design
   // but are still queried from every fixture trade surface. Let them fall
-  // through: the DEMO_MODE branch below answers seeded personas where one
+  // through: the demo branch below answers seeded personas where one
   // exists, and the Callout table query returns an honest empty set
   // otherwise — either way a 200, not poll-loop console spam.
   if (!MINT_RE.test(mint) && !isFixtureMint(mint)) {
@@ -63,16 +63,18 @@ export async function GET(req: Request) {
     Math.min(MAX_LIMIT, Number.isFinite(requested) ? requested : DEFAULT_LIMIT)
   );
 
-  // Fixture callers for this mint — [] unless DEMO_MODE, and [] for any mint
-  // the cohort has no seed for. Checked BEFORE the query so a demo mint (which
-  // has no TokenLaunch row either) doesn't pay for two dead round-trips.
-  if (DEMO_MODE) {
-    const demo = demoCalloutsForMint(mint);
-    if (demo.length > 0) {
+  // Fixture callers for this mint — [] unless the viewer's demo switch is on,
+  // and [] for any mint the cohort has no seed for. Checked BEFORE the query
+  // so a demo mint (which has no TokenLaunch row either) doesn't pay for two
+  // dead round-trips.
+  const demo = await getDemoMode();
+  if (demo) {
+    const seeded = demoCalloutsForMint(mint, demo);
+    if (seeded.length > 0) {
       return NextResponse.json({
         mint,
-        count: demo.length,
-        callouts: demo.slice(0, limit),
+        count: seeded.length,
+        callouts: seeded.slice(0, limit),
       });
     }
   }

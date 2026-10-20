@@ -28,7 +28,7 @@ import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { makeReactionSource } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { formatCount } from "@/lib/streams/format";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cohortIdentity, demoCohortVerified } from "@/lib/diamonds/demoCohort";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
@@ -64,9 +64,9 @@ const VERIFIED_BADGES: UserBadge[] = [
   { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
 ];
 
-// Demo "recent reveals" feed (other collectors) — a DEMO_MODE seam (demoMode.ts
-// contract): the real beta starts from an honest empty feed. The viewer's own
-// wins prepend live in both modes.
+// Demo "recent reveals" feed (other collectors) — follows the viewer's demo
+// switch: with it off the feed starts honestly empty. The viewer's own wins
+// prepend live in both modes.
 //
 // THE HANDLES ARE THE SHARED COHORT (lib/diamonds/demoCohort → mock-content
 // PERSONAS), same as the Top-10 rail two panels away and the sellers on the
@@ -79,7 +79,9 @@ const VERIFIED_BADGES: UserBadge[] = [
 // Frequency follows the published odds — mostly green, some blue, gold rare —
 // so the feed can't contradict the Rarity Table sitting on the other side of
 // the chamber.
-const SEED_REVEALS: Reveal[] = [
+//
+// Built at call time, never at import: [] with the switch off.
+const SEED_REVEAL_ROWS: Omit<Reveal, "verified">[] = [
   { id: 1, handle: "kirawave", tier: "blue", ago: "2m" },
   { id: 2, handle: "ronanmint", tier: "green", ago: "6m" },
   { id: 3, handle: "tobimakes", tier: "gold", ago: "11m" },
@@ -95,12 +97,16 @@ const SEED_REVEALS: Reveal[] = [
   { id: 13, handle: "zaramints", tier: "blue", ago: "2h" },
   { id: 14, handle: "jasperj", tier: "green", ago: "2h" },
   { id: 15, handle: "kyokineticx", tier: "green", ago: "3h" },
-].map((r) => ({
-  ...(r as Omit<Reveal, "verified">),
-  // Derived, never hand-written: a cohort member is "verified" here exactly
-  // when they carry a badge everywhere else in the app.
-  verified: demoCohortVerified(r.handle),
-}));
+];
+function seedReveals(demo: boolean): Reveal[] {
+  if (!demo) return [];
+  return SEED_REVEAL_ROWS.map((r) => ({
+    ...r,
+    // Derived, never hand-written: a cohort member is "verified" here exactly
+    // when they carry a badge everywhere else in the app.
+    verified: demoCohortVerified(r.handle, demo),
+  }));
+}
 
 // The Hold-Potential meter's target before the server outcome lands — a neutral
 // "analysis in progress" reading, not any tier's real score. Once the scan resolves the
@@ -749,7 +755,11 @@ export function DiamondVault({
   const ctaLabel = (text: string) => (compact ? <span className="min-w-0 truncate">{text}</span> : text);
   const [phase, setPhase] = useState<Phase>("idle");
   const [result, setResult] = useState<VaultOutcome | null>(null);
-  const [reveals, setReveals] = useState<Reveal[]>(() => (DEMO_MODE ? SEED_REVEALS : []));
+  // The viewer's demo switch: the seeded reveals, the fixture floor chart and
+  // its range toggle follow it (a flip reloads the page, so the initial seed
+  // below never goes stale).
+  const demo = useDemoMode();
+  const [reveals, setReveals] = useState<Reveal[]>(() => seedReveals(demo));
   const [floorRange, setFloorRange] = useState<FloorRange>("24H");
   const [postOpen, setPostOpen] = useState(false); // the Post → Post / Quote Post / React modal
   const [quoteOpen, setQuoteOpen] = useState(false); // PostModal "Quote Post" → quote composer
@@ -1029,9 +1039,9 @@ export function DiamondVault({
       </div>
 
       {/* floor-price trend chart (3 tier lines) — fills the bottom half. The
-          series is fixture data (a DEMO_MODE seam) — the real beta shows the
-          honest placeholder panel until real floor trades feed it. */}
-      {DEMO_MODE ? <FloorChart range={floorRange} /> : <FloorChartEmpty />}
+          series is fixture data that follows the viewer's demo switch — with
+          it off, the honest placeholder panel until real floor trades feed it. */}
+      {demo ? <FloorChart range={floorRange} /> : <FloorChartEmpty />}
 
       {/* cost (left) + time-range toggle (bottom-right of the column, below the
           chart — demo-only, there's nothing to zoom without a chart) */}
@@ -1048,7 +1058,7 @@ export function DiamondVault({
             </span>
           ) : null}
         </div>
-        {DEMO_MODE ? (
+        {demo ? (
           <div className="inline-flex items-center gap-0.5 rounded-lg bg-ink-900/80 p-0.5 ring-1 ring-inset ring-white/10">
             {(["1H", "6H", "24H"] as const).map((r) => (
               <button
@@ -1111,23 +1121,17 @@ export function DiamondVault({
           // The cohort's OWN face and badges, so @tobimakes here is the same
           // person as @tobimakes on the timeline — not a generic gold check on
           // a stock photo. Off-cohort handles (and the local "you" row) keep
-          // the handle-seeded placeholder + the generic verified pair.
-          const identity = cohortIdentity(r.handle);
+          // the handle-seeded placeholder + the generic verified pair in demo;
+          // with the switch off the "you" row wears the Avatar's initial tile,
+          // never a stranger's stock photo.
+          const identity = cohortIdentity(r.handle, demo);
           const avatarSrc =
-            identity?.avatarUrl ?? `https://picsum.photos/seed/${r.handle}-pfp/120/120`;
+            identity?.avatarUrl ??
+            (demo ? `https://picsum.photos/seed/${r.handle}-pfp/120/120` : null);
           const rowBadges = identity?.badges ?? VERIFIED_BADGES;
-          return (
-            <DiamondProfileCard
-              key={r.id}
-              handle={r.handle}
-              verified={r.verified}
-              openOn="click"
-              // Every row is a demo/fixture handle (seed rows) or the local
-              // "you" placeholder — none has a real /profile route, so the
-              // card must not navigate (it would 404).
-              demo
-              className={`grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto_2.25rem_auto] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-1.5 hover:border-white/10 hover:bg-white/[0.05] ${ROW_HOVER}`}
-            >
+          const rowClass = `grid grid-cols-[auto_minmax(0,1fr)_auto_2.25rem_auto] items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-1.5 hover:border-white/10 hover:bg-white/[0.05] ${ROW_HOVER}`;
+          const rowBody = (
+            <>
               <Avatar src={avatarSrc} alt={r.handle} size={32} className="shrink-0 ring-1 ring-ink-700" />
               <span className="flex min-w-0 items-center text-[12px] font-semibold text-ink-100">
                 <span className="truncate">{r.handle === "you" ? "You" : `@${r.handle}`}</span>
@@ -1147,6 +1151,31 @@ export function DiamondVault({
                       : `@${r.handle} just secured a ${t.label} in the Sigma Vault.`,
                 }}
               />
+            </>
+          );
+          // With the switch off the only row is the viewer's own "you" win,
+          // and a profile card for a placeholder handle has nothing real to
+          // show — the row renders without one.
+          if (!demo) {
+            return (
+              <div key={r.id} className={rowClass}>
+                {rowBody}
+              </div>
+            );
+          }
+          return (
+            <DiamondProfileCard
+              key={r.id}
+              handle={r.handle}
+              verified={r.verified}
+              openOn="click"
+              // Every row is a demo/fixture handle (seed rows) or the local
+              // "you" placeholder — none has a real /profile route, so the
+              // card must not navigate (it would 404).
+              demo
+              className={`cursor-pointer ${rowClass}`}
+            >
+              {rowBody}
             </DiamondProfileCard>
           );
         })}
@@ -2340,8 +2369,8 @@ function VaultMotes({ reduced }: { reduced: boolean }) {
 export type FloorRange = "1H" | "6H" | "24H";
 
 // Per-tier 24H series (Gold dearest → Green cheapest); shorter ranges slice the
-// tail. Fixture data — a DEMO_MODE seam: the chart renders only under
-// DEMO_MODE (prod shows FloorChartEmpty until real floor trades feed it).
+// tail. Fixture data: the chart renders only with the viewer's demo switch on
+// (otherwise FloorChartEmpty until real floor trades feed it).
 const FLOOR_24H: Record<DiamondTier, number[]> = {
   gold: [3.2, 3.35, 3.28, 3.5, 3.7, 3.62, 3.85, 4.0, 3.92, 4.15, 4.3, 4.22, 4.5, 4.7, 4.85, 5.1],
   blue: [1.7, 1.78, 1.74, 1.86, 1.98, 1.92, 2.08, 2.18, 2.12, 2.28, 2.4, 2.34, 2.52, 2.66, 2.78, 2.9],
@@ -2349,7 +2378,7 @@ const FLOOR_24H: Record<DiamondTier, number[]> = {
 };
 const RANGE_POINTS: Record<FloorRange, number> = { "1H": 6, "6H": 10, "24H": 16 };
 
-// The honest prod stand-in for the floor chart (DEMO_MODE off): the same
+// The honest stand-in for the floor chart (demo switch off): the same
 // container + title grammar as FloorChart, no fabricated series — just the
 // DiamondsRail-style empty note until real Market trades feed the chart.
 function FloorChartEmpty() {

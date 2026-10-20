@@ -258,6 +258,11 @@ export function LaunchpadPageLayout({
   // updates so dev review mounts of this layout stay on their own route.
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  // The viewer's demo switch (pinned for the page). It decides whether a
+  // fixture mint resolves on a deep link / watchlist, whether a real launch's
+  // board entry carries seeded metrics (terminalEntryFromLaunch), and the
+  // live-spaces drawer's demo rooms below.
+  const demo = useDemoMode();
   // "Trending" is no longer a tab — its carousel is pinned permanently
   // above the board. A legacy ?tab=trending deep-link lands on DEX.
   const [activeTab, setActiveTab] = useState<LaunchpadTab>(
@@ -415,12 +420,19 @@ export function LaunchpadPageLayout({
   const [entryCache, setEntryCache] = useState<Record<string, TerminalEntry>>(
     {}
   );
+  // A fixture mint resolves from the board pool only with the viewer's demo
+  // switch on (getTerminalEntryByMint stays ungated as the Fast Buy mock
+  // detector below — this is the RENDER use).
+  const fixtureEntryFor = useCallback(
+    (mint: string) => (demo ? getTerminalEntryByMint(mint) : null),
+    [demo]
+  );
   const activeTokenEntry = useMemo(
     () =>
       tokenMint
-        ? (entryCache[tokenMint] ?? getTerminalEntryByMint(tokenMint))
+        ? (entryCache[tokenMint] ?? fixtureEntryFor(tokenMint))
         : null,
-    [tokenMint, entryCache]
+    [tokenMint, entryCache, fixtureEntryFor]
   );
 
   // ── TradeView V2 (round 15) — the DEX tab's click destination ────
@@ -435,19 +447,19 @@ export function LaunchpadPageLayout({
   const dexEntryByMint = useMemo(() => {
     const m = new Map<string, TerminalEntry>();
     for (const r of dexRows) {
-      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, demo, r.bucket));
     }
     return m;
-  }, [dexRows]);
+  }, [dexRows, demo]);
   const v2Entry = useMemo(
     () =>
       v2Mint
         ? (entryCache[v2Mint] ??
-          getTerminalEntryByMint(v2Mint) ??
+          fixtureEntryFor(v2Mint) ??
           dexEntryByMint.get(v2Mint) ??
           null)
         : null,
-    [v2Mint, entryCache, dexEntryByMint]
+    [v2Mint, entryCache, fixtureEntryFor, dexEntryByMint]
   );
 
   // Cold deep-link resolver — ?token=<mint> OR ?v2=<mint> arriving from
@@ -467,7 +479,7 @@ export function LaunchpadPageLayout({
   // The one unresolved deep-link mint (?token= takes precedence; the two
   // params never ride the same URL). null when everything resolves locally.
   const pendingDeepLinkMint =
-    tokenMint && !entryCache[tokenMint] && !getTerminalEntryByMint(tokenMint)
+    tokenMint && !entryCache[tokenMint] && !fixtureEntryFor(tokenMint)
       ? tokenMint
       : v2Mint && !v2Entry
         ? v2Mint
@@ -508,7 +520,7 @@ export function LaunchpadPageLayout({
               : "new";
         setEntryCache((prev) => ({
           ...prev,
-          [launch.mint]: terminalEntryFromLaunch(launch, bucket),
+          [launch.mint]: terminalEntryFromLaunch(launch, demo, bucket),
         }));
         setDeepLinkStatus(null);
       } catch {
@@ -518,7 +530,7 @@ export function LaunchpadPageLayout({
     return () => {
       cancelled = true;
     };
-  }, [pendingDeepLinkMint]);
+  }, [pendingDeepLinkMint, demo]);
 
   // NOTE: the "Sigma Predictions" tab no longer keeps any local state
   // here. It renders the full <PredictionMarketsPageLayout /> (the exact
@@ -607,8 +619,8 @@ export function LaunchpadPageLayout({
   // carousel can surface them under the "Pre-Sales" category WITHOUT
   // navigating away from the DEX / Terminal tab (ex-"Quick Trade").
   const presaleEntries = useMemo(
-    () => presales.map((l) => terminalEntryFromLaunch(l, "new")),
-    [presales]
+    () => presales.map((l) => terminalEntryFromLaunch(l, demo, "new")),
+    [presales, demo]
   );
 
   // Callout subjects: every token (fair launches + presales, deduped by mint)
@@ -694,10 +706,13 @@ export function LaunchpadPageLayout({
   // V2-side surface as follow-up.
   const openToken = useCallback(
     (entry: TerminalEntry) => {
-      if (!isLiveTerminal) return openTokenV2(entry);
+      // The mock source serves fixture entries (no /trade-view-v2 page) only
+      // to a viewer whose demo switch is on — useTerminalColumns' own
+      // `!isLiveTerminal && demo` — so only then do clicks stay in-page.
+      if (!isLiveTerminal && demo) return openTokenV2(entry);
       router.push(`/trade-view-v2/${encodeURIComponent(entry.launch.mint)}`);
     },
-    [openTokenV2, router]
+    [openTokenV2, router, demo]
   );
 
   // Back to the board — drops the ?token param.
@@ -980,7 +995,7 @@ export function LaunchpadPageLayout({
       setDockOverride(null);
       return;
     }
-    const entry = terminalEntryFromLaunch(semiLaunch);
+    const entry = terminalEntryFromLaunch(semiLaunch, demo);
     setDockOverride(
       // The redesigned layout is full-bleed: escape the dock shell's px-3
       // the same way the seamless DockTakeoverFrame does. Pre-sales flipped
@@ -1001,7 +1016,7 @@ export function LaunchpadPageLayout({
       </div>
     );
     return () => setDockOverride(null);
-  }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey]);
+  }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey, demo]);
 
   /* ── Q-card grid (Creator / Pre-Sale) ──────────────────────────── */
   // liveFair/livePresales = the props plus any round-19 sim inserts
@@ -1029,7 +1044,7 @@ export function LaunchpadPageLayout({
       { bigRed: boolean; gold: boolean; goldenHour: boolean; tokenizedAgent: boolean }
     >();
     for (const l of liveFair) {
-      const f = terminalEntryFromLaunch(l).features;
+      const f = terminalEntryFromLaunch(l, demo).features;
       m.set(l.mint, {
         bigRed: f.bigRed,
         gold: Boolean(f.gold),
@@ -1038,7 +1053,7 @@ export function LaunchpadPageLayout({
       });
     }
     return m;
-  }, [liveFair]);
+  }, [liveFair, demo]);
   const creatorFavorites = useLocalFavorites();
   const visibleQ = useMemo(() => {
     if (isPresaleTab || creatorsFilter === "all") return searchedQ;
@@ -1106,7 +1121,7 @@ export function LaunchpadPageLayout({
       [...creatorFavorites.mints]
         .map((mint): TopBarWatchlistToken | null => {
           const e =
-            getTerminalEntryByMint(mint) ?? dexEntryByMint.get(mint) ?? null;
+            fixtureEntryFor(mint) ?? dexEntryByMint.get(mint) ?? null;
           if (e) {
             return {
               mint: e.launch.mint,
@@ -1132,7 +1147,7 @@ export function LaunchpadPageLayout({
             : null;
         })
         .filter((t): t is TopBarWatchlistToken => t !== null),
-    [creatorFavorites.mints, dexEntryByMint, watchLaunchByMint]
+    [creatorFavorites.mints, fixtureEntryFor, dexEntryByMint, watchLaunchByMint]
   );
   const removeFavorite = creatorFavorites.toggle;
   const topBarWatchlist = useMemo<TopBarWatchlist>(
@@ -1165,7 +1180,7 @@ export function LaunchpadPageLayout({
   // (`hidden lg:block`), so on a phone nothing can show what it fetched,
   // and an unconditional subscription kept the 20s loop alive there by
   // itself. Off, the hook still returns the store's last snapshot.
-  const demo = useDemoMode();
+  // (`demo` — the viewer's switch — is read once at the top of the layout.)
   const isLg = useLgViewport();
   const liveFeed = useLiveSpacesFeed({ enabled: isLg });
   const realRooms = useMemo(
@@ -1837,7 +1852,7 @@ export function LaunchpadPageLayout({
           widths). ⤢ Expand remains the one road to the full V2. */}
       {semiModalLaunch &&
         (() => {
-          const entry = terminalEntryFromLaunch(semiModalLaunch);
+          const entry = terminalEntryFromLaunch(semiModalLaunch, demo);
           const modalPresale =
             isPresaleTab || semiModalLaunch.phase === "presale";
           return (

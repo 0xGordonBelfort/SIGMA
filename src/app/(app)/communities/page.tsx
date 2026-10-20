@@ -1,6 +1,7 @@
 import { getCommunities } from "@/lib/communities/discovery";
 import { getPreLaunchProjects } from "@/lib/grind/preLaunch";
 import { CommunitiesView } from "@/components/communities/CommunitiesView";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
 
@@ -14,11 +15,13 @@ export const dynamic = "force-dynamic";
 // step registers, read by src/lib/grind/preLaunch.ts. REAL ROWS ALWAYS WIN,
 // the rule discovery's directory keeps: one real campaign means the tab shows
 // real campaigns only, and only an empty read hands the tab nothing — where
-// CommunitiesView stands the DEMO_MODE fixture in (flag off: the honest empty
-// state). Fixture rows and real rows never share the grid. The reader answers
-// [] rather than throwing, so the tab can never take this page down.
+// CommunitiesView stands the demo fixture in for a viewer whose demo switch
+// is on (switch off: the honest empty state). Fixture rows and real rows
+// never share the grid. The reader answers [] rather than throwing, so the
+// tab can never take this page down.
 export default async function CommunitiesPage() {
-  const communities = await getCommunities();
+  const demo = await getDemoMode();
+  const communities = await getCommunities(demo);
   // Each project renders as ITS card from this same directory — the
   // identical community card, not a lookalike (founder 2026-10-15).
   const preLaunch = await getPreLaunchProjects(communities);

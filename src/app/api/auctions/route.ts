@@ -6,6 +6,7 @@ import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { isAdminUser } from "@/lib/admin";
 import { canPostBounty } from "@/lib/bagwork/entitlement";
 import { getAuctions, toRawUnits, toDisplay } from "@/lib/auctions/getAuctions";
+import { getDemoMode } from "@/lib/demoModeServer";
 import type { AuctionCurrency } from "@/lib/auctions/types";
 
 export const dynamic = "force-dynamic";
@@ -13,8 +14,8 @@ export const dynamic = "force-dynamic";
 // GET /api/auctions — the live board (the client refetches this as the
 // polling fallback behind the broadcast channels).
 export async function GET() {
-  const user = await getCurrentUser();
-  const auctions = await getAuctions(user?.id ?? null);
+  const [user, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
+  const auctions = await getAuctions(user?.id ?? null, demo);
   return NextResponse.json({ auctions });
 }
 

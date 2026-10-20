@@ -15,9 +15,10 @@ import {
   badgesGrantReferralAccess,
 } from "@/lib/referralProgram";
 import { getBadgesForUser } from "@/lib/badges";
-// DEMO_MODE-ONLY. Both return null/[] with the flag off, so the notFound()
-// and the empty state below are untouched in production.
+// Demo switch only. Both are null/[] with the viewer's switch off, so the
+// notFound() and the empty state below are the real ones.
 import { demoFollowRows, demoPersonaProfile } from "@/lib/profile-demo";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { tunedInFor } from "@/lib/mock-content";
 
 export const dynamic = "force-dynamic";
@@ -31,7 +32,7 @@ export default async function ProfileReferralsPage({
   // Usernames are stored lowercase — normalize the route param so
   // capitalized links resolve instead of 404ing.
   const username = rawUsername.toLowerCase();
-  const [me, user] = await Promise.all([
+  const [me, user, demo] = await Promise.all([
     getCurrentUser(),
     prisma.user.findUnique({
       where: { username },
@@ -52,17 +53,19 @@ export default async function ProfileReferralsPage({
         },
       },
     }),
+    getDemoMode(),
   ]);
-  // DEMO_MODE-ONLY: the eight canonical personas render a profile now (see
-  // ../page.tsx) and their Referrals stat tile links here. `demoPersonaProfile`
-  // is null unless the flag is on AND the handle is in the demo cohort, so an
-  // unknown handle still 404s and production is unchanged.
-  const persona = user ? null : demoPersonaProfile(username);
+  // Demo switch only: with it on, the eight canonical personas render a
+  // profile (see ../page.tsx) and their Referrals tile links here.
+  // `demoPersonaProfile` is null unless the viewer's switch is on AND the
+  // handle is in the demo cohort, so an unknown handle still 404s, and so
+  // does every handle without a User row with the switch off.
+  const persona = user ? null : demoPersonaProfile(username, demo);
   if (!user && !persona) notFound();
 
   const isOwner = !!user && me?.id === user.id;
 
-  /* DEMO_MODE-ONLY referred-accounts list. Applies to a persona (no User row
+  /* Demo-switch-only referred-accounts list. Applies to a persona (no User row
    * at all) and to a real account whose referral list is genuinely empty —
    * the profile's Referrals tile carries a demo count in that case and a tile
    * reading 218 over "No referrals yet" is the contradiction this avoids.
@@ -73,7 +76,7 @@ export default async function ProfileReferralsPage({
    * referral count is not a payout. */
   const demoReferrals =
     persona || (user && user.referrals.length === 0)
-      ? demoFollowRows(username, "followers")
+      ? demoFollowRows(username, "followers", demo)
           .slice(0, 12)
           .map((r) => ({
             id: `demo-ref-${r.id}`,

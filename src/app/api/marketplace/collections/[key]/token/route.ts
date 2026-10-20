@@ -34,7 +34,9 @@
 //                         peg column lands, peg.ts flips to it and this route
 //                         starts emitting "column" with no change here.
 //   "symbol-heuristic"  → matched by ticker. The tab should mark it as inferred.
-//   "none"              → nothing resolved. The payload is a stamped fixture.
+//   "none"              → nothing resolved. The payload is a stamped fixture
+//                         for a demo viewer, and an empty panel (null
+//                         figures, source:"empty") for everyone else.
 //
 // ⚠️ `how` IS NOT THE EXECUTION GATE — `token.source` IS. A caller must refuse
 // to quote a swap or an escrow deposit on `token.source === "mock"`, which is
@@ -61,6 +63,7 @@
 
 import { NextResponse } from "next/server";
 
+import { getDemoMode } from "@/lib/demoModeServer";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import {
   getMarketPeggedToken,
@@ -79,7 +82,8 @@ const MAX_KEY_LEN = 128;
 
 interface Payload {
   /** Null ONLY on a degraded read — see the DEGRADE note on GET. A collection
-   *  with no resolvable peg still gets a full payload, stamped source:"mock". */
+   *  with no resolvable peg still gets a full payload: stamped source:"mock"
+   *  for a demo viewer, source:"empty" with null figures for everyone else. */
   token: MarketPeggedToken | null;
   /** How the peg was arrived at. Rendered, not logged. See the header. */
   how: PegResolution;
@@ -114,6 +118,11 @@ interface Payload {
 // it is also what makes a cache keyed only by collection correct. The day this
 // payload grows a per-viewer field (an escrow position, say), the key must grow
 // a user component or the cache becomes a cross-account leak.
+//
+// The one viewer input is the demo switch: with no resolvable peg, a demo
+// viewer gets the fixture market and everyone else the empty panel (peg.ts).
+// So the cache holds demo=false payloads ONLY — a demo request bypasses it
+// (no read, no coalescing, no write) and is computed fresh.
 const CACHE_TTL_MS = 30_000;
 const MAX_CACHE_ENTRIES = 500;
 const cache = new Map<string, { at: number; payload: Payload }>();
@@ -181,6 +190,10 @@ export async function GET(
     );
   }
 
+  // A demo viewer never touches the shared cache (see REQUEST-TIME CACHE).
+  const demo = await getDemoMode();
+  if (demo) return NextResponse.json(await computePayload(resolved.id, true));
+
   const hit = cache.get(resolved.id);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
     return NextResponse.json(hit.payload);
@@ -193,7 +206,8 @@ export async function GET(
   const existing = inflight.get(resolved.id);
   if (existing) return NextResponse.json(await existing);
 
-  const job = computePayload(resolved.id).finally(() =>
+  // demo is false on this path: the cache and `inflight` hold real panels only.
+  const job = computePayload(resolved.id, false).finally(() =>
     inflight.delete(resolved.id)
   );
   inflight.set(resolved.id, job);
@@ -216,13 +230,13 @@ export async function GET(
  * unexpected case — but the catch exists because the alternative to a degraded
  * 200 is a 500 that takes the whole collection page down for one optional panel.
  */
-async function computePayload(collectionId: string): Promise<Payload> {
+async function computePayload(collectionId: string, demo: boolean): Promise<Payload> {
   const fetchedAt = new Date().toISOString();
 
   try {
     const [resolution, token] = await Promise.all([
       resolvePeggedMint(collectionId),
-      getMarketPeggedToken(collectionId),
+      getMarketPeggedToken(collectionId, demo),
     ]);
 
     // The id resolved moments ago, so a null token means the loader's own

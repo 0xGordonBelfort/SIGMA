@@ -105,6 +105,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { TokenAreaSparkline } from "@/components/launchpad/TokenAreaSparkline";
 import { DOCK_RANGES, StripStat, type DockRange } from "./DockSemiExpanded";
 import { useQuickBuy } from "@/lib/quickbuy";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   cancelOffer,
   createOffer,
@@ -1507,6 +1508,7 @@ export function DockNftSemiView({
   onClose,
 }: DockNftSemiViewProps) {
   /* ── READS ──────────────────────────────────────────────────────── */
+  const demo = useDemoMode();
   const colRes = useCollection(collectionKey);
   const itemRes = useItem(collectionKey, itemIndex);
 
@@ -2005,6 +2007,47 @@ export function DockNftSemiView({
   );
 
   const chainLabel = collection.chain ?? "No chain";
+
+  /* ── NO FIXTURE WITH THE DEMO SWITCH OFF ───────────────────────────
+     The design fixture above stands in for a collection or item the live
+     read did not return ONLY with the viewer's demo switch on. Off, the
+     modal says what actually happened — still loading, failed (with a
+     retry), or not found — and never draws the sample collection. Placed
+     after every hook so the hook order never changes. */
+  if (!demo && (colIsFixture || itemIsFixture)) {
+    const failedRes =
+      colIsFixture && colRes.failed ? colRes : itemIsFixture && itemRes.failed ? itemRes : null;
+    const pending = (colIsFixture && !colRes.loaded) || (itemIsFixture && !itemRes.loaded);
+    return (
+      <div
+        className="relative flex h-full min-h-0 flex-col gap-1.5 py-1.5"
+        data-testid="dock-nft-semi"
+        data-variant={sigmaLaunched ? "sigma" : "aggregated"}
+        data-fixture="false"
+      >
+        <div className="flex shrink-0 items-center justify-end gap-2 px-2">
+          <button type="button" onClick={onClose} aria-label="Close" title="Close" className={SEMI_CTRL}>
+            <X size={14} />
+          </button>
+        </div>
+        <div className="px-3">
+          {failedRes ? (
+            <InlineFailure
+              what={failedRes === colRes ? "this collection" : "this item"}
+              code={failedRes.error}
+              onRetry={failedRes.reload}
+            />
+          ) : pending ? (
+            <BubbleSkeleton rows={6} />
+          ) : (
+            <p className="py-6 text-center text-[12px] font-semibold text-ink-400">
+              This NFT isn&apos;t available.
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

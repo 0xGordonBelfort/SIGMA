@@ -18,7 +18,6 @@
 // is the presentation + animation.
 
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { Heart } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DiamondGlyph } from "./BondingCurveBar";
@@ -295,26 +294,28 @@ function formatCount(n: number): string {
 
 /** Deterministic seed for a token's heart total — rounded to a clean
  *  multiple of 25 so the first 25-heart → diamond reward lands on a
- *  whole batch of taps. */
-export function seedHearts(mint: string): number {
-  // Fabricated social proof — only in demo/investor mode. A real beta must
-  // not show invented engagement next to real buy buttons; start at 0.
-  if (!DEMO_MODE) return 0;
+ *  whole batch of taps. `demo` is the viewer's demo switch (useDemoMode()
+ *  on the client), REQUIRED so a caller cannot forget it. */
+export function seedHearts(mint: string, demo: boolean): number {
+  // Fabricated social proof — only with the viewer's demo switch on. A real
+  // beta must not show invented engagement next to real buy buttons; start
+  // at 0.
+  if (!demo) return 0;
   const h = hash(mint, 0x9e3779b1);
   const base = 400 + (h % 4200); // ~400 – 4.6K
   return Math.round(base / 25) * 25;
 }
 
-/** Deterministic seed for a creator's diamond balance. */
-export function seedDiamonds(mint: string): number {
-  if (!DEMO_MODE) return 0;
+/** Deterministic seed for a creator's diamond balance (0 unless `demo`). */
+export function seedDiamonds(mint: string, demo: boolean): number {
+  if (!demo) return 0;
   const h = hash(mint, 0x85ebca6b);
   return 1_000 + (h % 9_000); // ~1K – 10K
 }
 
-/** Deterministic seed for a pool's repost/share total. */
-export function seedShares(mint: string): number {
-  if (!DEMO_MODE) return 0;
+/** Deterministic seed for a pool's repost/share total (0 unless `demo`). */
+export function seedShares(mint: string, demo: boolean): number {
+  if (!demo) return 0;
   const h = hash(mint, 0xc2b2ae35);
   return 50 + (h % 950); // ~50 – 1K
 }

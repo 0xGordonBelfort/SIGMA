@@ -10,10 +10,16 @@
 // layer. The series stays deterministic per ticker with its direction
 // shaped by the real 24h change, and rendering reuses the app-standard
 // <Sparkline>. Parents must be `group` hosts (they all are).
+//
+// ⚠️ THE SERIES IS SEEDED, NOT A PRICE HISTORY. The card carries no real
+// price series, so the chart draws only for a viewer whose demo switch is
+// on; switch-off cards keep the legibility gradients and draw no chart (a
+// seeded line over a real token reads as its chart).
 
 import { useMemo } from "react";
 import { Sparkline } from "@/components/streams/Sparkline";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export function CommunitySpark({
   ticker,
@@ -22,6 +28,7 @@ export function CommunitySpark({
   ticker: string;
   change24hPct: number;
 }) {
+  const demo = useDemoMode();
   const points = useMemo(() => {
     const rnd = mulberry32(seedFrom(`${ticker}-spark`));
     const H = 144;
@@ -65,12 +72,14 @@ export function CommunitySpark({
           half on hover. Same insets/transitions as CueCardSpark "corner";
           preserveAspectRatio-none SVG stretches smoothly between the two
           footprints. Confined to the bottom half — never reaches the top. */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute bottom-1.5 left-[54%] right-1.5 top-[70%] opacity-90 transition-all duration-300 ease-out group-hover:bottom-0 group-hover:left-0 group-hover:right-0 group-hover:top-1/2 group-hover:[filter:drop-shadow(0_0_6px_rgba(74,222,128,0.55))]"
-      >
-        <Sparkline points={points} strokeWidth={2.5} className="h-full w-full" />
-      </div>
+      {demo && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute bottom-1.5 left-[54%] right-1.5 top-[70%] opacity-90 transition-all duration-300 ease-out group-hover:bottom-0 group-hover:left-0 group-hover:right-0 group-hover:top-1/2 group-hover:[filter:drop-shadow(0_0_6px_rgba(74,222,128,0.55))]"
+        >
+          <Sparkline points={points} strokeWidth={2.5} className="h-full w-full" />
+        </div>
+      )}
     </>
   );
 }

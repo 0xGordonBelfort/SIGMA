@@ -7,9 +7,9 @@
 // HONESTY: when a token has no indexed trades yet (presale / fresh launch /
 // indexer miss) priceSeries is empty. We DO NOT fabricate a price line in prod —
 // drawing an invented chart next to a real ticker + market cap would mislead.
-// In prod we render nothing; only in DEMO_MODE (investor demos / design review on
-// an empty DB) do we draw a clearly-synthetic seeded line so the hero isn't
-// empty. We also suppress the fallback while the fetch is in flight so a
+// With the viewer's demo switch off we render nothing; only with it on (investor
+// demos / design review on an empty DB) do we draw a clearly-synthetic seeded
+// line so the hero isn't empty. We also suppress the fallback while the fetch is in flight so a
 // real-data token never flashes a fake line before its points arrive.
 //
 // Rules of hooks: useTokenChart is called unconditionally (first statement); the
@@ -19,7 +19,7 @@
 "use client";
 
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { seededSeries } from "@/lib/streams/seededSeries";
 import { Sparkline } from "./Sparkline";
 
@@ -43,14 +43,16 @@ export function HeroTokenChart({
     points: HERO_CHART_POINTS,
     refreshMs: 0,
   });
+  const demo = useDemoMode();
 
   // Real trade data → real line.
   if (priceSeries.length >= 2) {
     return <Sparkline points={priceSeries} className={className} strokeWidth={2} />;
   }
-  // No real series: synthetic line ONLY in DEMO_MODE, and only once the fetch
-  // has settled. In prod, render nothing rather than fabricate a chart.
-  if (DEMO_MODE && !loading) {
+  // No real series: synthetic line ONLY with the viewer's demo switch on, and
+  // only once the fetch has settled. Off, render nothing rather than fabricate
+  // a chart.
+  if (demo && !loading) {
     return (
       <Sparkline points={seededSeries(mint)} className={className} strokeWidth={2} />
     );

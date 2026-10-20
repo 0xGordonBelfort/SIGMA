@@ -38,8 +38,9 @@
 //     told apart from "unknown".
 //   • No wallet is fabricated. The public profile read exposes no wallet
 //     address, so the chip renders "—" unless a caller passes a REAL one.
-//   • The seeded generators survive ONLY behind DEMO_MODE so demo surfaces
-//     keep reading as populated profiles. With DEMO_MODE off they never run.
+//   • The seeded generators survive ONLY behind the viewer's demo switch so
+//     demo surfaces keep reading as populated profiles. With it off they
+//     never run.
 //
 // The card is portalled to <body> with fixed positioning so the cue-card frame
 // / feed row can't clip it.
@@ -62,7 +63,7 @@ import {
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import { seedFrom } from "@/lib/cuecards/seeds";
 import type { CueCreator } from "@/lib/cuecards/types";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /** Pointer must rest this long on the handle before we hit the network. */
 const HOVER_INTENT_MS = 180;
@@ -237,6 +238,7 @@ export function CreatorProfileHoverBubble({
   handleIsResolved?: boolean;
   children: ReactNode;
 }) {
+  const demo = useDemoMode();
   const triggerRef = useRef<HTMLSpanElement>(null);
   const closeTimer = useRef<number | null>(null);
   const fetchTimer = useRef<number | null>(null);
@@ -338,13 +340,14 @@ export function CreatorProfileHoverBubble({
   };
 
   // ── Build the card's profile ──────────────────────────────────────────────
-  // Real read first; DEMO_MODE fills the gaps on demo surfaces; otherwise the
-  // field is omitted (null → the shared card renders "—").
-  const demoBadges = DEMO_MODE ? creator.badges : undefined;
+  // Real read first; the viewer's demo switch fills the gaps on demo
+  // surfaces; otherwise the field is omitted (null → the shared card renders
+  // "—").
+  const demoBadges = demo ? creator.badges : undefined;
   const profile: Tv2Profile = {
     name:
       real?.displayName ??
-      (DEMO_MODE && !real ? titleCase(handle) : handle),
+      (demo && !real ? titleCase(handle) : handle),
     handle,
     avatarUrl: real?.avatarUrl ?? creator.avatarUrl ?? null,
     // Tv2Img paints its own seeded gradient placeholder when this is null —
@@ -352,15 +355,15 @@ export function CreatorProfileHoverBubble({
     bannerUrl: real?.bannerUrl ?? null,
     followers:
       real?.followers ??
-      (DEMO_MODE && !real ? 400 + (seedFrom(handle + "-followers") % 48000) : null),
+      (demo && !real ? 400 + (seedFrom(handle + "-followers") % 48000) : null),
     following:
       real?.following ??
-      (DEMO_MODE && !real ? 40 + (seedFrom(handle + "-following") % 900) : null),
+      (demo && !real ? 40 + (seedFrom(handle + "-following") % 900) : null),
     // No public read exposes a creator's wallet, so unless the host surface
     // hands us a real one the chip shows "—". NEVER a seeded address.
     wallet:
       str(wallet)?.trim() ||
-      (DEMO_MODE && !real ? seededWallet(handle) : NO_VALUE),
+      (demo && !real ? seededWallet(handle) : NO_VALUE),
     badges: real ? (real.badges.length > 0 ? real.badges : undefined) : demoBadges,
     handleIsResolved,
   };
@@ -368,7 +371,7 @@ export function CreatorProfileHoverBubble({
   // Diamond Points row: real points when the profile read has them, the card's
   // seeded baseline only on demo surfaces, otherwise the row is dropped.
   const diamondPoints =
-    real?.diamondPoints ?? (DEMO_MODE && !real ? diamonds : undefined);
+    real?.diamondPoints ?? (demo && !real ? diamonds : undefined);
 
   /* The trigger swallows the click BEFORE running the caller's handler, so a
      host card's onClick never also fires. Both are gated on `onActivate` —

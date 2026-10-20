@@ -27,7 +27,7 @@ import { usePinnedItems } from "./pinnedItems";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 interface MockHolder {
   rank: number;
@@ -78,12 +78,14 @@ export function HoldersList({
   contributionUsdTotal?: number | null;
 }) {
   // The holder cohort is fabricated (fake @handles / wallets). Generate it
-  // only in demo mode; a real beta renders an honest placeholder (below)
-  // until on-chain holder indexing lands rather than impersonating holders.
+  // only with the viewer's demo switch on; otherwise an honest placeholder
+  // (below) until on-chain holder indexing lands rather than impersonating
+  // holders.
+  const demo = useDemoMode();
   const holders = useMemo(
     () =>
-      DEMO_MODE ? generateMockHolders(launch.mint, 24, launch.marketCapUsd) : [],
-    [launch.mint, launch.marketCapUsd]
+      demo ? generateMockHolders(launch.mint, 24, launch.marketCapUsd) : [],
+    [launch.mint, launch.marketCapUsd, demo]
   );
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();

@@ -34,7 +34,6 @@ import {
 } from "@/components/launchpad/fakeLaunches";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { isGatedRoom, resolveEntitledReplays } from "@/lib/streams/replayAccess";
 
@@ -264,9 +263,9 @@ export interface ShapedPost {
   /** Token Q-card — resolved from `quotedLaunchMint` against REAL
    *  TokenLaunch rows (batched findMany → serializeForCard, the same
    *  adapter /launchpad + /dex use), so quoting a real launch renders
-   *  a populated card. Demo mode additionally falls back to the
-   *  FAKE_SIGMA_LAUNCHES fixtures for fixture mints. PostCard renders
-   *  it as a LaunchCueCard "Q-card". */
+   *  a populated card. The viewer's demo switch additionally falls back
+   *  to the FAKE_SIGMA_LAUNCHES fixtures for fixture mints. PostCard
+   *  renders it as a LaunchCueCard "Q-card". */
   quotedLaunch: FakeSigmaLaunch | null;
 }
 
@@ -281,10 +280,14 @@ export interface ShapedPost {
  *   - likes:     viewer-only filter (or false)
  *   - reposts:   viewer-only filter (or false)
  *   - _count: { likes, bookmarks, reposts, replies }
+ *
+ * `demo` is the viewer's demo switch (getDemoMode(), read per request by
+ * the caller). REQUIRED so a caller cannot forget it.
  */
 export async function shapePosts(
   rows: any[],
-  me: { id: string } | null
+  me: { id: string } | null,
+  demo: boolean
 ): Promise<ShapedPost[]> {
   if (rows.length === 0) return [];
 
@@ -477,7 +480,8 @@ export async function shapePosts(
       // batch resolving launches the UI will never show.
       quotedLaunchMint: null,
     })),
-    me
+    me,
+    demo
   );
   const quotedById = new Map(shapedQuoted.map((q) => [q.id, q]));
 
@@ -487,9 +491,9 @@ export async function shapePosts(
   // FakeSigmaLaunch-shape adapter /launchpad + /dex use) so the feed
   // never does a per-post lookup and real launches render populated
   // cards. Mints with no TokenLaunch row shape to null (honest empty —
-  // PostCard simply renders no card); in DEMO_MODE only, unresolved
-  // mints additionally fall back to the fixture catalog so the seeded
-  // demo Q-cards keep rendering.
+  // PostCard simply renders no card); with the viewer's demo switch on,
+  // unresolved mints additionally fall back to the fixture catalog so
+  // the seeded demo Q-cards keep rendering.
   const quotedLaunchMints = [
     ...new Set(
       rows
@@ -505,7 +509,7 @@ export async function shapePosts(
     for (const row of launchRows) {
       launchByMint.set(row.mint, serializeForCard(row));
     }
-    if (DEMO_MODE) {
+    if (demo) {
       for (const mint of quotedLaunchMints) {
         if (launchByMint.has(mint)) continue; // real row always wins
         const fixture = FAKE_SIGMA_LAUNCHES.find((l) => l.mint === mint);

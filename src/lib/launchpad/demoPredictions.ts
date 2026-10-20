@@ -1,4 +1,4 @@
-// demoPredictions — DEMO_MODE stand-in for the Sigma Terminal's Predictions
+// demoPredictions — demo stand-in for the Sigma Terminal's Predictions
 // tab (and the cue-card Prediction Markets grid).
 //
 // WHY: PredictionMarket is empty in this environment (frozen database), so
@@ -18,10 +18,11 @@
 //     @ariascout: "Will BTC hit $150K before 2026?" at 6×. That market is the
 //     first row here so the board's claim can be opened and read.
 //
-// EMPTY unless DEMO_MODE. Every consumer additionally only reaches this when
-// its own query came back empty, so one real market beats the whole fixture.
+// EMPTY unless the caller passes `demo` — the viewer's switch (getDemoMode()
+// on the server, useDemoMode() on the client). Every consumer additionally
+// only reaches this when its own query came back empty, so one real market
+// beats the whole fixture.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
 import type {
   CardActivityPreview,
@@ -184,9 +185,9 @@ function toCard(spec: Spec, index: number): LivePredictionCardData {
 }
 
 /** The demo market board, biggest volume first (the real feed's own order).
- *  EMPTY unless DEMO_MODE. */
-export function demoPredictionMarkets(): LivePredictionCardData[] {
-  if (!DEMO_MODE) return [];
+ *  EMPTY unless `demo`. */
+export function demoPredictionMarkets(demo: boolean): LivePredictionCardData[] {
+  if (!demo) return [];
   return SPECS.map(toCard).sort(
     (a, b) => Number(b.volumeUsdc) - Number(a.volumeUsdc)
   );
@@ -194,7 +195,8 @@ export function demoPredictionMarkets(): LivePredictionCardData[] {
 
 /** Real markets win, always. */
 export function withDemoPredictionMarkets(
-  real: LivePredictionCardData[]
+  real: LivePredictionCardData[],
+  demo: boolean
 ): LivePredictionCardData[] {
-  return real.length > 0 ? real : demoPredictionMarkets();
+  return real.length > 0 ? real : demoPredictionMarkets(demo);
 }

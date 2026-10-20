@@ -14,8 +14,9 @@
 //
 // Honesty contract, amended (founder 2026-08-10 — "creator token clicks must
 // never hit page-not-found"): a mint the DB doesn't know is resolved against
-// the demo fixture pools when the demo seams are on (DEMO_MODE /
-// LAUNCHPAD_FALLBACK_FAKE — the exact exception /c/[mint] already ships), and
+// the demo fixture pools when the viewer's demo switch is on (getDemoMode —
+// the exact exception /c/[mint] already ships; LAUNCHPAD_FALLBACK_FAKE is
+// ANDed with that switch, so it opens nothing the switch does not), and
 // anything STILL unknown redirects to the Terminal's ?v2= in-page resolver,
 // which fetches /api/launchpad/[mint] and degrades to an honest in-page
 // "Token not found" panel with a way back — never a bare 404 page. notFound()
@@ -25,7 +26,7 @@
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard, type LaunchCardData } from "@/lib/launchpad/serialize";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import {
   FAKE_SIGMA_LAUNCHES,
   liveFairLaunches,
@@ -58,7 +59,7 @@ export async function generateMetadata({
     .findUnique({ where: { mint }, select: { name: true, ticker: true } })
     .catch(() => null);
   if (row) return { title: `${row.name} (${row.ticker}) — Sigma` };
-  const fixture = resolveFixtureLaunch(mint);
+  const fixture = resolveFixtureLaunch(mint, await getDemoMode());
   return {
     title: fixture
       ? `${fixture.name} (${fixture.ticker}) — Sigma`
@@ -72,19 +73,20 @@ export async function generateMetadata({
  *  in an RSC — learned the hard way), and so is entryToTv2Token (reads a
  *  const from the client-marked TradeViewV2). Terminal-board POOL mints
  *  that aren't in these arrays fall through to the ?v2= redirect below,
- *  whose client-side resolver covers them. Off-flag this resolves nothing
- *  and production behavior is byte-identical. */
-function resolveFixtureLaunch(mint: string) {
-  const seamOn =
-    DEMO_MODE || process.env.LAUNCHPAD_FALLBACK_FAKE === "1";
-  if (!seamOn) return null;
+ *  whose client-side resolver covers them. With the viewer's switch off this
+ *  resolves nothing and production behavior is byte-identical. (The seam was
+ *  `DEMO_MODE || LAUNCHPAD_FALLBACK_FAKE`; the env flag is now ANDed with the
+ *  switch, and the switch already implies DEMO_MODE, so `demo` is the whole
+ *  seam.) */
+function resolveFixtureLaunch(mint: string, demo: boolean) {
+  if (!demo) return null;
   return (
     [
       ...FAKE_SIGMA_LAUNCHES,
-      ...liveFairLaunches(),
-      ...activePresales(),
-      ...demoFairLaunches(),
-      ...demoPresales(),
+      ...liveFairLaunches(demo),
+      ...activePresales(demo),
+      ...demoFairLaunches(demo),
+      ...demoPresales(demo),
     ].find((l) => l.mint === mint) ?? null
   );
 }
@@ -119,7 +121,7 @@ export default async function TradeViewV2MintPage({
     })
     .catch(() => null);
   if (!row) {
-    const fixture = resolveFixtureLaunch(mint);
+    const fixture = resolveFixtureLaunch(mint, await getDemoMode());
     if (fixture) {
       // FakeSigmaLaunch is LaunchCardData's fixture twin; patch only the
       // aggregates the indexer owns so the UI's hide-when-null contracts

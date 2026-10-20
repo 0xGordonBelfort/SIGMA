@@ -531,16 +531,22 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
 ];
 
 /** Convenience — live fair-launch tokens, sorted by 24h volume desc.
- *  Powers the /dex page bubble map + cue card grid. */
-export function liveFairLaunches(): FakeSigmaLaunch[] {
+ *  Powers the /dex page bubble map + cue card grid. FIXTURES: `demo` is the
+ *  viewer's demo switch (getDemoMode() on the server, useDemoMode() on the
+ *  client; a preview route outside (app) passes DEMO_MODE) and is REQUIRED,
+ *  so a caller cannot forget it — `[]` when it is false. */
+export function liveFairLaunches(demo: boolean): FakeSigmaLaunch[] {
+  if (!demo) return [];
   return FAKE_SIGMA_LAUNCHES
     .filter((l) => l.kind === "fair" && l.phase === "live")
     .sort((a, b) => b.volumeUsd24h - a.volumeUsd24h);
 }
 
 /** Convenience — Sigma Presales, sorted by raise progress desc.
- *  Powers the /launchpad page's active-presale grid. */
-export function activePresales(): FakeSigmaLaunch[] {
+ *  Powers the /launchpad page's active-presale grid. FIXTURES, gated on the
+ *  REQUIRED `demo` exactly like liveFairLaunches — `[]` when it is false. */
+export function activePresales(demo: boolean): FakeSigmaLaunch[] {
+  if (!demo) return [];
   return FAKE_SIGMA_LAUNCHES
     .filter((l) => l.kind === "max" && l.phase === "presale")
     .sort(

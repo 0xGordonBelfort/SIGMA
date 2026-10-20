@@ -58,6 +58,7 @@ import {
 import {
   buildGlobalDemoSpaces,
   buildLiveSpaces,
+  type LiveSpaces,
 } from "@/components/launchpad/liveSpaces";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -408,6 +409,9 @@ export function useTopBarSlots(slots: TopBarSlots | null) {
 function useBaseWatchlist(): TopBarWatchlist {
   const router = useRouter();
   const favorites = useLocalFavorites();
+  // The fixture pool resolves a starred mint only with the viewer's demo
+  // switch on; the real board rows below resolve it either way.
+  const demo = useDemoMode();
   // Real market rows, not the fixture universe.
   //
   // This also closes a documented defect: board rows write REAL DB mints
@@ -419,14 +423,17 @@ function useBaseWatchlist(): TopBarWatchlist {
   const dexByMint = useMemo(() => {
     const m = new Map<string, TerminalEntry>();
     for (const r of dexRows) {
-      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, demo, r.bucket));
     }
     return m;
-  }, [dexRows]);
+  }, [dexRows, demo]);
   const tokens = useMemo<TopBarWatchlistToken[]>(
     () =>
       [...favorites.mints]
-        .map((mint) => getTerminalEntryByMint(mint) ?? dexByMint.get(mint) ?? null)
+        .map(
+          (mint) =>
+            (demo ? getTerminalEntryByMint(mint) : null) ?? dexByMint.get(mint) ?? null
+        )
         .filter((e): e is TerminalEntry => e !== null)
         .map((e) => ({
           mint: e.launch.mint,
@@ -437,7 +444,7 @@ function useBaseWatchlist(): TopBarWatchlist {
           marketCapUsd: e.launch.marketCapUsd,
           change24h: e.launch.change24h,
         })),
-    [favorites.mints, dexByMint]
+    [favorites.mints, dexByMint, demo]
   );
   const removeFavorite = favorites.toggle;
   return useMemo(
@@ -620,7 +627,7 @@ export function ShellTopBar({
   });
   const [baseSpacesOpen, setBaseSpacesOpen] = useState(false);
   const baseSpacesBtnRef = useRef<HTMLButtonElement>(null);
-  const baseSpaceRows = useMemo(() => buildDexRows(), []);
+  const baseSpaceRows = useMemo(() => buildDexRows(demo), [demo]);
   const realRooms = useMemo(
     () =>
       (feed.spaces ?? [])
@@ -639,9 +646,15 @@ export function ShellTopBar({
     [realRooms, baseSpaceRows, demo]
   );
   const baseSpacesAnchor = baseSpaceRows[0]?.launch ?? null;
-  const baseSpaces = useMemo(
+  // The anchor is a fixture row, so it exists only with the viewer's demo
+  // switch on. The drawer below is GLOBAL (it lists baseGlobalRooms and
+  // never reads the scoped split), so with the switch off it still mounts,
+  // on an empty split, and lists the real rooms or its own empty state.
+  const baseSpaces = useMemo<LiveSpaces>(
     () =>
-      baseSpacesAnchor ? buildLiveSpaces(baseSpacesAnchor, undefined, demo) : null,
+      baseSpacesAnchor
+        ? buildLiveSpaces(baseSpacesAnchor, undefined, demo)
+        : { creator: null, community: [], totalListeners: 0 },
     [baseSpacesAnchor, demo]
   );
   const baseLiveCount = useMemo(
@@ -769,11 +782,11 @@ export function ShellTopBar({
           own scoped drawers). A room click hands off to the app-wide
           LiveRoomController: dock takeover where a dock column exists,
           modal fallback everywhere else. */}
-      {!slots?.onLiveSpaces && baseSpacesAnchor && baseSpaces && (
+      {!slots?.onLiveSpaces && (
         <LiveSpacesDrawer
           open={baseSpacesOpen}
           onClose={() => setBaseSpacesOpen(false)}
-          ticker={baseSpacesAnchor.ticker}
+          ticker={baseSpacesAnchor?.ticker ?? ""}
           spaces={baseSpaces}
           globalRooms={baseGlobalRooms}
           anchorRef={baseSpacesBtnRef}

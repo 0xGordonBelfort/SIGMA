@@ -7,7 +7,7 @@
 // collection is demo data and "List for sale" is product-gated (listings + settlement
 // TBD), so it just confirms locally.
 import { useMemo, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { Gem } from "lucide-react";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
@@ -16,27 +16,30 @@ import { TIERS, TIER_LIST, type DiamondTier } from "@/lib/diamonds/tiers";
 // INVENTED holdings. This drives which tiers the "List a collectible" flow
 // offers, so outside demo it claimed the viewer owns diamonds they may never
 // have revealed — and listing one then reported success without any listing
-// being created. Demo seam only; with nothing owned the form shows its
-// empty state instead.
-const OWNED: Record<DiamondTier, number> = DEMO_MODE
-  ? { gold: 1, blue: 2, green: 5 }
-  : { gold: 0, blue: 0, green: 0 };
+// being created. It follows the viewer's demo switch; with it off nothing is
+// owned and the form shows its empty state instead.
+function ownedTiers(demo: boolean): Record<DiamondTier, number> {
+  return demo ? { gold: 1, blue: 2, green: 5 } : { gold: 0, blue: 0, green: 0 };
+}
 
 const INPUT_CLASS =
   "h-11 w-full rounded-xl border border-ink-600 bg-ink-900 px-3.5 text-sm font-semibold tabular-nums text-white placeholder:text-ink-500 transition focus:border-white focus:outline-none";
 
 export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | null }) {
-  const firstOwned = TIER_LIST.find((t) => OWNED[t.tier] > 0)?.tier ?? "green";
+  const demo = useDemoMode();
+  const ownedByTier = ownedTiers(demo);
+  const ownsAny = TIER_LIST.some((t) => ownedByTier[t.tier] > 0);
+  const firstOwned = TIER_LIST.find((t) => ownedByTier[t.tier] > 0)?.tier ?? "green";
   // Open pre-selected to the just-won tier when one is passed (and the user owns it);
   // otherwise fall back to the first owned tier. The modal unmounts on close, so this
   // seed re-evaluates each time it opens.
-  const initialTier = defaultTier && OWNED[defaultTier] > 0 ? defaultTier : firstOwned;
+  const initialTier = defaultTier && ownedByTier[defaultTier] > 0 ? defaultTier : firstOwned;
   const [tier, setTier] = useState<DiamondTier>(initialTier);
   const [price, setPrice] = useState("");
   const [listed, setListed] = useState(false);
 
   const priceNum = Number(price) || 0;
-  const owned = OWNED[tier] > 0;
+  const owned = ownedByTier[tier] > 0;
   const valid = owned && priceNum > 0;
   const t = TIERS[tier];
   const ac = (a: number) => `rgba(${t.rgb},${a})`;
@@ -67,7 +70,7 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
           <label className="text-[13px] font-bold text-ink-200">Your collection</label>
           <div className="grid grid-cols-3 gap-2">
             {TIER_LIST.map((tm) => {
-              const count = OWNED[tm.tier];
+              const count = ownedByTier[tm.tier];
               const active = tm.tier === tier;
               const disabled = count === 0;
               return (
@@ -96,6 +99,11 @@ export function DiamondSellForm({ defaultTier }: { defaultTier?: DiamondTier | n
               );
             })}
           </div>
+          {!ownsAny && (
+            <p className="text-[12px] text-ink-500">
+              You don&apos;t own any diamonds yet — reveal one in The Vault.
+            </p>
+          )}
         </div>
 
         {/* Price */}

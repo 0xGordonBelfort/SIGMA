@@ -8,6 +8,7 @@
 // and an empty market simply yields no context sections.
 import { notFound } from "next/navigation";
 import { getDiamondListingDetail } from "@/lib/diamonds/diamondMarketData";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { DiamondListingView } from "@/components/diamonds/DiamondListingView";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,9 @@ export default async function DiamondListingPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const detail = await getDiamondListingDetail(id);
+  // A demo listing exists only with the viewer's demo switch on; off, its id
+  // 404s like any listing that is not in the market.
+  const detail = await getDiamondListingDetail(id, await getDemoMode());
   if (!detail) notFound();
 
   return (

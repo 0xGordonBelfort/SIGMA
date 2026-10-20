@@ -16,7 +16,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { getSigmaPools } from "./liquidityMock";
 import {
   getPriorityFee,
@@ -72,14 +72,17 @@ function fmtUsd(n: number): string {
   return `$${n.toFixed(n >= 0.01 ? 4 : 6)}`;
 }
 
+/** The preview's token list — fixture balances and synthetic quotes, so it is
+ *  only ever mounted behind the viewer's demo switch (SwapPanel below). */
 function useSwapTokens(): SwapToken[] {
+  const demo = useDemoMode();
   return useMemo(() => {
     const list: SwapToken[] = [
       { key: "SOL", ticker: "SOL", name: "Solana", emoji: "◎", imageUrl: null, priceUsd: 171.41, balance: 4.218 },
       { key: "USDC", ticker: "USDC", name: "USD Coin", emoji: "💵", imageUrl: null, priceUsd: 1, balance: 820.5 },
     ];
     const seen = new Set(list.map((t) => t.ticker));
-    for (const p of getSigmaPools()) {
+    for (const p of getSigmaPools(demo)) {
       if (seen.has(p.ticker)) continue;
       seen.add(p.ticker);
       const price = synthPrice(p.ticker);
@@ -94,7 +97,7 @@ function useSwapTokens(): SwapToken[] {
       });
     }
     return list;
-  }, []);
+  }, [demo]);
 }
 
 /* ── Component ───────────────────────────────────────────────────── */
@@ -114,8 +117,10 @@ export function SwapPanel({
   // No swap router is wired in this repo. Rather than show invented balances
   // and confirm a trade that never happened, production gets an honest
   // unavailable state that points at the REAL per-token swap (SimpleSwapPanel,
-  // which executes through useTokenTrade and returns a signature).
-  if (!DEMO_MODE) return <SwapUnavailable />;
+  // which executes through useTokenTrade and returns a signature). The preview
+  // renders only with the viewer's demo switch on.
+  const demo = useDemoMode();
+  if (!demo) return <SwapUnavailable />;
   return <SwapPreview initialFrom={initialFrom} initialTo={initialTo} />;
 }
 

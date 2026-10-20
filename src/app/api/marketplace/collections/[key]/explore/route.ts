@@ -10,6 +10,11 @@
 // caller should not pretend to depend on who is asking. That is also what makes
 // the process cache below correct rather than a leak waiting to happen.
 //
+// The ONE viewer input is the demo switch (getDemoMode — a cookie, and a
+// session read only when that cookie is set): the two listing-backed rails
+// carry the synthesized book for a demo viewer only. So a demo request
+// bypasses the cache entirely and the cache only ever holds real rails.
+//
 // ─────────────────────────────────────────────────────────────────────────────
 // WHAT THIS ROUTE IS AND IS NOT
 // ─────────────────────────────────────────────────────────────────────────────
@@ -39,6 +44,7 @@
 
 import { NextResponse } from "next/server";
 
+import { getDemoMode } from "@/lib/demoModeServer";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import {
   EXPLORE_MAX_PER_RAIL,
@@ -212,6 +218,14 @@ export async function GET(
     );
   }
 
+  // ── A DEMO VIEWER NEVER TOUCHES THE CACHE ──
+  // The demo switch puts the synthesized book on the best-deals and rarest
+  // rails, and the cache below is shared by every viewer — so it holds REAL
+  // rails only (listings.ts header). A demo request is computed fresh: never
+  // read from the cache, never coalesced with a real request, never written.
+  const demo = await getDemoMode();
+  if (demo) return NextResponse.json(await load(resolved.id, perRail, true));
+
   const ck = cacheKey(resolved.id, perRail);
 
   const hit = cache.get(ck);
@@ -225,7 +239,8 @@ export async function GET(
   // answer.
   let promise = inflight.get(ck);
   if (!promise) {
-    promise = load(resolved.id, perRail).finally(() => inflight.delete(ck));
+    // demo is false on this path: the cache and `inflight` hold real rails only.
+    promise = load(resolved.id, perRail, false).finally(() => inflight.delete(ck));
     inflight.set(ck, promise);
   }
 
@@ -249,9 +264,19 @@ export async function GET(
  *  because the alternative — four hand-built empty rails — would mean this
  *  route authoring the rail titles, and those strings are the loader's
  *  carefully-worded refusals, not boilerplate to duplicate. */
-async function load(collectionId: string, perRail: number): Promise<ExploreResponse> {
+async function load(
+  collectionId: string,
+  perRail: number,
+  demo: boolean
+): Promise<ExploreResponse> {
   try {
-    const explore = await getMarketExplore(collectionId, { perRail });
+    // `demo` rides in the options object for getMarketExplore to hand to
+    // getMarketItems (src/lib/marketplace/explore.ts threads it — a separate
+    // batch). Bound to a variable rather than written inline so this call
+    // compiles both before and after that options type gains its required
+    // `demo` field.
+    const opts = { perRail, demo };
+    const explore = await getMarketExplore(collectionId, opts);
     if (!explore) {
       // The row vanished between our resolve and the loader's — a real race on
       // a deleted collection, not a failure. Reported as a failed read rather

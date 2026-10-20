@@ -36,6 +36,7 @@ import { useMemo, useState } from "react";
 import { Minimize2, Maximize2, Pin, TrendingUp, X } from "lucide-react";
 import type { LivePredictionCardData } from "./LivePredictionCard";
 import { useDraggableOverlay } from "@/components/stream/MobileLiveLayout";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn } from "@/lib/utils";
 
 export interface PinnedPredictionOverlayProps {
@@ -67,12 +68,23 @@ export function PinnedPredictionOverlay({
   const noPct = pricePct(no?.currentPrice);
 
   // Same deterministic sparkline as the LivePredictionCard so the
-  // overlay reads as the same market across surfaces. Smaller
-  // viewBox here since the pill / banner is much shorter than the
-  // full card.
+  // overlay reads as the same market across surfaces — with the
+  // viewer's demo switch on. Off, the market's REAL price snapshots
+  // (first series), or a flat line at the YES price when it has none:
+  // never an invented history. Smaller viewBox here since the pill /
+  // banner is much shorter than the full card.
+  const demo = useDemoMode();
   const chartPath = useMemo(
-    () => generateSparkline(market.id, 28, 1000, 80),
-    [market.id]
+    () =>
+      demo
+        ? generateSparkline(market.id, 28, 1000, 80)
+        : realSparkline(
+            (market.chartSeries?.[0]?.points ?? []).map((p) => Number(p.price)),
+            Number(yes?.currentPrice),
+            1000,
+            80
+          ),
+    [demo, market.id, market.chartSeries, yes?.currentPrice]
   );
 
   /* ── Minimized variant — tiny pill, top-right ─────────────── */
@@ -325,6 +337,31 @@ function pricePct(price?: string): number {
   const n = Number(price);
   if (!Number.isFinite(n)) return 0;
   return Math.round(Math.max(0, Math.min(1, n)) * 100);
+}
+
+/** The real-data sparkline: the snapshot prices (0..1) spread evenly
+ *  across the canvas, inside the same 18–82% band the seeded walk keeps
+ *  to. Under two points it is a flat line at `current`, and when even
+ *  that is unknown, a flat line at mid-height with nothing implied. */
+function realSparkline(
+  prices: number[],
+  current: number,
+  width: number,
+  height: number
+): string {
+  const yFor = (p: number) =>
+    height * (0.18 + 0.64 * (1 - Math.max(0, Math.min(1, p))));
+  const clean = prices.filter((p) => Number.isFinite(p));
+  if (clean.length < 2) {
+    const y = (Number.isFinite(current) ? yFor(current) : height / 2).toFixed(1);
+    return `M 0 ${y} L ${width} ${y}`;
+  }
+  return clean
+    .map((p, i) => {
+      const x = (i / (clean.length - 1)) * width;
+      return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${yFor(p).toFixed(1)}`;
+    })
+    .join(" ");
 }
 
 /** Same deterministic sparkline shape as LivePredictionCard's, scaled

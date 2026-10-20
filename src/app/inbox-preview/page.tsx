@@ -12,11 +12,16 @@
 //
 // Hard-404s outside `next dev`, exactly like /preview. It reads NO database
 // and creates nothing.
+//
+// Outside the (app) layout there is no viewer switch, so the fixtures follow
+// the DEMO_MODE build flag here — the same fallback useDemoMode() gives the
+// components mounted below.
 
 import { notFound } from "next/navigation";
 import { MessagesSidebar } from "@/components/messages/MessagesSidebar";
 import { ConversationThread } from "@/components/messages/ConversationThread";
 import { NotificationRow } from "@/components/notifications/NotificationRow";
+import { DEMO_MODE } from "@/lib/demoMode";
 import {
   demoConversationById,
   demoConversations,
@@ -49,21 +54,21 @@ export default async function InboxPreviewPage({
   if (process.env.NODE_ENV !== "development") notFound();
 
   const sp = await searchParams;
-  const convos = demoConversations();
+  const convos = demoConversations(DEMO_MODE);
   const openId = sp?.thread ?? convos[0]?.id ?? "";
-  const open = openId ? demoConversationById(openId) : null;
-  const notes = demoNotifications(PREVIEW_VIEWER);
+  const open = openId ? demoConversationById(openId, DEMO_MODE) : null;
+  const notes = demoNotifications(PREVIEW_VIEWER, DEMO_MODE);
 
   return (
     <div className="min-h-screen bg-ink-900 text-white">
       <div className="border-b border-ink-800 px-6 py-3 text-[12px] font-bold uppercase tracking-[0.18em] text-ink-400">
         Inbox preview · dev only ·{" "}
         <span className="text-green-300">
-          {demoUnreadConversationCount()} unread DMs
+          {demoUnreadConversationCount(DEMO_MODE)} unread DMs
         </span>{" "}
         ·{" "}
         <span className="text-green-300">
-          {demoUnreadNotificationCount()} unread notifications
+          {demoUnreadNotificationCount(DEMO_MODE)} unread notifications
         </span>
       </div>
 

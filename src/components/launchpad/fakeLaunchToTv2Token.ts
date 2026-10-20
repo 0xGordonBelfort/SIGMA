@@ -51,9 +51,8 @@ import type { Tv2TokenData } from "./tradeViewV2/tokenContext";
  *   the shared type to smuggle them through would weaken that contract for
  *   /dex, /launchpad and every real row. They stay null.
  * `creator.followers` / `creator.following` — no social counts exist on a
- *   fixture launch. Stated as 0 because Tv2Creator types them as `number`;
- *   nothing on the chart card paints them, and inheriting a demo token's
- *   follower total (the entryToTv2Token bug) would have been a fabrication.
+ *   fixture launch, so null (unknown); inheriting a demo token's follower
+ *   total (the entryToTv2Token bug) would have been a fabrication.
  * `description`, `communityMembers` — null. The fixture's one-liner is the
  *   launch TAGLINE and is mapped as such; there is no About copy and no
  *   Community row behind these tokens. The V2 surfaces hide both when null.
@@ -122,8 +121,8 @@ export function fakeLaunchToTv2Token(l: FakeSigmaLaunch): Tv2TokenData {
       // The fixture's bannerUrl belongs to the TOKEN, not the person — do not
       // pass a token banner off as a creator banner.
       bannerUrl: null,
-      followers: 0,
-      following: 0,
+      followers: null,
+      following: null,
     },
     description: null,
     communityMembers: null,

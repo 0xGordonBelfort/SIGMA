@@ -212,10 +212,11 @@ export function DiamondHero({ stats }: { stats: DiamondMarketStats }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
+            {/* No listings → no floor: "—", never a $0.00 price level. */}
             <Stat
               label="Floor"
               value={
-                heroSolUsd != null
+                heroSolUsd != null && stats.listings > 0
                   ? `$${(stats.floorSol * heroSolUsd).toFixed(2)}`
                   : "—"
               }

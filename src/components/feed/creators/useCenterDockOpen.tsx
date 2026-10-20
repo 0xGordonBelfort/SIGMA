@@ -58,6 +58,7 @@ import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 // screener, create flow, @solana/web3.js — into the For You feed's bundle.
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { BoardToken } from "./useWorkspaceTokens";
 
@@ -90,7 +91,13 @@ function toLaunch(token: BoardToken): FakeSigmaLaunch {
     raisedSol: null,
     graduationSol: 0,
     chartSeries: [],
-    launchedAt: new Date(Date.now() - 86_400_000).toISOString(),
+    // The row's real pair-creation time; unknown stays empty (unparseable),
+    // never an invented "launched yesterday". Only a fixture fallback row
+    // (`sample`, which exists only behind the viewer's demo switch) keeps
+    // today's 1-day demo age.
+    launchedAt:
+      token.pairCreatedAt ??
+      (token.sample ? new Date(Date.now() - 86_400_000).toISOString() : ""),
   };
 }
 
@@ -102,6 +109,9 @@ export function useCenterDockOpen(): {
   portal: ReactNode;
 } {
   const router = useRouter();
+  // The viewer's demo switch — with it off the ticket's entry carries only
+  // the row's own fields (terminalEntryFromLaunch's unindexed branch).
+  const demo = useDemoMode();
   const handOffLiveRoom = useHandOffLiveRoom();
   const { dockAvailable, openInDock, close: releaseDock } = useDockOrModal();
   const { openTokenSemi, portal } = useOpenTokenSemi();
@@ -116,7 +126,7 @@ export function useCenterDockOpen(): {
   const dockSemiView = useCallback(
     (token: BoardToken) => {
       const launch = toLaunch(token);
-      const tv2 = entryToTv2Token(terminalEntryFromLaunch(launch));
+      const tv2 = entryToTv2Token(terminalEntryFromLaunch(launch, demo));
       const drop = () => {
         releaseDock();
         setDockedKey(null);
@@ -160,7 +170,7 @@ export function useCenterDockOpen(): {
         </DockTakeoverFrame>
       );
     },
-    [openInDock, releaseDock, router]
+    [openInDock, releaseDock, router, demo]
   );
 
   const openToken = useCallback(

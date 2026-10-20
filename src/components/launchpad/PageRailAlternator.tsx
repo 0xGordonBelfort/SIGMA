@@ -11,8 +11,9 @@
 //     the rail's own internal theming still applies).
 //   • presaleEntries — projected from the SAME env-mock dataset the :3050
 //     review server feeds the rails (the terminal source seam's mock
-//     mode). In live mode the mock presales are withheld — the alternator
-//     already skips a category that ranks empty.
+//     mode), only with the viewer's demo switch on. Otherwise the mock
+//     presales are withheld — the alternator already skips a category that
+//     ranks empty.
 //   • onOpen — rail-card clicks land on the Terminal's TradeView V2
 //     (?v2=<mint>), the identical destination rail clicks use inside the
 //     Terminal since round 17.
@@ -22,13 +23,13 @@ import { useRouter } from "next/navigation";
 import { TerminalRailAlternator } from "./TerminalRailAlternator";
 import type { TrendingCategory } from "./TrendingCueRail";
 import { activePresales } from "./fakeLaunches";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { TerminalColumns } from "@/lib/terminal/useTerminalColumns";
 import {
   terminalEntryFromLaunch,
   type TerminalEntry,
 } from "./terminalData";
-import { getMockTerminalColumns, isLiveTerminal } from "@/lib/terminal/source";
+import { getMockTerminalColumns } from "@/lib/terminal/source";
 import { useTrendingCategory } from "@/lib/launchpad/useTrendingCategory";
 
 export function PageRailAlternator({
@@ -43,7 +44,7 @@ export function PageRailAlternator({
    *  the standard header without any per-page threading. */
   category?: TrendingCategory;
   /** Optional host-supplied board columns. When present they REPLACE the
-   *  DEMO_MODE-derived value below; when absent the internal resolver is
+   *  demo-switch-derived value below; when absent the internal resolver is
    *  untouched, so every production call site (Profile, For You,
    *  Communities) keeps its exact current behaviour. Used by the dev-only
    *  /preview route to render a populated rail without flipping the
@@ -56,21 +57,21 @@ export function PageRailAlternator({
   const [globalCategory] = useTrendingCategory();
   const effectiveCategory = category ?? globalCategory;
 
-  // Fixtures reach these page rails under EITHER explicit dev opt-in — the
-  // Terminal's own source seam (NEXT_PUBLIC_TERMINAL_DATA_SOURCE=mock) or the
-  // app-wide demo flag (NEXT_PUBLIC_DEMO_MODE=1). Both default to OFF, so a
-  // real deployment renders the alternator's honest empty strip instead.
-  // The two flags stay independent on purpose: lib/terminal/source.ts keeps
-  // mock as a separate safe-by-default opt-in precisely so the primary DEX
-  // surface can never silently revert to fabricated fixtures.
-  const showFixtures = DEMO_MODE || !isLiveTerminal;
+  // Fixtures reach these page rails only with the VIEWER'S demo switch on
+  // (useDemoMode — off for everyone on a build without NEXT_PUBLIC_DEMO_MODE,
+  // and off by default for an admin on a beta build). The Terminal's own
+  // source seam (NEXT_PUBLIC_TERMINAL_DATA_SOURCE=mock) is ANDed with the
+  // switch exactly as useTerminalColumns does (`!isLiveTerminal && demo`) —
+  // which makes `demo || (!isLiveTerminal && demo)` just `demo` — so a
+  // switch-off viewer renders the alternator's honest empty strip whatever
+  // either env flag says.
+  const demo = useDemoMode();
 
+  // activePresales(false) is [] — the switch-off rail ranks no presales.
   const internalPresaleEntries = useMemo<TerminalEntry[]>(
     () =>
-      showFixtures
-        ? activePresales().map((l) => terminalEntryFromLaunch(l, "new"))
-        : [],
-    [showFixtures]
+      activePresales(demo).map((l) => terminalEntryFromLaunch(l, demo, "new")),
+    [demo]
   );
   const presaleEntries = presaleEntriesOverride ?? internalPresaleEntries;
 
@@ -79,8 +80,8 @@ export function PageRailAlternator({
   // legitimately empty. Passed as an override so the Terminal's own resolver
   // is untouched (see TrendingCueRail's `columns` prop).
   const internalColumns = useMemo<TerminalColumns | undefined>(
-    () => (DEMO_MODE ? getMockTerminalColumns("trending") : undefined),
-    []
+    () => (demo ? getMockTerminalColumns("trending") : undefined),
+    [demo]
   );
   const columns = columnsOverride ?? internalColumns;
 

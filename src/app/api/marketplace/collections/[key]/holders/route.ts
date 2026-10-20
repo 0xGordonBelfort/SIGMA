@@ -39,8 +39,10 @@
 //           total: a wallet with 10,000 pieces bought elsewhere reads as 100%
 //           concentrated. The tab must label it "of their Sigma-minted book".
 //   MOCK    the strip items' `listed` / `priceUsd` / `listedAgoMin`, which
-//           listingSource() synthesizes because there is no Listing model.
-//           GAP_LISTINGS arrives stamped mocked=true for exactly those three.
+//           listingSource() synthesizes because there is no Listing model —
+//           for a viewer with the demo switch on only. GAP_LISTINGS arrives
+//           stamped mocked=true for exactly those three; switched off, nothing
+//           on the strip is listed and the stamp is not mocked.
 //   ABSENT  any USD VALUATION of a holder's position. Valuing a position needs
 //           a floor, a floor needs listings, and MarketHolder carries no such
 //           field. This route does not add one, and will not compute one from
@@ -56,6 +58,11 @@
 // it is the precondition for the cache below, because a payload that varied by
 // viewer could not be shared between them. (The viewer-dependent slice of this
 // page — "my offers", "my holdings" — lives on other routes.)
+//
+// The ONE viewer input is the demo switch (getDemoMode — a cookie, and a
+// session read only when that cookie is set). It puts synthesized prices on
+// the strip, so a demo request bypasses the cache entirely and the cache only
+// ever holds the real table.
 //
 // It is never 401'd. This is a browse surface.
 //
@@ -80,6 +87,7 @@
 // view across instances.
 
 import { NextResponse } from "next/server";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import {
   getMarketHolders,
@@ -208,15 +216,15 @@ function parseTake(raw: string | null): { take: number } | { invalid: true } {
  *  They are properties of the SCHEMA, not of this request, so they are stamped
  *  on a failed read too — a client that marks the strip's price column as
  *  unbacked should keep marking it when the table could not be counted.
- *  GAP_LISTINGS is mocked=true because the strip's prices are synthesized;
- *  GAP_ITEM_MINT_LINK is NOT mocked, because where the join is missing the
- *  strip is empty rather than filled in. */
-function schemaGaps() {
+ *  GAP_LISTINGS is mocked for a demo viewer, because the strip's prices are
+ *  then synthesized; GAP_ITEM_MINT_LINK is NOT mocked, because where the join
+ *  is missing the strip is empty rather than filled in. */
+function schemaGaps(demo: boolean) {
   return mergeGaps([
     GAP_TRANSFERS(),
     GAP_ITEM_MINT_LINK(),
     GAP_PORTFOLIO_BREADTH(),
-    GAP_LISTINGS(true),
+    GAP_LISTINGS(demo),
     GAP_SECONDARY_SALES(),
     GAP_OFFERS(),
   ]);
@@ -238,7 +246,8 @@ function schemaGaps() {
 function failureShell(
   take: number,
   code: string,
-  message: string
+  message: string,
+  demo: boolean
 ): HoldersResponse {
   return {
     holders: {
@@ -246,7 +255,7 @@ function failureShell(
       total: 0,
       top10Pct: null,
       source: "derived",
-      gaps: schemaGaps(),
+      gaps: schemaGaps(demo),
     },
     take,
     error: code,
@@ -346,10 +355,14 @@ function putCache(key: string, payload: HoldersResponse) {
  * client that failed to initialise before any query ran), not for the expected
  * path. The expected failure path is the inline gap, handled below it.
  */
-async function load(collectionId: string, take: number): Promise<HoldersResponse> {
+async function load(
+  collectionId: string,
+  take: number,
+  demo: boolean
+): Promise<HoldersResponse> {
   let holders: MarketHolders | null;
   try {
-    holders = await getMarketHolders(collectionId, { take });
+    holders = await getMarketHolders(collectionId, { take, demo });
   } catch (err) {
     // The cause goes to the server log, never into the response: this table is
     // public, and a Prisma error string names columns, constraints and
@@ -359,7 +372,8 @@ async function load(collectionId: string, take: number): Promise<HoldersResponse
     return failureShell(
       take,
       "HOLDERS_READ_FAILED",
-      "Could not load this collection's minters."
+      "Could not load this collection's minters.",
+      demo
     );
   }
 
@@ -372,7 +386,8 @@ async function load(collectionId: string, take: number): Promise<HoldersResponse
     return failureShell(
       take,
       "COLLECTION_GONE",
-      "That collection was deleted while the table was loading."
+      "That collection was deleted while the table was loading.",
+      demo
     );
   }
 
@@ -468,6 +483,15 @@ export async function GET(
     );
   }
 
+  // ── A DEMO VIEWER NEVER TOUCHES THE CACHE ──
+  //
+  // The demo switch puts synthesized prices on the strip, and the cache below
+  // is shared by every viewer — so it holds the REAL table only (listings.ts
+  // header). A demo request is computed fresh: never read from the cache,
+  // never coalesced with a real request in flight, never written back.
+  const demo = await getDemoMode();
+  if (demo) return respond(await load(resolved.id, take, true));
+
   const ck = cacheKey(resolved.id, take);
 
   const hit = cache.get(ck);
@@ -486,7 +510,8 @@ export async function GET(
     // `.finally` rather than clearing on success: a rejected promise left in
     // the map would be re-awaited (and re-thrown) by every later request for
     // the life of the instance. `load` catches, so this is defence in depth.
-    promise = load(resolved.id, take).finally(() => inflight.delete(ck));
+    // demo is false on this path: the cache and `inflight` hold real tables only.
+    promise = load(resolved.id, take, false).finally(() => inflight.delete(ck));
     inflight.set(ck, promise);
   }
 

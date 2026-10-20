@@ -6,7 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Send, Loader2, Users, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-// DEMO_MODE-ONLY thread fixtures — [] for every id with the flag off.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+// Thread fixtures for the viewer's demo switch — [] for every id with it off.
 import { demoThreadMessages } from "@/lib/demoMessages";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
@@ -117,15 +118,16 @@ export function ConversationThread({
   // faster than React re-renders the async loadingOlder state).
   const loadingOlderRef = useRef(false);
 
-  // DEMO_MODE-ONLY: a fixture thread has no rows in the database (it is not
-  // a real Conversation), so it serves its own history and echoes sends
-  // locally instead of calling the API — which would 404 and leave the
-  // founder looking at "Couldn't load this conversation" mid-demo.
-  // demoThreadMessages() returns [] for every id with the flag off, so
-  // `isDemoThread` is false in production and nothing below changes.
+  // THE VIEWER'S DEMO SWITCH ONLY: a fixture thread has no rows in the
+  // database (it is not a real Conversation), so it serves its own history
+  // and echoes sends locally instead of calling the API — which would 404
+  // and leave the founder looking at "Couldn't load this conversation"
+  // mid-demo. demoThreadMessages() returns [] for every id with the switch
+  // off, so `isDemoThread` is false then and nothing below changes.
+  const demo = useDemoMode();
   const demoSeed = useMemo(
-    () => demoThreadMessages(conversationId, currentUserId),
-    [conversationId, currentUserId]
+    () => demoThreadMessages(conversationId, currentUserId, demo),
+    [conversationId, currentUserId, demo]
   );
   const isDemoThread = demoSeed.length > 0;
 

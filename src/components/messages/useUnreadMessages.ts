@@ -3,22 +3,22 @@
 // Polls the DM unread-count endpoint (30s), for the Messages nav badge —
 // mirrors useUnreadNotifications. The count also updates on the 30s tick after
 // a new DM arrives (the inbox itself updates instantly via realtime).
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   demoConversations,
   isDemoConversationId,
 } from "@/lib/demoMessages";
 
-// DEMO_MODE-ONLY: the fixture inbox (src/lib/demoMessages.ts) contributes
-// threads the API can't know about, so the badge adds its unread count to
-// the real one. THE TWO MUST AGREE: this is the same predicate the inbox
-// list uses to draw its green dots, off the same fixtures — it now reads
-// the very rows ConversationList renders, so it cannot drift from them.
-// With the flag off the array is empty and the badge is the API count
-// alone — a true zero still hides it.
-const DEMO_UNREAD_IDS: string[] = demoConversations()
-  .filter((c) => c.unread)
-  .map((c) => c.id);
+// THE VIEWER'S DEMO SWITCH ONLY: the fixture inbox (src/lib/demoMessages.ts)
+// contributes threads the API can't know about, so the badge adds its unread
+// count to the real one. THE TWO MUST AGREE: this is the same predicate the
+// inbox list uses to draw its green dots, off the same fixtures — it reads
+// the very rows ConversationList renders, so it cannot drift from them. The
+// ids are derived inside useUnreadMessages from useDemoMode(), never at
+// module scope (one module serves every viewer during SSR). With the switch
+// off the list is empty and the badge is the API count alone — a true zero
+// still hides it.
 
 /* ── Fixture read-state ("seen") store ─────────────────────────────────
  *
@@ -59,9 +59,12 @@ function loadSeen(): Set<string> {
 }
 
 /** Record that the viewer opened — and therefore read — a FIXTURE thread.
- *  A no-op for every real conversation id (and with demo mode off). */
-export function markDemoConversationSeen(id: string | null | undefined): void {
-  if (!id || !isDemoConversationId(id)) return;
+ *  A no-op for every real conversation id (and with the demo switch off). */
+export function markDemoConversationSeen(
+  id: string | null | undefined,
+  demo: boolean
+): void {
+  if (!id || !isDemoConversationId(id, demo)) return;
   const set = loadSeen();
   if (set.has(id)) return;
   set.add(id);
@@ -93,6 +96,14 @@ export function useUnreadMessages(): number {
   // fixture being read can't be undone by the next poll.
   const [apiCount, setApiCount] = useState(0);
   const seenIds = useSeenDemoConversations();
+  const demo = useDemoMode();
+  const demoUnreadIds = useMemo(
+    () =>
+      demoConversations(demo)
+        .filter((c) => c.unread)
+        .map((c) => c.id),
+    [demo]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -118,5 +129,5 @@ export function useUnreadMessages(): number {
 
   // Seeded so the badge is correct on first paint (and stays correct if the
   // endpoint 401s or never answers).
-  return apiCount + DEMO_UNREAD_IDS.filter((id) => !seenIds.has(id)).length;
+  return apiCount + demoUnreadIds.filter((id) => !seenIds.has(id)).length;
 }

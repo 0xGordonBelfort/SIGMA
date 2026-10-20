@@ -26,14 +26,16 @@
 // holders) is written down ONCE here, and the board + screener both resolve
 // through it. Change a number here and it moves everywhere at once.
 //
-// DEMO_MODE
-// ---------
+// THE DEMO SWITCH
+// ---------------
 // The ROWS are inert data — importing this module renders nothing. The two
-// list builders (`demoFairLaunches` / `demoPresales`) return `[]` unless
-// DEMO_MODE, and every consumer that can reach a flag-off surface gates on
-// the flag before reading the registry (see `canonicalMarketForTicker`'s
-// contract note). With NEXT_PUBLIC_DEMO_MODE unset the app renders exactly
-// the honest empty states it does today.
+// list builders (`demoFairLaunches` / `demoPresales`) take a REQUIRED `demo`
+// — the viewer's switch (getDemoMode() on the server, useDemoMode() on the
+// client) — and return `[]` when it is false; a consumer that reads the
+// registry directly checks the switch first (see
+// `canonicalMarketForTicker`'s contract note). With the switch off (always,
+// on a build without NEXT_PUBLIC_DEMO_MODE) the app renders its honest
+// empty states.
 //
 // COHERENCE RULES — do not break these:
 //   • FAKE_SIGMA_LAUNCHES ALWAYS WINS. `canonicalMarketForTicker` checks it
@@ -49,7 +51,6 @@
 //     LUNA9) are DELIBERATELY ABSENT — that route injects its own board via
 //     `boardColumnsOverride` and would contradict this table.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 
@@ -255,9 +256,9 @@ export function demoRowToLaunch(row: DemoMarketRow): FakeSigmaLaunch {
     // Graduated rows stay null: they have finished the curve, and the dock's
     // tile hides on them by design.
     //
-    // ⚠️ DEMO-ONLY. Every export in this file returns [] unless DEMO_MODE and
-    // a live query with rows wins over it, so nothing here can reach a real
-    // token.
+    // ⚠️ DEMO-ONLY. Every list builder in this file returns [] unless the
+    // caller passes the viewer's demo switch, and a live query with rows wins
+    // over it, so nothing here can reach a real token.
     raisedSol:
       row.bucket === "graduated"
         ? null
@@ -312,10 +313,10 @@ const ROW_BY_TICKER = new Map(DEMO_MARKET_ROWS.map((r) => [r.ticker, r]));
  * identity + market, canonical rows first.
  *
  * CONTRACT: this reads inert fixture data and does NOT gate itself, so a
- * caller on a surface that renders with the flag OFF (today: the DEX
- * screener universe, which the top-bar watchlist and boost rail also read)
- * MUST check DEMO_MODE before applying the result. Callers that only ever
- * run inside a demo-gated path may read it directly.
+ * caller on a surface that renders with the viewer's demo switch OFF MUST
+ * check the switch before applying the result. Callers that only ever run
+ * inside a demo-gated path (today: the DEX screener's fixture universe,
+ * buildDexRows(demo)) may read it directly.
  */
 export interface CanonicalMarket {
   /** The chain this canonical pair trades on (founder 2026-08-24).
@@ -404,15 +405,15 @@ export function canonicalMarketForTicker(
   };
 }
 
-/* ── DEMO_MODE list builders ───────────────────────────────────────── */
+/* ── Demo list builders (the viewer's switch) ──────────────────────── */
 
 /**
  * The full demo fair-launch cohort — the six canonical fair rows plus the
  * registry above, biggest cap first (the order /launchpad's own Prisma
- * query uses). EMPTY unless DEMO_MODE.
+ * query uses). EMPTY unless `demo`.
  */
-export function demoFairLaunches(): FakeSigmaLaunch[] {
-  if (!DEMO_MODE) return [];
+export function demoFairLaunches(demo: boolean): FakeSigmaLaunch[] {
+  if (!demo) return [];
   const canon = FAKE_SIGMA_LAUNCHES.filter((l) => l.kind === "fair");
   return [...canon, ...DEMO_MARKET_ROWS.map(demoRowToLaunch)].sort(
     (a, b) => b.marketCapUsd - a.marketCapUsd
@@ -421,10 +422,10 @@ export function demoFairLaunches(): FakeSigmaLaunch[] {
 
 /**
  * The full demo pre-sale cohort — the four canonical PUMP_MAX rows plus the
- * six above, fullest raise first. EMPTY unless DEMO_MODE.
+ * six above, fullest raise first. EMPTY unless `demo`.
  */
-export function demoPresales(): FakeSigmaLaunch[] {
-  if (!DEMO_MODE) return [];
+export function demoPresales(demo: boolean): FakeSigmaLaunch[] {
+  if (!demo) return [];
   const canon = FAKE_SIGMA_LAUNCHES.filter((l) => l.kind === "max");
   return [...canon, ...DEMO_PRESALE_ROWS.map(demoPresaleRowToLaunch)].sort(
     (a, b) => (b.raisedSol ?? 0) - (a.raisedSol ?? 0)
@@ -432,14 +433,21 @@ export function demoPresales(): FakeSigmaLaunch[] {
 }
 
 /**
- * Real rows win, always. Only when the query came back empty AND DEMO_MODE
- * is on does the demo cohort stand in — so a database with one real launch
- * shows that one launch, never a fixture wall on top of it.
+ * Real rows win, always. Only when the query came back empty AND the
+ * viewer's demo switch is on does the demo cohort stand in — so a database
+ * with one real launch shows that one launch, never a fixture wall on top
+ * of it.
  */
-export function withDemoFairLaunches(real: FakeSigmaLaunch[]): FakeSigmaLaunch[] {
-  return real.length > 0 ? real : demoFairLaunches();
+export function withDemoFairLaunches(
+  real: FakeSigmaLaunch[],
+  demo: boolean
+): FakeSigmaLaunch[] {
+  return real.length > 0 ? real : demoFairLaunches(demo);
 }
 
-export function withDemoPresales(real: FakeSigmaLaunch[]): FakeSigmaLaunch[] {
-  return real.length > 0 ? real : demoPresales();
+export function withDemoPresales(
+  real: FakeSigmaLaunch[],
+  demo: boolean
+): FakeSigmaLaunch[] {
+  return real.length > 0 ? real : demoPresales(demo);
 }

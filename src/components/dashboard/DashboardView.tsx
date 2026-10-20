@@ -147,13 +147,15 @@ export function DashboardView({
           value={String(data.launches.length)}
           sub={`${liveCount} live · ${gradCount} graduated`}
         />
+        {/* null = not tracked (no read layer, demo switch off): an em dash,
+            never a confident $0. */}
         <KpiTile
           icon={<Coins size={15} />}
           label="Creator earnings"
-          value={formatUsd(data.earnings.total)}
-          valueClass="text-green-400"
-          sub="super chats + fees"
-          preview
+          value={data.earnings ? formatUsd(data.earnings.total) : "\u2014"}
+          valueClass={data.earnings ? "text-green-400" : "text-ink-500"}
+          sub={data.earnings ? "super chats + fees" : "not tracked yet"}
+          preview={data.earnings != null}
           accent
         />
         <KpiTile

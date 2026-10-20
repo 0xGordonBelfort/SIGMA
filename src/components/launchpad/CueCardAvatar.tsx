@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import type { TerminalEntry } from "./terminalData";
 
@@ -121,9 +122,13 @@ export function CueHoverBubble({
   const heartRef = useRef<HTMLSpanElement>(null);
   const starRef = useRef<HTMLSpanElement>(null);
 
+  // Seeded counts only with the viewer's demo switch on (0 off).
+  const demo = useDemoMode();
   const [hearted, setHearted] = useState(false);
-  const [heartCount, setHeartCount] = useState(() => seedHearts(launch.mint));
-  const [diamondCount, setDiamondCount] = useState(() => seedDiamonds(launch.mint));
+  const [heartCount, setHeartCount] = useState(() => seedHearts(launch.mint, demo));
+  const [diamondCount, setDiamondCount] = useState(() =>
+    seedDiamonds(launch.mint, demo)
+  );
   const [pulse, setPulse] = useState(0);
 
   const heartKey = `sigma:heart:${launch.mint}`;

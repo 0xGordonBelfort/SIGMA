@@ -2,7 +2,6 @@ import Image from "next/image";
 import type { CSSProperties } from "react";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { getPersonaByHandle, type MockPersona } from "@/lib/mock-content";
 import styles from "./landing.module.css";
 
@@ -20,9 +19,13 @@ import styles from "./landing.module.css";
 // not hand-write a handle in this file — add the persona to mock-content and
 // reference it by its canonical username.
 //
-// DEMO_MODE. This whole module is fixture content — invented Diamond pulls,
-// invented SOL amounts. With NEXT_PUBLIC_DEMO_MODE off the landing renders its
-// hero and signup card with no fabricated activity at all.
+// THE DEMO SWITCH IS A REQUIRED PROP. This whole module is fixture content —
+// invented Diamond pulls, invented SOL amounts. With `demo` false the landing
+// renders its hero and signup card with no fabricated activity at all. Its
+// surfaces (landing, login, signup, onboarding) sit outside the (app) layout
+// and are reached by signed-out visitors, who are never admins and so never
+// carry the switch: they pass `demo={false}` explicitly. Never useDemoMode()
+// here — outside the (app) provider it falls back to the build flag.
 
 type Accent = "green" | "gold" | "value";
 type Segment = { text: string; accent?: Accent };
@@ -138,8 +141,8 @@ function badgesOf(p: MockPersona) {
   };
 }
 
-export function ActivityBubbles() {
-  if (!DEMO_MODE) return null;
+export function ActivityBubbles({ demo }: { demo: boolean }) {
+  if (!demo) return null;
 
   return (
     <>

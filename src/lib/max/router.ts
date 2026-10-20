@@ -71,6 +71,12 @@ export interface RouteOptions {
    *  caching lives; the router stays pure. Empty array is the safe
    *  default when no admin has authored lore yet. */
   lore?: MaxLoreEntry[];
+  /** The demo switch for THIS reply — REQUIRED, so a caller cannot
+   *  forget it. Only a private 1:1 surface (/api/max/chat) may pass
+   *  the viewer's getDemoMode(); anything broadcast to a room or
+   *  persisted (stage chat, @max mentions) passes false, so one
+   *  viewer's fixtures never reach the others. */
+  demo: boolean;
 }
 
 // Async since the real-data wiring: the live/trending/leaderboard
@@ -79,7 +85,7 @@ export interface RouteOptions {
 // they just await now.
 export async function routeReply(
   userMessage: string,
-  opts: RouteOptions = {}
+  opts: RouteOptions
 ): Promise<string> {
   const text = userMessage.trim();
   if (!text) return MAX_FALLBACK_REPLY;
@@ -103,9 +109,9 @@ export async function routeReply(
     // anchored to "how do/can I …" / "how to …", so it can't steal
     // genuine what's-live questions.
     matchHowDoI,
-    matchWhatsLive,
-    matchTrendingLaunches,
-    matchPointsRank,
+    (t) => matchWhatsLive(t, opts.demo),
+    (t) => matchTrendingLaunches(t, opts.demo),
+    (t) => matchPointsRank(t, opts.demo),
     matchPlatformOverview,
     matchSpecificUserOrToken,
     (t, raw) => matchCoPilotContextNote(t, raw, opts.spaceContext),
@@ -210,7 +216,7 @@ function matchAboutMax(t: string): string | null {
   return null;
 }
 
-async function matchWhatsLive(t: string): Promise<string | null> {
+async function matchWhatsLive(t: string, demo: boolean): Promise<string | null> {
   // NO bare `live` alternative: it used to match the word "live"
   // anywhere in the message, hijacking every question that merely
   // contained it (and making all the specific alternatives below
@@ -221,7 +227,7 @@ async function matchWhatsLive(t: string): Promise<string | null> {
       t
     )
   ) {
-    const spaces = await getLiveSpacesForMax();
+    const spaces = await getLiveSpacesForMax(demo);
     // null = the DB blinked (platform-data logged it). Don't claim
     // the stage is empty when we simply couldn't see it.
     if (spaces === null) {
@@ -254,13 +260,16 @@ async function matchWhatsLive(t: string): Promise<string | null> {
   return null;
 }
 
-async function matchTrendingLaunches(t: string): Promise<string | null> {
+async function matchTrendingLaunches(
+  t: string,
+  demo: boolean
+): Promise<string | null> {
   if (
     /\b(trend(ing)?|hot|pump\.?max|presales?|raises?|drops?|launches?|new tokens?)\b/.test(
       t
     )
   ) {
-    const launches = await getTrendingLaunchesForMax();
+    const launches = await getTrendingLaunchesForMax(demo);
     // null = DB failure (logged) — degraded, not "board is empty".
     if (launches === null) {
       return "Can't pull the board right now — my line to the data blinked. Give it a sec and ask me again.";
@@ -299,13 +308,13 @@ async function matchTrendingLaunches(t: string): Promise<string | null> {
   return null;
 }
 
-async function matchPointsRank(t: string): Promise<string | null> {
+async function matchPointsRank(t: string, demo: boolean): Promise<string | null> {
   if (
     /\b(points?|rank|leaderboard|standing|airdrop|halving|parlor|how (much|many) points|earn points)\b/.test(
       t
     )
   ) {
-    const rows = await getLeaderboardForMax();
+    const rows = await getLeaderboardForMax(demo);
     const intro =
       "Points are how Sigma decides airdrop allocation at the next Bitcoin halving (April 2028). Every action on the platform earns them.";
     const outro =

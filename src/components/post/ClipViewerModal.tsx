@@ -58,7 +58,7 @@ import { CreateClipPill } from "./CreateClipPill";
 import { InteractiveCommentsSheet } from "@/components/comments/InteractiveCommentsSheet";
 import type { ReactionEmoji } from "./ReactionButton";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { formatViewCount, type MockClip } from "@/lib/mock-content";
 import { cn } from "@/lib/utils";
 
@@ -97,12 +97,13 @@ const IDLE_HIDE_MS = 5000;
 
 /** Seed for an engagement metric the reel has no source for. Clips
  *  backed by a timeline Post carry the post's REAL counts; mock
- *  fixtures and bare Clip-table rows carry none, and outside demo mode
- *  an invented number would read as real history for a real clip — so
- *  it degrades to 0, the same honest zero `shapeClip` gives `likes`.
- *  DEMO seam only: investor demos keep the populated rail. */
-function seededCount(demoValue: number): number {
-  return DEMO_MODE ? demoValue : 0;
+ *  fixtures and bare Clip-table rows carry none, and with the viewer's
+ *  demo switch off an invented number would read as real history for a
+ *  real clip — so it degrades to 0, the same honest zero `shapeClip`
+ *  gives `likes`. DEMO seam only: investor demos keep the populated rail.
+ *  `demo` is the viewer's switch (useDemoMode()), REQUIRED. */
+function seededCount(demoValue: number, demo: boolean): number {
+  return demo ? demoValue : 0;
 }
 
 /* ─────────────────────────────────────────────────────────────────
@@ -373,6 +374,8 @@ function ClipViewerItem({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  /** The viewer's demo switch — gates the seeded engagement counts. */
+  const demo = useDemoMode();
 
   // Defaults muted because browsers reliably autoplay only muted
   // videos. The top-left toggle flips it.
@@ -398,11 +401,11 @@ function ClipViewerItem({
     clip.viewer?.bookmarked ?? false
   );
   const [bookmarkCount, setBookmarkCount] = useState(
-    clip.bookmarks ?? seededCount(7)
+    clip.bookmarks ?? seededCount(7, demo)
   );
   const [reposted, setReposted] = useState(clip.viewer?.reposted ?? false);
   const [repostCount, setRepostCount] = useState(
-    clip.reposts ?? seededCount(12)
+    clip.reposts ?? seededCount(12, demo)
   );
   /** Quote composer open state. Opens when the user picks "Quote
    *  clip" from the repost menu; closes after they post or
@@ -714,7 +717,7 @@ function ClipViewerItem({
           label="Comment"
           // Real count for Post-backed clips; the demo number only on
           // mock fixtures (which have no backend to count against).
-          count={clip.comments ?? seededCount(42)}
+          count={clip.comments ?? seededCount(42, demo)}
           active={commentsOpen}
           onClick={() => setCommentsOpen(true)}
           icon={<MessageCircle size={22} />}

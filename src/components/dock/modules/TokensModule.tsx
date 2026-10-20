@@ -4,7 +4,7 @@
 // Per the locked dock design: the module is a 2-up DENSE cue-card grid
 // reusing the REAL cuecards family (CreatorTokenCueCard + the app-wide
 // engagement bus) — no re-implementation. Data = the shared dock cache
-// (real API rows; fixtures only as the DEMO_MODE fallback).
+// (real API rows; fixtures only as the demo-switch fallback).
 //
 // CLICK FLOW (founder 2026-08-09, closing the header's old "in-dock trade
 // tickets = follow-up"): a card click opens the SEMI-EXPANDED in-dock
@@ -21,7 +21,7 @@ import { useRouter } from "next/navigation";
 import { liveFairLaunches } from "@/components/launchpad/fakeLaunches";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { useLiveLaunches } from "./LiveTokensModule";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
 import { CreatorTokenCueCard } from "@/components/cuecards/CreatorTokenCueCard";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
@@ -34,8 +34,9 @@ const MAX_CARDS = 4;
 
 export function TokensModule() {
   const router = useRouter();
+  const demo = useDemoMode();
   // REAL feed (the shared dock cache LiveTokensModule owns) — fixtures only
-  // as the DEMO_MODE fallback when the API resolves empty, matching that
+  // as the demo-switch fallback when the API resolves empty, matching that
   // module's contract. This dock tile used to render pure fixtures in every
   // viewer's default dock.
   const { launches, failed, retry } = useLiveLaunches();
@@ -47,16 +48,18 @@ export function TokensModule() {
     if (launches === null) return null;
     const fromFixture = launches.length === 0;
     const rows: FakeSigmaLaunch[] = fromFixture
-      ? DEMO_MODE
-        ? liveFairLaunches()
-        : []
+      ? liveFairLaunches(demo)
       : (launches as unknown as FakeSigmaLaunch[]);
     // The VM alone can't rebuild a TerminalEntry (no phase/price/raise
     // fields), so the raw row rides along for the ticket conversion.
     return rows
       .slice(0, MAX_CARDS)
-      .map((launch) => ({ launch, vm: launchToTokenCueVM(launch), fromFixture }));
-  }, [launches]);
+      .map((launch) => ({
+        launch,
+        vm: launchToTokenCueVM(launch, demo),
+        fromFixture,
+      }));
+  }, [launches, demo]);
   const baselines = useMemo(
     () =>
       (pairs ?? []).map(({ vm }) => ({
@@ -97,7 +100,7 @@ export function TokensModule() {
     openInDock(
       <DockTakeoverFrame label="Creator token" bare seamless onClose={clear}>
         <DockTokenSemiView
-          token={entryToTv2Token(terminalEntryFromLaunch(launch))}
+          token={entryToTv2Token(terminalEntryFromLaunch(launch, demo))}
           presale={false}
           onClose={clear}
           onExpand={() => {

@@ -13,9 +13,15 @@
 // by another user. Production wiring should replace `deriveStreamKey`
 // with a server-side route that issues + rotates real RTMP credentials
 // signed against the streaming origin.
+//
+// ⚠️ NOTHING INGESTS THAT KEY YET, so it is demo content: the derived key
+// and the ingest URL render only with the viewer's demo switch on. With it
+// off the card says RTMP ingest isn't available — a placeholder must never
+// read as a credential somebody pastes into OBS.
 
 import { useMemo, useState } from "react";
 import { Check, Copy, RadioTower, Eye, EyeOff } from "lucide-react";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 interface StreamSetupCardProps {
   /** User id (or any stable per-account identifier). Drives the
@@ -48,6 +54,8 @@ function deriveStreamKey(userId: string): string {
 }
 
 export function StreamSetupCard({ userId }: StreamSetupCardProps) {
+  // The viewer's demo switch — the placeholder credentials follow it.
+  const demo = useDemoMode();
   const streamKey = useMemo(() => deriveStreamKey(userId), [userId]);
   const rtmpUrl = "rtmp://ingest.sigma.app/live";
 
@@ -75,6 +83,15 @@ export function StreamSetupCard({ userId }: StreamSetupCardProps) {
     const tail = streamKey.slice(prefix.length);
     return prefix + "•".repeat(tail.length);
   }, [streamKey]);
+
+  if (!demo) {
+    return (
+      <p className="text-sm text-ink-300 leading-relaxed">
+        RTMP ingest isn&apos;t available yet. Your stream key and server URL
+        will appear here once Sigma issues them.
+      </p>
+    );
+  }
 
   return (
     <div>

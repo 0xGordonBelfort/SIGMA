@@ -36,7 +36,7 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useTokenQuote } from "./useTokenQuote";
 import { useShareDM } from "./useShareDM";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 type DataView = "trades" | "holders" | "callouts";
 
@@ -219,12 +219,14 @@ export function RecentTradesBody({
 }) {
   const { price: liveSolUsd } = useSolUsd();
   const solUsd = liveSolUsd ?? TRADE_SOL_USD;
-  // Recent trades are fabricated + deterministic per mint — demo only. A real
-  // beta shows an honest placeholder (below) until the indexer feeds real
-  // trades rather than inventing them beside real buy/sell controls.
+  // Recent trades are fabricated + deterministic per mint — the viewer's demo
+  // switch only. Otherwise an honest placeholder (below) until the indexer
+  // feeds real trades rather than inventing them beside real buy/sell
+  // controls.
+  const demo = useDemoMode();
   const trades = useMemo(
-    () => (DEMO_MODE ? seededRecentTrades(launch.mint, 30, solUsd) : []),
-    [launch.mint, solUsd]
+    () => (demo ? seededRecentTrades(launch.mint, 30, solUsd) : []),
+    [launch.mint, solUsd, demo]
   );
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();

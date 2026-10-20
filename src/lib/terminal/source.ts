@@ -16,7 +16,10 @@
 //
 // The board never calls these directly — it uses the `useTerminalColumns`
 // hook (useTerminalColumns.ts), which picks mock (sync) vs live (fetch)
-// based on the flag below.
+// based on the flag below AND the viewer's demo switch: "mock" serves the
+// fixture dataset only to a viewer whose switch is on (`!isLiveTerminal &&
+// demo`); everyone else reads live. Any other fixture path keyed off this
+// flag must AND it with the switch the same way.
 
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import {

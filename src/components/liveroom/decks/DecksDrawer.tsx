@@ -107,7 +107,7 @@ import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileH
 import { SocialIcon, XLogo } from "@/components/launchpad/TerminalTokenRow";
 import { terminalLinks } from "@/lib/terminal/source";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
-import type { DiamondBundleVM } from "@/lib/diamonds/types";
+import type { DiamondBundleVM, DiamondMarketData } from "@/lib/diamonds/types";
 import {
   DiamondAccountProvider,
   useDiamondAccount,
@@ -151,7 +151,10 @@ const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
 
 /* ── Fixtures ─────────────────────────────────────────────────────────── */
 
-const _fair = liveFairLaunches();
+// The fixture inventory itself — `true` because these arrays ARE the demo
+// set (viewer-independent fixture data); which set a panel renders is chosen
+// at render by useDeckFixtures() below.
+const _fair = liveFairLaunches(true);
 // The room's flagship token. Pinned bubbles + the preview top-bar reference
 // "$SIGMA", but the live fair-launch fixtures don't include it — so a click
 // deep-link couldn't resolve its chart. Seed it here (cloned shape, relabeled)
@@ -180,7 +183,7 @@ const SIGMA_TOKEN: FakeSigmaLaunch = {
 // at module scope, which cannot follow a per-viewer switch — and a REAL space
 // must get the empty set even with the switch on.
 export const DEMO_DEX_TOKENS: FakeSigmaLaunch[] = [SIGMA_TOKEN, ..._fair];
-export const DEMO_PRESALES: FakeSigmaLaunch[] = activePresales();
+export const DEMO_PRESALES: FakeSigmaLaunch[] = activePresales(true);
 // The real demo Diamond Marketplace (12 collectibles + market stats). Client-safe
 // (types-only import); the drawer's ◆ tab renders these + the real buy flow.
 // demoDiamondMarket() is fixture inventory with a fixture SOL balance, and
@@ -189,8 +192,16 @@ export const DEMO_PRESALES: FakeSigmaLaunch[] = activePresales();
 // collection." No listing is bought and nothing enters the user's wallet.
 // Demo seam only; outside demo the drawer says so and points at /diamonds,
 // which runs the real market. (Whether the fixture source is live is
-// useDeckFixtures().diamondLive.)
-const DIAMOND_MARKET = demoDiamondMarket();
+// useDeckFixtures().diamondLive.) Built lazily, and only for the demo set —
+// with the fixtures off it is never consulted.
+// Both memos keep the object STABLE across renders (the chart's floor memo
+// depends on it).
+let diamondMarketMemo: DiamondMarketData | null = null;
+let noDiamondMarketMemo: DiamondMarketData | null = null;
+function deckDiamondMarket(diamondLive: boolean): DiamondMarketData {
+  if (!diamondLive) return (noDiamondMarketMemo ??= demoDiamondMarket(false));
+  return (diamondMarketMemo ??= demoDiamondMarket(true));
+}
 
 export interface DeckMarket {
   id: string;
@@ -263,7 +274,7 @@ interface DeckPool {
 // Pools reuse the real fair-launch tokens, each paired with SOL or USDC. TVL /
 // APR / volume are derived deterministically from the token's own numbers (no
 // RNG — stays SSR-stable).
-export const DEMO_POOLS: DeckPool[] = liveFairLaunches()
+export const DEMO_POOLS: DeckPool[] = liveFairLaunches(true)
   .slice(0, 8)
   .map((l, i) => {
     const tvlUsd = Math.max(5000, Math.round(l.marketCapUsd * 0.28));
@@ -3288,6 +3299,7 @@ export function DexPanel({
   selectedMint?: string | null;
 }) {
   const { dexTokens } = useDeckFixtures();
+  const demo = useRoomDemoFurniture();
   const q = query.trim().toLowerCase();
   const rows = dexTokens.filter(
     (t) =>
@@ -3317,7 +3329,7 @@ export function DexPanel({
           // Same adapter the cue cards use — the row's ART is therefore the
           // EXACT cue-card art for this mint (same motif, same hue, same
           // "thumb" seed), so a token paints identically here and on its card.
-          const vm = launchToTokenCueVM(t);
+          const vm = launchToTokenCueVM(t, demo);
           const selected = selectedMint === t.mint;
           const up = t.change24h >= 0;
           return (
@@ -3484,9 +3496,10 @@ function TokenBubble({
 }) {
   // USD-first: figures stated at the live rate; withheld when down.
   const { price: deckSolUsd } = useSolUsd();
+  const demo = useRoomDemoFurniture();
   const isPresale = tone === "blue";
   const pct = bondingPct(launch);
-  const vm = launchToTokenCueVM(launch);
+  const vm = launchToTokenCueVM(launch, demo);
   const up = launch.change24h >= 0;
   const open = () => onOpen({ kind: "token", launch, tone });
   /* Creator-diamond destination — measured off the chip at tap time. */
@@ -5688,9 +5701,19 @@ function DiamondsPanel({
   onTarget?: (bundle: DiamondBundleVM | null) => void;
   fireNonce?: number;
 }) {
+  const { diamondLive } = useDeckFixtures();
+  // No fixture inventory outside a demo room: say so instead of an empty grid
+  // under a $0.00 floor and "0 listings".
+  if (!diamondLive) {
+    return (
+      <div className="pt-8 px-6 text-center text-[12px] text-ink-500">
+        Diamond listings aren&apos;t available in rooms yet.
+      </div>
+    );
+  }
   return (
     <DiamondAccountProvider
-      initialSolBalance={DIAMOND_MARKET.solBalance}
+      initialSolBalance={deckDiamondMarket(diamondLive).solBalance}
       onchainLive={false}
     >
       <DiamondsMarket onMenu={onMenu} onTarget={onTarget} fireNonce={fireNonce} />
@@ -5839,6 +5862,8 @@ function DiamondsMarket({
 }) {
   // USD-first: figures stated at the live rate; withheld when down.
   const { price: dmSolUsd } = useSolUsd();
+  const { diamondLive } = useDeckFixtures();
+  const market = deckDiamondMarket(diamondLive);
   const { spendFor, isOwned, buy } = useDiamondAccount();
   const [buyTarget, setBuyTarget] = useState<DiamondBundleVM | null>(null);
   /* Report the open diamond up as the bolt's subject — and null it on back
@@ -5870,8 +5895,8 @@ function DiamondsMarket({
     );
   }
 
-  const rows = chunk2(DIAMOND_MARKET.bundles);
-  const s = DIAMOND_MARKET.stats;
+  const rows = chunk2(market.bundles);
+  const s = market.stats;
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       {/* Slim market stats — ONE compact line so it doesn't push the NFT cards
@@ -5973,6 +5998,11 @@ export function DiamondChartView({
 }) {
   // USD-first: figures stated at the live rate; withheld when down.
   const { price: dcSolUsd } = useSolUsd();
+  // The fixture inventory's floors and stats only where fixtures show (a demo
+  // room, or the viewer's switch outside one); otherwise no tier lines are
+  // drawn and the stats read "—".
+  const { diamondLive } = useDeckFixtures();
+  const market = deckDiamondMarket(diamondLive);
   void onBack; // exits ride the ◆ / tab icons, the chart views' way out
   const seller = bundle.seller;
   const price = bundle.priceSol;
@@ -6038,13 +6068,13 @@ export function DiamondChartView({
   const floors = useMemo(() => {
     const out: { tier: DiamondTier; floor: number }[] = [];
     for (const tier of ["green", "gold", "blue"] as DiamondTier[]) {
-      const asks = DIAMOND_MARKET.bundles
+      const asks = market.bundles
         .filter((b) => b.tier === tier)
         .map((b) => b.priceSol);
       if (asks.length > 0) out.push({ tier, floor: Math.min(...asks) });
     }
     return out;
-  }, []);
+  }, [market]);
   const maxFloor = Math.max(...floors.map((f) => f.floor), 1);
 
   const PAD = 8;
@@ -6081,7 +6111,7 @@ export function DiamondChartView({
     [floors, maxFloor]
   );
   const strokeFor = (tier: DiamondTier) => `rgb(${TIERS[tier].rgb})`;
-  const s = DIAMOND_MARKET.stats;
+  const s = diamondLive ? market.stats : null;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="diamond-chart-view">
@@ -6185,13 +6215,13 @@ export function DiamondChartView({
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
           24h Vol{" "}
           <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
-            {dcSolUsd != null ? `$${(s.volume24hSol * dcSolUsd).toFixed(0)}` : "—"}
+            {s && dcSolUsd != null ? `$${(s.volume24hSol * dcSolUsd).toFixed(0)}` : "—"}
           </span>
         </span>
         <span className="text-[9px] font-bold uppercase tracking-wide text-ink-500">
           Listings{" "}
           <span className="ml-0.5 text-[15px] font-extrabold normal-case tracking-normal text-white">
-            {s.listings}
+            {s ? s.listings : "—"}
           </span>
         </span>
         <button

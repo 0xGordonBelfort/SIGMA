@@ -10,6 +10,7 @@ import {
   viewerMaySeePostsOf,
   visibleAuthorWhere,
 } from "@/lib/posts";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 const BodySchema = z.object({ postId: z.string().min(1) });
 
@@ -41,7 +42,9 @@ export async function GET() {
   // and lose the viewer's liked state.
   const posts = await shapePosts(
     bookmarks.map((b) => b.post),
-    user
+    user,
+    // The viewer's switch: only the fixture Q-card fallback reads it.
+    await getDemoMode()
   );
 
   return NextResponse.json({ posts });

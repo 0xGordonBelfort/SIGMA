@@ -18,10 +18,16 @@
 //          mainnet-beta on 2026-09-22. No company name on this board was
 //          invented; inventing one would have been the easy path and the
 //          wrong one, because a made-up ticker makes the whole tab a prop.
-//   SAMPLE the price and the 24h move. Both are a DETERMINISTIC function of
-//          the ticker string (see `hash` below) — not random, so the server
-//          render and the client render agree and a reload never reshuffles
-//          the board, and not a quote, so nobody should ever act on it.
+//   SAMPLE the price and the 24h move — WITH THE VIEWER'S DEMO SWITCH ON
+//          ONLY. Both are a DETERMINISTIC function of the ticker string (see
+//          `hash` below) — not random, so the server render and the client
+//          render agree and a reload never reshuffles the board, and not a
+//          quote, so nobody should ever act on it.
+//   NULL   the price and the 24h move with the switch OFF (founder
+//          2026-10-19, reversing the 2026-10-09 sanction above for real
+//          viewers): the real tickers, an em dash for both figures and an
+//          "Equity prices coming soon" note. No sample number reaches a
+//          viewer who has not asked for demo content.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // ⚠️ THE SAMPLE MARKING IS DERIVED, NEVER TRACKED
@@ -30,10 +36,12 @@
 // beside the data is how a label drifts out of step with the screen — the
 // board filters, sorts and slices these rows, and any one of those steps can
 // forget to carry a flag. Instead the marking lives IN the identity that is
-// actually rendered: every key is `fixture:equity:<SYMBOL>`, and the panel
-// asks `isEquityFixtureKey()` of the rows it just drew. The same reasoning
-// (and the same ⚠️) is already written down in the dock's CollectionsModule,
-// which derives its banner from `rows === FIXTURE_ROWS`.
+// actually rendered: every SAMPLE key is `fixture:equity:<SYMBOL>`, and the
+// panel asks `isEquityFixtureKey()` of the rows it just drew. An UNPRICED row
+// (switch off) carries no sample figure, so it is not a fixture row and its
+// key is `equity:<SYMBOL>` — the banner then has nothing to describe. The
+// same reasoning (and the same ⚠️) is already written down in the dock's
+// CollectionsModule, which derives its banner from `rows === FIXTURE_ROWS`.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // WHAT HAS TO HAPPEN FOR THIS TO BECOME REAL
@@ -46,13 +54,14 @@
 //   2. That route returns priceUsd + change24hPct per ticker, nulls included
 //      — a feed with a gap must hand back `null`, never 0, so money()'s
 //      fail-closed em dash still does its job.
-//   3. The panel swaps `equityFixtureRows()` for that fetch. Nothing else in
+//   3. The panel swaps `equityFixtureRows(demo)` for that fetch. Nothing else in
 //      the board changes: the row, the sort orders and the watchlist all read
 //      the fields below by name.
-// Until step 3 lands, every row keeps the `fixture:equity:` prefix and the
-// board keeps its banner. Do NOT strip the prefix as a shortcut to hide the
-// banner — the banner IS the prefix, and hiding it is the one failure this
-// whole file is shaped to prevent.
+// Until step 3 lands, every SAMPLE row keeps the `fixture:equity:` prefix and
+// the board keeps its banner (an unpriced board keeps its "coming soon" note).
+// Do NOT strip the prefix as a shortcut to hide the banner — the banner IS
+// the prefix, and hiding it is the one failure this whole file is shaped to
+// prevent.
 
 import { PUMP_PAIRS, type PumpPair } from "@/lib/launchpad/pumpPairs";
 
@@ -68,8 +77,13 @@ export function isEquityFixtureKey(key: string): boolean {
   return key.startsWith(EQUITY_FIXTURE_PREFIX);
 }
 
+/** The key prefix of an UNPRICED registry row (the demo switch off). NOT a
+ *  sample marking — these rows carry no sample figure. */
+const EQUITY_UNPRICED_PREFIX = "equity:";
+
 export type EquityFixtureRow = {
-  /** `fixture:equity:<SYMBOL>`. React key AND sample marking — see above. */
+  /** `fixture:equity:<SYMBOL>` on a sample row, `equity:<SYMBOL>` on an
+   *  unpriced one. React key AND sample marking — see above. */
   key: string;
   /** REAL — from PUMP_PAIRS. */
   symbol: string;
@@ -79,10 +93,12 @@ export type EquityFixtureRow = {
   issuer: string;
   /** REAL — the Solana mint, read off mainnet-beta on 2026-09-22. */
   mint: string;
-  /** SAMPLE. A deterministic function of `symbol`. Never a quote. */
-  priceUsd: number;
-  /** SAMPLE. A deterministic function of `symbol`. Never a quote. */
-  change24hPct: number;
+  /** SAMPLE (demo switch on): a deterministic function of `symbol`, never a
+   *  quote. NULL with the switch off — there is no equity price feed yet. */
+  priceUsd: number | null;
+  /** SAMPLE (demo switch on): a deterministic function of `symbol`, never a
+   *  quote. NULL with the switch off — there is no equity price feed yet. */
+  change24hPct: number | null;
 };
 
 /** The favourites-store key for an equity row.
@@ -128,31 +144,45 @@ function sampleChange(symbol: string): number {
   return Math.round(raw * 100) / 100;
 }
 
-/** Built ONCE at module load, from the real registry.
+/** The registry's equities, from the real PUMP_PAIRS table.
  *
  *  `address` is nullable on PumpPair (it is null for native SOL), so the
  *  filter below narrows on it as well as on the class — an equity row
  *  without a mint would be a registry bug, and dropping it beats rendering a
  *  row whose identity is `fixture:equity:undefined`. */
-const ROWS: readonly EquityFixtureRow[] = PUMP_PAIRS.filter(
-  (p): p is PumpPair & { address: string } =>
-    p.class === "equity" && typeof p.address === "string" && p.address.length > 0
-)
-  .map((p) => ({
-    key: `${EQUITY_FIXTURE_PREFIX}${p.symbol}`,
-    symbol: p.symbol,
-    name: p.name,
-    issuer: p.issuer,
-    mint: p.address,
-    priceUsd: samplePrice(p.symbol),
-    change24hPct: sampleChange(p.symbol),
-  }))
-  // Alphabetical by ticker is the board's "All" order, so the default view
-  // needs no sort of its own.
-  .sort((a, b) => a.symbol.localeCompare(b.symbol));
+function buildRows(sample: boolean): readonly EquityFixtureRow[] {
+  return (
+    PUMP_PAIRS.filter(
+      (p): p is PumpPair & { address: string } =>
+        p.class === "equity" && typeof p.address === "string" && p.address.length > 0
+    )
+      .map((p) => ({
+        key: `${sample ? EQUITY_FIXTURE_PREFIX : EQUITY_UNPRICED_PREFIX}${p.symbol}`,
+        symbol: p.symbol,
+        name: p.name,
+        issuer: p.issuer,
+        mint: p.address,
+        priceUsd: sample ? samplePrice(p.symbol) : null,
+        change24hPct: sample ? sampleChange(p.symbol) : null,
+      }))
+      // Alphabetical by ticker is the board's "All" order, so the default view
+      // needs no sort of its own.
+      .sort((a, b) => a.symbol.localeCompare(b.symbol))
+  );
+}
 
-/** The sample board. Returns the shared frozen array — callers must not
- *  mutate it, and every caller below copies before sorting. */
-export function equityFixtureRows(): readonly EquityFixtureRow[] {
-  return ROWS;
+/** Built lazily, once per variant, so the board keeps a stable array across
+ *  renders. Both are viewer-independent: the unpriced rows are the registry
+ *  alone, and the sample memo is only ever built for — and read by — a
+ *  demo-switch-on caller. */
+let unpricedRows: readonly EquityFixtureRow[] | null = null;
+let sampleRows: readonly EquityFixtureRow[] | null = null;
+
+/** The Stocks board. `demo` is the viewer's demo switch: ON → the sample
+ *  prices; OFF → the same real tickers with null price and 24h move. Returns
+ *  a shared array — callers must not mutate it, and every caller below
+ *  copies before sorting. */
+export function equityFixtureRows(demo: boolean): readonly EquityFixtureRow[] {
+  if (!demo) return (unpricedRows ??= buildRows(false));
+  return (sampleRows ??= buildRows(true));
 }

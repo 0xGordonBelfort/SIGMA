@@ -47,6 +47,7 @@ import {
   useDockOrModal,
 } from "@/components/dock/useDockOrModal";
 import { isDemoCohortHandle } from "@/lib/mock-content";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /** Mirrors CalloutLeaderRow in src/app/api/callouts/leaderboard/route.ts.
  *  Redeclared rather than imported (the house pattern — see Tv2HolderRow vs
@@ -78,6 +79,9 @@ const MEDAL_TONES = [
 /* ─── The board (the ONE content component) ───────────────────────────── */
 
 export function CalloutLeaderboardBoard() {
+  // The viewer's demo switch — only decides whether a persona row links (the
+  // route already merged the cohort, or not, from the same switch).
+  const demo = useDemoMode();
   const [rows, setRows] = useState<CalloutLeaderRow[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -163,6 +167,7 @@ export function CalloutLeaderboardBoard() {
                 row={r}
                 rank={i + 1}
                 isViewer={viewerId !== null && r.userId === viewerId}
+                demo={demo}
               />
             ))}
           </ol>
@@ -264,10 +269,12 @@ function LeaderRow({
   row,
   rank,
   isViewer,
+  demo,
 }: {
   row: CalloutLeaderRow;
   rank: number;
   isViewer: boolean;
+  demo: boolean;
 }) {
   const medal = rank <= 3 ? MEDAL_TONES[rank - 1] : null;
   const name = row.displayName?.trim() || row.username;
@@ -277,7 +284,7 @@ function LeaderRow({
     <li>
       <LeaderRowShell
         href={`/profile/${row.username}`}
-        linked={!isDemoCohortHandle(row.username)}
+        linked={!isDemoCohortHandle(row.username, demo)}
         className={cn(
           "flex items-center gap-3 px-3.5 py-2.5 transition-colors",
           // Viewer's own row — green tint + inset ring so the highlight
@@ -353,8 +360,8 @@ function LeaderRow({
 /** Row shell. DEMO COHORT ROWS DO NOT LINK: the seeded personas have no
  *  User row (the database is frozen), so /profile/<handle> notFound()s —
  *  a clickable 404 on stage is worse than a row that simply is not a
- *  link. Real users keep their link. isDemoCohortHandle is itself
- *  DEMO_MODE-gated, so with the flag off every row links exactly as
+ *  link. Real users keep their link. isDemoCohortHandle follows the
+ *  viewer's demo switch, so with it off every row links exactly as
  *  before. */
 function LeaderRowShell({
   href,

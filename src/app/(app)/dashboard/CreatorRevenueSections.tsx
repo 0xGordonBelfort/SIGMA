@@ -11,10 +11,10 @@
 // FounderToolsSection already uses — rather than data threaded through
 // DashboardData.
 //
-// ⚠️ GATING. getCreatorRevenueDemo() returns null unless NEXT_PUBLIC_DEMO_MODE
-// is "1", and this component returns null on null. With the flag off /dashboard
-// renders exactly what it renders today: no extra section, no invented
-// subscriber, no invented dollar. Nothing here ever mixes with real data —
+// ⚠️ GATING. getCreatorRevenueDemo(demo) returns null unless the viewer's demo
+// switch is on (useDemoMode — the build ceiling AND the admin's cookie), and
+// this component returns null on null. With the switch off /dashboard renders
+// no extra section, no invented subscriber, no invented dollar. Nothing here ever mixes with real data —
 // there is no real data to mix with.
 //
 // ⚠️ THE "use client" ON LINE 1 IS LOAD-BEARING, AND THE GATE ABOVE IS WHY THIS
@@ -34,9 +34,9 @@
 // as missing founder tools.
 //
 // Keep the directive. Everything this file imports is client-safe
-// (lib/dashboard/demo pulls only demoMode + fixtures, no prisma, no auth), and
-// DEMO_MODE is NEXT_PUBLIC_*, inlined at build time, so the gate still works
-// on the client.
+// (lib/dashboard/demo pulls only fixtures, no prisma, no auth), and the gate
+// is useDemoMode(), a client hook — outside the (app) layout's provider (the
+// dev previews) it falls back to the build flag.
 //
 // COHERENCE. Every name is a canonical persona (PERSONAS + EXTRA_AUDIENCE, the
 // same two pools the points leaderboard draws from) and every figure comes from
@@ -54,6 +54,7 @@ import {
 import { cn } from "@/lib/utils";
 import { formatUsd, formatCompactUsd } from "@/lib/portfolio/format";
 import { getCreatorRevenueDemo } from "@/lib/dashboard/demo";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { CreatorRevenueVM } from "@/lib/dashboard/types";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 // Read the volume rate, never type it. Both Stat subs below stated "0.15%" as
@@ -499,7 +500,8 @@ function Payouts({ rev }: { rev: CreatorRevenueVM }) {
    existed only because the box sat between Earnings and Subscribers. */
 
 export function CreatorRevenueSections() {
-  const rev = getCreatorRevenueDemo();
+  const demo = useDemoMode();
+  const rev = getCreatorRevenueDemo(demo);
   if (!rev) return null;
   return (
     /* Two-up instead of four full-width bands you scroll past — the single

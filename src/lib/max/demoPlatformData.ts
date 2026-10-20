@@ -1,4 +1,4 @@
-// Max AI — DEMO_MODE platform data.
+// Max AI — demo platform data (the viewer's demo switch).
 //
 // platform-data.ts reads the live tables and, by design, returns [] rather
 // than ever inventing a name ("Callers can't get a fixture out of this module
@@ -11,23 +11,22 @@
 // So this module supplies the SAME fixtures the surfaces themselves render:
 //   • live spaces  → MOCK_LIVE_SPACES (mock-content.ts)
 //   • trending     → FAKE_SIGMA_LAUNCHES (the Terminal's board)
-//   • leaderboard  → already handled upstream: fetchRankedLeaderboard merges
-//                    demoPointsLeaderboard(), so getLeaderboardForMax has
-//                    spoken the canonical cohort since that landed. Exposed
-//                    here too for CLIENT surfaces (the seeded Max thread),
-//                    which can't import prisma.
+//   • leaderboard  → handled upstream: getLeaderboardForMax applies
+//                    mergeDemoLeaderboardRows(rows, demo), the same merge the
+//                    /leaderboard page runs. Exposed here too for CLIENT
+//                    surfaces (the seeded Max thread), which can't import
+//                    prisma.
 //
-// Everything returns [] when DEMO_MODE is off, and platform-data only ever
+// Everything returns [] when `demo` is false, and platform-data only ever
 // consults these when the real query came back genuinely EMPTY — a live row
-// always wins. With the flag off, platform-data behaves exactly as it does
-// today.
+// always wins — and only OUTSIDE its shared cache, per caller. With `demo`
+// false, platform-data is the honest fetcher.
 //
 // CLIENT-SAFE: no prisma, no server-only imports. The three row types are
 // redeclared structurally rather than imported from platform-data (the same
 // house pattern mock-content uses for MockLeaderboardRow) so a client bundle
 // never reaches into a module that imports the DB client.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { MOCK_LIVE_SPACES, demoPointsLeaderboard } from "@/lib/mock-content";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 
@@ -60,10 +59,10 @@ const MAX_ROWS = 5;
  * The rooms the Live rail is showing, in the shape the router lists them.
  * One row per host (the same dedupe the real fetcher applies), newest first.
  *
- * [] unless DEMO_MODE.
+ * [] unless demo.
  */
-export function demoLiveSpacesForMax(): DemoMaxLiveSpace[] {
-  if (!DEMO_MODE) return [];
+export function demoLiveSpacesForMax(demo: boolean): DemoMaxLiveSpace[] {
+  if (!demo) return [];
   const seen = new Set<string>();
   const out: DemoMaxLiveSpace[] = [];
   const rows = MOCK_LIVE_SPACES.slice().sort(
@@ -86,10 +85,10 @@ export function demoLiveSpacesForMax(): DemoMaxLiveSpace[] {
  * no price or volume yet, which is exactly why the real query filters to
  * LIVE/GRADUATED.
  *
- * [] unless DEMO_MODE.
+ * [] unless demo.
  */
-export function demoTrendingForMax(): DemoMaxTrendingLaunch[] {
-  if (!DEMO_MODE) return [];
+export function demoTrendingForMax(demo: boolean): DemoMaxTrendingLaunch[] {
+  if (!demo) return [];
   return FAKE_SIGMA_LAUNCHES.filter(
     (l) => l.phase === "live" || l.phase === "graduated"
   )
@@ -113,15 +112,15 @@ export function demoTrendingForMax(): DemoMaxTrendingLaunch[] {
  * mergeDemoLeaderboardRows applies (points desc, username asc) — so this and
  * the real /leaderboard page can't disagree about who is #1.
  *
- * Server code should keep calling getLeaderboardForMax (it already merges this
- * cohort with any real rows). This exists for the client-side seeded thread,
- * which cannot import prisma.
+ * Server code should keep calling getLeaderboardForMax (it merges this cohort
+ * with any real rows under the caller's `demo`). This exists for the
+ * client-side seeded thread, which cannot import prisma.
  *
- * [] unless DEMO_MODE.
+ * [] unless demo.
  */
-export function demoLeaderboardForMax(limit = MAX_ROWS): DemoMaxLeaderboardRow[] {
-  if (!DEMO_MODE) return [];
-  return demoPointsLeaderboard()
+export function demoLeaderboardForMax(demo: boolean, limit = MAX_ROWS): DemoMaxLeaderboardRow[] {
+  if (!demo) return [];
+  return demoPointsLeaderboard(demo)
     .slice()
     .sort((a, b) => b.points - a.points || a.username.localeCompare(b.username))
     .slice(0, limit)

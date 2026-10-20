@@ -4,7 +4,10 @@
 // live room and the per-token "Live Chat" tab render the IDENTICAL component
 // (small square PFPs, colored @handles, fast-moving messages). Seeded per
 // launch mint, so every token gets its own dedicated, deterministic room.
-import { DEMO_MODE } from "@/lib/demoMode";
+// The seeded room, its simulator and the stock faces are demo content: they
+// follow the viewer's demo switch (useDemoMode); with it off the room starts
+// empty and only lines sent here appear.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   lazy,
   memo,
@@ -129,7 +132,9 @@ interface KickMessage {
    *  doesn't recompute (or allocate fresh URL strings) on every
    *  re-render. Set once at seed / simulator time. */
   color: string;
-  avatarUrl: string;
+  /** null → the row draws its monogram tile (no stock face stands in for
+   *  a person outside demo). */
+  avatarUrl: string | null;
 }
 
 function hashUsername(u: string): number {
@@ -163,16 +168,17 @@ function colorForUsername(
 }
 
 /** Resolve the small square PFP source for a Fast Chat row.
- *  Host gets their real face; everyone else (including "you")
- *  gets a deterministic pravatar so the avatar is stable per
- *  handle across renders. */
+ *  Host gets their real face; with the viewer's demo switch on everyone
+ *  else (including "you") gets a deterministic pravatar so the avatar is
+ *  stable per handle across renders. Otherwise null → the monogram tile. */
 function avatarForFastChat(
   username: string,
   hostUsername: string,
-  hostAvatarUrl: string | null
-): string {
+  hostAvatarUrl: string | null,
+  demo: boolean
+): string | null {
   if (username === hostUsername && hostAvatarUrl) return hostAvatarUrl;
-  return pravatarFor(username, 28);
+  return demo ? pravatarFor(username, 28) : null;
 }
 
 /** Memo'd single Fast Chat row. The KickStyleChatBody's simulator
@@ -199,17 +205,26 @@ const KickStyleRow = memo(function KickStyleRow({
           `loading="lazy"` + explicit width/height keep the
           browser from blocking on all pravatar.cc fetches at once
           and pin layout before image load. */}
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={message.avatarUrl}
-        alt=""
-        aria-hidden
-        loading="lazy"
-        decoding="async"
-        width={14}
-        height={14}
-        className="h-3.5 w-3.5 rounded-sm shrink-0 bg-ink-800 object-cover mt-px"
-      />
+      {message.avatarUrl ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={message.avatarUrl}
+          alt=""
+          aria-hidden
+          loading="lazy"
+          decoding="async"
+          width={14}
+          height={14}
+          className="h-3.5 w-3.5 rounded-sm shrink-0 bg-ink-800 object-cover mt-px"
+        />
+      ) : (
+        <span
+          aria-hidden
+          className="h-3.5 w-3.5 rounded-sm shrink-0 bg-ink-800 mt-px grid place-items-center text-[8px] font-extrabold uppercase text-ink-300"
+        >
+          {message.username.charAt(0)}
+        </span>
+      )}
       <span className="min-w-0 flex-1">
         <span
           className="font-extrabold"
@@ -278,6 +293,7 @@ export function KickStyleChatBody({
   const SEED_COUNT = 20;
   const SIMULATOR_MS = 2200;
   const BACKLOG_CAP = 80;
+  const demo = useDemoMode();
 
   // Deterministic seed for the initial backlog so the chat doesn't
   // start empty when the user flips into Fast Chat — gives an
@@ -296,9 +312,10 @@ export function KickStyleChatBody({
     // treatment via colorForUsername.
     // The seeded stream puts words in the REAL creator's mouth (the pool
     // literally includes hostUsername, and KICK_MESSAGES contains "scam",
-    // "+10% in 5 minutes wtf"). That is a demo-only affordance: outside
-    // DEMO_MODE the room starts empty and only real messages appear.
-    if (!DEMO_MODE) return [];
+    // "+10% in 5 minutes wtf"). That is a demo-only affordance: with the
+    // viewer's demo switch off the room starts empty and only real messages
+    // appear.
+    if (!demo) return [];
     const pool = [hostUsername, ...KICK_USERNAMES];
     const out: KickMessage[] = [];
     for (let i = 0; i < SEED_COUNT; i++) {
@@ -308,11 +325,11 @@ export function KickStyleChatBody({
         username,
         text: KICK_MESSAGES[Math.floor(rand() * KICK_MESSAGES.length)],
         color: colorForUsername(username, hostUsername),
-        avatarUrl: avatarForFastChat(username, hostUsername, hostAvatarUrl),
+        avatarUrl: avatarForFastChat(username, hostUsername, hostAvatarUrl, demo),
       });
     }
     return out;
-  }, [launchMint, hostUsername, hostAvatarUrl]);
+  }, [launchMint, hostUsername, hostAvatarUrl, demo]);
   const [messages, setMessages] = useState<KickMessage[]>(initial);
   useEffect(() => {
     setMessages(initial);
@@ -324,8 +341,8 @@ export function KickStyleChatBody({
   // the row render stays a pure JSX assembly.
   useEffect(() => {
     // Same reason as the seed above: this interval invents messages under
-    // real usernames (the host included). Demo seam only.
-    if (!DEMO_MODE) return;
+    // real usernames (the host included). The viewer's demo switch only.
+    if (!demo) return;
     const pool = [hostUsername, ...KICK_USERNAMES];
     const mintHash = hashUsername(launchMint);
     let i = 0;
@@ -337,7 +354,7 @@ export function KickStyleChatBody({
           username,
           text: KICK_MESSAGES[(i * 7) % KICK_MESSAGES.length],
           color: colorForUsername(username, hostUsername),
-          avatarUrl: avatarForFastChat(username, hostUsername, hostAvatarUrl),
+          avatarUrl: avatarForFastChat(username, hostUsername, hostAvatarUrl, demo),
         };
         i++;
         // Cap the backlog so the DOM doesn't grow unbounded over
@@ -348,7 +365,7 @@ export function KickStyleChatBody({
       });
     }, SIMULATOR_MS);
     return () => window.clearInterval(id);
-  }, [launchMint, hostUsername, hostAvatarUrl]);
+  }, [launchMint, hostUsername, hostAvatarUrl, demo]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Auto-scroll to bottom on every new message (Kick / Twitch UX —
@@ -368,8 +385,8 @@ export function KickStyleChatBody({
   const [draft, setDraft] = useState("");
   // Pre-compute "you"'s avatar + color once — used on every send.
   const youAvatar = useMemo(
-    () => avatarForFastChat("you", hostUsername, hostAvatarUrl),
-    [hostUsername, hostAvatarUrl]
+    () => avatarForFastChat("you", hostUsername, hostAvatarUrl, demo),
+    [hostUsername, hostAvatarUrl, demo]
   );
   const youColor = useMemo(
     () => colorForUsername("you", hostUsername),
@@ -419,7 +436,7 @@ export function KickStyleChatBody({
         },
         title: `@${m.username}`,
         subtitle: "from Live Chat",
-        avatarUrl: m.avatarUrl,
+        avatarUrl: m.avatarUrl ?? undefined,
         message: `Saw your message in chat: "${m.text}"`,
       });
     } else if (type === "repost") {
@@ -462,6 +479,11 @@ export function KickStyleChatBody({
         className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-1 font-sans"
         style={{ scrollbarWidth: "thin" }}
       >
+        {messages.length === 0 && (
+          <p className="py-6 text-center text-[12px] text-ink-500">
+            No messages yet.
+          </p>
+        )}
         {messages.map((m) => (
           <KickStyleRow key={m.id} message={m} onAction={onAction} />
         ))}

@@ -88,6 +88,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { getCurrentUser, requireUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import {
@@ -418,6 +419,10 @@ async function handleQuote(req: Request, key: string, raw: unknown) {
   // STORE the quote, so the id it hands back refuses UNAUTHORIZED at execute.
   // The sheet renders for a signed-out visitor; the button cannot fire.
   const user = await getCurrentUser().catch(() => null);
+  // The viewer's demo switch decides only what the QUOTE finds — the
+  // synthesized book (refused MOCK_LISTING) or nothing listed (refused
+  // NOT_LISTED). It never reaches execute, and no refusal depends on it.
+  const demo = await getDemoMode();
 
   let quotes: MarketBuyQuote[] | null;
   try {
@@ -428,6 +433,7 @@ async function handleQuote(req: Request, key: string, raw: unknown) {
       collectionKey: resolved.id,
       itemIndexes,
       viewerId: user?.id ?? null,
+      demo,
     });
   } catch (err) {
     // DEGRADE, NEVER 500. `quoteBuy` catches its own reads, so this is the

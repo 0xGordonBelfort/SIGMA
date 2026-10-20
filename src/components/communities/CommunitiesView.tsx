@@ -49,6 +49,7 @@ import { GrindLeaderboard } from "@/components/grind/GrindLeaderboard";
 import { demoGrindProjects } from "@/lib/grind/demo";
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { CommunitySpark } from "./CommunitySpark";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { CommunityMenu } from "./CommunityMenu";
 import type { HeartTapRects } from "./CommunityReactions";
 
@@ -186,13 +187,13 @@ export function CommunitiesView({
    *  the app-wide NEXT_PUBLIC_DEMO_MODE flag. */
   railColumns?: TerminalColumns;
   /** Optional host-supplied Syndicates cohort — same contract as
-   *  railColumns: ABSENT on the real route (which sources the DEMO_MODE
-   *  cohort via demoSyndicates()); the dev-only /preview route passes the
-   *  fixture directly. */
+   *  railColumns: ABSENT on the real route (which sources the demo cohort
+   *  via demoSyndicates(demo), the viewer's switch); the dev-only /preview
+   *  route passes the fixture directly. */
   syndicates?: SyndicateVM[];
   /** Pre-launch grinds for the Pre-launch tab. The real route passes the
    *  real campaigns (lib/grind/preLaunch.ts) whenever there is at least one;
-   *  absent, the tab stands in the DEMO_MODE cohort (flag off: the honest
+   *  absent, the tab stands in the demo cohort (switch off: the honest
    *  empty state) — real and fixture rows never share the grid, and only a
    *  fixture row (`sample`) wears the preview chip. The dev-only /preview
    *  route passes the fixture directly. */
@@ -214,6 +215,9 @@ export function CommunitiesView({
   // useSearchParams (not window.location) keeps SSR and the first client
   // render agreeing on a deep-linked ?gate=…&q=… load.
   const searchParams = useSearchParams();
+  // The viewer's demo switch (pinned per page): the fixture cohorts below
+  // stand in only when it is on.
+  const demo = useDemoMode();
   const [tab, setTab] = useState<PageTab>(() =>
     parsePageTab(searchParams.get("tab"))
   );
@@ -289,8 +293,8 @@ export function CommunitiesView({
      (useCardEngagement.onHeart opens `const base = baseline(id); if (!base)
      return;` — no count, no animation, no error). */
   const preLaunchProjects = useMemo(
-    () => grindProjects ?? demoGrindProjects(),
-    [grindProjects]
+    () => grindProjects ?? demoGrindProjects(demo),
+    [grindProjects, demo]
   );
 
   const baselines = useMemo(
@@ -364,12 +368,12 @@ export function CommunitiesView({
     // Second click on the card whose chart is ALREADY docked → enter (the
     // founder's post-buy path: the server gate decides at /c/[mint]).
     if (dockTicket?.mint === c.mint) return;
-    const launch = demoFairLaunches().find((l) => l.mint === c.mint);
+    const launch = demoFairLaunches(demo).find((l) => l.mint === c.mint);
     if (!launch) return; // mint outside the terminal registry — gate wall
     e.preventDefault();
     setDockTicket({
       mint: launch.mint,
-      token: entryToTv2Token(terminalEntryFromLaunch(launch, "new")),
+      token: entryToTv2Token(terminalEntryFromLaunch(launch, demo, "new")),
       seat: "dock",
     });
     setDockExtended(true);
@@ -438,7 +442,7 @@ export function CommunitiesView({
           : launch.phase === "live"
             ? ("mid" as const)
             : ("new" as const);
-      const token = entryToTv2Token(terminalEntryFromLaunch(launch, bucket));
+      const token = entryToTv2Token(terminalEntryFromLaunch(launch, demo, bucket));
       setDockTicket({
         mint: c.mint,
         // The click branched on the CARD's chat flag, so the ticket says the
@@ -525,7 +529,8 @@ export function CommunitiesView({
   // ── Syndicates tab ───────────────────────────────────────────────────
   // Cohort = locally created crews (localStorage, hydrated AFTER mount so
   // SSR and the first client render agree) on top of the host fixture
-  // (/preview) or the DEMO_MODE cohort. Ranking happens in the board.
+  // (/preview) or the demo cohort (the viewer's switch). Ranking happens in
+  // the board.
   const [createOpen, setCreateOpen] = useState(false);
   const [localSyndicates, setLocalSyndicates] = useState<SyndicateVM[]>([]);
   useEffect(() => {
@@ -565,8 +570,8 @@ export function CommunitiesView({
       ...serverFrats.map(boardRowFromFrat),
       ...localSyndicates,
       ...localFrats.map(boardRowFromFrat),
-      ...(syndicates ?? demoSyndicates()),
-      ...demoFrats().map(boardRowFromFrat),
+      ...(syndicates ?? demoSyndicates(demo)),
+      ...demoFrats(demo).map(boardRowFromFrat),
     ];
     const seen = new Set<string>();
     return rows
@@ -588,7 +593,7 @@ export function CommunitiesView({
             }
           : r
       );
-  }, [syndicates, serverFrats, localSyndicates, localFrats, rosterOverlay]);
+  }, [syndicates, serverFrats, localSyndicates, localFrats, rosterOverlay, demo]);
 
   const handleFratCreated = (s: FratVM) => {
     setLocalFrats((prev) => [s, ...prev.filter((x) => x.id !== s.id)]);

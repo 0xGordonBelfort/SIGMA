@@ -16,6 +16,7 @@ import { useMemo, useState } from "react";
 import { BadgeCheck, Crown, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
@@ -24,16 +25,20 @@ import {
   FRAT_MIN_MEMBERS,
   FRAT_POOL,
   PAYOUT_MIN_VERIFIED,
-  isVerifiedHandle,
+  isVerifiedHandleShown,
   verifiedMemberCount,
   type FratMemberVM,
 } from "@/lib/frats/demo";
 
 const poolByHandle = new Map(FRAT_POOL.map((u) => [u.handle, u]));
-// The mock cast can only DECORATE under demo/dev — flag-off, roster rows
-// carry no invented badges (isVerifiedHandle is gated the same way).
-function demoPersonaFor(handle: string) {
-  if (!DEMO_MODE && process.env.NODE_ENV !== "development") return undefined;
+/** Plain `next dev` without the beta flag keeps the local cast; a beta
+ *  build follows the viewer's switch alone (isVerifiedHandleShown's rule). */
+const DEV_CAST = !DEMO_MODE && process.env.NODE_ENV === "development";
+// The mock cast can only DECORATE for a viewer whose demo switch is on (or
+// plain dev) — switch-off, roster rows carry no invented badges
+// (isVerifiedHandleShown is gated the same way).
+function demoPersonaFor(handle: string, demo: boolean) {
+  if (!(demo || DEV_CAST)) return undefined;
   return poolByHandle.get(handle);
 }
 
@@ -41,6 +46,7 @@ export function MembersPanel({
   fratName,
   members,
   isAdmin,
+  payoutsOn = false,
   onChange,
   onClose,
   errorText,
@@ -48,6 +54,11 @@ export function MembersPanel({
   fratName: string;
   members: FratMemberVM[];
   isAdmin: boolean;
+  /** Server frat with payouts ON: it passed the server's 3-Verified gate at
+   *  registration, and the server still enforces it on every roster edit
+   *  (FratProfile's same short-circuit) — the banner trusts that instead of
+   *  the demo-cast count, which is 0 with the viewer's switch off. */
+  payoutsOn?: boolean;
   onChange: (next: FratMemberVM[]) => void;
   onClose: () => void;
   /** Server-sync failure (PATCH /api/frats/[id]/members rejected — the
@@ -55,12 +66,13 @@ export function MembersPanel({
   errorText?: string | null;
 }) {
   const [q, setQ] = useState("");
-  const verified = verifiedMemberCount(members);
-  const unlocked = verified >= PAYOUT_MIN_VERIFIED;
+  const demo = useDemoMode();
+  const verified = verifiedMemberCount(members, demo);
+  const unlocked = payoutsOn || verified >= PAYOUT_MIN_VERIFIED;
 
-  // Demo-layer honesty: candidates only surface under demo/dev.
-  const offerPool =
-    DEMO_MODE || process.env.NODE_ENV === "development" ? FRAT_POOL : [];
+  // Demo-layer honesty: candidates only surface with the viewer's demo
+  // switch on (or plain dev).
+  const offerPool = demo || DEV_CAST ? FRAT_POOL : [];
   const norm = q.trim().toLowerCase();
   const candidates = useMemo(
     () =>
@@ -126,8 +138,14 @@ export function MembersPanel({
               unlocked ? "text-green-300" : "text-ink-400"
             )}
           >
-            {verified}/{PAYOUT_MIN_VERIFIED} Verified members —{" "}
-            {unlocked ? "payouts unlocked" : "payouts locked"}
+            {payoutsOn && verified < PAYOUT_MIN_VERIFIED ? (
+              "Payouts on — team verified at registration"
+            ) : (
+              <>
+                {verified}/{PAYOUT_MIN_VERIFIED} Verified members —{" "}
+                {unlocked ? "payouts unlocked" : "payouts locked"}
+              </>
+            )}
           </span>
         </div>
       </div>
@@ -144,7 +162,7 @@ export function MembersPanel({
         {/* Roster */}
         <div className="space-y-0.5">
           {members.map((m) => {
-            const u = demoPersonaFor(m.handle);
+            const u = demoPersonaFor(m.handle, demo);
             const isYou = m.handle === "you";
             return (
               <div
@@ -162,7 +180,7 @@ export function MembersPanel({
                     @{m.handle}
                   </span>
                 </span>
-                {isVerifiedHandle(m.handle) && (
+                {isVerifiedHandleShown(m.handle, demo) && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-green-500/10 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-green-300 ring-1 ring-inset ring-green-400/25">
                     Verified
                   </span>

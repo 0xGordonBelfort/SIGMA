@@ -18,6 +18,7 @@ import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { cohortIdentity, demoDiamondHolding } from "@/lib/diamonds/demoCohort";
 import { formatCount } from "@/lib/streams/format";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 const VERIFIED_BADGES: UserBadge[] = [
   { kind: "FOUNDER", orgSlug: "_verified", orgName: "Verified", badgeUrl: null, goldCheck: true },
@@ -64,8 +65,13 @@ export function DiamondProfileCard({
   children: ReactNode;
 }) {
   const router = useRouter();
+  // The viewer's demo switch (not the `demo` prop above, which only says this
+  // handle has no real profile to navigate to). With it off, nothing on this
+  // card is invented: no seeded counts, no stock face, no fallback badges and
+  // no local-only Follow — an unknown number is hidden or "—".
+  const demoOn = useDemoMode();
   // Who this handle actually is, when it belongs to the shared demo cohort
-  // (null off-cohort and always null with DEMO_MODE off, so a real account
+  // (null off-cohort and always null with the switch off, so a real account
   // that happens to share a name never inherits a fixture identity).
   //
   // WHY: this popover used to derive EVERYTHING from a hash of the handle — a
@@ -73,8 +79,11 @@ export function DiamondProfileCard({
   // balance than the very row it opened off. Hovering @tobimakes on the Top-10
   // rail showed one face at 48,920 diamonds and a stranger's face at some
   // other number inside the card.
-  const identity = cohortIdentity(handle);
-  const diamondCount = diamonds ?? demoDiamondHolding(handle) ?? seed(handle, 17, 800, 40000);
+  const identity = cohortIdentity(handle, demoOn);
+  const diamondCount: number | null =
+    diamonds ??
+    demoDiamondHolding(handle, demoOn) ??
+    (demoOn ? seed(handle, 17, 800, 40000) : null);
   const rewards = useDiamondRewards();
   const triggerRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -90,7 +99,11 @@ export function DiamondProfileCard({
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const [following, setFollowing] = useState(false);
   const [hearted, setHearted] = useState(false);
-  const [hearts, setHearts] = useState(() => seed(handle, 3, 80, 2400));
+  // Seeded only in demo; with the switch off there is no real heart count to
+  // show, so the slot stays empty (the heart still fills when tapped).
+  const [hearts, setHearts] = useState<number | null>(() =>
+    demoOn ? seed(handle, 3, 80, 2400) : null
+  );
 
   // Position the popover relative to the trigger (like the deck hover cards):
   // directly below it, horizontally centred + clamped to the viewport, flipping
@@ -168,7 +181,7 @@ export function DiamondProfileCard({
   const onHeart = () => {
     if (!hearted) {
       setHearted(true);
-      setHearts((c) => c + 1);
+      setHearts((c) => (c === null ? null : c + 1));
     }
     rewards?.rewardFromHeart({
       heartRect: heartRef.current!.getBoundingClientRect(),
@@ -179,12 +192,15 @@ export function DiamondProfileCard({
     });
   };
 
-  const avatarSrc = identity?.avatarUrl ?? `https://picsum.photos/seed/${handle}-pfp/120/120`;
+  // Off-cohort with the switch off: the Avatar's initial tile, never a stock photo.
+  const avatarSrc =
+    identity?.avatarUrl ?? (demoOn ? `https://picsum.photos/seed/${handle}-pfp/120/120` : null);
   // Published follower/following counts for the eight hero personas; the
-  // handle-seeded filler for everyone else (the audience extras publish none).
-  const followerCount = identity?.followers ?? seed(handle, 7, 200, 9000);
-  const followingCount = identity?.following ?? seed(handle, 11, 40, 900);
-  const cardBadges = identity?.badges ?? VERIFIED_BADGES;
+  // handle-seeded filler for everyone else in demo (the audience extras
+  // publish none). Null with the switch off — the stats line is hidden.
+  const followerCount = identity?.followers ?? (demoOn ? seed(handle, 7, 200, 9000) : null);
+  const followingCount = identity?.following ?? (demoOn ? seed(handle, 11, 40, 900) : null);
+  const cardBadges = identity?.badges ?? (demoOn ? VERIFIED_BADGES : []);
   const [h1, h2] = hues(handle);
 
   return (
@@ -224,33 +240,37 @@ export function DiamondProfileCard({
                   <span className="truncate">@{handle}</span>
                   {verified && <BadgeRow badges={cardBadges} size={13} max={2} />}
                 </div>
-                <div className="mt-1.5 flex items-center gap-3 text-[10px] leading-none text-ink-400">
-                  <span>
-                    <b className="font-extrabold text-white">{formatCount(followerCount)}</b> followers
-                  </span>
-                  <span>
-                    <b className="font-extrabold text-white">{formatCount(followingCount)}</b> following
-                  </span>
-                </div>
+                {followerCount !== null && followingCount !== null && (
+                  <div className="mt-1.5 flex items-center gap-3 text-[10px] leading-none text-ink-400">
+                    <span>
+                      <b className="font-extrabold text-white">{formatCount(followerCount)}</b> followers
+                    </span>
+                    <span>
+                      <b className="font-extrabold text-white">{formatCount(followingCount)}</b> following
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Follow toggle */}
-            <button
-              type="button"
-              aria-pressed={following}
-              onClick={(e) => {
-                e.stopPropagation();
-                setFollowing((f) => !f);
-              }}
-              className={`mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98] ${
-                following
-                  ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
-                  : "bg-green-500 text-black hover:bg-green-400"
-              }`}
-            >
-              {following ? "Following" : "Follow"}
-            </button>
+            {/* Follow toggle — local-only (no follow is written), so demo only. */}
+            {demoOn && (
+              <button
+                type="button"
+                aria-pressed={following}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFollowing((f) => !f);
+                }}
+                className={`mt-3 w-full rounded-lg px-3.5 py-1.5 text-[11px] font-bold transition-all duration-150 active:scale-[0.98] ${
+                  following
+                    ? "bg-white/10 text-white ring-1 ring-inset ring-white/20 hover:bg-white/[0.16]"
+                    : "bg-green-500 text-black hover:bg-green-400"
+                }`}
+              >
+                {following ? "Following" : "Follow"}
+              </button>
+            )}
 
             {/* heart (left) + diamond (right) footer */}
             <div className="mt-3 flex items-center justify-between border-t border-ink-800 pt-2.5">
@@ -267,11 +287,11 @@ export function DiamondProfileCard({
                 }`}
               >
                 <Heart size={15} fill={hearted ? "currentColor" : "none"} />
-                {formatCount(hearts)}
+                {hearts !== null && formatCount(hearts)}
               </button>
               <span ref={diamondRef} className="inline-flex items-center gap-1.5 text-[12px] font-bold tabular-nums text-green-300">
                 <Gem size={15} />
-                {formatCount(diamondCount)}
+                {diamondCount !== null ? formatCount(diamondCount) : "—"}
               </span>
             </div>
           </div>,

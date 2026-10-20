@@ -1,4 +1,4 @@
-// The Diamond Marketplace's DEMO_MODE cast — ONE cohort across all four tabs.
+// The Diamond Marketplace's demo cast — ONE cohort across all four tabs.
 //
 // WHY THIS FILE EXISTS. Every /diamonds surface used to run its own invented
 // cast: the collectibles grid sold from @nova / @kairo / @zenith, the Vault's
@@ -12,8 +12,9 @@
 // badges, same follower counts, same Green-Diamond holding, everywhere.
 //
 // RULES THIS FILE KEEPS
-//   • Every list builder is EMPTY unless DEMO_MODE. With the flag off the
-//     surfaces fall back to their existing honest empty states.
+//   • Every builder takes a REQUIRED `demo` (the viewer's demo switch) and is
+//     EMPTY unless it is true. With the switch off the surfaces fall back to
+//     their existing honest empty states.
 //   • NO WALLET ADDRESSES. A demo persona is data, not an account; printing a
 //     base58 string next to a real-looking name reads as a real wallet. The
 //     seller VM's optional `wallet` / `profileUsername` stay UNSET, which is
@@ -25,7 +26,6 @@
 // Owned by the /diamonds surfaces. mock-content.ts is shared and NOT edited
 // here — this module only READS PERSONAS.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { EXTRA_AUDIENCE, getPersonaByHandle } from "@/lib/mock-content";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import type { CollectionVM } from "@/lib/collections/types";
@@ -60,10 +60,10 @@ export const DEMO_DIAMOND_HOLDINGS: ReadonlyArray<{ handle: string; diamonds: nu
 const HOLDING_BY_HANDLE = new Map(DEMO_DIAMOND_HOLDINGS.map((h) => [h.handle, h.diamonds]));
 
 /** This handle's published Green-Diamond balance, or null when they aren't in
- *  the demo cohort (and ALWAYS null with the flag off — a real user named after
- *  a persona must never inherit a fixture balance). */
-export function demoDiamondHolding(handle: string): number | null {
-  if (!DEMO_MODE) return null;
+ *  the demo cohort (and ALWAYS null with the switch off — a real user named
+ *  after a persona must never inherit a fixture balance). */
+export function demoDiamondHolding(handle: string, demo: boolean): number | null {
+  if (!demo) return null;
   return HOLDING_BY_HANDLE.get(handle.toLowerCase()) ?? null;
 }
 
@@ -86,11 +86,11 @@ const AUDIENCE_BY_HANDLE = new Map(EXTRA_AUDIENCE.map((a) => [a.username, a]));
 /**
  * Resolve a handle against the demo cast — the eight hero PERSONAS first, then
  * the audience extras the live-room grids and the points-board padding use.
- * Null for anything off-cohort, and ALWAYS null with the flag off, so a real
+ * Null for anything off-cohort, and ALWAYS null with the switch off, so a real
  * account that happens to share a name can never inherit a fixture face.
  */
-export function cohortIdentity(handle: string): CohortIdentity | null {
-  if (!DEMO_MODE) return null;
+export function cohortIdentity(handle: string, demo: boolean): CohortIdentity | null {
+  if (!demo) return null;
   const key = handle.toLowerCase();
   const hero = getPersonaByHandle(key);
   if (hero) {
@@ -117,17 +117,10 @@ export function cohortIdentity(handle: string): CohortIdentity | null {
   return null;
 }
 
-/** The cohort member's avatar, so the same handle wears the same face on the
- *  rail, the reveal feed, the hover card and the timeline. Null off-cohort —
- *  callers keep their existing fallback. */
-export function demoCohortAvatar(handle: string): string | null {
-  return cohortIdentity(handle)?.avatarUrl ?? null;
-}
-
 /** True when this cohort member carries a badge anywhere else in the app, so a
  *  gold check on /diamonds always agrees with the badges on their posts. */
-export function demoCohortVerified(handle: string): boolean {
-  return (cohortIdentity(handle)?.badges.length ?? 0) > 0;
+export function demoCohortVerified(handle: string, demo: boolean): boolean {
+  return (cohortIdentity(handle, demo)?.badges.length ?? 0) > 0;
 }
 
 /* ── Seller / creator identity ────────────────────────────────────────── */
@@ -135,8 +128,8 @@ export function demoCohortVerified(handle: string): boolean {
 /** Build a marketplace seller from a cohort handle: real persona name, avatar
  *  and badges — and deliberately NO wallet and NO profileUsername, so nothing
  *  fabricates an address or links to a profile route that doesn't exist. */
-export function cohortSeller(handle: string): DiamondBundleVM["seller"] {
-  const p = cohortIdentity(handle);
+export function cohortSeller(handle: string, demo: boolean): DiamondBundleVM["seller"] {
+  const p = cohortIdentity(handle, demo);
   return {
     username: p?.username ?? handle,
     displayName: p?.displayName ?? null,
@@ -146,8 +139,8 @@ export function cohortSeller(handle: string): DiamondBundleVM["seller"] {
 }
 
 /** Same identity in the shape the Collections/Diamonds landing cards want. */
-function cohortCreator(handle: string): CollectionVM["creator"] {
-  const p = cohortIdentity(handle);
+function cohortCreator(handle: string, demo: boolean): CollectionVM["creator"] {
+  const p = cohortIdentity(handle, demo);
   return {
     username: p?.username ?? handle,
     displayName: p?.displayName ?? null,
@@ -284,10 +277,10 @@ const COLLECTION_SEEDS: CollectionSeed[] = [
  * The Collections landing rows — canonical creators, mixed launch states
  * (LIVE / UPCOMING / SOLD_OUT) so the launchpad reads like a real board.
  *
- * EMPTY unless DEMO_MODE.
+ * EMPTY unless `demo`.
  */
-export function demoCohortCollections(): CohortCollectionVM[] {
-  if (!DEMO_MODE) return [];
+export function demoCohortCollections(demo: boolean): CohortCollectionVM[] {
+  if (!demo) return [];
   return COLLECTION_SEEDS.map((s, i) => ({
     id: `demo-col-${i + 1}`,
     slug: s.slug,
@@ -308,8 +301,8 @@ export function demoCohortCollections(): CohortCollectionVM[] {
     // diamond to the creator), so publishing them equal keeps the table's
     // ◆ and ♥ columns from contradicting each other.
     diamonds: s.hearts,
-    verified: demoCohortVerified(s.handle),
-    creator: cohortCreator(s.handle),
+    verified: demoCohortVerified(s.handle, demo),
+    creator: cohortCreator(s.handle, demo),
     viewerIsCreator: false,
     demo: true,
     floorSol: s.floorSol,
@@ -344,10 +337,10 @@ const DIAMOND_ITEM_SEEDS: Array<[handle: string, tier: DiamondTier, serial: numb
  * first by hearts. Same cohort as the grid, so a diamond you see on the rail
  * belongs to somebody you can also find selling in the Diamonds tab.
  *
- * EMPTY unless DEMO_MODE.
+ * EMPTY unless `demo`.
  */
-export function demoCohortDiamondItems(): DiamondItemVM[] {
-  if (!DEMO_MODE) return [];
+export function demoCohortDiamondItems(demo: boolean): DiamondItemVM[] {
+  if (!demo) return [];
   return DIAMOND_ITEM_SEEDS.map(([handle, tier, serial, floorSol, hearts], i) => ({
     id: `demo-di-${i + 1}`,
     name: `${tier === "gold" ? "Gold" : tier === "blue" ? "Blue" : "Green"} Diamond #${String(serial).padStart(4, "0")}`,
@@ -356,7 +349,7 @@ export function demoCohortDiamondItems(): DiamondItemVM[] {
     floorSol,
     hearts,
     diamonds: hearts,
-    creator: cohortCreator(handle),
+    creator: cohortCreator(handle, demo),
     viewerIsCreator: false,
     demo: true,
   }));

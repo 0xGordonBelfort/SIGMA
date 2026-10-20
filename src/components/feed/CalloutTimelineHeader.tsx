@@ -71,6 +71,7 @@ import { formatPct } from "@/lib/portfolio/format";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
 import { launchToTokenCueVM } from "@/components/cuecards/adapters";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useTv2Callouts } from "@/components/launchpad/tradeViewV2/useTv2Tables";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 
@@ -197,9 +198,12 @@ export function CalloutTimelineHeader({
   className?: string;
 }) {
   // The bubble's own market cap, from the one adapter that owns that rule.
+  // The adapter takes the viewer's demo switch (the bubble below renders with
+  // the same value); marketCapUsd itself never depends on it.
+  const demo = useDemoMode();
   const currentMarketCapUsd = useMemo(
-    () => launchToTokenCueVM(launch).marketCapUsd,
-    [launch]
+    () => launchToTokenCueVM(launch, demo).marketCapUsd,
+    [launch, demo]
   );
 
   const calledAt = callout.calledAtMarketCapUsd;

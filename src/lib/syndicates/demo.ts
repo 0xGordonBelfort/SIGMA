@@ -9,9 +9,9 @@
 // no table literally named "Syndicate" and none is planned.
 // As a demo layer this module follows the same
 // convention as lib/communities/demo.ts: every value is CLIENT-SAFE and
-// stable across reloads, and the demo cohort is DEMO_MODE-only (the dev
-// /preview route passes PREVIEW_SYNDICATES directly as a prop instead —
-// NEXT_PUBLIC_DEMO_MODE stays global and untouched).
+// stable across reloads, and the demo cohort shows only for a viewer whose
+// demo switch is on (the dev /preview route passes PREVIEW_SYNDICATES
+// directly as a prop instead).
 //
 // People are NEVER invented here: the verified pool is derived from the
 // canonical cast in lib/mock-content.ts (the demoMessages coherence rule —
@@ -250,10 +250,11 @@ const DEMO_SYNDICATES: SyndicateVM[] = [
   },
 ];
 
-/** The demo leaderboard cohort — DEMO_MODE only (same contract as
- *  demoCommunityCards: nothing here can leak into a flag-off render). */
-export function demoSyndicates(): SyndicateVM[] {
-  return DEMO_MODE ? DEMO_SYNDICATES : [];
+/** The demo leaderboard cohort — only when the viewer's demo switch is on
+ *  (same contract as demoCommunityCards: nothing here can leak into a
+ *  switch-off render). */
+export function demoSyndicates(demo: boolean): SyndicateVM[] {
+  return demo ? DEMO_SYNDICATES : [];
 }
 
 /** Fixture export for the dev-only /preview route (flag-off design review). */
@@ -291,10 +292,10 @@ export function pnlForTimeframe(
 }
 
 /** Mock "Total Syndicate Payouts · this month" figure for the board's
- *  head bubble — demo/dev-only, same gate as the member picker pool
- *  (a real figure needs a real payouts pipeline; null → no bubble). */
-export function payoutsMonthUsd(): number | null {
-  return DEMO_MODE || process.env.NODE_ENV === "development" ? 124_590 : null;
+ *  head bubble — the viewer's demo switch, or plain `next dev` without the
+ *  flag (a real figure needs a real payouts pipeline; null → no bubble). */
+export function payoutsMonthUsd(demo: boolean): number | null {
+  return demo || (!DEMO_MODE && process.env.NODE_ENV === "development") ? 124_590 : null;
 }
 
 /* ── The 0.15% volume pool (live ticker) ────────────────────────────────
@@ -309,8 +310,8 @@ const POOL_FLOOR_USD = 8_400;
 const POOL_EPOCH_MS = Date.parse("2026-08-15T00:00:00Z");
 const POOL_RATE_PER_SEC = 0.93;
 
-export function volumePoolUsdAt(nowMs: number): number | null {
-  if (!(DEMO_MODE || process.env.NODE_ENV === "development")) return null;
+export function volumePoolUsdAt(nowMs: number, demo: boolean): number | null {
+  if (!(demo || (!DEMO_MODE && process.env.NODE_ENV === "development"))) return null;
   const elapsedSec = Math.max(0, (nowMs - POOL_EPOCH_MS) / 1000);
   return POOL_FLOOR_USD + elapsedSec * POOL_RATE_PER_SEC;
 }

@@ -460,7 +460,9 @@ function normaliseIndexes(raw: number[]): number[] {
  *  should not look fixed when settlement ships. */
 function buyGaps(listings: ListingSource): MarketGap[] {
   return mergeGaps(listings.gaps, [
-    GAP_LISTINGS(true),
+    // Mocked exactly when the quote was priced off the synthesized book (a
+    // viewer with the demo switch on); the empty book is not a sample.
+    GAP_LISTINGS(listings.source === "mock"),
     GAP_NFT_SETTLEMENT(),
     GAP_ROYALTY(),
     GAP_ITEM_MINT_LINK(),
@@ -593,11 +595,18 @@ function buildQuote(args: {
  * truth is that we could not look. So that path refuses the whole batch with
  * LISTINGS_UNAVAILABLE and the quotes are NOT STORED — an unstored quote
  * cannot be executed, which is the fail-closed outcome.
+ *
+ * `demo` is the viewer's demo switch (the route's getDemoMode(), REQUIRED). On,
+ * the quote prices off the synthesized book and refuses MOCK_LISTING exactly as
+ * before; off, nothing is listed, so a quote that reaches the listing check
+ * refuses NOT_LISTED. Either way every refusal below stands — the switch only
+ * decides what the quote finds, never whether anything fills.
  */
 export async function quoteBuy(input: {
   collectionKey: string;
   itemIndexes: number[];
   viewerId: string | null;
+  demo: boolean;
 }): Promise<MarketBuyQuote[] | null> {
   const indexes = normaliseIndexes(input.itemIndexes);
 
@@ -616,7 +625,7 @@ export async function quoteBuy(input: {
   if (!col) return null;
   if (indexes.length === 0) return [];
 
-  const listings = listingSource(async () => col.supply);
+  const listings = listingSource(async () => col.supply, input.demo);
 
   // Three batched reads, in parallel. None of them is per-item: the chain is
   // a property of the collection, so one gas read covers all fifty.
@@ -752,7 +761,12 @@ export async function executeBuy(input: {
     .catch(() => null);
   if (!col) return fail("COLLECTION_NOT_FOUND");
 
-  const listings = listingSource(async () => col.supply);
+  // Re-read the SAME book the quote was priced against, read off the stored
+  // record and never off the live demo switch (the money verb does not consult
+  // it): a quote priced off the synthesized book re-reads it, so the compare
+  // below and the MOCK_LISTING guard fire exactly as they always have; any
+  // other quote re-reads the real book, which has nothing listed today.
+  const listings = listingSource(async () => col.supply, stored.mocked);
   const book = await listings
     .forItems(stored.collectionId, [stored.itemIndex])
     .catch(() => null);

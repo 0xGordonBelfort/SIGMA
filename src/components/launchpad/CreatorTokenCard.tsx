@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
@@ -72,9 +73,14 @@ export function CreatorTokenCard({
   const up = launch.change24h >= 0;
 
   // Diamond + heart counts — the SAME seeds the live modal's counters
-  // use, so a token's feed card and its trading modal agree.
-  const diamonds = useMemo(() => seedDiamonds(launch.mint), [launch.mint]);
-  const hearts = useMemo(() => seedHearts(launch.mint), [launch.mint]);
+  // use, so a token's feed card and its trading modal agree (0 with the
+  // viewer's demo switch off).
+  const demo = useDemoMode();
+  const diamonds = useMemo(
+    () => seedDiamonds(launch.mint, demo),
+    [launch.mint, demo]
+  );
+  const hearts = useMemo(() => seedHearts(launch.mint, demo), [launch.mint, demo]);
 
   // ── Heart → Diamond reward (shared bus; consistent with the Terminal
   //     rows). Tapping the heart likes the token AND mints a diamond: a heart

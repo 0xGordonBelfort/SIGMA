@@ -24,6 +24,7 @@ import {
   withDemoPresales,
 } from "@/lib/launchpad/demoLaunches";
 import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 export const dynamic = "force-dynamic";
 
@@ -68,7 +69,7 @@ export default async function TerminalSmokePage({
       orderBy: { createdAt: "desc" },
       take: 100,
     }),
-    getOpenPredictionMarkets(),
+    getOpenPredictionMarkets(DEMO_MODE),
   ]);
 
   return (
@@ -76,11 +77,12 @@ export default async function TerminalSmokePage({
       <div className="min-h-screen bg-ink-900 px-4">
         <Suspense fallback={null}>
           <LaunchpadPageLayout
-            // Same DEMO_MODE stand-in the real /launchpad page applies —
+            // Same demo stand-in the real /launchpad page applies (there on
+            // the viewer's switch; here, a preview route, on the build flag) —
             // real rows win, [] with the flag off.
-            fairLaunches={withDemoFairLaunches(fairRows.map(serializeForCard))}
-            presales={withDemoPresales(presaleRows.map(serializeForCard))}
-            predictionMarkets={withDemoPredictionMarkets(predictionMarkets)}
+            fairLaunches={withDemoFairLaunches(fairRows.map(serializeForCard), DEMO_MODE)}
+            presales={withDemoPresales(presaleRows.map(serializeForCard), DEMO_MODE)}
+            predictionMarkets={withDemoPredictionMarkets(predictionMarkets, DEMO_MODE)}
             initialTab={initialTab}
             viewer={null}
           />

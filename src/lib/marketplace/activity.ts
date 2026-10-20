@@ -256,7 +256,8 @@ async function hydrateItems(
   supply: number,
   mints: MintRow[],
   identities: Map<string, MarketIdentity>,
-  now: number
+  now: number,
+  demo: boolean
 ): Promise<Map<number, MarketItem>> {
   const out = new Map<number, MarketItem>();
   const indexes = [...new Set(mints.map((m) => m.index).filter((i): i is number => i != null))];
@@ -270,7 +271,9 @@ async function hydrateItems(
     if (m.index != null && !mintByIndex.has(m.index)) mintByIndex.set(m.index, m);
   }
 
-  const listings = listingSource(async () => supply);
+  // The viewer's demo switch decides whether the synthesized book is read at
+  // all; switched off, nothing on the page is listed (listings.ts header).
+  const listings = listingSource(async () => supply, demo);
   const [rows, counts, listingMap] = await Promise.all([
     prisma.generatedItem
       .findMany({
@@ -362,6 +365,10 @@ export interface GetActivityOpts {
    *  ({ take, events }), because `nextCursor` is unusable without a way to
    *  send it back. A caller that passes only take/events is unaffected. */
   cursor?: string | null;
+  /** The viewer's demo switch — the route's per-request getDemoMode(),
+   *  REQUIRED. On, a row's item carries the synthesized listing; off, no item
+   *  is listed and GAP_LISTINGS is not stamped mocked. */
+  demo: boolean;
 }
 
 /**
@@ -372,7 +379,7 @@ export interface GetActivityOpts {
  */
 export async function getMarketActivity(
   collectionKey: string,
-  opts: GetActivityOpts = {}
+  opts: GetActivityOpts
 ): Promise<MarketActivity | null> {
   const resolved = await resolveCollectionKey(collectionKey);
   if (!resolved) return null;
@@ -393,7 +400,7 @@ export async function getMarketActivity(
   const gaps = mergeGaps([
     GAP_SECONDARY_SALES(),
     GAP_TRANSFERS(),
-    GAP_LISTINGS(true),
+    GAP_LISTINGS(opts.demo),
     GAP_OFFERS(),
     GAP_ITEM_MINT_LINK(),
   ]);
@@ -519,7 +526,8 @@ export async function getMarketActivity(
     col.supply,
     page,
     identities,
-    now
+    now,
+    opts.demo
   );
 
   const rows: MarketActivityRow[] = page.map((m) => {

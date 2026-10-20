@@ -22,6 +22,7 @@ import { useState } from "react";
 import { Diamond, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 interface DiamondRule {
   id: string;
@@ -64,8 +65,12 @@ const MOCK_TOKEN_RULES: DiamondRule[] = [
 type TokenMode = "ALL" | "SIGMA" | "WHITELIST";
 
 export function DiamondRewardsConsole() {
-  const [marketRules, setMarketRules] = useState(MOCK_MARKET_RULES);
-  const [tokenRules, setTokenRules] = useState(MOCK_TOKEN_RULES);
+  // The sample overrides are invented rules (no DiamondRule table yet), so
+  // they follow the viewer's demo switch; with it off both groups start on
+  // their empty rows. A flip reloads the page, so the seed never goes stale.
+  const demo = useDemoMode();
+  const [marketRules, setMarketRules] = useState(() => (demo ? MOCK_MARKET_RULES : []));
+  const [tokenRules, setTokenRules] = useState(() => (demo ? MOCK_TOKEN_RULES : []));
   const [tokenMode, setTokenMode] = useState<TokenMode>("SIGMA");
   // Seeded from the engine's own constant, never a literal. This read "5"
   // against a shipped rate of 4, and then 0.2 — a hardcoded number here

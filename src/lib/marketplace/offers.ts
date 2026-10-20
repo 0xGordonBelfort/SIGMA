@@ -125,8 +125,14 @@ export function validateOffer(input: CreateOfferInput): string | null {
    THE IN-MEMORY SOURCE
    ════════════════════════════════════════════════════════════════════ */
 
-/** Per-collection books. Module-level: see the header's three caveats. */
+/** Per-collection books of the offers USERS placed. Module-level: see the
+ *  header's three caveats. Shared by every viewer, so it never holds a seeded
+ *  level — those live in `seeds` and are merged in per read, demo only. */
 const books = new Map<string, OfferRecord[]>();
+/** The seeded demo levels per collection. Fixture data, viewer-independent,
+ *  built lazily and only for a viewer with the demo switch on; a demo-off
+ *  read never consults it. */
+const seeds = new Map<string, OfferRecord[]>();
 /** Monotonic id counter. Not Date.now()-based — two offers placed in the same
  *  millisecond would collide, and a React key collision in the book is a real
  *  render bug (one already cost this page a pass). */
@@ -169,13 +175,22 @@ function seedBook(collectionId: string, floorUsd: number | null): OfferRecord[] 
   });
 }
 
-function bookFor(collectionId: string, floorUsd: number | null): OfferRecord[] {
+function bookFor(collectionId: string): OfferRecord[] {
   let b = books.get(collectionId);
   if (!b) {
-    b = seedBook(collectionId, floorUsd);
+    b = [];
     books.set(collectionId, b);
   }
   return b;
+}
+
+function seedsFor(collectionId: string, floorUsd: number | null): OfferRecord[] {
+  let s = seeds.get(collectionId);
+  if (!s) {
+    s = seedBook(collectionId, floorUsd);
+    seeds.set(collectionId, s);
+  }
+  return s;
 }
 
 /** Expire in place on read. There is no cron for a Map, and an expired offer
@@ -195,31 +210,36 @@ function sweepExpired(rows: OfferRecord[]): OfferRecord[] {
  * @param floorOf resolves a collection's floor, used ONLY to place the seeded
  *   book sensibly relative to it. Injected so this module never imports the
  *   listing source and the two cannot deadlock on each other.
+ * @param demo the viewer's demo switch (REQUIRED). On, the seeded levels are
+ *   merged under the users' offers; off, the book is the users' offers only.
  */
 export function memoryOfferSource(
-  floorOf: (collectionId: string) => Promise<number | null>
+  floorOf: (collectionId: string) => Promise<number | null>,
+  demo: boolean
 ): OfferSource {
   return {
     source: "mock",
-    gaps: [GAP_OFFERS(true)],
+    gaps: [GAP_OFFERS(demo)],
 
     async list(collectionId) {
-      const floor = await floorOf(collectionId);
-      return sweepExpired(bookFor(collectionId, floor)).filter(
-        (o) => o.status === "ACTIVE"
-      );
+      // Users' offers first (newest first, as `create` unshifts them), then
+      // the seeded levels — the order the single seeded book used to hold.
+      const placed = sweepExpired(bookFor(collectionId));
+      const seeded = demo
+        ? sweepExpired(seedsFor(collectionId, await floorOf(collectionId)))
+        : [];
+      return [...placed, ...seeded].filter((o) => o.status === "ACTIVE");
     },
 
     async mine(collectionId, userId) {
-      const floor = await floorOf(collectionId);
-      return sweepExpired(bookFor(collectionId, floor)).filter(
+      // A seeded level has no bidder, so it is never anyone's.
+      return sweepExpired(bookFor(collectionId)).filter(
         (o) => o.bidderUserId === userId && o.status === "ACTIVE"
       );
     },
 
     async create(input) {
-      const floor = await floorOf(input.collectionId);
-      const book = bookFor(input.collectionId, floor);
+      const book = bookFor(input.collectionId);
       const qty = input.quantity ?? 1;
       const rec: OfferRecord = {
         id: nextId(),
@@ -251,6 +271,12 @@ export function memoryOfferSource(
         hit.status = "CANCELLED";
         return { ok: true };
       }
+      // A seeded level (demo only) has no bidder: never the caller's.
+      if (demo) {
+        for (const rows of seeds.values()) {
+          if (rows.some((o) => o.id === offerId)) return { ok: false, error: "NOT_YOURS" };
+        }
+      }
       return { ok: false, error: "NOT_FOUND" };
     },
 
@@ -276,14 +302,17 @@ export function memoryOfferSource(
 /** Gaps every offer surface should report, whether or not it wrote anything. */
 export const OFFER_GAPS: MarketGap[] = [GAP_OFFERS(true), GAP_NFT_SETTLEMENT()];
 
-/** The ONE place a caller resolves an offer backend. */
+/** The ONE place a caller resolves an offer backend. `demo` is the caller's
+ *  per-request getDemoMode() — REQUIRED, so a missed caller fails to compile. */
 export function offerSource(
-  floorOf: (collectionId: string) => Promise<number | null>
+  floorOf: (collectionId: string) => Promise<number | null>,
+  demo: boolean
 ): OfferSource {
-  return memoryOfferSource(floorOf);
+  return memoryOfferSource(floorOf, demo);
 }
 
 /** Test/dev helper — drop every book. Never called from a request path. */
 export function __resetOfferBooks(): void {
   books.clear();
+  seeds.clear();
 }

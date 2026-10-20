@@ -13,9 +13,11 @@ import { prisma } from "@/lib/prisma";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { getBadgesForUsers } from "@/lib/badges";
-// DEMO_MODE-ONLY: [] with the flag off, so the empty state below is exactly
-// what a real creator with no subscribers still sees. See src/lib/profile-demo.ts.
+// Demo switch only: [] with the viewer's switch off, so the empty state below
+// is exactly what a real creator with no subscribers sees. See
+// src/lib/profile-demo.ts.
 import { demoFollowRows, demoPersonaProfile } from "@/lib/profile-demo";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
 
@@ -28,16 +30,19 @@ export default async function ProfileSubscribersPage({
   // Usernames are stored lowercase — normalize the route param so
   // capitalized links resolve instead of 404ing.
   const username = rawUsername.toLowerCase();
-  const user = await prisma.user.findUnique({
-    where: { username },
-    select: { id: true },
-  });
+  const [user, demo] = await Promise.all([
+    prisma.user.findUnique({
+      where: { username },
+      select: { id: true },
+    }),
+    getDemoMode(),
+  ]);
 
-  // DEMO_MODE-ONLY: the demo cohort has no User rows but their profiles
-  // render (see the persona branch in ../page.tsx), so their tiles have to
-  // land somewhere. Null unless the flag is on AND the handle is in the
-  // cohort — an unknown handle still 404s.
-  const persona = user ? null : demoPersonaProfile(username);
+  // Demo switch only: the demo cohort has no User rows but their profiles
+  // render with it on (see the persona branch in ../page.tsx), so their tiles
+  // have to land somewhere. Null unless the viewer's switch is on AND the
+  // handle is in the cohort — an unknown handle still 404s.
+  const persona = user ? null : demoPersonaProfile(username, demo);
   if (!user && !persona) notFound();
 
   const subs = user
@@ -69,11 +74,12 @@ export default async function ProfileSubscribersPage({
   }));
 
   // Real subscribers win outright; the fixture only fills a genuinely empty
-  // list, and only under DEMO_MODE (demoFollowRows returns [] otherwise).
+  // list, and only with the viewer's demo switch on (demoFollowRows returns
+  // [] otherwise).
   const rows =
     realRows.length > 0
       ? realRows
-      : demoFollowRows(username, "followers").slice(0, 24);
+      : demoFollowRows(username, "followers", demo).slice(0, 24);
 
   return (
     <div className="-mx-4">

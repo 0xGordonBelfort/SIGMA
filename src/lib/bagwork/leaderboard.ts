@@ -7,10 +7,12 @@ import "server-only";
 // No FX oracle is assumed: we rank by number of bounties completed (then by
 // SOL earned, then USDC) and display each currency total separately rather
 // than inventing a blended dollar value.
+//
+// The caches hold REAL rows only. Each public reader takes the viewer's
+// `demo` and applies the demo fallback AFTER the cached read, per request.
 
 import { unstable_cache } from "next/cache";
 import { prisma } from "@/lib/prisma";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { rawToNumber, displayCompact } from "./format";
 import { estimateRewardUsd } from "./reward";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
@@ -121,17 +123,17 @@ const getCached = unstable_cache(
   { revalidate: 60 }
 );
 
-export async function getTopBountyEarners(limit = 8): Promise<TopEarnerVM[]> {
+export async function getTopBountyEarners(demo: boolean, limit = 8): Promise<TopEarnerVM[]> {
   try {
     const all = await getCached();
     if (all.length > 0) return all.slice(0, limit);
-    if (DEMO_MODE) return demoTopEarners().slice(0, limit);
+    if (demo) return demoTopEarners(demo).slice(0, limit);
     return [];
   } catch (err) {
     // Same rule as getBounties: never swap in fake people/money outside
     // demo mode — a DB failure must read as an empty rail.
     console.warn("[bagwork] getTopBountyEarners failed:", err instanceof Error ? err.message : err);
-    if (DEMO_MODE) return demoTopEarners().slice(0, limit);
+    if (demo) return demoTopEarners(demo).slice(0, limit);
     return [];
   }
 }
@@ -188,14 +190,14 @@ async function fetchHighestOpen(limit: number): Promise<HighestOpenVM[]> {
 
 const getHighestOpenCached = unstable_cache(() => fetchHighestOpen(6), ["bagwork-highest-open"], { revalidate: 60 });
 
-export async function getHighestOpenBounties(limit = 3): Promise<HighestOpenVM[]> {
+export async function getHighestOpenBounties(demo: boolean, limit = 3): Promise<HighestOpenVM[]> {
   try {
     const all = await getHighestOpenCached();
     if (all.length > 0) return all.slice(0, limit);
-    if (DEMO_MODE) return demoHighestOpen().slice(0, limit);
+    if (demo) return demoHighestOpen(demo).slice(0, limit);
     return [];
   } catch {
-    if (DEMO_MODE) return demoHighestOpen().slice(0, limit);
+    if (demo) return demoHighestOpen(demo).slice(0, limit);
     return [];
   }
 }
@@ -231,14 +233,14 @@ async function fetchRecentPayouts(limit: number): Promise<RecentPayoutVM[]> {
 
 const getRecentPayoutsCached = unstable_cache(() => fetchRecentPayouts(8), ["bagwork-recent-payouts"], { revalidate: 60 });
 
-export async function getRecentPayouts(limit = 5): Promise<RecentPayoutVM[]> {
+export async function getRecentPayouts(demo: boolean, limit = 5): Promise<RecentPayoutVM[]> {
   try {
     const all = await getRecentPayoutsCached();
     if (all.length > 0) return all.slice(0, limit);
-    if (DEMO_MODE) return demoRecentPayouts().slice(0, limit);
+    if (demo) return demoRecentPayouts(demo).slice(0, limit);
     return [];
   } catch {
-    if (DEMO_MODE) return demoRecentPayouts().slice(0, limit);
+    if (demo) return demoRecentPayouts(demo).slice(0, limit);
     return [];
   }
 }

@@ -1,22 +1,23 @@
 // Demo fallback for the Creator Dashboard. The launches list CAN be real (the
-// server shell queries TokenLaunch where createdById = user.id), but a creator
-// with no indexed launches — or a dev DB without rows — falls back to this sample
-// so the hub is always demonstrable. Earnings + Big Red pot have no consolidated
-// read layer yet, so they are demo here regardless (flagged demo:true).
+// server shell queries TokenLaunch where createdById = user.id); a creator with
+// no indexed launches gets this sample ONLY under the viewer's demo switch, so
+// the hub is demonstrable on beta. Earnings + Big Red pot have no consolidated
+// read layer yet: outside demo they are not tracked (earnings: null), never a
+// sample figure.
 //
 // Deterministic, no randomness — SSR and hydration agree. Mirrors lib/portfolio/demo.
 //
-// ── TWO SAMPLES, ONE ENTRY POINT ──────────────────────────────────────────
+// ── ONE SAMPLE, ONE ENTRY POINT ───────────────────────────────────────────
 // Same split as lib/portfolio/demo:
 //
-//   • DEMO_MODE ON  — the creator's launches are CANONICAL cue-card tokens read
+//   • demo ON   — the creator's launches are CANONICAL cue-card tokens read
 //     straight out of FAKE_SIGMA_LAUNCHES (GOAT / MICHI / FWOG live, NEBL / PYR
 //     in presale), so a price or market cap here is the same figure the Terminal
 //     prints for that ticker, and the tint matches the same ticker's row on
 //     /portfolio. Earnings come from lib/portfolio/demoStory — the SAME module
 //     the Portfolio's Rewards strip reads, so the two pages cannot disagree
 //     about how much this person made.
-//   • FLAG OFF       — byte-for-byte the sample this file has always returned.
+//   • demo OFF  — an EMPTY hub: no launches, earnings not tracked.
 //
 // WHY THESE THREE LIVE TOKENS. GOAT, MICHI and NEBL are the fixture rows that
 // already carry `creatorWallet: Dez…B263`, the address FAKE_SIGMA_LAUNCHES
@@ -24,7 +25,6 @@
 // design review" — i.e. the fixture's own answer to "which tokens does the demo
 // creator own?". FWOG and PYR round the set out to a five-row table with both
 // phases represented.
-import { DEMO_MODE } from "@/lib/demoMode";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { PERSONAS, EXTRA_AUDIENCE } from "@/lib/mock-content";
 import {
@@ -308,9 +308,9 @@ function demoRow(
 }
 
 /** The fixture detail for one demo launch, or null when it has no campaign.
- *  DEMO_MODE only — with the flag off there are no fixture campaigns. */
-export function preLaunchDemoDetail(mint: string): PreLaunchDetailVM | null {
-  if (!DEMO_MODE) return null;
+ *  demo only — with the viewer's switch off there are no fixture campaigns. */
+export function preLaunchDemoDetail(mint: string, demo: boolean): PreLaunchDetailVM | null {
+  if (!demo) return null;
   const launch = canonicalLaunches().find((l) => l.mint === mint);
   const pl = launch?.preLaunch;
   const spec = CREATOR_LAUNCHES.find((c) => c.ticker === launch?.ticker)?.preLaunch;
@@ -511,12 +511,11 @@ function subscribers(): SubscriberVM[] {
  * The creator revenue view model — referral performance, subscribers, payouts
  * and the earnings curve.
  *
- * NULL unless DEMO_MODE. None of these four have a read layer, so with the flag
- * off the whole band is absent rather than empty: /dashboard renders exactly
- * what it renders today.
+ * NULL unless demo. None of these four have a read layer, so with the viewer's
+ * switch off the whole band is absent rather than empty.
  */
-export function getCreatorRevenueDemo(): CreatorRevenueVM | null {
-  if (!DEMO_MODE) return null;
+export function getCreatorRevenueDemo(demo: boolean): CreatorRevenueVM | null {
+  if (!demo) return null;
   const users = referredUsers();
   return {
     earningsSeries: CREATOR_EARNINGS_SERIES,
@@ -558,122 +557,9 @@ export function getCreatorRevenueDemo(): CreatorRevenueVM | null {
   };
 }
 
-/* ══ Legacy sample (flag OFF — unchanged) ═════════════════════════════════
- *
- * Exactly what this file returned before the canonical fixture landed.
- */
-const LEGACY_SAMPLE: DashboardData = {
-  demo: true,
-  launches: [
-    {
-      mint: "Wojak1111111111111111111111111111111111111",
-      ticker: "WOJAK",
-      name: "Wojak",
-      colorRgb: "59,109,17",
-      // No fixture artwork for the legacy sample — neutral fallback.
-      logoUrl: null,
-      phase: "graduated",
-      kind: "FAIR_LAUNCH",
-      priceUsd: 0.00792,
-      marketCapUsd: 1_240_000,
-      volume24hUsd: 84_200,
-      change24hPct: 12.4,
-      holderCount: 1240,
-      graduationPct: null,
-      chain: "solana" as const,
-      features: {
-        degenMode: false,
-        whitelist: false,
-        goldenHour: false,
-        gold: true,
-        tokenizedAgent: true,
-        bigRed: true,
-      },
-      bigRed: {
-        enabled: true,
-        buybackPct: 60,
-        mode: "TARGET_MCAP",
-        targetMcapUsd: 1_000_000,
-        potNative: 1.24,
-      },
-      pool: { tvlUsd: 312_000, feeTier: "STANDARD", myLpUsd: 6240 },
-    },
-    {
-      mint: "Sigma22222222222222222222222222222222222222",
-      ticker: "SIGMA",
-      name: "Sigma",
-      colorRgb: "24,95,165",
-      // No fixture artwork for the legacy sample — neutral fallback.
-      logoUrl: null,
-      phase: "live",
-      kind: "PUMP_MAX",
-      priceUsd: 0.01523,
-      marketCapUsd: 610_000,
-      volume24hUsd: 42_300,
-      change24hPct: 5.2,
-      holderCount: 820,
-      graduationPct: 64,
-      chain: "solana" as const,
-      features: {
-        degenMode: true,
-        whitelist: false,
-        goldenHour: false,
-        teamBps: 10,
-        devBps: 20,
-        holdersBps: 20,
-        tokenizedAgent: false,
-        bigRed: false,
-      },
-      bigRed: {
-        enabled: false,
-        buybackPct: 50,
-        mode: "MANUAL",
-        targetMcapUsd: null,
-        potNative: 0,
-      },
-      pool: null,
-    },
-    {
-      mint: "Pump3333333333333333333333333333333333333",
-      ticker: "PUMP",
-      name: "Pump",
-      colorRgb: "153,53,86",
-      // No fixture artwork for the legacy sample — neutral fallback.
-      logoUrl: null,
-      phase: "presale",
-      kind: "PUMP_MAX",
-      priceUsd: null,
-      marketCapUsd: 0,
-      volume24hUsd: 0,
-      change24hPct: 0,
-      holderCount: 310,
-      graduationPct: 14,
-      chain: "solana" as const,
-      features: {
-        degenMode: false,
-        whitelist: true,
-        goldenHour: false,
-        tokenizedAgent: false,
-        bigRed: false,
-      },
-      bigRed: {
-        enabled: false,
-        buybackPct: 50,
-        mode: "MANUAL",
-        targetMcapUsd: null,
-        potNative: 0,
-      },
-      pool: null,
-    },
-  ],
-  earnings: {
-    superChatsUsd: 1280,
-    predictionFeesUsd: 410,
-    dexFeesUsdEst: 152,
-    total: 1842,
-  },
-};
-
-export function getDashboardDemo(): DashboardData {
-  return DEMO_MODE ? canonicalDemo() : LEGACY_SAMPLE;
+/** The canonical demo hub, or an EMPTY one (no launches, earnings not
+ *  tracked) with the viewer's demo switch off. */
+export function getDashboardDemo(demo: boolean): DashboardData {
+  if (!demo) return { launches: [], earnings: null, demo: false };
+  return canonicalDemo();
 }

@@ -96,7 +96,7 @@ import { MaxAvatar } from "./MaxAvatar";
 import { MaxOrb } from "./MaxOrb";
 import { MAX_HEADER_SUBTITLE } from "./personality";
 import { cancelSpeech, isVoiceAvailable, speakText } from "./maxVoice";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { demoMaxThread } from "@/lib/max/demoThread";
 
 interface ChatMessage {
@@ -175,17 +175,19 @@ export function MaxConsole({
   subtitle?: string;
   autoFocus?: boolean;
 }) {
-  // DEMO_MODE seeds a short, REAL exchange (see lib/max/demoThread.ts — every
-  // reply in it is the router's own output for that question, built from the
-  // canonical leaderboard cohort and the Terminal's board, so no figure here
-  // can drift from the surface it came from). Lazy initializer: the offsets
-  // are computed once per mount, not on every render.
+  // The viewer's demo switch seeds a short, REAL exchange (see
+  // lib/max/demoThread.ts — every reply in it is the router's own output for
+  // that question, built from the canonical leaderboard cohort and the
+  // Terminal's board, so no figure here can drift from the surface it came
+  // from). Lazy initializer: the offsets are computed once per mount, not on
+  // every render.
   //
-  // demoMaxThread() returns [] with the flag OFF, so an un-flagged build
+  // demoMaxThread(false) returns [], so with the switch OFF the console
   // starts at [] and shows the empty state exactly as it does today. "New
   // chat" clears to [] either way, which is how a demo gets back to the
   // starter cards.
-  const [messages, setMessages] = useState<ChatMessage[]>(() => demoMaxThread());
+  const demo = useDemoMode();
+  const [messages, setMessages] = useState<ChatMessage[]>(() => demoMaxThread(demo));
   const [draft, setDraft] = useState("");
   const [thinking, setThinking] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -407,7 +409,7 @@ export function MaxConsole({
         style={{ scrollBehavior: "smooth" }}
       >
         {empty ? (
-          <EmptyState onPick={sendMessage} />
+          <EmptyState onPick={sendMessage} demo={demo} />
         ) : (
           <div className="space-y-3 py-3">
             {messages.map((msg) =>
@@ -532,7 +534,15 @@ function HeaderButton({
  * viewer's own balances, so the panel says that out loud instead of
  * letting a chat cursor imply otherwise. Starter prompts stay inside
  * the same boundary. */
-function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
+function EmptyState({
+  onPick,
+  demo,
+}: {
+  onPick: (prompt: string) => void;
+  /** The viewer's demo switch — the same value the router's fallback
+   *  follows on /api/max/chat. */
+  demo: boolean;
+}) {
   return (
     <div className="flex min-h-full flex-col justify-center py-6">
       {/* The shell orb, at the hero's existing 60px slot. Same component
@@ -552,18 +562,18 @@ function EmptyState({ onPick }: { onPick: (prompt: string) => void }) {
       {/* The boundary, stated plainly.
           Two versions, and the difference is a real difference in what Max
           can do — not decoration. The router's live/trending/leaderboard
-          matchers read lib/max/platform-data, which on a DEMO build falls
-          back to the SAME fixtures the Live rail and the Terminal render
-          (see lib/max/demoPlatformData). So with the flag on Max genuinely
-          can list rooms, tickers and standings, and claiming otherwise would
-          contradict the thread he just answered. With the flag OFF this
-          renders the original copy, word for word. What neither version
+          matchers read lib/max/platform-data, which under the viewer's demo
+          switch falls back to the SAME fixtures the Live rail and the
+          Terminal render (see lib/max/demoPlatformData). So with the switch
+          on Max genuinely can list rooms, tickers and standings, and claiming
+          otherwise would contradict the thread he just answered. With it OFF
+          this renders the original copy, word for word. What neither version
           claims: reading your balances, or moving money. */}
       <div className="mx-auto mt-4 w-full max-w-[380px] rounded-xl border border-white/10 bg-ink-900 px-3 py-2.5">
         <div className="font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-ink-500">
           What I don&apos;t have
         </div>
-        {DEMO_MODE ? (
+        {demo ? (
           <p className="mt-1 text-[11.5px] leading-snug text-ink-300">
             I can read the boards — who&apos;s live, what&apos;s trending,
             where the points stand. I can&apos;t read your wallet or your

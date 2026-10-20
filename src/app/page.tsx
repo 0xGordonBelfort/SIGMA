@@ -100,8 +100,10 @@ export default function LandingPage() {
           </div>
         </div>
 
-        {/* Floating social-proof notifications (anchored to the stage) */}
-        <ActivityBubbles />
+        {/* Floating social-proof notifications (anchored to the stage).
+            Fixtures only, and a logged-out visitor is never in demo mode,
+            so the public landing shows none. */}
+        <ActivityBubbles demo={false} />
       </div>
     </main>
   );

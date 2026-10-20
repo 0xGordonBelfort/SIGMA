@@ -78,10 +78,9 @@ const LaunchDetailModal = dynamic(
 );
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
-import { DEMO_MODE } from "@/lib/demoMode";
-// The viewer's demo switch (beta header toggle): fixture LIVE SPACE embeds,
-// and a post that is nothing but one, only. The rest of this file's
-// fixtures stay on the build flag.
+// The viewer's demo switch (beta header toggle): fixture LIVE SPACE embeds
+// (and a post that is nothing but one), the seeded diamond count, the Q-card
+// market adapter and the TRADE-mode placeholder chart all follow it.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
@@ -322,14 +321,17 @@ export const PostCard = memo(function PostCard({
   >(post.reactions ?? []);
   const [bookmarkCount, setBookmarkCount] = useState(initialCounts.bookmarks);
   const [repostCount, setRepostCount] = useState(initialCounts.reposts);
+  /** The viewer's demo switch — the seeded diamond base just below, the
+   *  Q-card market adapter and the whole-post backstop further down. */
+  const demoOn = useDemoMode();
 
   // Diamond counter shown in the engagement row (just before the ⋮ menu, per
   // review): the cue-card economy — a fresh heart from the viewer MINTS a
   // diamond, so the count ticks up (with a sigma-count-pop) the moment they
-  // react. The seeded 40–4040 base is a DEMO seam — outside demo a real
-  // post shows only real mints (the viewer's own heart until a per-post
-  // diamond aggregate exists server-side).
-  const baseDiamonds = DEMO_MODE
+  // react. The seeded 40–4040 base is a DEMO seam on the viewer's switch —
+  // with it off every post, real or not, shows only real mints (the viewer's
+  // own heart until a per-post diamond aggregate exists server-side).
+  const baseDiamonds = demoOn
     ? 40 + (seedFrom(`${post.id}-diamonds`) % 4000)
     : 0;
   const diamondCount = baseDiamonds + (liked ? 1 : 0);
@@ -348,8 +350,6 @@ export const PostCard = memo(function PostCard({
   /** The author's @handle in the byline — the reward's second
    *  destination (the creator's diamond). */
   const creatorRef = useRef<HTMLSpanElement>(null);
-  /** The viewer's demo switch — read for the whole-post backstop below. */
-  const demoOn = useDemoMode();
 
   /**
    * Fire the reward — ONLY on a genuine no-react → reacted transition.
@@ -554,11 +554,17 @@ export const PostCard = memo(function PostCard({
   // quote) would then draw as an empty shell — author row, a months-old
   // date and a bare engagement bar. Any caller that still hands one in
   // with the switch off gets nothing instead. A post with anything else
-  // to show keeps rendering; only its embed goes.
+  // to show keeps rendering; only its embed goes. Same for a share whose
+  // fixture subject never resolved at all: a ⇄ repost of a fixture token
+  // (`quotedLaunchMint` only — shapePosts resolves fixture mints for the
+  // switch only) or of a demo room (no Stream row, so `stream` is null)
+  // arrives with nothing to draw.
   if (
     !demoOn &&
-    post.stream &&
-    isDemoRoomId(post.stream.id) &&
+    // An EMBEDDED quote is shaped with no stream and no quoted launch, so a
+    // quote of a real go-live post or token repost arrives bare and must
+    // still draw; only a top-level card with nothing to show is dropped.
+    (post.stream ? isDemoRoomId(post.stream.id) : !embedded) &&
     !post.body &&
     post.media.length === 0 &&
     !post.quotedPost &&
@@ -843,7 +849,7 @@ export const PostCard = memo(function PostCard({
                       null otherwise) — multi-outcome/sports quotes fall back
                       to the compact LivePredictionCard so the frame is never
                       an empty bordered box. */}
-                  {marketToCueVM(quotedMarket) ? (
+                  {marketToCueVM(quotedMarket, demoOn) ? (
                     <TimelineMarketCard market={quotedMarket} />
                   ) : (
                     <LivePredictionCard market={quotedMarket} compact />
@@ -2006,6 +2012,7 @@ export function LiveCardWrapper({
   children: React.ReactNode;
 }) {
   const { ref, inView } = useInViewport<HTMLAnchorElement>();
+  const demoOn = useDemoMode();
 
   // Only mount the camera preview for STAGE / PODCAST — those are the
   // modes where the host's video is the canonical content. AUDIO and
@@ -2016,8 +2023,10 @@ export function LiveCardWrapper({
     wantsCamera && inView && !!roomName;
 
   // TRADE-mode chart overlay seed — keyed off the streamId so the path
-  // is stable across re-renders for the same space.
-  const tradeChart = viewMode === "TRADE";
+  // is stable across re-renders for the same space. It is a procedural,
+  // always-up sparkline, not the room's market, so it is demo furniture:
+  // with the viewer's switch off a TRADE card keeps its plain graphic.
+  const tradeChart = demoOn && viewMode === "TRADE";
 
   return (
     <Link

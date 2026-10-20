@@ -2,8 +2,9 @@
 // every launch gets a profile page in the user-profile grammar (banner
 // hero, square art stagger, stats, description, socials). Thin server
 // shell mirroring /c/[mint]/page.tsx's resolution: real TokenLaunch row
-// first, then the DEMO_MODE cohort fallback (those mints cannot exist in
-// the frozen database), honest notFound() otherwise. Read-only — unlike
+// first, then the demo cohort fallback with the viewer's demo switch on
+// (those mints cannot exist in the frozen database), honest notFound()
+// otherwise. Read-only — unlike
 // the chat page this never upserts the Community row, so a profile view
 // can't create state.
 import { notFound } from "next/navigation";
@@ -13,7 +14,7 @@ import {
   CommunityProfile,
   type CommunityProfileData,
 } from "@/components/communities/CommunityProfile";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
 import { demoExtrasFor } from "@/lib/communities/demo";
 import { getPersonaByHandle } from "@/lib/mock-content";
@@ -51,12 +52,17 @@ export default async function CommunityProfilePage({
     },
   });
 
+  // The viewer's demo switch, once per request: it decides the fixture
+  // fallback below and the demo creator handle on a real launch.
+  const demo = await getDemoMode();
+
   if (!launch) {
     // DEMO FALLBACK — same contract as /c/[mint]: the /communities cards
-    // are built from the demo cohort under DEMO_MODE and every one links
-    // through here, but those mints cannot exist in the frozen database.
-    const demoLaunch = DEMO_MODE
-      ? [...demoFairLaunches(), ...demoPresales()].find((l) => l.mint === mint)
+    // are built from the demo cohort with the viewer's switch on and every
+    // one links through here, but those mints cannot exist in the frozen
+    // database.
+    const demoLaunch = demo
+      ? [...demoFairLaunches(demo), ...demoPresales(demo)].find((l) => l.mint === mint)
       : undefined;
     if (!demoLaunch) notFound();
     const persona = getPersonaByHandle(demoLaunch.creator);
@@ -106,8 +112,8 @@ export default async function CommunityProfilePage({
     bannerMediaType: launch.bannerMediaType,
     description: launch.description || launch.tagline || null,
     // Creator identity in descending order of truth — /c/[mint]'s exact
-    // rules (Sigma owner → truncated on-chain wallet → DEMO_MODE demo
-    // handle → empty ⇒ "Creator unknown").
+    // rules (Sigma owner → truncated on-chain wallet → demo handle with the
+    // viewer's switch on → empty ⇒ "Creator unknown").
     creator: launch.createdBy
       ? {
           handle: launch.createdBy.username,
@@ -120,7 +126,7 @@ export default async function CommunityProfilePage({
             avatarUrl: null,
             isReal: false,
           }
-        : DEMO_MODE
+        : demo
           ? { handle: extras.demoHandle, avatarUrl: null, isReal: false }
           : { handle: "", avatarUrl: null, isReal: false },
     badges: launch.createdBy ? badges : [],

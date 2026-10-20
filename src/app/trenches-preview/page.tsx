@@ -21,6 +21,7 @@ import {
   withDemoPresales,
 } from "@/lib/launchpad/demoLaunches";
 import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { TrenchesPreviewClient } from "./TrenchesPreviewClient";
 
 export const dynamic = "force-dynamic";
@@ -51,7 +52,7 @@ export default async function TrenchesPreviewPage() {
       orderBy: { createdAt: "desc" },
       take: 100,
     }),
-    getOpenPredictionMarkets(),
+    getOpenPredictionMarkets(DEMO_MODE),
   ]);
 
   return (
@@ -60,9 +61,9 @@ export default async function TrenchesPreviewPage() {
       // these props feed the SURROUNDING tabs (Creators / Pre-Sales) and the
       // trending rail, which are empty against the frozen DB. DEMO_MODE
       // stand-in only — real rows win, [] with the flag off.
-      fairLaunches={withDemoFairLaunches(fairRows.map(serializeForCard))}
-      presales={withDemoPresales(presaleRows.map(serializeForCard))}
-      predictionMarkets={withDemoPredictionMarkets(predictionMarkets)}
+      fairLaunches={withDemoFairLaunches(fairRows.map(serializeForCard), DEMO_MODE)}
+      presales={withDemoPresales(presaleRows.map(serializeForCard), DEMO_MODE)}
+      predictionMarkets={withDemoPredictionMarkets(predictionMarkets, DEMO_MODE)}
     />
   );
 }

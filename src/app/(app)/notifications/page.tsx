@@ -4,19 +4,20 @@
 // read on render so the badge resets when you visit. Client hydration is
 // minimal — the rows themselves are static <Link>s.
 //
-// ⚠ TEMPORARY: DEMO_MODE-only fixtures from src/lib/demoNotifications.ts
-// are appended to the real DB rows below so the founder can see a rich
-// variety of notification types render in the UI while the relevant
-// event emitters are still being wired up (super chat, prediction
+// ⚠ TEMPORARY: fixtures from src/lib/demoNotifications.ts, for the viewer's
+// demo switch only, are appended to the real DB rows below so the founder
+// can see a rich variety of notification types render in the UI while the
+// relevant event emitters are still being wired up (super chat, prediction
 // resolution, token buys, points). To remove, delete that file, this
 // import and the `withMocks` merge step in the render path. The fixture
-// list returns [] with NEXT_PUBLIC_DEMO_MODE off, so production already
-// renders DB rows alone.
+// list returns [] with the switch off, so those viewers already see DB
+// rows alone.
 import { Bell, CheckCircle2 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { cachedFixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 import {
   demoNotifications,
   type NotificationRowData,
@@ -27,9 +28,24 @@ export const dynamic = "force-dynamic";
 
 export default async function NotificationsPage() {
   const me = await requireUser();
+  const demo = await getDemoMode();
+  // With the switch off, CALLOUT rows about a FIXTURE subject (a call an
+  // admin made on demo content — src/lib/callouts/fixtureSubject.ts) stay
+  // out: that token or market does not exist for this viewer. POST
+  // /api/callouts no longer fans those out; this covers rows written before.
+  // The `calloutId: null` arm keeps every non-callout row (a bare `notIn`
+  // never matches NULL). A failed fixture read leaves the feed as it was.
+  const fixtureIds = demo
+    ? []
+    : await cachedFixtureCalloutIds().catch(() => [] as string[]);
 
   const rows = await prisma.notification.findMany({
-    where: { recipientId: me.id },
+    where: {
+      recipientId: me.id,
+      ...(fixtureIds.length > 0
+        ? { OR: [{ calloutId: null }, { calloutId: { notIn: fixtureIds } }] }
+        : {}),
+    },
     orderBy: { createdAt: "desc" },
     take: 50,
     include: {
@@ -117,11 +133,11 @@ export default async function NotificationsPage() {
   }));
   const withMocks = [
     ...dbRows,
-    // Fixture rows — [] with the flag off. `me` is threaded in because the
-    // SIGMA-BADGE renewal fixture must be self-actored (actorId ===
-    // recipientId) to land on the badge branch, exactly like its real
-    // emitter.
-    ...(DEMO_MODE ? demoNotifications(me) : []),
+    // Fixture rows — [] with the viewer's demo switch off. `me` is threaded
+    // in because the SIGMA-BADGE renewal fixture must be self-actored
+    // (actorId === recipientId) to land on the badge branch, exactly like
+    // its real emitter.
+    ...demoNotifications(me, demo),
   ].sort(
     (a, b) =>
       new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

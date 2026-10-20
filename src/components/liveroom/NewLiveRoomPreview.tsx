@@ -371,7 +371,9 @@ const INCOMING_SUPERCHATS: {
 // Preview-only tokens for the state selector so a reviewer can jump straight to
 // the Bonding Curve or Graduated top-bar WITHOUT going through the Link Token
 // picker. Bonding uses a realistic sub-$69K cap; graduated a large DEX cap.
-const _fairSeed = liveFairLaunches()[0] as FakeSigmaLaunch;
+// `true`: this is the review bench's own fixture seed (the state selector
+// only), not a switch read — the bench preview tokens are always fixtures.
+const _fairSeed = liveFairLaunches(true)[0] as FakeSigmaLaunch;
 /** Bench-only host wallet (see the preview tokens below). */
 const PREVIEW_HOST_WALLET = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
 const BONDING_PREVIEW_TOKEN: FakeSigmaLaunch = {
@@ -2520,7 +2522,9 @@ export function NewLiveRoomPreview({
         charityWalletAddress: "So1anaG1veF0rGoodC4useV4u1tPubKey11111111111",
       }
     : {
-        points: 0,
+        // No points read behind a real host: the modal hides the PTS pill
+        // (never a hardcoded "0 PTS").
+        points: undefined as number | undefined,
         walletAddress: null as string | null,
         charityWalletAddress: null as string | null,
       };

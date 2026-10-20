@@ -8,6 +8,7 @@
 
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import { getMarketItem } from "@/lib/marketplace/items";
 
@@ -38,9 +39,12 @@ export async function GET(
   }
 
   await getCurrentUser();
+  // The viewer's demo switch, per request: whether the item carries the
+  // synthesized listing.
+  const demo = await getDemoMode();
 
   try {
-    const item = await getMarketItem(resolved.slug, i);
+    const item = await getMarketItem(resolved.slug, i, demo);
     if (!item) {
       return NextResponse.json(
         { item: null, error: "NOT_FOUND", message: "No such item in this collection." },

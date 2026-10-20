@@ -4,14 +4,15 @@
 // Hover state: the same chart overlays across the whole thumbnail/video (a
 // scrim + a larger line), driven by the parent card's `group` hover.
 //
-// One useTokenChart call feeds both renders. Real trade data wins; in DEMO_MODE
-// a deterministic seeded line stands in (design surfaces); in prod with no data
-// it renders nothing (never a fabricated chart next to a real ticker/mcap).
+// One useTokenChart call feeds both renders. Real trade data wins; with the
+// viewer's demo switch on a deterministic seeded line stands in (design
+// surfaces); with it off and no data it renders nothing (never a fabricated
+// chart next to a real ticker/mcap).
 // Mounted ONLY for token-live cards (caller guards on token.mint).
 "use client";
 
 import { useTokenChart } from "@/lib/launchpad/useTokenChart";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { seededSeries } from "@/lib/streams/seededSeries";
 import { Sparkline } from "./Sparkline";
 
@@ -27,6 +28,7 @@ export function CardTokenChart({
   // Synthetic DEMO mints ("Demo…") aren't valid base58 — skip the fetch (it would
   // 400) and let the DEMO seeded fallback draw the line.
   const fetchMint = mint.startsWith("Demo") ? null : mint;
+  const demo = useDemoMode();
   const { priceSeries, loading } = useTokenChart({
     mint: fetchMint,
     range: "24h",
@@ -36,7 +38,7 @@ export function CardTokenChart({
   const points =
     priceSeries.length >= 2
       ? priceSeries
-      : DEMO_MODE && !loading
+      : demo && !loading
         ? seededSeries(mint)
         : null;
   if (!points) return null;

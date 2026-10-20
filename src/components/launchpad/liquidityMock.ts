@@ -7,7 +7,6 @@
 // models, so Phase 2 can swap mock → real API data with no UI changes.
 
 import { terminalColumns } from "./terminalData";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { lpAprPct, resolveDexTier } from "@/lib/launchpad/fees";
 
 export type LiquidityQuote = "SOL" | "USDC";
@@ -72,9 +71,9 @@ export interface SigmaPool {
  *
  *  When the live price is null the correct behaviour is an em-dash plus a
  *  disabled action — not a constant that silently reads as a real quote.
- *  This value exists only so the DEMO_MODE pool fixtures have a plausible
- *  number; getSigmaPools() returns [] outside DEMO_MODE, so nothing in
- *  production renders it. */
+ *  This value exists only so the demo pool fixtures have a plausible
+ *  number; getSigmaPools(demo) returns [] unless the viewer's demo switch is
+ *  on, so nothing a real visitor sees renders it. */
 export const MOCK_SOL_USD = 152;
 
 export interface SigmaPosition {
@@ -133,20 +132,22 @@ function pickAssetClass(mint: string): AssetClass {
 
 /* ── Pools ───────────────────────────────────────────────────────── */
 
-let POOLS: SigmaPool[] | null = null;
+// The memo holds the DEMO build only — fixtures are the same for every demo
+// viewer. A switch-off call never reads or writes it, so one viewer's answer
+// can never serve the next one through this (SSR-shared) module.
+let DEMO_POOLS: SigmaPool[] | null = null;
+const NO_POOLS: SigmaPool[] = [];
 
-export function getSigmaPools(): SigmaPool[] {
-  if (POOLS) return POOLS;
+/** EMPTY unless `demo` — the viewer's switch (useDemoMode() at the caller). */
+export function getSigmaPools(demo: boolean): SigmaPool[] {
   // Pools are derived from the FIXTURE terminal dataset with seeded TVL /
-  // APR / volume — entirely invented liquidity. Demo seam only: outside demo
-  // the surface shows its honest empty state instead of inviting users to
-  // add liquidity to pools that do not exist.
-  if (!DEMO_MODE) {
-    POOLS = [];
-    return POOLS;
-  }
+  // APR / volume — entirely invented liquidity. Demo seam only: with the
+  // switch off the surface shows its honest empty state instead of inviting
+  // users to add liquidity to pools that do not exist.
+  if (!demo) return NO_POOLS;
+  if (DEMO_POOLS) return DEMO_POOLS;
   const graduated = terminalColumns("dex").graduated;
-  POOLS = graduated
+  DEMO_POOLS = graduated
     .map((e): SigmaPool => {
       const mint = e.launch.mint;
       const quote: LiquidityQuote = seed(mint, 1) > 0.42 ? "SOL" : "USDC";
@@ -192,16 +193,20 @@ export function getSigmaPools(): SigmaPool[] {
       };
     })
     .sort((a, b) => b.volume24hUsd - a.volume24hUsd);
-  return POOLS;
+  return DEMO_POOLS;
 }
 
 /* ── Positions (the user's stakes) ───────────────────────────────── */
 
-let POSITIONS: SigmaPosition[] | null = null;
+// Same rule as the pools memo: the demo build only.
+let DEMO_POSITIONS: SigmaPosition[] | null = null;
+const NO_POSITIONS: SigmaPosition[] = [];
 
-export function getSigmaPositions(): SigmaPosition[] {
-  if (POSITIONS) return POSITIONS;
-  POSITIONS = getSigmaPools()
+/** EMPTY unless `demo`. Seeded off the demo pools — never a real stake. */
+export function getSigmaPositions(demo: boolean): SigmaPosition[] {
+  if (!demo) return NO_POSITIONS;
+  if (DEMO_POSITIONS) return DEMO_POSITIONS;
+  DEMO_POSITIONS = getSigmaPools(demo)
     .filter((p) => seed(p.mint, 7) > 0.5)
     .slice(0, 6)
     .map((pool): SigmaPosition => {
@@ -223,12 +228,13 @@ export function getSigmaPositions(): SigmaPosition[] {
         apr: pool.apr,
       };
     });
-  return POSITIONS;
+  return DEMO_POSITIONS;
 }
 
 /* ── Summary ─────────────────────────────────────────────────────── */
 
-export function getLiquiditySummary(pools: SigmaPool[] = getSigmaPools()): {
+// No defaults: a default would call the getters without the viewer's switch.
+export function getLiquiditySummary(pools: SigmaPool[]): {
   tvlUsd: number;
   volume24hUsd: number;
 } {
@@ -241,7 +247,7 @@ export function getLiquiditySummary(pools: SigmaPool[] = getSigmaPools()): {
   );
 }
 
-export function getPositionsSummary(positions: SigmaPosition[] = getSigmaPositions()): {
+export function getPositionsSummary(positions: SigmaPosition[]): {
   valueUsd: number;
   feesEarnedUsd: number;
   weightedApr: number;

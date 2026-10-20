@@ -20,19 +20,21 @@
 // client doesn't need to pull Prisma's Decimal class into the
 // browser bundle.
 //
-// DEMO_MODE: the three page call sites (launchpad, token-pages-preview
+// Demo switch: the three page call sites (launchpad, token-pages-preview
 // terminal, trenches-preview) already wrap their server-side rows in
 // withDemoPredictionMarkets(). This route is the FETCH-side twin of
 // those pages — the For You dock's Predictions module, the in-room
 // Predictions tab and the /prediction-markets middle column all read
 // it — so it applies the SAME helper to the SAME fixture cohort. Real
 // rows always win: the helper only substitutes when the live query
-// came back empty, and it returns [] outright when DEMO_MODE is off,
-// leaving this response byte-identical to before.
+// came back empty, and it returns [] outright when the viewer's demo
+// switch is off, leaving this response byte-identical to before.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { simBetExclusion } from "@/lib/predictions/getOpenMarkets";
 import type {
   PredictionMarket,
   PredictionOutcome,
@@ -86,6 +88,7 @@ interface CardChartPoint {
 
 export async function GET() {
   try {
+    const demo = await getDemoMode();
     const rows = (await prisma.predictionMarket.findMany({
       where: { status: "OPEN" },
       orderBy: [
@@ -118,7 +121,12 @@ export async function GET() {
       .map((m) => m.id);
     const bets = marketIds.length
       ? await prisma.predictionBet.findMany({
-          where: { marketId: { in: marketIds } },
+          where: {
+            marketId: { in: marketIds },
+            // The seeded simulator accounts' bets reach the topTraders /
+            // recentActivity previews only with the viewer's demo switch on.
+            ...simBetExclusion(demo),
+          },
           include: {
             user: {
               select: { username: true, avatarUrl: true },
@@ -281,10 +289,10 @@ export async function GET() {
     });
 
     // Real rows win outright; the fixture cohort only fills a genuinely
-    // empty feed, and only under DEMO_MODE.
+    // empty feed, and only with the viewer's demo switch on.
     return NextResponse.json({
       ok: true,
-      markets: withDemoPredictionMarkets(markets),
+      markets: withDemoPredictionMarkets(markets, demo),
     });
   } catch (err) {
     console.warn(

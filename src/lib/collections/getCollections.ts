@@ -3,13 +3,13 @@ import "server-only";
 // Collections — server loader (Prisma → CollectionVM).
 //
 // Same rule as src/lib/auctions/getAuctions.ts: real rows first, and the demo
-// cohort only ever renders under DEMO_MODE. A DB failure in production must
-// NOT fall through to sample rows — fake drops that read as a live marketplace
-// is the bagwork rule, and it applies here for the same reason (these carry a
-// mint price).
+// cohort only ever renders for a viewer whose demo switch is on (`demo`, read
+// by the route and passed in). A DB failure in production must NOT fall
+// through to sample rows — fake drops that read as a live marketplace is the
+// bagwork rule, and it applies here for the same reason (these carry a mint
+// price).
 
 import { prisma } from "@/lib/prisma";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { demoCohortCollections } from "@/lib/diamonds/demoCohort";
 import type { CollectionVM, CollectionCurrency } from "./types";
 import type { UserBadge } from "@/components/org/BadgeIcon";
@@ -213,6 +213,7 @@ async function fetchRows(skip: number, take: number): Promise<Row[]> {
  */
 export async function getCollections(
   viewerId: string | null,
+  demo: boolean,
   opts: { skip?: number; take?: number } = {}
 ): Promise<CollectionVM[]> {
   const skip = Math.max(0, Math.floor(opts.skip ?? 0));
@@ -233,7 +234,7 @@ export async function getCollections(
   // The demo fallback is for an EMPTY BOARD, not an empty page. Past the first
   // page, no rows means the end of the list — seeding demo collections there
   // would append fabricated drops to the bottom of a real board.
-  if (rows.length === 0) return skip === 0 && DEMO_MODE ? demoCohortCollections() : [];
+  if (rows.length === 0) return skip === 0 && demo ? demoCohortCollections(demo) : [];
 
   let badgeMap = new Map<string, UserBadge[]>();
   try {

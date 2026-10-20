@@ -24,9 +24,10 @@
 //   total            all three summed — so the headline MIXES two real legs
 //                    with an estimate and cannot be labelled simply "real".
 //
-// And there is no earnings read layer at all yet: loadCreatorHub always takes
-// `earnings` from getDashboardDemo(), even on the real path where `demo` is
-// false. So the figure a creator sees today is a fixture.
+// And there is no earnings read layer at all yet: the only figure loadCreatorHub
+// can hand this card is getDashboardDemo()'s fixture, and only under the
+// viewer's demo switch. Otherwise `earnings` is null and the card says "Not
+// tracked yet" over an em dash — never a sample dollar, never a confident $0.
 //
 // Making a fixture the biggest number on the page is exactly how a dashboard
 // lies. The rule followed here: the louder the figure, the louder its
@@ -53,7 +54,8 @@ function Leg({
   note,
 }: {
   label: string;
-  value: number;
+  /** null = not tracked (no earnings figure at all) — renders "—". */
+  value: number | null;
   /** False = arithmetic from volume, not a ledger read. Shown, not hidden. */
   tracked: boolean;
   note: string;
@@ -62,19 +64,23 @@ function Leg({
     <div className="min-w-0 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[10.5px] text-ink-500">{label}</span>
-        <span
-          className={cn(
-            "shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider",
-            tracked
-              ? "border-green-400/30 text-green-400"
-              : "border-amber-400/30 text-amber-400"
-          )}
-        >
-          {tracked ? "Tracked" : "Estimated"}
-        </span>
+        {/* No figure, no provenance: a "Tracked" chip over "—" would contradict
+            the headline's "Not tracked yet". */}
+        {value != null ? (
+          <span
+            className={cn(
+              "shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider",
+              tracked
+                ? "border-green-400/30 text-green-400"
+                : "border-amber-400/30 text-amber-400"
+            )}
+          >
+            {tracked ? "Tracked" : "Estimated"}
+          </span>
+        ) : null}
       </div>
       <div className="mt-1 text-[17px] font-extrabold tabular-nums text-white">
-        {money(value)}
+        {value == null ? "\u2014" : money(value)}
       </div>
       <div className="mt-0.5 text-[10.5px] leading-snug text-ink-500">{note}</div>
     </div>
@@ -88,7 +94,8 @@ export function EarningsHero({
    *  caller has one to show. Optional: the Earnings tab passes its own. */
   footer,
 }: {
-  earnings: CreatorEarningsVM;
+  /** null = not tracked: no read layer, and the viewer's demo switch is off. */
+  earnings: CreatorEarningsVM | null;
   dexFeeLabel: string;
   footer?: React.ReactNode;
 }) {
@@ -105,14 +112,19 @@ export function EarningsHero({
               What you've made
             </h3>
             {/* ⚠️ ON the headline, not tucked in a corner. There is no earnings
-                read layer — this figure comes from the demo fixture on every
-                path, including the one where `demo` is false. */}
+                read layer — a figure here is the demo fixture, and without
+                the viewer's demo switch there is no figure at all. */}
             <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
-              Preview · no read layer yet
+              {earnings ? "Preview · no read layer yet" : "Not tracked yet"}
             </span>
           </div>
-          <div className="mt-1 text-[34px] font-extrabold leading-none tabular-nums text-green-400">
-            {money(earnings.total)}
+          <div
+            className={cn(
+              "mt-1 text-[34px] font-extrabold leading-none tabular-nums",
+              earnings ? "text-green-400" : "text-ink-500"
+            )}
+          >
+            {earnings ? money(earnings.total) : "\u2014"}
           </div>
           <div className="mt-1 text-[11px] text-ink-500">
             Super Chats + prediction fees + estimated DEX creator fees
@@ -123,19 +135,19 @@ export function EarningsHero({
       <div className="mt-3 grid gap-2 sm:grid-cols-3">
         <Leg
           label="Super Chats"
-          value={earnings.superChatsUsd}
+          value={earnings?.superChatsUsd ?? null}
           tracked
           note="75% creator share, paid on stream"
         />
         <Leg
           label="Prediction fees"
-          value={earnings.predictionFeesUsd}
+          value={earnings?.predictionFeesUsd ?? null}
           tracked
           note="1% of resolved market pots"
         />
         <Leg
           label="DEX swap fees"
-          value={earnings.dexFeesUsdEst}
+          value={earnings?.dexFeesUsdEst ?? null}
           tracked={false}
           note={`${dexFeeLabel} paid to your wallet, not ledgered`}
         />

@@ -25,13 +25,14 @@ import {
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatRelative } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { MOCK_TRENDING_POSTS } from "@/lib/mock-content";
 import type { PostCardData } from "@/components/post/PostCard";
 
 const MAX_ROWS = 8;
 
 export function TrendingModule() {
+  const demo = useDemoMode();
   const [posts, setPosts] = useState<PostCardData[] | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -86,10 +87,10 @@ export function TrendingModule() {
     );
   }
 
-  // Demo-mode seed — same composition FeedTabs used for its Trending
+  // Demo-switch seed — same composition FeedTabs used for its Trending
   // tab: real posts FIRST, mock fixtures appended behind them.
   const display = (
-    DEMO_MODE ? [...posts, ...MOCK_TRENDING_POSTS] : posts
+    demo ? [...posts, ...MOCK_TRENDING_POSTS] : posts
   ).slice(0, MAX_ROWS);
 
   if (display.length === 0) {

@@ -10,7 +10,7 @@
 import { ClipReel } from "@/components/post/ClipViewerModal";
 import { demoReelClips } from "@/lib/clips/demoClips";
 import type { MockClip } from "@/lib/mock-content";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { prisma } from "@/lib/prisma";
 
 // Real clips are read from the DB at request time.
@@ -27,8 +27,9 @@ function relTime(d: Date): string {
   return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
 }
 
-/** Read real clips for the reel and shape them into the MockClip VM. */
-async function realClips(): Promise<MockClip[]> {
+/** Read real clips for the reel and shape them into the MockClip VM.
+ *  `demo` is the viewer's switch (only the stock-poster seam reads it). */
+async function realClips(demo: boolean): Promise<MockClip[]> {
   const rows = await prisma.clip.findMany({
     // Same protected-account rule as GET /api/clips. This page renders the
     // SAME ClipReel the API feeds, so without it the two disagreed: the dock
@@ -64,11 +65,11 @@ async function realClips(): Promise<MockClip[]> {
     title: c.title,
     // A real clip with no thumbnail used to fall back to a RANDOM Lorem
     // Picsum stock photo, presented as that clip's own poster frame. Demo
-    // seam only — outside demo the player renders its own poster from the
-    // video instead of showing unrelated stock imagery.
+    // seam only — with the viewer's switch off the player renders its own
+    // poster from the video instead of showing unrelated stock imagery.
     thumbnailUrl:
       c.thumbnailUrl ??
-      (DEMO_MODE ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
+      (demo ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
     videoUrl: c.videoUrl,
     durationSec: c.durationSec ?? 0,
     views: c.views,
@@ -91,15 +92,16 @@ export default async function ClipsPage() {
   // backfill an empty (or unreachable) table in demo mode so investor
   // demos never show a dead end — a prisma failure degrades to the
   // empty state instead of the (app) error boundary.
+  const demo = await getDemoMode();
   let real: MockClip[] = [];
   try {
-    real = await realClips();
+    real = await realClips(demo);
   } catch (err) {
     console.error("[/clips] realClips failed:", err);
   }
-  // demoReelClips() is itself DEMO_MODE-gated (returns [] with the flag
-  // off), so this can never backfill a real empty reel.
-  const clips = real.length === 0 && DEMO_MODE ? demoReelClips() : real;
+  // demoReelClips(demo) is itself gated on the viewer's switch (returns []
+  // with it off), so this can never backfill a real empty reel.
+  const clips = real.length === 0 && demo ? demoReelClips(demo) : real;
 
   return (
     // --clips-chrome = vertical layout chrome around the frame: the

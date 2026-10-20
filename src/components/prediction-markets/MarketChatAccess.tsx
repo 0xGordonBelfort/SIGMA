@@ -40,13 +40,20 @@ import type { ChatAuthorVM } from "@/lib/chat/store";
 import { fratFoundedBy, type FratVM } from "@/lib/frats/demo";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 
-/** The frat this creator FOUNDED, or null — the branching key. */
+/** The frat this creator FOUNDED, or null — the branching key. Frats
+ *  resolve from the demo cohort, so only a viewer whose demo switch is on
+ *  gets the frat branch; switch-off always lands on the comments room. */
 export function useCreatorFrat(
   handle: string | null | undefined
 ): FratVM | null {
-  return useMemo(() => (handle ? fratFoundedBy(handle) : null), [handle]);
+  const demo = useDemoMode();
+  return useMemo(
+    () => (handle ? fratFoundedBy(handle, demo) : null),
+    [handle, demo]
+  );
 }
 
 /* ── The frat branch: join wall (+ subscribe paywall) over the REAL room ── */

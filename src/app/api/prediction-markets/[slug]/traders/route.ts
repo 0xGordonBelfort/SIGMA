@@ -26,6 +26,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { simBetExclusion } from "@/lib/predictions/getOpenMarkets";
 
 export const dynamic = "force-dynamic";
 
@@ -97,8 +99,11 @@ export async function GET(
       );
     }
 
+    // The seeded simulator accounts rank only with the viewer's demo switch
+    // on — the rule /open and /traders/top apply.
+    const demo = await getDemoMode();
     const bets = await prisma.predictionBet.findMany({
-      where: { marketId: market.id },
+      where: { marketId: market.id, ...simBetExclusion(demo) },
       orderBy: { createdAt: "desc" },
       // +1 so a full page is distinguishable from an exactly-full one.
       take: MAX_BETS_SCANNED + 1,

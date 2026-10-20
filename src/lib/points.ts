@@ -598,7 +598,11 @@ export async function computePointsForUsers(
   // { applyMultiplier: false } → multiplier-free totals. REQUIRED for the
   // halving snapshot / any redemption math — see the RECORDED LIMITATION
   // note in computePointsForUser. All live-balance callers omit it.
-  opts?: { applyMultiplier?: boolean }
+  // { excludeCalloutIds } → leave those callouts' CalloutReward rows out of
+  // the sum. DISPLAY-ONLY: the ranked points board passes the fixture-subject
+  // callouts (src/lib/callouts/fixtureSubject.ts) so a simulated climb never
+  // ranks anyone; the ledger, the cron and every balance caller omit it.
+  opts?: { applyMultiplier?: boolean; excludeCalloutIds?: string[] }
 ): Promise<Map<string, number>> {
   if (userIds.length === 0) return new Map();
   const giftsClient = (prisma as any).pointGift;
@@ -688,7 +692,12 @@ export async function computePointsForUsers(
           .groupBy({
             by: ["userId"],
             _sum: { amount: true },
-            where: { userId: { in: userIds } },
+            where: {
+              userId: { in: userIds },
+              ...(opts?.excludeCalloutIds?.length
+                ? { calloutId: { notIn: opts.excludeCalloutIds } }
+                : {}),
+            },
           })
           .catch(
             () => [] as { userId: string; _sum: { amount: number | null } }[]

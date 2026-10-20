@@ -33,7 +33,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { FundWalletModal } from "@/components/wallet/FundWalletModal";
 import { ChangeWalletModal } from "@/components/wallet/ChangeWalletModal";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   useLedgerBalance,
@@ -67,7 +67,7 @@ const USDC_GRADIENT =
 /**
  * Build a stable Solana-looking base58 address from a user id.
  *
- * DEMO_MODE-only: feeds the "View Wallet Address" modal preview when
+ * Demo-switch-only: feeds the "View Wallet Address" modal preview when
  * neither Privy nor Prisma has surfaced a real address. It is never
  * presented as a funding target (the Fund Wallet modal only ever
  * receives a real address). The output:
@@ -108,7 +108,7 @@ export function SigmaWalletSection({
    *  finished provisioning yet. */
   fallbackAddress,
   /** User id from the Prisma row — used as a deterministic seed for
-   *  the DEMO_MODE-only address preview in the View Wallet Address
+   *  the demo-switch-only address preview in the View Wallet Address
    *  modal. Ignored outside demo mode. */
   userId,
 }: {
@@ -117,6 +117,7 @@ export function SigmaWalletSection({
 } = {}) {
   // USD-first: balance tiles denominate in dollars at the live rate.
   const { price: swSolUsd } = useSolUsd();
+  const demo = useDemoMode();
   const wallet = useSigmaWallet();
   // ── THE USDC FIGURE IS A LEDGER BALANCE ──
   // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
@@ -143,13 +144,13 @@ export function SigmaWalletSection({
 
   // ── Address resolution ─────────────────────────────────────
   // Privy live → Prisma persisted. The synthetic demo address only
-  // exists in DEMO_MODE and only feeds the View Wallet Address
+  // exists under the viewer's demo switch and only feeds the View Wallet Address
   // modal's clearly-labelled preview — it is NEVER passed to the
   // Fund Wallet modal, so a fake address can't be presented as a
   // funding target in any mode.
   const realAddress = wallet.address ?? fallbackAddress ?? null;
   const demoAddress =
-    DEMO_MODE && !realAddress && userId ? deriveDemoAddress(userId) : null;
+    demo && !realAddress && userId ? deriveDemoAddress(userId) : null;
   const isDemoAddress = demoAddress !== null;
 
   // Helpers for the balance tile copy. Whole numbers render without
@@ -362,7 +363,7 @@ function AddressModal({
    *  we're not in demo mode) — renders a "not ready yet" state with
    *  no address and no copy control. */
   address: string | null;
-  /** True when `address` is the DEMO_MODE-only synthetic preview
+  /** True when `address` is the demo-switch-only synthetic preview
    *  rather than a real Privy/Prisma address. Surfaces an explicit
    *  "do not send funds" warning so the value can't be mistaken for
    *  a funding target. */

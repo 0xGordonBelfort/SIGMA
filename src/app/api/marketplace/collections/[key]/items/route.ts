@@ -21,6 +21,7 @@
 
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import {
   getMarketItems,
@@ -106,6 +107,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
     // index to match on), and an unbounded list is free work for a caller.
     .slice(0, 24);
 
+  // The viewer's demo switch, per request: whether items carry the
+  // synthesized listing (so the price sorts / listed filter have anything to
+  // act on) or nothing is listed.
+  const demo = await getDemoMode();
+
   try {
     const page = await getMarketItems(resolved.slug, {
       skip,
@@ -118,6 +124,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
         maxPriceUsd: num(searchParams.get("maxPrice")),
         q: searchParams.get("q") ?? undefined,
       },
+      demo,
     });
     if (!page) {
       return NextResponse.json(

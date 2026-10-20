@@ -5,18 +5,18 @@
 // as posting bounties); loot boxes are PLATFORM-ONLY drops.
 //
 // LIVE BIDDING: the grid holds real rows (GET /api/auctions; the demo board
-// only renders while the DB is empty under DEMO_MODE) and stays hot through
-// ONE board-wide Supabase broadcast channel — every accepted bid anywhere
-// patches its card (count-pop via re-keys) and toasts the bidder. A 25s
-// REST poll backstops dropped sockets. Bid buttons open BidModal (per-
-// auction channel, live ladder, wallet-signed SOL bids).
+// only renders while the DB is empty with the viewer's demo switch on) and
+// stays hot through ONE board-wide Supabase broadcast channel — every
+// accepted bid anywhere patches its card (count-pop via re-keys) and toasts
+// the bidder. A 25s REST poll backstops dropped sockets. Bid buttons open
+// BidModal (per-auction channel, live ladder, wallet-signed SOL bids).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Search, Plus, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { demoAuctions } from "@/lib/auctions/demo";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { ended, endingSoon, formatBid, formatBidUsd, auctionCurrencyGlyph } from "@/lib/auctions/format";
 import type { AuctionVM } from "@/lib/auctions/types";
 import type { AuctionBidEvent } from "@/lib/auctions/realtime";
@@ -76,7 +76,8 @@ export function AuctionsView({
 }) {
   // USD-first: bid figures at the live rate; withheld when down.
   const { price: avSolUsd } = useSolUsd();
-  const [rows, setRows] = useState<AuctionVM[]>(() => (DEMO_MODE ? demoAuctions() : []));
+  const demo = useDemoMode();
+  const [rows, setRows] = useState<AuctionVM[]>(() => (demo ? demoAuctions() : []));
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [flash, setFlash] = useState<string | null>(null);
@@ -102,13 +103,13 @@ export function AuctionsView({
       const res = await fetch("/api/auctions", { cache: "no-store" });
       if (!res.ok) return;
       const data = (await res.json()) as { auctions: AuctionVM[] };
-      // Real rows win; an empty board shows demo ONLY under DEMO_MODE (never
-      // unlabeled fakes in prod — the getAuctions rule).
-      setRows(data.auctions?.length ? data.auctions : DEMO_MODE ? demoAuctions() : []);
+      // Real rows win; an empty board shows demo ONLY with the viewer's demo
+      // switch on (never unlabeled fakes in prod — the getAuctions rule).
+      setRows(data.auctions?.length ? data.auctions : demo ? demoAuctions() : []);
     } catch {
       /* keep current rows on transient failure */
     }
-  }, []);
+  }, [demo]);
   useEffect(() => {
     void refetch();
     const t = window.setInterval(() => void refetch(), 25_000);
@@ -310,7 +311,7 @@ export function AuctionsView({
         <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center">
           {rows.length === 0 ? (
             // Genuinely empty board (the real prod path — no rows, demo skipped
-            // with DEMO_MODE off). Telling a first-time visitor to clear filters
+            // with the demo switch off). Telling a first-time visitor to clear filters
             // they never applied is a lie; the DiamondsView empty-market split.
             <>
               <p className="text-[13px] font-semibold text-white">No auctions live yet</p>

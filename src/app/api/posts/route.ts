@@ -26,6 +26,11 @@ import {
 } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { getCreatorSubSettings, setPostAudience } from "@/lib/creatorSubs";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import {
+  fixtureCatalogMints,
+  isFixtureCalloutSubject,
+} from "@/lib/callouts/fixtureSubject";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -38,6 +43,9 @@ export async function GET(req: Request) {
     Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20)
   );
   const me = await getCurrentUser();
+  // The viewer's demo switch, read once for whichever branch serves this
+  // request (fixture Q-card fallbacks in shapePosts, fixture spaces in For You).
+  const demo = await getDemoMode();
 
   // ── Clips: chronological cursor feed narrowed to video posts ──
   if (url.searchParams.get("type") === "clips") {
@@ -71,7 +79,7 @@ export async function GET(req: Request) {
       take: limit,
       include: feedPostInclude(me?.id ?? null),
     });
-    const shaped = await shapePosts(posts, me);
+    const shaped = await shapePosts(posts, me, demo);
     return NextResponse.json({ posts: shaped });
   }
 
@@ -87,7 +95,7 @@ export async function GET(req: Request) {
     limit,
     // Same per-viewer switch the SSR first page used, so page 2+ never
     // brings fixture spaces back for a viewer whose demo content is off.
-    demo: await getDemoMode(),
+    demo,
   });
   return NextResponse.json({ items, nextCursor });
 }
@@ -192,6 +200,32 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
     }
     quotedAuthorId = quoted.authorId;
+  }
+
+  // ── NEVER PERSIST A SHARE OF DEMO CONTENT ──
+  // A post is stored and shown to other users, whose demo switch is off and
+  // for whom a fixture does not exist: a ⇄ repost of a fixture token or a
+  // share of a demo room would reach their timelines as an empty shell. Only
+  // an admin with the switch on can see one to share it. Same answer as a
+  // missing quoted post. A fixture-catalog mint that HAS a TokenLaunch row is
+  // real (src/lib/callouts/fixtureSubject.ts: a real row always wins).
+  if (body.streamId && isDemoRoomId(body.streamId)) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+  if (
+    body.quotedLaunchMint &&
+    isFixtureCalloutSubject(
+      { subjectKind: "TOKEN", subjectId: body.quotedLaunchMint },
+      fixtureCatalogMints()
+    )
+  ) {
+    const launched = await prisma.tokenLaunch.findUnique({
+      where: { mint: body.quotedLaunchMint },
+      select: { mint: true },
+    });
+    if (!launched) {
+      return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+    }
   }
 
   const hasVideo = body.media.some((m) => m.kind === "video");

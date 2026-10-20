@@ -23,7 +23,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Headphones, Heart, Loader2, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MOCK_LIVE_SPACES, truncateLiveTitle } from "@/lib/mock-content";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import { CuePill } from "@/components/cuecards/CreatorTokenCueCard";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -127,7 +127,8 @@ export function useOpenSpaceRoom() {
 }
 
 export function spaceToEngagementSubject(
-  space: LiveSpaceCardData
+  space: LiveSpaceCardData,
+  demo: boolean
 ): LivePredictionCardData {
   return {
     id: space.id,
@@ -139,7 +140,9 @@ export function spaceToEngagementSubject(
     diamondReward: null,
     // Cold-render seeds — the SAME deterministic per-id seeds the on-art
     // plate showed, so moving the row below the card doesn't change a number.
-    heartCount: seedHearts(space.id),
+    // Demo content: 0 (the truth for an un-hearted space) unless `demo`, the
+    // viewer's switch.
+    heartCount: seedHearts(space.id, demo),
     replyCount: 0,
     repostCount: 0,
     bookmarkCount: 0,
@@ -205,6 +208,8 @@ export function LiveSpacesGrid({
 }: {
   initialSpaces?: LiveSpaceCardData[];
 }) {
+  // The viewer's demo switch — the fixture grid below follows it.
+  const demo = useDemoMode();
   const [spaces, setSpaces] = useState<LiveSpaceCardData[]>(
     initialSpaces ?? []
   );
@@ -257,12 +262,20 @@ export function LiveSpacesGrid({
     );
   }
 
-  // Design-review fallback (DEMO_MODE only): when the database has no
-  // live spaces yet, render the mock fixture grid so the Live tab feels
-  // alive while testing layouts. Outside demo mode the grid shows real
-  // streams only — the rest of the component is unchanged.
+  // Design-review fallback (the viewer's demo switch only): when the
+  // database has no live spaces yet, render the mock fixture grid so the Live
+  // tab feels alive while testing layouts. With the switch off the grid shows
+  // real streams only — the rest of the component is unchanged.
   const display =
-    spaces.length > 0 ? spaces : DEMO_MODE ? MOCK_LIVE_SPACES : [];
+    spaces.length > 0 ? spaces : demo ? MOCK_LIVE_SPACES : [];
+
+  if (display.length === 0) {
+    return (
+      <div className="px-6 py-16 text-center text-ink-400">
+        No one is live right now.
+      </div>
+    );
+  }
 
   return (
     <div className="-mx-4 px-4 grid grid-cols-1 sm:grid-cols-2 gap-3 py-4">
@@ -312,6 +325,8 @@ export function LiveSpaceCard({
 }) {
   const host = space.creator;
   const openSpaceRoom = useOpenSpaceRoom();
+  // The viewer's demo switch — the seeded ♥/◆ baselines below follow it.
+  const demo = useDemoMode();
   // Round 37 (item 1): the card carries the timeline metric row now —
   // ♥ first, ◆ second-to-last, ⋮ vertical last. Heart fires the
   // app-standard reward flight to the row's own ◆ counter.
@@ -335,8 +350,9 @@ export function LiveSpaceCard({
     window.addEventListener(HEART_EVENT, onPeerHeart);
     return () => window.removeEventListener(HEART_EVENT, onPeerHeart);
   }, [space.id]);
-  const hearts = seedHearts(space.id) + heartBump;
-  const diamonds = seedDiamonds(space.id) + heartBump;
+  // Seeded counts are demo content: with the switch off a space starts at 0.
+  const hearts = seedHearts(space.id, demo) + heartBump;
+  const diamonds = seedDiamonds(space.id, demo) + heartBump;
   const join = () =>
     openSpaceRoom(space, {
       // Dock-if-available from every context — the controller's

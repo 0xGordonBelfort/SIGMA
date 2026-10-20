@@ -42,7 +42,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn } from "@/lib/utils";
 import {
   resolveDiamondReward,
@@ -374,13 +374,15 @@ function PinnedDetailSection({
     onClearSelection();
   }
 
-  // Diamond rewards always render now — when no backend override
-  // is set, resolveDiamondReward derives a deterministic per-
-  // market example value so users see the reward incentive at
-  // a glance. Admin panel writes populate market.diamondReward
-  // and override the example value.
+  // Diamond rewards — when no backend override is set,
+  // resolveDiamondReward derives a deterministic per-market example
+  // value, with the viewer's demo switch on only (0, chip hidden, off).
+  // Admin panel writes populate market.diamondReward and override the
+  // example value.
+  const demo = useDemoMode();
   const diamondReward = resolveDiamondReward(
     market.id,
+    demo,
     market.diamondReward
   );
   // displayNumber + heartCount moved to the chat-panel footer
@@ -413,23 +415,27 @@ function PinnedDetailSection({
                 the chat for that market. Top stays focused on
                 the diamond reward chip + actions menu. */}
             {/* Diamond reward chip — sits next to the market
-                identifier. Always renders so users see the reward
-                incentive at a glance. Dark backdrop + blur match
-                the cue card's chip styling so the chip family is
-                cohesive across surfaces. */}
-            <span
-              className="inline-flex items-center gap-1 px-1.5 h-6 rounded-full border border-green-400/45 bg-black/60 backdrop-blur-md text-green-300 tabular-nums"
-              style={{
-                textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
-              }}
-              title={`Earn ${diamondReward} diamonds for betting on this market`}
-              aria-label={`Diamond rewards: ${diamondReward}`}
-            >
-              <DiamondGlyph size={10} className="text-green-300 shrink-0" />
-              <span className="text-[10px] font-extrabold leading-none">
-                {diamondReward}
+                identifier, so users see the reward incentive at a
+                glance. Hidden when no reward is configured (0 with
+                the demo switch off) — a '◆ 0' chip would advertise
+                nothing, the cue card's rule. Dark backdrop + blur
+                match the cue card's chip styling so the chip family
+                is cohesive across surfaces. */}
+            {diamondReward > 0 && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 h-6 rounded-full border border-green-400/45 bg-black/60 backdrop-blur-md text-green-300 tabular-nums"
+                style={{
+                  textShadow: "0 0 4px rgba(74, 222, 128, 0.55)",
+                }}
+                title={`Earn ${diamondReward} diamonds for betting on this market`}
+                aria-label={`Diamond rewards: ${diamondReward}`}
+              >
+                <DiamondGlyph size={10} className="text-green-300 shrink-0" />
+                <span className="text-[10px] font-extrabold leading-none">
+                  {diamondReward}
+                </span>
               </span>
-            </span>
+            )}
             {/* Consolidated actions dropdown — single trigger
                 replaces the prior Expand / Repost / Clear button
                 cluster. The chevron rotates 180° when the menu is
@@ -866,6 +872,9 @@ export function InlineTrade({
 
 function CryptoMicroPanel() {
   const [asset, setAsset] = useState<"SOL" | "BTC">("SOL");
+  // The live dot, countdown, prices and random-walk chart below are demo
+  // dressing: the viewer's demo switch only.
+  const demo = useDemoMode();
   return (
     <div className="p-3 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
@@ -906,7 +915,7 @@ function CryptoMicroPanel() {
           {/* The pulsing "live" dot + countdown are demo dressing —
               no price feed exists yet. Real path: honest "Coming
               soon" chip instead of a fake live signal. */}
-          {DEMO_MODE ? (
+          {demo ? (
             <span className="text-[10px] text-ink-400 tabular-nums inline-flex items-center gap-1">
               <span className="relative flex h-1.5 w-1.5">
                 <span className="absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-75 animate-ping" />
@@ -926,7 +935,7 @@ function CryptoMicroPanel() {
             DEMO-ONLY — they styled fabricated numbers as a live feed.
             Hidden on the real path until the Pyth/Coinbase price-feed
             worker lands (the disabled Up/Down buttons below stay). */}
-        {DEMO_MODE && (
+        {demo && (
           <>
             <div className="flex items-baseline gap-2">
               <span

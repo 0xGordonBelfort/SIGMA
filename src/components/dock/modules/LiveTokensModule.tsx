@@ -76,7 +76,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   liveFairLaunches,
   type FakeSigmaLaunch,
@@ -247,6 +247,7 @@ function toCard(l: FakeSigmaLaunch): LiveTokenCard {
 export function LiveTokensModule() {
   const { launches, failed, retry } = useLiveLaunches();
   const router = useRouter();
+  const demo = useDemoMode();
 
   // ⚠️ `usingFixtures` is DERIVED from the branch that produced the rows,
   // not tracked beside them — a separate boolean is how a "sample data"
@@ -256,21 +257,20 @@ export function LiveTokensModule() {
     usingFixtures: boolean;
   }>(() => {
     if (launches === null) return { cards: null, usingFixtures: false };
-    // Fixtures ONLY when the API resolved EMPTY under DEMO_MODE. A FAILED
-    // fetch never falls through to them — it takes the error branch below,
-    // because sample rows carrying market caps on a surface that opens a
-    // trade view is the failure this split exists to prevent.
+    // Fixtures ONLY when the API resolved EMPTY with the viewer's demo
+    // switch on. A FAILED fetch never falls through to them — it takes the
+    // error branch below, because sample rows carrying market caps on a
+    // surface that opens a trade view is the failure this split exists to
+    // prevent.
     const fromFixture = launches.length === 0;
     const rows: FakeSigmaLaunch[] = fromFixture
-      ? DEMO_MODE
-        ? liveFairLaunches()
-        : []
+      ? liveFairLaunches(demo)
       : (launches as unknown as FakeSigmaLaunch[]);
     return {
       cards: rows.slice(0, MAX_CARDS).map(toCard),
       usingFixtures: fromFixture && rows.length > 0,
     };
-  }, [launches]);
+  }, [launches, demo]);
 
   if (cards === null && failed) {
     return <DockErrorBanner text="Couldn't load live tokens." onRetry={retry} />;

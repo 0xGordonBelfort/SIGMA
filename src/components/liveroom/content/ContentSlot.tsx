@@ -507,6 +507,7 @@ export function ContentSlot({
    *  the audience must never get broadcast/moderation controls. */
   canPin?: boolean;
 }) {
+  const demoFurniture = useRoomDemoFurniture();
   const panelRef = useRef<HTMLDivElement>(null);
   // Streamer Modes render the ad behind their own facecams, so the full-panel
   // ad overlay is suppressed for them (see the AdPlayerOverlay render below).
@@ -613,7 +614,9 @@ export function ContentSlot({
      this needs no memo to keep the card's own useMemo from re-running. */
   const chartLaunch =
     token ??
-    (chart?.ticker
+    // The fixture fallback is demo furniture: a real space never charts a
+    // fixture row's figures under a symbol it merely shares.
+    (demoFurniture && chart?.ticker
       ? FAKE_SIGMA_LAUNCHES.find(
           (l) => l.ticker.toUpperCase() === chart.ticker.toUpperCase()
         )
@@ -2488,6 +2491,9 @@ function PinnedMenuBtn({
 const TOKEN_SPARK = [5, 7, 6, 9, 7, 10, 8, 11, 9, 12, 10, 13];
 
 function TokenArt({ label = "Σ" }: { label?: string }) {
+  // TOKEN_SPARK is a constant, not this token's series — it decorates the art
+  // only in a demo room; elsewhere the art is the plate and its label.
+  const demo = useRoomDemoFurniture();
   return (
     <>
       <div
@@ -2504,11 +2510,13 @@ function TokenArt({ label = "Σ" }: { label?: string }) {
       {/* Static green line chart hugging the art's bottom edge — the SAME
           app-standard Sparkline used on the cue cards (Pump.fun style): just a
           green line with up/down movement, no sliding/carousel. */}
-      <Sparkline
-        points={TOKEN_SPARK}
-        strokeWidth={1.5}
-        className="absolute inset-x-0 bottom-0 h-4"
-      />
+      {demo && (
+        <Sparkline
+          points={TOKEN_SPARK}
+          strokeWidth={1.5}
+          className="absolute inset-x-0 bottom-0 h-4"
+        />
+      )}
     </>
   );
 }
@@ -3666,6 +3674,10 @@ function TokenMetricsPanel({
   token: FakeSigmaLaunch;
   onOpenMenu: (rect: DOMRect, label: string) => void;
 }) {
+  // Liquidity, unique holders, the dev wallet, the cluster / sniper scan and
+  // the top-holder rows are SEEDED off the mint (no indexer behind them), so
+  // they render only in a demo room; elsewhere they read "—" / not indexed,
+  // and the token's own market figures stand alone.
   const demo = useRoomDemoFurniture();
   const m = deriveTokenMetrics(token, demo);
   const changePos = m.change24h >= 0;
@@ -3722,7 +3734,10 @@ function TokenMetricsPanel({
             label="Market cap"
             value={fmtUsdCompact(m.marketCapUsd)}
           />
-          <MetricStat label="Liquidity" value={fmtUsdCompact(m.liquidityUsd)} />
+          <MetricStat
+            label="Liquidity"
+            value={demo ? fmtUsdCompact(m.liquidityUsd) : "—"}
+          />
           <MetricStat
             label="24h volume"
             value={fmtUsdCompact(m.volumeUsd24h)}
@@ -3746,48 +3761,62 @@ function TokenMetricsPanel({
             <div className="text-[13px] font-extrabold tabular-nums text-white leading-tight mt-0.5">
               {fmtInt(m.holders)}
             </div>
-            <div className="text-[10px] text-ink-400 tabular-nums">
-              {fmtInt(m.unique)} unique
-            </div>
+            {demo && (
+              <div className="text-[10px] text-ink-400 tabular-nums">
+                {fmtInt(m.unique)} unique
+              </div>
+            )}
           </div>
           <div className="rounded-lg border border-ink-700 bg-ink-950/60 px-2.5 py-1.5">
             <div className="flex items-center gap-1 text-[9px] font-bold uppercase tracking-wide text-ink-500">
               <Wallet size={10} /> Dev wallet
             </div>
             <div className="text-[13px] font-extrabold tabular-nums text-white leading-tight mt-0.5">
-              {m.devPct}%
+              {demo ? `${m.devPct}%` : "—"}
             </div>
-            <div
-              className={cn(
-                "text-[10px] font-bold tabular-nums",
-                m.devSold ? "text-rose-300" : "text-green-300"
-              )}
-            >
-              {m.devSold ? `Sold ${m.devSoldPct}%` : "Holding · not sold"}
-            </div>
+            {demo ? (
+              <div
+                className={cn(
+                  "text-[10px] font-bold tabular-nums",
+                  m.devSold ? "text-rose-300" : "text-green-300"
+                )}
+              >
+                {m.devSold ? `Sold ${m.devSoldPct}%` : "Holding · not sold"}
+              </div>
+            ) : (
+              <div className="text-[10px] text-ink-500">Not indexed yet</div>
+            )}
           </div>
           <div className="rounded-lg border border-ink-700 bg-ink-950/60 px-2.5 py-1.5 col-span-2 flex items-center gap-2">
             <Crosshair size={13} className="text-orange-300 shrink-0" />
-            <div className="flex-1 text-[11px] font-bold text-ink-100">
-              {m.clusters} cluster{m.clusters === 1 ? "" : "s"} · {m.snipers}{" "}
-              sniper{m.snipers === 1 ? "" : "s"} detected
-            </div>
-            <span
-              className={cn(
-                "text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded",
-                m.clusters + (m.snipers > 12 ? 1 : 0) >= 3
-                  ? "bg-rose-500/15 text-rose-300"
-                  : m.clusters >= 1 || m.snipers > 6
-                    ? "bg-amber-500/15 text-amber-300"
-                    : "bg-green-500/15 text-green-300"
-              )}
-            >
-              {m.clusters + (m.snipers > 12 ? 1 : 0) >= 3
-                ? "High"
-                : m.clusters >= 1 || m.snipers > 6
-                  ? "Watch"
-                  : "Clean"}
-            </span>
+            {!demo ? (
+              <div className="flex-1 text-[11px] font-bold text-ink-400">
+                Cluster &amp; sniper scan not indexed yet
+              </div>
+            ) : (
+              <>
+                <div className="flex-1 text-[11px] font-bold text-ink-100">
+                  {m.clusters} cluster{m.clusters === 1 ? "" : "s"} · {m.snipers}{" "}
+                  sniper{m.snipers === 1 ? "" : "s"} detected
+                </div>
+                <span
+                  className={cn(
+                    "text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded",
+                    m.clusters + (m.snipers > 12 ? 1 : 0) >= 3
+                      ? "bg-rose-500/15 text-rose-300"
+                      : m.clusters >= 1 || m.snipers > 6
+                        ? "bg-amber-500/15 text-amber-300"
+                        : "bg-green-500/15 text-green-300"
+                  )}
+                >
+                  {m.clusters + (m.snipers > 12 ? 1 : 0) >= 3
+                    ? "High"
+                    : m.clusters >= 1 || m.snipers > 6
+                      ? "Watch"
+                      : "Clean"}
+                </span>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -3816,7 +3845,12 @@ function TokenMetricsPanel({
       <section>
         <SectionLabel>Top holders</SectionLabel>
         <div className="rounded-lg border border-ink-700 bg-ink-950/60 divide-y divide-white/5">
-          {m.topHolders.map((h, i) => (
+          {!demo && (
+            <div className="px-2 py-3 text-center text-[11px] text-ink-500">
+              Top holders aren&apos;t indexed in rooms yet.
+            </div>
+          )}
+          {(demo ? m.topHolders : []).map((h, i) => (
             <div
               key={h.wallet + i}
               className="flex items-center gap-2 px-2 py-1.5"
@@ -4298,6 +4332,9 @@ export function TokenCalloutsPanel({
      with it off. Real callers or an honest empty state; no third option. */
   const { rows, loading, error } = useTv2CalloutsFeed(token?.mint ?? null);
   const callouts = rows;
+  // A stock face stands in for a caller with no avatar only in a demo room;
+  // elsewhere the caller gets their initial.
+  const demo = useRoomDemoFurniture();
   /* The Create Call composer, opened from a thesis bubble's Call button with
      that card's token pre-selected — the app's OWN composer (the one the
      left-nav Create menu and the token page open), not a room-local copy, so
@@ -4699,16 +4736,26 @@ export function TokenCalloutsPanel({
                   }
                   className="inline-flex min-w-0 shrink items-center gap-1.5"
                 >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={c.avatarUrl ?? pravatarFor(c.handle, 48)}
-                    alt=""
-                    aria-hidden
-                    loading="lazy"
-                    decoding="async"
-                    className="shrink-0 rounded-md object-cover bg-ink-900"
-                    style={{ width: 18, height: 18 }}
-                  />
+                  {c.avatarUrl || demo ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={c.avatarUrl ?? pravatarFor(c.handle, 48)}
+                      alt=""
+                      aria-hidden
+                      loading="lazy"
+                      decoding="async"
+                      className="shrink-0 rounded-md object-cover bg-ink-900"
+                      style={{ width: 18, height: 18 }}
+                    />
+                  ) : (
+                    <span
+                      aria-hidden
+                      className="grid shrink-0 place-items-center rounded-md bg-ink-800 text-[9px] font-extrabold text-ink-300"
+                      style={{ width: 18, height: 18 }}
+                    >
+                      {c.handle.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
                   <span className="text-[11.5px] font-extrabold text-green-300 truncate">
                     {handle}
                   </span>
@@ -6449,6 +6496,10 @@ export function ChartSurface({
    *  with the Super Chat on the same eyeline, then fades back when it clears. */
   superChatActive?: boolean;
 }) {
+  // The fixture universe (the typeahead, a searched symbol's launch row) and
+  // the seeded candle walk are demo furniture: off, the search finds nothing,
+  // and a symbol with no real series says so instead of drawing a made-up one.
+  const demo = useRoomDemoFurniture();
   // Defaults to the room's attached token ticker.
   const defaultTicker = (chart?.ticker ?? "SIGMA").toUpperCase();
   // The currently-charted symbol + the (editable) ticker-field text.
@@ -6496,7 +6547,7 @@ export function ChartSurface({
     }
   }
   const searchMatches =
-    searchFocused && draft.trim()
+    demo && searchFocused && draft.trim()
       ? FAKE_SIGMA_LAUNCHES.filter((l) => {
           const q = draft.trim().toLowerCase();
           return (
@@ -6615,10 +6666,11 @@ export function ChartSurface({
      (a hand-typed ticker), which falls through to bare candles as before. */
   const cardLaunch = useMemo(() => {
     if (isDefault) return candleLaunch ?? null;
+    if (!demo) return null;
     return (
       FAKE_SIGMA_LAUNCHES.find((l) => l.ticker.toUpperCase() === ticker) ?? null
     );
-  }, [isDefault, candleLaunch, ticker]);
+  }, [isDefault, candleLaunch, ticker, demo]);
   /* The context value AND the prop — deliberately ONE object, memoized on the
      row. DockTokenChartCard takes `token`, but its chart leg reads the same
      data back out of context via useTv2TokenData; handing the two different
@@ -7126,34 +7178,47 @@ export function ChartSurface({
         )}
         aria-hidden={overlay || undefined}
       >
-        <TradingViewCandles
-          tradeMarks={chartTradeMarks}
-          seed={seed}
-          up={up}
-          priceUsd={priceUsd}
-          timeframe={tf}
-          chartType={chartType}
-          indicators={indicators}
-          showVolume={chartType !== "line"}
-          interactive
-          wheelScrollsPage={scrollFriendly}
-          compactPrice
-          // CONSTANT transparent canvas in BOTH chart modes. The backdrop
-          // comes from whatever sits behind: the #1d1d22 ChartSurface
-          // container (Chart mode) or the live VideoPanel (Video + Chart, so
-          // the video reads through behind the candles/volume/axes).
-          //
-          // Why constant, NOT `overlay ? "transparent" : undefined`: bgColor is
-          // a dependency of TradingViewCandles' chart-mount effect, so a
-          // CHANGING value rebuilds the chart on every Chart <-> Video + Chart
-          // toggle. The data-refeed effect there is keyed on [candles, volumes,
-          // chartType] — not bgColor — so the rebuilt chart never gets its data
-          // back and renders BLANK. Holding bgColor constant means the toggle
-          // no longer re-mounts: the chart instance, its data, and drawings all
-          // persist across the switch.
-          bgColor="transparent"
-        />
-        {showDrawing && (
+        {!demo ? (
+          // TradingViewCandles draws a SEEDED walk (pinned to the price at
+          // best), never this symbol's real history — so outside demo
+          // furniture the plot says what is real instead.
+          <div className="absolute inset-0 grid place-items-center px-6 text-center text-[12px] font-semibold text-ink-500">
+            {cardLaunch
+              ? `Switch to candles for $${ticker}'s live chart.`
+              : !chart && isDefault
+                ? "No token linked to this room yet."
+                : `No price history for $${ticker} yet.`}
+          </div>
+        ) : (
+          <TradingViewCandles
+            tradeMarks={chartTradeMarks}
+            seed={seed}
+            up={up}
+            priceUsd={priceUsd}
+            timeframe={tf}
+            chartType={chartType}
+            indicators={indicators}
+            showVolume={chartType !== "line"}
+            interactive
+            wheelScrollsPage={scrollFriendly}
+            compactPrice
+            // CONSTANT transparent canvas in BOTH chart modes. The backdrop
+            // comes from whatever sits behind: the #1d1d22 ChartSurface
+            // container (Chart mode) or the live VideoPanel (Video + Chart, so
+            // the video reads through behind the candles/volume/axes).
+            //
+            // Why constant, NOT `overlay ? "transparent" : undefined`: bgColor is
+            // a dependency of TradingViewCandles' chart-mount effect, so a
+            // CHANGING value rebuilds the chart on every Chart <-> Video + Chart
+            // toggle. The data-refeed effect there is keyed on [candles, volumes,
+            // chartType] — not bgColor — so the rebuilt chart never gets its data
+            // back and renders BLANK. Holding bgColor constant means the toggle
+            // no longer re-mounts: the chart instance, its data, and drawings all
+            // persist across the switch.
+            bgColor="transparent"
+          />
+        )}
+        {demo && showDrawing && (
           <ChartDrawingLayer
             activeTool={drawingTool}
             drawingColor={drawingColor}

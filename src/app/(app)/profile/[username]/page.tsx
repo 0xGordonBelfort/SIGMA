@@ -32,11 +32,11 @@ import {
   type LinkedStream,
   type PostCardData,
 } from "@/components/post/PostCard";
-import { DEMO_MODE } from "@/lib/demoMode";
-// The viewer's demo switch (beta header toggle), read per request. Only the
-// fixture ENDED-space posts follow it here; the rest of this page's fixtures
-// stay on the build flag.
+// The viewer's demo switch (beta header toggle), read per request. Every
+// fixture on this page follows it — the persona profile, the zero-fill stats,
+// the Posts / Positions / Call Outs / Launches rows, the ended-space posts.
 import { getDemoMode } from "@/lib/demoModeServer";
+import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 import {
   DEMO_ROOM_ID_PREFIXES,
   TEST_AUDIO_SPACE_ID,
@@ -45,9 +45,9 @@ import {
 // See src/lib/fake-ended-spaces.ts — remove the import + the
 // `mockEndedPosts` block in the render before shipping.
 import { buildFakeEndedPosts } from "@/lib/fake-ended-spaces";
-// DEMO_MODE-ONLY: profile fixtures for the frozen database. Every export
-// below returns null/[] with the flag off, so each `??` and `.length` guard
-// resolves to today's behaviour exactly. See src/lib/profile-demo.ts.
+// Profile fixtures for the frozen database, behind the viewer's demo switch.
+// Every export below returns null/[] with `demo` false, so each `??` and
+// `.length` guard resolves to the real value. See src/lib/profile-demo.ts.
 import {
   demoPersonaProfile,
   demoProfileCallouts,
@@ -151,14 +151,14 @@ export default async function ProfilePage({
     getDemoMode(),
   ]);
   if (!user) {
-    // DEMO_MODE-ONLY: the eight canonical personas are the cast of every
+    // Demo switch only: the eight canonical personas are the cast of every
     // populated surface in the app (leaderboard, callout board, feed, clips,
     // live rail) but they have no User row — this database is frozen. Rather
     // than 404 when someone clicks @tobimakes on the leaderboard, render the
-    // fixture profile. `demoPersonaProfile` returns null unless DEMO_MODE
-    // AND the handle is one of the eight, so with the flag off this whole
+    // fixture profile. `demoPersonaProfile` returns null unless the viewer's
+    // switch is on AND the handle is in the cohort, so with it off this whole
     // branch collapses back to the bare notFound() it replaced.
-    const persona = demoPersonaProfile(username);
+    const persona = demoPersonaProfile(username, demo);
     if (persona) {
       return (
         <DemoPersonaProfile
@@ -177,7 +177,7 @@ export default async function ProfilePage({
   // Promoted communities shown under the bio (x.com style). The real source —
   // which token-gated communities a user features on their profile — needs the
   // communities workstream wired server-side (Community model + a promoted-
-  // communities relation). Until then, seed a few under DEMO_MODE so the design
+  // communities relation). Until then, seed a few under the demo switch so the design
   // is reviewable; production passes an empty list and the section hides itself
   // entirely (owners included — there's no promote picker to send them to yet).
   // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
@@ -189,9 +189,9 @@ export default async function ProfilePage({
   // from demoProfileCommunities(), which projects REAL FAKE_SIGMA_LAUNCHES
   // tokens (their own mint, creator handle and holder count) — the same rows
   // the cue cards, the callout ledger and the /c/[mint] hub read. Still
-  // DEMO_MODE-only; production passes an empty list and the section hides
+  // Demo-switch-only; with it off the list is empty and the section hides
   // itself entirely.
-  const promotedCommunities = demoProfileCommunities(username);
+  const promotedCommunities = demoProfileCommunities(username, demo);
 
   // Build the tab-specific Prisma where clause. The "posts" tab pins the
   // author's pinned post to the top — fetched in the Promise.all below and
@@ -334,14 +334,25 @@ export default async function ProfilePage({
   ]);
 
   // Round 37 (item 3): the Call Outs tab reads the user's REAL callout
-  // record (the Callout model the 📣 flow writes), newest first.
+  // record (the Callout model the 📣 flow writes), newest first. With the
+  // viewer's demo switch off, calls on FIXTURE subjects
+  // (src/lib/callouts/fixtureSubject.ts — the rows GET /api/callouts and the
+  // callout board drop) stay out: that token or market does not exist for
+  // this viewer, and its multiple came off the seeded curve. With it on, the
+  // read is unchanged.
   const calloutRows =
     tab === "callouts"
-      ? await prisma.callout.findMany({
-          where: { userId: user.id },
-          orderBy: { createdAt: "desc" },
-          take: 30,
-        })
+      ? await (demo ? Promise.resolve<string[]>([]) : fixtureCalloutIds()).then(
+          (fixtureIds) =>
+            prisma.callout.findMany({
+              where: {
+                userId: user.id,
+                ...(fixtureIds.length > 0 ? { id: { notIn: fixtureIds } } : {}),
+              },
+              orderBy: { createdAt: "desc" },
+              take: 30,
+            })
+        )
       : [];
 
   // Privacy gate — `isPrivate` is a CONTENT toggle, not merely the
@@ -377,38 +388,36 @@ export default async function ProfilePage({
     visiblePinnedRow
       ? [visiblePinnedRow, ...chronologicalRows]
       : chronologicalRows,
-    me
+    me,
+    demo
   );
   const shapedPinned = visiblePinnedRow ? shapedAll[0] ?? null : null;
   const posts = visiblePinnedRow ? shapedAll.slice(1) : shapedAll;
 
-  /* ── DEMO_MODE fixture overlay for an EMPTY real account ─────────────
+  /* ── Demo-switch fixture overlay for an EMPTY real account ────────────
    *
    * This database has two User rows and neither has a single Post, Follow,
    * Callout or CreatorSubscription, so a real profile renders a bare header
    * over "No posts yet." with all five stat tiles reading 0.
    *
-   * Every line below is (a) null/[] with the flag off — the helpers return
-   * nothing — and (b) applied ONLY where the real column is 0 or the real
-   * list is empty. A real follower, a real post or a real callout therefore
-   * always wins, and with DEMO_MODE off these are all no-ops:
+   * Every line below is (a) null/[] with the viewer's switch off — the
+   * helpers return nothing — and (b) applied ONLY where the real column is 0
+   * or the real list is empty. A real follower, a real post or a real callout
+   * therefore always wins, and with the switch off these are all no-ops:
    * `demoStats` is null, `?? real` keeps the real value, and every
    * `demo*.length === 0` guard leaves the real (empty) list untouched.
    */
-  const demoStats = demoStatsForRealUser(user.username);
-  const zeroFill = (real: number, demo: number | undefined) =>
-    real > 0 || demo == null ? real : demo;
+  const demoStats = demoStatsForRealUser(user.username, demo);
+  const zeroFill = (real: number, fixture: number | undefined) =>
+    real > 0 || fixture == null ? real : fixture;
 
   const shownFollowers = zeroFill(followersCount, demoStats?.followersCount);
   const shownFollowing = zeroFill(followingCount, demoStats?.followingCount);
   const shownPostCount = zeroFill(postCount, demoStats?.postCount);
   const shownSubscribers = zeroFill(subscriberCount, demoStats?.subscriberCount);
-  // The fixture top-up follows the viewer's switch, like the Streams page's
+  // `demoStats` is null with the viewer's switch off, like the Streams page's
   // fallback list, so the tile never reads a count over "No streams yet".
-  const shownStreams = zeroFill(
-    user._count.ownedStreams,
-    demo ? demoStats?.streamCount : undefined
-  );
+  const shownStreams = zeroFill(user._count.ownedStreams, demoStats?.streamCount);
   const shownReferrals = zeroFill(user._count.referrals, demoStats?.referralCount);
   const shownPoints = zeroFill(points, demoStats?.points);
 
@@ -416,22 +425,24 @@ export default async function ProfilePage({
   // mutual query above.
   const demoMutuals =
     me && !isOwner && mutualCount === 0
-      ? demoMutualFollowers(user.username)
+      ? demoMutualFollowers(user.username, demo)
       : null;
   // demoMutualFollowers returns a SHAPE ({ [], 0 }) rather than null with the
-  // flag off, and an object is truthy — so test the rows, not the object.
+  // switch off, and an object is truthy — so test the rows, not the object.
   const hasDemoMutuals = !!demoMutuals && demoMutuals.mutualFollowers.length > 0;
 
   // Callouts: the user's REAL Callout rows win; the fixture record only
   // fills a genuinely empty tab.
   const demoCallouts =
     tab === "callouts" && calloutRows.length === 0
-      ? demoProfileCallouts(user.username)
+      ? demoProfileCallouts(user.username, demo)
       : [];
 
-  // Holdings: [] with the flag off → pass undefined so ProfileHoldings keeps
-  // its own default list, unchanged. POSITIONS ONLY — see realHoldings below.
-  const demoHoldings = demoProfileHoldings(user.username);
+  // Positions has no real feed yet. [] with the viewer's switch off → pass
+  // undefined, which ProfileHoldings reads as "no positions feed" and says so
+  // (never a sample list, never a zero). POSITIONS ONLY — see realHoldings
+  // below.
+  const demoHoldings = demoProfileHoldings(user.username, demo);
   const holdingRows = demoHoldings.length > 0 ? demoHoldings : undefined;
 
   /* ── THE HOLDINGS TAB'S REAL BOOK ──────────────────────────────────────
@@ -452,8 +463,8 @@ export default async function ProfilePage({
      the loader is the right fix — reported rather than done, because it
      changes a module the marketplace also reads.
 
-     A failure degrades to the fixture path (undefined rows) rather than
-     blanking the tab or throwing the page. */
+     A failure degrades to an honest "couldn't read" state (`readFailed`)
+     rather than blanking the tab or throwing the page. */
   let realTokenRows: ProfileHoldingRow[] | undefined;
   let realNftRows: ProfileNftRow[] | undefined;
   let realDiamondRows: ProfileDiamondRow[] | undefined;
@@ -462,7 +473,7 @@ export default async function ProfilePage({
    *  (five invented positions on a stranger's profile) or asserting a zero. */
   let holdingsReadFailed = false;
   if (tab === "holdings") {
-    const book = await getMarketHoldings(user.username, { nftsFirst: false }).catch(
+    const book = await getMarketHoldings(user.username, { nftsFirst: false, demo }).catch(
       () => null
     );
     if (book) {
@@ -471,7 +482,7 @@ export default async function ProfilePage({
       realDiamondRows = diamondRowsFrom(book.diamonds);
     } else {
       // Empty arrays rather than `undefined`: undefined is the component's
-      // fixture signal, and a DB/RPC failure must never surface sample data.
+      // "no feed" signal, and a DB/RPC failure is not that either.
       holdingsReadFailed = true;
       realTokenRows = [];
       realNftRows = [];
@@ -480,16 +491,16 @@ export default async function ProfilePage({
   }
 
   // The header's portfolio box and its two trading figures. No wallet-read or
-  // trade-history layer exists yet, so both are null with the flag off and the
-  // header renders neither — never a $0.00 book or a "0 trades" account.
-  const portfolio = demoProfilePortfolio(user.username);
-  const trading = demoProfileTrading(user.username);
+  // trade-history layer exists yet, so both are null with the switch off and
+  // the header renders neither — never a $0.00 book or a "0 trades" account.
+  const portfolio = demoProfilePortfolio(user.username, demo);
+  const trading = demoProfileTrading(user.username, demo);
   // The archive's closed half, and the launchpad rows this account created.
-  // Both are [] with the flag off: the Closed section then explains that no
+  // Both are [] with the switch off: the Closed section then explains that no
   // trade-history layer records a close yet (see `closedUnavailable`), and
   // Launches reads its empty line.
-  const closedPositions = demoProfileClosedPositions(user.username);
-  const launches = demoProfileLaunches(user.username);
+  const closedPositions = demoProfileClosedPositions(user.username, demo);
+  const launches = demoProfileLaunches(user.username, demo);
 
   // Posts / Replies / Media: authored BY this account so the cards read as
   // their own timeline, not a stranger's. Only when the real query came back
@@ -507,7 +518,8 @@ export default async function ProfilePage({
             avatarUrl: user.avatarUrl,
             badges: ownerBadges,
           },
-          "posts"
+          "posts",
+          demo
         )
       : [];
 
@@ -549,8 +561,8 @@ export default async function ProfilePage({
           dogecoinAddress: (user as any).dogecoinAddress ?? null,
           createdAt: user.createdAt.toISOString(),
           // Every `shown*` below is the REAL column unless it is 0 AND
-          // DEMO_MODE is on — see the zeroFill block above. Flag off ⇒
-          // each one is the identical value this header used to receive.
+          // the viewer's demo switch is on — see the zeroFill block above.
+          // Switch off ⇒ each one is the real value.
           referralCount: shownReferrals,
           streamCount: shownStreams,
           postCount: shownPostCount,
@@ -592,8 +604,8 @@ export default async function ProfilePage({
           <ProfileCalloutsList
             rows={
               // Real rows win outright. `demoCallouts` is [] unless the real
-              // record came back empty AND DEMO_MODE is on, so with the flag
-              // off this is exactly `calloutRows.map(...)` — including the
+              // record came back empty AND the viewer's switch is on, so with
+              // it off this is exactly `calloutRows.map(...)` — including the
               // empty case, which still renders the honest empty state.
               calloutRows.length > 0
                 ? calloutRows.map((c) => ({
@@ -617,8 +629,9 @@ export default async function ProfilePage({
           />
         )}
         {/* Positions — the live book, open rows only. Canonical tokens (the
-            same rows the cue cards price) under DEMO_MODE; `undefined` with
-            the flag off, which is ProfileHoldings' own default list. */}
+            same rows the cue cards price) with the viewer's demo switch on;
+            `undefined` with it off, which ProfileHoldings renders as "no
+            positions feed yet" (there is no live positions read). */}
         {tab === "positions" && <ProfileHoldings rows={holdingRows} />}
         {/* Holdings — THE PUBLIC HOLDINGS SURFACE. Real token, NFT and
             diamond positions from getMarketHoldings, plus the trade archive
@@ -626,10 +639,8 @@ export default async function ProfilePage({
             archive mode, which is also what gates the NFT and diamond
             sections to this tab and keeps Positions a pure trading view.
             On this tab `realTokenRows` is ALWAYS an array — real rows, or []
-            with `readFailed` set — so the `?? holdingRows` fixture fallback
-            can never fire here and the "Demo data" chip stays off. The
-            fallback remains only because `tab` could change; Positions still
-            uses the fixture path deliberately. */}
+            with `readFailed` set — so the `?? holdingRows` fallback can never
+            fire here. The fallback remains only because `tab` could change. */}
         {tab === "holdings" && (
           <ProfileHoldings
             rows={realTokenRows ?? holdingRows}
@@ -637,10 +648,10 @@ export default async function ProfilePage({
             nfts={realNftRows}
             diamonds={realDiamondRows}
             /* The archive is empty because nothing RECORDS a closed position
-               yet, not because this account never closed one. Outside demo
-               mode there is no trade-history layer at all, so the empty state
-               says so instead of asserting a trading fact. */
-            closedUnavailable={!DEMO_MODE && closedPositions.length === 0}
+               yet, not because this account never closed one. With the
+               viewer's demo switch off there is no trade-history layer at all,
+               so the empty state says so instead of asserting a trading fact. */
+            closedUnavailable={!demo && closedPositions.length === 0}
             readFailed={holdingsReadFailed}
           />
         )}
@@ -680,8 +691,8 @@ export default async function ProfilePage({
           // Every other tab renders its own body above — the post list
           // serves the Posts tab alone.
           if (tab !== "posts") return null;
-          // DEMO_MODE-ONLY: `demoPosts` is [] unless the real query for THIS
-          // tab came back completely empty and the flag is on (see the
+          // Demo switch only: `demoPosts` is [] unless the real query for THIS
+          // tab came back completely empty and the switch is on (see the
           // overlay block above), so a single real post suppresses all of
           // it. Fixture posts are days old and the ended-space cards are
           // months old, so this order stays newest-first.

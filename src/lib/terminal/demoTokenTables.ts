@@ -1,4 +1,4 @@
-// demoTokenTables — DEMO_MODE stand-ins for a token detail page's
+// demoTokenTables — demo stand-ins for a token detail page's
 // Holders / Trades / Stats / Chart.
 //
 // WHY: the expanded trade view (TradeViewV2) reads three real endpoints —
@@ -20,11 +20,12 @@
 //   • Where a token is not on the board (screener-only rows), everything is
 //     seeded off the mint so it is at least stable across reloads.
 //
-// GATING: every export returns null / [] unless DEMO_MODE. The hooks that
-// call them only do so AFTER the real request has failed or come back empty,
-// so a live endpoint always wins and the flag-off page is unchanged.
+// GATING: every export takes a REQUIRED `demo` — the viewer's switch, read
+// once by the calling hook (useDemoMode()) — and returns null / [] / 0
+// without it. The hooks that call them only do so AFTER the real request has
+// failed or come back empty, so a live endpoint always wins and a switch-off
+// page keeps its real (possibly empty) reads.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import {
   getTerminalEntryByMint,
   type TerminalEntry,
@@ -80,10 +81,13 @@ export interface DemoHolders {
 /**
  * 24 holders: the board card's own top-10 split verbatim, then a seeded
  * decaying tail so the table scrolls like a real holder list.
- * Null unless DEMO_MODE.
+ * Null unless `demo`.
  */
-export function demoTokenHolders(mint: string): DemoHolders | null {
-  if (!DEMO_MODE || !mint) return null;
+export function demoTokenHolders(
+  mint: string,
+  demo: boolean
+): DemoHolders | null {
+  if (!demo || !mint) return null;
   const e = entryFor(mint);
   // 1e9 circulating supply — the launchpad's default mint size, and the
   // same basis demoLaunches uses to keep price × supply ≈ market cap.
@@ -175,14 +179,15 @@ const SOL_USD = 152;
  * 24h change does (a token up 28% shows more buy pressure than sell), and
  * the window's volume is a proportional slice of the board's own 24h volume
  * — so the Stats card can never claim more volume than the header does.
- * Null unless DEMO_MODE.
+ * Null unless `demo`.
  */
 export function demoTokenTrades(
   mint: string,
+  demo: boolean,
   window = "24h",
   limit = 50
 ): DemoTrades | null {
-  if (!DEMO_MODE || !mint) return null;
+  if (!demo || !mint) return null;
   const e = entryFor(mint);
   const priceUsd = e?.launch.priceUsd ?? 0.01;
   const change = e?.launch.change24h ?? 0;
@@ -288,10 +293,14 @@ const RANGE_BUCKETS: Record<string, { n: number; minutes: number }> = {
  * OHLCV that OPENS at the price implied by `change24h` and CLOSES exactly on
  * the token's current price — so the chart's own move equals the % printed
  * in the header, and the last candle equals the market cap beside it.
- * Empty unless DEMO_MODE.
+ * Empty unless `demo`.
  */
-export function demoTokenChart(mint: string, rangeKey = "24h"): DemoChartPoint[] {
-  if (!DEMO_MODE || !mint) return [];
+export function demoTokenChart(
+  mint: string,
+  demo: boolean,
+  rangeKey = "24h"
+): DemoChartPoint[] {
+  if (!demo || !mint) return [];
   const e = entryFor(mint);
   if (!e) return [];
   const cfg = RANGE_BUCKETS[rangeKey] ?? RANGE_BUCKETS["24h"];
@@ -336,8 +345,9 @@ export function demoTokenChart(mint: string, rangeKey = "24h"): DemoChartPoint[]
   return pts;
 }
 
-/** Trade count the chart's summary reports — the board's own figure. */
-export function demoTokenTradeCount(mint: string): number {
-  if (!DEMO_MODE) return 0;
+/** Trade count the chart's summary reports — the board's own figure.
+ *  0 unless `demo`. */
+export function demoTokenTradeCount(mint: string, demo: boolean): number {
+  if (!demo) return 0;
   return entryFor(mint)?.trades ?? 0;
 }

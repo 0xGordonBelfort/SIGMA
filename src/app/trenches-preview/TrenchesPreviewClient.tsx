@@ -173,8 +173,10 @@ export function TrenchesPreviewClient({
     for (const s of SPECS) {
       // The board's own derivation layer — fills every metric the card
       // consumes (5m vol, trades, insiders, top-10 split, dev wallet,
-      // features, sparkline) deterministically from the mint.
-      const entry = terminalEntryFromLaunch(specToLaunch(s, now), s.bucket);
+      // features, sparkline) deterministically from the mint. `true`, not
+      // DEMO_MODE: SPECS is this dev-only route's own fixture board, and the
+      // flag is off in `next dev`, which would leave every metric unindexed.
+      const entry = terminalEntryFromLaunch(specToLaunch(s, now), true, s.bucket);
       // Round 16: pin the launch-contract / pair flags per spec so every
       // corner-icon variant is on the board (the fold above defaults every
       // flag to false and leaves the split absent — a legacy PLAIN row, no

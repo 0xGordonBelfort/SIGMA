@@ -12,6 +12,7 @@
 import { createContext, useContext } from "react";
 import type { LaunchCardData } from "@/lib/launchpad/serialize";
 import { toFeeChain, type FeeChain } from "@/lib/launchpad/fees";
+import { dexChainMeta } from "../dexScreenerData";
 import {
   bondingProgressPct,
   GRADUATION_TARGET_RAW,
@@ -27,8 +28,10 @@ export interface Tv2Creator {
   displayName: string | null;
   avatarUrl: string | null;
   bannerUrl: string | null;
-  followers: number;
-  following: number;
+  /** Null = not known (no social read behind this creator), which the header
+   *  prints as "—"; a 0 would read as a measured count. */
+  followers: number | null;
+  following: number | null;
 }
 
 export interface Tv2TokenData {
@@ -112,9 +115,13 @@ export function tv2Pct(n: number): string {
   return `${s}${n.toFixed(2)}%`;
 }
 
-/** "3m ago" / "2h ago" / "5d ago" from an ISO timestamp. */
+/** "3m ago" / "2h ago" / "5d ago" from an ISO timestamp; "—" when the
+ *  timestamp is unknown (an external pair with no indexed creation time —
+ *  never an invented age). */
 export function tv2Ago(iso: string): string {
-  const secs = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  const at = new Date(iso).getTime();
+  if (!Number.isFinite(at)) return "—";
+  const secs = Math.max(0, Math.floor((Date.now() - at) / 1000));
   if (secs < 60) return `${secs}s ago`;
   const m = Math.floor(secs / 60);
   if (m < 60) return `${m}m ago`;
@@ -216,8 +223,8 @@ export interface Tv2Display {
   creatorWallet: string;
   creatorAvatarUrl: string | null;
   creatorBannerUrl: string | null;
-  creatorFollowers: number;
-  creatorFollowing: number;
+  creatorFollowers: number | null;
+  creatorFollowing: number | null;
   creatorIsResolved: boolean;
   xHandle: string | null;
   website: string | null;
@@ -275,7 +282,14 @@ export function useTv2Display(): Tv2Display {
     // The launch's REAL chain, never a constant. This read `chain: "Solana"`
     // while serializeForCard was already stamping the true value one field
     // away, so every Robinhood token wore a Solana badge.
-    chain: feeChain === "robinhood" ? "Robinhood" : "Solana",
+    // An external pair carries its own chain (base, bnb, …); feeChain folds
+    // every EVM chain into one fee schedule, so it only names Sigma's two.
+    chain:
+      l.chain === "robinhood"
+        ? "Robinhood"
+        : !l.chain || l.chain === "solana"
+          ? "Solana"
+          : dexChainMeta(l.chain).label,
     imageUrl: l.imageUrl,
     bannerUrl: l.bannerUrl,
     tagline: l.tagline,

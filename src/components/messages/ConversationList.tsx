@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-// DEMO_MODE-ONLY inbox fixtures — [] with the flag off, so every branch
-// below behaves exactly as it does today in production.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+// Inbox fixtures for the viewer's demo switch — [] with it off, so every
+// branch below behaves exactly as it does today in production.
 import { demoConversations } from "@/lib/demoMessages";
 // The read-state store the nav badge subtracts — the inbox's green dots and
 // that badge MUST read the same thing, so they share this one.
@@ -50,19 +51,19 @@ function convName(c: Conversation): string {
 }
 
 /**
- * Merge the DEMO_MODE fixture inbox into whatever the API returned, newest
- * thread first.
+ * Merge the fixture inbox into whatever the API returned, newest thread
+ * first.
  *
- * `demoConversations()` is [] with NEXT_PUBLIC_DEMO_MODE off, so with the
- * flag off this is the identity function and the list renders exactly the
+ * `demoConversations(demo)` is [] with the viewer's demo switch off, so with
+ * it off this is the identity function and the list renders exactly the
  * rows the API sent — including the genuine "No messages yet" empty state.
  * Real threads always win a tie: fixture ids are prefixed `demo-dm-` and
  * can never collide with a cuid.
  */
-function withDemo(real: Conversation[]): Conversation[] {
-  const demo = demoConversations();
-  if (demo.length === 0) return real;
-  return [...real, ...demo].sort(
+function withDemo(real: Conversation[], demo: boolean): Conversation[] {
+  const fixtures = demoConversations(demo);
+  if (fixtures.length === 0) return real;
+  return [...real, ...fixtures].sort(
     (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
   );
 }
@@ -79,8 +80,10 @@ export function ConversationList({
   const [loadError, setLoadError] = useState(false);
   const [viewerId, setViewerId] = useState<string | null>(null);
   const seenIds = useSeenDemoConversations();
-  // Read inside `load` (which is a []-dep callback) so a payload that was
-  // already in flight when the thread opened can't re-light its dot.
+  const demo = useDemoMode();
+  // Read inside `load` (whose only dep is the page-pinned demo switch) so a
+  // payload that was already in flight when the thread opened can't re-light
+  // its dot.
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
 
@@ -99,7 +102,7 @@ export function ConversationList({
         .then((d) => {
           setLoadError(false);
           setConvos(
-            withDemo(d.conversations ?? []).map((c) =>
+            withDemo(d.conversations ?? [], demo).map((c) =>
               c.id === activeIdRef.current ? { ...c, unread: false } : c
             )
           );
@@ -111,17 +114,18 @@ export function ConversationList({
         // retry — so a user with unread DMs was told they had none.
         .catch(() => {
           // Demo mode still has an inbox to show when the API is
-          // unreachable; production keeps the error + retry state.
-          const demo = withDemo([]);
-          if (demo.length > 0) {
-            setConvos(demo);
+          // unreachable; with the switch off it keeps the error + retry
+          // state.
+          const fixtures = withDemo([], demo);
+          if (fixtures.length > 0) {
+            setConvos(fixtures);
             setLoadError(false);
           } else {
             setLoadError(true);
           }
           setLoading(false);
         }),
-    []
+    [demo]
   );
 
   useEffect(() => {
@@ -141,8 +145,8 @@ export function ConversationList({
     setConvos((cs) =>
       cs.map((c) => (c.id === activeId ? { ...c, unread: false } : c))
     );
-    markDemoConversationSeen(activeId);
-  }, [activeId]);
+    markDemoConversationSeen(activeId, demo);
+  }, [activeId, demo]);
 
   // Realtime inbox: refresh when any of the viewer's threads gets a new
   // message. The send route broadcasts to inbox:{viewerId}, so the list

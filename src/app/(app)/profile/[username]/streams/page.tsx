@@ -7,8 +7,8 @@ import { Card } from "@/components/ui/Card";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatRelative } from "@/lib/utils";
 import { cn } from "@/lib/utils";
-// DEMO_MODE-ONLY. Both return null/[] with the flag off, so the notFound()
-// and the empty state below are untouched in production.
+// Demo switch only. Both are null/[] with the viewer's switch off, so the
+// notFound() and the empty state below are the real ones.
 import { demoPersonaProfile } from "@/lib/profile-demo";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
@@ -25,48 +25,52 @@ export default async function ProfileStreamsPage({
   // Usernames are stored lowercase — normalize the route param so
   // capitalized links resolve instead of 404ing.
   const username = rawUsername.toLowerCase();
-  const user = await prisma.user.findUnique({
-    where: { username },
-    include: {
-      // Bridge rows and the audio harness are Stream rows this user may own
-      // but never real spaces (isListableStreamId): under DEMO_MODE the old
-      // room upserted a LIVE, never-ended `sigma-live-<mint>` row with the
-      // VISITING viewer as creator, and the admin harness upserts a LIVE
-      // `test-audio-space`. Listed, they showed as glowing LIVE cards the
-      // user never hosted, linking to /streams/sigma-live-*, which the room
-      // resolver now redirects to /streams. The query leaves them out (the
-      // c/[mint] creator-live pin's NOT clause), so the fixture fallback's
-      // length check, the empty state and the list all see listable rows
-      // only. Read-side only: the rows themselves are left in place.
-      ownedStreams: {
-        where: {
-          NOT: [
-            ...DEMO_ROOM_ID_PREFIXES.map((p) => ({ id: { startsWith: p } })),
-            { id: TEST_AUDIO_SPACE_ID },
-          ],
-        },
-        orderBy: { createdAt: "desc" },
-        include: {
-          hosts: {
-            include: {
-              user: {
-                select: { id: true, username: true, avatarUrl: true },
+  const [user, demo] = await Promise.all([
+    prisma.user.findUnique({
+      where: { username },
+      include: {
+        // Bridge rows and the audio harness are Stream rows this user may own
+        // but never real spaces (isListableStreamId): under DEMO_MODE the old
+        // room upserted a LIVE, never-ended `sigma-live-<mint>` row with the
+        // VISITING viewer as creator, and the admin harness upserts a LIVE
+        // `test-audio-space`. Listed, they showed as glowing LIVE cards the
+        // user never hosted, linking to /streams/sigma-live-*, which the room
+        // resolver now redirects to /streams. The query leaves them out (the
+        // c/[mint] creator-live pin's NOT clause), so the fixture fallback's
+        // length check, the empty state and the list all see listable rows
+        // only. Read-side only: the rows themselves are left in place.
+        ownedStreams: {
+          where: {
+            NOT: [
+              ...DEMO_ROOM_ID_PREFIXES.map((p) => ({ id: { startsWith: p } })),
+              { id: TEST_AUDIO_SPACE_ID },
+            ],
+          },
+          orderBy: { createdAt: "desc" },
+          include: {
+            hosts: {
+              include: {
+                user: {
+                  select: { id: true, username: true, avatarUrl: true },
+                },
               },
             },
           },
         },
       },
-    },
-  });
-  // DEMO_MODE-ONLY: the eight canonical personas render a profile now (see
-  // ../page.tsx) and their Streams stat tile links here, so this route has to
-  // answer for them instead of 404ing. `demoPersonaProfile` is null unless the
-  // flag is on AND the handle is in the demo cohort — an unknown handle still
-  // 404s, and production still 404s for every handle without a User row.
-  const persona = user ? null : demoPersonaProfile(username);
+    }),
+    getDemoMode(),
+  ]);
+  // Demo switch only: with it on, the eight canonical personas render a
+  // profile (see ../page.tsx) and their Streams tile links here, so this
+  // route has to answer for them instead of 404ing. `demoPersonaProfile` is
+  // null unless the viewer's switch is on AND the handle is in the demo
+  // cohort — an unknown handle still 404s, and so does every handle without a
+  // User row with the switch off.
+  const persona = user ? null : demoPersonaProfile(username, demo);
   if (!user && !persona) notFound();
 
-  // DEMO_MODE-ONLY recorded spaces, from the shared ENDED-space fixture.
+  // Demo-switch-only recorded spaces, from the shared ENDED-space fixture.
   // Shown for a persona (no Stream rows exist for them at all) AND for a real
   // account whose stream list is genuinely empty — the profile's Streams tile
   // carries a demo count in that case, and a tile reading 25 over a page
@@ -75,17 +79,16 @@ export default async function ProfileStreamsPage({
   // Rendered as NON-LINK cards on purpose: there is no Stream row behind them,
   // so a <Link href={`/streams/${id}`}> would be a dead end on stage.
   //
-  // A REAL account's fixture fallback follows the viewer's demo switch (no
-  // cookie = OFF): these are fake spaces credited to a real person. The
-  // persona branch stays on the build flag — a persona is demo content in its
-  // own right, and it has no Stream rows to fall back to.
+  // Both branches follow the viewer's demo switch (no cookie = OFF): a REAL
+  // account's fallback is fake spaces credited to a real person, and a persona
+  // only exists with the switch on (see `persona` above).
   const fallbackHost = persona
     ? {
         id: persona.id,
         username: persona.username,
         avatarUrl: persona.avatarUrl,
       }
-    : user && user.ownedStreams.length === 0 && (await getDemoMode())
+    : user && user.ownedStreams.length === 0 && demo
       ? { id: user.id, username: user.username, avatarUrl: user.avatarUrl }
       : null;
 

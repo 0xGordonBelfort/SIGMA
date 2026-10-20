@@ -1,4 +1,4 @@
-// Global search — DEMO_MODE fixture layer.
+// Global search — the demo switch's fixture layer.
 //
 // /search only ever queried the User table, so on a demo build (where the
 // canonical cast is DATA, not accounts, and the database is frozen) typing
@@ -14,16 +14,16 @@
 //     caps the Terminal quotes, so "$WIF · $1.84B mcap" in a search row is the
 //     same $WIF on the board.
 //
-// EVERYTHING here returns [] when DEMO_MODE is off, so with the flag off
-// /search behaves exactly as it does today: real accounts only, honest
-// "No accounts match" when there are none.
+// EVERYTHING here takes a REQUIRED `demo` (the viewer's switch) and returns
+// [] when it is false, so with the switch off /search behaves exactly as it
+// does today: real accounts only, honest "No accounts match" when there are
+// none.
 //
 // HONESTY / DEAD LINKS: persona rows carry `demo: true` and NO user id that
 // resolves — they have no User row, so the caller must not link them to
 // /profile/<handle> (notFound) and must not offer "Message" (POST
 // /api/conversations would 404 on the userId). UserSearch enforces both.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { PERSONAS } from "@/lib/mock-content";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
@@ -70,10 +70,14 @@ function norm(q: string): string {
  * followers so the biggest accounts lead — the same instinct the real
  * ordering will have once these are accounts.
  *
- * [] unless DEMO_MODE.
+ * [] unless `demo`.
  */
-export function demoSearchPeople(q: string, limit = 8): DemoSearchPerson[] {
-  if (!DEMO_MODE) return [];
+export function demoSearchPeople(
+  q: string,
+  demo: boolean,
+  limit = 8
+): DemoSearchPerson[] {
+  if (!demo) return [];
   const needle = norm(q);
   if (!needle) return [];
   return PERSONAS.filter(
@@ -102,10 +106,14 @@ export function demoSearchPeople(q: string, limit = 8): DemoSearchPerson[] {
  * rows the Terminal renders — so a ticker can never be quoted here at a price
  * the board disagrees with.
  *
- * [] unless DEMO_MODE.
+ * [] unless `demo`.
  */
-export function demoSearchTokens(q: string, limit = 6): DemoSearchToken[] {
-  if (!DEMO_MODE) return [];
+export function demoSearchTokens(
+  q: string,
+  demo: boolean,
+  limit = 6
+): DemoSearchToken[] {
+  if (!demo) return [];
   const needle = norm(q);
   if (!needle) return [];
   return FAKE_SIGMA_LAUNCHES.filter(
@@ -143,14 +151,14 @@ export function demoSearchTokens(q: string, limit = 6): DemoSearchToken[] {
  * into a blank page. These are the same fixture rows the query path returns,
  * just unfiltered: the biggest tokens and the biggest accounts.
  *
- * { people: [], tokens: [] } unless DEMO_MODE, so with the flag off the page
+ * { people: [], tokens: [] } unless `demo`, so with the switch off the page
  * still opens on a bare input exactly as it does today.
  */
-export function demoSearchSuggestions(): {
+export function demoSearchSuggestions(demo: boolean): {
   people: DemoSearchPerson[];
   tokens: DemoSearchToken[];
 } {
-  if (!DEMO_MODE) return { people: [], tokens: [] };
+  if (!demo) return { people: [], tokens: [] };
   // "" matches nothing through the filters above (deliberately — an empty
   // query must never look like a result set), so the shelves are built here.
   const tokens = FAKE_SIGMA_LAUNCHES.filter((l) => l.phase !== "presale")

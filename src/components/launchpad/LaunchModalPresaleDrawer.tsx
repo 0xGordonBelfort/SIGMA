@@ -26,7 +26,7 @@
 //     underneath).
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { ChevronDown, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CreatorTokenCard } from "./CreatorTokenCard";
@@ -381,10 +381,12 @@ function PresaleFeed({
   query: string;
   onSelect: (launch: FakeSigmaLaunch) => void;
 }) {
+  const demo = useDemoMode();
   const presales = useMemo(() => {
-    // activePresales() is a fixture set — demo seam only. Outside demo the
-    // picker is empty rather than offering presales that don't exist.
-    const all = DEMO_MODE ? activePresales() : [];
+    // activePresales() is a fixture set — the viewer's demo switch only
+    // ([] when it is off). Otherwise the picker is empty rather than
+    // offering presales that don't exist.
+    const all = activePresales(demo);
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
@@ -393,7 +395,7 @@ function PresaleFeed({
         l.name.toLowerCase().includes(q) ||
         l.mint.toLowerCase().includes(q)
     );
-  }, [query]);
+  }, [query, demo]);
   // Pair launches into rows of 2 so each grid row is a single snap
   // target. A trailing odd presale gets its own row; the grid still
   // reserves the second column so cards never resize between rows.

@@ -3,14 +3,14 @@
 // the client view).
 //
 // There is no real listings source yet: the P2P listings model + supply control
-// (reward caps / milestones) + SOL settlement are deliberate follow-ups. So in
-// DEMO_MODE this returns the design-surface sample market; in prod it returns an
-// empty market (no fabricated listings) until that layer lands. The viewer's
-// real diamond balance wiring is a follow-up too.
+// (reward caps / milestones) + SOL settlement are deliberate follow-ups. So for
+// a viewer whose demo switch is on (`demo`, read by the page and passed in) this
+// returns the design-surface sample market; otherwise it returns an empty market
+// (no fabricated listings) until that layer lands. The viewer's real diamond
+// balance wiring is a follow-up too.
 import "server-only";
 
 import { prisma } from "@/lib/prisma";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { demoDiamondMarket } from "./demo";
 import { isDiamondsOnchain } from "./onchain/config";
 import { fetchOnchainMarket, fetchOnchainListing } from "./onchain/market";
@@ -23,8 +23,8 @@ const EMPTY: DiamondMarketData = {
   bundles: [],
 };
 
-export async function getDiamondMarketData(): Promise<DiamondMarketData> {
-  const fallback = DEMO_MODE ? demoDiamondMarket() : EMPTY;
+export async function getDiamondMarketData(demo: boolean): Promise<DiamondMarketData> {
+  const fallback = demo ? demoDiamondMarket(demo) : EMPTY;
 
   // Behind the DIAMONDS_ONCHAIN flag: source the grid from on-chain (DAS). The viewer's
   // Green Diamond balance isn't on-chain here, so keep it from the fallback (the real SOL
@@ -74,12 +74,12 @@ async function withSellerProfile(listing: DiamondBundleVM): Promise<DiamondBundl
 /** Resolve a single listing for the detail page (/diamonds/[id]). Behind the flag, resolves
  *  the asset directly on-chain (so it can't 404 just because the grid + detail disagree);
  *  otherwise (and on an on-chain miss) finds it in the demo set. */
-export async function getDiamondListing(id: string): Promise<DiamondBundleVM | null> {
+export async function getDiamondListing(id: string, demo: boolean): Promise<DiamondBundleVM | null> {
   if (isDiamondsOnchain()) {
     const onchain = await fetchOnchainListing(id);
     if (onchain) return withSellerProfile(onchain);
   }
-  const fallback = DEMO_MODE ? demoDiamondMarket() : EMPTY;
+  const fallback = demo ? demoDiamondMarket(demo) : EMPTY;
   return fallback.bundles.find((b) => b.id === id) ?? null;
 }
 
@@ -100,16 +100,17 @@ export interface DiamondListingDetail {
  * so the "tier floor" the detail page prints is a price you can actually find
  * on the grid, and "more from @seller" only ever links to listings that exist.
  *
- * Follows the market: demo rows under DEMO_MODE, on-chain rows behind the flag,
- * and an empty market in prod ⇒ no context sections at all.
+ * Follows the market: demo rows behind the viewer's demo switch, on-chain rows
+ * behind the flag, and an empty market otherwise ⇒ no context sections at all.
  */
 export async function getDiamondListingDetail(
-  id: string
+  id: string,
+  demo: boolean
 ): Promise<DiamondListingDetail | null> {
-  const listing = await getDiamondListing(id);
+  const listing = await getDiamondListing(id, demo);
   if (!listing) return null;
 
-  const market = await getDiamondMarketData().catch(() => null);
+  const market = await getDiamondMarketData(demo).catch(() => null);
   const bundles = market?.bundles ?? [];
 
   const moreFromSeller = bundles

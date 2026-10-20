@@ -10,7 +10,11 @@ import { isAdminUser, getFounderUser } from "@/lib/admin";
 import { getBadgesForUser } from "@/lib/badges";
 import { badgesGrantReferralAccess } from "@/lib/referralProgram";
 import { computePointsForUser } from "@/lib/points";
-import { getRankedLeaderboard } from "@/lib/points-leaderboard";
+import {
+  getRankedLeaderboard,
+  mergeDemoLeaderboardRows,
+  type RankedUser,
+} from "@/lib/points-leaderboard";
 import { prisma } from "@/lib/prisma";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
@@ -64,21 +68,43 @@ const getLayoutFollowCounts = unstable_cache(
 // pays), and it is keyed globally rather than per user — so every authed page
 // view in a 60s window shares one scan, not one scan each. We derive the
 // viewer's position from that shared list instead of adding a second query.
+function rankIn(ranked: RankedUser[], userId: string) {
+  const idx = ranked.findIndex((u) => u.id === userId);
+  return { rank: idx >= 0 ? idx + 1 : null, total: ranked.length };
+}
+// The rank is decoration on a nav counter — a failed scan must never take
+// down the shell. The counter simply renders without a rank.
+const NO_RANK = { rank: null, total: 0 };
+
+// REAL rows only, like the scan it reads: this entry is cached, so the demo
+// cohort never enters it (see layoutDiamondRank).
 const getLayoutDiamondRank = unstable_cache(
   async (userId: string) => {
     try {
-      const ranked = await getRankedLeaderboard();
-      const idx = ranked.findIndex((u) => u.id === userId);
-      return { rank: idx >= 0 ? idx + 1 : null, total: ranked.length };
+      return rankIn(await getRankedLeaderboard(), userId);
     } catch {
-      // The rank is decoration on a nav counter — a failed scan must never
-      // take down the shell. The counter simply renders without a rank.
-      return { rank: null, total: 0 };
+      return NO_RANK;
     }
   },
   ["app-layout-diamond-rank"],
   { revalidate: 60 }
 );
+
+/** The nav rank for THIS request. Switch off: the cached real-only rank.
+ *  Switch on (an admin's demo view): the same cached scan with the demo
+ *  cohort merged per request, outside every cache, so the rank counts the
+ *  personas the /leaderboard page shows that viewer. */
+async function layoutDiamondRank(userId: string, demo: boolean) {
+  if (!demo) return getLayoutDiamondRank(userId);
+  try {
+    return rankIn(
+      mergeDemoLeaderboardRows(await getRankedLeaderboard(), demo),
+      userId
+    );
+  } catch {
+    return NO_RANK;
+  }
+}
 
 const getLayoutFounderPrompt = unstable_cache(
   async (userId: string) => {
@@ -221,9 +247,14 @@ export default async function AppLayout({
   // checkout rails (/subscribe + /api/subscriptions/**) live on for
   // that — only enforcement is gone. Auth above still applies.
 
+  // The viewer's demo switch (beta header toggle). Read once here: it is
+  // handed to the client as a prop, so server render and hydration agree,
+  // and it decides whether the nav rank counts the demo cohort.
+  const demoOn = await getDemoMode();
+
   // Everything below only feeds the shell chrome and depends solely on
-  // user.id, so it runs as ONE parallel join (previously four sequential
-  // await stages).
+  // user.id (and the switch above), so it runs as ONE parallel join
+  // (previously four sequential await stages).
   const [
     // "Follow founder" banner — only when the founder account exists, the
     // viewer isn't the founder, and the viewer doesn't already follow them.
@@ -255,7 +286,7 @@ export default async function AppLayout({
     getLayoutLinkedAccounts(user.id).then((rows: any[]) =>
       rows.map((r) => ({ id: r.id, user: r.linked }))
     ),
-    getLayoutDiamondRank(user.id),
+    layoutDiamondRank(user.id, demoOn),
   ]);
 
   // The nav's referral link is ENTITLEMENT-GATED: only holders of the $18
@@ -269,10 +300,6 @@ export default async function AppLayout({
     badgesGrantReferralAccess(viewerBadges) && referralCode
       ? `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/signup?ref=${referralCode}`
       : null;
-
-  // The viewer's demo switch (beta header toggle). Read once here and handed
-  // to the client as a prop, so server render and hydration agree.
-  const demoOn = await getDemoMode();
 
   return (
     // Admin-only (founder 2026-10-19): testers flipping demo mid-session

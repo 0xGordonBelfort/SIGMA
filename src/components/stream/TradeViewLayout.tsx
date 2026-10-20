@@ -18,12 +18,13 @@
 //
 // The chart slot renders an iframe that points at the Moralis embed
 // URL pattern below. Until a token is picked we render a procedural
-// SVG sparkline so the panel never reads as broken / empty. The
+// SVG sparkline (viewer's demo switch on only) so the panel never reads
+// as broken / empty. The
 // Moralis URL pattern matches their public embed format — adjust
 // when the production widget URL is finalized.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import dynamic from "next/dynamic";
 import { generateCandles } from "@/lib/charts/generateCandles";
 
@@ -183,6 +184,7 @@ function TokenSearch({
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const demo = useDemoMode();
 
   // Click outside to close the dropdown — the search input keeps focus
   // even if the user wanders, so we don't lose typed query.
@@ -198,11 +200,11 @@ function TokenSearch({
   // searchFakePumpFunTokens is the DEV-ONLY directory: REAL mints (BONK,
   // WIF…) carrying HARDCODED prices. Picking one here persists + broadcasts
   // it, so every viewer sees a stale fixture price rendered as live market
-  // data. Demo seam only — outside demo the picker returns nothing and the
-  // empty state below says the directory isn't wired.
+  // data. Demo seam only — with the viewer's demo switch off the picker
+  // returns nothing and the empty state below says the directory isn't wired.
   const results = useMemo(
-    () => (DEMO_MODE ? searchFakePumpFunTokens(query, 6) : []),
-    [query]
+    () => (demo ? searchFakePumpFunTokens(query, 6) : []),
+    [query, demo]
   );
 
   // When a non-host is in the room they see the selected-token chip but
@@ -272,7 +274,11 @@ function TokenSearch({
           {/* Dropdown — empty state, results, or zero-match copy */}
           {open && (
             <div className="absolute z-30 mt-1 left-0 right-0 rounded-2xl border border-ink-600 bg-ink-800 shadow-2xl overflow-hidden">
-              {query.trim() === "" ? (
+              {!demo ? (
+                <div className="px-4 py-3 text-[12px] text-ink-400">
+                  Token search isn&apos;t available here yet.
+                </div>
+              ) : query.trim() === "" ? (
                 <div className="px-4 py-3 text-[12px] text-ink-400">
                   Type a ticker (BONK, WIF, SIGMA…) or paste a Solana
                   contract address.
@@ -420,6 +426,7 @@ function HostPanel({
 /* ── Chart panel (RIGHT) ──────────────────────────────────────── */
 
 function ChartPanel({ token }: { token: FakePumpFunToken | null }) {
+  const demo = useDemoMode();
   // Moralis embed URL pattern. Adjust when the production widget URL
   // is finalized; for now we render the iframe and let it fail gracefully
   // back to the placeholder underlay if the host blocks embedding.
@@ -472,15 +479,19 @@ function ChartPanel({ token }: { token: FakePumpFunToken | null }) {
 
       {/* Chart body — iframe layered over the placeholder underlay so
           if the iframe is blocked / loading / not yet wired we still
-          show a chart-shaped surface. */}
+          show a chart-shaped surface (with the viewer's demo switch on;
+          off, the body stays an empty frame — the procedural line is
+          invented price action, never a stand-in for a real chart). */}
       <div className="relative flex-1 min-h-0 bg-black">
-        {/* Placeholder chart underlay — always rendered. The iframe
-            sits on top and covers it when (and only when) it loads. */}
-        <ChartPlaceholder
-          seed={token?.address ?? "default"}
-          up={(token?.change24h ?? 0) >= 0}
-          dim={!!token}
-        />
+        {/* Placeholder chart underlay — demo only. The iframe sits on
+            top and covers it when (and only when) it loads. */}
+        {demo && (
+          <ChartPlaceholder
+            seed={token?.address ?? "default"}
+            up={(token?.change24h ?? 0) >= 0}
+            dim={!!token}
+          />
+        )}
         {iframeSrc && (
           <iframe
             key={iframeSrc}
@@ -531,6 +542,10 @@ type ChartTimeframe = "1m" | "5m" | "15m" | "4h";
  *
  * Empty seed → "No chart data" empty state (handled inside
  * TradingViewChart) — same behavior as before.
+ *
+ * The OHLC is synthetic BY CONSTRUCTION (there is no series prop), so with
+ * the viewer's demo switch off every caller gets that honest "No chart
+ * data" frame instead of invented price action next to a real token.
  */
 export function CandlestickChart({
   seed,
@@ -545,11 +560,12 @@ export function CandlestickChart({
    *  to "5m" for legacy callers that haven't migrated. */
   timeframe?: ChartTimeframe;
 }) {
+  const demo = useDemoMode();
   // Passive (no volume, no crosshair, no scroll/scale) — preserves the
   // live-room chart geometry the TA drawing layer is pixel-aligned to.
   return (
     <TradingViewCandles
-      seed={seed}
+      seed={demo ? seed : ""}
       up={up}
       priceUsd={priceUsd}
       timeframe={timeframe ?? "5m"}

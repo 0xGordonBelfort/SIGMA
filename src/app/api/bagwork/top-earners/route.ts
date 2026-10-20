@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getTopBountyEarners } from "@/lib/bagwork/leaderboard";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
 
@@ -7,6 +8,6 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const limit = Math.min(25, Math.max(1, Number(url.searchParams.get("limit") ?? 8)));
-  const earners = await getTopBountyEarners(limit);
+  const earners = await getTopBountyEarners(await getDemoMode(), limit);
   return NextResponse.json({ ok: true, earners });
 }

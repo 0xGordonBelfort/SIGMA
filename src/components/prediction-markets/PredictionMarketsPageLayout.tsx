@@ -65,6 +65,7 @@ import {
 } from "@/components/cuecards/PageChrome";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { marketToCueVM } from "@/components/cuecards/adapters";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export function PredictionMarketsPageLayout({
   markets,
@@ -101,6 +102,9 @@ export function PredictionMarketsPageLayout({
    *  the dock column beside it + scope the Live Spaces drawer to it. */
   onV2MarketChange?: (market: LivePredictionCardData | null) => void;
 }) {
+  // The viewer's demo switch — the cue-card adapter's seeded counts and
+  // stand-in identities follow it.
+  const demo = useDemoMode();
   // Selected-market state. First card wins by default so users see
   // a real DETAIL right rail on page load, not the bare DEFAULT
   // state (which they'd reach by clicking "Clear" — useful but not
@@ -368,8 +372,11 @@ export function PredictionMarketsPageLayout({
           market={dockSemiMarket}
           // The banner is an AD SLOT — demo markets rotate the demo
           // creatives, real markets keep the plain plate (TradeViewV2's
-          // own TV2_DEMO_ADS discipline).
-          ads={isLocalOnlyMarket(dockSemiMarket) ? TV2_DEMO_ADS : []}
+          // own TV2_DEMO_ADS discipline). The slug-prefix test also
+          // matches real subjects (`sp-` live spaces, `t-` tokens, a real
+          // market whose question slugs to `t-…`/`sp-…`), so the fixture
+          // creatives follow the viewer's demo switch as well.
+          ads={demo && isLocalOnlyMarket(dockSemiMarket) ? TV2_DEMO_ADS : []}
           onExpand={() => setV2MarketId(dockSemiMarket.id)}
           // ✕ hands the dock back to the module stack — without it the
           // override stayed for the rest of the tab visit.
@@ -401,11 +408,11 @@ export function PredictionMarketsPageLayout({
   const cueVMById = useMemo(() => {
     const map = new Map<string, NonNullable<ReturnType<typeof marketToCueVM>>>();
     for (const m of markets) {
-      const vm = marketToCueVM(m);
+      const vm = marketToCueVM(m, demo);
       if (vm) map.set(m.id, vm);
     }
     return map;
-  }, [markets]);
+  }, [markets, demo]);
   const cueBaselines = useMemo(
     () =>
       [...cueVMById.values()].map((v) => ({
@@ -763,8 +770,8 @@ export function PredictionMarketsPageLayout({
             key={`modal-market-${modalSemiMarket.id}`}
             market={modalSemiMarket}
             // Same ad-slot rule as the dock mount: demo creatives on demo
-            // markets only, plain plate on real ones.
-            ads={isLocalOnlyMarket(modalSemiMarket) ? TV2_DEMO_ADS : []}
+            // markets for a demo-switch viewer only, plain plate otherwise.
+            ads={demo && isLocalOnlyMarket(modalSemiMarket) ? TV2_DEMO_ADS : []}
             onClose={() => setModalSemiId(null)}
           />
         </TakeoverModalShell>

@@ -404,15 +404,17 @@ function readFailureGap(): MarketGap {
 
 /** The gaps every holders payload carries. See the header for why each bites.
  *
- *  GAP_LISTINGS is stamped mocked=true because the strip's items carry a
- *  SYNTHESIZED price, exactly as the grid's do. GAP_ITEM_MINT_LINK is NOT
- *  mocked: where the join is missing the strip is empty, never filled in. */
-function holdersGaps(listingGaps: MarketGap[]): MarketGap[] {
+ *  GAP_LISTINGS is stamped mocked for a viewer with the demo switch on,
+ *  because the strip's items then carry a SYNTHESIZED price, exactly as the
+ *  grid's do; switched off, nothing is listed and it is not mocked.
+ *  GAP_ITEM_MINT_LINK is NOT mocked: where the join is missing the strip is
+ *  empty, never filled in. */
+function holdersGaps(listingGaps: MarketGap[], demo: boolean): MarketGap[] {
   return mergeGaps(listingGaps, [
     GAP_TRANSFERS(),
     GAP_ITEM_MINT_LINK(),
     GAP_PORTFOLIO_BREADTH(),
-    GAP_LISTINGS(true),
+    GAP_LISTINGS(demo),
     GAP_SECONDARY_SALES(),
     GAP_OFFERS(),
   ]);
@@ -429,6 +431,9 @@ function holdersGaps(listingGaps: MarketGap[]): MarketGap[] {
  *                      resolveCollectionKey so the two spellings cannot drift
  *                      apart again.
  * @param opts.take     rows to return, clamped to HOLDERS_MAX_TAKE.
+ * @param opts.demo     the viewer's demo switch (the route's getDemoMode(),
+ *                      REQUIRED): whether the strip's items carry the
+ *                      synthesized listing.
  *
  * Returns null ONLY when no such collection exists. A collection that exists
  * and has no minters returns a payload with `source: "empty"` — an empty cap
@@ -448,7 +453,7 @@ function holdersGaps(listingGaps: MarketGap[]): MarketGap[] {
  */
 export async function getMarketHolders(
   collectionKey: string,
-  opts: { take?: number } = {}
+  opts: { take?: number; demo: boolean }
 ): Promise<MarketHolders | null> {
   const resolved = await resolveCollectionKey(collectionKey);
   if (!resolved) return null;
@@ -468,7 +473,7 @@ export async function getMarketHolders(
     Math.max(1, Math.floor(opts.take ?? HOLDERS_PAGE_SIZE))
   );
 
-  const listings = listingSource(async () => col.supply);
+  const listings = listingSource(async () => col.supply, opts.demo);
 
   // ── The cap table itself. ownerCounts() is the collection loader's own
   // aggregate, reused rather than re-written, so the header's `owners` count
@@ -493,8 +498,8 @@ export async function getMarketHolders(
       // broke and the client must not print a confident zero.
       source: failed ? "derived" : "empty",
       gaps: failed
-        ? mergeGaps(holdersGaps(listings.gaps), [readFailureGap()])
-        : holdersGaps(listings.gaps),
+        ? mergeGaps(holdersGaps(listings.gaps, opts.demo), [readFailureGap()])
+        : holdersGaps(listings.gaps, opts.demo),
     };
   }
 
@@ -641,6 +646,6 @@ export async function getMarketHolders(
     // percentage on this tab is computed per-read and the strip's attribution
     // rests on a chain convention rather than on a foreign key.
     source: "derived",
-    gaps: holdersGaps(listings.gaps),
+    gaps: holdersGaps(listings.gaps, opts.demo),
   };
 }

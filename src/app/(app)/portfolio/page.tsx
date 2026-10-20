@@ -27,6 +27,7 @@
 // user's real wallet, per the app's safety rules.
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { getPortfolioDemo } from "@/lib/portfolio/demo";
 import { loadCreatorHub } from "@/lib/dashboard/loadCreatorHub";
 import { loadReferralsScreen } from "@/lib/referrals/loadReferralsScreen";
@@ -41,10 +42,14 @@ export default async function PortfolioPage() {
   const user = await getCurrentUser();
   if (!user) return null;
 
-  // Real persisted Green Diamond balance; everything else is the demo fallback for
-  // now (the client overlays the live SOL / USDC balances from useSigmaWallet).
+  // The viewer's demo switch, read once per request and passed down.
+  const demo = await getDemoMode();
+
+  // Real persisted Green Diamond balance; everything else is the demo fallback
+  // under the viewer's switch, an empty view model otherwise, until the client
+  // overlays the live SOL / USDC balances and the real read layers.
   // Number()-wrapped: BigInt post-migration; RSC props can't carry BigInt.
-  const data = { ...getPortfolioDemo(), greenDiamonds: Number(user.greenDiamonds) };
+  const data = { ...getPortfolioDemo(demo), greenDiamonds: Number(user.greenDiamonds) };
 
   // ⚠️ SEQUENTIAL, NOT Promise.all. DATABASE_URL points at Supabase's pooler on
   // :6543, which runs in TRANSACTION mode — each transaction can land on a
@@ -60,7 +65,7 @@ export default async function PortfolioPage() {
   // createdById, take: 50. For the overwhelming majority of users it returns no
   // rows. If it ever shows up in traces, the fix is to defer it behind the
   // Creator mode rather than to drop it.
-  const creator = await loadCreatorHub(user.id);
+  const creator = await loadCreatorHub(user.id, demo);
   // The Rewards tab's body. Same loader /referrals uses, so the two surfaces
   // cannot disagree about what has been earned.
   const referrals = await loadReferralsScreen(user);
@@ -79,8 +84,8 @@ export default async function PortfolioPage() {
       data={data}
       creator={creator}
       rewards={<ReferralsScreen {...referrals} />}
-      // DEMO_MODE-only by construction: getCreatorRevenueDemo() returns null
-      // with the flag off and the component renders nothing. The Managed
+      // Demo-only by construction: getCreatorRevenueDemo() returns null with
+      // the viewer's switch off and the component renders nothing. The Managed
       // lists box that used to ride inside it is REAL now and PortfolioView
       // mounts it itself from `creator.launches` (founder 2026-10-17).
       creatorRevenue={<CreatorRevenueSections />}

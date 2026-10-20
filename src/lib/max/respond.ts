@@ -298,8 +298,10 @@ async function runOrchestrator(
     } else {
       // No API key — fall back to the keyword router so Max still
       // says SOMETHING (in his voice) instead of going dark. Same
-      // degradation path /api/max/chat uses.
-      reply = await routeReply(userMessageBody, { spaceContext, lore });
+      // degradation path /api/max/chat uses. demo: false — this reply
+      // is persisted and broadcast to the whole room, so it never
+      // carries one viewer's demo fixtures.
+      reply = await routeReply(userMessageBody, { spaceContext, lore, demo: false });
     }
   } catch (llmErr) {
     console.error(
@@ -309,7 +311,7 @@ async function runOrchestrator(
     // Try the router as a last-ditch fallback so we don't go silent
     // on a mention. If THAT also fails, give up cleanly.
     try {
-      reply = await routeReply(userMessageBody, { spaceContext, lore });
+      reply = await routeReply(userMessageBody, { spaceContext, lore, demo: false });
     } catch (routerErr) {
       console.error(
         `[max/respond] router fallback also failed stream=${streamId}:`,

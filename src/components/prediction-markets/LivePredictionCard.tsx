@@ -23,7 +23,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Heart, Loader2, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   PredictionBetModal,
   type BetSuccessOutcome,
@@ -227,6 +227,9 @@ export function LivePredictionCard({
   onBetIntent,
   hidePaper = false,
 }: LivePredictionCardProps) {
+  // The viewer's demo switch, read once and passed down: seeded hearts,
+  // rewards, news, chat and charts render only with it on.
+  const demo = useDemoMode();
   // Local outcome state — initialized from props, overridden by the
   // server's response after a successful bet. Reset whenever the
   // parent passes a fresh market id (e.g. the feed swaps in a
@@ -420,23 +423,29 @@ export function LivePredictionCard({
   // across re-renders for a given market. Same green palette as
   // PumpMaxCard's chart so the two cards read as a family.
   // Real-snapshot sparkline when we have ≥2 chart points; otherwise
-  // fall back to the procedural seed so brand-new markets still
-  // render a curve. Returns one path per outcome line PLUS the
-  // shared projection helpers so the activity markers can
+  // fall back to the procedural seed (demo switch on) or a flat line at
+  // the current price (off) so brand-new markets still render a curve
+  // without inventing a history. Returns one path per outcome line PLUS
+  // the shared projection helpers so the activity markers can
   // re-project onto the same coordinate system.
+  const flatPrice = Number(effectiveOutcomes[0]?.currentPrice);
   const chartProjection = useMemo(
     () =>
       buildCardChartProjection(
         market.id,
         market.marketType,
         market.chartSeries,
-        market.recentActivity
+        market.recentActivity,
+        demo,
+        flatPrice
       ),
     [
       market.id,
       market.marketType,
       market.chartSeries,
       market.recentActivity,
+      demo,
+      flatPrice,
     ]
   );
 
@@ -447,11 +456,11 @@ export function LivePredictionCard({
   // and a tidy footer (volume · time left · hearts · diamonds). The
   // banner layout (below) is intentionally unchanged.
   if (compact) {
-    const diamonds = resolveDiamondReward(market.id, market.diamondReward);
+    const diamonds = resolveDiamondReward(market.id, demo, market.diamondReward);
     const hearts =
       market.heartCount && market.heartCount > 0
         ? market.heartCount
-        : resolveHeartCount(market.id);
+        : resolveHeartCount(market.id, demo);
     const isMulti = market.marketType === "MULTI_OUTCOME";
     const canBet =
       market.marketType === "BINARY" || market.marketType === "SPORTS";
@@ -461,10 +470,13 @@ export function LivePredictionCard({
     const spark = buildCompactSpark(
       market.chartSeries?.[0]?.points?.map((p) => Number(p.price)) ?? []
     );
-    // Bonding-curve progress toward the $69K graduation — the SAME
-    // seeded helper Creator Tokens use, so markets + tokens share one
-    // graduation system.
-    const bondingPct = seededBondingPct(market.id);
+    // Bonding-curve progress toward the $69K graduation. With the demo
+    // switch on, the SAME seeded helper Creator Tokens use; off, the
+    // market's REAL volume — the expression the right rail and
+    // ExpandedMarketModal's BondingCurveBar use.
+    const bondingPct = demo
+      ? seededBondingPct(market.id)
+      : Math.min(100, ((Number(market.volumeUsdc) || 0) / 69_000) * 100);
     return (
       <article
         onClick={() => onPin?.(market.id)}
@@ -1019,15 +1031,17 @@ export function LivePredictionCard({
         <LivePulseDot closesAt={market.closesAt} />
         {/* Hidden when no reward is configured (resolve returns 0 outside
             demo) — a '+0 ◆' chip would advertise nothing. */}
-        {resolveDiamondReward(market.id, market.diamondReward) > 0 && (
+        {resolveDiamondReward(market.id, demo, market.diamondReward) > 0 && (
           <span
             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md border border-green-400/45 text-green-300 tabular-nums"
             title={`Earn ${resolveDiamondReward(
               market.id,
+              demo,
               market.diamondReward
             )} diamonds for betting on this market`}
             aria-label={`Diamond reward: ${resolveDiamondReward(
               market.id,
+              demo,
               market.diamondReward
             )}`}
             style={{
@@ -1036,7 +1050,7 @@ export function LivePredictionCard({
           >
             <DiamondGlyph size={10} className="text-green-300 shrink-0" />
             <span className="text-[10px] font-extrabold leading-none">
-              +{resolveDiamondReward(market.id, market.diamondReward)}
+              +{resolveDiamondReward(market.id, demo, market.diamondReward)}
             </span>
           </span>
         )}
@@ -1078,6 +1092,7 @@ export function LivePredictionCard({
         ) : market.marketType === "SPORTS" ? (
           <SportsOutcomesBlock
             outcomes={effectiveOutcomes}
+            demo={demo}
             // Route through the shared parimutuel-first dispatcher so a
             // SPORTS-typed escrow market can never fall into the paper
             // AMM form. Side is POSITIONAL (first outcome = YES) to
@@ -1087,7 +1102,7 @@ export function LivePredictionCard({
             onBet={(o) => routeBet(o.id === yes?.id ? "YES" : "NO", o.id)}
           />
         ) : market.marketType === "CRYPTO_MICRO" ? (
-          <CryptoMicroBlock outcomes={effectiveOutcomes} />
+          <CryptoMicroBlock outcomes={effectiveOutcomes} demo={demo} />
         ) : (
           // BINARY (default) — Yes/No chips + Bet Yes / Bet No
           <>
@@ -1235,7 +1250,7 @@ export function LivePredictionCard({
             it). Also hidden in compact (grid) mode — the grid
             tile doesn't have room for it. */}
         {!compact && market.marketType === "BINARY" && (
-          <CardNewsSnippet category={market.category} />
+          <CardNewsSnippet category={market.category} demo={demo} />
         )}
 
         {/* ─── Density block: top traders only ────────────────
@@ -1259,6 +1274,7 @@ export function LivePredictionCard({
             marketId={market.id}
             category={market.category}
             recentActivity={market.recentActivity ?? []}
+            demo={demo}
           />
         )}
       </div>
@@ -1425,11 +1441,10 @@ function OutcomeChip({
  *  driving this market right now" without crowding the density
  *  block below. Mock data per category — slot drops in real
  *  pipeline data when it ships. */
-function CardNewsSnippet({ category }: { category: string }) {
+function CardNewsSnippet({ category, demo }: { category: string; demo: boolean }) {
   // Fabricated headline with a real-outlet byline (see mockNews.ts) —
-  // demo mode only; never rendered as real content with demo off.
-  if (!DEMO_MODE) return null;
-  const item = firstNewsItem(category);
+  // the viewer's demo switch only; never rendered as real content off.
+  const item = firstNewsItem(category, demo);
   if (!item) return null;
   return (
     <div className="flex items-center gap-2 px-1">
@@ -1578,10 +1593,13 @@ function LiveActivityScroll({
   marketId,
   category,
   recentActivity,
+  demo,
 }: {
   marketId: string;
   category: string;
   recentActivity: CardActivityPreview[];
+  /** The viewer's demo switch, from LivePredictionCard. */
+  demo: boolean;
 }) {
   // Build the cycling pool. Real bets first (newest at index 0),
   // then mock comments sampled deterministically by marketId so
@@ -1597,11 +1615,11 @@ function LiveActivityScroll({
         tone: a.side === "YES" ? "yes" : "no",
       });
     });
-    // Canned commentary from invented usernames is DEMO-ONLY — same
+    // Canned commentary from invented usernames is demo-switch-only — same
     // gate as CardNewsSnippet above. With demo off the pool is real
     // bets only; the <4-item pause below keeps quiet markets static
     // instead of cycling fake social proof between real bet rows.
-    if (DEMO_MODE) {
+    if (demo) {
       const comments =
         MOCK_CHAT_BY_CATEGORY[category] ??
         MOCK_CHAT_BY_CATEGORY.GENERAL ??
@@ -1632,7 +1650,7 @@ function LiveActivityScroll({
       });
     }
     return items;
-  }, [marketId, category, recentActivity]);
+  }, [marketId, category, recentActivity, demo]);
 
   const [head, setHead] = useState(0);
   // Viewport gate (perf, 2026-07-26): a feed can mount dozens of these
@@ -1847,12 +1865,16 @@ interface CardChartLine {
  *  markers, all in the shared viewBox 1000×240. BINARY/SPORTS/
  *  CRYPTO_MICRO render only the first line; MULTI_OUTCOME renders
  *  up to CARD_LINE_COLORS.length lines (capped at 6 for visual
- *  clarity). Empty series falls back to a single procedural line. */
+ *  clarity). Empty series falls back to a single procedural line with
+ *  the viewer's demo switch on, or a flat line at `flatPrice` (the
+ *  leader's current price) with it off — no invented history. */
 function buildCardChartProjection(
   marketId: string,
   marketType: LiveMarketType,
   seriesArr: CardChartSeries[] | undefined,
-  activity: CardActivityPreview[] | undefined
+  activity: CardActivityPreview[] | undefined,
+  demo: boolean,
+  flatPrice: number
 ): {
   lines: CardChartLine[];
   markerPositions: Array<{ x: number; y: number }>;
@@ -1860,6 +1882,26 @@ function buildCardChartProjection(
   const VIEW_W = 1000;
   const VIEW_H = 240;
   const activityList = (activity ?? []).slice(0, 3);
+  // No-history fallback. Demo: the seeded walk. Real: flat at the current
+  // price (the price has no recorded movement to draw), or no line at all
+  // when even that is unknown.
+  const flatY = (1 - Math.max(0, Math.min(1, flatPrice))) * VIEW_H;
+  const fallbackPath = demo
+    ? generateSparkline(marketId, 56, VIEW_W, VIEW_H)
+    : Number.isFinite(flatPrice)
+      ? `M 0 ${flatY.toFixed(1)} L ${VIEW_W} ${flatY.toFixed(1)}`
+      : null;
+  const fallbackLines: CardChartLine[] = fallbackPath
+    ? [
+        {
+          outcomeId: "fallback",
+          label: "",
+          color: CARD_LINE_COLORS[0],
+          path: fallbackPath,
+          points: [],
+        },
+      ]
+    : [];
 
   // Which series count to draw. Multi-outcome shows all (capped);
   // every other type shows only the first.
@@ -1875,18 +1917,7 @@ function buildCardChartProjection(
     0
   );
   if (totalPoints < 2) {
-    return {
-      lines: [
-        {
-          outcomeId: "fallback",
-          label: "",
-          color: CARD_LINE_COLORS[0],
-          path: generateSparkline(marketId, 56, VIEW_W, VIEW_H),
-          points: [],
-        },
-      ],
-      markerPositions: [],
-    };
+    return { lines: fallbackLines, markerPositions: [] };
   }
 
   // Shared X domain across all visible series + any activity
@@ -1910,18 +1941,7 @@ function buildCardChartProjection(
     }
   }
   if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
-    return {
-      lines: [
-        {
-          outcomeId: "fallback",
-          label: "",
-          color: CARD_LINE_COLORS[0],
-          path: generateSparkline(marketId, 56, VIEW_W, VIEW_H),
-          points: [],
-        },
-      ],
-      markerPositions: [],
-    };
+    return { lines: fallbackLines, markerPositions: [] };
   }
   if (minT === maxT) maxT = minT + 1;
 
@@ -2088,9 +2108,13 @@ function MultiOutcomeBlock({
  *  is a follow-up that needs schema for sub-market outcomes. */
 function SportsOutcomesBlock({
   outcomes,
+  demo,
   onBet,
 }: {
   outcomes: LivePredictionCardOutcome[];
+  /** The viewer's demo switch: the derived spread/total chips are demo
+   *  dressing (no SportsSubMarket schema), hidden with it off. */
+  demo: boolean;
   onBet: (outcome: LivePredictionCardOutcome) => void;
 }) {
   // Sub-market mock values — derived from the team color so each
@@ -2137,29 +2161,32 @@ function SportsOutcomesBlock({
 
       {/* Spread + Total sub-markets — Polymarket-style chip pair.
           Read-only for slice 3F; real per-side betting needs a
-          SportsSubMarket schema addition. */}
-      <div className="grid grid-cols-2 gap-2">
-        <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-2 py-1.5">
-          <div className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
-            Spread
+          SportsSubMarket schema addition. Derived values, so demo
+          switch only. */}
+      {demo && (
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-2 py-1.5">
+            <div className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
+              Spread
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-bold text-white mt-0.5 tabular-nums">
+              <span className="truncate">{subMarkets.spread.away}</span>
+              <span className="truncate text-right">
+                {subMarkets.spread.home}
+              </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between text-[11px] font-bold text-white mt-0.5 tabular-nums">
-            <span className="truncate">{subMarkets.spread.away}</span>
-            <span className="truncate text-right">
-              {subMarkets.spread.home}
-            </span>
+          <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-2 py-1.5">
+            <div className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
+              Total
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-bold text-white mt-0.5 tabular-nums">
+              <span>O {subMarkets.total}</span>
+              <span>U {subMarkets.total}</span>
+            </div>
           </div>
         </div>
-        <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-2 py-1.5">
-          <div className="text-[9px] uppercase tracking-wider text-white/55 font-bold">
-            Total
-          </div>
-          <div className="flex items-center justify-between text-[11px] font-bold text-white mt-0.5 tabular-nums">
-            <span>O {subMarkets.total}</span>
-            <span>U {subMarkets.total}</span>
-          </div>
-        </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -2205,8 +2232,12 @@ function deriveMockSportsSubMarkets(outcomes: LivePredictionCardOutcome[]): {
  *  visual treatment. */
 function CryptoMicroBlock({
   outcomes,
+  demo,
 }: {
   outcomes: LivePredictionCardOutcome[];
+  /** The viewer's demo switch: the price-to-beat and countdown are
+   *  hardcoded samples (no price feed yet) — an em dash with it off. */
+  demo: boolean;
 }) {
   const [up, down] = outcomes;
   const upPct = pricePct(up?.currentPrice);
@@ -2219,7 +2250,7 @@ function CryptoMicroBlock({
             Price to beat
           </span>
           <span className="text-[14px] font-extrabold text-white tabular-nums">
-            $189.40
+            {demo ? "$189.40" : "—"}
           </span>
         </div>
         <div className="flex flex-col items-end">
@@ -2227,7 +2258,7 @@ function CryptoMicroBlock({
             Closes in
           </span>
           <span className="text-[14px] font-extrabold text-amber-300 tabular-nums">
-            4:08
+            {demo ? "4:08" : "—"}
           </span>
         </div>
       </div>
@@ -2424,13 +2455,14 @@ export function resolveDisplayNumber(
  *  reads more realistically than a flat constant. */
 export function resolveDiamondReward(
   id: string,
+  demo: boolean,
   override?: number | null
 ): number {
   if (override != null && override > 0) return override;
-  // Outside demo, an unconfigured market advertises NO reward — the
-  // seeded chip promised '+N ◆' that no backend would ever pay
-  // (the token cards' seedDiamonds contract, EngagementCounters).
-  if (!DEMO_MODE) return 0;
+  // With the viewer's demo switch off, an unconfigured market advertises
+  // NO reward — the seeded chip promised '+N ◆' that no backend would
+  // ever pay (the token cards' seedDiamonds contract, EngagementCounters).
+  if (!demo) return 0;
   let h = 0;
   for (let i = 0; i < id.length; i++) {
     h = (h * 31 + id.charCodeAt(i)) >>> 0;
@@ -2447,13 +2479,14 @@ export function resolveDiamondReward(
  *  via the engagement endpoint shipped with Social Issue 1. */
 export function resolveHeartCount(
   id: string,
+  demo: boolean,
   override?: number | null
 ): number {
   if (override != null && override > 0) return override;
-  // Outside demo, real markets show their REAL count (0 included) —
-  // mirrors the token cards' seedHearts contract instead of inventing
-  // 12–712 hearts on markets nobody has hearted.
-  if (!DEMO_MODE) return 0;
+  // With the viewer's demo switch off, real markets show their REAL count
+  // (0 included) — mirrors the token cards' seedHearts contract instead of
+  // inventing 12–712 hearts on markets nobody has hearted.
+  if (!demo) return 0;
   let h = 0;
   for (let i = 0; i < id.length; i++) {
     h = (h * 31 + id.charCodeAt(i)) >>> 0;

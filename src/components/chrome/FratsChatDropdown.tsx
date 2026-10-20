@@ -36,12 +36,14 @@ import {
 } from "@/lib/frats/store";
 import { demoSyndicates } from "@/lib/syndicates/demo";
 import { loadLocalSyndicates } from "@/lib/syndicates/store";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 const JOIN_KEY_PREFIX = "sigma:frat-joined:";
 
 /** The frats this browser's user is in: locals (created here) first,
- *  then joined demo-cohort rooms — deduped by id, locals winning. */
-function readJoinedFrats(): FratVM[] {
+ *  then joined demo-cohort rooms (only with the viewer's demo switch on) —
+ *  deduped by id, locals winning. */
+function readJoinedFrats(demo: boolean): FratVM[] {
   if (typeof window === "undefined") return [];
   const locals = [
     ...loadLocalFrats(),
@@ -59,8 +61,8 @@ function readJoinedFrats(): FratVM[] {
     // Storage unreadable (private mode) → locals still list.
   }
   const cohort = [
-    ...demoFrats(),
-    ...demoSyndicates().map(fratFromSyndicate),
+    ...demoFrats(demo),
+    ...demoSyndicates(demo).map(fratFromSyndicate),
   ].filter((f) => joined.has(f.id));
   const out: FratVM[] = [];
   const seen = new Set<string>();
@@ -76,6 +78,7 @@ function readJoinedFrats(): FratVM[] {
 
 export function FratsChatDropdown() {
   const router = useRouter();
+  const demo = useDemoMode();
   const [open, setOpen] = useState(false);
   const [frats, setFrats] = useState<FratVM[]>([]);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -88,7 +91,7 @@ export function FratsChatDropdown() {
   const toggle = useCallback(() => {
     setOpen((v) => {
       if (!v) {
-        setFrats(readJoinedFrats());
+        setFrats(readJoinedFrats(demo));
         void fetchServerFrats({ mine: true }).then((rows) => {
           if (rows.length === 0) return;
           setFrats((cur) => {
@@ -99,7 +102,7 @@ export function FratsChatDropdown() {
       }
       return !v;
     });
-  }, []);
+  }, [demo]);
 
   useEffect(() => {
     if (!open) return;

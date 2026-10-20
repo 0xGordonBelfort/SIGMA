@@ -7,8 +7,9 @@
 //     server component;
 //   • demo-cohort / local-only ids (no DB row) resolve in
 //     FratProfileFallback below — the FratRoom's exact client resolution
-//     (localStorage stores + demo cohort + adapted ex-syndicates),
-//     DEMO_MODE/dev only, honest notFound() otherwise.
+//     (localStorage stores + demo cohort + adapted ex-syndicates), the
+//     cohort only with the viewer's demo switch on, honest notFound()
+//     otherwise.
 //
 // Grammar mirrors the user profile header (banner plate → square graphic
 // straddling the edge → identity/roster) with the frat surfaces' own
@@ -34,6 +35,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import { demoExtrasFor } from "@/lib/communities/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   DEMO_MARKET_ROWS,
   demoMintForTicker,
@@ -44,7 +46,7 @@ import {
   PAYOUT_MIN_VERIFIED,
   demoFrats,
   fratFromSyndicate,
-  isVerifiedHandle,
+  isVerifiedHandleShown,
   verifiedMemberCount,
   type FratVM,
 } from "@/lib/frats/demo";
@@ -56,15 +58,18 @@ import {
   loadLocalFrats,
 } from "@/lib/frats/store";
 
-// Resolution through the demo table is demo/dev-gated (FratRoom's rule):
-// a link written while DEMO_MODE was on degrades to the honest short-mint
-// rendering if the flag is later flipped off — never invented metadata.
+// Resolution through the demo table follows the viewer's demo switch (plus
+// plain `next dev` without the beta flag — FratRoom's rule): a link written
+// while the switch was on degrades to the honest short-mint rendering once
+// it is off — never invented metadata.
 const ROW_BY_MINT = new Map(
   DEMO_MARKET_ROWS.map((r) => [demoMintForTicker(r.ticker), r])
 );
-function demoRowFor(mint: string | null) {
+function demoRowFor(mint: string | null, demo: boolean) {
   if (!mint) return undefined;
-  if (!DEMO_MODE && process.env.NODE_ENV !== "development") return undefined;
+  if (!(demo || (!DEMO_MODE && process.env.NODE_ENV === "development"))) {
+    return undefined;
+  }
   return ROW_BY_MINT.get(mint);
 }
 
@@ -92,17 +97,20 @@ export function FratProfile({
    *  0/3 on a frat the server already verified. */
   serverBacked?: boolean;
 }) {
+  const demo = useDemoMode();
   const fallbackArt = demoExtrasFor(frat.name.toUpperCase());
   const seed = art?.seed ?? frat.name.toUpperCase();
   const motif = art?.motif ?? fallbackArt.motif;
   const hue = art?.hue ?? fallbackArt.hue;
 
-  const verified = frat.members.filter((m) => isVerifiedHandle(m.handle)).length;
+  const verified = frat.members.filter((m) =>
+    isVerifiedHandleShown(m.handle, demo)
+  ).length;
   // Server frats with payouts ON passed the badge gate at registration —
   // trust that enforcement instead of the demo-cast predicate.
   const unlocked =
     (serverBacked && frat.payoutsEnabled) || verified >= PAYOUT_MIN_VERIFIED;
-  const linkedRow = demoRowFor(frat.linkedMint) ?? null;
+  const linkedRow = demoRowFor(frat.linkedMint, demo) ?? null;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-16">
@@ -282,7 +290,7 @@ export function FratProfile({
                   @{m.handle}
                 </span>
               </span>
-              {isVerifiedHandle(m.handle) && (
+              {isVerifiedHandleShown(m.handle, demo) && (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-green-500/10 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-green-300 ring-1 ring-inset ring-green-400/25">
                   Verified
                 </span>
@@ -305,7 +313,7 @@ export function FratProfile({
  *  profile body. The VM carries bannerUrl and the creator's explicit
  *  payoutsEnabled opt-in (CreateDockPanel sets both); the 3-Verified
  *  derivation is only the fallback for pre-toggle demo-cohort frats. */
-function serializeVm(s: FratVM): SerializedFrat {
+function serializeVm(s: FratVM, demo: boolean): SerializedFrat {
   const founder = s.members.find((m) => m.founder);
   return {
     id: s.id,
@@ -321,7 +329,7 @@ function serializeVm(s: FratVM): SerializedFrat {
     subscriberGated: s.subscriberGated === true,
     payoutsEnabled:
       s.payoutsEnabled ??
-      verifiedMemberCount(s.members) >= PAYOUT_MIN_VERIFIED,
+      verifiedMemberCount(s.members, demo) >= PAYOUT_MIN_VERIFIED,
     linkedMint: s.linkedMint ?? null,
     ageDays: s.ageDays,
     createdAt: new Date(Date.now() - s.ageDays * 86_400_000).toISOString(),
@@ -341,13 +349,14 @@ export function FratProfileFallback({ id }: { id: string }) {
     | { status: "missing" }
     | { status: "ready"; frat: SerializedFrat; art: FratArtSpec }
   >({ status: "loading" });
+  const demo = useDemoMode();
 
   useEffect(() => {
     const all = [
       ...loadLocalFrats(),
       ...loadLocalSyndicates().map(fratFromSyndicate),
-      ...demoFrats(),
-      ...demoSyndicates().map(fratFromSyndicate),
+      ...demoFrats(demo),
+      ...demoSyndicates(demo).map(fratFromSyndicate),
     ];
     let s = all.find((x) => x.id === id);
     if (!s) {
@@ -361,10 +370,10 @@ export function FratProfileFallback({ id }: { id: string }) {
     const linked = loadFratLink(s.id) ?? s.linkedMint ?? null;
     setState({
       status: "ready",
-      frat: serializeVm({ ...s, linkedMint: linked }),
+      frat: serializeVm({ ...s, linkedMint: linked }, demo),
       art: { seed: s.artSeed, motif: s.motif, hue: s.hue },
     });
-  }, [id]);
+  }, [id, demo]);
 
   if (state.status === "missing") notFound();
   if (state.status === "loading") return null;

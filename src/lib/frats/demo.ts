@@ -4,9 +4,9 @@
 // linked Frat is one launch away from becoming a Syndicate).
 //
 // Same demo-layer discipline as lib/syndicates/demo.ts: the cohort below
-// only surfaces under NEXT_PUBLIC_DEMO_MODE=1 or `next dev`; flag-off
-// production renders an honest empty board. Every person is an existing
-// mock-content identity — no new people are invented here.
+// only surfaces for a viewer whose demo switch is on (the builders take a
+// required `demo`); switch-off renders an honest empty board. Every person
+// is an existing mock-content identity — no new people are invented here.
 
 import { PERSONAS, EXTRA_AUDIENCE } from "@/lib/mock-content";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -111,18 +111,36 @@ export const PAYOUT_MIN_VERIFIED = 3;
 
 const badgesByHandle = new Map(FRAT_POOL.map((u) => [u.handle, u.badges]));
 
+/** The mock cast's attestation, as the PAYOUT rule reads it. SERVER AUTHORITY:
+ *  /api/frats and /api/frats/[id]/members count it toward the 3-verified
+ *  payout unlock, so it stays on the BUILD flag and never reads a viewer's
+ *  switch. Client surfaces use isVerifiedHandleShown below. */
 export function isVerifiedHandle(handle: string): boolean {
   // The mock cast can only ATTEST under demo/dev — flag-off, no handle
   // (including "you") gets invented verification; the real badge system
   // becomes the only source of truth when it lands.
   if (!DEMO_MODE && process.env.NODE_ENV !== "development") return false;
+  return castIsVerified(handle);
+}
+
+/** DISPLAY ONLY — the green "Verified" pill and the payout meter. Follows the
+ *  viewer's demo switch (plain `next dev` without the flag keeps its local
+ *  cast), so a switch-off viewer never sees the mock cast attest. Never feeds
+ *  a payout decision: that is isVerifiedHandle, on the server. */
+export function isVerifiedHandleShown(handle: string, demo: boolean): boolean {
+  if (!(demo || (!DEMO_MODE && process.env.NODE_ENV === "development"))) return false;
+  return castIsVerified(handle);
+}
+
+function castIsVerified(handle: string): boolean {
   if (handle === "you") return true;
   const b = badgesByHandle.get(handle);
   return b ? isSyndicateEligible(b) : false;
 }
 
-export function verifiedMemberCount(members: FratMemberVM[]): number {
-  return members.filter((m) => isVerifiedHandle(m.handle)).length;
+/** The roster's verified count for DISPLAY (see isVerifiedHandleShown). */
+export function verifiedMemberCount(members: FratMemberVM[], demo: boolean): number {
+  return members.filter((m) => isVerifiedHandleShown(m.handle, demo)).length;
 }
 
 /* ── Unified-category adapters ──────────────────────────────────────────
@@ -150,7 +168,13 @@ export function fratFromSyndicate(s: SyndicateVM): FratVM {
   };
 }
 
-export function boardRowFromFrat(f: FratVM): SyndicateVM {
+/** A board row that also says whether its P&L was ever measured. Server
+ *  frats (GET /api/frats) carry no P&L (there is no P&L pipeline yet), so
+ *  their 0 below is a placeholder, not a reading: `pnlUntracked` marks it
+ *  and the board renders "— PNL" and never ranks or crowns on it. */
+export type FratBoardRowVM = SyndicateVM & { pnlUntracked?: true };
+
+export function boardRowFromFrat(f: FratVM): FratBoardRowVM {
   return {
     id: f.id,
     name: f.name,
@@ -161,6 +185,7 @@ export function boardRowFromFrat(f: FratVM): SyndicateVM {
     hue: f.hue,
     pnl7dUsd: f.pnl7dUsd ?? 0,
     pnl7dPct: f.pnl7dPct ?? 0,
+    ...(f.pnl7dUsd == null ? { pnlUntracked: true as const } : {}),
     members: f.members.map((m) => ({
       handle: m.handle,
       displayName: m.displayName,
@@ -294,18 +319,18 @@ const DEMO_FRATS: FratVM[] = [
  *  branching key (founder 2026-08-23: frat chat when one exists, the plain
  *  comment section otherwise). Demo cohort today; the real syndicates API
  *  resolves the same way once it lands. */
-export function fratFoundedBy(handle: string): FratVM | null {
+export function fratFoundedBy(handle: string, demo: boolean): FratVM | null {
   return (
-    demoFrats().find(
+    demoFrats(demo).find(
       (f) => f.members.find((m) => m.founder)?.handle === handle
     ) ?? null
   );
 }
 
-/** The demo cohort — DEMO_MODE only (same contract as demoSyndicates:
- *  nothing here can leak into a flag-off render). */
-export function demoFrats(): FratVM[] {
-  return DEMO_MODE ? DEMO_FRATS : [];
+/** The demo cohort — only when the viewer's demo switch is on (same contract
+ *  as demoSyndicates: nothing here can leak into a switch-off render). */
+export function demoFrats(demo: boolean): FratVM[] {
+  return demo ? DEMO_FRATS : [];
 }
 
 /** Fixture export for the dev-only benches (flag-off design review). */

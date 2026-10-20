@@ -6,6 +6,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { cachedFixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 
 export async function GET(req: Request) {
   let me;
@@ -36,6 +38,16 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
   }
   if (cursorAt) where.createdAt = { lt: cursorAt };
+  // Same filter as /notifications: with the viewer's demo switch off, CALLOUT
+  // rows about a FIXTURE subject (src/lib/callouts/fixtureSubject.ts) are left
+  // out. `calloutId: null` keeps every non-callout row (`notIn` never matches
+  // NULL). A failed fixture read leaves the feed as it was.
+  if (!(await getDemoMode())) {
+    const fixtureIds = await cachedFixtureCalloutIds().catch(() => [] as string[]);
+    if (fixtureIds.length > 0) {
+      where.OR = [{ calloutId: null }, { calloutId: { notIn: fixtureIds } }];
+    }
+  }
 
   const rows = await prisma.notification.findMany({
     where,

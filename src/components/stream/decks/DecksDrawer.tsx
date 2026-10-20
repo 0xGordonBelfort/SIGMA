@@ -19,7 +19,7 @@
 //    Created markets live in local state and can be pinned to the room.
 
 import { useEffect, useMemo, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   ArrowLeft,
   Check,
@@ -157,6 +157,7 @@ export function DecksDrawer({
   const [market, setMarket] = useState<DeckMarket | null>(null);
   const [creating, setCreating] = useState(false);
   const [localMarkets, setLocalMarkets] = useState<DeckMarket[]>([]);
+  const demo = useDemoMode();
 
   // Pin-in-chat → load here: switch to the right tab + open the item.
   useEffect(() => {
@@ -185,18 +186,19 @@ export function DecksDrawer({
     // DEMO_MARKETS are three invented markets with invented volumes,
     // presented in a real room as if there were live trading on them — and a
     // host could Pin one, broadcasting the fiction to everyone. The DEX list
-    // in this file was gated in ed0fc38; this list was missed.
+    // in this file was gated in ed0fc38; this list was missed. Shown only
+    // with the viewer's demo switch on.
     for (const m of [
       ...localMarkets,
       ...pinnedMarkets,
-      ...(DEMO_MODE ? DEMO_MARKETS : []),
+      ...(demo ? DEMO_MARKETS : []),
     ]) {
       if (seen.has(m.id)) continue;
       seen.add(m.id);
       out.push(m);
     }
     return out;
-  }, [localMarkets, pinnedMarkets]);
+  }, [localMarkets, pinnedMarkets, demo]);
 
   return (
     <>
@@ -309,12 +311,13 @@ function DexBrowse({
   onSelect: (t: FakePumpFunToken) => void;
 }) {
   const [q, setQ] = useState("");
+  const demo = useDemoMode();
   const list = useMemo(() => {
     // FAKE_PUMPFUN_TOKENS carries REAL mints with STALE fixture prices, and
     // this drawer wires straight into the live trade path — the worst
-    // combination. Demo seam only; outside demo the picker lists just the
-    // host's pinned tokens.
-    const base = !DEMO_MODE
+    // combination. Demo seam only; with the viewer's demo switch off the
+    // picker lists just the host's pinned tokens.
+    const base = !demo
       ? []
       : q.trim()
         ? searchFakePumpFunTokens(q)
@@ -322,7 +325,7 @@ function DexBrowse({
     // Pinned first (deduped), then the rest.
     const seen = new Set(pinned.map((t) => t.address));
     return [...pinned.filter((t) => !q.trim() || t.ticker.toLowerCase().includes(q.trim().toLowerCase())), ...base.filter((t) => !seen.has(t.address))];
-  }, [q, pinned]);
+  }, [q, pinned, demo]);
 
   return (
     <div className="py-1">
@@ -378,10 +381,14 @@ function DexBrowse({
 
 function DeckChart({ mint }: { mint: string }) {
   const fetchMint = mint.length >= 32 ? mint : null;
-  const { priceSeries } = useTokenChart({ mint: fetchMint, range: "24h", points: 48, refreshMs: 0 });
-  // Deterministic fallback line so the chart never renders empty in the deck.
+  const { priceSeries, loading } = useTokenChart({ mint: fetchMint, range: "24h", points: 48, refreshMs: 0 });
+  const demo = useDemoMode();
+  // Deterministic fallback line so the chart never renders empty in the deck —
+  // with the viewer's demo switch on only. Off, no trades means no line: an
+  // invented price path next to a real token would read as its chart.
   const points = useMemo(() => {
     if (priceSeries.length >= 2) return priceSeries;
+    if (!demo) return null;
     let h = 0;
     for (let i = 0; i < mint.length; i++) h = (h * 31 + mint.charCodeAt(i)) >>> 0;
     const out: number[] = [];
@@ -392,7 +399,14 @@ function DeckChart({ mint }: { mint: string }) {
       out.push(Math.max(20, v));
     }
     return out;
-  }, [priceSeries, mint]);
+  }, [priceSeries, mint, demo]);
+  if (!points) {
+    return (
+      <div className="grid h-28 w-full place-items-center rounded-xl border border-ink-800 bg-ink-950 text-[12px] text-ink-500">
+        {loading ? <Loader2 size={14} className="animate-spin" /> : "No trades yet"}
+      </div>
+    );
+  }
   const up = points[points.length - 1] >= points[0];
   return (
     <div className="relative h-28 w-full overflow-hidden rounded-xl border border-ink-800 bg-ink-950">
@@ -596,6 +610,11 @@ function MarketList({
         <Plus size={15} /> Quick market
       </button>
       <div className="flex flex-col gap-1.5">
+        {markets.length === 0 && (
+          <div className="px-2 py-10 text-center text-[12px] text-ink-500">
+            No markets yet — the host&apos;s pinned markets show up here.
+          </div>
+        )}
         {markets.map((m) => (
           <button
             key={m.id}

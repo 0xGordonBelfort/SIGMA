@@ -30,7 +30,7 @@
 import { useMemo } from "react";
 import { Sparkline } from "@/components/streams/Sparkline";
 import { mulberry32, seedFrom } from "@/lib/cuecards/seeds";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export function CueCardSpark({
   ticker,
@@ -51,6 +51,7 @@ export function CueCardSpark({
    *  slightly on hover, WITHIN that column, so the card height never changes). */
   placement?: "corner" | "mini";
 }) {
+  const demo = useDemoMode();
   // Hooks must run unconditionally — the null decision is made on the result.
   const points = useMemo<number[] | null>(() => {
     // 1. Real data wins outright. A single point can't describe a line.
@@ -59,9 +60,9 @@ export function CueCardSpark({
         ? series
         : null;
     }
-    // 3. No real series and this is a production surface → draw nothing.
-    if (!DEMO_MODE) return null;
-    // 2. Demo mode: the original seeded generator, unchanged.
+    // 3. No real series and the viewer's demo switch is off → draw nothing.
+    if (!demo) return null;
+    // 2. Demo switch on: the original seeded generator, unchanged.
     const rnd = mulberry32(seedFrom(`${ticker}-spark`));
     const H = 144;
     const n = 26;
@@ -76,7 +77,7 @@ export function CueCardSpark({
       pts.push(v);
     }
     return pts;
-  }, [ticker, change24hPct, series]);
+  }, [ticker, change24hPct, series, demo]);
 
   // Nothing honest to draw. Return null rather than a placeholder — the
   // callers' columns are fixed-width / the overlays are absolute, so no

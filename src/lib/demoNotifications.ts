@@ -1,4 +1,5 @@
-// DEMO_MODE-ONLY notification fixtures for the bell feed.
+// Notification fixtures for the bell feed, shown only while the viewer's
+// demo switch is on.
 //
 // WHY THIS FILE EXISTS
 // /notifications reads Notification rows for the signed-in user. Several of
@@ -15,12 +16,14 @@
 // the feed, the leaderboard, the callout board and the inbox — and the
 // events reference the same tokens, rooms and calls those surfaces show.
 //
-// EVERYTHING HERE IS DEAD WITH THE FLAG OFF: demoNotifications() returns []
-// and demoUnreadNotificationCount() returns 0 unless
-// NEXT_PUBLIC_DEMO_MODE === "1", leaving the page's honest empty state and a
-// hidden badge.
+// EVERYTHING HERE IS DEAD WITH THE SWITCH OFF: both functions take a
+// REQUIRED `demo` (the viewer's switch), and demoNotifications() returns []
+// and demoUnreadNotificationCount() returns 0 unless it is true, leaving the
+// page's honest empty state and a hidden badge. The two MESSAGE rows deep-link
+// into the fixture DM threads (src/lib/demoMessages.ts), which follow the
+// same switch — so the rows and the threads they open appear together or not
+// at all.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { getPersonaByHandle } from "@/lib/mock-content";
 import { DEMO_CONVERSATION_PREFIX } from "@/lib/demoMessages";
 
@@ -468,13 +471,15 @@ export interface DemoNotificationViewer {
 /**
  * The fixture bell feed, newest first.
  *
- * EMPTY unless DEMO_MODE — the page's `[...dbRows, ...demoNotifications(me)]`
- * merge then degrades to the real rows alone.
+ * EMPTY unless `demo` — the page's
+ * `[...dbRows, ...demoNotifications(me, demo)]` merge then degrades to the
+ * real rows alone.
  */
 export function demoNotifications(
-  viewer: DemoNotificationViewer
+  viewer: DemoNotificationViewer,
+  demo: boolean
 ): NotificationRowData[] {
-  if (!DEMO_MODE) return [];
+  if (!demo) return [];
   return ROWS.flatMap((r) => {
     const actor =
       r.actor === "viewer"
@@ -511,9 +516,9 @@ export function demoNotifications(
  * bell badge adds to the real API count so the badge and the page's "N new"
  * pill can't disagree.
  *
- * 0 unless DEMO_MODE.
+ * 0 unless `demo`.
  */
-export function demoUnreadNotificationCount(): number {
-  if (!DEMO_MODE) return 0;
+export function demoUnreadNotificationCount(demo: boolean): number {
+  if (!demo) return 0;
   return ROWS.filter((r) => !r.read).length;
 }

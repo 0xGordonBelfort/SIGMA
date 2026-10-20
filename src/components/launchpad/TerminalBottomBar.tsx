@@ -16,11 +16,12 @@
 //   • News      — curated news feed
 // RIGHT: at-a-glance market stats (SOL price, 24h volume, gas, TPS).
 //
-// Everything is presentational for now (mock data; nothing executes a
+// Everything is presentational for now (mock data — shown only with the
+// viewer's demo switch on, honest empty states otherwise; nothing executes a
 // trade, posts to the timeline, or connects a real account).
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -84,11 +85,14 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 type DrawerKey = "watchlist" | "wallets" | "pnl" | "alerts" | "feed" | "news";
 
 /** Build the share payload (preview + pre-filled message) for the active PnL
- *  tab — used to send the card into a DM via the existing share pipeline. */
+ *  tab — used to send the card into a DM via the existing share pipeline.
+ *  `demo` is the viewer's demo switch; null when the tab has no PnL to share
+ *  (no positions — the fixtures exist only in demo), so nothing is sent. */
 function buildPnlSharePayload(
   tab: "tokens" | "liquidity",
-  viewer?: TerminalViewer | null
-): ShareDMPayload {
+  viewer: TerminalViewer | null | undefined,
+  demo: boolean
+): ShareDMPayload | null {
   const url =
     typeof window !== "undefined"
       ? `${window.location.origin}/launchpad`
@@ -97,7 +101,8 @@ function buildPnlSharePayload(
   const name = viewer?.displayName || viewer?.username || "You";
   const username = viewer?.username || "you";
   if (tab === "liquidity") {
-    const positions = getSigmaPositions();
+    const positions = getSigmaPositions(demo);
+    if (positions.length === 0) return null;
     const s = getPositionsSummary(positions);
     const primary = fmtCompactUsd(s.valueUsd);
     const secondary = `${s.weightedApr.toFixed(1)}% avg APR`;
@@ -121,9 +126,11 @@ function buildPnlSharePayload(
       },
     };
   }
-  const up = PNL_TOTAL.usd >= 0;
-  const primary = `${up ? "+" : ""}$${Math.abs(PNL_TOTAL.usd).toLocaleString()}`;
-  const secondary = `${up ? "+" : ""}${PNL_TOTAL.pct.toFixed(1)}%`;
+  const pnl = pnlFixture(demo);
+  if (!pnl) return null;
+  const up = pnl.total.usd >= 0;
+  const primary = `${up ? "+" : ""}$${Math.abs(pnl.total.usd).toLocaleString()}`;
+  const secondary = `${up ? "+" : ""}${pnl.total.pct.toFixed(1)}%`;
   return {
     title: "My Sigma PnL",
     subtitle: `${primary} (${secondary})`,
@@ -181,6 +188,18 @@ export function TerminalBottomBar({
   // in one effect-tick later.
   const [statsMounted, setStatsMounted] = useState(false);
   useEffect(() => setStatsMounted(true), []);
+  // The viewer's demo switch: the fixture PnL / watchlist / wallets / news
+  // and the hardcoded market stats render only with it on.
+  const demo = useDemoMode();
+  // Whether each PnL tab has anything to share — with no positions the
+  // drawer shows its empty state and offers no Share / Send-to-DM. Sharing
+  // reaches other users, so it reads the REAL-only variant (demo = false):
+  // the demo card stays viewable but is never sent.
+  const hasTokenPnl = pnlFixture(false) !== null;
+  const hasLiquidityPnl = useMemo(
+    () => getSigmaPositions(false).length > 0,
+    []
+  );
   // Two layers of "open":
   //   • hovered — a transient PREVIEW shown while the cursor is over an icon
   //     (or over the open drawer). Clears shortly after the cursor leaves.
@@ -227,7 +246,10 @@ export function TerminalBottomBar({
   // composer pre-loads the card, ready to send with an optional note.
   const router = useRouter();
   const shareToDM = async (recipient?: ShareDMRecipient) => {
-    const payload = buildPnlSharePayload(pnlTab, viewer);
+    // A DM is persisted and delivered to another user: never the viewer's
+    // demo fixtures (demo = false → nothing to share until a real feed).
+    const payload = buildPnlSharePayload(pnlTab, viewer, false);
+    if (!payload) return;
     if (payload.attachment) stashPendingShare({ attachment: payload.attachment });
     if (recipient) {
       try {
@@ -334,17 +356,24 @@ export function TerminalBottomBar({
             tone="green"
           />
           <span className="h-3 w-px bg-white/10" />
-          <BottomStat label="24h Vol" value="$619.2M" />
+          {/* "24h Vol" and "TPS" are hardcoded literals with no source behind
+              them — demo furniture, shown only with the viewer's demo switch
+              on; otherwise the slots are hidden rather than faked. */}
+          {demo && <BottomStat label="24h Vol" value="$619.2M" />}
           {/* The "Gas 0.002" stat is gone. It was a hardcoded native figure
               with no unit and no dollar value — a raw SOL amount presented as
               a headline stat, which the USD rule forbids outright. There is no
               USD equivalent to put here either: it was never computed from
               anything, so replacing it with a converted figure would just be
               inventing a different number. */}
-          <span className="hidden h-3 w-px bg-white/10 xl:block" />
-          <span className="hidden xl:inline">
-            <BottomStat label="TPS" value="1,803" />
-          </span>
+          {demo && (
+            <>
+              <span className="hidden h-3 w-px bg-white/10 xl:block" />
+              <span className="hidden xl:inline">
+                <BottomStat label="TPS" value="1,803" />
+              </span>
+            </>
+          )}
         </div>
       </div>
 
@@ -364,14 +393,16 @@ export function TerminalBottomBar({
         heightClass="h-[440px] max-h-[80vh]"
         headerAction={
           pnlTab === "tokens" ? (
-            <PnlHeaderControls
-              hideTicker={pnlHideTicker}
-              onToggleHideTicker={() => setPnlHideTicker((v) => !v)}
-              onSendDM={shareToDM}
-            />
-          ) : (
+            hasTokenPnl ? (
+              <PnlHeaderControls
+                hideTicker={pnlHideTicker}
+                onToggleHideTicker={() => setPnlHideTicker((v) => !v)}
+                onSendDM={shareToDM}
+              />
+            ) : null
+          ) : hasLiquidityPnl ? (
             <ShareMenu accent="blue" kind="liquidity" onSendDM={shareToDM} />
-          )
+          ) : null
         }
         {...drawerProps}
       >
@@ -820,13 +851,14 @@ function TokensWatchlist() {
   // rows now rather than a deterministic 50, so the lookup rebuilds when the
   // shared store refreshes instead of being built once.
   const { rows: dexRows } = useDexRows();
+  const demo = useDemoMode();
   const dexByMint = useMemo(() => {
     const m = new Map<string, TerminalEntry>();
     for (const r of dexRows) {
-      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, r.bucket));
+      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, demo, r.bucket));
     }
     return m;
-  }, [dexRows]);
+  }, [dexRows, demo]);
   const [realByMint, setRealByMint] = useState<Map<string, WatchlistToken | null>>(
     () => new Map(REAL_MINT_CACHE)
   );
@@ -836,7 +868,12 @@ function TokensWatchlist() {
     const tokens: WatchlistToken[] = [];
     const pending: string[] = [];
     for (const mint of favorites.mints) {
-      const entry = getTerminalEntryByMint(mint) ?? dexByMint.get(mint) ?? null;
+      // A fixture mint (starred while the demo switch was on) renders only
+      // with the switch on; otherwise it is skipped — never shown, never
+      // sent to the API.
+      const fixture = getTerminalEntryByMint(mint);
+      if (fixture && !demo) continue;
+      const entry = fixture ?? dexByMint.get(mint) ?? null;
       if (entry) {
         tokens.push(toWatchlistToken(entry.launch));
         continue;
@@ -848,7 +885,7 @@ function TokensWatchlist() {
       else if (real === undefined) pending.push(mint);
     }
     return { tokens, pending };
-  }, [favorites.mints, dexByMint, realByMint]);
+  }, [favorites.mints, dexByMint, realByMint, demo]);
 
   // Join into a stable key so the effect re-runs on the mint SET, not on the
   // fresh array identity every render.
@@ -917,9 +954,9 @@ function TokensWatchlist() {
   }
 
   // Nothing starred. The hardcoded WATCHLIST below is a mockup fixture —
-  // demo seam only; a real user with an empty watchlist gets told so rather
-  // than shown four tokens they never starred.
-  if (!DEMO_MODE) {
+  // the viewer's demo switch only; a real user with an empty watchlist gets
+  // told so rather than shown four tokens they never starred.
+  if (!demo) {
     return (
       <div className="px-2 py-6 text-center text-[11px] text-ink-500">
         Nothing on your watchlist yet — tap ★ on any token to add it.
@@ -949,12 +986,13 @@ function TokensWatchlist() {
 /** Starred Liquidity pools — synced with the ☆ toggle in the Liquidity table. */
 function PoolsWatchlist() {
   const { starred, toggle } = useLiquidityWatchlist();
+  const demo = useDemoMode();
   const pools = useMemo(() => {
     const order = new Map(starred.map((id, i) => [id, i] as const));
-    return getSigmaPools()
+    return getSigmaPools(demo)
       .filter((p) => order.has(p.id))
       .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-  }, [starred]);
+  }, [starred, demo]);
 
   if (pools.length === 0) {
     return (
@@ -1034,8 +1072,9 @@ const WALLETS = [
 
 function WalletsDrawer() {
   // WALLETS is invented: made-up KOL names, truncated addresses and PnL
-  // figures, presented as tracked smart money. Demo seam only.
-  if (!DEMO_MODE) {
+  // figures, presented as tracked smart money. The viewer's demo switch only.
+  const demo = useDemoMode();
+  if (!demo) {
     return (
       <div className="px-2 py-6 text-center text-[11px] text-ink-500">
         Wallet tracking isn&apos;t live yet.
@@ -1073,18 +1112,36 @@ function WalletsDrawer() {
 // Per-token + total PnL. Selecting a chip re-prices the share card.
 // INVENTED figures. These render as the signed-in user's own realised PnL
 // and feed a share card that can be posted / DM'd under their identity, so a
-// user could broadcast a +34.1 SOL result they never made. Demo seam only —
-// outside demo the drawer shows its empty state until a real positions feed
-// is wired.
+// user could broadcast a +34.1 SOL result they never made. The viewer's demo
+// switch only — otherwise the drawer shows its empty state (and offers no
+// Share / Post / DM) until a real positions feed is wired.
 // USD-first (founder 2026-08-23): the demo PnL fixture is DOLLARS.
-const PNL_TOTAL = DEMO_MODE ? { usd: 5230, pct: 18.4 } : { usd: 0, pct: 0 };
-const PNL_POSITIONS = !DEMO_MODE
-  ? []
-  : [
+interface PnlFigure {
+  usd: number;
+  pct: number;
+}
+interface PnlPosition extends PnlFigure {
+  emoji: string;
+  ticker: string;
+}
+interface PnlFixture {
+  total: PnlFigure;
+  positions: PnlPosition[];
+}
+
+/** The fixture PnL, read per render from the viewer's switch (never frozen
+ *  at import). null = no PnL to show → the empty state. */
+function pnlFixture(demo: boolean): PnlFixture | null {
+  if (!demo) return null;
+  return {
+    total: { usd: 5230, pct: 18.4 },
+    positions: [
       { emoji: "🐿️", ticker: "PNUT", usd: 3440, pct: 41.2 },
       { emoji: "💪", ticker: "GIGA", usd: 1810, pct: 28.0 },
       { emoji: "😺", ticker: "POPCAT", usd: -630, pct: -9.3 },
-    ];
+    ],
+  };
+}
 
 function shortAddr(a: string): string {
   return a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a;
@@ -1610,7 +1667,21 @@ function PnlDrawer({
   // The account's REAL badges (gold check, Delta, etc.) — dynamic per account.
   const badges = viewer?.badges ?? [];
 
-  const cur = sel === null ? PNL_TOTAL : PNL_POSITIONS[sel];
+  const demo = useDemoMode();
+  const pnl = pnlFixture(demo);
+  if (!pnl) {
+    return (
+      <div className="rounded-lg border border-dashed border-white/10 px-3 py-8 text-center">
+        <BarChart3 className="mx-auto mb-2 text-green-400/70" size={20} />
+        <div className="text-[12px] font-bold text-ink-300">No positions yet</div>
+        <div className="mt-1 text-[11px] text-ink-500">
+          Your token PnL shows here once you hold a position.
+        </div>
+      </div>
+    );
+  }
+  const positions = pnl.positions;
+  const cur = sel === null ? pnl.total : positions[sel];
   const up = cur.usd >= 0;
 
   return (
@@ -1701,7 +1772,7 @@ function PnlDrawer({
             </div>
             {!hideTicker && (
               <span className="text-[17px] font-black tabular-nums text-white">
-                {sel === null ? "Portfolio" : `$${PNL_POSITIONS[sel].ticker}`}
+                {sel === null ? "Portfolio" : `$${positions[sel].ticker}`}
               </span>
             )}
           </div>
@@ -1709,7 +1780,7 @@ function PnlDrawer({
       </div>
 
       {/* ── Open Positions — dropdown that re-prices the card ────── */}
-      <OpenPositionsDropdown sel={sel} onSelect={setSel} />
+      <OpenPositionsDropdown pnl={pnl} sel={sel} onSelect={setSel} />
 
       {/* ── Save + Post to Timeline (anchored to the drawer bottom) ── */}
       <div className="mt-auto grid grid-cols-2 gap-2">
@@ -1752,25 +1823,30 @@ function PnlDrawer({
                   setPostMenu(false);
                 }}
               />
-              <MenuItem
-                icon={<PictureInPicture2 size={13} />}
-                label="React"
-                onClick={() => {
-                  setPostMenu(false);
-                  onReact(
-                    makeReactionSource({
-                      id: sel === null ? "terminal-pnl-portfolio" : `terminal-pnl-${PNL_POSITIONS[sel].ticker}`,
-                      title: sel === null ? "My Sigma PnL" : `My $${PNL_POSITIONS[sel].ticker} PnL`,
-                      postText: `My ${sel === null ? "Portfolio" : `$${PNL_POSITIONS[sel].ticker}`} PnL on Sigma 📈 — ${up ? "+" : ""}$${Math.abs(cur.usd).toLocaleString()} (${up ? "+" : ""}${cur.pct.toFixed(1)}%)`,
-                      author: {
-                        username: viewer?.username ?? "you",
-                        displayName: name,
-                        avatarUrl,
-                      },
-                    })
-                  );
-                }}
-              />
+              {/* React publishes a reaction other users see, so it only
+                  ever carries REAL figures: with the switch on the card is
+                  the fixture PnL and the item hides. */}
+              {!demo && (
+                <MenuItem
+                  icon={<PictureInPicture2 size={13} />}
+                  label="React"
+                  onClick={() => {
+                    setPostMenu(false);
+                    onReact(
+                      makeReactionSource({
+                        id: sel === null ? "terminal-pnl-portfolio" : `terminal-pnl-${positions[sel].ticker}`,
+                        title: sel === null ? "My Sigma PnL" : `My $${positions[sel].ticker} PnL`,
+                        postText: `My ${sel === null ? "Portfolio" : `$${positions[sel].ticker}`} PnL on Sigma 📈 — ${up ? "+" : ""}$${Math.abs(cur.usd).toLocaleString()} (${up ? "+" : ""}${cur.pct.toFixed(1)}%)`,
+                        author: {
+                          username: viewer?.username ?? "you",
+                          displayName: name,
+                          avatarUrl,
+                        },
+                      })
+                    );
+                  }}
+                />
+              )}
             </div>
           )}
         </div>
@@ -1784,9 +1860,11 @@ function PnlDrawer({
  *  Opens UPWARD (over the card) so it's never clipped by the drawer's
  *  scroll area. */
 function OpenPositionsDropdown({
+  pnl,
   sel,
   onSelect,
 }: {
+  pnl: PnlFixture;
   sel: number | null;
   onSelect: (s: number | null) => void;
 }) {
@@ -1801,7 +1879,7 @@ function OpenPositionsDropdown({
     return () => document.removeEventListener("pointerdown", onPointer);
   }, [open]);
 
-  const currentLabel = sel === null ? "Portfolio" : `$${PNL_POSITIONS[sel].ticker}`;
+  const currentLabel = sel === null ? "Portfolio" : `$${pnl.positions[sel].ticker}`;
 
   return (
     <div ref={ref} className="relative">
@@ -1830,14 +1908,14 @@ function OpenPositionsDropdown({
             active={sel === null}
             emoji="📊"
             label="Portfolio (Total)"
-            usd={PNL_TOTAL.usd}
-            pct={PNL_TOTAL.pct}
+            usd={pnl.total.usd}
+            pct={pnl.total.pct}
             onClick={() => {
               onSelect(null);
               setOpen(false);
             }}
           />
-          {PNL_POSITIONS.map((p, i) => (
+          {pnl.positions.map((p, i) => (
             <PositionOption
               key={p.ticker}
               active={sel === i}
@@ -1976,7 +2054,8 @@ function LiquidityPnlDrawer({
     return () => document.removeEventListener("pointerdown", onPointer);
   }, [posOpen]);
 
-  const positions = useMemo(() => getSigmaPositions(), []);
+  const demo = useDemoMode();
+  const positions = useMemo(() => getSigmaPositions(demo), [demo]);
   const summary = useMemo(() => getPositionsSummary(positions), [positions]);
 
   const name = viewer?.displayName || viewer?.username || "You";
@@ -1990,6 +2069,20 @@ function LiquidityPnlDrawer({
   const following = viewer?.following ?? 0;
   const followers = viewer?.followers ?? 0;
   const badges = viewer?.badges ?? [];
+
+  // No positions (the fixture positions exist only in demo): an empty state,
+  // not a shareable "$0" card.
+  if (positions.length === 0) {
+    return (
+      <div className="rounded-lg border border-dashed border-white/10 px-3 py-8 text-center">
+        <Droplets className="mx-auto mb-2 text-green-400/70" size={20} />
+        <div className="text-[12px] font-bold text-ink-300">No liquidity positions yet</div>
+        <div className="mt-1 text-[11px] text-ink-500">
+          Add liquidity to a pool and your position shows here.
+        </div>
+      </div>
+    );
+  }
 
   // Active context: portfolio total (lsel === null) or a specific position.
   const posSel = lsel === null ? null : positions[lsel] ?? null;
@@ -2260,28 +2353,32 @@ function LiquidityPnlDrawer({
                   setPostMenu(false);
                 }}
               />
-              <MenuItem
-                icon={<PictureInPicture2 size={13} />}
-                label="React"
-                onClick={() => {
-                  setPostMenu(false);
-                  onReact(
-                    makeReactionSource({
-                      id: posSel === null ? "terminal-liquidity-pnl-portfolio" : `terminal-liquidity-pnl-${footerLabel}`,
-                      title: posSel === null ? "My Liquidity PnL" : `My ${footerLabel} PnL`,
-                      postText:
-                        posSel === null
-                          ? `My Liquidity PnL on Sigma 💧 — ${fmtCompactUsd(cardValue)} across ${positions.length} pools (${summary.weightedApr.toFixed(1)}% avg APR)`
-                          : `My ${footerLabel} liquidity on Sigma 💧 — ${fmtCompactUsd(cardValue)} (${posSel.apr.toFixed(1)}% APR)`,
-                      author: {
-                        username: viewer?.username ?? "you",
-                        displayName: name,
-                        avatarUrl,
-                      },
-                    })
-                  );
-                }}
-              />
+              {/* React publishes to other users: REAL positions only — the
+                  fixture positions (switch on) never leave this card. */}
+              {!demo && (
+                <MenuItem
+                  icon={<PictureInPicture2 size={13} />}
+                  label="React"
+                  onClick={() => {
+                    setPostMenu(false);
+                    onReact(
+                      makeReactionSource({
+                        id: posSel === null ? "terminal-liquidity-pnl-portfolio" : `terminal-liquidity-pnl-${footerLabel}`,
+                        title: posSel === null ? "My Liquidity PnL" : `My ${footerLabel} PnL`,
+                        postText:
+                          posSel === null
+                            ? `My Liquidity PnL on Sigma 💧 — ${fmtCompactUsd(cardValue)} across ${positions.length} pools (${summary.weightedApr.toFixed(1)}% avg APR)`
+                            : `My ${footerLabel} liquidity on Sigma 💧 — ${fmtCompactUsd(cardValue)} (${posSel.apr.toFixed(1)}% APR)`,
+                        author: {
+                          username: viewer?.username ?? "you",
+                          displayName: name,
+                          avatarUrl,
+                        },
+                      })
+                    );
+                  }}
+                />
+              )}
             </div>
           )}
         </div>
@@ -2569,8 +2666,18 @@ const PLATFORMS = [
 ];
 
 function FeedDrawer() {
-  // Connecting is a presentational toggle — no real OAuth / account link.
+  // Connecting is a presentational toggle — no real OAuth / account link, and
+  // X reads "Connected @you" by default. Demo furniture: with the viewer's
+  // demo switch off the drawer says the feature isn't live instead.
+  const demo = useDemoMode();
   const [conn, setConn] = useState<Record<string, boolean>>(() => Object.fromEntries(PLATFORMS.map((p) => [p.key, p.connected])));
+  if (!demo) {
+    return (
+      <div className="px-2 py-6 text-center text-[11px] text-ink-500">
+        Social feeds aren&apos;t live yet.
+      </div>
+    );
+  }
   return (
     <div className="space-y-1">
       <p className="mb-1 text-[11px] leading-snug text-ink-400">Link socials to surface their feeds in the terminal.</p>
@@ -2619,8 +2726,9 @@ function NewsDrawer() {
   // NEWS is invented: fabricated headlines attributed to REAL outlets
   // (The Block, Cointelegraph, DL News, Decrypt) with invented timestamps.
   // Putting words in named publications' mouths is the worst shape this
-  // could take, so it is strictly a demo seam.
-  if (!DEMO_MODE) {
+  // could take, so it is strictly the viewer's demo switch.
+  const demo = useDemoMode();
+  if (!demo) {
     return (
       <div className="px-2 py-6 text-center text-[11px] text-ink-500">
         No news feed connected yet.

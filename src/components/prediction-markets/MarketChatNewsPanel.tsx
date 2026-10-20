@@ -21,7 +21,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Heart, MessageCircle, Repeat2, SendHorizontal } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   type LivePredictionCardData,
 } from "./LivePredictionCard";
@@ -116,6 +116,9 @@ export interface MarketChatNewsPanelProps {
 
 export function MarketChatNewsPanel({ market }: MarketChatNewsPanelProps) {
   const [mode, setMode] = useState<"chat" | "news">("chat");
+  // The pulsing "Live" marker belongs to the demo simulator below: with the
+  // viewer's demo switch off nothing streams into this chat, so no marker.
+  const demo = useDemoMode();
 
   return (
     <>
@@ -152,7 +155,7 @@ export function MarketChatNewsPanel({ market }: MarketChatNewsPanelProps) {
             );
           })}
         </div>
-        {mode === "chat" && (
+        {mode === "chat" && demo && (
           <span className="inline-flex items-center gap-1 text-[9px] uppercase font-extrabold tracking-wider text-ink-300">
             <span className="relative flex h-1.5 w-1.5">
               <span className="absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75 animate-ping" />
@@ -194,6 +197,7 @@ export function LiveChatBody({
    *  menu only appears where it's wired. */
   renderItemMenu?: (msg: ChatMessage) => React.ReactNode;
 }) {
+  const demo = useDemoMode();
   // Seed the chat from a deterministic per-market sample so the
   // initial state is stable across remounts. Real bet activity
   // from the bundled recentActivity gets interleaved so the chat
@@ -211,8 +215,9 @@ export function LiveChatBody({
     const out: ChatMessage[] = [];
     // Seeded "traders" saying seeded things about a REAL market, under
     // invented handles, refreshed on an interval — indistinguishable from
-    // genuine discussion of a market people have money on. Demo seam only.
-    const comments = !DEMO_MODE
+    // genuine discussion of a market people have money on. The viewer's
+    // demo switch only.
+    const comments = !demo
       ? []
       : CHAT_SEED_COMMENTS_BY_CATEGORY[market.category] ??
         CHAT_SEED_COMMENTS_BY_CATEGORY.GENERAL ??
@@ -244,15 +249,16 @@ export function LiveChatBody({
         kind: "bet",
         tone: a.side === "YES" ? "yes" : "no",
         createdAt: new Date(a.createdAt).getTime(),
-        likes: Math.floor(rand() * 8),
-        reposts: Math.floor(rand() * 3),
+        // A REAL bet row: invented engagement only with the demo switch on.
+        likes: demo ? Math.floor(rand() * 8) : 0,
+        reposts: demo ? Math.floor(rand() * 3) : 0,
         liked: false,
         reposted: false,
         replies: [],
       });
     });
     return out.sort((a, b) => a.createdAt - b.createdAt);
-  }, [market.id, market.category, market.recentActivity]);
+  }, [market.id, market.category, market.recentActivity, demo]);
 
   const [messages, setMessages] = useState<ChatMessage[]>(initial);
   useEffect(() => {
@@ -283,9 +289,10 @@ export function LiveChatBody({
   // the DOM doesn't grow unbounded over long-lived sessions.
   useEffect(() => {
     const comments =
-      // Demo seam only — see the seed above. With no comments the interval
-      // below never starts, so a real market's chat stays genuine.
-      !DEMO_MODE
+      // The viewer's demo switch only — see the seed above. With no
+      // comments the interval below never starts, so a real market's chat
+      // stays genuine.
+      !demo
         ? []
         : CHAT_SEED_COMMENTS_BY_CATEGORY[market.category] ??
           CHAT_SEED_COMMENTS_BY_CATEGORY.GENERAL ??
@@ -319,7 +326,7 @@ export function LiveChatBody({
       i++;
     }, 9_000);
     return () => clearInterval(id);
-  }, [market.id, market.category]);
+  }, [market.id, market.category, demo]);
 
   function send() {
     const t = draft.trim();
@@ -396,6 +403,9 @@ export function LiveChatBody({
         // above when the column is dense.
         className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-5"
       >
+        {messages.length === 0 && (
+          <p className="py-6 text-center text-[11px] text-ink-500">No messages yet.</p>
+        )}
         {messages.map((m) => (
           <ChatThread
             key={m.id}
@@ -667,9 +677,23 @@ function Avatar({
 }) {
   // Square-rounded PFP. When the participant has no real avatar we
   // fall back to a deterministic stock face (seeded by @handle) so
-  // chat participants read as real people instead of colored blocks.
+  // chat participants read as real people instead of colored blocks —
+  // with the viewer's demo switch on only. Off, a real person never
+  // wears a stranger's photo: the letter tile (ui/Avatar's grammar).
   // No accent ring — the photo carries the identity on its own.
-  const src = avatarUrl ?? pravatarFor(username, size * 2);
+  const demo = useDemoMode();
+  const src = avatarUrl ?? (demo ? pravatarFor(username, size * 2) : null);
+  if (!src) {
+    return (
+      <span
+        aria-hidden
+        className="shrink-0 inline-flex items-center justify-center rounded-md bg-ink-700 font-bold text-white"
+        style={{ width: size, height: size, fontSize: size * 0.4 }}
+      >
+        {username.slice(0, 1).toUpperCase()}
+      </span>
+    );
+  }
   return (
     // eslint-disable-next-line @next/next/no-img-element
     <img

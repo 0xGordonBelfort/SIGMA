@@ -289,7 +289,7 @@ interface NftLeg {
  * can be (the per-collection count is a sound groupBy), the attributable rows
  * are rendered, and the remainder is counted and reported rather than faked.
  */
-async function loadNftLeg(subject: Subject, rowCap: number): Promise<NftLeg> {
+async function loadNftLeg(subject: Subject, rowCap: number, demo: boolean): Promise<NftLeg> {
   if (subject.identityWallets.length === 0) {
     return { nfts: [], unattributed: 0, degraded: false };
   }
@@ -374,7 +374,7 @@ async function loadNftLeg(subject: Subject, rowCap: number): Promise<NftLeg> {
   // that bounded, and a single failed lookup drops its row rather than the leg.
   const rows = await Promise.all(
     attributable.slice(0, rowCap).map(async (t) => {
-      const item = await getMarketItem(t.collection.slug, t.index).catch(() => null);
+      const item = await getMarketItem(t.collection.slug, t.index, demo).catch(() => null);
       if (!item) return null;
       const row: MarketHoldingNft = {
         collectionId: t.collection.id,
@@ -782,6 +782,10 @@ export interface GetHoldingsOpts {
    *  modal's default) reads NFTs as the primary section, false (the token
    *  modal) reads tokens first. See the note on the return value. */
   nftsFirst?: boolean;
+  /** The caller's per-request demo switch (getDemoMode()). Off: every held
+   *  item reads unlisted, because the synthesized listing book is a demo
+   *  fixture. Required, so a caller that forgets it does not compile. */
+  demo: boolean;
 }
 
 /**
@@ -803,7 +807,7 @@ export interface GetHoldingsOpts {
  */
 export async function getMarketHoldings(
   handle: string,
-  opts: GetHoldingsOpts = {}
+  opts: GetHoldingsOpts
 ): Promise<MarketHoldings | null> {
   const subject = await resolveSubject(handle);
   if (!subject) return null;
@@ -833,7 +837,7 @@ export async function getMarketHoldings(
   // one. See the note on the return value for why section order itself is a
   // render concern.
   const [nftLeg, tokenLeg, diamondLeg] = await Promise.all([
-    loadNftLeg(subject, nftsFirst ? NFT_ROW_CAP_PRIMARY : NFT_ROW_CAP_SECONDARY),
+    loadNftLeg(subject, nftsFirst ? NFT_ROW_CAP_PRIMARY : NFT_ROW_CAP_SECONDARY, opts.demo),
     // Read for EVERY subject. This was the one branch that withheld data; the
     // founder's radical-transparency decision removed it. These are live SPL
     // balances on a public address — see the header.
@@ -871,7 +875,7 @@ export async function getMarketHoldings(
       GAP_FLOOR(),
       // `listed` is read off the item, which reads it off the synthesized
       // listing source — fixture data, stamped as such.
-      GAP_LISTINGS(true),
+      GAP_LISTINGS(opts.demo),
       // Mint.ownerWallet is the mint RECIPIENT and nothing indexes transfers,
       // so a position this drawer shows may have been sold on.
       GAP_TRANSFERS(),

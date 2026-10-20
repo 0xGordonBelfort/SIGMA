@@ -82,6 +82,7 @@ import {
 import { usePortalRoot } from "@/components/nav/PortalRootContext";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ── Message shape ──────────────────────────────────────────────── */
 /** Single message in the shared stage chat. Mirrors the payload
@@ -212,7 +213,8 @@ interface MaxStageChatDrawerProps {
   altView?: { label: string; node: ReactNode };
   /** Launchpad only: render the current user's own messages with a mock
    *  gold verified check + Σ Δ badge (their avatar comes from
-   *  hostAvatarLookup). Off in live rooms. */
+   *  hostAvatarLookup) — under the viewer's demo switch only. Off in live
+   *  rooms. */
   selfBadge?: boolean;
   /** Controlled segmented view ("chat" | the altView). When provided the
    *  drawer reflects this + reports changes via onViewChange instead of
@@ -258,6 +260,9 @@ export function MaxStageChatDrawer({
   onPinAnswer,
   onOverlayAnswer,
 }: MaxStageChatDrawerProps) {
+  // The launchpad's self badge is an invented verified check + Δ chip, so it
+  // renders only under the viewer's demo switch.
+  const demo = useDemoMode();
   const [messages, setMessages] = useState<StageMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -1655,7 +1660,7 @@ export function MaxStageChatDrawer({
                     currentUserId={currentUser.id}
                     hostAvatarLookup={hostAvatarLookup}
                     hostBadgeLookup={hostBadgeLookup}
-                    showSelfBadges={selfBadge}
+                    showSelfBadges={selfBadge && demo}
                     selfAvatarUrl={currentUser.avatarUrl ?? null}
                     onPinAnswer={answerActions?.onPin}
                     onOverlayAnswer={answerActions?.onOverlay}
