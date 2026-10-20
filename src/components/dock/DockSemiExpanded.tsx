@@ -7022,7 +7022,12 @@ function DockTokenSemiRedesign({
               {/* Round 33b: the ⇄ repost sits BETWEEN the bonding bar and the
                   quick Buy/Sell toggles — RepostEntryMenu (Repost / Quote
                   Post / React) on the modal's token; green only once a repost
-                  really posted. It stays put when the toggles hide. */}
+                  really posted. It stays put when the toggles hide.
+                  NOT ON AN AGGREGATED SUBJECT: POST /api/posts refuses any
+                  quotedLaunchMint without a TokenLaunch row (LAUNCH_NOT_FOUND),
+                  and an external DEX pair never has one — Repost and Quote
+                  could only ever fail there, so the ⇄ is hidden, not dead. */}
+            {!isAggregated && (
             <span data-testid="dock-semi-band-repost">
               <RepostEntryMenu
                 label={`$${l.ticker}`}
@@ -7044,6 +7049,7 @@ function DockTokenSemiRedesign({
                 )}
               />
             </span>
+            )}
               {/* The quick Buy/Sell toggles hide while the trade drawer is up
                   (round 20: the ticket owns direction there). */}
           {!swapOpen && (
@@ -7307,6 +7313,10 @@ function DockTokenSemiRedesign({
                       roomKey={chatRoomKey}
                       roomName={l.name}
                       cast={chatCast}
+                      // A FAKE_SIGMA_LAUNCHES mint has no Community row: its
+                      // room is the local layer at once. Not isFixtureMint —
+                      // ground real mints can end in "sigma" too.
+                      backendless={chatIsFixture}
                       joinGate={{
                         joined: chatJoined,
                         busy: joinBusy,

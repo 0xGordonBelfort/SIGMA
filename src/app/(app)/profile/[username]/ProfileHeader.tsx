@@ -112,9 +112,9 @@ interface UserSummary {
   mutualCount: number;
   /** Engagement points — earned across posts, likes, reposts, etc. */
   points: number;
-  /** Token-gated communities this user promotes on their profile (x.com
-   *  style, shown under the bio). Empty until the communities workstream
-   *  wires the real source; demo-seeded for design review. */
+  /** Communities this user pinned to their profile (x.com style, shown
+   *  under the bio) — max two pinned communities, read from
+   *  ProfilePinnedCommunity; demo-seeded only behind the viewer's switch. */
   communities: ProfileCommunity[];
   /** Linked X handle (no `@`), null when none or revoked. Drives the X tile
    *  in the action row; visitors only see it when a handle exists. */
@@ -531,7 +531,7 @@ export function ProfileHeader({
                                    money is still moving.
               Chat / ＋ / bell keep the audiences they already had: the
               bell only means something to someone who can follow, and ＋
-              (feature communities) only means something to the owner, so
+              (pin communities) only means something to the owner, so
               neither is rendered as a dead control on the other side. */}
           <div className="pt-3 flex items-center gap-2">
             <XConnectButton
@@ -586,15 +586,15 @@ export function ProfileHeader({
               </button>
             )}
 
-            {/* ＋ — feature up to two communities as bubbles under the bio.
-                Owner only: a visitor has nothing to configure here.
-                Engaged = the picker it opens is open. */}
+            {/* ＋ — pin communities as bubbles under the bio (max two
+                pinned communities). Owner only: a visitor has nothing to
+                configure here. Engaged = the picker it opens is open. */}
             {isOwner && (
               <button
                 type="button"
                 onClick={() => setPinCommunitiesOpen(true)}
-                aria-label="Feature communities on your profile"
-                title="Feature communities"
+                aria-label="Pin communities to your profile"
+                title="Pin communities"
                 aria-haspopup="dialog"
                 aria-expanded={pinCommunitiesOpen}
                 className={cn(
@@ -1052,6 +1052,8 @@ export function ProfileHeader({
         <PinCommunitiesModal
           open={pinCommunitiesOpen}
           onClose={() => setPinCommunitiesOpen(false)}
+          // The chips under the bio are server-rendered from the saved pins.
+          onSaved={() => router.refresh()}
         />
       )}
 

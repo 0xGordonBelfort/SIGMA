@@ -52,6 +52,8 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { ClipQuoteComposer } from "./ClipQuoteComposer";
 import { ClipReactionButton } from "./ClipReactionButton";
 import { ClipRepostMenu } from "./ClipRepostMenu";
+import { quoteFailureMessage, repostFailureMessage } from "./repostFailure";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 // V2 Clip Studio (drop-in prop superset of the legacy CreateClipModal).
 import { CreateClipStudio as CreateClipModal } from "@/components/clips/editor/CreateClipStudio";
 import { CreateClipPill } from "./CreateClipPill";
@@ -59,6 +61,7 @@ import { InteractiveCommentsSheet } from "@/components/comments/InteractiveComme
 import type { ReactionEmoji } from "./ReactionButton";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { isFixtureClipId } from "@/lib/clips/reelClipShape";
 import { formatViewCount, type MockClip } from "@/lib/mock-content";
 import { cn } from "@/lib/utils";
 
@@ -96,12 +99,13 @@ interface Props {
 const IDLE_HIDE_MS = 5000;
 
 /** Seed for an engagement metric the reel has no source for. Clips
- *  backed by a timeline Post carry the post's REAL counts; mock
- *  fixtures and bare Clip-table rows carry none, and with the viewer's
- *  demo switch off an invented number would read as real history for a
- *  real clip — so it degrades to 0, the same honest zero `shapeClip`
- *  gives `likes`. DEMO seam only: investor demos keep the populated rail.
- *  `demo` is the viewer's switch (useDemoMode()), REQUIRED. */
+ *  backed by a timeline Post carry the post's REAL counts; demo-reel
+ *  fixtures carry none, and with the viewer's demo switch off an
+ *  invented number would read as real history — so it degrades to 0.
+ *  DEMO seam only: investor demos keep the populated rail. A real clip
+ *  never takes a seeded repost/bookmark count (it has real ones, or a
+ *  read-only rail). `demo` is the viewer's switch (useDemoMode()),
+ *  REQUIRED. */
 function seededCount(demoValue: number, demo: boolean): number {
   return demo ? demoValue : 0;
 }
@@ -385,28 +389,48 @@ function ClipViewerItem({
   const [chromeVisible, setChromeVisible] = useState(true);
   const idleTimerRef = useRef<number | null>(null);
 
-  // Engagement state. Clips backed by a timeline Post (`clip.postId`
-  // set — the feed's Clips tab) seed from the post's REAL counts +
-  // the viewer's persisted state, and the like/repost/bookmark
-  // toggles below persist through the same APIs PostCard uses. Mock
-  // fixtures / Clip-table reels have no Post row, so their toggles stay
-  // local-only and their counts fall back to `seededCount`. The Heart
-  // toggles via short-tap (`liked`); `userReactions` is the TikTok-style
-  // stack of additional emojis the viewer picked from the long-press
-  // picker. The heart icon never gets replaced — picked emojis
-  // accumulate as bubbles below the count.
+  // ── WHERE A TAP MAY LAND (nothing on the rail may look done that
+  // wasn't) ──
+  //   persistable — a real clip with its backing Post (`clip.postId`,
+  //     threaded by src/lib/clips/reelClipShape.ts on every surface):
+  //     seeds from the Post's REAL counts + the viewer's own rows, and
+  //     the like / repost / bookmark toggles write through the same
+  //     routes PostCard uses, reconciling to the server's answer.
+  //   localDemo — a demo-reel fixture ("c_<n>", rendered only with the
+  //     viewer's demo switch on): no row exists to write, so toggles stay
+  //     local — the same seam as PostCard's fixture posts.
+  //   neither — a real clip with no backing Post (pre-rollout or seeded
+  //     rows, until scripts/backfill-clip-posts.ts fills them): the rail
+  //     is READ-ONLY — greyed, no counts, an inline note — instead of
+  //     lighting up for a write that never happens.
+  // The Heart toggles via short-tap (`liked`); `userReactions` is the
+  // TikTok-style stack of extra emojis from the long-press picker. That
+  // stack is local state only (the server keeps ONE reaction per viewer
+  // per post), so the picker exists on demo fixtures only.
+  const persistable = !!clip.postId;
+  const localDemo = !persistable && demo && isFixtureClipId(clip.id);
+  const engageable = persistable || localDemo;
   const [liked, setLiked] = useState(clip.viewer?.liked ?? false);
   const [userReactions, setUserReactions] = useState<string[]>([]);
   const [bookmarked, setBookmarked] = useState(
     clip.viewer?.bookmarked ?? false
   );
   const [bookmarkCount, setBookmarkCount] = useState(
-    clip.bookmarks ?? seededCount(7, demo)
+    clip.bookmarks ?? (localDemo ? seededCount(7, demo) : 0)
   );
   const [reposted, setReposted] = useState(clip.viewer?.reposted ?? false);
   const [repostCount, setRepostCount] = useState(
-    clip.reposts ?? seededCount(12, demo)
+    clip.reposts ?? (localDemo ? seededCount(12, demo) : 0)
   );
+  // One write per toggle at a time. A tap while that toggle's request is
+  // still in flight is dropped (the rail already shows the state being
+  // written), so every write starts from a settled state and a rollback
+  // always lands on what the server last confirmed — two racing requests
+  // could otherwise leave the rail lit for a write that failed.
+  const likeBusyRef = useRef(false);
+  const repostBusyRef = useRef(false);
+  const bookmarkBusyRef = useRef(false);
+  const readOnlyReason = "Not available on this clip yet";
   /** Quote composer open state. Opens when the user picks "Quote
    *  clip" from the repost menu; closes after they post or
    *  cancel. */
@@ -415,6 +439,14 @@ function ClipViewerItem({
 
   // Comment drawer (slides up from bottom of the item).
   const [commentsOpen, setCommentsOpen] = useState(false);
+  // The backing Post's REAL reply count (threaded by reelClipShape from
+  // `post._count.replies`) — the thread the comment sheet lists and posts
+  // into. undefined when unknown (no backing Post): the rail then shows the
+  // "Comment" label, never a 0 it cannot vouch for. It moves only when the
+  // comments route accepted a comment (the sheet's onCommentPosted).
+  const [commentCount, setCommentCount] = useState<number | undefined>(
+    clip.comments
+  );
   // Clip Studio (opens layered above the viewer): "clip" = the Σ CTA
   // (edit this clip's source), "react" = the rail's React action (this
   // clip becomes the base layer, your camera composites over it).
@@ -659,6 +691,13 @@ function ClipViewerItem({
         <div className="mt-1.5 text-[11px] text-ink-300 font-semibold tabular-nums">
           {formatViewCount(clip.views)} views · {clip.postedRel}
         </div>
+        {/* Says WHY the rail is greyed — the only explanation a phone
+            gets (no hover tooltips there). */}
+        {!engageable && (
+          <div className="mt-1 text-[11px] text-ink-400 font-semibold">
+            Likes, reposts and saves aren&apos;t available on this clip yet.
+          </div>
+        )}
       </div>
 
       {/* Engagement rail — vertical stack on the right edge,
@@ -675,37 +714,56 @@ function ClipViewerItem({
           liked={liked}
           userReactions={userReactions}
           count={likeCount}
+          // The multi-emoji stack can't persist (one reaction per viewer
+          // per post server-side) — demo fixtures only.
+          pickerEnabled={localDemo}
+          disabled={!engageable}
+          disabledReason={readOnlyReason}
           onToggleLike={() => {
-            // Plain heart tap: flip the like state and bump the
-            // count. Picked emojis stay in their stack — they're
-            // independent of ❤️ so the user can keep an emoji
-            // reaction without having "liked" the clip too.
-            // Optimistic toggle + rollback against the real like API
-            // when the clip is backed by a timeline Post (same
-            // grammar as the repost handler below — a bare POST
-            // lights a ❤️ server-side). Mock fixtures / Clip-table
-            // reels keep the local-only demo toggle.
+            // Plain heart tap: flip the like state and bump the count
+            // optimistically. On a Post-backed clip the real like API
+            // then answers (a bare POST lights a ❤️ server-side) and the
+            // rail reconciles to its `liked` + `count`, or rolls back on
+            // any failure (401 / 403 BLOCKED / 404 / 429 / offline) —
+            // same grammar as PostCard.setReaction / clearReaction.
+            // Demo fixtures keep the local-only toggle.
+            if (!engageable || likeBusyRef.current) return;
             const next = !liked;
             setLiked(next);
             setLikeCount((c) => (next ? c + 1 : Math.max(0, c - 1)));
-            if (!clip.postId) return;
+            if (!persistable) return;
+            likeBusyRef.current = true;
             fetch(`/api/posts/${clip.postId}/like`, {
               method: next ? "POST" : "DELETE",
             })
-              .then((res) => {
+              .then(async (res) => {
                 if (!res.ok) throw new Error();
+                // The write landed: adopt the server's answer (other
+                // viewers' likes included). An unparseable body keeps the
+                // optimistic state, which already says the same thing.
+                const data = (await res.json().catch(() => null)) as {
+                  liked?: boolean;
+                  count?: number;
+                } | null;
+                if (typeof data?.liked === "boolean") setLiked(data.liked);
+                if (typeof data?.count === "number") setLikeCount(data.count);
               })
               .catch(() => {
                 setLiked(!next);
                 setLikeCount((c) =>
                   next ? Math.max(0, c - 1) : c + 1
                 );
+              })
+              .finally(() => {
+                likeBusyRef.current = false;
               });
           }}
           onTogglePickedEmoji={(emoji: ReactionEmoji) => {
             // Add if not present, remove if it's already in the
             // stack — same handler powers both the picker AND
-            // tapping a chip in the stack to remove it.
+            // tapping a chip in the stack to remove it. Local-only:
+            // reachable on demo fixtures alone (pickerEnabled above).
+            if (!localDemo) return;
             setUserReactions((prev) =>
               prev.includes(emoji)
                 ? prev.filter((e) => e !== emoji)
@@ -715,9 +773,11 @@ function ClipViewerItem({
         />
         <ActionButton
           label="Comment"
-          // Real count for Post-backed clips; the demo number only on
-          // mock fixtures (which have no backend to count against).
-          count={clip.comments ?? seededCount(42, demo)}
+          // A Post-backed clip shows its Post's real reply count (the
+          // thread the sheet lists). A clip with no count shows NO number
+          // — the verb label renders instead; a 0 would read as a real
+          // count. The demo number belongs to demo fixtures only.
+          count={commentCount ?? (localDemo ? seededCount(42, demo) : undefined)}
           active={commentsOpen}
           onClick={() => setCommentsOpen(true)}
           icon={<MessageCircle size={22} />}
@@ -725,25 +785,59 @@ function ClipViewerItem({
         <ClipRepostMenu
           reposted={reposted}
           count={repostCount}
+          disabled={!engageable}
+          disabledReason={readOnlyReason}
           onRepost={() => {
-            // Bare repost (no caption). Optimistic toggle + rollback
-            // against the real repost API when the clip is backed by a
-            // timeline Post (same grammar as PostCard.toggleRepost).
-            // Mock fixtures / Clip-table reels have no Post row, so
-            // they keep the local-only demo toggle.
+            // Bare repost (no caption). Optimistic toggle, then the real
+            // repost API on a Post-backed clip: reconcile to its
+            // `reposted` + `count`, or roll back on failure (same
+            // grammar as PostCard.toggleRepost). Demo fixtures keep the
+            // local-only toggle.
+            if (!engageable || repostBusyRef.current) return;
             const next = !reposted;
             setReposted(next);
-            setRepostCount((c) => c + (next ? 1 : -1));
-            if (!clip.postId) return;
+            setRepostCount((c) => Math.max(0, c + (next ? 1 : -1)));
+            if (!persistable) return;
+            repostBusyRef.current = true;
             fetch(`/api/posts/${clip.postId}/repost`, {
               method: next ? "POST" : "DELETE",
             })
-              .then((res) => {
-                if (!res.ok) throw new Error();
+              .then(async (res) => {
+                const data = (await res.json().catch(() => null)) as {
+                  reposted?: boolean;
+                  count?: number;
+                  error?: unknown;
+                } | null;
+                // A refusal (403 BLOCKED, 404 for a post the viewer may not
+                // read, …) rolls back AND says why — never a silent snap
+                // back that reads as a tap that didn't register.
+                if (!res.ok) {
+                  setReposted(!next);
+                  setRepostCount((c) => Math.max(0, c - (next ? 1 : -1)));
+                  flashItemToast(
+                    repostFailureMessage(res.status, data?.error, {
+                      undo: !next,
+                      subject: "clip",
+                    })
+                  );
+                  return;
+                }
+                if (typeof data?.reposted === "boolean")
+                  setReposted(data.reposted);
+                if (typeof data?.count === "number")
+                  setRepostCount(data.count);
               })
               .catch(() => {
                 setReposted(!next);
-                setRepostCount((c) => c - (next ? 1 : -1));
+                setRepostCount((c) => Math.max(0, c - (next ? 1 : -1)));
+                flashItemToast(
+                  next
+                    ? "Couldn't repost — check your connection."
+                    : "Couldn't undo the repost — check your connection."
+                );
+              })
+              .finally(() => {
+                repostBusyRef.current = false;
               });
           }}
           onQuote={() => setQuoteOpen(true)}
@@ -761,15 +855,21 @@ function ClipViewerItem({
           count={bookmarkCount}
           active={bookmarked}
           activeColor="text-yellow-300"
+          disabled={!engageable}
+          disabledReason={readOnlyReason}
           onClick={() => {
-            // Optimistic toggle + rollback against the real bookmarks
-            // API when the clip is backed by a timeline Post (same
-            // grammar as PostCard.toggleBookmark). Mock fixtures /
-            // Clip-table reels keep the local-only demo toggle.
+            // Optimistic toggle, then the real bookmarks API on a
+            // Post-backed clip, rolled back on failure (same grammar as
+            // PostCard.toggleBookmark). The route answers {ok} with no
+            // count, so the ±1 stands on a 2xx — it started from the
+            // Post's real count and the viewer's real state. Demo
+            // fixtures keep the local-only toggle.
+            if (!engageable || bookmarkBusyRef.current) return;
             const next = !bookmarked;
             setBookmarked(next);
-            setBookmarkCount((c) => c + (next ? 1 : -1));
-            if (!clip.postId) return;
+            setBookmarkCount((c) => Math.max(0, c + (next ? 1 : -1)));
+            if (!persistable) return;
+            bookmarkBusyRef.current = true;
             fetch("/api/bookmarks", {
               method: next ? "POST" : "DELETE",
               headers: { "content-type": "application/json" },
@@ -780,7 +880,10 @@ function ClipViewerItem({
               })
               .catch(() => {
                 setBookmarked(!next);
-                setBookmarkCount((c) => c - (next ? 1 : -1));
+                setBookmarkCount((c) => Math.max(0, c - (next ? 1 : -1)));
+              })
+              .finally(() => {
+                bookmarkBusyRef.current = false;
               });
           }}
           icon={
@@ -856,6 +959,17 @@ function ClipViewerItem({
       >
         <InteractiveCommentsSheet
           clipId={clip.id}
+          // Fixture comments + the local composer belong to demo-reel
+          // fixtures only (the rail's `localDemo` rule) — a REAL clip
+          // never gets them, even with the demo switch on.
+          fixtures={localDemo}
+          // A Post-backed clip's comments are its Post's replies, read and
+          // written through /api/posts/[id]/comments; null = read-only.
+          postId={clip.postId ?? null}
+          open={commentsOpen}
+          onCommentPosted={() =>
+            setCommentCount((c) => (typeof c === "number" ? c + 1 : c))
+          }
           onClose={() => setCommentsOpen(false)}
         />
       </div>
@@ -901,11 +1015,15 @@ function ClipViewerItem({
       {/* Quote composer — opens when the user picks "Quote clip"
           from the rail's repost menu. The onSubmit here runs the
           REAL quote-post (POST /api/posts with quotedPostId — the
-          same call CreatePostModal's quote flow makes); only after
-          it succeeds does the local `reposted` state flip + the
-          count bump. Mock fixtures / Clip-table reels have no Post
-          row to quote, so they reject honestly instead of faking a
-          publish (the composer surfaces the error inline). */}
+          same call CreatePostModal's quote flow makes); the composer
+          closes only on a 2xx. A quote is its own Post, NOT a Repost
+          row, so it no longer flips the rail's `reposted` state or
+          bumps its count — that lit "reposted" for a row that didn't
+          exist, read back as not-reposted on reload, and made "Undo
+          repost" delete nothing (PostCard never counts quotes as
+          reposts either). Demo fixtures have no Post row to quote, so
+          they reject honestly instead of faking a publish (the
+          composer surfaces the error inline). */}
       <ClipQuoteComposer
         open={quoteOpen}
         onClose={() => setQuoteOpen(false)}
@@ -931,12 +1049,12 @@ function ClipViewerItem({
             }),
           });
           if (!res.ok) {
+            // Mapped, never the raw code: this used to paint the literal
+            // token (`BLOCKED`, `NOT_FOUND`) into the composer's error line.
             const data = await res.json().catch(() => ({}));
-            throw new Error(data.error ?? "Failed to post");
-          }
-          if (!reposted) {
-            setReposted(true);
-            setRepostCount((c) => c + 1);
+            throw new Error(
+              quoteFailureMessage(res.status, data.error, { subject: "clip" })
+            );
           }
         }}
       />
@@ -954,6 +1072,8 @@ function ActionButton({
   label,
   active,
   activeColor,
+  disabled = false,
+  disabledReason,
   onClick,
 }: {
   icon: React.ReactNode;
@@ -963,22 +1083,33 @@ function ActionButton({
   label: string;
   active: boolean;
   activeColor?: string;
+  /** Read-only: greyed, no count, taps do nothing. `disabledReason` is
+   *  the tooltip / accessible name explaining why. */
+  disabled?: boolean;
+  disabledReason?: string;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      disabled={disabled}
+      title={disabled ? disabledReason : undefined}
       onClick={(e) => {
         e.stopPropagation();
+        if (disabled) return;
         onClick();
       }}
-      aria-label={label}
-      aria-pressed={active}
-      className="flex flex-col items-center gap-0.5 group"
+      aria-label={disabled ? `${label}: ${disabledReason ?? "unavailable"}` : label}
+      aria-pressed={disabled ? undefined : active}
+      className={cn(
+        "flex flex-col items-center gap-0.5 group",
+        disabled && "opacity-50 cursor-not-allowed"
+      )}
     >
       <span
         className={cn(
-          "h-10 w-10 rounded-full bg-black/55 backdrop-blur border border-white/25 inline-flex items-center justify-center transition group-hover:bg-black/80 group-active:scale-95",
+          "h-10 w-10 rounded-full bg-black/55 backdrop-blur border border-white/25 inline-flex items-center justify-center transition",
+          !disabled && "group-hover:bg-black/80 group-active:scale-95",
           active ? activeColor ?? "text-white" : "text-white"
         )}
       >
@@ -991,7 +1122,12 @@ function ActionButton({
         )}
         style={{ textShadow: "0 1px 3px rgba(0,0,0,0.7)" }}
       >
-        {typeof count === "number" ? formatViewCount(count) : label}
+        {/* No backing row, no number — a 0 would read as a real count. */}
+        {disabled
+          ? "—"
+          : typeof count === "number"
+            ? formatViewCount(count)
+            : label}
       </span>
     </button>
   );

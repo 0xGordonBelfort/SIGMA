@@ -13,6 +13,42 @@ async function resolveTarget(username: string) {
   });
 }
 
+/** The VIEWER's own edge to this user — so a Follow button outside the
+ *  profile page (the live room's Host Info) can open in the true state
+ *  instead of guessing "Follow". Read-only and session-scoped: the follower
+ *  is always the signed-in caller, never an id from the request, so it
+ *  answers "do I follow X" and nothing about anyone else. No rate-limit
+ *  bucket, matching the other GETs; signed out is a 401, mirroring POST. */
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ username: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { username } = await params;
+  const target = await resolveTarget(username);
+  if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+  // You can't follow yourself (POST 400s), so there is no button to seed.
+  if (target.id === me.id)
+    return NextResponse.json({ following: false, self: true });
+
+  const row = await prisma.follow.findUnique({
+    where: {
+      followerId_followingId: { followerId: me.id, followingId: target.id },
+    },
+    select: { notifyOn: true },
+  });
+  return NextResponse.json({
+    following: !!row,
+    notifyOn: row?.notifyOn ?? "NONE",
+  });
+}
+
 export async function POST(
   _: Request,
   { params }: { params: Promise<{ username: string }> }
@@ -113,13 +149,17 @@ export async function DELETE(
   const gate = rateLimit(`follow:${me.id}`, SOCIAL_LIMITS.follow);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
-  await prisma.follow
-    .delete({
-      where: {
-        followerId_followingId: { followerId: me.id, followingId: target.id },
-      },
-    })
-    .catch(() => {});
+  // deleteMany, never delete().catch(): a missing edge is count 0 (already
+  // unfollowed — the same 200), while a real DB failure (pooler, timeout)
+  // must answer 5xx. The client paints this answer as the server's word, so
+  // a swallowed error would show a confirmed "Follow" over a live edge.
+  try {
+    await prisma.follow.deleteMany({
+      where: { followerId: me.id, followingId: target.id },
+    });
+  } catch {
+    return NextResponse.json({ error: "UNFOLLOW_FAILED" }, { status: 500 });
+  }
 
   return NextResponse.json({ ok: true, following: false });
 }

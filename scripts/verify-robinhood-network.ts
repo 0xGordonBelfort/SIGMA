@@ -125,12 +125,12 @@ console.log("\n── 4. One table, two networks: the record route stamps evmCha
     }
     return out;
   };
-  const sites = { tokenLaunch: 0, community: 0, communityMembership: 0 };
+  const sites = { tokenLaunch: 0, community: 0, communityMembership: 0, profilePinnedCommunity: 0 };
   const bad: string[] = [];
   for (const f of walk(path.join(ROOT, "src"))) {
     const src = strip(readFileSync(f, "utf8"));
     const rel = path.relative(ROOT, f);
-    const re = /\b(tokenLaunch|community|communityMembership)\.findMany\(/g;
+    const re = /\b(tokenLaunch|community|communityMembership|profilePinnedCommunity)\.findMany\(/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(src))) {
       sites[m[1] as keyof typeof sites]++;
@@ -150,8 +150,14 @@ console.log("\n── 4. One table, two networks: the record route stamps evmCha
   // directory's 200 newest by mint (discovery.ts getCommunityCardsByMint), a
   // second community reader with the directory's own where. A floor of 1
   // would stay green if the scan stopped seeing either of them.
-  check(sites.community >= 2, `  └ and ${sites.community} community.findMany site(s), floor 2 — the /communities directory and getCommunityCardsByMint`);
+  // Floor 3 SINCE 2026-10-19 (Pin to Profile made real): the PUT in
+  // /api/me/communities checks membership of the mints being pinned with a
+  // third community reader, filtered like the other two.
+  check(sites.community >= 3, `  └ and ${sites.community} community.findMany site(s), floor 3 — the /communities directory, getCommunityCardsByMint and the pin PUT's membership check`);
   check(sites.communityMembership >= 1, `  └ and ${sites.communityMembership} communityMembership.findMany site(s), floor 1 — /api/me/communities`);
+  // A profile's pinned communities (2026-10-19) reach a launch through the
+  // community, so the pin read carries the same network filter.
+  check(sites.profilePinnedCommunity >= 1, `  └ and ${sites.profilePinnedCommunity} profilePinnedCommunity.findMany site(s), floor 1 — readPinnedCommunities (src/lib/profile/pinnedCommunities.ts)`);
   // The Pre-launch tab's reader (2026-10-17, docs/pre-launch-marketing-
   // 2026-10-17.md §3.5a) reads MarketingCampaign, which the scan above does
   // not walk — so it is pinned by name: its campaign read is Solana-only (the

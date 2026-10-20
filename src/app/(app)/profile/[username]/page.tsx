@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { getBadgesForUser } from "@/lib/badges";
+import { getBadgesForUser, getBadgesForUsers } from "@/lib/badges";
 import { shapePosts, type ShapedPost } from "@/lib/posts";
 import { computePointsForUser } from "@/lib/points";
 import { ProfileHeader } from "./ProfileHeader";
@@ -62,6 +62,11 @@ import {
   demoStatsForRealUser,
 } from "@/lib/profile-demo";
 import { DemoPersonaProfile } from "@/components/profile/DemoPersonaProfile";
+import type { ProfileCommunity } from "@/components/profile/ProfileCommunities";
+import {
+  isPinTableMissing,
+  readPinnedCommunities,
+} from "@/lib/profile/pinnedCommunities";
 
 // ShapedPost types stream.status as plain string (Prisma serialization);
 // PostCard's LinkedStream needs the literal union. Narrow at the boundary
@@ -74,6 +79,28 @@ function toPostCardData(p: ShapedPost): PostCardData {
       : null,
     quotedPost: p.quotedPost ? toPostCardData(p.quotedPost) : null,
   };
+}
+
+/** The profile owner's pinned communities as chips, creator badges included
+ *  (one batched badge read for at most two creators). A database without the
+ *  pin table reads as none pinned rather than failing the profile. */
+async function readProfileCommunities(
+  userId: string
+): Promise<ProfileCommunity[]> {
+  let pins;
+  try {
+    pins = await readPinnedCommunities(userId);
+  } catch (err) {
+    if (isPinTableMissing(err)) return [];
+    throw err;
+  }
+  const badges = await getBadgesForUsers(
+    pins.flatMap((p) => (p.creatorId ? [p.creatorId] : []))
+  );
+  return pins.map(({ creatorId, ...c }) => ({
+    ...c,
+    creatorBadges: creatorId ? (badges.get(creatorId) ?? []) : [],
+  }));
 }
 
 export const dynamic = "force-dynamic";
@@ -174,25 +201,6 @@ export default async function ProfilePage({
 
   const isOwner = me?.id === user.id;
 
-  // Promoted communities shown under the bio (x.com style). The real source —
-  // which token-gated communities a user features on their profile — needs the
-  // communities workstream wired server-side (Community model + a promoted-
-  // communities relation). Until then, seed a few under the demo switch so the design
-  // is reviewable; production passes an empty list and the section hides itself
-  // entirely (owners included — there's no promote picker to send them to yet).
-  // Round 38 (item 1): v2 cards carry the creator's blue @handle + their
-  // canonical badges (Δ team seats through the shared DeltaGlyph).
-  //
-  // The trio used to be @solrider / @degenqueen / @neo_trades on $RIDE /
-  // $SIGMA / $MATRX — three handles and three tickers that exist NOWHERE
-  // else in the app. A demo dies on a parallel cast, so the rows now come
-  // from demoProfileCommunities(), which projects REAL FAKE_SIGMA_LAUNCHES
-  // tokens (their own mint, creator handle and holder count) — the same rows
-  // the cue cards, the callout ledger and the /c/[mint] hub read. Still
-  // Demo-switch-only; with it off the list is empty and the section hides
-  // itself entirely.
-  const promotedCommunities = demoProfileCommunities(username, demo);
-
   // Build the tab-specific Prisma where clause. The "posts" tab pins the
   // author's pinned post to the top — fetched in the Promise.all below and
   // dropped from the chronological list in JS to avoid duplication (the
@@ -220,6 +228,7 @@ export default async function ProfilePage({
     points,
     postCount,
     subscriberCount,
+    promotedCommunities,
   ] = await Promise.all([
     prisma.follow.count({ where: { followingId: user.id } }),
     prisma.follow.count({ where: { followerId: user.id } }),
@@ -326,6 +335,16 @@ export default async function ProfilePage({
     prisma.creatorSubscription.count({
       where: { creatorId: user.id, status: "ACTIVE" },
     }),
+    // Pinned communities under the bio (x.com style): the owner's REAL pins
+    // — written by the ＋ picker and the community room's Pin to Profile,
+    // read through the picker's own membership + Robinhood-network filter
+    // (src/lib/profile/pinnedCommunities.ts). Only with none pinned does the
+    // demo-switch fixture stand in (real FAKE_SIGMA_LAUNCHES tokens, see
+    // demoProfileCommunities); with the switch off that is [] and the strip
+    // hides itself.
+    readProfileCommunities(user.id).then((real) =>
+      real.length > 0 ? real : demoProfileCommunities(username, demo)
+    ),
     // The hearts counter that used to close this list — one like-row count
     // per profile render — is GONE with the display it fed (founder
     // 2026-10-06). Nothing else on this page reads a lifetime reaction

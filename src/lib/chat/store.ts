@@ -3,12 +3,14 @@
 // CLIENT-SAFE, the seeded history follows the viewer's demo switch (plus
 // plain `next dev`), and what the viewer writes persists to localStorage.
 //
-// THE REAL CHAT BACKEND LANDED (founder vision 2026-08-27) and did NOT replace
-// this module: src/app/api/rooms/[roomKey]/messages (RoomMessage table,
-// GET/POST/PATCH) re-runs the token / membership gate server-side, and
-// ChatRoom.tsx fetches + polls it and MERGES server rows UNDER this store's
-// seeded/local layer. These VM types and loadRoomState are still live.
-// Persistence, moderation and gating changes belong in that route, not here.
+// THE REAL CHAT BACKEND LANDED (founder vision 2026-08-27): a room that
+// src/app/api/rooms/[roomKey]/messages knows (RoomMessage table, GET/POST/
+// PATCH, the token / membership gate re-run server-side) shows the SERVER's
+// rows, and nothing of this store's messages (THE SEND MODEL in ChatRoom.tsx,
+// lib/chat/sendModel.ts). This module is the LOCAL layer — rooms with no
+// backend — plus the per-viewer extras every room keeps here (hearts,
+// reactions, the live / token pin stamps). Persistence, moderation and gating
+// of real rooms belong in that route, not here.
 //
 // TODO: a realtime transport (ChatRoom.tsx currently polls).
 
@@ -23,6 +25,11 @@ export interface ChatAuthorVM {
 
 export interface ChatMessageVM extends ChatAuthorVM {
   id: string;
+  /** The author's Sigma user id — SERVER rows only (the rooms API's
+   *  sender.id, mapped by vmFromServerMessage). Seeded, local and system
+   *  rows never carry one, and that absence is what keeps the real
+   *  per-user actions (Send DM) off fixture and demo authors. */
+  userId?: string;
   /** Plain text body (may be empty when the message is just an image). */
   text: string;
   /** Meme / image attachment URL (upload or seeded asset). */
@@ -37,6 +44,13 @@ export interface ChatMessageVM extends ChatAuthorVM {
   system?: boolean;
   /** Threaded reply — the quoted original renders above the body. */
   replyTo?: { handle: string; displayName: string; text: string } | null;
+  /** IN MEMORY ONLY, never stored: the viewer's own send in a room the
+   *  server backs, while the server has not confirmed it (sendModel's
+   *  phase). "pending": "Sending…" — queued or on the wire. "failed": "Not
+   *  sent" — the server refused it, or the room cannot be reached. "unknown":
+   *  "Not confirmed" — the POST got no usable answer, so it may have landed.
+   *  Founder 2026-10-19: no action shows success unless it happened. */
+  status?: "pending" | "failed" | "unknown";
 }
 
 /** Plain `next dev` without the beta flag keeps its local seeds; a beta
@@ -190,6 +204,10 @@ export function loadRoomState(roomKey: string): StoredRoomState {
                   }
                 : m
             )
+            // A send state is memory-only. A row stored WITH one is an
+            // unconfirmed send written by an earlier build of the room — never
+            // a local-layer message, and never shown as one.
+            .filter((m) => m.status === undefined)
         : [],
       pins:
         parsed.pins && typeof parsed.pins === "object" ? parsed.pins : {},
@@ -239,20 +257,6 @@ export function appendRoomMessage(roomKey: string, msg: ChatMessageVM) {
   const state = loadRoomState(roomKey);
   // Cap stored history so a long demo session can't blow the quota.
   state.messages = [...state.messages.slice(-199), msg];
-  save(roomKey, state);
-}
-
-/** A sent message got its canonical server row — rewrite the stored copy's
- *  id so the next reload's server merge dedupes instead of doubling it. */
-export function replaceRoomMessageId(
-  roomKey: string,
-  oldId: string,
-  newId: string
-) {
-  const state = loadRoomState(roomKey);
-  state.messages = state.messages.map((m) =>
-    m.id === oldId ? { ...m, id: newId } : m
-  );
   save(roomKey, state);
 }
 

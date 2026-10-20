@@ -13,15 +13,16 @@
 //     clicking scrolls the feed to that message (with a highlight flash)
 //     and cycles to the next pin.
 //
-// Data is two layers. lib/chat/store supplies seeded deterministic history
-// (the viewer's demo switch, plus plain `next dev`) plus the viewer's own
-// messages and pin overrides in localStorage; for rooms the backend knows,
-// THIS component also fetches and polls /api/rooms/[roomKey]/messages and
-// merges those server rows UNDER the store's layer (see the "Server sync"
-// block below). The room API EXTENDED the store — it did not replace it, and
-// it did not replace this component either.
+// Data comes from one of two places, decided by the room's first answer. A
+// room the backend knows fetches and polls /api/rooms/[roomKey]/messages, and
+// the server IS its history (THE SEND MODEL, below). A room it does not know
+// is the local layer: lib/chat/store's seeded deterministic history (the
+// viewer's demo switch, plus plain `next dev`) plus the viewer's own messages
+// and pin overrides in localStorage.
 
 import React, {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -29,6 +30,7 @@ import React, {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Clapperboard,
@@ -63,7 +65,6 @@ import {
   recordRoomHeart,
   recordRoomReaction,
   removeRoomMessage,
-  replaceRoomMessageId,
   seededHeartsFor,
   seedRoomHistory,
   setRoomLivePinHidden,
@@ -73,14 +74,34 @@ import {
   type ChatMessageVM,
 } from "@/lib/chat/store";
 import {
+  EMPTY_FEED,
+  UNMEASURED_CLOCK,
+  addSend,
+  answerSend,
+  discardSend as dropFromFeed,
+  dropRow,
+  makeSend,
+  newSendRoute,
+  receivePoll,
+  replyTargetId,
+  requeueSend,
+  roomView,
+  serialChain,
+  settleQueue,
+  startPost,
+  type Feed,
+  type RoomSettle,
+  type ServerClock,
+} from "@/lib/chat/sendModel";
+import {
   ROOM_CHAT_DISABLED,
   ROOM_FETCH_RETRY,
-  fetchRoomMessages,
+  ROOM_NO_ACCESS,
+  fetchRoomMessagesDetailed,
   isServerMessageId,
   moderateRoomMessage,
   sendRoomMessage,
-  vmFromServerMessage,
-  type ServerRoomMessage,
+  type RoomFetchResult,
 } from "@/lib/chat/serverSync";
 import { seedFrom } from "@/lib/communities/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
@@ -89,11 +110,35 @@ import { REACTION_EMOJIS } from "@/components/post/ReactionButton";
 import { Radio } from "lucide-react";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { useShareDM } from "@/components/launchpad/useShareDM";
+import { useTokenQuote } from "@/components/launchpad/useTokenQuote";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { QuoteStreamModal } from "@/components/streams/QuoteStreamModal";
+import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { makeReactionSource } from "@/lib/reaction-sources";
+import type { ReactionSourceClip } from "@/lib/clip-studio";
+import type { StreamShareTarget } from "@/lib/streams/liveTypes";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
+
+// The post composer only loads when a pinned message is quoted.
+const CreatePostModal = lazy(() =>
+  import("@/components/post/CreatePostModal").then((m) => ({
+    default: m.CreatePostModal,
+  }))
+);
 
 /** Plain `next dev` without the beta flag keeps its local seeds (the chat
  *  store's own rule); a beta build follows the viewer's switch alone. A
  *  build constant, not the switch. */
 const DEV_SEEDS = !DEMO_MODE && process.env.NODE_ENV === "development";
+
+/** A room that answered "no access" asks again this often while visible
+ *  (and at once on the host's join / gate cue). */
+const NO_ACCESS_RECHECK_MS = 30_000;
+/** A first read that failed for a reason that says nothing (429 / 5xx /
+ *  transport) is retried once this soon, before the 6 s poll takes over. */
+const FIRST_RETRY_MS = 1_500;
 
 /** Room panel tabs (Chat / Chart / Leaderboard) — owned by the host room,
  *  rendered beside the pinned bubble. */
@@ -198,7 +243,7 @@ function MessageRow({
   newGroup,
   groupEnd,
   highlighted,
-  isAdmin,
+  canManage,
   menuOpen,
   onMenu,
   onTogglePin,
@@ -208,6 +253,9 @@ function MessageRow({
   onBan,
   onReply,
   onShareDm,
+  onRetry,
+  onDiscard,
+  failNote,
   hearts,
   hearted,
   floating,
@@ -220,19 +268,35 @@ function MessageRow({
   newGroup: boolean;
   groupEnd: boolean;
   highlighted: boolean;
-  /** Admin-only moderation chrome (founder 2026-08-18): the ⋮ menu on
-   *  messages and the kick/ban menu on the sender identity. */
-  isAdmin: boolean;
+  /** Pin / Unpin / Delete in the ⋮ menu (founder 2026-08-18: admin chrome).
+   *  The room decides it per row: on a server row it is the SERVER's admin
+   *  verdict, never the host's visual grant, so it is never offered where
+   *  the PATCH would answer 403. */
+  canManage: boolean;
   /** Which menu is open for this row: ⋮ | user moderation | emoji picker. */
   menuOpen: "actions" | "user" | "emoji" | null;
   onMenu: (kind: "actions" | "user" | "emoji" | null) => void;
   onTogglePin: (m: ChatMessageVM) => void;
   onDelete: (m: ChatMessageVM) => void;
-  onWarn: (m: ChatMessageVM) => void;
-  onKick: (m: ChatMessageVM) => void;
-  onBan: (m: ChatMessageVM) => void;
+  /** Warn / Kick / Ban — passed ONLY for the demo walkthrough (a room with no
+   *  server backend, viewer's demo switch on). None of them has a server
+   *  action behind it, so a real room never shows them: absent = no item, no
+   *  avatar menu. */
+  onWarn?: (m: ChatMessageVM) => void;
+  onKick?: (m: ChatMessageVM) => void;
+  onBan?: (m: ChatMessageVM) => void;
   onReply: (m: ChatMessageVM) => void;
-  onShareDm: (m: ChatMessageVM) => void;
+  /** "Send DM" to the author — passed only for a real server row by someone
+   *  else (see dmAuthor); absent = no item, never a toast. */
+  onShareDm?: (m: ChatMessageVM) => void;
+  /** The viewer's own send the server has not confirmed (m.status): Retry
+   *  sends it again (only where a send can go), Discard drops it. Absent =
+   *  no button. */
+  onRetry?: (m: ChatMessageVM) => void;
+  onDiscard?: (m: ChatMessageVM) => void;
+  /** Why a "Not sent" send could not go, when the room knows (a room this
+   *  session may not post in). Absent = no reason shown. */
+  failNote?: string;
   hearts: number;
   hearted: boolean;
   floating: number;
@@ -285,7 +349,13 @@ function MessageRow({
       </div>
     );
   }
-  const canModerateUser = isAdmin && !mine;
+  const canModerateUser = !mine && (onKick !== undefined || onBan !== undefined);
+  // ⋮ menu height for the flip measurement: Reply + whatever this row offers.
+  const actionCount =
+    1 +
+    (onShareDm && !mine ? 1 : 0) +
+    (canManage ? 2 : 0) +
+    (onWarn ? 1 : 0);
   return (
     <div
       data-msgid={m.id}
@@ -354,12 +424,16 @@ function MessageRow({
                     MENU_PANEL_CLASS
                   )}
                 >
-                  <button type="button" role="menuitem" onClick={() => onKick(m)} className={MENU_ITEM_CLASS}>
-                    Kick @{m.handle.slice(0, 10)}
-                  </button>
-                  <button type="button" role="menuitem" onClick={() => onBan(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
-                    Ban @{m.handle.slice(0, 10)}
-                  </button>
+                  {onKick && (
+                    <button type="button" role="menuitem" onClick={() => onKick(m)} className={MENU_ITEM_CLASS}>
+                      Kick @{m.handle.slice(0, 10)}
+                    </button>
+                  )}
+                  {onBan && (
+                    <button type="button" role="menuitem" onClick={() => onBan(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
+                      Ban @{m.handle.slice(0, 10)}
+                    </button>
+                  )}
                 </div>
                 </>
               )}
@@ -391,7 +465,12 @@ function MessageRow({
               {m.replyTo.text}
             </span>
           )}
-          <span className="relative flex max-w-full flex-col gap-1">
+          <span
+            className={cn(
+              "relative flex max-w-full flex-col gap-1",
+              (m.status === "pending" || m.status === "unknown") && "opacity-70"
+            )}
+          >
           {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
           {/* Heart — a corner badge at the bubble's bottom-right
@@ -508,8 +587,8 @@ function MessageRow({
           <button
             type="button"
             onClick={(e) => {
-              // Admin menus run 5 items tall — need the full headroom.
-              measureDrop(e.currentTarget, isAdmin ? 250 : 140);
+              // Tall menus (an admin's runs 4-5 items) need the headroom.
+              measureDrop(e.currentTarget, Math.max(140, 40 + 42 * actionCount));
               onMenu(menuOpen === "actions" ? null : "actions");
             }}
             aria-label="Message actions"
@@ -541,41 +620,243 @@ function MessageRow({
               <button type="button" role="menuitem" onClick={() => onReply(m)} className={MENU_ITEM_CLASS}>
                 Reply
               </button>
-              {!mine && (
+              {onShareDm && !mine && (
                 <button type="button" role="menuitem" onClick={() => onShareDm(m)} className={MENU_ITEM_CLASS}>
                   Send DM
                 </button>
               )}
-              {isAdmin && (
-                <>
-                  <button type="button" role="menuitem" onClick={() => onTogglePin(m)} className={MENU_ITEM_CLASS}>
-                    {m.pinned ? <PinOff size={14} className="text-green-300" /> : <Pin size={14} className="text-green-300" />}
-                    {m.pinned ? "Unpin" : "Pin"}
-                  </button>
-                  <button type="button" role="menuitem" onClick={() => onWarn(m)} className={MENU_ITEM_CLASS}>
-                    <AlertTriangle size={14} className="text-amber-300" /> Warn
-                  </button>
-                  <button type="button" role="menuitem" onClick={() => onDelete(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
-                    <Trash2 size={14} /> Delete
-                  </button>
-                </>
+              {canManage && (
+                <button type="button" role="menuitem" onClick={() => onTogglePin(m)} className={MENU_ITEM_CLASS}>
+                  {m.pinned ? <PinOff size={14} className="text-green-300" /> : <Pin size={14} className="text-green-300" />}
+                  {m.pinned ? "Unpin" : "Pin"}
+                </button>
+              )}
+              {onWarn && (
+                <button type="button" role="menuitem" onClick={() => onWarn(m)} className={MENU_ITEM_CLASS}>
+                  <AlertTriangle size={14} className="text-amber-300" /> Warn
+                </button>
+              )}
+              {canManage && (
+                <button type="button" role="menuitem" onClick={() => onDelete(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
+                  <Trash2 size={14} /> Delete
+                </button>
               )}
             </div>
             </>
           )}
         </span>
       </div>
-      {groupEnd && (
+      {/* A send that is not a server row yet says so — never the plain
+          timestamp a delivered message wears. */}
+      {m.status === "pending" ? (
         <span
+          role="status"
           className={cn(
-            "mt-1 px-1 text-[10.5px] font-medium text-ink-400",
+            "mt-1 inline-flex items-center gap-1 px-1 text-[10.5px] font-medium text-ink-400",
             !mine ? "pl-[42px]" : "lg:pl-[42px]"
           )}
         >
-          {formatTime(m.ts)}
+          <Loader2 size={10} className="animate-spin" /> Sending…
         </span>
+      ) : m.status === "unknown" ? (
+        // The POST got no usable answer: nothing is sending it, and it may
+        // have landed — say neither (a poll's copy settles it).
+        <span
+          role="status"
+          className={cn(
+            "mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-[10.5px] font-medium text-ink-400",
+            !mine ? "pl-[42px]" : "lg:pl-[42px]"
+          )}
+        >
+          <span className="inline-flex items-center gap-1">
+            <AlertTriangle size={10} /> Not confirmed
+          </span>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={() => onRetry(m)}
+              className="font-bold text-white underline-offset-2 transition hover:underline"
+            >
+              Retry
+            </button>
+          )}
+          {onDiscard && (
+            <button
+              type="button"
+              onClick={() => onDiscard(m)}
+              className="font-semibold text-ink-400 transition hover:text-white"
+            >
+              Discard
+            </button>
+          )}
+        </span>
+      ) : m.status === "failed" ? (
+        <span
+          role="alert"
+          className={cn(
+            "mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-[10.5px] font-semibold text-rose-300",
+            !mine ? "pl-[42px]" : "lg:pl-[42px]"
+          )}
+        >
+          <span className="inline-flex items-center gap-1">
+            <AlertTriangle size={10} /> Not sent
+          </span>
+          {failNote && (
+            <span className="font-medium text-rose-300/80">{failNote}</span>
+          )}
+          {onRetry && (
+            <button
+              type="button"
+              onClick={() => onRetry(m)}
+              className="font-bold text-white underline-offset-2 transition hover:underline"
+            >
+              Tap to retry
+            </button>
+          )}
+          {onDiscard && (
+            <button
+              type="button"
+              onClick={() => onDiscard(m)}
+              className="font-semibold text-ink-400 transition hover:text-white"
+            >
+              Discard
+            </button>
+          )}
+        </span>
+      ) : (
+        groupEnd && (
+          <span
+            className={cn(
+              "mt-1 px-1 text-[10.5px] font-medium text-ink-400",
+              !mine ? "pl-[42px]" : "lg:pl-[42px]"
+            )}
+          >
+            {formatTime(m.ts)}
+          </span>
+        )
       )}
     </div>
+  );
+}
+
+/* ── Viewer identity for hosts that do not pass one ───────────────────── */
+// `mine` keys off the viewer's handle (vmFromServerMessage), and so does
+// "never offer Send DM on your own message". Four mounts never passed one
+// (the market comments + frat wall, the dock token chat, collection rooms),
+// so the viewer's own server rows read as someone else's: mis-aligned, and
+// offering to DM themselves. A host that omits the prop now gets it resolved
+// here — one /api/me read per page, shared by every room mounted on it.
+const VIEWER_TTL_MS = 60_000;
+let viewerLookup: { at: number; p: Promise<string | null> } | null = null;
+function loadViewerHandle(): Promise<string | null> {
+  if (viewerLookup && Date.now() - viewerLookup.at < VIEWER_TTL_MS) {
+    return viewerLookup.p;
+  }
+  const p = fetch("/api/me", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d: { user?: { username?: unknown } } | null) => {
+      const u = d?.user?.username;
+      return typeof u === "string" ? u.toLowerCase() : null;
+    })
+    .catch(() => null);
+  const entry = { at: Date.now(), p };
+  viewerLookup = entry;
+  // Signed out (or a failed read) is not remembered: the next mount asks
+  // again, so signing in is never masked by a stale "nobody".
+  void p.then((h) => {
+    if (h === null && viewerLookup === entry) viewerLookup = null;
+  });
+  return p;
+}
+
+/** The page a room's link points at, where the key names one. The m-/p-/
+ *  col- keys carry an id the route does not use (a market slug, a
+ *  collection slug), so those fall back to the page the viewer is on —
+ *  which hosts the room. */
+function roomPathFor(roomKey: string): string | null {
+  if (roomKey.startsWith("c-")) return `/c/${roomKey.slice(2)}`;
+  if (roomKey.startsWith("sq-")) return `/sq/${roomKey.slice(3)}`;
+  if (roomKey.startsWith("s-")) return `/sq/${roomKey.slice(2)}`;
+  return null;
+}
+
+/** Clip a quoted body to a budget, on a word boundary where one is near. */
+function clipText(text: string, max: number): string {
+  const t = text.trim().replace(/\s+/g, " ");
+  if (t.length <= max) return t;
+  const cut = t.slice(0, Math.max(0, max - 1));
+  const space = cut.lastIndexOf(" ");
+  return `${space > max * 0.6 ? cut.slice(0, space) : cut}…`;
+}
+
+/** One pinned-bar action. Every item handed to PinActionsMenu has a real
+ *  handler — the bar builds the list from what is actually wired. */
+interface PinAction {
+  label: string;
+  onClick: () => void;
+  icon?: ReactNode;
+  danger?: boolean;
+}
+
+/** The pinned bar's ⋮ — trigger + menu. Renders NOTHING when there are no
+ *  items: a ⋮ that opens onto nothing (or onto fake items) is a dead
+ *  control. */
+function PinActionsMenu({
+  label,
+  items,
+  open,
+  setOpen,
+}: {
+  label: string;
+  items: PinAction[];
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-label={label}
+        className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
+      >
+        <MoreVertical size={14} />
+      </button>
+      {open && (
+        <>
+          <button
+            type="button"
+            aria-label="Close menu"
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 z-20 cursor-default"
+            tabIndex={-1}
+          />
+          <div
+            role="menu"
+            aria-label={label}
+            className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
+          >
+            {items.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  item.onClick();
+                }}
+                className={cn(MENU_ITEM_CLASS, item.danger && "text-rose-300")}
+              >
+                {item.icon}
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </>
   );
 }
 
@@ -598,7 +879,10 @@ export function ChatRoom({
   tokenPin,
   onLinkToken,
   onViewProfile,
+  profilePin,
+  openRead,
   announceRef,
+  backendless = false,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -607,7 +891,9 @@ export function ChatRoom({
   cast: ChatAuthorVM[];
   composerDisabled?: boolean;
   composerHint?: ReactNode;
-  /** The viewer's @handle for system announcements (null → "you"). */
+  /** The viewer's @handle — system announcements (null → "you") and which
+   *  server rows are the viewer's own. null = the host knows nobody is
+   *  signed in; OMITTED (undefined) = the room resolves it from /api/me. */
   viewerHandle?: string | null;
   /** Founder 2026-08-18 (open communities): typing is LOCKED until the
    *  viewer joins — the composer shifts left and a long rounded-rectangle
@@ -625,15 +911,18 @@ export function ChatRoom({
    *
    *  ⚠️ THE BLUR IS NOT THE SECURITY BOUNDARY, and must never be treated as
    *  one. /api/rooms/[roomKey]/messages already gates `c-<mint>` reads on
-   *  "joined OR gate-pass" and answers 403 otherwise, and the store treats a
-   *  403 exactly like "no backend" — so a locked viewer never receives a
-   *  real message at all. What blurs here is the client-side SEEDED history,
+   *  "joined OR gate-pass" and answers 403 otherwise, and the room shows a
+   *  403 its seeded history alone (and refuses every send) — so a locked
+   *  viewer never receives a real message at all. What blurs here is the client-side SEEDED history,
    *  which is procedurally generated filler. If that server gate were ever
    *  relaxed, this blur would become a privacy hole rather than a teaser:
    *  CSS is a picture, and devtools removes it in one click. */
   gateLock?: { ticker: string } | null;
-  /** Admin chrome: only the room admin pins, moderates messages and
-   *  kicks/bans users. */
+  /** Admin chrome — the HOST's visual grant. It governs the demo layer's
+   *  rows and the live / token pins' local Unpin; on SERVER rows the room
+   *  follows the rooms API's own admin verdict instead (see serverAdmin), and
+   *  Warn / Kick / Ban appear only in the demo walkthrough (see
+   *  walkthroughModeration). */
   isAdmin?: boolean;
   /** Rendered on the header's control eye line, immediately LEFT of the +
    *  (founder 2026-10-16). The host owns what it is; the pre-launch room
@@ -655,15 +944,28 @@ export function ChatRoom({
   /** Reports the room's heart/diamond totals for the header counter. */
   onEngagement?: (hearts: number, diamonds: number) => void;
   /** Creator-is-live special pin (founder 2026-08-18): a green bar at
-   *  the top of the strip; clicking it joins the Live Space directly. */
-  livePin?: { label: string; listeners?: number; onJoin: () => void };
+   *  the top of the strip; clicking it joins the Live Space directly.
+   *  `share` is the REAL stream behind the pin — pass it only for a real
+   *  Stream row (never a demo space-<handle> / fixture id). It is what the
+   *  pin's ⋮ Repost / Quote / React / Send via DM act on; without it the ⋮
+   *  offers none of them. */
+  livePin?: {
+    label: string;
+    listeners?: number;
+    onJoin: () => void;
+    share?: StreamShareTarget;
+  };
   /** Linked-token entry — a NORMAL pin-stack member like the live entry
-   *  (Frats' + → Link a Token). onOpen loads the chart in the dock. */
+   *  (Frats' + → Link a Token). onOpen loads the chart in the dock. `mint`
+   *  is what the ⋮ actions resolve: only a mint that answers a REAL launch
+   *  (/api/launchpad/[mint], not a fixture) gets Repost / Quote / React /
+   *  Send via DM. */
   tokenPin?: {
     label: string;
     sub?: string;
     glyph?: string | null;
     imageUrl?: string | null;
+    mint?: string | null;
     onOpen: () => void;
   };
   /** Adds "Link a Token" to the + menu (Frat rooms). */
@@ -671,12 +973,33 @@ export function ChatRoom({
   /** Adds "View profile" to the + menu — routes to the room's profile
    *  page (community /c/<mint>/profile, frat /sq/<id>/profile). */
   onViewProfile?: () => void;
+  /** Adds "Pin to Profile" / "Unpin" to the + menu. The HOST owns the real
+   *  write and its feedback. It used to be a localStorage flag nothing ever
+   *  read, with a toast claiming the room was on the viewer's profile while
+   *  the profile never changed; with no handler there is no item. */
+  profilePin?: { pinned: boolean; onToggle: () => void };
+  /** May this room's MESSAGES leave it — forwarded by DM or quoted to the
+   *  timeline? Defaults by key: m-/p-/col- are open to any signed-in user
+   *  (the rooms API's resolveAccess), so yes; c- only when the host says the
+   *  community is ungated; sq-/s- frat rooms are members-only and never.
+   *  Where it is false, a pinned message is shared as the room link alone,
+   *  so a member cannot leak gated content to a non-member. */
+  openRead?: boolean;
   /** Imperative system-announcement hook — the host writes
    *  announceRef.current?.("@you linked $TICK") after out-of-chat actions
    *  (token linking). Wired to the same post_system the join gate uses. */
   announceRef?: React.MutableRefObject<((text: string) => void) | null>;
+  /** The HOST knows this room has no server backend — a demo-cohort frat, a
+   *  frat only this browser created, a fixture mint's community — so the room
+   *  is the local layer from the first frame, as it always was, with no GET
+   *  to wait on (a throttled or failed one would hold it on a spinner). Pass
+   *  it only on that knowledge: a room that HAS a backend, settled local,
+   *  would show sends as delivered that never reached anyone. Omitted, the
+   *  room asks the server (one round trip). */
+  backendless?: boolean;
 }) {
-  const [messages, setMessages] = useState<ChatMessageVM[] | null>(null);
+  /** The local layer (see the hydrate below); null until it is read. */
+  const [localRows, setLocalRows] = useState<ChatMessageVM[] | null>(null);
   const [pinnedIdx, setPinnedIdx] = useState(0);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -690,8 +1013,35 @@ export function ChatRoom({
   // seeded heart baseline below render only when it is on.
   const demo = useDemoMode();
 
+  // The viewer's handle: the host's when it passed one (null included), else
+  // resolved here (see loadViewerHandle). Read through a ref by the server
+  // merge, so a handle that resolves late re-flags rows (below) instead of
+  // restarting the poll — a restart unsettles the room for a moment.
+  const [fetchedViewer, setFetchedViewer] = useState<string | null>(null);
+  useEffect(() => {
+    if (viewerHandle !== undefined) return;
+    let alive = true;
+    void loadViewerHandle().then((h) => {
+      if (alive) setFetchedViewer(h);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [viewerHandle]);
+  const viewer = viewerHandle !== undefined ? viewerHandle : fetchedViewer;
+  const viewerRef = useRef(viewer);
+  viewerRef.current = viewer;
+  /** The host's prop as given — undefined means the room resolves the
+   *  handle itself, and the settling merge waits for it (see settleOn). */
+  const viewerHandleRef = useRef(viewerHandle);
+  viewerHandleRef.current = viewerHandle;
+
   // Hydrate AFTER mount: seeded history derives timestamps from `now` and
-  // local messages come from localStorage — both diverge SSR vs client.
+  // local messages come from localStorage — both diverge SSR vs client. This
+  // is the LOCAL layer: what a room with no backend shows, exactly as before
+  // the server sync existed. A room this session may not read shows only its
+  // seeded part (sendModel's roomView): what this device stored under a real
+  // room's key never reached anyone.
   useEffect(() => {
     const now = Date.now();
     const seeded = seedRoomHistory(roomKey, roomName, cast, now, demo);
@@ -706,7 +1056,7 @@ export function ChatRoom({
         local.pins[m.id] !== undefined ? { ...m, pinned: local.pins[m.id] } : m
       )
       .sort((a, b) => a.ts - b.ts);
-    setMessages(merged);
+    setLocalRows(merged);
     setHeartDeltas(local.hearts);
     setRoomTaps(local.heartTaps);
     setRoomDiamondsAdded(local.diamonds);
@@ -718,210 +1068,370 @@ export function ChatRoom({
 
   // ── Server sync (founder vision 2026-08-27: real chat backend) ──
   // Rooms the backend knows (real communities, server frats, market
-  // comments) fetch + poll /api/rooms/[roomKey]/messages and merge under
-  // the seeded/local layer; rooms it doesn't (demo cohort, benches) get
-  // one 4xx and stay purely local. Server rows are just more
-  // ChatMessageVMs — the room's visual grammar never changes.
-  const serverOkRef = useRef<boolean | null>(null);
+  // comments) fetch + poll /api/rooms/[roomKey]/messages; rooms it doesn't
+  // (demo cohort, benches) get one 404 and stay on the local layer.
+  /** How the room settled — a ref for the handlers, state for the render. */
+  const settledRef = useRef<RoomSettle>(null);
+  const [settled, setSettled] = useState<RoomSettle>(null);
+  const settle = useCallback((s: RoomSettle) => {
+    settledRef.current = s;
+    setSettled(s);
+  }, []);
+  // Which actions the room offers depends on it (a server-backed room never
+  // shows the demo walkthrough's Warn / Kick / Ban).
+  const serverBacked = settled === null ? null : settled === "server";
+  /** The SERVER's admin verdict for this viewer (GET's `admin`) — the only
+   *  authority for moderating server rows. The host's isAdmin is a visual
+   *  grant (beta frats grant it to every viewer), and the PATCH answers 403
+   *  NOT_ADMIN to anyone the server does not agree is admin. */
+  const [serverAdmin, setServerAdmin] = useState(false);
   const lastServerIdRef = useRef<string | null>(null);
-  const seenServerIdsRef = useRef<Set<string>>(new Set());
   /** The server says this room's creator launched without a chat (409
    *  CHAT_DISABLED). Renders the "chat is off" state in place of the feed and
    *  the composer — never the local demo layer, which would invent a
    *  conversation and accept messages nobody can read. */
   const [chatOff, setChatOff] = useState(false);
 
-  const mergeServerBatch = useCallback(
-    (batch: ServerRoomMessage[]) => {
-      if (batch.length === 0) return;
-      const local = loadRoomState(roomKey);
-      const newest = batch[batch.length - 1];
-      if (newest) lastServerIdRef.current = newest.id;
-      setMessages((prev) => {
-        const cur = prev ?? [];
-        const byId = new Map(cur.map((m) => [m.id, m] as const));
-        const fresh: ChatMessageVM[] = [];
-        // ── RECONCILE THE VIEWER'S OWN OPTIMISTIC ROW, DO NOT APPEND BESIDE IT ──
-        // The only dedupe below is on the SERVER id, which the client learns
-        // only when its POST resolves. A poll landing in the window between the
-        // row committing and that response arriving therefore appended the
-        // server copy next to the still-`local-…` optimistic one — the message
-        // rendered twice.
-        //
-        // It got worse on resolution: the POST handler renames the optimistic
-        // row to the server id, so BOTH entries then carried the same id —
-        // duplicate React keys, and every id-keyed handler (pin, delete, heart)
-        // hitting both. And if the POST's response was lost while the write
-        // committed, the local id was never replaced and the duplicate survived
-        // a reload.
-        //
-        // Matching on (mine, body, imageUrl) against un-reconciled local rows is
-        // a client-only stopgap. The proper fix is a client nonce echoed back on
-        // ServerRoomMessage, which needs a RoomMessage column — deferred.
-        const reconciled = new Map<string, string>(); // localId -> serverId
-        // ⚠️ `claimed` IS LOAD-BEARING, and its absence was a regression I
-        // shipped in the first version of this block. `cur` is a snapshot and is
-        // never mutated during the loop, so with two identical un-reconciled
-        // rows ("gm" sent twice in a row) BOTH server copies found the SAME
-        // local row: the first claimed it, the second was rejected by the
-        // reconciled-has check and fell through to fresh.push — rendering the
-        // message THREE times. Then local-B's POST resolved and renamed it to
-        // S2, so two rows shared one key and pin/delete/heart hit both.
-        //
-        // Tracking claims makes each server row take the NEXT unclaimed local
-        // row instead of re-finding the first.
-        const claimed = new Set<string>();
-        const claimLocalRow = (vm: ChatMessageVM): string | null => {
-          const hit = cur.find(
-            (m) =>
-              m.id.startsWith("local-") &&
-              !claimed.has(m.id) &&
-              m.mine &&
-              m.text === vm.text &&
-              (m.imageUrl ?? null) === (vm.imageUrl ?? null)
-          );
-          return hit ? hit.id : null;
-        };
+  // ══ THE SEND MODEL ══
+  // The server is the history. A server-backed room shows the server's rows
+  // (GET + polls, one row per server id; its deleted / pinned flags are the
+  // only authority, and no local overlay touches them) plus THIS mount's
+  // sends it has not confirmed. Those live in memory only — never written to
+  // localStorage, never read from it — so no reload, tab or second ChatRoom
+  // ever has to judge another's send. Rows stored by the old local-first
+  // model are not shown once a room settles server-backed: the server is
+  // canonical. The pure halves are lib/chat/sendModel.ts.
+  //  1. "Sending…" from tap until the POST answers. A row: it replaces the
+  //     send. A refusal the server stated: "Not sent" (Retry / Discard). No
+  //     usable answer: "Not confirmed" (it may have landed; Retry / Discard)
+  //     until a poll shows the viewer's own copy, stamped no earlier than
+  //     shortly before that POST began on the server's clock.
+  //  2. A poll's copy of an in-flight send is held, not shown, until the POST
+  //     answers — one copy per send, in order of POST start.
+  //  3. Typed before the room settles, a send waits here. Server-backed: they
+  //     go in typing order. No backend: they are plain local messages. No
+  //     access or chat off: "Not sent", as is every send typed there after.
+  //     No access is not final: the room asks again — slowly, and at once
+  //     when the viewer joins or the token gate lifts — and on a page it
+  //     becomes server-backed, its "Not sent" rows gaining Retry.
+  //  4. One POST at a time per room (serialChain). A reply to the viewer's own
+  //     send goes once that send has its server id — the row its POST
+  //     answered, or the copy that delivered it — unthreaded, and showing no
+  //     quote, if it never got one.
+  //  5. Retry only where a send can go. Updaters are pure; nothing a room
+  //     started touches the screen after it changes or unmounts (epochRef).
+  //  6. A server row that leaves (an admin's delete) takes the "Not
+  //     confirmed" send it delivered with it (dropRow) — it never comes back.
+  //  7. System lines (a join, a linked token) are this mount's, in memory,
+  //     everywhere but a room with no backend — stamped on the server's clock
+  //     like a send, and stored only once the room settles local.
+  // A room with no backend is the local layer, exactly as it always was: at
+  // once when the host knows it (`backendless`), after the room's one 404
+  // otherwise — the one change from the local-first model, which showed every
+  // room's local layer before it asked.
+  /** The feed: the latest truth in a ref (every handler reads it), the
+   *  state its render. Every change is one pure sendModel function applied
+   *  once, in event order (commitFeed) — no updater StrictMode could rerun. */
+  const feedRef = useRef<Feed>(EMPTY_FEED);
+  const [feed, setFeed] = useState<Feed>(EMPTY_FEED);
+  const commitFeed = useCallback((fn: (f: Feed) => Feed) => {
+    const next = fn(feedRef.current);
+    if (next === feedRef.current) return;
+    feedRef.current = next;
+    setFeed(next);
+  }, []);
+  useEffect(() => {
+    if (!viewer) return;
+    const me = viewer.toLowerCase();
+    // Server rows merged before the handle was known read as someone else's.
+    const theirs = (m: ChatMessageVM) =>
+      !m.mine && !!m.userId && m.handle.toLowerCase() === me;
+    commitFeed((f) =>
+      f.rows.some(theirs)
+        ? { ...f, rows: f.rows.map((m) => (theirs(m) ? { ...m, mine: true } : m)) }
+        : f
+    );
+  }, [viewer, commitFeed]);
 
-        for (const raw of batch) {
-          const dupe = seenServerIdsRef.current.has(raw.id) || byId.has(raw.id);
-          seenServerIdsRef.current.add(raw.id);
-          if (raw.deleted || dupe || local.removed[raw.id]) continue;
-          const vm = vmFromServerMessage(raw, viewerHandle);
-          if (local.banned.includes(vm.handle)) continue;
-          if (vm.mine) {
-            const localId = claimLocalRow(vm);
-            if (localId) {
-              // Take over the existing row's identity instead of adding one.
-              claimed.add(localId);
-              reconciled.set(localId, vm.id);
-              byId.set(vm.id, vm);
-              continue;
-            }
-          }
-          // Local pin overrides (this viewer un/re-pinned it) win over the
-          // server flag, matching the hydrate merge above.
-          if (local.pins[raw.id] !== undefined) vm.pinned = local.pins[raw.id];
-          fresh.push(vm);
-          byId.set(vm.id, vm);
-        }
-        if (fresh.length === 0 && reconciled.size === 0) return cur;
-        // Apply id reconciliation in place, preserving position, so the send
-        // never visibly jumps and pin/delete/heart keep working on it.
-        const base =
-          reconciled.size === 0
-            ? cur
-            : cur.map((m) =>
-                reconciled.has(m.id) ? { ...m, id: reconciled.get(m.id)! } : m
-              );
-        if (fresh.length === 0) return base;
-        // Resolve reply quotes now that the map holds both halves.
-        const resolved = fresh.map((vm) => {
-          const raw = batch.find((r) => r.id === vm.id);
-          const target = raw?.replyToId ? byId.get(raw.replyToId) : null;
-          return target
-            ? {
-                ...vm,
-                replyTo: {
-                  handle: target.handle,
-                  displayName: target.displayName,
-                  text: target.text,
-                },
-              }
-            : vm;
+  /** System lines (a join, a linked token) this mount announced in a room
+   *  not settled local: its own, in memory (rule 7). A local room keeps them
+   *  in its layer. The ref is what a settle reads. */
+  const noticesRef = useRef<ChatMessageVM[]>([]);
+  const [notices, setNotices] = useState<ChatMessageVM[]>([]);
+  const setNoticeList = useCallback((list: ChatMessageVM[]) => {
+    noticesRef.current = list;
+    setNotices(list);
+  }, []);
+  /** local id -> server id, for this mount's delivered sends (rule 4). */
+  const serverIdOfRef = useRef<Map<string, string>>(new Map());
+  const chainRef = useRef(serialChain());
+  /** Bumped when the room changes or unmounts: nothing an older room
+   *  started touches the feed. */
+  const epochRef = useRef(0);
+  const clockRef = useRef<ServerClock>(UNMEASURED_CLOCK);
+
+  /** Put one send on the room's chain (rules 1, 4). It goes out only if it
+   *  is still waiting when its turn comes. */
+  const runSend = useCallback(
+    (id: string) => {
+      const room = roomKey;
+      const epoch = epochRef.current;
+      void chainRef.current(async () => {
+        const s = feedRef.current.sends.find((x) => x.id === id);
+        if (!s || s.phase !== "queued" || epochRef.current !== epoch) return;
+        const parent = s.replyToId;
+        const replyToId = replyTargetId(feedRef.current, parent, serverIdOfRef.current);
+        commitFeed((f) =>
+          startPost(f, id, Date.now(), clockRef.current, parent !== null && replyToId === null)
+        );
+        const out = await sendRoomMessage(room, {
+          body: s.body,
+          imageUrl: s.imageUrl,
+          replyToId,
         });
-        // `base`, NOT `cur` — cur still holds the un-reconciled local ids, so
-        // returning it here would throw away the reconciliation whenever the
-        // same batch also carried new rows, which is the common case.
-        return [...base, ...resolved].sort((a, b) => a.ts - b.ts);
+        if (epochRef.current !== epoch) return;
+        if (out.kind === "sent") serverIdOfRef.current.set(id, out.message.id);
+        commitFeed((f) => answerSend(f, id, out));
       });
+    },
+    [roomKey, commitFeed]
+  );
+
+  /** The room answered: what waited goes where the answer says (rules 3, 7). */
+  const settleWith = useCallback(
+    (verdict: Exclude<RoomSettle, null>) => {
+      settle(verdict);
+      const plan = settleQueue(
+        feedRef.current.sends.filter((s) => s.phase === "queued"),
+        verdict,
+        noticesRef.current
+      );
+      commitFeed(plan.apply);
+      // A local room's notices live in its layer from here on.
+      if (verdict === "local" && noticesRef.current.length > 0) setNoticeList([]);
+      if (plan.local.length > 0) {
+        for (const row of plan.local) appendRoomMessage(roomKey, row);
+        setLocalRows((prev) => [...(prev ?? []), ...plan.local].sort((a, b) => a.ts - b.ts));
+      }
+      if (verdict === "chat-off") setChatOff(true);
+      for (const id of plan.post) runSend(id);
+    },
+    [roomKey, settle, commitFeed, runSend, setNoticeList]
+  );
+
+  /** While the room answers "no access": ask it again. Set by the sync
+   *  effect, run on its slow tick and on the host's cue (below) — never by
+   *  restarting the effect, which would reset what the room shows and drop
+   *  the sends it refused. */
+  const recheckRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    settle(null);
+    setServerAdmin(false);
+    setChatOff(false);
+    commitFeed(() => EMPTY_FEED);
+    setNoticeList([]);
+    lastServerIdRef.current = null;
+    serverIdOfRef.current = new Map();
+    chainRef.current = serialChain();
+    clockRef.current = UNMEASURED_CLOCK;
+    recheckRef.current = null;
+    // ── A ROOM THE HOST KNOWS HAS NO BACKEND IS LOCAL AT ONCE ──
+    // No GET to wait on, so no spinner and no "Sending…" while a throttled
+    // or failed read retries — the local layer, as it always was.
+    if (backendless) {
+      settleWith("local");
+      return () => {
+        epochRef.current += 1;
+      };
+    }
+    let stop = false;
+    /** A settle is waiting on the viewer — the poll must not start another. */
+    let settling = false;
+    /** A tick's read is in flight — the next tick waits its turn. */
+    let ticking = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let quick: ReturnType<typeof setTimeout> | null = null;
+    let recheckTimer: ReturnType<typeof setInterval> | null = null;
+    let viewerWait: ReturnType<typeof setTimeout> | null = null;
+    const merge = (page: RoomFetchResult, viewer: string | null) => {
+      setServerAdmin(page.admin);
+      if (page.serverClockOffsetMs !== undefined) {
+        clockRef.current = { offsetMs: page.serverClockOffsetMs, measured: true };
+      }
+      const batch = page.messages;
+      if (batch.length === 0) return;
+      lastServerIdRef.current = batch[batch.length - 1].id;
+      commitFeed((f) => receivePoll(f, batch, viewer));
       // Server pins join the recency stack with their server timestamps.
       setPinTimes((prev) => {
         const out = { ...prev };
         for (const raw of batch) {
-          if (raw.pinnedAt && local.pins[raw.id] === undefined) {
-            out[raw.id] = Date.parse(raw.pinnedAt) || Date.now();
-          }
+          if (raw.pinnedAt) out[raw.id] = Date.parse(raw.pinnedAt) || Date.now();
         }
         return out;
       });
-    },
-    // Setters are stable; local state is re-read per batch.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [roomKey, viewerHandle]
-  );
-
-  useEffect(() => {
-    serverOkRef.current = null;
-    lastServerIdRef.current = null;
-    seenServerIdsRef.current = new Set();
-    setChatOff(false);
-    let stop = false;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    (async () => {
-      // ── A THROTTLED MOUNT IS NOT AN UNBACKED ROOM ──
-      // `serverOkRef === false` is not just "no sync": handleSend skips
-      // sendRoomMessage on it, so every later message stays on this device
-      // and reaches nobody. One 429 from the 40/min read limiter (4 open
-      // rooms polling at 6s already sit at the cap) used to buy exactly
-      // that, for the whole mount, with nothing on screen saying so.
-      //
-      // ROOM_FETCH_RETRY leaves the flag UNRESOLVED and starts the poll
-      // instead: lastServerIdRef is still null, so the next tick issues the
-      // identical full fetch the mount would have. Only a real `null`
-      // (401/403/404) settles the room onto the local layer.
-      const first = await fetchRoomMessages(roomKey);
-      if (stop) return;
-      if (first === ROOM_CHAT_DISABLED) {
-        // Settled like a null (nothing syncs, nothing is sent), but shown as
-        // what it is. No poll: the answer is permanent for this room.
-        serverOkRef.current = false;
-        setChatOff(true);
-        return;
-      }
-      if (first === null) {
-        serverOkRef.current = false;
-        return;
-      }
-      if (first !== ROOM_FETCH_RETRY) {
-        serverOkRef.current = true;
-        mergeServerBatch(first.messages);
-      }
-      timer = setInterval(async () => {
-        // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
-        if (document.visibilityState !== "visible") return;
-        const inc = await fetchRoomMessages(roomKey, lastServerIdRef.current);
-        if (stop || inc === ROOM_FETCH_RETRY) return;
+    };
+    /** The room's first real page: it IS server-backed. A host that passed no
+     *  handle waits (5 s at most) for the shared /api/me read, so the
+     *  viewer's own rows read as theirs from the first page on. */
+    const settleOn = async (page: RoomFetchResult) => {
+      settling = true;
+      const viewer =
+        viewerHandleRef.current !== undefined
+          ? viewerRef.current
+          : await new Promise<string | null>((resolve) => {
+              viewerWait = setTimeout(() => resolve(null), 5_000);
+              void loadViewerHandle().then(resolve);
+            });
+      if (viewerWait) clearTimeout(viewerWait);
+      settling = false;
+      if (stop) return false;
+      merge(page, viewer);
+      settleWith("server");
+      return true;
+    };
+    const startPoll = () => {
+      if (timer === null) timer = setInterval(() => void tick(), 6000);
+    };
+    const stopPoll = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+      if (quick) clearTimeout(quick);
+      quick = null;
+    };
+    const endRecheck = () => {
+      recheckRef.current = null;
+      if (recheckTimer) clearInterval(recheckTimer);
+      recheckTimer = null;
+    };
+    // ── NO ACCESS IS NOT FINAL ──
+    // A 401 / 403 says THIS session may not read the room now. Joining, buying
+    // the token or a refreshed session changes that on the same page, so the
+    // room asks again: every NO_ACCESS_RECHECK_MS while visible, and at once
+    // when the host's join / gate state moves. The first real page settles it
+    // server-backed — the sends it refused become Retry-able "Not sent" rows.
+    const noAccess = () => {
+      settleWith("no-access");
+      let asking = false;
+      const recheck = async () => {
+        if (stop || asking || settling || settledRef.current !== "no-access") return;
+        asking = true;
+        try {
+          const page = await fetchRoomMessagesDetailed(roomKey);
+          if (stop || settledRef.current !== "no-access") return;
+          if (page === ROOM_CHAT_DISABLED) {
+            endRecheck();
+            settleWith("chat-off");
+            return;
+          }
+          // Still no access, a failed read, or a 404 (the room's entity is
+          // gone): the room stays as it is.
+          if (typeof page !== "object" || page === null) return;
+          endRecheck();
+          if (await settleOn(page)) startPoll();
+        } finally {
+          asking = false;
+        }
+      };
+      recheckRef.current = () => void recheck();
+      recheckTimer = setInterval(() => {
+        if (document.visibilityState === "visible") void recheck();
+      }, NO_ACCESS_RECHECK_MS);
+    };
+    const tick = async () => {
+      // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
+      if (document.visibilityState !== "visible" || settling || ticking) return;
+      ticking = true;
+      try {
+        const inc = await fetchRoomMessagesDetailed(roomKey, lastServerIdRef.current);
+        if (stop || settling || inc === ROOM_FETCH_RETRY) return;
+        const unsettled = settledRef.current === null;
         if (inc === ROOM_CHAT_DISABLED) {
-          // A throttled first fetch finally answering (nothing can turn a
-          // chat off after creation today, but a later setter would land
-          // here too): stop syncing and say so, whatever was shown before.
-          serverOkRef.current = false;
-          setChatOff(true);
-          if (timer) clearInterval(timer);
+          // A throttled first fetch finally answering (or a later setter):
+          // stop syncing and say so, whatever was shown before.
+          settleWith("chat-off");
+          stopPoll();
           return;
         }
-        if (!inc) {
-          // A null AFTER a confirmed sync is a blip on a live room — ignored
-          // exactly as before. A null while the flag is still unresolved is
-          // the throttled mount finally answering "no backend": settle it and
-          // stop polling, so a demo room that happened to be throttled does
-          // not poll forever.
-          if (serverOkRef.current === null) {
-            serverOkRef.current = false;
-            if (timer) clearInterval(timer);
+        if (inc === null || inc === ROOM_NO_ACCESS) {
+          // After a confirmed sync this is a blip on a live room (a lapsed
+          // session shows on the next send instead, as "Not sent") — ignored.
+          // Unsettled, it is the throttled mount's first real answer.
+          if (unsettled) {
+            stopPoll();
+            if (inc === null) settleWith("local");
+            else noAccess();
           }
           return;
         }
-        serverOkRef.current = true;
-        mergeServerBatch(inc.messages);
-      }, 6000);
+        if (unsettled) {
+          await settleOn(inc);
+          return;
+        }
+        merge(inc, viewerRef.current);
+      } finally {
+        ticking = false;
+      }
+    };
+    (async () => {
+      // ── A THROTTLED MOUNT IS NOT AN UNBACKED ROOM ──
+      // A 429 (the 40/min read limiter), a 5xx or a dropped connection says
+      // nothing about whether the room has a backend: ROOM_FETCH_RETRY leaves
+      // it unsettled and the room asks again — once soon, then on the poll
+      // (lastServerIdRef is still null, so that is the same full fetch). Only
+      // a real answer settles.
+      const first = await fetchRoomMessagesDetailed(roomKey);
+      if (stop) return;
+      if (first === ROOM_CHAT_DISABLED) {
+        // No poll: the answer is permanent for this room.
+        settleWith("chat-off");
+        return;
+      }
+      if (first === null) {
+        settleWith("local");
+        return;
+      }
+      if (first === ROOM_NO_ACCESS) {
+        noAccess();
+        return;
+      }
+      if (first === ROOM_FETCH_RETRY) {
+        quick = setTimeout(() => {
+          quick = null;
+          void tick();
+        }, FIRST_RETRY_MS);
+      } else if (!(await settleOn(first))) {
+        return;
+      }
+      startPoll();
     })();
     return () => {
       stop = true;
-      if (timer) clearInterval(timer);
+      epochRef.current += 1;
+      stopPoll();
+      endRecheck();
+      if (viewerWait) clearTimeout(viewerWait);
     };
-  }, [roomKey, mergeServerBatch]);
+  }, [roomKey, backendless, settle, commitFeed, settleWith, setNoticeList]);
+
+  // The host's cue for a no-access room: the viewer just joined, or the token
+  // gate lifted (rule 3). A no-op in any other state.
+  const joinedNow = joinGate?.joined === true;
+  const gateOpen = gateLock == null;
+  useEffect(() => {
+    recheckRef.current?.();
+  }, [joinedNow, gateOpen]);
+
+  /** What the feed shows (THE SEND MODEL; sendModel's roomView): server-
+   *  backed, the server's rows with this mount's notices and unconfirmed
+   *  sends; a local room, the local layer; a room this session may not read,
+   *  the seeded history (never a stored row) with its refused sends and
+   *  notices; before the room answers, only what this mount typed. */
+  const messages = useMemo<ChatMessageVM[] | null>(
+    () => roomView(settled, feed, localRows, notices),
+    [settled, feed, notices, localRows]
+  );
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = scrollRef.current;
@@ -1065,69 +1575,121 @@ export function ChatRoom({
     ) => {
       const body = text.trim();
       if (body === "" && !imageUrl) return;
-      const msg: ChatMessageVM = {
+      const row: ChatMessageVM = {
         id: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         handle: "you",
         displayName: "You",
         avatarUrl: null,
         text: body,
         imageUrl: imageUrl ?? null,
-        ts: Date.now(),
+        ts: Date.now() + clockRef.current.offsetMs,
         mine: true,
         replyTo: replyTo ?? null,
       };
-      appendRoomMessage(roomKey, msg);
-      setMessages((prev) => [...(prev ?? []), msg]);
-      // Server-backed rooms persist the send; the optimistic row swaps to
-      // the canonical server id so reloads and other devices dedupe. A
-      // failed send keeps the local row — parity with the offline layer.
-      if (serverOkRef.current) {
-        // blob: object URLs are page-lifetime (signed-out fallback) — the
-        // server copy would 404 for everyone; send text-only in that case.
-        const shippableImage =
-          imageUrl && !imageUrl.startsWith("blob:") ? imageUrl : null;
-        void sendRoomMessage(roomKey, {
-          body,
-          imageUrl: shippableImage,
-          replyToId:
-            replyToId && isServerMessageId(replyToId) ? replyToId : null,
-        }).then((sent) => {
-          if (!sent) return;
-          seenServerIdsRef.current.add(sent.id);
-          replaceRoomMessageId(roomKey, msg.id, sent.id);
-          setMessages((prev) =>
-            (prev ?? []).map((x) =>
-              x.id === msg.id ? { ...x, id: sent.id } : x
-            )
-          );
-        });
+      const route = newSendRoute(settledRef.current);
+      if (route === "local") {
+        // No backend: the local row IS the message, as it always was.
+        appendRoomMessage(roomKey, row);
+        setLocalRows((prev) => [...(prev ?? []), row]);
+        return;
       }
+      // Everything else is THE SEND MODEL's — memory only. blob: object URLs
+      // are page-lifetime (signed-out fallback): the server copy would 404
+      // for everyone, so that send goes text-only.
+      const shipped = imageUrl && !imageUrl.startsWith("blob:") ? imageUrl : null;
+      const s = makeSend(row, shipped, replyToId ?? null, route === "refused" ? "refused" : "queued");
+      commitFeed((f) => addSend(f, s));
+      if (route === "post") runSend(s.id);
     },
-    [roomKey]
+    [roomKey, commitFeed, runSend]
   );
 
-  const togglePin = useCallback(
+  /** "Not sent" / "Not confirmed" → Retry: the same message goes back in
+   *  line. Only where a send can go (rule 5) — never in a room settled off
+   *  the server, where nothing would send it. */
+  const retrySend = useCallback(
     (m: ChatMessageVM) => {
+      if (settledRef.current !== "server") return;
+      const before = feedRef.current;
+      commitFeed((f) => requeueSend(f, m.id, Date.now() + clockRef.current.offsetMs));
+      if (feedRef.current !== before) runSend(m.id);
+    },
+    [commitFeed, runSend]
+  );
+  const discardSend = useCallback(
+    (m: ChatMessageVM) => commitFeed((f) => dropFromFeed(f, m.id)),
+    [commitFeed]
+  );
+
+  // Toasts are declared up here because the moderation handlers below
+  // report their outcome through them.
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2400);
+  }, []);
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    []
+  );
+
+  // ── A SERVER ROW CHANGES ONLY WHEN THE SERVER SAYS IT DID ──
+  // Pin / Unpin / Delete on a server row used to fire the PATCH, ignore its
+  // answer, flip local state and toast "Message deleted" — so a viewer the
+  // server refused (403 NOT_ADMIN: every beta frat visitor, whom the host
+  // grants admin chrome) watched the delete "succeed" on their device alone.
+  // The room now offers these only to the server's admin (serverAdmin), and
+  // applies them only after the PATCH answers ok; a refusal leaves the row as
+  // it was and says so. Rows the server does not own (the demo layer's
+  // seeded / local rows) keep their local-only behaviour.
+  /** Apply a moderation result to the rows it touched: the server's (the
+   *  feed) or the local layer's. */
+  const editRows = useCallback(
+    (server: boolean, fn: (rows: ChatMessageVM[]) => ChatMessageVM[]) => {
+      if (server) commitFeed((f) => ({ ...f, rows: fn(f.rows) }));
+      else setLocalRows((prev) => (prev ? fn(prev) : prev));
+    },
+    [commitFeed]
+  );
+  const togglePin = useCallback(
+    async (m: ChatMessageVM) => {
       const next = !m.pinned;
-      // Admin pins on server rows persist for every viewer; local overlay
-      // stays the optimistic layer either way.
-      if (isAdmin && serverOkRef.current && isServerMessageId(m.id)) {
-        void moderateRoomMessage(roomKey, m.id, next ? "pin" : "unpin");
+      const serverRow = settledRef.current === "server" && isServerMessageId(m.id);
+      if (serverRow) {
+        const ok = await moderateRoomMessage(
+          roomKey,
+          m.id,
+          next ? "pin" : "unpin"
+        );
+        if (!ok) {
+          showToast(
+            next ? "Couldn't pin that message." : "Couldn't unpin that message."
+          );
+          return;
+        }
       }
-      setRoomPin(roomKey, m.id, next);
+      // The local overlay is the whole state for the local layer's rows. A
+      // server row's pin lives on the server (the next mount's fetch carries
+      // pinnedAt); the merge never reads an overlay for it, so none is
+      // written — the in-memory flip below is the admin's view until then.
+      if (!serverRow) setRoomPin(roomKey, m.id, next);
       setPinTimes((prev) => {
         const out = { ...prev };
         if (next) out[m.id] = Date.now();
         else delete out[m.id];
         return out;
       });
-      setMessages((prev) =>
-        (prev ?? []).map((x) => (x.id === m.id ? { ...x, pinned: next } : x))
+      editRows(serverRow, (rows) =>
+        rows.map((x) => (x.id === m.id ? { ...x, pinned: next } : x))
       );
       // A fresh pin becomes the bar's default (index 0 after the sort).
       if (next) setPinnedIdx(0);
     },
-    [roomKey, isAdmin]
+    [roomKey, showToast, editRows]
   );
 
   async function attachMeme(file: File) {
@@ -1178,63 +1740,29 @@ export function ChatRoom({
     kind: "actions" | "user" | "emoji";
   } | null>(null);
   const [pinMenuOpen, setPinMenuOpen] = useState(false);
-  // Profile pin — a persisted per-room toggle (founder 2026-08-18: the +
-  // item flips to "Unpin" once pinned). Local flag until a real
-  // profile-pin API lands.
-  const [profilePinned, setProfilePinned] = useState(false);
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem("sigma:profile-pins:v1");
-      const arr: unknown = raw ? JSON.parse(raw) : [];
-      setProfilePinned(Array.isArray(arr) && arr.includes(roomKey));
-    } catch {
-      setProfilePinned(false);
-    }
-  }, [roomKey]);
-  const toggleProfilePin = () => {
-    try {
-      const raw = window.localStorage.getItem("sigma:profile-pins:v1");
-      const arr: unknown = raw ? JSON.parse(raw) : [];
-      const list = Array.isArray(arr)
-        ? arr.filter((x): x is string => typeof x === "string")
-        : [];
-      const next = profilePinned
-        ? list.filter((k) => k !== roomKey)
-        : [...list.filter((k) => k !== roomKey), roomKey];
-      window.localStorage.setItem(
-        "sigma:profile-pins:v1",
-        JSON.stringify(next)
-      );
-    } catch {
-      /* private mode — session-only toggle still flips below. */
-    }
-    setProfilePinned((v) => !v);
-    showToast(
-      profilePinned ? "Removed from your profile" : "Room pinned to your profile"
-    );
-  };
+  // "Pin to Profile" is the host's (profilePin) — see the prop.
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((text: string) => {
-    setToast(text);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 2400);
-  }, []);
-  useEffect(
-    () => () => {
-      if (toastTimer.current) clearTimeout(toastTimer.current);
-    },
-    []
-  );
 
-  const deleteMessage = (m: ChatMessageVM) => {
-    if (isAdmin && serverOkRef.current && isServerMessageId(m.id)) {
-      void moderateRoomMessage(roomKey, m.id, "delete");
-    }
-    removeRoomMessage(roomKey, m.id);
-    setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
+  const deleteMessage = async (m: ChatMessageVM) => {
     setOpenMenu(null);
+    const serverRow = settledRef.current === "server" && isServerMessageId(m.id);
+    if (serverRow) {
+      const ok = await moderateRoomMessage(roomKey, m.id, "delete");
+      if (!ok) {
+        showToast("Couldn't delete that message.");
+        return;
+      }
+    }
+    // A server row's delete is the server's tombstone, and the "Not
+    // confirmed" send it delivered goes with it (rule 6) — never back as a
+    // send whose Retry would post the deleted text again. The local layer's
+    // rows keep the `removed` overlay (it is what hides a seeded row).
+    if (serverRow) {
+      commitFeed((f) => dropRow(f, m.id));
+    } else {
+      removeRoomMessage(roomKey, m.id);
+      editRows(false, (rows) => rows.filter((x) => x.id !== m.id));
+    }
     showToast("Message deleted");
   };
   const warnUser = (m: ChatMessageVM) => {
@@ -1247,12 +1775,34 @@ export function ChatRoom({
   };
   const banUser = (m: ChatMessageVM) => {
     banRoomUser(roomKey, m.handle);
-    setMessages((prev) =>
-      (prev ?? []).filter((x) => x.system || x.handle !== m.handle)
-    );
+    editRows(false, (rows) => rows.filter((x) => x.system || x.handle !== m.handle));
     setOpenMenu(null);
     post_system(`@${m.handle} was banned from the chat`);
   };
+  // ── WARN / KICK / BAN ARE THE DEMO WALKTHROUGH'S, NEVER A REAL ROOM'S ──
+  // None of the three has a server action: Warn and Kick only wrote a local
+  // system line ("@x was kicked from the chat") nobody else ever saw, and Ban
+  // hid the user on the admin's own device while the server kept serving and
+  // accepting them. On a real room that is success shown for nothing, so they
+  // are offered only where the whole room is the local demo layer — settled
+  // "local" (no backend for this room: a room this session may not READ has
+  // one), and the viewer's demo switch on (or a plain `next dev`). Real
+  // moderation needs a server ban (a schema change, the founder's call).
+  const walkthroughModeration =
+    isAdmin && settled === "local" && (demo || DEV_SEEDS);
+  /** Pin / Unpin / Delete for one row: the server's verdict on a server row,
+   *  the host's grant on the rows of a room with no backend — nowhere else
+   *  (a no-access room's rows, a server room's notices: no server action, so
+   *  a pin / delete would happen on this device alone). */
+  const canManageRow = (m: ChatMessageVM) =>
+    // An unconfirmed send is not on the server and not a demo row: there is
+    // nothing to pin or delete but the row itself (Discard does that).
+    m.status === undefined &&
+    // A server id in the local layer (a landed send the old local-first model
+    // stored) in a room not settled server-backed: no PATCH would run, so a
+    // pin / delete would happen on this device alone.
+    (serverBacked === true || !isServerMessageId(m.id)) &&
+    (serverBacked === true && isServerMessageId(m.id) ? serverAdmin : settled === "local" && isAdmin);
 
   // ── Hearts + diamonds (live-room parity: every 25 taps → explosion,
   //    one diamond to the room/token + one to the creator). ──
@@ -1329,6 +1879,248 @@ export function ChatRoom({
     highlightTimer.current = setTimeout(() => setHighlightId(null), 1400);
   };
 
+  // ── SHARING: EVERY ITEM IS WIRED TO A REAL FLOW, OR IT IS NOT SHOWN ──
+  // Founder 2026-10-19: no action may show success unless the thing actually
+  // happened. "Send DM" and the three pinned-bar menus (Repost / Quote post /
+  // React / Send via DM) only toasted that a DM went out or a post was on its
+  // way — nothing was sent or posted. Each now goes through the platform's
+  // real flow — the DM composer (success only after both conversation POSTs),
+  // POST /api/posts, the Clip Studio — and only where a real referent exists:
+  // a server row, a real Stream, a real TokenLaunch. Demo and fixture rows get
+  // none of them.
+  const { shareViaDM, dmModal } = useShareDM();
+  const tokenQuote = useTokenQuote();
+  const [quoteStream, setQuoteStream] = useState<StreamShareTarget | null>(null);
+  const [reactSource, setReactSource] = useState<ReactionSourceClip | null>(null);
+  /** Prefilled body of a pinned-message text quote (CreatePostModal). */
+  const [textQuote, setTextQuote] = useState<string | null>(null);
+  const [reposting, setReposting] = useState(false);
+
+  // May a message's content leave this room? (see the openRead prop). The
+  // frat keys are members-only on the server whatever a host says.
+  const memberRoom = roomKey.startsWith("sq-") || roomKey.startsWith("s-");
+  const contentMayLeave =
+    !memberRoom &&
+    (openRead ??
+      (roomKey.startsWith("m-") ||
+        roomKey.startsWith("p-") ||
+        roomKey.startsWith("col-")));
+  const roomUrl = () => {
+    const path = roomPathFor(roomKey);
+    if (typeof window === "undefined") return path ?? "";
+    return path ? `${window.location.origin}${path}` : window.location.href;
+  };
+
+  const viewerLc = viewer?.toLowerCase() ?? null;
+  /** "Send DM" means DM the AUTHOR (the label says so): only on a server row
+   *  (which alone carries the author's user id) by somebody else. */
+  const canDmAuthor = (m: ChatMessageVM) =>
+    !m.mine &&
+    !m.system &&
+    !!m.userId &&
+    isServerMessageId(m.id) &&
+    m.handle.toLowerCase() !== viewerLc;
+  // ── A GATED ROOM'S WORDS DO NOT RIDE OUT IN A DM ──
+  // The prefill used to quote the message ("Re: “…” in <room>") on the theory
+  // that quoting the author back to themselves leaks nothing — but the DM
+  // composer let the sender press Change and pick ANYONE, so members-only and
+  // token-gated text went to people the room's own server gate refuses. Two
+  // locks now, either sufficient alone: the recipient is fixed to the author
+  // (lockRecipient — no Change), and where the content may not leave the room
+  // the prefill is the room link alone, exactly as pinnedMessageItems shares
+  // a gated pin. The recipient meets the room's gate on the other side.
+  const dmAuthor = (m: ChatMessageVM) => {
+    setOpenMenu(null);
+    if (!m.userId) return;
+    const body = m.text.trim();
+    const url = roomUrl();
+    shareViaDM({
+      title: `@${m.handle}`,
+      subtitle: roomName,
+      avatarUrl: m.avatarUrl ?? undefined,
+      recipient: {
+        id: m.userId,
+        username: m.handle,
+        displayName: m.displayName,
+        avatarUrl: m.avatarUrl,
+      },
+      lockRecipient: true,
+      message:
+        contentMayLeave && body
+          ? `Re: “${clipText(body, 140)}” in ${roomName}`
+          : `Re: your message in ${roomName}${
+              !contentMayLeave && url ? `\n${url}` : ""
+            }`,
+    });
+  };
+
+  // The live pin's real stream — never a demo room id, whatever the host sent.
+  const liveShare =
+    livePin?.share && !isDemoRoomId(livePin.share.id) ? livePin.share : null;
+  async function repostStream(stream: StreamShareTarget) {
+    if (reposting) return;
+    setReposting(true);
+    try {
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ streamId: stream.id }),
+      });
+      showToast(
+        res.ok
+          ? "Reposted to your feed"
+          : res.status === 401
+            ? "Sign in to repost."
+            : "Couldn't repost — try again."
+      );
+    } catch {
+      showToast("Couldn't repost — check your connection.");
+    } finally {
+      setReposting(false);
+    }
+  }
+  const liveItems: PinAction[] = liveShare
+    ? [
+        { label: "Repost", onClick: () => void repostStream(liveShare) },
+        { label: "Quote post", onClick: () => setQuoteStream(liveShare) },
+        {
+          label: "React",
+          onClick: () =>
+            setReactSource(
+              makeReactionSource({
+                id: liveShare.id,
+                title: liveShare.title,
+                thumbnailUrl: liveShare.backgroundUrl,
+                postText: liveShare.backgroundUrl ? null : liveShare.title,
+                author: {
+                  username: liveShare.host.username,
+                  avatarUrl: liveShare.host.avatarUrl,
+                },
+              })
+            ),
+        },
+        {
+          label: "Send via DM",
+          onClick: () =>
+            shareViaDM({
+              title: liveShare.title,
+              subtitle: `@${liveShare.host.username}${
+                liveShare.token ? ` · $${liveShare.token.ticker}` : ""
+              }`,
+              avatarUrl:
+                liveShare.token?.imageUrl ??
+                liveShare.host.avatarUrl ??
+                undefined,
+              emoji: "🔴",
+              message: `${livePin?.label ?? liveShare.title}\n${
+                typeof window !== "undefined" ? window.location.origin : ""
+              }/streams/${liveShare.id}`,
+            }),
+        },
+      ]
+    : [];
+
+  // The token pin's launch — resolved once per linked mint. A fixture mint
+  // (or one the route marks `fixture`, or a 404) resolves nothing, and the
+  // pin then offers none of the share actions: a token Q-card of a fixture
+  // reaches other people's timelines as an empty shell (POST /api/posts
+  // refuses it anyway).
+  const tokenMint = tokenPin?.mint ?? null;
+  const [tokenLaunch, setTokenLaunch] = useState<FakeSigmaLaunch | null>(null);
+  useEffect(() => {
+    setTokenLaunch(null);
+    if (!tokenMint || isFixtureMint(tokenMint)) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/launchpad/${encodeURIComponent(tokenMint)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          launch?: FakeSigmaLaunch;
+          fixture?: boolean;
+        };
+        if (alive && data.launch && data.fixture !== true) {
+          setTokenLaunch(data.launch);
+        }
+      } catch {
+        /* unresolved → no share actions, never a failing click */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [tokenMint]);
+  const tokenItems: PinAction[] =
+    tokenLaunch && tokenLaunch.mint === tokenMint
+      ? [
+          { label: "Repost", onClick: () => void tokenQuote.repost(tokenLaunch) },
+          { label: "Quote post", onClick: () => tokenQuote.openQuote(tokenLaunch) },
+          { label: "React", onClick: () => tokenQuote.openReact(tokenLaunch) },
+          {
+            label: "Send via DM",
+            onClick: () =>
+              shareViaDM({
+                title: `$${tokenLaunch.ticker} · ${tokenLaunch.name}`,
+                subtitle: tokenPin?.sub,
+                avatarUrl:
+                  tokenPin?.imageUrl ?? tokenLaunch.imageUrl ?? undefined,
+                emoji: tokenLaunch.emoji,
+                message: `$${tokenLaunch.ticker} on Sigma\n${
+                  typeof window !== "undefined" ? window.location.origin : ""
+                }/launchpad?tab=dex&v2=${encodeURIComponent(tokenLaunch.mint)}`,
+              }),
+          },
+        ]
+      : [];
+
+  /** The pinned message's share actions. No Repost: there is no Post to
+   *  repost and no column to reference a room message. Only a server row
+   *  (a real message, never a seeded one) gets any. */
+  const pinnedMessageItems = (m: ChatMessageVM): PinAction[] => {
+    if (m.system || serverBacked !== true || !isServerMessageId(m.id)) return [];
+    const url = roomUrl();
+    const body = m.text.trim() || (m.imageUrl ? "📷 Image" : "");
+    const items: PinAction[] = [
+      {
+        label: "Send via DM",
+        onClick: () =>
+          shareViaDM(
+            contentMayLeave
+              ? {
+                  title: `Pinned in ${roomName}`,
+                  subtitle: `@${m.handle}`,
+                  avatarUrl: m.avatarUrl ?? undefined,
+                  emoji: "📌",
+                  message: `📌 Pinned in ${roomName} — @${m.handle}: “${clipText(body, 280)}”${url ? `\n${url}` : ""}`,
+                }
+              : {
+                  // Gated / members-only room: the link alone. The
+                  // recipient meets the room's own gate on the other side.
+                  title: `Pinned in ${roomName}`,
+                  emoji: "📌",
+                  message: `📌 There's a pinned message in ${roomName}${url ? `\n${url}` : ""}`,
+                }
+          ),
+      },
+    ];
+    // A text quote (CueCardMenu's initialBody pattern — no Q-card exists for
+    // a room message) publishes the content, so open rooms only.
+    if (contentMayLeave && m.text.trim() !== "") {
+      const lead = `@${m.handle} in ${roomName}: “`;
+      const tail = `”${url ? `\n${url}` : ""}`;
+      // POST /api/posts caps the body at 500.
+      const budget = Math.max(40, 500 - lead.length - tail.length);
+      items.push({
+        label: "Quote post",
+        onClick: () => setTextQuote(`${lead}${clipText(m.text, budget)}${tail}`),
+      });
+    }
+    return items;
+  };
+
   const locked = joinGate != null && !joinGate.joined;
   /* Gated viewers are un-joinABLE, not merely un-joined: they must buy
      first. `locked` already blocks typing; this blocks the Join button too
@@ -1339,21 +2131,29 @@ export function ChatRoom({
     const ok = await joinGate.onJoin();
     if (!ok) return;
     // Rosebot-style welcome: announce the join in the room.
-    post_system(`@${viewerHandle ?? "you"} just joined the chat`);
+    post_system(`@${viewer ?? "you"} just joined the chat`);
   };
   const post_system = (text: string) => {
     const msg: ChatMessageVM = {
-      id: `local-sys-${Date.now().toString(36)}`,
+      id: `local-sys-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       handle: "system",
       displayName: "System",
       avatarUrl: null,
       text,
-      ts: Date.now(),
+      // The server's clock, like a send (post()): a notice sorts among the
+      // server's rows. The offset is 0 until a page measured it.
+      ts: Date.now() + clockRef.current.offsetMs,
       mine: false,
       system: true,
     };
+    // Rule 7: stored only in a room settled local. Before the room answers it
+    // waits in memory (a local settle stores it then); a real room's never is.
+    if (settledRef.current !== "local") {
+      setNoticeList([...noticesRef.current, msg]);
+      return;
+    }
     appendRoomMessage(roomKey, msg);
-    setMessages((prev) => [...(prev ?? []), msg]);
+    setLocalRows((prev) => [...(prev ?? []), msg]);
   };
   // Hand the host its announcement line (every render — post_system
   // closes over fresh state; the cleanup nulls it on unmount).
@@ -1467,66 +2267,31 @@ export function ChatRoom({
               >
                 <Radio size={12} /> Join
               </button>
-              <button
-                type="button"
-                onClick={() => setPinMenuOpen((v) => !v)}
-                aria-expanded={pinMenuOpen}
-                aria-label="Live pin actions"
-                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
-              >
-                <MoreVertical size={14} />
-              </button>
-              {pinMenuOpen && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Close menu"
-                    onClick={() => setPinMenuOpen(false)}
-                    className="fixed inset-0 z-20 cursor-default"
-                    tabIndex={-1}
-                  />
-                  <div
-                    role="menu"
-                    aria-label="Live pin actions"
-                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
-                  >
-                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
-                      <button
-                        key={label}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setPinMenuOpen(false);
-                          showToast(
-                            label === "Send via DM"
-                              ? "Live room link sent via DM"
-                              : `${label} — queued to your timeline`
-                          );
-                        }}
-                        className={MENU_ITEM_CLASS}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setPinMenuOpen(false);
-                          setRoomLivePinHidden(roomKey, true);
-                          setLivePinMeta((m) =>
-                            m ? { ...m, hidden: true } : m
-                          );
-                        }}
-                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
-                      >
-                        <PinOff size={14} /> Unpin
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
+              {/* ⋮ — the real stream's share actions (liveItems: none on a
+                  demo space) + the admin's Unpin. No items, no ⋮. */}
+              <PinActionsMenu
+                label="Live pin actions"
+                open={pinMenuOpen}
+                setOpen={setPinMenuOpen}
+                items={[
+                  ...liveItems,
+                  ...(isAdmin
+                    ? [
+                        {
+                          label: "Unpin",
+                          icon: <PinOff size={14} />,
+                          danger: true,
+                          onClick: () => {
+                            setRoomLivePinHidden(roomKey, true);
+                            setLivePinMeta((m) =>
+                              m ? { ...m, hidden: true } : m
+                            );
+                          },
+                        },
+                      ]
+                    : []),
+                ]}
+              />
             </div>
           )}
           {currentEntry?.kind === "token" && tokenPin && (
@@ -1590,66 +2355,31 @@ export function ChatRoom({
               >
                 <LineChart size={12} /> Chart
               </button>
-              <button
-                type="button"
-                onClick={() => setPinMenuOpen((v) => !v)}
-                aria-expanded={pinMenuOpen}
-                aria-label="Token pin actions"
-                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
-              >
-                <MoreVertical size={14} />
-              </button>
-              {pinMenuOpen && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Close menu"
-                    onClick={() => setPinMenuOpen(false)}
-                    className="fixed inset-0 z-20 cursor-default"
-                    tabIndex={-1}
-                  />
-                  <div
-                    role="menu"
-                    aria-label="Token pin actions"
-                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
-                  >
-                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
-                      <button
-                        key={label}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setPinMenuOpen(false);
-                          showToast(
-                            label === "Send via DM"
-                              ? "Token link sent via DM"
-                              : `${label} — queued to your timeline`
-                          );
-                        }}
-                        className={MENU_ITEM_CLASS}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setPinMenuOpen(false);
-                          setRoomTokenPinHidden(roomKey, true);
-                          setTokenPinMeta((m) =>
-                            m ? { ...m, hidden: true } : m
-                          );
-                        }}
-                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
-                      >
-                        <PinOff size={14} /> Unpin
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
+              {/* ⋮ — the real launch's share actions (tokenItems: none for a
+                  fixture or unresolved mint) + the admin's Unpin. */}
+              <PinActionsMenu
+                label="Token pin actions"
+                open={pinMenuOpen}
+                setOpen={setPinMenuOpen}
+                items={[
+                  ...tokenItems,
+                  ...(isAdmin
+                    ? [
+                        {
+                          label: "Unpin",
+                          icon: <PinOff size={14} />,
+                          danger: true,
+                          onClick: () => {
+                            setRoomTokenPinHidden(roomKey, true);
+                            setTokenPinMeta((m) =>
+                              m ? { ...m, hidden: true } : m
+                            );
+                          },
+                        },
+                      ]
+                    : []),
+                ]}
+              />
             </div>
           )}
           {currentEntry?.kind === "msg" && (
@@ -1724,69 +2454,33 @@ export function ChatRoom({
                   </span>
                 )}
               </button>
-              {/* ⋮ inside the pinned area — repost / quote / react / DM. */}
-              <button
-                type="button"
-                onClick={() => setPinMenuOpen((v) => !v)}
-                aria-expanded={pinMenuOpen}
-                aria-label="Pinned message actions"
-                className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-400 transition hover:bg-white/10 hover:text-white"
-              >
-                <MoreVertical size={14} />
-              </button>
-              {pinMenuOpen && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="Close menu"
-                    onClick={() => setPinMenuOpen(false)}
-                    className="fixed inset-0 z-20 cursor-default"
-                    tabIndex={-1}
-                  />
-                  <div
-                    role="menu"
-                    aria-label="Pinned message actions"
-                    className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
-                  >
-                    {["Repost", "Quote post", "React", "Send via DM"].map((label) => (
-                      <button
-                        key={label}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setPinMenuOpen(false);
-                          showToast(
-                            label === "Send via DM"
-                              ? "Pinned message sent via DM"
-                              : `${label} — queued to your timeline`
-                          );
-                        }}
-                        className={MENU_ITEM_CLASS}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setPinMenuOpen(false);
-                          togglePin(currentEntry.m);
-                        }}
-                        className={cn(MENU_ITEM_CLASS, "text-rose-300")}
-                      >
-                        <PinOff size={14} /> Unpin
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
+              {/* ⋮ inside the pinned area — the message's real share actions
+                  (pinnedMessageItems: Send via DM, and a text quote in open
+                  rooms) + Unpin for whoever may manage this row. */}
+              <PinActionsMenu
+                label="Pinned message actions"
+                open={pinMenuOpen}
+                setOpen={setPinMenuOpen}
+                items={[
+                  ...pinnedMessageItems(currentEntry.m),
+                  ...(canManageRow(currentEntry.m)
+                    ? [
+                        {
+                          label: "Unpin",
+                          icon: <PinOff size={14} />,
+                          danger: true,
+                          onClick: () => void togglePin(currentEntry.m),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
             </div>
           )}
           {panelTabs && (
             <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
               {headerLead}
+              {(profilePin || onLinkToken || onViewProfile) && (
               <span className="relative">
               <button
                 type="button"
@@ -1815,26 +2509,28 @@ export function ChatRoom({
                     // left-0 ran ~106px past the room edge.
                     className={cn("absolute right-0 top-[calc(100%+4px)]", MENU_PANEL_CLASS)}
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        toggleProfilePin();
-                      }}
-                      className={MENU_ITEM_CLASS}
-                    >
-                      {profilePinned ? (
-                        <>
-                          <PinOff size={14} className="text-green-300" /> Unpin
-                        </>
-                      ) : (
-                        <>
-                          <Pin size={14} className="text-green-300" /> Pin to
-                          Profile
-                        </>
-                      )}
-                    </button>
+                    {profilePin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          profilePin.onToggle();
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        {profilePin.pinned ? (
+                          <>
+                            <PinOff size={14} className="text-green-300" /> Unpin
+                          </>
+                        ) : (
+                          <>
+                            <Pin size={14} className="text-green-300" /> Pin to
+                            Profile
+                          </>
+                        )}
+                      </button>
+                    )}
                     {onLinkToken && (
                       <button
                         type="button"
@@ -1867,6 +2563,7 @@ export function ChatRoom({
                 </>
               )}
               </span>
+              )}
               {panelTabs.options.map((mode) => {
                 const active = panelTabs.active === mode;
                 const label =
@@ -1935,24 +2632,39 @@ export function ChatRoom({
                   newGroup={newGroup}
                   groupEnd={groupEnd}
                   highlighted={highlightId === m.id}
-                  isAdmin={isAdmin}
+                  canManage={canManageRow(m)}
                   menuOpen={openMenu?.id === m.id ? openMenu.kind : null}
                   onMenu={(kind) =>
                     setOpenMenu(kind ? { id: m.id, kind } : null)
                   }
                   onTogglePin={(x) => {
-                    togglePin(x);
                     setOpenMenu(null);
+                    void togglePin(x);
                   }}
-                  onDelete={deleteMessage}
-                  onWarn={warnUser}
-                  onKick={kickUser}
-                  onBan={banUser}
+                  onDelete={(x) => void deleteMessage(x)}
+                  onWarn={walkthroughModeration ? warnUser : undefined}
+                  onKick={walkthroughModeration ? kickUser : undefined}
+                  onBan={walkthroughModeration ? banUser : undefined}
                   onReply={startReply}
-                  onShareDm={(x) => {
-                    setOpenMenu(null);
-                    showToast(`Sent to @${x.handle} via DM`);
-                  }}
+                  onShareDm={canDmAuthor(m) ? dmAuthor : undefined}
+                  failNote={
+                    m.status === "failed" && settled === "no-access"
+                      ? "You can't post here yet"
+                      : undefined
+                  }
+                  onRetry={
+                    (m.status === "failed" || m.status === "unknown") &&
+                    serverBacked === true &&
+                    !composerDisabled &&
+                    !locked
+                      ? retrySend
+                      : undefined
+                  }
+                  onDiscard={
+                    m.status === "failed" || m.status === "unknown"
+                      ? discardSend
+                      : undefined
+                  }
                   hearts={seededHeartsFor(m.id) + Math.min(1, heartDeltas[m.id] ?? 0)}
                   hearted={(heartDeltas[m.id] ?? 0) >= 1}
                   floating={floats.filter((f) => f.msgId === m.id).length}
@@ -1974,6 +2686,34 @@ export function ChatRoom({
           </span>
         </div>
       )}
+
+      {/* The share flows' own surfaces — each portals itself to <body>
+          (or is portaled here) and mounts nothing until first used. */}
+      {dmModal}
+      {tokenQuote.composer}
+      {quoteStream && (
+        <QuoteStreamModal
+          stream={quoteStream}
+          onClose={() => setQuoteStream(null)}
+        />
+      )}
+      <ReactStudioLauncher
+        source={reactSource}
+        onClose={() => setReactSource(null)}
+      />
+      {textQuote !== null &&
+        createPortal(
+          <div className="fixed inset-0 z-[220]">
+            <Suspense fallback={null}>
+              <CreatePostModal
+                open
+                initialBody={textQuote}
+                onClose={() => setTextQuote(null)}
+              />
+            </Suspense>
+          </div>,
+          document.body
+        )}
 
       {/* ⚠️ THE UN-JOINED BLACKOUT (founder 2026-10-16): "the chat sits
           semi-gradient blacked out until they join — they can see it, but

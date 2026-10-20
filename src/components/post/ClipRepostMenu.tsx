@@ -22,6 +22,10 @@
 // of the rail (the rail sits flush with the modal's right edge,
 // so a centered popover would clip out of frame). Outside-tap and
 // Escape both close it.
+//
+// `disabled` — a real clip with no backing Post has nothing to repost or
+// quote: the button renders greyed with no count and never opens the
+// menu (React stays reachable from the rail's own React button).
 
 import { useEffect, useRef, useState } from "react";
 import { PictureInPicture2, Quote, Repeat2 } from "lucide-react";
@@ -33,6 +37,10 @@ interface Props {
   onRepost: () => void;
   onQuote: () => void;
   onReact?: () => void;
+  /** Read-only: greyed, no count, the menu never opens.
+   *  `disabledReason` is the tooltip / accessible name explaining why. */
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 export function ClipRepostMenu({
@@ -41,6 +49,8 @@ export function ClipRepostMenu({
   onRepost,
   onQuote,
   onReact,
+  disabled = false,
+  disabledReason,
 }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -69,17 +79,21 @@ export function ClipRepostMenu({
     >
       <button
         type="button"
+        disabled={disabled}
+        title={disabled ? disabledReason : undefined}
         onClick={(e) => {
           e.stopPropagation();
+          if (disabled) return;
           setOpen((v) => !v);
         }}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="Repost"
-        aria-pressed={reposted}
+        aria-haspopup={disabled ? undefined : "menu"}
+        aria-expanded={disabled ? undefined : open}
+        aria-label={disabled ? (disabledReason ?? "Repost unavailable") : "Repost"}
+        aria-pressed={disabled ? undefined : reposted}
         className={cn(
           "h-10 w-10 rounded-full bg-black/55 backdrop-blur border border-white/25 inline-flex items-center justify-center transition active:scale-95",
-          reposted ? "text-green-400" : "text-white"
+          reposted ? "text-green-400" : "text-white",
+          disabled && "opacity-50 cursor-not-allowed active:scale-100"
         )}
       >
         <Repeat2 size={22} />
@@ -87,14 +101,16 @@ export function ClipRepostMenu({
       <span
         className={cn(
           "text-[10px] font-extrabold tabular-nums drop-shadow",
-          reposted ? "text-green-400" : "text-white"
+          reposted ? "text-green-400" : "text-white",
+          disabled && "opacity-50"
         )}
         style={{ textShadow: "0 1px 3px rgba(0,0,0,0.7)" }}
       >
-        {formatViewerCount(count)}
+        {/* No backing row, no number — a 0 would read as a real count. */}
+        {disabled ? "—" : formatViewerCount(count)}
       </span>
 
-      {open && (
+      {open && !disabled && (
         <div
           role="menu"
           aria-label="Repost options"

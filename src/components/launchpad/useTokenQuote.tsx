@@ -82,10 +82,21 @@ export function useTokenQuote() {
         }),
       });
       if (!res.ok) {
+        // LAUNCH_NOT_FOUND = the mint has no Sigma launch behind it (an
+        // external DEX pair). Retrying can never succeed, so it must not say
+        // "try again". Callers hide the control on those subjects; this is
+        // the second line of defence.
+        const code =
+          res.status === 404
+            ? ((await res.json().catch(() => null)) as { error?: unknown } | null)
+                ?.error
+            : undefined;
         flashItemToast(
           res.status === 401
             ? "Sign in to repost."
-            : "Couldn't repost — try again."
+            : code === "LAUNCH_NOT_FOUND"
+              ? "Only Sigma launches can be reposted."
+              : "Couldn't repost — try again."
         );
         return false;
       }

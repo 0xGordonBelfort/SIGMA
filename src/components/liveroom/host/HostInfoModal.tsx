@@ -5,15 +5,18 @@
 // Restores the FULL old-room host profile (the AudioSpaceLayout HostInfoPanel):
 // identity + badges, the host's diamond-points (PTS) total, referral code, and
 // the Solana / Ethereum / charity wallets — each with a copy button — plus the
-// host HAND-OFF flow. New in this pass: a Follow button so a viewer can follow
-// the host straight from here.
+// host HAND-OFF flow, plus a Follow button so a viewer can follow the host
+// straight from here.
 //
 // Permission model:
 //   • Host controls — Transfer Host · Hand Off & Leave · Leave Space — render
 //     ONLY for the current host (`isCurrentHost`). Regular audience never see
 //     them.
 //   • The Follow button renders for everyone EXCEPT the current host (you don't
-//     follow yourself).
+//     follow yourself), and ONLY when the parent passes `onToggleFollow`. The
+//     room passes one when there is something real to follow (useHostFollow:
+//     the follow API in a real space, a local flip in demo furniture), so a
+//     handler-less button that taps into nothing can't render.
 //
 // Hand-off has two modes (old semantics):
 //   • Transfer Host    — the co-host becomes host; YOU stay as a co-host.
@@ -32,6 +35,7 @@ import {
   Check,
   UserPlus,
   UserCheck,
+  Loader2,
 } from "lucide-react";
 import type { MobileHost } from "@/components/stream/MobileLiveLayout";
 import { Avatar } from "@/components/ui/Avatar";
@@ -108,6 +112,8 @@ export function HostInfoModal({
   charityWalletAddress,
   isFollowing = false,
   onToggleFollow,
+  followBusy = false,
+  followError = null,
 }: {
   open: boolean;
   onClose: () => void;
@@ -116,7 +122,10 @@ export function HostInfoModal({
   /** True when the viewer is the current host → the hand-off + Leave controls
    *  show and the Follow button is hidden. Audience members get the opposite. */
   isCurrentHost: boolean;
-  /** True when the viewer is the original creator → charity-wallet edit. */
+  /** True → the charity-wallet Add / Edit / Save. Its Save is LOCAL ONLY
+   *  (nothing persists or reaches the audience), so the room passes it only
+   *  in demo furniture; a real space gets the read-only line until a
+   *  per-space field and a persist route exist. */
   isCreator?: boolean;
   /** Current co-hosts — the hand-off targets. */
   coHosts: MobileHost[];
@@ -134,19 +143,28 @@ export function HostInfoModal({
   points?: number;
   /** Host's referral code — copyable. */
   referralCode?: string;
-  /** Host's Solana receive wallet — copyable. */
+  /** Host's Solana receive wallet — copyable. null/omitted = not read: the
+   *  row is hidden, never a "no wallet" claim. */
   walletAddress?: string | null;
   /** Per-space charity wallet — copyable; the creator can edit it (optional). */
   charityWalletAddress?: string | null;
-  /** Whether the viewer already follows the host. */
-  isFollowing?: boolean;
-  /** Toggle following the host. */
+  /** Whether the viewer already follows the host. null = the server has not
+   *  answered yet: the button renders disabled with a spinner, never a guess. */
+  isFollowing?: boolean | null;
+  /** Toggle following the host. No handler, no Follow button. */
   onToggleFollow?: () => void;
+  /** A follow / unfollow is in flight (the button is disabled). */
+  followBusy?: boolean;
+  /** Why the last tap did not save. Shown inline: a flashItemToast paints
+   *  outside the phone frame. */
+  followError?: string | null;
 }) {
   const [picker, setPicker] = useState<null | "transfer" | "handoff">(null);
   const [selected, setSelected] = useState<MobileHost | null>(null);
   // Charity wallet — local (preview) state so the creator's edits show without
-  // a server round-trip.
+  // a server round-trip. Demo furniture only: the room never sets `isCreator`
+  // in a real space, where a local Save would read as saved but persist
+  // nothing and reach no listener.
   const [charity, setCharity] = useState<string | null>(
     charityWalletAddress ?? null
   );
@@ -354,29 +372,58 @@ export function HostInfoModal({
               </div>
 
               {/* Follow — shown to everyone EXCEPT the current host (you don't
-                  follow yourself). Prominent green CTA so it can't be missed. */}
-              {!isCurrentHost && (
-                <button
-                  type="button"
-                  onClick={onToggleFollow}
-                  aria-pressed={isFollowing}
-                  className={cn(
-                    "mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-[13px] font-extrabold transition",
-                    isFollowing
-                      ? "border border-ink-500 text-white hover:bg-ink-700/60"
-                      : "bg-green-500 text-black hover:bg-green-400 shadow-[0_0_14px_rgba(74,222,128,0.4)]"
-                  )}
-                >
-                  {isFollowing ? (
-                    <>
-                      <UserCheck size={15} /> Following
-                    </>
+                  follow yourself), and only with a handler: the room passes
+                  one only when there is a real account (or demo furniture) to
+                  follow. Prominent green CTA so it can't be missed. Until the
+                  server says whether the viewer already follows, it is a
+                  disabled spinner, not a guessed "Follow". A tap never flips
+                  it: while the write is in flight the button keeps its TRUE
+                  label with a spinner, and only the server's answer moves it. */}
+              {!isCurrentHost && onToggleFollow && (
+                <>
+                  {isFollowing === null ? (
+                    <button
+                      type="button"
+                      disabled
+                      aria-busy
+                      aria-label="Loading follow status"
+                      className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-ink-600 text-[13px] font-extrabold text-ink-400"
+                    >
+                      <Loader2 size={15} className="animate-spin" />
+                    </button>
                   ) : (
-                    <>
-                      <UserPlus size={15} /> Follow
-                    </>
+                    <button
+                      type="button"
+                      onClick={onToggleFollow}
+                      disabled={followBusy}
+                      aria-busy={followBusy || undefined}
+                      aria-pressed={isFollowing}
+                      className={cn(
+                        "mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-[13px] font-extrabold transition disabled:opacity-70",
+                        isFollowing
+                          ? "border border-ink-500 text-white hover:bg-ink-700/60"
+                          : "bg-green-500 text-black hover:bg-green-400 shadow-[0_0_14px_rgba(74,222,128,0.4)]"
+                      )}
+                    >
+                      {followBusy ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : isFollowing ? (
+                        <UserCheck size={15} />
+                      ) : (
+                        <UserPlus size={15} />
+                      )}
+                      {isFollowing ? "Following" : "Follow"}
+                    </button>
                   )}
-                </button>
+                  {followError && (
+                    <p
+                      role="alert"
+                      className="mt-1.5 text-[11px] leading-snug text-rose-300"
+                    >
+                      {followError}
+                    </p>
+                  )}
+                </>
               )}
 
               <div className="mt-3 flex flex-col gap-2">
@@ -385,25 +432,20 @@ export function HostInfoModal({
                   <CopyField label="Referral code" value={referralCode} />
                 )}
 
-                {/* Solana wallet */}
-                <div>
-                  {walletAddress ? (
+                {/* Solana wallet — rendered only when the room has a real
+                    address to show. A null here means the room never read the
+                    host's wallet (every real user has one from signup), so a
+                    "No wallet on file." line would be a claim nobody checked;
+                    the row is hidden, like the PTS pill and referral code. */}
+                {walletAddress && (
+                  <div>
                     <CopyField
                       label="Solana wallet"
                       value={walletAddress}
                       display={trunc(walletAddress)}
                     />
-                  ) : (
-                    <>
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-ink-400">
-                        Solana wallet
-                      </div>
-                      <div className="mt-0.5 text-[11px] italic text-ink-400">
-                        No wallet on file.
-                      </div>
-                    </>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 {/* Charity wallet */}
                 <div>

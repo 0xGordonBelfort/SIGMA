@@ -41,6 +41,9 @@ import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { useEffect } from "react";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { MAX_PINNED_COMMUNITIES, pinCapWord } from "@/lib/profile/pinCap";
 
 // Per-community view at /c/[mint] — founder vision 2026-08-18: a
 // FULL-SCREEN Telegram-style chat room. The TOKEN-GATE decision is made
@@ -975,6 +978,130 @@ export function CommunityPage({
     }
   }
 
+  // ── Pin to Profile (the room's + menu) ──
+  // The same fact as the profile's ＋ picker: this community among the
+  // viewer's pinned communities (PUT /api/me/communities, the single writer).
+  // The room sends a CHANGE — { add } / { remove } — never a whole list
+  // rebuilt from what it read when it loaded: the server applies it to the
+  // set committed right now (under a per-user lock), refuses a one-tap add
+  // onto a full set (409 CAP_REACHED), and answers the pins it read back,
+  // so a pin made in another tab or on the profile is never overwritten.
+  // Offered only to a signed-in MEMBER of a real community — the server
+  // refuses anyone else — and only once the GET says pins persist here AND
+  // lists this community among the viewer's pinnable ones (its network-
+  // filtered, non-FAILED `options`), so the item never appears where it
+  // cannot save.
+  const canPin = !demo && !!viewerHandle && isMember;
+  const [profilePins, setProfilePins] = useState<{
+    pinned: string[];
+    max: number;
+    /** This community is among the GET's pinnable `options`. */
+    pinnable: boolean;
+  } | null>(null);
+  const pinSaving = useRef(false);
+  useEffect(() => {
+    if (!canPin) return;
+    let cancelled = false;
+    fetch("/api/me/communities", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          d: {
+            options?: { mint: string }[];
+            pinned?: string[];
+            max?: number;
+            provisioned?: boolean;
+          } | null
+        ) => {
+          if (cancelled || !d?.provisioned) return;
+          setProfilePins({
+            pinned: d.pinned ?? [],
+            max: d.max ?? MAX_PINNED_COMMUNITIES,
+            pinnable: (d.options ?? []).some((o) => o.mint === mint),
+          });
+        }
+      )
+      .catch(() => {
+        /* no item — nothing to toggle against */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canPin, mint]);
+
+  async function toggleProfilePin() {
+    if (!canPin || !profilePins?.pinnable || pinSaving.current) return;
+    // What the viewer asked for, from what the item showed. The server
+    // decides against the committed set — no cap check or list built from
+    // this snapshot, which another tab may have outdated.
+    const wantPinned = !profilePins.pinned.includes(mint);
+    pinSaving.current = true;
+    try {
+      const res = await fetch("/api/me/communities", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(wantPinned ? { add: mint } : { remove: mint }),
+      });
+      const data = await res.json().catch(() => null);
+      const serverPins: string[] | null = Array.isArray(data?.pinned)
+        ? data.pinned
+        : null;
+      const serverMax =
+        typeof data?.max === "number" ? data.max : profilePins.max;
+      if (!res.ok) {
+        if (data?.error === "NOT_PROVISIONED") {
+          // Nowhere to save — the item goes rather than failing again.
+          setProfilePins(null);
+          flashItemToast("Pinning to your profile isn't available yet");
+          return;
+        }
+        if (data?.error === "CAP_REACHED") {
+          // A one-tap menu never evicts another pin to make room — the
+          // viewer picks which one goes, from their profile. The 409 carries
+          // the set as it stands, so the item catches up with it.
+          if (serverPins) {
+            setProfilePins((cur) =>
+              cur ? { ...cur, pinned: serverPins, max: serverMax } : cur
+            );
+          }
+          flashItemToast(
+            typeof data?.message === "string"
+              ? data.message
+              : `You can pin up to ${pinCapWord(serverMax)} communities — unpin one from your profile first`
+          );
+          return;
+        }
+        flashItemToast(
+          data?.error === "NOT_A_MEMBER"
+            ? "Join the community to pin it to your profile"
+            : "Couldn't update your profile. Try again."
+        );
+        return;
+      }
+      if (!serverPins) {
+        // An ok without the read-back set cannot vouch for the change.
+        flashItemToast("Couldn't confirm your profile update. Try again.");
+        return;
+      }
+      setProfilePins((cur) =>
+        cur ? { ...cur, pinned: serverPins, max: serverMax } : cur
+      );
+      // The toast reports what the server read back, not what was asked.
+      const nowPinned = serverPins.includes(mint);
+      flashItemToast(
+        nowPinned === wantPinned
+          ? nowPinned
+            ? `$${ticker} pinned to your profile`
+            : `$${ticker} removed from your profile`
+          : "Couldn't update your profile. Try again."
+      );
+    } catch {
+      flashItemToast("Couldn't reach the server. Try again.");
+    } finally {
+      pinSaving.current = false;
+    }
+  }
+
   const hasThreshold = minHoldRaw !== "0";
   const requirement = hasThreshold
     ? `Hold ≥ ${formatTokenAmount(minHoldRaw)} $${ticker}`
@@ -1210,6 +1337,9 @@ export function CommunityPage({
         roomKey={`c-${mint}`}
         roomName={name}
         cast={cast}
+        /* A synthesized mint (`demo`) has no Community row, by design: its
+           room is the local layer at once, never a GET to wait on. */
+        backendless={demo}
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
         /* The grind window, ticking on the header's own eye line left of the
@@ -1228,6 +1358,10 @@ export function CommunityPage({
            typeable. The two states the founder asked for, one prop apart. */
         gateLock={allowed ? null : { ticker }}
         isAdmin={isAdmin}
+        /* An ungated community's room is readable by any signed-in user, so
+           its pinned messages may be forwarded / quoted; a gated one shares
+           the room link alone (ChatRoom's openRead). */
+        openRead={!gated}
         panelTabs={{
           // Live on every surface — selectPanel decides dock vs the
           // route-away / centered-sheet fallbacks (dead tabs were the bug).
@@ -1240,6 +1374,14 @@ export function CommunityPage({
           onSelect: selectPanel,
         }}
         onViewProfile={() => router.push(`/c/${mint}/profile`)}
+        profilePin={
+          canPin && profilePins && profilePins.pinnable
+            ? {
+                pinned: profilePins.pinned.includes(mint),
+                onToggle: toggleProfilePin,
+              }
+            : undefined
+        }
         engagementTargets={{ diamondRef, creatorRef }}
         onEngagement={(h, d) => {
           setRoomHearts(h);
@@ -1279,6 +1421,26 @@ export function CommunityPage({
                         },
                       })
                     : openRoom(`space-${creator.handle}`),
+                // The REAL stream behind the pin — the ⋮ Repost / Quote /
+                // React / Send via DM act on it. The demo-cohort pin (no
+                // stream id, or a demo id) gets none of them.
+                share:
+                  creatorStreamId && !isDemoRoomId(creatorStreamId)
+                    ? {
+                        id: creatorStreamId,
+                        title: creatorStreamTitle ?? `$${ticker} space`,
+                        backgroundUrl: null,
+                        host: {
+                          username:
+                            creatorStreamHost?.username ?? creator.handle,
+                          avatarUrl:
+                            creatorStreamHost?.avatarUrl ??
+                            creator.avatarUrl ??
+                            null,
+                        },
+                        token: { ticker, imageUrl },
+                      }
+                    : undefined,
               }
             : undefined
         }

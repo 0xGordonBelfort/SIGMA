@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
+import { QUOTE_BLOCKED_MESSAGE } from "@/components/post/repostFailure";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { TimelineLaunchCard } from "@/components/cuecards/TimelineCueCards";
 import { reactionSourceFromPost } from "@/lib/reaction-sources";
@@ -163,8 +164,22 @@ function postErrorMessage(code: unknown): string {
   switch (code) {
     case "NOT_FOUND":
       return "That post is no longer available.";
+    // A block in either direction between the quoter and the quoted post's
+    // author (403 from the quotedPostId path). Never "try again": retrying
+    // can never succeed — and the raw token must never reach the error line.
+    case "BLOCKED":
+      return QUOTE_BLOCKED_MESSAGE;
+    // The quoted TOKEN has no Sigma launch behind it (an external DEX pair,
+    // or a mint that was never launched here). Not a transient failure, so
+    // no "try again": retrying can never succeed.
+    case "LAUNCH_NOT_FOUND":
+      return "Only Sigma launches can be quoted.";
     case "UNAUTHORIZED":
       return "You need to be signed in to post.";
+    // 429 from the post:create bucket (src/lib/rateLimit.ts rateLimited) —
+    // the raw token must never reach the error line.
+    case "RATE_LIMITED":
+      return "You're posting too fast — wait a moment and try again.";
     case "INVALID_BODY":
       return "That post couldn't be sent — check the text and media.";
     case "INVALID_CURSOR":

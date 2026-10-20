@@ -8,78 +8,28 @@
 // ClipsFeed were retired with this layout; deep links and the mobile
 // drawer land here and get the reel directly.
 import { ClipReel } from "@/components/post/ClipViewerModal";
+import { getCurrentUser } from "@/lib/auth";
 import { demoReelClips } from "@/lib/clips/demoClips";
+import { readReelClips } from "@/lib/clips/reelClips";
+import { shapeReelClip } from "@/lib/clips/reelClipShape";
 import type { MockClip } from "@/lib/mock-content";
 import { getDemoMode } from "@/lib/demoModeServer";
-import { prisma } from "@/lib/prisma";
 
-// Real clips are read from the DB at request time.
+// Real clips are read from the DB at request time — and carry the viewer's
+// own like / repost / bookmark state, so this page is per-viewer.
 export const dynamic = "force-dynamic";
 
-function relTime(d: Date): string {
-  const s = Math.max(1, Math.floor((Date.now() - d.getTime()) / 1000));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h`;
-  const days = Math.floor(h / 24);
-  return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
-}
-
 /** Read real clips for the reel and shape them into the MockClip VM.
- *  `demo` is the viewer's switch (only the stock-poster seam reads it). */
+ *  The SAME read + shaper GET /api/clips feeds the nav modal and the dock
+ *  (src/lib/clips/reelClips.ts → reelClipShape.ts): the protected-account
+ *  rule, the backing postId the rail writes through, the Post's real counts
+ *  and the viewer's own engagement all come from one place, so the three
+ *  reels can no longer disagree. `demo` is the viewer's switch (only the
+ *  stock-poster seam reads it). */
 async function realClips(demo: boolean): Promise<MockClip[]> {
-  const rows = await prisma.clip.findMany({
-    // Same protected-account rule as GET /api/clips. This page renders the
-    // SAME ClipReel the API feeds, so without it the two disagreed: the dock
-    // and nav reel hid a protected account's clip while /clips rendered it,
-    // video URL and author identity included. Direct predicate because a
-    // clip's postId is nullable, so the post-side filter cannot reach it.
-    where: { author: { isPrivate: false } },
-    // Explicit select (mirrors GET /api/clips): a bare findMany selects
-    // every column the generated client knows, which both drags the
-    // editPayload render jobs (up to 64KB per clip) into the RSC payload
-    // and hard-couples this page to schema/DB column parity — the page
-    // 500'd when a sibling branch's `db push` dropped the render columns
-    // out from under a client that still selected them (2026-07-16).
-    select: {
-      id: true,
-      title: true,
-      videoUrl: true,
-      thumbnailUrl: true,
-      durationSec: true,
-      views: true,
-      createdAt: true,
-      // Render lifecycle (mirrors GET /api/clips) — until READY the
-      // videoUrl is still the un-encoded master, so the reel badges the
-      // clip as still rendering.
-      renderStatus: true,
-      author: { select: { username: true, displayName: true, avatarUrl: true } },
-    },
-    orderBy: [{ views: "desc" }, { createdAt: "desc" }],
-    take: 30,
-  });
-  return rows.map((c) => ({
-    id: c.id,
-    title: c.title,
-    // A real clip with no thumbnail used to fall back to a RANDOM Lorem
-    // Picsum stock photo, presented as that clip's own poster frame. Demo
-    // seam only — with the viewer's switch off the player renders its own
-    // poster from the video instead of showing unrelated stock imagery.
-    thumbnailUrl:
-      c.thumbnailUrl ??
-      (demo ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
-    videoUrl: c.videoUrl,
-    durationSec: c.durationSec ?? 0,
-    views: c.views,
-    likes: 0,
-    authorUsername: c.author.username,
-    authorDisplayName: c.author.displayName ?? c.author.username,
-    authorAvatarUrl: c.author.avatarUrl ?? "",
-    postedRel: relTime(c.createdAt),
-    renderStatus: c.renderStatus,
-  }));
+  const me = await getCurrentUser();
+  const rows = await readReelClips(me?.id ?? null);
+  return rows.map((row) => shapeReelClip(row, demo));
 }
 
 export const metadata = {
