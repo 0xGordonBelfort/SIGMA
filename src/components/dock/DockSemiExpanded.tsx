@@ -7322,6 +7322,17 @@ function DockTokenSemiRedesign({
                         busy: joinBusy,
                         onJoin: joinCommunity,
                       }}
+                      // Kicked from the community: the Join button comes back
+                      // (and the remembered join is forgotten), so a rejoin
+                      // is one tap — the room says it removed them.
+                      onMembershipLost={() => {
+                        setChatJoined(false);
+                        try {
+                          window.localStorage.removeItem(`sigma:community-joined:${l.mint}`);
+                        } catch {
+                          /* localStorage unavailable */
+                        }
+                      }}
                     />
                   ))}
                 {!presale && chatWall && (

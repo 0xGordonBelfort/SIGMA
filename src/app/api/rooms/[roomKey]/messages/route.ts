@@ -7,7 +7,11 @@
 //
 //   GET   /api/rooms/[roomKey]/messages?after=<messageId>   read (paged)
 //   POST  /api/rooms/[roomKey]/messages                     send
-//   PATCH /api/rooms/[roomKey]/messages                     moderate (pin/unpin/delete)
+//   PATCH /api/rooms/[roomKey]/messages                     moderate (pin/unpin/delete,
+//                                                           and warn/kick/ban/unban — see
+//                                                           PEOPLE MODERATION in PATCH)
+//   GET   /api/rooms/[roomKey]/bans                         the owner's live ban list
+//                                                           (its own route file)
 //
 // Room-key grammar (exactly what lib/chat/store.ts computes):
 //   c-<mint>       community room  → only while Community.chatEnabled: a room
@@ -43,12 +47,40 @@
 // same size whatever the key), but it is storage nobody reaps — the header
 // used to promise a blanket 404 that was never true of m- and is not true of
 // p-, which is exactly how it would go unnoticed.
+//
+// ── ROOM BANS (RoomBan, prisma/sql/2026-10-19-room-ban.sql) ──
+// A live ban (liftedAt null) for the room's canonical scope — never the raw
+// key, so sq-<id> and s-<id> are one ban (lib/rooms/roomKey banScope) —
+// refuses that user every method with 403 BANNED, decided once in
+// resolveAccess before any membership or ownership short-circuit, and refuses
+// them the community Join too (communities/[mint]/join). The owner is never
+// ban-checked. A banned author's messages are left out of every GET page
+// (moderation notices about them stay), and come back if the ban is lifted.
+// The m- and p- kinds have no owner and no scope: nothing is banned there.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { checkCommunityAccessForUser } from "@/lib/communities/gate";
+import { removeCommunityMembership } from "@/lib/communities/membership";
+import { getBadgesForUsers } from "@/lib/badges";
+import { isSyndicateEligible } from "@/lib/syndicates/demo";
+import {
+  countVerifiedSeats,
+  rosterAfterRemoval,
+  rosterRuleViolation,
+} from "@/lib/frats/roster";
+import { isBannedFromRoom, liveBannedUserIds } from "@/lib/rooms/bans";
+import { banScope, parseRoomKey, type RoomRef } from "@/lib/rooms/roomKey";
+import {
+  isNoticeKind,
+  moderationRefusal,
+  noticeBody,
+  NOTICE_KINDS,
+  parseClientId,
+  parseModerationRequest,
+} from "@/lib/rooms/moderation";
 
 export const dynamic = "force-dynamic";
 
@@ -59,75 +91,44 @@ function bad(error: string, status = 400) {
   return NextResponse.json({ ok: false, error }, { status });
 }
 
-type RoomRef =
-  | { kind: "community"; mint: string }
-  | { kind: "presale"; mint: string }
-  | { kind: "frat"; fratId: string }
-  | { kind: "market"; marketId: string }
-  | { kind: "collection"; collectionId: string };
+// The room-key grammar (parseRoomKey, RoomRef) and the ban scope live in
+// src/lib/rooms/roomKey.ts, unchanged, so the bans route and the community
+// join route resolve a room exactly as this one does.
 
-function parseRoomKey(roomKey: string): RoomRef | null {
-  if (roomKey.length > 128) return null;
-  // ⚠️ ORDER MATTERS: "col-" must be tested BEFORE "c-", because "col-abc"
-  // also startsWith("c-") and would otherwise be parsed as the community room
-  // for a mint literally named "ol-abc".
-  if (roomKey.startsWith("col-")) {
-    return { kind: "collection", collectionId: roomKey.slice(4) };
-  }
-  if (roomKey.startsWith("c-")) {
-    return { kind: "community", mint: roomKey.slice(2) };
-  }
-  // ── PRE-SALE COMMENTS ARE THEIR OWN ROOM, AND HAVE TO BE ──
-  // The pre-sale comment box used to mount c-<mint>, the launch's COMMUNITY
-  // room, on the stated grounds that "comments are open". They were not: every
-  // launch auto-created a token-gated community, and a pre-sale buyer holds
-  // nothing (purchases are escrowed until graduation), so reading returned 403
-  // GATE_NOT_MET for every participant except the launch creator. ChatRoom
-  // treats a 403 exactly like "no backend" and silently falls back to
-  // device-local storage, so each viewer typed into their own localStorage,
-  // nobody saw anyone else, and the UI reported nothing wrong.
-  //
-  // Opening the community room instead was not an option — at the time no
-  // community could be ungated (see the history note in resolveAccess). So
-  // the open door gets its own key, on the same rule the founder approved for
-  // market comments. It stays its own key now that a creator CAN launch an
-  // ungated community: a gated launch's pre-sale buyers still hold nothing,
-  // and a launch with its chat turned off still has pre-sale comments.
-  if (roomKey.startsWith("p-")) {
-    return { kind: "presale", mint: roomKey.slice(2) };
-  }
-  // Rebrand plumbing: frat rooms are sq-<id>; former syndicates kept
-  // their s-<id> chat keys, and FratRoom double-prefixes demo-era ids
-  // (sq-sq-nightshift) — the server entity id is the key minus ONE prefix.
-  if (roomKey.startsWith("sq-")) {
-    return { kind: "frat", fratId: roomKey.slice(3) };
-  }
-  if (roomKey.startsWith("s-")) {
-    return { kind: "frat", fratId: roomKey.slice(2) };
-  }
-  if (roomKey.startsWith("m-")) {
-    return { kind: "market", marketId: roomKey.slice(2) };
-  }
-  return null;
-}
+type RoomAccess =
+  | {
+      ok: true;
+      admin: boolean;
+      /** The room's owner — the one account that moderates it (null for the
+       *  open kinds, which nobody moderates). */
+      ownerId: string | null;
+      /** The Community row behind a c- room (Kick and Ban remove its
+       *  membership); null for every other kind. */
+      communityId: string | null;
+    }
+  | { ok: false; status: number; error: string };
 
 /** Resolve room access for a user. `write` = wants to send (stricter for
- *  communities: must have Joined). Returns admin flag for moderation. */
+ *  communities: must have Joined). Returns admin flag for moderation.
+ *
+ *  ── THE BAN CHECK RUNS BEFORE EVERY SHORT-CIRCUIT BUT CHAT_DISABLED ──
+ *  A live RoomBan refuses read, send and moderate alike (403 BANNED), so it
+ *  is asked once the room is known to exist (and, for a community, once its
+ *  chat is known to be on) and BEFORE membership, the roster or the gate can
+ *  say yes. The owner is exempt, and a ban that cannot be read lets the user
+ *  in with console.error — both inside isBannedFromRoom (lib/rooms/bans). */
 async function resolveAccess(
   ref: RoomRef,
   userId: string,
   write: boolean
-): Promise<
-  | { ok: true; admin: boolean }
-  | { ok: false; status: number; error: string }
-> {
+): Promise<RoomAccess> {
   if (ref.kind === "market" || ref.kind === "presale") {
     // Open comments, for any signed-in user — the founder-approved rule for
     // market comments, and now for pre-sale comments, which are the same
     // gesture on a different subject. No per-subject moderation over this API
     // yet. The GATED conversation for a launch is its community room (c-<mint>)
     // and that is unaffected.
-    return { ok: true, admin: false };
+    return { ok: true, admin: false, ownerId: null, communityId: null };
   }
 
   if (ref.kind === "collection") {
@@ -136,12 +137,23 @@ async function resolveAccess(
       select: { id: true, createdById: true },
     });
     if (!collection) return { ok: false, status: 404, error: "NOT_FOUND" };
+    if (
+      await isBannedFromRoom({ scope: banScope(ref), userId, ownerId: collection.createdById })
+    ) {
+      return { ok: false, status: 403, error: "BANNED" };
+    }
     // OPEN, and this is a decision rather than an omission. The natural gate
     // is "holds an item from this collection", which reads the Mint catalog —
     // and no mint adapter is wired, so that catalog is empty for every
     // collection. A holder gate today would refuse everyone, the creator
-    // included. It lands with minting, keyed off Mint rows.
-    return { ok: true, admin: collection.createdById === userId };
+    // included. It lands with minting, keyed off Mint rows. (Open to read and
+    // write, but not unmoderated: a Ban — RoomBan — is the removal here, above.)
+    return {
+      ok: true,
+      admin: collection.createdById === userId,
+      ownerId: collection.createdById,
+      communityId: null,
+    };
   }
 
   if (ref.kind === "frat") {
@@ -154,10 +166,16 @@ async function resolveAccess(
     });
     if (!frat) return { ok: false, status: 404, error: "NOT_FOUND" };
     const admin = frat.creatorId === userId;
+    // Before the roster: a banned user still on it (or put back on it by a
+    // later roster edit) stays out, and whichever key they come in by — the
+    // scope is the frat, not sq- or s-.
+    if (await isBannedFromRoom({ scope: banScope(ref), userId, ownerId: frat.creatorId })) {
+      return { ok: false, status: 403, error: "BANNED" };
+    }
     if (!admin && frat.members.length === 0) {
       return { ok: false, status: 403, error: "MEMBERS_ONLY" };
     }
-    return { ok: true, admin };
+    return { ok: true, admin, ownerId: frat.creatorId, communityId: null };
   }
 
   // Community room.
@@ -194,6 +212,27 @@ async function resolveAccess(
   const admin = community.launch.createdById === userId;
   const joined = community.members.length > 0;
 
+  // ── BANNED: AFTER CHAT_DISABLED, BEFORE THE WRITE / READ SPLIT ──
+  // Before `joined || admin` and the gate, so neither a membership row nor a
+  // gate pass can let a banned user read; before `write`, so they cannot send.
+  // (A Ban also removes the membership — this is what stops the gate-pass
+  // READ, and the join route's refusal is what stops them joining again.)
+  if (
+    await isBannedFromRoom({
+      scope: banScope(ref),
+      userId,
+      ownerId: community.launch.createdById,
+    })
+  ) {
+    return { ok: false, status: 403, error: "BANNED" };
+  }
+  const granted = {
+    ok: true as const,
+    admin,
+    ownerId: community.launch.createdById,
+    communityId: community.id,
+  };
+
   if (write) {
     // Sending requires membership — the composer's Join gate, enforced.
     // (Admins post in their own room without a membership row.) Unchanged
@@ -203,7 +242,7 @@ async function resolveAccess(
     if (!joined && !admin) {
       return { ok: false, status: 403, error: "JOIN_REQUIRED" };
     }
-    return { ok: true, admin };
+    return granted;
   }
 
   // ── READING: THE GATE IS Community.gated, NEVER minHoldRaw === 0 ──
@@ -228,7 +267,7 @@ async function resolveAccess(
   //
   // Membership and ownership skip the gate, as before.
   if (joined || admin) {
-    return { ok: true, admin };
+    return granted;
   }
   // ⚠️ COST NOTE, because this path is no longer rare. /c/[mint] gates the PAGE
   // on access.allowed rather than on membership, so a gate-passing non-member
@@ -255,7 +294,7 @@ async function resolveAccess(
     gated: community.gated,
   });
   if (!access.allowed) return { ok: false, status: 403, error: "GATE_NOT_MET" };
-  return { ok: true, admin };
+  return granted;
 }
 
 /** Does the room's server entity exist? Asked only for a SIGNED-OUT read,
@@ -321,6 +360,9 @@ type MessageRow = {
   pinnedAt: Date | null;
   deletedAt: Date | null;
   createdAt: Date;
+  kind: string | null;
+  targetUserId: string | null;
+  clientId: string | null;
   sender: {
     id: string;
     username: string;
@@ -329,7 +371,33 @@ type MessageRow = {
   };
 };
 
-function serializeMessage(m: MessageRow) {
+/** Who a moderation notice is about, by targetUserId. */
+type NoticeTargets = ReadonlyMap<string, { id: string; handle: string }>;
+const NO_TARGETS: NoticeTargets = new Map();
+
+/** The notice rows' subjects, in ONE batched lookup per response. The
+ *  handle is the CURRENT one (the notice body keeps the one it was written
+ *  with), so a client can match the subject's rows by id or by live handle. */
+async function noticeTargets(rows: readonly MessageRow[]): Promise<NoticeTargets> {
+  const ids = [
+    ...new Set(
+      rows
+        .filter((r) => isNoticeKind(r.kind) && r.targetUserId)
+        .map((r) => r.targetUserId as string)
+    ),
+  ];
+  if (ids.length === 0) return NO_TARGETS;
+  const users = await prisma.user.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, username: true },
+  });
+  return new Map(users.map((u) => [u.id, { id: u.id, handle: u.username }]));
+}
+
+/** `viewerId`: clientId is the SENDER's device's id for a send, so it is
+ *  only ever handed back to the sender — every other viewer gets null. */
+function serializeMessage(m: MessageRow, viewerId: string, targets: NoticeTargets) {
+  const kind = isNoticeKind(m.kind) ? m.kind : null;
   return {
     id: m.id,
     // Deleted messages ship as tombstones so pins/replies degrade the
@@ -340,6 +408,12 @@ function serializeMessage(m: MessageRow) {
     replyToId: m.replyToId,
     pinnedAt: m.pinnedAt ? m.pinnedAt.toISOString() : null,
     createdAt: m.createdAt.toISOString(),
+    // null = an ordinary message; "warn" | "kick" | "ban" = a moderation
+    // notice, whose `sender` is the moderator and whose `target` is who it
+    // is about (null when that account no longer exists).
+    kind,
+    target: kind && m.targetUserId ? targets.get(m.targetUserId) ?? null : null,
+    clientId: m.sender.id === viewerId ? m.clientId : null,
     sender: {
       id: m.sender.id,
       handle: m.sender.username,
@@ -386,6 +460,14 @@ export async function GET(
   const access = await resolveAccess(ref, user.id, false);
   if (!access.ok) return bad(access.error, access.status);
 
+  // ── A BANNED AUTHOR'S MESSAGES LEAVE THE ROOM WITH THEM ──
+  // Filtered in the query, so a page is still PAGE rows of what is shown.
+  // Moderation notices stay whoever wrote them (the one about the ban
+  // included). Reversible: lifting the ban brings the history back. Read
+  // fresh every request, owner excluded, and on a read fault nobody is
+  // hidden (console.error) — liveBannedUserIds.
+  const hidden = await liveBannedUserIds(banScope(ref), access.ownerId);
+
   const url = new URL(req.url);
   const after = url.searchParams.get("after");
 
@@ -403,6 +485,14 @@ export async function GET(
     where: {
       roomKey,
       ...(afterDate ? { createdAt: { gt: afterDate } } : {}),
+      ...(hidden.length > 0
+        ? {
+            OR: [
+              { kind: { in: [...NOTICE_KINDS] } },
+              { senderId: { notIn: hidden } },
+            ],
+          }
+        : {}),
     },
     include: { sender: SENDER_SELECT },
     orderBy: { createdAt: afterDate ? "asc" : "desc" },
@@ -410,11 +500,12 @@ export async function GET(
   });
   // No cursor → newest page, flipped chronological for the feed.
   const page = afterDate ? messages : messages.reverse();
+  const targets = await noticeTargets(page);
 
   return NextResponse.json({
     ok: true,
     admin: access.admin,
-    messages: page.map(serializeMessage),
+    messages: page.map((m) => serializeMessage(m, user.id, targets)),
   });
 }
 
@@ -442,12 +533,17 @@ export async function POST(
   const access = await resolveAccess(ref, user.id, true);
   if (!access.ok) return bad(access.error, access.status);
 
-  let body: { body?: unknown; imageUrl?: unknown; replyToId?: unknown };
+  let body: { body?: unknown; imageUrl?: unknown; replyToId?: unknown; clientId?: unknown };
   try {
     body = (await req.json()) as typeof body;
   } catch {
     return bad("INVALID_JSON");
   }
+  if (!body || typeof body !== "object") return bad("INVALID_BODY");
+  // Only these fields are ever read. A body naming `kind` or `targetUserId`
+  // writes an ordinary message: a notice is the moderation PATCH's alone.
+  const cid = parseClientId(body.clientId);
+  if (!cid.ok) return bad("INVALID_BODY");
 
   const text = typeof body.body === "string" ? body.body.trim() : "";
   // imageUrl is client-supplied and is served back VERBATIM to every member of
@@ -473,12 +569,40 @@ export async function POST(
       ? body.replyToId
       : null;
 
-  const created = await prisma.roomMessage.create({
-    data: { roomKey, senderId: user.id, body: text, imageUrl, replyToId },
-    include: { sender: SENDER_SELECT },
-  });
+  // ── ONE ROW PER SEND, HOWEVER MANY TIMES IT IS POSTED ──
+  // With a clientId the POST is idempotent per roomKey + sender + clientId: a
+  // retry of a send whose answer was lost gets the row the first POST wrote
+  // (200, that message — a tombstone if it was deleted since) and writes no
+  // second one. The lookup and the insert sit behind a transaction-scoped
+  // advisory lock on exactly that key, because two in-flight POSTs of one
+  // send (a retry racing a slow original) would otherwise both miss and both
+  // insert — there is no unique index on clientId, and no schema change here.
+  // XACT, not the session variant: DATABASE_URL is PgBouncer in transaction
+  // mode (same reasoning as bagwork/bounties/[id]/heart). Without a clientId
+  // the send is exactly what it always was.
+  const clientId = cid.clientId;
+  const data = { roomKey, senderId: user.id, body: text, imageUrl, replyToId, clientId };
+  const created =
+    clientId === null
+      ? await prisma.roomMessage.create({ data, include: { sender: SENDER_SELECT } })
+      : await prisma.$transaction(async (tx) => {
+          const lockKey = `rooms:send:${roomKey}:${user.id}:${clientId}`;
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+          const existing = await tx.roomMessage.findFirst({
+            where: { roomKey, senderId: user.id, clientId },
+            include: { sender: SENDER_SELECT },
+            orderBy: { createdAt: "asc" },
+          });
+          return (
+            existing ??
+            tx.roomMessage.create({ data, include: { sender: SENDER_SELECT } })
+          );
+        });
 
-  return NextResponse.json({ ok: true, message: serializeMessage(created) });
+  return NextResponse.json({
+    ok: true,
+    message: serializeMessage(created, user.id, NO_TARGETS),
+  });
 }
 
 export async function PATCH(
@@ -500,38 +624,188 @@ export async function PATCH(
   if (!access.ok) return bad(access.error, access.status);
   if (!access.admin) return bad("NOT_ADMIN", 403);
 
-  let body: { action?: unknown; messageId?: unknown };
+  let raw: unknown;
   try {
-    body = (await req.json()) as typeof body;
+    raw = await req.json();
   } catch {
     return bad("INVALID_JSON");
   }
-  const action = body.action;
-  const messageId =
-    typeof body.messageId === "string" && body.messageId.length <= 64
-      ? body.messageId
-      : null;
-  if (!messageId) return bad("BAD_MESSAGE_ID");
-  if (action !== "pin" && action !== "unpin" && action !== "delete") {
-    return bad("BAD_ACTION");
+  const parsed = parseModerationRequest(raw);
+  if (!parsed.ok) return bad(parsed.error);
+  const request = parsed.req;
+
+  // ── MESSAGE VERBS (pin / unpin / delete) — unchanged ──
+  if (request.verb === "message") {
+    const { action, messageId } = request;
+    const msg = await prisma.roomMessage.findUnique({
+      where: { id: messageId },
+      select: { roomKey: true },
+    });
+    if (!msg || msg.roomKey !== roomKey) return bad("NOT_FOUND", 404);
+
+    const updated = await prisma.roomMessage.update({
+      where: { id: messageId },
+      data:
+        action === "pin"
+          ? { pinnedAt: new Date() }
+          : action === "unpin"
+            ? { pinnedAt: null }
+            : { deletedAt: new Date() },
+      include: { sender: SENDER_SELECT },
+    });
+
+    return NextResponse.json({
+      ok: true,
+      message: serializeMessage(updated, user.id, await noticeTargets([updated])),
+    });
   }
 
+  // ══ PEOPLE MODERATION: WARN / KICK / BAN / UNBAN ══
+  // Owner only (the admin check above — resolveAccess's one owner per room).
+  // Every verb is ADDRESSED BY A MESSAGE and its target is that message's
+  // senderId, read here, never a handle or id from the client (unban, which
+  // can only lift a ban, is the exception). Nothing is answered ok unless it
+  // happened: a Kick that removes nobody is refused (NOT_A_MEMBER), the
+  // frat's roster rules refuse BEFORE anything is written, and a Kick / Ban's
+  // removal and its notice commit together or not at all.
+  //   warn → a notice, nothing else
+  //   kick → community: the membership goes (Leave's own transaction body —
+  //          they can Join again); frat: their MEMBER roster row goes (never
+  //          FOUNDER), under the roster rules; collection: not applicable
+  //   ban  → RoomBan FIRST (liftedAt null), then the removal kick makes
+  //          (collection: the ban alone), then the notice
+  //   unban → liftedAt = now. The row is never deleted.
+  // Rate limited apart from the message verbs, which stay as they were (an
+  // owner clearing spam deletes many rows in a minute).
+  const rl = rateLimit(`rooms:moderate:${user.id}`, {
+    max: 30,
+    windowMs: 60 * 1000,
+  });
+  if (!rl.ok) return rateLimited(rl.retryAfterMs);
+
+  const scope = banScope(ref);
+  // Unreachable — the open kinds have no owner, so no admin — but a verb
+  // with no room to scope it to must never write a ban.
+  if (!scope) return bad("NOT_ADMIN", 403);
+
+  if (request.verb === "unban") {
+    // Lift, never delete: the row stays as the record that the ban was.
+    const lifted = await prisma.roomBan.updateMany({
+      where: { scope, userId: request.userId, liftedAt: null },
+      data: { liftedAt: new Date() },
+    });
+    if (lifted.count === 0) return bad("NOT_FOUND", 404);
+    return NextResponse.json({ ok: true });
+  }
+
+  const { action, messageId, reason } = request;
   const msg = await prisma.roomMessage.findUnique({
     where: { id: messageId },
-    select: { roomKey: true },
+    select: { roomKey: true, senderId: true, kind: true },
   });
   if (!msg || msg.roomKey !== roomKey) return bad("NOT_FOUND", 404);
 
-  const updated = await prisma.roomMessage.update({
-    where: { id: messageId },
-    data:
-      action === "pin"
-        ? { pinnedAt: new Date() }
-        : action === "unpin"
-          ? { pinnedAt: null }
-          : { deletedAt: new Date() },
-    include: { sender: SENDER_SELECT },
+  const refusal = moderationRefusal({
+    action,
+    roomKind: ref.kind,
+    actorId: user.id,
+    ownerId: access.ownerId,
+    targetId: msg.senderId,
+    messageKind: msg.kind,
   });
+  if (refusal) return bad(refusal);
 
-  return NextResponse.json({ ok: true, message: serializeMessage(updated) });
+  const target = await prisma.user.findUnique({
+    where: { id: msg.senderId },
+    select: { id: true, username: true },
+  });
+  if (!target) return bad("NOT_FOUND", 404);
+
+  // ── THE FRAT'S ROSTER RULES, BEFORE ANYTHING IS WRITTEN ──
+  // A Kick or Ban that takes someone off the roster is judged as the roster
+  // edit that drops them (PATCH /api/frats/[id]/members): at least
+  // MIN_MEMBERS with the founder, and a payouts frat keeps its 3 verified.
+  // Refused here, the ban is not written either — no half-done Ban.
+  if (ref.kind === "frat" && action !== "warn") {
+    const frat = await prisma.frat.findUnique({
+      where: { id: ref.fratId },
+      select: {
+        creatorId: true,
+        payoutsEnabled: true,
+        members: { select: { userId: true, handle: true, role: true } },
+      },
+    });
+    if (!frat) return bad("NOT_FOUND", 404);
+    const after = rosterAfterRemoval(frat.members, frat.creatorId, target.id);
+    if (after.removed === 0 && action === "kick") return bad("NOT_A_MEMBER", 409);
+    if (after.removed > 0) {
+      let verified = 0;
+      if (frat.payoutsEnabled) {
+        const bound = after.seats
+          .map((seat) => seat.userId)
+          .filter((id): id is string => !!id);
+        const badges = await getBadgesForUsers(bound);
+        verified = countVerifiedSeats(after.seats, (uid) =>
+          isSyndicateEligible(badges.get(uid) ?? [])
+        );
+      }
+      const rule = rosterRuleViolation({
+        size: after.seats.length,
+        payoutsEnabled: frat.payoutsEnabled,
+        verified,
+      });
+      if (rule) return bad(rule);
+    }
+  }
+
+  // One transaction: the ban, the removal and the notice land together, or
+  // none of them does and the caller is told so. Inside it, the order is the
+  // stream moderation route's: the durable ban FIRST, then the removal.
+  const notice = await prisma.$transaction(async (tx) => {
+    if (action === "ban") {
+      await tx.roomBan.upsert({
+        where: { scope_userId: { scope, userId: target.id } },
+        create: { scope, userId: target.id, bannedById: user.id, reason },
+        // A re-ban after an unban is a new ban: live again, by this actor,
+        // for this reason, dated now.
+        update: { liftedAt: null, bannedById: user.id, reason, createdAt: new Date() },
+      });
+    }
+    if (action === "kick" || action === "ban") {
+      let removed = false;
+      if (ref.kind === "community" && access.communityId) {
+        const left = await removeCommunityMembership(tx, access.communityId, target.id);
+        removed = left.removed;
+      } else if (ref.kind === "frat") {
+        const off = await tx.fratMember.deleteMany({
+          where: { fratId: ref.fratId, userId: target.id, role: "MEMBER" },
+        });
+        removed = off.count > 0;
+      }
+      // Kick IS the removal: one that removes nobody did not happen. (A Ban
+      // of a non-member still stands — it is what stops them joining.)
+      if (action === "kick" && !removed) return null;
+    }
+    return tx.roomMessage.create({
+      data: {
+        roomKey,
+        senderId: user.id,
+        body: noticeBody(action, target.username),
+        kind: action,
+        targetUserId: target.id,
+      },
+      include: { sender: SENDER_SELECT },
+    });
+  });
+  if (!notice) return bad("NOT_A_MEMBER", 409);
+
+  return NextResponse.json({
+    ok: true,
+    action,
+    notice: serializeMessage(
+      notice,
+      user.id,
+      new Map([[target.id, { id: target.id, handle: target.username }]])
+    ),
+  });
 }

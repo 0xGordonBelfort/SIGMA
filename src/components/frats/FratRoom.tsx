@@ -264,6 +264,10 @@ export function FratRoom({
          *  into ChatRoom so the viewer's own persisted messages read as
          *  `mine` on reload/other devices. */
         viewerHandle?: string | null;
+        /** The signed-in viewer's user id (server path only) — who to take
+         *  off the shown roster when the room says the viewer was removed
+         *  (ChatRoom's onMembershipLost). */
+        viewerId?: string | null;
         /** Server frats only: the viewer IS Frat.creatorId — the one caller
          *  PATCH /api/frats/[id]/link accepts (403 NOT_ADMIN for anyone
          *  else). Never the dev/beta grant that `admin` carries: that grant
@@ -394,6 +398,7 @@ export function FratRoom({
         server: true,
         seedCast,
         viewerHandle,
+        viewerId,
         // The id half of isCreator, exactly the route's own check
         // (frat.creatorId === user.id) — the handle fallback can drift.
         creator: viewerId !== null && viewerId === (server.creatorId || null),
@@ -714,6 +719,22 @@ export function FratRoom({
         onViewProfile={() => roomRouter.push(`/sq/${id}/profile`)}
         tokenPin={tokenPin}
         announceRef={announceRef}
+        // The owner kicked or banned the viewer (the server took the roster
+        // row): the header's roster stops counting them. The room itself
+        // shows the final "removed" / "banned" state.
+        onMembershipLost={() =>
+          setState((p) => {
+            if (p.status !== "ready" || !p.server) return p;
+            const isViewer = (m: FratVM["members"][number]) =>
+              p.viewerId && m.userId
+                ? m.userId === p.viewerId
+                : !!p.viewerHandle && m.handle.toLowerCase() === p.viewerHandle;
+            const members = p.s.members.filter((m) => m.founder || !isViewer(m));
+            return members.length === p.s.members.length
+              ? p
+              : { ...p, s: { ...p.s, members } };
+          })
+        }
         livePin={
           demoOn && s.isLive && founder
             ? {

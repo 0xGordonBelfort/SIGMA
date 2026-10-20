@@ -1,5 +1,7 @@
 // POST   /api/communities/[mint]/join  → join (only if the session wallet passes the gate;
-//                                        an ungated community has none to pass)
+//                                        an ungated community has none to pass,
+//                                        and never while a live room ban stands:
+//                                        403 BANNED)
 // DELETE /api/communities/[mint]/join  → leave
 //
 // Both require auth and return { joined, memberCount }. Joining re-runs the
@@ -17,6 +19,9 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { checkCommunityAccessForUser } from "@/lib/communities/gate";
+import { leaveCommunity } from "@/lib/communities/membership";
+import { isBannedFromRoom } from "@/lib/rooms/bans";
+import { communityBanScope } from "@/lib/rooms/roomKey";
 
 export const dynamic = "force-dynamic";
 
@@ -30,9 +35,33 @@ export async function POST(
   const { mint } = await params;
   const community = await prisma.community.findFirst({
     where: { launch: { mint } },
-    select: { id: true, gateMint: true, minHoldRaw: true, gated: true },
+    select: {
+      id: true,
+      gateMint: true,
+      minHoldRaw: true,
+      gated: true,
+      launch: { select: { createdById: true } },
+    },
   });
   if (!community) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+
+  // ── A BANNED USER CANNOT SIMPLY REJOIN ──
+  // A room Ban (the rooms API's moderation PATCH) removes the membership and
+  // writes a RoomBan for community:<mint>. Without this refusal the banned
+  // person would Join again and walk straight back in — membership skips the
+  // read gate. Asked before the gate, so a ban costs no chain read. The
+  // creator is never ban-checked, and a ban that cannot be READ lets the join
+  // through with console.error (isBannedFromRoom) rather than refusing every
+  // join on an infrastructure fault.
+  if (
+    await isBannedFromRoom({
+      scope: communityBanScope(mint),
+      userId: user.id,
+      ownerId: community.launch.createdById,
+    })
+  ) {
+    return NextResponse.json({ error: "BANNED" }, { status: 403 });
+  }
 
   // Re-check the gate server-side: on a gated community only holders may join
   // (requirement #3); an ungated one (Community.gated = false, founder
@@ -99,28 +128,13 @@ export async function DELETE(
   });
   if (!community) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
 
-  // Leaving needs no gate. The -1 fires only when a row was actually removed
-  // (deleteMany count > 0), so a leave-when-not-a-member is a no-op and the
-  // count can't drift or go negative.
+  // Leaving needs no gate (and no ban check: leaving is always allowed). The
+  // -1 fires only when a row was actually removed (deleteMany count > 0), so a
+  // leave-when-not-a-member is a no-op and the count can't drift or go
+  // negative — the one transaction body Kick and Ban share
+  // (src/lib/communities/membership.ts).
   try {
-    const memberCount = await prisma.$transaction(async (tx) => {
-      const del = await tx.communityMembership.deleteMany({
-        where: { communityId: community.id, userId: user.id },
-      });
-      if (del.count === 0) {
-        const c = await tx.community.findUnique({
-          where: { id: community.id },
-          select: { memberCount: true },
-        });
-        return c?.memberCount ?? 0;
-      }
-      const c = await tx.community.update({
-        where: { id: community.id },
-        data: { memberCount: { decrement: 1 } },
-        select: { memberCount: true },
-      });
-      return c.memberCount;
-    });
+    const { memberCount } = await leaveCommunity(community.id, user.id);
     return NextResponse.json({ joined: false, memberCount });
   } catch (e) {
     console.error("[community-join] leave failed", e);

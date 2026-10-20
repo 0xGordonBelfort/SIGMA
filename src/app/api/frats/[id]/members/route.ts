@@ -15,11 +15,18 @@ import { getBadgesForUsers } from "@/lib/badges";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
 import { isVerifiedHandle, PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
 import { serializeFrat } from "@/lib/frats/serialize";
+// The roster rules live in one place, so the room moderation PATCH's Kick and
+// Ban out of a frat room answer to exactly what this edit enforces.
+import {
+  countVerifiedSeats,
+  meetsMinMembers,
+  meetsPayoutsRule,
+  MIN_MEMBERS,
+} from "@/lib/frats/roster";
 
 export const dynamic = "force-dynamic";
 
 const MAX_MEMBERS = 32;
-const MIN_MEMBERS = 2;
 const HANDLE_RE = /^[a-z0-9_]{1,30}$/;
 
 function bad(error: string, status = 400) {
@@ -71,7 +78,7 @@ export async function PATCH(
     if (!handles.includes(h)) handles.push(h);
   }
   // Founder always stays — counts toward the totals.
-  if (handles.length + 1 < MIN_MEMBERS) return bad("NEED_ONE_MEMBER", 422);
+  if (!meetsMinMembers(handles.length + 1)) return bad("NEED_ONE_MEMBER", 422);
   if (handles.length + 1 > MAX_MEMBERS) return bad("TOO_MANY_MEMBERS", 422);
 
   const users = await prisma.user.findMany({
@@ -96,16 +103,16 @@ export async function PATCH(
   // consent from a roster edit.
   if (frat.payoutsEnabled) {
     const badgeMap = await getBadgesForUsers([user.id, ...idByHandle.values()]);
-    let verified = isSyndicateEligible(badgeMap.get(user.id) ?? []) ? 1 : 0;
-    for (const h of handles) {
-      const uid = idByHandle.get(h);
-      if (uid) {
-        if (isSyndicateEligible(badgeMap.get(uid) ?? [])) verified += 1;
-      } else if (isVerifiedHandle(h)) {
-        verified += 1; // demo-cast attestation; flag-off returns false
-      }
-    }
-    if (verified < PAYOUT_MIN_VERIFIED) {
+    // The founder's seat is bound (badges only); an unbound handle counts
+    // only through the demo cast's attestation, which flag-off returns false.
+    const verified = countVerifiedSeats(
+      [
+        { userId: user.id, handle: founderHandle },
+        ...handles.map((h) => ({ userId: idByHandle.get(h) ?? null, handle: h })),
+      ],
+      (uid) => isSyndicateEligible(badgeMap.get(uid) ?? [])
+    );
+    if (!meetsPayoutsRule(verified)) {
       return bad("PAYOUTS_NEEDS_3_VERIFIED", 422);
     }
   }

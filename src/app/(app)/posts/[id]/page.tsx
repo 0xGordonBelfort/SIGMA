@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import {
+  blockedAuthorIdsFor,
   shapePosts,
   viewerMaySeePostsOf,
   visibleAuthorWhere,
@@ -54,33 +55,47 @@ export default async function PostDetailPage({
     // The page gates the TOP post with viewerMaySeePostsOf; the thread needs
     // the same rule, or a protected account's replies render to a viewer the
     // by-id route would refuse. Query-shaped twin, same as the comments API.
-    prisma.post.findMany({
-      where: { parentPostId: id, ...visibleAuthorWhere(me?.id ?? null) },
-      orderBy: { createdAt: "asc" },
-      take: 200,
-      include: {
-        author: {
-          select: {
-            id: true,
-            username: true,
-            displayName: true,
-            avatarUrl: true,
+    // And the comments API's Block filter too: replies from anyone in a Block
+    // relation with the viewer (either direction) are left out of the SSR
+    // thread, while the reply count stays the stored total (see GET
+    // /api/posts/[id]/comments). The block lookup chains onto this branch
+    // only, so the top-post read still goes out alongside it.
+    (me ? blockedAuthorIdsFor(me.id) : Promise.resolve<string[]>([])).then(
+      (blockedAuthorIds) =>
+        prisma.post.findMany({
+          where: {
+            parentPostId: id,
+            ...visibleAuthorWhere(me?.id ?? null),
+            ...(blockedAuthorIds.length
+              ? { authorId: { notIn: blockedAuthorIds } }
+              : {}),
           },
-        },
-        media: { orderBy: { position: "asc" } },
-        bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
-        likes: me ? { where: { userId: me.id }, take: 1 } : false,
-        reposts: me ? { where: { userId: me.id }, take: 1 } : false,
-        _count: {
-          select: {
-            likes: true,
-            bookmarks: true,
-            reposts: true,
-            replies: true,
+          orderBy: { createdAt: "asc" },
+          take: 200,
+          include: {
+            author: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+              },
+            },
+            media: { orderBy: { position: "asc" } },
+            bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+            likes: me ? { where: { userId: me.id }, take: 1 } : false,
+            reposts: me ? { where: { userId: me.id }, take: 1 } : false,
+            _count: {
+              select: {
+                likes: true,
+                bookmarks: true,
+                reposts: true,
+                replies: true,
+              },
+            },
           },
-        },
-      },
-    }),
+        })
+    ),
   ]);
   if (!postRow) notFound();
 

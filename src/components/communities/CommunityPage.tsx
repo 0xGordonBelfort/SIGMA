@@ -885,6 +885,22 @@ export function CommunityPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /** A join the server refused with 403, in words: a ban from this room's
+   *  owner (403 BANNED — rejoining cannot lift it) or the token gate. */
+  const joinRefusal = (code: unknown) =>
+    code === "BANNED"
+      ? "You've been banned from this community's chat."
+      : `You no longer hold enough $${ticker} to join.`;
+
+  /** The room says the viewer's membership is gone (the owner kicked or
+   *  banned them — ChatRoom's onMembershipLost). The server already removed
+   *  the row and its count; the page follows, so the join gate comes back. */
+  function membershipLost() {
+    if (!isMember) return;
+    setIsMember(false);
+    setMembers((m) => Math.max(0, m - 1));
+  }
+
   /** Join for the chat gate — resolves true when membership took. Demo
    *  rooms join locally (no Community row exists to POST against; the old
    *  honest-error would dead-end the founder's join-to-chat flow). */
@@ -909,12 +925,12 @@ export function CommunityPage({
         { method: "POST" }
       );
       if (!res.ok) {
-        setError(
-          res.status === 403
-            ? `You no longer hold enough $${ticker} to join.`
-            : "Couldn't join. Try again."
-        );
-        if (res.status === 403) router.refresh();
+        const code = res.status === 403
+          ? ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error
+          : undefined;
+        setError(res.status === 403 ? joinRefusal(code) : "Couldn't join. Try again.");
+        // A gate miss re-reads the page's holding; a ban changes nothing there.
+        if (res.status === 403 && code !== "BANNED") router.refresh();
         return false;
       }
       const data = await res.json();
@@ -959,9 +975,12 @@ export function CommunityPage({
       );
       if (!res.ok) {
         rollback();
+        const code = res.status === 403
+          ? ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error
+          : undefined;
         setError(
           res.status === 403
-            ? `You no longer hold enough $${ticker} to join.`
+            ? joinRefusal(code)
             : "Couldn't update membership. Try again."
         );
         router.refresh();
@@ -1342,6 +1361,7 @@ export function CommunityPage({
         backendless={demo}
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
+        onMembershipLost={membershipLost}
         /* The grind window, ticking on the header's own eye line left of the
            + — whatever the creator picked when they bolted the marketing
            mechanic on (24h at the short end, 21d at the long one). */
