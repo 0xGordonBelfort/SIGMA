@@ -16,9 +16,9 @@
 // either: the room exists and THIS session may not read it (signed out, a
 // lapsed cookie, MEMBERS_ONLY, GATE_NOT_MET).
 // fetchRoomMessagesDetailed says so (ROOM_NO_ACCESS) for ChatRoom's send
-// pipeline, which must never turn a queued send into a plain, delivered-
-// looking row on that answer. fetchRoomMessages keeps the coarse contract
-// (null) for every other reader.
+// model, which must never turn a send into a plain, delivered-looking row on
+// that answer. fetchRoomMessages keeps the coarse contract (null) for every
+// other reader.
 
 import type { ChatMessageVM } from "./store";
 
@@ -44,16 +44,12 @@ export interface RoomFetchResult {
   admin: boolean;
   messages: ServerRoomMessage[];
   /** Server clock minus this device's clock (ms), read from the response's
-   *  Date header — what lets the send pipeline compare a local row's POST
-   *  time with a server row's createdAt without trusting the device clock.
-   *  Absent when the header is missing or the round trip was too slow for
-   *  the reading to mean anything. */
+   *  Date header — what lets the send model compare when a POST began with a
+   *  server row's createdAt without trusting the device clock. Absent when
+   *  the header is missing or the round trip was too slow for the reading to
+   *  mean anything. */
   serverClockOffsetMs?: number;
 }
-
-/** The rooms API's page size (src/app/api/rooms/[roomKey]/messages PAGE). A
- *  no-cursor page shorter than this is the room's WHOLE history. */
-export const ROOM_PAGE_SIZE = 100;
 
 /** A read that failed for a reason that says NOTHING about whether the room
  *  has a server backend: the shared GET limiter (429), a server fault (5xx),
@@ -73,11 +69,10 @@ export const ROOM_CHAT_DISABLED = "chat-disabled" as const;
 
 /** The session may not read this room: 401 (signed out, or the cookie
  *  lapsed), 403 (MEMBERS_ONLY, GATE_NOT_MET), or a 409 other than
- *  CHAT_DISABLED. The room may well have a
- *  backend — this answer says nothing about that, so a send queued while
- *  the mount was unsettled has FAILED (it cannot go), and is never absorbed
- *  as a plain local-layer row the way a real "no backend" (null) absorbs it.
- *  Only fetchRoomMessagesDetailed returns it. */
+ *  CHAT_DISABLED. The room may well have a backend — this answer says
+ *  nothing about that, so a send made here has FAILED (it cannot go), and is
+ *  never absorbed as a plain local-layer row the way a real "no backend"
+ *  (null) absorbs it. Only fetchRoomMessagesDetailed returns it. */
 export const ROOM_NO_ACCESS = "no-access" as const;
 
 export type RoomFetchOutcome =
@@ -156,16 +151,28 @@ function clockOffsetFrom(
   return date + 500 - (sentAt + answeredAt) / 2;
 }
 
-/** A POST that has not answered by now is reported as not landed. ChatRoom
- *  sends one message at a time, in order, so one hung request must not hold
- *  every later send at "Sending…"; if the write did commit after all, the
- *  next poll's copy reconciles the row (the claim window covers it). */
+/** A POST that has not answered by now has no usable answer: the write may
+ *  still commit, so the send reads "Not confirmed" (see RoomSendOutcome).
+ *  ChatRoom sends one at a time, so this also bounds how long the next send
+ *  waits behind a hung request. */
 const SEND_TIMEOUT_MS = 30_000;
+
+/** What a send's POST answered — the three cases the room must tell apart.
+ *  "sent": the server's row. "refused": a refusal the server STATED (a 4xx,
+ *  the 429 limiter included, with its JSON error) — nothing was written.
+ *  "no-answer": nothing usable came back (a timeout, a 5xx, a dropped
+ *  connection, a body that does not read) — the write may have landed. */
+export type RoomSendOutcome =
+  | { kind: "sent"; message: ServerRoomMessage }
+  | { kind: "refused"; status: number; error: string }
+  | { kind: "no-answer" };
+
+const NO_ANSWER: RoomSendOutcome = { kind: "no-answer" };
 
 export async function sendRoomMessage(
   roomKey: string,
   input: { body: string; imageUrl?: string | null; replyToId?: string | null }
-): Promise<ServerRoomMessage | null> {
+): Promise<RoomSendOutcome> {
   const abort =
     typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = abort ? setTimeout(() => abort.abort(), SEND_TIMEOUT_MS) : null;
@@ -179,14 +186,23 @@ export async function sendRoomMessage(
         signal: abort?.signal,
       }
     );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      ok?: boolean;
+    const data = (await res.json().catch(() => null)) as {
+      ok?: unknown;
       message?: ServerRoomMessage;
-    };
-    return data.ok && data.message ? data.message : null;
+      error?: unknown;
+    } | null;
+    if (res.ok) {
+      const m = data?.ok === true ? data.message : undefined;
+      return m && typeof m.id === "string" && typeof m.createdAt === "string"
+        ? { kind: "sent", message: m }
+        : NO_ANSWER;
+    }
+    if (res.status >= 400 && res.status < 500 && typeof data?.error === "string") {
+      return { kind: "refused", status: res.status, error: data.error };
+    }
+    return NO_ANSWER;
   } catch {
-    return null;
+    return NO_ANSWER;
   } finally {
     if (timer) clearTimeout(timer);
   }
