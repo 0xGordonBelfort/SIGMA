@@ -13,11 +13,15 @@
 // Clip row from a provided videoUrl. authorId = the caller. Shows up in the /streams "Trending
 // clips" row + the /clips feed.
 //
-// GET /api/clips — list recent clips (most-viewed first), for lightweight clients.
+// GET /api/clips — the reel (most-viewed first): the nav Clips modal and the
+// dock's Clips module read it. Each row carries its backing Post's counts and
+// the signed-in viewer's own engagement on it — the same read the /clips page
+// renders (src/lib/clips/reelClips.ts).
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser, requireUser } from "@/lib/auth";
+import { readReelClips } from "@/lib/clips/reelClips";
 import { prisma } from "@/lib/prisma";
 import { fanoutNewPost } from "@/lib/notifications";
 
@@ -59,35 +63,17 @@ export async function GET() {
   // account's clip — video, title, description, and its author's handle and
   // avatar — was served to everyone, while the SAME clip's backing Post is
   // filtered out of the Clips tab by visibleAuthorWhere. Clip carries its own
-  // authorId, so the rule is applied directly here rather than through the
-  // post relation (a clip's postId is nullable).
+  // authorId, so the rule is applied directly (inside readReelClips) rather
+  // than through the post relation (a clip's postId is nullable).
   //
-  // Strict form, and no viewer: this is an unauthenticated discovery surface,
-  // exactly like the Clips tab's own anonymous case.
-  const clips = await prisma.clip.findMany({
-    where: { author: { isPrivate: false } },
-    // Explicit select — a bare findMany would ship every scalar to any
-    // client, including editPayload render jobs (up to 64KB per clip).
-    select: {
-      id: true,
-      title: true,
-      description: true,
-      videoUrl: true,
-      thumbnailUrl: true,
-      durationSec: true,
-      views: true,
-      createdAt: true,
-      // Render lifecycle (PENDING → RENDERING → READY | FAILED; null =
-      // plain upload) — until READY, videoUrl is still the un-encoded
-      // master, so clients badge the clip as still rendering.
-      renderStatus: true,
-      // Backing Post — the client gates quote/repost/reply on this id.
-      postId: true,
-      author: { select: { username: true, displayName: true, avatarUrl: true } },
-    },
-    orderBy: [{ views: "desc" }, { createdAt: "desc" }],
-    take: 30,
-  });
+  // Strict form: this is a discovery surface, exactly like the Clips tab's
+  // own anonymous case. The viewer is read ONLY to select their own Like /
+  // Repost / Bookmark rows on each clip's backing Post (null when signed
+  // out) — it never widens what is listed. Explicit select inside the
+  // helper: a bare findMany would ship editPayload render jobs (up to 64KB
+  // per clip) to any client.
+  const me = await getCurrentUser();
+  const clips = await readReelClips(me?.id ?? null);
   return NextResponse.json({ clips });
 }
 

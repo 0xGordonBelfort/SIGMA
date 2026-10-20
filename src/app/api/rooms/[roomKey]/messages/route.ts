@@ -256,8 +256,11 @@ async function resolveAccess(
   return { ok: true, admin };
 }
 
+// `id` rides along so a viewer can DM a message's author (ChatRoom's
+// "Send DM"). Not a new disclosure: user ids are already public through
+// GET /api/users/search and /api/users/[username]/profile.
 const SENDER_SELECT = {
-  select: { username: true, displayName: true, avatarUrl: true },
+  select: { id: true, username: true, displayName: true, avatarUrl: true },
 } as const;
 
 type MessageRow = {
@@ -269,6 +272,7 @@ type MessageRow = {
   deletedAt: Date | null;
   createdAt: Date;
   sender: {
+    id: string;
     username: string;
     displayName: string | null;
     avatarUrl: string | null;
@@ -287,6 +291,7 @@ function serializeMessage(m: MessageRow) {
     pinnedAt: m.pinnedAt ? m.pinnedAt.toISOString() : null,
     createdAt: m.createdAt.toISOString(),
     sender: {
+      id: m.sender.id,
       handle: m.sender.username,
       displayName: m.sender.displayName || m.sender.username,
       avatarUrl: m.sender.avatarUrl,

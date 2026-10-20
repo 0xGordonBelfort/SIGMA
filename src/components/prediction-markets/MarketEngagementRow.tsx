@@ -53,7 +53,6 @@ import {
 } from "react";
 import {
   Bookmark,
-  Copy,
   Heart,
   Link as LinkIcon,
   Megaphone,
@@ -90,6 +89,9 @@ import { MarketQuoteComposer } from "./MarketQuoteComposer";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { reactionSourceFromMarket } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
+import { useShareDM } from "@/components/launchpad/useShareDM";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 
 interface EngagementCounts {
   heartCount: number;
@@ -150,6 +152,19 @@ function isLocalOnlySubject(
  *  share URL and the room opener are all keyed on. */
 function isSpaceSubject(slug: string | undefined | null): boolean {
   return !!slug && slug.startsWith("sp-");
+}
+
+/** True for subjects that exist only in the demo layer — the DEMO_MODE
+ *  prediction cohort, a synthesized demo space, a fixture token. A DM is a
+ *  real message to a real person, so "Send via DM" is never offered on one:
+ *  the recipient would get a link to something that does not exist for them.
+ *  (Share / Copy link only touch the viewer's own clipboard or share sheet.) */
+function isDemoSubject(market: { id?: string | null; slug?: string | null }): boolean {
+  const id = market.id ?? "";
+  if (id.startsWith("demo-market-")) return true;
+  if (isSpaceSubject(market.slug)) return isDemoRoomId(id);
+  if (market.slug?.startsWith("t-")) return isFixtureMint(id);
+  return false;
 }
 
 /**
@@ -849,16 +864,37 @@ export function MarketEngagementRow({
     setShareMenuOpen(false);
     postEngagement("SHARE");
   }
+  // ── SEND VIA DM IS A REAL DM, AND THE SHARE IT EARNS FOLLOWS DELIVERY ──
+  // This used to copy the URL to the clipboard and post a SHARE engagement on
+  // the CLICK — and that row is the diamond grant, so it paid points for a DM
+  // nobody sent, with nothing on screen saying what happened. It now opens the
+  // real DM composer (recipient picker → POST /api/conversations → POST
+  // /api/conversations/<id>/messages) and records SHARE from onSent, which
+  // fires only after both writes succeeded. Closing the composer, or a failed
+  // send, records nothing.
+  const { shareViaDM, dmModal } = useShareDM();
+  // The latest postEngagement, so a send that lands long after the click
+  // reads current state instead of the closure the click captured.
+  const postEngagementRef = useRef(postEngagement);
+  postEngagementRef.current = postEngagement;
+  const dmShareable = !isDemoSubject(market);
   function handleSendDM() {
-    // Placeholder until /messages compose-with-prefilled-content
-    // lands. For now record the share intent + copy the URL so
-    // the user can paste into any DM destination they pick.
-    const url = buildShareUrl();
-    if (url && typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(url).catch(() => {});
-    }
     setShareMenuOpen(false);
-    postEngagement("SHARE");
+    if (!dmShareable) return;
+    const url = buildShareUrl();
+    shareViaDM({
+      title: market.question,
+      subtitle: isSpaceSubject(market.slug)
+        ? "Live space"
+        : market.tokenSubject
+          ? "Token"
+          : "Prediction market",
+      emoji: isSpaceSubject(market.slug) ? "🎙️" : "📊",
+      message: url ? `${market.question}\n${url}` : market.question,
+      onSent: () => {
+        void postEngagementRef.current("SHARE");
+      },
+    });
   }
 
   const compact = variant === "compact";
@@ -1079,7 +1115,7 @@ export function MarketEngagementRow({
             idiom), last slot. Bookmark + outbound distribution actions
             (Share / Copy link / Send via DM). Each share action records
             a SHARE engagement so the count + diamond rewards bump
-            uniformly. */}
+            uniformly — Send via DM only once the DM was really sent. */}
         <div ref={shareBtnRef} className="relative">
           <EngagementButton
             icon={<MoreVertical size={iconSize + 2} strokeWidth={2} />}
@@ -1146,22 +1182,27 @@ export function MarketEngagementRow({
                 <LinkIcon size={14} />
                 Copy link
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={(e) => {
-                  stop(e);
-                  handleSendDM();
-                }}
-                className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
-              >
-                <Copy size={14} />
-                Send via DM
-              </button>
+              {dmShareable && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={(e) => {
+                    stop(e);
+                    handleSendDM();
+                  }}
+                  className="w-full text-left px-3 py-2 text-sm text-white hover:bg-ink-800 inline-flex items-center gap-2"
+                >
+                  <Send size={14} />
+                  Send via DM
+                </button>
+              )}
             </PortalDropdown>
           )}
         </div>
       </div>
+
+      {/* The real DM composer (Send via DM) — portaled to <body>. */}
+      {dmModal}
 
       {/* Quote composer. A creator token reaches this row through
           launchToPredictionShape and is NOT a market, so the composer's

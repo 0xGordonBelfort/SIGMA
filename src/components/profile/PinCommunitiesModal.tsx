@@ -1,22 +1,22 @@
 "use client";
 
 // PinCommunitiesModal — the picker behind the profile's ＋ control (item 9).
-// Choose up to two of the communities you have actually joined to feature
-// under your bio as design bubbles.
+// Choose which of the communities you have actually joined to pin under your
+// bio as design bubbles — max two pinned communities (the cap is on how many
+// you pin, not on a community's size).
 //
-// HONESTY NOTE: saving cannot persist yet. The schema has Community and
-// CommunityMembership but no pinned/featured relation, and the profile still
-// reads its chips from a DEMO_MODE fixture — adding that column is a migration
-// and the database is frozen. So PUT /api/me/communities validates everything
-// (cap, membership) and answers 503 NOT_PROVISIONED, and this modal reports
-// exactly that. It never closes on a save that did not happen and never
-// re-renders the profile chips as though the pin took effect.
+// PUT /api/me/communities saves the whole selection (ProfilePinnedCommunity)
+// and the profile reads it back, so a save closes the picker and refreshes
+// the page's chips (onSaved). Where the pin table is not provisioned the PUT
+// answers 503 NOT_PROVISIONED and this modal says "not saved" — it never
+// closes on a save that did not happen.
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Loader2, Users, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatCount } from "@/lib/streams/format";
+import { MAX_PINNED_COMMUNITIES, pinCapWord } from "@/lib/profile/pinCap";
 
 interface CommunityOption {
   mint: string;
@@ -36,13 +36,16 @@ type SaveState =
 export function PinCommunitiesModal({
   open,
   onClose,
+  onSaved,
 }: {
   open: boolean;
   onClose: () => void;
+  /** After the server confirmed the save — the profile re-reads its chips. */
+  onSaved?: () => void;
 }) {
   const [options, setOptions] = useState<CommunityOption[] | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
-  const [max, setMax] = useState(2);
+  const [max, setMax] = useState(MAX_PINNED_COMMUNITIES);
   const [loadError, setLoadError] = useState(false);
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
   const frameRef = useRef<HTMLDivElement>(null);
@@ -101,6 +104,7 @@ export function PinCommunitiesModal({
       });
       const data = await res.json().catch(() => null);
       if (res.ok) {
+        onSaved?.();
         onClose();
         return;
       }
@@ -109,7 +113,7 @@ export function PinCommunitiesModal({
           kind: "not-provisioned",
           message:
             data.message ??
-            "Featured communities are not migrated yet, so this selection was checked but not saved.",
+            "Pinned communities aren't available yet, so this selection was checked but not saved.",
         });
         return;
       }
@@ -117,7 +121,7 @@ export function PinCommunitiesModal({
         kind: "error",
         message:
           data?.error === "NOT_A_MEMBER"
-            ? "You can only feature a community you have joined."
+            ? "You can only pin a community you have joined."
             : "Couldn't save that selection. Try again.",
       });
     } catch {
@@ -137,7 +141,7 @@ export function PinCommunitiesModal({
         ref={frameRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Feature communities on your profile"
+        aria-label="Pin communities to your profile"
         className="relative w-full max-w-[420px] overflow-hidden rounded-3xl border border-ink-600 bg-ink-800 shadow-[0_28px_70px_-18px_rgba(0,0,0,0.95)]"
         style={{
           transform: "translateZ(0)",
@@ -148,10 +152,11 @@ export function PinCommunitiesModal({
         <div className="flex items-start justify-between gap-3 border-b border-ink-700/60 px-5 py-4">
           <div>
             <h2 className="text-[15px] font-bold text-white">
-              Feature communities
+              Pin communities
             </h2>
             <p className="mt-0.5 text-[12px] text-ink-400">
-              Pick up to {max} to show under your bio.
+              They show under your bio — max {pinCapWord(max)} pinned
+              communities.
             </p>
           </div>
           <button
@@ -178,7 +183,7 @@ export function PinCommunitiesModal({
           {options?.length === 0 && (
             <p className="px-2 py-8 text-center text-[13px] text-ink-500">
               You haven&apos;t joined any communities yet — join one and it&apos;ll
-              show up here to feature.
+              show up here to pin.
             </p>
           )}
           {options?.map((c) => {
@@ -243,7 +248,7 @@ export function PinCommunitiesModal({
 
         <div className="flex items-center justify-between gap-3 border-t border-ink-700/60 px-5 py-3">
           <span className="text-[12px] tabular-nums text-ink-400">
-            {selected.length} / {max} selected
+            {selected.length} / {max} pinned communities
           </span>
           <div className="flex items-center gap-2">
             <button

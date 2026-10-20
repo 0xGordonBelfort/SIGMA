@@ -683,7 +683,7 @@ export function ContentSlot({
   // depending on room.
   const openMenuAt = (item: OverlayItem, rect: DOMRect) => {
     const panel = panelRef.current;
-    const menuH = 124; // 3-item locked menu (Overlay / Unpin / Send via DM)
+    const menuH = 88; // 2-item host menu (Overlay / Unpin)
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
@@ -1033,7 +1033,10 @@ export function ContentSlot({
           open={drawerOpen}
           onToggle={onToggleDrawer}
           token={token}
-          onOpenMenu={openMenuAt}
+          // The card ⋮ holds only broadcast actions now (Overlay / Unpin,
+          // host / co-host only), so the audience gets no ⋮ at all rather
+          // than one that opens an empty menu.
+          onOpenMenu={canPin ? openMenuAt : undefined}
           dismissed={dismissed}
           receivedSuperChats={receivedSuperChats}
           onReadSuperChat={onReadSuperChat}
@@ -1090,7 +1093,10 @@ export function ContentSlot({
               ]);
               setCardMenu(null);
             }}
-            onDm={() => setCardMenu(null)}
+            // No onDm: every row this sheet opens on is demo furniture (the
+            // seeded pins and Super Chats, the simulator's incoming ones),
+            // and a fixture's invented words never go to a real inbox. Pass
+            // one when a real pinned item exists.
           />
         )}
 
@@ -1522,6 +1528,9 @@ const MAX_VIDEO_OVERLAYS = 6;
 
 /* ⋮ / ⋯ action sheet — the LOCKED pinned-item menu set: Overlay · Unpin ·
    Send via DM (the census ItemActionsMenu options — NOT the Post/Quote set).
+   Send via DM renders only with an `onDm` handler. It used to be wired to
+   "close the menu", a silent no-op that read as sent; today no caller passes
+   one (see the mount), so the item is hidden rather than faked.
    Rendered at PANEL level (a sibling of the bubbles, never inside the
    hover-transformed bubble), so the hover lift's transform can't re-anchor
    it — same effect as portaling to document.body. */
@@ -1537,10 +1546,13 @@ function CardActionSheet({
   onClose: () => void;
   onOverlay: () => void;
   onUnpin: () => void;
-  onDm: () => void;
+  /** The real Share-via-DM flow (useShareDM) for this item. No handler, no
+   *  item. */
+  onDm?: () => void;
   /** Overlay + Unpin change what EVERY viewer sees — host/co-host only
-   *  (the locked audience-gating rule). Send via DM is personal and
-   *  stays available to everyone, so the menu never renders empty. */
+   *  (the locked audience-gating rule). Send via DM is personal and would
+   *  be available to everyone. With neither, the caller must not open the
+   *  sheet at all (ContentSlot withholds the ⋮ from the audience). */
   canBroadcast?: boolean;
 }) {
   return (
@@ -1573,15 +1585,17 @@ function CardActionSheet({
             </button>
           </>
         )}
-        <button
-          type="button"
-          role="menuitem"
-          onClick={onDm}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
-        >
-          <Send size={15} className="text-ink-300 shrink-0" />
-          Send via DM
-        </button>
+        {onDm && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={onDm}
+            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
+          >
+            <Send size={15} className="text-ink-300 shrink-0" />
+            Send via DM
+          </button>
+        )}
       </div>
     </>
   );
@@ -3153,22 +3167,26 @@ export function SuperChatCard({
         )}
 
         {/* Vertical ⋮ — bottom-right, above the message text. Matches the
-            Pinned-item cards' ⋮ so both drawer pagers share one menu style. */}
-        <button
-          type="button"
-          aria-label="Super chat options"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenMenu?.(
-              { kind: "superchat", sc },
-              e.currentTarget.getBoundingClientRect()
-            );
-          }}
-          className="absolute inline-flex items-center justify-center rounded text-ink-500 hover:text-white hover:bg-white/10 transition"
-          style={{ bottom: 4, right: 6, width: 20, height: 20, zIndex: 2 }}
-        >
-          <MoreVertical size={15} aria-hidden />
-        </button>
+            Pinned-item cards' ⋮ so both drawer pagers share one menu style,
+            including the rule that no handler means no ⋮ (never a button
+            that taps into nothing). */}
+        {onOpenMenu && (
+          <button
+            type="button"
+            aria-label="Super chat options"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenMenu(
+                { kind: "superchat", sc },
+                e.currentTarget.getBoundingClientRect()
+              );
+            }}
+            className="absolute inline-flex items-center justify-center rounded text-ink-500 hover:text-white hover:bg-white/10 transition"
+            style={{ bottom: 4, right: 6, width: 20, height: 20, zIndex: 2 }}
+          >
+            <MoreVertical size={15} aria-hidden />
+          </button>
+        )}
       </div>
     </div>
   );

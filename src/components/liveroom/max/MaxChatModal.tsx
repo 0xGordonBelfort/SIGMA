@@ -5,11 +5,17 @@
 // from the Stage Chat drawer tab (host/co-host/speaker only): this modal lets
 // ANYONE in the room chat with Max one-on-one.
 //
-// Every message — Max's replies AND the user's — carries a ⋮ menu on the right
-// with Post · Quote Post · Send via DM · Pin · Overlay. Pin is gated: only
-// hosts / co-hosts / speakers see it (listeners don't get the Pin option). The
-// menu is anchored in panel coordinates + rendered at panel level so it is
-// never clipped by the message scroller. Actions are preview no-ops.
+// A message's ⋮ menu offers Send via DM, the one WIRED action: the real
+// recipient picker + conversations API via useShareDM, so "Sent" appears only
+// after the DM actually posts. Post · Quote Post · Pin · Overlay used to sit
+// beside it and every one just closed the menu, a silent no-op that read as
+// done. They stay HIDDEN until the posts API and the room's pin / overlay
+// state are wired into the room (the ChatDrawer menus' precedent).
+// Your own messages can always be sent. Max's can too, EXCEPT in demo
+// furniture, where his replies are canned, invented market reads: they never
+// leave the room for a real inbox, and those rows show no ⋮ at all.
+// The menu is anchored in panel coordinates + rendered at panel level so it
+// is never clipped by the message scroller.
 //
 // Scoped to the phone frame (absolute inset-0), matching the room's other
 // overlays — not portalled to document.body like the shared MaxAIModal.
@@ -18,16 +24,9 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 // Canned replies are demo furniture — the ROOM decides (demo switch AND not a
 // real space).
 import { useRoomDemoFurniture } from "../roomDemo";
-import {
-  X,
-  MoreVertical,
-  Repeat2,
-  Quote,
-  Send,
-  Pin,
-  PictureInPicture2,
-} from "lucide-react";
+import { X, MoreVertical, Send } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useShareDM } from "@/components/launchpad/useShareDM";
 import { Avatar } from "@/components/ui/Avatar";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { MaxIdentityName } from "@/components/max/MaxIdentityName";
@@ -91,23 +90,17 @@ function MsgMenuBtn({
   );
 }
 
-// The per-message action menu. Pin is included ONLY when the viewer may pin
-// (host / co-host / speaker); listeners never see it.
+// The per-message action menu: Send via DM only (see the header note).
 function MaxMsgMenu({
   style,
-  canPin,
+  onShareDM,
   onClose,
 }: {
   style: CSSProperties;
-  canPin: boolean;
+  /** Opens the real Share-via-DM modal pre-loaded with this message. */
+  onShareDM: () => void;
   onClose: () => void;
 }) {
-  const items: { icon: typeof Repeat2; label: string }[] = [
-    { icon: Repeat2, label: "Post" },
-    { icon: Quote, label: "Quote Post" },
-    { icon: Send, label: "Send via DM" },
-    ...(canPin ? [{ icon: Pin, label: "Pin" }] : []),
-  ];
   return (
     <>
       <div className="absolute inset-0 z-40" onClick={onClose} aria-hidden />
@@ -116,27 +109,17 @@ function MaxMsgMenu({
         className="absolute z-50 min-w-[184px] rounded-xl border border-white/15 shadow-2xl py-1"
         style={{ ...style, background: "#242429" }}
       >
-        {items.map(({ icon: Icon, label }) => (
-          <button
-            key={label}
-            type="button"
-            role="menuitem"
-            onClick={onClose}
-            className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
-          >
-            <Icon size={15} className="text-ink-300 shrink-0" />
-            {label}
-          </button>
-        ))}
-        <div className="my-1 mx-2 h-px bg-white/10" aria-hidden />
         <button
           type="button"
           role="menuitem"
-          onClick={onClose}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-green-300 hover:bg-green-500/10 transition text-left"
+          onClick={() => {
+            onShareDM();
+            onClose();
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-ink-100 hover:bg-white/10 transition text-left"
         >
-          <PictureInPicture2 size={15} className="text-green-300 shrink-0" />
-          Overlay
+          <Send size={15} className="text-ink-300 shrink-0" />
+          Send via DM
         </button>
       </div>
     </>
@@ -147,16 +130,14 @@ export function MaxChatModal({
   open,
   onClose,
   currentUser,
-  canPin,
 }: {
   open: boolean;
   onClose: () => void;
   /** The signed-in viewer — author of the messages they send to Max. */
   currentUser: MaxUser;
-  /** Whether the viewer may Pin (host / co-host / speaker). */
-  canPin: boolean;
 }) {
   const demo = useRoomDemoFurniture();
+  const { shareViaDM, dmModal } = useShareDM();
   const [messages, setMessages] = useState<MaxMsg[]>(SEED);
   const [draft, setDraft] = useState("");
   const [msgMenu, setMsgMenu] = useState<{
@@ -178,9 +159,14 @@ export function MaxChatModal({
 
   if (!open) return null;
 
+  // Your own words can always leave the room; Max's canned demo replies
+  // (invented market reads) never do.
+  const canShare = (m: MaxMsg) => m.kind === "user" || !demo;
+  const menuMsg = msgMenu ? messages.find((m) => m.id === msgMenu.id) : null;
+
   const openMsgMenuAt = (id: string, rect: DOMRect) => {
     const panel = panelRef.current;
-    const menuH = canPin ? 250 : 212;
+    const menuH = 48; // one item: Send via DM
     let style: CSSProperties = { right: 8, top: 8 };
     if (panel) {
       const p = panel.getBoundingClientRect();
@@ -300,10 +286,12 @@ export function MaxChatModal({
                     {m.body}
                   </div>
                 </div>
-                <MsgMenuBtn
-                  active={msgMenu?.id === m.id}
-                  onOpen={(rect) => openMsgMenuAt(m.id, rect)}
-                />
+                {canShare(m) && (
+                  <MsgMenuBtn
+                    active={msgMenu?.id === m.id}
+                    onOpen={(rect) => openMsgMenuAt(m.id, rect)}
+                  />
+                )}
               </div>
             ) : (
               <div key={m.id} className="relative flex items-start gap-2 pr-1">
@@ -362,13 +350,33 @@ export function MaxChatModal({
           </div>
         </div>
 
-        {msgMenu && (
+        {msgMenu && menuMsg && canShare(menuMsg) && (
           <MaxMsgMenu
             style={msgMenu.style}
-            canPin={canPin}
+            onShareDM={() =>
+              shareViaDM(
+                menuMsg.kind === "max"
+                  ? {
+                      title: "@maxai",
+                      subtitle: "Max AI chat",
+                      emoji: "Σ",
+                      message: `"${menuMsg.body}" — @maxai in Max AI chat`,
+                    }
+                  : {
+                      title: `@${currentUser.username}`,
+                      subtitle: "Max AI chat",
+                      avatarUrl: currentUser.avatarUrl ?? undefined,
+                      message: `"${menuMsg.body}" — @${currentUser.username} in Max AI chat`,
+                    }
+              )
+            }
             onClose={() => setMsgMenu(null)}
           />
         )}
+        {/* Inside the panel, whose click handler stops propagation: a click
+            in the portalled DM modal bubbles through the React tree and must
+            not reach the backdrop that closes this chat. */}
+        {dmModal}
       </div>
     </div>
   );

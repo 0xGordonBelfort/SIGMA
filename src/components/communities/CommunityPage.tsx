@@ -41,6 +41,9 @@ import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { useEffect } from "react";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { MAX_PINNED_COMMUNITIES, pinCapWord } from "@/lib/profile/pinCap";
 
 // Per-community view at /c/[mint] — founder vision 2026-08-18: a
 // FULL-SCREEN Telegram-style chat room. The TOKEN-GATE decision is made
@@ -975,6 +978,90 @@ export function CommunityPage({
     }
   }
 
+  // ── Pin to Profile (the room's + menu) ──
+  // The same fact as the profile's ＋ picker: this community among the
+  // viewer's pinned communities (PUT /api/me/communities, the single writer,
+  // replaces the whole selection). Offered only to a signed-in MEMBER of a
+  // real community — the server refuses anyone else — and only once the GET
+  // says pins persist here, so the item never appears where it cannot save.
+  const canPin = !demo && !!viewerHandle && isMember;
+  const [profilePins, setProfilePins] = useState<{
+    pinned: string[];
+    max: number;
+  } | null>(null);
+  const pinSaving = useRef(false);
+  useEffect(() => {
+    if (!canPin) return;
+    let cancelled = false;
+    fetch("/api/me/communities", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { pinned?: string[]; max?: number; provisioned?: boolean } | null) => {
+        if (cancelled || !d?.provisioned) return;
+        setProfilePins({
+          pinned: d.pinned ?? [],
+          max: d.max ?? MAX_PINNED_COMMUNITIES,
+        });
+      })
+      .catch(() => {
+        /* no item — nothing to toggle against */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canPin]);
+
+  async function toggleProfilePin() {
+    if (!canPin || !profilePins || pinSaving.current) return;
+    const wasPinned = profilePins.pinned.includes(mint);
+    // A one-tap menu never evicts another pin to make room — the viewer
+    // picks which one goes, from their profile.
+    if (!wasPinned && profilePins.pinned.length >= profilePins.max) {
+      flashItemToast(
+        `You can pin up to ${pinCapWord(profilePins.max)} communities — unpin one from your profile first`
+      );
+      return;
+    }
+    const next = wasPinned
+      ? profilePins.pinned.filter((m) => m !== mint)
+      : [...profilePins.pinned, mint];
+    pinSaving.current = true;
+    try {
+      const res = await fetch("/api/me/communities", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mints: next }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (data?.error === "NOT_PROVISIONED") {
+          // Nowhere to save — the item goes rather than failing again.
+          setProfilePins(null);
+          flashItemToast("Pinning to your profile isn't available yet");
+        } else {
+          flashItemToast(
+            data?.error === "NOT_A_MEMBER"
+              ? "Join the community to pin it to your profile"
+              : "Couldn't update your profile. Try again."
+          );
+        }
+        return;
+      }
+      setProfilePins({
+        pinned: Array.isArray(data?.pinned) ? data.pinned : next,
+        max: typeof data?.max === "number" ? data.max : profilePins.max,
+      });
+      flashItemToast(
+        wasPinned
+          ? `$${ticker} removed from your profile`
+          : `$${ticker} pinned to your profile`
+      );
+    } catch {
+      flashItemToast("Couldn't reach the server. Try again.");
+    } finally {
+      pinSaving.current = false;
+    }
+  }
+
   const hasThreshold = minHoldRaw !== "0";
   const requirement = hasThreshold
     ? `Hold ≥ ${formatTokenAmount(minHoldRaw)} $${ticker}`
@@ -1228,6 +1315,10 @@ export function CommunityPage({
            typeable. The two states the founder asked for, one prop apart. */
         gateLock={allowed ? null : { ticker }}
         isAdmin={isAdmin}
+        /* An ungated community's room is readable by any signed-in user, so
+           its pinned messages may be forwarded / quoted; a gated one shares
+           the room link alone (ChatRoom's openRead). */
+        openRead={!gated}
         panelTabs={{
           // Live on every surface — selectPanel decides dock vs the
           // route-away / centered-sheet fallbacks (dead tabs were the bug).
@@ -1240,6 +1331,14 @@ export function CommunityPage({
           onSelect: selectPanel,
         }}
         onViewProfile={() => router.push(`/c/${mint}/profile`)}
+        profilePin={
+          canPin && profilePins
+            ? {
+                pinned: profilePins.pinned.includes(mint),
+                onToggle: toggleProfilePin,
+              }
+            : undefined
+        }
         engagementTargets={{ diamondRef, creatorRef }}
         onEngagement={(h, d) => {
           setRoomHearts(h);
@@ -1279,6 +1378,26 @@ export function CommunityPage({
                         },
                       })
                     : openRoom(`space-${creator.handle}`),
+                // The REAL stream behind the pin — the ⋮ Repost / Quote /
+                // React / Send via DM act on it. The demo-cohort pin (no
+                // stream id, or a demo id) gets none of them.
+                share:
+                  creatorStreamId && !isDemoRoomId(creatorStreamId)
+                    ? {
+                        id: creatorStreamId,
+                        title: creatorStreamTitle ?? `$${ticker} space`,
+                        backgroundUrl: null,
+                        host: {
+                          username:
+                            creatorStreamHost?.username ?? creator.handle,
+                          avatarUrl:
+                            creatorStreamHost?.avatarUrl ??
+                            creator.avatarUrl ??
+                            null,
+                        },
+                        token: { ticker, imageUrl },
+                      }
+                    : undefined,
               }
             : undefined
         }

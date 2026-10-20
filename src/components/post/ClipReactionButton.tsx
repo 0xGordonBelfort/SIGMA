@@ -16,6 +16,15 @@
 //
 // Reuses REACTION_EMOJIS from `<ReactionButton>` so the picker
 // inventory matches the timeline / profile pickers.
+//
+// Honesty switches (the reel's rule: nothing may look done that wasn't):
+//   • `pickerEnabled` — the multi-emoji stack is LOCAL state only. The
+//     server keeps one reaction per (viewer, post), so on a real clip the
+//     stack cannot persist; the caller turns the long-press picker off
+//     there and only demo fixtures keep it.
+//   • `disabled` — a real clip with no backing Post has nothing to write
+//     a like against: the heart renders greyed with no count and ignores
+//     taps instead of lighting up for nothing.
 
 import { useRef, useState } from "react";
 import { Heart } from "lucide-react";
@@ -43,6 +52,13 @@ interface Props {
    *  the modal use the same drop-shadow recipe other ActionButtons
    *  use without re-deriving it here. */
   countClassName?: string;
+  /** Long-press opens the emoji picker. Default true; the reel passes
+   *  false wherever the picked stack could not persist. */
+  pickerEnabled?: boolean;
+  /** Read-only: greyed, no count, taps do nothing. `disabledReason` is
+   *  the tooltip / accessible name explaining why. */
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 export function ClipReactionButton({
@@ -52,6 +68,9 @@ export function ClipReactionButton({
   onToggleLike,
   onTogglePickedEmoji,
   countClassName,
+  pickerEnabled = true,
+  disabled = false,
+  disabledReason,
 }: Props) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -67,6 +86,7 @@ export function ClipReactionButton({
   // click that toggles ❤️ via `handleClick`.
   function startLongPress() {
     fireLongPress.current = false;
+    if (!pickerEnabled || disabled) return;
     if (longPressTimer.current) clearTimeout(longPressTimer.current);
     longPressTimer.current = setTimeout(() => {
       fireLongPress.current = true;
@@ -98,6 +118,8 @@ export function ClipReactionButton({
       <button
         ref={buttonRef}
         type="button"
+        disabled={disabled}
+        title={disabled ? disabledReason : undefined}
         onClick={handleClick}
         // Desktop: mouse-down arms the long-press timer.
         onMouseDown={startLongPress}
@@ -108,11 +130,18 @@ export function ClipReactionButton({
         onTouchEnd={clearLongPress}
         onTouchCancel={clearLongPress}
         onContextMenu={(e) => e.preventDefault()}
-        aria-label={liked ? "Unlike clip" : "Like clip"}
-        aria-pressed={liked}
+        aria-label={
+          disabled
+            ? (disabledReason ?? "Likes unavailable")
+            : liked
+              ? "Unlike clip"
+              : "Like clip"
+        }
+        aria-pressed={disabled ? undefined : liked}
         className={cn(
           "h-10 w-10 rounded-full bg-black/55 backdrop-blur border border-white/25 inline-flex items-center justify-center transition group-hover:bg-black/80 active:scale-95 select-none",
-          liked ? "text-red-500" : "text-white"
+          liked ? "text-red-500" : "text-white",
+          disabled && "opacity-50 cursor-not-allowed active:scale-100"
         )}
       >
         <Heart size={22} fill={liked ? "currentColor" : "none"} />
@@ -121,11 +150,13 @@ export function ClipReactionButton({
         className={cn(
           "text-[10px] font-extrabold tabular-nums drop-shadow",
           liked ? "text-red-500" : "text-white",
+          disabled && "opacity-50",
           countClassName
         )}
         style={{ textShadow: "0 1px 3px rgba(0,0,0,0.7)" }}
       >
-        {formatViewerCount(count)}
+        {/* No backing row, no number — a 0 would read as a real count. */}
+        {disabled ? "—" : formatViewerCount(count)}
       </span>
 
       {/* Stacked reaction emojis — TikTok-style chips below the
@@ -159,7 +190,7 @@ export function ClipReactionButton({
           centered on it. Portaled to <body> so the modal's
           `overflow-hidden` can't clip it; flips below + clamps to
           viewport when there's not enough room above. */}
-      {pickerOpen && (
+      {pickerOpen && pickerEnabled && !disabled && (
         <EmojiReactionPopover
           anchorRef={buttonRef}
           selectedEmojis={userReactions}

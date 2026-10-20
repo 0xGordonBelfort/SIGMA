@@ -5,17 +5,14 @@
 // wants to feature on their profile; tapping it opens the canonical community
 // hub at /c/[mint].
 //
-// PRESENTATIONAL ONLY. The list is handed in as a prop. The real data source —
-// which communities a user promotes on their profile — needs the communities
-// workstream (Community model + a "promoted communities" relation or a
-// created-launches/memberships read) wired server-side; until then the profile
-// page seeds this from demo data under DEMO_MODE so the design is reviewable.
+// PRESENTATIONAL ONLY. The list is handed in as a prop: the profile page reads
+// the owner's real pins (ProfilePinnedCommunity — max two pinned communities,
+// written by the header's ＋ picker and the community room's Pin to Profile)
+// and falls back to demo data only behind the viewer's demo switch.
 //
-// There is deliberately NO owner "add" affordance yet: the promote picker
-// doesn't exist, so the old dashed "+" dead-ended on the /communities
-// directory and left owners staring at a section that could never fill.
-// The whole block stays hidden until there's something real to show; the
-// "+" comes back with the picker.
+// There is deliberately NO "add" affordance in this row: pinning lives in the
+// header's ＋ (PinCommunitiesModal). The whole block stays hidden until
+// there's something real to show.
 
 import { useState } from "react";
 import Link from "next/link";
@@ -96,9 +93,9 @@ export function ProfileCommunities({
   // community is reachable while the feature keeps ONE eyeline.
   const [offset, setOffset] = useState(0);
 
-  // Nothing to show → render nothing, owner included: without a promote
-  // picker the owner-only variant was a "Communities" label wrapped around
-  // a single dead "+".
+  // Nothing to show → render nothing, owner included: the owner pins from
+  // the header's ＋, so an empty "Communities" label here would be a dead
+  // section.
   if (communities.length === 0) return null;
 
   // Round 38 (item 1, amendment 2 — supersedes the 3-across grid): ONE

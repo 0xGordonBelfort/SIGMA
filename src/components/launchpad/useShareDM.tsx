@@ -39,6 +39,11 @@ export interface ShareDMPayload {
   /** Optional structured attachment (e.g. a PnL card) sent alongside the text
    *  and rendered as a rich bubble in the recipient's thread. */
   attachment?: DMAttachment;
+  /** Called ONCE, only after BOTH the conversation and the message POSTs
+   *  succeeded — never on open, never on a failed send. For callers whose
+   *  side effect must follow a real delivery (e.g. a SHARE engagement that
+   *  pays diamonds). */
+  onSent?: (conversationId: string) => void;
 }
 
 const ShareViaDMModal = lazy(() =>

@@ -13,6 +13,42 @@ async function resolveTarget(username: string) {
   });
 }
 
+/** The VIEWER's own edge to this user — so a Follow button outside the
+ *  profile page (the live room's Host Info) can open in the true state
+ *  instead of guessing "Follow". Read-only and session-scoped: the follower
+ *  is always the signed-in caller, never an id from the request, so it
+ *  answers "do I follow X" and nothing about anyone else. No rate-limit
+ *  bucket, matching the other GETs; signed out is a 401, mirroring POST. */
+export async function GET(
+  _: Request,
+  { params }: { params: Promise<{ username: string }> }
+) {
+  let me;
+  try {
+    me = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+
+  const { username } = await params;
+  const target = await resolveTarget(username);
+  if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
+  // You can't follow yourself (POST 400s), so there is no button to seed.
+  if (target.id === me.id)
+    return NextResponse.json({ following: false, self: true });
+
+  const row = await prisma.follow.findUnique({
+    where: {
+      followerId_followingId: { followerId: me.id, followingId: target.id },
+    },
+    select: { notifyOn: true },
+  });
+  return NextResponse.json({
+    following: !!row,
+    notifyOn: row?.notifyOn ?? "NONE",
+  });
+}
+
 export async function POST(
   _: Request,
   { params }: { params: Promise<{ username: string }> }

@@ -524,6 +524,10 @@ export function FratRoom({
       label: linkedRow ? `$${linkedRow.ticker} · ${linkedRow.name}` : `${linkedMint.slice(0, 4)}…${linkedMint.slice(-4)}`,
       sub: linkedRow ? `${formatUsdCompact(linkedRow.marketCapUsd)} MC` : undefined,
       glyph: linkedRow?.emoji ?? null,
+      // What the pin's ⋮ share actions resolve — they appear only when this
+      // answers a REAL launch (never a fixture: the picker's demo rows get
+      // none), see ChatRoom's tokenItems.
+      mint: linkedMint,
       // Without a dock to host the chart, Chart goes to the REAL token
       // page — never a silent no-op.
       onOpen: () =>
@@ -659,7 +663,7 @@ export function FratRoom({
         isAdmin={isAdmin}
         panelTabs={{
           // Chart/Leaderboard only exist once a token is linked; the +
-          // button (Pin to Profile / Link a Token) renders regardless.
+          // button (Link a Token / View Profile) renders regardless.
           options: linkedMint && canDock ? ["chart", "leaderboard"] : [],
           active: panelMode,
           onSelect: setPanelMode,

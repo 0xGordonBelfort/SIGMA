@@ -82,6 +82,7 @@ export function ShareViaDMModal({
     if (!recipient || !body.trim() || sending) return;
     setSending(true);
     setError(null);
+    let delivered: string | null = null;
     try {
       const cRes = await fetch("/api/conversations", {
         method: "POST",
@@ -102,11 +103,15 @@ export function ShareViaDMModal({
       });
       if (!mRes.ok) throw new Error("message");
       setSentConvId(convId);
+      delivered = convId;
     } catch {
       setError("Couldn't send that message. Please try again.");
     } finally {
       setSending(false);
     }
+    // Outside the try: a throwing caller callback must never turn a
+    // delivered message into the "Couldn't send" state.
+    if (delivered) payload.onSent?.(delivered);
   }
 
   return (

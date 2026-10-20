@@ -22,7 +22,14 @@ export interface ServerRoomMessage {
   replyToId: string | null;
   pinnedAt: string | null;
   createdAt: string;
-  sender: { handle: string; displayName: string; avatarUrl: string | null };
+  /** `id` is the sender's user id — optional so a response from before the
+   *  field shipped still parses (its rows then simply offer no Send DM). */
+  sender: {
+    id?: string;
+    handle: string;
+    displayName: string;
+    avatarUrl: string | null;
+  };
 }
 
 export interface RoomFetchResult {
@@ -150,6 +157,7 @@ export function vmFromServerMessage(
 ): ChatMessageVM {
   return {
     id: m.id,
+    userId: m.sender.id,
     handle: m.sender.handle,
     displayName: m.sender.displayName,
     avatarUrl: m.sender.avatarUrl,

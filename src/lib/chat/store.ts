@@ -23,6 +23,11 @@ export interface ChatAuthorVM {
 
 export interface ChatMessageVM extends ChatAuthorVM {
   id: string;
+  /** The author's Sigma user id — SERVER rows only (the rooms API's
+   *  sender.id, mapped by vmFromServerMessage). Seeded, local and system
+   *  rows never carry one, and that absence is what keeps the real
+   *  per-user actions (Send DM) off fixture and demo authors. */
+  userId?: string;
   /** Plain text body (may be empty when the message is just an image). */
   text: string;
   /** Meme / image attachment URL (upload or seeded asset). */

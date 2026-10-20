@@ -22,6 +22,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatCompact } from "@/lib/communities/format";
+import { useShareDM } from "@/components/launchpad/useShareDM";
 
 // The SyndicatesBoard tones (local redeclaration per the house pattern).
 const MEDAL_TONES = [
@@ -76,6 +77,13 @@ export interface RoomLeaderRow {
   /** Additive (dock semi Predictions): rendered right after the display
    *  name — the trader's affiliate / Δ badges. */
   nameSuffix?: ReactNode;
+  /** The row's own link — the ⋮ "Copy link" target (the holder's Sigma
+   *  profile). Set on the panel's REAL holder rows; a row without one
+   *  offers no Copy link. */
+  href?: string;
+  /** The holder's full owner wallet — the ⋮ "Copy wallet" target for a real
+   *  holder with no Sigma identity (the row prints it truncated). */
+  wallet?: string;
 }
 
 export interface DevWalletFooter {
@@ -176,6 +184,7 @@ export function RoomLeaderboardPanel({
         if (data.error || !data.holders || data.holders.length === 0) return;
         const short = (s: string) =>
           s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
+        const origin = window.location.origin;
         setRealRows(
           data.holders.map((h) => ({
             handle: h.handle ?? "",
@@ -186,6 +195,10 @@ export function RoomLeaderboardPanel({
             value: `${h.pct.toFixed(1)}%`,
             valueSub: formatCompact(h.amount),
             sub: h.handle ? undefined : short(h.owner ?? h.tokenAccount),
+            href: h.handle
+              ? `${origin}/profile/${encodeURIComponent(h.handle)}`
+              : undefined,
+            wallet: h.handle ? undefined : (h.owner ?? undefined),
           }))
         );
       } catch {
@@ -198,6 +211,15 @@ export function RoomLeaderboardPanel({
     };
   }, [holdersMint]);
   const listRows = realRows ?? rows;
+  /** Real rows are the chain read's (realRows): Sigma identities resolved
+   *  server-side from real owner wallets. Host-passed rows may be the demo
+   *  cohort or fabricated filler, so they never get a real action — a DM to
+   *  a seeded persona would 404, and a fixture must never reach a real
+   *  person's inbox. */
+  const rowsAreReal = realRows !== null;
+  /** The viewer's own handle (the call composer's), so their own row never
+   *  offers to DM themselves. */
+  const viewerHandle = composeCall?.viewerHandle?.toLowerCase() ?? null;
 
   const [shareFor, setShareFor] = useState<string | null>(null);
   // Rows near the BOTTOM of the list scroller clip a downward menu
@@ -215,6 +237,81 @@ export function RoomLeaderboardPanel({
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2200);
   };
+
+  // ── EVERY ROW ACTION IS REAL, OR IT IS NOT OFFERED ──
+  // The ⋮ used to offer Repost / Quote post / Send via DM / Copy link, and
+  // all four only toasted a success — nothing was posted, sent or copied.
+  // What is left is what can be done:
+  //   • Send via DM → the holder themselves (a real Sigma account on a real
+  //     row), through the real DM composer; success shows only after the
+  //     conversation + message POSTs both succeed.
+  //   • Copy link   → the holder's profile URL (Copy wallet → the full owner
+  //     wallet, for a holder with no Sigma account), through
+  //     navigator.clipboard with an honest failure toast.
+  // Repost / Quote have no post shape for a holder row yet, so they are gone
+  // rather than faked.
+  const { shareViaDM, dmModal } = useShareDM();
+  const [dmBusy, setDmBusy] = useState(false);
+  async function dmHolder(r: RoomLeaderRow, rank: number) {
+    if (dmBusy || !r.handle) return;
+    setDmBusy(true);
+    try {
+      // The holders read carries the handle, not the user id the DM API
+      // needs: resolve it exactly (the profile lookup is an exact match).
+      const res = await fetch(
+        `/api/users/${encodeURIComponent(r.handle)}/profile`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) {
+        showToast(
+          res.status === 404
+            ? `Couldn't find @${r.handle} on Sigma.`
+            : "Couldn't open the DM — try again."
+        );
+        return;
+      }
+      const data = (await res.json()) as {
+        profile?: {
+          id?: string;
+          username?: string;
+          displayName?: string | null;
+          avatarUrl?: string | null;
+        };
+      };
+      const p = data.profile;
+      if (!p?.id || !p.username) {
+        showToast("Couldn't open the DM — try again.");
+        return;
+      }
+      shareViaDM({
+        title: r.displayName,
+        subtitle: `#${rank} · ${r.value} · ${subtitle}`,
+        avatarUrl: r.avatarUrl ?? undefined,
+        emoji: "🏆",
+        recipient: {
+          id: p.id,
+          username: p.username,
+          displayName: p.displayName ?? null,
+          avatarUrl: p.avatarUrl ?? null,
+        },
+        message: `You're #${rank} on the ${title} (${r.value}) 🏆${
+          typeof window !== "undefined" ? `\n${window.location.href}` : ""
+        }`,
+      });
+    } catch {
+      showToast("Couldn't open the DM — try again.");
+    } finally {
+      setDmBusy(false);
+    }
+  }
+  async function copyToClipboard(value: string, done: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      showToast(done);
+    } catch {
+      showToast("Couldn't copy — clipboard blocked.");
+    }
+  }
   return (
     <section className="flex h-full flex-col overflow-hidden">
       {!hideHeader && (
@@ -272,11 +369,26 @@ export function RoomLeaderboardPanel({
         {listRows.map((r, i) => {
           const medal = i < 3 ? MEDAL_TONES[i] : null;
           const down = r.value.startsWith("−") || r.value.startsWith("-");
+          // Wallet-only real holders have handle "" — fall back to the
+          // wallet sub, then the rank slot, so keys stay unique. The open ⋮
+          // is keyed on this too: keyed on the bare handle, every wallet-only
+          // row shared "" and one tap opened all of their menus at once.
+          const rowKey = r.handle || r.sub || `row-${i}`;
+          const canDm =
+            rowsAreReal &&
+            r.handle !== "" &&
+            r.handle.toLowerCase() !== viewerHandle;
+          const copy = !rowsAreReal
+            ? null
+            : r.href
+              ? { label: "Copy link", value: r.href, done: "Link copied" }
+              : r.wallet
+                ? { label: "Copy wallet", value: r.wallet, done: "Wallet copied" }
+                : null;
+          const rowName = r.handle ? `@${r.handle}` : r.displayName;
           return (
             <li
-              // Wallet-only real holders have handle "" — fall back to the
-              // wallet sub, then the rank slot, so keys stay unique.
-              key={r.handle || r.sub || `row-${i}`}
+              key={rowKey}
               // The DEX drawer's callout-bubble charcoal (founder pick).
               /* FLAT ROWS (founder 2026-10-16) — the airdrop board's
                  grammar: no per-row border, no row tint, a hover ground and
@@ -345,7 +457,10 @@ export function RoomLeaderboardPanel({
                   </span>
                 )}
               </span>
-              {/* Borderless vertical ⋮ — the standard sharing options. */}
+              {/* Borderless vertical ⋮ — only when the row has a real
+                  action (see "EVERY ROW ACTION IS REAL" above); a row with
+                  none gets no ⋮ at all, never a menu that does nothing. */}
+              {(canDm || copy) && (
               <span className="relative shrink-0">
                 <button
                   type="button"
@@ -355,16 +470,16 @@ export function RoomLeaderboardPanel({
                       const room =
                         scroller.getBoundingClientRect().bottom -
                         e.currentTarget.getBoundingClientRect().bottom;
-                      setShareUp(room < 175);
+                      setShareUp(room < 100);
                     }
-                    setShareFor(shareFor === r.handle ? null : r.handle);
+                    setShareFor(shareFor === rowKey ? null : rowKey);
                   }}
-                  aria-label={`Share @${r.handle}'s row`}
+                  aria-label={`Actions for ${rowName}'s row`}
                   className="grid h-6 w-6 place-items-center rounded-[5px] text-ink-500 transition hover:bg-white/10 hover:text-white"
                 >
                   <MoreVertical size={13} />
                 </button>
-                {shareFor === r.handle && (
+                {shareFor === rowKey && (
                   <>
                     <button
                       type="button"
@@ -381,30 +496,43 @@ export function RoomLeaderboardPanel({
                         MENU_PANEL_CLASS
                       )}
                     >
-                      {["Repost", "Quote post", "Send via DM", "Copy link"].map(
-                        (label) => (
-                          <button
-                            key={label}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setShareFor(null);
-                              showToast(
-                                label === "Copy link"
-                                  ? "Link copied"
-                                  : `${label} — queued to your timeline`
-                              );
-                            }}
-                            className={MENU_ITEM_CLASS}
-                          >
-                            {label}
-                          </button>
-                        )
+                      {canDm && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={dmBusy}
+                          onClick={() => {
+                            setShareFor(null);
+                            void dmHolder(r, i + 1);
+                          }}
+                          className={cn(MENU_ITEM_CLASS, "disabled:opacity-60")}
+                        >
+                          Send via DM
+                        </button>
+                      )}
+                      {copy && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setShareFor(null);
+                            void copyToClipboard(copy.value, copy.done);
+                          }}
+                          className={MENU_ITEM_CLASS}
+                        >
+                          {copy.label}
+                        </button>
                       )}
                     </div>
                   </>
                 )}
               </span>
+              )}
+              {/* Keeps the value column aligned in a real list where one row
+                  (an unresolvable wallet) has nothing to offer. */}
+              {rowsAreReal && !canDm && !copy && (
+                <span className="w-6 shrink-0" aria-hidden />
+              )}
             </li>
           );
         })}
@@ -548,6 +676,7 @@ export function RoomLeaderboardPanel({
           bigger + bolder), pinned under the independently-scrolling
           list, with a copy-CA button. */}
       {devWallet && <DevWalletBubble devWallet={devWallet} />}
+      {dmModal}
     </section>
   );
 }

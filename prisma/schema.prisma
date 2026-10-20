@@ -278,6 +278,7 @@ model User {
   fratsFounded         Frat[]                 @relation("FratsFounded")
   fratMemberships      FratMember[]           @relation("FratMemberships")
   roomMessages         RoomMessage[]          @relation("RoomMessages")
+  roomBans             RoomBan[]              @relation("RoomBans")
 
   // 📣 Callouts — calls this user made + the Diamond-Point rewards
   // they earned (base + multiplier bonuses). See Callout +
@@ -5063,6 +5064,25 @@ model RoomMessage {
 
   @@index([roomKey, createdAt])
   @@index([roomKey, pinnedAt])
+}
+
+// Room bans — community / frat / collection chat. Hand-applied by
+// prisma/sql/2026-10-19-room-ban.sql (NOT APPLIED as of 2026-10-19; nothing
+// reads this model until it is). `scope` is the canonical room
+// (community:<mint> | frat:<fratId> | collection:<collectionId>), so an alias
+// room key cannot dodge a ban. Unban sets liftedAt; rows are never deleted.
+model RoomBan {
+  id         String    @id @default(cuid())
+  scope      String
+  userId     String
+  user       User      @relation("RoomBans", fields: [userId], references: [id], onDelete: Cascade)
+  bannedById String
+  reason     String?
+  createdAt  DateTime  @default(now())
+  liftedAt   DateTime?
+
+  @@unique([scope, userId])
+  @@index([userId])
 }
 
 // ──────────────────────────────────────────────────────────

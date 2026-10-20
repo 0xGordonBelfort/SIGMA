@@ -1,0 +1,105 @@
+// reelClips — the ONE server read behind every Clips reel.
+//
+// The /clips route (server-rendered) and GET /api/clips (the nav Clips modal
+// and the dock's Clips module) render the same reel, and they used to keep
+// two copies of this query. The copies drifted: /clips stopped selecting
+// postId, so every heart / repost / bookmark there lit up and wrote nothing,
+// and neither copy selected the backing Post's counts or the viewer's own
+// engagement, so counts started at 0 and an earlier like showed as off (and
+// took two taps to undo). One select, one flattening, both callers; the
+// VM shaping that follows is src/lib/clips/reelClipShape.ts.
+//
+// ── VISIBILITY NEVER DEPENDS ON THE VIEWER ──
+// The reel is a discovery surface, so it takes the strict protected-account
+// reading — `author.isPrivate = false`, applied to the Clip's own author
+// because a clip's postId is nullable and a post-side filter cannot reach it.
+// `viewerId` only selects THAT viewer's own Like / Repost / Bookmark rows on
+// each clip's backing Post. It never widens what is listed, and counts are
+// public aggregates, so an anonymous read (viewerId null) is safe.
+import "server-only";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import type { ReelClipRow } from "@/lib/clips/reelClipShape";
+
+const REEL_SIZE = 30;
+
+function reelClipSelect(viewerId: string | null) {
+  // At most one row each, and only the viewer's — presence is all the rail
+  // needs (the same take-1 rule feedPostInclude uses for the feeds).
+  const mine = viewerId
+    ? { where: { userId: viewerId }, take: 1, select: { id: true } }
+    : (false as const);
+  return {
+    id: true,
+    title: true,
+    description: true,
+    videoUrl: true,
+    thumbnailUrl: true,
+    durationSec: true,
+    views: true,
+    createdAt: true,
+    // Render lifecycle (PENDING → RENDERING → READY | FAILED; null = plain
+    // upload) — until READY, videoUrl is still the un-encoded master, so the
+    // reel badges the clip as still rendering.
+    renderStatus: true,
+    // Backing Post — the engagement target the rail writes against.
+    postId: true,
+    author: { select: { username: true, displayName: true, avatarUrl: true } },
+    post: {
+      select: {
+        _count: { select: { likes: true, reposts: true, bookmarks: true } },
+        likes: mine,
+        reposts: mine,
+        bookmarks: mine,
+      },
+    },
+  } satisfies Prisma.ClipSelect;
+}
+
+const has = (rows: unknown): boolean => Array.isArray(rows) && rows.length > 0;
+
+/** The reel: public authors' clips, most-viewed first, each with its
+ *  backing Post's counts and `viewerId`'s own engagement on it. */
+export async function readReelClips(
+  viewerId: string | null
+): Promise<ReelClipRow[]> {
+  const rows = await prisma.clip.findMany({
+    where: { author: { isPrivate: false } },
+    // Explicit select — a bare findMany would ship every scalar, including
+    // editPayload render jobs (up to 64KB per clip), and hard-couple the
+    // reel to schema/DB column parity (the /clips page 500'd once when a
+    // sibling branch's `db push` dropped the render columns, 2026-07-16).
+    select: reelClipSelect(viewerId),
+    orderBy: [{ views: "desc" }, { createdAt: "desc" }],
+    take: REEL_SIZE,
+  });
+  return rows.map((c) => ({
+    id: c.id,
+    title: c.title,
+    description: c.description,
+    videoUrl: c.videoUrl,
+    thumbnailUrl: c.thumbnailUrl,
+    durationSec: c.durationSec,
+    views: c.views,
+    createdAt: c.createdAt.toISOString(),
+    renderStatus: c.renderStatus,
+    // Only a clip whose Post row actually came back is engageable.
+    postId: c.post ? c.postId : null,
+    author: c.author,
+    counts: c.post
+      ? {
+          likes: c.post._count.likes,
+          reposts: c.post._count.reposts,
+          bookmarks: c.post._count.bookmarks,
+        }
+      : null,
+    viewer:
+      c.post && viewerId
+        ? {
+            liked: has(c.post.likes),
+            reposted: has(c.post.reposts),
+            bookmarked: has(c.post.bookmarks),
+          }
+        : null,
+  }));
+}

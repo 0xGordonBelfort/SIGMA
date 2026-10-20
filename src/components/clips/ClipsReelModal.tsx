@@ -31,70 +31,12 @@ import { X } from "lucide-react";
 import { ClipViewerModal } from "@/components/post/ClipViewerModal";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { demoReelClips } from "@/lib/clips/demoClips";
+import { shapeReelClip, type ReelClipRow } from "@/lib/clips/reelClipShape";
 import type { MockClip } from "@/lib/mock-content";
 
 interface Props {
   open: boolean;
   onClose: () => void;
-}
-
-/** Row shape GET /api/clips returns (Clip + author include). */
-interface ApiClip {
-  id: string;
-  title: string;
-  videoUrl: string;
-  thumbnailUrl: string | null;
-  durationSec: number | null;
-  views: number;
-  createdAt: string;
-  /** Render lifecycle (PENDING → RENDERING → READY | FAILED); null =
-   *  plain upload. Until READY the videoUrl is the un-encoded master. */
-  renderStatus: string | null;
-  /** Backing timeline Post — present for clips created after the
-   *  backing-post rollout (and for older ones once the backfill script has
-   *  run). Quote / repost / reply target this id. */
-  postId: string | null;
-  author: {
-    username: string;
-    displayName: string | null;
-    avatarUrl: string | null;
-  };
-}
-
-/** Same relative-time shaping the /clips page applies server-side. */
-function relTime(iso: string): string {
-  const s = Math.max(1, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h`;
-  const days = Math.floor(h / 24);
-  return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
-}
-
-function shapeClip(c: ApiClip, demo: boolean): MockClip {
-  return {
-    id: c.id,
-    // Threads the backing post through so the reel's quote/repost actions
-    // hit the real APIs instead of degrading to a local-only toggle.
-    postId: c.postId ?? undefined,
-    title: c.title,
-    // Same rule as /clips: never substitute a random stock photo for a real
-    // clip's poster. Demo seam only (the viewer's switch).
-    thumbnailUrl:
-      c.thumbnailUrl ??
-      (demo ? `https://picsum.photos/seed/clip-${c.id}/640/360` : null),
-    videoUrl: c.videoUrl,
-    durationSec: c.durationSec ?? 0,
-    views: c.views,
-    likes: 0,
-    authorUsername: c.author.username,
-    authorDisplayName: c.author.displayName ?? c.author.username,
-    authorAvatarUrl: c.author.avatarUrl ?? "",
-    postedRel: relTime(c.createdAt),
-    renderStatus: c.renderStatus,
-  };
 }
 
 /** Fetch + shape the reel's clips from GET /api/clips while `active`.
@@ -130,8 +72,12 @@ export function useFetchedClips(active: boolean): {
       try {
         const res = await fetch("/api/clips");
         if (res.ok) {
-          const data = (await res.json()) as { clips?: ApiClip[] };
-          shaped = (data.clips ?? []).map((c) => shapeClip(c, demo));
+          // Same row type + shaper the /clips page uses
+          // (src/lib/clips/reelClipShape.ts): the backing postId the rail
+          // writes through, the Post's real counts and the viewer's own
+          // like / repost / bookmark state.
+          const data = (await res.json()) as { clips?: ReelClipRow[] };
+          shaped = (data.clips ?? []).map((c) => shapeReelClip(c, demo));
         } else {
           failed = true;
         }

@@ -27,10 +27,7 @@ import {
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { getCreatorSubSettings, setPostAudience } from "@/lib/creatorSubs";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
-import {
-  fixtureCatalogMints,
-  isFixtureCalloutSubject,
-} from "@/lib/callouts/fixtureSubject";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -207,20 +204,25 @@ export async function POST(req: Request) {
   // for whom a fixture does not exist: a ⇄ repost of a fixture token or a
   // share of a demo room would reach their timelines as an empty shell. Only
   // an admin with the switch on can see one to share it. Same answer as a
-  // missing quoted post. A fixture-catalog mint that HAS a TokenLaunch row is
-  // real (src/lib/callouts/fixtureSubject.ts: a real row always wins).
+  // missing quoted post.
   if (body.streamId && isDemoRoomId(body.streamId)) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
-  if (
-    body.quotedLaunchMint &&
-    isFixtureCalloutSubject(
-      { subjectKind: "TOKEN", subjectId: body.quotedLaunchMint },
-      fixtureCatalogMints()
-    )
-  ) {
-    const launched = await prisma.tokenLaunch.findUnique({
-      where: { mint: body.quotedLaunchMint },
+  // ── A TOKEN Q-CARD NEEDS A LAUNCH BEHIND IT — ANY MINT, NOT JUST FIXTURES ──
+  // This used to check fixture-catalog mints only, so any OTHER string (an
+  // external pair's mint, a typo, a demo mint outside the catalog) persisted
+  // as quotedLaunchMint — and the shaper (src/lib/posts.ts) resolves Q-cards
+  // from TokenLaunch rows alone, so the timeline got a post with no card, and
+  // for an empty-body ⇄ repost no content at all. Same lookup the shaper
+  // runs, network filter included, so a mint is accepted here exactly when
+  // it will render there. A fixture-catalog mint that HAS a TokenLaunch row
+  // is real, as before (a real row always wins).
+  if (body.quotedLaunchMint) {
+    const launched = await prisma.tokenLaunch.findFirst({
+      where: {
+        mint: body.quotedLaunchMint,
+        OR: [...ROBINHOOD_NETWORK_FILTER.OR],
+      },
       select: { mint: true },
     });
     if (!launched) {

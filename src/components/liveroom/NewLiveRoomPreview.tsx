@@ -169,6 +169,7 @@ import {
 } from "@/lib/liveroom/useLiveAds";
 import { AdManagerModal } from "./ads/AdManagerModal";
 import { HostInfoModal } from "./host/HostInfoModal";
+import { useHostFollow } from "./host/useHostFollow";
 import { MaxChatModal } from "./max/MaxChatModal";
 import { AudienceInviteSheet } from "./host/AudienceInviteSheet";
 // Type-only (erased at compile time, so no runtime cycle with the controller's
@@ -2506,9 +2507,6 @@ export function NewLiveRoomPreview({
   // Max AI chat modal — opened by tapping the Max co-host avatar (anyone can
   // chat with Max). Only shown when Max is enabled as a co-host.
   const [maxChatOpen, setMaxChatOpen] = useState(false);
-  // Whether the viewer follows the host — toggled by the Follow button in the
-  // Host Info modal (audience only).
-  const [followingHost, setFollowingHost] = useState(false);
   // Demo host profile figures surfaced in the Host Info modal (diamond PTS
   // total + receive wallets). Local so Fast Refresh always re-evaluates it.
   // These addresses are INVENTED. Rendering them with copy buttons in a
@@ -2686,6 +2684,29 @@ export function NewLiveRoomPreview({
   // Ash-as-audience demo convention for the Audience toggle.
   const currentUserId =
     embedded || isHost ? viewer.userId : LISTENER_ASH.userId;
+
+  // Host Info's Follow. A REAL space follows the host's real @handle (the
+  // opener's, else the server's creator — never the display-name or "host"
+  // fallbacks) through the follow API, read from the server on every open.
+  // Demo furniture flips locally and sends nothing. Anything else, or the
+  // viewer themself, gets no Follow at all (the modal renders none without
+  // a handler).
+  const realHostHandle = moderationLive
+    ? roomMeta?.hostUsername ?? serverCreator?.username ?? null
+    : null;
+  const hostFollow = useHostFollow({
+    handle: moderationLive
+      ? realHostHandle &&
+        realHostHandle.toLowerCase() !== currentUser?.username?.toLowerCase()
+        ? realHostHandle
+        : null
+      : demoFurniture && currentHost.username !== viewer.username
+        ? currentHost.username
+        : null,
+    // The acting host never sees Follow, so never reads it either.
+    active: hostInfoOpen && !(isHost && isCurrentHost),
+    demo: demoFurniture,
+  });
 
   // Co-hosts = hand-off targets.
   const coHosts: MobileHost[] = stage
@@ -4554,13 +4575,16 @@ export function NewLiveRoomPreview({
           }
           walletAddress={HOST_INFO_DEMO.walletAddress}
           charityWalletAddress={HOST_INFO_DEMO.charityWalletAddress}
-          isFollowing={followingHost}
-          onToggleFollow={() => setFollowingHost((v) => !v)}
+          isFollowing={hostFollow.following}
+          onToggleFollow={hostFollow.toggle}
+          followBusy={hostFollow.busy}
+          followError={hostFollow.error}
         />
 
         {/* Max AI chat — opened by tapping the Max co-host avatar; anyone in the
-            room can chat. Pin is offered only to hosts / co-hosts / speakers (the
-            viewer is on stage), never to listeners. */}
+            room can chat. A message's ⋮ offers only the wired Send via DM; Pin
+            (and Post / Quote / Overlay) return when the room's pin state is
+            wired, gated to hosts / co-hosts / speakers as before. */}
         <MaxChatModal
           open={maxChatOpen}
           onClose={() => setMaxChatOpen(false)}
@@ -4570,7 +4594,6 @@ export function NewLiveRoomPreview({
             avatarUrl: viewer.avatarUrl,
             badges: viewer.badges,
           }}
-          canPin={isHost || speakerIds.has(currentUserId)}
         />
 
         {/* Audience quick-invite — opened by tapping a listener's avatar. */}
