@@ -7313,6 +7313,10 @@ function DockTokenSemiRedesign({
                       roomKey={chatRoomKey}
                       roomName={l.name}
                       cast={chatCast}
+                      // A FAKE_SIGMA_LAUNCHES mint has no Community row: its
+                      // room is the local layer at once. Not isFixtureMint —
+                      // ground real mints can end in "sigma" too.
+                      backendless={chatIsFixture}
                       joinGate={{
                         joined: chatJoined,
                         busy: joinBusy,

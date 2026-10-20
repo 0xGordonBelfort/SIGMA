@@ -8,6 +8,7 @@
 
 import type { ChatMessageVM } from "./store";
 import {
+  isServerMessageId,
   vmFromServerMessage,
   type RoomSendOutcome,
   type ServerRoomMessage,
@@ -150,6 +151,77 @@ export function feedView(f: Feed): ChatMessageVM[] {
   ].sort(byTs);
 }
 
+/** The server row a "Not confirmed" send was delivered as (the copy
+ *  matchCopies pairs with it), or null. An in-flight send's copy is only
+ *  held, never known to be its own until the POST answers. */
+export function copyIdOf(f: Feed, sendId: string): string | null {
+  for (const [rowId, s] of matchCopies(f)) {
+    if (s.id === sendId) return s.phase === "unconfirmed" ? rowId : null;
+  }
+  return null;
+}
+
+/** The server id a reply goes out threaded to (rule 4): a server row's own
+ *  id; for another of this mount's sends, the row its POST answered
+ *  (`known`), else the copy that delivered it. null: its parent never became
+ *  a server row this mount knows — the reply goes unthreaded. */
+export function replyTargetId(
+  f: Feed,
+  parent: string | null,
+  known: ReadonlyMap<string, string>
+): string | null {
+  if (parent === null) return null;
+  if (isServerMessageId(parent)) return parent;
+  return known.get(parent) ?? copyIdOf(f, parent);
+}
+
+/** A server row left the room (an admin's delete, the server's tombstone).
+ *  A "Not confirmed" send it had delivered goes with it: that send IS the
+ *  row, and must not come back as "Not confirmed" — with a Retry that would
+ *  post the deleted message again. */
+export function dropRow(f: Feed, rowId: string): Feed {
+  if (!f.rows.some((r) => r.id === rowId)) return f;
+  const s = matchCopies(f).get(rowId);
+  return {
+    ...f,
+    rows: f.rows.filter((r) => r.id !== rowId),
+    sends: s && s.phase === "unconfirmed" ? f.sends.filter((x) => x.id !== s.id) : f.sends,
+  };
+}
+
+/** Seeded history's ids (lib/chat/store's seedRoomHistory). */
+const SEEDED = "seed-";
+
+/** What the room shows, by how it settled (THE SEND MODEL in ChatRoom.tsx).
+ *  "server": the server's rows with this mount's unconfirmed sends and
+ *  notices — nothing the device stored. "local" (no backend): the local
+ *  layer, which is the whole room. "no-access" / "chat-off": the seeded
+ *  history and nothing stored — the old local-first model stored sends a
+ *  403 kept on the device, which never reached anyone and would read as
+ *  delivered — plus this mount's refused sends and notices. Not settled
+ *  yet: only what this mount typed and announced; null (the spinner) when
+ *  that is nothing. */
+export function roomView(
+  settled: RoomSettle,
+  f: Feed,
+  local: readonly ChatMessageVM[] | null,
+  notices: readonly ChatMessageVM[]
+): ChatMessageVM[] | null {
+  if (settled === "server") {
+    const rows = feedView(f);
+    return notices.length === 0 ? rows : [...rows, ...notices].sort(byTs);
+  }
+  const extra = [...feedView({ ...EMPTY_FEED, sends: f.sends }), ...notices];
+  const base =
+    settled === null || local === null
+      ? null
+      : settled === "local"
+        ? [...local]
+        : local.filter((m) => m.id.startsWith(SEEDED));
+  if (base === null) return extra.length > 0 ? extra.sort(byTs) : null;
+  return extra.length === 0 ? base : [...base, ...extra].sort(byTs);
+}
+
 export function addSend(f: Feed, s: OwnSend): Feed {
   return { ...f, sends: [...f.sends, s] };
 }
@@ -227,27 +299,31 @@ function addRows(f: Feed, fresh: ChatMessageVM[]): Feed {
 }
 
 /** A GET / poll page arrived. A row the feed has takes the server's deleted
- *  / pinned flags (the only authority for it); a new one joins. */
+ *  / pinned flags (the only authority for it) — a deleted one leaves through
+ *  dropRow, taking the send it delivered with it; a new one joins. */
 export function receivePoll(
   f: Feed,
   batch: readonly ServerRoomMessage[],
   viewer: string | null
 ): Feed {
-  let rows = f.rows;
+  let next = f;
   const fresh: ChatMessageVM[] = [];
   for (const raw of batch) {
-    const shown = rows.find((r) => r.id === raw.id);
+    const shown = next.rows.find((r) => r.id === raw.id);
     if (shown) {
-      if (raw.deleted) rows = rows.filter((r) => r.id !== raw.id);
+      if (raw.deleted) next = dropRow(next, raw.id);
       else if ((raw.pinnedAt != null) !== (shown.pinned === true)) {
-        rows = rows.map((r) => (r.id === raw.id ? { ...r, pinned: raw.pinnedAt != null } : r));
+        next = {
+          ...next,
+          rows: next.rows.map((r) => (r.id === raw.id ? { ...r, pinned: raw.pinnedAt != null } : r)),
+        };
       }
       continue;
     }
     if (raw.deleted || fresh.some((r) => r.id === raw.id)) continue;
-    fresh.push(quoted(vmFromServerMessage(raw, viewer), raw.replyToId, [...rows, ...fresh]));
+    fresh.push(quoted(vmFromServerMessage(raw, viewer), raw.replyToId, [...next.rows, ...fresh]));
   }
-  return addRows(rows === f.rows ? f : { ...f, rows }, fresh);
+  return addRows(next, fresh);
 }
 
 /** A send's POST answered. A row: the send is that row — exactly one row per
@@ -273,12 +349,15 @@ export function answerSend(f: Feed, id: string, out: RoomSendOutcome): Feed {
 }
 
 /** The room settled with sends waiting (typed before it answered), in typing
- *  order. "server": POST them, in that order. "local" (no backend): they are
- *  plain local messages — `local` is what the local layer stores. "no-access"
- *  / "chat-off": they cannot go — "Not sent". */
+ *  order, and the notices (system lines) this mount announced meanwhile.
+ *  "server": POST the sends, in that order. "local" (no backend): sends and
+ *  notices are plain local messages — `local` is what the local layer stores,
+ *  in time order. "no-access" / "chat-off": the sends cannot go — "Not sent".
+ *  Anywhere but "local", notices stay in memory, never stored. */
 export function settleQueue(
   queued: readonly OwnSend[],
-  verdict: Exclude<RoomSettle, null>
+  verdict: Exclude<RoomSettle, null>,
+  notices: readonly ChatMessageVM[] = []
 ): { post: string[]; local: ChatMessageVM[]; apply: (f: Feed) => Feed } {
   const ids = new Set(queued.map((s) => s.id));
   if (verdict === "server") {
@@ -287,7 +366,7 @@ export function settleQueue(
   if (verdict === "local") {
     return {
       post: [],
-      local: queued.map((s) => ({ ...s.row, status: undefined })),
+      local: [...queued.map((s) => ({ ...s.row, status: undefined })), ...notices].sort(byTs),
       apply: (f) => ({ ...f, sends: f.sends.filter((s) => !ids.has(s.id)) }),
     };
   }

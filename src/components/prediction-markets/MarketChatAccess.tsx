@@ -113,6 +113,9 @@ function FratChatGate({ frat }: { frat: FratVM }) {
         roomKey={roomKey}
         roomName={frat.name}
         cast={cast}
+        // useCreatorFrat resolves from the demo cohort alone, which has no
+        // server frats: the room is the local layer at once.
+        backendless
         joinGate={{ joined: unlocked, busy: false, onJoin: async () => join() }}
       />
       {!unlocked && (

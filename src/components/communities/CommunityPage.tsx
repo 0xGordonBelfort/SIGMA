@@ -1337,6 +1337,9 @@ export function CommunityPage({
         roomKey={`c-${mint}`}
         roomName={name}
         cast={cast}
+        /* A synthesized mint (`demo`) has no Community row, by design: its
+           room is the local layer at once, never a GET to wait on. */
+        backendless={demo}
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
         /* The grind window, ticking on the header's own eye line left of the

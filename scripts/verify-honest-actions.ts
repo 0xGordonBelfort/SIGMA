@@ -11,7 +11,8 @@
 // ── WHAT THIS GATE PINS ──
 //   §A  the fake-success copy is gone from the app
 //   §B  chat rooms: Warn / Kick / Ban only in the backend-less demo
-//       walkthrough; server pin / unpin / delete follow the server's verdict
+//       walkthrough; server pin / unpin / delete follow the server's verdict;
+//       a signed-out read of a room with no entity is a 404, not a 401
 //   §C  the live room: Host Follow is the real follow; no menu item closes
 //       silently pretending to act
 //   §D  a DM share pays its SHARE engagement only after the DM is delivered
@@ -21,7 +22,9 @@
 //   §G  room bans: the schema is written, NOT applied, and nothing reads it
 //   §H  EXECUTED: the chat send model's pure helpers, on concrete rows —
 //       no message looks delivered unless the server has it, nothing typed
-//       vanishes, nothing shows twice, and none of it touches storage
+//       vanishes, nothing shows twice, a deleted copy takes its send with it,
+//       a reply to a copy-delivered send stays threaded, each settle shows
+//       only what it may, and none of it touches storage
 //
 // Static checks read comment-stripped source, so a comment can never satisfy
 // a check. A deliberate change to a pinned shape fails this gate by design
@@ -106,18 +109,30 @@ section("§B  Chat rooms");
 {
   const f = "src/components/chat/ChatRoom.tsx";
   const s = read(f);
+  // `settled === "local"`, not `serverBacked === false`: a room this session
+  // may not READ (no-access) is not server-backed either, and it has a
+  // backend — a kick there was a stored, shown, fake success.
   check(
     "Warn / Kick / Ban exist only in the demo walkthrough of a room with no backend",
-    /const walkthroughModeration =\s*isAdmin && serverBacked === false && \(demo \|\| DEV_SEEDS\);/.test(s) &&
+    /const walkthroughModeration =\s*isAdmin && settled === "local" && \(demo \|\| DEV_SEEDS\);/.test(s) &&
       /onWarn=\{walkthroughModeration \? warnUser : undefined\}/.test(s) &&
       /onKick=\{walkthroughModeration \? kickUser : undefined\}/.test(s) &&
       /onBan=\{walkthroughModeration \? banUser : undefined\}/.test(s),
-    `${f}: expected walkthroughModeration = isAdmin && serverBacked === false && (demo || DEV_SEEDS), gating all three`
+    `${f}: expected walkthroughModeration = isAdmin && settled === "local" && (demo || DEV_SEEDS), gating all three`
   );
   check(
-    "…and a server-backed message's pin / unpin / delete follow the rooms API's admin verdict",
-    /serverBacked === true && isServerMessageId\(m\.id\) \? serverAdmin : isAdmin/.test(s),
-    `${f}: expected server rows to use serverAdmin`
+    "…a server-backed message's pin / unpin / delete follow the rooms API's admin verdict, and the host's grant reaches only a room with no backend",
+    /serverBacked === true && isServerMessageId\(m\.id\) \? serverAdmin : settled === "local" && isAdmin/.test(s),
+    `${f}: expected server rows to use serverAdmin, every other row the host's grant only when settled local`
+  );
+  const route = read("src/app/api/rooms/[roomKey]/messages/route.ts");
+  // GET's own text (its signature destructures, so body() would stop there).
+  const get = route.slice(route.indexOf("export async function GET"), route.indexOf("export async function POST"));
+  check(
+    "…and a signed-out read of a room with no entity answers 404 (its local layer), not the 401 that refuses every send",
+    /catch \{[^}]*return signedOutRead\(req, ref\);\s*\}/.test(get) &&
+      /if \(!\(await roomEntityExists\(ref\)\)\) return bad\("NOT_FOUND", 404\);/.test(body(route, /async function signedOutRead\(/)),
+    "src/app/api/rooms/[roomKey]/messages/route.ts: GET's requireUser catch must answer signedOutRead (404 for a room with no entity)"
   );
   check(
     "Send DM opens the real DM composer (useShareDM), never a toast",
@@ -313,7 +328,14 @@ async function sectionH() {
       [/commitFeed\(\(f\) => answerSend\(f, id, out\)\)/, "a POST's answer goes through answerSend"],
       [/startPost\(f, id, Date\.now\(\), clockRef\.current, parent !== null && replyToId === null\)/, "the POST start (server clock, unthread)"],
       [/out = await sendRoomMessage\(/, "the POST's outcome is serverSync's"],
-      [/const plan = settleQueue\(\s*feedRef\.current\.sends\.filter\(\(s\) => s\.phase === "queued"\),\s*verdict\s*\)/, "the settle hands settleQueue what waited"],
+      [/const plan = settleQueue\(\s*feedRef\.current\.sends\.filter\(\(s\) => s\.phase === "queued"\),\s*verdict,\s*noticesRef\.current\s*\)/, "the settle hands settleQueue what waited (sends and notices)"],
+      [/const replyToId = replyTargetId\(feedRef\.current, parent, serverIdOfRef\.current\);/, "a reply's parent resolves through replyTargetId (its POST's row, else the copy that delivered it)"],
+      [/roomView\(settled, feed, localRows, notices\)/, "what the room shows is roomView"],
+      [/if \(serverRow\) \{\s*commitFeed\(\(f\) => dropRow\(f, m\.id\)\);/, "a server row's delete is dropRow (its delivered send goes with it)"],
+      [/if \(backendless\) \{\s*settleWith\("local"\);/, "a room the host knows has no backend settles local without a GET"],
+      [/if \(first === ROOM_NO_ACCESS\) \{\s*noAccess\(\);/, "a first no-access answer keeps asking (noAccess)"],
+      [/if \(inc === null\) settleWith\("local"\);\s*else noAccess\(\);/, "…as does a throttled mount's first real no-access answer"],
+      [/useEffect\(\(\) => \{\s*recheckRef\.current\?\.\(\);\s*\}, \[joinedNow, gateOpen\]\);/, "a join / a lifted gate re-asks a no-access room at once"],
       [/const route = newSendRoute\(settledRef\.current\);/, "post() routes by newSendRoute"],
       [/chainRef\.current = serialChain\(\);/, "one serialChain per room"],
       [/requeueSend\(f, m\.id,/, "Retry is requeueSend"],
@@ -337,6 +359,14 @@ async function sectionH() {
       "H0 post() stores a typed message only in a room with no backend",
       (post.match(/appendRoomMessage\(/g) ?? []).length === 1 && /appendRoomMessage\(roomKey, row\)/.test(local),
       `${f}: post()'s one storage write must sit inside if (route === "local")`
+    );
+    const sys = body(s, /const post_system = \(/);
+    check(
+      "H0 a system line is stored only in a room settled local, and stamped on the server's clock like a send",
+      /if \(settledRef\.current !== "local"\) \{\s*setNoticeList\(\[\.\.\.noticesRef\.current, msg\]\);\s*return;\s*\}\s*appendRoomMessage\(roomKey, msg\);/.test(sys) &&
+        (sys.match(/appendRoomMessage\(/g) ?? []).length === 1 &&
+        /ts: Date\.now\(\) \+ clockRef\.current\.offsetMs,/.test(sys),
+      `${f}: post_system must keep a notice in memory unless settled local, and stamp it Date.now() + clockRef.current.offsetMs`
     );
     const settle = body(s, /const settleWith = useCallback\(/);
     check(
@@ -692,6 +722,81 @@ async function sectionH() {
       invariant(true);
     }
     check(`H9 ${runs} random sessions (identical gms, lost answers, late commits, swapped commits): no duplicate, truth at rest`, failures === 0, firstFailure);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H11  deleting the copy that delivered a \"Not confirmed\" send removes the message — the send never comes back", () => {
+    let f = sm.answerSend(sent(sm.EMPTY_FEED, "local-h11", "gm", T0), "local-h11", NO_ANSWER);
+    f = poll(f, srv("cmh11", "gm", T0 + 400));
+    screenIs("H11 the copy delivers it: shown once, as the server's row", f, [`cmh11 "gm" delivered`]);
+    const gone = sm.dropRow(f, "cmh11");
+    screenIs("H11 an admin deletes that row: nothing shows — no \"Not confirmed\", no Retry to post it again", gone, []);
+    check("H11 …the send left the model, not merely the screen", gone.sends.length === 0 && gone.rows.length === 0, JSON.stringify(gone.sends.map((x) => x.id)));
+    screenIs("H11 the server's tombstone on a poll does the same", poll(f, { ...srv("cmh11", "", T0 + 400), deleted: true }), []);
+    // Two of them, one copy each: a delete takes its own pair only.
+    let two = sm.answerSend(sent(sm.EMPTY_FEED, "local-h11a", "gm", T0), "local-h11a", NO_ANSWER);
+    two = sm.answerSend(sent(two, "local-h11b", "gm", T0 + SEC), "local-h11b", NO_ANSWER);
+    two = poll(two, srv("cmh11x", "gm", T0 + 400), srv("cmh11y", "gm", T0 + 1_400));
+    screenIs("H11 two Not confirmed gms, a copy each, one deleted: the other still shows once", sm.dropRow(two, "cmh11x"), [`cmh11y "gm" delivered`]);
+    // Not a copy: the delete takes only its row.
+    const theirs = poll(sm.answerSend(sent(sm.EMPTY_FEED, "local-h11c", "gm", T0), "local-h11c", NO_ANSWER), srv("cmh11them", "gm", T0 + 400, { handle: "someoneelse" }));
+    screenIs("H11 deleting someone else's gm leaves the viewer's Not confirmed send as it was", sm.dropRow(theirs, "cmh11them"), [`local-h11c "gm" Not confirmed`]);
+    const held = poll(sent(sm.EMPTY_FEED, "local-h11d", "gm", T0), srv("cmh11d", "gm", T0 + 400));
+    screenIs("H11 a held copy (its POST still in flight) going leaves the send Sending… — the POST answers it", sm.dropRow(held, "cmh11d"), [`local-h11d "gm" Sending…`]);
+    check("H11 dropping a row the feed does not have changes nothing", sm.dropRow(f, "cm-nope") === f);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H12  a reply to the viewer's own send that a poll's copy delivered stays threaded", () => {
+    const quote = { handle: "you", displayName: "You", text: "chart?" };
+    const none = new Map<string, string>();
+    let f = sm.answerSend(sent(sm.EMPTY_FEED, "local-h12p", "chart?", T0), "local-h12p", NO_ANSWER);
+    f = sm.addSend(f, sm.makeSend(typedRow("local-h12r", "nvm", T0 + SEC, quote), null, "local-h12p", "queued"));
+    check("H12 no copy yet: the parent has no server id (the reply would go unthreaded)", sm.replyTargetId(f, "local-h12p", none) === null);
+    f = poll(f, srv("cmh12p", "chart?", T0 + 300));
+    const target = sm.replyTargetId(f, "local-h12p", none);
+    check("H12 the copy delivered the parent: the reply's POST carries the copy's id", target === "cmh12p", String(target));
+    f = sm.startPost(f, "local-h12r", T0 + SEC, CLOCK, target === null);
+    screenIs("H12 …and it keeps its quote while it sends", f, [`cmh12p "chart?" delivered`, `local-h12r "nvm" Sending… ↩chart?`]);
+    f = sm.answerSend(f, "local-h12r", SENT(srv("cmh12r", "nvm", T0 + 1_300, { replyToId: "cmh12p" })));
+    screenIs("H12 …and lands threaded to it", f, [`cmh12p "chart?" delivered`, `cmh12r "nvm" delivered ↩chart?`]);
+    check("H12 the parent's own POST answer wins over a copy", sm.replyTargetId(f, "local-h12p", new Map([["local-h12p", "cmh12own"]])) === "cmh12own");
+    check("H12 a server row's id passes through", sm.replyTargetId(f, "cmh12x", none) === "cmh12x" && sm.replyTargetId(f, null, none) === null);
+    const refused = sm.answerSend(sent(sm.EMPTY_FEED, "local-h12q", "chart?", T0), "local-h12q", REFUSED);
+    check("H12 a refused parent never became a row: unthreaded", sm.replyTargetId(poll(refused, srv("cmh12q", "chart?", T0 + 300)), "local-h12q", none) === null);
+    const inFlight = poll(sent(sm.EMPTY_FEED, "local-h12s", "chart?", T0), srv("cmh12s", "chart?", T0 + 300));
+    check("H12 a copy only HELD for an in-flight parent is not its id yet", sm.copyIdOf(inFlight, "local-h12s") === null);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H13  each settle shows only what it may: stored rows only in a room with no backend, notices in memory elsewhere", () => {
+    const seeded: ChatMessageVM = { id: "seed-c-x-welcome", handle: "creator", displayName: "Creator", avatarUrl: null, text: "welcome", ts: T0 - 3_600 * SEC, pinned: true };
+    // What the old local-first model stored under a real room's key after a
+    // 403: a send that reached nobody, and a walkthrough kick line.
+    const stored = typedRow("local-old", "typed on main after a 403", T0 - 600 * SEC);
+    const storedSys: ChatMessageVM = { id: "local-sys-old", handle: "system", displayName: "System", avatarUrl: null, text: "@x was kicked from the chat", ts: T0 - 300 * SEC, system: true };
+    const layer = [seeded, stored, storedSys];
+    const notice: ChatMessageVM = { id: "local-sys-now", handle: "system", displayName: "System", avatarUrl: null, text: "@maxg just joined the chat", ts: T0 + 5 * SEC, system: true };
+    const refused = sm.addSend(sm.EMPTY_FEED, sm.makeSend(typedRow("local-h13", "gm", T0 + 10 * SEC), null, null, "refused"));
+    const ids = (v: ChatMessageVM[] | null) => (v === null ? "(spinner)" : v.map((m) => `${m.id}${m.status ? `:${m.status}` : ""}`).join(","));
+    const view = (want: string, got: ChatMessageVM[] | null, name: string) => check(name, ids(got) === want, `got  ${ids(got)}\n      want ${want}`);
+    view("seed-c-x-welcome,local-old,local-sys-old", sm.roomView("local", sm.EMPTY_FEED, layer, []), "H13 no backend: the whole local layer, as it always was");
+    view("seed-c-x-welcome,local-sys-now,local-h13:failed", sm.roomView("no-access", refused, layer, [notice]),
+      "H13 no access: the seeded history only — no stored row reads as delivered — with its Not sent sends and this mount's notices");
+    view("seed-c-x-welcome", sm.roomView("chat-off", sm.EMPTY_FEED, layer, []), "H13 chat off (never rendered, but the same rule)");
+    const live = poll(sm.EMPTY_FEED, srv("cmh13", "gm", T0 + 20 * SEC, { handle: "someoneelse" }));
+    view("local-sys-now,cmh13", sm.roomView("server", live, layer, [notice]), "H13 server-backed: the server's rows and this mount's notices, nothing stored");
+    view("local-sys-now,local-h13:failed", sm.roomView(null, refused, layer, [notice]), "H13 not settled yet: only what this mount typed and announced");
+    view("(spinner)", sm.roomView(null, sm.EMPTY_FEED, layer, []), "H13 …and with nothing of its own, the spinner — not an empty room");
+    view("(spinner)", sm.roomView("local", sm.EMPTY_FEED, null, []), "H13 a local room whose layer is not read yet: the spinner");
+    // A notice announced before the room answered (rule 7).
+    const q = [sm.makeSend(typedRow("local-h13q", "gm", T0 + 2 * SEC), null, null, "queued")];
+    const early: ChatMessageVM = { ...notice, id: "local-sys-early", ts: T0 + SEC };
+    const lp = sm.settleQueue(q, "local", [early]);
+    check("H13 a local settle hands the waiting notices to the local layer with the waiting sends, in time order", lp.local.map((m) => m.id).join(",") === "local-sys-early,local-h13q", lp.local.map((m) => m.id).join(","));
+    for (const v of ["server", "no-access", "chat-off"] as const) {
+      check(`H13 ${v}: a notice is never handed to the local layer (it stays in memory)`, sm.settleQueue(q, v, [early]).local.length === 0);
+    }
   });
 
   // ───────────────────────────────────────────────────────────────────────

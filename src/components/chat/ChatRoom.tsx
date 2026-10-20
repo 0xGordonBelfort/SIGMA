@@ -79,11 +79,13 @@ import {
   addSend,
   answerSend,
   discardSend as dropFromFeed,
-  feedView,
+  dropRow,
   makeSend,
   newSendRoute,
   receivePoll,
+  replyTargetId,
   requeueSend,
+  roomView,
   serialChain,
   settleQueue,
   startPost,
@@ -130,6 +132,13 @@ const CreatePostModal = lazy(() =>
  *  store's own rule); a beta build follows the viewer's switch alone. A
  *  build constant, not the switch. */
 const DEV_SEEDS = !DEMO_MODE && process.env.NODE_ENV === "development";
+
+/** A room that answered "no access" asks again this often while visible
+ *  (and at once on the host's join / gate cue). */
+const NO_ACCESS_RECHECK_MS = 30_000;
+/** A first read that failed for a reason that says nothing (429 / 5xx /
+ *  transport) is retried once this soon, before the 6 s poll takes over. */
+const FIRST_RETRY_MS = 1_500;
 
 /** Room panel tabs (Chat / Chart / Leaderboard) — owned by the host room,
  *  rendered beside the pinned bubble. */
@@ -246,6 +255,7 @@ function MessageRow({
   onShareDm,
   onRetry,
   onDiscard,
+  failNote,
   hearts,
   hearted,
   floating,
@@ -284,6 +294,9 @@ function MessageRow({
    *  no button. */
   onRetry?: (m: ChatMessageVM) => void;
   onDiscard?: (m: ChatMessageVM) => void;
+  /** Why a "Not sent" send could not go, when the room knows (a room this
+   *  session may not post in). Absent = no reason shown. */
+  failNote?: string;
   hearts: number;
   hearted: boolean;
   floating: number;
@@ -688,6 +701,9 @@ function MessageRow({
           <span className="inline-flex items-center gap-1">
             <AlertTriangle size={10} /> Not sent
           </span>
+          {failNote && (
+            <span className="font-medium text-rose-300/80">{failNote}</span>
+          )}
           {onRetry && (
             <button
               type="button"
@@ -866,6 +882,7 @@ export function ChatRoom({
   profilePin,
   openRead,
   announceRef,
+  backendless = false,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -895,8 +912,8 @@ export function ChatRoom({
    *  ⚠️ THE BLUR IS NOT THE SECURITY BOUNDARY, and must never be treated as
    *  one. /api/rooms/[roomKey]/messages already gates `c-<mint>` reads on
    *  "joined OR gate-pass" and answers 403 otherwise, and the room shows a
-   *  403 its local layer (and refuses every send) — so a locked viewer never
-   *  receives a real message at all. What blurs here is the client-side SEEDED history,
+   *  403 its seeded history alone (and refuses every send) — so a locked
+   *  viewer never receives a real message at all. What blurs here is the client-side SEEDED history,
    *  which is procedurally generated filler. If that server gate were ever
    *  relaxed, this blur would become a privacy hole rather than a teaser:
    *  CSS is a picture, and devtools removes it in one click. */
@@ -972,6 +989,14 @@ export function ChatRoom({
    *  announceRef.current?.("@you linked $TICK") after out-of-chat actions
    *  (token linking). Wired to the same post_system the join gate uses. */
   announceRef?: React.MutableRefObject<((text: string) => void) | null>;
+  /** The HOST knows this room has no server backend — a demo-cohort frat, a
+   *  frat only this browser created, a fixture mint's community — so the room
+   *  is the local layer from the first frame, as it always was, with no GET
+   *  to wait on (a throttled or failed one would hold it on a spinner). Pass
+   *  it only on that knowledge: a room that HAS a backend, settled local,
+   *  would show sends as delivered that never reached anyone. Omitted, the
+   *  room asks the server (one round trip). */
+  backendless?: boolean;
 }) {
   /** The local layer (see the hydrate below); null until it is read. */
   const [localRows, setLocalRows] = useState<ChatMessageVM[] | null>(null);
@@ -1013,8 +1038,10 @@ export function ChatRoom({
 
   // Hydrate AFTER mount: seeded history derives timestamps from `now` and
   // local messages come from localStorage — both diverge SSR vs client. This
-  // is the LOCAL layer: what a room with no backend shows (and a room this
-  // session may not read), exactly as before the server sync existed.
+  // is the LOCAL layer: what a room with no backend shows, exactly as before
+  // the server sync existed. A room this session may not read shows only its
+  // seeded part (sendModel's roomView): what this device stored under a real
+  // room's key never reached anyone.
   useEffect(() => {
     const now = Date.now();
     const seeded = seedRoomHistory(roomKey, roomName, cast, now, demo);
@@ -1084,12 +1111,24 @@ export function ChatRoom({
   //  3. Typed before the room settles, a send waits here. Server-backed: they
   //     go in typing order. No backend: they are plain local messages. No
   //     access or chat off: "Not sent", as is every send typed there after.
+  //     No access is not final: the room asks again — slowly, and at once
+  //     when the viewer joins or the token gate lifts — and on a page it
+  //     becomes server-backed, its "Not sent" rows gaining Retry.
   //  4. One POST at a time per room (serialChain). A reply to the viewer's own
-  //     send goes once that send has its server id — unthreaded, and showing
-  //     no quote, if it never got one.
+  //     send goes once that send has its server id — the row its POST
+  //     answered, or the copy that delivered it — unthreaded, and showing no
+  //     quote, if it never got one.
   //  5. Retry only where a send can go. Updaters are pure; nothing a room
   //     started touches the screen after it changes or unmounts (epochRef).
-  // A room with no backend is the local layer, exactly as it always was.
+  //  6. A server row that leaves (an admin's delete) takes the "Not
+  //     confirmed" send it delivered with it (dropRow) — it never comes back.
+  //  7. System lines (a join, a linked token) are this mount's, in memory,
+  //     everywhere but a room with no backend — stamped on the server's clock
+  //     like a send, and stored only once the room settles local.
+  // A room with no backend is the local layer, exactly as it always was: at
+  // once when the host knows it (`backendless`), after the room's one 404
+  // otherwise — the one change from the local-first model, which showed every
+  // room's local layer before it asked.
   /** The feed: the latest truth in a ref (every handler reads it), the
    *  state its render. Every change is one pure sendModel function applied
    *  once, in event order (commitFeed) — no updater StrictMode could rerun. */
@@ -1114,9 +1153,15 @@ export function ChatRoom({
     );
   }, [viewer, commitFeed]);
 
-  /** System lines (a join, a linked token) in a server-backed room: this
-   *  mount's own, in memory. A local room keeps them in its layer. */
+  /** System lines (a join, a linked token) this mount announced in a room
+   *  not settled local: its own, in memory (rule 7). A local room keeps them
+   *  in its layer. The ref is what a settle reads. */
+  const noticesRef = useRef<ChatMessageVM[]>([]);
   const [notices, setNotices] = useState<ChatMessageVM[]>([]);
+  const setNoticeList = useCallback((list: ChatMessageVM[]) => {
+    noticesRef.current = list;
+    setNotices(list);
+  }, []);
   /** local id -> server id, for this mount's delivered sends (rule 4). */
   const serverIdOfRef = useRef<Map<string, string>>(new Map());
   const chainRef = useRef(serialChain());
@@ -1135,12 +1180,7 @@ export function ChatRoom({
         const s = feedRef.current.sends.find((x) => x.id === id);
         if (!s || s.phase !== "queued" || epochRef.current !== epoch) return;
         const parent = s.replyToId;
-        const replyToId =
-          parent === null
-            ? null
-            : isServerMessageId(parent)
-              ? parent
-              : (serverIdOfRef.current.get(parent) ?? null);
+        const replyToId = replyTargetId(feedRef.current, parent, serverIdOfRef.current);
         commitFeed((f) =>
           startPost(f, id, Date.now(), clockRef.current, parent !== null && replyToId === null)
         );
@@ -1157,15 +1197,18 @@ export function ChatRoom({
     [roomKey, commitFeed]
   );
 
-  /** The room answered: what waited goes where the answer says (rule 3). */
+  /** The room answered: what waited goes where the answer says (rules 3, 7). */
   const settleWith = useCallback(
     (verdict: Exclude<RoomSettle, null>) => {
       settle(verdict);
       const plan = settleQueue(
         feedRef.current.sends.filter((s) => s.phase === "queued"),
-        verdict
+        verdict,
+        noticesRef.current
       );
       commitFeed(plan.apply);
+      // A local room's notices live in its layer from here on.
+      if (verdict === "local" && noticesRef.current.length > 0) setNoticeList([]);
       if (plan.local.length > 0) {
         for (const row of plan.local) appendRoomMessage(roomKey, row);
         setLocalRows((prev) => [...(prev ?? []), ...plan.local].sort((a, b) => a.ts - b.ts));
@@ -1173,23 +1216,43 @@ export function ChatRoom({
       if (verdict === "chat-off") setChatOff(true);
       for (const id of plan.post) runSend(id);
     },
-    [roomKey, settle, commitFeed, runSend]
+    [roomKey, settle, commitFeed, runSend, setNoticeList]
   );
+
+  /** While the room answers "no access": ask it again. Set by the sync
+   *  effect, run on its slow tick and on the host's cue (below) — never by
+   *  restarting the effect, which would reset what the room shows and drop
+   *  the sends it refused. */
+  const recheckRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     settle(null);
     setServerAdmin(false);
     setChatOff(false);
     commitFeed(() => EMPTY_FEED);
-    setNotices([]);
+    setNoticeList([]);
     lastServerIdRef.current = null;
     serverIdOfRef.current = new Map();
     chainRef.current = serialChain();
     clockRef.current = UNMEASURED_CLOCK;
+    recheckRef.current = null;
+    // ── A ROOM THE HOST KNOWS HAS NO BACKEND IS LOCAL AT ONCE ──
+    // No GET to wait on, so no spinner and no "Sending…" while a throttled
+    // or failed read retries — the local layer, as it always was.
+    if (backendless) {
+      settleWith("local");
+      return () => {
+        epochRef.current += 1;
+      };
+    }
     let stop = false;
     /** A settle is waiting on the viewer — the poll must not start another. */
     let settling = false;
+    /** A tick's read is in flight — the next tick waits its turn. */
+    let ticking = false;
     let timer: ReturnType<typeof setInterval> | null = null;
+    let quick: ReturnType<typeof setTimeout> | null = null;
+    let recheckTimer: ReturnType<typeof setInterval> | null = null;
     let viewerWait: ReturnType<typeof setTimeout> | null = null;
     const merge = (page: RoomFetchResult, viewer: string | null) => {
       setServerAdmin(page.admin);
@@ -1228,27 +1291,59 @@ export function ChatRoom({
       settleWith("server");
       return true;
     };
-    (async () => {
-      // ── A THROTTLED MOUNT IS NOT AN UNBACKED ROOM ──
-      // A 429 (the 40/min read limiter), a 5xx or a dropped connection says
-      // nothing about whether the room has a backend: ROOM_FETCH_RETRY leaves
-      // it unsettled and the poll asks again (lastServerIdRef is still null,
-      // so the next tick is the same full fetch). Only a real answer settles.
-      const first = await fetchRoomMessagesDetailed(roomKey);
-      if (stop) return;
-      if (first === ROOM_CHAT_DISABLED) {
-        // No poll: the answer is permanent for this room.
-        settleWith("chat-off");
-        return;
-      }
-      if (first === null || first === ROOM_NO_ACCESS) {
-        settleWith(first === null ? "local" : "no-access");
-        return;
-      }
-      if (first !== ROOM_FETCH_RETRY && !(await settleOn(first))) return;
-      timer = setInterval(async () => {
-        // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
-        if (document.visibilityState !== "visible" || settling) return;
+    const startPoll = () => {
+      if (timer === null) timer = setInterval(() => void tick(), 6000);
+    };
+    const stopPoll = () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+      if (quick) clearTimeout(quick);
+      quick = null;
+    };
+    const endRecheck = () => {
+      recheckRef.current = null;
+      if (recheckTimer) clearInterval(recheckTimer);
+      recheckTimer = null;
+    };
+    // ── NO ACCESS IS NOT FINAL ──
+    // A 401 / 403 says THIS session may not read the room now. Joining, buying
+    // the token or a refreshed session changes that on the same page, so the
+    // room asks again: every NO_ACCESS_RECHECK_MS while visible, and at once
+    // when the host's join / gate state moves. The first real page settles it
+    // server-backed — the sends it refused become Retry-able "Not sent" rows.
+    const noAccess = () => {
+      settleWith("no-access");
+      let asking = false;
+      const recheck = async () => {
+        if (stop || asking || settling || settledRef.current !== "no-access") return;
+        asking = true;
+        try {
+          const page = await fetchRoomMessagesDetailed(roomKey);
+          if (stop || settledRef.current !== "no-access") return;
+          if (page === ROOM_CHAT_DISABLED) {
+            endRecheck();
+            settleWith("chat-off");
+            return;
+          }
+          // Still no access, a failed read, or a 404 (the room's entity is
+          // gone): the room stays as it is.
+          if (typeof page !== "object" || page === null) return;
+          endRecheck();
+          if (await settleOn(page)) startPoll();
+        } finally {
+          asking = false;
+        }
+      };
+      recheckRef.current = () => void recheck();
+      recheckTimer = setInterval(() => {
+        if (document.visibilityState === "visible") void recheck();
+      }, NO_ACCESS_RECHECK_MS);
+    };
+    const tick = async () => {
+      // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
+      if (document.visibilityState !== "visible" || settling || ticking) return;
+      ticking = true;
+      try {
         const inc = await fetchRoomMessagesDetailed(roomKey, lastServerIdRef.current);
         if (stop || settling || inc === ROOM_FETCH_RETRY) return;
         const unsettled = settledRef.current === null;
@@ -1256,7 +1351,7 @@ export function ChatRoom({
           // A throttled first fetch finally answering (or a later setter):
           // stop syncing and say so, whatever was shown before.
           settleWith("chat-off");
-          if (timer) clearInterval(timer);
+          stopPoll();
           return;
         }
         if (inc === null || inc === ROOM_NO_ACCESS) {
@@ -1264,8 +1359,9 @@ export function ChatRoom({
           // session shows on the next send instead, as "Not sent") — ignored.
           // Unsettled, it is the throttled mount's first real answer.
           if (unsettled) {
-            settleWith(inc === null ? "local" : "no-access");
-            if (timer) clearInterval(timer);
+            stopPoll();
+            if (inc === null) settleWith("local");
+            else noAccess();
           }
           return;
         }
@@ -1274,31 +1370,68 @@ export function ChatRoom({
           return;
         }
         merge(inc, viewerRef.current);
-      }, 6000);
+      } finally {
+        ticking = false;
+      }
+    };
+    (async () => {
+      // ── A THROTTLED MOUNT IS NOT AN UNBACKED ROOM ──
+      // A 429 (the 40/min read limiter), a 5xx or a dropped connection says
+      // nothing about whether the room has a backend: ROOM_FETCH_RETRY leaves
+      // it unsettled and the room asks again — once soon, then on the poll
+      // (lastServerIdRef is still null, so that is the same full fetch). Only
+      // a real answer settles.
+      const first = await fetchRoomMessagesDetailed(roomKey);
+      if (stop) return;
+      if (first === ROOM_CHAT_DISABLED) {
+        // No poll: the answer is permanent for this room.
+        settleWith("chat-off");
+        return;
+      }
+      if (first === null) {
+        settleWith("local");
+        return;
+      }
+      if (first === ROOM_NO_ACCESS) {
+        noAccess();
+        return;
+      }
+      if (first === ROOM_FETCH_RETRY) {
+        quick = setTimeout(() => {
+          quick = null;
+          void tick();
+        }, FIRST_RETRY_MS);
+      } else if (!(await settleOn(first))) {
+        return;
+      }
+      startPoll();
     })();
     return () => {
       stop = true;
       epochRef.current += 1;
-      if (timer) clearInterval(timer);
+      stopPoll();
+      endRecheck();
       if (viewerWait) clearTimeout(viewerWait);
     };
-  }, [roomKey, settle, commitFeed, settleWith]);
+  }, [roomKey, backendless, settle, commitFeed, settleWith, setNoticeList]);
 
-  /** What the feed shows (THE SEND MODEL): server-backed, the server's rows
-   *  with this mount's notices and unconfirmed sends; a local room (or one
-   *  this session may not read), the local layer with its refused sends;
-   *  before the room answers, only what was typed. */
-  const messages = useMemo<ChatMessageVM[] | null>(() => {
-    const byTs = (a: ChatMessageVM, b: ChatMessageVM) => a.ts - b.ts;
-    if (settled === "server") {
-      const rows = feedView(feed);
-      return notices.length === 0 ? rows : [...rows, ...notices].sort(byTs);
-    }
-    const sends = feedView({ ...EMPTY_FEED, sends: feed.sends });
-    const base = settled === null ? null : localRows;
-    if (base === null) return sends.length > 0 ? sends : null;
-    return sends.length === 0 ? base : [...base, ...sends].sort(byTs);
-  }, [settled, feed, notices, localRows]);
+  // The host's cue for a no-access room: the viewer just joined, or the token
+  // gate lifted (rule 3). A no-op in any other state.
+  const joinedNow = joinGate?.joined === true;
+  const gateOpen = gateLock == null;
+  useEffect(() => {
+    recheckRef.current?.();
+  }, [joinedNow, gateOpen]);
+
+  /** What the feed shows (THE SEND MODEL; sendModel's roomView): server-
+   *  backed, the server's rows with this mount's notices and unconfirmed
+   *  sends; a local room, the local layer; a room this session may not read,
+   *  the seeded history (never a stored row) with its refused sends and
+   *  notices; before the room answers, only what this mount typed. */
+  const messages = useMemo<ChatMessageVM[] | null>(
+    () => roomView(settled, feed, localRows, notices),
+    [settled, feed, notices, localRows]
+  );
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = scrollRef.current;
@@ -1620,10 +1753,16 @@ export function ChatRoom({
         return;
       }
     }
-    // A server row's delete is the server's tombstone; the local layer's rows
-    // keep the `removed` overlay (it is what hides a seeded row).
-    if (!serverRow) removeRoomMessage(roomKey, m.id);
-    editRows(serverRow, (rows) => rows.filter((x) => x.id !== m.id));
+    // A server row's delete is the server's tombstone, and the "Not
+    // confirmed" send it delivered goes with it (rule 6) — never back as a
+    // send whose Retry would post the deleted text again. The local layer's
+    // rows keep the `removed` overlay (it is what hides a seeded row).
+    if (serverRow) {
+      commitFeed((f) => dropRow(f, m.id));
+    } else {
+      removeRoomMessage(roomKey, m.id);
+      editRows(false, (rows) => rows.filter((x) => x.id !== m.id));
+    }
     showToast("Message deleted");
   };
   const warnUser = (m: ChatMessageVM) => {
@@ -1644,15 +1783,17 @@ export function ChatRoom({
   // None of the three has a server action: Warn and Kick only wrote a local
   // system line ("@x was kicked from the chat") nobody else ever saw, and Ban
   // hid the user on the admin's own device while the server kept serving and
-  // accepting them. On a server-backed room that is success shown for
-  // nothing, so they are offered only where the whole room is the local demo
-  // layer — no backend for this room, and the viewer's demo switch on (or a
-  // plain `next dev`). Real moderation needs a server ban (a schema change,
-  // the founder's call).
+  // accepting them. On a real room that is success shown for nothing, so they
+  // are offered only where the whole room is the local demo layer — settled
+  // "local" (no backend for this room: a room this session may not READ has
+  // one), and the viewer's demo switch on (or a plain `next dev`). Real
+  // moderation needs a server ban (a schema change, the founder's call).
   const walkthroughModeration =
-    isAdmin && serverBacked === false && (demo || DEV_SEEDS);
+    isAdmin && settled === "local" && (demo || DEV_SEEDS);
   /** Pin / Unpin / Delete for one row: the server's verdict on a server row,
-   *  the host's grant on the demo layer's rows. */
+   *  the host's grant on the rows of a room with no backend — nowhere else
+   *  (a no-access room's rows, a server room's notices: no server action, so
+   *  a pin / delete would happen on this device alone). */
   const canManageRow = (m: ChatMessageVM) =>
     // An unconfirmed send is not on the server and not a demo row: there is
     // nothing to pin or delete but the row itself (Discard does that).
@@ -1661,7 +1802,7 @@ export function ChatRoom({
     // stored) in a room not settled server-backed: no PATCH would run, so a
     // pin / delete would happen on this device alone.
     (serverBacked === true || !isServerMessageId(m.id)) &&
-    (serverBacked === true && isServerMessageId(m.id) ? serverAdmin : isAdmin);
+    (serverBacked === true && isServerMessageId(m.id) ? serverAdmin : settled === "local" && isAdmin);
 
   // ── Hearts + diamonds (live-room parity: every 25 taps → explosion,
   //    one diamond to the room/token + one to the creator). ──
@@ -1994,17 +2135,21 @@ export function ChatRoom({
   };
   const post_system = (text: string) => {
     const msg: ChatMessageVM = {
-      id: `local-sys-${Date.now().toString(36)}`,
+      id: `local-sys-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       handle: "system",
       displayName: "System",
       avatarUrl: null,
       text,
-      ts: Date.now(),
+      // The server's clock, like a send (post()): a notice sorts among the
+      // server's rows. The offset is 0 until a page measured it.
+      ts: Date.now() + clockRef.current.offsetMs,
       mine: false,
       system: true,
     };
-    if (settledRef.current === "server") {
-      setNotices((prev) => [...prev, msg]);
+    // Rule 7: stored only in a room settled local. Before the room answers it
+    // waits in memory (a local settle stores it then); a real room's never is.
+    if (settledRef.current !== "local") {
+      setNoticeList([...noticesRef.current, msg]);
       return;
     }
     appendRoomMessage(roomKey, msg);
@@ -2502,6 +2647,11 @@ export function ChatRoom({
                   onBan={walkthroughModeration ? banUser : undefined}
                   onReply={startReply}
                   onShareDm={canDmAuthor(m) ? dmAuthor : undefined}
+                  failNote={
+                    m.status === "failed" && settled === "no-access"
+                      ? "You can't post here yet"
+                      : undefined
+                  }
                   onRetry={
                     (m.status === "failed" || m.status === "unknown") &&
                     serverBacked === true &&

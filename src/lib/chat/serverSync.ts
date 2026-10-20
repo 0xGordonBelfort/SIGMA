@@ -14,7 +14,8 @@
 //
 // 401 / 403 (and a 409 that is not CHAT_DISABLED) are not "no backend"
 // either: the room exists and THIS session may not read it (signed out, a
-// lapsed cookie, MEMBERS_ONLY, GATE_NOT_MET).
+// lapsed cookie, MEMBERS_ONLY, GATE_NOT_MET). The route asks existence first
+// for a signed-out read, so a room with no entity is a 404 to everyone.
 // fetchRoomMessagesDetailed says so (ROOM_NO_ACCESS) for ChatRoom's send
 // model, which must never turn a send into a plain, delivered-looking row on
 // that answer. fetchRoomMessages keeps the coarse contract (null) for every

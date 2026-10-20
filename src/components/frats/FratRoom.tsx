@@ -269,6 +269,12 @@ export function FratRoom({
          *  else). Never the dev/beta grant that `admin` carries: that grant
          *  is visual, and the server refuses it. */
         creator?: boolean;
+        /** The frat has NO server backend: a demo-cohort / bench fixture, or
+         *  one only this browser created (isLocal). Its room is the local
+         *  layer from the first frame (ChatRoom's backendless). NOT a local
+         *  MIRROR of a server frat — that resolves here when /api/frats/[id]
+         *  failed for a moment, and its room must still ask the server. */
+        backendless?: boolean;
       }
   >({ status: "loading" });
   const [linkedMint, setLinkedMint] = useState<string | null>(null);
@@ -306,6 +312,9 @@ export function FratRoom({
         setState({ status: "missing" });
         return;
       }
+      // A local row without isLocal is a server frat's offline mirror
+      // (CreateDockPanel) — it has a backend; everything else here has none.
+      const backendless = s.isLocal === true || !locals.includes(s);
       // Admin roster edits overlay the seeded members (Manage Members) —
       // but chat history keeps seeding from the ORIGINAL roster.
       const seedCast = s.members;
@@ -315,7 +324,7 @@ export function FratRoom({
         s.isLocal === true ||
         DEMO_MODE ||
         process.env.NODE_ENV === "development";
-      setState({ status: "ready", s, member, admin: member, server: false, seedCast });
+      setState({ status: "ready", s, member, admin: member, server: false, seedCast, backendless });
       // Link overlay: the store beats the seeded value (demo frats can
       // link/unlink in-browser too).
       setLinkedMint(loadFratLink(s.id) ?? s.linkedMint ?? null);
@@ -688,6 +697,7 @@ export function FratRoom({
         roomName={s.name}
         cast={cast}
         viewerHandle={state.status === "ready" ? (state.viewerHandle ?? null) : null}
+        backendless={state.status === "ready" && state.backendless === true}
         isAdmin={isAdmin}
         panelTabs={{
           // Chart/Leaderboard only exist once a token is linked; the +

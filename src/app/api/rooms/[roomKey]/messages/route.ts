@@ -33,8 +33,10 @@
 //                                    and the community gate refused every
 //                                    participant but the creator.
 //
-// Rooms whose kind requires a server entity (c-, sq-, s-) 404 when it does not
-// exist, and the client keeps those on its demo layer. ⚠️ THE OPEN KINDS DO
+// Rooms whose kind requires a server entity (c-, sq-, s-, col-) 404 when it
+// does not exist — to a signed-out read too (see roomEntityExists), so a room
+// with no backend never reads as "the room exists, sign in" — and the client
+// keeps those on its demo layer. ⚠️ THE OPEN KINDS DO
 // NOT: resolveAccess returns ok for m- and p- WITHOUT looking anything up, so
 // `m-<anything>` and `p-<anything>` accept writes from any signed-in user.
 // That is the accepted cost of an open comments door (a RoomMessage row is the
@@ -256,6 +258,54 @@ async function resolveAccess(
   return { ok: true, admin };
 }
 
+/** Does the room's server entity exist? Asked only for a SIGNED-OUT read,
+ *  which has no access to check: an unknown room answers 404 (the client's
+ *  "no backend", its local layer) rather than the 401 that means "this room
+ *  exists, and this session may not read it". The open kinds need no entity,
+ *  so they exist. Existence only — the same lookups resolveAccess makes, and
+ *  nothing a signed-out caller cannot already see (community and collection
+ *  pages are public, and GET /api/frats lists every frat with its id). */
+async function roomEntityExists(ref: RoomRef): Promise<boolean> {
+  if (ref.kind === "market" || ref.kind === "presale") return true;
+  if (ref.kind === "collection") {
+    const row = await prisma.collection.findUnique({
+      where: { id: ref.collectionId },
+      select: { id: true },
+    });
+    return row !== null;
+  }
+  if (ref.kind === "frat") {
+    const row = await prisma.frat.findUnique({
+      where: { id: ref.fratId },
+      select: { id: true },
+    });
+    return row !== null;
+  }
+  const row = await prisma.community.findFirst({
+    where: { launch: { mint: ref.mint } },
+    select: { id: true },
+  });
+  return row !== null;
+}
+
+/** The signed-out read's answer: 404 for a room with no entity, else 401.
+ *  Bounded per source (best-effort, like every limiter here — the header is
+ *  client-supplied): over the bound, or when the lookup itself fails, it
+ *  answers the 401 it always did, without asking. Never a 429, so the
+ *  client's reading of a GET 429 (a signed-in user's read limiter) holds. */
+async function signedOutRead(req: Request, ref: RoomRef) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const rl = rateLimit(`rooms:read:anon:${ip}`, { max: 60, windowMs: 60 * 1000 });
+  if (rl.ok) {
+    try {
+      if (!(await roomEntityExists(ref))) return bad("NOT_FOUND", 404);
+    } catch {
+      /* no answer about existence: the plain 401 below */
+    }
+  }
+  return bad("UNAUTHORIZED", 401);
+}
+
 // `id` rides along so a viewer can DM a message's author (ChatRoom's
 // "Send DM"). Not a new disclosure: user ids are already public through
 // GET /api/users/search and /api/users/[username]/profile.
@@ -311,7 +361,10 @@ export async function GET(
   try {
     user = await requireUser();
   } catch {
-    return bad("UNAUTHORIZED", 401);
+    // Signed out: a room with no backend still says so (404), so it is the
+    // client's local layer — the signed-out dev benches included — and not
+    // a "no access" room that refuses every send.
+    return signedOutRead(req, ref);
   }
 
   // ── THE READ PATH IS RATE LIMITED TOO ──
