@@ -210,7 +210,7 @@ function DemoMenuButton({ demoOn }: { demoOn: boolean }) {
             <BetaDemoSwitch on={demoOn} />
           </div>
           <p className="mt-1.5 text-[11.5px] leading-snug text-[#8b938b]">
-            Shows demo rooms, rosters and speak requests. Reloads the page.
+            Shows demo content across the app — DMs, posts, boards, rooms. Only you see it. Reloads the page.
           </p>
         </div>
       </TopBarMenuPortal>
