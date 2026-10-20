@@ -178,6 +178,40 @@ export async function viewerMaySeePostsOf(
   }
 }
 
+/**
+ * May this viewer OPEN this one post (its permalink, its JSON read, its
+ * comment thread)? The protected-account rule above, plus blocks: a signed-in
+ * viewer in a Block relation with the author — either direction — gets the
+ * same not-found a deleted post gives (founder 2026-10-20: "If you've blocked
+ * someone, seeing their post on their page defeats the block"). The author
+ * always opens their own post. Signed-out viewers have no blocks.
+ *
+ * FAILS CLOSED like viewerMaySeePostsOf: a Block read that throws hides the
+ * post (a reload fixes over-hiding; under-hiding defeats a block).
+ */
+export async function viewerMayOpenPost(
+  authorId: string,
+  viewerId: string | null
+): Promise<boolean> {
+  if (viewerId && viewerId === authorId) return true;
+  if (!(await viewerMaySeePostsOf(authorId, viewerId))) return false;
+  if (!viewerId) return true;
+  try {
+    const block = await prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: viewerId, blockedId: authorId },
+          { blockerId: authorId, blockedId: viewerId },
+        ],
+      },
+      select: { id: true },
+    });
+    return !block;
+  } catch {
+    return false;
+  }
+}
+
 export interface ShapedPost {
   id: string;
   body: string | null;

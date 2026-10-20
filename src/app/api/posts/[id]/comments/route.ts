@@ -9,6 +9,7 @@ import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import {
   blockedAuthorIdsFor,
+  viewerMayOpenPost,
   viewerMaySeePostsOf,
   visibleAuthorWhere,
 } from "@/lib/posts";
@@ -36,6 +37,18 @@ export async function GET(
   // moment the viewer blocks its author (block a reply's author, then Load
   // more) — the skip then silently drops the next VISIBLE reply instead.
   // The keyset excludes the anchor by position, whatever the filter says.
+  // The thread is part of the post: a viewer who may not open the post
+  // (a protected author they don't follow, or a Block either way) gets the
+  // same 404 the permalink and GET /api/posts/[id] give — never its replies.
+  const parent = await prisma.post.findUnique({
+    where: { id },
+    select: { authorId: true },
+  });
+  const viewer = await getCurrentUser().catch(() => null);
+  if (!parent || !(await viewerMayOpenPost(parent.authorId, viewer?.id ?? null))) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
   const url = new URL(req.url);
   const cursor = url.searchParams.get("cursor");
   const rawLimit = Number(url.searchParams.get("limit") ?? 100);
@@ -68,7 +81,6 @@ export async function GET(
   // own, so the spread is safe (see visibleAuthorWhere's contract).
   // Resolved once and reused by the subscriber redaction below — this used to
   // be read after the fetch, which is why the gate could not use it.
-  const viewer = await getCurrentUser().catch(() => null);
 
   // ── NOR A REPLY FROM SOMEONE ON THE OTHER SIDE OF A BLOCK ──
   // The feeds already drop authors in a Block relation with the viewer, in

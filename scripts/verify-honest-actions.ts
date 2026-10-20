@@ -463,7 +463,7 @@ section("§J  Comment threads never serve a blocked author's reply");
   const get = route.slice(route.indexOf("export async function GET"), route.indexOf("export async function POST"));
   check(
     "J1 the thread API filters blocked authors (signed-in viewers only) next to visibleAuthorWhere",
-    /import \{\s*blockedAuthorIdsFor,\s*viewerMaySeePostsOf,\s*visibleAuthorWhere,\s*\} from "@\/lib\/posts";/.test(route) &&
+    /import \{\s*blockedAuthorIdsFor,\s*viewerMayOpenPost,\s*viewerMaySeePostsOf,\s*visibleAuthorWhere,\s*\} from "@\/lib\/posts";/.test(route) &&
       /const blockedAuthorIds = viewer \? await blockedAuthorIdsFor\(viewer\.id\) : \[\];\s*const rows = await prisma\.post\.findMany\(\{\s*where: \{\s*parentPostId: id,\s*\.\.\.vis/.test(get),
     "src/app/api/posts/[id]/comments/route.ts"
   );
@@ -476,9 +476,30 @@ section("§J  Comment threads never serve a blocked author's reply");
   const page = read("src/app/(app)/posts/[id]/page.tsx");
   check(
     "J3 the permalink's SSR replies are block-filtered too (signed-out: no filter)",
-    /import \{\s*blockedAuthorIdsFor,\s*shapePosts,\s*viewerMaySeePostsOf,\s*visibleAuthorWhere,\s*\} from "@\/lib\/posts";/.test(page) &&
+    /import \{\s*blockedAuthorIdsFor,\s*shapePosts,\s*viewerMayOpenPost,\s*viewerMaySeePostsOf,\s*visibleAuthorWhere,\s*\} from "@\/lib\/posts";/.test(page) &&
       /\(me \? blockedAuthorIdsFor\(me\.id\) : Promise\.resolve<string\[\]>\(\[\]\)\)\.then\(\s*\(blockedAuthorIds\) =>\s*prisma\.post\.findMany\(\{\s*where: \{\s*parentPostId: id,\s*\.\.\.visibleAuthorWhere\(me\?\.id \?\? null\),\s*\.\.\.\(blo/.test(page),
     "src/app/(app)/posts/[id]/page.tsx"
+  );
+  const lib = read("src/lib/posts.ts");
+  const open = (() => {
+    const at = lib.indexOf("export async function viewerMayOpenPost(");
+    return at < 0 ? "" : lib.slice(at, lib.indexOf("\n}\n", at) + 2);
+  })();
+  check(
+    "J7 a blocked author's post is not openable (either direction), and a failed Block read hides it",
+    /if \(!\(await viewerMaySeePostsOf\(authorId, viewerId\)\)\) return false;/.test(open) &&
+      /\{ blockerId: viewerId, blockedId: authorId \}/.test(open) && /\{ blockerId: authorId, blockedId: viewerId \}/.test(open) &&
+      /catch \{\s*return false;\s*\}/.test(open) && /if \(viewerId && viewerId === authorId\) return true;/.test(open),
+    "src/lib/posts.ts viewerMayOpenPost"
+  );
+  const api = read("src/app/api/posts/[id]/route.ts");
+  check(
+    "J8 …the permalink, GET /api/posts/[id] and the thread read all use it (same 404 as a deleted post)",
+    /if \(!\(await viewerMayOpenPost\(postRow\.authorId, me\?\.id \?\? null\)\)\) \{\s*notFound\(\);/.test(page) &&
+      /if \(!\(await viewerMayOpenPost\(post\.authorId, viewer\?\.id \?\? null\)\)\) \{\s*return NextResponse\.json\(\{ error: "NOT_FOUND" \}, \{ status: 404 \}\);/.test(api) &&
+      /if \(!parent \|\| !\(await viewerMayOpenPost\(parent\.authorId, viewer\?\.id \?\? null\)\)\) \{\s*return NextResponse\.json\(\{ error: "NOT_FOUND" \}, \{ status: 404 \}\);/.test(get) &&
+      get.indexOf("viewerMayOpenPost(") < get.indexOf("prisma.post.findMany("),
+    "the three reads must refuse a blocked author's post before serving anything"
   );
   check(
     "J4 reply counts stay the stored totals on the permalink (top post and replies)",

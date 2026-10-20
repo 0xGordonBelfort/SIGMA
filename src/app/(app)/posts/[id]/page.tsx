@@ -6,6 +6,7 @@ import { getCurrentUser } from "@/lib/auth";
 import {
   blockedAuthorIdsFor,
   shapePosts,
+  viewerMayOpenPost,
   viewerMaySeePostsOf,
   visibleAuthorWhere,
 } from "@/lib/posts";
@@ -105,7 +106,9 @@ export default async function PostDetailPage({
   // rendered, so the post body ships inside the HTML. The whole page
   // 404s rather than showing a locked card, because unlike the profile
   // page there is no public header here worth keeping.
-  if (!(await viewerMaySeePostsOf(postRow.authorId, me?.id ?? null))) {
+  // …and blocks: a viewer in a Block relation with the author (either way)
+  // gets the same 404 — seeing a blocked person's post defeats the block.
+  if (!(await viewerMayOpenPost(postRow.authorId, me?.id ?? null))) {
     notFound();
   }
 
