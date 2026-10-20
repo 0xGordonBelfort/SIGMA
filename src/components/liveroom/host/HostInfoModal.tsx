@@ -122,7 +122,10 @@ export function HostInfoModal({
   /** True when the viewer is the current host → the hand-off + Leave controls
    *  show and the Follow button is hidden. Audience members get the opposite. */
   isCurrentHost: boolean;
-  /** True when the viewer is the original creator → charity-wallet edit. */
+  /** True → the charity-wallet Add / Edit / Save. Its Save is LOCAL ONLY
+   *  (nothing persists or reaches the audience), so the room passes it only
+   *  in demo furniture; a real space gets the read-only line until a
+   *  per-space field and a persist route exist. */
   isCreator?: boolean;
   /** Current co-hosts — the hand-off targets. */
   coHosts: MobileHost[];
@@ -158,7 +161,9 @@ export function HostInfoModal({
   const [picker, setPicker] = useState<null | "transfer" | "handoff">(null);
   const [selected, setSelected] = useState<MobileHost | null>(null);
   // Charity wallet — local (preview) state so the creator's edits show without
-  // a server round-trip.
+  // a server round-trip. Demo furniture only: the room never sets `isCreator`
+  // in a real space, where a local Save would read as saved but persist
+  // nothing and reach no listener.
   const [charity, setCharity] = useState<string | null>(
     charityWalletAddress ?? null
   );
@@ -370,7 +375,9 @@ export function HostInfoModal({
                   one only when there is a real account (or demo furniture) to
                   follow. Prominent green CTA so it can't be missed. Until the
                   server says whether the viewer already follows, it is a
-                  disabled spinner, not a guessed "Follow". */}
+                  disabled spinner, not a guessed "Follow". A tap never flips
+                  it: while the write is in flight the button keeps its TRUE
+                  label with a spinner, and only the server's answer moves it. */}
               {!isCurrentHost && onToggleFollow && (
                 <>
                   {isFollowing === null ? (
@@ -397,15 +404,14 @@ export function HostInfoModal({
                           : "bg-green-500 text-black hover:bg-green-400 shadow-[0_0_14px_rgba(74,222,128,0.4)]"
                       )}
                     >
-                      {isFollowing ? (
-                        <>
-                          <UserCheck size={15} /> Following
-                        </>
+                      {followBusy ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : isFollowing ? (
+                        <UserCheck size={15} />
                       ) : (
-                        <>
-                          <UserPlus size={15} /> Follow
-                        </>
+                        <UserPlus size={15} />
                       )}
+                      {isFollowing ? "Following" : "Follow"}
                     </button>
                   )}
                   {followError && (

@@ -163,6 +163,11 @@ function postErrorMessage(code: unknown): string {
   switch (code) {
     case "NOT_FOUND":
       return "That post is no longer available.";
+    // The quoted TOKEN has no Sigma launch behind it (an external DEX pair,
+    // or a mint that was never launched here). Not a transient failure, so
+    // no "try again": retrying can never succeed.
+    case "LAUNCH_NOT_FOUND":
+      return "Only Sigma launches can be quoted.";
     case "UNAUTHORIZED":
       return "You need to be signed in to post.";
     case "INVALID_BODY":

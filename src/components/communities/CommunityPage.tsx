@@ -980,14 +980,23 @@ export function CommunityPage({
 
   // ── Pin to Profile (the room's + menu) ──
   // The same fact as the profile's ＋ picker: this community among the
-  // viewer's pinned communities (PUT /api/me/communities, the single writer,
-  // replaces the whole selection). Offered only to a signed-in MEMBER of a
-  // real community — the server refuses anyone else — and only once the GET
-  // says pins persist here, so the item never appears where it cannot save.
+  // viewer's pinned communities (PUT /api/me/communities, the single writer).
+  // The room sends a CHANGE — { add } / { remove } — never a whole list
+  // rebuilt from what it read when it loaded: the server applies it to the
+  // set committed right now (under a per-user lock), refuses a one-tap add
+  // onto a full set (409 CAP_REACHED), and answers the pins it read back,
+  // so a pin made in another tab or on the profile is never overwritten.
+  // Offered only to a signed-in MEMBER of a real community — the server
+  // refuses anyone else — and only once the GET says pins persist here AND
+  // lists this community among the viewer's pinnable ones (its network-
+  // filtered, non-FAILED `options`), so the item never appears where it
+  // cannot save.
   const canPin = !demo && !!viewerHandle && isMember;
   const [profilePins, setProfilePins] = useState<{
     pinned: string[];
     max: number;
+    /** This community is among the GET's pinnable `options`. */
+    pinnable: boolean;
   } | null>(null);
   const pinSaving = useRef(false);
   useEffect(() => {
@@ -995,65 +1004,96 @@ export function CommunityPage({
     let cancelled = false;
     fetch("/api/me/communities", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { pinned?: string[]; max?: number; provisioned?: boolean } | null) => {
-        if (cancelled || !d?.provisioned) return;
-        setProfilePins({
-          pinned: d.pinned ?? [],
-          max: d.max ?? MAX_PINNED_COMMUNITIES,
-        });
-      })
+      .then(
+        (
+          d: {
+            options?: { mint: string }[];
+            pinned?: string[];
+            max?: number;
+            provisioned?: boolean;
+          } | null
+        ) => {
+          if (cancelled || !d?.provisioned) return;
+          setProfilePins({
+            pinned: d.pinned ?? [],
+            max: d.max ?? MAX_PINNED_COMMUNITIES,
+            pinnable: (d.options ?? []).some((o) => o.mint === mint),
+          });
+        }
+      )
       .catch(() => {
         /* no item — nothing to toggle against */
       });
     return () => {
       cancelled = true;
     };
-  }, [canPin]);
+  }, [canPin, mint]);
 
   async function toggleProfilePin() {
-    if (!canPin || !profilePins || pinSaving.current) return;
-    const wasPinned = profilePins.pinned.includes(mint);
-    // A one-tap menu never evicts another pin to make room — the viewer
-    // picks which one goes, from their profile.
-    if (!wasPinned && profilePins.pinned.length >= profilePins.max) {
-      flashItemToast(
-        `You can pin up to ${pinCapWord(profilePins.max)} communities — unpin one from your profile first`
-      );
-      return;
-    }
-    const next = wasPinned
-      ? profilePins.pinned.filter((m) => m !== mint)
-      : [...profilePins.pinned, mint];
+    if (!canPin || !profilePins?.pinnable || pinSaving.current) return;
+    // What the viewer asked for, from what the item showed. The server
+    // decides against the committed set — no cap check or list built from
+    // this snapshot, which another tab may have outdated.
+    const wantPinned = !profilePins.pinned.includes(mint);
     pinSaving.current = true;
     try {
       const res = await fetch("/api/me/communities", {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ mints: next }),
+        body: JSON.stringify(wantPinned ? { add: mint } : { remove: mint }),
       });
       const data = await res.json().catch(() => null);
+      const serverPins: string[] | null = Array.isArray(data?.pinned)
+        ? data.pinned
+        : null;
+      const serverMax =
+        typeof data?.max === "number" ? data.max : profilePins.max;
       if (!res.ok) {
         if (data?.error === "NOT_PROVISIONED") {
           // Nowhere to save — the item goes rather than failing again.
           setProfilePins(null);
           flashItemToast("Pinning to your profile isn't available yet");
-        } else {
-          flashItemToast(
-            data?.error === "NOT_A_MEMBER"
-              ? "Join the community to pin it to your profile"
-              : "Couldn't update your profile. Try again."
-          );
+          return;
         }
+        if (data?.error === "CAP_REACHED") {
+          // A one-tap menu never evicts another pin to make room — the
+          // viewer picks which one goes, from their profile. The 409 carries
+          // the set as it stands, so the item catches up with it.
+          if (serverPins) {
+            setProfilePins((cur) =>
+              cur ? { ...cur, pinned: serverPins, max: serverMax } : cur
+            );
+          }
+          flashItemToast(
+            typeof data?.message === "string"
+              ? data.message
+              : `You can pin up to ${pinCapWord(serverMax)} communities — unpin one from your profile first`
+          );
+          return;
+        }
+        flashItemToast(
+          data?.error === "NOT_A_MEMBER"
+            ? "Join the community to pin it to your profile"
+            : "Couldn't update your profile. Try again."
+        );
         return;
       }
-      setProfilePins({
-        pinned: Array.isArray(data?.pinned) ? data.pinned : next,
-        max: typeof data?.max === "number" ? data.max : profilePins.max,
-      });
+      if (!serverPins) {
+        // An ok without the read-back set cannot vouch for the change.
+        flashItemToast("Couldn't confirm your profile update. Try again.");
+        return;
+      }
+      setProfilePins((cur) =>
+        cur ? { ...cur, pinned: serverPins, max: serverMax } : cur
+      );
+      // The toast reports what the server read back, not what was asked.
+      const nowPinned = serverPins.includes(mint);
       flashItemToast(
-        wasPinned
-          ? `$${ticker} removed from your profile`
-          : `$${ticker} pinned to your profile`
+        nowPinned === wantPinned
+          ? nowPinned
+            ? `$${ticker} pinned to your profile`
+            : `$${ticker} removed from your profile`
+          : "Couldn't update your profile. Try again."
       );
     } catch {
       flashItemToast("Couldn't reach the server. Try again.");
@@ -1332,7 +1372,7 @@ export function CommunityPage({
         }}
         onViewProfile={() => router.push(`/c/${mint}/profile`)}
         profilePin={
-          canPin && profilePins
+          canPin && profilePins && profilePins.pinnable
             ? {
                 pinned: profilePins.pinned.includes(mint),
                 onToggle: toggleProfilePin,

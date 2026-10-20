@@ -4,12 +4,22 @@
 //
 // GET returns the picker's `options` (every community the viewer has joined)
 // and their current `pinned` mints, read back from ProfilePinnedCommunity.
-// PUT is the single writer: it replaces the viewer's whole selection.
+// PUT is the single writer, and takes one of two bodies:
+//   { mints: [...] }  the profile picker's explicit whole selection
+//   { add: mint } / { remove: mint }  the room's one-tap Pin to Profile — a
+//       CHANGE, applied by the server to the set committed right now
+// Every PUT runs in one interactive transaction behind a per-user advisory
+// lock and re-reads the current pins (readPinnedCommunities, the readers'
+// own filter) before it writes, so a change never rebuilds the set from a
+// stale client snapshot: pinning in a second tab adds to the first tab's pin
+// instead of silently replacing it, and a one-tap add onto a full set is
+// refused (409 CAP_REACHED) instead of evicting a pin.
 //
 // The user is ALWAYS the session's (requireUser) — nothing in a request names
 // whose profile it changes. You can only pin a community you are currently a
-// member of, at most two, and only rows of this deployment's Robinhood
-// network (the same filter every community reader carries).
+// member of, at most two, only rows of this deployment's Robinhood network
+// (the same filter every community reader carries), and never a FAILED
+// launch (the directory hides those too).
 //
 // Where the pin table is not provisioned (P2021 / P2022 / P1014) GET answers
 // `provisioned: false` with an empty selection and PUT answers 503
@@ -23,10 +33,12 @@ import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import {
   MAX_PINNED_COMMUNITIES,
   PINNABLE_COMMUNITY_SELECT,
+  PINNABLE_LAUNCH_STATUS,
   isPinTableMissing,
   readPinnedCommunities,
   toPinnableCommunity,
 } from "@/lib/profile/pinnedCommunities";
+import { pinCapWord } from "@/lib/profile/pinCap";
 
 export async function GET() {
   let me;
@@ -45,9 +57,13 @@ export async function GET() {
       // mainnet. The directory (discovery.ts) filters the same way;
       // scripts/verify-robinhood-network.ts §4 scans communityMembership
       // .findMany for it since 2026-10-17.
+      // A FAILED launch is not offered either: it never existed on chain
+      // and the directory hides it (PINNABLE_LAUNCH_STATUS).
       where: {
         userId: me.id,
-        community: { launch: { OR: [...ROBINHOOD_NETWORK_FILTER.OR] } },
+        community: {
+          launch: { ...PINNABLE_LAUNCH_STATUS, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
+        },
       },
       orderBy: { createdAt: "desc" },
       select: { community: { select: PINNABLE_COMMUNITY_SELECT } },
@@ -79,9 +95,21 @@ export async function GET() {
   });
 }
 
-const PutSchema = z.object({
-  mints: z.array(z.string().min(1)).max(MAX_PINNED_COMMUNITIES),
-});
+const PutSchema = z.union([
+  // The profile picker: the whole selection, in profile order.
+  z.object({ mints: z.array(z.string().min(1)).max(MAX_PINNED_COMMUNITIES) }).strict(),
+  // The room's one-tap item: one change against the committed set.
+  z.object({ add: z.string().min(1) }).strict(),
+  z.object({ remove: z.string().min(1) }).strict(),
+]);
+
+const capMessage = () =>
+  `You can pin up to ${pinCapWord(MAX_PINNED_COMMUNITIES)} communities — unpin one from your profile first`;
+
+type PutOutcome =
+  | { ok: true; pinned: string[] }
+  | { ok: false; code: "NOT_A_MEMBER" }
+  | { ok: false; code: "CAP_REACHED"; pinned: string[] };
 
 export async function PUT(req: Request) {
   let me;
@@ -98,49 +126,98 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
 
-  // Order is the profile order; a repeated mint keeps its first slot.
-  const mints = [...new Set(body.mints)];
-
-  // Every mint must be a community of this network the viewer belongs to
-  // right now. One row per mint comes back (Community.launchId is unique),
-  // so a short answer means at least one pick is not theirs to feature.
-  const communities =
-    mints.length > 0
-      ? await prisma.community.findMany({
-          where: {
-            launch: { mint: { in: mints }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
-            members: { some: { userId: me.id } },
-          },
-          select: { id: true, launch: { select: { mint: true } } },
-        })
-      : [];
-  if (communities.length !== mints.length) {
-    return NextResponse.json({ error: "NOT_A_MEMBER" }, { status: 403 });
-  }
-  const idByMint = new Map(communities.map((c) => [c.launch.mint, c.id]));
-
+  const change = body;
+  let outcome: PutOutcome;
   try {
-    await prisma.$transaction([
+    outcome = await prisma.$transaction(async (tx): Promise<PutOutcome> => {
+      // Every pin write of this user queues here, so the re-read below
+      // observes every committed sibling (two tabs, the picker on another
+      // device). pg_advisory_XACT_lock, not the session variant:
+      // DATABASE_URL points at PgBouncer in transaction-pooling mode, where
+      // a session lock would outlive this transaction on a connection that
+      // is handed to someone else. Namespaced so pinning never queues behind
+      // another route's per-user lock.
+      const lockKey = `profile:pins:${me.id}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+      // The set committed right now, read with the readers' own filter
+      // (member, this network, not FAILED, capped at two).
+      const current = (await readPinnedCommunities(me.id, tx)).map((c) => c.mint);
+
+      let next: string[];
+      if ("mints" in change) {
+        // Order is the profile order; a repeated mint keeps its first slot.
+        next = [...new Set(change.mints)];
+      } else if ("add" in change) {
+        if (current.includes(change.add)) {
+          // Already pinned — nothing to change, and nothing to refuse.
+          return { ok: true, pinned: current };
+        }
+        // A one-tap add never evicts another pin to make room: the viewer
+        // picks which one goes, from their profile.
+        if (current.length >= MAX_PINNED_COMMUNITIES) {
+          return { ok: false, code: "CAP_REACHED", pinned: current };
+        }
+        next = [...current, change.add];
+      } else {
+        const gone = change.remove;
+        // Not pinned (already removed elsewhere) — the set already says so.
+        if (!current.includes(gone)) return { ok: true, pinned: current };
+        next = current.filter((m) => m !== gone);
+      }
+
+      // Every mint must be a community of this network the viewer belongs
+      // to right now (and not a FAILED launch). One row per mint comes back
+      // (Community.launchId is unique), so a short answer means at least one
+      // pick is not theirs to feature. For a one-tap change the kept mints
+      // came from the re-read above, so only the added mint can fail here.
+      const communities =
+        next.length > 0
+          ? await tx.community.findMany({
+              where: {
+                launch: {
+                  mint: { in: next },
+                  ...PINNABLE_LAUNCH_STATUS,
+                  OR: [...ROBINHOOD_NETWORK_FILTER.OR],
+                },
+                members: { some: { userId: me.id } },
+              },
+              select: { id: true, launch: { select: { mint: true } } },
+            })
+          : [];
+      if (communities.length !== next.length) {
+        return { ok: false, code: "NOT_A_MEMBER" };
+      }
+      const idByMint = new Map(communities.map((c) => [c.launch.mint, c.id]));
+
       // Replace the selection this network can see. Rows of the OTHER
       // Robinhood network share this database and stay put, so pinning on
       // beta never clears a production pin.
-      prisma.profilePinnedCommunity.deleteMany({
+      await tx.profilePinnedCommunity.deleteMany({
         where: {
           userId: me.id,
           community: { launch: { OR: [...ROBINHOOD_NETWORK_FILTER.OR] } },
         },
-      }),
-      prisma.profilePinnedCommunity.createMany({
-        data: mints.map((mint, position) => ({
-          userId: me.id,
-          communityId: idByMint.get(mint)!,
-          position,
-        })),
-        // Two overlapping saves of the same pick race on (userId,
-        // communityId); the read caps at two either way.
-        skipDuplicates: true,
-      }),
-    ]);
+      });
+      if (next.length > 0) {
+        await tx.profilePinnedCommunity.createMany({
+          data: next.map((mint, position) => ({
+            userId: me.id,
+            communityId: idByMint.get(mint)!,
+            position,
+          })),
+          // The lock serializes this user's writes; the unique key on
+          // (userId, communityId) stays the in-DB backstop.
+          skipDuplicates: true,
+        });
+      }
+
+      // What the profile will now show — read back, not echoed.
+      return {
+        ok: true,
+        pinned: (await readPinnedCommunities(me.id, tx)).map((c) => c.mint),
+      };
+    });
   } catch (err) {
     if (!isPinTableMissing(err)) throw err;
     return NextResponse.json(
@@ -152,8 +229,23 @@ export async function PUT(req: Request) {
     );
   }
 
+  if (!outcome.ok) {
+    if (outcome.code === "CAP_REACHED") {
+      return NextResponse.json(
+        {
+          error: "CAP_REACHED",
+          message: capMessage(),
+          pinned: outcome.pinned,
+          max: MAX_PINNED_COMMUNITIES,
+        },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json({ error: "NOT_A_MEMBER" }, { status: 403 });
+  }
+
   return NextResponse.json({
-    pinned: mints,
+    pinned: outcome.pinned,
     provisioned: true,
     max: MAX_PINNED_COMMUNITIES,
   });

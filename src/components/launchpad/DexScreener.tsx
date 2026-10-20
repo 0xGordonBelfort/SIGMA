@@ -2357,8 +2357,13 @@ function DexRowItem({
           <ItemActionsMenu
             label={`$${launch.ticker}`}
             actions={standardItemActions({
-              onPost: () => h.repost(launch),
-              onQuotePost: () => h.openQuote(launch),
+              // Sigma rows only: Post / Quote Post write a token Q-card, and
+              // POST /api/posts refuses (LAUNCH_NOT_FOUND) any mint without a
+              // TokenLaunch row — every /api/market-tokens row is an external
+              // pair (isSigma:false) that never has one. Omitted handler =
+              // the item is left out, not shown dead.
+              onPost: isSigma ? () => h.repost(launch) : undefined,
+              onQuotePost: isSigma ? () => h.openQuote(launch) : undefined,
               onSendDM: () =>
                 h.shareViaDM({
                   title: `$${launch.ticker}`,

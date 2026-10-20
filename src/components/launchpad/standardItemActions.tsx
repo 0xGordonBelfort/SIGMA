@@ -24,17 +24,25 @@ import {
 } from "lucide-react";
 
 export interface StandardMenuHandlers {
-  onPost: () => void;
-  onQuotePost: () => void;
+  /** Optional ONLY because a subject may be unable to back it: Post and
+   *  Quote Post write a token Q-card (POST /api/posts { quotedLaunchMint }),
+   *  which the server refuses with LAUNCH_NOT_FOUND for any mint without a
+   *  TokenLaunch row — every external DEX pair. A surface that knows its
+   *  subject cannot be quoted omits the handler, and the item is left out of
+   *  the menu rather than shown as a control that can only fail. */
+  onPost?: () => void;
+  onQuotePost?: () => void;
   onSendDM: () => void;
   onPinLiveRoom: () => void;
   onVideoOverlay: () => void;
   onReactVideo: () => void;
 }
 
-/** Build the locked six-action list (order is part of the contract). */
+/** Build the locked six-action list (order is part of the contract). An item
+ *  with no handler is OMITTED, never rendered dead; the rest keep their
+ *  order. */
 export function standardItemActions(h: StandardMenuHandlers): ItemAction[] {
-  return [
+  const items: Array<Omit<ItemAction, "onClick"> & { onClick?: () => void }> = [
     { label: "Post", icon: Pencil, onClick: h.onPost },
     { label: "Quote Post", icon: Quote, onClick: h.onQuotePost },
     { label: "Send via DM", icon: Send, onClick: h.onSendDM },
@@ -42,6 +50,7 @@ export function standardItemActions(h: StandardMenuHandlers): ItemAction[] {
     { label: "Video Overlay", icon: MonitorPlay, onClick: h.onVideoOverlay },
     { label: "React with Video", icon: PictureInPicture2, onClick: h.onReactVideo },
   ];
+  return items.filter((a): a is ItemAction => typeof a.onClick === "function");
 }
 
 /** House bottom-center toast as a plain-DOM helper so ANY surface (even

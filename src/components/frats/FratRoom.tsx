@@ -264,6 +264,11 @@ export function FratRoom({
          *  into ChatRoom so the viewer's own persisted messages read as
          *  `mine` on reload/other devices. */
         viewerHandle?: string | null;
+        /** Server frats only: the viewer IS Frat.creatorId — the one caller
+         *  PATCH /api/frats/[id]/link accepts (403 NOT_ADMIN for anyone
+         *  else). Never the dev/beta grant that `admin` carries: that grant
+         *  is visual, and the server refuses it. */
+        creator?: boolean;
       }
   >({ status: "loading" });
   const [linkedMint, setLinkedMint] = useState<string | null>(null);
@@ -380,6 +385,9 @@ export function FratRoom({
         server: true,
         seedCast,
         viewerHandle,
+        // The id half of isCreator, exactly the route's own check
+        // (frat.creatorId === user.id) — the handle fallback can drift.
+        creator: viewerId !== null && viewerId === (server.creatorId || null),
       });
       setLinkedMint(loadFratLink(s.id) ?? s.linkedMint ?? null);
     });
@@ -411,31 +419,51 @@ export function FratRoom({
 
   const onPick = (t: PickedToken) => {
     const prevMint = linkedMint;
+    const announce = () =>
+      announceRef.current?.(`@you linked $${t.ticker} to the frat`);
     saveFratLink(id, t.mint);
     // Fresh stamp + unhide so the just-linked token heads the pin stack.
     ensureRoomTokenPin(roomKey, true);
     setLinkedMint(t.mint);
     setPickerOpen(false);
     setPanelMode("chart");
-    announceRef.current?.(`@you linked $${t.ticker} to the frat`);
     // Server frats ALSO sync the link — the localStorage write above is
-    // the optimistic layer; a refused PATCH reverts it honestly.
+    // the optimistic layer; a refused PATCH reverts it honestly. The
+    // "@you linked" line is the success, so on a server frat it is written
+    // only once the PATCH answers ok: it is a stored room line, and posting
+    // it first left "linked" in the history after every refusal.
     if (state.status === "ready" && state.server) {
       void fetch(`/api/frats/${encodeURIComponent(id)}/link`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mint: t.mint }),
       })
-        .then((res) => {
-          if (!res.ok) throw new Error(String(res.status));
+        .then(async (res) => {
+          if (res.ok) {
+            announce();
+            return;
+          }
+          const data = (await res.json().catch(() => null)) as {
+            error?: unknown;
+          } | null;
+          throw new Error(typeof data?.error === "string" ? data.error : String(res.status));
         })
-        .catch(() => {
+        .catch((e: Error) => {
           saveFratLink(id, prevMint);
           setLinkedMint(prevMint);
           setPanelMode("chat");
-          showToast(`$${t.ticker} didn't link — try again`);
+          // A refusal is not a blip: "try again" would never succeed.
+          showToast(
+            e.message === "NOT_ADMIN"
+              ? "Only the frat's founder can link a token."
+              : e.message === "UNAUTHORIZED"
+                ? "Sign in to link a token."
+                : `$${t.ticker} didn't link — try again`
+          );
         });
+      return;
     }
+    announce();
   };
 
   // Admin roster edits persist to the overlay and update the live room
@@ -668,7 +696,11 @@ export function FratRoom({
           active: panelMode,
           onSelect: setPanelMode,
         }}
-        onLinkToken={() => setPickerOpen(true)}
+        // Link a Token only where the link can land: a local/demo frat links
+        // in-browser; a server frat's PATCH accepts its creator alone.
+        onLinkToken={
+          !state.server || state.creator ? () => setPickerOpen(true) : undefined
+        }
         onViewProfile={() => roomRouter.push(`/sq/${id}/profile`)}
         tokenPin={tokenPin}
         announceRef={announceRef}

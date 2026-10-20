@@ -4557,7 +4557,10 @@ export function NewLiveRoomPreview({
           // Host controls show ONLY when the viewer is the acting host (the
           // Host role AND the current host); audience members never see them.
           isCurrentHost={isHost && isCurrentHost}
-          isCreator={isCreator}
+          // The charity wallet's Save is local only (no per-space field or
+          // route), so its Add / Edit / Save is demo furniture. A real space
+          // shows the read-only line, never an edit that saves nothing.
+          isCreator={isCreator && demoFurniture}
           coHosts={coHosts}
           canHandOff={!moderationLive}
           onTransfer={(userId) => handOff(userId, "transfer")}

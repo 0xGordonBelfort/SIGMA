@@ -16,10 +16,12 @@
 //     mock list (so submissions feel real without a backend).
 //
 // Mock data lives here so the same fixture surfaces wherever the
-// sheet is dropped — but ONLY with the viewer's demo switch on, like
-// every other fixture: off demo, real users get an honest empty
-// state + a disabled composer instead of identical fake engagement
-// on every clip (and locally-typed comments silently vanishing).
+// sheet is dropped — but ONLY for a demo-reel FIXTURE clip with the
+// viewer's demo switch on (the caller's `fixtures`, narrowed again by
+// the switch here). A REAL clip always gets the honest empty state +
+// a disabled composer, demo switch or not: fixture comments under a
+// real creator's clip, or a typed comment that shows as posted and
+// then silently vanishes, would be a fake success on a real item.
 // Production wiring swaps SAMPLE_COMMENTS for a real /api/comments
 // query keyed by `clipId`.
 
@@ -102,18 +104,26 @@ const SAMPLE_COMMENTS: MockComment[] = [
 
 interface Props {
   clipId: string;
+  /** True only for a demo-reel fixture clip (ClipViewerModal's
+   *  `localDemo`): the sample comments and the local-only composer are
+   *  offered there and nowhere else. REQUIRED, so a caller cannot forget
+   *  it and hand a real clip the fixtures. */
+  fixtures: boolean;
   onClose: () => void;
 }
 
-export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
-  const demo = useDemoMode();
+export function InteractiveCommentsSheet({ clipId, fixtures, onClose }: Props) {
+  // The caller's per-item verdict, narrowed by the viewer's switch — it
+  // can only ever take fixtures away, never add them.
+  const demoOn = useDemoMode();
+  const showFixtures = fixtures && demoOn;
   // Local mock state. Each open of the sheet starts from a fresh
   // copy of SAMPLE_COMMENTS so engagement state doesn't leak
-  // between clips. Fixtures follow the viewer's demo switch — off
-  // demo the list starts (and stays) honestly empty until real
+  // between clips. Fixtures belong to demo fixture clips only — a
+  // real clip's list starts (and stays) honestly empty until real
   // clip-comment persistence exists.
   const [comments, setComments] = useState<MockComment[]>(() =>
-    demo ? SAMPLE_COMMENTS.map((c) => ({ ...c })) : []
+    showFixtures ? SAMPLE_COMMENTS.map((c) => ({ ...c })) : []
   );
   const [draft, setDraft] = useState("");
   // Which comment the user is replying to. `null` means the
@@ -186,10 +196,10 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
   }
 
   function handleSubmit() {
-    // Off demo the composer is disabled — there is no backend
-    // yet, and a local-only comment would silently vanish on the
-    // next remount (typed-content data loss).
-    if (!demo) return;
+    // Off a demo fixture the composer is disabled — there is no
+    // backend yet, and a local-only comment would silently vanish on
+    // the next remount (typed-content data loss).
+    if (!showFixtures) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
     setComments((prev) => [
@@ -242,8 +252,8 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
       {/* Scrollable list of comments */}
       <ul className="flex-1 overflow-y-auto px-4 divide-y divide-ink-800">
         {comments.length === 0 ? (
-          // Honest empty state (off demo) — the ClipsReelModal
-          // "No clips yet" recipe.
+          // Honest empty state (every real clip, and fixtures off
+          // demo) — the ClipsReelModal "No clips yet" recipe.
           <li className="h-full flex items-center justify-center py-10">
             <div className="px-8 text-center">
               <p className="text-sm font-semibold text-ink-200 mb-1">
@@ -296,11 +306,11 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
             ref={composerRef}
             type="text"
             value={draft}
-            // Off demo nothing persists a comment yet — disable
-            // honestly (the DiamondMarketTabs "Coming soon" idiom)
-            // instead of accepting text that would be discarded.
-            disabled={!demo}
-            title={!demo ? "Coming soon" : undefined}
+            // Nothing persists a comment yet — off a demo fixture,
+            // disable honestly (the DiamondMarketTabs "Coming soon"
+            // idiom) instead of accepting text that would be discarded.
+            disabled={!showFixtures}
+            title={!showFixtures ? "Coming soon" : undefined}
             onChange={(e) => setDraft(e.target.value.slice(0, 240))}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -311,7 +321,7 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
               }
             }}
             placeholder={
-              !demo
+              !showFixtures
                 ? "Comments are coming soon"
                 : replyTo
                   ? `Reply to @${replyTo.handle}…`
@@ -325,8 +335,8 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={!demo || draft.trim().length === 0}
-            title={!demo ? "Coming soon" : undefined}
+            disabled={!showFixtures || draft.trim().length === 0}
+            title={!showFixtures ? "Coming soon" : undefined}
             aria-label={replyTo ? "Send reply" : "Send comment"}
             className="h-10 w-10 rounded-full bg-white text-black inline-flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed hover:bg-ink-200 transition"
           >

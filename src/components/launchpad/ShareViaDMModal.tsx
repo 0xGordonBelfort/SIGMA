@@ -41,6 +41,11 @@ export function ShareViaDMModal({
   const [recipient, setRecipient] = useState<SearchUser | null>(
     payload.recipient ?? null
   );
+  // A locked share is addressed to its pre-selected person alone (see
+  // ShareDMPayload.lockRecipient): no Change, and send() goes to that id
+  // whatever the state says.
+  const recipientLocked =
+    payload.lockRecipient === true && payload.recipient !== undefined;
   const [body, setBody] = useState(payload.message);
   const [sending, setSending] = useState(false);
   const [sentConvId, setSentConvId] = useState<string | null>(null);
@@ -80,6 +85,7 @@ export function ShareViaDMModal({
 
   async function send() {
     if (!recipient || !body.trim() || sending) return;
+    if (recipientLocked && recipient.id !== payload.recipient?.id) return;
     setSending(true);
     setError(null);
     let delivered: string | null = null;
@@ -219,16 +225,18 @@ export function ShareViaDMModal({
                     @{recipient.username}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRecipient(null);
-                    setQ("");
-                  }}
-                  className="shrink-0 h-7 px-3 rounded-full border border-ink-700 text-[11px] font-bold text-white hover:bg-ink-800 transition"
-                >
-                  Change
-                </button>
+                {!recipientLocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecipient(null);
+                      setQ("");
+                    }}
+                    className="shrink-0 h-7 px-3 rounded-full border border-ink-700 text-[11px] font-bold text-white hover:bg-ink-800 transition"
+                  >
+                    Change
+                  </button>
+                )}
               </div>
             ) : (
               <div>

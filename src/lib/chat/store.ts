@@ -42,6 +42,18 @@ export interface ChatMessageVM extends ChatAuthorVM {
   system?: boolean;
   /** Threaded reply — the quoted original renders above the body. */
   replyTo?: { handle: string; displayName: string; text: string } | null;
+  /** The replied-to message's id as sent — kept on the viewer's own rows so
+   *  a retried send threads to the same server row. */
+  replyToId?: string | null;
+  /** The viewer's OWN send in a server-backed room, while it is not yet a
+   *  server row. "pending": the POST has not answered (or the room has not
+   *  yet settled whether it has a backend — the send is queued). "failed":
+   *  the POST answered without a message (a limiter, a 5xx, a refusal, a
+   *  dropped connection) — the row says "Not sent" and offers a retry. A
+   *  row with no status is either a server row or a local-layer row in a
+   *  room with no backend; it never means "delivered" by itself. Founder
+   *  2026-10-19: no action shows success unless it actually happened. */
+  status?: "pending" | "failed";
 }
 
 /** Plain `next dev` without the beta flag keeps its local seeds; a beta
@@ -195,6 +207,14 @@ export function loadRoomState(roomKey: string): StoredRoomState {
                   }
                 : m
             )
+            // Only the two known send states survive a parse.
+            .map((m) =>
+              m.status === undefined ||
+              m.status === "pending" ||
+              m.status === "failed"
+                ? m
+                : { ...m, status: undefined }
+            )
         : [],
       pins:
         parsed.pins && typeof parsed.pins === "object" ? parsed.pins : {},
@@ -248,7 +268,8 @@ export function appendRoomMessage(roomKey: string, msg: ChatMessageVM) {
 }
 
 /** A sent message got its canonical server row — rewrite the stored copy's
- *  id so the next reload's server merge dedupes instead of doubling it. */
+ *  id so the next reload's server merge dedupes instead of doubling it. A
+ *  server id IS the delivery, so the send status goes with the old id. */
 export function replaceRoomMessageId(
   roomKey: string,
   oldId: string,
@@ -256,9 +277,73 @@ export function replaceRoomMessageId(
 ) {
   const state = loadRoomState(roomKey);
   state.messages = state.messages.map((m) =>
-    m.id === oldId ? { ...m, id: newId } : m
+    m.id === oldId ? { ...m, id: newId, status: undefined } : m
   );
   save(roomKey, state);
+}
+
+/** Record a stored send's state (see ChatMessageVM.status); null clears it. */
+export function setRoomMessageStatus(
+  roomKey: string,
+  id: string,
+  status: "pending" | "failed" | null
+) {
+  const state = loadRoomState(roomKey);
+  let changed = false;
+  state.messages = state.messages.map((m) => {
+    if (m.id !== id || (m.status ?? null) === status) return m;
+    changed = true;
+    return { ...m, status: status ?? undefined };
+  });
+  if (changed) save(roomKey, state);
+}
+
+/** The room settled onto the local layer (no backend): a "pending" send was
+ *  waiting for a server that is not there, and the local row IS the message.
+ *  "failed" rows keep their state — they were refused by a server. */
+export function clearPendingRoomMessages(roomKey: string) {
+  const state = loadRoomState(roomKey);
+  if (!state.messages.some((m) => m.status === "pending")) return;
+  state.messages = state.messages.map((m) =>
+    m.status === "pending" ? { ...m, status: undefined } : m
+  );
+  save(roomKey, state);
+}
+
+/** Drop the stored copy of one of the viewer's rows WITHOUT writing a
+ *  `removed` overlay — a discarded / retried send, or a server row whose
+ *  deletion the server itself reports. */
+export function dropRoomMessage(roomKey: string, id: string) {
+  const state = loadRoomState(roomKey);
+  const next = state.messages.filter((m) => m.id !== id);
+  if (next.length === state.messages.length) return;
+  state.messages = next;
+  save(roomKey, state);
+}
+
+/** Strip this device's pin / delete overlays for rows the SERVER owns. The
+ *  server's own flags (pinnedAt, deleted) are the only authority for those,
+ *  and an overlay left behind by the old fake moderation (a refused PATCH
+ *  that still wrote localStorage) would otherwise keep hiding or pinning
+ *  real rows on this device forever. The predicate is the caller's
+ *  (serverSync.isServerMessageId) so this module stays free of it. */
+export function pruneServerRowOverlays(
+  roomKey: string,
+  isServerId: (id: string) => boolean
+) {
+  const state = loadRoomState(roomKey);
+  let changed = false;
+  for (const bag of [state.pins, state.removed, state.pinTimes] as Record<
+    string,
+    unknown
+  >[]) {
+    for (const id of Object.keys(bag)) {
+      if (!isServerId(id)) continue;
+      delete bag[id];
+      changed = true;
+    }
+  }
+  if (changed) save(roomKey, state);
 }
 
 export function setRoomPin(roomKey: string, id: string, pinned: boolean) {

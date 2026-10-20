@@ -59,9 +59,12 @@ import { Avatar } from "@/components/ui/Avatar";
 import {
   appendRoomMessage,
   banRoomUser,
+  clearPendingRoomMessages,
+  dropRoomMessage,
   ensureRoomLivePin,
   ensureRoomTokenPin,
   loadRoomState,
+  pruneServerRowOverlays,
   recordRoomDiamonds,
   recordRoomHeart,
   recordRoomReaction,
@@ -70,6 +73,7 @@ import {
   seededHeartsFor,
   seedRoomHistory,
   setRoomLivePinHidden,
+  setRoomMessageStatus,
   setRoomPin,
   setRoomTokenPinHidden,
   type ChatAuthorVM,
@@ -228,6 +232,8 @@ function MessageRow({
   onBan,
   onReply,
   onShareDm,
+  onRetry,
+  onDiscard,
   hearts,
   hearted,
   floating,
@@ -261,6 +267,10 @@ function MessageRow({
   /** "Send DM" to the author — passed only for a real server row by someone
    *  else (see dmAuthor); absent = no item, never a toast. */
   onShareDm?: (m: ChatMessageVM) => void;
+  /** The viewer's own send that is not a server row yet (m.status): Retry
+   *  sends it again, Discard drops it. Absent = no button. */
+  onRetry?: (m: ChatMessageVM) => void;
+  onDiscard?: (m: ChatMessageVM) => void;
   hearts: number;
   hearted: boolean;
   floating: number;
@@ -429,7 +439,12 @@ function MessageRow({
               {m.replyTo.text}
             </span>
           )}
-          <span className="relative flex max-w-full flex-col gap-1">
+          <span
+            className={cn(
+              "relative flex max-w-full flex-col gap-1",
+              m.status === "pending" && "opacity-70"
+            )}
+          >
           {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
           {m.text.trim() !== "" && <TextBubble body={m.text} mine={mine} />}
           {/* Heart — a corner badge at the bubble's bottom-right
@@ -605,15 +620,59 @@ function MessageRow({
           )}
         </span>
       </div>
-      {groupEnd && (
+      {/* A send that is not a server row yet says so — never the plain
+          timestamp a delivered message wears. */}
+      {m.status === "pending" ? (
         <span
+          role="status"
           className={cn(
-            "mt-1 px-1 text-[10.5px] font-medium text-ink-400",
+            "mt-1 inline-flex items-center gap-1 px-1 text-[10.5px] font-medium text-ink-400",
             !mine ? "pl-[42px]" : "lg:pl-[42px]"
           )}
         >
-          {formatTime(m.ts)}
+          <Loader2 size={10} className="animate-spin" /> Sending…
         </span>
+      ) : m.status === "failed" ? (
+        <span
+          role="alert"
+          className={cn(
+            "mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-[10.5px] font-semibold text-rose-300",
+            !mine ? "pl-[42px]" : "lg:pl-[42px]"
+          )}
+        >
+          <span className="inline-flex items-center gap-1">
+            <AlertTriangle size={10} /> Not sent
+          </span>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={() => onRetry(m)}
+              className="font-bold text-white underline-offset-2 transition hover:underline"
+            >
+              Tap to retry
+            </button>
+          )}
+          {onDiscard && (
+            <button
+              type="button"
+              onClick={() => onDiscard(m)}
+              className="font-semibold text-ink-400 transition hover:text-white"
+            >
+              Discard
+            </button>
+          )}
+        </span>
+      ) : (
+        groupEnd && (
+          <span
+            className={cn(
+              "mt-1 px-1 text-[10.5px] font-medium text-ink-400",
+              !mine ? "pl-[42px]" : "lg:pl-[42px]"
+            )}
+          >
+            {formatTime(m.ts)}
+          </span>
+        )
       )}
     </div>
   );
@@ -926,14 +985,20 @@ export function ChatRoom({
     const now = Date.now();
     const seeded = seedRoomHistory(roomKey, roomName, cast, now, demo);
     const local = loadRoomState(roomKey);
+    // The overlays (delete / ban / pin) are the LOCAL layer's moderation. A
+    // stored row with a server id is the viewer's own send that landed, and
+    // the server's flags decide it (the first fetch re-applies them).
     const merged = [...seeded, ...local.messages]
       .filter(
         (m) =>
-          !local.removed[m.id] &&
-          (m.system === true || !local.banned.includes(m.handle))
+          isServerMessageId(m.id) ||
+          (!local.removed[m.id] &&
+            (m.system === true || !local.banned.includes(m.handle)))
       )
       .map((m) =>
-        local.pins[m.id] !== undefined ? { ...m, pinned: local.pins[m.id] } : m
+        local.pins[m.id] !== undefined && !isServerMessageId(m.id)
+          ? { ...m, pinned: local.pins[m.id] }
+          : m
       )
       .sort((a, b) => a.ts - b.ts);
     setMessages(merged);
@@ -977,13 +1042,37 @@ export function ChatRoom({
   const mergeServerBatch = useCallback(
     (batch: ServerRoomMessage[]) => {
       if (batch.length === 0) return;
+      // ── THE SERVER'S FLAGS ARE THE ONLY AUTHORITY FOR A SERVER ROW ──
+      // This merge used to run every server row through this device's local
+      // overlays: local.removed dropped it, local.banned hid its author,
+      // local.pins overrode its pin. Those overlays were written by the old
+      // fake moderation — Delete / Ban / Pin that wrote localStorage whatever
+      // the PATCH answered (a 403 NOT_ADMIN to every beta frat visitor the
+      // host handed admin chrome) — so on those devices real messages stayed
+      // hidden, a real user stayed invisible, and a stale pin could never be
+      // dismissed (the server-row Unpin is the server admin's alone). A real
+      // admin's delete already arrives as `raw.deleted` and a pin as
+      // `pinnedAt`, so nothing legitimate needs the overlay here. The
+      // overlays still govern the local layer's own rows (hydrate, above).
       const local = loadRoomState(roomKey);
+      // A stored copy of the viewer's own send that the server reports
+      // deleted leaves storage too (outside the state updater: a side effect).
+      for (const raw of batch) {
+        if (raw.deleted && local.messages.some((m) => m.id === raw.id)) {
+          dropRoomMessage(roomKey, raw.id);
+        }
+      }
       const newest = batch[batch.length - 1];
       if (newest) lastServerIdRef.current = newest.id;
       setMessages((prev) => {
         const cur = prev ?? [];
-        const byId = new Map(cur.map((m) => [m.id, m] as const));
+        const held = new Map(cur.map((m) => [m.id, m] as const));
+        const byId = new Map(held);
         const fresh: ChatMessageVM[] = [];
+        /** Server rows this room ALREADY holds (the viewer's stored copy of
+         *  their own landed send, or a re-delivered page) whose server flags
+         *  disagree with what is shown: serverId -> the server's row. */
+        const corrections = new Map<string, ServerRoomMessage>();
         // ── RECONCILE THE VIEWER'S OWN OPTIMISTIC ROW, DO NOT APPEND BESIDE IT ──
         // The only dedupe below is on the SERVER id, which the client learns
         // only when its POST resolves. A poll landing in the window between the
@@ -1014,24 +1103,37 @@ export function ChatRoom({
         // Tracking claims makes each server row take the NEXT unclaimed local
         // row instead of re-finding the first.
         const claimed = new Set<string>();
+        const claimable = (m: ChatMessageVM, vm: ChatMessageVM) =>
+          m.id.startsWith("local-") &&
+          !claimed.has(m.id) &&
+          m.mine === true &&
+          m.text === vm.text &&
+          (m.imageUrl ?? null) === (vm.imageUrl ?? null);
         const claimLocalRow = (vm: ChatMessageVM): string | null => {
-          const hit = cur.find(
-            (m) =>
-              m.id.startsWith("local-") &&
-              !claimed.has(m.id) &&
-              m.mine &&
-              m.text === vm.text &&
-              (m.imageUrl ?? null) === (vm.imageUrl ?? null)
-          );
+          // A send still marked pending / failed is the likeliest owner (the
+          // server copy is the proof it landed); an older un-statused local
+          // row with the same text only after those.
+          const hit =
+            cur.find((m) => m.status !== undefined && claimable(m, vm)) ??
+            cur.find((m) => claimable(m, vm));
           return hit ? hit.id : null;
         };
 
         for (const raw of batch) {
           const dupe = seenServerIdsRef.current.has(raw.id) || byId.has(raw.id);
           seenServerIdsRef.current.add(raw.id);
-          if (raw.deleted || dupe || local.removed[raw.id]) continue;
+          if (dupe) {
+            const shown = held.get(raw.id);
+            if (
+              shown &&
+              (raw.deleted || (raw.pinnedAt != null) !== (shown.pinned === true))
+            ) {
+              corrections.set(raw.id, raw);
+            }
+            continue;
+          }
+          if (raw.deleted) continue;
           const vm = vmFromServerMessage(raw, viewerRef.current);
-          if (local.banned.includes(vm.handle)) continue;
           if (vm.mine) {
             const localId = claimLocalRow(vm);
             if (localId) {
@@ -1042,21 +1144,27 @@ export function ChatRoom({
               continue;
             }
           }
-          // Local pin overrides (this viewer un/re-pinned it) win over the
-          // server flag, matching the hydrate merge above.
-          if (local.pins[raw.id] !== undefined) vm.pinned = local.pins[raw.id];
           fresh.push(vm);
           byId.set(vm.id, vm);
         }
-        if (fresh.length === 0 && reconciled.size === 0) return cur;
+        if (fresh.length === 0 && reconciled.size === 0 && corrections.size === 0) {
+          return cur;
+        }
         // Apply id reconciliation in place, preserving position, so the send
-        // never visibly jumps and pin/delete/heart keep working on it.
+        // never visibly jumps and pin/delete/heart keep working on it. A
+        // reconciled row IS a server row, so its send status goes with the
+        // local id. Corrections apply the server's deleted / pinned flags.
         const base =
-          reconciled.size === 0
+          reconciled.size === 0 && corrections.size === 0
             ? cur
-            : cur.map((m) =>
-                reconciled.has(m.id) ? { ...m, id: reconciled.get(m.id)! } : m
-              );
+            : cur.flatMap((m) => {
+                const serverId = reconciled.get(m.id);
+                if (serverId) return [{ ...m, id: serverId, status: undefined }];
+                const fix = corrections.get(m.id);
+                if (!fix) return [m];
+                if (fix.deleted) return [];
+                return [{ ...m, pinned: fix.pinnedAt != null }];
+              });
         if (fresh.length === 0) return base;
         // Resolve reply quotes now that the map holds both halves.
         const resolved = fresh.map((vm) => {
@@ -1082,7 +1190,7 @@ export function ChatRoom({
       setPinTimes((prev) => {
         const out = { ...prev };
         for (const raw of batch) {
-          if (raw.pinnedAt && local.pins[raw.id] === undefined) {
+          if (raw.pinnedAt) {
             out[raw.id] = Date.parse(raw.pinnedAt) || Date.now();
           }
         }
@@ -1095,11 +1203,126 @@ export function ChatRoom({
     [roomKey]
   );
 
+  // ── A SEND IS PENDING UNTIL THE SERVER HAS IT ──
+  // The optimistic row used to render exactly like a delivered message and
+  // persist to localStorage whatever happened next: a send while the room had
+  // not yet settled (a throttled first fetch leaves serverOkRef null for a
+  // poll or more) skipped the POST outright and was never re-sent, and a
+  // POST that answered without a message (the 20/min send limiter, a 5xx, a
+  // 403 JOIN_REQUIRED, a dropped connection) was ignored. Nobody else ever
+  // saw either, and nothing said so — on the room's primary action.
+  //
+  // Now the viewer's row reads "Sending…" until the POST answers, "Not sent"
+  // (with Tap to retry / Discard) when it does not land, and a plain row only
+  // once it IS a server row. A send made before the room settles is queued
+  // and flushed the moment it settles server-backed; if it settles onto the
+  // local layer (no backend for this room) the local row is the message.
+  type RoomSendInput = {
+    body: string;
+    imageUrl: string | null;
+    replyToId: string | null;
+  };
+  const queuedSendsRef = useRef<{ msgId: string; input: RoomSendInput }[]>([]);
+  /** The rows as last rendered — read by a POST that answers late. */
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  /** Every send this mount made — their POSTs answer for them. A "pending"
+   *  row NOT in here came from an earlier page load, whose POST died with it. */
+  const ownSendsRef = useRef<Set<string>>(new Set());
+  const markSend = useCallback(
+    (msgId: string, status: "failed" | null) => {
+      setRoomMessageStatus(roomKey, msgId, status);
+      setMessages((prev) =>
+        prev
+          ? prev.map((x) =>
+              x.id === msgId ? { ...x, status: status ?? undefined } : x
+            )
+          : prev
+      );
+    },
+    [roomKey]
+  );
+  const deliver = useCallback(
+    (msgId: string, input: RoomSendInput) => {
+      void sendRoomMessage(roomKey, input).then((sent) => {
+        if (!sent) {
+          // The row may already be a server row (a poll delivered the copy
+          // before this answer and the merge took it over), or the viewer
+          // left the room: then it is not on screen under this id, and
+          // nothing is marked — it landed, or it resolves on that room's
+          // next mount.
+          if (!messagesRef.current?.some((x) => x.id === msgId)) return;
+          markSend(msgId, "failed");
+          return;
+        }
+        // The optimistic row swaps to the canonical server id so reloads and
+        // other devices dedupe.
+        seenServerIdsRef.current.add(sent.id);
+        replaceRoomMessageId(roomKey, msgId, sent.id);
+        setMessages((prev) => {
+          const cur = prev ?? [];
+          // A poll already reconciled this server row onto another local row
+          // (same text): keep that one, never two rows under one key.
+          if (cur.some((x) => x.id === sent.id)) {
+            return cur.filter((x) => x.id !== msgId);
+          }
+          return cur.map((x) =>
+            x.id === msgId ? { ...x, id: sent.id, status: undefined } : x
+          );
+        });
+      });
+    },
+    [roomKey, markSend]
+  );
+  /** The room settled server-backed: send what was queued, and fail any
+   *  "pending" row from an earlier page load that the first fetch did not
+   *  reconcile — it never landed. */
+  const flushQueuedSends = useCallback(() => {
+    const queued = queuedSendsRef.current;
+    queuedSendsRef.current = [];
+    for (const q of queued) deliver(q.msgId, q.input);
+    const own = ownSendsRef.current;
+    setMessages((prev) => {
+      if (!prev) return prev;
+      let changed = false;
+      const next = prev.map((m) => {
+        if (m.status !== "pending" || own.has(m.id)) return m;
+        changed = true;
+        return { ...m, status: "failed" as const };
+      });
+      return changed ? next : prev;
+    });
+  }, [deliver]);
+  /** The room settled WITHOUT a backend. `chatIsOff`: the creator turned the
+   *  chat off, so a queued send can never go — it failed. Otherwise this room
+   *  is the local layer and the local row is the whole message. */
+  const releaseQueuedSends = useCallback(
+    (chatIsOff: boolean) => {
+      const queued = queuedSendsRef.current;
+      queuedSendsRef.current = [];
+      if (chatIsOff) {
+        for (const q of queued) markSend(q.msgId, "failed");
+        return;
+      }
+      clearPendingRoomMessages(roomKey);
+      setMessages((prev) => {
+        if (!prev || !prev.some((m) => m.status === "pending")) return prev;
+        return prev.map((m) =>
+          m.status === "pending" ? { ...m, status: undefined } : m
+        );
+      });
+    },
+    [roomKey, markSend]
+  );
+
   useEffect(() => {
     settleServer(null);
     setServerAdmin(false);
     lastServerIdRef.current = null;
     seenServerIdsRef.current = new Set();
+    // A queue belongs to the room it was typed in; its rows stay "pending"
+    // in that room's storage and resolve on its next mount.
+    queuedSendsRef.current = [];
     setChatOff(false);
     let stop = false;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -1122,16 +1345,20 @@ export function ChatRoom({
         // what it is. No poll: the answer is permanent for this room.
         settleServer(false);
         setChatOff(true);
+        releaseQueuedSends(true);
         return;
       }
       if (first === null) {
         settleServer(false);
+        releaseQueuedSends(false);
         return;
       }
       if (first !== ROOM_FETCH_RETRY) {
         settleServer(true);
         setServerAdmin(first.admin);
         mergeServerBatch(first.messages);
+        pruneServerRowOverlays(roomKey, isServerMessageId);
+        flushQueuedSends();
       }
       timer = setInterval(async () => {
         // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
@@ -1144,6 +1371,7 @@ export function ChatRoom({
           // here too): stop syncing and say so, whatever was shown before.
           settleServer(false);
           setChatOff(true);
+          releaseQueuedSends(true);
           if (timer) clearInterval(timer);
           return;
         }
@@ -1155,20 +1383,34 @@ export function ChatRoom({
           // not poll forever.
           if (serverOkRef.current === null) {
             settleServer(false);
+            releaseQueuedSends(false);
             if (timer) clearInterval(timer);
           }
           return;
         }
+        // The throttled mount's first real answer: what was typed while the
+        // room was unsettled goes out now.
+        const settling = serverOkRef.current === null;
         settleServer(true);
         setServerAdmin(inc.admin);
         mergeServerBatch(inc.messages);
+        if (settling) {
+          pruneServerRowOverlays(roomKey, isServerMessageId);
+          flushQueuedSends();
+        }
       }, 6000);
     })();
     return () => {
       stop = true;
       if (timer) clearInterval(timer);
     };
-  }, [roomKey, mergeServerBatch, settleServer]);
+  }, [
+    roomKey,
+    mergeServerBatch,
+    settleServer,
+    flushQueuedSends,
+    releaseQueuedSends,
+  ]);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
     const el = scrollRef.current;
@@ -1312,6 +1554,10 @@ export function ChatRoom({
     ) => {
       const body = text.trim();
       if (body === "" && !imageUrl) return;
+      // Only a room KNOWN to have no backend (the local layer) takes the row
+      // as the message. Server-backed — or not settled yet — it is pending
+      // until the POST answers (see "A SEND IS PENDING" above).
+      const toServer = serverOkRef.current !== false;
       const msg: ChatMessageVM = {
         id: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         handle: "you",
@@ -1322,33 +1568,45 @@ export function ChatRoom({
         ts: Date.now(),
         mine: true,
         replyTo: replyTo ?? null,
+        replyToId: replyToId ?? null,
+        ...(toServer ? { status: "pending" as const } : {}),
       };
       appendRoomMessage(roomKey, msg);
       setMessages((prev) => [...(prev ?? []), msg]);
-      // Server-backed rooms persist the send; the optimistic row swaps to
-      // the canonical server id so reloads and other devices dedupe. A
-      // failed send keeps the local row — parity with the offline layer.
-      if (serverOkRef.current) {
-        // blob: object URLs are page-lifetime (signed-out fallback) — the
-        // server copy would 404 for everyone; send text-only in that case.
-        const shippableImage =
-          imageUrl && !imageUrl.startsWith("blob:") ? imageUrl : null;
-        void sendRoomMessage(roomKey, {
-          body,
-          imageUrl: shippableImage,
-          replyToId:
-            replyToId && isServerMessageId(replyToId) ? replyToId : null,
-        }).then((sent) => {
-          if (!sent) return;
-          seenServerIdsRef.current.add(sent.id);
-          replaceRoomMessageId(roomKey, msg.id, sent.id);
-          setMessages((prev) =>
-            (prev ?? []).map((x) =>
-              x.id === msg.id ? { ...x, id: sent.id } : x
-            )
-          );
-        });
-      }
+      if (!toServer) return;
+      ownSendsRef.current.add(msg.id);
+      // blob: object URLs are page-lifetime (signed-out fallback) — the
+      // server copy would 404 for everyone; send text-only in that case.
+      const shippableImage =
+        imageUrl && !imageUrl.startsWith("blob:") ? imageUrl : null;
+      const input: RoomSendInput = {
+        body,
+        imageUrl: shippableImage,
+        replyToId:
+          replyToId && isServerMessageId(replyToId) ? replyToId : null,
+      };
+      if (serverOkRef.current) deliver(msg.id, input);
+      else queuedSendsRef.current.push({ msgId: msg.id, input });
+    },
+    [roomKey, deliver]
+  );
+
+  /** "Not sent · Tap to retry": the failed row goes, and the same message
+   *  is sent again as a fresh row at the bottom (pending until it lands). */
+  const retrySend = useCallback(
+    (m: ChatMessageVM) => {
+      if (m.status !== "failed") return;
+      dropRoomMessage(roomKey, m.id);
+      setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
+      post(m.text, m.imageUrl ?? undefined, m.replyTo, m.replyToId ?? null);
+    },
+    [roomKey, post]
+  );
+  const discardSend = useCallback(
+    (m: ChatMessageVM) => {
+      if (m.status !== "failed") return;
+      dropRoomMessage(roomKey, m.id);
+      setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
     },
     [roomKey]
   );
@@ -1381,7 +1639,8 @@ export function ChatRoom({
   const togglePin = useCallback(
     async (m: ChatMessageVM) => {
       const next = !m.pinned;
-      if (serverOkRef.current && isServerMessageId(m.id)) {
+      const serverRow = serverOkRef.current === true && isServerMessageId(m.id);
+      if (serverRow) {
         const ok = await moderateRoomMessage(
           roomKey,
           m.id,
@@ -1394,10 +1653,11 @@ export function ChatRoom({
           return;
         }
       }
-      // Local overlay: the whole state for demo rows, and for server rows the
-      // admin's own view until a reload re-reads the server flag (the poll
-      // only pages forward, so it never re-delivers an older row's pin).
-      setRoomPin(roomKey, m.id, next);
+      // The local overlay is the whole state for the local layer's rows. A
+      // server row's pin lives on the server (the next mount's fetch carries
+      // pinnedAt); the merge never reads an overlay for it, so none is
+      // written — the in-memory flip below is the admin's view until then.
+      if (!serverRow) setRoomPin(roomKey, m.id, next);
       setPinTimes((prev) => {
         const out = { ...prev };
         if (next) out[m.id] = Date.now();
@@ -1466,14 +1726,19 @@ export function ChatRoom({
 
   const deleteMessage = async (m: ChatMessageVM) => {
     setOpenMenu(null);
-    if (serverOkRef.current && isServerMessageId(m.id)) {
+    const serverRow = serverOkRef.current === true && isServerMessageId(m.id);
+    if (serverRow) {
       const ok = await moderateRoomMessage(roomKey, m.id, "delete");
       if (!ok) {
         showToast("Couldn't delete that message.");
         return;
       }
     }
-    removeRoomMessage(roomKey, m.id);
+    // A server row's delete is the server's tombstone; only a stored copy
+    // (the admin's own landed send) leaves storage. The local layer's rows
+    // keep the `removed` overlay (it is what hides a seeded row).
+    if (serverRow) dropRoomMessage(roomKey, m.id);
+    else removeRoomMessage(roomKey, m.id);
     setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
     showToast("Message deleted");
   };
@@ -1507,7 +1772,14 @@ export function ChatRoom({
   /** Pin / Unpin / Delete for one row: the server's verdict on a server row,
    *  the host's grant on the demo layer's rows. */
   const canManageRow = (m: ChatMessageVM) =>
-    serverBacked === true && isServerMessageId(m.id) ? serverAdmin : isAdmin;
+    // A pending / failed send is not on the server and not a demo row: there
+    // is nothing to pin or delete but the row itself (Discard does that).
+    m.status === undefined &&
+    // A server row (the viewer's stored copy of a landed send) in a room not
+    // confirmed server-backed: no PATCH would run, so a pin / delete would
+    // happen on this device alone.
+    (serverBacked === true || !isServerMessageId(m.id)) &&
+    (serverBacked === true && isServerMessageId(m.id) ? serverAdmin : isAdmin);
 
   // ── Hearts + diamonds (live-room parity: every 25 taps → explosion,
   //    one diamond to the room/token + one to the creator). ──
@@ -1601,37 +1873,6 @@ export function ChatRoom({
   const [textQuote, setTextQuote] = useState<string | null>(null);
   const [reposting, setReposting] = useState(false);
 
-  const viewerLc = viewer?.toLowerCase() ?? null;
-  /** "Send DM" means DM the AUTHOR (the label says so): only on a server row
-   *  (which alone carries the author's user id) by somebody else. Quoting
-   *  the author's own message back to them leaks nothing, so it is offered
-   *  in gated rooms too. */
-  const canDmAuthor = (m: ChatMessageVM) =>
-    !m.mine &&
-    !m.system &&
-    !!m.userId &&
-    isServerMessageId(m.id) &&
-    m.handle.toLowerCase() !== viewerLc;
-  const dmAuthor = (m: ChatMessageVM) => {
-    setOpenMenu(null);
-    if (!m.userId) return;
-    const body = m.text.trim();
-    shareViaDM({
-      title: `@${m.handle}`,
-      subtitle: roomName,
-      avatarUrl: m.avatarUrl ?? undefined,
-      recipient: {
-        id: m.userId,
-        username: m.handle,
-        displayName: m.displayName,
-        avatarUrl: m.avatarUrl,
-      },
-      message: body
-        ? `Re: “${clipText(body, 140)}” in ${roomName}`
-        : `Re: your message in ${roomName}`,
-    });
-  };
-
   // May a message's content leave this room? (see the openRead prop). The
   // frat keys are members-only on the server whatever a host says.
   const memberRoom = roomKey.startsWith("sq-") || roomKey.startsWith("s-");
@@ -1645,6 +1886,49 @@ export function ChatRoom({
     const path = roomPathFor(roomKey);
     if (typeof window === "undefined") return path ?? "";
     return path ? `${window.location.origin}${path}` : window.location.href;
+  };
+
+  const viewerLc = viewer?.toLowerCase() ?? null;
+  /** "Send DM" means DM the AUTHOR (the label says so): only on a server row
+   *  (which alone carries the author's user id) by somebody else. */
+  const canDmAuthor = (m: ChatMessageVM) =>
+    !m.mine &&
+    !m.system &&
+    !!m.userId &&
+    isServerMessageId(m.id) &&
+    m.handle.toLowerCase() !== viewerLc;
+  // ── A GATED ROOM'S WORDS DO NOT RIDE OUT IN A DM ──
+  // The prefill used to quote the message ("Re: “…” in <room>") on the theory
+  // that quoting the author back to themselves leaks nothing — but the DM
+  // composer let the sender press Change and pick ANYONE, so members-only and
+  // token-gated text went to people the room's own server gate refuses. Two
+  // locks now, either sufficient alone: the recipient is fixed to the author
+  // (lockRecipient — no Change), and where the content may not leave the room
+  // the prefill is the room link alone, exactly as pinnedMessageItems shares
+  // a gated pin. The recipient meets the room's gate on the other side.
+  const dmAuthor = (m: ChatMessageVM) => {
+    setOpenMenu(null);
+    if (!m.userId) return;
+    const body = m.text.trim();
+    const url = roomUrl();
+    shareViaDM({
+      title: `@${m.handle}`,
+      subtitle: roomName,
+      avatarUrl: m.avatarUrl ?? undefined,
+      recipient: {
+        id: m.userId,
+        username: m.handle,
+        displayName: m.displayName,
+        avatarUrl: m.avatarUrl,
+      },
+      lockRecipient: true,
+      message:
+        contentMayLeave && body
+          ? `Re: “${clipText(body, 140)}” in ${roomName}`
+          : `Re: your message in ${roomName}${
+              !contentMayLeave && url ? `\n${url}` : ""
+            }`,
+    });
   };
 
   // The live pin's real stream — never a demo room id, whatever the host sent.
@@ -2332,6 +2616,12 @@ export function ChatRoom({
                   onBan={walkthroughModeration ? banUser : undefined}
                   onReply={startReply}
                   onShareDm={canDmAuthor(m) ? dmAuthor : undefined}
+                  onRetry={
+                    m.status === "failed" && !composerDisabled && !locked
+                      ? retrySend
+                      : undefined
+                  }
+                  onDiscard={m.status === "failed" ? discardSend : undefined}
                   hearts={seededHeartsFor(m.id) + Math.min(1, heartDeltas[m.id] ?? 0)}
                   hearted={(heartDeltas[m.id] ?? 0) >= 1}
                   floating={floats.filter((f) => f.msgId === m.id).length}

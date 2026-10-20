@@ -10,9 +10,12 @@
 //   • Every open re-reads the viewer's own edge (GET …/follow). Until it
 //     answers, `following` is null and the modal shows a disabled loading
 //     button. Never a guessed "Follow".
-//   • A tap flips optimistically, then POST / DELETE. A refusal (blocked,
-//     private, rate-limited, signed out) or a network failure REVERTS and says
-//     why. The server's answer is what the button ends on.
+//   • A tap does NOT flip the button. It POSTs / DELETEs with the button
+//     still on its true label (busy, with a spinner), and only the server's
+//     answer moves it. A refusal (blocked, private, rate-limited, signed out)
+//     or a network failure leaves the edge as last read and says why, so a
+//     refusal that lands after the sheet closed can't leave a false
+//     "Following" behind.
 //   • A read that fails, a handle that is not a user (404), or the viewer
 //     themself → `toggle` is undefined, and the modal renders no Follow.
 //   • Signed out (401) → the button shows "Follow" and a tap says to sign in.
@@ -80,12 +83,15 @@ export function useHostFollow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The handle a response belongs to, and the handle a write is in flight
-  // for. A late answer for the previous host, or a re-read that lands
-  // mid-write (it may have read the row before the write committed), must
-  // not repaint the button. The write's own answer does.
+  // for. A late answer for the previous host, or a re-read that overlapped a
+  // write (it may have read the row before the write committed), must not
+  // repaint the button. The write's own answer does. `writeSeq` counts
+  // writes, so a read that was in flight across ANY write is dropped even
+  // when its answer lands after that write's finally cleared `writingRef`.
   const handleRef = useRef(handle);
   handleRef.current = handle;
   const writingRef = useRef<string | null>(null);
+  const writeSeq = useRef(0);
 
   // A new host (hand-off, a different room) starts from scratch.
   useEffect(() => {
@@ -104,10 +110,20 @@ export function useHostFollow({
     let cancelled = false;
     setState({ kind: "loading" });
     setError(null);
+    // A read sent while a write for this handle is in flight, or one that a
+    // write started after, never paints: the write's answer (or its failure
+    // path) is what the button lands on.
+    const seq = writeSeq.current;
+    const overlapped = writingRef.current === handle;
+    const stale = () =>
+      cancelled ||
+      overlapped ||
+      writingRef.current === handle ||
+      writeSeq.current !== seq;
     (async () => {
       try {
         const res = await fetch(followUrl(handle), { cache: "no-store" });
-        if (cancelled || writingRef.current === handle) return;
+        if (stale()) return;
         if (res.status === 401) {
           setState({ kind: "signedOut" });
           return;
@@ -120,15 +136,14 @@ export function useHostFollow({
           following?: unknown;
           self?: unknown;
         } | null;
-        if (cancelled || writingRef.current === handle) return;
+        if (stale()) return;
         if (!j || j.self === true || typeof j.following !== "boolean") {
           setState({ kind: "unavailable" });
           return;
         }
         setState({ kind: "ready", following: j.following });
       } catch {
-        if (!cancelled && writingRef.current !== handle)
-          setState({ kind: "unavailable" });
+        if (!stale()) setState({ kind: "unavailable" });
       }
     })();
     return () => {
@@ -145,13 +160,21 @@ export function useHostFollow({
     if (state.kind !== "ready") return;
     const next = !state.following;
     const forHandle = handle;
-    setState({ kind: "ready", following: next });
+    // No optimistic flip: the button keeps its true label (busy) until the
+    // server answers.
     setError(null);
+    writeSeq.current++;
     writingRef.current = forHandle;
     setBusy(true);
-    const revert = (reason: string) => {
+    const fail = (reason: string) => {
       if (handleRef.current !== forHandle) return;
-      setState({ kind: "ready", following: !next });
+      // Nothing was flipped, so an open sheet already shows the last read
+      // edge; leave it. Only a sheet that was closed / reopened mid-write
+      // sits at "loading" (its overlapping re-read was dropped): land it on
+      // that last server-read edge, which the refused write did not change.
+      setState((s) =>
+        s.kind === "loading" ? { kind: "ready", following: !next } : s
+      );
       setError(reason);
     };
     try {
@@ -162,10 +185,10 @@ export function useHostFollow({
         const code = (
           (await res.json().catch(() => null)) as { error?: string } | null
         )?.error;
-        revert(followFailureMessage(res.status, code));
+        fail(followFailureMessage(res.status, code));
         return;
       }
-      // End on the server's answer, not on the guess.
+      // The server's answer is the only thing that moves the button.
       const j = (await res.json().catch(() => null)) as {
         following?: unknown;
       } | null;
@@ -175,7 +198,7 @@ export function useHostFollow({
           following: typeof j?.following === "boolean" ? j.following : next,
         });
     } catch {
-      revert("Couldn't reach Sigma. Check your connection and try again.");
+      fail("Couldn't reach Sigma. Check your connection and try again.");
     } finally {
       writingRef.current = null;
       setBusy(false);

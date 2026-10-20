@@ -36,6 +36,12 @@ export interface ShareDMPayload {
   /** Optional pre-selected recipient — skips the search step (e.g. clicking a
    *  "recent" person in the share sheet opens the composer already targeted). */
   recipient?: ShareDMRecipient;
+  /** The pre-selected recipient is the WHOLE point of the share and may not
+   *  be swapped (no "Change"). For a message addressed to one person — the
+   *  room chat's "Send DM" to a message's author, where the prefill quotes
+   *  that author's own words back to them and a changed recipient would
+   *  forward them to somebody else. Ignored without `recipient`. */
+  lockRecipient?: boolean;
   /** Optional structured attachment (e.g. a PnL card) sent alongside the text
    *  and rendered as a rich bubble in the recipient's thread. */
   attachment?: DMAttachment;

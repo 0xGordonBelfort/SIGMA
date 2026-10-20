@@ -62,7 +62,13 @@ export function PinCommunitiesModal({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    // The picker stays mounted while closed (ProfileHeader renders it for
+    // the owner at all times), so every open starts clean: no Save spinner
+    // or banner left over from the last session, and no stale options to
+    // toggle (or save again) before this open's GET answers.
     setLoadError(false);
+    setSave({ kind: "idle" });
+    setOptions(null);
     fetch("/api/me/communities", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error("load"))))
       .then(
@@ -104,6 +110,7 @@ export function PinCommunitiesModal({
       });
       const data = await res.json().catch(() => null);
       if (res.ok) {
+        setSave({ kind: "idle" });
         onSaved?.();
         onClose();
         return;
@@ -248,7 +255,9 @@ export function PinCommunitiesModal({
 
         <div className="flex items-center justify-between gap-3 border-t border-ink-700/60 px-5 py-3">
           <span className="text-[12px] tabular-nums text-ink-400">
-            {selected.length} / {max} pinned communities
+            {/* Counted only once this open's GET has answered — never the
+                last session's selection. */}
+            {options === null ? "—" : selected.length} / {max} pinned communities
           </span>
           <div className="flex items-center gap-2">
             <button

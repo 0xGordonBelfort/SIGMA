@@ -764,9 +764,11 @@ function ClipViewerItem({
         <ActionButton
           label="Comment"
           // Comments aren't threaded yet (the sheet doesn't read the
-          // Post's replies), so a real clip shows 0, never an invented
-          // number; the demo number belongs to demo fixtures only.
-          count={clip.comments ?? (localDemo ? seededCount(42, demo) : 0)}
+          // Post's replies), so a real clip shows NO number — the verb
+          // label renders instead. A 0 would read as a real count, and a
+          // clip's backing Post can carry real replies on the timeline.
+          // The demo number belongs to demo fixtures only.
+          count={clip.comments ?? (localDemo ? seededCount(42, demo) : undefined)}
           active={commentsOpen}
           onClick={() => setCommentsOpen(true)}
           icon={<MessageCircle size={22} />}
@@ -929,6 +931,10 @@ function ClipViewerItem({
       >
         <InteractiveCommentsSheet
           clipId={clip.id}
+          // Fixture comments + the local composer belong to demo-reel
+          // fixtures only (the rail's `localDemo` rule) — a REAL clip
+          // gets the honest empty state even with the demo switch on.
+          fixtures={localDemo}
           onClose={() => setCommentsOpen(false)}
         />
       </div>

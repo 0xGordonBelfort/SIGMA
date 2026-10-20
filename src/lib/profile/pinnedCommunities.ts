@@ -2,9 +2,15 @@
 // under their bio (ProfilePinnedCommunity, item 9).
 //
 // PUT /api/me/communities is the single writer. Everything that READS a pin
-// set goes through readPinnedCommunities below, so the picker (GET), the
-// profile strip and the room's Pin to Profile item can never disagree about
-// which communities a user has pinned.
+// set goes through readPinnedCommunities below — the picker (GET), the
+// profile strip, the room's Pin to Profile item AND the writer itself (which
+// re-reads the current set under a per-user lock before applying a change) —
+// so none of them can disagree about which communities a user has pinned.
+//
+// A community is pinnable while its launch is of this deployment's Robinhood
+// network and did not FAIL (the directory's own rule, discovery.ts): a
+// FAILED launch never existed on chain and is hidden from the feed, so it is
+// never offered, accepted, or shown as a chip.
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
@@ -14,6 +20,15 @@ import { MAX_PINNED_COMMUNITIES } from "@/lib/profile/pinCap";
 // enforced in the writer (Postgres cannot cap rows per user as a column
 // constraint) and again on every read below.
 export { MAX_PINNED_COMMUNITIES };
+
+/** The launch-status half of "pinnable" — every pin reader and the writer's
+ *  membership check spread it into their `launch` filter beside the literal
+ *  Robinhood network filter (scripts/verify-robinhood-network.ts §4 reads
+ *  each where for ROBINHOOD_NETWORK_FILTER by name, so the network half
+ *  stays written out at every site). */
+export const PINNABLE_LAUNCH_STATUS = {
+  status: { not: "FAILED" as const },
+} satisfies Prisma.TokenLaunchWhereInput;
 
 /** One community as the picker and the profile chips render it. */
 export interface PinnableCommunity {
@@ -67,18 +82,23 @@ export function toPinnableCommunity(
  * one database serves both Robinhood networks, so a testnet community pinned
  * on beta never shows on production.
  *
+ * `db` is the client to read through — the writer passes its transaction so
+ * the set it changes is the one committed right now, read with this exact
+ * filter.
+ *
  * Throws what Prisma throws; callers decide what isPinTableMissing means for
  * them.
  */
 export async function readPinnedCommunities(
-  userId: string
+  userId: string,
+  db: Prisma.TransactionClient = prisma
 ): Promise<PinnableCommunity[]> {
-  const rows = await prisma.profilePinnedCommunity.findMany({
+  const rows = await db.profilePinnedCommunity.findMany({
     where: {
       userId,
       community: {
         members: { some: { userId } },
-        launch: { OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
+        launch: { ...PINNABLE_LAUNCH_STATUS, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
       },
     },
     orderBy: [{ position: "asc" }, { createdAt: "asc" }],

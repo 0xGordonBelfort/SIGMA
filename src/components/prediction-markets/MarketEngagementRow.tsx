@@ -86,6 +86,7 @@ import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown"
 import { postCallout } from "@/lib/launchpad/postCallout";
 import type { MarketOrTokenSubject } from "@/lib/launchpad/launchToPredictionShape";
 import { MarketQuoteComposer } from "./MarketQuoteComposer";
+import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { reactionSourceFromMarket } from "@/lib/reaction-sources";
 import type { ReactionSourceClip } from "@/lib/clip-studio";
@@ -837,6 +838,14 @@ export function MarketEngagementRow({
     // permalink (the same link the live room's own ⋯ → Share Space copies,
     // built from the same id).
     if (isSpaceSubject(market.slug)) return `${origin}/streams/${market.id}`;
+    // A TOKEN subject (slug `t-…`) has no market on the board either, so
+    // `/prediction-markets#t-…` resolved to nothing — and Send via DM now
+    // delivers that link to another person (and records the SHARE for it).
+    // Tokens get their canonical destination, the one MarketQuoteComposer
+    // and every cue card already use.
+    if (market.tokenSubject) {
+      return `${origin}${tokenHref(market.tokenSubject.mint)}`;
+    }
     return `${origin}/prediction-markets#${market.slug}`;
   }
   function handleShareNative() {

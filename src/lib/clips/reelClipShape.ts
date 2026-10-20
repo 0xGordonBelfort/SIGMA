@@ -42,7 +42,8 @@ export interface ReelClipRow {
   /** Public aggregates on the backing Post; null when there is none. */
   counts: { likes: number; reposts: number; bookmarks: number } | null;
   /** The signed-in viewer's OWN rows on the backing Post; null when signed
-   *  out or when there is no backing Post. */
+   *  out or when there is no backing Post. `liked` is the viewer's ❤️ only
+   *  — another reaction emoji (👎, 😡 …) leaves the reel's heart unlit. */
   viewer: { liked: boolean; reposted: boolean; bookmarked: boolean } | null;
 }
 
@@ -89,7 +90,9 @@ export function shapeReelClip(row: ReelClipRow, demo: boolean): MockClip {
     bookmarks: row.counts?.bookmarks,
     // `comments` deliberately NOT threaded: the comment sheet doesn't read
     // the Post's replies yet ("Clip comments aren't live yet"), so a real
-    // reply count beside it would contradict the sheet.
+    // reply count beside it would contradict the sheet — the rail shows
+    // the "Comment" label instead of a number (never a 0 it cannot vouch
+    // for: the backing Post may have real replies on the timeline).
     viewer: row.viewer ?? undefined,
     authorUsername: row.author.username,
     authorDisplayName: row.author.displayName ?? row.author.username,

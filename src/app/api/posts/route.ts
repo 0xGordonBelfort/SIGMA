@@ -217,6 +217,13 @@ export async function POST(req: Request) {
   // runs, network filter included, so a mint is accepted here exactly when
   // it will render there. A fixture-catalog mint that HAS a TokenLaunch row
   // is real, as before (a real row always wins).
+  //
+  // Its OWN code, not the quoted post's NOT_FOUND: the composer maps that one
+  // to "That post is no longer available.", which is wrong for a token, and a
+  // ⇄ repost toasted "try again" for a subject that can never succeed (an
+  // external DEX pair has no TokenLaunch row and never will). The callers now
+  // hide Repost / Quote Post on aggregated subjects; this is the second line
+  // of defence, and LAUNCH_NOT_FOUND lets them say what is actually true.
   if (body.quotedLaunchMint) {
     const launched = await prisma.tokenLaunch.findFirst({
       where: {
@@ -226,7 +233,10 @@ export async function POST(req: Request) {
       select: { mint: true },
     });
     if (!launched) {
-      return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+      return NextResponse.json(
+        { error: "LAUNCH_NOT_FOUND" },
+        { status: 404 }
+      );
     }
   }
 
