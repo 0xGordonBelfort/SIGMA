@@ -196,6 +196,23 @@ export async function POST(req: Request) {
     if (!(await viewerMaySeePostsOf(quoted.authorId, user.id))) {
       return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
     }
+    if (quoted.authorId !== user.id) {
+      // Blocks refuse quotes in BOTH directions, same as reposts / likes /
+      // replies: a quote republishes the author's post inside the quoter's.
+      // Same code and status as the like route.
+      const blocked = await prisma.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: quoted.authorId, blockedId: user.id },
+            { blockerId: user.id, blockedId: quoted.authorId },
+          ],
+        },
+        select: { id: true },
+      });
+      if (blocked) {
+        return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+      }
+    }
     quotedAuthorId = quoted.authorId;
   }
 

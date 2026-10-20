@@ -1,12 +1,11 @@
 -- 2026-10-19-room-ban.sql — the room ban list behind real Ban (and Kick's
 -- "can't just rejoin" rule) in community, frat and collection chat rooms.
 --
--- ⚠️ NOT APPLIED. Hand-written, shown to the founder statement by statement
--- (2026-10-19: "Start that schema on this branch too, but don't run it —
--- show me the exact statements first"), and run only on the founder's go.
--- Nothing in this build ran it, and no code reads the table yet: Warn / Kick
--- / Ban stay hidden on real rooms until this is applied AND the moderation
--- server path ships. Apply it BEFORE that code deploys:
+-- Hand-written, shown to the founder statement by statement (2026-10-19:
+-- "show me the exact statements first"), and run on the founder's go
+-- (2026-10-20: "Run the room-ban SQL too"). Applied 2026-10-20. No code
+-- reads the table yet: Warn / Kick / Ban stay hidden on real rooms until the
+-- moderation server path ships. To (re)apply — idempotent:
 --
 --   npx prisma db execute --file ./prisma/sql/2026-10-19-room-ban.sql --schema ./prisma/schema.prisma
 --   npx prisma generate
@@ -31,8 +30,8 @@
 -- RoomBan_userId_fkey), so Prisma's view and this file never disagree.
 --
 -- NOT IN THIS FILE, on purpose (founder: flag it separately): the room's
--- moderation NOTICE ("@x was warned by an admin", seen by everyone) needs
--- two columns on "RoomMessage". They are proposed on their own in
+-- moderation NOTICE ("@x was warned by an admin", seen by everyone) and the
+-- chat send's client id are columns on "RoomMessage", in their own file,
 -- 2026-10-19-room-message-moderation.sql.
 
 BEGIN;

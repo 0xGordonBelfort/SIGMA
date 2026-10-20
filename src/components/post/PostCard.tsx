@@ -29,6 +29,8 @@ import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { useQuoteCompose } from "@/components/post/QuoteComposeContext";
+import { repostFailureMessage } from "@/components/post/repostFailure";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 import { CreatorSubscribeModal } from "@/components/creator-subs/CreatorSubscribeModal";
 import {
   PostActionsMenu,
@@ -536,15 +538,28 @@ export const PostCard = memo(function PostCard({
     setReposted(next);
     setRepostCount((c) => c + (next ? 1 : -1));
     if (isFixturePost) return; // no DB row to write against
+    // A refusal used to roll the ⇄ back with no word at all, so a block
+    // (403 BLOCKED) or a post the viewer may not read (404) looked like a tap
+    // that didn't register — and invited the retry that can never succeed.
+    // Roll back AND say why.
+    let message: string;
     try {
       const res = await fetch(`/api/posts/${post.id}/repost`, {
         method: next ? "POST" : "DELETE",
       });
-      if (!res.ok) throw new Error();
+      if (res.ok) return;
+      const code = ((await res.json().catch(() => null)) as {
+        error?: unknown;
+      } | null)?.error;
+      message = repostFailureMessage(res.status, code, { undo: !next });
     } catch {
-      setReposted(!next);
-      setRepostCount((c) => c - (next ? 1 : -1));
+      message = next
+        ? "Couldn't repost — check your connection."
+        : "Couldn't undo the repost — check your connection.";
     }
+    setReposted(!next);
+    setRepostCount((c) => c - (next ? 1 : -1));
+    flashItemToast(message);
   }
 
   // Whole-post backstop for the viewer's demo switch, after every hook

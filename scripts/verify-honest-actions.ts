@@ -19,12 +19,18 @@
 //   §E  clips persist on their backing Post; a Post-less clip is read-only
 //   §F  Pin to Profile: the session user, members only, two pinned
 //       communities at most, success only after the PUT
-//   §G  room bans: the schema is written, NOT applied, and nothing reads it
+//   §G  room bans: the schema is applied additively and declared to match
 //   §H  EXECUTED: the chat send model's pure helpers, on concrete rows —
 //       no message looks delivered unless the server has it, nothing typed
 //       vanishes, nothing shows twice, a deleted copy takes its send with it,
 //       a reply to a copy-delivered send stays threaded, each settle shows
 //       only what it may, and none of it touches storage
+//   §I  quick wins: a repost / quote of a post refuses a block (403 BLOCKED)
+//       and a post the viewer may not read (404) before the write, and every
+//       caller says so instead of a silent snap-back or a raw code; the clip
+//       comments sheet reads and posts its backing Post's thread (a comment
+//       shows as sent only after the route answers ok), a Post-less clip is
+//       read-only, and the rail shows the Post's real reply count
 //
 // Static checks read comment-stripped source, so a comment can never satisfy
 // a check. A deliberate change to a pinned shape fails this gate by design
@@ -253,32 +259,267 @@ section("§F  Pin to Profile");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-section("§G  Room bans: written, not applied, not read");
+section("§G  Room bans: applied additively, declared to match");
 {
+  // Applied 2026-10-20 on the founder's go ("Run the room-ban SQL too … the
+  // RoomMessage moderation columns are fine as well; the clientId addition
+  // is smart, include it in that same file"). Verified after the run: the
+  // RoomBan table with its indexes and FK, and three nullable RoomMessage
+  // columns. Pinned: both files stay additive and idempotent, and
+  // schema.prisma declares exactly what was applied.
   const ban = raw("prisma/sql/2026-10-19-room-ban.sql");
   const msg = raw("prisma/sql/2026-10-19-room-message-moderation.sql");
+  const DESTRUCTIVE = /\b(DROP|TRUNCATE|DELETE FROM|UPDATE\s+"|RENAME|ALTER\s+COLUMN)\b/i;
   check(
-    "the RoomBan SQL is additive and marked NOT APPLIED",
-    /NOT APPLIED/.test(ban) && /CREATE TABLE IF NOT EXISTS "RoomBan"/.test(ban) && !/\b(DROP|TRUNCATE|DELETE FROM|UPDATE\s+")/i.test(stripComments(ban, ".sql")),
+    "the RoomBan SQL is additive, idempotent, and touches no other table",
+    /CREATE TABLE IF NOT EXISTS "RoomBan"/.test(ban) && !DESTRUCTIVE.test(stripComments(ban, ".sql")) &&
+      !/RoomMessage/.test(stripComments(ban, ".sql")),
     "prisma/sql/2026-10-19-room-ban.sql"
   );
+  const msgSql = stripComments(msg, ".sql");
+  const adds = msgSql.match(/ALTER TABLE "RoomMessage" ADD COLUMN IF NOT EXISTS "(\w+)" TEXT;/g) ?? [];
   check(
-    "the RoomMessage moderation columns are flagged separately, not bundled",
-    /FLAGGED SEPARATELY/.test(msg) && !/RoomMessage/.test(stripComments(ban, ".sql")),
-    "the room-ban file must not touch RoomMessage; the columns live in their own file"
+    "the RoomMessage file adds exactly three nullable TEXT columns (kind, targetUserId, clientId) and nothing else",
+    adds.length === 3 && /"kind"/.test(msgSql) && /"targetUserId"/.test(msgSql) && /"clientId"/.test(msgSql) &&
+      !DESTRUCTIVE.test(msgSql) && !/NOT NULL|DEFAULT|CREATE/i.test(msgSql),
+    "prisma/sql/2026-10-19-room-message-moderation.sql"
   );
   const schema = raw("prisma/schema.prisma");
   const rm = /model RoomMessage \{[\s\S]*?\n\}/.exec(schema)?.[0] ?? "";
   check(
-    "schema.prisma does not declare the unapplied RoomMessage columns (every room read would fail)",
-    rm !== "" && !/\bkind\b|\btargetUserId\b/.test(rm),
-    "model RoomMessage must not gain kind / targetUserId before the SQL is applied"
+    "schema.prisma declares the applied RoomMessage columns, all optional",
+    /\bkind\s+String\?/.test(rm) && /\btargetUserId\s+String\?/.test(rm) && /\bclientId\s+String\?/.test(rm),
+    "model RoomMessage must declare kind / targetUserId / clientId as String?"
   );
-  const readers = walk("src").filter((f) => /\broomBan\./.test(read(f)));
+  const rb = /model RoomBan \{[\s\S]*?\n\}/.exec(schema)?.[0] ?? "";
   check(
-    "no code reads RoomBan before its table exists",
-    readers.length === 0,
-    `${readers.join(", ")} — apply prisma/sql/2026-10-19-room-ban.sql first, then update this check on purpose`
+    "schema.prisma's RoomBan matches the applied table (scope+user unique, liftedAt for unban)",
+    /@@unique\(\[scope, userId\]\)/.test(rb) && /\bliftedAt\s+DateTime\?/.test(rb) && /@@index\(\[userId\]\)/.test(rb),
+    "model RoomBan"
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// §I  Founder 2026-10-20: "the repost block check and clip comments sheet are
+// quick wins, knock them out on this branch before merge."
+section("§I  Quick wins");
+{
+  // ── Repost / quote block checks (server) ──
+  // A repost and a quote both republish someone else's post, so they answer to
+  // the like route's two-way Block refusal (403 BLOCKED) and the bookmarks
+  // route's protected-account read gate (the same 404 NOT_FOUND as a deleted
+  // row), both before the write.
+  const norm = (s: string) => s.replace(/\s+/g, " ");
+  const blockGuard = (s: string) =>
+    norm(/const blocked = await prisma\.block\.findFirst\(\{[\s\S]*?\{ error: "BLOCKED" \}, \{ status: 403 \}\);/.exec(s)?.[0] ?? "");
+  const like = read("src/app/api/posts/[id]/like/route.ts");
+  const likeGuard = blockGuard(like.slice(like.indexOf("export async function POST"), like.indexOf("export async function DELETE")));
+
+  const rf = "src/app/api/posts/[id]/repost/route.ts";
+  const repost = read(rf);
+  const rPost = repost.slice(repost.indexOf("export async function POST"), repost.indexOf("export async function DELETE"));
+  const rDel = repost.indexOf("export async function DELETE") < 0 ? "" : repost.slice(repost.indexOf("export async function DELETE"));
+  const rWrite = rPost.indexOf("prisma.repost.upsert(");
+  const rSee = rPost.search(/if \(!\(await viewerMaySeePostsOf\(target\.authorId, me\.id\)\)\) \{\s*return NextResponse\.json\(\{ error: "NOT_FOUND" \}, \{ status: 404 \}\);/);
+  const rBlock = rPost.search(/if \(target\.authorId !== me\.id\) \{\s*const blocked = await prisma\.block\.findFirst\(/);
+  check(
+    "I1 POST /api/posts/[id]/repost refuses a post the viewer may not read with the bookmarks route's 404 NOT_FOUND, before the write",
+    /import \{ viewerMaySeePostsOf \} from "@\/lib\/posts";/.test(repost) && rSee > 0 && rWrite > rSee,
+    `${rf}: expected viewerMaySeePostsOf(target.authorId, me.id) → 404 NOT_FOUND ahead of prisma.repost.upsert`
+  );
+  check(
+    "I1 …and a block in either direction with the like route's guard, verbatim (403 BLOCKED), before the write",
+    likeGuard !== "" && blockGuard(rPost) === likeGuard && rBlock > rSee && rWrite > rBlock,
+    `${rf}: the POST's block guard must match src/app/api/posts/[id]/like/route.ts's, behind target.authorId !== me.id, after the read gate and before the upsert`
+  );
+  check(
+    "I1 …while un-reposting (DELETE) stays open — a later block never traps an existing repost",
+    rDel !== "" && !/prisma\.block\./.test(rDel) && !/BLOCKED/.test(rDel),
+    `${rf}: DELETE must not consult Block`
+  );
+
+  const pf = "src/app/api/posts/route.ts";
+  const posts = read(pf);
+  const pPost = posts.indexOf("export async function POST") < 0 ? "" : posts.slice(posts.indexOf("export async function POST"));
+  const quote = body(pPost, /if \(body\.quotedPostId\) \{/);
+  check(
+    "I2 POST /api/posts' quotedPostId path keeps the same 404 NOT_FOUND for a post the viewer may not read",
+    /if \(!\(await viewerMaySeePostsOf\(quoted\.authorId, user\.id\)\)\) \{\s*return NextResponse\.json\(\{ error: "NOT_FOUND" \}, \{ status: 404 \}\);/.test(quote),
+    `${pf}: the quotedPostId branch lost its viewerMaySeePostsOf → 404`
+  );
+  check(
+    "I2 …and refuses a block in either direction with 403 BLOCKED, before the post is written",
+    quote !== "" &&
+      blockGuard(quote) === likeGuard.replace(/target\.authorId/g, "quoted.authorId").replace(/me\.id/g, "user.id") &&
+      /if \(quoted\.authorId !== user\.id\) \{\s*const blocked = await prisma\.block\.findFirst\(/.test(quote) &&
+      quote.search(/viewerMaySeePostsOf\(/) < quote.search(/prisma\.block\.findFirst\(/) &&
+      pPost.indexOf(quote) < pPost.indexOf("prisma.post.create("),
+    `${pf}: expected the like route's guard (quoted.authorId / user.id) inside if (body.quotedPostId), after the read gate, ahead of prisma.post.create`
+  );
+
+  // ── …and every caller says so, honestly ──
+  const hf = "src/components/post/repostFailure.ts";
+  const helper = read(hf);
+  check(
+    "I3 the refusal copy: \"You can't repost this post.\" / \"You can't quote this post.\"",
+    /export const REPOST_BLOCKED_MESSAGE = "You can't repost this post\.";/.test(helper) &&
+      /export const QUOTE_BLOCKED_MESSAGE = "You can't quote this post\.";/.test(helper),
+    hf
+  );
+  const rfm = helper.slice(helper.indexOf("export function repostFailureMessage("), helper.indexOf("export function quoteFailureMessage("));
+  const qfm = helper.indexOf("export function quoteFailureMessage(") < 0 ? "" : helper.slice(helper.indexOf("export function quoteFailureMessage("));
+  for (const [name, fn, constant] of [["repostFailureMessage", rfm, "REPOST_BLOCKED_MESSAGE"], ["quoteFailureMessage", qfm, "QUOTE_BLOCKED_MESSAGE"]] as const) {
+    const blocked = /if \(code === "BLOCKED"\)\s*return ([^;]+);/.exec(fn);
+    const gone = /if \(status === 404\) return ([^;]+);/.exec(fn);
+    check(
+      `I3 ${name}: BLOCKED is read first and says ${constant}; neither it nor the 404 says "try again" (a retry can never succeed)`,
+      !!blocked && !!gone && blocked.index < gone.index && blocked[1].includes(constant) &&
+        !/try again/i.test(blocked[1] + gone[1]) && /const gone = [^;]*`That \$\{subject\} is no longer available\.`;/.test(helper),
+      `${hf}: ${name}`
+    );
+  }
+  const card = read("src/components/post/PostCard.tsx");
+  const toggle = body(card, /async function toggleRepost\(\)/);
+  check(
+    "I4 PostCard's ⇄ succeeds only on res.ok, and a refusal rolls back AND says why — never a silent snap-back",
+    /if \(res\.ok\) return;\s*const code = [\s\S]{0,120}?\?\.error;\s*message = repostFailureMessage\(res\.status, code, \{ undo: !next \}\);/.test(toggle) &&
+      /setReposted\(!next\);\s*setRepostCount\(\(c\) => c - \(next \? 1 : -1\)\);\s*flashItemToast\(message\);\s*\}$/.test(toggle) &&
+      (toggle.match(/\breturn\b/g) ?? []).length === 2,
+    "src/components/post/PostCard.tsx: toggleRepost"
+  );
+  const clipF = "src/components/post/ClipViewerModal.tsx";
+  const clip = read(clipF);
+  check(
+    "I5 the clip viewer's ⇄ (ClipRepostMenu's host) rolls back with repostFailureMessage on a refusal",
+    /if \(!res\.ok\) \{\s*setReposted\(!next\);[\s\S]{0,160}flashItemToast\(\s*repostFailureMessage\(res\.status, data\?\.error, \{\s*undo: !next,\s*subject: "clip",?\s*\}\)/.test(clip) &&
+      !/fetch\(/.test(read("src/components/post/ClipRepostMenu.tsx")),
+    `${clipF}: expected the refusal branch to roll back and toast repostFailureMessage; ClipRepostMenu must stay request-free`
+  );
+  check(
+    "I5 …and Quote clip never paints a raw code (BLOCKED, NOT_FOUND) into the composer's error line",
+    /throw new Error\(\s*quoteFailureMessage\(res\.status, data\.error, \{ subject: "clip" \}\)\s*\)/.test(clip) && !/throw new Error\(data\.error/.test(clip),
+    `${clipF}: the quote onSubmit must throw quoteFailureMessage(...)`
+  );
+  const modal = read("src/components/post/CreatePostModal.tsx");
+  const shell = read("src/components/nav/AppShell.tsx");
+  check(
+    "I6 PostCard's Quote (QuoteComposeContext → AppShell's CreatePostModal) maps BLOCKED to the quote refusal, not the raw token",
+    /quoteCtx\?\.openQuoteModal\(p\)/.test(card) && /<CreatePostModal\b[\s\S]{0,400}?quotedPost=\{quotedPost\}/.test(shell) &&
+      /case "BLOCKED":\s*return QUOTE_BLOCKED_MESSAGE;/.test(body(modal, /function postErrorMessage\(code: unknown\): string/)) &&
+      /throw new Error\(postErrorMessage\(data\.error\)\)/.test(modal),
+    "src/components/post/CreatePostModal.tsx: postErrorMessage needs case \"BLOCKED\" → QUOTE_BLOCKED_MESSAGE"
+  );
+  const tq = read("src/components/launchpad/useTokenQuote.tsx");
+  check(
+    "I7 useTokenQuote quotes a TOKEN (quotedLaunchMint) only, so the post refusal cannot reach it — a quotedPostId there must bring BLOCKED copy with it",
+    /quotedLaunchMint: launch\.mint/.test(tq) && !/quotedPostId/.test(tq),
+    "src/components/launchpad/useTokenQuote.tsx"
+  );
+  // The callers above are every caller: a new ⇄ or quote-of-a-post client
+  // must be added here (with its refusal copy) on purpose.
+  const PINNED = new Set(["src/components/post/PostCard.tsx", clipF, "src/components/post/CreatePostModal.tsx"]);
+  const callers = walk("src")
+    .filter((f) => !f.startsWith("src/app/api/") && !f.startsWith("src/app/audit/"))
+    .filter((f) => {
+      const s = read(f);
+      return /\/api\/posts\/\$\{[^}]+\}\/repost/.test(s) || (/fetch\("\/api\/posts"/.test(s) && /quotedPostId:(?!\s*null\b)/.test(s));
+    });
+  const unpinned = callers.filter((f) => !PINNED.has(f));
+  check(
+    "I8 no other client reposts or quotes a post (each one above maps the refusal)",
+    callers.length > 0 && unpinned.length === 0,
+    `${unpinned.join(", ")} — map 403 BLOCKED / 404 through src/components/post/repostFailure.ts, then add it here`
+  );
+}
+{
+  // ── Clip comments sheet (IC) ──
+  // A Post-backed clip's comments ARE its backing Post's replies: the sheet
+  // reads and posts through /api/posts/[id]/comments (the post page's
+  // CommentThread route, with its auth / rate limit / read gate / Block /
+  // reply-audience refusals as-is); a comment shows as sent only after that
+  // route answers ok; a Post-less clip stays read-only; the demo walkthrough
+  // keeps its fixtures; and the rail's number is the Post's real reply count.
+  const sf = "src/components/comments/InteractiveCommentsSheet.tsx";
+  const sheet = read(sf);
+  const between = (s: string, from: string, to: string) => {
+    const a = s.indexOf(from);
+    const b = s.indexOf(to, a + 1);
+    return a < 0 || b < 0 ? "" : s.slice(a, b);
+  };
+  const fetchPage = between(sheet, "async function fetchThreadPage(", "function sendFailureCopy(");
+  const submit = body(sheet, /async function submitToThread\(\) \{/);
+  check(
+    "IC1 the sheet reads the thread (cursor pages) from GET /api/posts/[id]/comments and posts only through POST to the same route — no other endpoint",
+    /const res = await fetch\(`\/api\/posts\/\$\{postId\}\/comments\$\{qs\}`\);\s*if \(!res\.ok\) throw (?:Object\.assign\()?new Error\(/.test(fetchPage) &&
+      /const qs = cursor \? `\?cursor=\$\{encodeURIComponent\(cursor\)\}` : "";/.test(fetchPage) &&
+      /res = await fetch\(`\/api\/posts\/\$\{threadPostId\}\/comments`, \{\s*method: "POST",/.test(submit) &&
+      (sheet.match(/\bfetch\(/g) ?? []).length === 2 && !/\/api\/comments\b/.test(sheet),
+    `${sf}: expected exactly the GET page read in fetchThreadPage and the POST in submitToThread`
+  );
+  const notOk = submit.search(/if \(!res\.ok\) \{\s*setSendError\(sendFailureCopy\(res\.status, data\?\.error\)\);\s*return;\s*\}/);
+  const firstOf = (re: RegExp) => submit.search(re);
+  check(
+    "IC2 a comment reads as sent only after the route answers ok: the row, the cleared draft and the rail's bump all come after the !res.ok return",
+    submit !== "" && notOk > submit.indexOf("res = await fetch(") &&
+      firstOf(/setThread\(/) > notOk && firstOf(/setDraft\(""\)/) > notOk && firstOf(/onCommentPosted\?\.\(\)/) > notOk &&
+      !/setComments\(/.test(submit),
+    `${sf}: submitToThread must refuse before any of setThread / setDraft("") / onCommentPosted, and never add a local row`
+  );
+  check(
+    "IC2 …and a failure says so and KEEPS the typed text (no draft clear on either failure path)",
+    /\} catch \{\s*if \(aliveRef\.current\) \{\s*setSendError\("Not posted — [^"]*"\);\s*\}\s*return;\s*\}/.test(submit) &&
+      (submit.match(/setDraft\(/g) ?? []).length === 1 &&
+      /\{threadPostId && sendError && \(\s*<p role="alert"[^>]*>\s*\{sendError\}\s*<\/p>\s*\)\}/.test(sheet),
+    `${sf}: expected the network catch to set a "Not posted" line and return, one setDraft (the success path), and the alert line rendered`
+  );
+  check(
+    "IC3 Enter / Send routes a real thread to the route before anything local; the local \"You\" row exists only in the walkthrough",
+    /^function handleSubmit\(\) \{\s*if \(threadPostId\) \{\s*void submitToThread\(\);\s*return;\s*\}\s*if \(!showFixtures\) return;/.test(body(sheet, /function handleSubmit\(\) \{/)),
+    `${sf}: handleSubmit`
+  );
+  check(
+    "IC4 fixtures only in the demo walkthrough, the thread only for a Post-backed clip outside it, read-only (disabled composer) otherwise",
+    /const showFixtures = fixtures && demoOn;/.test(sheet) &&
+      /const threadPostId = showFixtures \? null : postId;/.test(sheet) &&
+      /const readOnly = !showFixtures && !threadPostId;/.test(sheet) &&
+      /showFixtures \? SAMPLE_COMMENTS\.map\(\(c\) => \(\{ \.\.\.c \}\)\) : \[\]/.test(sheet) &&
+      /disabled=\{readOnly\}/.test(sheet) && /disabled=\{readOnly \|\| sending \|\| draft\.trim\(\)\.length === 0\}/.test(sheet) &&
+      /postId: string \| null;/.test(sheet) && /fixtures: boolean;/.test(sheet),
+    `${sf}: the three modes`
+  );
+  check(
+    "IC5 the thread loads when the drawer opens, with loading / error (retry) / empty states",
+    /if \(!open \|\| !threadPostId\) return;\s*if \(loadRef\.current === "idle" \|\| loadRef\.current === "error"\) \{\s*void loadFirstPage\(\);/.test(sheet) &&
+      /\{load === "error" && \(/.test(sheet) && /onClick=\{\(\) => void loadFirstPage\(\)\}/.test(sheet) &&
+      /\(load === "idle" \|\| load === "loading"\) && thread\.length === 0 && \(/.test(sheet) &&
+      /\{load === "ready" && thread\.length === 0 && \(/.test(sheet),
+    `${sf}: the open effect and the three thread states`
+  );
+  check(
+    "IC6 a real comment's heart is no local toggle: thread rows render likeEnabled={false}, and the toggle runs only when likeEnabled",
+    /\{thread\.map\(\(c\) => \(\s*<CommentItem\s+key=\{c\.id\}\s+comment=\{c\}\s+likeEnabled=\{false\}\s+onReply=/.test(sheet) &&
+      /likeEnabled: boolean;/.test(sheet) && /if \(likeEnabled\) onToggleLike\?\.\(\);/.test(sheet) &&
+      /\{likeEnabled \? \(/.test(sheet),
+    `${sf}: CommentItem's likeEnabled`
+  );
+  const cv = read("src/components/post/ClipViewerModal.tsx");
+  const sheetEl = /<InteractiveCommentsSheet\b[\s\S]*?\/>/.exec(cv)?.[0] ?? "";
+  check(
+    "IC7 the clip viewer hands the sheet its backing Post, the drawer state and the walkthrough verdict; the rail's count moves only on the sheet's accepted post",
+    /fixtures=\{localDemo\}/.test(sheetEl) && /postId=\{clip\.postId \?\? null\}/.test(sheetEl) && /open=\{commentsOpen\}/.test(sheetEl) &&
+      /onCommentPosted=\{\(\) =>\s*setCommentCount\(\(c\) => \(typeof c === "number" \? c \+ 1 : c\)\)\s*\}/.test(sheetEl) &&
+      /useState<number \| undefined>\(\s*clip\.comments\s*\)/.test(cv) && (cv.match(/setCommentCount\(/g) ?? []).length === 1 &&
+      /count=\{commentCount \?\? \(localDemo \? seededCount\(42, demo\) : undefined\)\}/.test(cv),
+    "src/components/post/ClipViewerModal.tsx: the <InteractiveCommentsSheet> props and the Comment rail count"
+  );
+  const reel = read("src/lib/clips/reelClips.ts");
+  const shape = read("src/lib/clips/reelClipShape.ts");
+  check(
+    "IC8 the rail's number is the backing Post's real reply count (post._count.replies, as likes / reposts / bookmarks), and a Post-less clip has none",
+    /_count: \{\s*select: \{ likes: true, reposts: true, bookmarks: true, replies: true \},?\s*\}/.test(reel) &&
+      /replies: c\.post\._count\.replies,/.test(reel) &&
+      /replies: number;/.test(shape) && /comments: row\.counts\?\.replies,/.test(shape),
+    "src/lib/clips/reelClips.ts + src/lib/clips/reelClipShape.ts"
   );
 }
 

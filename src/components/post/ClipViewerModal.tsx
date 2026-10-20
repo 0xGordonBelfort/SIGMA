@@ -52,6 +52,8 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { ClipQuoteComposer } from "./ClipQuoteComposer";
 import { ClipReactionButton } from "./ClipReactionButton";
 import { ClipRepostMenu } from "./ClipRepostMenu";
+import { quoteFailureMessage, repostFailureMessage } from "./repostFailure";
+import { flashItemToast } from "@/components/launchpad/standardItemActions";
 // V2 Clip Studio (drop-in prop superset of the legacy CreateClipModal).
 import { CreateClipStudio as CreateClipModal } from "@/components/clips/editor/CreateClipStudio";
 import { CreateClipPill } from "./CreateClipPill";
@@ -437,6 +439,14 @@ function ClipViewerItem({
 
   // Comment drawer (slides up from bottom of the item).
   const [commentsOpen, setCommentsOpen] = useState(false);
+  // The backing Post's REAL reply count (threaded by reelClipShape from
+  // `post._count.replies`) — the thread the comment sheet lists and posts
+  // into. undefined when unknown (no backing Post): the rail then shows the
+  // "Comment" label, never a 0 it cannot vouch for. It moves only when the
+  // comments route accepted a comment (the sheet's onCommentPosted).
+  const [commentCount, setCommentCount] = useState<number | undefined>(
+    clip.comments
+  );
   // Clip Studio (opens layered above the viewer): "clip" = the Σ CTA
   // (edit this clip's source), "react" = the rail's React action (this
   // clip becomes the base layer, your camera composites over it).
@@ -763,12 +773,11 @@ function ClipViewerItem({
         />
         <ActionButton
           label="Comment"
-          // Comments aren't threaded yet (the sheet doesn't read the
-          // Post's replies), so a real clip shows NO number — the verb
-          // label renders instead. A 0 would read as a real count, and a
-          // clip's backing Post can carry real replies on the timeline.
-          // The demo number belongs to demo fixtures only.
-          count={clip.comments ?? (localDemo ? seededCount(42, demo) : undefined)}
+          // A Post-backed clip shows its Post's real reply count (the
+          // thread the sheet lists). A clip with no count shows NO number
+          // — the verb label renders instead; a 0 would read as a real
+          // count. The demo number belongs to demo fixtures only.
+          count={commentCount ?? (localDemo ? seededCount(42, demo) : undefined)}
           active={commentsOpen}
           onClick={() => setCommentsOpen(true)}
           icon={<MessageCircle size={22} />}
@@ -794,11 +803,25 @@ function ClipViewerItem({
               method: next ? "POST" : "DELETE",
             })
               .then(async (res) => {
-                if (!res.ok) throw new Error();
                 const data = (await res.json().catch(() => null)) as {
                   reposted?: boolean;
                   count?: number;
+                  error?: unknown;
                 } | null;
+                // A refusal (403 BLOCKED, 404 for a post the viewer may not
+                // read, …) rolls back AND says why — never a silent snap
+                // back that reads as a tap that didn't register.
+                if (!res.ok) {
+                  setReposted(!next);
+                  setRepostCount((c) => Math.max(0, c - (next ? 1 : -1)));
+                  flashItemToast(
+                    repostFailureMessage(res.status, data?.error, {
+                      undo: !next,
+                      subject: "clip",
+                    })
+                  );
+                  return;
+                }
                 if (typeof data?.reposted === "boolean")
                   setReposted(data.reposted);
                 if (typeof data?.count === "number")
@@ -807,6 +830,11 @@ function ClipViewerItem({
               .catch(() => {
                 setReposted(!next);
                 setRepostCount((c) => Math.max(0, c - (next ? 1 : -1)));
+                flashItemToast(
+                  next
+                    ? "Couldn't repost — check your connection."
+                    : "Couldn't undo the repost — check your connection."
+                );
               })
               .finally(() => {
                 repostBusyRef.current = false;
@@ -933,8 +961,15 @@ function ClipViewerItem({
           clipId={clip.id}
           // Fixture comments + the local composer belong to demo-reel
           // fixtures only (the rail's `localDemo` rule) — a REAL clip
-          // gets the honest empty state even with the demo switch on.
+          // never gets them, even with the demo switch on.
           fixtures={localDemo}
+          // A Post-backed clip's comments are its Post's replies, read and
+          // written through /api/posts/[id]/comments; null = read-only.
+          postId={clip.postId ?? null}
+          open={commentsOpen}
+          onCommentPosted={() =>
+            setCommentCount((c) => (typeof c === "number" ? c + 1 : c))
+          }
           onClose={() => setCommentsOpen(false)}
         />
       </div>
@@ -1014,8 +1049,12 @@ function ClipViewerItem({
             }),
           });
           if (!res.ok) {
+            // Mapped, never the raw code: this used to paint the literal
+            // token (`BLOCKED`, `NOT_FOUND`) into the composer's error line.
             const data = await res.json().catch(() => ({}));
-            throw new Error(data.error ?? "Failed to post");
+            throw new Error(
+              quoteFailureMessage(res.status, data.error, { subject: "clip" })
+            );
           }
         }}
       />

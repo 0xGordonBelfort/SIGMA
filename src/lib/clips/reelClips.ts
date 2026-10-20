@@ -59,7 +59,12 @@ function reelClipSelect(viewerId: string | null) {
     author: { select: { username: true, displayName: true, avatarUrl: true } },
     post: {
       select: {
-        _count: { select: { likes: true, reposts: true, bookmarks: true } },
+        // `replies` is the Post's comment thread — the clip comment sheet
+        // lists it through GET /api/posts/[id]/comments, so the rail's
+        // Comment count is the same real number PostCard shows.
+        _count: {
+          select: { likes: true, reposts: true, bookmarks: true, replies: true },
+        },
         likes: myReaction,
         reposts: mine,
         bookmarks: mine,
@@ -121,6 +126,7 @@ export async function readReelClips(
           likes: c.post._count.likes,
           reposts: c.post._count.reposts,
           bookmarks: c.post._count.bookmarks,
+          replies: c.post._count.replies,
         }
       : null,
     viewer:
