@@ -143,7 +143,8 @@ export function HostInfoModal({
   points?: number;
   /** Host's referral code — copyable. */
   referralCode?: string;
-  /** Host's Solana receive wallet — copyable. */
+  /** Host's Solana receive wallet — copyable. null/omitted = not read: the
+   *  row is hidden, never a "no wallet" claim. */
   walletAddress?: string | null;
   /** Per-space charity wallet — copyable; the creator can edit it (optional). */
   charityWalletAddress?: string | null;
@@ -431,25 +432,20 @@ export function HostInfoModal({
                   <CopyField label="Referral code" value={referralCode} />
                 )}
 
-                {/* Solana wallet */}
-                <div>
-                  {walletAddress ? (
+                {/* Solana wallet — rendered only when the room has a real
+                    address to show. A null here means the room never read the
+                    host's wallet (every real user has one from signup), so a
+                    "No wallet on file." line would be a claim nobody checked;
+                    the row is hidden, like the PTS pill and referral code. */}
+                {walletAddress && (
+                  <div>
                     <CopyField
                       label="Solana wallet"
                       value={walletAddress}
                       display={trunc(walletAddress)}
                     />
-                  ) : (
-                    <>
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-ink-400">
-                        Solana wallet
-                      </div>
-                      <div className="mt-0.5 text-[11px] italic text-ink-400">
-                        No wallet on file.
-                      </div>
-                    </>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 {/* Charity wallet */}
                 <div>

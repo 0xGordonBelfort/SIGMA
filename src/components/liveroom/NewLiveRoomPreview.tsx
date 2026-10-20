@@ -4576,6 +4576,8 @@ export function NewLiveRoomPreview({
               ? `SIGMA-${currentHost.username.toUpperCase()}`
               : undefined
           }
+          // null in a real space (the host's wallet is not read here): the
+          // modal hides the Solana wallet row rather than claim there is none.
           walletAddress={HOST_INFO_DEMO.walletAddress}
           charityWalletAddress={HOST_INFO_DEMO.charityWalletAddress}
           isFollowing={hostFollow.following}

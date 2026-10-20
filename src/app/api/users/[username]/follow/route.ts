@@ -149,13 +149,17 @@ export async function DELETE(
   const gate = rateLimit(`follow:${me.id}`, SOCIAL_LIMITS.follow);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
-  await prisma.follow
-    .delete({
-      where: {
-        followerId_followingId: { followerId: me.id, followingId: target.id },
-      },
-    })
-    .catch(() => {});
+  // deleteMany, never delete().catch(): a missing edge is count 0 (already
+  // unfollowed — the same 200), while a real DB failure (pooler, timeout)
+  // must answer 5xx. The client paints this answer as the server's word, so
+  // a swallowed error would show a confirmed "Follow" over a live edge.
+  try {
+    await prisma.follow.deleteMany({
+      where: { followerId: me.id, followingId: target.id },
+    });
+  } catch {
+    return NextResponse.json({ error: "UNFOLLOW_FAILED" }, { status: 500 });
+  }
 
   return NextResponse.json({ ok: true, following: false });
 }

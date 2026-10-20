@@ -85,7 +85,13 @@ export function ShareViaDMModal({
 
   async function send() {
     if (!recipient || !body.trim() || sending) return;
-    if (recipientLocked && recipient.id !== payload.recipient?.id) return;
+    if (recipientLocked && recipient.id !== payload.recipient?.id) {
+      // Never a silent dead button: say who this share may go to.
+      setError(
+        `This message can only go to @${payload.recipient?.username ?? "its author"}.`
+      );
+      return;
+    }
     setSending(true);
     setError(null);
     let delivered: string | null = null;

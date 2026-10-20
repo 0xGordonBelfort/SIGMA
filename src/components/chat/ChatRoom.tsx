@@ -57,36 +57,52 @@ import {
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import {
+  UNMEASURED_CLOCK,
   appendRoomMessage,
+  applyEarlierLoadPlan,
   banRoomUser,
   clearPendingRoomMessages,
   dropRoomMessage,
   ensureRoomLivePin,
   ensureRoomTokenPin,
+  findClaimableRow,
+  foldAlias,
   loadRoomState,
+  loadSendIndex,
+  markRoomMessagePosted,
+  markUnreachableRows,
+  planEarlierLoadRows,
   pruneServerRowOverlays,
   recordRoomDiamonds,
   recordRoomHeart,
   recordRoomReaction,
+  relinkReplies,
   removeRoomMessage,
   replaceRoomMessageId,
+  resolveLocalId,
   seededHeartsFor,
   seedRoomHistory,
   setRoomLivePinHidden,
   setRoomMessageStatus,
   setRoomPin,
   setRoomTokenPinHidden,
+  settleDelivered,
+  storedSendFate,
   type ChatAuthorVM,
   type ChatMessageVM,
+  type ServerClock,
 } from "@/lib/chat/store";
 import {
   ROOM_CHAT_DISABLED,
   ROOM_FETCH_RETRY,
-  fetchRoomMessages,
+  ROOM_NO_ACCESS,
+  ROOM_PAGE_SIZE,
+  fetchRoomMessagesDetailed,
   isServerMessageId,
   moderateRoomMessage,
   sendRoomMessage,
   vmFromServerMessage,
+  type RoomFetchResult,
   type ServerRoomMessage,
 } from "@/lib/chat/serverSync";
 import { seedFrom } from "@/lib/communities/demo";
@@ -268,7 +284,8 @@ function MessageRow({
    *  else (see dmAuthor); absent = no item, never a toast. */
   onShareDm?: (m: ChatMessageVM) => void;
   /** The viewer's own send that is not a server row yet (m.status): Retry
-   *  sends it again, Discard drops it. Absent = no button. */
+   *  sends it again (only where a send can go), Discard drops it. Absent =
+   *  no button. */
   onRetry?: (m: ChatMessageVM) => void;
   onDiscard?: (m: ChatMessageVM) => void;
   hearts: number;
@@ -442,7 +459,7 @@ function MessageRow({
           <span
             className={cn(
               "relative flex max-w-full flex-col gap-1",
-              m.status === "pending" && "opacity-70"
+              (m.status === "pending" || m.status === "unknown") && "opacity-70"
             )}
           >
           {m.imageUrl && <ImageBubble src={m.imageUrl} mine={mine} onLoad={onImageLoad} />}
@@ -632,6 +649,29 @@ function MessageRow({
         >
           <Loader2 size={10} className="animate-spin" /> Sending…
         </span>
+      ) : m.status === "unknown" ? (
+        // An earlier page load's send this mount cannot settle: nothing is
+        // sending it, and it may have landed — say neither.
+        <span
+          role="status"
+          className={cn(
+            "mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-[10.5px] font-medium text-ink-400",
+            !mine ? "pl-[42px]" : "lg:pl-[42px]"
+          )}
+        >
+          <span className="inline-flex items-center gap-1">
+            <AlertTriangle size={10} /> Not confirmed
+          </span>
+          {onDiscard && (
+            <button
+              type="button"
+              onClick={() => onDiscard(m)}
+              className="font-semibold text-ink-400 transition hover:text-white"
+            >
+              Discard
+            </button>
+          )}
+        </span>
       ) : m.status === "failed" ? (
         <span
           role="alert"
@@ -707,6 +747,15 @@ function loadViewerHandle(): Promise<string | null> {
   });
   return p;
 }
+
+/* ── Sends in flight in THIS tab ─────────────────────────────────────── */
+// Every ChatRoom's queued or on-the-wire sends, by local id. Two instances
+// can hold the same stored row (the dock's c-<mint> chat beside /c/<mint>):
+// the one that did not make a send never judges it — to that instance the
+// row is simply pending, and the sender's own answer settles it (send
+// pipeline rule 8). A send leaves the set when its POST answers or its
+// queue is dropped.
+const liveSendIds = new Set<string>();
 
 /** The page a room's link points at, where the key names one. The m-/p-/
  *  col- keys carry an id the route does not use (a market slug, a
@@ -961,6 +1010,10 @@ export function ChatRoom({
   const viewer = viewerHandle !== undefined ? viewerHandle : fetchedViewer;
   const viewerRef = useRef(viewer);
   viewerRef.current = viewer;
+  /** The host's prop as given — undefined means the room resolves the
+   *  handle itself, and the settling merge waits for it (see settleOn). */
+  const viewerHandleRef = useRef(viewerHandle);
+  viewerHandleRef.current = viewerHandle;
   useEffect(() => {
     if (!viewer) return;
     const me = viewer.toLowerCase();
@@ -1039,8 +1092,82 @@ export function ChatRoom({
    *  conversation and accept messages nobody can read. */
   const [chatOff, setChatOff] = useState(false);
 
+  // ══ THE SEND PIPELINE — ONE RECONCILIATION, ELEVEN RULES ══
+  // A send is the viewer's local row until the server proves it. Every path
+  // that settles one — the POST's own answer, a poll's copy, what another
+  // ChatRoom on this room wrote to storage, a mount judging an earlier page
+  // load's row — keeps to these. The pure halves live in lib/chat/store.
+  //  1. CLAIM. A server row takes over a local row only if it is the
+  //     viewer's own (the viewer known at merge time), carries the same
+  //     message, and the local send actually WENT OUT: its POST fired
+  //     (postedAt — a queued, unsent row never qualifies) or it is a plain
+  //     row from before send states existed. Its createdAt must sit in that
+  //     send's window — never before the POST beyond the clock reading's
+  //     error, never later than a commit can take (serverCopyWindow, on the
+  //     server clock serverSync measures). A stored alias (exact) beats it.
+  //  2. WRITE-THROUGH. Every rename, delivered or claimed, reaches storage
+  //     (replaceRoomMessageId: id, ts, replies, alias). Storage never
+  //     contradicts the screen, so no reload resurrects a "Not sent".
+  //  3. ONE ROW. A POST's success always ends with exactly one row for its
+  //     server id — renamed, deduped or inserted (settleDelivered).
+  //  4. ONLY "NO BACKEND" ABSORBS. A queued send becomes a plain row only in
+  //     a room confirmed to have none (null: 400/404). No access (401/403)
+  //     or chat off fails THIS mount's queued sends and never rewrites an
+  //     earlier load's rows in storage.
+  //  5. PURE UPDATERS. No setMessages updater writes a ref or storage
+  //     (StrictMode runs them twice): what they read is snapshotted before
+  //     the call; writes happen outside, or in an effect over the committed
+  //     rows (claims, earlier-load judgments).
+  //  6. PROVABLY NOT SENT. A row this mount did not send reads "Not sent"
+  //     only when that is provable (planEarlierLoadRows); otherwise it waits
+  //     or reads "Not confirmed" — never "Sending…" with nothing sending.
+  //  7. RETRY ONLY WHERE IT CAN SEND — never in a room settled off the server.
+  //  8. NOT MY SEND, NOT MY CALL. A send another ChatRoom in this tab is
+  //     making (liveSendIds) is never judged here; what another instance
+  //     settles (alias, discard, failure) is read back from storage.
+  //  9. IN ORDER. Sends go out one at a time in typing order (one chain per
+  //     room); a send that waited in the queue takes the server's time.
+  // 10. THREADS SURVIVE THE SWAP. A reply's parent id is resolved when its
+  //     POST goes out (resolveLocalId), so a reply to the viewer's own
+  //     still-local row threads to that row's server copy.
+  // 11. LEGACY PLAIN ROWS (stored before send states): in a server-backed
+  //     room, "Not sent" when their window was read and nothing claimed
+  //     them; left exactly as they are otherwise.
+  type RoomSendInput = {
+    body: string;
+    imageUrl: string | null;
+    /** As the viewer chose it — possibly a `local-` id (rule 10). */
+    replyToId: string | null;
+  };
+  type QueuedSend = { row: ChatMessageVM; input: RoomSendInput };
+  /** Sends typed while the room had not settled — POSTed, in order, the
+   *  moment it settles server-backed (never claimable before that: rule 1). */
+  const queuedSendsRef = useRef<QueuedSend[]>([]);
+  /** Every send this mount is answering for (queued or POSTed). A pending
+   *  row NOT in here is an earlier page load's, or another instance's. */
+  const ownSendsRef = useRef<Set<string>>(new Set());
+  /** When each of this mount's POSTs fired (rule 1's anchor). */
+  const postedAtRef = useRef<Map<string, number>>(new Map());
+  /** This mount's sends that waited in the queue (rule 9). */
+  const flushedRef = useRef<Set<string>>(new Set());
+  /** local id -> server id, for every send this mount saw land (rule 10). */
+  const serverIdOfRef = useRef<Map<string, string>>(new Map());
+  /** The room's send chain (rule 9) — a fresh one per room. */
+  const sendChainRef = useRef<Promise<void>>(Promise.resolve());
+  const roomKeyRef = useRef(roomKey);
+  roomKeyRef.current = roomKey;
+  /** Server clock vs this device's, as last read (rule 1). */
+  const clockRef = useRef<ServerClock>(UNMEASURED_CLOCK);
+  /** Server time from which this mount has read every row (rule 6). */
+  const coveredFromRef = useRef<number | null>(null);
+  /** When the latest complete read was issued, device time (rule 6). */
+  const readThroughRef = useRef<number | null>(null);
+  /** The viewer the settling merge ran with — null: no row could be
+   *  claimed, so no earlier-load row can be proven unsent (rule 6). */
+  const mergedViewerRef = useRef<string | null>(null);
+
   const mergeServerBatch = useCallback(
-    (batch: ServerRoomMessage[]) => {
+    (batch: ServerRoomMessage[], viewer: string | null) => {
       if (batch.length === 0) return;
       // ── THE SERVER'S FLAGS ARE THE ONLY AUTHORITY FOR A SERVER ROW ──
       // This merge used to run every server row through this device's local
@@ -1064,6 +1191,34 @@ export function ChatRoom({
       }
       const newest = batch[batch.length - 1];
       if (newest) lastServerIdRef.current = newest.id;
+      // ── EVERYTHING THE UPDATER READS IS SNAPSHOTTED HERE (rule 5) ──
+      // It used to add each id to seenServerIdsRef from INSIDE the updater.
+      // React 19's dev StrictMode runs a non-eager updater twice and keeps the
+      // second result, and the settling fetch's updater is never eager
+      // (settleServer has just queued a state change): the discarded first
+      // run marked the whole page seen, the kept run read every row as a
+      // dupe and returned the feed unchanged — no history, no claims, and the
+      // earlier-load sends that DID land were then failed.
+      const seenBefore = new Set(seenServerIdsRef.current);
+      for (const raw of batch) seenServerIdsRef.current.add(raw.id);
+      const own = new Set(ownSendsRef.current);
+      const posted = new Map(postedAtRef.current);
+      const flushed = new Set(flushedRef.current);
+      const storedPosted = new Map<string, number>();
+      for (const m of local.messages) {
+        if (m.postedAt !== undefined) storedPosted.set(m.id, m.postedAt);
+      }
+      const localOfServer = new Map<string, string>();
+      for (const [l, srv] of Object.entries(local.aliases)) {
+        localOfServer.set(srv, l);
+      }
+      const clock = clockRef.current;
+      const room = roomKey;
+      // This mount's own sends answer from its refs — a queued one has no
+      // POST time, so it can never be claimed (rule 1). Anyone else's from
+      // what storage says (another instance stamps postedAt as it sends).
+      const postedAtOf = (m: ChatMessageVM) =>
+        own.has(m.id) ? posted.get(m.id) : m.postedAt ?? storedPosted.get(m.id);
       setMessages((prev) => {
         const cur = prev ?? [];
         const held = new Map(cur.map((m) => [m.id, m] as const));
@@ -1075,53 +1230,22 @@ export function ChatRoom({
         const corrections = new Map<string, ServerRoomMessage>();
         // ── RECONCILE THE VIEWER'S OWN OPTIMISTIC ROW, DO NOT APPEND BESIDE IT ──
         // The only dedupe below is on the SERVER id, which the client learns
-        // only when its POST resolves. A poll landing in the window between the
-        // row committing and that response arriving therefore appended the
-        // server copy next to the still-`local-…` optimistic one — the message
-        // rendered twice.
-        //
-        // It got worse on resolution: the POST handler renames the optimistic
-        // row to the server id, so BOTH entries then carried the same id —
-        // duplicate React keys, and every id-keyed handler (pin, delete, heart)
-        // hitting both. And if the POST's response was lost while the write
-        // committed, the local id was never replaced and the duplicate survived
-        // a reload.
-        //
-        // Matching on (mine, body, imageUrl) against un-reconciled local rows is
-        // a client-only stopgap. The proper fix is a client nonce echoed back on
-        // ServerRoomMessage, which needs a RoomMessage column — deferred.
-        const reconciled = new Map<string, string>(); // localId -> serverId
-        // ⚠️ `claimed` IS LOAD-BEARING, and its absence was a regression I
-        // shipped in the first version of this block. `cur` is a snapshot and is
-        // never mutated during the loop, so with two identical un-reconciled
-        // rows ("gm" sent twice in a row) BOTH server copies found the SAME
-        // local row: the first claimed it, the second was rejected by the
-        // reconciled-has check and fell through to fresh.push — rendering the
-        // message THREE times. Then local-B's POST resolved and renamed it to
-        // S2, so two rows shared one key and pin/delete/heart hit both.
-        //
-        // Tracking claims makes each server row take the NEXT unclaimed local
-        // row instead of re-finding the first.
+        // only when its POST resolves. A poll landing between the row
+        // committing and that response arriving appended the server copy
+        // next to the still-`local-…` row — the message rendered twice, then
+        // two rows shared one id once the POST renamed its row. Matching on
+        // (mine, message, window) is a client-only stopgap; the proper fix is
+        // a client nonce echoed back on ServerRoomMessage, which needs a
+        // RoomMessage column — deferred (no schema change here).
+        /** local id -> the server row it becomes. */
+        const reconciled = new Map<string, ChatMessageVM>();
+        // ⚠️ `claimed` IS LOAD-BEARING: `cur` is never mutated in the loop, so
+        // with two identical sends ("gm" twice) both server copies would find
+        // the SAME local row. Each takes the next unclaimed one instead.
         const claimed = new Set<string>();
-        const claimable = (m: ChatMessageVM, vm: ChatMessageVM) =>
-          m.id.startsWith("local-") &&
-          !claimed.has(m.id) &&
-          m.mine === true &&
-          m.text === vm.text &&
-          (m.imageUrl ?? null) === (vm.imageUrl ?? null);
-        const claimLocalRow = (vm: ChatMessageVM): string | null => {
-          // A send still marked pending / failed is the likeliest owner (the
-          // server copy is the proof it landed); an older un-statused local
-          // row with the same text only after those.
-          const hit =
-            cur.find((m) => m.status !== undefined && claimable(m, vm)) ??
-            cur.find((m) => claimable(m, vm));
-          return hit ? hit.id : null;
-        };
 
         for (const raw of batch) {
-          const dupe = seenServerIdsRef.current.has(raw.id) || byId.has(raw.id);
-          seenServerIdsRef.current.add(raw.id);
+          const dupe = seenBefore.has(raw.id) || byId.has(raw.id);
           if (dupe) {
             const shown = held.get(raw.id);
             if (
@@ -1133,13 +1257,34 @@ export function ChatRoom({
             continue;
           }
           if (raw.deleted) continue;
-          const vm = vmFromServerMessage(raw, viewerRef.current);
+          const vm = vmFromServerMessage(raw, viewer);
           if (vm.mine) {
-            const localId = claimLocalRow(vm);
-            if (localId) {
-              // Take over the existing row's identity instead of adding one.
-              claimed.add(localId);
-              reconciled.set(localId, vm.id);
+            const aliased = localOfServer.get(vm.id);
+            const viaAlias =
+              aliased !== undefined && !claimed.has(aliased)
+                ? held.get(aliased)
+                : undefined;
+            const target =
+              viaAlias ??
+              findClaimableRow(cur, vm, Date.parse(raw.createdAt), {
+                postedAt: postedAtOf,
+                clock,
+                claimed,
+              });
+            if (target) {
+              // Take over the row's identity in place instead of adding one.
+              // A send that waited in a queue, or an earlier load's, takes the
+              // server's time; a live send keeps its place (no visible jump).
+              claimed.add(target.id);
+              const adoptTs = !own.has(target.id) || flushed.has(target.id);
+              reconciled.set(target.id, {
+                ...target,
+                id: vm.id,
+                status: undefined,
+                postedAt: undefined,
+                ts: adoptTs ? vm.ts : target.ts,
+                claim: { room, from: target.id },
+              });
               byId.set(vm.id, vm);
               continue;
             }
@@ -1150,22 +1295,20 @@ export function ChatRoom({
         if (fresh.length === 0 && reconciled.size === 0 && corrections.size === 0) {
           return cur;
         }
-        // Apply id reconciliation in place, preserving position, so the send
-        // never visibly jumps and pin/delete/heart keep working on it. A
-        // reconciled row IS a server row, so its send status goes with the
-        // local id. Corrections apply the server's deleted / pinned flags.
-        const base =
-          reconciled.size === 0 && corrections.size === 0
-            ? cur
-            : cur.flatMap((m) => {
-                const serverId = reconciled.get(m.id);
-                if (serverId) return [{ ...m, id: serverId, status: undefined }];
-                const fix = corrections.get(m.id);
-                if (!fix) return [m];
-                if (fix.deleted) return [];
-                return [{ ...m, pinned: fix.pinnedAt != null }];
-              });
-        if (fresh.length === 0) return base;
+        // Corrections apply the server's deleted / pinned flags; a reconciled
+        // row IS a server row now (its `claim` is written through by the
+        // effect below — rule 2), and replies to it follow its new id.
+        const base = relinkReplies(
+          cur.flatMap((m) => {
+            const row = reconciled.get(m.id);
+            if (row) return [row];
+            const fix = corrections.get(m.id);
+            if (!fix) return [m];
+            if (fix.deleted) return [];
+            return [{ ...m, pinned: fix.pinnedAt != null }];
+          }),
+          new Map([...reconciled].map(([from, row]) => [from, row.id] as const))
+        );
         // Resolve reply quotes now that the map holds both halves.
         const resolved = fresh.map((vm) => {
           const raw = batch.find((r) => r.id === vm.id);
@@ -1181,9 +1324,7 @@ export function ChatRoom({
               }
             : vm;
         });
-        // `base`, NOT `cur` — cur still holds the un-reconciled local ids, so
-        // returning it here would throw away the reconciliation whenever the
-        // same batch also carried new rows, which is the common case.
+        // `base`, NOT `cur` — cur still holds the un-reconciled local ids.
         return [...base, ...resolved].sort((a, b) => a.ts - b.ts);
       });
       // Server pins join the recency stack with their server timestamps.
@@ -1198,10 +1339,25 @@ export function ChatRoom({
       });
     },
     // Setters are stable; local state is re-read per batch; the viewer is
-    // read through viewerRef (a late handle re-flags rows, see above).
+    // the caller's (the settling merge waits for it — see the server effect).
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [roomKey]
   );
+
+  // Rule 2 for claims: once a merge that claimed a row has COMMITTED, its
+  // rename reaches the storage of the room it happened in (the claim carries
+  // it — an unkeyed host may have switched rooms since).
+  const persistedClaimsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!messages) return;
+    for (const m of messages) {
+      const c = m.claim;
+      if (!c || persistedClaimsRef.current.has(c.from)) continue;
+      persistedClaimsRef.current.add(c.from);
+      serverIdOfRef.current.set(c.from, m.id);
+      replaceRoomMessageId(c.room, c.from, m.id, { ts: m.ts, row: m });
+    }
+  }, [messages]);
 
   // ── A SEND IS PENDING UNTIL THE SERVER HAS IT ──
   // The optimistic row used to render exactly like a delivered message and
@@ -1217,18 +1373,6 @@ export function ChatRoom({
   // once it IS a server row. A send made before the room settles is queued
   // and flushed the moment it settles server-backed; if it settles onto the
   // local layer (no backend for this room) the local row is the message.
-  type RoomSendInput = {
-    body: string;
-    imageUrl: string | null;
-    replyToId: string | null;
-  };
-  const queuedSendsRef = useRef<{ msgId: string; input: RoomSendInput }[]>([]);
-  /** The rows as last rendered — read by a POST that answers late. */
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-  /** Every send this mount made — their POSTs answer for them. A "pending"
-   *  row NOT in here came from an earlier page load, whose POST died with it. */
-  const ownSendsRef = useRef<Set<string>>(new Set());
   const markSend = useCallback(
     (msgId: string, status: "failed" | null) => {
       setRoomMessageStatus(roomKey, msgId, status);
@@ -1242,75 +1386,172 @@ export function ChatRoom({
     },
     [roomKey]
   );
+  /** POST one send — after every send this room has already started (rule
+   *  9), so the server's order is the typing order and a reply to the
+   *  viewer's own still-local row goes out once that row has its server id
+   *  (rule 10). `flushed`: the send waited in the unsettled room's queue. */
   const deliver = useCallback(
-    (msgId: string, input: RoomSendInput) => {
-      void sendRoomMessage(roomKey, input).then((sent) => {
-        if (!sent) {
-          // The row may already be a server row (a poll delivered the copy
-          // before this answer and the merge took it over), or the viewer
-          // left the room: then it is not on screen under this id, and
-          // nothing is marked — it landed, or it resolves on that room's
-          // next mount.
-          if (!messagesRef.current?.some((x) => x.id === msgId)) return;
-          markSend(msgId, "failed");
+    (row: ChatMessageVM, input: RoomSendInput, flushed: boolean) => {
+      const room = roomKey;
+      const here = () => roomKeyRef.current === room;
+      const id = row.id;
+      const step = async () => {
+        // Another instance let this row go (Discard / Retry), or settled it,
+        // while it waited: it is not sent from here (rule 8).
+        const fate = storedSendFate(room, id);
+        if (fate.dropped || fate.alias) {
+          liveSendIds.delete(id);
+          const alias = fate.alias;
+          if (here()) {
+            setMessages((prev) =>
+              prev
+                ? alias
+                  ? foldAlias(prev, id, alias)
+                  : prev.filter((x) => x.id !== id)
+                : prev
+            );
+          }
           return;
         }
-        // The optimistic row swaps to the canonical server id so reloads and
-        // other devices dedupe.
-        seenServerIdsRef.current.add(sent.id);
-        replaceRoomMessageId(roomKey, msgId, sent.id);
-        setMessages((prev) => {
-          const cur = prev ?? [];
-          // A poll already reconciled this server row onto another local row
-          // (same text): keep that one, never two rows under one key.
-          if (cur.some((x) => x.id === sent.id)) {
-            return cur.filter((x) => x.id !== msgId);
-          }
-          return cur.map((x) =>
-            x.id === msgId ? { ...x, id: sent.id, status: undefined } : x
-          );
+        const replyToId = resolveLocalId(
+          room,
+          input.replyToId,
+          isServerMessageId,
+          serverIdOfRef.current
+        );
+        const at = Date.now();
+        postedAtRef.current.set(id, at);
+        if (flushed) flushedRef.current.add(id);
+        markRoomMessagePosted(room, id, at);
+        const sent = await sendRoomMessage(room, {
+          body: input.body,
+          imageUrl: input.imageUrl,
+          replyToId,
         });
-      });
+        liveSendIds.delete(id);
+        if (!sent) {
+          // Storage first — a no-op when a poll already claimed the row for
+          // its server copy (it landed). On screen only while it is still a
+          // send here; a claimed row has another id now.
+          setRoomMessageStatus(room, id, "failed");
+          if (here()) {
+            setMessages((prev) =>
+              prev
+                ? prev.map((x) =>
+                    x.id === id && x.status !== undefined
+                      ? { ...x, status: "failed" as const }
+                      : x
+                  )
+                : prev
+            );
+          }
+          return;
+        }
+        const ts = flushed ? Date.parse(sent.createdAt) || row.ts : row.ts;
+        const serverRow: ChatMessageVM = {
+          ...row,
+          id: sent.id,
+          ts,
+          status: undefined,
+          postedAt: undefined,
+          claim: undefined,
+          replyToId: replyToId ?? row.replyToId ?? null,
+        };
+        serverIdOfRef.current.set(id, sent.id);
+        // Rules 2 + 3: storage and screen both end with one row for sent.id.
+        replaceRoomMessageId(room, id, sent.id, { ts, row: serverRow });
+        if (!here()) return;
+        seenServerIdsRef.current.add(sent.id);
+        setMessages((prev) => settleDelivered(prev ?? [], id, serverRow, flushed));
+      };
+      const run = sendChainRef.current.then(step);
+      sendChainRef.current = run.catch(() => {});
+      return run;
     },
-    [roomKey, markSend]
+    [roomKey]
   );
-  /** The room settled server-backed: send what was queued, and fail any
-   *  "pending" row from an earlier page load that the first fetch did not
-   *  reconcile — it never landed. */
+
+  // ── EARLIER-LOAD SENDS: JUDGED ONLY WHERE PROVABLE (rules 6, 8, 11) ──
+  // Run in an effect over the COMMITTED rows (after the settling merge has
+  // claimed what it could), so the judgment and its write-through never sit
+  // inside an updater. Re-runs when the plan asks (a send still too young, a
+  // send another instance is making, reads not yet caught up).
+  const [assessNonce, setAssessNonce] = useState(0);
+  const assessTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestAssessment = useCallback(() => setAssessNonce((n) => n + 1), []);
+  useEffect(() => {
+    if (assessNonce === 0 || serverOkRef.current !== true || !messages) return;
+    const plan = planEarlierLoadRows(messages, {
+      own: ownSendsRef.current,
+      live: liveSendIds,
+      stored: loadSendIndex(roomKey),
+      coveredFrom: coveredFromRef.current,
+      readThrough: readThroughRef.current,
+      clock: clockRef.current,
+      now: Date.now(),
+      viewerKnown: mergedViewerRef.current !== null,
+    });
+    for (const id of plan.fail) setRoomMessageStatus(roomKey, id, "failed");
+    setMessages((prev) => (prev ? applyEarlierLoadPlan(prev, plan) : prev));
+    if (assessTimerRef.current) clearTimeout(assessTimerRef.current);
+    assessTimerRef.current =
+      plan.recheckAt === null
+        ? null
+        : setTimeout(requestAssessment, Math.max(250, plan.recheckAt - Date.now()));
+    // Only a request runs it; it reads the rows that request committed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assessNonce]);
+  useEffect(
+    () => () => {
+      if (assessTimerRef.current) clearTimeout(assessTimerRef.current);
+    },
+    []
+  );
+
+  /** The room settled server-backed: POST what was queued, in order, and
+   *  judge the rows this mount did not send. */
   const flushQueuedSends = useCallback(() => {
     const queued = queuedSendsRef.current;
     queuedSendsRef.current = [];
-    for (const q of queued) deliver(q.msgId, q.input);
-    const own = ownSendsRef.current;
-    setMessages((prev) => {
-      if (!prev) return prev;
-      let changed = false;
-      const next = prev.map((m) => {
-        if (m.status !== "pending" || own.has(m.id)) return m;
-        changed = true;
-        return { ...m, status: "failed" as const };
-      });
-      return changed ? next : prev;
-    });
-  }, [deliver]);
-  /** The room settled WITHOUT a backend. `chatIsOff`: the creator turned the
-   *  chat off, so a queued send can never go — it failed. Otherwise this room
-   *  is the local layer and the local row is the whole message. */
+    for (const q of queued) void deliver(q.row, q.input, true);
+    requestAssessment();
+  }, [deliver, requestAssessment]);
+  /** The queue of a room this mount is leaving. Its rows stay "pending" in
+   *  that room's storage with no POST time — provably never sent, which is
+   *  what the room's next mount reads them as. */
+  const dropQueuedSends = useCallback(() => {
+    for (const q of queuedSendsRef.current) {
+      liveSendIds.delete(q.row.id);
+      ownSendsRef.current.delete(q.row.id);
+    }
+    queuedSendsRef.current = [];
+  }, []);
+  /** The room settled OFF the server (rule 4). "local": no backend — this
+   *  room is the local layer and a pending row is the whole message.
+   *  "no-access" / "chat-off": the room exists and nothing typed here can
+   *  reach it — this mount's queued sends failed; an earlier load's rows
+   *  are left in storage for a mount that can read the room. */
   const releaseQueuedSends = useCallback(
-    (chatIsOff: boolean) => {
+    (why: "local" | "no-access" | "chat-off") => {
       const queued = queuedSendsRef.current;
       queuedSendsRef.current = [];
-      if (chatIsOff) {
-        for (const q of queued) markSend(q.msgId, "failed");
+      for (const q of queued) liveSendIds.delete(q.row.id);
+      if (why === "local") {
+        clearPendingRoomMessages(roomKey);
+        setMessages((prev) => {
+          if (!prev || !prev.some((m) => m.status === "pending")) return prev;
+          return prev.map((m) =>
+            m.status === "pending" ? { ...m, status: undefined } : m
+          );
+        });
         return;
       }
-      clearPendingRoomMessages(roomKey);
-      setMessages((prev) => {
-        if (!prev || !prev.some((m) => m.status === "pending")) return prev;
-        return prev.map((m) =>
-          m.status === "pending" ? { ...m, status: undefined } : m
-        );
-      });
+      for (const q of queued) markSend(q.row.id, "failed");
+      if (why === "no-access") {
+        const own = new Set(ownSendsRef.current);
+        const live = new Set(liveSendIds);
+        setMessages((prev) => (prev ? markUnreachableRows(prev, own, live) : prev));
+      }
     },
     [roomKey, markSend]
   );
@@ -1320,95 +1561,143 @@ export function ChatRoom({
     setServerAdmin(false);
     lastServerIdRef.current = null;
     seenServerIdsRef.current = new Set();
-    // A queue belongs to the room it was typed in; its rows stay "pending"
-    // in that room's storage and resolve on its next mount.
-    queuedSendsRef.current = [];
+    coveredFromRef.current = null;
+    readThroughRef.current = null;
+    mergedViewerRef.current = null;
+    sendChainRef.current = Promise.resolve();
+    // A queue belongs to the room it was typed in (see dropQueuedSends).
+    dropQueuedSends();
     setChatOff(false);
     let stop = false;
+    /** A settle is waiting on the viewer — the poll must not start another. */
+    let settling = false;
     let timer: ReturnType<typeof setInterval> | null = null;
+    /** A read answered: note the server clock, and how far the reads reach
+     *  (a full incremental page may have more behind it — not caught up). */
+    const noteRead = (page: RoomFetchResult, askedAt: number, full: boolean) => {
+      if (page.serverClockOffsetMs !== undefined) {
+        clockRef.current = { offsetMs: page.serverClockOffsetMs, measured: true };
+      }
+      if (full || page.messages.length < ROOM_PAGE_SIZE) {
+        readThroughRef.current = askedAt;
+      }
+    };
+    /** The room's first real page: it IS server-backed. The claim and the
+     *  earlier-load judgment never run with an unknown viewer — a host that
+     *  passed no handle waits for the shared /api/me read first. */
+    const settleOn = async (page: RoomFetchResult, askedAt: number) => {
+      settling = true;
+      const viewer =
+        viewerHandleRef.current !== undefined
+          ? viewerRef.current
+          : await Promise.race([
+              loadViewerHandle(),
+              // A hung /api/me must not hold the room unsettled forever; an
+              // unknown viewer only makes the settle claim nothing and judge
+              // no earlier-load row unsent (rule 6) — never the reverse.
+              new Promise<null>((r) => setTimeout(() => r(null), 5_000)),
+            ]);
+      settling = false;
+      if (stop) return false;
+      settleServer(true);
+      setServerAdmin(page.admin);
+      noteRead(page, askedAt, true);
+      coveredFromRef.current =
+        page.messages.length < ROOM_PAGE_SIZE
+          ? -Infinity
+          : Date.parse(page.messages[0].createdAt);
+      mergedViewerRef.current = viewer;
+      mergeServerBatch(page.messages, viewer);
+      pruneServerRowOverlays(roomKey, isServerMessageId);
+      flushQueuedSends();
+      return true;
+    };
     (async () => {
       // ── A THROTTLED MOUNT IS NOT AN UNBACKED ROOM ──
-      // `serverOkRef === false` is not just "no sync": handleSend skips
-      // sendRoomMessage on it, so every later message stays on this device
-      // and reaches nobody. One 429 from the 40/min read limiter (4 open
-      // rooms polling at 6s already sit at the cap) used to buy exactly
-      // that, for the whole mount, with nothing on screen saying so.
+      // `serverOkRef === false` is not just "no sync": post() keeps every
+      // later message on this device, reaching nobody. One 429 from the
+      // 40/min read limiter (4 open rooms polling at 6s already sit at the
+      // cap) used to buy exactly that, for the whole mount, with nothing on
+      // screen saying so.
       //
       // ROOM_FETCH_RETRY leaves the flag UNRESOLVED and starts the poll
       // instead: lastServerIdRef is still null, so the next tick issues the
-      // identical full fetch the mount would have. Only a real `null`
-      // (401/403/404) settles the room onto the local layer.
-      const first = await fetchRoomMessages(roomKey);
+      // identical full fetch the mount would have. Only a real `null` (no
+      // backend) or ROOM_NO_ACCESS settles the room off the server.
+      const askedAt = Date.now();
+      const first = await fetchRoomMessagesDetailed(roomKey);
       if (stop) return;
       if (first === ROOM_CHAT_DISABLED) {
         // Settled like a null (nothing syncs, nothing is sent), but shown as
         // what it is. No poll: the answer is permanent for this room.
         settleServer(false);
         setChatOff(true);
-        releaseQueuedSends(true);
+        releaseQueuedSends("chat-off");
         return;
       }
-      if (first === null) {
+      if (first === null || first === ROOM_NO_ACCESS) {
         settleServer(false);
-        releaseQueuedSends(false);
+        releaseQueuedSends(first === null ? "local" : "no-access");
         return;
       }
-      if (first !== ROOM_FETCH_RETRY) {
-        settleServer(true);
-        setServerAdmin(first.admin);
-        mergeServerBatch(first.messages);
-        pruneServerRowOverlays(roomKey, isServerMessageId);
-        flushQueuedSends();
+      if (first !== ROOM_FETCH_RETRY && !(await settleOn(first, askedAt))) {
+        return;
       }
       timer = setInterval(async () => {
         // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
-        if (document.visibilityState !== "visible") return;
-        const inc = await fetchRoomMessages(roomKey, lastServerIdRef.current);
-        if (stop || inc === ROOM_FETCH_RETRY) return;
+        if (document.visibilityState !== "visible" || settling) return;
+        const askedAt = Date.now();
+        const inc = await fetchRoomMessagesDetailed(
+          roomKey,
+          lastServerIdRef.current
+        );
+        if (stop || settling || inc === ROOM_FETCH_RETRY) return;
         if (inc === ROOM_CHAT_DISABLED) {
           // A throttled first fetch finally answering (nothing can turn a
           // chat off after creation today, but a later setter would land
           // here too): stop syncing and say so, whatever was shown before.
           settleServer(false);
           setChatOff(true);
-          releaseQueuedSends(true);
+          releaseQueuedSends("chat-off");
           if (timer) clearInterval(timer);
           return;
         }
-        if (!inc) {
-          // A null AFTER a confirmed sync is a blip on a live room — ignored
-          // exactly as before. A null while the flag is still unresolved is
-          // the throttled mount finally answering "no backend": settle it and
-          // stop polling, so a demo room that happened to be throttled does
-          // not poll forever.
+        if (inc === null || inc === ROOM_NO_ACCESS) {
+          // After a confirmed sync this is a blip on a live room (a lapsed
+          // session shows on the next send instead, as "Not sent") —
+          // ignored. While the flag is still unresolved it is the throttled
+          // mount finally answering: settle it and stop polling.
           if (serverOkRef.current === null) {
             settleServer(false);
-            releaseQueuedSends(false);
+            releaseQueuedSends(inc === null ? "local" : "no-access");
             if (timer) clearInterval(timer);
           }
           return;
         }
         // The throttled mount's first real answer: what was typed while the
         // room was unsettled goes out now.
-        const settling = serverOkRef.current === null;
-        settleServer(true);
-        setServerAdmin(inc.admin);
-        mergeServerBatch(inc.messages);
-        if (settling) {
-          pruneServerRowOverlays(roomKey, isServerMessageId);
-          flushQueuedSends();
+        if (serverOkRef.current === null) {
+          await settleOn(inc, askedAt);
+          return;
         }
+        setServerAdmin(inc.admin);
+        noteRead(inc, askedAt, false);
+        mergeServerBatch(inc.messages, viewerRef.current);
       }, 6000);
     })();
     return () => {
       stop = true;
       if (timer) clearInterval(timer);
+      if (assessTimerRef.current) clearTimeout(assessTimerRef.current);
+      assessTimerRef.current = null;
+      dropQueuedSends();
     };
   }, [
     roomKey,
     mergeServerBatch,
     settleServer,
     flushQueuedSends,
+    dropQueuedSends,
     releaseQueuedSends,
   ]);
 
@@ -1554,9 +1843,9 @@ export function ChatRoom({
     ) => {
       const body = text.trim();
       if (body === "" && !imageUrl) return;
-      // Only a room KNOWN to have no backend (the local layer) takes the row
-      // as the message. Server-backed — or not settled yet — it is pending
-      // until the POST answers (see "A SEND IS PENDING" above).
+      // Only a room settled OFF the server takes the row as a local-layer
+      // message. Server-backed — or not settled yet — it is pending until
+      // the POST answers (see "A SEND IS PENDING" above).
       const toServer = serverOkRef.current !== false;
       const msg: ChatMessageVM = {
         id: `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1575,6 +1864,7 @@ export function ChatRoom({
       setMessages((prev) => [...(prev ?? []), msg]);
       if (!toServer) return;
       ownSendsRef.current.add(msg.id);
+      liveSendIds.add(msg.id);
       // blob: object URLs are page-lifetime (signed-out fallback) — the
       // server copy would 404 for everyone; send text-only in that case.
       const shippableImage =
@@ -1582,20 +1872,24 @@ export function ChatRoom({
       const input: RoomSendInput = {
         body,
         imageUrl: shippableImage,
-        replyToId:
-          replyToId && isServerMessageId(replyToId) ? replyToId : null,
+        // As chosen — a reply to the viewer's own still-local row resolves
+        // to its server id when this POST goes out (rule 10).
+        replyToId: replyToId ?? null,
       };
-      if (serverOkRef.current) deliver(msg.id, input);
-      else queuedSendsRef.current.push({ msgId: msg.id, input });
+      if (serverOkRef.current) void deliver(msg, input, false);
+      else queuedSendsRef.current.push({ row: msg, input });
     },
     [roomKey, deliver]
   );
 
   /** "Not sent · Tap to retry": the failed row goes, and the same message
-   *  is sent again as a fresh row at the bottom (pending until it lands). */
+   *  is sent again as a fresh row at the bottom (pending until it lands).
+   *  Only where a retry CAN send (rule 7): in a room settled off the server
+   *  post() would take it as a plain local row — a "Not sent" turned into
+   *  a delivered-looking message by a button that sent nothing. */
   const retrySend = useCallback(
     (m: ChatMessageVM) => {
-      if (m.status !== "failed") return;
+      if (m.status !== "failed" || serverOkRef.current === false) return;
       dropRoomMessage(roomKey, m.id);
       setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
       post(m.text, m.imageUrl ?? undefined, m.replyTo, m.replyToId ?? null);
@@ -1604,7 +1898,7 @@ export function ChatRoom({
   );
   const discardSend = useCallback(
     (m: ChatMessageVM) => {
-      if (m.status !== "failed") return;
+      if (m.status !== "failed" && m.status !== "unknown") return;
       dropRoomMessage(roomKey, m.id);
       setMessages((prev) => (prev ?? []).filter((x) => x.id !== m.id));
     },
@@ -2617,11 +2911,18 @@ export function ChatRoom({
                   onReply={startReply}
                   onShareDm={canDmAuthor(m) ? dmAuthor : undefined}
                   onRetry={
-                    m.status === "failed" && !composerDisabled && !locked
+                    m.status === "failed" &&
+                    !composerDisabled &&
+                    !locked &&
+                    serverBacked !== false
                       ? retrySend
                       : undefined
                   }
-                  onDiscard={m.status === "failed" ? discardSend : undefined}
+                  onDiscard={
+                    m.status === "failed" || m.status === "unknown"
+                      ? discardSend
+                      : undefined
+                  }
                   hearts={seededHeartsFor(m.id) + Math.min(1, heartDeltas[m.id] ?? 0)}
                   hearted={(heartDeltas[m.id] ?? 0) >= 1}
                   floating={floats.filter((f) => f.msgId === m.id).length}

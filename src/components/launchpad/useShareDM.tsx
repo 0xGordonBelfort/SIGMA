@@ -58,10 +58,17 @@ const ShareViaDMModal = lazy(() =>
 
 export function useShareDM() {
   const [payload, setPayload] = useState<ShareDMPayload | null>(null);
+  // Bumped on every share so the modal REMOUNTS per payload. Its recipient,
+  // body and sent state are useState initialisers that never re-sync: a
+  // second shareViaDM() while the modal is open (keyboard can reach the
+  // room behind the overlay) would otherwise keep the first share's
+  // recipient and prefill under the second share's preview.
+  const [shareSeq, setShareSeq] = useState(0);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
   function shareViaDM(p: ShareDMPayload) {
+    setShareSeq((n) => n + 1);
     setPayload(p);
   }
 
@@ -69,7 +76,11 @@ export function useShareDM() {
     mounted && payload
       ? createPortal(
           <Suspense fallback={null}>
-            <ShareViaDMModal payload={payload} onClose={() => setPayload(null)} />
+            <ShareViaDMModal
+              key={shareSeq}
+              payload={payload}
+              onClose={() => setPayload(null)}
+            />
           </Suspense>,
           document.body
         )
