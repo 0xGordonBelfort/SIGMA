@@ -18,9 +18,8 @@
 import type { PostCardData } from "@/components/post/PostCard";
 import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
 import type { UserBadge } from "@/components/org/BadgeIcon";
-// Value imports (the two below are NOT type-only) — used by the DEMO_MODE
-// leaderboard / callout cohorts at the foot of this file.
-import { DEMO_MODE } from "@/lib/demoMode";
+// Value import (NOT type-only) — used by the demo leaderboard / callout
+// cohorts at the foot of this file.
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 
 /* ─── Personas ────────────────────────────────────────────────────── */
@@ -897,7 +896,7 @@ export function tunedInFor(
   return min + (h % span);
 }
 
-/* ─── DEMO_MODE cohorts: leaderboards + callouts ──────────────────────
+/* ─── Demo cohorts: leaderboards + callouts ───────────────────────────
  *
  * WHY THESE LIVE HERE. Three API routes (/api/points/leaderboard,
  * /api/callouts/leaderboard, /api/callouts/by-mint) read tables that are
@@ -908,10 +907,11 @@ export function tunedInFor(
  * of this file. The handle on the leaderboard is the handle on the feed post
  * is the handle on the callout header.
  *
- * GATING. Every export below is a FUNCTION, and every one of them returns an
- * EMPTY result unless DEMO_MODE. That is deliberate: an exported const array
+ * GATING. Every export below is a FUNCTION that takes the viewer's demo
+ * switch as a REQUIRED `demo: boolean`, and every one of them returns an
+ * EMPTY result unless `demo`. That is deliberate: an exported const array
  * is one careless import away from putting invented callers into a real
- * surface (this repo has been bitten by exactly that). With the flag off
+ * surface (this repo has been bitten by exactly that). With the switch off
  * these can only ever contribute nothing, whether or not the call site
  * remembers its own gate — and the three routes gate again on their side.
  *
@@ -1106,10 +1106,10 @@ export interface MockLeaderboardRow {
  * the handle via the existing `tunedInFor`, so they are stable across
  * renders and across server/client (no Math.random, no clock).
  *
- * EMPTY unless DEMO_MODE.
+ * EMPTY unless `demo`.
  */
-export function demoPointsLeaderboard(): MockLeaderboardRow[] {
-  if (!DEMO_MODE) return [];
+export function demoPointsLeaderboard(demo: boolean): MockLeaderboardRow[] {
+  if (!demo) return [];
   const heroes: MockLeaderboardRow[] = PERSONAS.map((p) => ({
     id: p.id,
     username: p.username,
@@ -1136,9 +1136,9 @@ const DEMO_COHORT_HANDLES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * True when this handle belongs to the DEMO_MODE cohort rather than a real
- * account. ALWAYS false with the flag off, so a real user named after a
- * persona is never mistaken for one.
+ * True when this handle belongs to the demo cohort rather than a real
+ * account. ALWAYS false with the viewer's switch off (`demo` false), so a
+ * real user named after a persona is never mistaken for one.
  *
  * WHY IT EXISTS — DEAD LINKS. These handles have no User row (the demo cast
  * is data, not accounts, and this database is frozen), so
@@ -1150,9 +1150,10 @@ const DEMO_COHORT_HANDLES: ReadonlySet<string> = new Set([
  * DiamondLeaderboardPanel.tsx, CalloutLeaderboardModal.tsx.
  */
 export function isDemoCohortHandle(
-  username: string | null | undefined
+  username: string | null | undefined,
+  demo: boolean
 ): boolean {
-  if (!DEMO_MODE || !username) return false;
+  if (!demo || !username) return false;
   return DEMO_COHORT_HANDLES.has(username.toLowerCase());
 }
 
@@ -1233,10 +1234,10 @@ const CALLOUT_RECORD: Array<{
  * the board names and the header shows the same call, the same date and the
  * same multiple to one decimal.
  *
- * EMPTY unless DEMO_MODE.
+ * EMPTY unless `demo`.
  */
-export function demoCalloutLeaders(): MockCalloutLeaderRow[] {
-  if (!DEMO_MODE) return [];
+export function demoCalloutLeaders(demo: boolean): MockCalloutLeaderRow[] {
+  if (!demo) return [];
   const now = Date.now();
   const bestByHandle = bestMintCallByHandle(now);
 
@@ -1323,7 +1324,7 @@ export interface MockMintCallout {
  * market cap, so the header's NOW ÷ CALLED AT arithmetic lands on the same
  * figure the bubble underneath it prints.
  *
- * EMPTY unless DEMO_MODE, and empty for any mint with no seeded callers.
+ * EMPTY unless `demo`, and empty for any mint with no seeded callers.
  */
 /** Recent demo callouts across EVERY seeded mint, newest first.
  *
@@ -1331,19 +1332,25 @@ export interface MockMintCallout {
  *  Callouts panel when no chart is open. Built by flattening the SAME
  *  MINT_CALLOUTS table rather than a second cast, so the browsing feed and the
  *  per-token list can never show a different story about the same call.
- *  Returns [] with the flag off, exactly like its sibling. */
-export function demoRecentCallouts(limit = 24): MockMintCallout[] {
-  if (!DEMO_MODE) return [];
+ *  Returns [] with the switch off, exactly like its sibling. */
+export function demoRecentCallouts(
+  demo: boolean,
+  limit = 24
+): MockMintCallout[] {
+  if (!demo) return [];
   return Object.keys(MINT_CALLOUTS)
-    .flatMap((mint) => demoCalloutsForMint(mint))
+    .flatMap((mint) => demoCalloutsForMint(mint, demo))
     .sort(
       (a, b) => new Date(b.calledAt).getTime() - new Date(a.calledAt).getTime()
     )
     .slice(0, limit);
 }
 
-export function demoCalloutsForMint(mint: string): MockMintCallout[] {
-  if (!DEMO_MODE) return [];
+export function demoCalloutsForMint(
+  mint: string,
+  demo: boolean
+): MockMintCallout[] {
+  if (!demo) return [];
   const entry = MINT_CALLOUTS[mint];
   if (!entry) return [];
   const current = fixtureMcap(entry.ticker);

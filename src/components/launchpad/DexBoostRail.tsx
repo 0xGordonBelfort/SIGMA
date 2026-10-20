@@ -20,6 +20,7 @@ import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import { useDexRows } from "./useDexRows";
 import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 function fmtCompact(n: number): string {
   if (!Number.isFinite(n)) return "—";
@@ -62,6 +63,9 @@ export function DexBoostRail({
   onLoopComplete?: () => void;
 }) {
   const boosts = useDexBoosts();
+  // The viewer's demo switch, read once: seeded entry metrics + ◆/♥ counts
+  // only with it on.
+  const demo = useDemoMode();
   // Rank over the SAME 50-token universe the DEX table glows + the purchase
   // modal sells, so any boosted/purchased token can actually climb the Top 10
   // (and the carousel, gold rows, and modal always agree).
@@ -71,25 +75,25 @@ export function DexBoostRail({
   // modal agreeing, exactly as the deterministic build used to.
   const { rows: dexRows } = useDexRows();
   const candidates = useMemo(
-    () => dexRows.map((r) => terminalEntryFromLaunch(r.launch, r.bucket)),
-    [dexRows]
+    () => dexRows.map((r) => terminalEntryFromLaunch(r.launch, demo, r.bucket)),
+    [dexRows, demo]
   );
   const entries = useMemo(
     () => computeBoosted(candidates, boosts),
     [candidates, boosts]
   );
   // ◆/♥ engagement for the rail cards — the SAME seedHearts/seedDiamonds
-  // the trading modal + cue grids use (◆0/♥0 outside DEMO_MODE), lifted
-  // here so one tap updates both marquee copies of a token. Rides the
-  // DiamondRewards bus with the 1h sigma:heart:<mint> cooldown.
+  // the trading modal + cue grids use (◆0/♥0 with the viewer's demo switch
+  // off), lifted here so one tap updates both marquee copies of a token.
+  // Rides the DiamondRewards bus with the 1h sigma:heart:<mint> cooldown.
   const baselines = useMemo(
     () =>
       entries.map((e) => ({
         id: e.launch.mint,
-        hearts: seedHearts(e.launch.mint),
-        diamonds: seedDiamonds(e.launch.mint),
+        hearts: seedHearts(e.launch.mint, demo),
+        diamonds: seedDiamonds(e.launch.mint, demo),
       })),
-    [entries]
+    [entries, demo]
   );
   const engagement = useCardEngagement(baselines);
   if (entries.length === 0) return null;
@@ -154,7 +158,7 @@ export function DexBoostRail({
                 rankClass="text-amber-300"
                 hoverBorderClass="hover:border-amber-400/40"
                 focusRingClass="focus-visible:ring-amber-400/70"
-                hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint))}
+                hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint, demo))}
                 hearted={engagement.isHearted(launch.mint)}
                 onHeart={engagement.onHeart}
                 onStar={engagement.onStar}

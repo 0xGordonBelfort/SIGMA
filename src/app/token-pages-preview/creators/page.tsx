@@ -3,6 +3,7 @@
 // /api/launchpad/live). Hard-404s outside `next dev`.
 
 import { notFound } from "next/navigation";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { getCreatorsGrid } from "@/lib/cuecards/data";
 import { CreatorTokensView } from "@/components/cuecards/CreatorTokensView";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
@@ -15,7 +16,8 @@ export const metadata = {
 
 export default async function CreatorsPreviewPage() {
   if (process.env.NODE_ENV !== "development") notFound();
-  const items = await getCreatorsGrid();
+  // Preview route: the build flag stands in for the viewer's demo switch.
+  const items = await getCreatorsGrid(DEMO_MODE);
   return (
     // The app shell normally mounts the DiamondRewards bus; the preview
     // mounts its own so heart-tap FX behave identically here.

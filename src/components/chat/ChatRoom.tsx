@@ -14,11 +14,12 @@
 //     and cycles to the next pin.
 //
 // Data is two layers. lib/chat/store supplies seeded deterministic history
-// (demo/dev-gated) plus the viewer's own messages and pin overrides in
-// localStorage; for rooms the backend knows, THIS component also fetches and
-// polls /api/rooms/[roomKey]/messages and merges those server rows UNDER the
-// store's layer (see the "Server sync" block below). The room API EXTENDED the
-// store — it did not replace it, and it did not replace this component either.
+// (the viewer's demo switch, plus plain `next dev`) plus the viewer's own
+// messages and pin overrides in localStorage; for rooms the backend knows,
+// THIS component also fetches and polls /api/rooms/[roomKey]/messages and
+// merges those server rows UNDER the store's layer (see the "Server sync"
+// block below). The room API EXTENDED the store — it did not replace it, and
+// it did not replace this component either.
 
 import React, {
   useCallback,
@@ -82,10 +83,17 @@ import {
   type ServerRoomMessage,
 } from "@/lib/chat/serverSync";
 import { seedFrom } from "@/lib/communities/demo";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { REACTION_EMOJIS } from "@/components/post/ReactionButton";
 import { Radio } from "lucide-react";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+
+/** Plain `next dev` without the beta flag keeps its local seeds (the chat
+ *  store's own rule); a beta build follows the viewer's switch alone. A
+ *  build constant, not the switch. */
+const DEV_SEEDS = !DEMO_MODE && process.env.NODE_ENV === "development";
 
 /** Room panel tabs (Chat / Chart / Leaderboard) — owned by the host room,
  *  rendered beside the pinned bubble. */
@@ -678,12 +686,15 @@ export function ChatRoom({
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The viewer's demo switch (pinned per page): seeded history and the
+  // seeded heart baseline below render only when it is on.
+  const demo = useDemoMode();
 
   // Hydrate AFTER mount: seeded history derives timestamps from `now` and
   // local messages come from localStorage — both diverge SSR vs client.
   useEffect(() => {
     const now = Date.now();
-    const seeded = seedRoomHistory(roomKey, roomName, cast, now);
+    const seeded = seedRoomHistory(roomKey, roomName, cast, now, demo);
     const local = loadRoomState(roomKey);
     const merged = [...seeded, ...local.messages]
       .filter(
@@ -703,7 +714,7 @@ export function ChatRoom({
     setPinTimes(local.pinTimes);
     // The cast is stable per room; roomKey identifies the room.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomKey]);
+  }, [roomKey, demo]);
 
   // ── Server sync (founder vision 2026-08-27: real chat backend) ──
   // Rooms the backend knows (real communities, server frats, market
@@ -1250,8 +1261,11 @@ export function ChatRoom({
   const [roomTaps, setRoomTaps] = useState(0);
   const [roomDiamondsAdded, setRoomDiamondsAdded] = useState(0);
   const [floats, setFloats] = useState<{ id: string; msgId: string }[]>([]);
-  // Seeded room baseline so the counter reads alive on first visit.
-  const baseHearts = 40 + (seedFrom(`${roomKey}-hearts`) % 180);
+  // Seeded room baseline so the counter reads alive on first visit — demo
+  // switch (or plain dev) only. Switch-off, the counter is the room's real
+  // taps from 0: there is no room-hearts aggregate to start it from.
+  const baseHearts =
+    demo || DEV_SEEDS ? 40 + (seedFrom(`${roomKey}-hearts`) % 180) : 0;
   const baseDiamonds = Math.floor(baseHearts / 25);
   const totalHearts = baseHearts + roomTaps;
   const totalDiamonds = baseDiamonds + roomDiamondsAdded;

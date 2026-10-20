@@ -227,6 +227,9 @@ export function TokenTradingView({
 }) {
   const { launch } = entry;
   const [bottomTab, setBottomTab] = useState<BottomTab>("trades");
+  // The viewer's demo switch: the seeded chart callouts, the derived
+  // liquidity estimate and the 5M/1H/6H momentum fractions are demo content.
+  const demo = useDemoMode();
 
   // ── Chart toolbar actions (audit 2026-08-10: all four buttons were
   //    drawn dead — no onClick at all). Screenshot + Fullscreen follow
@@ -269,8 +272,8 @@ export function TokenTradingView({
 
   // Chart callouts (PFP bubbles) + the detail popover they open.
   const callouts = useMemo(
-    () => generateChartCallouts(launch.mint),
-    [launch.mint]
+    () => generateChartCallouts(launch.mint, demo),
+    [launch.mint, demo]
   );
   const calloutMarkers = useMemo(
     () =>
@@ -311,19 +314,22 @@ export function TokenTradingView({
      populated; the real source for each lands when we flip to live data
      (see src/lib/terminal/fieldMap.ts). */
   const supply = launch.priceUsd > 0 ? launch.marketCapUsd / launch.priceUsd : 0;
-  // Liquidity estimate pending a real `liquidityUsd` field on the API.
-  const liquidityUsd = launch.marketCapUsd * 0.6;
+  // Liquidity estimate pending a real `liquidityUsd` field on the API — an
+  // invented 60% of market cap, so demo only; "—" (null) otherwise.
+  const liquidityUsd = demo ? launch.marketCapUsd * 0.6 : null;
 
   // Timeframe deltas derived from the 24h move so the 5M/1H/6H/24H row
-  // reads as a coherent momentum ladder (24H is the real value).
+  // reads as a coherent momentum ladder (24H is the real value). The three
+  // derived cells are fixed fractions of the 24h move — demo only; otherwise
+  // they read "—" and only 24H is shown as a number.
   const tf = useMemo(
     () => [
-      { label: "5M", value: launch.change24h * 0.01 },
-      { label: "1H", value: launch.change24h * 0.12 },
-      { label: "6H", value: launch.change24h * 0.4 },
+      { label: "5M", value: demo ? launch.change24h * 0.01 : null },
+      { label: "1H", value: demo ? launch.change24h * 0.12 : null },
+      { label: "6H", value: demo ? launch.change24h * 0.4 : null },
       { label: "24H", value: launch.change24h },
     ],
-    [launch.change24h]
+    [launch.change24h, demo]
   );
 
   const up = launch.change24h >= 0;
@@ -530,7 +536,8 @@ function TopBar({
 }: {
   entry: TerminalEntry;
   supply: number;
-  liquidityUsd: number;
+  /** null = no real liquidity figure → "—". */
+  liquidityUsd: number | null;
   onBack: () => void;
   onAddLiquidity?: (mint: string) => void;
 }) {
@@ -571,16 +578,22 @@ function TopBar({
   const [hearted, setHearted] = useState(false);
   const creatorBubbleRef = useRef<HTMLDivElement>(null);
 
-  // Engagement counts (placeholder, deterministic per token) shown beside the
-  // Heart & Diamond tiles.
+  // Engagement counts shown beside the Heart & Diamond tiles. Demo: a
+  // placeholder, deterministic per token. Switch off: the launch's real heart
+  // count when it carries one (else the count is hidden), and the diamond
+  // tile starts at 0 — a session counter of what was credited here.
   const seed = (launch.ticker + launch.creator)
     .split("")
     .reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
-  const likeCount = 200 + (seed % 9_800);
+  const likeCount: number | null = demo
+    ? 200 + (seed % 9_800)
+    : typeof launch.heartCount === "number"
+      ? launch.heartCount
+      : null;
   // Diamond balance is state so the bonding-curve milestone rewards can fly
   // into it and bump it up as the curve climbs (matches the Live Room).
-  const [diamondCount, setDiamondCount] = useState(
-    () => 50 + ((seed >>> 5) % 4_950)
+  const [diamondCount, setDiamondCount] = useState(() =>
+    demo ? 50 + ((seed >>> 5) % 4_950) : 0
   );
   // Bonding-curve milestone diamonds in flight toward the diamond balance.
   const [flyDiamonds, setFlyDiamonds] = useState<FlyD[]>([]);
@@ -624,12 +637,18 @@ function TopBar({
     );
   };
   // ATH proximity (0..100 = how close the price is to its all-time high).
-  // Deterministic from a fresh slice of `seed`; capped at 100 (an ATH can
-  // never be exceeded). Drives the header's ATH meter + its sparkler.
-  const athPct = Math.min(100, 40 + ((seed >>> 13) % 61));
+  // Demo: deterministic from a fresh slice of `seed`. Switch off: only from
+  // the launch's real ATH price (real rows carry null → the meter hides).
+  // Capped at 100 (an ATH can never be exceeded). Drives the header's ATH
+  // meter + its sparkler.
+  const athPct: number | null = demo
+    ? Math.min(100, 40 + ((seed >>> 13) % 61))
+    : typeof launch.athUsd === "number" && launch.athUsd > 0 && launch.priceUsd > 0
+      ? Math.min(100, (launch.priceUsd / launch.athUsd) * 100)
+      : null;
   // The actual all-time-high market cap = current ÷ proximity (so the bar's
-  // "ATH $X" label reads like Pump.fun's). athPct is 40..100, never 0.
-  const athUsd = (launch.marketCapUsd * 100) / athPct;
+  // "ATH $X" label reads like Pump.fun's). athPct is never 0 when set.
+  const athUsd = athPct ? (launch.marketCapUsd * 100) / athPct : null;
   // Repost — UI-only for now: one repost (with undo), reflected in the count.
   const [reposted, setReposted] = useState(false);
   const repostCount = 50 + ((seed >>> 9) % 1_950) + (reposted ? 1 : 0);
@@ -904,7 +923,9 @@ function TopBar({
           <TopStat label="Price">
             <TinyPrice value={launch.priceUsd} />
           </TopStat>
-          <TopStat label="Liquidity">${fmtCompact(liquidityUsd)}</TopStat>
+          <TopStat label="Liquidity">
+            {liquidityUsd == null ? "—" : `$${fmtCompact(liquidityUsd)}`}
+          </TopStat>
           <TopStat label="Supply" className="hidden @[1120px]:flex">
             {fmtCompact(supply)}
           </TopStat>
@@ -922,6 +943,9 @@ function TopBar({
             <div className="hidden @[900px]:flex">
               <BondingCurveBar
                 seed={launch.mint}
+                // Demo keeps its simulated climb; otherwise the bar rests at
+                // the REAL % printed in it rather than at 0.
+                progress={demo ? undefined : entry.bondingPct}
                 metrics={`${Math.round(entry.bondingPct)}%`}
                 onMilestone={(_milestone, diamonds, originRect) =>
                   flyMilestoneToBalance(diamonds, originRect)
@@ -1043,7 +1067,11 @@ function TopBar({
             tone="rose"
             label="Likes"
             desc="Like this token — sends a Diamond to you and the creator."
-            count={fmtCompact(likeCount + (hearted ? 1 : 0))}
+            count={
+              likeCount === null
+                ? undefined
+                : fmtCompact(likeCount + (hearted ? 1 : 0))
+            }
             icon={<Heart size={14} fill="currentColor" />}
             onClick={(e) => {
               if (hearted) return;
@@ -1080,7 +1108,9 @@ function TopBar({
             height. */}
         <div className="flex items-stretch gap-1.5">
           {/* All-Time-High meter — green progress bar + sparkler tip + value. */}
-          <AthMeter pct={athPct} athUsd={athUsd} />
+          {athPct !== null && athUsd !== null && (
+            <AthMeter pct={athPct} athUsd={athUsd} />
+          )}
 
           {/* Call — icon only; opens the same Create Callout modal as the
               left-nav Create button, and turns green once you've called. */}
@@ -1714,6 +1744,18 @@ function EmptyTab({ label }: { label: string }) {
 
 function HoldersTable({ entry }: { entry: TerminalEntry }) {
   const rows = entry.topHolders;
+  // No holder split (an unindexed launch, or a live row whose breakdown is
+  // empty) → the same honest placeholder HoldersList uses.
+  if (rows.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center px-6 py-10 text-center">
+        <div className="max-w-[16rem] text-xs text-ink-400">
+          Holder data comes online once on-chain indexing is live for this
+          token.
+        </div>
+      </div>
+    );
+  }
   return (
     <table className="w-full text-[11px]">
       <thead className="sticky top-0 z-10 bg-ink-900 text-ink-500">
@@ -1871,7 +1913,12 @@ function FeesPanel({ entry }: { entry: TerminalEntry }) {
               : "Network validator tip"
           }
           chip="NETWORK"
-          usd={liveSolUsd != null ? prioritySol * liveSolUsd : null}
+          // An unindexed launch has no trade count to estimate from → "—".
+          usd={
+            liveSolUsd != null && !entry.unindexed
+              ? prioritySol * liveSolUsd
+              : null
+          }
           muted
         />
       </div>
@@ -2150,9 +2197,11 @@ function TradeRail({
   tf,
 }: {
   entry: TerminalEntry;
-  tf: Array<{ label: string; value: number }>;
+  /** null = not measured → "—". */
+  tf: Array<{ label: string; value: number | null }>;
 }) {
   const { launch } = entry;
+  const unmeasured = entry.unindexed === true;
   const presetsState = useTradePresets();
   const active = presetsState.active;
   const activePreset = presetsState.presets[active];
@@ -2515,10 +2564,14 @@ function TradeRail({
             <span
               className={cn(
                 "text-[12px] font-bold tabular-nums",
-                t.value >= 0 ? "text-green-400" : "text-rose-400"
+                t.value == null
+                  ? "text-ink-500"
+                  : t.value >= 0
+                    ? "text-green-400"
+                    : "text-rose-400"
               )}
             >
-              {pct(t.value)}
+              {t.value == null ? "—" : pct(t.value)}
             </span>
           </div>
         ))}
@@ -2530,11 +2583,14 @@ function TradeRail({
           <Flame size={12} className="text-orange-300" />
           Token Data &amp; Security
         </div>
+        {/* An unindexed entry (a real launch with no indexer behind it,
+            terminalEntryFromLaunch with the demo switch off) has no measured
+            holder / risk figures — those cells read "—" instead of a 0. */}
         <div className="grid grid-cols-3 gap-1.5">
           <SecurityCell
             label="Top 10 H."
-            value={`${entry.top10Pct.toFixed(1)}%`}
-            tone={entry.top10Pct > 30 ? "amber" : "green"}
+            value={unmeasured ? "—" : `${entry.top10Pct.toFixed(1)}%`}
+            tone={unmeasured ? undefined : entry.top10Pct > 30 ? "amber" : "green"}
             icon={<Users size={10} />}
           />
           <SecurityCell
@@ -2544,21 +2600,24 @@ function TradeRail({
           />
           <SecurityCell
             label="Snipers"
-            value={`${entry.snipers}`}
-            tone={entry.snipers > 10 ? "amber" : "green"}
+            value={unmeasured ? "—" : `${entry.snipers}`}
+            tone={unmeasured ? undefined : entry.snipers > 10 ? "amber" : "green"}
           />
           <SecurityCell
             label="Insiders H."
-            value={`${entry.insiderPct.toFixed(1)}%`}
-            tone={entry.insiderPct > 20 ? "rose" : "green"}
+            value={unmeasured ? "—" : `${entry.insiderPct.toFixed(1)}%`}
+            tone={unmeasured ? undefined : entry.insiderPct > 20 ? "rose" : "green"}
           />
           <SecurityCell
             label="Bundles H."
-            value={`${entry.bundlePct.toFixed(0)}%`}
-            tone={entry.bundlePct > 10 ? "amber" : "green"}
+            value={unmeasured ? "—" : `${entry.bundlePct.toFixed(0)}%`}
+            tone={unmeasured ? undefined : entry.bundlePct > 10 ? "amber" : "green"}
           />
           <SecurityCell label="Burned Liq." value="100%" tone="green" />
-          <SecurityCell label="Pro Traders" value={`${entry.proHolders}`} />
+          <SecurityCell
+            label="Pro Traders"
+            value={unmeasured ? "—" : `${entry.proHolders}`}
+          />
           <SecurityCell label="Mint Auth." value="No" tone="green" />
           <SecurityCell label="Freeze Auth." value="No" tone="green" />
         </div>
@@ -2570,11 +2629,15 @@ function TradeRail({
             value={launch.mint}
             href={terminalLinks.solscanToken(launch.mint)}
           />
-          <AddressRow
-            label="DA"
-            value={entry.devWalletAddress}
-            href={terminalLinks.solscanAccount(entry.devWalletAddress)}
-          />
+          {/* No dev wallet known (an unindexed launch with no creator
+              wallet) → no row, rather than a Solscan link to nothing. */}
+          {entry.devWalletAddress && (
+            <AddressRow
+              label="DA"
+              value={entry.devWalletAddress}
+              href={terminalLinks.solscanAccount(entry.devWalletAddress)}
+            />
+          )}
         </div>
       </div>
     </div>

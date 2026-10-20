@@ -4,19 +4,19 @@
 // read on render so the badge resets when you visit. Client hydration is
 // minimal — the rows themselves are static <Link>s.
 //
-// ⚠ TEMPORARY: DEMO_MODE-only fixtures from src/lib/demoNotifications.ts
-// are appended to the real DB rows below so the founder can see a rich
-// variety of notification types render in the UI while the relevant
-// event emitters are still being wired up (super chat, prediction
+// ⚠ TEMPORARY: fixtures from src/lib/demoNotifications.ts, for the viewer's
+// demo switch only, are appended to the real DB rows below so the founder
+// can see a rich variety of notification types render in the UI while the
+// relevant event emitters are still being wired up (super chat, prediction
 // resolution, token buys, points). To remove, delete that file, this
 // import and the `withMocks` merge step in the render path. The fixture
-// list returns [] with NEXT_PUBLIC_DEMO_MODE off, so production already
-// renders DB rows alone.
+// list returns [] with the switch off, so those viewers already see DB
+// rows alone.
 import { Bell, CheckCircle2 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import {
   demoNotifications,
   type NotificationRowData,
@@ -27,6 +27,7 @@ export const dynamic = "force-dynamic";
 
 export default async function NotificationsPage() {
   const me = await requireUser();
+  const demo = await getDemoMode();
 
   const rows = await prisma.notification.findMany({
     where: { recipientId: me.id },
@@ -117,11 +118,11 @@ export default async function NotificationsPage() {
   }));
   const withMocks = [
     ...dbRows,
-    // Fixture rows — [] with the flag off. `me` is threaded in because the
-    // SIGMA-BADGE renewal fixture must be self-actored (actorId ===
-    // recipientId) to land on the badge branch, exactly like its real
-    // emitter.
-    ...(DEMO_MODE ? demoNotifications(me) : []),
+    // Fixture rows — [] with the viewer's demo switch off. `me` is threaded
+    // in because the SIGMA-BADGE renewal fixture must be self-actored
+    // (actorId === recipientId) to land on the badge branch, exactly like
+    // its real emitter.
+    ...demoNotifications(me, demo),
   ].sort(
     (a, b) =>
       new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

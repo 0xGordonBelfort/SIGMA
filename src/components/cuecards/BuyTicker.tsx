@@ -11,7 +11,7 @@
 
 import { useEffect, useState } from "react";
 import { SevenSegLCD } from "./SevenSegLCD";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export function BuyTicker({
   maxAmount = 4600,
@@ -22,14 +22,15 @@ export function BuyTicker({
   /** LCD digit height in px (mockup: grid 12, timeline 10). */
   height?: number;
 }) {
+  const demo = useDemoMode();
   const [amount, setAmount] = useState<number | null>(null);
   const [show, setShow] = useState(false);
 
   useEffect(() => {
-    // Random amounts are a DEMO seam — outside demo the ticker stays
-    // silent until the real trade feed drives it (see header TODO):
-    // flashing invented "+$N" buys on real tokens fabricates volume.
-    if (!DEMO_MODE) return;
+    // Random amounts are a DEMO seam — with the viewer's demo switch off the
+    // ticker stays silent until the real trade feed drives it (see header
+    // TODO): flashing invented "+$N" buys on real tokens fabricates volume.
+    if (!demo) return;
     if (
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -49,7 +50,7 @@ export function BuyTicker({
       alive = false;
       timers.forEach(clearTimeout);
     };
-  }, [maxAmount]);
+  }, [maxAmount, demo]);
 
   return (
     <span

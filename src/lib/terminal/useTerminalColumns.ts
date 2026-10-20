@@ -5,6 +5,8 @@
 // whichever backend the env flag selects:
 //
 //   • mock → resolved synchronously on first render (no flicker, no fetch).
+//     Only with the viewer's demo switch on: the mock source is a dev opt-in
+//     that fills the board with fixtures, so a switch-off viewer reads live.
 //   • live → seeded empty, then filled by a fetch effect; refetched when
 //     the tab changes, on an explicit refresh() (the error row's Retry),
 //     and on a 45s interval while the tab is visible so prices/market caps
@@ -27,7 +29,7 @@ import {
   getMockTerminalColumns,
   isLiveTerminal,
 } from "./source";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export type TerminalColumns = Record<TerminalBucket, TerminalEntry[]>;
 
@@ -37,8 +39,8 @@ function isEmptyColumns(c: TerminalColumns): boolean {
 }
 
 /**
- * DEMO_MODE stand-in for a live board that answered with nothing (or could
- * not be reached at all).
+ * Demo stand-in for a live board that answered with nothing (or could not be
+ * reached at all).
  *
  * WHY: the board's source flag is `live` in this environment
  * (NEXT_PUBLIC_TERMINAL_DATA_SOURCE=live) and /api/terminal/board answers
@@ -47,11 +49,14 @@ function isEmptyColumns(c: TerminalColumns): boolean {
  *
  * The live path is UNCHANGED: a feed with even one token still renders that
  * token and nothing else. This only substitutes for a board that would
- * otherwise be blank, and only with the demo flag on. With the flag off
+ * otherwise be blank, and only with the viewer's demo switch on. With it off
  * this returns null and the board keeps its honest empty / error state.
  */
-function demoFallbackColumns(tab: TerminalTab): TerminalColumns | null {
-  if (!DEMO_MODE) return null;
+function demoFallbackColumns(
+  tab: TerminalTab,
+  demo: boolean
+): TerminalColumns | null {
+  if (!demo) return null;
   const cols = getMockTerminalColumns(tab);
   return isEmptyColumns(cols) ? null : cols;
 }
@@ -89,11 +94,15 @@ export interface UseTerminalColumnsResult {
 }
 
 export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
+  // The viewer's demo switch (pinned for the page). It gates both fixture
+  // paths: the stand-in below and the mock source itself.
+  const demo = useDemoMode();
+  const mock = !isLiveTerminal && demo;
   // Mock resolves immediately so the board is populated on first paint.
   const [columns, setColumns] = useState<TerminalColumns>(() =>
-    isLiveTerminal ? { new: [], mid: [], graduated: [] } : getMockTerminalColumns(tab)
+    mock ? getMockTerminalColumns(tab) : { new: [], mid: [], graduated: [] }
   );
-  const [loading, setLoading] = useState<boolean>(isLiveTerminal);
+  const [loading, setLoading] = useState<boolean>(!mock);
   const [error, setError] = useState(false);
   // "live" = nothing anomalous known yet. The pure-mock source never leaves
   // this value, and the board suppresses the chip for it anyway via `source`.
@@ -105,7 +114,7 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
   useEffect(() => {
-    if (!isLiveTerminal) {
+    if (mock) {
       // Mock: re-resolve synchronously when the tab changes.
       setColumns(getMockTerminalColumns(tab));
       setLoading(false);
@@ -122,8 +131,11 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
       .then((cols) => {
         if (ctrl.signal.aborted) return;
         // A live feed with rows always wins. An EMPTY live feed falls back
-        // to the demo board (DEMO_MODE only; null otherwise → unchanged).
-        const fallback = isEmptyColumns(cols) ? demoFallbackColumns(tab) : null;
+        // to the demo board (the viewer's demo switch only; null otherwise →
+        // unchanged).
+        const fallback = isEmptyColumns(cols)
+          ? demoFallbackColumns(tab, demo)
+          : null;
         setColumns(fallback ?? cols);
         setDataState(fallback ? "demo-empty" : "live");
         setError(false);
@@ -134,8 +146,8 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
           "[terminal] live board fetch failed:",
           err instanceof Error ? err.message : err
         );
-        // Same posture on an outage: demo shows the demo board, production
-        // keeps the error + Retry row it has today.
+        // Same posture on an outage: the demo switch shows the demo board,
+        // everyone else keeps the error + Retry row.
         //
         // The error latch is NOT cleared when the stand-in fills in. It used
         // to be, which is what made a dead board endpoint render as a healthy
@@ -143,7 +155,7 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
         // forever in silence. The rows are still shown; `dataState` is what
         // tells the board (and the operator) they are a stand-in for an
         // outage rather than the market.
-        const fallback = demoFallbackColumns(tab);
+        const fallback = demoFallbackColumns(tab, demo);
         if (fallback) {
           setColumns(fallback);
           setDataState("demo-outage");
@@ -157,17 +169,17 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
       });
 
     return () => ctrl.abort();
-  }, [tab, nonce]);
+  }, [tab, nonce, mock, demo]);
 
   // Background refresh — only while the browser tab is visible, so a
   // backgrounded board doesn't burn indexer quota.
   useEffect(() => {
-    if (!isLiveTerminal) return;
+    if (mock) return;
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") setNonce((n) => n + 1);
     }, REFRESH_MS);
     return () => window.clearInterval(id);
-  }, []);
+  }, [mock]);
 
   return {
     columns,
@@ -175,6 +187,6 @@ export function useTerminalColumns(tab: TerminalTab): UseTerminalColumnsResult {
     error,
     dataState,
     refresh,
-    source: isLiveTerminal ? "live" : "mock",
+    source: mock ? "mock" : "live",
   };
 }

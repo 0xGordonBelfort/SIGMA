@@ -54,7 +54,9 @@
 //           and the sparkline shape — for every subject, not just the owner.
 //   MOCK    `nfts[].listed` and the `listed[]` subset, which come off
 //           MarketItem.listed — synthesized by listingSource() because there is
-//           no Listing model. GAP_LISTINGS arrives stamped mocked=true.
+//           no Listing model, for a viewer with the demo switch on only.
+//           GAP_LISTINGS then arrives stamped mocked=true; switched off,
+//           nothing is listed.
 //   ABSENT  every NFT dollar figure. `nfts[].valueUsd` and
 //           `totals.nftValueUsd` are null, ALWAYS — valuing a held piece needs a
 //           floor, a floor needs listings, and summing the synthesized asks
@@ -117,6 +119,7 @@
 import { NextResponse } from "next/server";
 
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { getMarketHoldings } from "@/lib/marketplace/holdings";
 import type { MarketHoldings } from "@/lib/marketplace/types";
@@ -232,6 +235,10 @@ function parseNftsFirst(raw: string | null): { nftsFirst: boolean } | { invalid:
 // the synthesized listing source, and a stale listed flag on a drawer that sits
 // beside a Buy button reads as a bug. The expensive half — the position counts —
 // only moves when somebody mints.
+//
+// ⚠️ REAL PAYLOADS ONLY. `listed` is synthesized for a viewer with the demo
+// switch on, and this Map is shared by every viewer, so a demo request
+// bypasses it entirely (no read, no coalescing, no write).
 const CACHE_TTL_MS = 20_000;
 const MAX_CACHE_ENTRIES = 500;
 
@@ -284,12 +291,22 @@ function putCache(key: string, payload: HoldingsResponse) {
  * who is asking, which is exactly what lets GET share one cache entry per
  * handle across every caller.
  */
-async function load(handle: string, nftsFirst: boolean): Promise<HoldingsResponse> {
+async function load(
+  handle: string,
+  nftsFirst: boolean,
+  demo: boolean
+): Promise<HoldingsResponse> {
   const fetchedAt = new Date().toISOString();
 
   let holdings: MarketHoldings | null;
   try {
-    holdings = await getMarketHoldings(handle, { nftsFirst });
+    // `demo` rides in the options object for getMarketHoldings to hand to
+    // getMarketItem (src/lib/marketplace/holdings.ts threads it — a separate
+    // batch). Bound to a variable rather than written inline so this call
+    // compiles both before and after that options type gains its required
+    // `demo` field.
+    const opts = { nftsFirst, demo };
+    holdings = await getMarketHoldings(handle, opts);
   } catch (err) {
     // The cause goes to the server log, never into the response: this is a
     // public surface and a Prisma error string names columns, constraints and
@@ -419,6 +436,12 @@ export async function GET(
   const gate = rateLimit(bucket, HOLDINGS_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
+  // ── A DEMO VIEWER NEVER TOUCHES THE CACHE ──
+  // After the flood ceiling, so the bypass is not a way around it. See the
+  // REAL PAYLOADS ONLY note on the cache.
+  const demo = await getDemoMode();
+  if (demo) return respond(await load(handle, nftsFirst, true));
+
   const ck = cacheKey(handle, nftsFirst);
 
   // ── ONE CACHE, EVERY CALLER ──
@@ -447,7 +470,8 @@ export async function GET(
   // in depth.
   let promise = inflight.get(ck);
   if (!promise) {
-    promise = load(handle, nftsFirst).finally(() => inflight.delete(ck));
+    // demo is false on this path: the cache and `inflight` hold real payloads only.
+    promise = load(handle, nftsFirst, false).finally(() => inflight.delete(ck));
     inflight.set(ck, promise);
   }
   const payload = await promise;

@@ -181,6 +181,9 @@ import {
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
 import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
 import { demoBounties } from "@/lib/bagwork/demo";
+// Review route outside (app): the fixture libs take the viewer's `demo`, and
+// this catalog passes the build flag instead (no viewer, hard-404s outside dev).
+import { DEMO_MODE } from "@/lib/demoMode";
 
 export interface ReviewVariant {
   id: string;
@@ -197,8 +200,8 @@ const noop = () => {};
 // ── mock data from existing seeds ─────────────────────────────────────
 const tokenLaunch = FAKE_SIGMA_LAUNCHES[0];
 const presaleLaunch = FAKE_SIGMA_LAUNCHES[3] ?? FAKE_SIGMA_LAUNCHES[0];
-const tokenCueVM = launchToTokenCueVM(tokenLaunch);
-const presaleCueVM = launchToPresaleCueVM(presaleLaunch);
+const tokenCueVM = launchToTokenCueVM(tokenLaunch, DEMO_MODE);
+const presaleCueVM = launchToPresaleCueVM(presaleLaunch, DEMO_MODE);
 
 // The EXACT presale from the user's For You screenshot — the ANCR seed
 // (src/lib/cuecards/seeds.ts): Anchor Harbor / $ANCR, 312 / 500 SOL raised,
@@ -243,8 +246,10 @@ const FALLBACK_MARKET_VM: MarketCueCardVM = {
   motif: "wave",
   hue: 215,
 };
+// `true`, not DEMO_MODE: the review fixture always carries the demo thesis
+// stand-in, and the flag is off in `next dev` — it would drop the thesis peek.
 const marketCueVM: MarketCueCardVM =
-  (demoMarket && marketToCueVM(demoMarket)) || FALLBACK_MARKET_VM;
+  (demoMarket && marketToCueVM(demoMarket, true)) || FALLBACK_MARKET_VM;
 
 const dexCols = terminalColumns("dex");
 const trendCols = terminalColumns("trending");
@@ -259,7 +264,7 @@ const liveSpace = MOCK_LIVE_SPACES[0] ?? null;
 const embedLaunch = FAKE_SIGMA_LAUNCHES[0];
 const embedMarket = demoMarket;
 
-const bundle = demoDiamondMarket().bundles[0] ?? null;
+const bundle = demoDiamondMarket(DEMO_MODE).bundles[0] ?? null;
 const trendingDiamond = demoDiamonds()[0] ?? null;
 const collections = demoCollections();
 const collection = collections[0] ?? null;
@@ -395,7 +400,7 @@ const tv2Profile: Tv2Profile = {
   badges: [],
 };
 
-const bountyBundle = demoBounties(null);
+const bountyBundle = demoBounties(null, DEMO_MODE);
 const bounty = bountyBundle.available[0] ?? bountyBundle.mine[0] ?? null;
 
 // ── Pool repost metric strip (PoolEngagementRow) ─────────────────────
@@ -532,7 +537,7 @@ const reviewImageAd: LiveAd = {
 // Decks-drawer card seeds (real exported literals).
 const decksMarket = DECKS_MARKETS[0] ?? null;
 const decksPool = DECKS_POOLS[0] ?? null;
-const decksNftBundle = demoDiamondMarket().bundles[0] ?? null;
+const decksNftBundle = demoDiamondMarket(DEMO_MODE).bundles[0] ?? null;
 
 // Chat surfaces + requests roster.
 const chatUser = { username: "satoshi", avatarUrl: null };
@@ -673,7 +678,9 @@ const presaleQcardPost: PostCardData = {
 
 // ── In-dock token view (feature branch) — the exact mapper chain the
 // Terminal feeds Tv2TokenProvider. ──────────────────────────────────
-const dockToken = entryToTv2Token(terminalEntryFromLaunch(tokenLaunch));
+// `true`, not DEMO_MODE: the review fixture always shows the seeded entry, and
+// the flag is off in `next dev` — it would render as an unindexed token.
+const dockToken = entryToTv2Token(terminalEntryFromLaunch(tokenLaunch, true));
 
 // ── Animation harnesses ──────────────────────────────────────────────
 // SuperChatCelebration is a one-shot burst (auto-clears ~6s) — re-fire the

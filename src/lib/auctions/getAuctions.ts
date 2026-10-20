@@ -1,11 +1,11 @@
 import "server-only";
 
 // Auctions — server loader (Prisma → AuctionVM). Real rows first; the demo
-// board only ever renders under DEMO_MODE (never on a DB failure in prod —
-// the bagwork rule: fake listings must never read as a live marketplace).
+// board only ever renders for a viewer whose demo switch is on (never on a
+// DB failure in prod — the bagwork rule: fake listings must never read as a
+// live marketplace).
 
 import { prisma } from "@/lib/prisma";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { demoAuctions } from "./demo";
 import type { AuctionVM, AuctionCurrency, LootOddsVM } from "./types";
 import type { UserBadge } from "@/components/org/BadgeIcon";
@@ -91,10 +91,10 @@ function toVM(r: Row, viewerId: string | null, badges: Map<string, UserBadge[]>)
   };
 }
 
-export async function getAuctions(viewerId: string | null): Promise<AuctionVM[]> {
+export async function getAuctions(viewerId: string | null, demo: boolean): Promise<AuctionVM[]> {
   try {
     const rows = await fetchRows();
-    if (rows.length === 0) return DEMO_MODE ? demoAuctions() : [];
+    if (rows.length === 0) return demo ? demoAuctions() : [];
     let badgeMap = new Map<string, UserBadge[]>();
     try {
       badgeMap = await getBadgesForUsers(Array.from(new Set(rows.map((r) => r.sellerUserId))));
@@ -104,6 +104,6 @@ export async function getAuctions(viewerId: string | null): Promise<AuctionVM[]>
     return rows.map((r) => toVM(r, viewerId, badgeMap));
   } catch (err) {
     console.warn("[auctions] getAuctions failed:", err instanceof Error ? err.message : err);
-    return DEMO_MODE ? demoAuctions() : [];
+    return demo ? demoAuctions() : [];
   }
 }

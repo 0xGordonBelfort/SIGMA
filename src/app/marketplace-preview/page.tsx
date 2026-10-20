@@ -7,6 +7,7 @@
 // standalone design sandbox with its own mock chrome — not the real page.)
 
 import { notFound } from "next/navigation";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { getDiamondMarketData } from "@/lib/diamonds/diamondMarketData";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
 import {
@@ -25,7 +26,9 @@ export const metadata = {
 
 export default async function MarketplacePreviewPage() {
   if (process.env.NODE_ENV !== "development") notFound();
-  const data = await getDiamondMarketData();
+  // Preview route outside (app): the build flag stands in for the viewer's
+  // demo switch.
+  const data = await getDiamondMarketData(DEMO_MODE);
   return (
     <DiamondRewardsProvider>
       {/* Same provider the real /diamonds layout seeds. */}

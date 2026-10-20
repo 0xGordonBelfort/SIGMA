@@ -129,10 +129,9 @@ import {
   MOCK_TRENDING_POSTS,
   getPersonaByHandle,
 } from "@/lib/mock-content";
-import { PHASE2_DEMO_QCARDS } from "@/components/feed/phase2DemoQCards";
-import { DEMO_MODE } from "@/lib/demoMode";
-// The viewer's demo switch (beta header toggle) gates the LIVE SPACES in the
-// demo seed only; the rest of the seed stays on the build flag.
+import { demoQCards } from "@/components/feed/phase2DemoQCards";
+// The viewer's demo switch (beta header toggle) gates the WHOLE demo seed —
+// pinned Q-cards, the fixture timeline, the Discover deck and Following.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { BetaHeaderControls } from "@/components/beta/BetaHeaderControls";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
@@ -207,53 +206,58 @@ function relToIso(rel: string): string {
  *  counts. A clip that exists on the platform also exists in the timeline,
  *  which is both extra depth and extra media variety for free. Counts the
  *  fixture doesn't carry are derived from its own `likes`, never invented
- *  independently, so the reel and the timeline can't disagree. */
-const DEMO_CLIP_POSTS: PostCardData[] = DEMO_MODE
-  ? MOCK_CLIPS.map((clip) => {
-      const persona = getPersonaByHandle(clip.authorUsername);
-      return {
-        id: `clip-post-${clip.id}`,
-        body: clip.title,
-        type: "VIDEO" as const,
-        createdAt: relToIso(clip.postedRel),
-        author: {
-          id: persona?.id ?? `u_${clip.authorUsername}`,
-          username: clip.authorUsername,
-          displayName: persona?.displayName ?? clip.authorDisplayName,
-          avatarUrl: persona?.avatarUrl ?? clip.authorAvatarUrl,
-          badges: persona?.badges ?? clip.authorBadges ?? [],
+ *  independently, so the reel and the timeline can't disagree.
+ *  `[]` unless `demo` (the viewer's switch). */
+function demoClipPosts(demo: boolean): PostCardData[] {
+  if (!demo) return [];
+  return MOCK_CLIPS.map((clip) => {
+    const persona = getPersonaByHandle(clip.authorUsername);
+    return {
+      id: `clip-post-${clip.id}`,
+      body: clip.title,
+      type: "VIDEO" as const,
+      createdAt: relToIso(clip.postedRel),
+      author: {
+        id: persona?.id ?? `u_${clip.authorUsername}`,
+        username: clip.authorUsername,
+        displayName: persona?.displayName ?? clip.authorDisplayName,
+        avatarUrl: persona?.avatarUrl ?? clip.authorAvatarUrl,
+        badges: persona?.badges ?? clip.authorBadges ?? [],
+      },
+      media: [
+        {
+          id: `clip-media-${clip.id}`,
+          url: clip.videoUrl,
+          thumbnailUrl: clip.thumbnailUrl,
+          kind: "video" as const,
+          width: 1080,
+          height: 1920,
+          durationSec: clip.durationSec,
         },
-        media: [
-          {
-            id: `clip-media-${clip.id}`,
-            url: clip.videoUrl,
-            thumbnailUrl: clip.thumbnailUrl,
-            kind: "video" as const,
-            width: 1080,
-            height: 1920,
-            durationSec: clip.durationSec,
-          },
-        ],
-        counts: {
-          likes: clip.likes,
-          comments: clip.comments ?? Math.round(clip.likes * 0.06),
-          bookmarks: clip.bookmarks ?? Math.round(clip.likes * 0.11),
-          reposts: clip.reposts ?? Math.round(clip.likes * 0.09),
-        },
-      };
-    })
-  : [];
+      ],
+      counts: {
+        likes: clip.likes,
+        comments: clip.comments ?? Math.round(clip.likes * 0.06),
+        bookmarks: clip.bookmarks ?? Math.round(clip.likes * 0.11),
+        reposts: clip.reposts ?? Math.round(clip.likes * 0.09),
+      },
+    };
+  });
+}
 
 /** The fixture timeline below any real items — the text/photo mix, the
  *  higher-engagement trending mix and the clip posts, merged and sorted
  *  newest-first so the three sources read as ONE feed instead of three
  *  stacked blocks. Spread first: `.sort()` must never touch the shared
- *  source arrays. */
-const DEMO_TIMELINE_TAIL: PostCardData[] = DEMO_MODE
-  ? [...MOCK_FOR_YOU_POSTS, ...MOCK_TRENDING_POSTS, ...DEMO_CLIP_POSTS].sort(
-      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
-    )
-  : [];
+ *  source arrays. `[]` unless `demo`. */
+function demoTimelineTail(demo: boolean): PostCardData[] {
+  if (!demo) return [];
+  return [
+    ...MOCK_FOR_YOU_POSTS,
+    ...MOCK_TRENDING_POSTS,
+    ...demoClipPosts(demo),
+  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
 
 /** Handles the demo viewer FOLLOWS — a deliberate SUBSET of the canonical
  *  eight. Following is therefore a narrower, chronological cut of the same
@@ -268,35 +272,37 @@ const DEMO_FOLLOWED_HANDLES = new Set([
 
 /** Following seed — every seeded post authored by someone the viewer follows,
  *  newest-first (this tab is chronological, not ranked). Includes their
- *  token/market quote-posts, so the Q-card rendering shows up here too. */
-const DEMO_FOLLOWING_POSTS: PostCardData[] = DEMO_MODE
-  ? dedupePosts(
-      [...PHASE2_DEMO_QCARDS, ...DEMO_TIMELINE_TAIL].filter((p) =>
-        DEMO_FOLLOWED_HANDLES.has(p.author.username)
-      )
-    ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-  : [];
+ *  token/market quote-posts, so the Q-card rendering shows up here too.
+ *  `[]` unless `demo`. */
+function demoFollowingPosts(demo: boolean): PostCardData[] {
+  if (!demo) return [];
+  return dedupePosts(
+    [...demoQCards(demo), ...demoTimelineTail(demo)].filter((p) =>
+      DEMO_FOLLOWED_HANDLES.has(p.author.username)
+    )
+  ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
 
 /** Rotating discovery deck — token → market → space, the exact rotation
  *  buildDiscoveryCards() runs server-side (src/lib/feed/scoring.ts).
  *
  *  Sources: the fixture launches SKIPPING the first three (indices 0–2 are
  *  already quoted by the pinned Q-cards at the top of the feed — the same
- *  token twice in one scroll reads as a duplicate), the DEMO_MODE-gated
- *  prediction board, and the canonical live spaces. Ids carry the slot so two
- *  cycles over a short source list can never collide on a React key.
+ *  token twice in one scroll reads as a duplicate), the demo prediction
+ *  board, and the canonical live spaces. Ids carry the slot so two cycles
+ *  over a short source list can never collide on a React key.
  *
- *  `spaces` is the viewer's demo switch: with it off the space slots are
- *  skipped (an empty source contributes nothing), so a beta viewer with demo
- *  content off never meets a fixture live space in the feed. */
+ *  `demo` is the viewer's demo switch, and it gates EVERY slot: with it off
+ *  the deck is empty, so a viewer with demo content off never meets a
+ *  fixture token, market or live space in the feed. */
 function buildDemoDiscoveryDeck(
   count: number,
-  opts: { spaces: boolean }
+  demo: boolean
 ): Exclude<FeedItem, { kind: "post" }>[] {
-  if (!DEMO_MODE || count <= 0) return [];
+  if (!demo || count <= 0) return [];
   const launches = FAKE_SIGMA_LAUNCHES.slice(3);
-  const markets = demoPredictionMarkets();
-  const spaces = opts.spaces ? MOCK_LIVE_SPACES : [];
+  const markets = demoPredictionMarkets(demo);
+  const spaces = MOCK_LIVE_SPACES;
   const out: Exclude<FeedItem, { kind: "post" }>[] = [];
   // Bounded: an empty source contributes nothing to its slot, so the loop
   // needs a hard ceiling rather than trusting `out.length` to advance.
@@ -346,16 +352,16 @@ function buildDemoDiscoveryDeck(
  *  dedupeFeedItems runs over the WHOLE composition — /preview hands
  *  DEV_PREVIEW_QCARDS + MOCK_FOR_YOU_POSTS in as `initialForYou`, and those
  *  same rows are appended again here. `demoOn` (the viewer's demo switch)
- *  decides whether the deck's live-space slots run. */
+ *  gates every fixture source: with it off this is `initial`, de-duped. */
 function seedDemoForYou(initial: FeedItem[], demoOn: boolean): FeedItem[] {
-  const pinned = PHASE2_DEMO_QCARDS.map((post) => ({
+  const pinned = demoQCards(demoOn).map((post) => ({
     kind: "post" as const,
     post,
   }));
   const composed = dedupeFeedItems([
     ...pinned,
     ...initial,
-    ...DEMO_TIMELINE_TAIL.map((post) => ({ kind: "post" as const, post })),
+    ...demoTimelineTail(demoOn).map((post) => ({ kind: "post" as const, post })),
   ]);
   const leadIn = Math.min(pinned.length, composed.length);
   let organic = 0;
@@ -364,7 +370,7 @@ function seedDemoForYou(initial: FeedItem[], demoOn: boolean): FeedItem[] {
   }
   const deck = buildDemoDiscoveryDeck(
     Math.floor(organic / DEMO_DISCOVERY_EVERY),
-    { spaces: demoOn }
+    demoOn
   );
   if (!deck.length) return composed;
 
@@ -483,20 +489,20 @@ export function FeedTabs({
   const swipeRef = useRef<HTMLDivElement>(null);
 
   /* ── FEED TAB STATE (restored 2026-10-11) ──────────────────────────
-     ⚠️ NO DEMO_MODE SEED. The deleted version composed PHASE2_DEMO_QCARDS,
-     a mock timeline and an interleaved discovery deck into both tabs when
-     the flag was on — roughly three hundred lines of fixture. It is NOT
-     restored: beta runs with NEXT_PUBLIC_DEMO_MODE=1, so bringing it back
-     would publish invented posts to the live feed, and the founder asked
-     for the tab and its dropdown, not the fixtures. An empty feed renders
-     its honest empty state. */
+     ⚠️ THE DEMO SEED FOLLOWS THE VIEWER'S SWITCH, NOT THE BUILD FLAG. The
+     pinned Q-cards, the mock timeline, the interleaved Discover deck and the
+     Following seed compose into both tabs only with `demoOn`. Beta runs with
+     NEXT_PUBLIC_DEMO_MODE=1, so gating on the flag would publish invented
+     posts to every beta viewer; with the switch off an empty feed renders its
+     honest empty state. */
 
   // For You — page-index cursor; the server's nextCursor drives it.
-  // ⚠️ SEEDED UNDER DEMO_MODE BY INSTRUCTION (founder 2026-10-11: "mock data
-  // in the feed is acceptable for beta"). seedDemoForYou is the identity
-  // function with the flag OFF, so the real path is `initialForYou` unchanged.
+  // ⚠️ SEEDED WITH THE VIEWER'S DEMO SWITCH ON, BY INSTRUCTION (founder
+  // 2026-10-11: "mock data in the feed is acceptable for beta"; 2026-10-19:
+  // only for a viewer who switched demo on). With it off the real path is
+  // `initialForYou` unchanged, and an empty feed shows its real empty state.
   const [forYouItems, setForYouItems] = useState<FeedItem[]>(() =>
-    DEMO_MODE ? seedDemoForYou(initialForYou, demoOn) : initialForYou
+    demoOn ? seedDemoForYou(initialForYou, demoOn) : initialForYou
   );
   const [forYouCursor, setForYouCursor] = useState<number | null>(initialForYouCursor);
   const [forYouDone, setForYouDone] = useState(initialForYouCursor === null);
@@ -507,17 +513,20 @@ export function FeedTabs({
   const [forYouLoading, setForYouLoading] = useState(false);
 
   // Following — ISO feed-timestamp cursor.
-  // DEMO_FOLLOWING_POSTS is `[]` with the flag off, so this is the plain
-  // empty array on the real path.
-  const [followingPosts, setFollowingPosts] = useState<PostCardData[]>(
-    DEMO_FOLLOWING_POSTS
+  // The seed is built ONCE per mount (demoOn is pinned for the page's life)
+  // and is `[]` with the viewer's demo switch off, so this is the plain empty
+  // array on the real path.
+  const [followingSeed] = useState<PostCardData[]>(() =>
+    demoFollowingPosts(demoOn)
   );
+  const [followingPosts, setFollowingPosts] =
+    useState<PostCardData[]>(followingSeed);
   const [followingFailed, setFollowingFailed] = useState(false);
   const [followingCursor, setFollowingCursor] = useState<string | null>(null);
   // Seeded => the list is complete as rendered, so the footer says "You're
   // caught up." instead of hanging on a sentinel that will never resolve.
   const [followingDone, setFollowingDone] = useState(
-    DEMO_FOLLOWING_POSTS.length > 0
+    followingSeed.length > 0
   );
   const [followingLoaded, setFollowingLoaded] = useState(false);
   // ⚠️ TWO LOADING FLAGS, NOT ONE. A shared flag let an in-flight For You
@@ -616,8 +625,8 @@ export function FeedTabs({
           // ⚠️ THE INITIAL LOAD REPLACES, which on this empty database means
           // an `[]` response wiping the seed and restoring a blank tab. Real
           // posts still win and sit on top; the seed only fills in below.
-          // With the flag off DEMO_FOLLOWING_POSTS is `[]` and this is `next`.
-          return dedupePosts([...next, ...DEMO_FOLLOWING_POSTS]);
+          // With the demo switch off the seed is `[]` and this is `next`.
+          return dedupePosts([...next, ...followingSeed]);
         }
         // A post that surfaced as a repost on an earlier page can re-arrive
         // organically later — the cursor walks the merged feed timestamp,
@@ -878,6 +887,7 @@ export function FeedTabs({
           // Restored 2026-10-11 with its Global/Following dropdown.
           <FeedColumn
             tab={tab}
+            demoOn={demoOn}
             viewerUserId={viewerUserId}
             forYouItems={forYouItems}
             followingPosts={followingPosts}
@@ -936,6 +946,7 @@ export function FeedTabs({
  *  the Retry strip. */
 function FeedColumn({
   tab,
+  demoOn,
   viewerUserId,
   forYouItems,
   followingPosts,
@@ -953,6 +964,8 @@ function FeedColumn({
   sentinelRef,
 }: {
   tab: Tab;
+  /** The viewer's demo switch — only the seeded-feed error rule reads it. */
+  demoOn: boolean;
   viewerUserId?: string | null;
   forYouItems: FeedItem[];
   followingPosts: PostCardData[];
@@ -1012,12 +1025,12 @@ function FeedColumn({
             />
           ))}
 
-      {/* ⚠️ DEMO_MODE ONLY: a "couldn't load" strip under a fully seeded feed
-          contradicts itself on screen — the demo viewer is signed out, so
+      {/* ⚠️ DEMO SWITCH ON ONLY: a "couldn't load" strip under a fully seeded
+          feed contradicts itself on screen — the demo viewer is signed out, so
           /api/posts/following 401s every time. The error still shows whenever
-          there is nothing to read. With the flag off this clause is
-          `!(false && ...)` = true, i.e. the condition unchanged. */}
-      {failed && !loading && !(DEMO_MODE && itemCount > 0) && (
+          there is nothing to read. With the viewer's switch off this clause
+          is `!(false && ...)` = true, i.e. a real failure always shows. */}
+      {failed && !loading && !(demoOn && itemCount > 0) && (
         <FeedLoadError
           label={
             isForYou
@@ -1233,14 +1246,18 @@ export function DiscoveryCard({
   // Founder 2026-08-10: Discover token cards open the semi-expanded ticket
   // first (dock on /feed, modal fallback); Expand goes to the full view.
   const { openTokenSemi, portal: tokenSemiPortal } = useOpenTokenSemi();
+  // The viewer's demo switch — the space subject's seeded hearts and the
+  // backstop below both read it.
+  const demoOn = useDemoMode();
   // The live-space slot's engagement subject. Memoised on the space id so the
   // row below the card keeps ONE stable subject across re-renders (its
   // hydrate / realtime / viewport effects key off `market.slug`). Computed
   // unconditionally — hooks can't live inside the branch below.
   const spaceSubject = useMemo(
-    () => (item.kind === "space" ? spaceToEngagementSubject(item.space) : null),
+    () =>
+      item.kind === "space" ? spaceToEngagementSubject(item.space, demoOn) : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [item.kind, item.kind === "space" ? item.space : null]
+    [item.kind, item.kind === "space" ? item.space : null, demoOn]
   );
   // The SAME room-open path the space card's body click uses — reused, not
   // re-invented, so comment lands in the room the card actually points at.
@@ -1249,7 +1266,6 @@ export function DiscoveryCard({
   // (see the LaunchDetailModal / ExpandedMarketModal note at the imports).
   // One flag: only one branch of this card can be rendered at a time.
   const [chatOpen, setChatOpen] = useState(false);
-  const demoOn = useDemoMode();
   // BACKSTOP, after every hook: a fixture live space never renders for a
   // viewer whose demo switch is off, whichever source slipped it in (the
   // seeded deck and the server's discovery fallback are both gated already).

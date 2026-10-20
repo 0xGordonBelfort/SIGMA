@@ -33,7 +33,7 @@
 // shell, different body component. They aren't the focus of this rebuild
 // but they still mount + run.
 
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   lazy,
   Suspense,
@@ -3846,6 +3846,7 @@ export function PresalePanel({
   setPinnedPredictionMarkets?: (next: LivePredictionCardData[]) => void;
 }) {
   const [tab, setTab] = useState<"presale" | "predictions">("presale");
+  const demo = useDemoMode();
 
   // Search query for the Pump.Max Feed tab. Filters the feed by
   // ticker, name, or description (case-insensitive substring match).
@@ -3908,9 +3909,9 @@ export function PresalePanel({
   // tab focused on actively-raising launches (live launches show
   // on the main /pump-max feed).
   // FAKE_PUMP_MAX is the documented placeholder until /api/pump-max is wired
-  // — demo seam only, so a real room never advertises presales that don't
-  // exist.
-  const presaleLaunches = DEMO_MODE
+  // — demo seam only (the viewer's demo switch), so a real room never
+  // advertises presales that don't exist.
+  const presaleLaunches = demo
     ? FAKE_PUMP_MAX.filter((l) => l.phase === "presale")
     : [];
 
@@ -6668,8 +6669,11 @@ const TRADE_FEED_CAP = 8;
 function LiveTradeFeed({ token }: { token: FakePumpFunToken }) {
   // USD-first: figures stated at the live rate; withheld when down.
   const { price: tapeSolUsd } = useSolUsd();
+  // Every row here is invented (see above), so the tape runs only with the
+  // viewer's demo switch on; off, it starts and stays empty and says so.
+  const demo = useDemoMode();
   const [trades, setTrades] = useState<LiveTrade[]>(() =>
-    seedTrades(token.address, TRADE_FEED_CAP)
+    demo ? seedTrades(token.address, TRADE_FEED_CAP) : []
   );
 
   // Drag-to-reposition. Same hook + behavior the other video-side
@@ -6685,14 +6689,15 @@ function LiveTradeFeed({ token }: { token: FakePumpFunToken }) {
   // produces a different deterministic initial state so each token
   // has its own "history" instead of bleeding the previous one.
   useEffect(() => {
-    setTrades(seedTrades(token.address, TRADE_FEED_CAP));
-  }, [token.address]);
+    setTrades(demo ? seedTrades(token.address, TRADE_FEED_CAP) : []);
+  }, [token.address, demo]);
 
   // Drip in new fake trades on a slightly jittered interval so the
   // feed never reads as a perfect metronome. Implemented as a
   // recursive setTimeout (not setInterval) so each tick chooses its
-  // own next delay.
+  // own next delay. Demo switch on only.
   useEffect(() => {
+    if (!demo) return;
     let timer = 0;
     const tick = () => {
       setTrades((prev) => [randomTrade(), ...prev].slice(0, TRADE_FEED_CAP));
@@ -6700,7 +6705,7 @@ function LiveTradeFeed({ token }: { token: FakePumpFunToken }) {
     };
     timer = window.setTimeout(tick, 1800 + Math.random() * 1700);
     return () => window.clearTimeout(timer);
-  }, [token.address]);
+  }, [token.address, demo]);
 
   return (
     <div
@@ -6739,6 +6744,11 @@ function LiveTradeFeed({ token }: { token: FakePumpFunToken }) {
             "0 4px 14px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(0, 0, 0, 0.35)",
         }}
       >
+        {trades.length === 0 && (
+          <span className="text-[11px] font-bold leading-tight whitespace-nowrap text-white/60">
+            No trades yet
+          </span>
+        )}
         {trades.map((t, i) => {
           const isBuy = t.kind === "buy";
           // Linear fade — newest 1.0 → oldest ~0.55 over 8 rows so
@@ -6882,6 +6892,7 @@ function VideoTickerOverlay({
   anyTopBannerActive?: boolean;
 }) {
   const up = token.change24h >= 0;
+  const demo = useDemoMode();
   // Drag-to-reposition state for the chart info pill. Both top
   // and bottom positions share the same offset — the user can
   // drag the pill anywhere in either mode and the position
@@ -6969,7 +6980,10 @@ function VideoTickerOverlay({
           priceUsd={token.priceUsd}
           timeframe={timeframe}
         />
-        {taActiveTools && taActiveTools.size > 0 && (
+        {/* The TA layer regenerates the chart's synthetic candles, so it
+            draws only while CandlestickChart does (viewer's demo switch on;
+            off, the chart is an honest "No chart data" frame). */}
+        {demo && taActiveTools && taActiveTools.size > 0 && (
           <TADrawingLayer
             seed={token.address}
             up={up}
@@ -9635,6 +9649,7 @@ function UserProfileSheet({
   // profile sheet, closes back to it. Kept inside the sheet so the
   // gift flow stays contained (no plumbing to MobileLiveLayout).
   const [giftOpen, setGiftOpen] = useState(false);
+  const demo = useDemoMode();
   type SheetPost = {
     id: string;
     body: string;
@@ -10034,8 +10049,9 @@ function UserProfileSheet({
                 // (with invented like/reply/repost counts) to whoever's PFP
                 // was tapped — including REAL accounts that simply have no
                 // posts yet. That puts words in a real user's mouth, so it is
-                // demo-only; a real empty profile now says it's empty.
-                profile.posts.length === 0 && DEMO_MODE ? (
+                // demo-only (the viewer's demo switch); a real empty profile
+                // now says it's empty.
+                profile.posts.length === 0 && demo ? (
                   <div className="space-y-2">
                     {MOCK_PROFILE_POSTS.map((p) => (
                       <SheetPostCard

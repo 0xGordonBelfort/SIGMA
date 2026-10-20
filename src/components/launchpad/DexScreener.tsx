@@ -58,6 +58,7 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useLocalFavorites, type FavoritesApi } from "@/lib/launchpad/useLocalFavorites";
 import { useDexBoosts, type DexBoostsApi } from "@/lib/launchpad/useDexBoosts";
 import { useTradePresets } from "@/lib/launchpad/tradePresets";
@@ -599,12 +600,15 @@ const CREATOR_PROFILES: Record<string, { name: string; bio: string }> = {
   exitliquidity: { name: "Exit Liquidity", bio: "Ironically your exit liquidity. Unironically, up only." },
   pumpdetector: { name: "Pump Detector", bio: "Beep beep — detecting the next 100x before it pumps." },
 };
+/** "papa_solana" → "Papa Solana": the handle's own display form, invented
+ *  nothing. */
+function displayFromHandle(handle: string): string {
+  return handle.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
 function creatorProfile(handle: string): { name: string; bio: string } {
   return (
     CREATOR_PROFILES[handle] ?? {
-      name: handle
-        .replace(/[_-]+/g, " ")
-        .replace(/\b\w/g, (c) => c.toUpperCase()),
+      name: displayFromHandle(handle),
       bio: "Building and shipping on Sigma.",
     }
   );
@@ -618,6 +622,7 @@ function SigmaProfileCard({
   launch,
   holders,
   graduated,
+  demo,
 }: {
   launch: FakeSigmaLaunch;
   /** Null when the source does not report holder counts — DexScreener does
@@ -625,12 +630,15 @@ function SigmaProfileCard({
    *  holds this" when the truth is "we do not know". */
   holders: number | null;
   graduated: boolean;
+  /** Off: no persona name or bio and no invented follower counts — the
+   *  handle's own display form, and "—" where a count would be. */
+  demo: boolean;
 }) {
   const [following, setFollowing] = useState(false);
   const { h1, h2 } = handleHues(launch.creator);
-  const profile = creatorProfile(launch.creator);
-  const followers = seedNum(launch.mint + "cf", 2_400, 540_000);
-  const followingCount = seedNum(launch.mint + "cg", 40, 1_400);
+  const profile = demo ? creatorProfile(launch.creator) : { name: displayFromHandle(launch.creator), bio: null };
+  const followers = demo ? seedNum(launch.mint + "cf", 2_400, 540_000) : null;
+  const followingCount = demo ? seedNum(launch.mint + "cg", 40, 1_400) : null;
   return (
     <div className="w-64 text-left">
       {/* gradient banner keyed to the creator handle (matches the avatar) */}
@@ -665,21 +673,23 @@ function SigmaProfileCard({
         <div className="mt-2 flex items-center gap-3 text-[10.5px] leading-none text-ink-400">
           <span className="inline-flex items-baseline gap-1">
             <span className="font-extrabold text-sky-400">
-              {fmtCompact(followers)}
+              {followers == null ? "—" : fmtCompact(followers)}
             </span>
             followers
           </span>
           <span className="inline-flex items-baseline gap-1">
             <span className="font-extrabold text-sky-400">
-              {fmtCompact(followingCount)}
+              {followingCount == null ? "—" : fmtCompact(followingCount)}
             </span>
             following
           </span>
         </div>
         {/* bio */}
-        <p className="mt-1.5 line-clamp-2 text-[10.5px] leading-snug text-ink-300">
-          {profile.bio}
-        </p>
+        {profile.bio && (
+          <p className="mt-1.5 line-clamp-2 text-[10.5px] leading-snug text-ink-300">
+            {profile.bio}
+          </p>
+        )}
         {/* the token this creator launched */}
         <div className="mt-2 flex items-center gap-1.5 text-[11px]">
           <span className="text-[14px] leading-none">{launch.emoji}</span>
@@ -767,10 +777,15 @@ function RowIconGrid({
   row,
   compact,
   volWindow,
+  demo,
 }: {
   row: DexRow;
   compact?: boolean;
   volWindow: VolWindow;
+  /** The viewer's demo switch. The X / Telegram / website tiles and the
+   *  creator card's bio and follower counts are invented per mint (no token
+   *  carries real socials here) — fixtures, shown only with it on. */
+  demo: boolean;
 }) {
   const { launch } = row;
   const graduated = row.bucket === "graduated";
@@ -788,8 +803,12 @@ function RowIconGrid({
   const winChange = changeForWindow(row, volWindow);
   // The sparkline needs a slope. With no reading for this window, draw the
   // flat line (0) but keep winChange null so the FIGURE beside it still
-  // reads "—" — the chart shape is decoration, the number is a claim.
-  const series = sparkSeries(`${launch.mint}:${volWindow}`, winChange ?? 0);
+  // reads "—". The seeded runs + pullbacks are invented per mint, so they
+  // draw only behind the viewer's demo switch; otherwise the line is the
+  // plain two-point move of the real window change, nothing more.
+  const series = demo
+    ? sparkSeries(`${launch.mint}:${volWindow}`, winChange ?? 0)
+    : [100, 100 + (winChange ?? 0)];
   return (
     <div
       className={cn(
@@ -936,51 +955,66 @@ function RowIconGrid({
         </DexPopover>
       </span>
       {/* ── bottom row: social / external links with rich previews ── */}
-      <button
-        type="button"
-        onClick={(e) => e.stopPropagation()}
-        aria-label={`${launch.ticker} on X`}
-        className={cn(GRID_LINK, "group/xsocial")}
-      >
-        <XGlyph size={9} />
-        <span
-          aria-hidden
-          className="pointer-events-none absolute left-0 top-full z-40 h-3 w-60 group-hover/xsocial:pointer-events-auto"
-        />
-        <DexPopover className="left-0 top-[calc(100%+8px)]">
-          <XPreview launch={launch} />
-        </DexPopover>
-      </button>
-      <button
-        type="button"
-        onClick={(e) => e.stopPropagation()}
-        aria-label={`${launch.ticker} on Telegram`}
-        className={cn(GRID_LINK, "group/tg")}
-      >
-        <Send size={10} />
-        <span
-          aria-hidden
-          className="pointer-events-none absolute left-1/2 top-full z-40 h-3 w-56 -translate-x-1/2 group-hover/tg:pointer-events-auto"
-        />
-        <DexPopover className="left-1/2 top-[calc(100%+8px)] -translate-x-1/2">
-          <TgPreview launch={launch} />
-        </DexPopover>
-      </button>
-      <button
-        type="button"
-        onClick={(e) => e.stopPropagation()}
-        aria-label={`${launch.ticker} website`}
-        className={cn(GRID_LINK, "group/web")}
-      >
-        <Globe size={10} />
-        <span
-          aria-hidden
-          className="pointer-events-none absolute right-0 top-full z-40 h-3 w-60 group-hover/web:pointer-events-auto"
-        />
-        <DexPopover className="right-0 top-[calc(100%+8px)]">
-          <WebPreview launch={launch} />
-        </DexPopover>
-      </button>
+      {/* Fixture previews (followers, members, a made-up domain): only with
+          the demo switch on. Off, each slot keeps its square, empty, the way
+          an external token's creator slot does — the grid's shape holds. */}
+      {demo ? (
+        <>
+          <button
+            type="button"
+            onClick={(e) => e.stopPropagation()}
+            aria-label={`${launch.ticker} on X`}
+            className={cn(GRID_LINK, "group/xsocial")}
+          >
+            <XGlyph size={9} />
+            <span
+              aria-hidden
+              className="pointer-events-none absolute left-0 top-full z-40 h-3 w-60 group-hover/xsocial:pointer-events-auto"
+            />
+            <DexPopover className="left-0 top-[calc(100%+8px)]">
+              <XPreview launch={launch} />
+            </DexPopover>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => e.stopPropagation()}
+            aria-label={`${launch.ticker} on Telegram`}
+            className={cn(GRID_LINK, "group/tg")}
+          >
+            <Send size={10} />
+            <span
+              aria-hidden
+              className="pointer-events-none absolute left-1/2 top-full z-40 h-3 w-56 -translate-x-1/2 group-hover/tg:pointer-events-auto"
+            />
+            <DexPopover className="left-1/2 top-[calc(100%+8px)] -translate-x-1/2">
+              <TgPreview launch={launch} />
+            </DexPopover>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => e.stopPropagation()}
+            aria-label={`${launch.ticker} website`}
+            className={cn(GRID_LINK, "group/web")}
+          >
+            <Globe size={10} />
+            <span
+              aria-hidden
+              className="pointer-events-none absolute right-0 top-full z-40 h-3 w-60 group-hover/web:pointer-events-auto"
+            />
+            <DexPopover className="right-0 top-[calc(100%+8px)]">
+              <WebPreview launch={launch} />
+            </DexPopover>
+          </button>
+        </>
+      ) : (
+        [0, 1, 2].map((i) => (
+          <span
+            key={i}
+            className="h-[18px] w-[18px] rounded-[3px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+            aria-hidden
+          />
+        ))
+      )}
       {/* Creator profile — for tokens created on Sigma this shows the CREATOR's
           avatar + a hover card with their Sigma profile (name, bio, stats),
           like the Board cue cards. External tokens keep a placeholder. */}
@@ -1003,6 +1037,7 @@ function RowIconGrid({
               launch={launch}
               holders={row.holders}
               graduated={row.bucket === "graduated"}
+              demo={demo}
             />
           </DexPopover>
         </span>
@@ -1736,6 +1771,9 @@ interface RowHandlers {
   compact: boolean;
   /** Narrow grid variant active (measured column < 1520px). */
   narrow: boolean;
+  /** The viewer's demo switch (read once by the table) — the entry a row
+   *  opens carries seeded metrics only with it on. */
+  demo: boolean;
 }
 
 function DexRowItem({
@@ -1980,7 +2018,7 @@ function DexRowItem({
     <div
       role="button"
       tabIndex={0}
-      onClick={() => h.onOpen(terminalEntryFromLaunch(launch, row.bucket))}
+      onClick={() => h.onOpen(terminalEntryFromLaunch(launch, h.demo, row.bucket))}
       className={cn(
         // Boosted rows are NOT outlined — the boost is signalled by the gold
         // Sigma-E marker + the gold, gently-pulsing token name, not a border.
@@ -2125,7 +2163,7 @@ function DexRowItem({
         )}
 
         {/* contract + social icon grid (4×2 comfortable / 1 row compact) */}
-        <RowIconGrid row={row} compact={h.compact} volWindow={h.volWindow} />
+        <RowIconGrid row={row} compact={h.compact} volWindow={h.volWindow} demo={h.demo} />
 
         {/* Market Cap — blue, DexScreener-style headline metric (now leads) */}
         <span className="text-right text-[15px] font-bold tabular-nums text-sky-300">
@@ -2857,6 +2895,7 @@ export function DexScreener({
   const favorites = useLocalFavorites();
   const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
+  const demo = useDemoMode();
   const presetsState = useTradePresets();
   // Round 20: the shared Quick Buy store (header ⚡ Trade Settings).
   const quickBuy = useQuickBuy();
@@ -2933,6 +2972,7 @@ export function DexScreener({
     volWindow,
     compact,
     narrow,
+    demo,
   };
 
   return (

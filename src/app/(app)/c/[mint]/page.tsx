@@ -38,7 +38,6 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { checkCommunityAccessForUser } from "@/lib/communities/gate";
 import { CommunityPage } from "@/components/communities/CommunityPage";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { DEMO_ROOM_ID_PREFIXES, TEST_AUDIO_SPACE_ID } from "@/lib/streams/demoRoomIds";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
@@ -82,17 +81,21 @@ export default async function TokenCommunityPage({
       },
     },
   });
+  // The viewer's demo switch, once per request: it decides the fixture
+  // fallbacks below and the demo creator handle on a real launch.
+  const demo = await getDemoMode();
+
   if (!launch) {
-    // DEMO FALLBACK. /communities renders 46 cards under DEMO_MODE, and every
-    // one of them links here — but those cards are built from the demo cohort,
-    // whose mints cannot exist in the (frozen) database. Without this branch
-    // clicking ANY community card 404s, which is the single most likely
-    // click-through failure in a walkthrough.
+    // DEMO FALLBACK. /communities renders 46 cards with the viewer's demo
+    // switch on, and every one of them links here — but those cards are built
+    // from the demo cohort, whose mints cannot exist in the (frozen) database.
+    // Without this branch clicking ANY community card 404s, which is the
+    // single most likely click-through failure in a walkthrough.
     //
     // Deliberately placed BEFORE the community upsert below: that upsert is a
     // WRITE, and a synthesized mint must never create a real row.
-    const demoLaunch = DEMO_MODE
-      ? [...demoFairLaunches(), ...demoPresales()].find((l) => l.mint === mint)
+    const demoLaunch = demo
+      ? [...demoFairLaunches(demo), ...demoPresales(demo)].find((l) => l.mint === mint)
       : undefined;
 
     /* PRE-LAUNCH ROOMS (founder 2026-10-16: "clicking a pre-launch card
@@ -107,8 +110,8 @@ export default async function TokenCommunityPage({
        which is precisely why its dock hosts a LEADERBOARD instead of the
        trading modal. (A REAL campaign is a launch, and trades — its board
        is resolved in the real branch below, beside its chart.) */
-    const preLaunch = DEMO_MODE
-      ? demoGrindProjects().find((g) => g.card.mint === mint)
+    const preLaunch = demo
+      ? demoGrindProjects(demo).find((g) => g.card.mint === mint)
       : undefined;
 
     if (preLaunch) {
@@ -187,7 +190,7 @@ export default async function TokenCommunityPage({
         devWallet={null}
         // The demo pin opens a synthesized space-<handle> room, so it shows
         // only for a viewer whose demo switch is on (no cookie = off).
-        creatorLive={(await getDemoMode()) && demoLaunch.isLive === true}
+        creatorLive={demo && demoLaunch.isLive === true}
         creator={{
           handle: demoLaunch.creator,
           avatarUrl: demoLaunch.mockHost?.avatarUrl ?? persona?.avatarUrl ?? null,
@@ -333,7 +336,7 @@ export default async function TokenCommunityPage({
       }
       // Creator identity in descending order of truth — the discovery
       // cards' exact rules (Sigma owner → on-chain wallet, truncated →
-      // DEMO_MODE demo handle → empty ⇒ "Creator unknown").
+      // demo handle with the viewer's switch on → empty ⇒ "Creator unknown").
       creator={
         launch.createdBy
           ? {
@@ -347,7 +350,7 @@ export default async function TokenCommunityPage({
                 avatarUrl: null,
                 isReal: false,
               }
-            : DEMO_MODE
+            : demo
               ? {
                   handle: demoExtrasFor(launch.ticker).demoHandle,
                   avatarUrl: null,

@@ -10,9 +10,11 @@
 // ── WHAT "MULTIPLE" MEANS HERE ──────────────────────────────────────────
 // Exactly what the resolver means by it, and nothing else. Per
 // src/app/api/callouts/cron/resolve/route.ts, a call's realized multiple is
-// `floor(currentMarketCap / calledAtMarketCapUsd)` — today simulated by
-// simulateCalloutMultiple, and gated on DEMO_MODE so a simulated climb can
-// never mint real points. The resolver writes that FLOORED WHOLE number to
+// `floor(currentMarketCap / calledAtMarketCapUsd)` — simulated by
+// simulateCalloutMultiple ONLY for fixture subjects on a DEMO_MODE build;
+// a real token's call is always measured against its indexed market cap, so
+// a simulated climb never mints a real call's points. The resolver writes
+// that FLOORED WHOLE number to
 // Callout.lastMultipleAwarded (and mints the delta as a CalloutReward row)
 // in one guarded transaction. So `bestMultiple` below is a whole number:
 // 1 = "called it, no climb yet", 42 = "it 42x'd since the call".
@@ -56,16 +58,26 @@
 // and a short in-process cache of the whole board — see BOARD_TTL_MS.
 
 //
-// DEMO_MODE: the Callout table is empty on this database, so the board has
-// nothing to rank and returns the honest `{ rows: [], total: 0 }`. Behind
-// the flag the shared persona cohort is merged in under the SAME comparator
-// the real rows use. demoCalloutLeaders() returns [] with the flag off.
+// THE DEMO SWITCH: the Callout table is empty on this database, so the board
+// has nothing to rank and returns the honest `{ rows: [], total: 0 }`. With
+// the viewer's demo switch on, the shared persona cohort is merged in under
+// the SAME comparator the real rows use — per request, AFTER the cached
+// calloutBoard() read, which holds real rows only. demoCalloutLeaders()
+// returns [] with the switch off.
+//
+// "Real rows only" also means no calls on FIXTURE subjects (a fixture-catalog
+// mint, a demo market, a demo room — src/lib/callouts/fixtureSubject.ts, the
+// rule the cron prices them by). On a DEMO_MODE build the cron climbs those on
+// the seeded curve, so their multiples and points are made up: the cached
+// board leaves them out entirely. A viewer with the switch on gets them back,
+// as before, from an uncached build of the whole table (admins only).
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getBadgesForUsers } from "@/lib/badges";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { demoCalloutLeaders } from "@/lib/mock-content";
+import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
@@ -150,17 +162,27 @@ type CalloutBoard = {
 const BOARD_TTL_MS = 30_000;
 let boardCache: { at: number; promise: Promise<CalloutBoard> } | null = null;
 
-async function buildCalloutBoard(): Promise<CalloutBoard> {
+async function buildCalloutBoard(
+  includeFixtureSubjects: boolean
+): Promise<CalloutBoard> {
+  // Calls on fixture subjects, and the reward rows their seeded climb minted,
+  // are left out of every read below unless the caller asks for them. No
+  // fixture calls → no filter at all, so the reads are exactly as before.
+  const fixtureIds = includeFixtureSubjects ? [] : await fixtureCalloutIds();
+  const notFixture = fixtureIds.length > 0 ? { id: { notIn: fixtureIds } } : {};
+
   // ── Two DB-side aggregates, never a per-user loop. groupBy collapses
   // both tables to one row per caller before anything reaches Node.
   const [calloutsByUser, pointsByUser] = await Promise.all([
     prisma.callout.groupBy({
       by: ["userId"],
+      where: notFixture,
       _count: { _all: true },
       _max: { lastMultipleAwarded: true },
     }),
     prisma.calloutReward.groupBy({
       by: ["userId"],
+      where: fixtureIds.length > 0 ? { calloutId: { notIn: fixtureIds } } : {},
       _sum: { amount: true },
     }),
   ]);
@@ -221,7 +243,7 @@ async function buildCalloutBoard(): Promise<CalloutBoard> {
   // evidence of the same multiple).
   const [bestCallouts, badgesByUser] = await Promise.all([
     prisma.callout.findMany({
-      where: { userId: { in: topIds } },
+      where: { userId: { in: topIds }, ...notFixture },
       orderBy: [
         { userId: "asc" },
         { lastMultipleAwarded: "desc" },
@@ -258,7 +280,8 @@ async function buildCalloutBoard(): Promise<CalloutBoard> {
 function calloutBoard(): Promise<CalloutBoard> {
   const hit = boardCache;
   if (hit && Date.now() - hit.at < BOARD_TTL_MS) return hit.promise;
-  const promise = buildCalloutBoard().catch((err) => {
+  // Real rows only — never the fixture subjects (see THE DEMO SWITCH above).
+  const promise = buildCalloutBoard(false).catch((err) => {
     // Don't pin a failed sweep for a full TTL — drop it so the next request
     // retries instead of replaying the rejection.
     boardCache = null;
@@ -295,14 +318,19 @@ export async function GET(req: Request) {
   );
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
-  // Empty unless DEMO_MODE (the helper self-gates). Computed once and used
-  // by both exits below.
-  const demoRows = DEMO_MODE ? demoCalloutLeaders() : [];
+  // Empty unless the viewer's demo switch is on (the helper self-gates).
+  // Computed once and used by both exits below. getDemoMode() reads the
+  // cookie first and only resolves a session when the cookie is set, so the
+  // common case adds no session read.
+  const demo = await getDemoMode();
+  const demoRows = demoCalloutLeaders(demo);
 
   try {
-    const board = await calloutBoard();
+    // With the switch on, the whole table as before — fixture subjects
+    // included — built per request, never into the shared cache.
+    const board = demo ? await buildCalloutBoard(true) : await calloutBoard();
 
-    // Nearly-empty DB → honest zero rows. (With DEMO_MODE off demoRows is
+    // Nearly-empty DB → honest zero rows. (With the switch off demoRows is
     // [], so this is byte-identical to the old `{ rows: [], total: 0 }`.)
     if (!board.hasCallouts) {
       return NextResponse.json({
@@ -319,9 +347,9 @@ export async function GET(req: Request) {
     // collision rule identical to before.
     const rows: CalloutLeaderRow[] = board.rows.slice(0, limit);
 
-    // Merge the demo cohort (empty unless DEMO_MODE) under the same
+    // Merge the demo cohort (empty unless the switch is on) under the same
     // comparator, dropping any persona whose handle a real caller already
-    // holds — a real row always wins. With the flag off `demoRows` is [], so
+    // holds — a real row always wins. With the switch off `demoRows` is [], so
     // this re-sorts an already-sorted list and returns it unchanged.
     const realHandles = new Set(rows.map((r) => r.username.toLowerCase()));
     const keptDemo = demoRows.filter(

@@ -39,6 +39,8 @@ import {
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { useEffect } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 // Per-community view at /c/[mint] — founder vision 2026-08-18: a
 // FULL-SCREEN Telegram-style chat room. The TOKEN-GATE decision is made
@@ -192,6 +194,11 @@ export function CommunityPage({
   chatEnabled?: boolean;
 }) {
   const router = useRouter();
+  // The viewer's demo switch (pinned per page) — NOT the `demo` prop, which
+  // says this page was synthesized from the demo cohort. The demo registry
+  // chart, the seeded leaderboard and the walkthrough's admin chrome follow
+  // the switch; real rows render either way.
+  const demoOn = useDemoMode();
   const [isMember, setIsMember] = useState(joined);
   // Demo rooms have no membership row — persist the local join so a
   // reload doesn't demand a re-join under the announcement it already
@@ -229,8 +236,8 @@ export function CommunityPage({
   // Demo-cohort mints resolve their chart synchronously from the
   // terminal registry; anything else needs the API fetch below.
   const hasDockChart = useMemo(
-    () => demoFairLaunches().some((l) => l.mint === mint),
-    [mint]
+    () => demoFairLaunches(demoOn).some((l) => l.mint === mint),
+    [mint, demoOn]
   );
   // REAL launch mints (founder vision 2026-08-27): entering the room
   // puts the token IN THE DOCK — the semi-expanded trade view — so the
@@ -276,7 +283,7 @@ export function CommunityPage({
               : ("new" as const);
         setRealChart({
           mint,
-          entry: terminalEntryFromLaunch(body.launch, bucket),
+          entry: terminalEntryFromLaunch(body.launch, demoOn, bucket),
         });
       } catch {
         if (!cancelled) setRealChart({ mint, entry: null });
@@ -285,7 +292,7 @@ export function CommunityPage({
     return () => {
       cancelled = true;
     };
-  }, [allowed, canDock, hasDockChart, mint, realChart]);
+  }, [allowed, canDock, hasDockChart, mint, realChart, demoOn]);
   // Tab dispatch — the tabs stay live on EVERY surface. With a dock the
   // Chart tab always docks (demo registry or the fetch above); without
   // one it goes to the real token page (its cold ?v2= resolver handles
@@ -367,8 +374,11 @@ export function CommunityPage({
       setPanelMode("chart");
     }
   }, [canDock, panelMode, preLaunch]);
-  // Admin chrome: the creator moderates their room; demo/dev lets the
-  // beta walkthrough exercise the controls.
+  // Admin chrome: the creator moderates their room; the beta walkthrough
+  // exercises the controls only for a viewer whose demo switch is on (an
+  // admin), plain `next dev` without the flag for local work. A visual
+  // affordance, NARROWED from the build flag and never widened by the
+  // switch: PATCH /api/rooms/[roomKey]/messages re-checks access.admin.
   // Header ♥/◆ counters + the explosion flight targets (the ◆ counter
   // chip and the creator cluster — live-room parity).
   const [roomHearts, setRoomHearts] = useState(0);
@@ -377,15 +387,46 @@ export function CommunityPage({
   const creatorRef = useRef<HTMLSpanElement>(null);
   const isAdmin =
     (viewerHandle != null && viewerHandle === creator.handle) ||
-    process.env.NEXT_PUBLIC_DEMO_MODE === "1" ||
-    process.env.NODE_ENV === "development";
+    (DEMO_MODE && demoOn) ||
+    (!DEMO_MODE && process.env.NODE_ENV === "development");
   // Deterministic leaderboard model — ONE build shared by the dock panel
   // (wide desktop) and the centered-sheet fallback (narrow viewports /
   // provider-less benches), so both surfaces show the identical board.
   // holdersMint rides along so the panel swaps in REAL top holders when
-  // the chain read succeeds (vision 2026-08-27); the seeded rows stay
-  // the honest fallback.
+  // the chain read succeeds (vision 2026-08-27); the seeded rows are the
+  // fallback for a viewer whose demo switch is on.
   const leaderboardProps = useMemo(() => {
+    const shortAddr = (s: string) =>
+      s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
+    const composeCall = {
+      ticker,
+      name,
+      imageUrl,
+      viewerHandle: viewerHandle ?? null,
+    };
+    if (!demoOn) {
+      // Switch off: REAL data only. Holders arrive through holdersMint (no
+      // seeded rows under them); no activity section — there is no trades
+      // or calls feed for the room yet, so the panel skips it; the footer
+      // only for a real creator wallet, with "—" for the share it holds
+      // (no reader for it) and no fees figure.
+      return {
+        title: `${name} leaderboard`,
+        subtitle: `top $${ticker} holders`,
+        rows: [],
+        holdersMint: mint,
+        activity: undefined,
+        composeCall,
+        devWallet: devWallet
+          ? {
+              contractAddress: mint,
+              address: shortAddr(devWallet),
+              href: `https://solscan.io/account/${devWallet}`,
+              holds: "—",
+            }
+          : undefined,
+      };
+    }
     // Deterministic top-holders board: the room cast + hand levels.
     const rnd = mulberry32(seedFrom(`holders-${mint}`));
     const rows = [creator.handle ? creator : null]
@@ -419,8 +460,6 @@ export function CommunityPage({
     // Dev-wallet footer: real creator wallet when the launch has one;
     // demo mints link Solscan at the token page. Fees-paid shows for the
     // creator viewing their own room (isAdmin covers the demo unlock).
-    const shortAddr = (s: string) =>
-      s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
     const walletRnd = mulberry32(seedFrom(`devwallet-${mint}`));
     // Seeded token activity: recent buys/sells + calls from the cast.
     const actRnd = mulberry32(seedFrom(`activity-${mint}`));
@@ -450,12 +489,7 @@ export function CommunityPage({
       rows,
       holdersMint: mint,
       activity: { buysSells, calls },
-      composeCall: {
-        ticker,
-        name,
-        imageUrl,
-        viewerHandle: viewerHandle ?? null,
-      },
+      composeCall,
       devWallet: {
         contractAddress: mint,
         address: shortAddr(devWallet ?? mint),
@@ -478,6 +512,7 @@ export function CommunityPage({
     marketCapUsd,
     devWallet,
     isAdmin,
+    demoOn,
   ]);
   /* ⚠️ ONE BUILDER, TWO SEATS (founder 2026-10-16: the pre-launch board
      "must never fall back to the old leaderboard design when the dock
@@ -810,10 +845,10 @@ export function CommunityPage({
     // launch, fall back to chat rather than pop the station open empty
     // (the original bug).
     const launch = hasDockChart
-      ? demoFairLaunches().find((l) => l.mint === mint)
+      ? demoFairLaunches(demoOn).find((l) => l.mint === mint)
       : null;
     const entry = launch
-      ? terminalEntryFromLaunch(launch, "new")
+      ? terminalEntryFromLaunch(launch, demoOn, "new")
       : realChart?.mint === mint
         ? realChart.entry
         : undefined;
@@ -836,7 +871,7 @@ export function CommunityPage({
     );
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed, canDock, mint, panelMode, leaderboardProps, hasDockChart, realChart]);
+  }, [allowed, canDock, mint, panelMode, leaderboardProps, hasDockChart, realChart, demoOn]);
   const [members, setMembers] = useState(memberCount);
   // The header's Follow⇄Subscribe button owns one follow truth, lifted here
   // the same way DockTokenSemiView lifts it (its round-18 note).

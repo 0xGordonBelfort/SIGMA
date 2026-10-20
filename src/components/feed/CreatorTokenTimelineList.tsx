@@ -143,8 +143,8 @@
 //   this file owns carry the literal @media block below.
 //
 // DATA: GET /api/launchpad/newest (real TokenLaunch rows, createdAt desc).
-// DEMO_MODE is OFF in this build, so an empty table renders the honest
-// empty state — never filler. The only fixture path is the DEMO_MODE-gated
+// With the viewer's demo switch off an empty table renders the honest
+// empty state — never filler. The only fixture path is the switch-gated
 // fallback at the bottom of this file.
 
 import {
@@ -157,7 +157,7 @@ import {
 import { useRouter } from "next/navigation";
 import { Loader2, Megaphone, RotateCw } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { MarketQuoteComposer } from "@/components/prediction-markets/MarketQuoteComposer";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
@@ -354,6 +354,9 @@ export function CreatorTokenTimelineList({
   // no-dock fallback is a floating modal, and this surface's no-dock fallback
   // is a route change.
   const { dockAvailable, openInDock, close: releaseDock } = useDockOrModal();
+  // The viewer's demo switch — the fixture fallback, the demo creator row
+  // and the seeded bond LCD follow it.
+  const demo = useDemoMode();
   const [rows, setRows] = useState<TimelineLaunch[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -377,7 +380,7 @@ export function CreatorTokenTimelineList({
       // treat that as a load failure, NOT as "no launches exist".
       if (data.error) throw new Error(data.error);
       const next = Array.isArray(data.launches) ? data.launches : [];
-      setRows(next.length === 0 ? demoRows(limit) : next);
+      setRows(next.length === 0 ? demoRows(limit, demo) : next);
       setFailed(false);
       setLoaded(true);
     } catch (err) {
@@ -389,7 +392,7 @@ export function CreatorTokenTimelineList({
       inFlight.current = false;
       setLoading(false);
     }
-  }, [limit]);
+  }, [limit, demo]);
 
   // Initial load — mounting this component IS the tab activation.
   useEffect(() => {
@@ -433,7 +436,7 @@ export function CreatorTokenTimelineList({
   const items = useMemo(
     () =>
       rows.map((row) => {
-        const base = launchToTokenCueVM(row);
+        const base = launchToTokenCueVM(row, demo);
         const bondReal =
           typeof row.bondPct === "number" && Number.isFinite(row.bondPct);
         // The raw creator field off the wire: serializeForCard's
@@ -447,12 +450,12 @@ export function CreatorTokenTimelineList({
         const hasProfile = Boolean(row.creatorUsername?.trim());
         // THE THREE STATES (see the CREATOR IDENTITY header note). Order
         // matters: a real address always beats the demo path, so turning
-        // DEMO_MODE on can never re-label a real launch's creator.
+        // the demo switch on can never re-label a real launch's creator.
         const creatorMode: "profile" | "wallet" | "demo" | "none" = hasProfile
           ? "profile"
           : isCreatorAddress(wireCreator)
             ? "wallet"
-            : DEMO_MODE && wireCreator.trim() !== ""
+            : demo && wireCreator.trim() !== ""
               ? "demo"
               : "none";
         const vm: TokenCueCardVM = {
@@ -490,12 +493,12 @@ export function CreatorTokenTimelineList({
           // (4…4) instead of echoing the value back.
           creatorWallet: wireCreator,
           creatorWalletShort: shortenWalletAddress(wireCreator),
-          // Outside DEMO_MODE an unbacked bond % is seededBondingPct's
+          // With the demo switch off an unbacked bond % is seededBondingPct's
           // invention — hide the LCD instead of printing fiction.
-          hideBond: !bondReal && !DEMO_MODE,
+          hideBond: !bondReal && !demo,
         };
       }),
-    [rows]
+    [rows, demo]
   );
 
   const baselines = useMemo(
@@ -564,7 +567,7 @@ export function CreatorTokenTimelineList({
       // The Terminal's own two-step mapping, reused verbatim: launch →
       // TerminalEntry → Tv2TokenData. Nothing about the ticket is forked for
       // the feed; it is the same component the Terminal's Creators tab docks.
-      const token = entryToTv2Token(terminalEntryFromLaunch(launch));
+      const token = entryToTv2Token(terminalEntryFromLaunch(launch, demo));
       // RELEASE FIRST — this is load-bearing, not defensive. openInDock
       // deliberately no-ops when the override is already OURS (re-setting it
       // would throw away a live panel's internal state, e.g. a half-typed
@@ -626,7 +629,7 @@ export function CreatorTokenTimelineList({
         </DockTakeoverFrame>
       );
     },
-    [openInDock, releaseDock, routeToToken]
+    [openInDock, releaseDock, routeToToken, demo]
   );
 
   const openToken = useCallback(
@@ -1146,13 +1149,13 @@ function useMedia(query: string): boolean {
   return matches;
 }
 
-/** THE ONLY FIXTURE PATH IN THIS FILE, and it is DEMO_MODE-gated. With
- *  DEMO_MODE off (this build) an empty TokenLaunch table renders the honest
+/** THE ONLY FIXTURE PATH IN THIS FILE, and it follows the viewer's demo
+ *  switch. With it off an empty TokenLaunch table renders the honest
  *  empty state. Reuses the existing FAKE_SIGMA_LAUNCHES helper — no new
  *  invented tokens — re-sorted newest-first to match the real ordering. */
-function demoRows(limit: number): TimelineLaunch[] {
-  if (!DEMO_MODE) return [];
-  return liveFairLaunches()
+function demoRows(limit: number, demo: boolean): TimelineLaunch[] {
+  if (!demo) return [];
+  return liveFairLaunches(demo)
     .slice()
     .sort(
       (a, b) =>

@@ -128,6 +128,7 @@ import {
   type StudioVolumeMix,
 } from "@/lib/clip-studio";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn } from "@/lib/utils";
 
 /* ========================================================================== */
@@ -241,12 +242,16 @@ interface ClipCaptionSegment {
 
 /** Deterministic per-space fake STT — FNV-1a over the seed picks the phrase
  *  offset, segments tile at 3.2s from the trim start (max 8), words spread
- *  evenly. Returns [] when the trimmed window is under 2s. */
+ *  evenly. Returns [] when the trimmed window is under 2s, and always []
+ *  unless `demo` (the viewer's demo switch): the text is invented, and with
+ *  the switch off it would sit on a real creator's clip as their words. */
 function generateClipCaptions(
   startSec: number,
   endSec: number,
-  seed: string
+  seed: string,
+  demo: boolean
 ): ClipCaptionSegment[] {
+  if (!demo) return [];
   const length = endSec - startSec;
   if (length < 2) return [];
   let h = 2166136261;
@@ -556,6 +561,8 @@ export function CreateClipStudio({
   token = null,
 }: CreateClipStudioProps) {
   const isAudio = !space.mode || space.mode !== "STAGE";
+  // The viewer's demo switch — the fake STT auto-captions follow it.
+  const demo = useDemoMode();
 
   /* ------------------------------ state ------------------------------- */
 
@@ -709,8 +716,8 @@ export function CreateClipStudio({
   // and restart both caption intervals per move.
   const captionSeed = reaction?.source.id ?? space.id;
   const captions = useMemo(
-    () => generateClipCaptions(startSec, endSec, captionSeed),
-    [startSec, endSec, captionSeed]
+    () => generateClipCaptions(startSec, endSec, captionSeed, demo),
+    [startSec, endSec, captionSeed, demo]
   );
   const activeCaption = captions.length
     ? captions[previewCaptionIndex % captions.length]
@@ -1736,6 +1743,7 @@ export function CreateClipStudio({
               {tool === "captions" && (
                 <CaptionsPanel
                   captions={captions}
+                  autoCaptions={demo}
                   fontStyleId={fontStyleId}
                   onFont={setFontStyleId}
                   karaokeMode={karaokeMode}
@@ -3350,6 +3358,7 @@ function StickerPanel({
 
 function CaptionsPanel({
   captions,
+  autoCaptions,
   fontStyleId,
   onFont,
   karaokeMode,
@@ -3360,6 +3369,10 @@ function CaptionsPanel({
   onPlacement,
 }: {
   captions: ClipCaptionSegment[];
+  /** Whether trimming generates captions at all — the fake STT runs with the
+   *  viewer's demo switch on only, so the empty-state hint must not promise
+   *  captions that will never arrive. */
+  autoCaptions: boolean;
   fontStyleId: string;
   onFont: (id: string) => void;
   karaokeMode: boolean;
@@ -3390,7 +3403,9 @@ function CaptionsPanel({
             No captions yet
             <span className="text-ink-400 font-semibold">
               {" "}
-              · trim at least 2s to generate
+              {autoCaptions
+                ? "· trim at least 2s to generate"
+                : "· auto-captions coming soon"}
             </span>
           </span>
         )}

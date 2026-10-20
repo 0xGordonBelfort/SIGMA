@@ -27,8 +27,10 @@ export interface Tv2Creator {
   displayName: string | null;
   avatarUrl: string | null;
   bannerUrl: string | null;
-  followers: number;
-  following: number;
+  /** Null = not known (no social read behind this creator), which the header
+   *  prints as "—"; a 0 would read as a measured count. */
+  followers: number | null;
+  following: number | null;
 }
 
 export interface Tv2TokenData {
@@ -216,8 +218,8 @@ export interface Tv2Display {
   creatorWallet: string;
   creatorAvatarUrl: string | null;
   creatorBannerUrl: string | null;
-  creatorFollowers: number;
-  creatorFollowing: number;
+  creatorFollowers: number | null;
+  creatorFollowing: number | null;
   creatorIsResolved: boolean;
   xHandle: string | null;
   website: string | null;

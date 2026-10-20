@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
@@ -34,7 +35,7 @@ import {
   FRAT_MAX_MEMBERS,
   FRAT_POOL,
   PAYOUT_MIN_VERIFIED,
-  isVerifiedHandle,
+  isVerifiedHandleShown,
   type FratPickVM,
   type FratVM,
 } from "@/lib/frats/demo";
@@ -98,12 +99,14 @@ export function FratCreateForm({
   const [selected, setSelected] = useState<FratPickVM[]>([]);
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const demo = useDemoMode();
 
   // The payout meter: registered Verified members (you count when the
-  // viewer's own badge is knowable — demo/dev).
+  // viewer's own badge is knowable — the viewer's demo switch, or plain
+  // dev). Display only: the server re-derives the payout rule itself.
   const verifiedRegistered =
     selected.filter((u) => isSyndicateEligible(u.badges)).length +
-    (isVerifiedHandle("you") ? 1 : 0);
+    (isVerifiedHandleShown("you", demo) ? 1 : 0);
   const payoutsUnlocked = verifiedRegistered >= PAYOUT_MIN_VERIFIED;
 
   const MAX_OTHERS = FRAT_MAX_MEMBERS - 1;
@@ -122,11 +125,14 @@ export function FratCreateForm({
         ? `Payouts need ${PAYOUT_MIN_VERIFIED} Verified members registered.`
         : null;
 
-  // Demo-layer honesty: the canonical cast only surfaces under demo/dev;
-  // flag-off create shows an honestly-empty picker until a real
+  // Demo-layer honesty: the canonical cast only surfaces for a viewer whose
+  // demo switch is on (or plain `next dev` without the beta flag);
+  // switch-off create shows an honestly-empty picker until a real
   // user-search API exists.
   const offerPool =
-    DEMO_MODE || process.env.NODE_ENV === "development" ? FRAT_POOL : [];
+    demo || (!DEMO_MODE && process.env.NODE_ENV === "development")
+      ? FRAT_POOL
+      : [];
   const norm = q.trim().toLowerCase();
   const pool = useMemo(
     () =>

@@ -13,8 +13,9 @@
 //      router.replace().
 //
 // Reads from Prisma. When both queries return empty AND
-// LAUNCHPAD_FALLBACK_FAKE=1 is set, falls back to the fake datasets
-// so design preview environments still render cards.
+// LAUNCHPAD_FALLBACK_FAKE=1 is set AND the viewer's demo switch is on,
+// falls back to the fake datasets so design preview environments still
+// render cards.
 
 import { prisma } from "@/lib/prisma";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
@@ -36,6 +37,7 @@ import {
   withDemoPresales,
 } from "@/lib/launchpad/demoLaunches";
 import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export const metadata = {
   title: "Launchpad · Sigma",
@@ -68,13 +70,16 @@ export default async function LaunchpadPage({
     ? (sp!.tab as LaunchpadTab)
     : "trending";
 
+  // The viewer's demo switch, once per request (fixtures follow it).
+  const demo = await getDemoMode();
+
   let fairLaunches: ReturnType<typeof liveFairLaunches> = [];
   let presales: ReturnType<typeof activePresales> = [];
 
   // Prediction-market feed for the in-Terminal "Sigma Predictions"
   // tab. Shares the exact fetch path as the standalone /prediction-
   // markets page; failures degrade to an empty board, never a throw.
-  const predictionMarkets = await getOpenPredictionMarkets();
+  const predictionMarkets = await getOpenPredictionMarkets(demo);
 
   try {
     const [fairRows, presaleRows] = await Promise.all([
@@ -122,19 +127,20 @@ export default async function LaunchpadPage({
   if (
     fairLaunches.length === 0 &&
     presales.length === 0 &&
-    process.env.LAUNCHPAD_FALLBACK_FAKE === "1"
+    process.env.LAUNCHPAD_FALLBACK_FAKE === "1" &&
+    demo
   ) {
-    fairLaunches = liveFairLaunches();
-    presales = activePresales();
+    fairLaunches = liveFairLaunches(demo);
+    presales = activePresales(demo);
   }
 
-  // DEMO_MODE stand-in for the Creators / Pre-Sales cue grids. The TokenLaunch
+  // Demo-switch stand-in for the Creators / Pre-Sales cue grids. The TokenLaunch
   // table is empty in this environment, so both tabs render "No launches yet."
   // Each helper is a no-op when its own query returned rows (real data always
-  // wins, per side) and returns [] with the flag off — production keeps the
-  // honest empty state it has today.
-  fairLaunches = withDemoFairLaunches(fairLaunches);
-  presales = withDemoPresales(presales);
+  // wins, per side) and adds nothing with the viewer's switch off — they keep
+  // the honest empty state.
+  fairLaunches = withDemoFairLaunches(fairLaunches, demo);
+  presales = withDemoPresales(presales, demo);
 
   // Signed-in viewer — feeds the bottom bar's PnL share card (real avatar,
   // username, wallet, follower/following counts). Degrades gracefully.
@@ -171,7 +177,7 @@ export default async function LaunchpadPage({
     <LaunchpadPageLayout
       fairLaunches={fairLaunches}
       presales={presales}
-      predictionMarkets={withDemoPredictionMarkets(predictionMarkets)}
+      predictionMarkets={withDemoPredictionMarkets(predictionMarkets, demo)}
       initialTab={initialTab}
       viewer={viewer}
     />

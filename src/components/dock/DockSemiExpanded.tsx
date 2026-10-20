@@ -458,6 +458,7 @@ import {
 } from "@/lib/solana/quickSell";
 import { getConnection as getSolanaConnection } from "@/lib/solanaConfig";
 import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
+import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 import { TRADE_DIAMONDS_PER_USD } from "@/lib/points";
 import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { tv2CurveFacts } from "@/components/launchpad/tradeViewV2/tokenContext";
@@ -1352,8 +1353,8 @@ function DockSessionDiamondTile() {
  *  COUNTS. The ♥ shows a REAL number: the CueHeart ledger total, on top of
  *  the same `seedHearts`/`seedDiamonds` baseline the cue card that OPENED
  *  this dock is rendering — so the two never contradict each other. Both
- *  seeds return literal 0 outside DEMO_MODE (`if (!DEMO_MODE) return 0`),
- *  so on a real beta the bar shows the ledger and nothing else. The repost
+ *  seeds return literal 0 with the viewer's demo switch off, so then the
+ *  bar shows the ledger and nothing else. The repost
  *  and comment buttons carry NO count, deliberately: nothing in this app
  *  aggregates posts-quoting-a-mint, and a number with no source is the one
  *  thing this file has refused round after round.
@@ -1370,6 +1371,7 @@ function DockLaunchEngagementRow({
   launch: LaunchCardData;
   subject: "pre-sale" | "token";
 }) {
+  const demo = useDemoMode();
   // One-item store. The array identity would change every render, but the
   // hook keys its effects on `items.map(i => i.id).join("|")`, so this
   // memo is about render cost, not correctness.
@@ -1377,11 +1379,11 @@ function DockLaunchEngagementRow({
     () => [
       {
         id: launch.mint,
-        hearts: seedHearts(launch.mint),
-        diamonds: seedDiamonds(launch.mint),
+        hearts: seedHearts(launch.mint, demo),
+        diamonds: seedDiamonds(launch.mint, demo),
       },
     ],
-    [launch.mint]
+    [launch.mint, demo]
   );
   const { heartsOf, diamondsOf, isHearted, onHeart, showToast, toastPortal } =
     useCardEngagement(items);
@@ -2537,12 +2539,18 @@ export function DockTokenChartCard({
   const mcapScale =
     l.priceUsd > 0 && l.marketCapUsd > 0 ? l.marketCapUsd : null;
   const real = useTv2Series(l.mint, range, mcapScale, NO_CALLOUTS);
-  const demo = real.series == null && !real.loading;
+  // No indexed series: the procedural sample stands in only with the viewer's
+  // demo switch on (and wears the Sample chip); off, the plot says so.
+  const viewerDemo = useDemoMode();
+  const unindexed = real.series == null && !real.loading;
+  const demo = unindexed && viewerDemo;
   const series =
     real.series ??
     (real.loading
       ? null
-      : tv2DemoSeries(l.mint)[range] ?? tv2DemoSeries(l.mint)["1D"]);
+      : tv2DemoSeries(l.mint, viewerDemo)[range] ??
+        tv2DemoSeries(l.mint, viewerDemo)["1D"] ??
+        null);
 
   // Static, control-less ChartUi for the compact mount: V2's default look
   // (candles + grid + volume + crosshair, MCap axis), no indicator/callout
@@ -2662,6 +2670,12 @@ export function DockTokenChartCard({
         >
           {series ? (
             <DockTv2Chart series={series} ui={ui} tradeMarks={tradeMarks} />
+          ) : unindexed ? (
+            // A failed read is not an empty history — TradeViewV2's
+            // ChartEmpty split: "Chart unavailable" vs "No trades yet".
+            <div className="grid h-full w-full place-items-center px-4 text-center text-[11px] font-semibold text-ink-500">
+              {real.error ? "Chart unavailable." : "No trades indexed yet."}
+            </div>
           ) : (
             <div className="h-full w-full animate-pulse rounded-xl bg-ink-900/60" />
           )}
@@ -3309,10 +3323,13 @@ export function DockDevAudit({
    *  pass it just get no ✕. */
   onCloseDrawer?: () => void;
 }) {
-  // The DEX drawer's exact provider recipe: demo ledger, local settles.
+  // The DEX drawer's exact provider recipe: demo ledger, local settles. The
+  // ledger's opening SOL is the demo story's only with the viewer's demo
+  // switch on (0 off — never a balance nobody holds).
+  const demo = useDemoMode();
   return (
     <DiamondAccountProvider
-      initialSolBalance={demoDiamondMarket().solBalance}
+      initialSolBalance={demoDiamondMarket(demo).solBalance}
       onchainLive={false}
     >
       <DockDevAuditBody
@@ -3349,9 +3366,13 @@ function DockDevAuditBody({
   const c = token.creator;
   const handle = c.handle;
   const { price: solUsd } = useSolUsd();
+  // The seeded drawer is the viewer's demo switch's to show; off, every
+  // subject takes the real reads (a fixture mint's empty answers included).
+  const demo = useDemoMode();
   const fixture =
-    (marketSubject != null && marketSubject.id.startsWith("demo-market-")) ||
-    (DEMO_MODE && FAKE_SIGMA_LAUNCHES.some((f) => f.mint === l.mint));
+    demo &&
+    ((marketSubject != null && marketSubject.id.startsWith("demo-market-")) ||
+      FAKE_SIGMA_LAUNCHES.some((f) => f.mint === l.mint));
   const walletOk = !!c.wallet && B58.test(c.wallet);
   const [data, setData] = useState<DockAuditData | null>(null);
   const [failed, setFailed] = useState(false);
@@ -3389,7 +3410,8 @@ function DockDevAuditBody({
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const pinned = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
-  const persona = handle ? getPersonaByHandle(handle) : null;
+  // A mock persona's face overrides the creator's only with the demo switch on.
+  const persona = handle && demo ? getPersonaByHandle(handle) : null;
   const avatar = persona?.avatarUrl ?? c.avatarUrl;
   const creatorName = c.displayName ?? (handle ? `@${handle}` : "Creator");
 
@@ -3448,7 +3470,7 @@ function DockDevAuditBody({
         const liquidUsdc = Math.round(500 + rng() * 19_500);
         // Markets: the demo feed's own rows by this author, else ONE seeded
         // LivePredictionCardData-shaped market so the bubble is reviewable.
-        const fromFeed = demoPredictionMarkets().filter(
+        const fromFeed = demoPredictionMarkets(demo).filter(
           (m) => m.createdBy?.username === handle
         );
         const yesP = 0.45 + rng() * 0.3;
@@ -3493,7 +3515,7 @@ function DockDevAuditBody({
         // Listings: the demo market's rows by this seller, else two seeded
         // bundles under the creator's identity (ids stay non-pubkey so the
         // provider's demo ledger settles them, never chain).
-        const demoSellerBundles = demoDiamondMarket().bundles.filter(
+        const demoSellerBundles = demoDiamondMarket(demo).bundles.filter(
           (b) => b.seller.username === handle
         );
         const tiers: DiamondTier[] = ["gold", "blue", "green"];
@@ -3664,7 +3686,7 @@ function DockDevAuditBody({
     };
     // ⚠️ No solUsd here — liquid USD derives at render. The SOL/USD poller
     // ticking every ~60s used to re-run this whole load and blank the view.
-  }, [fixture, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe, marketSubject]);
+  }, [fixture, demo, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe, marketSubject]);
 
   const tokensUsd = data?.holdings.reduce((s, h) => s + h.vm.valueUsd, 0) ?? 0;
   // ── NULL-PROPAGATE, NEVER VALUE SOL AT ZERO ──
@@ -5169,6 +5191,9 @@ export function DockHoldersBoard({
   contributionUsdTotal?: number | null;
 }) {
   const { rows, loading, error } = useTv2Holders(l.mint);
+  // The invented cast, stock faces and sample PnL follow the viewer's demo
+  // switch; off, a wallet with no Sigma identity prints as its address.
+  const demo = useDemoMode();
   const leaderRows = useMemo<RoomLeaderRow[]>(() => {
     // Demo cast: the tape's traders + the holder directory's names, de-duped
     // and shuffled per mint, minus the creator (who IS the dev row).
@@ -5193,8 +5218,8 @@ export function DockHoldersBoard({
       if (!handle && h.isDev && creatorHandle) {
         handle = creatorHandle;
         displayName = creator.displayName ?? `@${creatorHandle}`;
-        avatarUrl = creator.avatarUrl ?? pravatarFor(creatorHandle, 80);
-      } else if (!handle && DEMO_MODE) {
+        avatarUrl = creator.avatarUrl ?? (demo ? pravatarFor(creatorHandle, 80) : null);
+      } else if (!handle && demo) {
         handle = pool[demoIdx++ % pool.length];
         displayName = titleCase(handle);
         avatarUrl = pravatarFor(handle, 80);
@@ -5204,7 +5229,7 @@ export function DockHoldersBoard({
       if (h.pnlUsd != null) {
         const v = h.pnlUsd as number;
         pnl = { text: `${v < 0 ? "−" : "+"}$${auditCompact(Math.abs(v))}`, up: v >= 0 };
-      } else if (DEMO_MODE) {
+      } else if (demo) {
         const r = auditRng(`${l.mint}:pnl:${id}`);
         const posUsd = (h.supplyPct / 100) * l.marketCapUsd;
         const v = posUsd * (-0.45 + r() * 1.35);
@@ -5241,7 +5266,7 @@ export function DockHoldersBoard({
               {" · "}
               <span
                 className={pnl.up ? "text-green-300" : "text-rose-300"}
-                title={DEMO_MODE && h.pnlUsd == null ? "Sample PnL (demo)" : "PnL"}
+                title={demo && h.pnlUsd == null ? "Sample PnL (demo)" : "PnL"}
               >
                 {pnl.text}
               </span>
@@ -5251,14 +5276,14 @@ export function DockHoldersBoard({
           ),
       };
     });
-  }, [rows, l.mint, l.marketCapUsd, creator.handle, creator.displayName, creator.avatarUrl, contributionUsdTotal]);
+  }, [rows, l.mint, l.marketCapUsd, creator.handle, creator.displayName, creator.avatarUrl, contributionUsdTotal, demo]);
   const dev = rows.find((r) => r.isDev);
   const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
   // No PnL renders in contribution (backers) mode — the sample note
   // would describe a figure that isn't on screen.
   const samplePnl =
     contributionUsdTotal === undefined &&
-    DEMO_MODE &&
+    demo &&
     rows.some((r) => r.pnlUsd == null);
 
   return (
@@ -5346,6 +5371,10 @@ function DockPresaleRaiseChart({
   nativeUsd: number | null;
 }) {
   const raisedSol = raisedNative;
+  // The walk below is SEEDED (only its endpoint is the real raise), so it is
+  // drawn only with the viewer's demo switch on. Off, the plot says the
+  // history is not indexed and the 24h cells read "—"; Raised stays real.
+  const demo = useDemoMode();
   const usdMode = nativeUsd != null;
   const toY = (native: number) => (usdMode ? native * (nativeUsd as number) : native);
   // USD-only flow: with no oracle the figures are WITHHELD, never SOL.
@@ -5425,70 +5454,78 @@ function DockPresaleRaiseChart({
       </div>
       {/* Plot — SVG stretches to the box; labels are HTML so nothing skews. */}
       <div className="relative mx-3 mb-6 mt-1 min-h-0 flex-1">
-        <svg
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          className="absolute inset-0 h-full w-full overflow-visible"
-          aria-hidden
-        >
-          <defs>
-            <linearGradient id="presaleRaiseFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          {yTicks.map((t) => (
-            <line
-              key={t.frac}
-              x1="0"
-              x2="100"
-              y1={t.top}
-              y2={t.top}
-              stroke="rgba(255,255,255,0.05)"
-              strokeWidth="1"
-              vectorEffect="non-scaling-stroke"
+        {!demo ? (
+          <div className="absolute inset-0 grid place-items-center px-4 text-center text-[11px] font-semibold text-ink-500">
+            Raise history isn&apos;t indexed yet.
+          </div>
+        ) : (
+          <>
+            <svg
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className="absolute inset-0 h-full w-full overflow-visible"
+              aria-hidden
+            >
+              <defs>
+                <linearGradient id="presaleRaiseFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.24" />
+                  <stop offset="100%" stopColor="#3b82f6" stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              {yTicks.map((t) => (
+                <line
+                  key={t.frac}
+                  x1="0"
+                  x2="100"
+                  y1={t.top}
+                  y2={t.top}
+                  stroke="rgba(255,255,255,0.05)"
+                  strokeWidth="1"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
+              <path d={area} fill="url(#presaleRaiseFill)" />
+              <path
+                d={path}
+                fill="none"
+                stroke="#60a5fa"
+                strokeWidth="2"
+                vectorEffect="non-scaling-stroke"
+                strokeLinejoin="round"
+                style={{ filter: "drop-shadow(0 0 6px rgba(96,165,250,0.5))" }}
+              />
+            </svg>
+            {/* Y labels — right edge, on the gridlines (withheld with no oracle). */}
+            {usdMode && yTicks.map((t) => (
+              <span
+                key={t.frac}
+                className="absolute right-0 -translate-y-1/2 rounded-sm bg-[#151815]/80 px-1 text-[8.5px] font-semibold tabular-nums text-ink-500"
+                style={{ top: `${t.top}%` }}
+              >
+                {t.label}
+              </span>
+            ))}
+            {/* The live end of the line. */}
+            <span
+              className="absolute h-[7px] w-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-300 shadow-[0_0_8px_rgba(96,165,250,0.9)]"
+              style={{ left: "100%", top: `${pts[pts.length - 1].y}%` }}
+              aria-hidden
             />
-          ))}
-          <path d={area} fill="url(#presaleRaiseFill)" />
-          <path
-            d={path}
-            fill="none"
-            stroke="#60a5fa"
-            strokeWidth="2"
-            vectorEffect="non-scaling-stroke"
-            strokeLinejoin="round"
-            style={{ filter: "drop-shadow(0 0 6px rgba(96,165,250,0.5))" }}
-          />
-        </svg>
-        {/* Y labels — right edge, on the gridlines (withheld with no oracle). */}
-        {usdMode && yTicks.map((t) => (
-          <span
-            key={t.frac}
-            className="absolute right-0 -translate-y-1/2 rounded-sm bg-[#151815]/80 px-1 text-[8.5px] font-semibold tabular-nums text-ink-500"
-            style={{ top: `${t.top}%` }}
-          >
-            {t.label}
-          </span>
-        ))}
-        {/* The live end of the line. */}
-        <span
-          className="absolute h-[7px] w-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-300 shadow-[0_0_8px_rgba(96,165,250,0.9)]"
-          style={{ left: "100%", top: `${pts[pts.length - 1].y}%` }}
-          aria-hidden
-        />
-        {/* X labels — days. */}
-        {xTicks.map((i) => (
-          <span
-            key={i}
-            className={cn(
-              "absolute top-full mt-1 text-[8.5px] font-semibold tabular-nums text-ink-500",
-              i === 0 ? "" : i === xTicks[xTicks.length - 1] ? "-translate-x-full" : "-translate-x-1/2"
-            )}
-            style={{ left: `${(i / (series.length - 1)) * 100}%` }}
-          >
-            {dayLabel(i)}
-          </span>
-        ))}
+            {/* X labels — days. */}
+            {xTicks.map((i) => (
+              <span
+                key={i}
+                className={cn(
+                  "absolute top-full mt-1 text-[8.5px] font-semibold tabular-nums text-ink-500",
+                  i === 0 ? "" : i === xTicks[xTicks.length - 1] ? "-translate-x-full" : "-translate-x-1/2"
+                )}
+                style={{ left: `${(i / (series.length - 1)) * 100}%` }}
+              >
+                {dayLabel(i)}
+              </span>
+            ))}
+          </>
+        )}
       </div>
       {/* STAT STRIP — the token chart card's exact hairline grammar
           (three StripStat cells, the tinted % last). mt-4 clears the
@@ -5508,19 +5545,27 @@ function DockPresaleRaiseChart({
         />
         <StripStat
           label="24h Vol"
-          value={fmtY(toY(inflow24Sol))}
-          title="Contributions over the last day, read off the raise line"
+          value={demo ? fmtY(toY(inflow24Sol)) : "—"}
+          title={
+            demo
+              ? "Contributions over the last day, read off the raise line"
+              : "No contribution history is indexed yet"
+          }
           size="lg"
         />
         <StripStat
           label="24h"
           value={
-            change24Pct != null
+            demo && change24Pct != null
               ? `+${change24Pct.toFixed(1)}%`
               : "—"
           }
-          tone={change24Pct != null && change24Pct > 0 ? "up" : undefined}
-          title="Raise growth over the last day, read off the raise line"
+          tone={demo && change24Pct != null && change24Pct > 0 ? "up" : undefined}
+          title={
+            demo
+              ? "Raise growth over the last day, read off the raise line"
+              : "No contribution history is indexed yet"
+          }
           size="lg"
         />
       </div>
@@ -5585,6 +5630,8 @@ function DockTokenSemiRedesign({
   const c = token.creator;
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
+  // The viewer's demo switch — every fixture in this modal follows it.
+  const demo = useDemoMode();
   // Founder 2026-08-24: pre-sale opens on AUDIT — the raise metrics are
   // the default read; the tab order follows (Audit · Backers · Callouts).
   const [tab, setTab] = useState<"audit" | "callouts" | "trades" | "backers">(
@@ -5616,11 +5663,11 @@ function DockTokenSemiRedesign({
     () => [
       {
         id: l.mint,
-        hearts: seedHearts(l.mint),
-        diamonds: seedDiamonds(l.mint),
+        hearts: seedHearts(l.mint, demo),
+        diamonds: seedDiamonds(l.mint, demo),
       },
     ],
-    [l.mint]
+    [l.mint, demo]
   );
   const { heartsOf, isHearted, onHeart, showToast, toastPortal } =
     useCardEngagement(engagementItems);
@@ -5647,7 +5694,6 @@ function DockTokenSemiRedesign({
      restores it on minimize) — never clear the override here. */
   const liveRoomCtl = useOptionalLiveRoom();
   const liveInfo = useLiveRooms(l.mint, c.handle);
-  const demo = useDemoMode();
   const fixtureLaunch = useMemo(
     () => FAKE_SIGMA_LAUNCHES.find((f) => f.mint === l.mint),
     [l.mint]
@@ -5755,7 +5801,7 @@ function DockTokenSemiRedesign({
     [solUsd]
   );
   const presaleCalloutRows = useMemo<CalloutRow[] | undefined>(() => {
-    if (!presale || !DEMO_MODE) return undefined;
+    if (!presale || !demo) return undefined;
     const rng = auditRng(`${l.mint}:presale-calls`);
     const pool = Array.from(new Set([...TRADER_NAMES, ...HOLDER_NAMES]));
     for (let i = pool.length - 1; i > 0; i--) {
@@ -5780,7 +5826,7 @@ function DockTokenSemiRedesign({
         positionUsd: solUsd != null ? contributionSol * solUsd : null,
       };
     });
-  }, [presale, l.mint, presaleRaised, presaleUsd, solUsd]);
+  }, [presale, demo, l.mint, presaleRaised, presaleUsd, solUsd]);
   const [boltArmKey, setBoltArmKey] = useState<string | null>(null);
   const [boltBusy, setBoltBusy] = useState(false);
   const boltInFlight = useRef<Set<string>>(new Set());
@@ -6147,9 +6193,9 @@ function DockTokenSemiRedesign({
      (no column, no upload pipeline)". So the slot is gated the way every
      other ad mount in this repo is gated — TradeViewV2 passes the fixture
      only for its demo mint, the prediction page only for demo markets —
-     and here that means DEMO_MODE only. On a real build with no `ads`
-     prop the slot resolves to [], no ad renders, no AD chip renders, and
-     the aggregated pair gets the plain plate.
+     and here that means the viewer's demo switch only. With it off and no
+     `ads` prop the slot resolves to [], no ad renders, no AD chip renders,
+     and the aggregated pair gets the plain plate.
 
      FOR THIS TO BE REAL: an ad creative needs somewhere to live (a table
      or object store + an upload path), a sponsor/campaign record to
@@ -6159,8 +6205,8 @@ function DockTokenSemiRedesign({
   // Memoized because the fallback branch builds a NEW empty array every
   // render, and this list is a dependency of the index-reset effect below.
   const resolvedAds = useMemo<AdMedia[]>(
-    () => ads ?? (DEMO_MODE ? TV2_DEMO_ADS : []),
-    [ads]
+    () => ads ?? (demo ? TV2_DEMO_ADS : []),
+    [ads, demo]
   );
   const isAggregated = aggregated ?? isAggregatedSubject(l.mint);
   const adsOn = isAggregated && resolvedAds.length > 0;
@@ -6424,7 +6470,9 @@ function DockTokenSemiRedesign({
   // voice first — persona avatar, NOT the token art Tv2 carries — then
   // five personas.
   const chatCast = useMemo<ChatAuthorVM[]>(() => {
-    const persona = c.handle ? getPersonaByHandle(c.handle) : null;
+    // The persona face stands in for the creator's only with the demo switch
+    // on (the rest of the cast only voices ChatRoom's demo-gated history).
+    const persona = c.handle && demo ? getPersonaByHandle(c.handle) : null;
     return [
       {
         handle: c.handle || "creator",
@@ -6439,12 +6487,16 @@ function DockTokenSemiRedesign({
           avatarUrl: p.avatarUrl,
         })),
     ];
-  }, [c.handle, c.avatarUrl]);
+  }, [c.handle, c.avatarUrl, demo]);
 
   // Membership (composer join gate) — CommunityPage's recipe verbatim:
   // real POST first; demo-cohort mints have no Community row (the POST
-  // 404s), so DEMO_MODE joins locally under the same localStorage key
-  // /c/[mint] uses.
+  // 404s), so a demo build joins locally under the same localStorage key
+  // /c/[mint] uses — only for a viewer whose demo switch is on, and only
+  // for a `…sigma`-branded mint (FAKE_SIGMA_LAUNCHES, DEMO_MARKET_ROWS, the
+  // presale rows), so a switch-off viewer's real-mint 404/5xx never fakes a
+  // join. (A membership grant: the build flag, narrowed by the switch.)
+  const chatIsFixture = !!fixtureLaunch;
   const [chatJoined, setChatJoined] = useState(false);
   const [joinBusy, setJoinBusy] = useState(false);
   const [realGateBlocked, setRealGateBlocked] = useState(false);
@@ -6477,7 +6529,7 @@ function DockTokenSemiRedesign({
         setRealGateBlocked(true);
         return false;
       }
-      if (DEMO_MODE) {
+      if (DEMO_MODE && demo && (chatIsFixture || isFixtureMint(l.mint))) {
         setChatJoined(true);
         try {
           window.localStorage.setItem(`sigma:community-joined:${l.mint}`, "1");
@@ -6486,7 +6538,7 @@ function DockTokenSemiRedesign({
       }
       return false;
     } catch {
-      if (DEMO_MODE) {
+      if (DEMO_MODE && demo && (chatIsFixture || isFixtureMint(l.mint))) {
         setChatJoined(true);
         return true;
       }
@@ -6494,7 +6546,7 @@ function DockTokenSemiRedesign({
     } finally {
       setJoinBusy(false);
     }
-  }, [l.mint, joinBusy]);
+  }, [l.mint, joinBusy, chatIsFixture, demo]);
 
   /* Token gate. DEMO cohort: /c/[mint] force-allows demo mints (no
      Community row exists), so the reviewable gate is SEEDED per mint —
@@ -6507,7 +6559,6 @@ function DockTokenSemiRedesign({
     () => [...l.mint].reduce((a, ch) => a + ch.charCodeAt(0), 0),
     [l.mint]
   );
-  const chatIsFixture = !!fixtureLaunch;
   const chatGated = chatIsFixture
     ? chatGateSeed % 2 === 1
     : realGateBlocked;

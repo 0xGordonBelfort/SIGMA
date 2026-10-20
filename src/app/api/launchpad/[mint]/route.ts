@@ -17,7 +17,7 @@ import { isValidMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { serializeForCard } from "@/lib/launchpad/serialize";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import {
   FAKE_SIGMA_LAUNCHES,
   liveFairLaunches,
@@ -27,17 +27,20 @@ import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
 
 /** Demo-seam fixture resolver — the same pools (and the same gating) the
  *  /trade-view-v2/[mint] page ships. Server-safe: these arrays are plain
- *  data (terminalData is the client-tainted one — keep it out of here). */
-function resolveFixtureLaunch(mint: string) {
-  const seamOn = DEMO_MODE || process.env.LAUNCHPAD_FALLBACK_FAKE === "1";
-  if (!seamOn) return null;
+ *  data (terminalData is the client-tainted one — keep it out of here).
+ *  Pure content (it answers a GET for a fixture mint and grants nothing),
+ *  so it follows the viewer's demo switch; LAUNCHPAD_FALLBACK_FAKE is ANDed
+ *  with that switch, which already implies DEMO_MODE, so `demo` is the
+ *  whole seam. */
+function resolveFixtureLaunch(mint: string, demo: boolean) {
+  if (!demo) return null;
   return (
     [
       ...FAKE_SIGMA_LAUNCHES,
-      ...liveFairLaunches(),
-      ...activePresales(),
-      ...demoFairLaunches(),
-      ...demoPresales(),
+      ...liveFairLaunches(demo),
+      ...activePresales(demo),
+      ...demoFairLaunches(demo),
+      ...demoPresales(demo),
     ].find((l) => l.mint === mint) ?? null
   );
 }
@@ -54,11 +57,20 @@ export async function GET(
   // cold-deep-link inputs this route exists for on a demo build (feed
   // Q-cards, dock tickets, ?v2= resolvers). Behind the seam they answer
   // the fixture row; a REAL mint is never contaminated (the pools only
-  // hold branded fixture mints, and off-flag this resolves nothing).
+  // hold branded fixture mints, and with the viewer's switch off this
+  // resolves nothing). A fixture mint the switch does not resolve answers
+  // the same 404 as a DB miss (the caller's honest "Token not found"), not a
+  // 400 the deep-link resolver would show as a transient load error.
   if (!mint || !isValidMintParam(mint)) {
     if (mint && isFixtureMint(mint)) {
-      const fixture = resolveFixtureLaunch(mint);
-      if (fixture) return NextResponse.json({ launch: fixture });
+      const fixture = resolveFixtureLaunch(mint, await getDemoMode());
+      // `fixture: true` marks a demo row, so a caller that PERSISTS what it
+      // resolves (the Go Live token picker) can refuse it.
+      if (fixture) return NextResponse.json({ launch: fixture, fixture: true });
+      return NextResponse.json(
+        { error: "NOT_FOUND", message: "No launch for this mint." },
+        { status: 404 }
+      );
     }
     return NextResponse.json(
       { error: "BAD_MINT", message: "Path param must be a base58 Solana mint or a 0x EVM address." },
@@ -87,8 +99,10 @@ export async function GET(
       // against, so a fixture mint that happens to fit base58's length
       // (wif3…sigma is 43 chars) answers data here instead of a 404 the
       // caller renders as "Token not found".
-      const fixture = resolveFixtureLaunch(mint);
-      if (fixture) return NextResponse.json({ launch: fixture });
+      const fixture = resolveFixtureLaunch(mint, await getDemoMode());
+      // `fixture: true` marks a demo row, so a caller that PERSISTS what it
+      // resolves (the Go Live token picker) can refuse it.
+      if (fixture) return NextResponse.json({ launch: fixture, fixture: true });
       return NextResponse.json(
         { error: "NOT_FOUND", message: "No launch for this mint." },
         { status: 404 }

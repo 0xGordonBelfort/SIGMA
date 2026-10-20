@@ -51,6 +51,7 @@ import { formatPoints } from "@/lib/points";
 // keeps the 60s-cached flavor it has always used.
 import {
   getRankedLeaderboard,
+  mergeDemoLeaderboardRows,
   type RankedUser,
 } from "@/lib/points-leaderboard";
 import { cn } from "@/lib/utils";
@@ -60,11 +61,15 @@ import { RowShareMenu } from "./RowShareMenu";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
 import { isDemoCohortHandle } from "@/lib/mock-content";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
 
 export default async function LeaderboardPage() {
   const me = await getCurrentUser();
+  // The viewer's demo switch, read once for this request. The cached scan
+  // holds real rows only; the demo cohort is merged in below, per request.
+  const demo = await getDemoMode();
 
   // Resilient data fetch — wrapped so a DB blip can't 500 the entire
   // page. Falls back to an empty leaderboard and continues rendering
@@ -72,7 +77,7 @@ export default async function LeaderboardPage() {
   let ranked: RankedUser[] = [];
   let dataFetchFailed = false;
   try {
-    ranked = await getRankedLeaderboard();
+    ranked = mergeDemoLeaderboardRows(await getRankedLeaderboard(), demo);
   } catch (err) {
     console.error("[/leaderboard] leaderboard fetch failed:", err);
     dataFetchFailed = true;
@@ -203,7 +208,7 @@ export default async function LeaderboardPage() {
               </p>
             </div>
           ) : (
-            <RankedRows rows={top} viewerId={me?.id ?? null} />
+            <RankedRows rows={top} viewerId={me?.id ?? null} demo={demo} />
           )}
         </div>
 
@@ -234,9 +239,11 @@ const MEDAL_TONES = [
 function RankedRows({
   rows,
   viewerId,
+  demo,
 }: {
   rows: RankedUser[];
   viewerId: string | null;
+  demo: boolean;
 }) {
   return (
     /* SURFACE, not a hole. The card is ink-800 (#242429 — the two-tone
@@ -261,7 +268,7 @@ function RankedRows({
             <li key={u.id} className="relative">
               <LeaderRowShell
                 href={`/profile/${u.username}`}
-                linked={!isDemoCohortHandle(u.username)}
+                linked={!isDemoCohortHandle(u.username, demo)}
                 className={cn(
                   "flex items-center gap-3 py-2.5 pl-3.5 pr-12 transition-colors",
                   // Viewer's own row — green tint + inset ring so the
@@ -404,8 +411,8 @@ function BitcoinGlyph({
 /** Row shell. DEMO COHORT ROWS DO NOT LINK: the seeded personas have no
  *  User row (the database is frozen), so /profile/<handle> notFound()s —
  *  a clickable 404 on stage is worse than a row that simply is not a
- *  link. Real users keep their link. isDemoCohortHandle is itself
- *  DEMO_MODE-gated, so with the flag off every row links exactly as
+ *  link. Real users keep their link. isDemoCohortHandle follows the
+ *  viewer's demo switch, so with it off every row links exactly as
  *  before. */
 function LeaderRowShell({
   href,

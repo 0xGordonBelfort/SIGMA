@@ -8,19 +8,23 @@
 // sync sweep materializes. Solana + Base + BNB, real price / market cap /
 // 24h volume / 24h change / liquidity.
 //
-// FIXTURE FALLBACK (founder-requested): when the API is unreachable or has
-// no rows, the board falls back to the existing FAKE_SIGMA_LAUNCHES so the
-// tab is never a blank rectangle while the sweep is down. Every fallback
-// row carries `sample: true` and the UI LABELS it — a fixture that looks
-// like live market data is worse than an empty panel, so the fallback is
-// always visibly a fallback.
+// FIXTURE FALLBACK (founder-requested), FOR A VIEWER WITH THE DEMO SWITCH ON
+// ONLY: when the API is unreachable or has no rows, the board falls back to
+// the existing FAKE_SIGMA_LAUNCHES so the tab is never a blank rectangle
+// while the sweep is down. Every fallback row carries `sample: true` and the
+// UI LABELS it — a fixture that looks like live market data is worse than an
+// empty panel, so the fallback is always visibly a fallback. With the switch
+// off the panels show their own honest empty / failed states instead.
 //
 // Module-scoped rather than per-hook: the workspace can put four panels on
 // screen and a naive per-panel fetch would quadruple upstream load for
-// data that is identical in every panel.
+// data that is identical in every panel. The module store therefore holds
+// REAL rows only — it outlives any one viewer's render — and the fixtures
+// are applied in the hook, per viewer.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { liveFairLaunches } from "@/components/launchpad/fakeLaunches";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export type BoardToken = {
   /** `chain:address` — stable identity across chains. */
@@ -63,7 +67,10 @@ export type TokensSnapshot = {
   failed: boolean;
   /** A response has landed at least once. */
   loaded: boolean;
-  /** Rows are fixtures, not live data. Drives the "Sample data" banner. */
+  /** Rows are fixtures, not live data. Drives the "Sample data" banner.
+   *  In the module store it means "no live rows" (its `rows` are then `[]`);
+   *  the hook fills the fixtures in for a viewer with the demo switch on and
+   *  clears the flag for everyone else. */
   usingFallback: boolean;
   /** Live rows exist but the sync sweep has gone quiet. */
   stale: boolean;
@@ -105,9 +112,9 @@ function emit(next: Partial<TokensSnapshot>) {
 
 /** The fixture fallback, mapped into the board shape and MARKED. It is
  *  never silently mixed with live rows — the sweep either supplied the
- *  whole board or none of it. */
-function fallbackRows(): BoardToken[] {
-  return liveFairLaunches().map((l) => ({
+ *  whole board or none of it. `[]` unless `demo` (the viewer's switch). */
+function fallbackRows(demo: boolean): BoardToken[] {
+  return liveFairLaunches(demo).map((l) => ({
     key: `sample:${l.mint}`,
     chain: l.chain ?? "solana",
     chainLabel: CHAIN_LABEL[l.chain ?? "solana"] ?? "Solana",
@@ -221,10 +228,11 @@ async function load() {
     const deduped = [...byTicker.values()];
 
     if (deduped.length === 0) {
-      // No live rows yet (sweep never ran, or it is down). Show the
-      // labelled fixtures rather than an empty tab.
+      // No live rows yet (sweep never ran, or it is down). The hook shows
+      // the labelled fixtures rather than an empty tab — to a viewer with
+      // the demo switch on; the store itself stays real-only.
       emit({
-        rows: fallbackRows(),
+        rows: [],
         usingFallback: true,
         stale: true,
         failed: false,
@@ -247,10 +255,10 @@ async function load() {
   } catch (err) {
     console.error("[creators workspace] market tokens load failed:", err);
     // A failed POLL must never blank a populated board. Only fall back to
-    // fixtures if we have nothing at all to show.
+    // fixtures (in the hook, demo switch on) if we have nothing live to show.
     if (snapshot.rows.length === 0) {
       emit({
-        rows: fallbackRows(),
+        rows: [],
         usingFallback: true,
         stale: true,
         failed: true,
@@ -287,6 +295,8 @@ function stop() {
 }
 
 export function useWorkspaceTokens(): TokensSnapshot & { reload: () => void } {
+  // The viewer's demo switch — the fixture fallback follows it.
+  const demo = useDemoMode();
   const [state, setState] = useState<TokensSnapshot>(snapshot);
   useEffect(() => {
     subscribers.add(setState);
@@ -297,5 +307,17 @@ export function useWorkspaceTokens(): TokensSnapshot & { reload: () => void } {
       if (subscribers.size === 0) stop();
     };
   }, []);
-  return { ...state, reload: () => void load() };
+  // Memoised so the panels' own memos over `rows` stay stable across renders.
+  const fallback = useMemo(
+    () => (state.usingFallback && demo ? fallbackRows(demo) : null),
+    [state.usingFallback, demo]
+  );
+  const reload = () => void load();
+  if (!state.usingFallback) return { ...state, reload };
+  // No live rows. Switch on: the labelled fixtures. Switch off: the real empty
+  // board — nothing on it is sample data, and with no live rows nothing can
+  // be stale either, so the panels' own empty / failed states speak.
+  return fallback
+    ? { ...state, rows: fallback, reload }
+    : { ...state, usingFallback: false, stale: false, reload };
 }

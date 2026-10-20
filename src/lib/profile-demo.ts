@@ -1,4 +1,4 @@
-// DEMO_MODE profile fixtures — everything the profile surfaces need to
+// Demo profile fixtures — everything the profile surfaces need to
 // stop rendering as an empty shell on a frozen database.
 //
 // WHY THIS FILE EXISTS
@@ -15,11 +15,12 @@
 //
 // THE RULES IT FOLLOWS (do not relax any of them)
 // -----------------------------------------------
-//  1. GATED. Every APP-FACING export is a FUNCTION named `demo*`, and every
-//     one of them returns null / [] unless DEMO_MODE. Same rule
+//  1. GATED. Every APP-FACING export is a FUNCTION named `demo*` that takes
+//     the viewer's demo switch as a REQUIRED trailing `demo: boolean`, and
+//     every one of them returns null / [] unless `demo`. Same rule
 //     mock-content.ts adopted after an ungated const array leaked invented
-//     callers into a real surface. With the flag off this file can only ever
-//     contribute nothing to a real route, whether or not the call site
+//     callers into a real surface. With the switch off this file can only
+//     ever contribute nothing to a real route, whether or not the call site
 //     remembers its own gate — and every call site gates again on its side.
 //     The single exception is DEV_PREVIEW_PROFILE at the foot of the file:
 //     the raw builders, for the /preview route that hard-404s outside
@@ -54,7 +55,6 @@ import type { PostCardData } from "@/components/post/PostCard";
 import type { ProfileCalloutRow } from "@/components/profile/ProfileCalloutsList";
 import type { ProfileCommunity } from "@/components/profile/ProfileCommunities";
 import type { UserBadge } from "@/components/org/BadgeIcon";
-import { DEMO_MODE } from "@/lib/demoMode";
 import {
   PERSONAS,
   EXTRA_AUDIENCE,
@@ -251,7 +251,7 @@ const COMMUNITY_PICKS: Record<string, number[]> = {
 const DEFAULT_COMMUNITY_PICKS = [1, 2, 0]; // WIF · BONK · GOAT
 
 /**
- * Token-gated communities featured under the bio. EMPTY unless DEMO_MODE.
+ * Token-gated communities featured under the bio. EMPTY unless `demo`.
  *
  * The real source (which communities a user promotes) needs the communities
  * workstream wired server-side — there is no user→community pin table — so
@@ -259,8 +259,11 @@ const DEFAULT_COMMUNITY_PICKS = [1, 2, 0]; // WIF · BONK · GOAT
  * that token's own creator handle and holder count, which is what makes it
  * safe: the /c/[mint] hub it links to is the same mint the cue cards use.
  */
-export function demoProfileCommunities(handle: string): ProfileCommunity[] {
-  return DEMO_MODE ? buildProfileCommunities(handle) : [];
+export function demoProfileCommunities(
+  handle: string,
+  demo: boolean
+): ProfileCommunity[] {
+  return demo ? buildProfileCommunities(handle) : [];
 }
 
 function buildProfileCommunities(handle: string): ProfileCommunity[] {
@@ -336,10 +339,10 @@ const PERSONA_SITE: Record<string, string> = {
  * eight canonical personas, or one of the twenty-two audience extras the
  * points leaderboard pads with.
  *
- * `null` unless DEMO_MODE **and** the handle belongs to that cohort, which
+ * `null` unless `demo` **and** the handle belongs to that cohort, which
  * is exactly what lets /profile/[username] fall through to notFound() with
- * the flag off, unchanged, and what keeps a genuinely nonexistent handle
- * ("/profile/asdfgh") 404ing even with the flag on.
+ * the switch off, unchanged, and what keeps a genuinely nonexistent handle
+ * ("/profile/asdfgh") 404ing even with the switch on.
  *
  * The audience extras are included on purpose: they occupy the bottom
  * twelve rows of the demo points leaderboard, and a board where the top
@@ -347,9 +350,10 @@ const PERSONA_SITE: Record<string, string> = {
  * do. See isDemoCohortHandle in mock-content.ts — the exact same set.
  */
 export function demoPersonaProfile(
-  handle: string
+  handle: string,
+  demo: boolean
 ): DemoProfileIdentity | null {
-  return DEMO_MODE ? buildPersonaProfile(handle) : null;
+  return demo ? buildPersonaProfile(handle) : null;
 }
 
 function buildPersonaProfile(handle: string): DemoProfileIdentity | null {
@@ -405,14 +409,15 @@ function buildPersonaProfile(handle: string): DemoProfileIdentity | null {
 
 /**
  * Stat overlay for a REAL account whose columns are all zero. Returns null
- * unless DEMO_MODE. The caller must apply each field ONLY where the real
+ * unless `demo`. The caller must apply each field ONLY where the real
  * value is 0, so a real number always wins — see the call site in
  * src/app/(app)/profile/[username]/page.tsx.
  */
 export function demoStatsForRealUser(
-  username: string
+  username: string,
+  demo: boolean
 ): DemoProfileStats | null {
-  if (!DEMO_MODE) return null;
+  if (!demo) return null;
   return statsFor(username, getPersonaByHandle(username.toLowerCase()));
 }
 
@@ -465,13 +470,14 @@ export interface DemoFollowRow {
  *
  * Ordering is a stable FNV hash of (subject, member) so followers and
  * following are different orders of the same cast, and both are identical on
- * every render. EMPTY unless DEMO_MODE.
+ * every render. EMPTY unless `demo`.
  */
 export function demoFollowRows(
   handle: string,
-  kind: "followers" | "following"
+  kind: "followers" | "following",
+  demo: boolean
 ): DemoFollowRow[] {
-  return DEMO_MODE ? buildFollowRows(handle, kind) : [];
+  return demo ? buildFollowRows(handle, kind) : [];
 }
 
 function buildFollowRows(
@@ -500,9 +506,12 @@ function buildFollowRows(
 
 /**
  * Mutual followers for the header's "Followed by …" row — the first three
- * of the follower list plus a plausible total. EMPTY unless DEMO_MODE.
+ * of the follower list plus a plausible total. EMPTY unless `demo`.
  */
-export function demoMutualFollowers(handle: string): {
+export function demoMutualFollowers(
+  handle: string,
+  demo: boolean
+): {
   mutualFollowers: {
     id: string;
     username: string;
@@ -511,7 +520,7 @@ export function demoMutualFollowers(handle: string): {
   }[];
   mutualCount: number;
 } {
-  return DEMO_MODE
+  return demo
     ? buildMutualFollowers(handle)
     : { mutualFollowers: [], mutualCount: 0 };
 }
@@ -560,10 +569,13 @@ function buildMutualFollowers(handle: string): {
  *     the same way (live cap ÷ called-at cap) and whose tokens deliberately
  *     have mints no callout header can ever resolve — see the note there.
  *
- * Nothing here hand-writes a multiple. EMPTY unless DEMO_MODE.
+ * Nothing here hand-writes a multiple. EMPTY unless `demo`.
  */
-export function demoProfileCallouts(handle: string): ProfileCalloutRow[] {
-  return DEMO_MODE ? buildProfileCallouts(handle) : [];
+export function demoProfileCallouts(
+  handle: string,
+  demo: boolean
+): ProfileCalloutRow[] {
+  return demo ? buildProfileCallouts(handle) : [];
 }
 
 /**
@@ -635,11 +647,13 @@ function quietCallsFor(handle: string): ProfileCalloutRow[] {
   });
 }
 
+// The raw builder: reached only past demoProfileCallouts' `demo` gate or from
+// DEV_PREVIEW_PROFILE, so it asks the ledger for the demo-on rows.
 function buildProfileCallouts(handle: string): ProfileCalloutRow[] {
   const h = handle.toLowerCase();
 
   const tokenRows: ProfileCalloutRow[] = FAKE_SIGMA_LAUNCHES.flatMap((l) =>
-    demoCalloutsForMint(l.mint)
+    demoCalloutsForMint(l.mint, true)
       .filter((c) => c.handle.toLowerCase() === h)
       .map((c) => ({
         id: c.id,
@@ -655,7 +669,7 @@ function buildProfileCallouts(handle: string): ProfileCalloutRow[] {
       }))
   );
 
-  const board = demoCalloutLeaders().find(
+  const board = demoCalloutLeaders(true).find(
     (r) => r.username.toLowerCase() === h
   );
   const marketRows: ProfileCalloutRow[] =
@@ -692,8 +706,9 @@ function buildProfileCallouts(handle: string): ProfileCalloutRow[] {
  * lines up with the price the cue card prints for the same ticker.
  *
  * The component keeps its amber "Demo data" chip either way; nothing here
- * claims to be a real balance. EMPTY unless DEMO_MODE, in which case
- * ProfileHoldings falls back to its own default exactly as it does today.
+ * claims to be a real balance. EMPTY unless `demo` — and an empty result
+ * must reach ProfileHoldings as [] (its honest empty state), never as
+ * undefined, which falls through to the component's own DEMO_HOLDINGS.
  */
 export interface DemoHoldingRow {
   mint: string;
@@ -708,8 +723,11 @@ export interface DemoHoldingRow {
 /** Tokens a demo wallet holds, biggest position first. */
 const HOLDING_TICKERS = ["WIF", "BONK", "GOAT", "MOODENG", "MICHI", "FWOG"];
 
-export function demoProfileHoldings(handle: string): DemoHoldingRow[] {
-  return DEMO_MODE ? buildProfileHoldings(handle) : [];
+export function demoProfileHoldings(
+  handle: string,
+  demo: boolean
+): DemoHoldingRow[] {
+  return demo ? buildProfileHoldings(handle) : [];
 }
 
 function buildProfileHoldings(handle: string): DemoHoldingRow[] {
@@ -745,7 +763,7 @@ function buildProfileHoldings(handle: string): DemoHoldingRow[] {
  * buildProfileHoldings — rule 5, counts agree: the box cannot say $4.1K
  * while the Holdings tab directly under it adds up to $3.2K. Nothing here
  * reads a wallet or a fill; the box carries the same amber "Demo data" chip
- * ProfileHoldings does, and BOTH return null with the flag off, in which
+ * ProfileHoldings does, and BOTH return null with the switch off, in which
  * case the header renders neither (no zeros, no empty box).
  *
  * Swap point when the trade-history read layer lands: build these from the
@@ -845,9 +863,10 @@ function buildProfilePortfolio(handle: string): DemoProfilePortfolio {
 }
 
 export function demoProfilePortfolio(
-  handle: string
+  handle: string,
+  demo: boolean
 ): DemoProfilePortfolio | null {
-  return DEMO_MODE ? buildProfilePortfolio(handle) : null;
+  return demo ? buildProfilePortfolio(handle) : null;
 }
 
 /* ─── Closed positions (the Holdings archive) + launches ──────────────
@@ -875,9 +894,10 @@ export interface DemoClosedPositionRow {
 }
 
 export function demoProfileClosedPositions(
-  handle: string
+  handle: string,
+  demo: boolean
 ): DemoClosedPositionRow[] {
-  return DEMO_MODE ? buildProfileClosedPositions(handle) : [];
+  return demo ? buildProfileClosedPositions(handle) : [];
 }
 
 function buildProfileClosedPositions(handle: string): DemoClosedPositionRow[] {
@@ -931,8 +951,11 @@ export interface DemoLaunchRow {
   href: string;
 }
 
-export function demoProfileLaunches(handle: string): DemoLaunchRow[] {
-  return DEMO_MODE ? buildProfileLaunches(handle) : [];
+export function demoProfileLaunches(
+  handle: string,
+  demo: boolean
+): DemoLaunchRow[] {
+  return demo ? buildProfileLaunches(handle) : [];
 }
 
 function buildProfileLaunches(handle: string): DemoLaunchRow[] {
@@ -970,21 +993,24 @@ function buildProfileTrading(handle: string): DemoProfileTrading {
   return { avgHoldSeconds, tradeCount };
 }
 
-export function demoProfileTrading(handle: string): DemoProfileTrading | null {
-  return DEMO_MODE ? buildProfileTrading(handle) : null;
+export function demoProfileTrading(
+  handle: string,
+  demo: boolean
+): DemoProfileTrading | null {
+  return demo ? buildProfileTrading(handle) : null;
 }
 
 /* ─── The swap tape (the profile dock) ────────────────────────────────
  *
  * What the dock shows beside a profile: that account's swaps, newest first.
- * The real source answers for the SESSION only, so every profile that is not
- * the viewer's own falls back here under the panel's amber banner.
+ * The real source answers for the SESSION only, so with the viewer's demo
+ * switch on every profile that is not the viewer's own falls back here.
  *
- * UNGATED by DEMO_MODE, deliberately and unlike every other export in this
- * file: the dock column must never be a dead panel, which is the whole point
- * of it defaulting to swaps. The panel says "sample tape" on its face
- * whenever these rows are what it drew. Rule 2 still holds — the tickers are
- * FAKE_SIGMA_LAUNCHES rows, never an invented eleventh token.
+ * GATED like every other export in this file (founder 2026-10-19: with the
+ * switch off no fabricated content renders anywhere): EMPTY unless `demo`,
+ * so the panel shows its real empty state instead of an unlabelled sample
+ * tape. Rule 2 still holds — the tickers are FAKE_SIGMA_LAUNCHES rows, never
+ * an invented eleventh token.
  */
 export interface DemoSwapRow {
   id: string;
@@ -1005,7 +1031,8 @@ const SWAP_AGES = [
   "1d", "1d", "1d", "2d", "2d", "3d", "3d", "4d", "5d", "6d",
 ];
 
-export function demoSwapTape(handle: string): DemoSwapRow[] {
+export function demoSwapTape(handle: string, demo: boolean): DemoSwapRow[] {
+  if (!demo) return [];
   const h = handle.toLowerCase();
   const pool = FAKE_SIGMA_LAUNCHES;
   return SWAP_AGES.map((ago, i) => {
@@ -1283,13 +1310,14 @@ function reactionsFor(
  *               page's `type IN (VIDEO, PHOTO, MIXED)` filter would return
  *
  * `author` is whoever the profile belongs to, so the cards always read as
- * that person's own posts. EMPTY unless DEMO_MODE.
+ * that person's own posts. EMPTY unless `demo`.
  */
 export function demoProfilePosts(
   author: DemoPostAuthor,
-  tab: "posts" | "replies" | "media"
+  tab: "posts" | "replies" | "media",
+  demo: boolean
 ): PostCardData[] {
-  return DEMO_MODE ? buildProfilePosts(author, tab) : [];
+  return demo ? buildProfilePosts(author, tab) : [];
 }
 
 function buildProfilePosts(

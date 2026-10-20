@@ -59,6 +59,7 @@ import {
 } from "./liquidityMock";
 import { feeLabel, lpAprPct } from "@/lib/launchpad/fees";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useLiquidityWatchlist } from "./liquidityWatchlist";
 import { SwapPanel } from "./SwapPanel";
 import { SwapChartPanel } from "./SwapChartPanel";
@@ -245,8 +246,13 @@ export function LiquiditySection({
   const showSwap = tab === "swap";
   const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
 
-  const pools = useMemo(() => getSigmaPools(), []);
-  const positions = useMemo(() => getSigmaPositions(), []);
+  // The pool universe and the viewer's positions are fixtures (liquidityMock)
+  // — the viewer's demo switch only; [] otherwise, so the tables show their
+  // empty states and the headline stats read "—" rather than "$0".
+  const demo = useDemoMode();
+  const pools = useMemo(() => getSigmaPools(demo), [demo]);
+  const positions = useMemo(() => getSigmaPositions(demo), [demo]);
+  const hasPools = pools.length > 0;
 
   // Deep-link arrival: open the Add Liquidity modal for the requested pool.
   useEffect(() => {
@@ -331,10 +337,10 @@ export function LiquiditySection({
 
           {/* Right: prominent stat cards + back button. */}
           <div className="ml-auto flex shrink-0 items-center gap-3">
-            <BigStat label="TVL" value={fmtUsd(summary.tvlUsd)} />
+            <BigStat label="TVL" value={hasPools ? fmtUsd(summary.tvlUsd) : "—"} />
             <BigStat
               label={`${range.label} Volume`}
-              value={fmtUsd(summary.volume24hUsd * range.mult)}
+              value={hasPools ? fmtUsd(summary.volume24hUsd * range.mult) : "—"}
             />
             <button
               type="button"
@@ -366,12 +372,12 @@ export function LiquiditySection({
             <div className="flex flex-col gap-2 min-[1200px]:flex-row min-[1200px]:gap-3">
               <BigStat
                 label="TVL"
-                value={fmtUsd(summary.tvlUsd)}
+                value={hasPools ? fmtUsd(summary.tvlUsd) : "—"}
                 className="w-[280px]"
               />
               <BigStat
                 label={`${range.label} Volume`}
-                value={fmtUsd(summary.volume24hUsd * range.mult)}
+                value={hasPools ? fmtUsd(summary.volume24hUsd * range.mult) : "—"}
                 className="w-[280px]"
               />
             </div>
@@ -472,6 +478,7 @@ export function LiquiditySection({
         ) : layout === "grid" ? (
           <PoolsGrid
             pools={visiblePools}
+            noPoolsYet={!hasPools}
             maxApr={maxApr}
             rangeLabel={range.label}
             volMult={range.mult}
@@ -482,6 +489,7 @@ export function LiquiditySection({
         ) : (
           <PoolsTable
             pools={visiblePools}
+            noPoolsYet={!hasPools}
             maxApr={maxApr}
             rangeLabel={range.label}
             volMult={range.mult}
@@ -563,15 +571,18 @@ function CornerStat({ label, value }: { label: string; value: string }) {
  *  range the Liquidity section itself uses. Rendered by TerminalHeader
  *  (Swap mode only) in the row-2 zone's top-right corner. */
 export function SwapCornerStats({ timeRange }: { timeRange: TimeRange }) {
-  const pools = useMemo(() => getSigmaPools(), []);
+  const demo = useDemoMode();
+  const pools = useMemo(() => getSigmaPools(demo), [demo]);
   const summary = useMemo(() => getLiquiditySummary(pools), [pools]);
   const range = TIME_RANGES.find((r) => r.key === timeRange) ?? TIME_RANGES[0];
+  // No pools (fixtures are demo-only) → "—", never a "$0" headline.
+  const hasPools = pools.length > 0;
   return (
     <div className="flex items-center gap-1.5" data-testid="swap-corner-stats">
-      <CornerStat label="TVL" value={fmtUsdCompact(summary.tvlUsd)} />
+      <CornerStat label="TVL" value={hasPools ? fmtUsdCompact(summary.tvlUsd) : "—"} />
       <CornerStat
         label={`${range.label} Volume`}
-        value={fmtUsdCompact(summary.volume24hUsd * range.mult)}
+        value={hasPools ? fmtUsdCompact(summary.volume24hUsd * range.mult) : "—"}
       />
     </div>
   );
@@ -1033,6 +1044,7 @@ const EXPLORE_GRID =
 
 function PoolsTable({
   pools,
+  noPoolsYet = false,
   maxApr,
   rangeLabel,
   volMult,
@@ -1041,6 +1053,9 @@ function PoolsTable({
   onChart,
 }: {
   pools: SigmaPool[];
+  /** True when there are no pools at all (not just none matching) — the
+   *  empty copy then says so instead of blaming the filters. */
+  noPoolsYet?: boolean;
   maxApr: number;
   /** "24h" / "7d" / "30d" — drives the volume + fees column headers. */
   rangeLabel: string;
@@ -1069,7 +1084,7 @@ function PoolsTable({
       </div>
       {pools.length === 0 ? (
         <div className="rounded-xl border border-dashed border-white/10 py-10 text-center text-[12px] text-ink-500">
-          No pools match your filters.
+          {noPoolsYet ? "No pools yet." : "No pools match your filters."}
         </div>
       ) : (
         pools.map((p) => (
@@ -1269,6 +1284,7 @@ function PoolCueCard({
 
 function PoolsGrid({
   pools,
+  noPoolsYet = false,
   maxApr,
   rangeLabel,
   volMult,
@@ -1277,6 +1293,8 @@ function PoolsGrid({
   onChart,
 }: {
   pools: SigmaPool[];
+  /** Same as PoolsTable's: no pools at all, not just none matching. */
+  noPoolsYet?: boolean;
   maxApr: number;
   rangeLabel: string;
   volMult: number;
@@ -1287,7 +1305,7 @@ function PoolsGrid({
   if (pools.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-white/10 py-10 text-center text-[12px] text-ink-500">
-        No pools match your filters.
+        {noPoolsYet ? "No pools yet." : "No pools match your filters."}
       </div>
     );
   }

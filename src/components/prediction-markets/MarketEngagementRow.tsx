@@ -66,6 +66,7 @@ import {
 } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { seedDiamonds } from "@/components/launchpad/EngagementCounters";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLongPressReaction } from "@/components/post/ReactionButton";
 import { EmojiReactionPopover } from "@/components/post/EmojiReactionPopover";
@@ -328,10 +329,12 @@ export function MarketEngagementRow({
   );
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
   // Round 37: the ◆ diamond metric (second-to-last slot) — the market's
-  // seeded diamonds plus every fresh heart this session (a heart mints a
-  // diamond, the cue-card economy).
+  // seeded diamonds (only with the viewer's demo switch on; 0 off) plus
+  // every fresh heart this session (a heart mints a diamond, the cue-card
+  // economy).
+  const demo = useDemoMode();
   const [diamondBump, setDiamondBump] = useState(0);
-  const diamondCount = seedDiamonds(market.id) + diamondBump;
+  const diamondCount = seedDiamonds(market.id, demo) + diamondBump;
   // ── ★ STAR MINTS LAND HERE TOO ──────────────────────────────────────
   // On a timeline / Discover cue card the star's flying diamond is aimed at
   // THIS ◆ (findItemDiamondRect resolves the item's `engagement-diamonds`,

@@ -341,6 +341,11 @@ export interface GetItemsOpts {
   take?: number;
   sort?: MarketItemSort;
   filter?: ItemFilter;
+  /** The viewer's demo switch — the caller's per-request getDemoMode(),
+   *  REQUIRED. On, items carry the synthesized listing (price, listed flag);
+   *  off, nothing is listed, every price is null and GAP_LISTINGS is not
+   *  stamped mocked. */
+  demo: boolean;
 }
 
 /**
@@ -355,7 +360,7 @@ export interface GetItemsOpts {
  */
 export async function getMarketItems(
   collectionKey: string,
-  opts: GetItemsOpts = {}
+  opts: GetItemsOpts
 ): Promise<MarketItemsPage | null> {
   const col = await prisma.collection
     .findFirst({
@@ -430,7 +435,7 @@ export async function getMarketItems(
   }
 
   const indexes = rows.map((r) => r.index);
-  const listingsSrc = listingSource(async () => col.supply);
+  const listingsSrc = listingSource(async () => col.supply, opts.demo);
   const [{ counts, total: traitTotal }, listingMap, mints] = await Promise.all([
     traitCounts(col.id),
     listingsSrc.forItems(col.id, indexes),
@@ -508,7 +513,7 @@ export async function getMarketItems(
     source: "derived",
     gaps: mergeGaps(listingsSrc.gaps, [
       GAP_ITEM_MINT_LINK(),
-      GAP_LISTINGS(true),
+      GAP_LISTINGS(opts.demo),
       GAP_SECONDARY_SALES(),
       GAP_TRANSFERS(),
       GAP_OFFERS(),
@@ -516,15 +521,19 @@ export async function getMarketItems(
   };
 }
 
-/** A single item, for the NFT modal and the detail page. */
+/** A single item, for the NFT modal and the detail page. `demo` is the
+ *  caller's per-request getDemoMode() (REQUIRED): whether the item carries the
+ *  synthesized listing. */
 export async function getMarketItem(
   collectionKey: string,
-  index: number
+  index: number,
+  demo: boolean
 ): Promise<MarketItem | null> {
   const page = await getMarketItems(collectionKey, {
     skip: 0,
     take: 1,
     filter: { q: String(index + 1) },
+    demo,
   });
   // The q filter matches on substring, so confirm the exact index rather than
   // trusting the first row — "#1" also matches "#11".
@@ -557,7 +566,7 @@ export async function getMarketItem(
     .catch(() => null);
   if (!row) return null;
 
-  const listingsSrc = listingSource(async () => col.supply);
+  const listingsSrc = listingSource(async () => col.supply, demo);
   const [{ counts, total: traitTotal }, listingMap, mints] = await Promise.all([
     traitCounts(col.id),
     listingsSrc.forItems(col.id, [index]),

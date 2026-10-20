@@ -1,4 +1,4 @@
-// DEMO_MODE-ONLY direct-message fixtures.
+// Direct-message fixtures, shown only while the viewer's demo switch is on.
 //
 // WHY THIS FILE EXISTS
 // The DM surfaces (/messages, /messages/[id], the left-nav Messages badge)
@@ -7,11 +7,14 @@
 // empty inbox, a "no chat selected" panel and no badge. The database is
 // frozen, so the only way to populate them is a code-level fixture.
 //
-// EVERY EXPORT HERE IS DEAD WITH THE FLAG OFF. `demoConversations()` and
-// `demoThreadMessages()` return [] and `isDemoConversationId()` returns
-// false unless NEXT_PUBLIC_DEMO_MODE === "1", so with demo mode off the
-// inbox falls back to exactly the empty state it shows today and
-// /messages/<anything> takes the normal Prisma path.
+// EVERY EXPORT HERE IS DEAD WITH THE SWITCH OFF. Each function takes a
+// REQUIRED `demo` (the viewer's switch: getDemoMode() on the server,
+// useDemoMode() on the client), so a caller that forgets it is a compile
+// error.
+// `demoConversations()` and `demoThreadMessages()` return [] and
+// `isDemoConversationId()` returns false unless `demo` is true, so with the
+// switch off the inbox falls back to exactly the empty state it shows today
+// and /messages/<anything> takes the normal Prisma path.
 //
 // COHERENCE: every participant is one of the eight canonical PERSONAS from
 // src/lib/mock-content.ts (same avatar, same badges, same person as the
@@ -21,7 +24,6 @@
 // FAKE_SIGMA_LAUNCHES publish elsewhere in the demo. Don't invent a new
 // handle or a new multiple here; add it to mock-content.ts instead.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { getPersonaByHandle } from "@/lib/mock-content";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
@@ -279,21 +281,24 @@ function specById(id: string): DemoThreadSpec | null {
   return THREADS.find((t) => t.id === id) ?? null;
 }
 
-/** True for a fixture conversation id — ALWAYS false with demo mode off, so
- *  a real conversation whose id somehow started with the prefix would still
- *  take the database path. */
-export function isDemoConversationId(id: string | null | undefined): boolean {
-  return !!id && DEMO_MODE && id.startsWith(DEMO_CONVERSATION_PREFIX);
+/** True for a fixture conversation id — ALWAYS false with the demo switch
+ *  off, so a real conversation whose id somehow started with the prefix
+ *  would still take the database path. */
+export function isDemoConversationId(
+  id: string | null | undefined,
+  demo: boolean
+): boolean {
+  return !!id && demo && id.startsWith(DEMO_CONVERSATION_PREFIX);
 }
 
 /**
  * The fixture inbox, newest thread first — same shape as
  * GET /api/conversations' `conversations[]`.
  *
- * EMPTY unless DEMO_MODE.
+ * EMPTY unless `demo`.
  */
-export function demoConversations(): DemoConversation[] {
-  if (!DEMO_MODE) return [];
+export function demoConversations(demo: boolean): DemoConversation[] {
+  if (!demo) return [];
   return THREADS.map((spec) => {
     const last = spec.messages[spec.messages.length - 1];
     const others = participants(spec);
@@ -320,33 +325,37 @@ export function demoConversations(): DemoConversation[] {
  * How many fixture threads are unread. This is what the left-nav Messages
  * badge adds to the real API count, so the badge and the list always agree.
  *
- * 0 unless DEMO_MODE.
+ * 0 unless `demo`.
  */
-export function demoUnreadConversationCount(): number {
-  if (!DEMO_MODE) return 0;
+export function demoUnreadConversationCount(demo: boolean): number {
+  if (!demo) return 0;
   return THREADS.filter(
     (t) => t.unread && !!t.messages[t.messages.length - 1]?.handle
   ).length;
 }
 
 /** Header data for one fixture thread (participants + group title). */
-export function demoConversationById(id: string): DemoConversation | null {
-  if (!isDemoConversationId(id)) return null;
-  return demoConversations().find((c) => c.id === id) ?? null;
+export function demoConversationById(
+  id: string,
+  demo: boolean
+): DemoConversation | null {
+  if (!isDemoConversationId(id, demo)) return null;
+  return demoConversations(demo).find((c) => c.id === id) ?? null;
 }
 
 /**
  * The messages of one fixture thread, oldest first — same shape as
  * GET /api/conversations/[id]/messages' `messages[]`.
  *
- * EMPTY unless DEMO_MODE (and for any non-fixture id), which is exactly
+ * EMPTY unless `demo` (and for any non-fixture id), which is exactly
  * what makes ConversationThread fall back to its normal fetch.
  */
 export function demoThreadMessages(
   conversationId: string,
-  viewerId: string
+  viewerId: string,
+  demo: boolean
 ): DemoMessage[] {
-  if (!isDemoConversationId(conversationId)) return [];
+  if (!isDemoConversationId(conversationId, demo)) return [];
   const spec = specById(conversationId);
   if (!spec) return [];
   const byHandle = new Map(participants(spec).map((p) => [p.username, p]));

@@ -3,18 +3,22 @@
 // Polls the unread-count endpoint and renders a small badge over a bell icon.
 // Used by both the desktop sidebar item and the mobile bottom nav.
 import { useEffect, useState } from "react";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { demoUnreadNotificationCount } from "@/lib/demoNotifications";
 
-// DEMO_MODE-ONLY. The bell feed renders DB rows PLUS the fixture rows in
-// src/lib/demoNotifications.ts, so the badge adds the fixtures' unread
-// count to the API's — otherwise the nav says "0" while /notifications
-// says "12 new". It is DERIVED from the same array the page renders (it
-// used to be a hardcoded 12 that agreed with the old fixture list only by
-// luck), so adding or reading a fixture row moves both together.
+// THE VIEWER'S DEMO SWITCH ONLY. The bell feed renders DB rows PLUS the
+// fixture rows in src/lib/demoNotifications.ts, so the badge adds the
+// fixtures' unread count to the API's — otherwise the nav says "0" while
+// /notifications says "12 new". It is DERIVED from the same array the page
+// renders (it used to be a hardcoded 12 that agreed with the old fixture
+// list only by luck), so adding or reading a fixture row moves both
+// together.
 //
-// 0 with NEXT_PUBLIC_DEMO_MODE off: the badge is then the real unread
-// count alone and a true zero hides it, exactly as in production.
-const DEMO_UNREAD = demoUnreadNotificationCount();
+// Added per mount in useUnreadNotifications from useDemoMode() — the shared
+// module state below holds the REAL API count only, because one module
+// serves every viewer during SSR. 0 with the switch off: the badge is then
+// the real unread count alone and a true zero hides it, exactly as in
+// production.
 
 // ── ONE poller, shared by every mount ───────────────────────────────
 // AppShell mounts all THREE consumers of this hook at the same time —
@@ -31,7 +35,7 @@ const DEMO_UNREAD = demoUnreadNotificationCount();
 // second private setInterval anywhere re-introduces the fan-out.
 const POLL_MS = 30_000;
 
-let latest = DEMO_UNREAD;
+let latest = 0;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 const subscribers = new Set<(count: number) => void>();
 
@@ -43,7 +47,7 @@ async function pollUnread(): Promise<void> {
     if (!res.ok) return;
     const data = await res.json();
     if (typeof data.count !== "number") return;
-    latest = data.count + DEMO_UNREAD;
+    latest = data.count;
     for (const notify of subscribers) notify(latest);
   } catch {
     /* swallow — next tick will retry */
@@ -69,10 +73,11 @@ function subscribeUnread(notify: (count: number) => void): () => void {
 
 export function useUnreadNotifications(): number {
   const [count, setCount] = useState<number>(latest);
+  const demo = useDemoMode();
 
   useEffect(() => subscribeUnread(setCount), []);
 
-  return count;
+  return count + demoUnreadNotificationCount(demo);
 }
 
 /**

@@ -9,16 +9,17 @@
 // The fix is two layers (src/lib/demoMode.ts):
 //   · DEMO_MODE stays the BUILD CEILING: no beta build, no demo, no controls;
 //   · on a beta build each viewer flips a `sigma_demo` cookie from the header.
-//     No cookie means real data only. It covers the LIVE-SPACES domain only.
+//     No cookie means real data only. It first covered live spaces only; since
+//     2026-10-19 it covers every fixture in the app (scripts/verify-demo-gate.ts
+//     pins the app-wide half; this gate keeps the live-space half).
 // Alongside it, a per-browser feedback pad for notes typed live during tester
 // and investor sessions.
 //
 // ── WHAT THIS GATE PINS ──
 //   §A  the ceiling: the server read, the client hooks and the layout provider
 //   §B  authority and money never follow the cookie; they stay build-time
-//   §C  nothing reads the switch at module scope, and every reader is on the
-//       removal list (the controls are TEMPORARY; the list is what the
-//       removal walks, so a new reader has to be added to it on purpose)
+//   §C  nothing reads the switch at module scope, every live-space site reads
+//       it, and only the beta controls can flip it
 //   §D  every live-space list: nothing fake with the switch off, real first on
 //   §E  every entry point opens a real space in the v2 room, and only there
 //   §F  executed: the demo-id contract against every fixture, and the shared
@@ -494,11 +495,9 @@ const RUNTIME_REF =
   /\b(getDemoMode|useDemoMode|useRoomDemoFurniture|useBetaControls|readDemoCookieClient|setDemoModeAndReload|DEMO_COOKIE|RoomDemoProvider)\b|sigma_demo|demoModeServer|DemoModeContext|roomDemo["']/;
 for (const f of [
   "src/lib/stream/loadStreamRoomData.ts",
-  "src/app/api/bagwork/bounties/route.ts",
   "src/app/api/bagwork/bounties/[id]/cancel/route.ts",
   "src/app/api/bagwork/bounties/[id]/redeem/route.ts",
   "src/app/api/callouts/cron/resolve/route.ts",
-  "src/app/api/launchpad/[mint]/route.ts",
 ]) {
   const s = read(f);
   check(
@@ -507,6 +506,31 @@ for (const f of [
     exists(f)
       ? `${f}: references \`${RUNTIME_REF.exec(s)?.[0]}\` — keep it on DEMO_MODE`
       : `${f} does not exist — if it moved, move this pin with it (a missing file passes nothing)`
+  );
+}
+{
+  // App-wide demo gate (founder 2026-10-19): the Bag Work board's GET now
+  // lists demo bounties by the viewer's switch — content. The POST creates a
+  // real row whose escrow state must stay build-time.
+  const f = "src/app/api/bagwork/bounties/route.ts";
+  const s = read(f);
+  const post = functionBody(s, /export async function POST\s*\(/);
+  check(
+    "Bag Work's bounty POST never reads the viewer's switch, and keeps the build-time escrow state",
+    post !== "" && !RUNTIME_REF.test(post) && /escrowStatus:\s*!configured && DEMO_MODE \? "FUNDED" : "UNFUNDED"/.test(post),
+    why(f, post === "" ? "no `export async function POST(`" : `POST references \`${RUNTIME_REF.exec(post)?.[0] ?? "—"}\` or lost the DEMO_MODE escrow ternary`)
+  );
+}
+{
+  // GET-only, and its one fixture branch answers a fixture mint's card —
+  // content, so it follows the viewer's switch (it grants nothing).
+  const f = "src/app/api/launchpad/[mint]/route.ts";
+  const s = read(f);
+  check(
+    "/api/launchpad/[mint] is read-only and answers fixture mints only behind the viewer's switch",
+    /function resolveFixtureLaunch\(mint: string, demo: boolean\) \{\s*if \(!demo\) return null;/.test(s) &&
+      !/export async function (POST|PUT|PATCH|DELETE)\b/.test(s),
+    why(f, "expected resolveFixtureLaunch(mint, demo) → null when !demo, and no write handler")
   );
 }
 {
@@ -527,7 +551,7 @@ for (const f of [
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-section("§C  No module-level runtime reads; every reader is on the removal list");
+section("§C  No module-level runtime reads; the live-space sites read it; the controls stay confined");
 
 {
   // A module-scope `const X = useDemoMode() ? A : B` (or a getDemoMode read)
@@ -580,11 +604,15 @@ section("§C  No module-level runtime reads; every reader is on the removal list
   );
 }
 {
-  // THE REMOVAL LIST. The beta controls are temporary: removing them means
-  // replacing each reader below with DEMO_MODE (or false), deleting
-  // src/components/beta, src/lib/beta and src/lib/demoModeServer.ts, and the
-  // two header inserts plus the one AppShell mount. A reader that is not on
-  // this list would survive that removal as a compile error at best.
+  // THE LIVE-SPACE SITES. Since the app-wide demo gate (founder 2026-10-19)
+  // every surface with fixture content reads getDemoMode()/useDemoMode() —
+  // ~150 files, pinned by scripts/verify-demo-gate.ts — so a per-reader
+  // removal list no longer fits. Retiring the beta controls is now: delete
+  // the header controls and pad (src/components/beta/BetaHeaderControls.tsx,
+  // FeedbackPad.tsx, src/lib/beta) and their inserts, and make getDemoMode /
+  // useDemoMode return false (real data only) or DEMO_MODE (the build-wide
+  // demo of old). The readers below are the live-space sites this gate
+  // covers; each must read the switch.
   const REQUIRED = new Set([
     // definitions
     SERVER_TS,
@@ -625,28 +653,23 @@ section("§C  No module-level runtime reads; every reader is on the removal list
     CONTROLS,
     PAD,
   ]);
-  // May read it, need not. The cue-card catalog is dev-only and stands in
-  // for a room when it seeds the live-chat store (no room provider there).
-  const OPTIONAL = new Set([
-    RESOLVER,
-    OPEN_LIVE,
-    COMMUNITY_PAGE,
-    "src/components/beta/feedbackPadState.ts",
-    "src/app/cue-card-review/catalog.tsx",
-  ]);
   const API = /\b(getDemoMode|useDemoMode|useRoomDemoFurniture|useBetaControls|readDemoCookieClient|setDemoModeAndReload)\b/;
   const readers = SRC.filter((f) => API.test(read(f)));
   const notYet = [...REQUIRED].filter((f) => !readers.includes(f));
-  const unlisted = readers.filter((f) => !REQUIRED.has(f) && !OPTIONAL.has(f));
   check(
     `every toggle site reads the viewer's switch (${REQUIRED.size} files)`,
     notYet.length === 0,
     `not reading it: ${notYet.join(", ")}`
   );
+  // The controls themselves (the cookie flip, the controls hook) stay inside
+  // the beta folder: a reader of the switch reads it, it never sets it.
+  const CONTROL_API = /\b(useBetaControls|readDemoCookieClient|setDemoModeAndReload)\b/;
+  const controlUsers = SRC.filter((f) => CONTROL_API.test(read(f)));
+  const strayControls = controlUsers.filter((f) => ![CTX, CONTROLS, PAD].includes(f));
   check(
-    "no file outside the removal list reads it",
-    unlisted.length === 0,
-    `${unlisted.join(", ")} — add to REQUIRED in this gate on purpose (it is the list the removal walks)`
+    "only the provider, the header controls and the pad use the controls API (flip, cookie read, controls hook)",
+    strayControls.length === 0,
+    strayControls.join(", ")
   );
 }
 

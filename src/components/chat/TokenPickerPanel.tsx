@@ -5,12 +5,14 @@
 // done — the frat pins the token and its chart/leaderboard load in the
 // dock. No blackout modal (founder rule).
 //
-// Demo layer: rows come from DEMO_MARKET_ROWS under demo/dev only —
-// flag-off shows the honest empty state until real token search exists.
+// Demo layer: rows come from DEMO_MARKET_ROWS only for a viewer whose demo
+// switch is on (plus plain `next dev` without the beta flag) — switch-off
+// shows the honest empty state until real token search exists.
 
 import { useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { formatUsdCompact } from "@/lib/communities/format";
 import {
   DEMO_MARKET_ROWS,
@@ -33,8 +35,9 @@ export function TokenPickerPanel({
   onClose: () => void;
 }) {
   const [q, setQ] = useState("");
+  const demo = useDemoMode();
   const offer =
-    DEMO_MODE || process.env.NODE_ENV === "development"
+    demo || (!DEMO_MODE && process.env.NODE_ENV === "development")
       ? DEMO_MARKET_ROWS
       : [];
   const norm = q.trim().toLowerCase();

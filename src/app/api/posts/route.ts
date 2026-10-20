@@ -38,6 +38,9 @@ export async function GET(req: Request) {
     Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20)
   );
   const me = await getCurrentUser();
+  // The viewer's demo switch, read once for whichever branch serves this
+  // request (fixture Q-card fallbacks in shapePosts, fixture spaces in For You).
+  const demo = await getDemoMode();
 
   // ── Clips: chronological cursor feed narrowed to video posts ──
   if (url.searchParams.get("type") === "clips") {
@@ -71,7 +74,7 @@ export async function GET(req: Request) {
       take: limit,
       include: feedPostInclude(me?.id ?? null),
     });
-    const shaped = await shapePosts(posts, me);
+    const shaped = await shapePosts(posts, me, demo);
     return NextResponse.json({ posts: shaped });
   }
 
@@ -87,7 +90,7 @@ export async function GET(req: Request) {
     limit,
     // Same per-viewer switch the SSR first page used, so page 2+ never
     // brings fixture spaces back for a viewer whose demo content is off.
-    demo: await getDemoMode(),
+    demo,
   });
   return NextResponse.json({ items, nextCursor });
 }

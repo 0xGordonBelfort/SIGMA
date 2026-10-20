@@ -37,6 +37,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentUser, requireUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import { listingSource } from "@/lib/marketplace/listings";
@@ -184,14 +185,24 @@ function toTraitOffers(
   return [...byTrait.values()].sort((a, b) => b.topOfferUsd - a.topOfferUsd);
 }
 
-async function load(collectionId: string, viewerId: string | null): Promise<MarketOffers> {
+/** `demo` is the viewer's demo switch: on, the seeded levels are merged under
+ *  the users' offers; off, the book is the offers users placed and nothing
+ *  else (offers.ts). */
+async function load(
+  collectionId: string,
+  viewerId: string | null,
+  demo: boolean
+): Promise<MarketOffers> {
   const supply = await prisma.collection
     .findUnique({ where: { id: collectionId }, select: { supply: true } })
     .then((c) => c?.supply ?? 0)
     .catch(() => 0);
 
-  const listings = listingSource(async () => supply);
-  const offers = offerSource(async () => (await listings.summary(collectionId)).floorUsd);
+  const listings = listingSource(async () => supply, demo);
+  const offers = offerSource(
+    async () => (await listings.summary(collectionId)).floorUsd,
+    demo
+  );
 
   const rows = await offers.list(collectionId);
   const { counts, total } = await traitCounts(collectionId);
@@ -232,8 +243,9 @@ export async function GET(_req: Request, ctx: { params: Promise<{ key: string }>
   // Signed-out viewers see the book with an empty `mine` — browsing offers is
   // not a privileged action.
   const user = await getCurrentUser();
+  const demo = await getDemoMode();
   try {
-    return NextResponse.json({ offers: await load(resolved.id, user?.id ?? null) });
+    return NextResponse.json({ offers: await load(resolved.id, user?.id ?? null, demo) });
   } catch (err) {
     console.error("[marketplace/offers] load failed:", err);
     return NextResponse.json({
@@ -301,8 +313,14 @@ export async function POST(req: Request, ctx: { params: Promise<{ key: string }>
     .findUnique({ where: { id: resolved.id }, select: { supply: true } })
     .then((c) => c?.supply ?? 0)
     .catch(() => 0);
-  const listings = listingSource(async () => supply);
-  const offers = offerSource(async () => (await listings.summary(resolved.id)).floorUsd);
+  // demo = false, never the viewer's switch: this WRITES into the book every
+  // viewer reads, and a shared write never follows one viewer's demo content.
+  // (create() touches only the users' book; the seeded levels are read-side.)
+  const listings = listingSource(async () => supply, false);
+  const offers = offerSource(
+    async () => (await listings.summary(resolved.id)).floorUsd,
+    false
+  );
 
   try {
     const rec = await offers.create(input);
@@ -358,8 +376,14 @@ export async function DELETE(req: Request, ctx: { params: Promise<{ key: string 
     .findUnique({ where: { id: resolved.id }, select: { supply: true } })
     .then((c) => c?.supply ?? 0)
     .catch(() => 0);
-  const listings = listingSource(async () => supply);
-  const offers = offerSource(async () => (await listings.summary(resolved.id)).floorUsd);
+  // The viewer's switch: a demo viewer cancelling a seeded level they can see
+  // hears NOT_YOURS, anyone else (who never saw one) hears NOT_FOUND.
+  const demo = await getDemoMode();
+  const listings = listingSource(async () => supply, demo);
+  const offers = offerSource(
+    async () => (await listings.summary(resolved.id)).floorUsd,
+    demo
+  );
 
   const res = await offers.cancel(body.offerId, user.id);
   if (!res.ok) {

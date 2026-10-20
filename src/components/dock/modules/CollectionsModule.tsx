@@ -87,6 +87,7 @@ import {
   type CollectionCardish,
 } from "@/lib/marketplace/client";
 import { money, count as fmtCount, WITHHELD } from "@/lib/marketplace/money";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /** The pill row (founder 2026-10-08). Two deliberate absences: Photography,
  *  dropped for now, and DIAMONDS — those have their own tab and their own
@@ -319,6 +320,7 @@ function RowSkeleton() {
 
 export function CollectionsModule() {
   const router = useRouter();
+  const demo = useDemoMode();
   const [category, setCategory] = useState<Category>("All");
   const [chain, setChain] = useState<ChainId>("all");
   const [take, setTake] = useState(PAGE);
@@ -368,14 +370,15 @@ export function CollectionsModule() {
 
   /* THE FIXTURE RULE, in one expression.
        - a failure never reaches here (it is rendered as an error below);
-       - an UNFILTERED empty table is genuinely empty, so the fixture stands in;
+       - an UNFILTERED empty table is genuinely empty, so the fixture stands in
+         — with the viewer's demo switch on only; off, it is the empty state;
        - a FILTERED empty result is a true answer about the filter and keeps
          its own empty state — sample rows there would answer a question the
          user did not ask. */
   const rows: CollectionCardish[] | null =
     live && live.length > 0
       ? live
-      : live && live.length === 0 && !filtered
+      : live && live.length === 0 && !filtered && demo
         ? FIXTURE_ROWS
         : live;
 
@@ -509,6 +512,13 @@ export function CollectionsModule() {
           {Array.from({ length: 6 }, (_, i) => (
             <RowSkeleton key={i} />
           ))}
+        </div>
+      ) : rows && rows.length === 0 && !filtered ? (
+        /* The catalog itself is empty (no filter applied, demo switch off). */
+        <div className="px-4 py-8 text-center">
+          <p className="text-[12.5px] font-semibold text-ink-300">
+            No collections yet.
+          </p>
         </div>
       ) : rows && rows.length === 0 ? (
         /* A TRUE ANSWER, SAID OUT LOUD. The chain case is the one that reads

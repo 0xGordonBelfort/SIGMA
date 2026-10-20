@@ -170,7 +170,7 @@ console.log("\n── 4. One table, two networks: the record route stamps evmCha
       "the Pre-launch tab's reader (src/lib/grind/preLaunch.ts) reads Solana-only campaigns and no launch or community of its own"
     );
     check(
-      /getPreLaunchProjects\(communities\)/.test(page) && /const communities = await getCommunities\(\)/.test(page),
+      /getPreLaunchProjects\(communities\)/.test(page) && /const communities = await getCommunities\(demo\)/.test(page),
       "  └ and /communities builds its cards from discovery's network-filtered directory (getPreLaunchProjects(communities))"
     );
     check(

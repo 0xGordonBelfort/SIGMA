@@ -16,7 +16,9 @@ import {
 import { fanoutCallout } from "@/lib/notifications";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { demoRecentCallouts } from "@/lib/mock-content";
+import { fixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
 
 const Schema = z.object({
   subjectKind: z.enum(["TOKEN", "MARKET"]),
@@ -55,35 +57,47 @@ export async function GET(req: Request) {
     Math.min(50, Number.isFinite(requested) ? requested : 24)
   );
 
-  // Same demo seam by-mint already carries, for the same reason: with the flag
-  // on, the fixture mints are the only tokens with callers, so a real query
-  // returns nothing and the browsing feed reads as broken. Checked BEFORE the
-  // query so a demo request does not pay for a dead round trip. [] with the
-  // flag off, so a real deployment's feed comes only from the database.
-  if (DEMO_MODE) {
-    const demo = demoRecentCallouts(limit);
-    if (demo.length > 0) {
-      return NextResponse.json({ count: demo.length, callouts: demo });
+  // Same demo seam by-mint already carries, for the same reason: with the
+  // viewer's demo switch on, the fixture mints are the only tokens with
+  // callers, so a real query returns nothing and the browsing feed reads as
+  // broken. Checked BEFORE the query so a demo request does not pay for a dead
+  // round trip. [] with the switch off, so the feed comes only from the
+  // database.
+  const demo = await getDemoMode();
+  if (demo) {
+    const seeded = demoRecentCallouts(demo, limit);
+    if (seeded.length > 0) {
+      return NextResponse.json({ count: seeded.length, callouts: seeded });
     }
   }
 
-  const rows = await prisma.callout
-    .findMany({
-      where: { subjectKind: "TOKEN" },
-      orderBy: { createdAt: "desc" },
-      take: limit,
-      select: {
-        id: true,
-        createdAt: true,
-        calledAtMarketCapUsd: true,
-        subjectId: true,
-        subjectName: true,
-        status: true,
-        quote: true,
-        heartCount: true,
-        user: { select: { username: true, displayName: true, avatarUrl: true } },
-      },
-    })
+  // With the switch off, calls on FIXTURE subjects (a fixture-catalog mint —
+  // src/lib/callouts/fixtureSubject.ts, the rule the cron prices them by) stay
+  // out of the feed: those tokens do not exist for this viewer. With it on,
+  // the feed reads the whole table as before. A failed fixture read empties
+  // the feed like a failed feed read does, rather than letting fixtures in.
+  const rows = await (demo ? Promise.resolve<string[]>([]) : fixtureCalloutIds())
+    .then((fixtureIds) =>
+      prisma.callout.findMany({
+        where: {
+          subjectKind: "TOKEN",
+          ...(fixtureIds.length > 0 ? { id: { notIn: fixtureIds } } : {}),
+        },
+        orderBy: { createdAt: "desc" },
+        take: limit,
+        select: {
+          id: true,
+          createdAt: true,
+          calledAtMarketCapUsd: true,
+          subjectId: true,
+          subjectName: true,
+          status: true,
+          quote: true,
+          heartCount: true,
+          user: { select: { username: true, displayName: true, avatarUrl: true } },
+        },
+      })
+    )
     .catch(() => []);
 
   // One query for every mint on the page rather than a lookup per row — the

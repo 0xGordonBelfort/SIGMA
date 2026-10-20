@@ -1,4 +1,4 @@
-// Bag Work — demo bounties + Top Earners (DEMO_MODE / empty-DB fallback only).
+// Bag Work — demo bounties + Top Earners (demo-switch / empty-DB fallback only).
 //
 // ── COHERENCE ────────────────────────────────────────────────────────────
 // Every poster, earner and payee here is one of the CANONICAL personas from
@@ -19,15 +19,15 @@
 // and none is on-chain-escrowed, so nothing here can be mistaken for money
 // that actually moved.
 //
-// EVERY export short-circuits to empty when DEMO_MODE is off. The call sites
-// (getBounties / leaderboard.ts) already gate, so this is belt-and-braces:
-// with the flag off the board renders exactly the honest empty state it does
-// today, even if a future caller forgets the guard.
+// EVERY builder takes a required `demo` (the viewer's demo switch) and
+// short-circuits to empty when it is false. The call sites (getBounties /
+// leaderboard.ts) already gate, so this is belt-and-braces: with the switch
+// off the board renders exactly the honest empty state it does today, even
+// if a future caller forgets the guard.
 //
 // Multi-winner shape: slot counts + a viewerClaim on the rows that simulate
 // "you" working.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { DEMO_SOL_USD } from "@/lib/portfolio/demoStory";
 import { PERSONAS, getPersonaByHandle } from "@/lib/mock-content";
 import { FAKE_SIGMA_LAUNCHES } from "@/components/launchpad/fakeLaunches";
@@ -480,8 +480,11 @@ function toVM(seed: Seed): BountyVM {
 
 const EMPTY_BOARD: { available: BountyVM[]; mine: BountyVM[] } = { available: [], mine: [] };
 
-export function demoBounties(viewerId: string | null): { available: BountyVM[]; mine: BountyVM[] } {
-  if (!DEMO_MODE) return EMPTY_BOARD;
+export function demoBounties(
+  viewerId: string | null,
+  demo: boolean
+): { available: BountyVM[]; mine: BountyVM[] } {
+  if (!demo) return EMPTY_BOARD;
   // The viewer flags on the seeds simulate "you" for a SIGNED-IN demo user.
   // With no session there is no "you" — the real loader says the same thing
   // (getBounties' toVM: `viewerIsPoster: !!viewerId && …`, viewerClaim only
@@ -500,9 +503,9 @@ export function demoBounties(viewerId: string | null): { available: BountyVM[]; 
 /** Right-rail "Highest value · Open" — DERIVED from the board above, sorted by
  *  USD, so the panel can never name a bounty at a price the card disagrees
  *  with (the old hand-written list had already drifted). */
-export function demoHighestOpen(): HighestOpenVM[] {
-  if (!DEMO_MODE) return [];
-  return demoBounties(null)
+export function demoHighestOpen(demo: boolean): HighestOpenVM[] {
+  if (!demo) return [];
+  return demoBounties(null, demo)
     .available.slice()
     .sort((a, b) => (b.reward.usd ?? 0) - (a.reward.usd ?? 0))
     .map((b) => ({
@@ -545,8 +548,8 @@ function payoutUsd(p: (typeof PAYOUTS)[number]): number | null {
   return l && l.priceUsd > 0 ? Math.round(p.amount * l.priceUsd) : null;
 }
 
-export function demoRecentPayouts(): RecentPayoutVM[] {
-  if (!DEMO_MODE) return [];
+export function demoRecentPayouts(demo: boolean): RecentPayoutVM[] {
+  if (!demo) return [];
   return PAYOUTS.slice()
     .sort((a, b) => a.minsAgo - b.minsAgo)
     .map((p, i) => {
@@ -585,8 +588,8 @@ const EARNER_HISTORY: Array<{
   { handle: "ronanmint", completed: 6, priorSol: 4.2, priorUsdc: 0, priorTokenBounties: 2 },
 ];
 
-export function demoTopEarners(): TopEarnerVM[] {
-  if (!DEMO_MODE) return [];
+export function demoTopEarners(demo: boolean): TopEarnerVM[] {
+  if (!demo) return [];
   const rows = EARNER_HISTORY.map((h) => {
     const who = persona(h.handle);
     const theirs = PAYOUTS.filter((p) => p.handle === h.handle);

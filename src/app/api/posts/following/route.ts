@@ -27,6 +27,7 @@ import {
   type RepostedBy,
   type ShapedFeedPost,
 } from "@/lib/posts";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export async function GET(req: Request) {
   let me;
@@ -165,7 +166,9 @@ export async function GET(req: Request) {
 
   const shaped = await shapePosts(
     pageEntries.map((e) => e.post),
-    me
+    me,
+    // The viewer's switch: only the fixture Q-card fallback reads it.
+    await getDemoMode()
   );
   const shapedById = new Map(shaped.map((p) => [p.id, p]));
   const out: ShapedFeedPost[] = [];

@@ -36,6 +36,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import {
   effectiveCollectionStatus,
   collectionClockFor,
@@ -78,7 +79,8 @@ export interface MarketCollectionCard {
   clockIso: string | null;
   chain: MarketChain | null;
   category: string;
-  /** Synthesized — there is no Listing model. Stamped through `gaps`. */
+  /** Synthesized for a viewer with the demo switch on — there is no Listing
+   *  model — and null for everyone else. Stamped through `gaps`. */
   floorUsd: number | null;
   /** NULL, and it must stay null: a 24h change needs a price history that
    *  does not exist, and 0% would read as "flat", which is a claim. */
@@ -107,6 +109,9 @@ const SELECT = {
 
 export async function GET(req: Request) {
   await getCurrentUser();
+  // The viewer's demo switch, read once for the request: it decides whether
+  // the cards' floors come off the synthesized book (listings.ts) or are null.
+  const demo = await getDemoMode();
   const { searchParams } = new URL(req.url);
 
   const category = (searchParams.get("category") ?? "All") as MarketCategory;
@@ -240,7 +245,7 @@ export async function GET(req: Request) {
     });
     if (!matchesCategory(category, cat)) continue;
 
-    const listings = listingSource(async () => r.supply);
+    const listings = listingSource(async () => r.supply, demo);
     const summary = await listings.summary(r.id);
     const status = effectiveCollectionStatus(r);
 
@@ -281,8 +286,8 @@ export async function GET(req: Request) {
     totalIsWindowed: classifying,
     source: "derived",
     gaps: mergeGaps([
-      GAP_LISTINGS(true),
-      GAP_FLOOR(true),
+      GAP_LISTINGS(demo),
+      GAP_FLOOR(demo),
       GAP_SECONDARY_SALES(),
       GAP_CATEGORY(),
     ]),

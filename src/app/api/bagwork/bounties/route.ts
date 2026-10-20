@@ -4,6 +4,7 @@ import { requireUser, getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { USDC_MINT_ADDRESS } from "@/lib/solanaConfig";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import { canPostBounty } from "@/lib/bagwork/entitlement";
@@ -15,9 +16,12 @@ import type { BountyCurrency } from "@/lib/bagwork/types";
 export const dynamic = "force-dynamic";
 
 // GET /api/bagwork/bounties — the board + the viewer's own bounties.
+// The demo rows follow the viewer's switch (display only, the same value the
+// /diamonds server render used, so a refetch never disagrees with it). The
+// POST's FUNDED-without-escrow path below stays on the DEMO_MODE build flag.
 export async function GET() {
-  const user = await getCurrentUser();
-  const { available, mine } = await getBounties(user?.id ?? null);
+  const [user, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
+  const { available, mine } = await getBounties(user?.id ?? null, demo);
   return NextResponse.json({ available, mine });
 }
 

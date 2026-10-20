@@ -2,8 +2,8 @@
 //
 // ⚠️ THE CONTRACT CHANGED 2026-10-16, and it now matches lib/syndicates/demo
 // EXACTLY — which is the point, because that module already solved this:
-//   • demoGrindProjects()      → DEMO_MODE only. Beta runs with the flag on,
-//                                so the cards render there for review.
+//   • demoGrindProjects(demo)  → only when the viewer's demo switch is on
+//                                (an admin on the beta), for review.
 //   • PREVIEW_GRIND_PROJECTS   → the dev /preview route passes it directly,
 //                                so design review works with the flag off.
 //
@@ -28,7 +28,6 @@
 // numbers would make it decorative — and would let the weights drift from
 // what the board appears to justify.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { PERSONAS } from "@/lib/mock-content";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import type { UserBadge } from "@/components/org/BadgeIcon";
@@ -366,10 +365,11 @@ export const PREVIEW_GRIND_PROJECTS: GrindProjectVM[] = PROJECTS.map((p, i) => {
   };
 });
 
-/** The demo cohort for the REAL /communities route — DEMO_MODE only, the
- *  same contract as demoSyndicates(). Empty with the flag off. */
-export function demoGrindProjects(): GrindProjectVM[] {
-  if (!DEMO_MODE) return [];
+/** The demo cohort for the REAL /communities route — only when the viewer's
+ *  demo switch is on, the same contract as demoSyndicates(). Empty with the
+ *  switch off. */
+export function demoGrindProjects(demo: boolean): GrindProjectVM[] {
+  if (!demo) return [];
   /* ⚠️ THE MIGRATION IS A FILTER (founder 2026-10-16: "pre-launch tokens need
      to migrate to the communities tab once they go live").
 

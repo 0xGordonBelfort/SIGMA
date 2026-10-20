@@ -110,6 +110,7 @@
 
 import { NextResponse } from "next/server";
 
+import { getDemoMode } from "@/lib/demoModeServer";
 import {
   ACTIVITY_AVAILABLE_EVENTS,
   ACTIVITY_PAGE_SIZE,
@@ -211,6 +212,10 @@ export interface ActivityResponse {
 // TTL is deliberately short. This is a live feed whose rows are keyed on a
 // clock, and 10s of staleness is invisible next to `agoMin` rounding while
 // still absorbing the tab's own re-fetch storms (mount + focus + poll).
+//
+// ⚠️ REAL FEEDS ONLY. A viewer with the demo switch on gets each row's item
+// with the synthesized listing on it, and this Map is shared by every viewer,
+// so a demo request bypasses it entirely (no read, no coalescing, no write).
 const CACHE_TTL_MS = 10_000;
 const MAX_CACHE_ENTRIES = 500;
 const cache = new Map<string, { at: number; payload: ActivityResponse }>();
@@ -244,7 +249,7 @@ function putCache(key: string, payload: ActivityResponse) {
  *  the two ever disagree, activity.ts is the definition of record. The
  *  available/unavailable split, by contrast, IS imported, so the filter bar
  *  renders correctly even on the failure path. */
-function degradedActivity(): MarketActivity {
+function degradedActivity(demo: boolean): MarketActivity {
   return {
     rows: [],
     availableEvents: [...ACTIVITY_AVAILABLE_EVENTS],
@@ -254,7 +259,7 @@ function degradedActivity(): MarketActivity {
     gaps: mergeGaps([
       GAP_SECONDARY_SALES(),
       GAP_TRANSFERS(),
-      GAP_LISTINGS(true),
+      GAP_LISTINGS(demo),
       GAP_OFFERS(),
       GAP_ITEM_MINT_LINK(),
     ]),
@@ -384,6 +389,15 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
   // the same feed are two different payloads.
   const cacheKey = [resolved.id, take, [...requested].sort().join("+"), cursor ?? ""].join("|");
 
+  // A demo viewer never touches the shared cache (see BOUNDED RESPONSE CACHE).
+  const demo = await getDemoMode();
+  if (demo) {
+    const payload = await load(key, take, requested, cursor, !cursor, true);
+    const out: ActivityResponse =
+      requestedUnavailable.length > 0 ? { ...payload, requestedUnavailable } : payload;
+    return NextResponse.json(out, { headers: { "Cache-Control": "no-store" } });
+  }
+
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
     return NextResponse.json(hit.payload, { headers: { "Cache-Control": "no-store" } });
@@ -393,7 +407,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
   const pending =
     inflight.get(cacheKey) ??
     (() => {
-      const p = load(key, take, requested, cursor, !cursor).finally(() => {
+      // demo is false on this path: the cache and `inflight` hold real feeds only.
+      const p = load(key, take, requested, cursor, !cursor, false).finally(() => {
         inflight.delete(cacheKey);
       });
       inflight.set(cacheKey, p);
@@ -423,7 +438,8 @@ async function load(
   take: number,
   events: MarketActivityEvent[],
   cursor: string | null,
-  isFirstPage: boolean
+  isFirstPage: boolean,
+  demo: boolean
 ): Promise<ActivityResponse> {
   let activity: MarketActivity | null;
   try {
@@ -434,13 +450,14 @@ async function load(
       // passed through as absence, not as the full list.
       ...(events.length > 0 ? { events } : {}),
       cursor,
+      demo,
     });
   } catch {
     // The loader catches its own DB reads, so reaching here means something
     // around them threw (the identity batch, the listing source). Degrade:
     // 200, empty, labelled. A 500 here would blank a tab on a page whose
     // other eight tabs are fine.
-    return { activity: degradedActivity(), error: "ACTIVITY_READ_FAILED" };
+    return { activity: degradedActivity(demo), error: "ACTIVITY_READ_FAILED" };
   }
 
   if (!activity) {
@@ -450,7 +467,7 @@ async function load(
     // second cause and misleading for a page the user is currently looking
     // at, so this degrades instead — a distinct code, because it is a
     // distinct cause from an unknown key.
-    return { activity: degradedActivity(), error: "COLLECTION_UNREADABLE" };
+    return { activity: degradedActivity(demo), error: "COLLECTION_UNREADABLE" };
   }
 
   // ⚠️ THE ONE PLACE A FAILED READ IS PROVABLE. See the header: on page one,

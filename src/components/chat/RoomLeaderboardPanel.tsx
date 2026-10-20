@@ -136,9 +136,18 @@ export function RoomLeaderboardPanel({
   // null = keep the passed rows. Amounts print compact under the pct,
   // wallet-only holders print their wallet via the `sub` slot.
   const [realRows, setRealRows] = useState<RoomLeaderRow[] | null>(null);
+  // Where the holder read stands, so an empty list never reads as "no
+  // holders" while it is still loading or after it failed.
+  const [holdersState, setHoldersState] = useState<
+    "idle" | "pending" | "failed" | "done"
+  >("idle");
   useEffect(() => {
     setRealRows(null);
-    if (!holdersMint) return;
+    if (!holdersMint) {
+      setHoldersState("idle");
+      return;
+    }
+    setHoldersState("pending");
     let stop = false;
     (async () => {
       try {
@@ -146,7 +155,10 @@ export function RoomLeaderboardPanel({
           `/api/launchpad/${encodeURIComponent(holdersMint)}/holders`,
           { cache: "no-store" }
         );
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (!stop) setHoldersState("failed");
+          return;
+        }
         const data = (await res.json()) as {
           holders?: {
             owner: string | null;
@@ -159,8 +171,9 @@ export function RoomLeaderboardPanel({
           }[];
           error?: string;
         };
-        if (stop || data.error || !data.holders || data.holders.length === 0)
-          return;
+        if (stop) return;
+        setHoldersState(data.error || !data.holders ? "failed" : "done");
+        if (data.error || !data.holders || data.holders.length === 0) return;
         const short = (s: string) =>
           s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
         setRealRows(
@@ -177,6 +190,7 @@ export function RoomLeaderboardPanel({
         );
       } catch {
         /* chain read failed — passed rows stay. */
+        if (!stop) setHoldersState("failed");
       }
     })();
     return () => {
@@ -241,6 +255,20 @@ export function RoomLeaderboardPanel({
           there is ONE surface here instead of three (panel → box → row). */}
       <div className="mx-2.5 my-2 max-h-[524px] min-h-0 flex-1 overflow-hidden rounded-xl">
       <ol className="h-full space-y-1.5 overflow-y-auto p-2">
+        {/* Empty list with a holder read (the switch off leaves no demo
+            cohort under it): say where the read stands, rather than an
+            empty box that reads as a broken panel. "No holders" only once
+            the read came back empty; a host that passes no holdersMint
+            owns its own loading/empty states. */}
+        {listRows.length === 0 && holdersMint && (
+          <li className="px-2 py-3 text-[12px] text-ink-500">
+            {holdersState === "failed"
+              ? "Holders couldn't be read right now."
+              : holdersState === "done"
+                ? "No holders to show yet."
+                : "Loading holders…"}
+          </li>
+        )}
         {listRows.map((r, i) => {
           const medal = i < 3 ? MEDAL_TONES[i] : null;
           const down = r.value.startsWith("−") || r.value.startsWith("-");

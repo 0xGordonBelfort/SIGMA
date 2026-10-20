@@ -32,20 +32,29 @@
 //      so it can only ever answer for the viewer — which is why it is called
 //      only when the profile being viewed IS the viewer's.
 //   2. SAMPLE — a deterministic per-handle tape, for every OTHER profile and
-//      whenever the real call is empty or unreachable. It carried an amber
-//      "sample tape" banner until 2026-10-06; the founder cut it as noise, so
-//      the fallback is now silent and the panel reads the same either way.
-//      There is no route that reads another account's swaps yet; when one
-//      lands, swap the fetch and delete branch 2.
+//      whenever the real call is empty or unreachable, ONLY with the viewer's
+//      demo switch on. It carried an amber "sample tape" banner until
+//      2026-10-06; the founder cut it as noise, so the fallback is silent.
+//      With the switch off there is no fallback: the panel says why it is
+//      empty (no swaps yet, another account's history, signed out) or that
+//      the read failed, with a retry. There is no route that reads another
+//      account's swaps yet; when one lands, swap the fetch and delete
+//      branch 2.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { useDockStripControls } from "@/components/dock/DockStripControlsContext";
 import { DEV_PREVIEW_HANDLE, demoSwapTape, type DemoSwapRow } from "@/lib/profile-demo";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { DockErrorBanner } from "./DockListRow";
 
 /** Which side the panel is filtered to. `null` = all swaps, the default. */
 type SideFilter = "buy" | "sell" | null;
+
+/** Why the tape is empty when there is no sample to fall back on (the
+ *  viewer's demo switch off). `null` = the rows are the answer. */
+type EmptyReason = "none" | "other" | "signedOut" | "failed" | null;
 
 /** Shape of the rows GET /api/portfolio/activity returns (ActivityVM). */
 interface ActivityApiRow {
@@ -101,17 +110,24 @@ export function SwapsModule() {
   const subjectKey =
     subject.kind === "profile" ? `profile:${subject.handle}` : "self";
 
+  const demo = useDemoMode();
   const [rows, setRows] = useState<DemoSwapRow[] | null>(null);
+  const [emptyReason, setEmptyReason] = useState<EmptyReason>(null);
   const [side, setSide] = useState<SideFilter>(null);
+  const [attempt, setAttempt] = useState(0);
 
   const load = useCallback(
     async (alive: () => boolean) => {
       const subj = subjectKey.startsWith("profile:")
         ? subjectKey.slice("profile:".length)
         : null;
-      const fallback = (seed: string) => {
+      // The sample tape stands in only with the viewer's demo switch on;
+      // off, the panel shows the real reason it has no rows.
+      const fallback = (seed: string, why: Exclude<EmptyReason, null>) => {
         if (!alive()) return;
-        setRows(demoSwapTape(seed));
+        const sample = demoSwapTape(seed, demo);
+        setRows(sample);
+        setEmptyReason(sample.length > 0 ? null : why);
       };
       try {
         // The activity route resolves its subject from the SESSION, never
@@ -119,14 +135,19 @@ export function SwapsModule() {
         // tape (the feed, and their own profile) and the wrong one for
         // anybody else's profile. Ask who the viewer is before trusting it.
         const meRes = await fetch("/api/me");
-        if (!meRes.ok) return fallback(subj ?? "sigma");
+        if (!meRes.ok) {
+          return fallback(
+            subj ?? "sigma",
+            meRes.status === 401 ? (subj !== null ? "other" : "signedOut") : "failed"
+          );
+        }
         const me = (await meRes.json()) as { user?: { username?: string } };
         const viewer = (me.user?.username ?? "").toLowerCase();
         // A profile that is not the viewer's has no route to read yet.
-        if (subj !== null && subj !== viewer) return fallback(subj);
+        if (subj !== null && subj !== viewer) return fallback(subj, "other");
 
         const res = await fetch("/api/portfolio/activity");
-        if (!res.ok) return fallback(subj ?? (viewer || "sigma"));
+        if (!res.ok) return fallback(subj ?? (viewer || "sigma"), "failed");
         const json = (await res.json()) as { activity?: ActivityApiRow[] };
         const live: DemoSwapRow[] = (json.activity ?? [])
           .filter((a) => a.kind === "buy" || a.kind === "sell")
@@ -140,13 +161,14 @@ export function SwapsModule() {
             ago: a.at,
           }));
         if (!alive()) return;
-        if (live.length === 0) return fallback(subj ?? (viewer || "sigma"));
+        if (live.length === 0) return fallback(subj ?? (viewer || "sigma"), "none");
         setRows(live);
+        setEmptyReason(null);
       } catch {
-        fallback(subj ?? "sigma");
+        fallback(subj ?? "sigma", "failed");
       }
     },
-    [subjectKey]
+    [subjectKey, demo]
   );
 
   useEffect(() => {
@@ -155,7 +177,13 @@ export function SwapsModule() {
     return () => {
       on = false;
     };
-  }, [load]);
+  }, [load, attempt]);
+
+  const retry = useCallback(() => {
+    setRows(null);
+    setEmptyReason(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   const shown = useMemo(
     () => (rows ?? []).filter((r) => (side ? r.side === side : true)),
@@ -189,6 +217,10 @@ export function SwapsModule() {
     );
     return () => setStripControls(null);
   }, [setStripControls, side]);
+
+  if (rows !== null && rows.length === 0 && emptyReason === "failed") {
+    return <DockErrorBanner text="Couldn't load swaps." onRetry={retry} />;
+  }
 
   if (rows === null) {
     return (
@@ -229,7 +261,13 @@ export function SwapsModule() {
 
       {shown.length === 0 ? (
         <div className="px-4 py-10 text-center text-[12px] text-ink-400">
-          No {side === "buy" ? "buys" : "sells"} on this account.
+          {rows.length > 0
+            ? `No ${side === "buy" ? "buys" : "sells"} on this account.`
+            : emptyReason === "other"
+              ? "Swap history for other accounts isn't available yet."
+              : emptyReason === "signedOut"
+                ? "Sign in to see your swaps."
+                : "No swaps yet."}
         </div>
       ) : (
         <div className="pb-2">

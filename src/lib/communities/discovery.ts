@@ -3,13 +3,12 @@ import { prisma } from "@/lib/prisma";
 import { getBadgesForUsers } from "@/lib/badges";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import { demoExtrasFor, demoGatedFor } from "@/lib/communities/demo";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { DEMO_ROOM_ID_PREFIXES, TEST_AUDIO_SPACE_ID } from "@/lib/streams/demoRoomIds";
-// DEMO_MODE-ONLY (see demoCommunityCards at the foot of this file):
-// `demoFairLaunches()` is the canonical demo market cohort — the six fair
+// DEMO-ONLY (see demoCommunityCards at the foot of this file):
+// `demoFairLaunches(demo)` is the canonical demo market cohort — the six fair
 // FAKE_SIGMA_LAUNCHES rows plus the shared registry the Terminal board and
-// the DEX screener resolve through — and it returns [] with the flag off.
+// the DEX screener resolve through — and it returns [] with the switch off.
 // `getPersonaByHandle` is the canonical eight-persona cast.
 import { demoFairLaunches } from "@/lib/launchpad/demoLaunches";
 import { getPersonaByHandle } from "@/lib/mock-content";
@@ -37,9 +36,9 @@ const REAL_SPACE_ONLY = {
 // Community choices), chain (TokenLaunch.chain), creator identity when
 // the launch resolves to a Sigma user, live (creator hosts a LIVE stream),
 // badges (getBadgesForUsers — founder gold check / org / Δ, data-driven).
-// DEMO fields (deterministic per ticker, see lib/communities/demo.ts):
-// hearts/diamonds baselines, demo creator + demo badges for launches with
-// no resolvable Sigma creator, art motif/hue.
+// DEMO fields (deterministic per ticker, see lib/communities/demo.ts): art
+// motif/hue on every card; hearts/diamonds baselines, creator and badges
+// on the demo directory's cards only (a real card never wears them).
 export interface CommunityCardVM {
   mint: string;
   name: string;
@@ -80,7 +79,7 @@ export interface CommunityCardVM {
   /** Badge list for BadgeRow — real (getBadgesForUsers) for resolvable
    *  creators, mockup-deterministic for demo rows. */
   badges: UserBadge[];
-  /** Demo baselines (DEMO_MODE only — 0 on the real path). Hearts on top of
+  /** Demo baselines (the demo directory only — 0 on every real card). Hearts on top of
    *  this baseline are REAL: useCardEngagement hydrates and POSTs the
    *  CueHeart ledger at /api/cue-hearts. TODO: a real launch-DIAMOND API —
    *  that half is still unbuilt. */
@@ -104,29 +103,6 @@ function trendingScore(c: {
   const recency = 1 / Math.sqrt(1 + c.ageDays / 30);
   const momentum = 1 + Math.min(2, Math.abs(c.change24hPct) / 50);
   return mc * recency * momentum;
-}
-
-// Demo-only badges for launches without a resolvable creator (BadgeIcon
-// shapes: bare gold check / canonical Δ glyph). Real creators always go
-// through getBadgesForUsers instead.
-function demoBadges(extras: { verified: boolean; delta: boolean }): UserBadge[] {
-  const out: UserBadge[] = [];
-  if (extras.verified)
-    out.push({
-      kind: "FOUNDER",
-      orgSlug: "_demo_verified",
-      orgName: "Verified",
-      badgeUrl: null,
-      goldCheck: true,
-    });
-  if (extras.delta)
-    out.push({
-      kind: "DELTA",
-      orgSlug: "_demo_delta",
-      orgName: "Delta affiliate",
-      badgeUrl: null,
-    });
-  return out;
 }
 
 /** What one card is built from — getCommunities and getCommunityCardsByMint
@@ -166,7 +142,7 @@ type CardRow = Prisma.CommunityGetPayload<{ select: typeof CARD_SELECT }>;
 // EVERY community is listed, chat or no chat, gated or not (founder
 // 2026-10-17: "Every token gets a communities-page entry by default") — the
 // two flags change what a click OPENS, never whether the entry exists.
-export async function getCommunities(): Promise<CommunityCardVM[]> {
+export async function getCommunities(demo: boolean): Promise<CommunityCardVM[]> {
   const [rows, liveStreams] = await Promise.all([
     prisma.community.findMany({
       // ⚠️ THE ROBINHOOD NETWORK FILTER, THROUGH THE LAUNCH RELATION. One
@@ -198,11 +174,12 @@ export async function getCommunities(): Promise<CommunityCardVM[]> {
   const cards = await toCards(rows, new Set(liveStreams.map((s) => s.creatorId)));
 
   // REAL ROWS ALWAYS WIN. Only when the query came back completely empty
-  // AND DEMO_MODE is on does the demo directory stand in — one real
-  // community in the database means the page shows that one community and
-  // nothing else. With the flag off this is `cards` verbatim, so
-  // /communities keeps rendering its honest "No communities yet" state.
-  const list = cards.length > 0 || !DEMO_MODE ? cards : demoCommunityCards();
+  // AND the viewer's demo switch is on does the demo directory stand in —
+  // one real community in the database means the page shows that one
+  // community and nothing else. With the switch off this is `cards`
+  // verbatim, so /communities keeps rendering its honest "No communities
+  // yet" state.
+  const list = cards.length > 0 || !demo ? cards : demoCommunityCards(demo);
 
   // Assign trending ranks (top 8 by the deterministic heuristic).
   [...list]
@@ -296,9 +273,9 @@ async function toCards(rows: CardRow[], liveCreatorIds: ReadonlySet<string>): Pr
       //   1. the Sigma user who owns the launch (links to their profile);
       //   2. the REAL on-chain creator wallet, truncated (no profile to
       //      link to — isReal:false keeps it from routing to a 404);
-      //   3. the seeded demo handle — DEMO_MODE ONLY. Outside demo a real
-      //      community must never wear an invented @handle (the same rule
-      //      the market cue cards follow).
+      //   3. nothing. A real community never wears an invented @handle
+      //      (the same rule the market cue cards follow); the demo
+      //      directory below carries its cohort's own handles.
       creator: realCreator
         ? {
             handle: realCreator.username,
@@ -311,32 +288,23 @@ async function toCards(rows: CardRow[], liveCreatorIds: ReadonlySet<string>): Pr
               avatarUrl: null,
               isReal: false,
             }
-          : DEMO_MODE
-            ? { handle: extras.demoHandle, avatarUrl: null, isReal: false }
-            // No Sigma owner and no on-chain address: there is no identity
-            // to show. Empty handle → the card renders "Creator unknown" as
-            // plain text instead of a fake @mention.
-            : { handle: "", avatarUrl: null, isReal: false },
+          // No Sigma owner and no on-chain address: there is no identity
+          // to show. Empty handle → the card renders "Creator unknown" as
+          // plain text instead of a fake @mention.
+          : { handle: "", avatarUrl: null, isReal: false },
+      // Only a creator who hosts a REAL space is live. A launch with no
+      // Sigma creator never is — a real ticker that collides with a demo
+      // one (GRIND/CANDL/FROG/PIT) must never be badged LIVE.
       live:
-        r.launch.createdById != null
-          ? liveCreatorIds.has(r.launch.createdById)
-          : // Demo rows have no creator who could be live; keep the mockup's
-            // LIVE states for the known demo tickers so the review shows them.
-            // DEMO_MODE-only: a real launch whose ticker happens to collide
-            // (GRIND/CANDL/FROG/PIT) must never be badged LIVE.
-            DEMO_MODE &&
-            ["GRIND", "CANDL", "FROG", "PIT"].includes(r.launch.ticker),
-      badges: realCreator
-        ? (badgeMap.get(r.launch.createdById!) ?? [])
-        : DEMO_MODE
-          ? demoBadges(extras)
-          : [],
-      // Seeded engagement baselines are DEMO-ONLY (matching the token
-      // cards' convention) — real communities start at their true 0, and the
-      // live ♥ totals then come from the CueHeart ledger (/api/cue-hearts,
-      // hydrated by useCardEngagement). Diamonds have no API yet.
-      hearts: DEMO_MODE ? extras.hearts : 0,
-      diamonds: DEMO_MODE ? extras.diamonds : 0,
+        r.launch.createdById != null && liveCreatorIds.has(r.launch.createdById),
+      badges: realCreator ? (badgeMap.get(r.launch.createdById!) ?? []) : [],
+      // Seeded engagement baselines belong to the demo directory alone
+      // (matching the token cards' convention) — real communities start at
+      // their true 0, and the live ♥ totals then come from the CueHeart
+      // ledger (/api/cue-hearts, hydrated by useCardEngagement). Diamonds
+      // have no API yet.
+      hearts: 0,
+      diamonds: 0,
       motif: extras.motif,
       hue: extras.hue,
       rank: null, // getCommunities fills the trending ranks; by-mint cards keep null
@@ -344,7 +312,7 @@ async function toCards(rows: CardRow[], liveCreatorIds: ReadonlySet<string>): Pr
   });
 }
 
-/* ── DEMO_MODE fallback directory ───────────────────────────────────── */
+/* ── Demo fallback directory ────────────────────────────────────────── */
 
 /**
  * The demo database is frozen and the `community` table has ZERO rows, so
@@ -357,18 +325,20 @@ async function toCards(rows: CardRow[], liveCreatorIds: ReadonlySet<string>): Pr
  * identical numbers its cue card, the Terminal board and the DEX screener
  * already show. No parallel cast, no second set of prices.
  *
- * DEMO_MODE contract — belt and braces: `demoFairLaunches()` returns [] on
- * its own with the flag off, AND the single call site is guarded on
- * DEMO_MODE. Nothing here can leak into a flag-off render.
+ * Demo contract — belt and braces: this returns [] unless the caller's
+ * `demo` is true, `demoFairLaunches(demo)` returns [] on its own without it,
+ * AND the single call site is guarded on `demo`. Nothing here can leak into
+ * a switch-off render.
  *
  * Pre-sales are deliberately excluded: a pre-sale has no market yet
  * (marketCapUsd 0 by contract), and a wall of "$0 MC" cards would read as
  * broken data rather than as a directory.
  */
-function demoCommunityCards(): CommunityCardVM[] {
+function demoCommunityCards(demo: boolean): CommunityCardVM[] {
+  if (!demo) return [];
   const now = Date.now();
 
-  return demoFairLaunches().map((l): CommunityCardVM => {
+  return demoFairLaunches(demo).map((l): CommunityCardVM => {
     const extras = demoExtrasFor(l.ticker);
     const persona = getPersonaByHandle(l.creator);
     return {

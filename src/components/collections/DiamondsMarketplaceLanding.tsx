@@ -17,7 +17,7 @@ import { TIERS } from "@/lib/diamonds/tiers";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { formatCompactAmount } from "@/lib/bagwork/format";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 // The landing's fixture cast is the SHARED cohort (PERSONAS), not a board of
 // its own invented creators — see lib/diamonds/demoCohort.ts for why. Both
 // builders are empty with the flag off.
@@ -436,11 +436,10 @@ function CollectionRow({
 /* ── the Diamonds rail — the clean diamonds carousel, self-contained so the
    Diamonds tab and the Collections landing both mount the SAME section. ── */
 export function DiamondsRail({ search = "" }: { search?: string }) {
-  // Fixture diamonds are a DEMO_MODE seam — the real beta shows the honest
-  // empty strip until listed diamonds feed this rail.
-  const [dRows, setDRows] = useState<DiamondItemVM[]>(() =>
-    DEMO_MODE ? demoCohortDiamondItems() : []
-  );
+  // Fixture diamonds follow the viewer's demo switch — switched off, the
+  // honest empty strip shows until listed diamonds feed this rail.
+  const demo = useDemoMode();
+  const [dRows, setDRows] = useState<DiamondItemVM[]>(() => demoCohortDiamondItems(demo));
   const railRef = useRef<HTMLDivElement>(null);
   useAutoScroll(railRef, 0.6);
   const bumpEngagement = useCallback((id: string, hearts: number, diamonds: number) => {
@@ -496,23 +495,20 @@ export function DiamondsMarketplaceLanding({
    *  detail page) click through to the real board via this. */
   onOpenAuctions?: () => void;
 }) {
-  // Fixture collections/auctions are a DEMO_MODE seam (demoMode.ts
-  // contract): the real beta renders honest empty sections until the
-  // Collections backend lands. The auctions rail should eventually ride
-  // the REAL /api auctions feed the Auctions tab uses — flagged.
-  const [rows, setRows] = useState<CohortCollectionVM[]>(() =>
-    DEMO_MODE ? demoCohortCollections() : []
-  );
+  // Fixture collections/auctions follow the viewer's demo switch: switched
+  // off, honest empty sections render until the Collections backend lands.
+  // The auctions rail should eventually ride the REAL /api auctions feed
+  // the Auctions tab uses — flagged.
+  const demo = useDemoMode();
+  const [rows, setRows] = useState<CohortCollectionVM[]>(() => demoCohortCollections(demo));
   // REAL auctions (GET /api/auctions — the same board the Auctions tab
-  // renders, identical AuctionVM shape). Demo rows only as the DEMO_MODE
+  // renders, identical AuctionVM shape). Demo rows only as the demo-switch
   // fallback when the board is genuinely empty, so the rail can no longer
   // show fabricated auctions one tab away from the real ones.
-  const [aRows, setARows] = useState<AuctionVM[]>(() =>
-    DEMO_MODE ? demoAuctions() : []
-  );
-  // True while the rail is showing the DEMO_MODE seed rather than rows that
+  const [aRows, setARows] = useState<AuctionVM[]>(() => (demo ? demoAuctions() : []));
+  // True while the rail is showing the demo seed rather than rows that
   // came back from /api/auctions — drives the "sample data" hint below.
-  const [aRowsAreDemo, setARowsAreDemo] = useState(DEMO_MODE);
+  const [aRowsAreDemo, setARowsAreDemo] = useState(demo);
   // Same derivation for collections. Real rows carry demo:false from the
   // loader; the DEMO_MODE cohort carries demo:true. Deriving from the rows
   // themselves (rather than a separate flag) means the label cannot drift
@@ -555,10 +551,10 @@ export function DiamondsMarketplaceLanding({
       setNextSkip(d.nextSkip ?? null);
       if (replace) {
         // The loader falls back to the demo cohort when the table is empty AND
-        // DEMO_MODE is on, so a non-empty payload is authoritative either way;
-        // `demo` on each row is what marks a sample.
+        // the viewer's demo switch is on, so a non-empty payload is
+        // authoritative either way; `demo` on each row is what marks a sample.
         if (d.collections.length > 0) setRows(d.collections);
-        else if (!DEMO_MODE) setRows([]);
+        else if (!demo) setRows([]);
         return;
       }
       // Append, de-duplicated by id — a repeated page must never double a card.
@@ -567,7 +563,7 @@ export function DiamondsMarketplaceLanding({
         return [...prev, ...d.collections!.filter((r) => !seen.has(r.id))];
       });
     },
-    []
+    [demo]
   );
 
   useEffect(() => {
@@ -605,7 +601,7 @@ export function DiamondsMarketplaceLanding({
         if (d.auctions.length > 0) {
           setARows(d.auctions);
           setARowsAreDemo(false);
-        } else if (!DEMO_MODE) {
+        } else if (!demo) {
           setARows([]);
           setARowsAreDemo(false);
         }
@@ -614,7 +610,7 @@ export function DiamondsMarketplaceLanding({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [demo]);
   const [ownSearch, setOwnSearch] = useState("");
   const search = externalSearch ?? ownSearch;
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
@@ -623,13 +619,14 @@ export function DiamondsMarketplaceLanding({
   useAutoScroll(mintRail, 0.45);
   useAutoScroll(auctionRail, 0.55);
 
-  // Ambient mints — LIVE collections tick so bars + trending stay alive.
-  // Demo-only: simulated mint activity must never run on the real beta.
+  // Ambient mints — LIVE sample collections tick so bars + trending stay
+  // alive. Demo switch only, and DEMO ROWS only: simulated mint activity
+  // must never touch a real collection's minted count (the onMint rule).
   useEffect(() => {
-    if (!DEMO_MODE) return;
+    if (!demo) return;
     const t = window.setInterval(() => {
       setRows((rs) => {
-        const live = rs.filter((r) => r.status === "LIVE" && r.minted < r.supply);
+        const live = rs.filter((r) => r.demo && r.status === "LIVE" && r.minted < r.supply);
         if (!live.length) return rs;
         const pick = live[Math.floor(Math.random() * live.length)];
         return rs.map((r) =>
@@ -644,7 +641,7 @@ export function DiamondsMarketplaceLanding({
       });
     }, 3500);
     return () => window.clearInterval(t);
-  }, []);
+  }, [demo]);
 
   // Hearts lift here so every surface (rail, carousel, table) shows the same
   // counts — the hook reconciles up from these rows.
@@ -834,7 +831,7 @@ export function DiamondsMarketplaceLanding({
       {/* ── Auctions rail — the very bottom, Diamonds-rail size ── */}
       {/* The hint used to read "sample data" unconditionally, but this rail
           fetches REAL /api/auctions rows with real money on them (demo rows
-          only appear as the DEMO_MODE seed when the API returns none) — so it
+          only appear as the demo-switch seed when the API returns none) — so it
           told users a live auction they could bid on was fake. Derived now. */}
       <SectionHead title="Auctions" hint={aRowsAreDemo ? "live bidding · sample data" : "live bidding"} onLeft={scroll(auctionRail, -368)} onRight={scroll(auctionRail, 368)} />
       <div ref={auctionRail} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">

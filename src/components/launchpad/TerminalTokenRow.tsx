@@ -74,6 +74,8 @@ import { ChainPill } from "./ChainPill";
 import { StockPairChip } from "./StockPairChip";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { BadgeIcon, type UserBadge } from "@/components/org/BadgeIcon";
+import { useCreatorBadgesProbe } from "@/components/org/HandleBadges";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { isLiveTerminal, terminalLinks } from "@/lib/terminal/source";
 import {
@@ -197,7 +199,10 @@ function truncMint(addr: string): string {
 /* ── Creator badges ──────────────────────────────────────────────────
  * The SAME two fixtures the rest of the app uses next to @handles: the
  * gold founder verification check and the "Delta Labs" org tile (rendered
- * through the shared BadgeRow / BadgeIcon). */
+ * through the shared BadgeRow / BadgeIcon). DEMO CONTENT: the hashed spread
+ * below renders only with the viewer's demo switch on — verification is
+ * subscription-gated, so a real creator wears only their REAL badges
+ * (useCreatorBadges). */
 const CREATOR_FOUNDER_BADGE: UserBadge = {
   kind: "FOUNDER",
   orgSlug: "founder",
@@ -234,13 +239,26 @@ function creatorBadges(handle: string): UserBadge[] {
   }
 }
 
+const NO_CREATOR_BADGES: UserBadge[] = [];
+
+/** A creator's badges as THIS viewer sees them. Demo switch on: the seeded
+ *  fixture spread above (today's demo board). Off: the REAL badges from the
+ *  shared per-handle probe (/api/users/[handle]/badges, cached and deduped
+ *  in HandleBadges) — none for a handle that has none or no User row. */
+export function useCreatorBadges(handle: string): UserBadge[] {
+  const demo = useDemoMode();
+  const probe = useCreatorBadgesProbe(demo ? null : handle);
+  if (demo) return creatorBadges(handle);
+  return probe?.badges ?? NO_CREATOR_BADGES;
+}
+
 /** Renders a creator's badges beside their @handle. Scoped to the Q cards
  *  (doesn't touch the global BadgeRow) so we can balance the pair: a touch
  *  more breathing room between them, and the gold check bumped up 2px so its
  *  scalloped shield reads at the same visual height as the solid Delta tile
  *  — they sit as a matched set, neither feeling taller or smaller. */
 export function CreatorBadges({ handle, size = 13 }: { handle: string; size?: number }) {
-  const badges = creatorBadges(handle);
+  const badges = useCreatorBadges(handle);
   if (badges.length === 0) return null;
   return (
     <span className="ml-1 inline-flex items-center gap-1.5 align-middle">
@@ -423,6 +441,13 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
 }) {
   const { launch, features } = entry;
   const up = launch.change24h >= 0;
+  // A real launch with nothing indexed behind it (terminalEntryFromLaunch with
+  // the switch off): its holder / risk metrics are placeholders, shown as "—".
+  const unmeasured = entry.unindexed === true;
+  // The viewer's demo switch — the follow toggle's local-only mock leg and
+  // the creator hover's badges follow it.
+  const demo = useDemoMode();
+  const hoverBadges = useCreatorBadges(launch.creator);
 
   // ── Lifecycle-aware trading fee ─────────────────────────────────────
   // The fee a trade pays depends on where the token is in its lifecycle, and
@@ -672,7 +697,10 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
   // row behind them, so those keep the local-only toggle.
   const onFollowToggle = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!isLiveTerminal || isMockEntry) {
+    // The mock data source only serves fixtures to a switch-on viewer
+    // (useTerminalColumns' `!isLiveTerminal && demo`); anyone else is on
+    // the live board, whose handles are real.
+    if ((!isLiveTerminal && demo) || isMockEntry) {
       setIsFollowing((v) => !v);
       return;
     }
@@ -1275,8 +1303,9 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   hover reveal + this Popover shell's viewport-safe
                   vertical flip. Shell skin stripped (p-0/border-0/
                   bg-transparent/shadow-none) — the V2 card carries its
-                  own. Data comes from the row: seeded creatorBadges (the
-                  same pair beside the @handle), real entry follower
+                  own. Data comes from the row: useCreatorBadges (the
+                  same set beside the @handle — seeded only in demo, the
+                  creator's real badges otherwise), real entry follower
                   counts, the truncated dev wallet; no display name or
                   avatar/banner exists in the row's data, so the handle
                   doubles as the name and the V2 card's own seeded
@@ -1290,10 +1319,11 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                     handle: launch.creator,
                     avatarUrl: null,
                     bannerUrl: null,
-                    followers: entry.creatorFollowers,
-                    following: entry.creatorFollowing,
+                    // An unindexed entry has no follower counts → "—".
+                    followers: entry.unindexed ? null : entry.creatorFollowers,
+                    following: entry.unindexed ? null : entry.creatorFollowing,
                     wallet: entry.devWallet,
-                    badges: creatorBadges(launch.creator),
+                    badges: hoverBadges,
                   }}
                   follow={{ following: isFollowing, onToggle: onFollowToggle }}
                 />
@@ -1411,18 +1441,27 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="group/holders relative">
+                {/* An unindexed entry's holder / risk metrics are unmeasured
+                    placeholders → "—" in a neutral tone, never a "safe" 0. */}
                 <Pill
                   icon={<Shield size={11} />}
-                  value={`${entry.top10Pct}%`}
-                  tone={entry.top10Pct > 55 ? "amber" : entry.top10Pct < 35 ? "green" : "blue"}
-                  title={`Top 10 holders: ${entry.top10Pct}% — hover for the full breakdown`}
+                  value={unmeasured ? "—" : `${entry.top10Pct}%`}
+                  tone={unmeasured ? "neutral" : entry.top10Pct > 55 ? "amber" : entry.top10Pct < 35 ? "green" : "blue"}
+                  title={
+                    unmeasured
+                      ? "Top 10 holders: not indexed yet"
+                      : `Top 10 holders: ${entry.top10Pct}% — hover for the full breakdown`
+                  }
                 />
                 <Popover className="left-0 top-[calc(100%+6px)] w-60">
                   <div className="mb-1.5 text-[9px] font-bold uppercase tracking-wide text-ink-500">
-                    Top 10 holders · {entry.top10Pct}%
+                    Top 10 holders · {unmeasured ? "—" : `${entry.top10Pct}%`}
                   </div>
                   <div className="space-y-1">
-                    {entry.topHolders.map((h) => (
+                    {unmeasured && (
+                      <div className="text-[10px] text-ink-500">Holder data not indexed yet</div>
+                    )}
+                    {!unmeasured && entry.topHolders.map((h) => (
                       <div key={h.label} className="flex items-center gap-2">
                         <span className="w-9 shrink-0 text-[10px] text-ink-400">{h.label}</span>
                         <div className="h-1 flex-1 rounded-full bg-ink-800 overflow-hidden">
@@ -1438,12 +1477,12 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   {/* Consolidated risk + liveness metrics — the small stats
                       that used to crowd the card's bottom row now live here. */}
                   <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 border-t border-ink-800 pt-2 text-[10.5px]">
-                    <KV k="Dev" v={entry.devMigrated ? "Migrated" : entry.devSoldAgoMin != null ? `Sold ${fmtAgoMin(entry.devSoldAgoMin)} ago` : `Holding ${fmtHeldFor(launch.launchedAt)}`} warn={entry.devSoldAgoMin != null} />
-                    <KV k="Snipers" v={`${entry.snipers}`} warn={entry.snipers > 12} />
-                    <KV k="Insiders" v={`${entry.insiderPct}%`} warn={entry.insiderPct > 10} />
-                    <KV k="Bundled" v={`${entry.bundlePct}%`} warn={entry.bundlePct > 12} />
-                    <KV k="Pro traders" v={fmtCompact(entry.proHolders)} />
-                    <KV k="Views" v={fmtCompact(entry.views)} />
+                    <KV k="Dev" v={entry.devMigrated ? "Migrated" : unmeasured ? "—" : entry.devSoldAgoMin != null ? `Sold ${fmtAgoMin(entry.devSoldAgoMin)} ago` : `Holding ${fmtHeldFor(launch.launchedAt)}`} warn={!unmeasured && entry.devSoldAgoMin != null} />
+                    <KV k="Snipers" v={unmeasured ? "—" : `${entry.snipers}`} warn={!unmeasured && entry.snipers > 12} />
+                    <KV k="Insiders" v={unmeasured ? "—" : `${entry.insiderPct}%`} warn={!unmeasured && entry.insiderPct > 10} />
+                    <KV k="Bundled" v={unmeasured ? "—" : `${entry.bundlePct}%`} warn={!unmeasured && entry.bundlePct > 12} />
+                    <KV k="Pro traders" v={unmeasured ? "—" : fmtCompact(entry.proHolders)} />
+                    <KV k="Views" v={unmeasured ? "—" : fmtCompact(entry.views)} />
                   </div>
                 </Popover>
               </span>

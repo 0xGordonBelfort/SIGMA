@@ -1,4 +1,3 @@
-import { DEMO_MODE } from "@/lib/demoMode";
 // Chart callouts — the PFP "callout" bubbles scattered across a token's
 // price chart (Pump.fun style). Each callout is one user's call on the token
 // at a point in time. The bubble's on-chart POSITION (x = time, y = price)
@@ -84,9 +83,11 @@ export function calloutAvatar(handle: string, size = 64): string {
 
 /** Build the deterministic set of chart callouts for a token. Spread evenly
  *  across the series (with a little per-token jitter) so the bubbles scatter
- *  along the price action rather than clumping. */
+ *  along the price action rather than clumping. EMPTY unless `demo` — the
+ *  viewer's switch (useDemoMode() at the calling component). */
 export function generateChartCallouts(
   mint: string,
+  demo: boolean,
   count = 9
 ): ChartCallout[] {
   // GATED AT THE GENERATOR, not at each call site. These are invented
@@ -97,8 +98,9 @@ export function generateChartCallouts(
   // of real callers. Two casts for one token on one screen.
   //
   // Gating here rather than at the caller means no future call site can
-  // reintroduce it by forgetting the check.
-  if (!DEMO_MODE) return [];
+  // reintroduce it by forgetting the check — `demo` is REQUIRED, so a caller
+  // that does not pass the viewer's switch does not compile.
+  if (!demo) return [];
   if (!mint) return [];
   const n = Math.max(0, count);
   // A CLUSTER of callers all called on the same candle — they share one `at`

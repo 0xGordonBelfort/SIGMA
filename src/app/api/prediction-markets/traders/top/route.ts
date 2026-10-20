@@ -23,6 +23,8 @@
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { simBetExclusion } from "@/lib/predictions/getOpenMarkets";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +51,7 @@ interface TopTraderResponse {
 
 export async function GET() {
   try {
+    const demo = await getDemoMode();
     const bets = await prisma.predictionBet.findMany({
       // PAPER rows only: the consuming UI hard-labels this list
       // "Paper P&L" (play money, no funds move), and the escrow
@@ -56,7 +59,12 @@ export async function GET() {
       // (with stakeUsdc holding raw token counts, not dollars).
       // Scoping to escrowAddress:null markets keeps the label true
       // and keeps token-denominated stakes out of $ aggregation.
-      where: { market: { status: "OPEN", escrowAddress: null } },
+      where: {
+        market: { status: "OPEN", escrowAddress: null },
+        // The seeded simulator accounts rank only with the viewer's demo
+        // switch on.
+        ...simBetExclusion(demo),
+      },
       include: {
         user: {
           select: {

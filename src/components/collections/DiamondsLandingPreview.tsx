@@ -15,6 +15,7 @@ import { AppShell } from "@/components/nav/AppShell";
 import { DiamondsView } from "@/components/diamonds/DiamondsView";
 import { DiamondAccountProvider } from "@/components/diamonds/DiamondAccountProvider";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
+import { DEMO_MODE } from "@/lib/demoMode";
 
 /* ── wallet / holdings dropdown — the pump.fun-style balance panel in the
    header palette, per the review screenshot: $ balance pill → YOUR BALANCE
@@ -178,7 +179,8 @@ export function DiamondsLandingPreview() {
   // The top-bar search is the editing-convenience header only — the landing
   // below renders its own search, exactly like :3000.
   const [search, setSearch] = useState("");
-  const data = useMemo(() => ({ ...demoDiamondMarket(), balance: 12480 }), []);
+  // A preview route outside (app): it keeps the fixtures on the build flag.
+  const data = useMemo(() => ({ ...demoDiamondMarket(DEMO_MODE), balance: 12480 }), []);
   return (
     <AppShell
       username="degen"

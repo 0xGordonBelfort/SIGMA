@@ -64,7 +64,6 @@ import {
 } from "@/components/launchpad/useShareDM";
 import { PriorityFeeModal } from "@/components/launchpad/PriorityFeeModal";
 import { terminalLinks } from "@/lib/terminal/source";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { getConnection } from "@/lib/solanaConfig";
@@ -1267,15 +1266,19 @@ function tv2MakeCandles(tf: (typeof TV2_TF)[number]): Candle[] {
 // "Nice" round gridline values across [min,max] (TradingView-style price scale).
 /* Chart callout markers. On a REAL mint these come from the Callout table via
    useTv2Callouts → useTv2Series, positioned by their actual call timestamp.
-   generateChartCallouts(mint) below is the PROCEDURAL FIXTURE and is reached
-   only by the demo route's series builder. */
+   generateChartCallouts(mint, demo) below is the PROCEDURAL FIXTURE and is
+   reached only by the demo series builder. */
 
 /** Procedural series — the DEMO fixture only (/trade-view-v2 with no mint).
  *  Real mints never reach this: they render from useTv2Series(). */
-function tv2BuildSeries(tf: (typeof TV2_TF)[number], mint: string): Series {
+function tv2BuildSeries(
+  tf: (typeof TV2_TF)[number],
+  mint: string,
+  demo: boolean
+): Series {
   const candles = tv2MakeCandles(tf);
   const seen: Record<number, number> = {};
-  const callouts = generateChartCallouts(mint).map((co) => {
+  const callouts = generateChartCallouts(mint, demo).map((co) => {
     const i = Math.round(co.at * (candles.length - 1));
     const stack = seen[i] ?? 0;
     seen[i] = stack + 1;
@@ -1286,12 +1289,23 @@ function tv2BuildSeries(tf: (typeof TV2_TF)[number], mint: string): Series {
 
 /** Memoized per-mint demo series (built lazily, only for the fixture).
  *  Exported since round 36: the dock's semi-expanded chart uses it as the
- *  fallback when the indexer has no trades for a (mock/preview) mint. */
+ *  fallback when the indexer has no trades for a (mock/preview) mint.
+ *  FIXTURE: `demo` is REQUIRED — the viewer's demo switch for the dock, or
+ *  "this token IS the design fixture" here — and with it false the answer is
+ *  empty (no range has a series), so the caller renders its empty chart. The
+ *  memo only ever holds the demo build (viewer-independent fixture data). */
 const TV2_DEMO_SERIES_CACHE = new Map<string, Record<string, Series>>();
-export function tv2DemoSeries(mint: string): Record<string, Series> {
+const TV2_NO_DEMO_SERIES: Record<string, Series> = {};
+export function tv2DemoSeries(
+  mint: string,
+  demo: boolean
+): Record<string, Series> {
+  if (!demo) return TV2_NO_DEMO_SERIES;
   let hit = TV2_DEMO_SERIES_CACHE.get(mint);
   if (!hit) {
-    hit = Object.fromEntries(TV2_TF.map((tf) => [tf.key, tv2BuildSeries(tf, mint)]));
+    hit = Object.fromEntries(
+      TV2_TF.map((tf) => [tf.key, tv2BuildSeries(tf, mint, true)])
+    );
     TV2_DEMO_SERIES_CACHE.set(mint, hit);
   }
   return hit;
@@ -1627,7 +1641,10 @@ function ChartSection() {
       : TV2_SUPPLY;
   const series =
     real.series ??
-    (isDemo ? tv2DemoSeries(TOKEN.mint)[range] ?? tv2DemoSeries(TOKEN.mint)["1D"] : null);
+    (isDemo
+      ? tv2DemoSeries(TOKEN.mint, isDemo)[range] ??
+        tv2DemoSeries(TOKEN.mint, isDemo)["1D"]
+      : null);
   return (
     <>
       <MarketCapBlock />
@@ -2265,10 +2282,13 @@ function HoldersPanel() {
               )}
               {holders.rows.length > 0 && (
                 <p className="mt-3 text-[11.5px] leading-relaxed text-[#5f665f]">
-                  {/* Never label a DEMO_MODE stand-in as an on-chain read —
-                      these wallets are fixtures, and saying otherwise presents
-                      a fabricated address as a real one. */}
-                  {DEMO_MODE
+                  {/* Never label a demo stand-in as an on-chain read — these
+                      wallets are fixtures, and saying otherwise presents a
+                      fabricated address as a real one. Keyed off the rows'
+                      own provenance (useTv2Holders' `sample`), never a flag:
+                      real chain rows read "Live from chain" whatever the
+                      switch says. */}
+                  {holders.sample
                     ? `Demo holder set, top ${holders.rows.length} by balance. Entry mcap, PnL, diamonds and hearts aren't indexed per-holder yet.`
                     : `Live from chain, top ${holders.rows.length} by balance (curve vault excluded). Entry mcap, PnL, diamonds and hearts aren't indexed per-holder yet.`}
                 </p>
@@ -3214,7 +3234,7 @@ export function StatsCard() {
  *  a green "revoked" badge nobody checked is worse than no badge. */
 function AuditCard() {
   const TOKEN = useTv2Display();
-  const { rows, top10Pct, loading, error } = useTv2Holders(TOKEN.mint);
+  const { rows, top10Pct, loading, error, sample } = useTv2Holders(TOKEN.mint);
   const dev = rows.find((r) => r.isDev);
 
   const tiles: { label: string; value: string; hint?: string }[] = [
@@ -3261,7 +3281,9 @@ function AuditCard() {
         ))}
       </div>
       <p className="mt-2.5 text-[11px] leading-relaxed text-[#5f665f]">
-        {DEMO_MODE
+        {/* Provenance, not a flag: the demo stand-in rows say so, chain
+            reads say so. */}
+        {sample
           ? "Demo figures. Sniper, bundler and fee analysis isn't indexed yet — those tiles are hidden rather than shown as zero."
           : "Read from chain. Sniper, bundler and fee analysis isn't indexed yet — those tiles are hidden rather than shown as zero."}
       </p>

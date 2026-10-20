@@ -3,16 +3,18 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
-// DEMO_MODE-ONLY fixtures. Both helpers return null/[] with the flag off, so
-// every branch below collapses to today's behaviour. See src/lib/profile-demo.ts.
+// Demo-switch-only fixtures. Both helpers return null/[] with the viewer's
+// switch off, so every branch below collapses to the real rows (or the real
+// 404). See src/lib/profile-demo.ts.
 import { demoFollowRows, demoPersonaProfile } from "@/lib/profile-demo";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ username: string }> }
 ) {
   const { username } = await params;
-  const me = await getCurrentUser();
+  const [me, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
   const url = new URL(req.url);
   // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
   // client-triggerable 500) and a negative one is read by Prisma as "from the
@@ -40,12 +42,12 @@ export async function GET(
     select: { id: true },
   });
   if (!target) {
-    // DEMO_MODE-ONLY — mirrors the followers route. `demoPersonaProfile` is
-    // null unless the flag is on AND the handle is in the demo cohort, so an
-    // unknown handle still 404s and production is untouched.
-    if (demoPersonaProfile(username)) {
+    // Demo switch only — mirrors the followers route. `demoPersonaProfile` is
+    // null unless the viewer's switch is on AND the handle is in the demo
+    // cohort, so with it off a persona 404s like any unknown handle.
+    if (demoPersonaProfile(username, demo)) {
       return NextResponse.json({
-        users: demoFollowRows(username, "following"),
+        users: demoFollowRows(username, "following", demo),
         nextCursor: null,
       });
     }
@@ -84,12 +86,13 @@ export async function GET(
     viewerFollows: viewerFollowingIds.has(f.following.id),
   }));
 
-  // DEMO_MODE-ONLY: first page only, and only when the real query came back
-  // genuinely empty. [] with the flag off. See the followers route.
-  if (users.length === 0 && !before) {
-    const demo = demoFollowRows(username, "following");
-    if (demo.length > 0) {
-      return NextResponse.json({ users: demo, nextCursor: null });
+  // Demo switch only: first page only, and only when the real query came
+  // back genuinely empty. Skipped with the viewer's switch off. See the
+  // followers route.
+  if (demo && users.length === 0 && !before) {
+    const fixtureRows = demoFollowRows(username, "following", demo);
+    if (fixtureRows.length > 0) {
+      return NextResponse.json({ users: fixtureRows, nextCursor: null });
     }
   }
 

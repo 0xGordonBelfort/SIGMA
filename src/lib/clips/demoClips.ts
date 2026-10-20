@@ -1,5 +1,5 @@
-// demoClips — the DEMO_MODE backfill reel every Clips surface shows when
-// the Clip table is empty.
+// demoClips — the demo backfill reel every Clips surface shows when the
+// Clip table is empty and the viewer's demo switch is on.
 //
 // WHY THIS EXISTS. Three surfaces (the Clips nav modal, the /clips route,
 // the dock's Clips module) plus the /streams "Trending clips" row all fell
@@ -20,10 +20,11 @@
 // row), the BONK call at $94M (kirawave's), Aria's Tuesday office hours,
 // Ronan's 5am stack.
 //
-// GATING. `demoReelClips()` is a FUNCTION that returns an EMPTY array unless
-// DEMO_MODE. That is deliberate and matches the house pattern in
+// GATING. `demoReelClips(demo)` is a FUNCTION that takes the viewer's demo
+// switch as a REQUIRED `demo: boolean` and returns an EMPTY array unless it
+// is on. That is deliberate and matches the house pattern in
 // mock-content.ts: an exported const array is one careless import away from
-// putting invented creators into a real surface. With the flag off this can
+// putting invented creators into a real surface. With the switch off this can
 // only ever contribute nothing, whether or not the call site remembers its
 // own gate — and all four call sites gate again on their side.
 //
@@ -31,7 +32,6 @@
 // uses — small MP4s licensed for demo use, round-robined so adjacent clips
 // in the reel don't loop the same footage.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import {
   EXTRA_AUDIENCE,
   MOCK_CLIPS,
@@ -120,9 +120,9 @@ const EXTRA_CLIPS: MockClip[] = EXTRA_CLIP_SPECS.flatMap((s, i) => {
 
 /**
  * The demo reel: the nine canonical MOCK_CLIPS followed by nine more from
- * the same cohort. EMPTY unless DEMO_MODE.
+ * the same cohort. EMPTY unless `demo`.
  */
-export function demoReelClips(): MockClip[] {
-  if (!DEMO_MODE) return [];
+export function demoReelClips(demo: boolean): MockClip[] {
+  if (!demo) return [];
   return [...MOCK_CLIPS, ...EXTRA_CLIPS];
 }

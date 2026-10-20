@@ -20,17 +20,17 @@
 //
 // So this is the whole thing, carried over section for section.
 //
-// ⚠️ THE FIXTURES ARE SANCTIONED, AND THAT IS A DECISION, NOT AN OVERSIGHT.
-// COLLECTIONS / ARTISTS / TRENDING below are hand-written and NOT
-// DEMO_MODE-gated, so they render on the live authenticated tab. The founder
-// called it explicitly for beta. Two consequences to hold on to:
-//   • The hero prefers REAL rows from GET /api/marketplace/collections and
-//     falls back to the fixture only when the feed is empty or fails, so a
-//     real collection is never hidden behind an invented one.
+// ⚠️ THE FIXTURES FOLLOW THE VIEWER'S DEMO SWITCH (founder 2026-10-19,
+// reversing the 2026-10-11 sanction that rendered them un-gated for beta).
+// COLLECTIONS / ARTISTS / TRENDING below are hand-written:
+//   • The hero prefers REAL rows from GET /api/marketplace/collections. With
+//     the switch on, the fixture fills an empty or failed feed; off, the hero
+//     shows the real rows or a "No collections yet" state, never an invented
+//     one. Floors and volumes the database cannot know stay an em dash.
 //   • Featured Artists and the 404 grid have no read layer at all — there is
 //     no creator ranking and nothing links a token to a collection — so they
-//     are fixtures outright. Before this ships past beta they need either a
-//     source or a visible NOT-REAL-DATA chip.
+//     are fixtures outright and render ONLY with the switch on. Off, both
+//     sections are hidden.
 //
 // ⚠️ THIS PAGE NOW NEEDS THE DOCK. /diamonds was absent from
 // DOCK_PAGE_PREFIXES and FIXED_PANE_PREFIXES; both gained it in the same
@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { setTrendingCategory } from "@/lib/launchpad/useTrendingCategory";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /** The row GET /api/marketplace/collections actually sends — hand-mirrored,
  *  because that route builds its rows inline and exports no type, and the
@@ -176,7 +177,13 @@ interface HeroCollection {
    *  must not look the same. */
   bannerUrl?: string | null;
   name: string;
-  creator: string;
+  /** Null on a real row with the demo switch off: the feed carries no
+   *  creator, and a handle made up from the symbol would name an account
+   *  that may not exist. */
+  creator: string | null;
+  /** Drives the seal beside the name. Off the demo switch, a real row's
+   *  own flag — never assumed. */
+  verified: boolean;
   floor: string;
   items: string;
   volume: string;
@@ -205,6 +212,7 @@ const COLLECTIONS: HeroCollection[] = [
     id: "vault",
     name: "Vault Diamonds",
     creator: "sigma",
+    verified: true,
     floor: "$3,610.73",
     items: "4,444",
     volume: "$7.8M",
@@ -228,6 +236,7 @@ const COLLECTIONS: HeroCollection[] = [
     id: "netizens",
     name: "Netizens",
     creator: "netizens",
+    verified: true,
     floor: "$35.10",
     items: "2,494",
     volume: "$1.2M",
@@ -251,6 +260,7 @@ const COLLECTIONS: HeroCollection[] = [
     id: "paper",
     name: "Paper Hands",
     creator: "paperhands",
+    verified: true,
     floor: "$92.63",
     items: "888",
     volume: "$640K",
@@ -274,6 +284,7 @@ const COLLECTIONS: HeroCollection[] = [
     id: "candle",
     name: "Green Candle Club",
     creator: "candleclub",
+    verified: true,
     floor: "$1.49",
     items: "5,000",
     volume: "$118K",
@@ -297,6 +308,7 @@ const COLLECTIONS: HeroCollection[] = [
     id: "golden",
     name: "Golden Hour",
     creator: "goldenhour",
+    verified: true,
     floor: "$32.31",
     items: "1,200",
     volume: "$2.1M",
@@ -320,6 +332,7 @@ const COLLECTIONS: HeroCollection[] = [
     id: "bigred",
     name: "Big Red Originals",
     creator: "bigred",
+    verified: true,
     floor: "$110.96",
     items: "444",
     volume: "$3.4M",
@@ -450,15 +463,19 @@ function HeroSlide({
           style={{ fontSize: px(40), gap: px(10), textShadow: "0 2px 18px rgba(0,0,0,.55)" }}
         >
           {c.name}
-          <Seal size={21 * scale} />
+          {c.verified && <Seal size={21 * scale} />}
         </h2>
-        <p
-          className="flex items-center text-[#D5DAE0]"
-          style={{ fontSize: px(14), gap: px(6), marginTop: px(7), marginBottom: px(16), textShadow: "0 1px 10px rgba(0,0,0,.6)" }}
-        >
-          By <b className="font-semibold text-white">@{c.creator}</b>
-          <Seal size={14 * scale} tone="#9AA4B2" />
-        </p>
+        {c.creator ? (
+          <p
+            className="flex items-center text-[#D5DAE0]"
+            style={{ fontSize: px(14), gap: px(6), marginTop: px(7), marginBottom: px(16), textShadow: "0 1px 10px rgba(0,0,0,.6)" }}
+          >
+            By <b className="font-semibold text-white">@{c.creator}</b>
+            <Seal size={14 * scale} tone="#9AA4B2" />
+          </p>
+        ) : (
+          <div style={{ height: px(16) }} />
+        )}
         {/* GLASSMORPHISM, not a black gradient: the fill is a near-transparent
             white and the look comes from blurring + saturating the banner art
             behind it, so grey art reads grey here and blue art reads blue.
@@ -537,6 +554,33 @@ function HeroSlide({
  *  stops scaling while its box keeps shrinking is the bunching the rule
  *  forbids. Only reachable well below the widths the dock retracts at. */
 const HERO_MIN_SLIDE_W = 560;
+
+/** The hero's slot when there is nothing real to show and the viewer's demo
+ *  switch is off — the AuctionsView empty-board grammar. Nothing while the
+ *  feed is still loading, so "none yet" never flashes ahead of real rows. */
+function HeroEmpty({ state }: { state: "loading" | "empty" | "failed" }) {
+  if (state === "loading") return null;
+  return (
+    <div
+      data-testid="hero-empty"
+      className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center"
+    >
+      {state === "failed" ? (
+        <>
+          <p className="text-[13px] font-semibold text-white">Couldn&apos;t load collections</p>
+          <p className="mt-1 text-[13px] text-ink-400">Try again in a moment.</p>
+        </>
+      ) : (
+        <>
+          <p className="text-[13px] font-semibold text-white">No collections yet</p>
+          <p className="mt-1 text-[13px] text-ink-400">
+            Collections show up here once a creator launches one.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
 
 function HeroCarousel({
   perView: wantPerView,
@@ -1000,8 +1044,10 @@ function Card404({ t, scale }: { t: TrendRow; scale: number }) {
  *  component renders both. Money that the database cannot know stays an em
  *  dash — there is no Listing table, so floor/volume/listed are null on
  *  every real row, and printing "$0" for them would be the one lie this
- *  whole surface is built to avoid. */
-function realToHero(c: CollectionCard): HeroCollection {
+ *  whole surface is built to avoid. The stand-in creator handle, the
+ *  blanket seal and the item trio are demo dressing: the viewer's demo
+ *  switch only. */
+function realToHero(c: CollectionCard, demo: boolean): HeroCollection {
   const dash = "—";
   const money = (n: number | null) =>
     n == null
@@ -1013,7 +1059,8 @@ function realToHero(c: CollectionCard): HeroCollection {
     id: c.id,
     bannerUrl: c.bannerUrl,
     name: c.name,
-    creator: c.symbol ?? c.chain ?? "sigma",
+    creator: demo ? c.symbol ?? c.chain ?? "sigma" : null,
+    verified: demo || c.verified,
     floor: money(c.floorUsd),
     items: c.items.toLocaleString("en-US"),
     volume: money(c.vol24hUsd),
@@ -1027,17 +1074,22 @@ function realToHero(c: CollectionCard): HeroCollection {
       accent: c.art.disc,
       spark: "#FFFFFF",
     },
-    trio: [0, 1, 2].map(() => ({
-      bg: c.art.wash[0],
-      skin: c.art.disc,
-      hat: c.art.wash[1],
-      torso: c.art.ground,
-      tie: c.art.disc,
-    })),
+    // The three procedural "items" are demo dressing, not this collection's
+    // art (and their aria-label numbers are invented): the switch only.
+    trio: demo
+      ? [0, 1, 2].map(() => ({
+          bg: c.art.wash[0],
+          skin: c.art.disc,
+          hat: c.art.wash[1],
+          torso: c.art.ground,
+          tie: c.art.disc,
+        }))
+      : [],
   };
 }
 
 export function MarketplaceCollectionsLanding() {
+  const demo = useDemoMode();
   const { dockExtended } = useDockUx();
   const wideDesktop = useWideDesktop();
   // "Retracted" means the column is not taking space — the orb closed it, or
@@ -1055,9 +1107,10 @@ export function MarketplaceCollectionsLanding() {
   }, []);
 
   // Real collections lead the hero; the fixture fills in only when the feed
-  // is empty or unreachable, so a real collection is never hidden behind an
-  // invented one.
+  // is empty or unreachable AND the viewer's demo switch is on, so a real
+  // collection is never hidden behind an invented one.
   const [rows, setRows] = useState<CollectionCard[] | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -1065,9 +1118,15 @@ export function MarketplaceCollectionsLanding() {
         const r = await fetch("/api/marketplace/collections?take=12", { cache: "no-store" });
         if (!r.ok) throw new Error(String(r.status));
         const j = await r.json();
-        if (alive) setRows(Array.isArray(j.collections) ? j.collections : []);
+        if (!alive) return;
+        setRows(Array.isArray(j.collections) ? j.collections : []);
+        // The route degrades inside a 200 with `error` beside empty data.
+        setFailed(typeof j.error === "string");
       } catch {
-        if (alive) setRows([]);
+        if (alive) {
+          setRows([]);
+          setFailed(true);
+        }
       }
     })();
     return () => {
@@ -1076,9 +1135,16 @@ export function MarketplaceCollectionsLanding() {
   }, []);
 
   const heroItems = useMemo(
-    () => (rows && rows.length > 0 ? rows.slice(0, 6).map(realToHero) : COLLECTIONS),
-    [rows]
+    () =>
+      rows && rows.length > 0
+        ? rows.slice(0, 6).map((c) => realToHero(c, demo))
+        : demo
+          ? COLLECTIONS
+          : [],
+    [rows, demo]
   );
+  const heroState: "loading" | "empty" | "failed" =
+    rows === null ? "loading" : failed ? "failed" : "empty";
 
   const [gridRef, gridWidth] = useMeasuredWidth();
   const cols = dockOut ? 2 : 3;
@@ -1106,31 +1172,41 @@ export function MarketplaceCollectionsLanding() {
           className="no-scrollbar px-4 pt-2.5 lg:flex-1 lg:min-h-0 lg:overflow-y-auto"
           style={{ scrollbarWidth: "none" }}
         >
-          <HeroCarousel perView={dockOut ? 1 : 2} items={heroItems} />
+          {heroItems.length > 0 ? (
+            <HeroCarousel perView={dockOut ? 1 : 2} items={heroItems} />
+          ) : (
+            <HeroEmpty state={heroState} />
+          )}
 
-          <FeaturedArtists perView={dockOut ? 3 : 4} />
+          {/* Featured Artists and the 404 grid are fixtures with no read layer:
+              shown only with the viewer's demo switch on, hidden otherwise. */}
+          {demo && <FeaturedArtists perView={dockOut ? 3 : 4} />}
 
           {/* 404 Collections sits BELOW the artists — the section moved down
               by exactly the carousel plus its mt-7. */}
-          <div className="mb-2.5 mt-[18px] flex items-baseline gap-2.5">
-            <h2 className="m-0 text-[17px] font-extrabold tracking-[-0.01em] text-white">
-              404 Collections
-            </h2>
-            <span className="text-[12.5px] text-ink-400">
-              Momentum across Solana and Robinhood today
-            </span>
-          </div>
+          {demo && (
+            <>
+              <div className="mb-2.5 mt-[18px] flex items-baseline gap-2.5">
+                <h2 className="m-0 text-[17px] font-extrabold tracking-[-0.01em] text-white">
+                  404 Collections
+                </h2>
+                <span className="text-[12.5px] text-ink-400">
+                  Momentum across Solana and Robinhood today
+                </span>
+              </div>
 
-          <div
-            ref={gridRef}
-            data-testid="collections-404-grid"
-            className={cn("grid grid-cols-1 pb-6", dockOut ? "md:grid-cols-2" : "md:grid-cols-3")}
-            style={{ gap: GRID_GAP_PX }}
-          >
-            {TRENDING.map((t) => (
-              <Card404 key={t.id} t={t} scale={cardScale} />
-            ))}
-          </div>
+              <div
+                ref={gridRef}
+                data-testid="collections-404-grid"
+                className={cn("grid grid-cols-1 pb-6", dockOut ? "md:grid-cols-2" : "md:grid-cols-3")}
+                style={{ gap: GRID_GAP_PX }}
+              >
+                {TRENDING.map((t) => (
+                  <Card404 key={t.id} t={t} scale={cardScale} />
+                ))}
+              </div>
+            </>
+          )}
         </div>
       </BleedColumn>
     </div>

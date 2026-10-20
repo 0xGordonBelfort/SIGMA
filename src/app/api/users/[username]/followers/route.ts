@@ -3,16 +3,18 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
-// DEMO_MODE-ONLY fixtures. Both helpers return null/[] with the flag off, so
-// every branch below collapses to today's behaviour. See src/lib/profile-demo.ts.
+// Demo-switch-only fixtures. Both helpers return null/[] with the viewer's
+// switch off, so every branch below collapses to the real rows (or the real
+// 404). See src/lib/profile-demo.ts.
 import { demoFollowRows, demoPersonaProfile } from "@/lib/profile-demo";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ username: string }> }
 ) {
   const { username } = await params;
-  const me = await getCurrentUser();
+  const [me, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
   const url = new URL(req.url);
   // Clamp before Prisma sees it: `?limit=abc` reaches `take` as NaN (a
   // client-triggerable 500) and a negative one is read by Prisma as "from the
@@ -40,14 +42,15 @@ export async function GET(
     select: { id: true },
   });
   if (!target) {
-    // DEMO_MODE-ONLY: the demo cohort has no User rows, but /profile/<one of
-    // them> now renders (see the persona branch in profile/[username]/page.tsx)
-    // and its Followers tile links here. `demoPersonaProfile` is null unless
-    // the flag is on AND the handle is in the cohort, so a genuinely unknown
-    // handle still 404s and production is untouched.
-    if (demoPersonaProfile(username)) {
+    // Demo switch only: the demo cohort has no User rows, but /profile/<one
+    // of them> renders with the switch on (see the persona branch in
+    // profile/[username]/page.tsx) and its Followers tile links here.
+    // `demoPersonaProfile` is null unless the viewer's switch is on AND the
+    // handle is in the cohort, so with it off a persona 404s like any
+    // unknown handle.
+    if (demoPersonaProfile(username, demo)) {
       return NextResponse.json({
-        users: demoFollowRows(username, "followers"),
+        users: demoFollowRows(username, "followers", demo),
         nextCursor: null,
       });
     }
@@ -87,16 +90,17 @@ export async function GET(
     viewerFollows: viewerFollowingIds.has(f.follower.id),
   }));
 
-  // DEMO_MODE-ONLY: a REAL account with zero followers on a frozen database
-  // renders "No followers yet." under a header that says 18.4K. Fill the
-  // FIRST page only (no cursor, so pagination can't compound it) and only
-  // when the real query came back genuinely empty — one real follower
-  // suppresses the whole thing, and with the flag off `demoFollowRows`
-  // returns [] so this is a no-op.
-  if (users.length === 0 && !before) {
-    const demo = demoFollowRows(username, "followers");
-    if (demo.length > 0) {
-      return NextResponse.json({ users: demo, nextCursor: null });
+  // Demo switch only: a REAL account with zero followers on a frozen
+  // database renders "No followers yet." under a header that says 18.4K.
+  // Fill the FIRST page only (no cursor, so pagination can't compound it) and
+  // only when the real query came back genuinely empty — one real follower
+  // suppresses the whole thing. With the viewer's switch off this is skipped
+  // and the real (empty) list goes out: the profile list and NewMessageModal
+  // both read it, and a persona row there is a dead end.
+  if (demo && users.length === 0 && !before) {
+    const fixtureRows = demoFollowRows(username, "followers", demo);
+    if (fixtureRows.length > 0) {
+      return NextResponse.json({ users: fixtureRows, nextCursor: null });
     }
   }
 

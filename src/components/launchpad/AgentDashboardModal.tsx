@@ -16,7 +16,9 @@
 // NON-EXECUTING seam: it checks ownership and records intent but moves no
 // funds (no spend key is custodied; the on-chain path doesn't exist yet).
 // The UI surfaces that plainly rather than implying funds moved. The
-// activity feed below is illustrative seed data (no live indexer yet).
+// activity feed below is illustrative seed data (no live indexer yet), shown
+// only with the viewer's demo switch on; otherwise it says nothing is
+// recorded yet.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -34,6 +36,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { AgentDashboard } from "@/lib/launchpad/agent";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 interface AgentDashboardModalProps {
   open: boolean;
@@ -149,7 +152,8 @@ export function AgentDashboardModal({
     [mint]
   );
 
-  const activity = useMemo(() => seedActivity(mint), [mint]);
+  const demo = useDemoMode();
+  const activity = useMemo(() => seedActivity(mint, demo), [mint, demo]);
 
   if (!open) return null;
 
@@ -336,6 +340,11 @@ export function AgentDashboardModal({
               <div className="px-4 py-2.5 text-[11px] uppercase tracking-wider font-bold text-ink-400 border-b border-ink-800">
                 Activity
               </div>
+              {activity.length === 0 && (
+                <p className="px-4 py-3 text-[11.5px] text-ink-500">
+                  No agent activity recorded yet.
+                </p>
+              )}
               <ul className="divide-y divide-ink-800">
                 {activity.map((a) => (
                   <li
@@ -432,10 +441,13 @@ function formatNum(n: number): string {
 
 // Illustrative recent-activity rows, seeded deterministically off the mint
 // so the feed is stable across renders. Clearly NOT a live indexer feed —
-// a real agent run would replace this with persisted events.
+// a real agent run would replace this with persisted events. Empty unless
+// the viewer's demo switch is on.
 function seedActivity(
-  mint: string
+  mint: string,
+  demo: boolean
 ): { id: string; kind: "buyback" | "burn" | "deposit"; label: string; ago: string }[] {
+  if (!demo) return [];
   let h = 0;
   for (let i = 0; i < mint.length; i++) h = (h * 31 + mint.charCodeAt(i)) | 0;
   const rng = () => {

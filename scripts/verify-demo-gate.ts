@@ -1,0 +1,508 @@
+// verify-demo-gate — with the viewer's demo switch OFF, nothing fake renders.
+//
+// ── WHAT THIS IS ──
+// Beta builds run with NEXT_PUBLIC_DEMO_MODE=1 (the constant DEMO_MODE), and
+// ~190 files gated their fixtures on that one build flag — so every beta
+// visitor saw fake DMs, a fake bell, fake posts and diamond counts, persona
+// profiles, a persona leaderboard, fake holders and trades on real tokens,
+// sample stock prices and a made-up marketplace. Founder 2026-10-19: with the
+// demo switch off, none of it appears; real empty states show instead.
+//
+// The switch (src/lib/demoMode.ts): DEMO_MODE stays the BUILD CEILING, and on
+// a beta build an admin flips a `sigma_demo` cookie. Everything that shows
+// fixture content reads the switch — `await getDemoMode()` on the server,
+// `useDemoMode()` on the client — and passes it down as a REQUIRED `demo`
+// argument, so a caller that forgets it is a compile error.
+//
+// ── WHAT THIS GATE PINS ──
+//   §A  the build flag is confined: outside the switch's own definitions,
+//       the previews and a short list of authority / money / feature reads
+//       (each pinned by shape, each with its reason), no file reads DEMO_MODE
+//   §B  the fixture libraries behind every surface the founder named take a
+//       REQUIRED `demo: boolean`
+//   §C  executed: every one of those libraries with the switch OFF returns
+//       nothing (and with it ON returns its fixtures — the switch is wired,
+//       not dead code)
+//   §D  shared caches and shared artifacts hold real data only
+//   §E  the founder's three decisions of 2026-10-19
+//
+// Static checks read comment-stripped source, so a comment can never satisfy
+// a check. A deliberate change to any pinned shape makes this gate fail by
+// design and needs updating here on purpose.
+//
+//   npm run verify:demo-gate
+
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { stripComments } from "./lib/strip-comments.mjs";
+
+const ROOT = join(__dirname, "..");
+
+let failures = 0;
+let passes = 0;
+function check(name: string, ok: boolean, detail = "") {
+  if (ok) {
+    passes += 1;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failures += 1;
+    console.log(`  ✗ ${name}${detail ? `\n      ${detail}` : ""}`);
+  }
+}
+function section(title: string) {
+  console.log(`\n${title}`);
+}
+
+const missing = new Set<string>();
+function read(rel: string): string {
+  const abs = join(ROOT, rel);
+  if (!existsSync(abs)) {
+    missing.add(rel);
+    return "";
+  }
+  return stripComments(readFileSync(abs, "utf8"), rel);
+}
+function walk(rel: string, out: string[] = []): string[] {
+  for (const name of readdirSync(join(ROOT, rel))) {
+    const r = `${rel}/${name}`;
+    if (statSync(join(ROOT, r)).isDirectory()) walk(r, out);
+    else if (/\.(tsx?|mjs|js)$/.test(name)) out.push(r);
+  }
+  return out;
+}
+const SRC = walk("src");
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§A  The build flag is confined");
+
+// Design / dev preview routes OUTSIDE the (app) layout keep showing fixtures
+// (they pass DEMO_MODE explicitly), and the audit catalog documents findings.
+const isPreviewRoute = (f: string) => /^src\/app\/(?!\(app\)\/|api\/)/.test(f);
+// Preview-only components mounted solely by those routes, and the cue-card
+// review specs (DEMO_MODE appears there inside note strings, not as code).
+const PREVIEW_ONLY = new Set([
+  "src/components/collections/DiamondsLandingPreview.tsx",
+  "src/lib/cuecards/reviewCardBaseSpecs.ts",
+]);
+// The switch itself.
+const DEFINITIONS = new Set([
+  "src/lib/demoMode.ts",
+  "src/lib/demoModeServer.ts",
+  "src/components/beta/DemoModeContext.tsx",
+]);
+// A plain `next dev` without the beta flag keeps its local fixtures; on every
+// beta and production build this leg is false.
+const DEV_LEG = /!\s*DEMO_MODE\s*&&\s*process\.env\.NODE_ENV\s*===\s*"development"/g;
+
+// Every other build-flag read in the app, by file: the exact shapes allowed
+// and why each must NOT follow the viewer's cookie. Authority and money never
+// widen on the switch (a cron has no viewer; a payout cannot depend on a
+// cookie); a purely visual grant may only be NARROWED by it.
+const KEEPERS: Record<string, { shapes: RegExp[]; why: string }> = {
+  "src/app/(app)/layout.tsx": {
+    shapes: [/controls=\{DEMO_MODE && isAdminUser\(user\)\}/],
+    why: "the header controls render only on a beta build, for admins",
+  },
+  "src/app/api/bagwork/bounties/route.ts": {
+    shapes: [/escrowStatus: !configured && DEMO_MODE \? "FUNDED" : "UNFUNDED"/],
+    why: "escrow: a bounty is FUNDED without custody only on a beta build",
+  },
+  "src/app/api/bagwork/bounties/[id]/cancel/route.ts": {
+    shapes: [/needsRefund && !onChainFunded && !DEMO_MODE/],
+    why: "escrow refund path",
+  },
+  "src/app/api/bagwork/bounties/[id]/redeem/route.ts": {
+    shapes: [/else if \(!DEMO_MODE\)/],
+    why: "payout path",
+  },
+  "src/app/api/callouts/route.ts": {
+    shapes: [/else if \(DEMO_MODE\)/],
+    why: "a persisted reward baseline for fixture mints, read later by a viewerless cron",
+  },
+  "src/app/api/callouts/cron/resolve/route.ts": {
+    shapes: [/const fixtureLaunchMints = DEMO_MODE/],
+    why: "a cron has no viewer; only fixture subjects are ever simulated (see §E)",
+  },
+  "src/components/frats/FratRoom.tsx": {
+    shapes: [/^DEMO_MODE \|\|$/, /^DEMO_MODE \|\| process\.env\.NODE_ENV === "development";$/],
+    why: "membership grants (pinned by verify-beta-controls §B); the switch only hides demo frats",
+  },
+  "src/lib/frats/demo.ts": {
+    shapes: [/if \(!DEMO_MODE && process\.env\.NODE_ENV !== "development"\) return false;/],
+    why: "isVerifiedHandle decides the frat payout unlock on the server",
+  },
+  "src/lib/stream/loadStreamRoomData.ts": {
+    shapes: [/^DEMO_MODE;$/],
+    why: "devBridgeAllowed credits the viewer as a bridge room's creator (authority)",
+  },
+  "src/components/dock/DockSemiExpanded.tsx": {
+    shapes: [/if \(DEMO_MODE && demo && \(chatIsFixture \|\| isFixtureMint\(l\.mint\)\)\) \{/],
+    why: "a local join grant after a failed POST: narrowed to an admin in demo, on a fixture chat",
+  },
+  "src/components/communities/CommunityPage.tsx": {
+    shapes: [/^\(DEMO_MODE && demoOn\) \|\|$/],
+    why: "the walkthrough moderation menu: NARROWED to an admin in demo, never widened",
+  },
+  "src/components/clips/editor/CreateClipStudio.tsx": {
+    shapes: [/DEMO_MODE && isDemoContentId\(/],
+    why: "a write guard: fixture footage is never persisted as a real Clip",
+  },
+  "src/components/launchpad/LaunchpadPageLayout.tsx": {
+    shapes: [/^DEMO_MODE \|\|$/],
+    why: "a feature toggle: the DexScreener tab shows REAL market-token rows",
+  },
+};
+
+{
+  const stray: string[] = [];
+  const unmatched: string[] = [];
+  const keeperHits = new Map<string, number>();
+  for (const f of SRC) {
+    if (DEFINITIONS.has(f) || PREVIEW_ONLY.has(f) || isPreviewRoute(f)) continue;
+    const lines = read(f).split("\n");
+    lines.forEach((raw, i) => {
+      const l = raw.trim();
+      if (/^import\b/.test(l) || /^\}?\s*from\s/.test(l)) return;
+      if (/NEXT_PUBLIC_DEMO_MODE/.test(l)) {
+        stray.push(`${f}:${i + 1}  ${l}  (read DEMO_MODE from @/lib/demoMode, never the env var)`);
+        return;
+      }
+      const rest = l.replace(DEV_LEG, "");
+      if (!/\bDEMO_MODE\b/.test(rest)) return;
+      const keeper = KEEPERS[f];
+      if (!keeper) {
+        stray.push(`${f}:${i + 1}  ${l}`);
+        return;
+      }
+      if (!keeper.shapes.some((re) => re.test(l))) {
+        unmatched.push(`${f}:${i + 1}  ${l}`);
+        return;
+      }
+      keeperHits.set(f, (keeperHits.get(f) ?? 0) + 1);
+    });
+  }
+  check(
+    "no in-app file reads the build flag for content (the viewer's switch decides)",
+    stray.length === 0,
+    stray.join("\n      ")
+  );
+  check(
+    "every remaining build-flag read in a keeper file has its pinned shape",
+    unmatched.length === 0,
+    unmatched.join("\n      ")
+  );
+  const absent = Object.keys(KEEPERS).filter((f) => !keeperHits.has(f));
+  check(
+    `each of the ${Object.keys(KEEPERS).length} keepers still holds its read (a vanished one means this list is stale)`,
+    absent.length === 0,
+    absent.map((f) => `${f} — ${KEEPERS[f].why}`).join("\n      ")
+  );
+  const envReaders = SRC.filter(
+    (f) => f !== "src/lib/demoMode.ts" && !PREVIEW_ONLY.has(f) && !isPreviewRoute(f) && /process\.env\.NEXT_PUBLIC_DEMO_MODE/.test(read(f))
+  );
+  check("only src/lib/demoMode.ts reads process.env.NEXT_PUBLIC_DEMO_MODE", envReaders.length === 0, envReaders.join(", "));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§B  The fixture libraries take a REQUIRED demo");
+
+// file → exported fixture functions behind the surfaces the founder named
+// (DMs, notifications, search, bookmarks, feed/posts, profiles, leaderboards,
+// tokens, communities, Bag Work, diamonds, dashboard, portfolio, stocks,
+// marketplace). Each signature must carry `demo: boolean` — not optional, no
+// default — so a caller that forgets it does not compile.
+const SIGNATURES: Record<string, string[]> = {
+  "src/lib/demoMessages.ts": ["demoConversations", "demoUnreadConversationCount", "isDemoConversationId", "demoConversationById", "demoThreadMessages"],
+  "src/lib/demoNotifications.ts": ["demoNotifications", "demoUnreadNotificationCount"],
+  "src/lib/search/demoSearch.ts": ["demoSearchPeople", "demoSearchTokens", "demoSearchSuggestions"],
+  "src/lib/bookmarks/demoBookmarks.ts": ["demoBookmarkedPosts"],
+  "src/lib/posts.ts": ["shapePosts"],
+  "src/lib/profile-demo.ts": ["demoPersonaProfile", "demoFollowRows", "demoProfilePosts"],
+  "src/lib/mock-content.ts": ["isDemoCohortHandle", "demoPointsLeaderboard", "demoCalloutLeaders"],
+  "src/lib/points-leaderboard.ts": ["mergeDemoLeaderboardRows"],
+  "src/lib/launchpad/demoLaunches.ts": ["demoFairLaunches", "demoPresales"],
+  "src/lib/launchpad/demoPredictions.ts": ["demoPredictionMarkets", "withDemoPredictionMarkets"],
+  "src/lib/communities/discovery.ts": ["getCommunities"],
+  "src/lib/frats/demo.ts": ["demoFrats"],
+  "src/lib/syndicates/demo.ts": ["demoSyndicates"],
+  "src/lib/grind/demo.ts": ["demoGrindProjects"],
+  "src/lib/bagwork/demo.ts": ["demoBounties"],
+  "src/lib/diamonds/demo.ts": ["demoDiamondMarket"],
+  "src/lib/dashboard/demo.ts": ["getDashboardDemo"],
+  "src/lib/portfolio/demo.ts": ["getPortfolioDemo"],
+  "src/lib/stocks/equityFixture.ts": ["equityFixtureRows"],
+  "src/lib/marketplace/listings.ts": ["listingSource"],
+};
+{
+  const bad: string[] = [];
+  for (const [f, fns] of Object.entries(SIGNATURES)) {
+    const s = read(f);
+    for (const fn of fns) {
+      const at = s.search(new RegExp(`export (?:async )?function ${fn}\\s*\\(`));
+      if (at < 0) {
+        bad.push(`${f}: no \`export function ${fn}(\``);
+        continue;
+      }
+      const open = s.indexOf("(", at);
+      let depth = 0;
+      let end = open;
+      for (; end < s.length; end++) {
+        if (s[end] === "(") depth++;
+        else if (s[end] === ")" && --depth === 0) break;
+      }
+      const params = s.slice(open + 1, end);
+      if (!/\bdemo\s*:\s*boolean\b/.test(params) || /\bdemo\s*\?\s*:/.test(params) || /\bdemo\s*:\s*boolean\s*=/.test(params)) {
+        bad.push(`${f}: ${fn}(${params.replace(/\s+/g, " ").trim()})`);
+      }
+    }
+  }
+  const total = Object.values(SIGNATURES).reduce((n, v) => n + v.length, 0);
+  check(`all ${total} fixture functions take \`demo: boolean\` (required)`, bad.length === 0, bad.join("\n      "));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// §C runs the libraries. tsx compiles this file to CJS, so the executed
+// sections run in the async tail below; each is fenced so a failing import
+// reports itself instead of hiding the checks after it.
+async function sectionC() {
+  section("§C  Executed: switch OFF → nothing; switch ON → the fixtures");
+  const none = (v: unknown) => (Array.isArray(v) ? v.length === 0 : v === 0 || v === null || v === false);
+  const some = (v: unknown) => (Array.isArray(v) ? v.length > 0 : typeof v === "number" ? v > 0 : !!v);
+  const pair = (name: string, off: unknown, on: unknown) =>
+    check(`${name}: off → nothing, on → fixtures`, none(off) && some(on), `off=${JSON.stringify(off)?.slice(0, 120)} on=${Array.isArray(on) ? `[${on.length}]` : JSON.stringify(on)?.slice(0, 80)}`);
+
+  const dm = await import("../src/lib/demoMessages");
+  pair("demoConversations (the DM inbox)", dm.demoConversations(false), dm.demoConversations(true));
+  pair("demoUnreadConversationCount (Messages badge)", dm.demoUnreadConversationCount(false), dm.demoUnreadConversationCount(true));
+  const threadId = dm.demoConversations(true)[0]?.id ?? "";
+  pair("isDemoConversationId (a demo-dm id is a 404 off)", dm.isDemoConversationId(threadId, false), dm.isDemoConversationId(threadId, true));
+  pair("demoThreadMessages (a fixture thread's history)", dm.demoThreadMessages(threadId, "viewer", false), dm.demoThreadMessages(threadId, "viewer", true));
+
+  const nt = await import("../src/lib/demoNotifications");
+  const viewer = { id: "viewer", username: "viewer", displayName: null, avatarUrl: null };
+  pair("demoNotifications (the bell feed)", nt.demoNotifications(viewer, false), nt.demoNotifications(viewer, true));
+  pair("demoUnreadNotificationCount (bell badge)", nt.demoUnreadNotificationCount(false), nt.demoUnreadNotificationCount(true));
+
+  const sr = await import("../src/lib/search/demoSearch");
+  pair("demoSearchPeople (search results)", sr.demoSearchPeople("a", false), sr.demoSearchPeople("a", true));
+  const sugOff = sr.demoSearchSuggestions(false);
+  const sugOn = sr.demoSearchSuggestions(true);
+  pair("demoSearchSuggestions (pre-typing shelf)", [...sugOff.people, ...sugOff.tokens], [...sugOn.people, ...sugOn.tokens]);
+
+  const bm = await import("../src/lib/bookmarks/demoBookmarks");
+  pair("demoBookmarkedPosts (bookmarks shelf)", bm.demoBookmarkedPosts(false), bm.demoBookmarkedPosts(true));
+
+  const mc = await import("../src/lib/mock-content");
+  pair("demoPointsLeaderboard (points board cohort)", mc.demoPointsLeaderboard(false), mc.demoPointsLeaderboard(true));
+  pair("demoCalloutLeaders (callout board cohort)", mc.demoCalloutLeaders(false), mc.demoCalloutLeaders(true));
+  const persona = mc.demoPointsLeaderboard(true)[0]?.username ?? "";
+  pair("isDemoCohortHandle (persona rows un-linked)", mc.isDemoCohortHandle(persona, false), mc.isDemoCohortHandle(persona, true));
+
+  const pd = await import("../src/lib/profile-demo");
+  pair("demoPersonaProfile (a persona handle is a 404 off)", pd.demoPersonaProfile(persona, false), pd.demoPersonaProfile(persona, true));
+  pair("demoFollowRows (followers fallback; NewMessageModal's list)", pd.demoFollowRows(persona, "followers", false), pd.demoFollowRows(persona, "followers", true));
+
+  const dl = await import("../src/lib/launchpad/demoLaunches");
+  pair("demoFairLaunches (token boards)", dl.demoFairLaunches(false), dl.demoFairLaunches(true));
+  pair("demoPresales (presale boards)", dl.demoPresales(false), dl.demoPresales(true));
+  const dp = await import("../src/lib/launchpad/demoPredictions");
+  pair("withDemoPredictionMarkets (empty real → fixtures only on)", dp.withDemoPredictionMarkets([], false), dp.withDemoPredictionMarkets([], true));
+
+  const fr = await import("../src/lib/frats/demo");
+  pair("demoFrats", fr.demoFrats(false), fr.demoFrats(true));
+  const sy = await import("../src/lib/syndicates/demo");
+  pair("demoSyndicates", sy.demoSyndicates(false), sy.demoSyndicates(true));
+  const gr = await import("../src/lib/grind/demo");
+  pair("demoGrindProjects", gr.demoGrindProjects(false), gr.demoGrindProjects(true));
+  const bw = await import("../src/lib/bagwork/demo");
+  const bOff = bw.demoBounties(null, false);
+  const bOn = bw.demoBounties(null, true);
+  pair("demoBounties (the Bag Work board)", [...bOff.available, ...bOff.mine], [...bOn.available, ...bOn.mine]);
+
+  const dd = await import("../src/lib/diamonds/demo");
+  const mOff = dd.demoDiamondMarket(false) as unknown as Record<string, unknown>;
+  const mOn = dd.demoDiamondMarket(true) as unknown as Record<string, unknown>;
+  const bundlesOf = (m: Record<string, unknown>) => (Array.isArray(m.bundles) ? m.bundles : []);
+  pair("demoDiamondMarket (the /diamonds grid)", bundlesOf(mOff), bundlesOf(mOn));
+  check(
+    "…and no play-money balance with the switch off",
+    mOff.balance === 0 && mOff.solBalance === 0,
+    `off balance=${String(mOff.balance)} solBalance=${String(mOff.solBalance)}`
+  );
+
+  const db = await import("../src/lib/dashboard/demo");
+  const dOff = db.getDashboardDemo(false) as unknown as { launches?: unknown[]; earnings?: unknown };
+  const dOn = db.getDashboardDemo(true) as unknown as { launches?: unknown[]; earnings?: unknown };
+  check(
+    "getDashboardDemo: off → no launches and no earnings; on → the fixture hub",
+    (dOff.launches?.length ?? 0) === 0 && dOff.earnings == null && (dOn.launches?.length ?? 0) > 0,
+    `off launches=${dOff.launches?.length} earnings=${JSON.stringify(dOff.earnings)?.slice(0, 60)}`
+  );
+  const pf = await import("../src/lib/portfolio/demo");
+  const pOff = pf.getPortfolioDemo(false) as unknown as Record<string, unknown>;
+  const pOn = pf.getPortfolioDemo(true) as unknown as Record<string, unknown>;
+  const arrays = (o: Record<string, unknown>) => Object.values(o).filter(Array.isArray).reduce((n, a) => n + (a as unknown[]).length, 0);
+  check(
+    "getPortfolioDemo: off → every list empty; on → the sample book",
+    arrays(pOff) === 0 && arrays(pOn) > 0,
+    `off rows=${arrays(pOff)} on rows=${arrays(pOn)}`
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+function sectionD() {
+  section("§D  Shared caches and shared artifacts hold real data only");
+  {
+    const s = read("src/lib/points-leaderboard.ts");
+    const cachedAt = s.indexOf("export const getRankedLeaderboard = unstable_cache(");
+    const fetchAt = s.indexOf("export async function fetchRankedLeaderboard(");
+    const fetchBody = fetchAt < 0 ? "" : s.slice(fetchAt, s.indexOf("\n}\n", fetchAt) + 2);
+    check(
+      "the 60s 'leaderboard-ranked' cache holds REAL rows (no persona merge inside it)",
+      cachedAt > 0 && fetchBody.length > 0 && !/mergeDemoLeaderboardRows\(|demoPointsLeaderboard\(/.test(fetchBody) &&
+        /unstable_cache\(\s*fetchRankedLeaderboard\b/.test(s.slice(cachedAt)),
+      "fetchRankedLeaderboard (the cached function) must not merge the demo cohort"
+    );
+    const consumers = ["src/app/(app)/leaderboard/page.tsx", "src/app/api/points/leaderboard/route.ts", "src/app/(app)/layout.tsx"];
+    const bare = consumers.filter((f) => {
+      const c = read(f);
+      return !/mergeDemoLeaderboardRows\(\s*await getRankedLeaderboard\(\)\s*,/.test(c) || !/getDemoMode\(\)/.test(c);
+    });
+    check(
+      "…and each consumer merges the cohort per request, after the cached read, by the viewer's switch",
+      bare.length === 0,
+      bare.join(", ")
+    );
+  }
+  {
+    const s = read("src/lib/max/platform-data.ts");
+    const inCache = [...s.matchAll(/cached\(\s*"[^"]+"\s*,\s*async \(\) => \{([\s\S]*?)\n {4}\}\);/g)].map((m) => m[1]);
+    check(
+      "Max's in-process cached() loaders hold real rows; the demo fallback runs outside them",
+      inCache.length >= 2 && inCache.every((b) => !/demo/.test(b)) &&
+        /if \(real\.length === 0 && demo\) return demoLiveSpacesForMax\(demo\);/.test(s) &&
+        /if \(real\.length === 0 && demo\) return demoTrendingForMax\(demo\);/.test(s),
+      `found ${inCache.length} cached() loaders`
+    );
+    const stage = read("src/app/api/streams/[id]/max-stage-chat/route.ts");
+    const respond = read("src/lib/max/respond.ts");
+    check(
+      "Max replies broadcast to a room or persisted never carry a viewer's fixtures (demo: false)",
+      /\bdemo:\s*false\b/.test(stage) &&
+        (respond.match(/routeReply\([^)]*\bdemo:\s*false\b[^)]*\)/g) ?? []).length >= 2 &&
+        !/routeReply\([^)]*\bdemo:\s*(?!false)\w/.test(respond),
+      "stage-chat and respond.ts must pass demo: false to routeReply"
+    );
+    const chat = read("src/app/api/max/chat/route.ts");
+    check(
+      "…while the private 1:1 /api/max/chat follows the viewer's switch",
+      /const demo = await getDemoMode\(\);/.test(chat) && /routeReply\(message, \{[^}]*\bdemo\b[^}]*\}\)/.test(chat),
+      "expected const demo = await getDemoMode() and routeReply(message, { …, demo })"
+    );
+  }
+  {
+    const route = read("src/app/api/launchpad/[mint]/route.ts");
+    const picker = read("src/components/streams/TokenLinkField.tsx");
+    check(
+      "the Go Live token picker (persisted as a Stream's tagMint) never links a demo fixture",
+      (route.match(/NextResponse\.json\(\{ launch: fixture, fixture: true \}\)/g) ?? []).length === 2 &&
+        /data\?\.fixture !== true/.test(picker) && !/useDemoMode\(/.test(picker),
+      "the mint route marks fixture answers and TokenLinkField refuses them, whatever the switch"
+    );
+  }
+  {
+    const landing = read("src/app/page.tsx");
+    const shell = read("src/components/landing/LandingShell.tsx");
+    check(
+      "the public landing, login, signup and onboarding never show fixture activity (demo={false})",
+      /<ActivityBubbles demo=\{false\} \/>/.test(landing) && /<ActivityBubbles demo=\{false\} \/>/.test(shell),
+      "a logged-out visitor is never in demo mode; useDemoMode() outside (app) would fall back to the build flag"
+    );
+  }
+  {
+    // Module-scope reads: one viewer's value frozen for every request.
+    const CALL = /\b(getDemoMode|useDemoMode)\s*\(/;
+    const hits: string[] = [];
+    for (const f of SRC) {
+      const s = read(f);
+      if (!CALL.test(s)) continue;
+      s.split("\n").forEach((l, i, lines) => {
+        if (!/^(?:export\s+)?(?:const|let|var)\s/.test(l)) return;
+        const eq = l.indexOf("=");
+        if (eq < 0) return;
+        let rhs = l.slice(eq + 1);
+        if (!rhs.trim()) rhs = lines[i + 1] ?? "";
+        const call = CALL.exec(rhs);
+        if (!call || /=>|\bfunction\b/.test(rhs.slice(0, call.index))) return;
+        hits.push(`${f}:${i + 1}  ${l.trim()}`);
+      });
+    }
+    check("no file reads the switch at module scope", hits.length === 0, hits.join("\n      "));
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+async function sectionE() {
+  section("§E  Founder decisions 2026-10-19");
+  {
+    const eq = await import("../src/lib/stocks/equityFixture");
+    const off = eq.equityFixtureRows(false) as readonly Record<string, unknown>[];
+    const on = eq.equityFixtureRows(true) as readonly Record<string, unknown>[];
+    const priced = (r: Record<string, unknown>) => typeof r.priceUsd === "number";
+    check(
+      "Stocks: off → the real tickers with no price and no 24h move; on → the sample prices",
+      off.length > 0 && off.every((r) => r.priceUsd == null && r.change24hPct == null) && on.some(priced),
+      `off rows=${off.length} priced=${off.filter(priced).length}; on priced=${on.filter(priced).length}`
+    );
+  }
+  {
+    // listings.ts is `import "server-only"` (it must never reach a client
+    // bundle). The guard is a build-time marker that throws when loaded
+    // outside React's server condition; stub it for this one plain-Node read.
+    const serverOnly = require.resolve("server-only");
+    require.cache[serverOnly] = { id: serverOnly, filename: serverOnly, loaded: true, exports: {} } as unknown as NodeJS.Module;
+    const ls = await import("../src/lib/marketplace/listings");
+    const off = await ls.listingSource(async () => 100, false).summary("gate-collection");
+    const on = await ls.listingSource(async () => 100, true).summary("gate-collection");
+    check(
+      "Marketplace: off → nothing listed and no floor; on → the synthesized book",
+      off.count === 0 && off.floorUsd === null && typeof on.floorUsd === "number",
+      `off=${JSON.stringify(off)} on=${JSON.stringify(on)}`
+    );
+    const landing = read("src/components/collections/MarketplaceCollectionsLanding.tsx");
+    check(
+      "…and the Collections tab's Featured Artists / 404 grid / hero fallback follow the switch",
+      /useDemoMode\(\)/.test(landing) && !/\bDEMO_MODE\b/.test(landing),
+      "MarketplaceCollectionsLanding must read useDemoMode()"
+    );
+  }
+  {
+    const s = read("src/app/api/callouts/cron/resolve/route.ts");
+    check(
+      "Callouts cron: the simulated curve prices ONLY fixture subjects without a real launch row",
+      /if \(isFixtureSubject\(c\)\) \{\s*multiple = simulateCalloutMultiple\(/.test(s) &&
+        /fixtureLaunchMints !== null &&/.test(s) &&
+        /!launchedMints\.has\(c\.subjectId\)/.test(s) &&
+        (s.match(/simulateCalloutMultiple\(/g) ?? []).length === 1,
+      "expected `if (isFixtureSubject(c)) { multiple = simulateCalloutMultiple(…)` and no other call"
+    );
+  }
+}
+
+void (async () => {
+  for (const [name, run] of [
+    ["§C", sectionC],
+    ["§D", async () => sectionD()],
+    ["§E", sectionE],
+  ] as const) {
+    try {
+      await run();
+    } catch (e) {
+      check(`${name} ran without throwing`, false, e instanceof Error ? (e.stack ?? e.message) : String(e));
+    }
+  }
+})().finally(() => {
+  if (missing.size > 0) console.log(`\nnot found: ${[...missing].join(", ")}`);
+  console.log(`\n${passes} passed, ${failures} failed`);
+  if (failures > 0) process.exit(1);
+});

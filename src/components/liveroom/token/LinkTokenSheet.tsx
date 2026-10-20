@@ -7,18 +7,21 @@
 // bar once graduated). PREVIEW: selection is local state; the real room would
 // PATCH the Stream's tagged mint + activate token features server-side.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Coins, Search, Check, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   liveFairLaunches,
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
+import { useRoomDemoFurniture } from "../roomDemo";
 
 // Tokens a host can attach: the live fair-launches (still bonding) plus a
 // couple of graduated variants (on DEX) so both top-bar states are reachable.
-const LINKABLE_TOKENS: FakeSigmaLaunch[] = (() => {
-  const raw = liveFairLaunches();
+// FIXTURES — built at render from the room's demo answer (`demo`), never at
+// module scope: `[]` when it is false (liveFairLaunches gates them).
+function linkableTokens(demo: boolean): FakeSigmaLaunch[] {
+  const raw = liveFairLaunches(demo);
   // Bonding rows — scale each into a realistic pre-graduation cap (a fraction
   // of the ~$69K graduation target) so the "Bonding N%" badge is meaningful.
   // The raw fixtures are large-cap live tokens far past the cap, which would
@@ -35,7 +38,7 @@ const LINKABLE_TOKENS: FakeSigmaLaunch[] = (() => {
     phase: "graduated" as const,
   }));
   return [...bonding, ...graduated];
-})();
+}
 
 function fmtCompactUsd(n: number): string {
   if (n >= 1_000_000) return `$${(n / 1e6).toFixed(1)}M`;
@@ -75,7 +78,11 @@ export function LinkTokenSheet({
   currentMint?: string | null;
 }) {
   const [q, setQ] = useState("");
-  const shown = LINKABLE_TOKENS.filter(
+  // The room's demo answer (the viewer's switch AND not a real space; the
+  // switch alone outside a room).
+  const demo = useRoomDemoFurniture();
+  const linkable = useMemo(() => linkableTokens(demo), [demo]);
+  const shown = linkable.filter(
     (t) =>
       !q ||
       t.ticker.toLowerCase().includes(q.toLowerCase()) ||
@@ -149,6 +156,11 @@ export function LinkTokenSheet({
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-4 space-y-1.5">
+          {linkable.length === 0 && (
+            <div className="px-2 py-6 text-center text-[12px] text-ink-400">
+              No tokens to link yet
+            </div>
+          )}
           {shown.map((t) => {
             const isGrad = t.phase === "graduated";
             const isCurrent = currentMint === t.mint;

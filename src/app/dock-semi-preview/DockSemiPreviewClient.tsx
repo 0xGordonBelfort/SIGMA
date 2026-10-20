@@ -23,6 +23,7 @@ import {
 } from "@/components/launchpad/fakeLaunches";
 import { fakeLaunchToTv2Token } from "@/components/launchpad/fakeLaunchToTv2Token";
 import { demoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
 import {
   LiveRoomProvider,
@@ -69,7 +70,8 @@ export function DockSemiPreviewClient() {
   // @junodelta founds Galley Club, @leofounder + @tobimakes are fratless →
   // the plain comment section.
   const marketCandidates = useMemo(() => {
-    const all = demoPredictionMarkets();
+    // Preview route: the build flag stands in for the viewer's demo switch.
+    const all = demoPredictionMarkets(DEMO_MODE);
     const want = [
       "solana-etf-approved",
       "fed-cuts-september",

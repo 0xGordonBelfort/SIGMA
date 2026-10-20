@@ -23,7 +23,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
@@ -111,6 +111,9 @@ export function PortfolioView({
   const [copied, setCopied] = useState(false);
   const wallet = useSigmaWallet();
   const { price: livePrice } = useSolUsd();
+  // The viewer's demo switch. `data` is the sample under it and the EMPTY view
+  // model without it (portfolio/page.tsx reads the same switch on the server).
+  const demo = useDemoMode();
 
   // Value SOL at the LIVE oracle price; fall back to the demo reference only
   // when the oracle is unreachable (never price a real balance at the fake
@@ -135,10 +138,10 @@ export function PortfolioView({
   const solUsd = livePrice;
 
   // A wallet that is ready but EMPTY (the usual case on a dev cluster) reports
-  // 0.00 SOL / 0 USDC. With the flag off that zero is the truth and is shown.
-  // Under DEMO_MODE it would zero out the Liquid KPI and a fifth of the hero on
-  // a page whose every other figure is a sample, so the sample balances stand in
-  // instead — and `demo` stays true, so the "Preview data" chip stays up.
+  // 0.00 SOL / 0 USDC. With the demo switch off that zero is the truth and is
+  // shown. Under the switch it would zero out the Liquid KPI and a fifth of the
+  // hero on a page whose every other figure is a sample, so the sample balances
+  // stand in instead — and `demo` stays true, so the "Preview data" chip stays up.
   // ── THE USDC LEG COMES FROM THE LEDGER, NOT THE CHAIN ──
   // `wallet.usdcBalance` is an on-chain read through solanaConfig.ts, which is
   // network-aware and DEFAULTS TO DEVNET (NEXT_PUBLIC_SOLANA_NETWORK=devnet,
@@ -167,19 +170,21 @@ export function PortfolioView({
   const walletReady = wallet.ready && wallet.solBalance != null;
   const walletFunded =
     walletReady && (wallet.solBalance! > 0 || ledgerUsd > 0);
-  const live = DEMO_MODE ? walletFunded : walletReady;
+  const live = demo ? walletFunded : walletReady;
   // A REAL balance is always priced at the live oracle. The SAMPLE balance is
-  // priced at the sample's own reference under DEMO_MODE — every other figure on
-  // the page (token positions, presale contributions, the collectible bag) was
-  // computed at that same reference, so mixing a live SOL price into one leg
-  // moved the hero by tens of thousands while nothing else budged. Flag off, the
-  // sample keeps using the live price exactly as before.
-  const sampleSolUsd = DEMO_MODE ? data.solUsd : (solUsd ?? data.solUsd);
+  // priced at the sample's own reference — every other figure on the page
+  // (token positions, presale contributions, the collectible bag) was computed
+  // at that same reference, so mixing a live SOL price into one leg moved the
+  // hero by tens of thousands while nothing else budged. With the switch off
+  // there is no sample: until the wallet read lands the liquid leg is UNKNOWN
+  // (null → "—"), never sample dollars and never a confident $0.
   const liquidUsd: number | null = live
     ? solUsd != null
       ? wallet.solBalance! * solUsd + ledgerUsd
       : null
-    : data.liquid.solAmount * sampleSolUsd + data.liquid.usdcUsd;
+    : demo
+      ? data.liquid.solAmount * data.solUsd + data.liquid.usdcUsd
+      : null;
 
   // Real read layers for the connected wallet (null = not loaded yet → demo
   // sample). Holdings + LP are enumerated on-chain, activity from the indexed
@@ -221,11 +226,11 @@ export function PortfolioView({
       // PanelDashboardTab's summaryFailed rule instead of silently
       // asserting "no holdings" as authoritative fact.
       if (h == null || l == null || a == null || c == null) {
-        // Under DEMO_MODE the sample is still on screen and is the point of the
-        // page — a red "couldn't load" banner over a working preview is noise,
-        // so the failure is swallowed and the sample simply stays. Flag off,
-        // the banner + Retry behave exactly as before.
-        setLoadFailed(!DEMO_MODE);
+        // Under the viewer's demo switch the sample is still on screen and is
+        // the point of the page — a red "couldn't load" banner over a working
+        // preview is noise, so the failure is swallowed and the sample simply
+        // stays. Switch off, the banner + Retry behave exactly as before.
+        setLoadFailed(!demo);
         return;
       }
       setLoadFailed(false);
@@ -239,7 +244,7 @@ export function PortfolioView({
     return () => {
       cancelled = true;
     };
-  }, [wallet.ready, wallet.address, loadNonce]);
+  }, [wallet.ready, wallet.address, loadNonce, demo]);
 
   // Effective view data: the real read layers replace the demo sample once
   // loaded. Collectibles aren't USD-valued yet (needs a diamond floor feed), so
@@ -249,11 +254,11 @@ export function PortfolioView({
   // wallet that holds nothing — which is every wallet on the dev cluster. The
   // unconditional swap below therefore replaced the whole sample with four
   // empty arrays the moment a wallet connected, and /portfolio rendered $0.00
-  // net worth and six empty states. Under DEMO_MODE each slice is now adopted
-  // ONLY when it actually has rows, and `demo` stays true while any slice is
-  // still the sample, so the "Preview data" chip never claims sample rows are
-  // the user's real positions. With the flag off the swap is unchanged: real
-  // wins outright, empty included.
+  // net worth and six empty states. Under the viewer's demo switch each slice
+  // is now adopted ONLY when it actually has rows, and `demo` stays true while
+  // any slice is still the sample, so the "Preview data" chip never claims
+  // sample rows are the user's real positions. With the switch off the swap is
+  // unchanged: real wins outright, empty included.
   const viewData: PortfolioData = useMemo(() => {
     // ── FIXTURE MONEY MUST NEVER RENDER WITHOUT ITS LABEL ──
     // `liquidUsd` falls back to sample dollars whenever `live` is false, and
@@ -269,8 +274,9 @@ export function PortfolioView({
     // $32,356.80 of fiction in a figure the share menu posts to the timeline.
     //
     // Tying the chip to the SAME predicate as the fallback makes that state
-    // unrepresentable: if the liquid leg is sample, the page says so.
-    const liquidIsSample = !live;
+    // unrepresentable: if the liquid leg is sample, the page says so. With the
+    // demo switch off the leg is never sample (it is "—" until the read lands).
+    const liquidIsSample = demo && !live;
     if (!real) return data;
     const allReal: PortfolioData = {
       ...data,
@@ -286,7 +292,7 @@ export function PortfolioView({
       // NOT a flat false any more — the liquid leg can still be sample here.
       demo: liquidIsSample,
     };
-    if (!DEMO_MODE) return allReal;
+    if (!demo) return allReal;
 
     const tokensReal = real.tokens.length > 0;
     const lpReal = real.lpPositions.length > 0;
@@ -309,8 +315,17 @@ export function PortfolioView({
       rewards: tokensReal ? undefined : data.rewards,
       demo: anySample || liquidIsSample,
     };
-  }, [real, data, live]);
+  }, [real, data, live, demo]);
   const tokens = viewData.tokens;
+  // Switch off and the real reads not in (still loading, no wallet, or failed):
+  // `data` is the EMPTY view model, so a tile reading "$0" / "0 pools" would
+  // claim the user holds nothing. Unknown renders "—" instead — in the tiles,
+  // the hero total (and so the share menu), and the data-backed panels.
+  const unread = !demo && real == null;
+  // A wallet is connected, so the reads are in flight or failed — not "no
+  // wallet". The panels show a loading / couldn't-load card rather than the
+  // empty model's confident "No token holdings yet".
+  const holdingsPending = unread && !!wallet.address;
 
   const tokensUsd = useMemo(
     () => tokens.reduce((s, t) => s + t.valueUsd, 0),
@@ -341,8 +356,11 @@ export function PortfolioView({
   // that is wrong by the whole SOL leg. Same rule for an unvalued LP leg: the
   // oracle can fail for /api/portfolio/lp in a window where the client's own
   // solUsd read succeeded, so the two are checked separately.
+  // Unread holdings are unknown too: with the switch off, tokensUsd / lpUsd are
+  // the EMPTY model's zeros until the reads land, and a total built on them
+  // would be a confident, shareable net worth missing every token and LP leg.
   const total: number | null =
-    liquidUsd == null || lpUsd == null
+    unread || liquidUsd == null || lpUsd == null
       ? null
       : liquidUsd + tokensUsd + lpUsd + diamondsUsd + positionsTerm;
 
@@ -372,6 +390,13 @@ export function PortfolioView({
   }
   if (live && solUsd == null) {
     incomplete.push("the live SOL price, which couldn't be loaded");
+  }
+  if (unread && live) {
+    incomplete.push(
+      loadFailed
+        ? "your token and LP holdings, which couldn't be loaded"
+        : "your token and LP holdings, which are still loading"
+    );
   }
   if (lpUsd == null) {
     // Without this the hero can show a bare "—" with no reason attached, in the
@@ -670,14 +695,14 @@ export function PortfolioView({
         />
         <KpiTile
           label="Token holdings"
-          value={formatUsd(tokensUsd)}
-          sub={formatPct(tokenChange)}
-          subClass={deltaColor(tokenChange)}
+          value={unread ? "\u2014" : formatUsd(tokensUsd)}
+          sub={unread ? "\u2014" : formatPct(tokenChange)}
+          subClass={unread ? "text-ink-400" : deltaColor(tokenChange)}
         />
         <KpiTile
           label="LP positions"
-          value={formatUsd(lpUsd)}
-          sub={`${viewData.lpPositions.length} pools`}
+          value={unread ? "\u2014" : formatUsd(lpUsd)}
+          sub={unread ? "\u2014" : `${viewData.lpPositions.length} pools`}
           subClass="text-ink-400"
         />
         <KpiTile
@@ -690,9 +715,9 @@ export function PortfolioView({
         />
         <KpiTile
           label="Collectibles"
-          value={`${viewData.collectibles.length} NFTs`}
+          value={unread ? "\u2014" : `${viewData.collectibles.length} NFTs`}
           sub={
-            solUsd == null
+            unread || solUsd == null
               ? "floor \u2014"
               : `floor ${formatUsd(viewData.collectiblesFloorSol * solUsd)}`
           }
@@ -705,13 +730,21 @@ export function PortfolioView({
         <PortfolioTabs value={tab} onChange={setTab} />
       </div>
 
-      {/* ── Active panel ── */}
-      {tab === "overview" && <OverviewPanel data={viewData} onTab={setTab} />}
-      {tab === "tokens" && <TokensPanel data={viewData} />}
-      {tab === "diamonds" && <DiamondsPanel data={viewData} />}
-      {tab === "collectibles" && <CollectiblesPanel data={viewData} />}
-      {tab === "liquidity" && <LiquidityPanel data={viewData} />}
-      {tab === "activity" && <ActivityPanel data={viewData} />}
+      {/* ── Active panel ── Switch off with the reads not in, the data-backed
+          tabs would render the EMPTY model's "you hold nothing"; they show the
+          pending card instead. Diamonds stays — its balance is real. */}
+      {holdingsPending && tab !== "diamonds" ? (
+        <HoldingsPending failed={loadFailed} />
+      ) : (
+        <>
+          {tab === "overview" && <OverviewPanel data={viewData} onTab={setTab} />}
+          {tab === "tokens" && <TokensPanel data={viewData} />}
+          {tab === "diamonds" && <DiamondsPanel data={viewData} />}
+          {tab === "collectibles" && <CollectiblesPanel data={viewData} />}
+          {tab === "liquidity" && <LiquidityPanel data={viewData} />}
+          {tab === "activity" && <ActivityPanel data={viewData} />}
+        </>
+      )}
         </>
       ) : mode === "rewards" ? (
         /* ── REWARDS ── the referrals screen, moved in whole (founder
@@ -778,6 +811,27 @@ export function PortfolioView({
           signs a real transfer. Scoped to the holdings branch it would
           unmount mid-flow if the user touched the mode switch. */}
       {withdrawOpen && <WithdrawModal onClose={() => setWithdrawOpen(false)} />}
+      </div>
+    </div>
+  );
+}
+
+/** The data-backed panels' stand-in while the real reads are loading or have
+ *  failed (switch off). Same card as PortfolioPanels' EmptyState, so it reads
+ *  as one of the page's own states; the Retry lives on the InlineError above. */
+function HoldingsPending({ failed }: { failed: boolean }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-ink-800 bg-ink-900/40 py-16 text-center">
+      <span className="text-ink-500">
+        <Wallet size={22} />
+      </span>
+      <div className="text-sm font-bold text-white">
+        {failed ? "Couldn't load your holdings" : "Loading your holdings…"}
+      </div>
+      <div className="max-w-xs text-[13px] text-ink-500">
+        {failed
+          ? "Your tokens, liquidity, activity and collectibles are unavailable right now."
+          : "Your tokens, liquidity, activity and collectibles will show up here."}
       </div>
     </div>
   );

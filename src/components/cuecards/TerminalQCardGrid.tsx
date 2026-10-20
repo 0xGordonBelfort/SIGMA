@@ -32,6 +32,7 @@ import { PreSaleCueCard } from "./PreSaleCueCard";
 import { useCardEngagement } from "./useCardEngagement";
 import { useGridFlip } from "./useGridFlip";
 import { launchToPresaleCueVM, launchToTokenCueVM } from "./adapters";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export function TerminalQCardGrid({
   launches,
@@ -47,12 +48,13 @@ export function TerminalQCardGrid({
   /** Selection sync + openToken (keeps ?tab= and primes the entry cache). */
   onOpenLaunch: (launch: FakeSigmaLaunch) => void;
 }) {
+  const demo = useDemoMode();
   const vms = useMemo(
     () =>
       launches.map((l) =>
-        isPresale ? launchToPresaleCueVM(l) : launchToTokenCueVM(l)
+        isPresale ? launchToPresaleCueVM(l, demo) : launchToTokenCueVM(l, demo)
       ),
-    [launches, isPresale]
+    [launches, isPresale, demo]
   );
   const baselines = useMemo(
     () =>

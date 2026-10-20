@@ -67,6 +67,11 @@
 // but the precondition for the cache below — a payload that varied by viewer
 // could not be shared between them.
 //
+// The ONE viewer input is the demo switch (getDemoMode — a cookie, and a
+// session read only when that cookie is set). It adds the synthesized floors
+// and seeded offers, so a demo request bypasses the cache entirely and the
+// cache only ever holds the real board.
+//
 // It is also never 401'd. This is a browse surface.
 //
 // ─────────────────────────────────────────────────────────────────────────────
@@ -85,6 +90,7 @@
 // one read.
 
 import { NextResponse } from "next/server";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import { getMarketTraits } from "@/lib/marketplace/traits";
 import { GAP_LISTINGS, GAP_FLOOR, GAP_OFFERS } from "@/lib/marketplace/gaps";
@@ -174,7 +180,7 @@ function putCache(key: string, payload: Payload) {
  *  The gaps are still stamped, because they are properties of the SCHEMA and
  *  remain true whether or not this particular read succeeded — a client that
  *  marks the floor column as unbacked should keep marking it on an error. */
-function failureShell(collectionId: string, cause: unknown): Payload {
+function failureShell(collectionId: string, cause: unknown, demo: boolean): Payload {
   // The cause goes to the server log, never into the response. This board is
   // public and a Prisma error string names columns, constraints and sometimes
   // row values; the client gets a code it can branch on and a sentence it can
@@ -185,7 +191,7 @@ function failureShell(collectionId: string, cause: unknown): Payload {
       cards: [],
       categories: [],
       source: "derived",
-      gaps: [GAP_LISTINGS(true), GAP_FLOOR(true), GAP_OFFERS(true)],
+      gaps: [GAP_LISTINGS(demo), GAP_FLOOR(demo), GAP_OFFERS(demo)],
     },
     error: "TRAITS_READ_FAILED",
     message: "Could not compute the trait board for this collection.",
@@ -200,6 +206,38 @@ function failureShell(collectionId: string, cause: unknown): Payload {
 function respond(payload: Payload) {
   const status = payload.error === "COLLECTION_GONE" ? 404 : 200;
   return NextResponse.json(payload, { status });
+}
+
+/** One board read, isolated so `inflight` holds exactly one promise per key
+ *  and the demo bypass in GET runs the very same code. */
+async function computeBoard(collectionId: string, demo: boolean): Promise<Payload> {
+  // getMarketTraits is documented not to throw — every read inside it
+  // catches to an empty value. This try/catch is the belt to that braces:
+  // the house rule is that a read failure degrades to a 200 carrying an
+  // `error` beside empty data, and a 500 on the Traits tab would take down
+  // the whole collection page shell in a server component render.
+  let traits: MarketTraits | null;
+  try {
+    traits = await getMarketTraits(collectionId, demo);
+  } catch (err) {
+    return failureShell(collectionId, err, demo);
+  }
+
+  // A null here means the collection vanished between our resolve and the
+  // loader's own — a delete landing mid-request. That is genuinely a 404,
+  // not a degraded read, so it gets its own code and the handler below
+  // promotes it to a 404 status. Distinct code because the two causes need
+  // different client behaviour: TRAITS_READ_FAILED wants a retry button,
+  // COLLECTION_GONE wants navigation away from a page that no longer exists.
+  if (!traits) {
+    return {
+      ...failureShell(collectionId, "collection disappeared mid-request", demo),
+      error: "COLLECTION_GONE",
+      message: "That collection was deleted while the board was loading.",
+    };
+  }
+
+  return { traits, fetchedAt: new Date().toISOString() };
 }
 
 export async function GET(
@@ -251,6 +289,17 @@ export async function GET(
     );
   }
 
+  // ── A DEMO VIEWER NEVER TOUCHES THE CACHE ──
+  //
+  // The viewer's demo switch puts the synthesized floors and the seeded offer
+  // levels on the board, and the cache below is shared by every viewer — so
+  // it holds the REAL board only (listings.ts header). A demo request is
+  // computed fresh: never read from the cache, never coalesced with a real
+  // request in flight, never written back. Only an admin can be in demo, so
+  // the bypass costs nothing anyone else pays for.
+  const demo = await getDemoMode();
+  if (demo) return respond(await computeBoard(resolved.id, true));
+
   const cacheKey = resolved.id;
 
   const hit = cache.get(cacheKey);
@@ -269,35 +318,8 @@ export async function GET(
     return respond(await pending);
   }
 
-  const run = (async (): Promise<Payload> => {
-    // getMarketTraits is documented not to throw — every read inside it
-    // catches to an empty value. This try/catch is the belt to that braces:
-    // the house rule is that a read failure degrades to a 200 carrying an
-    // `error` beside empty data, and a 500 on the Traits tab would take down
-    // the whole collection page shell in a server component render.
-    let traits: MarketTraits | null;
-    try {
-      traits = await getMarketTraits(resolved.id);
-    } catch (err) {
-      return failureShell(resolved.id, err);
-    }
-
-    // A null here means the collection vanished between our resolve and the
-    // loader's own — a delete landing mid-request. That is genuinely a 404,
-    // not a degraded read, so it gets its own code and the handler below
-    // promotes it to a 404 status. Distinct code because the two causes need
-    // different client behaviour: TRAITS_READ_FAILED wants a retry button,
-    // COLLECTION_GONE wants navigation away from a page that no longer exists.
-    if (!traits) {
-      return {
-        ...failureShell(resolved.id, "collection disappeared mid-request"),
-        error: "COLLECTION_GONE",
-        message: "That collection was deleted while the board was loading.",
-      };
-    }
-
-    return { traits, fetchedAt: new Date().toISOString() };
-  })();
+  // demo is false on this path: the cache and `inflight` hold real boards only.
+  const run = computeBoard(resolved.id, false);
 
   inflight.set(cacheKey, run);
   // .finally rather than clearing in the happy path: a rejected promise that

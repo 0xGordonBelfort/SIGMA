@@ -16,7 +16,7 @@
 //     mock list (so submissions feel real without a backend).
 //
 // Mock data lives here so the same fixture surfaces wherever the
-// sheet is dropped — but ONLY under the DEMO_MODE kill-switch, like
+// sheet is dropped — but ONLY with the viewer's demo switch on, like
 // every other fixture: off demo, real users get an honest empty
 // state + a disabled composer instead of identical fake engagement
 // on every clip (and locally-typed comments silently vanishing).
@@ -27,7 +27,7 @@ import { useRef, useState } from "react";
 import { Heart, Send, X } from "lucide-react";
 import { type ReactionEmoji } from "@/components/post/ReactionButton";
 import { EmojiReactionPopover } from "@/components/post/EmojiReactionPopover";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn } from "@/lib/utils";
 
 interface MockComment {
@@ -106,13 +106,14 @@ interface Props {
 }
 
 export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
+  const demo = useDemoMode();
   // Local mock state. Each open of the sheet starts from a fresh
   // copy of SAMPLE_COMMENTS so engagement state doesn't leak
-  // between clips. Fixtures are DEMO_MODE-only — off demo the list
-  // starts (and stays) honestly empty until real clip-comment
-  // persistence exists.
+  // between clips. Fixtures follow the viewer's demo switch — off
+  // demo the list starts (and stays) honestly empty until real
+  // clip-comment persistence exists.
   const [comments, setComments] = useState<MockComment[]>(() =>
-    DEMO_MODE ? SAMPLE_COMMENTS.map((c) => ({ ...c })) : []
+    demo ? SAMPLE_COMMENTS.map((c) => ({ ...c })) : []
   );
   const [draft, setDraft] = useState("");
   // Which comment the user is replying to. `null` means the
@@ -185,10 +186,10 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
   }
 
   function handleSubmit() {
-    // Off DEMO_MODE the composer is disabled — there is no backend
+    // Off demo the composer is disabled — there is no backend
     // yet, and a local-only comment would silently vanish on the
     // next remount (typed-content data loss).
-    if (!DEMO_MODE) return;
+    if (!demo) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
     setComments((prev) => [
@@ -241,7 +242,7 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
       {/* Scrollable list of comments */}
       <ul className="flex-1 overflow-y-auto px-4 divide-y divide-ink-800">
         {comments.length === 0 ? (
-          // Honest empty state (off DEMO_MODE) — the ClipsReelModal
+          // Honest empty state (off demo) — the ClipsReelModal
           // "No clips yet" recipe.
           <li className="h-full flex items-center justify-center py-10">
             <div className="px-8 text-center">
@@ -295,11 +296,11 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
             ref={composerRef}
             type="text"
             value={draft}
-            // Off DEMO_MODE nothing persists a comment yet — disable
+            // Off demo nothing persists a comment yet — disable
             // honestly (the DiamondMarketTabs "Coming soon" idiom)
             // instead of accepting text that would be discarded.
-            disabled={!DEMO_MODE}
-            title={!DEMO_MODE ? "Coming soon" : undefined}
+            disabled={!demo}
+            title={!demo ? "Coming soon" : undefined}
             onChange={(e) => setDraft(e.target.value.slice(0, 240))}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
@@ -310,7 +311,7 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
               }
             }}
             placeholder={
-              !DEMO_MODE
+              !demo
                 ? "Comments are coming soon"
                 : replyTo
                   ? `Reply to @${replyTo.handle}…`
@@ -324,8 +325,8 @@ export function InteractiveCommentsSheet({ clipId, onClose }: Props) {
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={!DEMO_MODE || draft.trim().length === 0}
-            title={!DEMO_MODE ? "Coming soon" : undefined}
+            disabled={!demo || draft.trim().length === 0}
+            title={!demo ? "Coming soon" : undefined}
             aria-label={replyTo ? "Send reply" : "Send comment"}
             className="h-10 w-10 rounded-full bg-white text-black inline-flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed hover:bg-ink-200 transition"
           >

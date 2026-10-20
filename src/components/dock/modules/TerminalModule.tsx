@@ -85,7 +85,7 @@ import { Terminal as TerminalIcon } from "lucide-react";
 import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { useQuickBuy } from "@/lib/quickbuy";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { NoWalletError, TxError, useSigma } from "@/lib/solana/useSigma";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/marketDecode";
@@ -145,6 +145,7 @@ function bucketForRow(row: FakeSigmaLaunch & { status?: string }): TerminalBucke
 export function TerminalModule() {
   const { launches, failed, retry } = useLiveLaunches();
   const router = useRouter();
+  const demo = useDemoMode();
   // "new" is only the PRE-DATA placeholder — the seeding effect below moves it
   // to the first bucket that actually has rows, once, before the user has
   // touched the selector. See the header.
@@ -314,21 +315,19 @@ export function TerminalModule() {
   }>(() => {
     if (launches === null) return { entries: null, usingFixtures: false };
     // Same demo-fallback guard as before: fixtures ONLY when the API resolved
-    // empty under DEMO_MODE. A FAILED fetch never falls through to fixtures —
-    // see the error branch below.
+    // empty with the viewer's demo switch on. A FAILED fetch never falls
+    // through to fixtures — see the error branch below.
     const fromFixture = launches.length === 0;
     const rows: FakeSigmaLaunch[] = fromFixture
-      ? DEMO_MODE
-        ? liveFairLaunches()
-        : []
+      ? liveFairLaunches(demo)
       : (launches as unknown as FakeSigmaLaunch[]);
     return {
       entries: rows.map((l) =>
-        terminalEntryFromLaunch(l, bucketForRow(l as FakeSigmaLaunch & { status?: string }))
+        terminalEntryFromLaunch(l, demo, bucketForRow(l as FakeSigmaLaunch & { status?: string }))
       ),
       usingFixtures: fromFixture && rows.length > 0,
     };
-  }, [launches]);
+  }, [launches, demo]);
 
   // ── OPENING BUCKET, SEEDED FROM THE ROWS ─────────────────────────
   // One shot: the first time rows exist, point the selector at the first

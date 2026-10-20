@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { demoBookmarkedPosts } from "@/lib/bookmarks/demoBookmarks";
 import {
   feedPostInclude,
@@ -32,6 +32,7 @@ function toPostCardData(p: ShapedPost): PostCardData {
 export default async function BookmarksPage() {
   const user = await getCurrentUser();
   if (!user) return null;
+  const demo = await getDemoMode();
 
   // Same protected-account filter as GET /api/bookmarks: a saved row is a
   // reference, not a licence to keep serving an author who has since turned
@@ -50,19 +51,20 @@ export default async function BookmarksPage() {
   // every count and lost the viewer's liked state.
   const shaped = await shapePosts(
     bookmarks.map((b) => b.post),
-    user
+    user,
+    demo
   );
   const real: PostCardData[] = shaped.map(toPostCardData);
 
-  // DEMO_MODE-ONLY shelf. The Bookmark table is the only source of saved posts
-  // and it's empty on a demo build, so the page was permanently the empty
-  // state. Falls back to the CANONICAL feed fixtures (same personas, same
-  // posts, same counts as For You / Trending) only when the viewer genuinely
-  // has none of their own — a real bookmark always wins.
-  // demoBookmarkedPosts() returns [] with the flag off, so with DEMO_MODE off
+  // Demo-switch-only shelf. The Bookmark table is the only source of saved
+  // posts and it's empty on a demo build, so the page was permanently the
+  // empty state. Falls back to the CANONICAL feed fixtures (same personas,
+  // same posts, same counts as For You / Trending) only when the viewer
+  // genuinely has none of their own — a real bookmark always wins.
+  // demoBookmarkedPosts() returns [] with the viewer's switch off, so then
   // this line is `posts = real` and the empty state renders as it does today.
   const posts: PostCardData[] =
-    real.length === 0 && DEMO_MODE ? demoBookmarkedPosts() : real;
+    real.length === 0 ? demoBookmarkedPosts(demo) : real;
 
   return (
     <div>

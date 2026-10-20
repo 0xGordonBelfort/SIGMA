@@ -500,13 +500,58 @@ function mockPeggedToken(input: {
   };
 }
 
+/** The unresolved peg for a viewer with the demo switch OFF: the
+ *  collection's own identity and nothing else. Every figure is null (the UI
+ *  prints an em dash) and the series is empty — no invented market. */
+function emptyPeggedToken(input: {
+  name: string;
+  symbol: string;
+  avatarUrl: string | null;
+}): MarketPeggedToken {
+  return {
+    mint: null,
+    ticker: input.symbol,
+    name: input.name,
+    verified: false,
+    imageUrl: input.avatarUrl,
+    priceUsd: null,
+    marketCapUsd: null,
+    fdvUsd: null,
+    holders: null,
+    vol1dUsd: null,
+    vol7dUsd: null,
+    change1dPct: null,
+    change7dPct: null,
+    buys7d: null,
+    sells7d: null,
+    series: [],
+    escrowedCount: null,
+    source: "empty",
+    gaps: mergeGaps(
+      [GAP_404_PEG(false)],
+      [GAP_404_ESCROW(), GAP_TOKEN_FDV, GAP_TOKEN_CHANGE_7D, GAP_TOKEN_VERIFIED]
+    ),
+  };
+}
+
+/** No resolvable peg: the fixture market for a demo viewer, the empty panel
+ *  for everyone else. */
+function unpeggedToken(
+  input: { slug: string; name: string; symbol: string; avatarUrl: string | null },
+  demo: boolean
+): MarketPeggedToken {
+  return demo ? mockPeggedToken(input) : emptyPeggedToken(input);
+}
+
 /**
  * THE token panel for a collection's 404 tab.
  *
  * Returns `null` ONLY when the collection key resolves to nothing — i.e. the
  * caller asked about a collection that does not exist. A collection with no
  * resolvable peg gets a payload, stamped `mock`, so the tab renders its design
- * and marks itself rather than vanishing.
+ * and marks itself rather than vanishing — for a viewer with the demo switch
+ * on (`demo`, REQUIRED, the route's getDemoMode()). Switched off, the same
+ * payload carries null figures and an empty series, stamped `empty`.
  *
  * Provenance, precisely:
  *   "derived" — a peg resolved and the figures are real. Not "db": the 7d
@@ -519,7 +564,8 @@ function mockPeggedToken(input: {
  * the wrong vault.
  */
 export async function getMarketPeggedToken(
-  collectionKey: string
+  collectionKey: string,
+  demo: boolean
 ): Promise<MarketPeggedToken | null> {
   const resolved = await resolveCollectionKey(collectionKey);
   if (!resolved) return null;
@@ -538,7 +584,7 @@ export async function getMarketPeggedToken(
 
   const { mint } = await resolvePeggedMint(resolved.id);
   if (!mint) {
-    return mockPeggedToken(collection);
+    return unpeggedToken(collection, demo);
   }
 
   const launch = await prisma.tokenLaunch
@@ -561,7 +607,7 @@ export async function getMarketPeggedToken(
   // The mint came out of the DB a moment ago, so a miss here means the read
   // failed or the row was deleted mid-flight. Fall back to the honest fixture
   // rather than a half-empty "real" panel that would claim source: derived.
-  if (!launch) return mockPeggedToken(collection);
+  if (!launch) return unpeggedToken(collection, demo);
 
   // ── ROBINHOOD / EVM CARRIES NO VOLUME, AND ZERO IS NOT THE ANSWER ──
   // Both tapes are SOLANA's: TokenTrade is written by the Solana indexer from

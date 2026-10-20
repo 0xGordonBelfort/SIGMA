@@ -8,7 +8,11 @@
 // buttons, the timeframe dropdown/tabs) is untouched.
 //
 // Candles are synthetic + deterministic per mint (anchored to the
-// token's market cap so the axis reads like Pump.fun's MCap view).
+// token's market cap so the axis reads like Pump.fun's MCap view) — demo
+// content, so they render only with the viewer's demo switch on
+// (useDemoMode). Otherwise the slot shows an honest "No trades yet" chart:
+// this engine has no real-series input (TradeViewV2's Tv2Chart reads the
+// indexer's /api/launchpad/[mint]/chart).
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -33,7 +37,7 @@ import type {
 } from "@/components/charts/TradingViewCandles";
 import { ChartTimeframeTabs } from "./LaunchMiniChart";
 import { FAKE_SIGMA_LAUNCHES } from "./fakeLaunches";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn } from "@/lib/utils";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 
@@ -182,8 +186,13 @@ export function LaunchCandleChart({
   const indicators = controlledIndicators ?? internalIndicators;
   const setIndicators = onIndicatorsChange ?? setInternalIndicators;
 
-  // Look up the token to anchor candles to its market cap + direction.
-  const launch = FAKE_SIGMA_LAUNCHES.find((l) => l.mint === mint);
+  // The viewer's demo switch — the synthetic candles render only with it on.
+  const demo = useDemoMode();
+  // Look up the token to anchor candles to its market cap + direction (a
+  // fixture lookup, so demo only).
+  const launch = demo
+    ? FAKE_SIGMA_LAUNCHES.find((l) => l.mint === mint)
+    : undefined;
   const up = (launch?.change24h ?? 0) >= 0;
 
   // ── Drawing tools (Candles mode) ──
@@ -205,7 +214,7 @@ export function LaunchCandleChart({
   // mode skips it (drawing on a smooth area series doesn't map to
   // anything meaningful).
   const showDrawingTools =
-    showChartTypeSelector && chartType === "candles";
+    demo && showChartTypeSelector && chartType === "candles";
 
   return (
     <div className="space-y-2">
@@ -224,31 +233,34 @@ export function LaunchCandleChart({
         }}
       >
         {/* Candles are synthetic (the real per-mint chart API is wired in a
-            later pass). Outside demo mode — i.e. the real beta — label the
-            chart as simulated so a tester never mistakes the shape for live
-            market data. pointer-events-none so it never blocks interaction. */}
-        {!DEMO_MODE && (
-          <div className="absolute left-2 top-2 z-[60] pointer-events-none rounded-md bg-black/60 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-300/90 backdrop-blur-sm">
-            Simulated
+            later pass), so they draw only behind the viewer's demo switch;
+            otherwise the slot keeps its height and says the chart is not
+            wired yet — asserting nothing about the market (the token may
+            well have trades) — rather than drawing a shape a tester could
+            mistake for live market data. */}
+        {!demo ? (
+          <div className="absolute inset-0 flex items-center justify-center rounded-xl border border-ink-800/70 bg-ink-950/40 text-center">
+            <span className="text-[12px] text-ink-500">Price chart isn&apos;t live yet</span>
           </div>
+        ) : (
+          <TradingViewCandles
+            seed={mint}
+            up={up}
+            priceUsd={launch?.marketCapUsd}
+            timeframe={range}
+            bgColor={bgColor}
+            gridColor={gridColor}
+            // Volume histogram rides with the candles view; the
+            // line view never renders it.
+            showVolume={chartType !== "line"}
+            interactive
+            compactPrice
+            vivid={vivid}
+            minimal={minimal}
+            chartType={chartType}
+            indicators={indicators}
+          />
         )}
-        <TradingViewCandles
-          seed={mint}
-          up={up}
-          priceUsd={launch?.marketCapUsd}
-          timeframe={range}
-          bgColor={bgColor}
-          gridColor={gridColor}
-          // Volume histogram rides with the candles view; the
-          // line view never renders it.
-          showVolume={chartType !== "line"}
-          interactive
-          compactPrice
-          vivid={vivid}
-          minimal={minimal}
-          chartType={chartType}
-          indicators={indicators}
-        />
         {/* Drawing surface — mounts on Candles mode only (Line
             skips it). The drawing layer is a full-bleed SVG
             overlay at z-[100] so it reliably wins hit-testing for
@@ -264,7 +276,7 @@ export function LaunchCandleChart({
             className="absolute inset-0 z-[100]"
           />
         )}
-        {showChartTypeSelector && (
+        {demo && showChartTypeSelector && (
           <div className="absolute top-2 left-2 z-[110] flex items-center gap-1.5">
             {/* Drawing-tools menu — leftmost in the cluster so it
                 anchors the chart-control row. Same dropdown chrome

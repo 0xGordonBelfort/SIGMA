@@ -13,7 +13,7 @@
 // shared launch right rail.
 
 import { useMemo, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { Mic, Pin as PinIcon, Send, UserPlus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -69,6 +69,9 @@ export function TokenChatHoldersPanel({
   const secondLabel = secondTab === "trending" ? "Trending" : "Calls";
   const { pin } = usePinnedItems();
   const { shareViaDM, dmModal } = useShareDM();
+  // The viewer's demo switch: a stock face stands in for an author with no
+  // avatar only in demo; otherwise the slot falls back to its monogram.
+  const demo = useDemoMode();
 
   return (
     <>
@@ -156,7 +159,8 @@ export function TokenChatHoldersPanel({
               userId: `livechat:${msg.username}`,
               username: msg.username,
               displayName: msg.username,
-              avatarUrl: msg.avatarUrl ?? pravatarFor(msg.username, 80),
+              avatarUrl:
+                msg.avatarUrl ?? (demo ? pravatarFor(msg.username, 80) : null),
             };
             return (
               <ItemActionsMenu
@@ -181,7 +185,9 @@ export function TokenChatHoldersPanel({
                       shareViaDM({
                         title: `@${msg.username}`,
                         subtitle: "Live chat message",
-                        avatarUrl: pravatarFor(msg.username, 80),
+                        avatarUrl:
+                          msg.avatarUrl ??
+                          (demo ? pravatarFor(msg.username, 80) : undefined),
                         message: `From $${launch.ticker} live chat — @${msg.username}: “${msg.text}”`,
                       }),
                   },
@@ -237,15 +243,16 @@ export function TokenChatHoldersPanel({
 // live Trading View can render it in its main-area "Trending" data view
 // (the dropdown), not just inside this chat panel's second tab.
 export function TrendingTokensList() {
+  const demo = useDemoMode();
   const trending = useMemo(
     () =>
-      // Fixture universe — demo seam only (see DexTokenList).
-      !DEMO_MODE
+      // Fixture universe — the viewer's demo switch only (see DexTokenList).
+      !demo
         ? []
         : [...FAKE_SIGMA_LAUNCHES]
         .sort((a, b) => b.volumeUsd24h - a.volumeUsd24h)
         .slice(0, 12),
-    []
+    [demo]
   );
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { pin } = usePinnedItems();

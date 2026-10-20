@@ -54,6 +54,7 @@
 // pass does not own; it is recorded rather than half-done.
 
 import { Suspense } from "react";
+import { DEMO_MODE } from "@/lib/demoMode";
 import { getCommunities } from "@/lib/communities/discovery";
 import { PreviewShell } from "./PreviewShell";
 import { PREVIEW_COMMUNITIES } from "./communitiesFixture";
@@ -71,7 +72,9 @@ export default async function PreviewPage() {
   // back empty (the beta database has no Community rows) or unavailable.
   let communities = PREVIEW_COMMUNITIES;
   try {
-    const real = await getCommunities();
+    // Preview route outside (app): the build flag stands in for the viewer's
+    // demo switch (same merge as before the switch existed).
+    const real = await getCommunities(DEMO_MODE);
     if (real.length > 0) communities = real;
   } catch {
     /* DB unreachable in a sessionless dev preview — fixture stands in. */

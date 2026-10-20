@@ -8,7 +8,6 @@
 
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LaunchSplitBps } from "@/lib/launchpad/fees";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
 import {
   badgeChainFrom,
@@ -481,20 +480,20 @@ function rnd(ticker: string, salt: string): number {
 
 function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow {
   const t = spec.ticker;
-  // ── Canonical alignment (DEMO_MODE only) ─────────────────────────────
+  // ── Canonical alignment ──────────────────────────────────────────────
   // 24 of the 50 tickers below ALSO appear on the Terminal board, the
   // trending rail and their own detail page. Those surfaces read the one
   // market table in src/lib/launchpad/demoLaunches.ts, while this file used
   // to hash its own market cap / price / change off the ticker — so $POPCAT
   // was a $940M token on the board and a $77M token here, and $BONK wore
-  // 🐕 there and 🔨 here. In DEMO_MODE the canonical row wins outright
-  // (identity, mint AND market), so a ticker reads identically everywhere.
+  // 🐕 there and 🔨 here. The canonical row wins outright (identity, mint
+  // AND market), so a ticker reads identically everywhere.
   //
-  // GATED because this universe is not demo-only: buildDexRows() also feeds
-  // the shell top bar's watchlist + Live Spaces dropdown and the DEX boost
-  // rail, none of which check the flag. With DEMO_MODE off `canon` stays
-  // null and every row below is byte-identical to what it is today.
-  const canon = DEMO_MODE ? canonicalMarketForTicker(t) : null;
+  // UNGATED HERE because this universe is now demo-only: makeRow is reached
+  // only through buildDexRows(demo), which returns [] with the viewer's demo
+  // switch off — so canonicalMarketForTicker's "check the switch first"
+  // contract is met at the builder.
+  const canon = canonicalMarketForTicker(t);
   // Price: log-spread from ~$0.00002 to ~$45.
   const priceUsd =
     canon?.priceUsd ??
@@ -632,9 +631,11 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   };
 }
 
-/** Build all 50 rows. Deterministic — safe to memoize once. */
+/** Build all 50 rows. Deterministic — safe to memoize once per `demo`. */
 /**
- * ⚠️ THE FIXTURE UNIVERSE. The screener no longer uses this.
+ * ⚠️ THE FIXTURE UNIVERSE. The screener no longer uses this. EMPTY unless
+ * `demo` — the viewer's switch (useDemoMode() / getDemoMode() at the
+ * caller): every row here is invented, banners and handles included.
  *
  * The DEX table, the boost rail, the boost purchase modal, the Terminal
  * bottom bar, the launchpad deep-link resolver and the top-bar watchlist
@@ -653,7 +654,8 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
  *
  * Do not wire anything NEW to this. Prefer useDexRows().
  */
-export function buildDexRows(): DexRow[] {
+export function buildDexRows(demo: boolean): DexRow[] {
+  if (!demo) return [];
   return TICKERS.map(makeRow);
 }
 

@@ -11,11 +11,16 @@
 //     Predictions tab hydrate) → MarketCueCardVM. Hearts/diamonds come
 //     from the SAME resolveHeartCount/resolveDiamondReward the compact
 //     LivePredictionCard used, so the swap changes pixels, not numbers.
+//
+// THE DEMO SWITCH IS AN ARGUMENT. Every adapter takes a REQUIRED trailing
+// `demo` — the viewer's switch, from the rendering component's
+// useDemoMode() — because the seeded counts and stand-in identities below
+// are demo content. With it off a card carries only what its row carries
+// (0 hearts, no invented creator, no seeded age).
 
 import { bondingCurvePct } from "@/components/launchpad/CreatorTokenCard";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { chainPillFor, isExternalPairChain } from "@/lib/launchpad/badges";
-import { DEMO_MODE } from "@/lib/demoMode";
 import {
   seedDiamonds,
   seedHearts,
@@ -50,7 +55,10 @@ import type {
 // Ethereum or HyperEVM pair read as a Sigma launch and drew a Solana pill.
 
 /** Terminal launch → creator-token cue card. */
-export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
+export function launchToTokenCueVM(
+  l: FakeSigmaLaunch,
+  demo: boolean
+): TokenCueCardVM {
   const extras = demoExtrasFor(l.ticker);
   const graduated = l.phase === "graduated";
   const external = isExternalPairChain(l.chain);
@@ -60,7 +68,7 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
   // used to hash them from the mint); the card hands them to the badge
   // resolver, which reads a row with no split, no Gold and no Big Red as
   // PLAIN — no contract glyph (spec §6.1, T4).
-  const feat = terminalEntryFromLaunch(l).features;
+  const feat = terminalEntryFromLaunch(l, demo).features;
   const bondPctRaw = bondingCurvePct(l);
   return {
     kind: "token",
@@ -89,9 +97,10 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
       avatarUrl: l.mockHost?.avatarUrl ?? l.imageUrl ?? null,
       isReal: false,
     },
-    // SAME seeds the live Trading modal's counters use for this mint.
-    hearts: seedHearts(l.mint),
-    diamonds: seedDiamonds(l.mint),
+    // SAME seeds the live Trading modal's counters use for this mint —
+    // demo content, so 0 (the truth for an un-hearted token) without it.
+    hearts: seedHearts(l.mint, demo),
+    diamonds: seedDiamonds(l.mint, demo),
     motif: extras.motif,
     hue: extras.hue,
     launchedAt: l.launchedAt,
@@ -122,7 +131,10 @@ export function launchToTokenCueVM(l: FakeSigmaLaunch): TokenCueCardVM {
 }
 
 /** Terminal presale launch → pre-sale cue card. */
-export function launchToPresaleCueVM(l: FakeSigmaLaunch): PresaleCueCardVM {
+export function launchToPresaleCueVM(
+  l: FakeSigmaLaunch,
+  demo: boolean
+): PresaleCueCardVM {
   const extras = demoExtrasFor(l.ticker);
   const raised = Math.max(0, l.raisedSol ?? 0);
   const target = l.graduationSol || 1000;
@@ -140,8 +152,8 @@ export function launchToPresaleCueVM(l: FakeSigmaLaunch): PresaleCueCardVM {
       avatarUrl: l.mockHost?.avatarUrl ?? l.imageUrl ?? null,
       isReal: false,
     },
-    hearts: seedHearts(l.mint),
-    diamonds: seedDiamonds(l.mint),
+    hearts: seedHearts(l.mint, demo),
+    diamonds: seedDiamonds(l.mint, demo),
     motif: extras.motif,
     hue: extras.hue,
     launchedAt: l.launchedAt,
@@ -152,7 +164,8 @@ export function launchToPresaleCueVM(l: FakeSigmaLaunch): PresaleCueCardVM {
  *  non-binary rows (multi-outcome / malformed) — those keep whatever
  *  rendering the surface already has for them. */
 export function marketToCueVM(
-  m: LivePredictionCardData
+  m: LivePredictionCardData,
+  demo: boolean
 ): MarketCueCardVM | null {
   const yes = m.outcomes.find((o) => o.label.toLowerCase() === "yes");
   const no = m.outcomes.find((o) => o.label.toLowerCase() === "no");
@@ -178,18 +191,21 @@ export function marketToCueVM(
     // Thesis tab renders (never printed as the author's words); real
     // markets without one hide the magnifier. Demo predicate mirrors
     // isLocalOnlyMarket (DockMarketSemiRedesign) without importing the
-    // whole modal into this light adapter module.
+    // whole modal into this light adapter module; the stand-in is demo
+    // content, so it needs the viewer's switch as well.
     thesis: m.description?.trim()
       ? m.description.trim()
-      : m.id.startsWith("demo-market-") ||
-          m.slug.startsWith("t-") ||
-          m.slug.startsWith("sp-")
+      : demo &&
+          (m.id.startsWith("demo-market-") ||
+            m.slug.startsWith("t-") ||
+            m.slug.startsWith("sp-"))
         ? `${m.question.replace(/\?$/, "")} — the set-up is there: flows, narrative and timing are lining up, and the current ${Math.round(yesPrice * 100)}¢ Yes price underrates it. Sizing in early, adding on dips.`
         : null,
     // REAL author when the feed carries one (/open now serves createdBy).
-    // Otherwise: seeded demo identity in DEMO_MODE only — outside demo an
-    // authorless market hides its creator row (MarketCueCardVM contract)
-    // instead of wearing an invented handle + badges.
+    // Otherwise: seeded demo identity with the viewer's demo switch on only —
+    // with it off an authorless market hides its creator row
+    // (MarketCueCardVM contract) instead of wearing an invented handle +
+    // badges.
     creator: m.createdBy
       ? {
           handle: m.createdBy.username,
@@ -197,7 +213,7 @@ export function marketToCueVM(
           isReal: true,
           badges: [],
         }
-      : DEMO_MODE
+      : demo
         ? {
             handle: extras.creatorHandle,
             avatarUrl: null,
@@ -206,17 +222,18 @@ export function marketToCueVM(
           }
         : null,
     // SAME resolvers the compact LivePredictionCard used, so the counts
-    // a user sees for a market don't change with the card swap. (Both
-    // resolvers return honest 0s outside DEMO_MODE.)
+    // a user sees for a market don't change with the card swap. Their
+    // seeds are demo content: with the viewer's switch off a card shows the
+    // row's REAL count / configured reward, or an honest 0.
     hearts:
       m.heartCount && m.heartCount > 0
         ? m.heartCount
-        : resolveHeartCount(m.id),
-    diamonds: resolveDiamondReward(m.id, m.diamondReward),
-    // REAL createdAt when served; seeded age only in DEMO_MODE.
+        : resolveHeartCount(m.id, demo),
+    diamonds: resolveDiamondReward(m.id, demo, m.diamondReward),
+    // REAL createdAt when served; seeded age only with the demo switch on.
     createdAt:
       m.createdAt ??
-      (DEMO_MODE ? new Date(Date.now() - extras.ageMs).toISOString() : undefined),
+      (demo ? new Date(Date.now() - extras.ageMs).toISOString() : undefined),
     motif: extras.motif,
     hue: extras.hue,
   };

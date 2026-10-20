@@ -440,9 +440,12 @@ export function LaunchDetailModal({
   // stays correct without depending on a possibly-stale closure.
   const heartCounterRef = useRef<HTMLButtonElement>(null);
   const diamondCounterRef = useRef<HTMLDivElement>(null);
-  const [hearts, setHearts] = useState(() => seedHearts(launch?.mint ?? ""));
+  // Seeded only with the viewer's demo switch on (0 off).
+  const [hearts, setHearts] = useState(() =>
+    seedHearts(launch?.mint ?? "", demoOn)
+  );
   const [diamonds, setDiamonds] = useState(() =>
-    seedDiamonds(launch?.mint ?? "")
+    seedDiamonds(launch?.mint ?? "", demoOn)
   );
   const heartsRef = useRef(hearts);
   const [flyingHearts, setFlyingHearts] = useState<FlyingHeart[]>([]);
@@ -461,17 +464,17 @@ export function LaunchDetailModal({
   // Re-seed when the modal swaps to a different launch.
   const launchMint = launch?.mint ?? "";
   useEffect(() => {
-    const h = seedHearts(launchMint);
+    const h = seedHearts(launchMint, demoOn);
     setHearts(h);
     heartsRef.current = h;
-    setDiamonds(seedDiamonds(launchMint));
+    setDiamonds(seedDiamonds(launchMint, demoOn));
     setFlyingHearts([]);
     flyingHeartCountRef.current = 0;
     pendingHeartMergeRef.current = 0;
     lastHeartSpawnAtRef.current = 0;
     setFlyingDiamonds([]);
     setFloatingRewards([]);
-  }, [launchMint]);
+  }, [launchMint, demoOn]);
   const [currentUser, setCurrentUser] = useState<{
     id: string;
     username: string;

@@ -1,7 +1,7 @@
 // Room chat — demo-layer message store for the Community / Syndicate chat
 // rooms. Same discipline as the rest of the Syndicates arc: everything is
-// CLIENT-SAFE, the seeded history is demo/dev-gated, and what the viewer
-// writes persists to localStorage.
+// CLIENT-SAFE, the seeded history follows the viewer's demo switch (plus
+// plain `next dev`), and what the viewer writes persists to localStorage.
 //
 // THE REAL CHAT BACKEND LANDED (founder vision 2026-08-27) and did NOT replace
 // this module: src/app/api/rooms/[roomKey]/messages (RoomMessage table,
@@ -39,8 +39,10 @@ export interface ChatMessageVM extends ChatAuthorVM {
   replyTo?: { handle: string; displayName: string; text: string } | null;
 }
 
-const SEEDED_HISTORY_ON =
-  DEMO_MODE || process.env.NODE_ENV === "development";
+/** Plain `next dev` without the beta flag keeps its local seeds; a beta
+ *  build follows the viewer's switch alone. A build constant, not the
+ *  switch — the switch arrives per call as `demo`. */
+const DEV_SEEDS = !DEMO_MODE && process.env.NODE_ENV === "development";
 
 /* ── Seeded history ─────────────────────────────────────────────────────
  * Deterministic per room: same cast, same lines, same order on every
@@ -81,9 +83,11 @@ export function seedRoomHistory(
   roomKey: string,
   roomName: string,
   cast: ChatAuthorVM[],
-  now: number
+  now: number,
+  /** The viewer's demo switch (useDemoMode()). */
+  demo: boolean
 ): ChatMessageVM[] {
-  if (!SEEDED_HISTORY_ON || cast.length === 0) return [];
+  if (!(demo || DEV_SEEDS) || cast.length === 0) return [];
   const rnd = mulberry32(seedFrom(`chat-${roomKey}`));
   const count = 14 + Math.floor(rnd() * 6); // 14–19 lines of history
   const out: ChatMessageVM[] = [];

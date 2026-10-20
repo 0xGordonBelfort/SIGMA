@@ -30,7 +30,6 @@
 // over the ranked window (same precedent as /api/posts/trending).
 
 import { prisma } from "@/lib/prisma";
-import { DEMO_MODE } from "@/lib/demoMode";
 import {
   DEMO_ROOM_ID_PREFIXES,
   TEST_AUDIO_SPACE_ID,
@@ -51,7 +50,7 @@ import {
   type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import { FAKE_LIVE_SPACES } from "@/lib/fake-live-spaces";
-// DEMO_MODE-ONLY: one identity per @handle across every live surface.
+// Demo-switch-only: one identity per @handle across every live surface.
 import { canonicalDemoHost } from "@/lib/streams/demoHosts";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
@@ -172,9 +171,9 @@ export async function buildForYouPage({
   page: number;
   limit: number;
   /** The viewer's demo switch (getDemoMode(), read per request by the
-   *  caller). Only the live-space discovery fallback follows it; the token
-   *  and market fixtures still follow the build flag. REQUIRED so a caller
-   *  cannot forget it. */
+   *  caller). The token, market and live-space discovery fallbacks and the
+   *  fixture Q-card fallback in shapePosts all follow it. REQUIRED so a
+   *  caller cannot forget it. */
   demo: boolean;
 }): Promise<ForYouPage> {
   const now = Date.now();
@@ -408,7 +407,7 @@ export async function buildForYouPage({
   const fullRows = pageIds.length
     ? await prisma.post.findMany({ where: { id: { in: pageIds } }, include })
     : [];
-  const shaped = await shapePosts(fullRows, viewer);
+  const shaped = await shapePosts(fullRows, viewer, demo);
   const shapedById = new Map(shaped.map((p) => [p.id, p]));
   const organic: ForYouFeedItem[] = [];
   for (const e of pageEntries) {
@@ -428,9 +427,8 @@ export async function buildForYouPage({
 // After every DISCOVERY_EVERY-th organic item (counted globally across
 // pages so the cadence survives pagination) one discovery card is
 // injected, rotating token → market → live-space. Real rows only; with
-// nothing real to show a slot is skipped (demo fixtures only under
-// DEMO_MODE for tokens/markets, and under the viewer's demo switch for
-// live spaces).
+// nothing real to show a slot is skipped (demo fixtures only under the
+// viewer's demo switch).
 async function injectDiscovery(
   organic: ForYouFeedItem[],
   startIndex: number,
@@ -467,8 +465,8 @@ async function buildDiscoveryCards(
 ): Promise<Map<number, ForYouFeedItem>> {
   const types = new Set(slots.map((s) => s % 3));
   const [tokens, markets, spaces] = await Promise.all([
-    types.has(0) ? fetchDiscoveryTokens() : Promise.resolve([]),
-    types.has(1) ? fetchDiscoveryMarkets() : Promise.resolve([]),
+    types.has(0) ? fetchDiscoveryTokens(demo) : Promise.resolve([]),
+    types.has(1) ? fetchDiscoveryMarkets(demo) : Promise.resolve([]),
     types.has(2) ? fetchDiscoverySpaces(demo) : Promise.resolve([]),
   ]);
 
@@ -515,7 +513,7 @@ async function buildDiscoveryCards(
 
 /** Top launches by recent volume, serialized into the same shape the
  *  launch Q-cards already consume. */
-async function fetchDiscoveryTokens(): Promise<FakeSigmaLaunch[]> {
+async function fetchDiscoveryTokens(demo: boolean): Promise<FakeSigmaLaunch[]> {
   try {
     const rows = await prisma.tokenLaunch.findMany({
       where: { status: { in: ["LIVE", "GRADUATED"] }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
@@ -529,14 +527,16 @@ async function fetchDiscoveryTokens(): Promise<FakeSigmaLaunch[]> {
   } catch {
     /* table empty / query failed — fall through */
   }
-  return DEMO_MODE ? FAKE_SIGMA_LAUNCHES.slice(0, 6) : [];
+  return demo ? FAKE_SIGMA_LAUNCHES.slice(0, 6) : [];
 }
 
 /** Top OPEN prediction markets by volume in the LivePredictionCardData
  *  shape the feed market cards consume. Light variant of
  *  getOpenPredictionMarkets — skips the bundled bet/snapshot strips
  *  (cards fall back to their procedural sparkline). */
-async function fetchDiscoveryMarkets(): Promise<LivePredictionCardData[]> {
+async function fetchDiscoveryMarkets(
+  demo: boolean
+): Promise<LivePredictionCardData[]> {
   try {
     const rows = await prisma.predictionMarket.findMany({
       where: { status: "OPEN" },
@@ -595,7 +595,7 @@ async function fetchDiscoveryMarkets(): Promise<LivePredictionCardData[]> {
   } catch {
     /* fall through */
   }
-  return DEMO_MODE ? [DEMO_DISCOVERY_MARKET] : [];
+  return demo ? [DEMO_DISCOVERY_MARKET] : [];
 }
 
 /** Currently-LIVE spaces in the LiveSpaceCardData shape the feed's
@@ -688,7 +688,7 @@ async function fetchDiscoverySpaces(demo: boolean): Promise<LiveSpaceCardData[]>
   }));
 }
 
-// DEMO_MODE-only market fixture — static timestamps so server render
+// Demo-switch-only market fixture — static timestamps so server render
 // and client hydration agree (same rationale as phase2DemoQCards).
 const DEMO_DISCOVERY_MARKET: LivePredictionCardData = {
   id: "demo-discovery-market-1",

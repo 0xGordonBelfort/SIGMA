@@ -58,6 +58,7 @@ import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 // screener, create flow, @solana/web3.js — into the For You feed's bundle.
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { BoardToken } from "./useWorkspaceTokens";
 
@@ -102,6 +103,9 @@ export function useCenterDockOpen(): {
   portal: ReactNode;
 } {
   const router = useRouter();
+  // The viewer's demo switch — with it off the ticket's entry carries only
+  // the row's own fields (terminalEntryFromLaunch's unindexed branch).
+  const demo = useDemoMode();
   const handOffLiveRoom = useHandOffLiveRoom();
   const { dockAvailable, openInDock, close: releaseDock } = useDockOrModal();
   const { openTokenSemi, portal } = useOpenTokenSemi();
@@ -116,7 +120,7 @@ export function useCenterDockOpen(): {
   const dockSemiView = useCallback(
     (token: BoardToken) => {
       const launch = toLaunch(token);
-      const tv2 = entryToTv2Token(terminalEntryFromLaunch(launch));
+      const tv2 = entryToTv2Token(terminalEntryFromLaunch(launch, demo));
       const drop = () => {
         releaseDock();
         setDockedKey(null);
@@ -160,7 +164,7 @@ export function useCenterDockOpen(): {
         </DockTakeoverFrame>
       );
     },
-    [openInDock, releaseDock, router]
+    [openInDock, releaseDock, router, demo]
   );
 
   const openToken = useCallback(

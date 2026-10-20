@@ -41,7 +41,6 @@ import dynamic from "next/dynamic";
 import { Heart, Megaphone, PictureInPicture2, Quote, Repeat2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
-import { DEMO_MODE } from "@/lib/demoMode";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { EngagementButton } from "@/components/prediction-markets/MarketEngagementRow";
@@ -49,8 +48,9 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useLiveRooms } from "@/components/launchpad/useLiveRooms";
 import { demoRoomListeners } from "@/components/launchpad/liveSpaces";
-// The viewer's demo switch (beta header toggle) for the LIVE pill's demo
-// halves only; the rest of this file's fixtures stay on the build flag.
+// The viewer's demo switch (beta header toggle): every fixture in this file
+// (the LIVE pill's demo halves, seeded traders / calls / thesis, stock faces,
+// the audit stub's fixture fields) follows it.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   FAKE_SIGMA_LAUNCHES,
@@ -273,9 +273,35 @@ const priceOf = (o: LivePredictionCardOutcome | undefined): number | null => {
 /** The σ audit drawer reads a Tv2TokenData; a market has none — this is a
  *  stub whose launch has NO mint (so no holders / dev-% read ever fires) and
  *  whose creator is the market author. The drawer's `marketSubject` prop
- *  switches the token-specific copy off. */
-function marketToAuditToken(market: LivePredictionCardData): Tv2TokenData {
-  const base = FAKE_SIGMA_LAUNCHES[0];
+ *  switches the token-specific copy off.
+ *
+ *  With the viewer's demo switch on, the fields the market does not override
+ *  come from the first fixture launch (today's review look). Off, they are
+ *  empty: no fixture socials, tagline, banner, art or chart series on a real
+ *  market's drawer. */
+const EMPTY_AUDIT_BASE: FakeSigmaLaunch = {
+  mint: "",
+  ticker: "",
+  name: "",
+  emoji: "",
+  imageUrl: null,
+  tagline: "",
+  creator: "",
+  kind: "fair",
+  phase: "live",
+  priceUsd: 0,
+  change24h: 0,
+  marketCapUsd: 0,
+  volumeUsd24h: 0,
+  holders: 0,
+  raisedSol: null,
+  graduationSol: 0,
+  chartSeries: [],
+  launchedAt: "",
+};
+
+function marketToAuditToken(market: LivePredictionCardData, demo: boolean): Tv2TokenData {
+  const base = demo ? FAKE_SIGMA_LAUNCHES[0] : EMPTY_AUDIT_BASE;
   const handle = market.createdBy?.username ?? null;
   const stub: FakeSigmaLaunch = {
     ...base,
@@ -469,8 +495,9 @@ export function DockMarketSemiRedesign({
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const frameH = useDockFrameHeight(frameRef);
+  const demo = useDemoMode();
   const isDemo = isLocalOnlyMarket(market);
-  const effectiveCloses = useEffectiveClose(market.closesAt, isDemo ? market.id : null);
+  const effectiveCloses = useEffectiveClose(market.closesAt, isDemo && demo ? market.id : null);
 
   // The ad slot's rotation — AdCarousel's own cadence (images dwell 5.5s,
   // videos advance at 22s as the fallback to "ended").
@@ -521,7 +548,7 @@ export function DockMarketSemiRedesign({
     }),
     [market.createdBy]
   );
-  const auditToken = useMemo(() => marketToAuditToken(market), [market]);
+  const auditToken = useMemo(() => marketToAuditToken(market, demo), [market, demo]);
   // Chat branching (founder 2026-08-23): the creator's Frat when one exists
   // (join wall, subscriber paywall when gated), the market's comment room
   // otherwise — MarketChatAccess is the one truth, shared with the feed.
@@ -557,7 +584,6 @@ export function DockMarketSemiRedesign({
   // a live fixture creator with this handle). Same click as the token.
   const liveRoomCtl = useOptionalLiveRoom();
   const liveInfo = useLiveRooms(null, c.handle);
-  const demo = useDemoMode();
   const demoLive =
     demo &&
     c.handle != null &&
@@ -786,7 +812,7 @@ export function DockMarketSemiRedesign({
       pnlPct: t.pnlPct,
       betCount: 0,
     }));
-    if (!isDemo) return { rows: bundled, sample: false };
+    if (!isDemo || !demo) return { rows: bundled, sample: false };
     const rng = auditRng(`${market.id}:traders`);
     const taken = new Set(bundled.map((b) => b.username));
     const pool = Array.from(new Set([...TRADER_NAMES, ...HOLDER_NAMES])).filter(
@@ -815,7 +841,7 @@ export function DockMarketSemiRedesign({
       (a, b) => Number.parseFloat(b.stakeUsdc) - Number.parseFloat(a.stakeUsdc)
     );
     return { rows, sample: true };
-  }, [tradersApi.traders, market.topTraders, market.id, market.volumeUsdc, isDemo, c.handle, yesPrice]);
+  }, [tradersApi.traders, market.topTraders, market.id, market.volumeUsdc, isDemo, demo, c.handle, yesPrice]);
 
   /* ── Quick bet (Σ bolt) — the token's arm/fire discipline ──────────── */
   const quickBuy = useQuickBuy();
@@ -1904,6 +1930,9 @@ function DockMarketCalloutsTab({
   actions: { onRepost: () => void; onQuote: () => void; onReact: () => void };
 }) {
   const demo = isLocalOnlyMarket(market);
+  // The sample cohort is the viewer's demo switch's to show; the real read
+  // still skips local-only subjects (they have no callouts route row).
+  const demoOn = useDemoMode();
   const { yes } = yesNo(outcomes);
   const yesP = priceOf(yes) ?? 0.5;
   // Real markets: the persisted callers, fetched once per market. The
@@ -1954,7 +1983,7 @@ function DockMarketCalloutsTab({
     };
   }, [demo, market.id]);
   const sample = useMemo<MarketCallRow[]>(() => {
-    if (!demo) return [];
+    if (!demo || !demoOn) return [];
     const rng = auditRng(`${market.id}:callouts`);
     const pool = Array.from(new Set([...TRADER_NAMES, ...HOLDER_NAMES]));
     for (let i = pool.length - 1; i > 0; i--) {
@@ -1986,7 +2015,7 @@ function DockMarketCalloutsTab({
         at: new Date(Date.now() - Math.round((0.3 + rng() * 30) * 3_600_000)).toISOString(),
       };
     });
-  }, [demo, market.id, market.volumeUsdc, yesP]);
+  }, [demo, demoOn, market.id, market.volumeUsdc, yesP]);
   // Price now per side (¢) — the position's return is measured against the
   // side's CURRENT price, exactly as the token row's multiple is measured
   // against the cap on screen.
@@ -2065,23 +2094,31 @@ function DockMarketPositionRow({
   onQuote: () => void;
   onReact: () => void;
 }) {
+  const demo = useDemoMode();
   const yes = a.side === "YES";
   const stake = Number.parseFloat(a.stakeUsdc);
+  // A stock face stands in for a missing avatar only with the viewer's demo
+  // switch on; off, the bettor gets the initial tile.
+  const avatarSrc = a.avatarUrl ?? (demo ? pravatarFor(a.username, 72) : null);
   return (
     <div
       className="flex items-center gap-2.5 border-b border-ink-800/60 px-3 py-2 transition-colors hover:bg-white/[0.03]"
       data-testid="dock-semi-market-position"
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={a.avatarUrl ?? pravatarFor(a.username, 72)}
-        alt=""
-        aria-hidden
-        loading="lazy"
-        decoding="async"
-        className="shrink-0 rounded-md bg-ink-900 object-cover"
-        style={{ width: 30, height: 30 }}
-      />
+      {avatarSrc ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={avatarSrc}
+          alt=""
+          aria-hidden
+          loading="lazy"
+          decoding="async"
+          className="shrink-0 rounded-md bg-ink-900 object-cover"
+          style={{ width: 30, height: 30 }}
+        />
+      ) : (
+        <Avatar src={null} alt={a.username} size={30} className="shrink-0" />
+      )}
       {/* Identity left; the metrics cluster rides the RIGHT, just left of
           the ⋮ (founder): YES/NO · bold USD · age. */}
       <span className="flex min-w-0 flex-1 items-center gap-1 text-[13px] font-extrabold text-white">
@@ -2114,7 +2151,8 @@ function DockMarketPositionRow({
 /* ── Thesis tab — the creator's case for the market ──────────────────── */
 
 function DockMarketThesisTab({ market }: { market: LivePredictionCardData }) {
-  const demo = isLocalOnlyMarket(market);
+  const demoOn = useDemoMode();
+  const demo = isLocalOnlyMarket(market) && demoOn;
   // REAL: PredictionMarket.description (passed through by /open). Demo
   // markets carry none — a clearly-labelled sample stands in so the tab is
   // reviewable; it never prints as the author's words.
@@ -2167,6 +2205,7 @@ function DockMarketTradersBoard({
   loading: boolean;
   onClose: () => void;
 }) {
+  const demo = useDemoMode();
   const leaderRows = useMemo<RoomLeaderRow[]>(
     () =>
       rows.map((t) => {
@@ -2175,7 +2214,7 @@ function DockMarketTradersBoard({
           handle: t.username,
           displayName: t.displayName ?? titleCase(t.username),
           nameSuffix: <HandleBadges handle={t.username} />,
-          avatarUrl: t.avatarUrl ?? (DEMO_MODE ? pravatarFor(t.username, 80) : null),
+          avatarUrl: t.avatarUrl ?? (demo ? pravatarFor(t.username, 80) : null),
           value: usd(t.stakeUsdc),
           valueSub: (
             <>
@@ -2191,7 +2230,7 @@ function DockMarketTradersBoard({
           ),
         };
       }),
-    [rows]
+    [rows, demo]
   );
   const label = market.displayNumber ?? market.category;
   return (

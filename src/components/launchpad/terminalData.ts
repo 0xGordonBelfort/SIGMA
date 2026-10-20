@@ -144,6 +144,14 @@ export interface TerminalEntry {
    *  0 means they have no LP position yet (the Liquidity badge hover card
    *  then surfaces an "Add Liquidity" CTA instead of a position view). */
   userLiquidityUsd: number;
+  /** True when the entry was built from a bare launch with NO indexer behind
+   *  it (terminalEntryFromLaunch with the viewer's demo switch off): every
+   *  derived metric above — 5m volume, trades, insider/sniper/bundle risk,
+   *  the top-10 split, pro holders, views, social counts, creator follower
+   *  counts, dev timing — is an unmeasured placeholder (0 / [] / null), and a
+   *  surface renders "—" or hides the slot rather than printing it. Absent on
+   *  the fixture board and on live-board rows (mapApiTokenToEntry). */
+  unindexed?: boolean;
 }
 
 /** Rough SOL/USD used only to render a token's price in SOL on the dense
@@ -234,11 +242,14 @@ interface Spec {
   bondingPct: number | null;
 }
 
-const POOL: Spec[] = DEMO_MARKET_ROWS.map((row) => ({
-  launch: demoRowToLaunch(row),
-  bucket: row.bucket as TerminalBucket,
-  bondingPct: row.bondingPct,
-}));
+/** The pool, built lazily with the rest of the fixture board (allEntries). */
+function poolSpecs(): Spec[] {
+  return DEMO_MARKET_ROWS.map((row) => ({
+    launch: demoRowToLaunch(row),
+    bucket: row.bucket as TerminalBucket,
+    bondingPct: row.bondingPct,
+  }));
+}
 
 /* ── Bucket + metric derivation ────────────────────────────────── */
 
@@ -316,8 +327,11 @@ function buildEntry(
     bondingPct,
     vol5mUsd,
     trades: range(mint, 111, bucket === "new" ? 12 : 240, isGrad ? 64_000 : 9_500),
-    diamonds: seedDiamonds(mint),
-    hearts: seedHearts(mint),
+    // buildEntry is the SEEDED builder — reached only for the fixture board
+    // or with the viewer's demo switch on (terminalEntryFromLaunch), so the
+    // engagement seeds run with demo = true.
+    diamonds: seedDiamonds(mint, true),
+    hearts: seedHearts(mint, true),
     insiderPct,
     devWallet: truncWallet(devWalletAddress),
     devWalletAddress,
@@ -430,14 +444,87 @@ export function featuresFromLaunch(launch: FakeSigmaLaunch): TerminalEntry["feat
   };
 }
 
+/** An entry for a REAL launch with nothing indexed behind it: only the
+ *  fields the launch itself carries, every derived metric an unmeasured
+ *  placeholder (0 / [] / null — the same placeholders /api/terminal/board
+ *  answers for what it has not indexed) and `unindexed` set so a surface
+ *  renders "—" instead of the number. Never hash-seeded. */
+function unindexedEntry(
+  launch: FakeSigmaLaunch,
+  presetBucket: TerminalBucket
+): TerminalEntry {
+  // The raise fill the launch actually reports (a presale's raisedSol against
+  // its own target); graduated is 100; anything else is unknown → null.
+  const bondingPct =
+    launch.phase === "graduated" || presetBucket === "graduated"
+      ? 100
+      : launch.raisedSol != null && launch.graduationSol > 0
+        ? Math.max(0, Math.min(100, (launch.raisedSol / launch.graduationSol) * 100))
+        : null;
+  const devWalletAddress = launch.creatorWallet ?? "";
+  return {
+    launch,
+    ...(launch.chatEnabled === false ? { communityChatEnabled: false } : {}),
+    bucket: presetBucket,
+    bondingPct,
+    vol5mUsd: 0,
+    trades: 0,
+    // No creator diamond balance is indexed; hearts only when the launch
+    // carries an explicit count (a real row's heartCount is null → 0).
+    diamonds: 0,
+    hearts: launch.heartCount ?? 0,
+    insiderPct: 0,
+    devWallet: devWalletAddress
+      ? `${devWalletAddress.slice(0, 4)}…${devWalletAddress.slice(-4)}`
+      : "—",
+    devWalletAddress,
+    retweets: 0,
+    comments: 0,
+    topHolders: [],
+    top10Pct: 0,
+    // Written and never read (see SOL_USD_FALLBACK in src/lib/terminal/
+    // source.ts); 0 rather than a price at an invented SOL rate.
+    priceSol: 0,
+    proHolders: 0,
+    snipers: 0,
+    bundlePct: 0,
+    views: 0,
+    creatorFollowers: 0,
+    creatorFollowing: 0,
+    devMigrated: launch.phase === "graduated",
+    // Dev-wallet trade tracking is not indexed (the board route says the same).
+    devSoldAgoMin: null,
+    devPositionAgoMin: 0,
+    // Unknown whether a Community row exists — hide the chip rather than
+    // claim one (absent community = no chip, per the field's contract).
+    hasCommunity: false,
+    communityMembers: 0,
+    communityMinHold: 0,
+    priceSeries:
+      launch.chartSeries.length > 1
+        ? launch.chartSeries
+        : Array.from({ length: 24 }, () => 0.5),
+    userLiquidityUsd: 0,
+    features: featuresFromLaunch(launch),
+    twitterUrl: launch.socials?.twitter,
+    unindexed: true,
+  };
+}
+
 /** Build a board TerminalEntry from any FakeSigmaLaunch (e.g. a pre-sale)
  *  so it can be ranked + rendered in the trending carousel. Defaults the
- *  bucket to "new" (pre-sales are early-stage). */
+ *  bucket to "new" (pre-sales are early-stage).
+ *
+ *  `demo` is the viewer's demo switch (useDemoMode()), REQUIRED so a caller
+ *  cannot forget it. ON: today's hash-seeded metrics. OFF: the launch's own
+ *  fields only (unindexedEntry) — a real token never wears an invented dev
+ *  wallet, holder split, follower count or "your LP" figure. */
 export function terminalEntryFromLaunch(
   launch: FakeSigmaLaunch,
+  demo: boolean,
   bucket: TerminalBucket = "new"
 ): TerminalEntry {
-  return buildEntry(launch, bucket);
+  return demo ? buildEntry(launch, bucket) : unindexedEntry(launch, bucket);
 }
 
 /* ── Public board API ──────────────────────────────────────────── */
@@ -445,16 +532,29 @@ export function terminalEntryFromLaunch(
 // Real fair-launch tokens get folded into the board so they read with
 // authentic data (and their click opens their real detail modal). Big
 // caps land in Graduated, the rest in Mid.
-const REAL_FAIR = FAKE_SIGMA_LAUNCHES.filter((l) => l.kind === "fair");
+//
+// FIXTURE DATA, built LAZILY on first use rather than at import (it used to
+// be a module-scope constant): the board is viewer-independent, but nothing
+// should run the seeders for a viewer who never reaches a fixture surface.
+// Every reader of the fixture board is itself gated (useTerminalColumns'
+// mock leg, the demo-only callers of terminalColumns, the Fast Buy mock
+// detector), so this memo is never consulted to render a switch-off view.
+let allEntriesMemo: TerminalEntry[] | null = null;
+function allEntries(): TerminalEntry[] {
+  if (allEntriesMemo) return allEntriesMemo;
+  const realFair = FAKE_SIGMA_LAUNCHES.filter((l) => l.kind === "fair");
+  allEntriesMemo = [
+    ...realFair.map((l) =>
+      buildEntry(l, l.marketCapUsd >= 500_000_000 ? "graduated" : "mid")
+    ),
+    ...poolSpecs().map((s) => buildEntry(s.launch, s.bucket, s.bondingPct ?? undefined)),
+  ];
+  return allEntriesMemo;
+}
 
-const ALL_ENTRIES: TerminalEntry[] = [
-  ...REAL_FAIR.map((l) =>
-    buildEntry(l, l.marketCapUsd >= 500_000_000 ? "graduated" : "mid")
-  ),
-  ...POOL.map((s) => buildEntry(s.launch, s.bucket, s.bondingPct ?? undefined)),
-];
-
-/** All board entries grouped into the three lifecycle columns, sorted
+/** The FIXTURE board — every caller reaches it only behind the viewer's
+ *  demo switch (or the mock data source ANDed with it).
+ *  All board entries grouped into the three lifecycle columns, sorted
  *  within each column by trailing 5m volume (most active first). The
  *  `tab` salt lightly rotates ordering so Trending / DEX / Multi-DEX
  *  don't render an identical board. */
@@ -467,7 +567,7 @@ export function terminalColumns(
     mid: [],
     graduated: [],
   };
-  for (const e of ALL_ENTRIES) cols[e.bucket].push(e);
+  for (const e of allEntries()) cols[e.bucket].push(e);
   (Object.keys(cols) as TerminalBucket[]).forEach((k) => {
     cols[k] = [...cols[k]].sort(
       (a, b) =>
@@ -484,9 +584,15 @@ export function terminalColumns(
  *  full-page token view loads cold with only the mint in the URL.
  *  Returns null for an unknown mint (caller redirects back to the
  *  board). Mock source; the live path resolves a mint via the board
- *  fetch + `mapApiTokenToEntry`. */
+ *  fetch + `mapApiTokenToEntry`.
+ *
+ *  Two kinds of caller. As the Fast Buy mock DETECTOR (`!== null`) it stays
+ *  ungated — a fixture mint must never reach a real buy, whatever the
+ *  switch. A caller that RENDERS the entry it returns (a ?token= deep link,
+ *  a watchlist row) is showing fixture content and checks the viewer's demo
+ *  switch first. */
 export function getTerminalEntryByMint(mint: string): TerminalEntry | null {
-  return ALL_ENTRIES.find((e) => e.launch.mint === mint) ?? null;
+  return allEntries().find((e) => e.launch.mint === mint) ?? null;
 }
 
 export const TERMINAL_BUCKET_LABELS: Record<TerminalBucket, string> = {

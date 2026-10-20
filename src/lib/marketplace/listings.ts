@@ -17,6 +17,14 @@
 // modal, the sweep and the trait card — a price that changed between two
 // surfaces would read as a bug rather than as a placeholder.
 //
+// ⚠️ THE SYNTHESIS FOLLOWS THE VIEWER'S DEMO SWITCH (founder 2026-10-19).
+// `listingSource(supplyOf, demo)` returns the derived source ONLY for a viewer
+// with the switch on; everyone else gets `emptyListingSource()` — nothing
+// listed, every floor null, which every money() site prints as an em dash.
+// `demo` is the route's or page's own `await getDemoMode()`, decided per
+// request. A route that caches its payload in process memory must never cache
+// a demo=true result: shared caches hold real data only.
+//
 // WHAT MAKES THIS SWAPPABLE. Every caller goes through `getListings()` and
 // nothing else. `ListingSource` is the whole contract. When the Listing model
 // lands, write `prismaListingSource`, flip `listingSource()`, and delete
@@ -162,6 +170,32 @@ export function derivedListingSource(
 }
 
 /* ════════════════════════════════════════════════════════════════════
+   THE EMPTY SOURCE  (the viewer's demo switch off)
+   ════════════════════════════════════════════════════════════════════ */
+
+/** No Listing model and no demo: nothing is listed and there is no floor.
+ *  Stamped "empty" with GAP_LISTINGS unmocked, so no surface labels it a
+ *  sample, and the gap still says why nothing can be listed yet. */
+export function emptyListingSource(): ListingSource {
+  return {
+    source: "empty",
+    gaps: [GAP_LISTINGS(false)],
+
+    async forItems() {
+      return new Map<number, Listing>();
+    },
+
+    async cheapest() {
+      return [];
+    },
+
+    async summary() {
+      return { count: 0, floorUsd: null };
+    },
+  };
+}
+
+/* ════════════════════════════════════════════════════════════════════
    THE REAL SOURCE  (write this when the model lands)
    ════════════════════════════════════════════════════════════════════ */
 
@@ -190,9 +224,13 @@ export type PrismaListingSource = ListingSource;
  *
  *  When the model lands this returns the Prisma source and every `mock` stamp
  *  in every marketplace payload clears itself, because the stamp is read off
- *  the source rather than written at each call site. */
+ *  the source rather than written at each call site.
+ *
+ *  `demo` is REQUIRED: the synthesized book is served only to a viewer with
+ *  the demo switch on (the caller's per-request getDemoMode()). */
 export function listingSource(
-  supplyOf: (collectionId: string) => Promise<number>
+  supplyOf: (collectionId: string) => Promise<number>,
+  demo: boolean
 ): ListingSource {
-  return derivedListingSource(supplyOf);
+  return demo ? derivedListingSource(supplyOf) : emptyListingSource();
 }

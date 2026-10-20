@@ -15,13 +15,13 @@
 // DIAMOND_MARKET.bundles unconditionally, so with NEXT_PUBLIC_DEMO_MODE off the
 // Live Room's ◆ deck published 24 fabricated listings, a 12,480 diamond balance,
 // a SOL wallet and {floor, 24h volume, listings} stats — fabricated money and
-// fabricated sellers on a flag-off surface. It now short-circuits to an EMPTY
-// market of the same shape, so NO call site can leak it and none can crash on a
-// missing field. The dev design routes are DEMO_MODE-on surfaces anyway.
-import { DEMO_MODE } from "@/lib/demoMode";
+// fabricated sellers on a flag-off surface. It now takes a REQUIRED `demo` (the
+// viewer's demo switch) and short-circuits to an EMPTY market of the same shape
+// without it, so NO call site can leak it and none can crash on a missing
+// field. The dev design routes pass DEMO_MODE explicitly.
 import { LIQUID_SOL } from "@/lib/portfolio/demoStory";
 import { cohortSeller } from "./demoCohort";
-import type { DiamondMarketData, DiamondBundleVM } from "./types";
+import type { DiamondMarketData } from "./types";
 import type { DiamondTier } from "./tiers";
 
 // Rare collectibles revealed in The Vault, relisted for sale. Price scales with tier
@@ -32,34 +32,38 @@ import type { DiamondTier } from "./tiers";
 // Sellers are weighted by the cohort's published Green-Diamond holdings
 // (demoCohort.DEMO_DIAMOND_HOLDINGS): the biggest holders carry the most listings
 // and the rarest tiers, so "who's rich" reads the same on the grid as on the board.
-const RAW: Array<[string, DiamondTier, number, number, DiamondBundleVM["seller"]]> = [
+//
+// Rows carry the seller's HANDLE, not a built seller: cohortSeller takes the
+// viewer's `demo`, so it resolves per call inside demoDiamondMarket, never at
+// import.
+const RAW: Array<[id: string, tier: DiamondTier, serial: number, priceSol: number, seller: string]> = [
   // ── Gold (rarest, dearest) ──
-  ["d1", "gold", 73, 51.0, cohortSeller("tobimakes")],
-  ["d2", "gold", 142, 44.5, cohortSeller("kirawave")],
-  ["d3", "gold", 207, 41.0, cohortSeller("shippingdaily")],
-  ["d4", "gold", 318, 38.5, cohortSeller("junodelta")],
-  ["d5", "gold", 402, 36.2, cohortSeller("tobimakes")],
-  ["d6", "gold", 566, 34.8, cohortSeller("leofounder")],
+  ["d1", "gold", 73, 51.0, "tobimakes"],
+  ["d2", "gold", 142, 44.5, "kirawave"],
+  ["d3", "gold", 207, 41.0, "shippingdaily"],
+  ["d4", "gold", 318, 38.5, "junodelta"],
+  ["d5", "gold", 402, 36.2, "tobimakes"],
+  ["d6", "gold", 566, 34.8, "leofounder"],
   // ── Blue ──
-  ["d7", "blue", 318, 10.4, cohortSeller("tobimakes")],
-  ["d8", "blue", 503, 9.6, cohortSeller("kirawave")],
-  ["d9", "blue", 661, 9.2, cohortSeller("shippingdaily")],
-  ["d10", "blue", 845, 8.9, cohortSeller("junodelta")],
-  ["d11", "blue", 1_120, 8.6, cohortSeller("ariascout")],
-  ["d12", "blue", 1_477, 8.2, cohortSeller("leofounder")],
-  ["d13", "blue", 2_008, 7.9, cohortSeller("ronanmint")],
-  ["d14", "blue", 2_640, 7.4, cohortSeller("miradev")],
-  ["d15", "blue", 3_311, 7.1, cohortSeller("ashbuilds")],
+  ["d7", "blue", 318, 10.4, "tobimakes"],
+  ["d8", "blue", 503, 9.6, "kirawave"],
+  ["d9", "blue", 661, 9.2, "shippingdaily"],
+  ["d10", "blue", 845, 8.9, "junodelta"],
+  ["d11", "blue", 1_120, 8.6, "ariascout"],
+  ["d12", "blue", 1_477, 8.2, "leofounder"],
+  ["d13", "blue", 2_008, 7.9, "ronanmint"],
+  ["d14", "blue", 2_640, 7.4, "miradev"],
+  ["d15", "blue", 3_311, 7.1, "ashbuilds"],
   // ── Green (most common, cheapest) ──
-  ["d16", "green", 980, 1.88, cohortSeller("kirawave")],
-  ["d17", "green", 1_190, 1.82, cohortSeller("shippingdaily")],
-  ["d18", "green", 1_502, 1.71, cohortSeller("tobimakes")],
-  ["d19", "green", 1_841, 1.65, cohortSeller("junodelta")],
-  ["d20", "green", 2_207, 1.58, cohortSeller("ariascout")],
-  ["d21", "green", 4_066, 1.55, cohortSeller("ashbuilds")],
-  ["d22", "green", 6_051, 1.49, cohortSeller("ronanmint")],
-  ["d23", "green", 8_320, 1.44, cohortSeller("echofm")],
-  ["d24", "green", 11_907, 1.42, cohortSeller("miradev")],
+  ["d16", "green", 980, 1.88, "kirawave"],
+  ["d17", "green", 1_190, 1.82, "shippingdaily"],
+  ["d18", "green", 1_502, 1.71, "tobimakes"],
+  ["d19", "green", 1_841, 1.65, "junodelta"],
+  ["d20", "green", 2_207, 1.58, "ariascout"],
+  ["d21", "green", 4_066, 1.55, "ashbuilds"],
+  ["d22", "green", 6_051, 1.49, "ronanmint"],
+  ["d23", "green", 8_320, 1.44, "echofm"],
+  ["d24", "green", 11_907, 1.42, "miradev"],
 ];
 
 /** The honest empty market — the exact shape of a populated one, so a consumer
@@ -75,14 +79,14 @@ function emptyMarket(): DiamondMarketData {
   };
 }
 
-export function demoDiamondMarket(): DiamondMarketData {
-  if (!DEMO_MODE) return emptyMarket();
-  const bundles = RAW.map(([id, tier, serial, priceSol, s]) => ({
+export function demoDiamondMarket(demo: boolean): DiamondMarketData {
+  if (!demo) return emptyMarket();
+  const bundles = RAW.map(([id, tier, serial, priceSol, handle]) => ({
     id,
     tier,
     serial,
     priceSol,
-    seller: s,
+    seller: cohortSeller(handle, demo),
   }));
   return {
     // Green Diamonds — the SAME balance the Portfolio publishes for this

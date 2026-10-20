@@ -16,14 +16,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { tv2SeriesFrom, type Candle, type Series } from "./tv2ChartMath";
 import type { Tv2CalloutRow } from "./useTv2Tables";
-// DEMO_MODE stand-in. Self-gating (empty array with the flag off) and only
-// consulted when the real endpoint answers with NO points, so the live chart
-// and the flag-off render are untouched. The fixture series is pinned to the
-// same close the header prints — see src/lib/terminal/demoTokenTables.ts.
+// Demo stand-in. Takes the viewer's demo switch (empty array with it off —
+// the hook reads useDemoMode() once and passes it) and is only consulted when
+// the real endpoint answers with NO points, so the live chart and the
+// switch-off render are untouched. The fixture series is pinned to the same
+// close the header prints — see src/lib/terminal/demoTokenTables.ts.
 import {
   demoTokenChart,
   demoTokenTradeCount,
 } from "@/lib/terminal/demoTokenTables";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /** UI timeframe tab → the API's `range` window. */
 export const TV2_RANGE_PARAM: Record<string, string> = {
@@ -73,6 +75,7 @@ export function useTv2Series(
    *  the candle covering its actual call time — no procedural scattering. */
   callouts: Tv2CalloutRow[] = []
 ): Tv2SeriesState {
+  const demo = useDemoMode();
   const [state, setState] = useState<FetchState>({
     pts: null,
     loading: true,
@@ -83,9 +86,11 @@ export function useTv2Series(
   // Guards against a slow earlier range resolving after a newer one.
   const reqIdRef = useRef(0);
 
-  // The FETCH depends only on (mint, range). Callouts are layered on afterwards
-  // in a memo — previously `callouts` sat in these deps, so the whole chart was
-  // re-fetched from the network the moment the callouts request resolved.
+  // The FETCH depends only on (mint, range), plus the demo switch, which is
+  // pinned for the page and so never triggers one. Callouts are layered on
+  // afterwards in a memo — previously `callouts` sat in these deps, so the
+  // whole chart was re-fetched from the network the moment the callouts
+  // request resolved.
   useEffect(() => {
     const param = TV2_RANGE_PARAM[range] ?? "24h";
     const id = ++reqIdRef.current;
@@ -107,31 +112,35 @@ export function useTv2Series(
         if (cancelled || id !== reqIdRef.current) return;
         const real = json.points ?? [];
         // A 200 with zero points is what every fixture mint gets back (the
-        // indexer has no trades for it). Demo substitutes a series that CLOSES
-        // on the token's own price; [] with the flag off → honest empty state.
-        const demo = real.length === 0 ? demoTokenChart(mint, param) : [];
-        const pts = real.length ? real : demo;
+        // indexer has no trades for it). The demo switch substitutes a series
+        // that CLOSES on the token's own price; [] with it off → honest empty
+        // state.
+        const standIn =
+          real.length === 0 ? demoTokenChart(mint, demo, param) : [];
+        const pts = real.length ? real : standIn;
         setState({
           pts: pts.length ? pts : null,
           loading: false,
           empty: pts.length === 0,
           error: null,
           tradeCount:
-            json.summary?.tradeCount ?? (demo.length ? demoTokenTradeCount(mint) : 0),
+            json.summary?.tradeCount ??
+            (standIn.length ? demoTokenTradeCount(mint, demo) : 0),
         });
       })
       .catch((e: unknown) => {
         if (cancelled || id !== reqIdRef.current) return;
-        // No procedural fallback OUTSIDE DEMO_MODE: a chart we invented is
-        // worse than no chart. Inside it, the same fixture series stands in.
-        const demo = demoTokenChart(mint, param);
-        if (demo.length) {
+        // No procedural fallback with the viewer's demo switch off: a chart
+        // we invented is worse than no chart. With it on, the same fixture
+        // series stands in.
+        const standIn = demoTokenChart(mint, demo, param);
+        if (standIn.length) {
           setState({
-            pts: demo,
+            pts: standIn,
             loading: false,
             empty: false,
             error: null,
-            tradeCount: demoTokenTradeCount(mint),
+            tradeCount: demoTokenTradeCount(mint, demo),
           });
           return;
         }
@@ -147,7 +156,7 @@ export function useTv2Series(
     return () => {
       cancelled = true;
     };
-  }, [mint, range]);
+  }, [mint, range, demo]);
 
   const series = useMemo(
     () => (state.pts ? buildSeries(state.pts, mcapScale, callouts) : null),

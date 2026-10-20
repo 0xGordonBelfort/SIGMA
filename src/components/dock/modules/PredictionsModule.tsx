@@ -16,11 +16,13 @@ import { marketToCueVM } from "@/components/cuecards/adapters";
 import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { DockCueBands } from "./DockCueBands";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 const MAX_CARDS = 4;
 
 export function PredictionsModule() {
   const router = useRouter();
+  const demo = useDemoMode();
   const [markets, setMarkets] = useState<LivePredictionCardData[] | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -45,10 +47,10 @@ export function PredictionsModule() {
   const vms = useMemo(
     () =>
       (markets ?? [])
-        .map(marketToCueVM)
+        .map((m) => marketToCueVM(m, demo))
         .filter((v): v is NonNullable<typeof v> => v != null)
         .slice(0, MAX_CARDS),
-    [markets]
+    [markets, demo]
   );
   const baselines = useMemo(
     () => vms.map((v) => ({ id: v.id, hearts: v.hearts, diamonds: v.diamonds })),

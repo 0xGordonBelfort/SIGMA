@@ -9,16 +9,21 @@
 // engagement rows) pass each time. Reading the shared cache costs one scan
 // per 60s window across all three surfaces and leaves the payload identical.
 //
-// DEMO_MODE. This database has two real users, both on 0 points, so the
+// THE DEMO SWITCH. This database has two real users, both on 0 points, so the
 // board (the /leaderboard page AND its dock/modal twin
-// DiamondLeaderboardPanel) reads as broken rather than empty. Behind the
-// flag the shared persona cohort is MERGED IN — not substituted — by
-// fetchRankedLeaderboard, so the viewer's own account still appears and
-// still ranks honestly against the demo names. With the flag off that merge
-// is a no-op and every figure on this route stays real.
+// DiamondLeaderboardPanel) reads as broken rather than empty. With the
+// viewer's demo switch on, the shared persona cohort is MERGED IN — not
+// substituted — by mergeDemoLeaderboardRows, per request and after the cached
+// read, so the viewer's own account still appears and still ranks honestly
+// against the demo names. With it off that merge is a no-op and every figure
+// on this route stays real.
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { getRankedLeaderboard } from "@/lib/points-leaderboard";
+import { getDemoMode } from "@/lib/demoModeServer";
+import {
+  getRankedLeaderboard,
+  mergeDemoLeaderboardRows,
+} from "@/lib/points-leaderboard";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -53,10 +58,15 @@ export async function GET(req: Request) {
 
   // ONE implementation, shared with the /leaderboard PAGE, the layout's nav
   // counter and Max AI's router (src/lib/points-leaderboard.ts). The scan,
-  // the sort and the DEMO_MODE merge all live there — this route used to
+  // the sort and the demo merge all live there — this route used to
   // duplicate them, which is exactly why the docked board once showed 22 rows
-  // while the full page showed 2.
-  const ranked = await getRankedLeaderboard();
+  // while the full page showed 2. The cache holds real rows only; the merge
+  // follows this viewer's switch, so top / myRank / myPoints all come from
+  // the merged list.
+  const ranked = mergeDemoLeaderboardRows(
+    await getRankedLeaderboard(),
+    await getDemoMode()
+  );
 
   const top = ranked.slice(0, limit);
   // Derive the viewer's position from the shared list rather than paying a

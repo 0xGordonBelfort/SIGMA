@@ -22,9 +22,12 @@ import type { LivePredictionCardData } from "@/components/prediction-markets/Liv
 import { marketToCueVM } from "@/components/cuecards/adapters";
 import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export function ThesisMarketsPanel() {
   const router = useRouter();
+  // The viewer's demo switch — the adapter's seeded identity / hearts follow it.
+  const demo = useDemoMode();
   const [markets, setMarkets] = useState<LivePredictionCardData[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -51,9 +54,9 @@ export function ThesisMarketsPanel() {
   const vms = useMemo(
     () =>
       (markets ?? [])
-        .map(marketToCueVM)
+        .map((m) => marketToCueVM(m, demo))
         .filter((v): v is NonNullable<typeof v> => v != null),
-    [markets]
+    [markets, demo]
   );
   const baselines = useMemo(
     () => vms.map((v) => ({ id: v.id, hearts: v.hearts, diamonds: v.diamonds })),

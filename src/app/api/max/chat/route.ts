@@ -36,6 +36,7 @@
 
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { routeReply } from "@/lib/max/router";
 import {
   buildLoreSystemBlock,
@@ -233,6 +234,11 @@ export async function POST(req: Request) {
       lore = [];
     }
 
+    // The viewer's demo switch. This reply is private 1:1 (it goes back
+    // to this viewer only, never a room), so the router's demo fallback
+    // may follow it.
+    const demo = await getDemoMode();
+
     // ── Reply generation ────────────────────────────────────────
     // PRIMARY PATH: LLM via askMax. Builds the full system prompt
     // from MAX_PERSONA + Core Lore + character rules and calls
@@ -271,7 +277,7 @@ export async function POST(req: Request) {
           console.error("[/api/max/chat] LLM call failed:", llmErr);
         }
         try {
-          reply = await routeReply(message, { spaceContext, lore });
+          reply = await routeReply(message, { spaceContext, lore, demo });
         } catch (routerErr) {
           console.error("[/api/max/chat] router also failed:", routerErr);
           reply = LAST_RESORT_REPLY;
@@ -284,7 +290,7 @@ export async function POST(req: Request) {
       // loaded lore via its keyword matcher, so admin facts still
       // surface in shell mode.
       try {
-        reply = await routeReply(message, { spaceContext, lore });
+        reply = await routeReply(message, { spaceContext, lore, demo });
       } catch (routerErr) {
         console.error("[/api/max/chat] router failed:", routerErr);
         reply = LAST_RESORT_REPLY;

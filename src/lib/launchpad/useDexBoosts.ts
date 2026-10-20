@@ -26,13 +26,14 @@
 // Mirrors useLocalFavorites (lazy SSR-safe init, microtask SYNC_EVENT,
 // cross-tab storage listener).
 //
-// ── DEMO_MODE BASELINE (see DEMO_BOOST_SEED at the bottom) ──────────────
-// Round 21's "purchases only" rule is INTACT with the flag off: outside
-// DEMO_MODE the baseline is `{}`, so a Boost Score is still exactly the
-// boosts bought for that token and a fresh store still means an empty
-// leaderboard + a rail that honestly skips its turn.
+// ── DEMO BASELINE (see DEMO_BOOST_SEED below) ───────────────────────────
+// Round 21's "purchases only" rule is INTACT with the viewer's demo switch
+// off (useDemoMode(), read once in the hook): the baseline is then `{}`, so a
+// Boost Score is still exactly the boosts bought for that token and a fresh
+// store still means an empty leaderboard + a rail that honestly skips its
+// turn.
 //
-// Inside DEMO_MODE the rail reads a CANONICAL baseline instead of whatever a
+// With the switch on the rail reads a CANONICAL baseline instead of whatever a
 // browser happened to have in localStorage. This replaced a preview-only seed
 // that wrote NON-canonical tickers into the store ($HABIBI, $TRUMP, $SAMO,
 // $FOXY) — tickers the one market table doesn't publish, so the screener
@@ -47,7 +48,7 @@
 // boosts back onto a flag-off surface.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 // ⚠️ THERE IS NO STORAGE KEY ANY MORE. `sigma:dex-boosts:v2` is retired: it
 // held per-browser "purchased" counts that nobody paid for. Scores are server
@@ -73,7 +74,7 @@ interface BoostState {
 
 const EMPTY: BoostState = { purchased: {} };
 
-/* ── THE DEMO BOOST LADDER (DEMO_MODE only) ────────────────────────────
+/* ── THE DEMO BOOST LADDER (the viewer's demo switch only) ─────────────
  * Nine CANONICAL tickers, ranked the way a paid leaderboard reads: the
  * biggest projects on the board are the ones buying the most boosts, so the
  * rail descends in market cap from $WIF — the canonical headline token, and
@@ -100,15 +101,16 @@ export const DEMO_BOOST_SEED: Record<string, number> = {
   BOME: 140,
 };
 
-/** The baseline every reader composes over. `{}` with the flag off, which is
- *  round 21's purchases-only rule exactly. Never written to localStorage. */
-const BASE: Record<string, number> = DEMO_MODE ? { ...DEMO_BOOST_SEED } : {};
-const HAS_BASE = Object.keys(BASE).length > 0;
-
-/** Effective scores = the baseline plus this browser's real purchases. */
-function withBase(purchased: Record<string, number>): Record<string, number> {
-  if (!HAS_BASE) return purchased;
-  const out: Record<string, number> = { ...BASE };
+/** Effective scores = the baseline plus the real purchases. The baseline is
+ *  DEMO_BOOST_SEED with the viewer's demo switch on and nothing with it off,
+ *  which is round 21's purchases-only rule exactly. Never written to
+ *  localStorage. */
+function withBase(
+  purchased: Record<string, number>,
+  demo: boolean
+): Record<string, number> {
+  if (!demo) return purchased;
+  const out: Record<string, number> = { ...DEMO_BOOST_SEED };
   for (const [k, v] of Object.entries(purchased)) out[k] = (out[k] ?? 0) + v;
   return out;
 }
@@ -134,8 +136,8 @@ export interface BoostRankEntry {
 }
 
 export interface DexBoostsApi {
-  /** Boost Score = the DEMO_MODE canonical baseline (empty with the flag off,
-   *  i.e. round 21's purchases-only rule) + this browser's purchases. */
+  /** Boost Score = the demo canonical baseline (empty with the viewer's demo
+   *  switch off, i.e. round 21's purchases-only rule) + the purchases. */
   scoreOf: (ticker: string) => number;
   /** Same number as scoreOf — a Boost Score IS a count of bought boosts. */
   purchasedOf: (ticker: string) => number;
@@ -167,9 +169,11 @@ export function useDexBoosts(): DexBoostsApi {
   // below. Reading it in the useState initializer made the FIRST client render
   // diverge from SSR whenever purchased boosts existed, so DexBoostRail
   // appeared client-side only and React threw a hydration mismatch on every
-  // carousel page. The DEMO_MODE baseline is safe to apply immediately: it is
-  // a build-time constant, so the server and the client agree on it and the
-  // rail server-renders instead of popping in after mount.
+  // carousel page. The demo baseline is safe to apply immediately: the
+  // viewer's switch comes from the server-rendered provider and is pinned for
+  // the page, so the server and the client agree on it and the rail
+  // server-renders instead of popping in after mount.
+  const demo = useDemoMode();
   const [state, setState] = useState<BoostState>(EMPTY);
 
   /* ── SCORES COME FROM THE SERVER NOW ─────────────────────────────────────
@@ -232,7 +236,10 @@ export function useDexBoosts(): DexBoostsApi {
   // Baseline ⊕ purchases. Every reader below scores off THIS map, so the
   // leaderboard, the rail, the gold rows and the purchase modal can never
   // disagree about a token's score or rank.
-  const effective = useMemo(() => withBase(state.purchased), [state]);
+  const effective = useMemo(
+    () => withBase(state.purchased, demo),
+    [state, demo]
+  );
 
   // Full ranking, best first — score desc, alphabetical tiebreak so ranks
   // are stable + deterministic across surfaces.

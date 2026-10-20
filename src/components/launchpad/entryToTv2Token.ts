@@ -92,8 +92,10 @@ export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
       // that one stays null (the header's seeded Tv2Img fallback paints it)
       // rather than inheriting the fixture's photo.
       bannerUrl: null,
-      followers: entry.creatorFollowers,
-      following: entry.creatorFollowing,
+      // An unindexed entry (a real token with the demo switch off) has no
+      // social read: unknown, not zero.
+      followers: entry.unindexed ? null : entry.creatorFollowers,
+      following: entry.unindexed ? null : entry.creatorFollowing,
     },
     description: null,
     communityMembers: null,

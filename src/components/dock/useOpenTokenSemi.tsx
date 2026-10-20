@@ -32,6 +32,7 @@ import {
   TakeoverModalShell,
 } from "@/components/dock/useDockOrModal";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { Tv2TokenData } from "@/components/launchpad/tradeViewV2/tokenContext";
 
@@ -66,6 +67,9 @@ export function useOpenTokenSemi(): {
   portal: ReactNode;
 } {
   const router = useRouter();
+  // The viewer's demo switch: with it off the ticket's entry carries only the
+  // launch's own fields (terminalEntryFromLaunch's unindexed branch).
+  const demo = useDemoMode();
   const { dockAvailable, openInDock, close, modalOpen, openModal } =
     useDockOrModal();
   const [modalTicket, setModalTicket] = useState<{
@@ -99,7 +103,7 @@ export function useOpenTokenSemi(): {
         const Semi = semiMod.DockTokenSemiView as ComponentType<SemiViewProps>;
         setSemiView(() => Semi);
         const token = convMod.entryToTv2Token(
-          termMod.terminalEntryFromLaunch(launch)
+          termMod.terminalEntryFromLaunch(launch, demo)
         );
         const presale = launch.phase === "presale";
         const expand = () => {
@@ -131,7 +135,7 @@ export function useOpenTokenSemi(): {
         }
       })();
     },
-    [dockAvailable, openInDock, openModal, close, dismiss, router]
+    [dockAvailable, openInDock, openModal, close, dismiss, router, demo]
   );
 
   const portal =

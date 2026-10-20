@@ -16,7 +16,8 @@
 //   "+N 💎" chip. The 69K graduation is a GRAND finale.
 // • WITHOUT `progress` the bar has no measurement to show, so it falls
 //   back to a seeded climb driven by simulated buys — fixture content,
-//   gated on DEMO_MODE like every other mock injection in the app.
+//   gated on the viewer's demo switch like every other mock injection in
+//   the app.
 //
 // Drop-in for the inline bubble that used to live in PinnedTokenDrawer:
 // same outer chrome (h-10, rounded-full, ink-900/80 + border) so the
@@ -32,7 +33,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 
 const TARGET = 69_000;
@@ -177,9 +178,11 @@ export function BondingCurveBar({
    *  CONTROLLED: it renders the token's actual position on the curve and the
    *  simulated auto-climb is disabled (milestone bursts still fire when real
    *  progress crosses one). Omit and the bar has nothing true to render — it
-   *  falls back to the seeded demo climb, which only runs under DEMO_MODE. */
+   *  falls back to the seeded demo climb, which only runs with the viewer's
+   *  demo switch on. */
   progress?: number | null;
 }) {
+  const demo = useDemoMode();
   const controlled = progress != null && Number.isFinite(progress);
   // The seeded climb is fixture content, not a measurement: it invents a
   // starting point and then adds 500-1400 units of curve progress every 2s,
@@ -189,10 +192,11 @@ export function BondingCurveBar({
   // bondingPct printed beside it), so the simulation hangs off the app-wide
   // demo kill-switch rather than off each caller remembering to opt out.
   //
-  // Outside DEMO_MODE an uncontrolled bar therefore rests at 0 and pays
-  // nothing. The fix for those callers is to pass real `progress` — the way
-  // ExpandedMarketModal and BondingBar already do — NOT to un-gate this.
-  const simulated = !controlled && DEMO_MODE;
+  // With the viewer's demo switch off an uncontrolled bar therefore rests at
+  // 0 and pays nothing. The fix for those callers is to pass real `progress`
+  // — the way ExpandedMarketModal and BondingBar already do — NOT to un-gate
+  // this.
+  const simulated = !controlled && demo;
   /** The token's TRUE position on the curve, in TARGET units. */
   const target = useMemo(() => {
     if (controlled)
@@ -276,7 +280,8 @@ export function BondingCurveBar({
   useEffect(() => {
     if (paused) return;
     // Controlled mode: the value IS the token's real curve position — never
-    // simulate buys on top of it. Outside DEMO_MODE nothing is simulated at all.
+    // simulate buys on top of it. With the demo switch off nothing is
+    // simulated at all.
     if (!simulated) return;
     const tick = window.setInterval(() => {
       setValue((v) => {

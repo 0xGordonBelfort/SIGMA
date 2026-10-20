@@ -192,11 +192,14 @@ export function calculateTrendingScore(
 
 /* ── Adapter: TerminalEntry → TrendingMetrics ────────────────────────────
  * Maps our card data into the metrics shape. Fields the trade indexer
- * already gives us are used directly (`vol5mUsd`, `trades`, launch time);
- * the rest (unique buyers, buy/sell split, prior-window volume) are derived
- * deterministically from the mint so the ranking is STABLE across renders.
- * Replace these mock derivations with real indexer fields when available —
- * the scoring math above does not change. */
+ * already gives us are used directly (`vol5mUsd`, `trades`, launch time).
+ * With the viewer's demo switch ON the rest (unique buyers, buy/sell split,
+ * prior-window volume) are derived deterministically from the mint so the
+ * ranking is STABLE across renders. With it OFF nothing is invented: the
+ * unknown signals take values that rank every token alike (every trade a
+ * buyer, an even buy/sell split, a flat window), so only real fields order
+ * the rail. Replace both with real indexer fields when available — the
+ * scoring math above does not change. */
 
 /** Tiny deterministic hash → unit interval [0, 1) for a given salt. */
 function seed(mint: string, salt: number): number {
@@ -210,6 +213,7 @@ function seed(mint: string, salt: number): number {
 
 export function trendingMetricsFromEntry(
   entry: TerminalEntry,
+  demo: boolean,
   nowMs: number = Date.now()
 ): TrendingMetrics {
   const mint = entry.launch.mint;
@@ -218,17 +222,29 @@ export function trendingMetricsFromEntry(
   const recentVolumeUsd = Math.max(0, entry.vol5mUsd);
   const trades = Math.max(0, entry.trades);
 
-  // Mock-derived (swap for indexer fields):
-  //  • unique buyers ≈ 45–80% of trades (some wallets trade repeatedly).
-  const uniqueBuyers = Math.round(trades * (0.45 + 0.35 * seed(mint, 11)));
-  //  • buy/sell split — buy ratio 40–75% of trades.
-  const buyRatio = 0.4 + 0.35 * seed(mint, 23);
-  const buys = Math.round(trades * buyRatio);
-  const sells = Math.max(0, trades - buys);
-  //  • acceleration — prior window implied by a seeded ratio 0.5–2.2×.
-  const accelFactor = 0.5 + 1.7 * seed(mint, 37);
+  let uniqueBuyers: number;
+  let buys: number;
+  let sells: number;
   const volumeNowUsd = recentVolumeUsd;
-  const volumePrevUsd = accelFactor > 0 ? recentVolumeUsd / accelFactor : 0;
+  let volumePrevUsd: number;
+  if (demo) {
+    // Mock-derived (swap for indexer fields):
+    //  • unique buyers ≈ 45–80% of trades (some wallets trade repeatedly).
+    uniqueBuyers = Math.round(trades * (0.45 + 0.35 * seed(mint, 11)));
+    //  • buy/sell split — buy ratio 40–75% of trades.
+    const buyRatio = 0.4 + 0.35 * seed(mint, 23);
+    buys = Math.round(trades * buyRatio);
+    sells = Math.max(0, trades - buys);
+    //  • acceleration — prior window implied by a seeded ratio 0.5–2.2×.
+    const accelFactor = 0.5 + 1.7 * seed(mint, 37);
+    volumePrevUsd = accelFactor > 0 ? recentVolumeUsd / accelFactor : 0;
+  } else {
+    // Not indexed yet, so not invented: neutral for every token alike.
+    uniqueBuyers = trades;
+    buys = trades / 2;
+    sells = trades / 2;
+    volumePrevUsd = recentVolumeUsd;
+  }
 
   // Age from the launch timestamp.
   const launchedMs = new Date(entry.launch.launchedAt).getTime();
@@ -247,15 +263,17 @@ export function trendingMetricsFromEntry(
   };
 }
 
-/** Convenience: score a TerminalEntry directly. */
+/** Convenience: score a TerminalEntry directly. `demo` is the viewer's demo
+ *  switch (see trendingMetricsFromEntry). */
 export function trendingScoreForEntry(
   entry: TerminalEntry,
+  demo: boolean,
   weights?: TrendingWeights,
   scaling?: TrendingScaling,
   nowMs?: number
 ): number {
   return calculateTrendingScore(
-    trendingMetricsFromEntry(entry, nowMs),
+    trendingMetricsFromEntry(entry, demo, nowMs),
     weights,
     scaling
   );
@@ -263,9 +281,11 @@ export function trendingScoreForEntry(
 
 /** Rank a list of entries by Trending Score, highest first. Returns a new
  *  array; does not mutate the input. Pass a single `nowMs` so every token
- *  is aged against the same clock tick. */
+ *  is aged against the same clock tick. `demo` is the viewer's demo switch:
+ *  off, only real fields order the list (see trendingMetricsFromEntry). */
 export function rankEntriesByTrending(
   entries: TerminalEntry[],
+  demo: boolean,
   weights?: TrendingWeights,
   scaling?: TrendingScaling,
   nowMs: number = Date.now()
@@ -273,7 +293,7 @@ export function rankEntriesByTrending(
   return entries
     .map((e) => ({
       e,
-      s: trendingScoreForEntry(e, weights, scaling, nowMs),
+      s: trendingScoreForEntry(e, demo, weights, scaling, nowMs),
     }))
     .sort((a, b) => b.s - a.s)
     .map((x) => x.e);

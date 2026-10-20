@@ -88,6 +88,7 @@ import {
 } from "@/app/(app)/settings/CreatorSubsCard";
 import type { DashboardTab } from "./DashboardTabs";
 import { CONTRACT_READ_BACK_LABEL, contractReadBack } from "@/lib/dashboard/readBack";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ── Local formatters ──────────────────────────────────────────────── */
 
@@ -2323,8 +2324,9 @@ function GoldHeader({
  * REAL (indexer-cached on TokenLaunch); the social counters (hearts /
  * replies / reposts / calls) have NO launch-level store yet — the
  * launch-heart API is a standing TODO — so those figures are
- * deterministic demo values (mint-seeded, stable across renders) and
- * the section is flagged Preview until that backend lands. */
+ * deterministic demo values (mint-seeded, stable across renders),
+ * shown ONLY under the viewer's demo switch and flagged Preview;
+ * with it off they render "—" until that backend lands. */
 
 /** Deterministic per-mint pseudo-count so demo figures are stable. */
 function seeded(mint: string, salt: number, max: number): number {
@@ -2334,30 +2336,29 @@ function seeded(mint: string, salt: number, max: number): number {
 }
 
 export function EngagementPanel({ data }: { data: DashboardData }) {
+  // The seeded social counters are invented numbers: demo only. Holders are
+  // real either way.
+  const demo = useDemoMode();
   const rows = useMemo(
     () =>
       data.launches.map((l) => ({
         launch: l,
-        hearts: seeded(l.mint, 7, 4200) + Math.round(l.holderCount * 1.4),
-        replies: seeded(l.mint, 13, 900) + Math.round(l.holderCount * 0.3),
-        reposts: seeded(l.mint, 29, 600) + Math.round(l.holderCount * 0.2),
-        calls: seeded(l.mint, 41, 160),
+        hearts: demo ? seeded(l.mint, 7, 4200) + Math.round(l.holderCount * 1.4) : null,
+        replies: demo ? seeded(l.mint, 13, 900) + Math.round(l.holderCount * 0.3) : null,
+        reposts: demo ? seeded(l.mint, 29, 600) + Math.round(l.holderCount * 0.2) : null,
+        calls: demo ? seeded(l.mint, 41, 160) : null,
       })),
-    [data.launches]
+    [data.launches, demo]
   );
   const totals = useMemo(
-    () =>
-      rows.reduce(
-        (a, r) => ({
-          hearts: a.hearts + r.hearts,
-          replies: a.replies + r.replies,
-          reposts: a.reposts + r.reposts,
-          calls: a.calls + r.calls,
-          holders: a.holders + r.launch.holderCount,
-        }),
-        { hearts: 0, replies: 0, reposts: 0, calls: 0, holders: 0 }
-      ),
-    [rows]
+    () => ({
+      hearts: demo ? rows.reduce((a, r) => a + (r.hearts ?? 0), 0) : null,
+      replies: demo ? rows.reduce((a, r) => a + (r.replies ?? 0), 0) : null,
+      reposts: demo ? rows.reduce((a, r) => a + (r.reposts ?? 0), 0) : null,
+      calls: demo ? rows.reduce((a, r) => a + (r.calls ?? 0), 0) : null,
+      holders: rows.reduce((a, r) => a + r.launch.holderCount, 0),
+    }),
+    [rows, demo]
   );
 
   if (data.launches.length === 0) {
@@ -2372,9 +2373,10 @@ export function EngagementPanel({ data }: { data: DashboardData }) {
 
   return (
     <section>
-      {/* Social counters have no launch-level read layer yet → always
-          flagged preview (holders are the one real column). */}
-      <SectionHeader title="Engagement" demo />
+      {/* Social counters have no launch-level read layer yet → flagged
+          preview under the demo switch, "—" without it (holders are the one
+          real column). */}
+      <SectionHeader title="Engagement" demo={demo} />
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
         <EngagementKpi icon={<Heart size={14} />} label="Hearts" value={totals.hearts} rgb="251,113,133" />
         <EngagementKpi icon={<MessageCircle size={14} />} label="Replies" value={totals.replies} rgb="96,165,250" />
@@ -2422,8 +2424,9 @@ export function EngagementPanel({ data }: { data: DashboardData }) {
         <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
         <span>
           Holder counts are real (indexer-cached). Hearts / replies / reposts /
-          calls are preview figures — token-level social counters land with the
-          launch-engagement API, at which point this rollup reads live.
+          calls {demo ? "are preview figures" : "aren\u2019t tracked yet"} —
+          token-level social counters land with the launch-engagement API, at
+          which point this rollup reads live.
         </span>
       </div>
     </section>
@@ -2439,7 +2442,8 @@ function EngagementKpi({
 }: {
   icon: React.ReactNode;
   label: string;
-  value: number;
+  /** null = not tracked (demo switch off) — renders "—", no Preview chip. */
+  value: number | null;
   rgb: string;
   /** True when the figure has a real read layer (holders). */
   real?: boolean;
@@ -2449,23 +2453,23 @@ function EngagementKpi({
       <div className="flex items-center gap-1.5 text-[11px] text-ink-500">
         <span style={{ color: `rgb(${rgb})` }}>{icon}</span>
         {label}
-        {!real ? (
+        {!real && value != null ? (
           <span className="ml-auto rounded-full border border-ink-700 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-ink-500">
             Preview
           </span>
         ) : null}
       </div>
       <div className="mt-1.5 text-[22px] font-extrabold tabular-nums text-white">
-        {value.toLocaleString()}
+        {value == null ? "\u2014" : value.toLocaleString()}
       </div>
     </div>
   );
 }
 
-function EngCell({ value }: { value: number }) {
+function EngCell({ value }: { value: number | null }) {
   return (
     <div className="text-right text-[12px] tabular-nums text-ink-300">
-      {value.toLocaleString()}
+      {value == null ? "\u2014" : value.toLocaleString()}
     </div>
   );
 }

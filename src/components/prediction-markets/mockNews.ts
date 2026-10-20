@@ -3,6 +3,10 @@
 // cue card. Real news pipeline (RSS pull, admin-curated, or
 // category-keyed) replaces these constants without changing either
 // consumer.
+//
+// The headlines are fabricated but bylined to real outlets, so they are read
+// ONLY through the accessors below, which take the viewer's demo switch as a
+// REQUIRED `demo` and return nothing when it is off.
 
 export type MockNewsSource =
   | "NYT"
@@ -26,7 +30,7 @@ export interface MockNewsItem {
   headline: string;
 }
 
-export const MOCK_NEWS_BY_CATEGORY: Record<string, MockNewsItem[]> = {
+const MOCK_NEWS_BY_CATEGORY: Record<string, MockNewsItem[]> = {
   POLITICS: [
     {
       source: "NYT",
@@ -129,12 +133,20 @@ export const MOCK_NEWS_BY_CATEGORY: Record<string, MockNewsItem[]> = {
   ],
 };
 
+/** The mock-news list for a category, falling back to GENERAL when the
+ *  category has no entry. Empty unless the viewer's demo switch is on. Used
+ *  by the right rail's PredictionNewsFeed. */
+export function newsForCategory(category: string, demo: boolean): MockNewsItem[] {
+  if (!demo) return [];
+  return MOCK_NEWS_BY_CATEGORY[category] ?? MOCK_NEWS_BY_CATEGORY.GENERAL;
+}
+
 /** Returns the first (most recent) mock-news item for a category,
- *  falling back to GENERAL when the category has no entry. Used
- *  by the cue card's single-line news snippet. */
-export function firstNewsItem(category: string): MockNewsItem | null {
-  const list = MOCK_NEWS_BY_CATEGORY[category] ?? MOCK_NEWS_BY_CATEGORY.GENERAL;
-  return list[0] ?? null;
+ *  falling back to GENERAL when the category has no entry. Null unless the
+ *  viewer's demo switch is on. Used by the cue card's single-line news
+ *  snippet. */
+export function firstNewsItem(category: string, demo: boolean): MockNewsItem | null {
+  return newsForCategory(category, demo)[0] ?? null;
 }
 
 const SOURCE_CHIP_CLASSES: Record<MockNewsSource, string> = {

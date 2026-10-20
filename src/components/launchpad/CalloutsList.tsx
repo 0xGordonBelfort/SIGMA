@@ -10,7 +10,8 @@
 // that specific caller. Rows come from the REAL Callout table via
 // useTv2Callouts (GET /api/callouts/by-mint) — the same read path the
 // expanded trade view's "Recent callouts" card uses — so both surfaces
-// agree. The deterministic mock cohort only renders in DEMO_MODE.
+// agree. The deterministic mock cohort only renders with the viewer's demo
+// switch on (useDemoMode); with it off the real rows are read.
 
 import { useMemo } from "react";
 import { cn } from "@/lib/utils";
@@ -31,7 +32,7 @@ import { calculateCalloutReward } from "@/lib/launchpad/callouts";
 import { formatPoints } from "@/lib/points";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useTv2Callouts } from "./tradeViewV2/useTv2Tables";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import dynamic from "next/dynamic";
 
@@ -116,12 +117,14 @@ export function CalloutsList({
    *  the ⇄ beside the ⋮, byte-identical. */
   repostInMenu?: boolean;
 }) {
-  // Real read path (skipped entirely in DEMO_MODE — empty mint = no fetch).
-  const { rows, loading, error } = useTv2Callouts(DEMO_MODE ? "" : launch.mint);
+  // Real read path (skipped only while the viewer's demo switch is on —
+  // empty mint = no fetch). Switch off, the real callers are read.
+  const demo = useDemoMode();
+  const { rows, loading, error } = useTv2Callouts(demo ? "" : launch.mint);
 
   const callouts = useMemo<CalloutRow[]>(() => {
     if (rowsOverride) return rowsOverride;
-    if (DEMO_MODE) {
+    if (demo) {
       return generateMockCallouts(launch.mint, 18, launch.marketCapUsd).map(
         (c) => ({
           id: c.id,
@@ -148,7 +151,7 @@ export function CalloutsList({
           : null,
       ageLabel: r.time,
     }));
-  }, [rows, rowsOverride, launch.mint, launch.marketCapUsd]);
+  }, [rows, rowsOverride, launch.mint, launch.marketCapUsd, demo]);
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const subject = subjectName ?? `$${launch.ticker}`;
   const act = {
@@ -216,20 +219,36 @@ export function CalloutsList({
               )}
             >
               <div className="flex items-center gap-3">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={c.avatarUrl || pravatarFor(c.username, 72)}
-                  alt=""
-                  aria-hidden
-                  loading="lazy"
-                  decoding="async"
-                  className="shrink-0 rounded-md object-cover bg-ink-900"
-                  style={
-                    compact
-                      ? { width: 26, height: 26 }
-                      : { width: 36, height: 36 }
-                  }
-                />
+                {/* A caller with no avatar gets a stock face only in demo;
+                    otherwise their monogram. */}
+                {c.avatarUrl || demo ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={c.avatarUrl || pravatarFor(c.username, 72)}
+                    alt=""
+                    aria-hidden
+                    loading="lazy"
+                    decoding="async"
+                    className="shrink-0 rounded-md object-cover bg-ink-900"
+                    style={
+                      compact
+                        ? { width: 26, height: 26 }
+                        : { width: 36, height: 36 }
+                    }
+                  />
+                ) : (
+                  <span
+                    aria-hidden
+                    className="shrink-0 rounded-md bg-ink-900 grid place-items-center font-extrabold uppercase text-ink-300"
+                    style={
+                      compact
+                        ? { width: 26, height: 26, fontSize: 11 }
+                        : { width: 36, height: 36, fontSize: 14 }
+                    }
+                  >
+                    {c.username.charAt(0)}
+                  </span>
+                )}
                 <div className="min-w-0 flex-1 flex flex-col leading-tight">
                   <span className="flex min-w-0 items-center gap-1 text-[13px] font-extrabold text-white">
                     <span className="truncate">{handle}</span>
@@ -393,7 +412,9 @@ export function CalloutsList({
                     shareViaDM({
                       title: handle,
                       subtitle: subline || `called ${c.ageLabel}`,
-                      avatarUrl: c.avatarUrl || pravatarFor(c.username, 80),
+                      avatarUrl:
+                        c.avatarUrl ||
+                        (demo ? pravatarFor(c.username, 80) : undefined),
                       message: isMarket
                         ? `${handle} called ${c.side ?? ""} on ${subject}${stakeLabel ? ` with ${stakeLabel}` : ""}${c.quote ? ` — “${c.quote}”` : ""}`
                         : c.calledAtMc != null
@@ -434,7 +455,7 @@ export function CalloutsList({
   );
 }
 
-/* ── Mock data generator (DEMO_MODE only) ───────────────────────── */
+/* ── Mock data generator (the viewer's demo switch only) ─────────── */
 
 interface MockCallout {
   id: string;

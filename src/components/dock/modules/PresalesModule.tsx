@@ -18,7 +18,7 @@ import { useRouter } from "next/navigation";
 import { activePresales } from "@/components/launchpad/fakeLaunches";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { useLiveLaunches } from "./LiveTokensModule";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { launchToPresaleCueVM } from "@/components/cuecards/adapters";
 import { PreSaleCueCard } from "@/components/cuecards/PreSaleCueCard";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
@@ -28,20 +28,21 @@ const MAX_CARDS = 12;
 
 export function PresalesModule() {
   const router = useRouter();
+  const demo = useDemoMode();
   // REAL presale feed (shared dock cache, ?kind=presale) — fixtures only as
-  // the DEMO_MODE fallback when the API resolves empty, matching the Live
+  // the demo-switch fallback when the API resolves empty, matching the Live
   // Tokens module. This tile used to render pure fixtures for every viewer.
   const { launches, failed, retry } = useLiveLaunches("presale");
   const vms = useMemo(() => {
     if (launches === null) return null;
     const rows: FakeSigmaLaunch[] =
       launches.length === 0
-        ? DEMO_MODE
-          ? activePresales()
-          : []
+        ? activePresales(demo)
         : (launches as unknown as FakeSigmaLaunch[]);
-    return rows.slice(0, MAX_CARDS).map(launchToPresaleCueVM);
-  }, [launches]);
+    return rows
+      .slice(0, MAX_CARDS)
+      .map((l) => launchToPresaleCueVM(l, demo));
+  }, [launches, demo]);
   const baselines = useMemo(
     () =>
       (vms ?? []).map((v) => ({

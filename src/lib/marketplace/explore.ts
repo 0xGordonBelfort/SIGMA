@@ -229,7 +229,7 @@ function worstSource(rails: MarketExploreRail[]): DataSource {
  */
 export async function getMarketExplore(
   collectionKey: string,
-  opts: { perRail?: number } = {}
+  opts: { perRail?: number; demo: boolean }
 ): Promise<MarketExplore | null> {
   const perRail = Math.min(
     EXPLORE_MAX_PER_RAIL,
@@ -256,6 +256,7 @@ export async function getMarketExplore(
     skip: 0,
     take: ITEMS_MAX_TAKE,
     sort: "rank-asc",
+    demo: opts.demo,
   }).catch(() => null);
 
   const windowItems = itemWindow?.items ?? [];
@@ -265,9 +266,11 @@ export async function getMarketExplore(
   // GAPS rather than hardcoded here. When the Listing model lands and
   // listingSource() returns the Prisma source, `mocked` goes false at the
   // source and these two rails restamp themselves without this file changing.
+  // With the viewer's demo switch off nothing is synthesized: the window has
+  // no listed items and the rails are honestly empty, not "samples".
   const listingsMocked = windowItems.length > 0
-    ? (itemWindow?.gaps.find((g) => g.field === "listings")?.mocked ?? true)
-    : true;
+    ? (itemWindow?.gaps.find((g) => g.field === "listings")?.mocked ?? opts.demo)
+    : opts.demo;
   const listingBackedSource: DataSource = listingsMocked ? "mock" : "derived";
   const listingGaps: MarketGap[] = [GAP_LISTINGS(listingsMocked)];
 
@@ -280,9 +283,11 @@ export async function getMarketExplore(
   const bestDeals = rail(
     "best-deals",
     "Best deals",
-    "Listed furthest below the price their rarity rank implies. The rarity is real; " +
-      "the asking prices are synthesized, so the ordering is a preview of the mechanic, " +
-      "not a market signal.",
+    listingsMocked
+      ? "Listed furthest below the price their rarity rank implies. The rarity is real; " +
+          "the asking prices are synthesized, so the ordering is a preview of the mechanic, " +
+          "not a market signal."
+      : "Listed furthest below the price their rarity rank implies.",
     deals,
     deals.length === 0 && windowItems.length === 0 ? "empty" : listingBackedSource,
     mergeGaps(listingGaps, [GAP_SECONDARY_SALES()])
@@ -300,8 +305,10 @@ export async function getMarketExplore(
   const rarest = rail(
     "rarest",
     "Rarest items for sale",
-    "Ranked by rarity rank, lowest first — the ranks are real (GeneratedItem.rarityRank). " +
-      "Which items count as “for sale” is synthesized: there is no listing model yet.",
+    listingsMocked
+      ? "Ranked by rarity rank, lowest first — the ranks are real (GeneratedItem.rarityRank). " +
+          "Which items count as “for sale” is synthesized: there is no listing model yet."
+      : "Ranked by rarity rank, lowest first.",
     rarestItems,
     rarestItems.length === 0 && windowItems.length === 0 ? "empty" : listingBackedSource,
     listingGaps

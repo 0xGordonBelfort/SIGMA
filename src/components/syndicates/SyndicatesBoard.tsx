@@ -24,6 +24,7 @@ import Link from "next/link";
 import { Activity, Coins, Crown, Plus, Swords, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PAYOUT_MIN_VERIFIED, verifiedMemberCount } from "@/lib/frats/demo";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { Avatar } from "@/components/ui/Avatar";
 import { CommunityArt } from "@/components/communities/CommunityArt";
@@ -177,16 +178,17 @@ function MembersLine({ count }: { count: number }) {
 /* ── Live 0.15% volume pool box — elongated, ticking (founder v3) ─────
  * Value derives from the wall clock every ~900ms (volumePoolUsdAt), so
  * it ticks up in real time and lands on the same figure for every
- * viewer. Renders nothing while gated off — and on the server/first
- * client render, so SSR and hydration always agree. */
-function VolumePoolBox() {
+ * viewer. Renders nothing while gated off (the viewer's demo switch) —
+ * and on the server/first client render, so SSR and hydration always
+ * agree. */
+function VolumePoolBox({ demo }: { demo: boolean }) {
   const [value, setValue] = useState<number | null>(null);
   useEffect(() => {
-    const update = () => setValue(volumePoolUsdAt(Date.now()));
+    const update = () => setValue(volumePoolUsdAt(Date.now(), demo));
     update();
     const id = setInterval(update, 900);
     return () => clearInterval(id);
-  }, []);
+  }, [demo]);
   if (value == null) return null;
   return (
     <div className="flex min-w-[300px] flex-1 items-center gap-3 rounded-xl bg-green-500/[0.08] px-3.5 py-2 ring-1 ring-inset ring-green-400/25">
@@ -227,10 +229,13 @@ function BoardRow({
   s,
   rank,
   value,
+  demo,
 }: {
   s: SyndicateVM;
   rank: number;
   value: number;
+  /** The viewer's demo switch — the mock cast's Verified attestation. */
+  demo: boolean;
 }) {
   const isNew = s.isLocal === true;
   const medal = rank <= 3 ? MEDAL_TONES[rank - 1] : null;
@@ -279,7 +284,7 @@ function BoardRow({
             <span className="min-w-0 truncate text-[13.5px] font-bold text-white">
               {s.name}
             </span>
-            {verifiedMemberCount(s.members) >= PAYOUT_MIN_VERIFIED && (
+            {verifiedMemberCount(s.members, demo) >= PAYOUT_MIN_VERIFIED && (
               <span
                 title={`Payouts eligible — ${PAYOUT_MIN_VERIFIED}+ Verified members`}
                 className="inline-flex shrink-0 items-center text-green-400"
@@ -325,6 +330,8 @@ export function SyndicatesBoard({
   onCreate: () => void;
 }) {
   const [tf, setTf] = useState<SyndicateTimeframe>("7d");
+  const demo = useDemoMode();
+  const payoutsUsd = payoutsMonthUsd(demo);
 
   const ranked = useMemo(
     () =>
@@ -406,7 +413,7 @@ export function SyndicatesBoard({
       {/* Money row — Total Payouts bubble + the live volume-pool box
           stretching beside it (founder v3). */}
       <div className="mt-3.5 flex flex-wrap items-stretch gap-3">
-        {payoutsMonthUsd() != null && (
+        {payoutsUsd != null && (
           <div className="inline-flex items-center gap-2.5 rounded-xl bg-green-500/[0.08] px-3.5 py-2 ring-1 ring-inset ring-green-400/25">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-green-400/30 bg-green-500/10 text-green-400">
               <Coins size={15} />
@@ -420,7 +427,7 @@ export function SyndicatesBoard({
                   className="font-mono text-[17px] font-extrabold leading-none tabular-nums text-green-300"
                   style={{ textShadow: "0 0 12px rgba(74,222,128,0.5)" }}
                 >
-                  ${payoutsMonthUsd()!.toLocaleString("en-US")}
+                  ${payoutsUsd.toLocaleString("en-US")}
                 </span>
                 <span className="text-[10px] font-semibold text-ink-400">
                   this month
@@ -429,7 +436,7 @@ export function SyndicatesBoard({
             </span>
           </div>
         )}
-        <VolumePoolBox />
+        <VolumePoolBox demo={demo} />
       </div>
 
       {/* My Frat — the viewer's crew, seated right above the field. */}
@@ -453,7 +460,7 @@ export function SyndicatesBoard({
                 <span className="min-w-0 truncate text-[14px] font-extrabold tracking-tight text-white">
                   {mine.s.name}
                 </span>
-                {verifiedMemberCount(mine.s.members) >= PAYOUT_MIN_VERIFIED && (
+                {verifiedMemberCount(mine.s.members, demo) >= PAYOUT_MIN_VERIFIED && (
                   <span
                 title={`Payouts eligible — ${PAYOUT_MIN_VERIFIED}+ Verified members`}
                 className="inline-flex shrink-0 items-center text-green-400"
@@ -489,7 +496,7 @@ export function SyndicatesBoard({
           separate Top-3 section; the crowns live in the rank cells). */}
       <ol className="mt-3.5 overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 divide-y divide-ink-700">
         {ranked.map((r, i) => (
-          <BoardRow key={r.s.id} s={r.s} rank={i + 1} value={r.value} />
+          <BoardRow key={r.s.id} s={r.s} rank={i + 1} value={r.value} demo={demo} />
         ))}
       </ol>
     </div>

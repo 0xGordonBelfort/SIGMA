@@ -25,6 +25,7 @@ import { CreatorTokenCueCard } from "./CreatorTokenCueCard";
 import { PredictionMarketCueCard } from "./PredictionMarketCueCard";
 import { PreSaleCueCard } from "./PreSaleCueCard";
 import { useCardEngagement } from "./useCardEngagement";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /** A token OR pre-sale reposted in the timeline → the horizontal cue card
  *  (CreatorTokenCueCard / PreSaleCueCard, layout="timeline"). Drop-in for the
@@ -39,10 +40,11 @@ export function TimelineLaunchCard({
    *  timeline surface gets the semi-expanded-first flow. */
   onOpen?: () => void;
 }) {
+  const demo = useDemoMode();
   const isPresale = launch.kind === "max" && launch.phase === "presale";
   const vm = isPresale
-    ? launchToPresaleCueVM(launch)
-    : launchToTokenCueVM(launch);
+    ? launchToPresaleCueVM(launch, demo)
+    : launchToTokenCueVM(launch, demo);
 
   // NARROW-VIEWPORT GUARD (≤640px). CreatorTokenCueCard defaults to
   // `chartMarginRight={74}` + a feature-glyph column, which the timeline
@@ -103,7 +105,8 @@ export function TimelineMarketCard({
   market: LivePredictionCardData;
   onBet?: (side: "YES" | "NO") => void;
 }) {
-  const vm = marketToCueVM(market);
+  const demo = useDemoMode();
+  const vm = marketToCueVM(market, demo);
   // Hook must run every render — pass an empty baseline when the market can't
   // be shaped (missing YES/NO), then bail after the hook.
   const {

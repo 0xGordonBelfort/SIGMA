@@ -8,7 +8,7 @@
 // rotating; the popover follows the card via DiamondProfileCard's rAF re-measure loop.
 import { Gem, Trophy } from "lucide-react";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { DEMO_DIAMOND_HOLDINGS, cohortIdentity } from "@/lib/diamonds/demoCohort";
 import { DiamondProfileCard } from "./DiamondProfileCard";
 import { formatCount } from "@/lib/streams/format";
@@ -28,28 +28,34 @@ const VERIFIED_BADGES: UserBadge[] = [
   { kind: "ORG", orgSlug: "delta", orgName: "Delta", badgeUrl: null },
 ];
 
-// Fixture holders — a DEMO_MODE seam (demoMode.ts contract): the real beta
-// shows the honest empty strip until a real leaderboard feeds this rail.
+// Fixture holders — they follow the viewer's demo switch: with it off the
+// rail shows the honest empty strip until a real leaderboard feeds it.
 //
 // The ranks themselves now live in lib/diamonds/demoCohort so the Vault's hover
 // cards and any other "@x holds N diamonds" surface read the SAME number — this
 // rail used to be the only place the figure existed, and the hover card that
 // opened off it invented its own from a hash of the handle.
-const HOLDERS: Holder[] = DEMO_DIAMOND_HOLDINGS.map((r) => {
-  const identity = cohortIdentity(r.handle);
-  return {
-    handle: r.handle,
-    diamonds: r.diamonds,
-    verified: (identity?.badges.length ?? 0) > 0,
-    avatarUrl: identity?.avatarUrl ?? null,
-    badges: identity?.badges ?? VERIFIED_BADGES,
-  };
-});
+//
+// Built at call time, never at import: [] with the switch off.
+function demoHolders(demo: boolean): Holder[] {
+  if (!demo) return [];
+  return DEMO_DIAMOND_HOLDINGS.map((r) => {
+    const identity = cohortIdentity(r.handle, demo);
+    return {
+      handle: r.handle,
+      diamonds: r.diamonds,
+      verified: (identity?.badges.length ?? 0) > 0,
+      avatarUrl: identity?.avatarUrl ?? null,
+      badges: identity?.badges ?? VERIFIED_BADGES,
+    };
+  });
+}
 
 export function DiamondLeaderboard() {
-  // Fixture holders render only under DEMO_MODE — the real beta shows the
-  // honest empty strip (the DiamondsRail grammar) until real ranks exist.
-  const holders = DEMO_MODE ? HOLDERS : [];
+  // Fixture holders render only with the viewer's demo switch on — otherwise
+  // the honest empty strip (the DiamondsRail grammar) until real ranks exist.
+  const demo = useDemoMode();
+  const holders = demoHolders(demo);
   // Doubled so the marquee can translate -50% and loop seamlessly.
   const loop = [...holders, ...holders];
 
@@ -60,7 +66,7 @@ export function DiamondLeaderboard() {
         Top 10 Diamond Leaderboard
       </div>
 
-      {/* Honest prod empty state (DEMO_MODE off) — the DiamondsRail empty-strip
+      {/* Honest empty state (demo switch off) — the DiamondsRail empty-strip
           grammar. Otherwise: the carousel never pauses — hovering opens a
           profile card that tracks its still-moving pill (see
           DiamondProfileCard's rAF loop). */}

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Search as SearchIcon, MessageCircle, Loader2 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   demoSearchPeople,
   demoSearchSuggestions,
@@ -24,9 +24,9 @@ interface SearchUser {
   bio: string | null;
   avatarUrl: string | null;
   badges?: UserBadge[];
-  /** DEMO_MODE fixture row (a canonical persona, not an account). These have
-   *  no User row, so the row must not link to /profile and must not offer
-   *  "Message" — both would dead-end. Never set with the flag off. */
+  /** Demo-switch fixture row (a canonical persona, not an account). These
+   *  have no User row, so the row must not link to /profile and must not
+   *  offer "Message" — both would dead-end. Never set with the switch off. */
   demo?: boolean;
   followers?: number;
 }
@@ -52,6 +52,7 @@ export function UserSearch({
   // "Nothing matches" — an outage that reads as a genuine answer.
   const [searchError, setSearchError] = useState(false);
   const router = useRouter();
+  const demo = useDemoMode();
 
   // Debounce 200ms
   useEffect(() => {
@@ -81,7 +82,7 @@ export function UserSearch({
           setSearchError(false);
         }
       } catch {
-        // Drop the stale rows but keep the DEMO_MODE persona/token layers
+        // Drop the stale rows but keep the demo persona/token layers
         // rendering — only the account rows are lost.
         if (!stale) {
           setApiResults([]);
@@ -97,7 +98,7 @@ export function UserSearch({
     };
   }, [q]);
 
-  /* ── DEMO_MODE fixture layer ─────────────────────────────────────────
+  /* ── Demo-switch fixture layer ───────────────────────────────────────
    * The database is the only source of accounts, and the canonical demo
    * cast (@tobimakes, @kirawave, …) is data rather than accounts — so on a
    * demo build every one of them returned "No accounts match". Merge the
@@ -105,27 +106,27 @@ export function UserSearch({
    * same rule mergeDemoLeaderboardRows applies), and add a Tokens section
    * from the same FAKE_SIGMA_LAUNCHES rows the Terminal renders.
    *
-   * demoSearchPeople / demoSearchTokens both return [] with the flag off,
-   * so with DEMO_MODE off `results` is exactly `apiResults` and the tokens
+   * demoSearchPeople / demoSearchTokens both return [] with the viewer's
+   * switch off, so then `results` is exactly `apiResults` and the tokens
    * section never renders. */
   const typing = q.trim().length > 0;
 
-  /** Pre-typing shelf — both arrays are empty with the flag off, and empty
+  /** Pre-typing shelf — both arrays are empty with the switch off, and empty
    *  the moment the viewer types (the query results take over). */
-  const suggestions = useMemo(() => demoSearchSuggestions(), []);
+  const suggestions = useMemo(() => demoSearchSuggestions(demo), [demo]);
 
   const results: SearchUser[] = useMemo(() => {
     if (!typing) return suggestions.people;
     const realHandles = new Set(apiResults.map((u) => u.username.toLowerCase()));
-    const personas = demoSearchPeople(q).filter(
+    const personas = demoSearchPeople(q, demo).filter(
       (p) => !realHandles.has(p.username.toLowerCase())
     );
     return [...apiResults, ...personas];
-  }, [apiResults, q, typing, suggestions.people]);
+  }, [apiResults, q, typing, suggestions.people, demo]);
 
   const tokens: DemoSearchToken[] = useMemo(
-    () => (typing ? demoSearchTokens(q) : suggestions.tokens),
-    [q, typing, suggestions.tokens]
+    () => (typing ? demoSearchTokens(q, demo) : suggestions.tokens),
+    [q, typing, suggestions.tokens, demo]
   );
 
   // Mirrors NewMessageModal.openDM: check res.ok + the conversation id,
@@ -165,10 +166,10 @@ export function UserSearch({
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder={
-            // With the flag off this component only ever searches accounts,
+            // With the switch off this component only ever searches accounts,
             // so the original copy stands. With it on the box also answers
             // tickers, and a placeholder that says "users" would be a lie.
-            DEMO_MODE
+            demo
               ? "Search people and tokens — @handle, name, or $TICKER"
               : "Search users by @ or name"
           }
@@ -209,9 +210,9 @@ export function UserSearch({
           )}
 
         {/* ── Tokens ─────────────────────────────────────────────────
-            DEMO_MODE only (demoSearchTokens / demoSearchSuggestions both
-            return [] with the flag off), so this whole block disappears
-            when the flag is off. */}
+            Demo switch only (demoSearchTokens / demoSearchSuggestions both
+            return [] with it off), so this whole block disappears when the
+            switch is off. */}
         {tokens.length > 0 && (
           <div className="mb-2">
             <h2 className="px-4 pb-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] text-ink-500">

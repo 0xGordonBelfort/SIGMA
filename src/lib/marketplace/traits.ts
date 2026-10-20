@@ -102,6 +102,10 @@ function splitTraitKey(key: string): { category: string; value: string } | null 
  * @param collectionKey collection id OR slug — the page addresses collections
  *   by slug while the dock and the modal carry an id, and resolveCollectionKey
  *   is the one place that ambiguity is settled.
+ * @param demo the viewer's demo switch (the route's getDemoMode(), REQUIRED).
+ *   On, the window floors come off the synthesized book and the seeded offer
+ *   levels count toward each top offer; off, nothing is listed (every floor is
+ *   null) and only offers users placed count. The counts are real either way.
  *
  * Returns null ONLY when no such collection exists (→ the route 404s). A
  * collection that exists but has not been generated returns an EMPTY board
@@ -109,7 +113,8 @@ function splitTraitKey(key: string): { category: string; value: string } | null 
  * state rather than fixtures.
  */
 export async function getMarketTraits(
-  collectionKey: string
+  collectionKey: string,
+  demo: boolean
 ): Promise<MarketTraits | null> {
   const resolved = await resolveCollectionKey(collectionKey);
   if (!resolved) return null;
@@ -148,8 +153,8 @@ export async function getMarketTraits(
       traitCounts(resolved.id),
       traitCategoriesFor(resolved.id),
       // ONE window for the whole board. See this file's header.
-      getMarketItems(resolved.slug, { skip: 0, take: WINDOW, sort: "rank-asc" }),
-      listingSource(async () => supply).summary(resolved.id),
+      getMarketItems(resolved.slug, { skip: 0, take: WINDOW, sort: "rank-asc", demo }),
+      listingSource(async () => supply, demo).summary(resolved.id),
     ]);
 
   // ── Bucket the window by trait, one pass ──
@@ -189,7 +194,7 @@ export async function getMarketTraits(
   // stated once, in the header and on the Offers tab. Item-scoped offers are
   // excluded too: resolving them would need itemIndex → traits for the whole
   // collection, which is the per-card read this module exists to avoid.
-  const offers = offerSource(async () => listingSummary.floorUsd);
+  const offers = offerSource(async () => listingSummary.floorUsd, demo);
   const topOfferByTrait = new Map<string, number>();
   // .catch for the same reason collection.ts's header read has one: the board
   // must survive the offer source throwing, and a null top-offer column is a
@@ -348,7 +353,7 @@ export async function getMarketTraits(
       // and are reported by the items payload that owns them. Over-stamping
       // is as misleading as under-stamping: it would mark the one honest tab
       // on the page as unbacked and teach a reviewer to ignore the stamps.
-      [GAP_LISTINGS(true), GAP_FLOOR(true), GAP_OFFERS(true)]
+      [GAP_LISTINGS(demo), GAP_FLOOR(demo), GAP_OFFERS(demo)]
     ),
   };
 }

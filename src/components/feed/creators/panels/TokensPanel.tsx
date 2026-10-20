@@ -75,9 +75,9 @@ import {
 // Collections module the day a real number arrives.
 import { count as fmtCount, money } from "@/lib/marketplace/money";
 import { seedHash } from "@/lib/marketplace/art";
-// The app-wide kill-switch, imported rather than re-derived — lib/demoMode.ts
-// owns this flag and ~40 surfaces read it from there.
-import { DEMO_MODE } from "@/lib/demoMode";
+// The viewer's demo switch (beta header toggle) — the Stocks sample prices and
+// the NFT board's seeded 24h move follow it.
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ═══════════════════════════════════════════════════════════════════════
    SHARED FURNITURE
@@ -353,7 +353,9 @@ export function MemesPanel({
       {/* A fixture board must NEVER be mistaken for live market data. */}
       {usingFallback && <SampleDataBanner onRetry={reload} />}
       {!usingFallback && stale && <StaleBanner onRetry={reload} />}
-      {failed && !usingFallback && (
+      {/* Only over live rows: with the demo switch off and nothing live, the
+          failed empty state below already says it, with its own Retry. */}
+      {failed && !usingFallback && rows.length > 0 && (
         <PanelNotice onRetry={reload}>Live updates paused.</PanelNotice>
       )}
 
@@ -420,7 +422,8 @@ export function MemesPanel({
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   STOCKS — chrome over a fixture, by explicit founder instruction
+   STOCKS — the real tickers; sample prices with the demo switch on only
+   (founder 2026-10-19: switch off → "—" and "Equity prices coming soon")
    ═══════════════════════════════════════════════════════════════════════ */
 
 /** The sample row. Geometry is the token row's (42.5px art, identity over two
@@ -437,7 +440,8 @@ function StockRow({
   starred: boolean;
   onStar: () => void;
 }) {
-  const up = row.change24hPct >= 0;
+  // null = no equity price feed yet (the demo switch off): ink, not a tone.
+  const up = row.change24hPct != null && row.change24hPct >= 0;
   return (
     <div className="group flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-white/[0.05]">
       <span
@@ -463,7 +467,11 @@ function StockRow({
         <span
           className={cn(
             "text-[12px] font-extrabold leading-none",
-            up ? "text-green-400" : "text-rose-400"
+            row.change24hPct == null
+              ? "text-ink-400"
+              : up
+                ? "text-green-400"
+                : "text-rose-400"
           )}
         >
           {pct(row.change24hPct)}
@@ -482,7 +490,10 @@ function StockRow({
 export function StocksPanel({ chip }: { chip: string }) {
   const { mints: favorites, toggle } = useLocalFavorites();
   const [capped, setCapped] = useState(false);
-  const all = equityFixtureRows();
+  // The viewer's demo switch: ON → today's sample prices, OFF → the same real
+  // tickers with a null price and 24h move (the em dash).
+  const demo = useDemoMode();
+  const all = equityFixtureRows(demo);
 
   const list = useMemo(() => {
     if (chip === "watchlist") {
@@ -490,10 +501,15 @@ export function StocksPanel({ chip }: { chip: string }) {
     }
     if (chip === "trending") {
       // Biggest absolute mover first. A REAL sort over a SAMPLE column —
-      // which is precisely why the banner below is not optional.
-      return [...all].sort(
-        (a, b) => Math.abs(b.change24hPct) - Math.abs(a.change24hPct)
-      );
+      // which is precisely why the banner below is not optional. Rows with
+      // NO move are DROPPED, not sorted to an end (memesView's rule): an
+      // unknown move is neither big nor small.
+      return all
+        .filter(
+          (r): r is EquityFixtureRow & { change24hPct: number } =>
+            r.change24hPct != null
+        )
+        .sort((a, b) => Math.abs(b.change24hPct) - Math.abs(a.change24hPct));
     }
     // "all" — already alphabetical by ticker from the fixture.
     return all;
@@ -505,8 +521,21 @@ export function StocksPanel({ chip }: { chip: string }) {
   // live feed replaces the fixture, these keys lose the prefix and the banner
   // disappears on its own, with no second edit to remember.
   const sample = list.length > 0 && list.every((r) => isEquityFixtureKey(r.key));
+  // Asked of the rendered rows the same way: any row with no price (the
+  // switch off — there is no equity feed yet) gets the note, not just dashes.
+  const unpriced = list.some((r) => r.priceUsd == null);
 
   if (list.length === 0) {
+    // Trending ranks by the 24h move. With no prices there is nothing to rank
+    // — a claim about us, not about the registry, so it is not "No tickers".
+    if (chip === "trending" && all.length > 0) {
+      return (
+        <PanelEmpty
+          title="Equity prices coming soon"
+          body="Trending ranks tickers by their 24h move, and there is no equity price feed yet."
+        />
+      );
+    }
     return (
       <PanelEmpty
         icon={chip === "watchlist" ? <Star size={18} /> : undefined}
@@ -527,6 +556,7 @@ export function StocksPanel({ chip }: { chip: string }) {
       {sample && (
         <SampleDataBanner label="Sample prices — equity feed not wired yet" />
       )}
+      {unpriced && <PanelNotice>Equity prices coming soon.</PanelNotice>}
       {capped && <CapNotice />}
       {list.map((row) => (
         <StockRow
@@ -633,13 +663,13 @@ function CollectionArt({ row }: { row: CollectionCardish }) {
  *   2. SEEDED OFF THE SLUG, never Math.random(). A random value re-rolls on
  *      every render, which means a different number after any hover and a
  *      hydration mismatch on first paint.
- *   3. DEMO-GATED. With NEXT_PUBLIC_DEMO_MODE off this returns null and the
- *      row falls back to the honest em dash.
+ *   3. DEMO-GATED. With the viewer's demo switch off this returns null and
+ *      the row falls back to the honest em dash.
  *
  *  ⚠️ This is the ONLY fabricated figure on this board. If a listing model
  *  ever lands, delete this function rather than feeding it real inputs. */
-function demoChangePct(slug: string): number | null {
-  if (!DEMO_MODE) return null;
+function demoChangePct(slug: string, demo: boolean): number | null {
+  if (!demo) return null;
   // ⚠️ THE SLUG IS REVERSED INTO THE SEED, AND THAT IS NOT DECORATION.
   // seedHash is FNV-1a, which clusters on shared PREFIXES — its own docblock
   // warns about the trailing-digit version of this. The live collections all
@@ -655,6 +685,8 @@ function demoChangePct(slug: string): number | null {
 
 export function NftsPanel({ chip }: { chip: string }) {
   const router = useRouter();
+  // The viewer's demo switch — the seeded 24h move below follows it.
+  const demo = useDemoMode();
   /* The blockers registry — the SAME source the dock's Collections module
      reads, so the floor's gap reason cannot drift between the two surfaces
      that now both print it. GET /api/marketplace/blockers. */
@@ -793,7 +825,7 @@ export function NftsPanel({ chip }: { chip: string }) {
            a null chain is a collection on no chain yet, not a missing figure. */
         const sub = [row.symbol, row.chain].filter(Boolean).join(" \u00b7 ");
         /* Real value first; the seeded demo move only ever fills a null. */
-        const change = row.change24hPct ?? demoChangePct(row.slug);
+        const change = row.change24hPct ?? demoChangePct(row.slug, demo);
         return (
           /* ⚠️ NO STAR, AND THE ROW IS ONE ELEMENT AGAIN. The star used to sit
              in a sibling span outside this button; the founder removed it

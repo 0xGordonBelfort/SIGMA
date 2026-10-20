@@ -59,15 +59,18 @@ import { ensureRoomTokenPin, type ChatAuthorVM } from "@/lib/chat/store";
 
 const BACK_HREF = "/communities?tab=frats";
 
-// Resolution through the demo table is itself demo/dev-gated: a link
-// written while DEMO_MODE was on must degrade to the honest short-mint
-// rendering if the flag is later flipped off — never invented metadata.
+// Resolution through the demo table follows the viewer's demo switch: a
+// link written while the switch was on must degrade to the honest
+// short-mint rendering once it is off — never invented metadata. Plain
+// `next dev` without the beta flag keeps the local table (a build constant,
+// not the switch).
 const ROW_BY_MINT = new Map(
   DEMO_MARKET_ROWS.map((r) => [demoMintForTicker(r.ticker), r])
 );
-function demoRowFor(mint: string | null) {
+const DEV_ROWS = !DEMO_MODE && process.env.NODE_ENV === "development";
+function demoRowFor(mint: string | null, demo: boolean) {
   if (!mint) return undefined;
-  if (!DEMO_MODE && process.env.NODE_ENV !== "development") return undefined;
+  if (!demo && !DEV_ROWS) return undefined;
   return ROW_BY_MINT.get(mint);
 }
 
@@ -83,10 +86,15 @@ function useFratDock(
   membersUx: {
     open: boolean;
     isAdmin: boolean;
+    /** Server frat with payouts ON (FratProfile's short-circuit). */
+    payoutsOn: boolean;
     error: string | null;
     onChange: (next: FratMemberVM[]) => void;
     onClose: () => void;
-  }
+  },
+  /** The viewer's demo switch — display lookups only (the demo table and
+   *  the demo launch registry), never access. */
+  demo: boolean
 ) {
   const { setDockExtended, setDockOverride, providerPresent } = useDockUx();
   const wideDesktop = useWideDesktop();
@@ -117,6 +125,7 @@ function useFratDock(
           fratName={s.name}
           members={s.members}
           isAdmin={membersUx.isAdmin}
+          payoutsOn={membersUx.payoutsOn}
           onChange={membersUx.onChange}
           onClose={membersUx.onClose}
           errorText={membersUx.error}
@@ -130,10 +139,10 @@ function useFratDock(
       return;
     }
     setDockExtended(true);
-    const row = demoRowFor(linkedMint);
+    const row = demoRowFor(linkedMint, demo);
     if (panelMode === "leaderboard") {
       if (!row) {
-        // Flag-off: no demo table to fabricate holders/activity from —
+        // Switch-off: no demo table to fabricate holders/activity from —
         // degrade like the chart branch instead of inventing data.
         setDockOverride(null);
         setPanelMode("chat");
@@ -202,7 +211,7 @@ function useFratDock(
       return () => setDockOverride(null);
     }
     // chart
-    const launch = demoFairLaunches().find((l) => l.mint === linkedMint);
+    const launch = demoFairLaunches(demo).find((l) => l.mint === linkedMint);
     if (!launch) {
       // Flag-off dev: the picker's dev-gated rows have no launch entry —
       // don't leave the Chart tab active over a dead dock.
@@ -210,7 +219,7 @@ function useFratDock(
       setPanelMode("chat");
       return;
     }
-    const entry = terminalEntryFromLaunch(launch, "new");
+    const entry = terminalEntryFromLaunch(launch, demo, "new");
     setDockOverride(
       <DockTokenSemiView
         key={linkedMint}
@@ -223,7 +232,7 @@ function useFratDock(
     );
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s?.id, s?.members, canDock, panelMode, linkedMint, pickerOpen, membersUx.open, membersUx.error]);
+  }, [s?.id, s?.members, canDock, panelMode, linkedMint, pickerOpen, membersUx.open, membersUx.payoutsOn, membersUx.error, demo]);
   return { panelMode, setPanelMode, canDock };
 }
 
@@ -261,14 +270,20 @@ export function FratRoom({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
+  // The viewer's demo switch. CONTENT only: the demo cohort, the demo-table
+  // token pin and the demo live pin (frat liveness is demo-only in
+  // lib/frats/demo.ts; its pin opens a space-<handle> demo room). Membership
+  // stays on the build flag: it is access, not content.
+  const demoOn = useDemoMode();
 
   useEffect(() => {
     let alive = true;
 
-    // Client-side fallback — the pre-API resolution, unchanged: frat
-    // stores + the former Syndicates cohort/localStorage, adapted
-    // (unified category, founder 2026-08-18). Cohort frats keep their
-    // DEMO_MODE/dev membership exactly as before.
+    // Client-side fallback — the pre-API resolution: frat stores + the
+    // former Syndicates cohort/localStorage, adapted (unified category,
+    // founder 2026-08-18). The cohort resolves only with the viewer's demo
+    // switch on (switch-off, a cohort id is "Frat not found"); a frat that
+    // does resolve keeps its DEMO_MODE/dev membership exactly as before.
     const resolveClient = () => {
       const locals = [
         ...loadLocalFrats(),
@@ -277,8 +292,8 @@ export function FratRoom({
       const all = [
         ...locals,
         ...(fixture ?? [
-          ...demoFrats(),
-          ...demoSyndicates().map(fratFromSyndicate),
+          ...demoFrats(demoOn),
+          ...demoSyndicates(demoOn).map(fratFromSyndicate),
         ]),
       ];
       let s = all.find((x) => x.id === id);
@@ -372,7 +387,7 @@ export function FratRoom({
     return () => {
       alive = false;
     };
-  }, [id, fixture]);
+  }, [id, fixture, demoOn]);
 
   // Former-syndicate crews shipped to beta with chat under `s-<id>` —
   // keep that key so their history follows them into the unified room.
@@ -472,6 +487,11 @@ export function FratRoom({
   };
 
   const roomIsAdmin = state.status === "ready" && state.admin;
+  // A server frat with payouts ON passed the server's 3-Verified gate at
+  // registration (and the server still enforces it on roster edits) — the
+  // Manage banner trusts that, as FratProfile does, instead of the demo cast.
+  const payoutsOn =
+    state.status === "ready" && state.server && state.s.payoutsEnabled === true;
 
   const { panelMode, setPanelMode, canDock } = useFratDock(
     state.status === "ready" && state.member ? state.s : null,
@@ -482,10 +502,12 @@ export function FratRoom({
     {
       open: membersOpen,
       isAdmin: roomIsAdmin,
+      payoutsOn,
       error: membersError,
       onChange: onMembersChange,
       onClose: () => setMembersOpen(false),
-    }
+    },
+    demoOn
   );
 
   const isAdmin = roomIsAdmin;
@@ -493,12 +515,8 @@ export function FratRoom({
   const [roomDiamonds, setRoomDiamonds] = useState(0);
   const diamondRef = useRef<HTMLSpanElement>(null);
   const { openRoom } = useLiveRoom();
-  // Frat liveness is demo-only (lib/frats/demo.ts) and its pin opens a
-  // space-<handle> demo room, so it follows the viewer's demo switch.
-  // Membership below stays on the build flag: it is access, not content.
-  const demoOn = useDemoMode();
 
-  const linkedRow = demoRowFor(linkedMint) ?? null;
+  const linkedRow = demoRowFor(linkedMint, demoOn) ?? null;
   const roomRouter = useRouter();
   const tokenPin = useMemo(() => {
     if (!linkedMint) return undefined;
@@ -688,6 +706,7 @@ export function FratRoom({
               fratName={s.name}
               members={s.members}
               isAdmin={isAdmin}
+              payoutsOn={payoutsOn}
               onChange={onMembersChange}
               onClose={() => setMembersOpen(false)}
               errorText={membersError}

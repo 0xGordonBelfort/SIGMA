@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUsers } from "@/lib/badges";
+import { getDemoMode } from "@/lib/demoModeServer";
 import {
   demoConversationById,
   isDemoConversationId,
@@ -20,12 +21,15 @@ export default async function ThreadPage({
   const me = await getCurrentUser();
   if (!me) redirect("/login");
 
-  // DEMO_MODE-ONLY fixture threads (src/lib/demoMessages.ts). These ids have
-  // no Conversation row — the database is frozen — so the Prisma lookup below
-  // would notFound() them and the inbox's own rows would 404 mid-demo.
-  // `isDemoConversationId` is false with NEXT_PUBLIC_DEMO_MODE off, so this
-  // block is dead in production and every id takes the real path.
-  const demoConv = isDemoConversationId(id) ? demoConversationById(id) : null;
+  // Fixture threads for the viewer's demo switch (src/lib/demoMessages.ts).
+  // These ids have no Conversation row — the database is frozen — so the
+  // Prisma lookup below would notFound() them and the inbox's own rows would
+  // 404 mid-demo. `isDemoConversationId` is false with the switch off, so
+  // this block is dead then and every id takes the real path.
+  const demo = await getDemoMode();
+  const demoConv = isDemoConversationId(id, demo)
+    ? demoConversationById(id, demo)
+    : null;
   if (demoConv) {
     return (
       <div className="h-full">

@@ -1,4 +1,4 @@
-// /bookmarks — DEMO_MODE fixture layer.
+// /bookmarks — the demo switch's fixture layer.
 //
 // Bookmarks are rows in the frozen Bookmark table, so on a demo build the page
 // is always the empty state ("You haven't bookmarked any posts yet") no matter
@@ -7,8 +7,9 @@
 // src/lib/mock-content.ts — the same posts, the same eight personas, the same
 // engagement counts the For You and Trending surfaces already show.
 //
-// Returns [] when DEMO_MODE is off, so with the flag off the page renders the
-// honest empty state exactly as it does today.
+// Takes a REQUIRED `demo` (the viewer's switch) and returns [] when it is
+// false, so with the switch off the page renders the honest empty state
+// exactly as it does today.
 //
 // ── WHY THE IDS ARE REWRITTEN ────────────────────────────────────────────
 // PostCard treats a post as a local-only fixture (no engagement POSTs) when
@@ -19,7 +20,6 @@
 // "__fake_bm_" id, which the same guard catches. Nothing else about the post
 // changes.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { MOCK_FOR_YOU_POSTS, MOCK_TRENDING_POSTS } from "@/lib/mock-content";
 import type { PostCardData } from "@/components/post/PostCard";
 
@@ -49,13 +49,13 @@ function asBookmarked(p: PostCardData, id: string): PostCardData {
 }
 
 /**
- * The demo viewer's saved posts, newest save first. EMPTY unless DEMO_MODE.
+ * The demo viewer's saved posts, newest save first. EMPTY unless `demo`.
  *
  * Every author is one of the eight canonical personas, because the posts are
  * the canonical posts — nothing is authored here.
  */
-export function demoBookmarkedPosts(): PostCardData[] {
-  if (!DEMO_MODE) return [];
+export function demoBookmarkedPosts(demo: boolean): PostCardData[] {
+  if (!demo) return [];
 
   const fromForYou = SAVED_FOR_YOU.flatMap((id) => {
     const p = MOCK_FOR_YOU_POSTS.find((x) => x.id === id);

@@ -16,6 +16,7 @@
 // have it. Do not inline it back.
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { loadCreatorHub } from "@/lib/dashboard/loadCreatorHub";
 import { DashboardView } from "@/components/dashboard/DashboardView";
 import { ManagedListsSection } from "@/components/dashboard/ManagedListsSection";
@@ -28,7 +29,9 @@ export default async function DashboardPage() {
   const user = await getCurrentUser();
   if (!user) return null;
 
-  const data = await loadCreatorHub(user.id);
+  // The viewer's demo switch, read once per request and passed down.
+  const demo = await getDemoMode();
+  const data = await loadCreatorHub(user.id, demo);
 
   // Founder-only tools, appended below the creator hub: reserved handles,
   // organization badges, platform Δ badges and account freeze/delete.
@@ -49,9 +52,9 @@ export default async function DashboardPage() {
           the hub's launches whole and derives its own rows. */}
       <ManagedListsSection launches={data.launches} demo={data.demo} />
       {/* Earnings-over-time, referral performance, subscribers and payouts.
-          DEMO_MODE-only by construction (getCreatorRevenueDemo returns null with
-          the flag off and the component renders nothing), because none of the
-          four has a read layer — see CreatorRevenueSections. */}
+          Demo-only by construction (getCreatorRevenueDemo returns null with
+          the viewer's switch off and the component renders nothing), because
+          none of the four has a read layer — see CreatorRevenueSections. */}
       <CreatorRevenueSections />
       {founder ? <FounderToolsSection /> : null}
     </>

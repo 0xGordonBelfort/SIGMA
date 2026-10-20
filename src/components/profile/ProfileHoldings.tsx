@@ -21,9 +21,11 @@
 // demo flag was off — so the default fired and every profile on production
 // rendered the SAME five invented positions (SOL / GOAT / FWOG / USDC /
 // MOODENG) under a "Demo data" chip. A chip is not consent to show a stranger
-// a book they do not have. `rows` is now undefined-means-fixture ONLY for the
-// Positions tab, which still has no real feed, and the Holdings tab passes
-// real rows from getMarketHoldings().
+// a book they do not have. The Holdings tab passes real rows from
+// getMarketHoldings(), and the default list is GONE (2026-10-19): the
+// Positions tab still has no real feed, so `rows` undefined now means "no
+// positions feed" and the tab says so. Fixture rows only ever arrive from the
+// caller, behind the viewer's demo switch.
 //
 // ⚠️ THE NEW SECTIONS ARE ARCHIVE-ONLY, ON PURPOSE. NFTs and diamonds render
 // on the HOLDINGS tab and not on Positions. Positions is documented as "the
@@ -31,9 +33,9 @@
 // change a tab nobody asked to change. `archive` already distinguishes them.
 //
 // Rows with an `href` are real links (audit 2026-08-10: every row was an
-// inert div). The demo token rows therefore reference FIXTURE LAUNCHES —
-// tokens /trade-view-v2 actually renders — never invented tickers whose
-// deep link would 404. SOL/USDC stay unlinked: chain assets, no token page.
+// inert div). The callers' demo token rows therefore reference FIXTURE
+// LAUNCHES — tokens /trade-view-v2 actually renders — never invented tickers
+// whose deep link would 404.
 
 import Link from "next/link";
 import { cn } from "@/lib/utils";
@@ -99,14 +101,6 @@ export interface ProfileHoldingRow {
   href?: string | null;
 }
 
-const DEMO_HOLDINGS: ProfileHoldingRow[] = [
-  { mint: "demo-sol", ticker: "SOL", name: "Solana", emoji: "◎", amount: 12.4, valueUsd: 1884.8, change24h: 2.1 },
-  { mint: "GoaT8Y3hHmnUYHpcA1aT5RnNZ7zhMHb1xJunkpAPsigma", ticker: "GOAT", name: "Goatseus Maximus", emoji: "🐐", amount: 128_000, valueUsd: 642.2, change24h: 18.4, href: "/trade-view-v2/GoaT8Y3hHmnUYHpcA1aT5RnNZ7zhMHb1xJunkpAPsigma" },
-  { mint: "FwOg7Q8KGNFsT2PXjwMmKR5jL3VqHbpJaXkY1Apsigma", ticker: "FWOG", name: "Fwog", emoji: "🐸", amount: 54_200, valueUsd: 301.7, change24h: -6.2, href: "/trade-view-v2/FwOg7Q8KGNFsT2PXjwMmKR5jL3VqHbpJaXkY1Apsigma" },
-  { mint: "demo-usdc", ticker: "USDC", name: "USD Coin", emoji: "$", amount: 250, valueUsd: 250, change24h: 0 },
-  { mint: "MoO4DengR5jKvqLU7yQ6Vj1VgABHaXYwhfDqNqsigma", ticker: "MOODENG", name: "Moo Deng", emoji: "🦛", amount: 9_100, valueUsd: 96.4, change24h: 9.5, href: "/trade-view-v2/MoO4DengR5jKvqLU7yQ6Vj1VgABHaXYwhfDqNqsigma" },
-];
-
 /** The one string an unknown figure becomes. Never "$0.00". */
 const DASH = "—";
 
@@ -143,11 +137,11 @@ export function ProfileHoldings({
   closedUnavailable = false,
   readFailed = false,
 }: {
-  /** UNDEFINED MEANS FIXTURE, and that is the whole demo-chip mechanism: a
-   *  caller with a real feed passes an array (empty is a real answer), and a
-   *  caller with none passes nothing and gets the sample list, labelled. The
-   *  chip is therefore DERIVED from what is actually rendered rather than
-   *  tracked beside it, so it cannot drift out of step. */
+  /** UNDEFINED MEANS NO FEED: a caller with a real feed passes an array
+   *  (empty is a real answer — "No token positions."), and a caller with none
+   *  passes nothing and the list says no positions feed exists yet. Never a
+   *  sample list: fixture rows are the caller's to pass, behind the viewer's
+   *  demo switch. */
   rows?: ProfileHoldingRow[];
   /** Present ⇒ this is the ARCHIVE (the Holdings tab): the closed section
    *  renders under the open one. Absent ⇒ the live book (Positions). */
@@ -162,17 +156,16 @@ export function ProfileHoldings({
   closedUnavailable?: boolean;
   /** True when the holdings READ failed.
    *
-   *  ⚠️ A FAILED READ IS NOT AN EMPTY BOOK, and it is not an excuse for the
-   *  sample list either. Without this the caller's only options were to pass
-   *  `undefined` — which falls through to DEMO_HOLDINGS and would put five
-   *  invented positions on a stranger's profile during an RPC outage — or to
+   *  ⚠️ A FAILED READ IS NOT AN EMPTY BOOK. Without this the caller's only
+   *  options were to pass `undefined` — "no feed exists", which is not what
+   *  happened (and once fell through to five invented positions) — or to
    *  pass `[]`, which asserts they hold nothing. Both are false statements
    *  about somebody's money. This renders neither. */
   readFailed?: boolean;
 }) {
-  /** See the `rows` prop: undefined is the only fixture signal. */
-  const usingFixtureRows = rows === undefined;
-  const tokenRows = rows ?? DEMO_HOLDINGS;
+  /** See the `rows` prop: undefined is the "no positions feed" signal. */
+  const noFeed = rows === undefined;
+  const tokenRows = rows ?? [];
   const total = sumUsd(tokenRows.map((r) => r.valueUsd));
   const archive = closedRows != null;
   return (
@@ -184,23 +177,19 @@ export function ProfileHoldings({
             {fmtUsdish(total)}
           </span>
         </div>
-        {/* Honesty chip, and it now has an OFF state. Shown only while this
-            list is the built-in sample — i.e. the caller had no real feed to
-            pass. The Holdings tab passes one, so the chip is gone there. */}
-        {usingFixtureRows && (
-          <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-amber-300 ring-1 ring-inset ring-amber-400/30">
-            Demo data
-          </span>
-        )}
       </div>
       {/* No dividers (founder 2026-10-06): FOMO's list is rows of data with
           nothing drawn between them. The hover tint is the only separation. */}
       <div className="mt-2">
         {tokenRows.length === 0 ? (
           <div className="px-4 py-8 text-center text-[12px] text-ink-400">
+            {/* Three different facts, like the Closed section's two: the read
+                failed, nothing records positions yet, or the book is empty. */}
             {readFailed
               ? "Couldn't read this account's holdings just now."
-              : "No token positions."}
+              : noFeed
+                ? "Positions aren't tracked yet — Sigma has no live positions feed, so this book stays empty until one lands."
+                : "No token positions."}
           </div>
         ) : null}
         {tokenRows.map((r) => {

@@ -15,15 +15,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tv2ShortAddr } from "./tokenContext";
-// DEMO_MODE stand-ins. Both helpers self-gate (null with the flag off) and are
-// only consulted AFTER the real request has failed or come back empty, so the
-// live data path and the flag-off render are untouched. See the module header
-// in src/lib/terminal/demoTokenTables.ts for the coherence contract.
+// Demo stand-ins. Both helpers take the viewer's demo switch (null with it
+// off — each hook reads useDemoMode() once and passes it) and are only
+// consulted AFTER the real request has failed or come back empty, so the live
+// data path and the switch-off render are untouched. See the module header in
+// src/lib/terminal/demoTokenTables.ts for the coherence contract.
 import {
   demoTokenHolders,
   demoTokenTrades,
 } from "@/lib/terminal/demoTokenTables";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ── formatting ───────────────────────────────────────────────────────────── */
 
@@ -150,23 +151,23 @@ function useJson<T>(url: string | null): Fetched<T> & { reload: () => void } {
 /* ── demo deadline ────────────────────────────────────────────────────────── */
 
 /**
- * DEMO_MODE only: `true` once `ms` has elapsed since `key` last changed.
+ * Demo switch only: `true` once `ms` has elapsed since `key` last changed.
  *
  * WHY: the holders route is an on-chain RPC read. Against a fixture mint on a
  * demo box it does not 404 quickly — it hangs past 100s — so a fallback gated
  * purely on `!loading` never opens and the panel sits on "Reading holders from
  * chain…" forever. This gives the real request a couple of seconds to win and
- * then lets the stand-in through. Always false with the flag off, so the
- * production panel keeps waiting on the real read exactly as it does today.
+ * then lets the stand-in through. Always false with the viewer's switch off,
+ * so the panel keeps waiting on the real read exactly as it does without it.
  */
-function useDemoDeadline(key: string, ms: number): boolean {
+function useDemoDeadline(key: string, ms: number, demo: boolean): boolean {
   const [past, setPast] = useState(false);
   useEffect(() => {
-    if (!DEMO_MODE || !key) return;
+    if (!demo || !key) return;
     setPast(false);
     const id = window.setTimeout(() => setPast(true), ms);
     return () => window.clearTimeout(id);
-  }, [key, ms]);
+  }, [key, ms, demo]);
   return past;
 }
 
@@ -215,17 +216,19 @@ export function useTv2Holders(mint: string) {
   );
   // The holders route 404s for every fixture mint (no TokenLaunch row on a
   // frozen DB), which renders as a permanently empty holders table under a
-  // header that prints 188.4K holders. In DEMO_MODE substitute the board
-  // card's OWN top-10 split; null with the flag off → unchanged.
-  const pastDeadline = useDemoDeadline(mint, 2_500);
-  const demo = useMemo(
+  // header that prints 188.4K holders. With the viewer's demo switch on,
+  // substitute the board card's OWN top-10 split; null with it off → the
+  // real (possibly empty) read.
+  const demo = useDemoMode();
+  const pastDeadline = useDemoDeadline(mint, 2_500, demo);
+  const standIn = useMemo(
     () =>
       (!loading || pastDeadline) && !(data?.holders ?? []).length
-        ? demoTokenHolders(mint)
+        ? demoTokenHolders(mint, demo)
         : null,
-    [mint, loading, pastDeadline, data],
+    [mint, demo, loading, pastDeadline, data],
   );
-  const source = demo ?? data;
+  const source = standIn ?? data;
   const rows: Tv2HolderRow[] = useMemo(
     () =>
       (source?.holders ?? []).map((h) => ({
@@ -254,10 +257,13 @@ export function useTv2Holders(mint: string) {
     rows,
     top10Pct: source?.top10Pct ?? null,
     // A stand-in that is already on screen is not "still loading".
-    loading: demo ? false : loading,
+    loading: standIn ? false : loading,
     // An explicit chain error must not read as "no holders" — but a demo
     // stand-in supersedes the 404 that produced it.
-    error: demo ? null : (error ?? data?.error ?? null),
+    error: standIn ? null : (error ?? data?.error ?? null),
+    // True when `rows` are the demo stand-in, not an on-chain read — the
+    // panel's copy keys off this, never off the build flag.
+    sample: standIn != null,
   };
 }
 
@@ -342,17 +348,19 @@ export function useTv2Trades(mint: string, window = "24h", limit = 50) {
   );
   // Same posture as holders: the trades route 404s for fixture mints, so the
   // tape and the Stats card render "—" under a header that prints $142.00M of
-  // 24h volume. DEMO_MODE substitutes a tape whose volume is a slice of that
-  // same figure; null with the flag off → unchanged.
-  const pastDeadline = useDemoDeadline(mint, 2_500);
-  const demo = useMemo(
+  // 24h volume. The viewer's demo switch substitutes a tape whose volume is a
+  // slice of that same figure; null with it off → the real (possibly empty)
+  // read.
+  const demo = useDemoMode();
+  const pastDeadline = useDemoDeadline(mint, 2_500, demo);
+  const standIn = useMemo(
     () =>
       (!loading || pastDeadline) && !(data?.trades ?? []).length
-        ? demoTokenTrades(mint, window, limit)
+        ? demoTokenTrades(mint, demo, window, limit)
         : null,
-    [mint, window, limit, loading, pastDeadline, data],
+    [mint, demo, window, limit, loading, pastDeadline, data],
   );
-  const src = demo ?? data;
+  const src = standIn ?? data;
 
   const rows: Tv2TradeRow[] = useMemo(
     () =>
@@ -400,8 +408,11 @@ export function useTv2Trades(mint: string, window = "24h", limit = 50) {
     rows,
     stats,
     solUsd: src?.solUsd ?? null,
-    loading: demo ? false : loading,
-    error: demo ? null : error,
+    loading: standIn ? false : loading,
+    error: standIn ? null : error,
+    // True when the tape and `stats` are the demo stand-in, not indexed
+    // trades.
+    sample: standIn != null,
   };
 }
 

@@ -9,6 +9,10 @@
 // the server -> client component boundary. We stringify each Decimal
 // here so the client can parse on render without pulling Prisma's
 // Decimal class into the browser bundle.
+//
+// Demo switch: the seeded simulator accounts' bets (simBetExclusion below)
+// reach the topTraders / recentActivity strips only with the viewer's demo
+// switch on — the same rule every predictions read applies.
 
 import { prisma } from "@/lib/prisma";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
@@ -19,13 +23,26 @@ import type {
 
 const FEED_PAGE_SIZE = 50;
 
+/** The seeded simulator accounts (prisma/seed.ts seedSimulatedTraders, driven
+ *  by the admin-only /api/sim/prediction-bet) carry this reserved email TLD. */
+const SIM_EMAIL_SUFFIX = "@sim.local";
+
+/** A PredictionBet `where` fragment that leaves the simulator accounts' bets
+ *  out unless the viewer's demo switch is on — they are seeded personas, not
+ *  traders. `{}` with the switch on, so that read is exactly as before. Shared
+ *  by every predictions read that names a trader (this feed, /open,
+ *  /traders/top, /[slug]/traders, /[slug]/activity) so the surfaces agree. */
+export function simBetExclusion(demo: boolean) {
+  return demo ? {} : { user: { NOT: { email: { endsWith: SIM_EMAIL_SUFFIX } } } };
+}
+
 type MarketWithOutcomes = PredictionMarket & {
   outcomes: PredictionOutcome[];
 };
 
-export async function getOpenPredictionMarkets(): Promise<
-  LivePredictionCardData[]
-> {
+export async function getOpenPredictionMarkets(
+  demo: boolean
+): Promise<LivePredictionCardData[]> {
   let markets: LivePredictionCardData[] = [];
   try {
     const rows = (await prisma.predictionMarket.findMany({
@@ -47,7 +64,7 @@ export async function getOpenPredictionMarkets(): Promise<
     const marketIds = rows.map((m) => m.id);
     const bets = marketIds.length
       ? await prisma.predictionBet.findMany({
-          where: { marketId: { in: marketIds } },
+          where: { marketId: { in: marketIds }, ...simBetExclusion(demo) },
           include: {
             user: { select: { username: true, avatarUrl: true } },
             outcome: {

@@ -9,6 +9,7 @@ import {
   COLLECTIONS_PAGE_SIZE,
 } from "@/lib/collections/getCollections";
 import { COLLECTIONS_ONCHAIN } from "@/lib/collections/onchainConfig";
+import { getDemoMode } from "@/lib/demoModeServer";
 import type { MintChain } from "@/lib/mint/chains";
 import { adapterFor } from "@/lib/mint/adapter";
 import type { CollectionCurrency } from "@/lib/collections/types";
@@ -22,7 +23,7 @@ export const dynamic = "force-dynamic";
 // unreachable. Paged responses carry `nextSkip` (null at the end) so a caller
 // never has to infer whether there is more.
 export async function GET(req: Request) {
-  const user = await getCurrentUser();
+  const [user, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
   const { searchParams } = new URL(req.url);
   const skip = Math.max(0, Number(searchParams.get("skip") ?? 0) || 0);
   const take = Math.min(
@@ -31,7 +32,7 @@ export async function GET(req: Request) {
   );
 
   const [collections, total] = await Promise.all([
-    getCollections(user?.id ?? null, { skip, take }),
+    getCollections(user?.id ?? null, demo, { skip, take }),
     // COUNT, not the length of a list nobody loaded.
     prisma.collection.count().catch(() => 0),
   ]);

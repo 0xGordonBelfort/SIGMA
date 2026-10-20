@@ -1,4 +1,4 @@
-// Max AI — the seeded DEMO_MODE conversation.
+// Max AI — the seeded demo conversation (the viewer's demo switch).
 //
 // WHY. Opening Max with no history shows the empty state: an orb, a heading,
 // a boundary card and four starter chips. Honest, but it demonstrates nothing
@@ -30,10 +30,9 @@
 // seeded thread stays silent — replies are seeded, not "spoken", and the
 // voice-mode effect only ever speaks messages that arrive AFTER mount.
 //
-// EMPTY unless DEMO_MODE. With the flag off MaxConsole starts at [] and the
-// empty state renders exactly as it does today.
+// EMPTY unless `demo`. With the viewer's switch off MaxConsole starts at []
+// and the empty state renders exactly as it does today.
 
-import { DEMO_MODE } from "@/lib/demoMode";
 import { demoLeaderboardForMax, demoTrendingForMax } from "./demoPlatformData";
 
 /** Structural mirror of MaxAIModal's local ChatMessage. Redeclared rather
@@ -65,8 +64,8 @@ function fmtUsdCompact(n: number): string {
 }
 
 /** matchPointsRank's reply, built from the canonical cohort. */
-function leaderboardReply(): string | null {
-  const rows = demoLeaderboardForMax(5);
+function leaderboardReply(demo: boolean): string | null {
+  const rows = demoLeaderboardForMax(demo, 5);
   if (rows.length === 0) return null;
   const intro =
     "Points are how Sigma decides airdrop allocation at the next Bitcoin halving (April 2028). Every action on the platform earns them.";
@@ -86,8 +85,8 @@ function leaderboardReply(): string | null {
 }
 
 /** matchTrendingLaunches' reply, built from the Terminal's board. */
-function trendingReply(): string | null {
-  const launches = demoTrendingForMax();
+function trendingReply(demo: boolean): string | null {
+  const launches = demoTrendingForMax(demo);
   if (launches.length === 0) return null;
   const list = launches
     .map((l) => {
@@ -121,14 +120,14 @@ const SUPER_CHAT_REPLY =
 const MIN = 60_000;
 
 /**
- * The seeded thread, oldest first. EMPTY unless DEMO_MODE.
+ * The seeded thread, oldest first. EMPTY unless demo.
  *
  * Timestamps are minutes-ago offsets from load so the hover-revealed times on
  * the bubbles read like a conversation that happened a few minutes ago rather
  * than all at the same instant.
  */
-export function demoMaxThread(): DemoChatMessage[] {
-  if (!DEMO_MODE) return [];
+export function demoMaxThread(demo: boolean): DemoChatMessage[] {
+  if (!demo) return [];
 
   const now = Date.now();
   const out: DemoChatMessage[] = [];
@@ -147,13 +146,13 @@ export function demoMaxThread(): DemoChatMessage[] {
   //   "what's trending right now?"        → matchTrendingLaunches
   //   "who's top of the points leaderboard?" → matchPointsRank
   //   "how do I super chat someone?"      → matchHowDoI (super-chat branch)
-  const board = trendingReply();
+  const board = trendingReply(demo);
   if (board) {
     push("q1", "user", "what's trending right now?", 9);
     push("a1", "max", board, 9);
   }
 
-  const leaders = leaderboardReply();
+  const leaders = leaderboardReply(demo);
   if (leaders) {
     push("q2", "user", "who's top of the points leaderboard?", 6);
     push("a2", "max", leaders, 6);

@@ -19,6 +19,10 @@
 // so the panel provides a minimal synthetic Tv2TokenData whose price and
 // market cap are BOTH the anchor price → supply = 1 → the axis prints the
 // raw pair price in USD (priceMode pinned on).
+//
+// THE SERIES IS DEMO CONTENT: a seeded walk with no pair feed behind it. It
+// renders only with the viewer's demo switch on (useDemoMode); otherwise the
+// panel says the pair chart isn't live — never synthetic candles.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
@@ -33,7 +37,7 @@ import {
 } from "lucide-react";
 import { generateCandles } from "@/lib/charts/generateCandles";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { DEMO_MODE } from "@/lib/demoMode";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   tv2SeriesFrom,
   type Candle,
@@ -159,15 +163,46 @@ const ICON_BTN =
 
 type PairInfo = { base: string; quote: string; seed: string };
 
-export function SwapChartPanel({
-  height = 440,
-  pair: pairProp,
-}: {
+type SwapChartPanelProps = {
   height?: number;
   /** Externally-selected pair (e.g. from a pool's Swap button). Overrides the
    *  internal dropdown selection and re-syncs whenever it changes. */
   pair?: PairInfo;
-}) {
+};
+
+export function SwapChartPanel(props: SwapChartPanelProps) {
+  // The seeded pair chart is demo content — the viewer's demo switch only.
+  const demo = useDemoMode();
+  if (!demo) return <SwapChartUnavailable height={props.height ?? 440} />;
+  return <SwapChartDemo {...props} />;
+}
+
+/** Honest state for the Swap tab's chart: no pair price feed exists, so no
+ *  candles are drawn. Same card chrome as the chart it stands in for. */
+function SwapChartUnavailable({ height }: { height: number }) {
+  return (
+    <div
+      className="flex flex-col rounded-2xl border border-white/[0.06] bg-ink-800 p-3 shadow-[0_16px_40px_-22px_rgba(0,0,0,0.8)]"
+      data-testid="swap-chart-unavailable"
+    >
+      <div
+        className="flex items-center justify-center px-6 text-center"
+        style={{ height }}
+      >
+        <div className="max-w-[18rem]">
+          <div className="text-[13px] font-bold text-ink-300">
+            Pair chart isn&apos;t live yet
+          </div>
+          <div className="mt-1 text-[11.5px] text-ink-500">
+            No pair price feed is wired, so there are no trades to chart.
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SwapChartDemo({ height = 440, pair: pairProp }: SwapChartPanelProps) {
   const [activePair, setActivePair] = useState<PairInfo>(pairProp ?? PAIRS[0]);
   const [range, setRange] = useState<SwapRange>("15m");
   const [fullscreen, setFullscreen] = useState(false);
@@ -609,14 +644,9 @@ export function SwapChartPanel({
         data-testid="swap-tv2-chart"
       >
         {/* Candles are a seeded walk pinned to static anchors (no real pair
-            feed exists in-tree). Outside demo mode — the real beta — carry
-            the same 'Simulated' disclosure LaunchCandleChart uses, on the
-            one surface where users actually execute swaps. */}
-        {!DEMO_MODE && (
-          <div className="absolute right-2 top-2 z-[60] pointer-events-none rounded-md bg-black/60 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-300/90 backdrop-blur-sm">
-            Simulated
-          </div>
-        )}
+            feed exists in-tree), so this whole chart renders only behind the
+            viewer's demo switch (SwapChartPanel above) — the old 'Simulated'
+            chip for the non-demo case has nothing left to label. */}
         <div className="absolute left-1 top-1 z-10 text-[12px]">
           <div className="flex flex-wrap items-center gap-x-2 text-[#c9d1c9]">
             <span>

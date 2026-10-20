@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { badgeChainFrom, resolveTokenBadges } from "@/lib/launchpad/badges";
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { TrendingRailCard } from "./TrendingRailCard";
 import { seedDiamonds, seedHearts } from "./EngagementCounters";
 import { type TerminalEntry } from "./terminalData";
@@ -254,10 +255,12 @@ function sigmaScore(e: TerminalEntry): number {
 }
 
 /** Resolve the top-rail entry list for a category. Pure over the columns
- *  it's given, so it works identically on mock or live data. */
+ *  it's given, so it works identically on mock or live data. `demo` is the
+ *  viewer's demo switch — the Trending Score's seeded signals need it. */
 function computeRail(
   cols: TerminalColumns,
   category: TrendingCategory,
+  demo: boolean,
   presaleEntries: TerminalEntry[] = []
 ): TerminalEntry[] {
   const all = [...cols.new, ...cols.mid, ...cols.graduated];
@@ -339,10 +342,13 @@ function computeRail(
       // (recent volume + unique buyers + buy pressure + acceleration +
       // newness). Every other category above keeps its own simpler logic.
       // A single `now` ages all tokens against the same clock tick.
-      return rankEntriesByTrending(all, undefined, undefined, Date.now()).slice(
-        0,
-        10
-      );
+      return rankEntriesByTrending(
+        all,
+        demo,
+        undefined,
+        undefined,
+        Date.now()
+      ).slice(0, 10);
   }
 }
 
@@ -382,26 +388,29 @@ export function TrendingCueRail({
   // wins for this rail, so the Terminal's behaviour is untouched.
   const { columns: feedColumns } = useTerminalColumns("trending");
   const columns = columnsOverride ?? feedColumns;
+  // The viewer's demo switch, read once: the trending rank's seeded signals
+  // and the ◆/♥ seeds below only run with it on.
+  const demo = useDemoMode();
   const meta = CATEGORY_BY_ID[category] ?? CATEGORY_BY_ID.trending;
   // Memoized so re-renders from engagement taps don't re-rank (the
   // trending score ages against Date.now() — recomputing per render
   // could reshuffle the marquee mid-loop).
   const entries = useMemo(
-    () => computeRail(columns, category, presaleEntries),
-    [columns, category, presaleEntries]
+    () => computeRail(columns, category, demo, presaleEntries),
+    [columns, category, demo, presaleEntries]
   );
   // ◆/♥ engagement for the rail cards — the SAME seedHearts/seedDiamonds
-  // the trading modal + cue grids use (◆0/♥0 outside DEMO_MODE), lifted
-  // here so one tap updates both marquee copies of a token. Rides the
-  // DiamondRewards bus with the 1h sigma:heart:<mint> cooldown.
+  // the trading modal + cue grids use (◆0/♥0 with the viewer's demo switch
+  // off), lifted here so one tap updates both marquee copies of a token.
+  // Rides the DiamondRewards bus with the 1h sigma:heart:<mint> cooldown.
   const baselines = useMemo(
     () =>
       entries.map((e) => ({
         id: e.launch.mint,
-        hearts: seedHearts(e.launch.mint),
-        diamonds: seedDiamonds(e.launch.mint),
+        hearts: seedHearts(e.launch.mint, demo),
+        diamonds: seedDiamonds(e.launch.mint, demo),
       })),
-    [entries]
+    [entries, demo]
   );
   const engagement = useCardEngagement(baselines);
   if (entries.length === 0) return null;
@@ -485,7 +494,7 @@ export function TrendingCueRail({
                 rank={rank}
                 onOpen={onOpen}
                 rankClass={meta.accent.text}
-                hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint))}
+                hearts={engagement.heartsOf(launch.mint, seedHearts(launch.mint, demo))}
                 hearted={engagement.isHearted(launch.mint)}
                 onHeart={engagement.onHeart}
                 onStar={engagement.onStar}

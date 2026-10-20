@@ -27,7 +27,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Loader2, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 
 /** Base58 Solana mint shape — the same guard /api/launchpad/[mint] applies to
  *  its path param, so we never spend a request on something it will 400. */
@@ -63,19 +62,6 @@ function creatorWalletOf(l: {
     return l.creatorWallet.trim();
   const c = typeof l.creator === "string" ? l.creator.trim() : "";
   return MINT_RE.test(c) ? c : null;
-}
-
-function toLinked(l: FakeSigmaLaunch): LinkedToken {
-  return {
-    mint: l.mint,
-    ticker: l.ticker,
-    name: l.name,
-    handle: l.creator ?? "",
-    imageUrl: l.logoUrl ?? l.imageUrl ?? null,
-    emoji: l.emoji ?? "",
-    phase: l.phase ?? null,
-    creatorWallet: creatorWalletOf(l),
-  };
 }
 
 /** Shape of the one field we read off GET /api/launchpad/[mint]. Kept
@@ -140,38 +126,40 @@ export function TokenLinkField({
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  /* The searchable universe is built LAZILY, on first focus. buildDexRows()
-     synthesizes 50 rows and terminalData evaluates its whole board at module
-     scope — none of which the composer should pay for on mount just because
-     the Go Live panel opened. Dynamic import keeps it out of the initial
-     chunk entirely. */
+  /* The searchable universe is built LAZILY, on first focus, so the composer
+     never pays for a fetch on mount just because the Go Live panel opened.
+
+     REAL LAUNCHES ONLY, whatever the viewer's demo switch: the pick is
+     POSTed as the space's tagMint and persisted on a Stream row every
+     visitor sees, so no viewer's fixture boards may feed it (a shared
+     artifact never carries one viewer's fixtures). The universe is the
+     serializeForCard rows the launch boards read (/api/launchpad/live, top
+     100 by volume). Only base58 mints are kept — POST /api/streams drops any
+     other tag, so an EVM row could never be linked from here. A quieter
+     launch outside that page is still one paste away (the resolver below). */
+  const universeLoading = useRef(false);
   const loadUniverse = useCallback(() => {
-    if (universe) return;
+    // One build at a time: a re-focus while the list is still loading must
+    // not start a second fetch.
+    if (universe || universeLoading.current) return;
+    universeLoading.current = true;
     let cancelled = false;
     void (async () => {
+      const byMint = new Map<string, LinkedToken>();
       try {
-        const [dex, terminal, fixtures] = await Promise.all([
-          import("@/components/launchpad/dexScreenerData"),
-          import("@/components/launchpad/terminalData"),
-          import("@/components/launchpad/fakeLaunches"),
-        ]);
-        const byMint = new Map<string, LinkedToken>();
-        const add = (l: FakeSigmaLaunch) => {
-          if (l?.mint && !byMint.has(l.mint)) byMint.set(l.mint, toLinked(l));
-        };
-        // Board entries first (bonding curve + graduated, richest metadata)…
-        const cols = terminal.terminalColumns("trending");
-        (["new", "mid", "graduated"] as const).forEach((k) =>
-          cols[k].forEach((e) => add(e.launch))
-        );
-        // …then the screener's wider market…
-        dex.buildDexRows().forEach((r) => add(r.launch));
-        // …then every fixture launch, which is what carries the pre-sales.
-        fixtures.FAKE_SIGMA_LAUNCHES.forEach(add);
-        if (!cancelled) setUniverse([...byMint.values()]);
+        const res = await fetch("/api/launchpad/live", { cache: "no-store" });
+        const data = res.ok ? await res.json().catch(() => null) : null;
+        const rows: ApiLaunch[] = Array.isArray(data?.launches) ? data.launches : [];
+        for (const raw of rows) {
+          const t = fromApi(raw);
+          if (t && MINT_RE.test(t.mint) && !byMint.has(t.mint)) byMint.set(t.mint, t);
+        }
       } catch {
-        if (!cancelled) setUniverse([]);
+        // No real list: search comes back empty, and a pasted mint still
+        // resolves through /api/launchpad/[mint].
       }
+      universeLoading.current = false;
+      if (!cancelled) setUniverse([...byMint.values()]);
     })();
     return () => {
       cancelled = true;
@@ -200,9 +188,10 @@ export function TokenLinkField({
     return scored.slice(0, 25).map((s) => s.t);
   }, [needle, universe]);
 
-  /* Raw-mint paste → resolve a token the local universe has never heard of.
-     Local fixtures win first (no request); otherwise GET /api/launchpad/[mint],
-     whose 400/404/500 all land as a quiet inline message, never a throw. */
+  /* Raw-mint paste → resolve a token the local universe has never heard of
+     through GET /api/launchpad/[mint], whose 400/404/500 all land as a quiet
+     inline message, never a throw. No fixture lookup: the pick is persisted
+     (see the universe note above). */
   useEffect(() => {
     setRemoteError(null);
     if (!MINT_RE.test(trimmed) || matches.some((m) => m.mint === trimmed)) {
@@ -215,14 +204,6 @@ export function TokenLinkField({
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const local = await import("@/components/launchpad/terminalData").then(
-            (m) => m.getTerminalEntryByMint(trimmed)
-          );
-          if (cancelled) return;
-          if (local) {
-            setRemote(toLinked(local.launch));
-            return;
-          }
           const res = await fetch(
             `/api/launchpad/${encodeURIComponent(trimmed)}`,
             { cache: "no-store" }
@@ -239,7 +220,10 @@ export function TokenLinkField({
           }
           const data = await res.json().catch(() => null);
           if (cancelled) return;
-          const hit = data?.launch ? fromApi(data.launch as ApiLaunch) : null;
+          // A demo fixture (the route marks it) is never linkable: the pick is
+          // persisted as the Stream's tagMint and shown to every viewer.
+          const hit =
+            data?.launch && data?.fixture !== true ? fromApi(data.launch as ApiLaunch) : null;
           setRemote(hit);
           if (!hit) setRemoteError("No token found for that mint.");
         } catch {
