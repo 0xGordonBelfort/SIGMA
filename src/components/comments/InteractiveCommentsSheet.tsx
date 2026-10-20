@@ -263,6 +263,12 @@ interface Props {
   /** Fired once per comment the server ACCEPTED — the rail's count moves
    *  only on that answer. */
   onCommentPosted?: () => void;
+  /** The backing Post's STORED comment total (the rail's number). The thread
+   *  is block-filtered and visibility-filtered, so an empty thread with
+   *  comments stored means none can be shown to this viewer, never that
+   *  nobody commented. Only a known 0 says "No comments yet"; absent
+   *  (unknown), the empty thread makes no claim either way. */
+  totalCount?: number;
   onClose: () => void;
 }
 
@@ -272,6 +278,7 @@ export function InteractiveCommentsSheet({
   postId,
   open,
   onCommentPosted,
+  totalCount,
   onClose,
 }: Props) {
   // The caller's per-item verdict, narrowed by the viewer's switch — it
@@ -556,9 +563,12 @@ export function InteractiveCommentsSheet({
   // after prefilling the @mention).
 
   // The header names what is listed: the walkthrough's rows, or the real
-  // thread's loaded rows ("+" while older pages remain) once it answered.
+  // thread's loaded rows ("+" while older pages remain) once it answered —
+  // never "0 comments" for an empty list unless the stored total is 0 too
+  // (the list is filtered; see totalCount).
+  const threadKnownEmpty = totalCount === 0;
   const headerLabel = threadPostId
-    ? load === "ready"
+    ? load === "ready" && (thread.length > 0 || nextCursor || threadKnownEmpty)
       ? `${thread.length}${nextCursor ? "+" : ""} ${
           thread.length === 1 && !nextCursor ? "comment" : "comments"
         }`
@@ -627,12 +637,20 @@ export function InteractiveCommentsSheet({
             {load === "ready" && thread.length === 0 && (
               <li className="h-full flex items-center justify-center py-10">
                 <div className="px-8 text-center">
-                  <p className="text-sm font-semibold text-ink-200 mb-1">
-                    No comments yet
-                  </p>
-                  <p className="text-xs text-ink-400 max-w-[18rem] mx-auto">
-                    Be the first to comment.
-                  </p>
+                  {threadKnownEmpty ? (
+                    <>
+                      <p className="text-sm font-semibold text-ink-200 mb-1">
+                        No comments yet
+                      </p>
+                      <p className="text-xs text-ink-400 max-w-[18rem] mx-auto">
+                        Be the first to comment.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-sm font-semibold text-ink-200">
+                      No comments to show
+                    </p>
+                  )}
                 </div>
               </li>
             )}

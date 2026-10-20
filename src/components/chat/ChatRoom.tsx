@@ -33,6 +33,7 @@ import React, {
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
+  Ban,
   Clapperboard,
   Headphones,
   Heart,
@@ -51,6 +52,7 @@ import {
   Send,
   Trash2,
   User,
+  UserX,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -78,7 +80,10 @@ import {
   UNMEASURED_CLOCK,
   addSend,
   answerSend,
+  confirmByCopy,
+  copyIdOf,
   discardSend as dropFromFeed,
+  dropAuthorRows,
   dropRow,
   makeSend,
   newSendRoute,
@@ -94,15 +99,22 @@ import {
   type ServerClock,
 } from "@/lib/chat/sendModel";
 import {
+  MODERATION_NO_ANSWER,
+  ROOM_BANNED,
   ROOM_CHAT_DISABLED,
   ROOM_FETCH_RETRY,
+  ROOM_GATE_NOT_MET,
+  ROOM_MEMBERS_ONLY,
   ROOM_NO_ACCESS,
   fetchRoomMessagesDetailed,
   isServerMessageId,
   moderateRoomMessage,
+  newClientId,
   sendRoomMessage,
+  type RoomFetchDetail,
   type RoomFetchResult,
 } from "@/lib/chat/serverSync";
+import { BannedUsersSheet } from "@/components/chat/BannedUsersSheet";
 import { seedFrom } from "@/lib/communities/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -140,6 +152,70 @@ const NO_ACCESS_RECHECK_MS = 30_000;
  *  transport) is retried once this soon, before the 6 s poll takes over. */
 const FIRST_RETRY_MS = 1_500;
 
+/** A FIRST read's answer (the mount's, a no-access recheck's): 403
+ *  MEMBERS_ONLY and 403 GATE_NOT_MET are plain no access there — this mount
+ *  never read the room. Only once the room was readable can either mean the
+ *  viewer's membership went. */
+function firstRead(
+  x: RoomFetchDetail
+): Exclude<RoomFetchDetail, typeof ROOM_MEMBERS_ONLY | typeof ROOM_GATE_NOT_MET> {
+  return x === ROOM_MEMBERS_ONLY || x === ROOM_GATE_NOT_MET ? ROOM_NO_ACCESS : x;
+}
+
+/** Why a send the server refused could not go, where the code says something
+ *  the viewer can act on (the "Not sent" line's note). */
+function refusalNote(error: string): string | undefined {
+  if (error === "JOIN_REQUIRED") return "Join to post here";
+  if (error === "RATE_LIMITED") return "Too many messages — wait a moment";
+  if (error === "TOO_LONG") return "Too long — 2,000 characters max";
+  return undefined;
+}
+
+type UserModeration = "warn" | "kick" | "ban";
+const MODERATION_VERB: Record<UserModeration, { past: string; base: string }> = {
+  warn: { past: "warned", base: "warn" },
+  kick: { past: "removed", base: "remove" },
+  ban: { past: "banned", base: "ban" },
+};
+
+/** The moderation PATCH's refusal, in words — the server's code mapped to
+ *  what happened (nothing did) and why. */
+function moderationFailureCopy(action: UserModeration, error: string, handle: string): string {
+  const who = `@${handle}`;
+  switch (error) {
+    case "NOT_ADMIN":
+      return "Only this room's owner can moderate it.";
+    case "CANNOT_MODERATE_OWNER":
+      return "The room's owner can't be moderated.";
+    case "CANNOT_MODERATE_SELF":
+      return "You can't moderate yourself.";
+    case "CANNOT_MODERATE_NOTICE":
+      return "That's a moderation notice, not a message.";
+    case "KICK_NOT_APPLICABLE":
+      return "This room has no membership to remove — ban instead.";
+    case "NOT_A_MEMBER":
+      return `${who} isn't a member any more — there was no one to remove.`;
+    case "BAD_REASON":
+      return "That reason is too long — 280 characters at most.";
+    case "NEED_ONE_MEMBER":
+      return `A frat keeps at least one member besides its founder, so ${who} stays.`;
+    case "PAYOUTS_NEEDS_3_VERIFIED":
+      return `Payouts are on — the roster must keep 3+ Verified members, so ${who} stays.`;
+    case "RATE_LIMITED":
+      return "Too many moderation actions — wait a minute and try again.";
+    case "NOT_FOUND":
+      return "That message is gone — nothing changed.";
+    case "UNAUTHORIZED":
+      return "Sign in again to moderate.";
+    case "CHAT_DISABLED":
+      return "This chat is off.";
+    case MODERATION_NO_ANSWER:
+      return `No answer from the server — if ${who} was ${MODERATION_VERB[action].past}, the notice will show here.`;
+    default:
+      return `Couldn't ${MODERATION_VERB[action].base} ${who}.`;
+  }
+}
+
 /** Room panel tabs (Chat / Chart / Leaderboard) — owned by the host room,
  *  rendered beside the pinned bubble. */
 export type RoomPanelMode = "chat" | "chart" | "leaderboard";
@@ -148,6 +224,9 @@ const MENU_PANEL_CLASS =
   "z-30 w-[150px] overflow-hidden rounded-xl border border-ink-600 bg-ink-800 py-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.9)]";
 const MENU_ITEM_CLASS =
   "flex w-full items-center gap-2.5 px-3 py-2 text-left text-[13px] font-semibold text-white transition hover:bg-white/[0.06]";
+/** Warn / Kick / Ban while another moderation is still out. */
+const MODERATION_BUSY_CLASS =
+  "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent";
 
 function formatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], {
@@ -251,6 +330,7 @@ function MessageRow({
   onWarn,
   onKick,
   onBan,
+  moderationBusy = false,
   onReply,
   onShareDm,
   onRetry,
@@ -278,13 +358,16 @@ function MessageRow({
   onMenu: (kind: "actions" | "user" | "emoji" | null) => void;
   onTogglePin: (m: ChatMessageVM) => void;
   onDelete: (m: ChatMessageVM) => void;
-  /** Warn / Kick / Ban — passed ONLY for the demo walkthrough (a room with no
-   *  server backend, viewer's demo switch on). None of them has a server
-   *  action behind it, so a real room never shows them: absent = no item, no
-   *  avatar menu. */
+  /** Warn / Kick / Ban — passed only where they really act: the server's
+   *  moderation PATCH on a server row the server's admin may moderate (see
+   *  canModerateServerRow), or the demo walkthrough of a room with no backend
+   *  (walkthroughModeration). Absent = no item, no avatar menu. */
   onWarn?: (m: ChatMessageVM) => void;
   onKick?: (m: ChatMessageVM) => void;
   onBan?: (m: ChatMessageVM) => void;
+  /** A server moderation is still out: Warn / Kick / Ban show, disabled,
+   *  until it answers (the room runs one at a time). */
+  moderationBusy?: boolean;
   onReply: (m: ChatMessageVM) => void;
   /** "Send DM" to the author — passed only for a real server row by someone
    *  else (see dmAuthor); absent = no item, never a toast. */
@@ -315,6 +398,12 @@ function MessageRow({
   // axes) — measure the room around the anchor at open time against what
   // THIS popup needs and flip whichever side won't fit.
   const [popupPos, setPopupPos] = useState({ down: false, right: false });
+  // Ban is two taps: the first arms it ("Confirm ban"), the second bans. It
+  // disarms whenever the menu closes.
+  const [banArmed, setBanArmed] = useState(false);
+  useEffect(() => {
+    if (menuOpen !== "user") setBanArmed(false);
+  }, [menuOpen]);
   const measureDrop = (el: HTMLElement | null, needAbove: number) => {
     const scroller = el?.closest("[data-chat-scroll]");
     if (!el || !scroller) return;
@@ -341,9 +430,20 @@ function MessageRow({
   };
   const mine = m.mine === true;
   if (m.system) {
+    // A server notice (its kind) reads as the room's line, tinted by what
+    // happened — never as the owner who acted speaking.
     return (
-      <div data-msgid={m.id} className="my-3 flex justify-center">
-        <span className="rounded-full bg-green-500/10 px-3 py-1 text-[11px] font-bold text-green-300 ring-1 ring-inset ring-green-400/25">
+      <div data-msgid={m.id} data-notice={m.notice} className="my-3 flex justify-center">
+        <span
+          className={cn(
+            "rounded-full px-3 py-1 text-[11px] font-bold ring-1 ring-inset",
+            m.notice === "ban" || m.notice === "kick"
+              ? "bg-rose-500/10 text-rose-300 ring-rose-400/25"
+              : m.notice === "warn"
+                ? "bg-amber-400/10 text-amber-200 ring-amber-300/25"
+                : "bg-green-500/10 text-green-300 ring-green-400/25"
+          )}
+        >
           {m.text}
         </span>
       </div>
@@ -425,13 +525,31 @@ function MessageRow({
                   )}
                 >
                   {onKick && (
-                    <button type="button" role="menuitem" onClick={() => onKick(m)} className={MENU_ITEM_CLASS}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => onKick(m)}
+                      disabled={moderationBusy}
+                      aria-disabled={moderationBusy}
+                      className={cn(MENU_ITEM_CLASS, MODERATION_BUSY_CLASS)}
+                    >
                       Kick @{m.handle.slice(0, 10)}
                     </button>
                   )}
                   {onBan && (
-                    <button type="button" role="menuitem" onClick={() => onBan(m)} className={cn(MENU_ITEM_CLASS, "text-rose-300")}>
-                      Ban @{m.handle.slice(0, 10)}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => (banArmed ? onBan(m) : setBanArmed(true))}
+                      disabled={moderationBusy}
+                      aria-disabled={moderationBusy}
+                      className={cn(
+                        MENU_ITEM_CLASS,
+                        MODERATION_BUSY_CLASS,
+                        banArmed ? "bg-rose-500/15 text-rose-200" : "text-rose-300"
+                      )}
+                    >
+                      {banArmed ? "Tap to confirm ban" : `Ban @${m.handle.slice(0, 10)}`}
                     </button>
                   )}
                 </div>
@@ -632,7 +750,14 @@ function MessageRow({
                 </button>
               )}
               {onWarn && (
-                <button type="button" role="menuitem" onClick={() => onWarn(m)} className={MENU_ITEM_CLASS}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => onWarn(m)}
+                  disabled={moderationBusy}
+                  aria-disabled={moderationBusy}
+                  className={cn(MENU_ITEM_CLASS, MODERATION_BUSY_CLASS)}
+                >
                   <AlertTriangle size={14} className="text-amber-300" /> Warn
                 </button>
               )}
@@ -883,6 +1008,7 @@ export function ChatRoom({
   openRead,
   announceRef,
   backendless = false,
+  onMembershipLost,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -997,6 +1123,13 @@ export function ChatRoom({
    *  would show sends as delivered that never reached anyone. Omitted, the
    *  room asks the server (one round trip). */
   backendless?: boolean;
+  /** The server says the viewer's membership is gone — the owner removed
+   *  (kicked) or banned them: a send refused JOIN_REQUIRED while the host's
+   *  joinGate said joined, a kick / ban notice about the viewer, 403
+   *  MEMBERS_ONLY in a room this mount could read, or 403 BANNED. The host
+   *  flips its own membership state (CommunityPage: isMember → false, so the
+   *  join gate comes back). Called once per loss. */
+  onMembershipLost?: () => void;
 }) {
   /** The local layer (see the hydrate below); null until it is read. */
   const [localRows, setLocalRows] = useState<ChatMessageVM[] | null>(null);
@@ -1124,7 +1257,22 @@ export function ChatRoom({
   //     confirmed" send it delivered with it (dropRow) — it never comes back.
   //  7. System lines (a join, a linked token) are this mount's, in memory,
   //     everywhere but a room with no backend — stamped on the server's clock
-  //     like a send, and stored only once the room settles local.
+  //     like a send, and stored only once the room settles local. The
+  //     server's own lines (moderation notices: kind warn / kick / ban) are
+  //     server rows like any other, rendered as system lines.
+  //  8. Every send carries a clientId, made when it is typed and reused by
+  //     every Retry: the POST answers the row it already wrote for that key,
+  //     so a retried "Not confirmed" send never lands twice. A row carrying a
+  //     clientId is its send's copy EXACTLY (no text / time guess, and no
+  //     `mine` either: the server serves a key to its sender only — and it
+  //     delivers even a "Not sent" send or a Retry still waiting in line,
+  //     being proof it landed; that Retry's turn then posts nothing); a row
+  //     with none (another client, an older row) keeps the rule in 1. A
+  //     deleted row carrying it (a tombstone, or a Retry's idempotent
+  //     answer) takes the send with it: no empty row, no Retry.
+  //  9. 403 BANNED on any read or send, or 403 MEMBERS_ONLY once the room was
+  //     readable, settles the room final ("banned" / "removed"), like chat
+  //     off: nothing shows and nothing sends.
   // A room with no backend is the local layer, exactly as it always was: at
   // once when the host knows it (`backendless`), after the room's one 404
   // otherwise — the one change from the local-first model, which showed every
@@ -1170,6 +1318,48 @@ export function ChatRoom({
   const epochRef = useRef(0);
   const clockRef = useRef<ServerClock>(UNMEASURED_CLOCK);
 
+  // ── THE VIEWER'S SIDE OF MODERATION ──
+  // A ban or a removal reaches the viewer on their next read or send (polls
+  // run every 6 s; there is no push channel). 403 BANNED anywhere, or 403
+  // MEMBERS_ONLY in a room this mount could read, settles the room FINAL
+  // ("banned" / "removed"): its own state, no feed, no composer, no local
+  // layer. A community kick leaves the room readable (the gate still passes)
+  // but the membership gone: the composer band says so, the host's join gate
+  // comes back (onMembershipLost) and a rejoin opens it again.
+  const onMembershipLostRef = useRef(onMembershipLost);
+  onMembershipLostRef.current = onMembershipLost;
+  const joinedRef = useRef(joinGate?.joined === true);
+  joinedRef.current = joinGate?.joined === true;
+  /** The loss was told to the host — once, until the viewer joins again. */
+  const lostRef = useRef(false);
+  const membershipLost = useCallback(() => {
+    if (lostRef.current) return;
+    lostRef.current = true;
+    onMembershipLostRef.current?.();
+  }, []);
+  /** The composer band's line once the membership went. "removed": this
+   *  mount SAW a live kick / ban notice about the viewer — the owner acted.
+   *  "not-member": the server says the viewer is no member (a send refused
+   *  JOIN_REQUIRED, a read refused the gate) while the host said joined —
+   *  which a stale host flag says too (a join remembered per browser, not per
+   *  account), so it never claims an owner's action. */
+  const [removedNote, setRemovedNote] = useState<"removed" | "not-member" | null>(null);
+  /** A live kick / ban notice about the viewer was seen, until they join again. */
+  const removalSeenRef = useRef(false);
+  const noteRemoval = useCallback(
+    (seen: boolean) => {
+      if (seen) removalSeenRef.current = true;
+      setRemovedNote(removalSeenRef.current ? "removed" : "not-member");
+      membershipLost();
+    },
+    [membershipLost]
+  );
+  /** Why a refused send could not go, by send id (the "Not sent" note). */
+  const [refusals, setRefusals] = useState<Record<string, string>>({});
+  /** What a stated refusal of a send does to the room — set below, once
+   *  settleWith exists; runSend calls it. */
+  const refusedRef = useRef<(id: string, error: string) => void>(() => {});
+
   /** Put one send on the room's chain (rules 1, 4). It goes out only if it
    *  is still waiting when its turn comes. */
   const runSend = useCallback(
@@ -1179,6 +1369,14 @@ export function ChatRoom({
       void chainRef.current(async () => {
         const s = feedRef.current.sends.find((x) => x.id === id);
         if (!s || s.phase !== "queued" || epochRef.current !== epoch) return;
+        // A Retry whose own row (its clientId — an earlier try's write)
+        // arrived while it waited in line: it landed, so nothing goes again.
+        const landed = copyIdOf(feedRef.current, id);
+        if (landed !== null) {
+          serverIdOfRef.current.set(id, landed);
+          commitFeed((f) => confirmByCopy(f, id));
+          return;
+        }
         const parent = s.replyToId;
         const replyToId = replyTargetId(feedRef.current, parent, serverIdOfRef.current);
         commitFeed((f) =>
@@ -1188,10 +1386,14 @@ export function ChatRoom({
           body: s.body,
           imageUrl: s.imageUrl,
           replyToId,
+          // The key made when it was typed — the same on every Retry, so the
+          // server answers a row it already wrote instead of a second one.
+          clientId: s.clientId,
         });
         if (epochRef.current !== epoch) return;
-        if (out.kind === "sent") serverIdOfRef.current.set(id, out.message.id);
+        if (out.kind === "sent" && !out.message.deleted) serverIdOfRef.current.set(id, out.message.id);
         commitFeed((f) => answerSend(f, id, out));
+        if (out.kind === "refused") refusedRef.current(id, out.error);
       });
     },
     [roomKey, commitFeed]
@@ -1214,10 +1416,40 @@ export function ChatRoom({
         setLocalRows((prev) => [...(prev ?? []), ...plan.local].sort((a, b) => a.ts - b.ts));
       }
       if (verdict === "chat-off") setChatOff(true);
+      // Final: a ban, or a roster that no longer holds the viewer. Both took
+      // the membership with them (the server removes it with the ban).
+      if (verdict === "banned" || verdict === "removed") membershipLost();
       for (const id of plan.post) runSend(id);
     },
-    [roomKey, settle, commitFeed, runSend, setNoticeList]
+    [roomKey, settle, commitFeed, runSend, setNoticeList, membershipLost]
   );
+
+  // A refusal that is about the VIEWER, not the message. Assigned every
+  // render: settleWith is stable, the refs are read fresh.
+  refusedRef.current = (id: string, error: string) => {
+    if (error === "BANNED") {
+      settleWith("banned");
+      return;
+    }
+    if (error === "MEMBERS_ONLY" && settledRef.current === "server") {
+      settleWith("removed");
+      return;
+    }
+    if (error === "JOIN_REQUIRED" && joinedRef.current) {
+      // The host said joined; the server says not. An owner's removal only
+      // when this mount saw its notice — the host's flag can be stale.
+      setRefusals((p) => ({
+        ...p,
+        [id]: removalSeenRef.current
+          ? "You were removed from this chat"
+          : "You're not a member of this chat — join to post",
+      }));
+      noteRemoval(false);
+      return;
+    }
+    const note = refusalNote(error);
+    if (note) setRefusals((p) => ({ ...p, [id]: note }));
+  };
 
   /** While the room answers "no access": ask it again. Set by the sync
    *  effect, run on its slow tick and on the host's cue (below) — never by
@@ -1229,6 +1461,10 @@ export function ChatRoom({
     settle(null);
     setServerAdmin(false);
     setChatOff(false);
+    setRemovedNote(null);
+    removalSeenRef.current = false;
+    setRefusals({});
+    lostRef.current = false;
     commitFeed(() => EMPTY_FEED);
     setNoticeList([]);
     lastServerIdRef.current = null;
@@ -1254,7 +1490,10 @@ export function ChatRoom({
     let quick: ReturnType<typeof setTimeout> | null = null;
     let recheckTimer: ReturnType<typeof setInterval> | null = null;
     let viewerWait: ReturnType<typeof setTimeout> | null = null;
-    const merge = (page: RoomFetchResult, viewer: string | null) => {
+    /** `live`: a poll's page (rows newer than what the mount had), never a
+     *  first page — whose kick / ban notices are history (a viewer kicked
+     *  last week who rejoined must not read as removed now). */
+    const merge = (page: RoomFetchResult, viewer: string | null, live = false) => {
       setServerAdmin(page.admin);
       if (page.serverClockOffsetMs !== undefined) {
         clockRef.current = { offsetMs: page.serverClockOffsetMs, measured: true };
@@ -1263,6 +1502,19 @@ export function ChatRoom({
       if (batch.length === 0) return;
       lastServerIdRef.current = batch[batch.length - 1].id;
       commitFeed((f) => receivePoll(f, batch, viewer));
+      // A fresh kick / ban notice about the viewer: their membership went.
+      const me = viewer?.toLowerCase();
+      if (
+        live &&
+        me &&
+        batch.some(
+          (raw) =>
+            (raw.kind === "kick" || raw.kind === "ban") &&
+            raw.target?.handle.toLowerCase() === me
+        )
+      ) {
+        noteRemoval(true);
+      }
       // Server pins join the recency stack with their server timestamps.
       setPinTimes((prev) => {
         const out = { ...prev };
@@ -1318,11 +1570,16 @@ export function ChatRoom({
         if (stop || asking || settling || settledRef.current !== "no-access") return;
         asking = true;
         try {
-          const page = await fetchRoomMessagesDetailed(roomKey);
+          const page = firstRead(await fetchRoomMessagesDetailed(roomKey));
           if (stop || settledRef.current !== "no-access") return;
           if (page === ROOM_CHAT_DISABLED) {
             endRecheck();
             settleWith("chat-off");
+            return;
+          }
+          if (page === ROOM_BANNED) {
+            endRecheck();
+            settleWith("banned");
             return;
           }
           // Still no access, a failed read, or a 404 (the room's entity is
@@ -1340,13 +1597,44 @@ export function ChatRoom({
       }, NO_ACCESS_RECHECK_MS);
     };
     const tick = async () => {
+      // A final room (a refused send settled it) polls no more.
+      if (settledRef.current === "banned" || settledRef.current === "removed") {
+        stopPoll();
+        return;
+      }
       // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
       if (document.visibilityState !== "visible" || settling || ticking) return;
       ticking = true;
       try {
-        const inc = await fetchRoomMessagesDetailed(roomKey, lastServerIdRef.current);
-        if (stop || settling || inc === ROOM_FETCH_RETRY) return;
+        const read = await fetchRoomMessagesDetailed(roomKey, lastServerIdRef.current);
+        if (stop || settling || read === ROOM_FETCH_RETRY) return;
         const unsettled = settledRef.current === null;
+        if (read === ROOM_BANNED) {
+          // Banned — on a first answer or on any later poll: final.
+          stopPoll();
+          settleWith("banned");
+          return;
+        }
+        if (read === ROOM_MEMBERS_ONLY && settledRef.current === "server") {
+          // The room was readable and its roster no longer holds the viewer.
+          stopPoll();
+          settleWith("removed");
+          return;
+        }
+        if (read === ROOM_GATE_NOT_MET && settledRef.current === "server" && joinedRef.current) {
+          // Members skip the gate, so a gate refusal while the host says
+          // joined is the server saying the viewer is no member now (a kick
+          // they never got to read — this refusal hides its notice — or a
+          // stale host flag), holding too little to read as anyone else.
+          // Never a silently frozen feed under an open composer: the Join
+          // gate comes back (neutral copy: no notice was seen) and the room
+          // asks again the way any no-access room does.
+          stopPoll();
+          noteRemoval(false);
+          noAccess();
+          return;
+        }
+        const inc = read === ROOM_MEMBERS_ONLY || read === ROOM_GATE_NOT_MET ? ROOM_NO_ACCESS : read;
         if (inc === ROOM_CHAT_DISABLED) {
           // A throttled first fetch finally answering (or a later setter):
           // stop syncing and say so, whatever was shown before.
@@ -1369,7 +1657,7 @@ export function ChatRoom({
           await settleOn(inc);
           return;
         }
-        merge(inc, viewerRef.current);
+        merge(inc, viewerRef.current, true);
       } finally {
         ticking = false;
       }
@@ -1381,11 +1669,16 @@ export function ChatRoom({
       // it unsettled and the room asks again — once soon, then on the poll
       // (lastServerIdRef is still null, so that is the same full fetch). Only
       // a real answer settles.
-      const first = await fetchRoomMessagesDetailed(roomKey);
+      const first = firstRead(await fetchRoomMessagesDetailed(roomKey));
       if (stop) return;
       if (first === ROOM_CHAT_DISABLED) {
         // No poll: the answer is permanent for this room.
         settleWith("chat-off");
+        return;
+      }
+      if (first === ROOM_BANNED) {
+        // Final too: the room says so and shows nothing else.
+        settleWith("banned");
         return;
       }
       if (first === null) {
@@ -1413,7 +1706,7 @@ export function ChatRoom({
       endRecheck();
       if (viewerWait) clearTimeout(viewerWait);
     };
-  }, [roomKey, backendless, settle, commitFeed, settleWith, setNoticeList]);
+  }, [roomKey, backendless, settle, commitFeed, settleWith, setNoticeList, noteRemoval]);
 
   // The host's cue for a no-access room: the viewer just joined, or the token
   // gate lifted (rule 3). A no-op in any other state.
@@ -1422,6 +1715,14 @@ export function ChatRoom({
   useEffect(() => {
     recheckRef.current?.();
   }, [joinedNow, gateOpen]);
+  // Joined again (after a kick): the loss is over — the next one is told
+  // to the host again.
+  useEffect(() => {
+    if (!joinedNow) return;
+    lostRef.current = false;
+    removalSeenRef.current = false;
+    setRemovedNote(null);
+  }, [joinedNow]);
 
   /** What the feed shows (THE SEND MODEL; sendModel's roomView): server-
    *  backed, the server's rows with this mount's notices and unconfirmed
@@ -1597,7 +1898,8 @@ export function ChatRoom({
       // are page-lifetime (signed-out fallback): the server copy would 404
       // for everyone, so that send goes text-only.
       const shipped = imageUrl && !imageUrl.startsWith("blob:") ? imageUrl : null;
-      const s = makeSend(row, shipped, replyToId ?? null, route === "refused" ? "refused" : "queued");
+      // Its idempotency key, made now and reused by every Retry.
+      const s = makeSend(row, shipped, replyToId ?? null, route === "refused" ? "refused" : "queued", newClientId());
       commitFeed((f) => addSend(f, s));
       if (route === "post") runSend(s.id);
     },
@@ -1612,7 +1914,14 @@ export function ChatRoom({
       if (settledRef.current !== "server") return;
       const before = feedRef.current;
       commitFeed((f) => requeueSend(f, m.id, Date.now() + clockRef.current.offsetMs));
-      if (feedRef.current !== before) runSend(m.id);
+      if (feedRef.current === before) return;
+      setRefusals((p) => {
+        if (!(m.id in p)) return p;
+        const rest = { ...p };
+        delete rest[m.id];
+        return rest;
+      });
+      runSend(m.id);
     },
     [commitFeed, runSend]
   );
@@ -1660,12 +1969,12 @@ export function ChatRoom({
       const next = !m.pinned;
       const serverRow = settledRef.current === "server" && isServerMessageId(m.id);
       if (serverRow) {
-        const ok = await moderateRoomMessage(
+        const res = await moderateRoomMessage(
           roomKey,
           m.id,
           next ? "pin" : "unpin"
         );
-        if (!ok) {
+        if (!res.ok) {
           showToast(
             next ? "Couldn't pin that message." : "Couldn't unpin that message."
           );
@@ -1742,13 +2051,15 @@ export function ChatRoom({
   const [pinMenuOpen, setPinMenuOpen] = useState(false);
   // "Pin to Profile" is the host's (profilePin) — see the prop.
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  /** The owner's Banned users sheet (the + menu). */
+  const [bansOpen, setBansOpen] = useState(false);
 
   const deleteMessage = async (m: ChatMessageVM) => {
     setOpenMenu(null);
     const serverRow = settledRef.current === "server" && isServerMessageId(m.id);
     if (serverRow) {
-      const ok = await moderateRoomMessage(roomKey, m.id, "delete");
-      if (!ok) {
+      const res = await moderateRoomMessage(roomKey, m.id, "delete");
+      if (!res.ok) {
         showToast("Couldn't delete that message.");
         return;
       }
@@ -1779,15 +2090,14 @@ export function ChatRoom({
     setOpenMenu(null);
     post_system(`@${m.handle} was banned from the chat`);
   };
-  // ── WARN / KICK / BAN ARE THE DEMO WALKTHROUGH'S, NEVER A REAL ROOM'S ──
-  // None of the three has a server action: Warn and Kick only wrote a local
-  // system line ("@x was kicked from the chat") nobody else ever saw, and Ban
-  // hid the user on the admin's own device while the server kept serving and
-  // accepting them. On a real room that is success shown for nothing, so they
-  // are offered only where the whole room is the local demo layer — settled
-  // "local" (no backend for this room: a room this session may not READ has
-  // one), and the viewer's demo switch on (or a plain `next dev`). Real
-  // moderation needs a server ban (a schema change, the founder's call).
+  // ── THE WALKTHROUGH'S WARN / KICK / BAN NEVER RUN ON A REAL ROOM ──
+  // These three (warnUser / kickUser / banUser) have no server action: Warn
+  // and Kick only write a local system line nobody else sees, and Ban hides
+  // the user on this device alone. They are offered only where the whole room
+  // is the local demo layer — settled "local" (no backend for this room: a
+  // room this session may not READ has one), and the viewer's demo switch on
+  // (or a plain `next dev`). A server room's Warn / Kick / Ban are the
+  // server's (moderateOnServer, below): success only after the PATCH answers.
   const walkthroughModeration =
     isAdmin && settled === "local" && (demo || DEV_SEEDS);
   /** Pin / Unpin / Delete for one row: the server's verdict on a server row,
@@ -1915,11 +2225,81 @@ export function ChatRoom({
   /** "Send DM" means DM the AUTHOR (the label says so): only on a server row
    *  (which alone carries the author's user id) by somebody else. */
   const canDmAuthor = (m: ChatMessageVM) =>
+    viewerLc !== null &&
     !m.mine &&
     !m.system &&
     !!m.userId &&
     isServerMessageId(m.id) &&
     m.handle.toLowerCase() !== viewerLc;
+
+  // ── WARN / KICK / BAN ON A SERVER ROOM ARE THE SERVER'S ──
+  // The rooms API's PATCH moderates the AUTHOR of a message: the server looks
+  // the person up from the message (never a handle or id the client sends),
+  // refuses anyone but the room's owner (403 NOT_ADMIN), the owner, the
+  // actor themself and a notice, and applies a frat's roster rules to a kick
+  // or ban. Offered only where it can succeed: a server-backed room whose GET
+  // says this viewer is its admin (serverAdmin — never the host's visual
+  // grant), on a real, confirmed server row that is somebody else's message —
+  // known to be, so never while the viewer's handle is unknown (a host that
+  // passed none and an /api/me that failed: every row would read as someone
+  // else's, the owner's own included). Success is the server's notice row
+  // joining the feed — every viewer's poll carries the same line; a refusal
+  // changes nothing and says why. Kick is never offered in a collection
+  // room: it has no membership to remove.
+  const kickApplies = !roomKey.startsWith("col-");
+  const canModerateServerRow = (m: ChatMessageVM) =>
+    serverBacked === true &&
+    serverAdmin &&
+    isServerMessageId(m.id) &&
+    m.status === undefined &&
+    !m.system &&
+    !m.notice &&
+    !m.mine &&
+    viewerLc !== null &&
+    m.handle.toLowerCase() !== viewerLc;
+  /** One moderation at a time. While one is out, the Warn / Kick / Ban items
+   *  are disabled (`moderating`), and a tap that still gets through is told
+   *  to wait — never dropped without a word. */
+  const moderatingRef = useRef(false);
+  const [moderating, setModerating] = useState(false);
+  const moderateOnServer = async (m: ChatMessageVM, action: UserModeration) => {
+    setOpenMenu(null);
+    if (moderatingRef.current) {
+      showToast("Wait for the last moderation to finish, then try again.");
+      return;
+    }
+    moderatingRef.current = true;
+    setModerating(true);
+    const epoch = epochRef.current;
+    try {
+      const res = await moderateRoomMessage(roomKey, m.id, action);
+      if (epochRef.current !== epoch) return;
+      if (!res.ok) {
+        showToast(moderationFailureCopy(action, res.error, m.handle));
+        return;
+      }
+      const notice = res.notice;
+      // The server's notice row is the success: it joins the feed exactly as
+      // every other viewer's poll will carry it (a ban's also takes the
+      // person's earlier rows with it — receivePoll).
+      if (notice) commitFeed((f) => receivePoll(f, [notice], viewerRef.current));
+      else showToast(`@${m.handle} was ${MODERATION_VERB[action].past}.`);
+      if (action === "ban" && !notice) {
+        const until = Date.now() + clockRef.current.offsetMs;
+        commitFeed((f) => dropAuthorRows(f, { id: m.userId, handle: m.handle }, until));
+      }
+    } finally {
+      moderatingRef.current = false;
+      setModerating(false);
+    }
+  };
+  const warnOnServer = (m: ChatMessageVM) => void moderateOnServer(m, "warn");
+  const kickOnServer = (m: ChatMessageVM) => void moderateOnServer(m, "kick");
+  const banOnServer = (m: ChatMessageVM) => void moderateOnServer(m, "ban");
+  /** The owner's list of who is banned here (GET /bans, Unban): a room that
+   *  has an owner — never m- / p-, whose admin is nobody. */
+  const canReviewBans =
+    serverBacked === true && serverAdmin && /^(c|sq|s|col)-/.test(roomKey);
   // ── A GATED ROOM'S WORDS DO NOT RIDE OUT IN A DM ──
   // The prefill used to quote the message ("Re: “…” in <room>") on the theory
   // that quoting the author back to themselves leaks nothing — but the DM
@@ -2199,11 +2579,38 @@ export function ChatRoom({
     );
   }
 
+  // ── BANNED / REMOVED: final, like chat off ──
+  // The server refused this viewer the room (403 BANNED; or 403 MEMBERS_ONLY
+  // in a room this mount could read). No feed, no composer and nothing of
+  // the local layer: a banned viewer typing into a room nobody else can see
+  // would be the silent failure the send model was built to end.
+  if (settled === "banned" || settled === "removed") {
+    const banned = settled === "banned";
+    return (
+      <div
+        className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 py-10 text-center"
+        data-testid={banned ? "chat-room-banned" : "chat-room-removed"}
+      >
+        <span className="grid h-10 w-10 place-items-center rounded-xl bg-rose-500/10 text-rose-300 ring-1 ring-inset ring-rose-400/20">
+          {banned ? <Ban size={18} /> : <UserX size={18} />}
+        </span>
+        <p className="text-[13.5px] font-bold text-white">
+          {banned ? "You've been banned from this chat" : "You were removed from this chat"}
+        </p>
+        <p className="max-w-xs text-[12px] leading-snug text-ink-400">
+          {banned
+            ? `The owner of ${roomName} banned you, so you can't read or post here.`
+            : `You're no longer on ${roomName}'s roster, so its chat is closed to you.`}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* ── Strip: pinned bubble (narrower) + its ⋮ + Chat/Chart/Leaderboard
             tab buttons (founder 2026-08-18). ── */}
-      {(currentEntry || panelTabs) && (
+      {(currentEntry || panelTabs || canReviewBans) && (
         <div className="flex items-center gap-2 px-3 pt-2">
           {/* Founder 2026-08-18: the live entry IS a normal pin — same
               charcoal bubble, notch stack, ⋮ menu; Join chip at its right.
@@ -2477,10 +2884,10 @@ export function ChatRoom({
               />
             </div>
           )}
-          {panelTabs && (
+          {(panelTabs || canReviewBans) && (
             <div className="relative ml-auto flex shrink-0 items-center gap-1.5">
               {headerLead}
-              {(profilePin || onLinkToken || onViewProfile) && (
+              {(profilePin || onLinkToken || onViewProfile || canReviewBans) && (
               <span className="relative">
               <button
                 type="button"
@@ -2559,12 +2966,26 @@ export function ChatRoom({
                         Profile
                       </button>
                     )}
+                    {canReviewBans && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          setBansOpen(true);
+                        }}
+                        className={MENU_ITEM_CLASS}
+                      >
+                        <Ban size={14} className="text-rose-300" /> Banned
+                        users
+                      </button>
+                    )}
                   </div>
                 </>
               )}
               </span>
               )}
-              {panelTabs.options.map((mode) => {
+              {panelTabs?.options.map((mode) => {
                 const active = panelTabs.active === mode;
                 const label =
                   mode === "chat" ? "Chat" : mode === "chart" ? "Chart" : "Leaderboard";
@@ -2614,7 +3035,11 @@ export function ChatRoom({
           </div>
         ) : messages.length === 0 ? (
           <div className="pt-10 text-center text-sm text-ink-500">
-            No messages yet — say gm.
+            {/* A room this session may not read shows none of its messages
+                — never "none yet". */}
+            {settled === "no-access"
+              ? "You can't read this chat right now."
+              : "No messages yet — say gm."}
           </div>
         ) : (
           <div className="flex w-full flex-col">
@@ -2625,6 +3050,7 @@ export function ChatRoom({
                 !prev || prev.handle !== m.handle || m.ts - prev.ts > 5 * 60_000;
               const groupEnd =
                 !next || next.handle !== m.handle || next.ts - m.ts > 5 * 60_000;
+              const serverMod = canModerateServerRow(m);
               return (
                 <MessageRow
                   key={m.id}
@@ -2642,15 +3068,18 @@ export function ChatRoom({
                     void togglePin(x);
                   }}
                   onDelete={(x) => void deleteMessage(x)}
-                  onWarn={walkthroughModeration ? warnUser : undefined}
-                  onKick={walkthroughModeration ? kickUser : undefined}
-                  onBan={walkthroughModeration ? banUser : undefined}
+                  onWarn={walkthroughModeration ? warnUser : serverMod ? warnOnServer : undefined}
+                  onKick={walkthroughModeration ? kickUser : serverMod && kickApplies ? kickOnServer : undefined}
+                  onBan={walkthroughModeration ? banUser : serverMod ? banOnServer : undefined}
+                  moderationBusy={serverMod && moderating}
                   onReply={startReply}
                   onShareDm={canDmAuthor(m) ? dmAuthor : undefined}
                   failNote={
-                    m.status === "failed" && settled === "no-access"
-                      ? "You can't post here yet"
-                      : undefined
+                    m.status !== "failed"
+                      ? undefined
+                      : settled === "no-access"
+                        ? "You can't post here yet"
+                        : refusals[m.id]
                   }
                   onRetry={
                     (m.status === "failed" || m.status === "unknown") &&
@@ -2691,6 +3120,14 @@ export function ChatRoom({
           (or is portaled here) and mounts nothing until first used. */}
       {dmModal}
       {tokenQuote.composer}
+      {canReviewBans && (
+        <BannedUsersSheet
+          roomKey={roomKey}
+          roomName={roomName}
+          open={bansOpen}
+          onClose={() => setBansOpen(false)}
+        />
+      )}
       {quoteStream && (
         <QuoteStreamModal
           stream={quoteStream}
@@ -2790,6 +3227,30 @@ export function ChatRoom({
             </p>
           )}
           {composerHint}
+          {/* The membership is gone (a community kick: the room may still
+              read; or a gate that refuses a non-member). Says so until the
+              viewer joins again (the host's join gate is back through
+              onMembershipLost) — "removed" only when this mount saw the
+              owner's kick / ban notice about the viewer. */}
+          {removedNote !== null && (settled === "server" || settled === "no-access") && (
+            <div
+              role="status"
+              className={cn("flex items-start gap-2 rounded-xl border border-rose-400/25 bg-rose-400/[0.07] px-2.5 py-1.5", COMPOSER_COLUMN)}
+            >
+              <UserX size={12} className="mt-[3px] shrink-0 text-rose-300" />
+              <p className="text-[11.5px] leading-snug text-rose-200/90">
+                {removedNote === "removed"
+                  ? "You were removed from this chat"
+                  : "You're not a member of this chat"}
+                {/* "Join" only where the host brings its Join back. */}
+                {joinGate && onMembershipLost
+                  ? removedNote === "removed"
+                    ? " — join again to post."
+                    : " — join to post."
+                  : "."}
+              </p>
+            </div>
+          )}
           {/* ⚠️ THE DISCLAIMER THAT MAKES THE LOCK HONEST (founder
               2026-10-16). A disabled Join button with a blurred feed above
               it is a dead end unless it says WHY and what unlocks it. Sits

@@ -23,6 +23,9 @@ export interface ChatAuthorVM {
   avatarUrl: string | null;
 }
 
+/** A moderation notice the rooms API wrote (RoomMessage.kind). */
+export type RoomNoticeKind = "warn" | "kick" | "ban";
+
 export interface ChatMessageVM extends ChatAuthorVM {
   id: string;
   /** The author's Sigma user id — SERVER rows only (the rooms API's
@@ -42,8 +45,22 @@ export interface ChatMessageVM extends ChatAuthorVM {
   /** Room announcement (e.g. "@user just joined the chat") — rendered as
    *  a centered pill, not a bubble. */
   system?: boolean;
+  /** SERVER rows only: a moderation notice the rooms API wrote (its `kind`).
+   *  Always comes with `system` — it renders as a system line, never as the
+   *  admin who acted speaking (vmFromServerMessage). */
+  notice?: RoomNoticeKind;
+  /** SERVER rows only: the idempotency key the send carried (the rooms
+   *  API's clientId). The send model pairs a row that has one with its send
+   *  EXACTLY by it — no text / time guess. null / absent: a row written by a
+   *  client that sent none (another client, an older row). */
+  clientId?: string | null;
   /** Threaded reply — the quoted original renders above the body. */
   replyTo?: { handle: string; displayName: string; text: string } | null;
+  /** SERVER rows only: the server id of the row this one replies to (the
+   *  rooms API's replyToId). What lets a quote leave with its parent: when
+   *  the parent leaves the room (a delete, a ban), sendModel's dropRow clears
+   *  the quote of every row that names it — a fresh read would show none. */
+  replyToId?: string | null;
   /** IN MEMORY ONLY, never stored: the viewer's own send in a room the
    *  server backs, while the server has not confirmed it (sendModel's
    *  phase). "pending": "Sending…" — queued or on the wire. "failed": "Not

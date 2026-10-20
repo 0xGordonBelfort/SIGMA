@@ -10,9 +10,19 @@
 //
 // ── WHAT THIS GATE PINS ──
 //   §A  the fake-success copy is gone from the app
-//   §B  chat rooms: Warn / Kick / Ban only in the backend-less demo
-//       walkthrough; server pin / unpin / delete follow the server's verdict;
-//       a signed-out read of a room with no entity is a 404, not a 401
+//   §B  chat rooms: the walkthrough's local Warn / Kick / Ban only in a
+//       backend-less demo room; a server room's Warn / Kick / Ban are the
+//       rooms API's PATCH (moderateRoomMessage, never a local system line),
+//       offered only to the server's admin on someone else's real row, Kick
+//       never in a collection room; notices render as system lines; a banned
+//       or removed viewer gets a final state; a member the gate refuses
+//       after sync is told and the room asks again (never a frozen feed);
+//       "You were removed" only when the owner's notice was seen; moderation
+//       only while the viewer is known, one at a time, a second tap told to
+//       wait; the owner's Banned users sheet drops a row only after the
+//       unban answers ok (or NOT_FOUND: no live ban), on whatever list
+//       shows; server pin / unpin / delete follow the server's verdict; a
+//       signed-out read of a room with no entity is a 404, not a 401
 //   §C  the live room: Host Follow is the real follow; no menu item closes
 //       silently pretending to act
 //   §D  a DM share pays its SHARE engagement only after the DM is delivered
@@ -20,11 +30,18 @@
 //   §F  Pin to Profile: the session user, members only, two pinned
 //       communities at most, success only after the PUT
 //   §G  room bans: the schema is applied additively and declared to match
+//   §J  comment threads never serve a blocked author's reply, and an empty
+//       filtered thread never says nobody replied
 //   §H  EXECUTED: the chat send model's pure helpers, on concrete rows —
 //       no message looks delivered unless the server has it, nothing typed
 //       vanishes, nothing shows twice, a deleted copy takes its send with it,
 //       a reply to a copy-delivered send stays threaded, each settle shows
-//       only what it may, and none of it touches storage
+//       only what it may, a send's clientId pairs its row exactly (and a
+//       Retry reuses it, so it never lands twice), moderation notices render
+//       as system lines and a ban takes the person's history with it (and
+//       every quote of it, and every later page's copy of it), a deleted
+//       send never comes back as an empty row or a Retry, a Retry waiting
+//       in line takes its own row, and none of it touches storage
 //   §I  quick wins: a repost / quote of a post refuses a block (403 BLOCKED)
 //       and a post the viewer may not read (404) before the write, and every
 //       caller says so instead of a silent snap-back or a raw code; the clip
@@ -118,13 +135,149 @@ section("§B  Chat rooms");
   // `settled === "local"`, not `serverBacked === false`: a room this session
   // may not READ (no-access) is not server-backed either, and it has a
   // backend — a kick there was a stored, shown, fake success.
+  // Updated on purpose 2026-10-20 (room moderation): the walkthrough's three
+  // local handlers stay local-only; a server room's Warn / Kick / Ban are a
+  // second, server-backed arm of the same props.
   check(
-    "Warn / Kick / Ban exist only in the demo walkthrough of a room with no backend",
+    "the walkthrough's local Warn / Kick / Ban exist only in the demo layer of a room with no backend",
     /const walkthroughModeration =\s*isAdmin && settled === "local" && \(demo \|\| DEV_SEEDS\);/.test(s) &&
-      /onWarn=\{walkthroughModeration \? warnUser : undefined\}/.test(s) &&
-      /onKick=\{walkthroughModeration \? kickUser : undefined\}/.test(s) &&
-      /onBan=\{walkthroughModeration \? banUser : undefined\}/.test(s),
-    `${f}: expected walkthroughModeration = isAdmin && settled === "local" && (demo || DEV_SEEDS), gating all three`
+      /onWarn=\{walkthroughModeration \? warnUser : serverMod \? warnOnServer : undefined\}/.test(s) &&
+      /onKick=\{walkthroughModeration \? kickUser : serverMod && kickApplies \? kickOnServer : undefined\}/.test(s) &&
+      /onBan=\{walkthroughModeration \? banUser : serverMod \? banOnServer : undefined\}/.test(s) &&
+      ["warnUser", "kickUser", "banUser"].every((h) => (s.match(new RegExp(`\\b${h}\\b`, "g")) ?? []).length === 2),
+    `${f}: expected walkthroughModeration = isAdmin && settled === "local" && (demo || DEV_SEEDS) in front of each prop, and warnUser / kickUser / banUser used nowhere else`
+  );
+  const onServer = body(s, /const moderateOnServer = async \(/);
+  const okAt = onServer.search(/if \(!res\.ok\) \{\s*showToast\(moderationFailureCopy\(action, res\.error, m\.handle\)\);\s*return;\s*\}/);
+  check(
+    "a server room's Warn / Kick / Ban are the rooms API's PATCH (moderateRoomMessage) — never post_system, never a local ban",
+    onServer !== "" &&
+      /const res = await moderateRoomMessage\(roomKey, m\.id, action\);/.test(onServer) &&
+      !/post_system\(|banRoomUser|appendRoomMessage|setLocalRows|setNoticeList/.test(onServer) &&
+      /const warnOnServer = \(m: ChatMessageVM\) => void moderateOnServer\(m, "warn"\);/.test(s) &&
+      /const kickOnServer = \(m: ChatMessageVM\) => void moderateOnServer\(m, "kick"\);/.test(s) &&
+      /const banOnServer = \(m: ChatMessageVM\) => void moderateOnServer\(m, "ban"\);/.test(s),
+    `${f}: moderateOnServer must await moderateRoomMessage(roomKey, m.id, action) and write nothing local`
+  );
+  check(
+    "…success only after the PATCH answers ok: the refusal says why and returns before the server's notice joins the feed",
+    okAt > onServer.indexOf("await moderateRoomMessage(") &&
+      onServer.search(/commitFeed\(\(f\) => receivePoll\(f, \[notice\], viewerRef\.current\)\)/) > okAt &&
+      onServer.search(/dropAuthorRows\(/) > okAt,
+    `${f}: moderateOnServer's !res.ok return must come before any feed change`
+  );
+  const canMod = /const canModerateServerRow = \(m: ChatMessageVM\) =>[\s\S]*?;\n/.exec(s)?.[0] ?? "";
+  check(
+    "…offered only to the server's admin, on a confirmed server row that is someone else's message and not a notice; Kick never in a collection room",
+    /serverBacked === true &&\s*serverAdmin &&\s*isServerMessageId\(m\.id\) &&\s*m\.status === undefined &&\s*!m\.system &&\s*!m\.notice &&\s*!m\.mine &&\s*viewerLc !== null &&/.test(canMod) &&
+      /const canDmAuthor = \(m: ChatMessageVM\) =>\s*viewerLc !== null &&/.test(s) &&
+      /const serverMod = canModerateServerRow\(m\);/.test(s) &&
+      /const kickApplies = !roomKey\.startsWith\("col-"\);/.test(s),
+    `${f}: canModerateServerRow / serverMod / kickApplies (and never while the viewer's handle is unknown — every row would read as someone else's)`
+  );
+  // Updated on purpose 2026-10-20 (S2-client-moderation-8): a second
+  // Warn / Kick / Ban while one was out closed the menu and did nothing.
+  check(
+    "…one moderation at a time: while one is out the items are disabled, and a tap that gets through is told to wait — never dropped without a word",
+    /if \(moderatingRef\.current\) \{\s*showToast\("Wait for the last moderation to finish, then try again\."\);\s*return;\s*\}/.test(onServer) &&
+      /moderatingRef\.current = true;\s*setModerating\(true\);/.test(onServer) &&
+      /finally \{\s*moderatingRef\.current = false;\s*setModerating\(false\);\s*\}/.test(onServer) &&
+      /moderationBusy=\{serverMod && moderating\}/.test(s) &&
+      (s.match(/(?<!-)disabled=\{moderationBusy\}/g) ?? []).length === 3 &&
+      (s.match(/aria-disabled=\{moderationBusy\}/g) ?? []).length === 3,
+    `${f}: moderateOnServer's busy branch, the moderating state and the three disabled items`
+  );
+  check(
+    "…and the PATCH's answer is read, never a bare boolean (pin / unpin / delete included)",
+    /export async function moderateRoomMessage\([\s\S]*?\): Promise<RoomModerationOutcome>/.test(read("src/lib/chat/serverSync.ts")) &&
+      !/const ok = await moderateRoomMessage\(/.test(s) && (s.match(/if \(!res\.ok\) \{/g) ?? []).length >= 3,
+    "src/lib/chat/serverSync.ts / ChatRoom.tsx: moderateRoomMessage must return its outcome, and every caller must branch on res.ok"
+  );
+  const sys = /if \(m\.system\) \{[\s\S]*?\n  \}/.exec(s)?.[0] ?? "";
+  check(
+    "a notice renders as a system line, tinted by its kind (vmFromServerMessage maps kind → system; executed in §H15)",
+    /data-notice=\{m\.notice\}/.test(sys) && /m\.notice === "ban" \|\| m\.notice === "kick"/.test(sys) &&
+      /const notice = noticeKindOf\(m\);\s*if \(notice !== null\) \{/.test(read("src/lib/chat/serverSync.ts")),
+    `${f}: MessageRow's system branch / serverSync's vmFromServerMessage`
+  );
+  check(
+    "a banned viewer (403 BANNED on a first read, a later poll, a recheck or a send) and a removed one (403 MEMBERS_ONLY once the room was readable) get a final state — no feed, no composer",
+    /if \(settled === "banned" \|\| settled === "removed"\) \{/.test(s) &&
+      /if \(first === ROOM_BANNED\) \{[^}]*settleWith\("banned"\);/.test(s) &&
+      /if \(read === ROOM_BANNED\) \{[^}]*settleWith\("banned"\);/.test(s) &&
+      /if \(page === ROOM_BANNED\) \{[^}]*settleWith\("banned"\);/.test(s) &&
+      /if \(read === ROOM_MEMBERS_ONLY && settledRef\.current === "server"\) \{[^}]*settleWith\("removed"\);/.test(s) &&
+      /if \(error === "BANNED"\) \{\s*settleWith\("banned"\);/.test(s) &&
+      /return x === ROOM_MEMBERS_ONLY \|\| x === ROOM_GATE_NOT_MET \? ROOM_NO_ACCESS : x;/.test(s) &&
+      /const first = firstRead\(await fetchRoomMessagesDetailed\(roomKey\)\);/.test(s),
+    `${f}: the BANNED / MEMBERS_ONLY handling on every read path, and firstRead keeping a first MEMBERS_ONLY / GATE_NOT_MET plain no access`
+  );
+  // Updated on purpose 2026-10-20 (moderation review, S2-client-moderation-5):
+  // a kicked community member who no longer holds the token reads 403
+  // GATE_NOT_MET on every poll (members skip the gate; a former member does
+  // not), so the kick notice is never read. That was a silently frozen feed
+  // under an open composer.
+  const tick = body(s, /const tick = async \(\) => \{/);
+  check(
+    "…a gate refusal after sync while the host says joined is the membership going (members skip the gate): the Join gate comes back, neutral copy, the poll stops and the room asks again as no-access — never a frozen feed under an open composer",
+    /if \(read === ROOM_GATE_NOT_MET && settledRef\.current === "server" && joinedRef\.current\) \{\s*stopPoll\(\);\s*noteRemoval\(false\);\s*noAccess\(\);\s*return;\s*\}/.test(tick) &&
+      /const inc = read === ROOM_MEMBERS_ONLY \|\| read === ROOM_GATE_NOT_MET \? ROOM_NO_ACCESS : read;/.test(tick) &&
+      /if \(body\?\.error === "GATE_NOT_MET"\) return ROOM_GATE_NOT_MET;/.test(read("src/lib/chat/serverSync.ts")),
+    `${f}: tick's ROOM_GATE_NOT_MET branch; serverSync's 403 GATE_NOT_MET → ROOM_GATE_NOT_MET (executed in §H16)`
+  );
+  check(
+    "…a community kick (JOIN_REQUIRED while the host says joined, or a live kick / ban notice about the viewer) tells the host (onMembershipLost) and CommunityPage flips isMember",
+    /if \(error === "JOIN_REQUIRED" && joinedRef\.current\) \{/.test(s) &&
+      /onMembershipLostRef\.current\?\.\(\);/.test(s) &&
+      /merge\(inc, viewerRef\.current, true\);/.test(s) &&
+      /onMembershipLost=\{membershipLost\}/.test(read("src/components/communities/CommunityPage.tsx")) &&
+      /function membershipLost\(\) \{\s*if \(!isMember\) return;\s*setIsMember\(false\);/.test(read("src/components/communities/CommunityPage.tsx")),
+    `${f} / CommunityPage.tsx: the removal path`
+  );
+  // Updated on purpose 2026-10-20 (S2-client-moderation-6): the host's
+  // "joined" can be stale (the dock remembers a join per browser, not per
+  // account), so a refusal alone never claims the owner acted.
+  const refused = /refusedRef\.current = \(id: string, error: string\) => \{[\s\S]*?\n  \};/.exec(s)?.[0] ?? "";
+  check(
+    "…\"You were removed from this chat\" only once this mount SAW a live kick / ban notice about the viewer; a JOIN_REQUIRED refusal or a gate refusal alone says the neutral \"not a member\"",
+    /\[id\]: removalSeenRef\.current\s*\? "You were removed from this chat"\s*: "You're not a member of this chat — join to post",/.test(refused) &&
+      /noteRemoval\(false\);/.test(refused) &&
+      (s.match(/noteRemoval\(true\)/g) ?? []).length === 1 &&
+      /raw\.target\?\.handle\.toLowerCase\(\) === me\s*\)\s*\)\s*\{\s*noteRemoval\(true\);/.test(s) &&
+      /if \(seen\) removalSeenRef\.current = true;\s*setRemovedNote\(removalSeenRef\.current \? "removed" : "not-member"\);/.test(s) &&
+      /\{removedNote === "removed"\s*\? "You were removed from this chat"\s*: "You're not a member of this chat"\}/.test(s) &&
+      (s.match(/"You were removed from this chat"/g) ?? []).length === 3,
+    `${f}: refusedRef's JOIN_REQUIRED copy, noteRemoval(seen), the composer band`
+  );
+  check(
+    "CommunityPage's join says a ban is a ban (403 BANNED), never \"you no longer hold enough\"",
+    /code === "BANNED"\s*\?\s*"You've been banned from this community's chat\."/.test(read("src/components/communities/CommunityPage.tsx")),
+    "src/components/communities/CommunityPage.tsx: joinRefusal"
+  );
+  const sheet = read("src/components/chat/BannedUsersSheet.tsx");
+  const unban = body(sheet, /async function unban\(b: RoomBanEntry\) \{/);
+  // Updated on purpose 2026-10-20 (S2-client-bans-9): NOT_FOUND is the
+  // server saying no live ban exists, and a lift that happened is true for
+  // whatever list shows when it answers (a reopened sheet's included).
+  const unbanOk = unban.search(/if \(!res\.ok && res\.error !== "NOT_FOUND"\) \{\s*if \(session !== sessionRef\.current\) return;\s*setRowError\([\s\S]*?\);\s*return;\s*\}/);
+  const reloadFn = body(sheet, /const reload = useCallback\(async \(\) => \{/);
+  check(
+    "the owner's Banned users sheet lists GET /bans and drops a row only after the unban PATCH answers ok (or NOT_FOUND: no live ban exists) — on whatever list shows when it answers",
+    /fetchRoomBans\(roomKey\)/.test(sheet) && /res = await unbanRoomUser\(roomKey, b\.userId\);/.test(unban) &&
+      unbanOk > 0 && unban.search(/bans: cur\.bans\.filter\(/) > unbanOk &&
+      // the only session gate before the filter is the refusal's own
+      (unban.slice(0, unban.search(/bans: cur\.bans\.filter\(/)).match(/session !== sessionRef\.current/g) ?? []).length === 1 &&
+      /canReviewBans =\s*serverBacked === true && serverAdmin &&/.test(s) && /\{canReviewBans && \(\s*<BannedUsersSheet/.test(s),
+    "src/components/chat/BannedUsersSheet.tsx: unban(); ChatRoom.tsx: canReviewBans"
+  );
+  check(
+    "…a list read that began before a lift answered never brings that person back, and an unban still on the wire stays busy across a close and reopen",
+    /const since = liftSeqRef\.current;/.test(reloadFn) &&
+      /bans: res\.bans\.filter\(\(b\) => \(liftedRef\.current\.get\(b\.userId\) \?\? -1\) <= since\)/.test(reloadFn) &&
+      /setBusy\(Object\.fromEntries\(\[\.\.\.inflightRef\.current\]/.test(reloadFn) &&
+      /liftedRef\.current\.set\(b\.userId, \+\+liftSeqRef\.current\);/.test(unban) &&
+      /inflightRef\.current\.add\(b\.userId\);/.test(unban) && /finally \{\s*inflightRef\.current\.delete\(b\.userId\);\s*\}/.test(unban),
+    "src/components/chat/BannedUsersSheet.tsx: reload() / unban()"
   );
   check(
     "…a server-backed message's pin / unpin / delete follow the rooms API's admin verdict, and the host's grant reaches only a room with no backend",
@@ -296,6 +449,79 @@ section("§G  Room bans: applied additively, declared to match");
     "schema.prisma's RoomBan matches the applied table (scope+user unique, liftedAt for unban)",
     /@@unique\(\[scope, userId\]\)/.test(rb) && /\bliftedAt\s+DateTime\?/.test(rb) && /@@index\(\[userId\]\)/.test(rb),
     "model RoomBan"
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§J  Comment threads never serve a blocked author's reply");
+{
+  // Founder 2026-10-20: block filtering on comment threads rides along with
+  // moderation. Replies from a user in a Block relation with the signed-in
+  // viewer (either direction) are not served by the thread API nor rendered
+  // by the permalink; reply COUNTS stay the stored totals.
+  const route = read("src/app/api/posts/[id]/comments/route.ts");
+  const get = route.slice(route.indexOf("export async function GET"), route.indexOf("export async function POST"));
+  check(
+    "J1 the thread API filters blocked authors (signed-in viewers only) next to visibleAuthorWhere",
+    /import \{\s*blockedAuthorIdsFor,\s*viewerMayOpenPost,\s*viewerMaySeePostsOf,\s*visibleAuthorWhere,\s*\} from "@\/lib\/posts";/.test(route) &&
+      /const blockedAuthorIds = viewer \? await blockedAuthorIdsFor\(viewer\.id\) : \[\];\s*const rows = await prisma\.post\.findMany\(\{\s*where: \{\s*parentPostId: id,\s*\.\.\.vis/.test(get),
+    "src/app/api/posts/[id]/comments/route.ts"
+  );
+  check(
+    "J2 …and pages by a (createdAt, id) keyset, not a skip-1 cursor the filter could shift",
+    /\.\.\.\(anchor\s*\? \{\s*AND: \[\s*\{\s*OR: \[\s*\{ createdAt: \{ gt: anchor\.createdAt \} \},\s*\{ createdAt: anchor\.createdAt, id: \{ gt: anchor\.id \} \},\s*\],\s*\},\s*\],\s*\}\s*: \{\}\),\s*\},\s*orderBy: \[\{ createdAt: "as/.test(get) &&
+      !/\bskip:|\bcursor: cursor \?/.test(get),
+    "src/app/api/posts/[id]/comments/route.ts GET"
+  );
+  const page = read("src/app/(app)/posts/[id]/page.tsx");
+  check(
+    "J3 the permalink's SSR replies are block-filtered too (signed-out: no filter)",
+    /import \{\s*blockedAuthorIdsFor,\s*shapePosts,\s*viewerMayOpenPost,\s*viewerMaySeePostsOf,\s*visibleAuthorWhere,\s*\} from "@\/lib\/posts";/.test(page) &&
+      /\(me \? blockedAuthorIdsFor\(me\.id\) : Promise\.resolve<string\[\]>\(\[\]\)\)\.then\(\s*\(blockedAuthorIds\) =>\s*prisma\.post\.findMany\(\{\s*where: \{\s*parentPostId: id,\s*\.\.\.visibleAuthorWhere\(me\?\.id \?\? null\),\s*\.\.\.\(blo/.test(page),
+    "src/app/(app)/posts/[id]/page.tsx"
+  );
+  const lib = read("src/lib/posts.ts");
+  const open = (() => {
+    const at = lib.indexOf("export async function viewerMayOpenPost(");
+    return at < 0 ? "" : lib.slice(at, lib.indexOf("\n}\n", at) + 2);
+  })();
+  check(
+    "J7 a blocked author's post is not openable (either direction), and a failed Block read hides it",
+    /if \(!\(await viewerMaySeePostsOf\(authorId, viewerId\)\)\) return false;/.test(open) &&
+      /\{ blockerId: viewerId, blockedId: authorId \}/.test(open) && /\{ blockerId: authorId, blockedId: viewerId \}/.test(open) &&
+      /catch \{\s*return false;\s*\}/.test(open) && /if \(viewerId && viewerId === authorId\) return true;/.test(open),
+    "src/lib/posts.ts viewerMayOpenPost"
+  );
+  const api = read("src/app/api/posts/[id]/route.ts");
+  check(
+    "J8 …the permalink, GET /api/posts/[id] and the thread read all use it (same 404 as a deleted post)",
+    /if \(!\(await viewerMayOpenPost\(postRow\.authorId, me\?\.id \?\? null\)\)\) \{\s*notFound\(\);/.test(page) &&
+      /if \(!\(await viewerMayOpenPost\(post\.authorId, viewer\?\.id \?\? null\)\)\) \{\s*return NextResponse\.json\(\{ error: "NOT_FOUND" \}, \{ status: 404 \}\);/.test(api) &&
+      /if \(!parent \|\| !\(await viewerMayOpenPost\(parent\.authorId, viewer\?\.id \?\? null\)\)\) \{\s*return NextResponse\.json\(\{ error: "NOT_FOUND" \}, \{ status: 404 \}\);/.test(get) &&
+      get.indexOf("viewerMayOpenPost(") < get.indexOf("prisma.post.findMany("),
+    "the three reads must refuse a blocked author's post before serving anything"
+  );
+  check(
+    "J4 reply counts stay the stored totals on the permalink (top post and replies)",
+    (page.match(/_count: \{\s*select: \{\s*likes: true,\s*bookmarks: true,\s*reposts: true,\s*replies: true,\s*\},\s*\},/g) ?? []).length === 2,
+    "src/app/(app)/posts/[id]/page.tsx"
+  );
+  // Added 2026-10-20 (moderation review, S3-threads-2): with the filter, a
+  // thread whose replies are all block-related reads empty under a card that
+  // says "3 replies". The count is the stored total by design; the empty
+  // state must not then claim nobody replied.
+  const thread = read("src/app/(app)/posts/[id]/CommentThread.tsx");
+  const sheet = read("src/components/comments/InteractiveCommentsSheet.tsx");
+  check(
+    "J5 an empty filtered thread says \"nobody replied\" only when the stored total is a known 0 — the permalink's thread and the clip sheet alike (else a neutral \"to show\")",
+    /totalReplies\?: number;/.test(thread) &&
+      /\{totalReplies === 0 \? "No replies yet\. Be the first\." : "No replies to show\."\}/.test(thread) &&
+      (thread.match(/Be the first/g) ?? []).length === 1 &&
+      /totalCount\?: number;/.test(sheet) && /const threadKnownEmpty = totalCount === 0;/.test(sheet) &&
+      /\{load === "ready" && thread\.length === 0 && \(\s*<li[^>]*>\s*<div[^>]*>\s*\{threadKnownEmpty \? \(/.test(sheet) &&
+      /load === "ready" && \(thread\.length > 0 \|\| nextCursor \|\| threadKnownEmpty\)/.test(sheet) &&
+      (sheet.match(/Be the first to comment\./g) ?? []).length === 1,
+    "src/app/(app)/posts/[id]/CommentThread.tsx / src/components/comments/InteractiveCommentsSheet.tsx"
   );
 }
 
@@ -583,9 +809,18 @@ async function sectionH() {
       [/dropFromFeed\(f, m\.id\)/, "Discard is the model's discardSend"],
       [/if \(settledRef\.current !== "server"\) return;/, "Retry only where a send can go"],
       [/epochRef\.current \+= 1;/, "a room change / unmount retires what it started"],
+      [/makeSend\(row, shipped, replyToId \?\? null, route === "refused" \? "refused" : "queued", newClientId\(\)\)/, "a send gets its clientId when it is typed"],
+      [/clientId: s\.clientId,/, "every POST of a send carries the clientId it was typed with (a Retry included)"],
+      [/if \(out\.kind === "refused"\) refusedRef\.current\(id, out\.error\);/, "a stated refusal reaches the room (BANNED / MEMBERS_ONLY / JOIN_REQUIRED)"],
+      [/const landed = copyIdOf\(feedRef\.current, id\);\s*if \(landed !== null\) \{\s*serverIdOfRef\.current\.set\(id, landed\);\s*commitFeed\(\(f\) => confirmByCopy\(f, id\)\);\s*return;\s*\}/, "a Retry whose own row arrived while it waited is confirmed by it, never posted again (§H18)"],
     ];
     const gone = PINS.filter(([re]) => !re.test(s)).map(([, what]) => what);
     check("H0 ChatRoom composes the send model the way §H runs it", gone.length === 0, `${f} no longer matches: ${gone.join("; ")}`);
+    check(
+      "H0 a clientId is made once per typed send — Retry reuses the send's own (requeueSend keeps it: §H14)",
+      (s.match(/\bnewClientId\(/g) ?? []).length === 1 && !/newClientId/.test(body(s, /const retrySend = useCallback\(/)),
+      `${f}: newClientId() must appear once, in post()`
+    );
     check(
       "H0 the feed changes only through commitFeed (no setState updater for StrictMode to rerun)",
       (s.match(/\bsetFeed\(/g) ?? []).length === 1 && /setFeed\(next\);/.test(s),
@@ -668,6 +903,16 @@ async function sectionH() {
   /** post() in a settled server-backed room, its POST going out at `at`. */
   function sent(f: Feed, id: string, text: string, at: number, o: { replyToId?: string; clock?: typeof CLOCK } = {}): Feed {
     f = sm.addSend(f, sm.makeSend(typedRow(id, text, at), null, o.replyToId ?? null, "queued"));
+    return sm.startPost(f, id, at, o.clock ?? CLOCK, false);
+  }
+  /** A server row that carries the clientId its send was posted with. */
+  const srvC = (id: string, text: string, createdAt: number, clientId: string | null, o: { handle?: string; replyToId?: string } = {}): ServerRoomMessage => ({
+    ...srv(id, text, createdAt, o),
+    clientId,
+  });
+  /** post() as ChatRoom makes it — with a clientId — its POST going out at `at`. */
+  function sentC(f: Feed, id: string, text: string, at: number, clientId: string, o: { clock?: typeof CLOCK } = {}): Feed {
+    f = sm.addSend(f, sm.makeSend(typedRow(id, text, at), null, null, "queued", clientId));
     return sm.startPost(f, id, at, o.clock ?? CLOCK, false);
   }
   const SENT = (m: ServerRoomMessage): Outcome => ({ kind: "sent", message: m });
@@ -829,12 +1074,12 @@ async function sectionH() {
       localPlan.local.map((m) => `${m.id}:${m.status ?? "plain"}`).join(",") === "local-h7a:plain,local-h7b:plain,local-h7c:plain" && localPlan.post.length === 0,
       JSON.stringify(localPlan.local)
     );
-    for (const v of ["no-access", "chat-off"] as const) {
+    for (const v of ["no-access", "chat-off", "banned", "removed"] as const) {
       const p = sm.settleQueue(q, v);
       screenIs(`H7 ${v}: Not sent — none goes, none is stored`, p.apply(f), [`local-h7old "x" Not sent`, `local-h7a "a" Not sent`, `local-h7b "b" Not sent`, `local-h7c "c" Not sent`]);
       check(`H7 ${v}: …nothing posted, nothing local`, p.post.length === 0 && p.local.length === 0);
     }
-    const ROUTE: [Parameters<typeof sm.newSendRoute>[0], string][] = [["server", "post"], [null, "queue"], ["local", "local"], ["no-access", "refused"], ["chat-off", "refused"]];
+    const ROUTE: [Parameters<typeof sm.newSendRoute>[0], string][] = [["server", "post"], [null, "queue"], ["local", "local"], ["no-access", "refused"], ["chat-off", "refused"], ["banned", "refused"], ["removed", "refused"]];
     for (const [settledAs, want] of ROUTE) {
       check(`H7 a send typed in a room settled ${settledAs ?? "(not yet)"} → ${want}`, sm.newSendRoute(settledAs) === want, sm.newSendRoute(settledAs));
     }
@@ -879,90 +1124,175 @@ async function sectionH() {
 
   // ───────────────────────────────────────────────────────────────────────
   await scenario("H9  randomized: no duplicate ever shows, and the screen ends as the server's truth", () => {
-    // Deterministic PRNG.
-    let seed = 0x5eed;
-    const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
+    // Deterministic PRNG (mulberry32, reseeded per mode). Not a bare LCG: its
+    // consecutive draws are correlated enough that whole branches (a refused
+    // Retry of a send that already landed) never came up.
+    let seed = 0;
+    const rnd = () => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
     const pick = <T,>(xs: T[]) => xs[Math.floor(rnd() * xs.length)];
-    let failures = 0;
-    let firstFailure = "";
-    const runs = 400;
-    for (let run = 0; run < runs; run++) {
-      let f: Feed = sm.EMPTY_FEED;
-      let now = T0;
-      let n = 0;
-      const server: ServerRoomMessage[] = [];
-      let delivered = 0;
-      type Sim = { id: string; text: string; row: string | null; answered: boolean; lost: boolean };
-      const sims: Sim[] = [];
-      const uncommitted = () => sims.filter((s) => s.row === null).length;
-      const fail = (why: string) => {
-        failures += 1;
-        if (!firstFailure) firstFailure = `run ${run}: ${why} — screen [${shown(f).join(" | ")}]`;
-      };
-      const invariant = (final: boolean) => {
-        const view = sm.feedView(f);
-        const ids = view.map((m) => m.id);
-        if (new Set(ids).size !== ids.length) return fail("a row id shows twice");
-        const truth = server.length + uncommitted();
-        if (view.length > truth) return fail(`${view.length} shown for ${truth} real messages (a duplicate)`);
-        if (final) {
-          if (view.length !== truth) return fail(`${view.length} shown for ${truth} real messages at rest`);
-          const rows = new Set(view.filter((m) => m.status === undefined).map((m) => m.id));
-          if (rows.size !== server.length || server.some((r) => !rows.has(r.id))) return fail("the server's rows are not exactly what shows");
-          if (view.some((m) => m.status === "pending")) return fail("Sending… with nothing sending");
-        }
-      };
-      for (let stepNo = 0; stepNo < 40; stepNo++) {
-        now += Math.floor(rnd() * 3_000);
-        const inFlight = sims.filter((s) => !s.answered);
-        const r = rnd();
-        if (r < 0.25) {
-          const s: Sim = { id: `local-r${run}-${n++}`, text: pick(["gm", "gm", "wagmi"]), row: null, answered: false, lost: false };
-          sims.push(s);
-          f = sent(f, s.id, s.text, now);
-        } else if (r < 0.45 && inFlight.some((s) => s.row === null && !s.lost)) {
-          const s = pick(inFlight.filter((x) => x.row === null && !x.lost));
-          s.row = `cm-r${run}-${n++}`;
-          server.push(srv(s.row, s.text, now + 50));
-        } else if (r < 0.65 && inFlight.length > 0) {
-          const s = pick(inFlight);
-          s.answered = true;
-          const row = s.row ? server.find((x) => x.id === s.row)! : null;
-          // A committed write answers its row or nothing usable; an uncommitted
-          // one a refusal, or nothing (and then it may still commit late).
-          const out: Outcome = row ? (rnd() < 0.6 ? SENT(row) : NO_ANSWER) : rnd() < 0.5 ? REFUSED : NO_ANSWER;
-          if (out.kind === "refused") s.lost = true;
-          f = sm.answerSend(f, s.id, out);
-        } else if (r < 0.72) {
-          // Late commit of an answered-without-a-row send (a cold lambda).
-          const late = sims.filter((s) => s.answered && s.row === null && !s.lost);
-          if (late.length > 0) {
-            const s = pick(late);
-            s.row = `cm-r${run}-${n++}`;
-            server.push(srv(s.row, s.text, now + 50));
+    // Every send carries a clientId (ChatRoom's post()); the three servers it
+    // can meet. "none": one that keeps no clientId — rows carry none, the room
+    // pairs by text / time alone, and a Retry would write a second row, so
+    // none is tapped here (H14 shows that history). "all": rows carry the
+    // key, the POST is idempotent on it, Retry is tapped wherever the room
+    // offers it, and the viewer's other device says the same gm under its own
+    // key. "mixed": that server beside rows that carry none (an old app on
+    // the viewer's other device, someone else's older client).
+    type Mode = "none" | "all" | "mixed";
+    const runs = 300;
+    for (const mode of ["none", "all", "mixed"] as Mode[]) {
+      seed = mode === "none" ? 0x5eed : mode === "all" ? 0xc1d : 0x3a1;
+      let failures = 0;
+      let firstFailure = "";
+      const keyed = mode !== "none";
+      for (let run = 0; run < runs; run++) {
+        let f: Feed = sm.EMPTY_FEED;
+        let now = T0;
+        let n = 0;
+        const server: ServerRoomMessage[] = [];
+        let delivered = 0;
+        /** One POST of a send: answered yet, refused, and the row it wrote
+         *  (or, on the idempotent server, found). */
+        type Attempt = { answered: boolean; refused: boolean; committed: string | null };
+        /** `queued`: a Retry waiting in line (serialChain) behind a slow send —
+         *  not on the wire yet. */
+        type Sim = { id: string; text: string; clientId: string; rows: string[]; at: Attempt; queued?: boolean };
+        const sims: Sim[] = [];
+        const fresh = (): Attempt => ({ answered: false, refused: false, committed: null });
+        const write = (s: Sim): string => {
+          if (keyed && s.rows.length > 0) return s.rows[0];
+          const id = `cm-r${run}-${n++}`;
+          s.rows.push(id);
+          server.push(srvC(id, s.text, now + 50, keyed ? s.clientId : null));
+          return id;
+        };
+        /** A queued Retry's turn (ChatRoom's runSend): its own row already
+         *  here confirms it with no POST; otherwise it goes on the wire. */
+        const turn = (s: Sim) => {
+          s.queued = false;
+          if (sm.copyIdOf(f, s.id) !== null) {
+            const before = f;
+            f = sm.confirmByCopy(f, s.id);
+            if (f === before) fail("confirmByCopy refused the send's exact row");
+            s.at = { answered: true, refused: false, committed: s.rows[0] ?? null };
+          } else {
+            f = sm.startPost(f, s.id, now, CLOCK, false);
           }
-        } else if (r < 0.78) {
-          // Someone else says gm; the viewer's other device says something else.
-          server.push(rnd() < 0.5 ? srv(`cm-r${run}-${n++}`, "gm", now, { handle: "someoneelse" }) : srv(`cm-r${run}-${n++}`, `phone ${n}`, now));
-        } else {
-          const batch = server.slice(delivered).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-          delivered = server.length;
-          f = sm.receivePoll(f, batch, VIEWER);
+        };
+        /** Sends no row exists for: each still on screen, once. */
+        const rowless = () => sims.filter((s) => s.rows.length === 0).length;
+        const fail = (why: string) => {
+          failures += 1;
+          if (!firstFailure) firstFailure = `run ${run}: ${why} — screen [${shown(f).join(" | ")}]`;
+        };
+        const invariant = (final: boolean) => {
+          const view = sm.feedView(f);
+          const ids = view.map((m) => m.id);
+          if (new Set(ids).size !== ids.length) return fail("a row id shows twice");
+          const truth = server.length + rowless();
+          if (view.length > truth) return fail(`${view.length} shown for ${truth} real messages (a duplicate)`);
+          if (final) {
+            if (view.length !== truth) return fail(`${view.length} shown for ${truth} real messages at rest`);
+            const rows = new Set(view.filter((m) => m.status === undefined).map((m) => m.id));
+            if (rows.size !== server.length || server.some((r) => !rows.has(r.id))) return fail("the server's rows are not exactly what shows");
+            if (view.some((m) => m.status === "pending")) return fail("Sending… with nothing sending");
+          }
+        };
+        for (let stepNo = 0; stepNo < 40; stepNo++) {
+          now += Math.floor(rnd() * 3_000);
+          const posting = sims.filter((s) => !s.at.answered && !s.queued);
+          const r = rnd();
+          if (r < 0.22) {
+            const id = `local-r${run}-${n++}`;
+            const s: Sim = { id, text: pick(["gm", "gm", "wagmi"]), clientId: `cid-${mode}-${run}-${n++}`, rows: [], at: fresh() };
+            sims.push(s);
+            f = sentC(f, s.id, s.text, now, s.clientId);
+          } else if (r < 0.4 && posting.some((s) => s.at.committed === null && !s.at.refused)) {
+            // A POST on the wire commits.
+            const s = pick(posting.filter((x) => x.at.committed === null && !x.at.refused));
+            s.at.committed = write(s);
+          } else if (r < 0.58 && posting.length > 0) {
+            // A POST answers. A committed write: its row, or nothing usable.
+            // Not committed: a refusal, or nothing (it may still commit late).
+            const s = pick(posting);
+            s.at.answered = true;
+            const row = s.at.committed ? server.find((x) => x.id === s.at.committed)! : null;
+            const out: Outcome = row ? (rnd() < 0.6 ? SENT(row) : NO_ANSWER) : rnd() < 0.5 ? REFUSED : NO_ANSWER;
+            if (out.kind === "refused") s.at.refused = true;
+            f = sm.answerSend(f, s.id, out);
+          } else if (r < 0.64) {
+            // Late commit of an answered-without-a-row POST (a cold lambda).
+            const late = sims.filter((s) => s.at.answered && !s.at.refused && s.at.committed === null);
+            if (late.length > 0) {
+              const s = pick(late);
+              s.at.committed = write(s);
+            }
+          } else if (r < 0.72 && keyed) {
+            // Retry, where the room offers it: a Not sent / Not confirmed row
+            // on screen. The same send — the same clientId — goes again.
+            const view = sm.feedView(f);
+            const tappable = sims.filter((s) => s.at.answered && view.some((m) => m.id === s.id && (m.status === "failed" || m.status === "unknown")));
+            if (tappable.length > 0) {
+              const s = pick(tappable);
+              const before = f;
+              f = sm.requeueSend(f, s.id, now);
+              if (f !== before) {
+                if (f.sends.find((x) => x.id === s.id)?.clientId !== s.clientId) fail("Retry changed the send's clientId");
+                s.at = fresh();
+                // Half the time its turn comes at once; else it waits in line
+                // behind a slow send (its first try's row may land meanwhile).
+                if (rnd() < 0.5) f = sm.startPost(f, s.id, now, CLOCK, false);
+                else s.queued = true;
+              }
+            }
+          } else if (r < 0.76 && sims.some((x) => x.queued)) {
+            // A queued Retry's turn comes — runSend's first move.
+            turn(pick(sims.filter((x) => x.queued)));
+          } else if (r < 0.78) {
+            // Someone else says gm; the viewer's other device says something.
+            if (rnd() < 0.5) {
+              server.push(srvC(`cm-r${run}-${n++}`, "gm", now, mode === "all" ? `cid-them-${run}-${n}` : null, { handle: "someoneelse" }));
+            } else if (mode === "all") {
+              server.push(srvC(`cm-r${run}-${n++}`, pick(["gm", "wagmi"]), now, `cid-phone-${run}-${n}`));
+            } else {
+              server.push(srvC(`cm-r${run}-${n++}`, `phone ${n}`, now, null));
+            }
+          } else {
+            const batch = server.slice(delivered).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+            delivered = server.length;
+            f = sm.receivePoll(f, batch, VIEWER);
+          }
+          invariant(false);
         }
-        invariant(false);
+        // At rest: every queued Retry's turn came, every POST answered (a
+        // write still pending lands or is lost), every row delivered.
+        for (const s of sims.filter((x) => x.queued)) turn(s);
+        for (const s of sims.filter((x) => !x.at.answered)) {
+          s.at.answered = true;
+          const row = s.at.committed ? server.find((x) => x.id === s.at.committed)! : null;
+          f = sm.answerSend(f, s.id, row ? SENT(row) : REFUSED);
+        }
+        f = sm.receivePoll(f, server.slice(delivered).sort((a, b) => a.createdAt.localeCompare(b.createdAt)), VIEWER);
+        f = sm.receivePoll(f, server, VIEWER); // a full refetch changes nothing
+        invariant(true);
+        if (keyed && server.some((r) => r.sender.handle === VIEWER && r.clientId && server.filter((x) => x.clientId === r.clientId).length > 1)) {
+          fail("one clientId wrote two rows");
+        }
       }
-      // At rest: every POST answered (a write still pending lands or is lost),
-      // every row delivered.
-      for (const s of sims.filter((x) => !x.answered)) {
-        s.answered = true;
-        const row = s.row ? server.find((x) => x.id === s.row)! : null;
-        f = sm.answerSend(f, s.id, row ? SENT(row) : REFUSED);
-      }
-      f = sm.receivePoll(f, server.slice(delivered).sort((a, b) => a.createdAt.localeCompare(b.createdAt)), VIEWER);
-      f = sm.receivePoll(f, server, VIEWER); // a full refetch changes nothing
-      invariant(true);
+      const what =
+        mode === "none"
+          ? "a server that keeps no clientId (identical gms, lost answers, late commits, swapped commits)"
+          : mode === "all"
+            ? "every row keyed, Retry tapped (at once or waiting in line) and idempotent, the viewer's other device saying the same gm"
+            : "keyed rows beside unkeyed ones, Retry tapped (at once or waiting in line) and idempotent";
+      check(`H9 ${runs} random sessions — ${what}: no duplicate, truth at rest`, failures === 0, firstFailure);
     }
-    check(`H9 ${runs} random sessions (identical gms, lost answers, late commits, swapped commits): no duplicate, truth at rest`, failures === 0, firstFailure);
   });
 
   // ───────────────────────────────────────────────────────────────────────
@@ -1038,6 +1368,395 @@ async function sectionH() {
     for (const v of ["server", "no-access", "chat-off"] as const) {
       check(`H13 ${v}: a notice is never handed to the local layer (it stays in memory)`, sm.settleQueue(q, v, [early]).local.length === 0);
     }
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H14  a send's clientId pairs its row exactly — and a Retry reuses it, so it never lands twice", async () => {
+    const C = "cid-h14-aaaaaaaa";
+    const pairsOf = (f: Feed) => [...sm.matchCopies(f)].map(([row, x]) => `${row}→${x.id}`).sort().join(",");
+    // ── exact beats identical text ──
+    let f = sentC(sm.EMPTY_FEED, "local-h14a", "gm", T0, C);
+    // The viewer's other device said gm first (no key: an old app) — the
+    // text / time rule alone would take it as this send's copy.
+    f = poll(f, srv("cmh14phone", "gm", T0 + 200), srvC("cmh14own", "gm", T0 + 400, C));
+    check("H14 the row carrying the send's clientId is its copy, not the earlier identical gm", pairsOf(f) === "cmh14own→local-h14a", pairsOf(f));
+    screenIs("H14 …in flight: that row is held, the other device's gm shows", f, [`local-h14a "gm" Sending…`, `cmh14phone "gm" delivered`]);
+    screenIs("H14 …the POST answers it: both real messages, once each", sm.answerSend(f, "local-h14a", SENT(srvC("cmh14own", "gm", T0 + 400, C))), [`cmh14phone "gm" delivered`, `cmh14own "gm" delivered`]);
+    screenIs("H14 …no answer: the exact row delivers it — the same two", sm.answerSend(f, "local-h14a", NO_ANSWER), [`cmh14phone "gm" delivered`, `cmh14own "gm" delivered`]);
+    let g = poll(sm.answerSend(sentC(sm.EMPTY_FEED, "local-h14b", "gm", T0, C), "local-h14b", NO_ANSWER), srv("cmh14phone2", "gm", T0 + 200));
+    screenIs("H14 before the exact row arrives, an unkeyed gm may stand in for a Not confirmed send (the text rule, as ever)", g, [`cmh14phone2 "gm" delivered`]);
+    g = poll(g, srvC("cmh14own2", "gm", T0 + 400, C));
+    screenIs("H14 …and when the exact row lands it takes its send back: both messages, once each", g, [`cmh14phone2 "gm" delivered`, `cmh14own2 "gm" delivered`]);
+    // ── a row carrying ANOTHER key is nobody's copy ──
+    screenIs(
+      "H14 a gm carrying another clientId (the viewer's other tab) is never held for this send, however well its text and time fit",
+      poll(sentC(sm.EMPTY_FEED, "local-h14c", "gm", T0, C), srvC("cmh14tab", "gm", T0 + 300, "cid-h14-othertab")),
+      [`local-h14c "gm" Sending…`, `cmh14tab "gm" delivered`]
+    );
+    // Updated on purpose 2026-10-20 (moderation review, S2-client-moderation-7).
+    // This used to pin that a row carrying the key but read as someone
+    // else's is not the send's copy. The route serves a row's clientId to its
+    // own sender only (serializeMessage: `m.sender.id === viewerId ?
+    // m.clientId : null`), so no such row can come from the server; the one
+    // real way a keyed row reads as someone else's is a room that does not
+    // know the viewer's handle yet (a host that passed none, an /api/me that
+    // failed) — and there `mine` left the send "Not confirmed" beside its own
+    // row. The key alone pairs it now.
+    const unknownViewer = sm.receivePoll(sm.answerSend(sentC(sm.EMPTY_FEED, "local-h14s", "gm", T0, C), "local-h14s", NO_ANSWER), [srvC("cmh14s", "gm", T0 + 300, C)], null);
+    check("H14 (a keyed row read while the room does not know the viewer reads as someone else's: mine false)", unknownViewer.rows[0]?.mine === false, JSON.stringify(unknownViewer.rows[0]));
+    screenIs(
+      "H14 …it still delivers its Not confirmed send — the server serves a clientId to its sender only, so the key alone is proof",
+      unknownViewer,
+      [`cmh14s "gm" delivered`]
+    );
+    screenIs(
+      "H14 …and is held while that send's POST is in flight (shown once)",
+      sm.receivePoll(sentC(sm.EMPTY_FEED, "local-h14t", "gm", T0, C), [srvC("cmh14t", "gm", T0 + 300, C)], null),
+      [`local-h14t "gm" Sending…`]
+    );
+    // ── Retry: the same key, and no time / arrival guess for its row ──
+    let r = sm.answerSend(sentC(sm.EMPTY_FEED, "local-h14r", "gm", T0, C), "local-h14r", NO_ANSWER);
+    r = sm.requeueSend(r, "local-h14r", T0 + 60 * SEC);
+    check("H14 Retry keeps the send's clientId (one key per typed message)", r.sends[0]?.clientId === C, String(r.sends[0]?.clientId));
+    r = sm.startPost(r, "local-h14r", T0 + 60 * SEC, CLOCK, false);
+    const firstTry = srvC("cmh14r", "gm", T0 + 300, C); // the FIRST POST's write, stamped a minute before the Retry began
+    const polled = poll(r, firstTry);
+    screenIs("H14 the first try's row arrives while the Retry is in flight: held — one message, Sending…", polled, [`local-h14r "gm" Sending…`]);
+    const idem = sm.answerSend(polled, "local-h14r", SENT(firstTry));
+    screenIs("H14 …the Retry's POST answers that same row (the server's idempotent answer): shown once", idem, [`cmh14r "gm" delivered`]);
+    check("H14 …and the send has left the model", idem.sends.length === 0 && idem.rows.length === 1);
+    screenIs("H14 …the idempotent answer first and the poll's copy after: still once", poll(sm.answerSend(r, "local-h14r", SENT(firstTry)), firstTry), [`cmh14r "gm" delivered`]);
+    screenIs("H14 …the Retry gets no answer either: its row still delivers it — once", sm.answerSend(polled, "local-h14r", NO_ANSWER), [`cmh14r "gm" delivered`]);
+    screenIs(
+      "H14 …the limiter refuses the Retry (429): the first try's row is proof it landed — delivered, never \"Not sent\" beside its own row",
+      poll(sm.answerSend(r, "local-h14r", REFUSED), firstTry),
+      [`cmh14r "gm" delivered`]
+    );
+    const unkeyed = poll(
+      sm.answerSend(sm.startPost(sm.requeueSend(sm.answerSend(sent(sm.EMPTY_FEED, "local-h14o", "gm", T0), "local-h14o", NO_ANSWER), "local-h14o", T0 + 60 * SEC), "local-h14o", T0 + 60 * SEC, CLOCK, false), "local-h14o", NO_ANSWER),
+      srv("cmh14o", "gm", T0 + 300)
+    );
+    screenIs(
+      "H14 (the same history with no key on the row — an older server: stamped before the Retry, it cannot be matched, and the room shows it beside a Not confirmed send. The key is what ends that pair.)",
+      unkeyed,
+      [`cmh14o "gm" delivered`, `local-h14o "gm" Not confirmed`]
+    );
+    // ── mixed rows ──
+    let mix = sentC(sm.EMPTY_FEED, "local-h14m1", "gm", T0, "cid-h14-m1");
+    mix = sentC(mix, "local-h14m2", "gm", T0 + SEC, "cid-h14-m2");
+    mix = sent(mix, "local-h14m3", "gm", T0 + 2 * SEC); // a send made with no key
+    const x = srv("cmh14x", "gm", T0 + 2_500);
+    const y = srvC("cmh14y", "gm", T0 + 2_600, "cid-h14-m2");
+    const z = srvC("cmh14z", "gm", T0 + 2_700, "cid-h14-m1");
+    const mixed = poll(mix, x, y, z);
+    check(
+      "H14 mixed rows: each keyed row takes its own send, the unkeyed one the send the exact pass left (by the text / time rule)",
+      pairsOf(mixed) === "cmh14x→local-h14m3,cmh14y→local-h14m2,cmh14z→local-h14m1",
+      pairsOf(mixed)
+    );
+    screenIs("H14 …all three held while their POSTs are out", mixed, [`local-h14m1 "gm" Sending…`, `local-h14m2 "gm" Sending…`, `local-h14m3 "gm" Sending…`]);
+    const done = sm.answerSend(sm.answerSend(sm.answerSend(mixed, "local-h14m1", SENT(z)), "local-h14m2", SENT(y)), "local-h14m3", SENT(x));
+    screenIs("H14 …and answered, three messages, once each", done, [`cmh14x "gm" delivered`, `cmh14y "gm" delivered`, `cmh14z "gm" delivered`]);
+    const partial = poll(mix, x, y);
+    check(
+      "H14 an unkeyed row takes the earliest-posted send the exact pass left (the old rule), never a keyed send's own row",
+      pairsOf(partial) === "cmh14x→local-h14m1,cmh14y→local-h14m2",
+      pairsOf(partial)
+    );
+    // ── the wire ──
+    const realFetch = globalThis.fetch;
+    const bodies: Record<string, unknown>[] = [];
+    try {
+      globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(JSON.stringify({ ok: true, message: srvC("cmh14w", "gm", T0, C) }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }) as unknown as typeof fetch;
+      await ss.sendRoomMessage("c-x", { body: "gm", clientId: C });
+      await ss.sendRoomMessage("c-x", { body: "gm", clientId: C }); // its Retry
+      await ss.sendRoomMessage("c-x", { body: "gm", clientId: "not a key!" });
+      await ss.sendRoomMessage("c-x", { body: "gm" });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    check("H14 the POST carries the send's clientId — the same one on its Retry", bodies[0]?.clientId === C && bodies[1]?.clientId === C, JSON.stringify(bodies.slice(0, 2)));
+    check("H14 …and never one outside the route's grammar (that would refuse the whole send 400)", bodies.length === 4 && !("clientId" in bodies[2]) && !("clientId" in bodies[3]), JSON.stringify(bodies.slice(2)));
+    const keys = Array.from({ length: 200 }, () => ss.newClientId());
+    check(
+      "H14 newClientId: 200 keys, every one in the route's grammar /^[A-Za-z0-9_-]{8,64}$/, no two alike",
+      keys.every((k) => ss.CLIENT_ID_PATTERN.test(k)) && new Set(keys).size === keys.length && String(ss.CLIENT_ID_PATTERN) === String(/^[A-Za-z0-9_-]{8,64}$/),
+      keys.find((k) => !ss.CLIENT_ID_PATTERN.test(k)) ?? ""
+    );
+    const gc = globalThis as unknown as { crypto?: unknown };
+    const desc = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    if (desc?.configurable) {
+      try {
+        Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true, writable: true });
+        const fb = Array.from({ length: 50 }, () => ss.newClientId());
+        check("H14 …and without crypto.randomUUID too (the fallback)", fb.every((k) => ss.CLIENT_ID_PATTERN.test(k)) && new Set(fb).size === fb.length && gc.crypto !== undefined, fb[0]);
+      } finally {
+        Object.defineProperty(globalThis, "crypto", desc);
+      }
+    }
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H15  moderation notices are the room's lines, and a ban takes the person's history with it", () => {
+    const BOB = { id: "u-bob", handle: "bob" };
+    /** A notice row as the PATCH writes it: the owner (the viewer) as sender. */
+    const notice = (id: string, kind: "warn" | "kick" | "ban", text: string, at: number, target = BOB): ServerRoomMessage => ({
+      ...srv(id, text, at),
+      kind,
+      target,
+    });
+    const vm = ss.vmFromServerMessage(notice("cmn1", "warn", "@bob was warned by an admin", T0), VIEWER);
+    check(
+      "H15 a row with a kind is a system line: not the viewer's (the owner wrote it), no author id to DM or moderate, its kind kept",
+      vm.system === true && vm.notice === "warn" && vm.mine === false && vm.userId === undefined && vm.handle === "system" && vm.text === "@bob was warned by an admin",
+      JSON.stringify(vm)
+    );
+    const plain = ss.vmFromServerMessage(srvC("cmp", "gm", T0, "cid-h15-plain"), VIEWER);
+    check("H15 a plain row is not (and keeps its clientId)", plain.system !== true && plain.notice === undefined && plain.mine === true && plain.clientId === "cid-h15-plain", JSON.stringify(plain));
+    check(
+      "H15 a kind this build does not know is still a notice — never shown as the owner speaking",
+      ss.vmFromServerMessage({ ...srv("cmq", "@bob was muted", T0), kind: "mute" as unknown as "warn" }, VIEWER).system === true
+    );
+    // A ban in a room already open.
+    let f = poll(sm.EMPTY_FEED, srv("cmb1", "gm", T0, { handle: "bob" }), srv("cmb2", "wagmi", T0 + SEC, { handle: "alice" }), srv("cmb3", "lol", T0 + 2 * SEC, { handle: "bob" }));
+    f = poll(f, notice("cmbN", "ban", "@bob was banned from the chat", T0 + 10 * SEC));
+    screenIs(
+      "H15 a ban notice takes the banned person's earlier rows out of a room already open; everyone else's and the notice stay",
+      f,
+      [`cmb2 "wagmi" delivered`, `cmbN "@bob was banned from the chat" delivered`]
+    );
+    screenIs("H15 …and the poll carrying it again changes nothing", poll(f, notice("cmbN", "ban", "@bob was banned from the chat", T0 + 10 * SEC)), [`cmb2 "wagmi" delivered`, `cmbN "@bob was banned from the chat" delivered`]);
+    const wk = poll(poll(sm.EMPTY_FEED, srv("cmw1", "gm", T0, { handle: "bob" })), notice("cmwN", "warn", "@bob was warned by an admin", T0 + SEC), notice("cmkN", "kick", "@bob was removed from the chat", T0 + 2 * SEC));
+    screenIs("H15 a warn or a kick hides nothing", wk, [`cmw1 "gm" delivered`, `cmwN "@bob was warned by an admin" delivered`, `cmkN "@bob was removed from the chat" delivered`]);
+    screenIs(
+      "H15 rows in the SAME page as an old ban notice are the server's current answer (an unban since): never hidden",
+      poll(sm.EMPTY_FEED, notice("cmsN", "ban", "@bob was banned from the chat", T0 + 10 * SEC), srv("cms1", "back", T0 + 20 * SEC, { handle: "bob" })),
+      [`cmsN "@bob was banned from the chat" delivered`, `cms1 "back" delivered`]
+    );
+    const idless: ServerRoomMessage = { ...srv("cmi1", "gm", T0, { handle: "Bob" }), sender: { handle: "Bob", displayName: "Bob", avatarUrl: null } };
+    screenIs("H15 a row from before sender ids (no userId) goes by handle", poll(poll(sm.EMPTY_FEED, idless), notice("cmiN", "ban", "@bob was banned from the chat", T0 + SEC)), [`cmiN "@bob was banned from the chat" delivered`]);
+    const renamed = poll(poll(sm.EMPTY_FEED, srv("cmr1", "gm", T0, { handle: "bobby" })), notice("cmrN", "ban", "@bob was banned from the chat", T0 + SEC, { id: "u-bobby", handle: "bob" }));
+    screenIs("H15 …while a row WITH a user id goes by the id, whatever the handle says", renamed, [`cmrN "@bob was banned from the chat" delivered`]);
+    // The owner's PATCH answer joins the same way (ChatRoom merges it through receivePoll).
+    const own = poll(sm.EMPTY_FEED, srv("cmo1", "gm", T0, { handle: "bob" }), srv("cmo2", "gm", T0 + SEC));
+    screenIs(
+      "H15 the owner's own ban answer drops bob's rows, never the owner's",
+      sm.receivePoll(own, [notice("cmoN", "ban", "@bob was banned from the chat", T0 + 5 * SEC)], VIEWER),
+      [`cmo2 "gm" delivered`, `cmoN "@bob was banned from the chat" delivered`]
+    );
+    screenIs(
+      "H15 dropAuthorRows (a ban answered with no notice) keeps rows newer than the ban and every system line",
+      sm.dropAuthorRows(poll(sm.EMPTY_FEED, srv("cmd1", "gm", T0, { handle: "bob" }), notice("cmdN", "warn", "@bob was warned by an admin", T0 + SEC), srv("cmd2", "later", T0 + 9 * SEC, { handle: "bob" })), BOB, T0 + 5 * SEC),
+      [`cmdN "@bob was warned by an admin" delivered`, `cmd2 "later" delivered`]
+    );
+    // A notice is never the copy of the owner's own identical send.
+    const same = poll(sent(sm.EMPTY_FEED, "local-h15", "@bob was warned by an admin", T0), notice("cmeN", "warn", "@bob was warned by an admin", T0 + 300));
+    screenIs("H15 a notice is never the copy of the owner's identical send", same, [`local-h15 "@bob was warned by an admin" Sending…`, `cmeN "@bob was warned by an admin" delivered`]);
+    // Banned / removed are final: nothing of the local layer, nothing sends.
+    const seeded: ChatMessageVM = { id: "seed-c-x-welcome", handle: "creator", displayName: "Creator", avatarUrl: null, text: "welcome", ts: T0 - 3_600 * SEC, pinned: true };
+    for (const v of ["banned", "removed"] as const) {
+      const view = sm.roomView(v, sm.EMPTY_FEED, [seeded], []);
+      check(`H15 ${v}: final — no seeded or stored row shows, and a send typed there is refused`, view !== null && view.length === 0 && sm.newSendRoute(v) === "refused", JSON.stringify(view));
+    }
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H16  serverSync reads a ban, a removal and a moderation answer as what the server said", async () => {
+    const realFetch = globalThis.fetch;
+    const json = (status: number, b: unknown) => (async () =>
+      new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+    const sentBodies: Record<string, unknown>[] = [];
+    const capture = (status: number, b: unknown) => (async (_u: unknown, init?: { body?: unknown }) => {
+      sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    try {
+      const READS: [string, typeof fetch, unknown][] = [
+        ["403 BANNED", json(403, { ok: false, error: "BANNED" }), ss.ROOM_BANNED],
+        ["403 MEMBERS_ONLY", json(403, { ok: false, error: "MEMBERS_ONLY" }), ss.ROOM_MEMBERS_ONLY],
+        ["403 GATE_NOT_MET", json(403, { ok: false, error: "GATE_NOT_MET" }), ss.ROOM_GATE_NOT_MET],
+        ["403 with another code", json(403, { ok: false, error: "SOMETHING_ELSE" }), ss.ROOM_NO_ACCESS],
+        ["403 with no body", (async () => new Response("<html>forbidden</html>", { status: 403 })) as unknown as typeof fetch, ss.ROOM_NO_ACCESS],
+        ["401", json(401, { ok: false, error: "UNAUTHORIZED" }), ss.ROOM_NO_ACCESS],
+      ];
+      for (const [what, answer, want] of READS) {
+        globalThis.fetch = answer;
+        const got = await ss.fetchRoomMessagesDetailed("sq-x");
+        check(`H16 a read answered ${what} → ${String(want)}`, got === want, String(got));
+      }
+      for (const code of ["BANNED", "MEMBERS_ONLY", "GATE_NOT_MET"]) {
+        globalThis.fetch = json(403, { ok: false, error: code });
+        check(`H16 …the coarse read keeps its old meaning for ${code} (null)`, (await ss.fetchRoomMessages("sq-x")) === null);
+      }
+      const N = { ...srv("cmh16n", "@bob was banned from the chat", T0), kind: "ban" as const, target: { id: "u-bob", handle: "bob" } };
+      globalThis.fetch = capture(200, { ok: true, action: "ban", notice: N });
+      const banned = await ss.moderateRoomMessage("c-x", "cmh16m", "ban", "  spam  ");
+      check("H16 a ban answered ok → ok, with the server's notice", banned.ok === true && banned.notice?.id === "cmh16n", JSON.stringify(banned));
+      check(
+        "H16 …the PATCH names the MESSAGE (the server finds its author) and a trimmed reason — never a target id or handle",
+        JSON.stringify(sentBodies[0]) === JSON.stringify({ action: "ban", messageId: "cmh16m", reason: "spam" }),
+        JSON.stringify(sentBodies[0])
+      );
+      const REFUSALS: [string, typeof fetch, string][] = [
+        ["403 NOT_ADMIN", json(403, { ok: false, error: "NOT_ADMIN" }), "NOT_ADMIN"],
+        ["400 CANNOT_MODERATE_OWNER", json(400, { ok: false, error: "CANNOT_MODERATE_OWNER" }), "CANNOT_MODERATE_OWNER"],
+        ["422 NEED_ONE_MEMBER", json(422, { ok: false, error: "NEED_ONE_MEMBER" }), "NEED_ONE_MEMBER"],
+        ["429 RATE_LIMITED", json(429, { ok: false, error: "RATE_LIMITED" }), "RATE_LIMITED"],
+        ["502 from a proxy (HTML)", (async () => new Response("<html>bad gateway</html>", { status: 502 })) as unknown as typeof fetch, ss.MODERATION_NO_ANSWER],
+        ["200 that is not ok", json(200, { ok: false }), ss.MODERATION_NO_ANSWER],
+        ["a dropped connection", (async () => { throw new TypeError("Failed to fetch"); }) as unknown as typeof fetch, ss.MODERATION_NO_ANSWER],
+      ];
+      for (const [what, answer, want] of REFUSALS) {
+        globalThis.fetch = answer;
+        const out = await ss.moderateRoomMessage("c-x", "cmh16m", "kick");
+        check(`H16 a kick answered ${what} → not ok (${want}) — nothing shows as done`, out.ok === false && out.error === want, JSON.stringify(out));
+      }
+      globalThis.fetch = capture(200, { ok: true });
+      const lifted = await ss.unbanRoomUser("c-x", "u-bob");
+      check("H16 unban sends {action: \"unban\", userId} and reads ok", lifted.ok === true && JSON.stringify(sentBodies[sentBodies.length - 1]) === JSON.stringify({ action: "unban", userId: "u-bob" }), JSON.stringify(sentBodies[sentBodies.length - 1]));
+      globalThis.fetch = json(200, { bans: [{ userId: "u-bob", handle: "bob", displayName: "", avatarUrl: null, reason: "spam", createdAt: iso(T0) }, { handle: "noid" }] });
+      const list = await ss.fetchRoomBans("c-x");
+      check(
+        "H16 the bans list reads the live bans (a malformed entry dropped, a blank name falls back to the handle)",
+        list.ok === true && list.bans.length === 1 && list.bans[0].displayName === "bob" && list.bans[0].reason === "spam",
+        JSON.stringify(list)
+      );
+      globalThis.fetch = json(403, { ok: false, error: "NOT_ADMIN" });
+      const refused = await ss.fetchRoomBans("c-x");
+      check("H16 …and a non-owner's read is a refusal, never an empty list", refused.ok === false && refused.error === "NOT_ADMIN", JSON.stringify(refused));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // H17–H20 added 2026-10-20 (moderation review: S2-client-clientid-1/-2,
+  // S2-client-moderation-3/-4).
+  await scenario("H17  a send an admin deleted never comes back — no empty row, no \"Not confirmed\", no Retry", () => {
+    const C = "cid-h17-aaaaaaaa";
+    /** The route's tombstone: body "", deleted, and the key — its sender's. */
+    const tomb = (id: string, at: number, clientId: string | null = C): ServerRoomMessage => ({ ...srvC(id, "", at, clientId), deleted: true });
+    const retry = (f: Feed, id: string) => sm.startPost(sm.requeueSend(f, id, T0 + 60 * SEC), id, T0 + 60 * SEC, CLOCK, false);
+    const lost = sm.answerSend(sentC(sm.EMPTY_FEED, "local-h17", "gm", T0, C), "local-h17", NO_ANSWER);
+    screenIs("H17 the POST's answer was lost: Not confirmed", lost, [`local-h17 "gm" Not confirmed`]);
+    // Poll first: the owner deleted the row before this mount ever showed it.
+    const polled = poll(lost, tomb("cmh17", T0 + 300));
+    screenIs("H17 poll first: the tombstone carrying the send's clientId takes the send with it — nothing shows, no Retry to post it again", polled, []);
+    check("H17 …the send left the model, and no row joined", polled.sends.length === 0 && polled.rows.length === 0, JSON.stringify({ sends: polled.sends.map((x) => x.id), rows: polled.rows.map((x) => x.id) }));
+    screenIs("H17 …and a page read before the delete, still carrying the row live, never brings it back", poll(polled, srvC("cmh17", "gm", T0 + 300, C)), []);
+    // Retry first: in flight when the tombstone arrives.
+    const inFlight = poll(retry(lost, "local-h17"), tomb("cmh17", T0 + 300));
+    screenIs("H17 Retry in flight, then the tombstone: the send waits for its POST's answer (Sending…)", inFlight, [`local-h17 "gm" Sending…`]);
+    const replay = sm.answerSend(inFlight, "local-h17", SENT(tomb("cmh17", T0 + 300)));
+    screenIs("H17 …the Retry's idempotent answer is the tombstone: nothing shows — never an empty bubble read as delivered", replay, []);
+    check("H17 …no row with an empty body joined, and the send is gone", replay.rows.length === 0 && replay.sends.length === 0, JSON.stringify(replay.rows));
+    const direct = sm.answerSend(retry(lost, "local-h17"), "local-h17", SENT(tomb("cmh17", T0 + 300)));
+    screenIs("H17 the Retry's answer is the first word of the delete: the same — nothing", direct, []);
+    screenIs("H17 …and the poll's tombstone after it changes nothing", poll(direct, tomb("cmh17", T0 + 300)), []);
+    // The first POST still out when its row was deleted.
+    let first = poll(sentC(sm.EMPTY_FEED, "local-h17f", "gm", T0, C), tomb("cmh17f", T0 + 300));
+    screenIs("H17 the first POST still out when the tombstone arrives: Sending… until it answers", first, [`local-h17f "gm" Sending…`]);
+    first = sm.answerSend(first, "local-h17f", SENT(srvC("cmh17f", "gm", T0 + 300, C)));
+    screenIs("H17 …its answer (the row as written, before the delete) does not bring the deleted message back", first, []);
+    // Whatever the send's phase.
+    screenIs("H17 a Retry the limiter refused (Not sent) whose first try's row was deleted: the tombstone takes it too", poll(sm.answerSend(retry(lost, "local-h17"), "local-h17", REFUSED), tomb("cmh17", T0 + 300)), []);
+    screenIs("H17 …as it does a Retry still waiting in line", poll(sm.requeueSend(lost, "local-h17", T0 + 60 * SEC), tomb("cmh17", T0 + 300)), []);
+    // Not this send's.
+    screenIs("H17 a tombstone carrying another key (the viewer's other tab) leaves the send as it was", poll(lost, tomb("cmh17x", T0 + 300, "cid-h17-othertab")), [`local-h17 "gm" Not confirmed`]);
+    screenIs("H17 …as does one carrying none", poll(lost, tomb("cmh17y", T0 + 300, null)), [`local-h17 "gm" Not confirmed`]);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H18  a Retry waiting in line behind a slow send takes its own row — one message, never twice", () => {
+    const CA = "cid-h18-aaaaaaaa";
+    const CB = "cid-h18-bbbbbbbb";
+    let f = sm.answerSend(sentC(sm.EMPTY_FEED, "local-h18a", "gm", T0, CA), "local-h18a", NO_ANSWER);
+    f = sentC(f, "local-h18b", "wagmi", T0 + 5 * SEC, CB); // B's POST is slow
+    f = sm.requeueSend(f, "local-h18a", T0 + 10 * SEC); // Retry A: it waits behind B (serialChain)
+    screenIs("H18 Retry A waits in line behind B's slow POST", f, [`local-h18b "wagmi" Sending…`, `local-h18a "gm" Sending…`]);
+    const firstTry = srvC("cmh18a", "gm", T0 + 300, CA);
+    f = poll(f, firstTry);
+    screenIs("H18 A's first try's row arrives while A waits: A shows once — its row, delivered", f, [`cmh18a "gm" delivered`, `local-h18b "wagmi" Sending…`]);
+    check("H18 …it is A's copy (a reply to A threads to it)", sm.copyIdOf(f, "local-h18a") === "cmh18a" && sm.replyTargetId(f, "local-h18a", new Map()) === "cmh18a");
+    const turned = sm.confirmByCopy(f, "local-h18a");
+    screenIs("H18 A's turn comes: confirmed by its own row — nothing posted again, the screen unchanged", turned, [`cmh18a "gm" delivered`, `local-h18b "wagmi" Sending…`]);
+    check("H18 …A left the model, B is untouched", turned.sends.map((x) => x.id).join() === "local-h18b" && turned.confirmed["cmh18a"] === true, turned.sends.map((x) => x.id).join());
+    check("H18 confirmByCopy changes nothing for a send with no exact row of its own", sm.confirmByCopy(turned, "local-h18b") === turned && sm.confirmByCopy(turned, "local-nope") === turned);
+    // Had it posted anyway: the replay answers that same row — still once.
+    let p = sm.startPost(f, "local-h18a", T0 + 40 * SEC, CLOCK, false);
+    p = sm.answerSend(sm.answerSend(p, "local-h18b", SENT(srvC("cmh18b", "wagmi", T0 + 5_300, CB))), "local-h18a", SENT(firstTry));
+    screenIs("H18 posted anyway, the replay answers that same row: each message once", p, [`cmh18a "gm" delivered`, `cmh18b "wagmi" delivered`]);
+    // An unkeyed identical gm is no proof for a queued send.
+    let u = sm.requeueSend(sm.answerSend(sentC(sm.EMPTY_FEED, "local-h18u", "gm", T0, CA), "local-h18u", NO_ANSWER), "local-h18u", T0 + 10 * SEC);
+    u = poll(u, srv("cmh18phone", "gm", T0 + 11 * SEC));
+    screenIs("H18 an unkeyed gm (the viewer's old app) never stands in for a queued Retry: both show", u, [`local-h18u "gm" Sending…`, `cmh18phone "gm" delivered`]);
+    check("H18 …and its turn still posts it", sm.copyIdOf(u, "local-h18u") === null && sm.confirmByCopy(u, "local-h18u") === u);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H19  a ban this mount saw keeps the banned person's rows out of every later page", () => {
+    const BOB = { id: "u-bob", handle: "bob" };
+    const banN: ServerRoomMessage = { ...srv("cmh19N", "@bob was banned from the chat", T0 + 10 * SEC), kind: "ban", target: BOB };
+    const N = `cmh19N "@bob was banned from the chat" delivered`;
+    let f = poll(sm.EMPTY_FEED, srv("cmh19a", "gm", T0, { handle: "alice" }));
+    f = sm.receivePoll(f, [banN], VIEWER); // the owner's own Ban answer
+    // The owner's poll went out just before the Ban committed and lands after.
+    const stale = [srv("cmh19b", "spam2", T0 + 8 * SEC, { handle: "bob" }), srv("cmh19c", "lol", T0 + 9 * SEC, { handle: "alice" })];
+    const late = poll(f, ...stale);
+    screenIs("H19 a page read before the ban committed: bob's row never joins, alice's does", late, [`cmh19a "gm" delivered`, `cmh19c "lol" delivered`, N]);
+    screenIs("H19 …the same page carrying the notice again: the same", poll(f, ...stale, banN), [`cmh19a "gm" delivered`, `cmh19c "lol" delivered`, N]);
+    screenIs("H19 …bob's rows from AFTER the ban (an unban since) join as ever", poll(late, srv("cmh19d", "back", T0 + 20 * SEC, { handle: "bob" })), [`cmh19a "gm" delivered`, `cmh19c "lol" delivered`, N, `cmh19d "back" delivered`]);
+    screenIs(
+      "H19 rows in the SAME page as a ban notice still stay (a first page after an unban shows the restored history)",
+      poll(sm.EMPTY_FEED, banN, srv("cmh19e", "old", T0 + 5 * SEC, { handle: "bob" })),
+      [`cmh19e "old" delivered`, N]
+    );
+    screenIs("H19 …matched by user id, whatever the handle says", poll(f, { ...srv("cmh19r", "spam", T0 + 9 * SEC, { handle: "bobby" }), sender: { id: "u-bob", handle: "bobby", displayName: "bobby", avatarUrl: null } }), [`cmh19a "gm" delivered`, N]);
+    // A ban answered with no notice is remembered the same way.
+    let g = poll(sm.EMPTY_FEED, srv("cmh19g", "gm", T0, { handle: "bob" }));
+    g = sm.dropAuthorRows(g, BOB, T0 + 10 * SEC);
+    screenIs("H19 a ban answered with no notice: bob's rows go, and a later stale page's never come back", poll(g, srv("cmh19h", "spam", T0 + 9 * SEC, { handle: "bob" })), []);
+    check(
+      "H19 one remembered ban per person (the latest)",
+      sm.dropAuthorRows(sm.dropAuthorRows(g, BOB, T0 + 5 * SEC), BOB, T0 + 30 * SEC).bans.length === 1 &&
+        sm.dropAuthorRows(g, BOB, T0 + 30 * SEC).bans[0]?.ts === T0 + 30 * SEC &&
+        sm.dropAuthorRows(g, BOB, T0 + 5 * SEC).bans[0]?.ts === T0 + 10 * SEC,
+      JSON.stringify(g.bans)
+    );
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H20  a quote leaves with the row it quotes (a ban, a delete) — no open screen keeps the words", () => {
+    const BOB = { id: "u-bob", handle: "bob" };
+    const banN: ServerRoomMessage = { ...srv("cmh20N", "@bob was banned from the chat", T0 + 10 * SEC), kind: "ban", target: BOB };
+    const N = `cmh20N "@bob was banned from the chat" delivered`;
+    check("H20 a server row carries the id it replies to", ss.vmFromServerMessage(srv("cmh20q", "re", T0, { replyToId: "cmh20p" }), VIEWER).replyToId === "cmh20p");
+    let f = poll(sm.EMPTY_FEED, srv("cmh20x", "<spam>", T0, { handle: "bob" }));
+    f = poll(f, srv("cmh20y", "lol what", T0 + SEC, { handle: "alice", replyToId: "cmh20x" }));
+    screenIs("H20 alice's reply quotes bob's spam", f, [`cmh20x "<spam>" delivered`, `cmh20y "lol what" delivered ↩<spam>`]);
+    screenIs("H20 the ban takes bob's row AND alice's quote of it", poll(f, banN), [`cmh20y "lol what" delivered`, N]);
+    screenIs("H20 …the owner's own ban answer the same", sm.receivePoll(f, [banN], VIEWER), [`cmh20y "lol what" delivered`, N]);
+    screenIs("H20 an admin's delete the same", sm.dropRow(f, "cmh20x"), [`cmh20y "lol what" delivered`]);
+    screenIs("H20 …and the server's tombstone on a poll", poll(f, { ...srv("cmh20x", "", T0, { handle: "bob" }), deleted: true }), [`cmh20y "lol what" delivered`]);
+    screenIs(
+      "H20 a reply in the SAME page as the ban never quotes the row the ban took",
+      poll(poll(sm.EMPTY_FEED, srv("cmh20x", "<spam>", T0, { handle: "bob" })), srv("cmh20z", "reply", T0 + SEC, { handle: "alice", replyToId: "cmh20x" }), banN),
+      [`cmh20z "reply" delivered`, N]
+    );
+    let h = sm.addSend(f, sm.makeSend(typedRow("local-h20", "ratio", T0 + 2 * SEC, { handle: "bob", displayName: "bob", text: "<spam>" }), null, "cmh20x", "queued"));
+    h = sm.startPost(h, "local-h20", T0 + 2 * SEC, CLOCK, false);
+    screenIs("H20 the viewer's own reply to it, still sending, quotes it", h, [`cmh20x "<spam>" delivered`, `cmh20y "lol what" delivered ↩<spam>`, `local-h20 "ratio" Sending… ↩<spam>`]);
+    h = poll(h, banN);
+    screenIs("H20 …until the ban: the quote goes, the send stays", h, [`cmh20y "lol what" delivered`, `local-h20 "ratio" Sending…`, N]);
+    screenIs("H20 …and its POST's row joins with no quote", sm.answerSend(h, "local-h20", SENT(srv("cmh20s", "ratio", T0 + 2_300, { replyToId: "cmh20x" }))), [`cmh20y "lol what" delivered`, `cmh20s "ratio" delivered`, N]);
+    screenIs(
+      "H20 a quote of a row that stays is untouched",
+      sm.dropRow(poll(f, srv("cmh20w", "other", T0 + 3 * SEC, { handle: "carol" })), "cmh20w"),
+      [`cmh20x "<spam>" delivered`, `cmh20y "lol what" delivered ↩<spam>`]
+    );
   });
 
   // ───────────────────────────────────────────────────────────────────────

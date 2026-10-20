@@ -4,7 +4,9 @@ import { ArrowLeft } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import {
+  blockedAuthorIdsFor,
   shapePosts,
+  viewerMayOpenPost,
   viewerMaySeePostsOf,
   visibleAuthorWhere,
 } from "@/lib/posts";
@@ -54,33 +56,47 @@ export default async function PostDetailPage({
     // The page gates the TOP post with viewerMaySeePostsOf; the thread needs
     // the same rule, or a protected account's replies render to a viewer the
     // by-id route would refuse. Query-shaped twin, same as the comments API.
-    prisma.post.findMany({
-      where: { parentPostId: id, ...visibleAuthorWhere(me?.id ?? null) },
-      orderBy: { createdAt: "asc" },
-      take: 200,
-      include: {
-        author: {
-          select: {
-            id: true,
-            username: true,
-            displayName: true,
-            avatarUrl: true,
+    // And the comments API's Block filter too: replies from anyone in a Block
+    // relation with the viewer (either direction) are left out of the SSR
+    // thread, while the reply count stays the stored total (see GET
+    // /api/posts/[id]/comments). The block lookup chains onto this branch
+    // only, so the top-post read still goes out alongside it.
+    (me ? blockedAuthorIdsFor(me.id) : Promise.resolve<string[]>([])).then(
+      (blockedAuthorIds) =>
+        prisma.post.findMany({
+          where: {
+            parentPostId: id,
+            ...visibleAuthorWhere(me?.id ?? null),
+            ...(blockedAuthorIds.length
+              ? { authorId: { notIn: blockedAuthorIds } }
+              : {}),
           },
-        },
-        media: { orderBy: { position: "asc" } },
-        bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
-        likes: me ? { where: { userId: me.id }, take: 1 } : false,
-        reposts: me ? { where: { userId: me.id }, take: 1 } : false,
-        _count: {
-          select: {
-            likes: true,
-            bookmarks: true,
-            reposts: true,
-            replies: true,
+          orderBy: { createdAt: "asc" },
+          take: 200,
+          include: {
+            author: {
+              select: {
+                id: true,
+                username: true,
+                displayName: true,
+                avatarUrl: true,
+              },
+            },
+            media: { orderBy: { position: "asc" } },
+            bookmarks: me ? { where: { userId: me.id }, take: 1 } : false,
+            likes: me ? { where: { userId: me.id }, take: 1 } : false,
+            reposts: me ? { where: { userId: me.id }, take: 1 } : false,
+            _count: {
+              select: {
+                likes: true,
+                bookmarks: true,
+                reposts: true,
+                replies: true,
+              },
+            },
           },
-        },
-      },
-    }),
+        })
+    ),
   ]);
   if (!postRow) notFound();
 
@@ -90,7 +106,9 @@ export default async function PostDetailPage({
   // rendered, so the post body ships inside the HTML. The whole page
   // 404s rather than showing a locked card, because unlike the profile
   // page there is no public header here worth keeping.
-  if (!(await viewerMaySeePostsOf(postRow.authorId, me?.id ?? null))) {
+  // …and blocks: a viewer in a Block relation with the author (either way)
+  // gets the same 404 — seeing a blocked person's post defeats the block.
+  if (!(await viewerMayOpenPost(postRow.authorId, me?.id ?? null))) {
     notFound();
   }
 
@@ -138,6 +156,9 @@ export default async function PostDetailPage({
             : null
         }
         initialComments={shapedComments}
+        // The STORED reply total: the thread is block-filtered, so an empty
+        // list beside a non-zero total means none can be shown, not none.
+        totalReplies={shapedTop.counts.comments}
       />
     </div>
   );

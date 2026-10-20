@@ -12,7 +12,7 @@
 // the demo cohort opens under DEMO_MODE / next dev. The real rooms API
 // must re-run the same membership check server-side.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Diamond, Lock, MessageCircle, Users } from "lucide-react";
@@ -49,15 +49,67 @@ import { loadLocalSyndicates } from "@/lib/syndicates/store";
 import { MembersPanel } from "@/components/frats/MembersPanel";
 import {
   fetchServerFrat,
+  fratFromServer,
   loadFratLink,
   loadFratMembers,
   loadLocalFrats,
   saveFratLink,
   saveFratMembers,
 } from "@/lib/frats/store";
+import type { SerializedFrat } from "@/lib/frats/serialize";
 import { ensureRoomTokenPin, type ChatAuthorVM } from "@/lib/chat/store";
 
 const BACK_HREF = "/communities?tab=frats";
+
+/** While Manage Members is open on a server frat, its roster is re-read this
+ *  often — the room's own Kick / Ban (or someone leaving) changes it under the
+ *  panel, and the panel's list is what the next save is made against. */
+const ROSTER_REFRESH_MS = 10_000;
+
+/** A server frat's roster, written over the localStorage overlay — only when
+ *  this browser HAS one for it (the board and the chats dropdown read it), so
+ *  a stale overlay is repaired and no new one is created. */
+function syncRosterMirror(fratId: string, members: FratMemberVM[]) {
+  if (loadFratMembers(fratId)) saveFratMembers(fratId, members);
+}
+
+/** PATCH /api/frats/[id]/members's answer, as far as the room reads it. */
+type RosterAnswer = {
+  ok?: boolean;
+  error?: unknown;
+  frat?: SerializedFrat;
+  handle?: unknown;
+  handles?: unknown;
+};
+
+/** The Members panel's strip for a refused roster save. `reloaded` = the
+ *  server's current roster has replaced the list (ROSTER_STALE and
+ *  MEMBER_BANNED re-read it; the strip never claims a reload that failed). */
+function rosterRefusalCopy(
+  code: string,
+  data: RosterAnswer | null,
+  reloaded: boolean
+): string {
+  const next = reloaded
+    ? "The current roster is loaded — make your change again."
+    : "Close and reopen Manage Members to load the current roster.";
+  if (code === "PAYOUTS_NEEDS_3_VERIFIED") {
+    return "Payouts are on — the roster must keep 3+ Verified members.";
+  }
+  if (code === "NOT_ADMIN") return "Only the frat's founder can edit the roster.";
+  if (code === "ROSTER_STALE") {
+    const names = (Array.isArray(data?.handles) ? data.handles : [])
+      .filter((h): h is string => typeof h === "string")
+      .map((h) => `@${h}`);
+    const who = names.length > 0 ? names.join(", ") : "Someone";
+    return `${who} ${names.length > 1 ? "are" : "is"} no longer on the roster — it changed since this list loaded (a kick, a ban or a leave). Nothing was saved. ${next}`;
+  }
+  if (code === "MEMBER_BANNED") {
+    const who = typeof data?.handle === "string" ? `@${data.handle}` : "That member";
+    return `${who} is banned from this frat's chat, so nothing was saved — unban them before giving them a seat. ${next}`;
+  }
+  return "Roster change didn't save — try again.";
+}
 
 // Resolution through the demo table follows the viewer's demo switch: a
 // link written while the switch was on must degrade to the honest
@@ -264,6 +316,10 @@ export function FratRoom({
          *  into ChatRoom so the viewer's own persisted messages read as
          *  `mine` on reload/other devices. */
         viewerHandle?: string | null;
+        /** The signed-in viewer's user id (server path only) — who to take
+         *  off the shown roster when the room says the viewer was removed
+         *  (ChatRoom's onMembershipLost). */
+        viewerId?: string | null;
         /** Server frats only: the viewer IS Frat.creatorId — the one caller
          *  PATCH /api/frats/[id]/link accepts (403 NOT_ADMIN for anyone
          *  else). Never the dev/beta grant that `admin` carries: that grant
@@ -359,8 +415,14 @@ export function FratRoom({
       }
       if (!alive) return;
       const seedCast = server.members;
-      const overlay = loadFratMembers(server.id);
-      const s = overlay ? { ...server, members: overlay } : server;
+      // ── A SERVER FRAT'S ROSTER IS THE SERVER'S ──
+      // The localStorage overlay used to win here, so a device that had ever
+      // edited the roster kept showing — and on its next save resubmitting —
+      // whoever was on it then, someone the owner had since kicked or banned
+      // included. The overlay is the roster for backendless frats only
+      // (resolveClient); here it is repaired to the server's instead.
+      const s = server;
+      syncRosterMirror(server.id, server.members);
       // ── IDENTITY IS THE USER ID; THE HANDLE IS ONLY A FALLBACK ──
       // FratMember.handle is written once at roster time and never rewritten,
       // and creatorHandle is the FOUNDER row's copy of it. Deriving ownership
@@ -394,6 +456,7 @@ export function FratRoom({
         server: true,
         seedCast,
         viewerHandle,
+        viewerId,
         // The id half of isCreator, exactly the route's own check
         // (frat.creatorId === user.id) — the handle fallback can drift.
         creator: viewerId !== null && viewerId === (server.creatorId || null),
@@ -425,6 +488,47 @@ export function FratRoom({
     },
     []
   );
+
+  // ── THE ROSTER A SAVE IS MADE AGAINST IS THE SERVER'S, KEPT FRESH ──
+  // A Kick or Ban in this room deletes the person's roster row on the server
+  // while this screen still lists them, and the members PATCH is a
+  // replace-all — so a save from that stale list used to seat them again.
+  // The server now refuses that (ROSTER_STALE, given `base` below); this
+  // keeps the list the owner edits current: re-read when Manage Members
+  // opens and while it stays open, and replaced by the server's own answer
+  // after every save.
+  /** Bumped by every save: a read that started before one never overwrites
+   *  what that save shows, or what it answered. */
+  const rosterSeqRef = useRef(0);
+  /** Saves still waiting on the server. */
+  const savingRef = useRef(0);
+  const adoptServerRoster = useCallback((fratId: string, members: FratMemberVM[]) => {
+    syncRosterMirror(fratId, members);
+    setState((p) =>
+      p.status === "ready" &&
+      p.server &&
+      p.s.id === fratId &&
+      // An unchanged roster (most refreshes) re-renders nothing.
+      JSON.stringify(p.s.members) !== JSON.stringify(members)
+        ? { ...p, s: { ...p.s, members } }
+        : p
+    );
+  }, []);
+  /** Re-read the server's roster; true = it is what the room now shows. */
+  const refreshRoster = useCallback(async (): Promise<boolean> => {
+    const seq = rosterSeqRef.current;
+    const fresh = await fetchServerFrat(id);
+    if (!fresh || savingRef.current > 0 || seq !== rosterSeqRef.current) return false;
+    adoptServerRoster(fresh.id, fresh.members);
+    return true;
+  }, [id, adoptServerRoster]);
+  const serverRoster = state.status === "ready" && state.server;
+  useEffect(() => {
+    if (!membersOpen || !serverRoster) return;
+    void refreshRoster();
+    const timer = setInterval(() => void refreshRoster(), ROSTER_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [membersOpen, serverRoster, refreshRoster]);
 
   const onPick = (t: PickedToken) => {
     const prevMint = linkedMint;
@@ -478,7 +582,9 @@ export function FratRoom({
   // Admin roster edits persist to the overlay and update the live room
   // (header count + panel) in place. Server frats sync through PATCH
   // /api/frats/[id]/members on top — overlay stays as the optimistic
-  // layer and reverts (with an inline error) when the server refuses.
+  // layer and reverts (with an inline error) when the server refuses; an
+  // ok answer's roster replaces it, and a refusal that says the list itself
+  // is out of date (ROSTER_STALE, MEMBER_BANNED) also re-reads the server's.
   const onMembersChange = (next: FratMemberVM[]) => {
     const prev = state.status === "ready" ? state.s.members : null;
     saveFratMembers(id, next);
@@ -487,40 +593,58 @@ export function FratRoom({
     );
     if (state.status !== "ready" || !state.server) return;
     setMembersError(null);
-    void fetch(`/api/frats/${encodeURIComponent(id)}/members`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      // FOUNDER rows are excluded: the server keeps that row itself and skips
-      // only the founder's CURRENT username, so echoing a renamed founder's
-      // FROZEN roster handle back made the rebuild try to recreate it as a
-      // MEMBER row and 500 on @@unique([fratId, handle]) — every roster save
-      // failing for exactly the person R108 handed the Manage button to.
-      body: JSON.stringify({
-        members: next.filter((m) => !m.founder).map((m) => m.handle),
-      }),
-    })
-      .then(async (res) => {
-        if (res.ok) return;
-        const data = (await res.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        throw new Error(data?.error ?? "SYNC_FAILED");
-      })
-      .catch((e: Error) => {
-        if (prev) {
-          saveFratMembers(id, prev);
-          setState((p) =>
-            p.status === "ready" ? { ...p, s: { ...p.s, members: prev } } : p
-          );
+    rosterSeqRef.current += 1;
+    const seq = rosterSeqRef.current;
+    savingRef.current += 1;
+    void (async () => {
+      let res: Response | null = null;
+      let data: RosterAnswer | null = null;
+      try {
+        res = await fetch(`/api/frats/${encodeURIComponent(id)}/members`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          // FOUNDER rows are excluded: the server keeps that row itself and
+          // skips only the founder's CURRENT username, so echoing a renamed
+          // founder's FROZEN roster handle back made the rebuild try to
+          // recreate it as a MEMBER row and 500 on @@unique([fratId, handle])
+          // — every roster save failing for exactly the person R108 handed the
+          // Manage button to.
+          //
+          // `base` is the roster this edit was made on (what the panel
+          // showed): a handle the edit keeps that the server no longer has —
+          // kicked, banned or gone since — is refused ROSTER_STALE instead of
+          // being seated again.
+          body: JSON.stringify({
+            members: next.filter((m) => !m.founder).map((m) => m.handle),
+            base: (prev ?? []).filter((m) => !m.founder).map((m) => m.handle),
+          }),
+        });
+        data = (await res.json().catch(() => null)) as RosterAnswer | null;
+      } catch {
+        res = null;
+      }
+      savingRef.current -= 1;
+      const latest = seq === rosterSeqRef.current;
+      if (res?.ok) {
+        // What the server saved — its bindings and live names — is the roster.
+        if (latest && data?.frat && Array.isArray(data.frat.members)) {
+          adoptServerRoster(id, fratFromServer(data.frat).members);
         }
-        setMembersError(
-          e.message === "PAYOUTS_NEEDS_3_VERIFIED"
-            ? "Payouts are on — the roster must keep 3+ Verified members."
-            : e.message === "NOT_ADMIN"
-              ? "Only the frat's founder can edit the roster."
-              : "Roster change didn't save — try again."
+        return;
+      }
+      const code = typeof data?.error === "string" ? data.error : "SYNC_FAILED";
+      if (latest && prev) {
+        saveFratMembers(id, prev);
+        setState((p) =>
+          p.status === "ready" ? { ...p, s: { ...p.s, members: prev } } : p
         );
-      });
+      }
+      // A list the server says is out of date is not put back as the truth:
+      // the server's roster is re-read, and the strip says whether it was.
+      const stale = code === "ROSTER_STALE" || code === "MEMBER_BANNED";
+      const reloaded = stale ? await refreshRoster() : false;
+      setMembersError(rosterRefusalCopy(code, data, reloaded));
+    })();
   };
 
   const roomIsAdmin = state.status === "ready" && state.admin;
@@ -714,6 +838,22 @@ export function FratRoom({
         onViewProfile={() => roomRouter.push(`/sq/${id}/profile`)}
         tokenPin={tokenPin}
         announceRef={announceRef}
+        // The owner kicked or banned the viewer (the server took the roster
+        // row): the header's roster stops counting them. The room itself
+        // shows the final "removed" / "banned" state.
+        onMembershipLost={() =>
+          setState((p) => {
+            if (p.status !== "ready" || !p.server) return p;
+            const isViewer = (m: FratVM["members"][number]) =>
+              p.viewerId && m.userId
+                ? m.userId === p.viewerId
+                : !!p.viewerHandle && m.handle.toLowerCase() === p.viewerHandle;
+            const members = p.s.members.filter((m) => m.founder || !isViewer(m));
+            return members.length === p.s.members.length
+              ? p
+              : { ...p, s: { ...p.s, members } };
+          })
+        }
         livePin={
           demoOn && s.isLive && founder
             ? {

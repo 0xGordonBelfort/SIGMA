@@ -7,7 +7,12 @@ import { getCurrentUser, requireUser } from "@/lib/auth";
 import { createNotification, fanoutMentions } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { resolvePostGates } from "@/lib/creatorSubs";
-import { viewerMaySeePostsOf, visibleAuthorWhere } from "@/lib/posts";
+import {
+  blockedAuthorIdsFor,
+  viewerMayOpenPost,
+  viewerMaySeePostsOf,
+  visibleAuthorWhere,
+} from "@/lib/posts";
 
 export async function GET(
   req: Request,
@@ -20,11 +25,30 @@ export async function GET(
   // reply count on the card, but nothing could ever render them.
   //
   // Unlike the timestamp cursors elsewhere (/api/posts/following et al.)
-  // this one is the id of the last reply served, fed to Prisma's native
-  // cursor. Replies are ordered ASCENDING, so a `createdAt > cursor`
-  // window would drop every reply sharing the boundary row's millisecond —
-  // exactly the truncation this is fixing, just moved to the page seam.
-  // The `id` tiebreak in the orderBy is what makes that keyset exact.
+  // this one is the id of the last reply served, resolved to that row's
+  // (createdAt, id) and applied as an explicit keyset below. Replies are
+  // ordered ASCENDING, so a `createdAt > cursor` window would drop every
+  // reply sharing the boundary row's millisecond — exactly the truncation
+  // this is fixing, just moved to the page seam. The `id` tiebreak in the
+  // orderBy is what makes that keyset exact.
+  //
+  // Not Prisma's native `cursor` + `skip: 1`: that skip assumes the cursor
+  // row is the first row of the filtered result, and it stops being one the
+  // moment the viewer blocks its author (block a reply's author, then Load
+  // more) — the skip then silently drops the next VISIBLE reply instead.
+  // The keyset excludes the anchor by position, whatever the filter says.
+  // The thread is part of the post: a viewer who may not open the post
+  // (a protected author they don't follow, or a Block either way) gets the
+  // same 404 the permalink and GET /api/posts/[id] give — never its replies.
+  const parent = await prisma.post.findUnique({
+    where: { id },
+    select: { authorId: true },
+  });
+  const viewer = await getCurrentUser().catch(() => null);
+  if (!parent || !(await viewerMayOpenPost(parent.authorId, viewer?.id ?? null))) {
+    return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  }
+
   const url = new URL(req.url);
   const cursor = url.searchParams.get("cursor");
   const rawLimit = Number(url.searchParams.get("limit") ?? 100);
@@ -36,14 +60,16 @@ export async function GET(
   // A cursor naming a row outside this thread would anchor the keyset at a
   // foreign timestamp and serve an arbitrary slice, so reject it up front
   // rather than returning a plausible-looking wrong page.
+  let anchor: { id: string; createdAt: Date } | null = null;
   if (cursor) {
-    const anchor = await prisma.post.findUnique({
+    const row = await prisma.post.findUnique({
       where: { id: cursor },
-      select: { parentPostId: true },
+      select: { id: true, parentPostId: true, createdAt: true },
     });
-    if (!anchor || anchor.parentPostId !== id) {
+    if (!row || row.parentPostId !== id) {
       return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
     }
+    anchor = { id: row.id, createdAt: row.createdAt };
   }
 
   // ── A REPLY IS THE PROTECTED AUTHOR'S CONTENT TOO ──
@@ -55,9 +81,38 @@ export async function GET(
   // own, so the spread is safe (see visibleAuthorWhere's contract).
   // Resolved once and reused by the subscriber redaction below — this used to
   // be read after the fetch, which is why the gate could not use it.
-  const viewer = await getCurrentUser().catch(() => null);
+
+  // ── NOR A REPLY FROM SOMEONE ON THE OTHER SIDE OF A BLOCK ──
+  // The feeds already drop authors in a Block relation with the viewer, in
+  // either direction (blockedAuthorIdsFor); the thread served them anyway.
+  // Same helper, same `authorId: { notIn }` the feeds AND next to
+  // visibleAuthorWhere — a top-level key, so the helper's OR stays the only
+  // OR at this level (the keyset's OR is nested inside AND). Signed-out
+  // readers have no blocks and skip the lookup. Reply COUNTS stay the stored
+  // totals (`_count.replies` on every card, this thread's parent included):
+  // a viewer with blocks can see fewer rows than the count says, by design —
+  // the count is not recomputed per viewer.
+  const blockedAuthorIds = viewer ? await blockedAuthorIdsFor(viewer.id) : [];
   const rows = await prisma.post.findMany({
-    where: { parentPostId: id, ...visibleAuthorWhere(viewer?.id ?? null) },
+    where: {
+      parentPostId: id,
+      ...visibleAuthorWhere(viewer?.id ?? null),
+      ...(blockedAuthorIds.length
+        ? { authorId: { notIn: blockedAuthorIds } }
+        : {}),
+      ...(anchor
+        ? {
+            AND: [
+              {
+                OR: [
+                  { createdAt: { gt: anchor.createdAt } },
+                  { createdAt: anchor.createdAt, id: { gt: anchor.id } },
+                ],
+              },
+            ],
+          }
+        : {}),
+    },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     include: {
       author: {
@@ -72,8 +127,6 @@ export async function GET(
     // Over-fetch by one to learn whether another page exists without a
     // second count query.
     take: limit + 1,
-    cursor: cursor ? { id: cursor } : undefined,
-    skip: cursor ? 1 : undefined,
   });
 
   const comments = rows.slice(0, limit);

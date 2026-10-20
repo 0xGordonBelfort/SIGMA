@@ -20,8 +20,20 @@
 // model, which must never turn a send into a plain, delivered-looking row on
 // that answer. fetchRoomMessages keeps the coarse contract (null) for every
 // other reader.
+//
+// ROOM MODERATION (2026-10-20). The room's OWNER warns, kicks, bans and
+// unbans through the PATCH; each answers a NOTICE row (kind warn | kick | ban,
+// sender = the owner, target = the person) that every viewer's poll carries
+// and the room renders as a system line. A banned viewer's read and send
+// answer 403 BANNED (ROOM_BANNED); a frat member taken off the roster reads
+// 403 MEMBERS_ONLY (ROOM_MEMBERS_ONLY); a community member taken off its
+// roster who no longer holds the gate's token reads 403 GATE_NOT_MET
+// (ROOM_GATE_NOT_MET — members skip the gate, so a member never would). Every
+// send carries a clientId, and the POST answers an existing row for a
+// clientId it has already written — so a Retry of a "Not confirmed" send can
+// never write a second row.
 
-import type { ChatMessageVM } from "./store";
+import type { ChatMessageVM, RoomNoticeKind } from "./store";
 
 export interface ServerRoomMessage {
   id: string;
@@ -39,6 +51,13 @@ export interface ServerRoomMessage {
     displayName: string;
     avatarUrl: string | null;
   };
+  /** A moderation notice (the PATCH wrote it; POST never can): the sender is
+   *  the owner who acted, `target` the person it is about. null / absent: a
+   *  plain chat message. Optional so an older response still parses. */
+  kind?: RoomNoticeKind | null;
+  target?: { id: string; handle: string } | null;
+  /** The idempotency key the sending client carried, when it carried one. */
+  clientId?: string | null;
 }
 
 export interface RoomFetchResult {
@@ -69,12 +88,33 @@ export const ROOM_FETCH_RETRY = "retry" as const;
 export const ROOM_CHAT_DISABLED = "chat-disabled" as const;
 
 /** The session may not read this room: 401 (signed out, or the cookie
- *  lapsed), 403 (MEMBERS_ONLY, GATE_NOT_MET), or a 409 other than
+ *  lapsed), a 403 with no code this module names, or a 409 other than
  *  CHAT_DISABLED. The room may well have a backend — this answer says
  *  nothing about that, so a send made here has FAILED (it cannot go), and is
  *  never absorbed as a plain local-layer row the way a real "no backend"
  *  (null) absorbs it. Only fetchRoomMessagesDetailed returns it. */
 export const ROOM_NO_ACCESS = "no-access" as const;
+
+/** 403 BANNED: the room's owner banned this viewer (a live RoomBan for the
+ *  room's scope). Final for the mount — the room says so and shows nothing
+ *  else, on a first read or on any later poll. Only fetchRoomMessagesDetailed
+ *  returns it. */
+export const ROOM_BANNED = "banned" as const;
+
+/** 403 MEMBERS_ONLY: a members-only room (a frat) whose roster does not hold
+ *  this viewer. On a first read that is plain no access; in a room this mount
+ *  could read, it means the viewer was taken off the roster (a kick). Only
+ *  fetchRoomMessagesDetailed returns it — ChatRoom tells the two apart. */
+export const ROOM_MEMBERS_ONLY = "members-only" as const;
+
+/** 403 GATE_NOT_MET: the room's token gate refused this viewer. On a first
+ *  read that is plain no access. In a room this mount could read while the
+ *  host said the viewer was a MEMBER it means more: members skip the gate
+ *  (the rooms route's resolveAccess), so the server is saying the viewer is
+ *  no member now — a kick, or a host's stale "joined" — and holds too little
+ *  to read as a non-member. Only fetchRoomMessagesDetailed returns it —
+ *  ChatRoom tells the cases apart. */
+export const ROOM_GATE_NOT_MET = "gate-not-met" as const;
 
 export type RoomFetchOutcome =
   | RoomFetchResult
@@ -82,8 +122,15 @@ export type RoomFetchOutcome =
   | typeof ROOM_FETCH_RETRY
   | typeof ROOM_CHAT_DISABLED;
 
-/** RoomFetchOutcome with 401 / 403 told apart from "no backend". */
-export type RoomFetchDetail = RoomFetchOutcome | typeof ROOM_NO_ACCESS;
+/** RoomFetchOutcome with 401 / 403 told apart from "no backend", and the
+ *  three 403s a room acts on (BANNED, MEMBERS_ONLY, GATE_NOT_MET) told apart
+ *  from the rest. */
+export type RoomFetchDetail =
+  | RoomFetchOutcome
+  | typeof ROOM_NO_ACCESS
+  | typeof ROOM_BANNED
+  | typeof ROOM_MEMBERS_ONLY
+  | typeof ROOM_GATE_NOT_MET;
 
 /** The coarse outcome: 401 / 403 read as `null` (this mount stays off the
  *  server), as they always have. */
@@ -92,7 +139,12 @@ export async function fetchRoomMessages(
   after?: string | null
 ): Promise<RoomFetchOutcome> {
   const out = await fetchRoomMessagesDetailed(roomKey, after);
-  return out === ROOM_NO_ACCESS ? null : out;
+  return out === ROOM_NO_ACCESS ||
+    out === ROOM_BANNED ||
+    out === ROOM_MEMBERS_ONLY ||
+    out === ROOM_GATE_NOT_MET
+    ? null
+    : out;
 }
 
 export async function fetchRoomMessagesDetailed(
@@ -118,7 +170,14 @@ export async function fetchRoomMessagesDetailed(
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
       return body?.error === "CHAT_DISABLED" ? ROOM_CHAT_DISABLED : ROOM_NO_ACCESS;
     }
-    if (res.status === 401 || res.status === 403) return ROOM_NO_ACCESS;
+    if (res.status === 403) {
+      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      if (body?.error === "BANNED") return ROOM_BANNED;
+      if (body?.error === "MEMBERS_ONLY") return ROOM_MEMBERS_ONLY;
+      if (body?.error === "GATE_NOT_MET") return ROOM_GATE_NOT_MET;
+      return ROOM_NO_ACCESS;
+    }
+    if (res.status === 401) return ROOM_NO_ACCESS;
     if (!res.ok) return null;
     const data = (await res.json()) as {
       ok?: boolean;
@@ -170,20 +229,48 @@ export type RoomSendOutcome =
 
 const NO_ANSWER: RoomSendOutcome = { kind: "no-answer" };
 
+/** The rooms API's clientId grammar (POST answers 400 INVALID_BODY to any
+ *  other). */
+export const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+
+/** A send's idempotency key, made once when the message is typed and carried
+ *  by every POST of it (Retry included): the POST answers the row it already
+ *  wrote for a clientId it has seen, so a retried send never lands twice. */
+export function newClientId(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  // No randomUUID (an old browser, a non-secure origin): 26 base-36 chars.
+  let id = "";
+  while (id.length < 26) id += Math.random().toString(36).slice(2);
+  return id.slice(0, 26);
+}
+
 export async function sendRoomMessage(
   roomKey: string,
-  input: { body: string; imageUrl?: string | null; replyToId?: string | null }
+  input: {
+    body: string;
+    imageUrl?: string | null;
+    replyToId?: string | null;
+    /** The send's idempotency key (newClientId). Sent only when it fits the
+     *  route's grammar — a malformed one would refuse the whole send. */
+    clientId?: string | null;
+  }
 ): Promise<RoomSendOutcome> {
   const abort =
     typeof AbortController !== "undefined" ? new AbortController() : null;
   const timer = abort ? setTimeout(() => abort.abort(), SEND_TIMEOUT_MS) : null;
+  const { clientId, ...rest } = input;
+  const payload =
+    typeof clientId === "string" && CLIENT_ID_PATTERN.test(clientId)
+      ? { ...rest, clientId }
+      : rest;
   try {
     const res = await fetch(
       `/api/rooms/${encodeURIComponent(roomKey)}/messages`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
+        body: JSON.stringify(payload),
         signal: abort?.signal,
       }
     );
@@ -209,25 +296,120 @@ export async function sendRoomMessage(
   }
 }
 
-export async function moderateRoomMessage(
+/** A moderation PATCH's answer. ok: the server did it — `notice` is the
+ *  notice row it wrote (warn / kick / ban), `message` the row it changed
+ *  (pin / unpin / delete). Not ok: `error` is the code the server stated, or
+ *  NO_ANSWER when nothing usable came back (the action may still have
+ *  landed — the next poll shows its notice if it did). */
+export type RoomModerationOutcome =
+  | { ok: true; notice: ServerRoomMessage | null; message: ServerRoomMessage | null }
+  | { ok: false; status: number | null; error: string };
+
+export const MODERATION_NO_ANSWER = "NO_ANSWER";
+
+export type RoomModerationAction = "pin" | "unpin" | "delete" | "warn" | "kick" | "ban";
+
+async function patchRoom(
   roomKey: string,
-  messageId: string,
-  action: "pin" | "unpin" | "delete"
-): Promise<boolean> {
+  payload: Record<string, unknown>
+): Promise<RoomModerationOutcome> {
   try {
     const res = await fetch(
       `/api/rooms/${encodeURIComponent(roomKey)}/messages`,
       {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, messageId }),
+        body: JSON.stringify(payload),
       }
     );
-    if (!res.ok) return false;
-    const data = (await res.json()) as { ok?: boolean };
-    return data.ok === true;
+    const data = (await res.json().catch(() => null)) as {
+      ok?: unknown;
+      error?: unknown;
+      notice?: ServerRoomMessage;
+      message?: ServerRoomMessage;
+    } | null;
+    if (res.ok && data?.ok === true) {
+      const row = (m: ServerRoomMessage | undefined) =>
+        m && typeof m.id === "string" && typeof m.createdAt === "string" ? m : null;
+      return { ok: true, notice: row(data.notice), message: row(data.message) };
+    }
+    if (!res.ok && typeof data?.error === "string") {
+      return { ok: false, status: res.status, error: data.error };
+    }
+    return { ok: false, status: res.status, error: MODERATION_NO_ANSWER };
   } catch {
-    return false;
+    return { ok: false, status: null, error: MODERATION_NO_ANSWER };
+  }
+}
+
+/** Pin / unpin / delete a row, or warn / kick / ban its AUTHOR. The server
+ *  resolves the author from the message — the client never names a target.
+ *  Success only on the server's ok. */
+export async function moderateRoomMessage(
+  roomKey: string,
+  messageId: string,
+  action: RoomModerationAction,
+  reason?: string
+): Promise<RoomModerationOutcome> {
+  const trimmed = reason?.trim();
+  return patchRoom(roomKey, {
+    action,
+    messageId,
+    ...(trimmed ? { reason: trimmed.slice(0, 280) } : {}),
+  });
+}
+
+/** Lift a ban (owner only): the RoomBan row is kept, stamped liftedAt. */
+export async function unbanRoomUser(
+  roomKey: string,
+  userId: string
+): Promise<RoomModerationOutcome> {
+  return patchRoom(roomKey, { action: "unban", userId });
+}
+
+/** One live ban, as GET /api/rooms/[roomKey]/bans lists it. */
+export interface RoomBanEntry {
+  userId: string;
+  handle: string;
+  displayName: string;
+  avatarUrl: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
+/** The room's live bans — owner only (403 NOT_ADMIN to anyone else). */
+export async function fetchRoomBans(
+  roomKey: string
+): Promise<{ ok: true; bans: RoomBanEntry[] } | { ok: false; status: number | null; error: string }> {
+  try {
+    const res = await fetch(
+      `/api/rooms/${encodeURIComponent(roomKey)}/bans`,
+      { cache: "no-store" }
+    );
+    const data = (await res.json().catch(() => null)) as {
+      bans?: unknown;
+      error?: unknown;
+    } | null;
+    if (res.ok && Array.isArray(data?.bans)) {
+      const bans = (data.bans as Partial<RoomBanEntry>[])
+        .filter((b): b is RoomBanEntry => typeof b?.userId === "string" && typeof b?.handle === "string")
+        .map((b) => ({
+          userId: b.userId,
+          handle: b.handle,
+          displayName: typeof b.displayName === "string" && b.displayName ? b.displayName : b.handle,
+          avatarUrl: typeof b.avatarUrl === "string" ? b.avatarUrl : null,
+          reason: typeof b.reason === "string" && b.reason.trim() ? b.reason : null,
+          createdAt: typeof b.createdAt === "string" ? b.createdAt : "",
+        }));
+      return { ok: true, bans };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      error: typeof data?.error === "string" ? data.error : MODERATION_NO_ANSWER,
+    };
+  } catch {
+    return { ok: false, status: null, error: MODERATION_NO_ANSWER };
   }
 }
 
@@ -239,13 +421,41 @@ export function isServerMessageId(id: string): boolean {
   );
 }
 
+/** The notice kind a wire row carries, or null for a plain message (an
+ *  unknown kind from a newer server is still a notice — never shown as the
+ *  owner speaking). */
+export function noticeKindOf(m: Pick<ServerRoomMessage, "kind">): RoomNoticeKind | null {
+  const k = m.kind;
+  if (k === null || k === undefined) return null;
+  return k === "warn" || k === "kick" || k === "ban" ? k : "warn";
+}
+
 /** Map a wire message into the room VM. `mine` keys off the viewer's
  *  handle so the viewer's own rows read right-aligned on every device —
- *  the one thing localStorage could never give the room. */
+ *  the one thing localStorage could never give the room. A NOTICE (kind set)
+ *  is a system line: no author, not the viewer's, nobody to DM or moderate. */
 export function vmFromServerMessage(
   m: ServerRoomMessage,
   viewerHandle: string | null | undefined
 ): ChatMessageVM {
+  const notice = noticeKindOf(m);
+  if (notice !== null) {
+    return {
+      id: m.id,
+      handle: "system",
+      displayName: "System",
+      avatarUrl: null,
+      text: m.body,
+      imageUrl: null,
+      ts: Date.parse(m.createdAt) || Date.now(),
+      pinned: m.pinnedAt != null,
+      mine: false,
+      system: true,
+      notice,
+      clientId: null,
+      replyTo: null,
+    };
+  }
   return {
     id: m.id,
     userId: m.sender.id,
@@ -259,6 +469,8 @@ export function vmFromServerMessage(
     mine:
       !!viewerHandle &&
       m.sender.handle.toLowerCase() === viewerHandle.toLowerCase(),
+    clientId: typeof m.clientId === "string" ? m.clientId : null,
+    replyToId: typeof m.replyToId === "string" ? m.replyToId : null,
     replyTo: null, // resolved by the merger, which holds the id → message map
   };
 }

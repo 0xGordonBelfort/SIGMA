@@ -1,0 +1,164 @@
+// Frat roster rules — the two the creator's roster edit enforces
+// (PATCH /api/frats/[id]/members), shared with the room moderation PATCH so a
+// Kick or Ban out of the frat room answers to exactly the same rules as
+// removing the person from the Members panel. Pure, apart from the default
+// handle predicate (isVerifiedHandle, the demo cast's flag-gated attestation —
+// a pinned keeper in src/lib/frats/demo.ts, read here, never changed).
+//
+//   • NEED_ONE_MEMBER — a frat is at least MIN_MEMBERS people, the founder
+//     included (the founder always stays and always counts).
+//   • PAYOUTS_NEEDS_3_VERIFIED — a payouts frat keeps ≥ PAYOUT_MIN_VERIFIED
+//     verified teammates (Matrix or higher), re-derived from badges by the
+//     caller, never trusted from a client meter.
+//
+// Refusing is the only thing these do: neither can switch payouts on (see
+// the "PAYOUTS IS AN OPT-IN" note in the members route).
+//
+// The members PATCH's own write plan lives here too (planRosterEdit): which
+// account each seat binds to, and the ROSTER_STALE refusal that stops a
+// stale list re-seating someone a Kick, Ban or Leave just took off.
+
+import { isVerifiedHandle, PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
+
+export const MIN_MEMBERS = 2;
+
+export type RosterRule = "NEED_ONE_MEMBER" | "PAYOUTS_NEEDS_3_VERIFIED";
+
+/** One seat on a roster: a bound account, or a handle with no account. */
+export interface RosterSeat {
+  userId: string | null;
+  handle: string;
+}
+
+/** Does a roster of `size` people (founder included) meet the minimum? */
+export function meetsMinMembers(size: number): boolean {
+  return size >= MIN_MEMBERS;
+}
+
+/** Verified teammates on a roster, as the members PATCH counts them: a BOUND
+ *  seat counts when its account is eligible (badges, by the caller's
+ *  predicate); an UNBOUND seat counts only through the demo cast's
+ *  attestation, which is false on every flag-off build. */
+export function countVerifiedSeats(
+  seats: readonly RosterSeat[],
+  isEligible: (userId: string) => boolean,
+  verifiedHandle: (handle: string) => boolean = isVerifiedHandle
+): number {
+  let verified = 0;
+  for (const s of seats) {
+    if (s.userId) {
+      if (isEligible(s.userId)) verified += 1;
+    } else if (verifiedHandle(s.handle)) {
+      verified += 1;
+    }
+  }
+  return verified;
+}
+
+/** Does a payouts roster with `verified` verified teammates still qualify? */
+export function meetsPayoutsRule(verified: number): boolean {
+  return verified >= PAYOUT_MIN_VERIFIED;
+}
+
+/** The first roster rule a roster breaks, or null. `verified` is only read
+ *  for a payouts frat. */
+export function rosterRuleViolation(args: {
+  size: number;
+  payoutsEnabled: boolean;
+  verified: number;
+}): RosterRule | null {
+  if (!meetsMinMembers(args.size)) return "NEED_ONE_MEMBER";
+  if (args.payoutsEnabled && !meetsPayoutsRule(args.verified)) {
+    return "PAYOUTS_NEEDS_3_VERIFIED";
+  }
+  return null;
+}
+
+/** The roster a Kick or Ban of `targetId` would leave — judged exactly as if
+ *  the creator had submitted the roster without them: the founder's seat
+ *  (always there, always counted) plus every MEMBER row not bound to the
+ *  target. A FOUNDER row is never removable, so it is never in `removed`.
+ *  `removed` = the target's MEMBER rows (0 = they are not on the roster). */
+export function rosterAfterRemoval(
+  rows: readonly { userId: string | null; handle: string; role: "FOUNDER" | "MEMBER" }[],
+  creatorId: string,
+  targetId: string
+): { seats: RosterSeat[]; removed: number } {
+  const members = rows.filter((r) => r.role === "MEMBER");
+  const kept = members.filter((r) => r.userId !== targetId);
+  return {
+    seats: [
+      { userId: creatorId, handle: "" },
+      ...kept.map((r) => ({ userId: r.userId, handle: r.handle })),
+    ],
+    removed: members.length - kept.length,
+  };
+}
+
+/** A roster handle exactly as the create route and the members PATCH store
+ *  it: trimmed, one leading @ dropped, lower case. */
+export function normalizeRosterHandle(raw: string): string {
+  return raw.trim().replace(/^@/, "").toLowerCase();
+}
+
+export type RosterEditPlan =
+  | { ok: true; seats: RosterSeat[] }
+  | { ok: false; error: "ROSTER_STALE"; handles: string[] };
+
+/** The seats a members PATCH writes — or why it must not write them.
+ *
+ *  ── A STALE LIST NEVER PUTS ANYONE BACK ──
+ *  The PATCH is a replace-all, and a Kick, a Ban or a Leave deletes the
+ *  person's row, so the list an owner's screen still holds after one of
+ *  those carries them — and resubmitting it used to re-create their seat,
+ *  re-bound by the username lookup (the "prior binding wins" rule below had
+ *  nothing left to find). Nothing in the list alone tells that resubmission
+ *  from a deliberate re-add, so the client also sends `base`: the roster its
+ *  edit was made against. A handle the edit KEEPS (in base and submitted)
+ *  that has no row any more was removed since that roster was read — by
+ *  moderation, by the person leaving, or by the owner's other device — and
+ *  the edit is refused, 409 ROSTER_STALE naming them, writing nothing. A
+ *  deliberate re-add is a handle that is NOT in base: it is new to this
+ *  edit, and binds as any new handle does. A client that sends no base (an
+ *  older bundle) is judged as before.
+ *
+ *  ── AN EXISTING ROW'S BINDING IS PRESERVED, NEVER RE-DERIVED ──
+ *  A REAL prior binding wins over the username lookup (FratMember.handle is
+ *  frozen while usernames change, so re-resolving it can hand the seat to a
+ *  stranger); a NULL one falls through to the lookup, which is the only path
+ *  that ever binds a teammate named before they signed up.
+ *
+ *  `handles` and `base` are normalised (normalizeRosterHandle); `priorRows`
+ *  are the frat's rows as they stand now, read under the roster lock. */
+export function planRosterEdit(args: {
+  handles: readonly string[];
+  base: ReadonlySet<string> | null;
+  priorRows: readonly { handle: string; userId: string | null }[];
+  idByHandle: ReadonlyMap<string, string>;
+}): RosterEditPlan {
+  const prior = new Map(
+    args.priorRows.map((r) => [r.handle.toLowerCase(), r.userId])
+  );
+  const base = args.base;
+  if (base) {
+    const stale = args.handles.filter((h) => base.has(h) && !prior.has(h));
+    if (stale.length > 0) return { ok: false, error: "ROSTER_STALE", handles: stale };
+  }
+  return {
+    ok: true,
+    seats: args.handles.map((h) => ({
+      handle: h,
+      userId: prior.get(h) ?? args.idByHandle.get(h) ?? null,
+    })),
+  };
+}
+
+/** The first seat bound to an account in `bannedIds` (a live room ban), or
+ *  null. An unbound seat is nobody's, so it is never a banned seat. */
+export function firstBannedSeat(
+  seats: readonly RosterSeat[],
+  bannedIds: readonly string[]
+): RosterSeat | null {
+  const banned = new Set(bannedIds);
+  return seats.find((s) => s.userId !== null && banned.has(s.userId)) ?? null;
+}
