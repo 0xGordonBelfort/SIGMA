@@ -6,6 +6,17 @@
 // When the frat has payoutsEnabled, the post-edit roster must still carry
 // ≥ PAYOUT_MIN_VERIFIED (3) verified teammates (Matrix or higher) —
 // re-derived here from badges, never trusted from the client meter.
+//
+// Body: { members: string[], base?: string[] } — `base` is the roster the
+// edit was made against (planRosterEdit, lib/frats/roster). Two refusals
+// keep a room moderation from being quietly undone by a roster save, both
+// 409 and both writing nothing:
+//   ROSTER_STALE { handles }  — the edit keeps someone a Kick, Ban or Leave
+//                               took off since `base` was read
+//   MEMBER_BANNED { handle }  — a seat would bind to an account with a live
+//                               ban in this frat's room (Unban first)
+// Both are decided inside the write's transaction, under the roster lock the
+// moderation PATCH's frat Kick / Ban also takes (lib/rooms/locks).
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -19,10 +30,16 @@ import { serializeFrat } from "@/lib/frats/serialize";
 // Ban out of a frat room answer to exactly what this edit enforces.
 import {
   countVerifiedSeats,
+  firstBannedSeat,
   meetsMinMembers,
   meetsPayoutsRule,
   MIN_MEMBERS,
+  normalizeRosterHandle,
+  planRosterEdit,
 } from "@/lib/frats/roster";
+import { banReadsAvailable, liveBansAmong } from "@/lib/rooms/bans";
+import { fratBanScope } from "@/lib/rooms/roomKey";
+import { fratRosterLockKey, takeRoomLock } from "@/lib/rooms/locks";
 
 export const dynamic = "force-dynamic";
 
@@ -59,9 +76,9 @@ export async function PATCH(
   if (!frat) return bad("NOT_FOUND", 404);
   if (frat.creatorId !== user.id) return bad("NOT_ADMIN", 403);
 
-  let body: { members?: unknown };
+  let body: { members?: unknown; base?: unknown };
   try {
-    body = (await req.json()) as { members?: unknown };
+    body = (await req.json()) as { members?: unknown; base?: unknown };
   } catch {
     return bad("INVALID_JSON");
   }
@@ -72,10 +89,24 @@ export async function PATCH(
   const handles: string[] = [];
   for (const m of raw) {
     if (typeof m !== "string") return bad("BAD_MEMBER");
-    const h = m.trim().replace(/^@/, "").toLowerCase();
+    const h = normalizeRosterHandle(m);
     if (!HANDLE_RE.test(h)) return bad("BAD_MEMBER_HANDLE");
     if (h === founderHandle) continue;
     if (!handles.includes(h)) handles.push(h);
+  }
+  // The roster the edit was made against — optional, so an older client is
+  // judged exactly as before; malformed is refused rather than ignored, so a
+  // client never believes its edit was checked when it was not.
+  let base: Set<string> | null = null;
+  if (body.base !== undefined) {
+    if (!Array.isArray(body.base) || body.base.length > MAX_MEMBERS * 2) {
+      return bad("BAD_BASE");
+    }
+    base = new Set();
+    for (const m of body.base) {
+      if (typeof m !== "string") return bad("BAD_BASE");
+      base.add(normalizeRosterHandle(m));
+    }
   }
   // Founder always stays — counts toward the totals.
   if (!meetsMinMembers(handles.length + 1)) return bad("NEED_ONE_MEMBER", 422);
@@ -129,35 +160,65 @@ export async function PATCH(
   // public roster listing under their own live name and avatar.
   //
   // So the prior binding wins for any handle already on the roster, and the
-  // username lookup is used only for handles that are genuinely new.
-  const priorRows = await prisma.fratMember.findMany({
-    where: { fratId: id },
-    select: { handle: true, userId: true },
-  });
-  const priorUserId = new Map(
-    priorRows.map((r) => [r.handle.toLowerCase(), r.userId])
-  );
+  // username lookup is used only for handles that are genuinely new — and a
+  // handle the edit KEEPS whose row a Kick, Ban or Leave has since deleted is
+  // not "genuinely new": it is refused ROSTER_STALE (planRosterEdit), never
+  // re-bound by the lookup. That is the stranger case again, by another door.
+  //
+  // ── AND A BANNED ACCOUNT NEVER GETS A SEAT ──
+  // The room refuses a banned user whatever the roster says (resolveAccess),
+  // but a seat is also a public roster listing and a payouts teammate, so a
+  // seat that would bind to a live-banned account is refused MEMBER_BANNED,
+  // naming the handle. The owner is never ban-checked (lib/rooms/bans). The
+  // ban is re-read INSIDE the transaction, under the roster lock, so a Ban
+  // committing mid-edit is either seen here or removes the seat after it.
+  // When this environment cannot read RoomBan at all, the edit is written
+  // unchecked, loudly — the rooms' own fail-open rule.
+  const scope = fratBanScope(id);
+  const checkBans = await banReadsAvailable(scope);
 
   // Replace-all sync (keep the FOUNDER row) — same discipline as the
   // launchpad whitelist: a resubmit is authoritative, no drift.
-  const updated = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
+    await takeRoomLock(tx, fratRosterLockKey(id));
+    const priorRows = await tx.fratMember.findMany({
+      where: { fratId: id },
+      select: { handle: true, userId: true },
+    });
+    const plan = planRosterEdit({ handles, base, priorRows, idByHandle });
+    if (!plan.ok) {
+      return {
+        ok: false as const,
+        body: { ok: false, error: plan.error, handles: plan.handles },
+      };
+    }
+    if (checkBans) {
+      const banned = await liveBansAmong(
+        tx,
+        scope,
+        plan.seats.flatMap((seat) => (seat.userId ? [seat.userId] : [])),
+        frat.creatorId
+      );
+      const hit = firstBannedSeat(plan.seats, banned);
+      if (hit) {
+        return {
+          ok: false as const,
+          body: { ok: false, error: "MEMBER_BANNED", handle: hit.handle },
+        };
+      }
+    }
     await tx.fratMember.deleteMany({
       where: { fratId: id, role: "MEMBER" },
     });
     await tx.fratMember.createMany({
-      data: handles.map((h) => ({
+      data: plan.seats.map((seat) => ({
         fratId: id,
-        handle: h,
-        // A REAL prior binding wins (that is the point — never re-derive an
-        // identity from a handle that may have changed hands). A NULL one does
-        // NOT: those rows are teammates named before they signed up, and the
-        // username lookup is the only path that ever binds them. Preserving
-        // null too would have frozen them unbindable forever.
-        userId: priorUserId.get(h) ?? idByHandle.get(h) ?? null,
+        handle: seat.handle,
+        userId: seat.userId,
         role: "MEMBER" as const,
       })),
     });
-    return tx.frat.findUniqueOrThrow({
+    const updated = await tx.frat.findUniqueOrThrow({
       where: { id },
       include: {
         members: {
@@ -170,9 +231,11 @@ export async function PATCH(
         },
       },
     });
+    return { ok: true as const, updated };
   });
+  if (!result.ok) return NextResponse.json(result.body, { status: 409 });
 
-  return NextResponse.json({ ok: true, frat: serializeFrat(updated) });
+  return NextResponse.json({ ok: true, frat: serializeFrat(result.updated) });
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -247,14 +310,23 @@ export async function DELETE(
   //
   // Still only ever the caller: userId equality, or a handle equal to the
   // caller's OWN username. There is no path here to name someone else.
-  const removed = await prisma.fratMember.deleteMany({
-    where: {
-      fratId: id,
-      OR: [
-        { userId: user.id },
-        { userId: null, handle: { equals: user.username, mode: "insensitive" } },
-      ],
-    },
+  //
+  // Under the roster lock the PATCH above takes (lib/rooms/locks): a roster
+  // edit already in flight read this row before it was deleted, and would
+  // otherwise re-create it after this answered "left". Waiting for it means
+  // the edit either finishes first (and this deletes its row) or reads the
+  // roster without this row and refuses ROSTER_STALE.
+  const removed = await prisma.$transaction(async (tx) => {
+    await takeRoomLock(tx, fratRosterLockKey(id));
+    return tx.fratMember.deleteMany({
+      where: {
+        fratId: id,
+        OR: [
+          { userId: user.id },
+          { userId: null, handle: { equals: user.username, mode: "insensitive" } },
+        ],
+      },
+    });
   });
   if (removed.count === 0) return bad("NOT_A_MEMBER", 404);
 

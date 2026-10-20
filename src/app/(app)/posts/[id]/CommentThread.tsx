@@ -19,12 +19,19 @@ interface CommentThreadProps {
     avatarUrl: string | null;
   } | null;
   initialComments: PostCardData[];
+  /** The post's STORED reply total (its counts.comments — the number its
+   *  card shows). The list is block-filtered and visibility-filtered, so an
+   *  empty list with replies stored means none can be shown to this viewer,
+   *  never that nobody replied. Only a known 0 says "No replies yet";
+   *  absent (unknown), the empty list makes no claim either way. */
+  totalReplies?: number;
 }
 
 export function CommentThread({
   postId,
   currentUser,
   initialComments,
+  totalReplies,
 }: CommentThreadProps) {
   const [comments, setComments] = useState<PostCardData[]>(initialComments);
   const [body, setBody] = useState("");
@@ -119,7 +126,7 @@ export function CommentThread({
       {/* Comments */}
       {comments.length === 0 ? (
         <div className="px-6 py-12 text-center text-ink-400">
-          No replies yet. Be the first.
+          {totalReplies === 0 ? "No replies yet. Be the first." : "No replies to show."}
         </div>
       ) : (
         <div>

@@ -26,9 +26,12 @@
 // sender = the owner, target = the person) that every viewer's poll carries
 // and the room renders as a system line. A banned viewer's read and send
 // answer 403 BANNED (ROOM_BANNED); a frat member taken off the roster reads
-// 403 MEMBERS_ONLY (ROOM_MEMBERS_ONLY). Every send carries a clientId, and the
-// POST answers an existing row for a clientId it has already written — so a
-// Retry of a "Not confirmed" send can never write a second row.
+// 403 MEMBERS_ONLY (ROOM_MEMBERS_ONLY); a community member taken off its
+// roster who no longer holds the gate's token reads 403 GATE_NOT_MET
+// (ROOM_GATE_NOT_MET — members skip the gate, so a member never would). Every
+// send carries a clientId, and the POST answers an existing row for a
+// clientId it has already written — so a Retry of a "Not confirmed" send can
+// never write a second row.
 
 import type { ChatMessageVM, RoomNoticeKind } from "./store";
 
@@ -85,7 +88,7 @@ export const ROOM_FETCH_RETRY = "retry" as const;
 export const ROOM_CHAT_DISABLED = "chat-disabled" as const;
 
 /** The session may not read this room: 401 (signed out, or the cookie
- *  lapsed), 403 (MEMBERS_ONLY, GATE_NOT_MET), or a 409 other than
+ *  lapsed), a 403 with no code this module names, or a 409 other than
  *  CHAT_DISABLED. The room may well have a backend — this answer says
  *  nothing about that, so a send made here has FAILED (it cannot go), and is
  *  never absorbed as a plain local-layer row the way a real "no backend"
@@ -104,6 +107,15 @@ export const ROOM_BANNED = "banned" as const;
  *  fetchRoomMessagesDetailed returns it — ChatRoom tells the two apart. */
 export const ROOM_MEMBERS_ONLY = "members-only" as const;
 
+/** 403 GATE_NOT_MET: the room's token gate refused this viewer. On a first
+ *  read that is plain no access. In a room this mount could read while the
+ *  host said the viewer was a MEMBER it means more: members skip the gate
+ *  (the rooms route's resolveAccess), so the server is saying the viewer is
+ *  no member now — a kick, or a host's stale "joined" — and holds too little
+ *  to read as a non-member. Only fetchRoomMessagesDetailed returns it —
+ *  ChatRoom tells the cases apart. */
+export const ROOM_GATE_NOT_MET = "gate-not-met" as const;
+
 export type RoomFetchOutcome =
   | RoomFetchResult
   | null
@@ -111,12 +123,14 @@ export type RoomFetchOutcome =
   | typeof ROOM_CHAT_DISABLED;
 
 /** RoomFetchOutcome with 401 / 403 told apart from "no backend", and the
- *  two 403s a room acts on (BANNED, MEMBERS_ONLY) told apart from the rest. */
+ *  three 403s a room acts on (BANNED, MEMBERS_ONLY, GATE_NOT_MET) told apart
+ *  from the rest. */
 export type RoomFetchDetail =
   | RoomFetchOutcome
   | typeof ROOM_NO_ACCESS
   | typeof ROOM_BANNED
-  | typeof ROOM_MEMBERS_ONLY;
+  | typeof ROOM_MEMBERS_ONLY
+  | typeof ROOM_GATE_NOT_MET;
 
 /** The coarse outcome: 401 / 403 read as `null` (this mount stays off the
  *  server), as they always have. */
@@ -125,7 +139,10 @@ export async function fetchRoomMessages(
   after?: string | null
 ): Promise<RoomFetchOutcome> {
   const out = await fetchRoomMessagesDetailed(roomKey, after);
-  return out === ROOM_NO_ACCESS || out === ROOM_BANNED || out === ROOM_MEMBERS_ONLY
+  return out === ROOM_NO_ACCESS ||
+    out === ROOM_BANNED ||
+    out === ROOM_MEMBERS_ONLY ||
+    out === ROOM_GATE_NOT_MET
     ? null
     : out;
 }
@@ -157,6 +174,7 @@ export async function fetchRoomMessagesDetailed(
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
       if (body?.error === "BANNED") return ROOM_BANNED;
       if (body?.error === "MEMBERS_ONLY") return ROOM_MEMBERS_ONLY;
+      if (body?.error === "GATE_NOT_MET") return ROOM_GATE_NOT_MET;
       return ROOM_NO_ACCESS;
     }
     if (res.status === 401) return ROOM_NO_ACCESS;
@@ -452,6 +470,7 @@ export function vmFromServerMessage(
       !!viewerHandle &&
       m.sender.handle.toLowerCase() === viewerHandle.toLowerCase(),
     clientId: typeof m.clientId === "string" ? m.clientId : null,
+    replyToId: typeof m.replyToId === "string" ? m.replyToId : null,
     replyTo: null, // resolved by the merger, which holds the id → message map
   };
 }

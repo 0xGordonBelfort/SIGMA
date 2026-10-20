@@ -899,6 +899,13 @@ export function CommunityPage({
     if (!isMember) return;
     setIsMember(false);
     setMembers((m) => Math.max(0, m - 1));
+    // Forget the remembered join too, or the next mount would read this
+    // device's flag and show the room as joined again.
+    try {
+      window.localStorage.removeItem(`sigma:community-joined:${mint}`);
+    } catch {
+      /* localStorage unavailable */
+    }
   }
 
   /** Join for the chat gate — resolves true when membership took. Demo

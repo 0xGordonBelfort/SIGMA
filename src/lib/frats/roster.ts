@@ -13,6 +13,10 @@
 //
 // Refusing is the only thing these do: neither can switch payouts on (see
 // the "PAYOUTS IS AN OPT-IN" note in the members route).
+//
+// The members PATCH's own write plan lives here too (planRosterEdit): which
+// account each seat binds to, and the ROSTER_STALE refusal that stops a
+// stale list re-seating someone a Kick, Ban or Leave just took off.
 
 import { isVerifiedHandle, PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
 
@@ -89,4 +93,72 @@ export function rosterAfterRemoval(
     ],
     removed: members.length - kept.length,
   };
+}
+
+/** A roster handle exactly as the create route and the members PATCH store
+ *  it: trimmed, one leading @ dropped, lower case. */
+export function normalizeRosterHandle(raw: string): string {
+  return raw.trim().replace(/^@/, "").toLowerCase();
+}
+
+export type RosterEditPlan =
+  | { ok: true; seats: RosterSeat[] }
+  | { ok: false; error: "ROSTER_STALE"; handles: string[] };
+
+/** The seats a members PATCH writes — or why it must not write them.
+ *
+ *  ── A STALE LIST NEVER PUTS ANYONE BACK ──
+ *  The PATCH is a replace-all, and a Kick, a Ban or a Leave deletes the
+ *  person's row, so the list an owner's screen still holds after one of
+ *  those carries them — and resubmitting it used to re-create their seat,
+ *  re-bound by the username lookup (the "prior binding wins" rule below had
+ *  nothing left to find). Nothing in the list alone tells that resubmission
+ *  from a deliberate re-add, so the client also sends `base`: the roster its
+ *  edit was made against. A handle the edit KEEPS (in base and submitted)
+ *  that has no row any more was removed since that roster was read — by
+ *  moderation, by the person leaving, or by the owner's other device — and
+ *  the edit is refused, 409 ROSTER_STALE naming them, writing nothing. A
+ *  deliberate re-add is a handle that is NOT in base: it is new to this
+ *  edit, and binds as any new handle does. A client that sends no base (an
+ *  older bundle) is judged as before.
+ *
+ *  ── AN EXISTING ROW'S BINDING IS PRESERVED, NEVER RE-DERIVED ──
+ *  A REAL prior binding wins over the username lookup (FratMember.handle is
+ *  frozen while usernames change, so re-resolving it can hand the seat to a
+ *  stranger); a NULL one falls through to the lookup, which is the only path
+ *  that ever binds a teammate named before they signed up.
+ *
+ *  `handles` and `base` are normalised (normalizeRosterHandle); `priorRows`
+ *  are the frat's rows as they stand now, read under the roster lock. */
+export function planRosterEdit(args: {
+  handles: readonly string[];
+  base: ReadonlySet<string> | null;
+  priorRows: readonly { handle: string; userId: string | null }[];
+  idByHandle: ReadonlyMap<string, string>;
+}): RosterEditPlan {
+  const prior = new Map(
+    args.priorRows.map((r) => [r.handle.toLowerCase(), r.userId])
+  );
+  const base = args.base;
+  if (base) {
+    const stale = args.handles.filter((h) => base.has(h) && !prior.has(h));
+    if (stale.length > 0) return { ok: false, error: "ROSTER_STALE", handles: stale };
+  }
+  return {
+    ok: true,
+    seats: args.handles.map((h) => ({
+      handle: h,
+      userId: prior.get(h) ?? args.idByHandle.get(h) ?? null,
+    })),
+  };
+}
+
+/** The first seat bound to an account in `bannedIds` (a live room ban), or
+ *  null. An unbound seat is nobody's, so it is never a banned seat. */
+export function firstBannedSeat(
+  seats: readonly RosterSeat[],
+  bannedIds: readonly string[]
+): RosterSeat | null {
+  const banned = new Set(bannedIds);
+  return seats.find((s) => s.userId !== null && banned.has(s.userId)) ?? null;
 }

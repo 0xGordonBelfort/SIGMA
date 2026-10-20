@@ -56,6 +56,11 @@ export interface ChatMessageVM extends ChatAuthorVM {
   clientId?: string | null;
   /** Threaded reply — the quoted original renders above the body. */
   replyTo?: { handle: string; displayName: string; text: string } | null;
+  /** SERVER rows only: the server id of the row this one replies to (the
+   *  rooms API's replyToId). What lets a quote leave with its parent: when
+   *  the parent leaves the room (a delete, a ban), sendModel's dropRow clears
+   *  the quote of every row that names it — a fresh read would show none. */
+  replyToId?: string | null;
   /** IN MEMORY ONLY, never stored: the viewer's own send in a room the
    *  server backs, while the server has not confirmed it (sendModel's
    *  phase). "pending": "Sending…" — queued or on the wire. "failed": "Not

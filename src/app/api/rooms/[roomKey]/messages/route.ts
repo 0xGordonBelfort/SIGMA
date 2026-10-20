@@ -73,6 +73,7 @@ import {
 } from "@/lib/frats/roster";
 import { isBannedFromRoom, liveBannedUserIds } from "@/lib/rooms/bans";
 import { banScope, parseRoomKey, type RoomRef } from "@/lib/rooms/roomKey";
+import { fratRosterLockKey, roomUserLockKey, takeRoomLock } from "@/lib/rooms/locks";
 import {
   isNoticeKind,
   moderationRefusal,
@@ -761,7 +762,21 @@ export async function PATCH(
   // One transaction: the ban, the removal and the notice land together, or
   // none of them does and the caller is told so. Inside it, the order is the
   // stream moderation route's: the durable ban FIRST, then the removal.
+  //
+  // A Kick or Ban first takes the lock the write it must not interleave with
+  // also takes (lib/rooms/locks): a community Join of this user (it re-asks
+  // the ban under the same lock), or the frat's roster edit and Leave (the
+  // members route, which re-reads the roster and the bans under it). Either
+  // the other write commits first and this removal sees its row, or it waits
+  // and sees this ban / this missing row — never a seat or a membership
+  // written back on a read this transaction made false.
   const notice = await prisma.$transaction(async (tx) => {
+    if (action === "kick" || action === "ban") {
+      await takeRoomLock(
+        tx,
+        ref.kind === "frat" ? fratRosterLockKey(ref.fratId) : roomUserLockKey(scope, target.id)
+      );
+    }
     if (action === "ban") {
       await tx.roomBan.upsert({
         where: { scope_userId: { scope, userId: target.id } },

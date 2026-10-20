@@ -15,10 +15,14 @@
 //       rooms API's PATCH (moderateRoomMessage, never a local system line),
 //       offered only to the server's admin on someone else's real row, Kick
 //       never in a collection room; notices render as system lines; a banned
-//       or removed viewer gets a final state; the owner's Banned users sheet
-//       drops a row only after the unban answers ok; server pin / unpin /
-//       delete follow the server's verdict; a signed-out read of a room with
-//       no entity is a 404, not a 401
+//       or removed viewer gets a final state; a member the gate refuses
+//       after sync is told and the room asks again (never a frozen feed);
+//       "You were removed" only when the owner's notice was seen; moderation
+//       only while the viewer is known, one at a time, a second tap told to
+//       wait; the owner's Banned users sheet drops a row only after the
+//       unban answers ok (or NOT_FOUND: no live ban), on whatever list
+//       shows; server pin / unpin / delete follow the server's verdict; a
+//       signed-out read of a room with no entity is a 404, not a 401
 //   §C  the live room: Host Follow is the real follow; no menu item closes
 //       silently pretending to act
 //   §D  a DM share pays its SHARE engagement only after the DM is delivered
@@ -26,15 +30,18 @@
 //   §F  Pin to Profile: the session user, members only, two pinned
 //       communities at most, success only after the PUT
 //   §G  room bans: the schema is applied additively and declared to match
-//   §J  comment threads never serve a blocked author's reply
+//   §J  comment threads never serve a blocked author's reply, and an empty
+//       filtered thread never says nobody replied
 //   §H  EXECUTED: the chat send model's pure helpers, on concrete rows —
 //       no message looks delivered unless the server has it, nothing typed
 //       vanishes, nothing shows twice, a deleted copy takes its send with it,
 //       a reply to a copy-delivered send stays threaded, each settle shows
 //       only what it may, a send's clientId pairs its row exactly (and a
 //       Retry reuses it, so it never lands twice), moderation notices render
-//       as system lines and a ban takes the person's history with it, and
-//       none of it touches storage
+//       as system lines and a ban takes the person's history with it (and
+//       every quote of it, and every later page's copy of it), a deleted
+//       send never comes back as an empty row or a Retry, a Retry waiting
+//       in line takes its own row, and none of it touches storage
 //   §I  quick wins: a repost / quote of a post refuses a block (403 BLOCKED)
 //       and a post the viewer may not read (404) before the write, and every
 //       caller says so instead of a silent snap-back or a raw code; the clip
@@ -162,10 +169,23 @@ section("§B  Chat rooms");
   const canMod = /const canModerateServerRow = \(m: ChatMessageVM\) =>[\s\S]*?;\n/.exec(s)?.[0] ?? "";
   check(
     "…offered only to the server's admin, on a confirmed server row that is someone else's message and not a notice; Kick never in a collection room",
-    /serverBacked === true &&\s*serverAdmin &&\s*isServerMessageId\(m\.id\) &&\s*m\.status === undefined &&\s*!m\.system &&\s*!m\.notice &&\s*!m\.mine &&/.test(canMod) &&
+    /serverBacked === true &&\s*serverAdmin &&\s*isServerMessageId\(m\.id\) &&\s*m\.status === undefined &&\s*!m\.system &&\s*!m\.notice &&\s*!m\.mine &&\s*viewerLc !== null &&/.test(canMod) &&
+      /const canDmAuthor = \(m: ChatMessageVM\) =>\s*viewerLc !== null &&/.test(s) &&
       /const serverMod = canModerateServerRow\(m\);/.test(s) &&
       /const kickApplies = !roomKey\.startsWith\("col-"\);/.test(s),
-    `${f}: canModerateServerRow / serverMod / kickApplies`
+    `${f}: canModerateServerRow / serverMod / kickApplies (and never while the viewer's handle is unknown — every row would read as someone else's)`
+  );
+  // Updated on purpose 2026-10-20 (S2-client-moderation-8): a second
+  // Warn / Kick / Ban while one was out closed the menu and did nothing.
+  check(
+    "…one moderation at a time: while one is out the items are disabled, and a tap that gets through is told to wait — never dropped without a word",
+    /if \(moderatingRef\.current\) \{\s*showToast\("Wait for the last moderation to finish, then try again\."\);\s*return;\s*\}/.test(onServer) &&
+      /moderatingRef\.current = true;\s*setModerating\(true\);/.test(onServer) &&
+      /finally \{\s*moderatingRef\.current = false;\s*setModerating\(false\);\s*\}/.test(onServer) &&
+      /moderationBusy=\{serverMod && moderating\}/.test(s) &&
+      (s.match(/(?<!-)disabled=\{moderationBusy\}/g) ?? []).length === 3 &&
+      (s.match(/aria-disabled=\{moderationBusy\}/g) ?? []).length === 3,
+    `${f}: moderateOnServer's busy branch, the moderating state and the three disabled items`
   );
   check(
     "…and the PATCH's answer is read, never a bare boolean (pin / unpin / delete included)",
@@ -188,9 +208,22 @@ section("§B  Chat rooms");
       /if \(page === ROOM_BANNED\) \{[^}]*settleWith\("banned"\);/.test(s) &&
       /if \(read === ROOM_MEMBERS_ONLY && settledRef\.current === "server"\) \{[^}]*settleWith\("removed"\);/.test(s) &&
       /if \(error === "BANNED"\) \{\s*settleWith\("banned"\);/.test(s) &&
-      /return x === ROOM_MEMBERS_ONLY \? ROOM_NO_ACCESS : x;/.test(s) &&
+      /return x === ROOM_MEMBERS_ONLY \|\| x === ROOM_GATE_NOT_MET \? ROOM_NO_ACCESS : x;/.test(s) &&
       /const first = firstRead\(await fetchRoomMessagesDetailed\(roomKey\)\);/.test(s),
-    `${f}: the BANNED / MEMBERS_ONLY handling on every read path, and firstRead keeping a first MEMBERS_ONLY plain no access`
+    `${f}: the BANNED / MEMBERS_ONLY handling on every read path, and firstRead keeping a first MEMBERS_ONLY / GATE_NOT_MET plain no access`
+  );
+  // Updated on purpose 2026-10-20 (moderation review, S2-client-moderation-5):
+  // a kicked community member who no longer holds the token reads 403
+  // GATE_NOT_MET on every poll (members skip the gate; a former member does
+  // not), so the kick notice is never read. That was a silently frozen feed
+  // under an open composer.
+  const tick = body(s, /const tick = async \(\) => \{/);
+  check(
+    "…a gate refusal after sync while the host says joined is the membership going (members skip the gate): the Join gate comes back, neutral copy, the poll stops and the room asks again as no-access — never a frozen feed under an open composer",
+    /if \(read === ROOM_GATE_NOT_MET && settledRef\.current === "server" && joinedRef\.current\) \{\s*stopPoll\(\);\s*noteRemoval\(false\);\s*noAccess\(\);\s*return;\s*\}/.test(tick) &&
+      /const inc = read === ROOM_MEMBERS_ONLY \|\| read === ROOM_GATE_NOT_MET \? ROOM_NO_ACCESS : read;/.test(tick) &&
+      /if \(body\?\.error === "GATE_NOT_MET"\) return ROOM_GATE_NOT_MET;/.test(read("src/lib/chat/serverSync.ts")),
+    `${f}: tick's ROOM_GATE_NOT_MET branch; serverSync's 403 GATE_NOT_MET → ROOM_GATE_NOT_MET (executed in §H16)`
   );
   check(
     "…a community kick (JOIN_REQUIRED while the host says joined, or a live kick / ban notice about the viewer) tells the host (onMembershipLost) and CommunityPage flips isMember",
@@ -201,6 +234,21 @@ section("§B  Chat rooms");
       /function membershipLost\(\) \{\s*if \(!isMember\) return;\s*setIsMember\(false\);/.test(read("src/components/communities/CommunityPage.tsx")),
     `${f} / CommunityPage.tsx: the removal path`
   );
+  // Updated on purpose 2026-10-20 (S2-client-moderation-6): the host's
+  // "joined" can be stale (the dock remembers a join per browser, not per
+  // account), so a refusal alone never claims the owner acted.
+  const refused = /refusedRef\.current = \(id: string, error: string\) => \{[\s\S]*?\n  \};/.exec(s)?.[0] ?? "";
+  check(
+    "…\"You were removed from this chat\" only once this mount SAW a live kick / ban notice about the viewer; a JOIN_REQUIRED refusal or a gate refusal alone says the neutral \"not a member\"",
+    /\[id\]: removalSeenRef\.current\s*\? "You were removed from this chat"\s*: "You're not a member of this chat — join to post",/.test(refused) &&
+      /noteRemoval\(false\);/.test(refused) &&
+      (s.match(/noteRemoval\(true\)/g) ?? []).length === 1 &&
+      /raw\.target\?\.handle\.toLowerCase\(\) === me\s*\)\s*\)\s*\{\s*noteRemoval\(true\);/.test(s) &&
+      /if \(seen\) removalSeenRef\.current = true;\s*setRemovedNote\(removalSeenRef\.current \? "removed" : "not-member"\);/.test(s) &&
+      /\{removedNote === "removed"\s*\? "You were removed from this chat"\s*: "You're not a member of this chat"\}/.test(s) &&
+      (s.match(/"You were removed from this chat"/g) ?? []).length === 3,
+    `${f}: refusedRef's JOIN_REQUIRED copy, noteRemoval(seen), the composer band`
+  );
   check(
     "CommunityPage's join says a ban is a ban (403 BANNED), never \"you no longer hold enough\"",
     /code === "BANNED"\s*\?\s*"You've been banned from this community's chat\."/.test(read("src/components/communities/CommunityPage.tsx")),
@@ -208,13 +256,28 @@ section("§B  Chat rooms");
   );
   const sheet = read("src/components/chat/BannedUsersSheet.tsx");
   const unban = body(sheet, /async function unban\(b: RoomBanEntry\) \{/);
-  const unbanOk = unban.search(/if \(!res\.ok\) \{\s*setRowError\([\s\S]*?\);\s*return;\s*\}/);
+  // Updated on purpose 2026-10-20 (S2-client-bans-9): NOT_FOUND is the
+  // server saying no live ban exists, and a lift that happened is true for
+  // whatever list shows when it answers (a reopened sheet's included).
+  const unbanOk = unban.search(/if \(!res\.ok && res\.error !== "NOT_FOUND"\) \{\s*if \(session !== sessionRef\.current\) return;\s*setRowError\([\s\S]*?\);\s*return;\s*\}/);
+  const reloadFn = body(sheet, /const reload = useCallback\(async \(\) => \{/);
   check(
-    "the owner's Banned users sheet lists GET /bans and drops a row only after the unban PATCH answers ok",
-    /fetchRoomBans\(roomKey\)/.test(sheet) && /await unbanRoomUser\(roomKey, b\.userId\)/.test(unban) &&
+    "the owner's Banned users sheet lists GET /bans and drops a row only after the unban PATCH answers ok (or NOT_FOUND: no live ban exists) — on whatever list shows when it answers",
+    /fetchRoomBans\(roomKey\)/.test(sheet) && /res = await unbanRoomUser\(roomKey, b\.userId\);/.test(unban) &&
       unbanOk > 0 && unban.search(/bans: cur\.bans\.filter\(/) > unbanOk &&
+      // the only session gate before the filter is the refusal's own
+      (unban.slice(0, unban.search(/bans: cur\.bans\.filter\(/)).match(/session !== sessionRef\.current/g) ?? []).length === 1 &&
       /canReviewBans =\s*serverBacked === true && serverAdmin &&/.test(s) && /\{canReviewBans && \(\s*<BannedUsersSheet/.test(s),
     "src/components/chat/BannedUsersSheet.tsx: unban(); ChatRoom.tsx: canReviewBans"
+  );
+  check(
+    "…a list read that began before a lift answered never brings that person back, and an unban still on the wire stays busy across a close and reopen",
+    /const since = liftSeqRef\.current;/.test(reloadFn) &&
+      /bans: res\.bans\.filter\(\(b\) => \(liftedRef\.current\.get\(b\.userId\) \?\? -1\) <= since\)/.test(reloadFn) &&
+      /setBusy\(Object\.fromEntries\(\[\.\.\.inflightRef\.current\]/.test(reloadFn) &&
+      /liftedRef\.current\.set\(b\.userId, \+\+liftSeqRef\.current\);/.test(unban) &&
+      /inflightRef\.current\.add\(b\.userId\);/.test(unban) && /finally \{\s*inflightRef\.current\.delete\(b\.userId\);\s*\}/.test(unban),
+    "src/components/chat/BannedUsersSheet.tsx: reload() / unban()"
   );
   check(
     "…a server-backed message's pin / unpin / delete follow the rooms API's admin verdict, and the host's grant reaches only a room with no backend",
@@ -421,6 +484,23 @@ section("§J  Comment threads never serve a blocked author's reply");
     "J4 reply counts stay the stored totals on the permalink (top post and replies)",
     (page.match(/_count: \{\s*select: \{\s*likes: true,\s*bookmarks: true,\s*reposts: true,\s*replies: true,\s*\},\s*\},/g) ?? []).length === 2,
     "src/app/(app)/posts/[id]/page.tsx"
+  );
+  // Added 2026-10-20 (moderation review, S3-threads-2): with the filter, a
+  // thread whose replies are all block-related reads empty under a card that
+  // says "3 replies". The count is the stored total by design; the empty
+  // state must not then claim nobody replied.
+  const thread = read("src/app/(app)/posts/[id]/CommentThread.tsx");
+  const sheet = read("src/components/comments/InteractiveCommentsSheet.tsx");
+  check(
+    "J5 an empty filtered thread says \"nobody replied\" only when the stored total is a known 0 — the permalink's thread and the clip sheet alike (else a neutral \"to show\")",
+    /totalReplies\?: number;/.test(thread) &&
+      /\{totalReplies === 0 \? "No replies yet\. Be the first\." : "No replies to show\."\}/.test(thread) &&
+      (thread.match(/Be the first/g) ?? []).length === 1 &&
+      /totalCount\?: number;/.test(sheet) && /const threadKnownEmpty = totalCount === 0;/.test(sheet) &&
+      /\{load === "ready" && thread\.length === 0 && \(\s*<li[^>]*>\s*<div[^>]*>\s*\{threadKnownEmpty \? \(/.test(sheet) &&
+      /load === "ready" && \(thread\.length > 0 \|\| nextCursor \|\| threadKnownEmpty\)/.test(sheet) &&
+      (sheet.match(/Be the first to comment\./g) ?? []).length === 1,
+    "src/app/(app)/posts/[id]/CommentThread.tsx / src/components/comments/InteractiveCommentsSheet.tsx"
   );
 }
 
@@ -711,6 +791,7 @@ async function sectionH() {
       [/makeSend\(row, shipped, replyToId \?\? null, route === "refused" \? "refused" : "queued", newClientId\(\)\)/, "a send gets its clientId when it is typed"],
       [/clientId: s\.clientId,/, "every POST of a send carries the clientId it was typed with (a Retry included)"],
       [/if \(out\.kind === "refused"\) refusedRef\.current\(id, out\.error\);/, "a stated refusal reaches the room (BANNED / MEMBERS_ONLY / JOIN_REQUIRED)"],
+      [/const landed = copyIdOf\(feedRef\.current, id\);\s*if \(landed !== null\) \{\s*serverIdOfRef\.current\.set\(id, landed\);\s*commitFeed\(\(f\) => confirmByCopy\(f, id\)\);\s*return;\s*\}/, "a Retry whose own row arrived while it waited is confirmed by it, never posted again (§H18)"],
     ];
     const gone = PINS.filter(([re]) => !re.test(s)).map(([, what]) => what);
     check("H0 ChatRoom composes the send model the way §H runs it", gone.length === 0, `${f} no longer matches: ${gone.join("; ")}`);
@@ -1058,7 +1139,9 @@ async function sectionH() {
         /** One POST of a send: answered yet, refused, and the row it wrote
          *  (or, on the idempotent server, found). */
         type Attempt = { answered: boolean; refused: boolean; committed: string | null };
-        type Sim = { id: string; text: string; clientId: string; rows: string[]; at: Attempt };
+        /** `queued`: a Retry waiting in line (serialChain) behind a slow send —
+         *  not on the wire yet. */
+        type Sim = { id: string; text: string; clientId: string; rows: string[]; at: Attempt; queued?: boolean };
         const sims: Sim[] = [];
         const fresh = (): Attempt => ({ answered: false, refused: false, committed: null });
         const write = (s: Sim): string => {
@@ -1067,6 +1150,19 @@ async function sectionH() {
           s.rows.push(id);
           server.push(srvC(id, s.text, now + 50, keyed ? s.clientId : null));
           return id;
+        };
+        /** A queued Retry's turn (ChatRoom's runSend): its own row already
+         *  here confirms it with no POST; otherwise it goes on the wire. */
+        const turn = (s: Sim) => {
+          s.queued = false;
+          if (sm.copyIdOf(f, s.id) !== null) {
+            const before = f;
+            f = sm.confirmByCopy(f, s.id);
+            if (f === before) fail("confirmByCopy refused the send's exact row");
+            s.at = { answered: true, refused: false, committed: s.rows[0] ?? null };
+          } else {
+            f = sm.startPost(f, s.id, now, CLOCK, false);
+          }
         };
         /** Sends no row exists for: each still on screen, once. */
         const rowless = () => sims.filter((s) => s.rows.length === 0).length;
@@ -1089,7 +1185,7 @@ async function sectionH() {
         };
         for (let stepNo = 0; stepNo < 40; stepNo++) {
           now += Math.floor(rnd() * 3_000);
-          const posting = sims.filter((s) => !s.at.answered);
+          const posting = sims.filter((s) => !s.at.answered && !s.queued);
           const r = rnd();
           if (r < 0.22) {
             const id = `local-r${run}-${n++}`;
@@ -1127,10 +1223,16 @@ async function sectionH() {
               f = sm.requeueSend(f, s.id, now);
               if (f !== before) {
                 if (f.sends.find((x) => x.id === s.id)?.clientId !== s.clientId) fail("Retry changed the send's clientId");
-                f = sm.startPost(f, s.id, now, CLOCK, false);
                 s.at = fresh();
+                // Half the time its turn comes at once; else it waits in line
+                // behind a slow send (its first try's row may land meanwhile).
+                if (rnd() < 0.5) f = sm.startPost(f, s.id, now, CLOCK, false);
+                else s.queued = true;
               }
             }
+          } else if (r < 0.76 && sims.some((x) => x.queued)) {
+            // A queued Retry's turn comes — runSend's first move.
+            turn(pick(sims.filter((x) => x.queued)));
           } else if (r < 0.78) {
             // Someone else says gm; the viewer's other device says something.
             if (rnd() < 0.5) {
@@ -1147,8 +1249,9 @@ async function sectionH() {
           }
           invariant(false);
         }
-        // At rest: every POST answered (a write still pending lands or is
-        // lost), every row delivered.
+        // At rest: every queued Retry's turn came, every POST answered (a
+        // write still pending lands or is lost), every row delivered.
+        for (const s of sims.filter((x) => x.queued)) turn(s);
         for (const s of sims.filter((x) => !x.at.answered)) {
           s.at.answered = true;
           const row = s.at.committed ? server.find((x) => x.id === s.at.committed)! : null;
@@ -1165,8 +1268,8 @@ async function sectionH() {
         mode === "none"
           ? "a server that keeps no clientId (identical gms, lost answers, late commits, swapped commits)"
           : mode === "all"
-            ? "every row keyed, Retry tapped and idempotent, the viewer's other device saying the same gm"
-            : "keyed rows beside unkeyed ones, Retry tapped and idempotent";
+            ? "every row keyed, Retry tapped (at once or waiting in line) and idempotent, the viewer's other device saying the same gm"
+            : "keyed rows beside unkeyed ones, Retry tapped (at once or waiting in line) and idempotent";
       check(`H9 ${runs} random sessions — ${what}: no duplicate, truth at rest`, failures === 0, firstFailure);
     }
   });
@@ -1269,10 +1372,26 @@ async function sectionH() {
       poll(sentC(sm.EMPTY_FEED, "local-h14c", "gm", T0, C), srvC("cmh14tab", "gm", T0 + 300, "cid-h14-othertab")),
       [`local-h14c "gm" Sending…`, `cmh14tab "gm" delivered`]
     );
+    // Updated on purpose 2026-10-20 (moderation review, S2-client-moderation-7).
+    // This used to pin that a row carrying the key but read as someone
+    // else's is not the send's copy. The route serves a row's clientId to its
+    // own sender only (serializeMessage: `m.sender.id === viewerId ?
+    // m.clientId : null`), so no such row can come from the server; the one
+    // real way a keyed row reads as someone else's is a room that does not
+    // know the viewer's handle yet (a host that passed none, an /api/me that
+    // failed) — and there `mine` left the send "Not confirmed" beside its own
+    // row. The key alone pairs it now.
+    const unknownViewer = sm.receivePoll(sm.answerSend(sentC(sm.EMPTY_FEED, "local-h14s", "gm", T0, C), "local-h14s", NO_ANSWER), [srvC("cmh14s", "gm", T0 + 300, C)], null);
+    check("H14 (a keyed row read while the room does not know the viewer reads as someone else's: mine false)", unknownViewer.rows[0]?.mine === false, JSON.stringify(unknownViewer.rows[0]));
     screenIs(
-      "H14 someone else's row carrying this send's clientId (it is visible to the room) is not its copy — the key pairs the viewer's own rows only",
-      poll(sentC(sm.EMPTY_FEED, "local-h14s", "gm", T0, C), srvC("cmh14spoof", "gm", T0 + 300, C, { handle: "someoneelse" })),
-      [`local-h14s "gm" Sending…`, `cmh14spoof "gm" delivered`]
+      "H14 …it still delivers its Not confirmed send — the server serves a clientId to its sender only, so the key alone is proof",
+      unknownViewer,
+      [`cmh14s "gm" delivered`]
+    );
+    screenIs(
+      "H14 …and is held while that send's POST is in flight (shown once)",
+      sm.receivePoll(sentC(sm.EMPTY_FEED, "local-h14t", "gm", T0, C), [srvC("cmh14t", "gm", T0 + 300, C)], null),
+      [`local-h14t "gm" Sending…`]
     );
     // ── Retry: the same key, and no time / arrival guess for its row ──
     let r = sm.answerSend(sentC(sm.EMPTY_FEED, "local-h14r", "gm", T0, C), "local-h14r", NO_ANSWER);
@@ -1437,7 +1556,8 @@ async function sectionH() {
       const READS: [string, typeof fetch, unknown][] = [
         ["403 BANNED", json(403, { ok: false, error: "BANNED" }), ss.ROOM_BANNED],
         ["403 MEMBERS_ONLY", json(403, { ok: false, error: "MEMBERS_ONLY" }), ss.ROOM_MEMBERS_ONLY],
-        ["403 GATE_NOT_MET", json(403, { ok: false, error: "GATE_NOT_MET" }), ss.ROOM_NO_ACCESS],
+        ["403 GATE_NOT_MET", json(403, { ok: false, error: "GATE_NOT_MET" }), ss.ROOM_GATE_NOT_MET],
+        ["403 with another code", json(403, { ok: false, error: "SOMETHING_ELSE" }), ss.ROOM_NO_ACCESS],
         ["403 with no body", (async () => new Response("<html>forbidden</html>", { status: 403 })) as unknown as typeof fetch, ss.ROOM_NO_ACCESS],
         ["401", json(401, { ok: false, error: "UNAUTHORIZED" }), ss.ROOM_NO_ACCESS],
       ];
@@ -1446,7 +1566,7 @@ async function sectionH() {
         const got = await ss.fetchRoomMessagesDetailed("sq-x");
         check(`H16 a read answered ${what} → ${String(want)}`, got === want, String(got));
       }
-      for (const code of ["BANNED", "MEMBERS_ONLY"]) {
+      for (const code of ["BANNED", "MEMBERS_ONLY", "GATE_NOT_MET"]) {
         globalThis.fetch = json(403, { ok: false, error: code });
         check(`H16 …the coarse read keeps its old meaning for ${code} (null)`, (await ss.fetchRoomMessages("sq-x")) === null);
       }
@@ -1489,6 +1609,133 @@ async function sectionH() {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // H17–H20 added 2026-10-20 (moderation review: S2-client-clientid-1/-2,
+  // S2-client-moderation-3/-4).
+  await scenario("H17  a send an admin deleted never comes back — no empty row, no \"Not confirmed\", no Retry", () => {
+    const C = "cid-h17-aaaaaaaa";
+    /** The route's tombstone: body "", deleted, and the key — its sender's. */
+    const tomb = (id: string, at: number, clientId: string | null = C): ServerRoomMessage => ({ ...srvC(id, "", at, clientId), deleted: true });
+    const retry = (f: Feed, id: string) => sm.startPost(sm.requeueSend(f, id, T0 + 60 * SEC), id, T0 + 60 * SEC, CLOCK, false);
+    const lost = sm.answerSend(sentC(sm.EMPTY_FEED, "local-h17", "gm", T0, C), "local-h17", NO_ANSWER);
+    screenIs("H17 the POST's answer was lost: Not confirmed", lost, [`local-h17 "gm" Not confirmed`]);
+    // Poll first: the owner deleted the row before this mount ever showed it.
+    const polled = poll(lost, tomb("cmh17", T0 + 300));
+    screenIs("H17 poll first: the tombstone carrying the send's clientId takes the send with it — nothing shows, no Retry to post it again", polled, []);
+    check("H17 …the send left the model, and no row joined", polled.sends.length === 0 && polled.rows.length === 0, JSON.stringify({ sends: polled.sends.map((x) => x.id), rows: polled.rows.map((x) => x.id) }));
+    screenIs("H17 …and a page read before the delete, still carrying the row live, never brings it back", poll(polled, srvC("cmh17", "gm", T0 + 300, C)), []);
+    // Retry first: in flight when the tombstone arrives.
+    const inFlight = poll(retry(lost, "local-h17"), tomb("cmh17", T0 + 300));
+    screenIs("H17 Retry in flight, then the tombstone: the send waits for its POST's answer (Sending…)", inFlight, [`local-h17 "gm" Sending…`]);
+    const replay = sm.answerSend(inFlight, "local-h17", SENT(tomb("cmh17", T0 + 300)));
+    screenIs("H17 …the Retry's idempotent answer is the tombstone: nothing shows — never an empty bubble read as delivered", replay, []);
+    check("H17 …no row with an empty body joined, and the send is gone", replay.rows.length === 0 && replay.sends.length === 0, JSON.stringify(replay.rows));
+    const direct = sm.answerSend(retry(lost, "local-h17"), "local-h17", SENT(tomb("cmh17", T0 + 300)));
+    screenIs("H17 the Retry's answer is the first word of the delete: the same — nothing", direct, []);
+    screenIs("H17 …and the poll's tombstone after it changes nothing", poll(direct, tomb("cmh17", T0 + 300)), []);
+    // The first POST still out when its row was deleted.
+    let first = poll(sentC(sm.EMPTY_FEED, "local-h17f", "gm", T0, C), tomb("cmh17f", T0 + 300));
+    screenIs("H17 the first POST still out when the tombstone arrives: Sending… until it answers", first, [`local-h17f "gm" Sending…`]);
+    first = sm.answerSend(first, "local-h17f", SENT(srvC("cmh17f", "gm", T0 + 300, C)));
+    screenIs("H17 …its answer (the row as written, before the delete) does not bring the deleted message back", first, []);
+    // Whatever the send's phase.
+    screenIs("H17 a Retry the limiter refused (Not sent) whose first try's row was deleted: the tombstone takes it too", poll(sm.answerSend(retry(lost, "local-h17"), "local-h17", REFUSED), tomb("cmh17", T0 + 300)), []);
+    screenIs("H17 …as it does a Retry still waiting in line", poll(sm.requeueSend(lost, "local-h17", T0 + 60 * SEC), tomb("cmh17", T0 + 300)), []);
+    // Not this send's.
+    screenIs("H17 a tombstone carrying another key (the viewer's other tab) leaves the send as it was", poll(lost, tomb("cmh17x", T0 + 300, "cid-h17-othertab")), [`local-h17 "gm" Not confirmed`]);
+    screenIs("H17 …as does one carrying none", poll(lost, tomb("cmh17y", T0 + 300, null)), [`local-h17 "gm" Not confirmed`]);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H18  a Retry waiting in line behind a slow send takes its own row — one message, never twice", () => {
+    const CA = "cid-h18-aaaaaaaa";
+    const CB = "cid-h18-bbbbbbbb";
+    let f = sm.answerSend(sentC(sm.EMPTY_FEED, "local-h18a", "gm", T0, CA), "local-h18a", NO_ANSWER);
+    f = sentC(f, "local-h18b", "wagmi", T0 + 5 * SEC, CB); // B's POST is slow
+    f = sm.requeueSend(f, "local-h18a", T0 + 10 * SEC); // Retry A: it waits behind B (serialChain)
+    screenIs("H18 Retry A waits in line behind B's slow POST", f, [`local-h18b "wagmi" Sending…`, `local-h18a "gm" Sending…`]);
+    const firstTry = srvC("cmh18a", "gm", T0 + 300, CA);
+    f = poll(f, firstTry);
+    screenIs("H18 A's first try's row arrives while A waits: A shows once — its row, delivered", f, [`cmh18a "gm" delivered`, `local-h18b "wagmi" Sending…`]);
+    check("H18 …it is A's copy (a reply to A threads to it)", sm.copyIdOf(f, "local-h18a") === "cmh18a" && sm.replyTargetId(f, "local-h18a", new Map()) === "cmh18a");
+    const turned = sm.confirmByCopy(f, "local-h18a");
+    screenIs("H18 A's turn comes: confirmed by its own row — nothing posted again, the screen unchanged", turned, [`cmh18a "gm" delivered`, `local-h18b "wagmi" Sending…`]);
+    check("H18 …A left the model, B is untouched", turned.sends.map((x) => x.id).join() === "local-h18b" && turned.confirmed["cmh18a"] === true, turned.sends.map((x) => x.id).join());
+    check("H18 confirmByCopy changes nothing for a send with no exact row of its own", sm.confirmByCopy(turned, "local-h18b") === turned && sm.confirmByCopy(turned, "local-nope") === turned);
+    // Had it posted anyway: the replay answers that same row — still once.
+    let p = sm.startPost(f, "local-h18a", T0 + 40 * SEC, CLOCK, false);
+    p = sm.answerSend(sm.answerSend(p, "local-h18b", SENT(srvC("cmh18b", "wagmi", T0 + 5_300, CB))), "local-h18a", SENT(firstTry));
+    screenIs("H18 posted anyway, the replay answers that same row: each message once", p, [`cmh18a "gm" delivered`, `cmh18b "wagmi" delivered`]);
+    // An unkeyed identical gm is no proof for a queued send.
+    let u = sm.requeueSend(sm.answerSend(sentC(sm.EMPTY_FEED, "local-h18u", "gm", T0, CA), "local-h18u", NO_ANSWER), "local-h18u", T0 + 10 * SEC);
+    u = poll(u, srv("cmh18phone", "gm", T0 + 11 * SEC));
+    screenIs("H18 an unkeyed gm (the viewer's old app) never stands in for a queued Retry: both show", u, [`local-h18u "gm" Sending…`, `cmh18phone "gm" delivered`]);
+    check("H18 …and its turn still posts it", sm.copyIdOf(u, "local-h18u") === null && sm.confirmByCopy(u, "local-h18u") === u);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H19  a ban this mount saw keeps the banned person's rows out of every later page", () => {
+    const BOB = { id: "u-bob", handle: "bob" };
+    const banN: ServerRoomMessage = { ...srv("cmh19N", "@bob was banned from the chat", T0 + 10 * SEC), kind: "ban", target: BOB };
+    const N = `cmh19N "@bob was banned from the chat" delivered`;
+    let f = poll(sm.EMPTY_FEED, srv("cmh19a", "gm", T0, { handle: "alice" }));
+    f = sm.receivePoll(f, [banN], VIEWER); // the owner's own Ban answer
+    // The owner's poll went out just before the Ban committed and lands after.
+    const stale = [srv("cmh19b", "spam2", T0 + 8 * SEC, { handle: "bob" }), srv("cmh19c", "lol", T0 + 9 * SEC, { handle: "alice" })];
+    const late = poll(f, ...stale);
+    screenIs("H19 a page read before the ban committed: bob's row never joins, alice's does", late, [`cmh19a "gm" delivered`, `cmh19c "lol" delivered`, N]);
+    screenIs("H19 …the same page carrying the notice again: the same", poll(f, ...stale, banN), [`cmh19a "gm" delivered`, `cmh19c "lol" delivered`, N]);
+    screenIs("H19 …bob's rows from AFTER the ban (an unban since) join as ever", poll(late, srv("cmh19d", "back", T0 + 20 * SEC, { handle: "bob" })), [`cmh19a "gm" delivered`, `cmh19c "lol" delivered`, N, `cmh19d "back" delivered`]);
+    screenIs(
+      "H19 rows in the SAME page as a ban notice still stay (a first page after an unban shows the restored history)",
+      poll(sm.EMPTY_FEED, banN, srv("cmh19e", "old", T0 + 5 * SEC, { handle: "bob" })),
+      [`cmh19e "old" delivered`, N]
+    );
+    screenIs("H19 …matched by user id, whatever the handle says", poll(f, { ...srv("cmh19r", "spam", T0 + 9 * SEC, { handle: "bobby" }), sender: { id: "u-bob", handle: "bobby", displayName: "bobby", avatarUrl: null } }), [`cmh19a "gm" delivered`, N]);
+    // A ban answered with no notice is remembered the same way.
+    let g = poll(sm.EMPTY_FEED, srv("cmh19g", "gm", T0, { handle: "bob" }));
+    g = sm.dropAuthorRows(g, BOB, T0 + 10 * SEC);
+    screenIs("H19 a ban answered with no notice: bob's rows go, and a later stale page's never come back", poll(g, srv("cmh19h", "spam", T0 + 9 * SEC, { handle: "bob" })), []);
+    check(
+      "H19 one remembered ban per person (the latest)",
+      sm.dropAuthorRows(sm.dropAuthorRows(g, BOB, T0 + 5 * SEC), BOB, T0 + 30 * SEC).bans.length === 1 &&
+        sm.dropAuthorRows(g, BOB, T0 + 30 * SEC).bans[0]?.ts === T0 + 30 * SEC &&
+        sm.dropAuthorRows(g, BOB, T0 + 5 * SEC).bans[0]?.ts === T0 + 10 * SEC,
+      JSON.stringify(g.bans)
+    );
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H20  a quote leaves with the row it quotes (a ban, a delete) — no open screen keeps the words", () => {
+    const BOB = { id: "u-bob", handle: "bob" };
+    const banN: ServerRoomMessage = { ...srv("cmh20N", "@bob was banned from the chat", T0 + 10 * SEC), kind: "ban", target: BOB };
+    const N = `cmh20N "@bob was banned from the chat" delivered`;
+    check("H20 a server row carries the id it replies to", ss.vmFromServerMessage(srv("cmh20q", "re", T0, { replyToId: "cmh20p" }), VIEWER).replyToId === "cmh20p");
+    let f = poll(sm.EMPTY_FEED, srv("cmh20x", "<spam>", T0, { handle: "bob" }));
+    f = poll(f, srv("cmh20y", "lol what", T0 + SEC, { handle: "alice", replyToId: "cmh20x" }));
+    screenIs("H20 alice's reply quotes bob's spam", f, [`cmh20x "<spam>" delivered`, `cmh20y "lol what" delivered ↩<spam>`]);
+    screenIs("H20 the ban takes bob's row AND alice's quote of it", poll(f, banN), [`cmh20y "lol what" delivered`, N]);
+    screenIs("H20 …the owner's own ban answer the same", sm.receivePoll(f, [banN], VIEWER), [`cmh20y "lol what" delivered`, N]);
+    screenIs("H20 an admin's delete the same", sm.dropRow(f, "cmh20x"), [`cmh20y "lol what" delivered`]);
+    screenIs("H20 …and the server's tombstone on a poll", poll(f, { ...srv("cmh20x", "", T0, { handle: "bob" }), deleted: true }), [`cmh20y "lol what" delivered`]);
+    screenIs(
+      "H20 a reply in the SAME page as the ban never quotes the row the ban took",
+      poll(poll(sm.EMPTY_FEED, srv("cmh20x", "<spam>", T0, { handle: "bob" })), srv("cmh20z", "reply", T0 + SEC, { handle: "alice", replyToId: "cmh20x" }), banN),
+      [`cmh20z "reply" delivered`, N]
+    );
+    let h = sm.addSend(f, sm.makeSend(typedRow("local-h20", "ratio", T0 + 2 * SEC, { handle: "bob", displayName: "bob", text: "<spam>" }), null, "cmh20x", "queued"));
+    h = sm.startPost(h, "local-h20", T0 + 2 * SEC, CLOCK, false);
+    screenIs("H20 the viewer's own reply to it, still sending, quotes it", h, [`cmh20x "<spam>" delivered`, `cmh20y "lol what" delivered ↩<spam>`, `local-h20 "ratio" Sending… ↩<spam>`]);
+    h = poll(h, banN);
+    screenIs("H20 …until the ban: the quote goes, the send stays", h, [`cmh20y "lol what" delivered`, `local-h20 "ratio" Sending…`, N]);
+    screenIs("H20 …and its POST's row joins with no quote", sm.answerSend(h, "local-h20", SENT(srv("cmh20s", "ratio", T0 + 2_300, { replyToId: "cmh20x" }))), [`cmh20y "lol what" delivered`, `cmh20s "ratio" delivered`, N]);
+    screenIs(
+      "H20 a quote of a row that stays is untouched",
+      sm.dropRow(poll(f, srv("cmh20w", "other", T0 + 3 * SEC, { handle: "carol" })), "cmh20w"),
+      [`cmh20x "<spam>" delivered`, `cmh20y "lol what" delivered ↩<spam>`]
+    );
   });
 
   // ───────────────────────────────────────────────────────────────────────

@@ -72,6 +72,14 @@ export interface OwnSend {
   since: number;
 }
 
+/** A ban this mount saw take effect: who (their user id where known, else
+ *  the handle) and when (server clock). */
+export interface FeedBan {
+  id: string | null;
+  handle: string;
+  ts: number;
+}
+
 export interface Feed {
   /** Every server row this mount has, one per server id, in time order. */
   rows: ChatMessageVM[];
@@ -83,8 +91,25 @@ export interface Feed {
   /** When each row arrived (a running count), and the count so far. */
   arrived: Readonly<Record<string, number>>;
   arrivals: number;
+  /** Server ids that left the room (a tombstone, an admin's delete, a ban):
+   *  never shown again on this mount, whatever a page read before it or a
+   *  POST's answer still carries. */
+  gone: Readonly<Record<string, true>>;
+  /** The bans this mount saw take effect (a ban notice, the owner's own ban
+   *  answer). A LATER page's row by that person, stamped at or before the
+   *  ban, never joins: it was read before the ban committed, and every fresh
+   *  read hides it. */
+  bans: readonly FeedBan[];
 }
-export const EMPTY_FEED: Feed = { rows: [], sends: [], confirmed: {}, arrived: {}, arrivals: 0 };
+export const EMPTY_FEED: Feed = {
+  rows: [],
+  sends: [],
+  confirmed: {},
+  arrived: {},
+  arrivals: 0,
+  gone: {},
+  bans: [],
+};
 
 /** Where a send typed now goes, by how the room settled. A room the session
  *  cannot reach refuses at once: the message is never shown as sent. */
@@ -120,19 +145,15 @@ export function sendRow(s: OwnSend): ChatMessageVM {
 const carriesClientId = (row: ChatMessageVM) =>
   typeof row.clientId === "string" && row.clientId !== "";
 
-/** Is `row` EXACTLY send `s`'s row? The viewer's own, carrying the clientId
- *  that send was posted with. No text, time or arrival guess: the server
- *  wrote that key from that send's POST (this one or an earlier try of it) —
- *  so the row proves the send landed, even when a later try of it was
- *  refused (a Retry the limiter turned away). */
+/** Is `row` EXACTLY send `s`'s row? A row carrying the clientId that send
+ *  was typed with. No text, time, arrival or authorship guess: the server
+ *  wrote that key from that send's POST (this one or an earlier try of it),
+ *  and serves a row's clientId to its own sender only — so the row is the
+ *  viewer's even before the room knows the viewer's handle (`mine` false),
+ *  and it proves the send landed whatever the send's phase now: refused (a
+ *  Retry the limiter turned away), or queued (a Retry waiting in line). */
 function exactCopyOf(row: ChatMessageVM, s: OwnSend): boolean {
-  return (
-    row.mine === true &&
-    row.system !== true &&
-    s.postedAt !== null &&
-    s.clientId !== null &&
-    row.clientId === s.clientId
-  );
+  return row.system !== true && s.clientId !== null && row.clientId === s.clientId;
 }
 
 /** Is `row` the copy of send `s`, for a row that carries NO clientId (another
@@ -157,15 +178,21 @@ function isCopyOf(f: Feed, row: ChatMessageVM, s: OwnSend): boolean {
  *  whole feed every time, never decided once and kept, so a POST's own answer
  *  later can always correct a guess. First every row that carries a clientId
  *  takes the send it names (exact — it beats any identical text — and it
- *  delivers even a "Not sent" send: the row is proof it landed); then the
- *  rows without one, in time order, each take the earliest-posted in-flight
- *  send left that they fit, else the earliest-posted "Not confirmed" one: one
- *  row per send. A row carrying a clientId no send of this mount has is
- *  nobody's copy. */
+ *  delivers even a "Not sent" send or a Retry still waiting in line: the row
+ *  is proof it landed); then the rows without one, in time order, each take
+ *  the earliest-posted in-flight send left that they fit, else the
+ *  earliest-posted "Not confirmed" one: one row per send. A row carrying a
+ *  clientId no send of this mount has is nobody's copy. */
 export function matchCopies(f: Feed): Map<string, OwnSend> {
   const pairs = new Map<string, OwnSend>();
   const open = f.sends
-    .filter((s) => s.phase === "sending" || s.phase === "unconfirmed" || s.phase === "refused")
+    .filter(
+      (s) =>
+        s.phase === "sending" ||
+        s.phase === "unconfirmed" ||
+        s.phase === "refused" ||
+        (s.phase === "queued" && s.clientId !== null)
+    )
     .sort((a, b) => (a.postedAt ?? 0) - (b.postedAt ?? 0));
   if (open.length === 0) return pairs;
   const take = (row: ChatMessageVM, s: OwnSend) => {
@@ -177,8 +204,11 @@ export function matchCopies(f: Feed): Map<string, OwnSend> {
     const s = open.find((x) => exactCopyOf(row, x));
     if (s) take(row, s);
   }
-  // The text / time rule never pairs a refused send: its text is no proof.
-  for (let i = open.length - 1; i >= 0; i--) if (open[i].phase === "refused") open.splice(i, 1);
+  // The text / time rule never pairs a refused send (its text is no proof)
+  // nor a queued one (nothing of it is on the wire).
+  for (let i = open.length - 1; i >= 0; i--) {
+    if (open[i].phase === "refused" || open[i].phase === "queued") open.splice(i, 1);
+  }
   for (const row of f.rows) {
     if (carriesClientId(row) || open.length === 0) continue;
     const fits = (phase: SendPhase) =>
@@ -191,8 +221,8 @@ export function matchCopies(f: Feed): Map<string, OwnSend> {
 
 /** What the room shows. A copy of an in-flight send is HELD — the send
  *  shows, "Sending…", until its POST answers. A copy of a "Not confirmed"
- *  send (or the exact row of a "Not sent" one) DELIVERS it — the row shows,
- *  the send does not. */
+ *  send (or the exact row of a "Not sent" one, or of a Retry waiting in
+ *  line) DELIVERS it — the row shows, the send does not. */
 export function feedView(f: Feed): ChatMessageVM[] {
   if (f.sends.length === 0) return f.rows;
   const held = new Set<string>();
@@ -207,10 +237,10 @@ export function feedView(f: Feed): ChatMessageVM[] {
   ].sort(byTs);
 }
 
-/** The server row a "Not confirmed" (or exactly-matched "Not sent") send
- *  was delivered as (the copy matchCopies pairs with it), or null. An
- *  in-flight send's copy is only held, never known to be its own until the
- *  POST answers. */
+/** The server row a "Not confirmed" (or exactly-matched "Not sent" or
+ *  queued) send was delivered as (the copy matchCopies pairs with it), or
+ *  null. An in-flight send's copy is only held, never known to be its own
+ *  until the POST answers. */
 export function copyIdOf(f: Feed, sendId: string): string | null {
   for (const [rowId, s] of matchCopies(f)) {
     if (s.id === sendId) return s.phase !== "sending" ? rowId : null;
@@ -232,36 +262,58 @@ export function replyTargetId(
   return known.get(parent) ?? copyIdOf(f, parent);
 }
 
-/** A server row left the room (an admin's delete, the server's tombstone).
- *  A send it had delivered goes with it: that send IS the row, and must not
- *  come back as "Not confirmed" / "Not sent" — with a Retry that would post
- *  the deleted message again. */
+/** A server row left the room (an admin's delete, the server's tombstone,
+ *  a ban). A send it had delivered goes with it: that send IS the row, and
+ *  must not come back as "Not confirmed" / "Not sent" — with a Retry that
+ *  would post the deleted message again. A reply that quoted it stops
+ *  quoting it (a fresh mount's read has no quote of a row it does not
+ *  serve), and the id is gone for good on this mount. */
 export function dropRow(f: Feed, rowId: string): Feed {
   if (!f.rows.some((r) => r.id === rowId)) return f;
   const s = matchCopies(f).get(rowId);
+  const sends = s && s.phase !== "sending" ? f.sends.filter((x) => x.id !== s.id) : f.sends;
   return {
     ...f,
-    rows: f.rows.filter((r) => r.id !== rowId),
-    sends: s && s.phase !== "sending" ? f.sends.filter((x) => x.id !== s.id) : f.sends,
+    rows: f.rows
+      .filter((r) => r.id !== rowId)
+      .map((r) => (r.replyToId === rowId && r.replyTo ? { ...r, replyTo: null } : r)),
+    sends: sends.map((x) =>
+      x.replyToId === rowId && x.row.replyTo ? { ...x, row: { ...x.row, replyTo: null } } : x
+    ),
+    gone: { ...f.gone, [rowId]: true },
   };
 }
 
+/** Is `r` by the person `who` names? By user id where both have one, else by
+ *  handle. Never a system line. */
+function byAuthor(r: ChatMessageVM, who: { id?: string | null; handle: string }): boolean {
+  if (r.system === true) return false;
+  return r.userId && who.id
+    ? r.userId === who.id
+    : r.handle.toLowerCase() === who.handle.toLowerCase();
+}
+
+/** Remember a ban (one entry per person, the latest ban's time). */
+function noteBan(f: Feed, ban: FeedBan): Feed {
+  const same = (b: FeedBan) =>
+    b.id && ban.id ? b.id === ban.id : b.handle.toLowerCase() === ban.handle.toLowerCase();
+  const had = f.bans.find(same);
+  if (had && had.ts >= ban.ts) return f;
+  return { ...f, bans: [...f.bans.filter((b) => !same(b)), ban] };
+}
+
 /** A ban took effect: the banned person's rows the feed shows from before
- *  `until` leave it (dropRow each — notices about them stay). Matched by the
- *  author's user id where the row has one, else by handle. */
+ *  `until` leave it (dropRow each — notices about them stay), and the ban is
+ *  remembered, so a later page read before it committed cannot bring one
+ *  back. Matched by the author's user id where the row has one, else by
+ *  handle. */
 export function dropAuthorRows(
   f: Feed,
   who: { id?: string | null; handle: string },
   until: number
 ): Feed {
-  const handle = who.handle.toLowerCase();
-  const theirs = f.rows.filter(
-    (r) =>
-      r.system !== true &&
-      r.ts <= until &&
-      (r.userId && who.id ? r.userId === who.id : r.handle.toLowerCase() === handle)
-  );
-  let next = f;
+  const theirs = f.rows.filter((r) => r.ts <= until && byAuthor(r, who));
+  let next = noteBan(f, { id: who.id ?? null, handle: who.handle, ts: until });
   for (const r of theirs) next = dropRow(next, r.id);
   return next;
 }
@@ -347,6 +399,23 @@ export function requeueSend(f: Feed, id: string, ts: number): Feed {
   );
 }
 
+/** A send's turn came while its own row (the one carrying its clientId —
+ *  an earlier try's write) was already in the feed: it landed, and there is
+ *  nothing to post again. The send leaves, the row is its. Only an EXACT
+ *  copy confirms a send this way; anything else is unchanged. */
+export function confirmByCopy(f: Feed, id: string): Feed {
+  const s = f.sends.find((x) => x.id === id);
+  const rowId = s ? copyIdOf(f, id) : null;
+  if (!s || rowId === null) return f;
+  const row = f.rows.find((r) => r.id === rowId);
+  if (!row || s.clientId === null || row.clientId !== s.clientId) return f;
+  return {
+    ...f,
+    sends: f.sends.filter((x) => x.id !== id),
+    confirmed: { ...f.confirmed, [rowId]: true },
+  };
+}
+
 /** Discard: only a send nothing is sending. */
 export function discardSend(f: Feed, id: string): Feed {
   return patchSend(f, id, (s) =>
@@ -378,22 +447,40 @@ function addRows(f: Feed, fresh: ChatMessageVM[]): Feed {
   return { ...f, rows: [...f.rows, ...fresh].sort(byTs), arrived, arrivals };
 }
 
+/** A tombstone for a row this mount never showed (deleted before a page
+ *  carried it). The id is gone for good; and when it carries the clientId of
+ *  one of this mount's sends — the server serves a row's key to its sender
+ *  only — that send landed and was deleted: it leaves too, never to offer a
+ *  Retry that would post the deleted message again. A send whose POST is on
+ *  the wire is left for that POST's answer (answerSend drops it then). */
+function unseenTombstone(f: Feed, raw: ServerRoomMessage): Feed {
+  const key = typeof raw.clientId === "string" && raw.clientId !== "" ? raw.clientId : null;
+  const sends =
+    key === null ? f.sends : f.sends.filter((s) => s.phase === "sending" || s.clientId !== key);
+  if (f.gone[raw.id] && sends.length === f.sends.length) return f;
+  return { ...f, sends, gone: f.gone[raw.id] ? f.gone : { ...f.gone, [raw.id]: true } };
+}
+
 /** A GET / poll page arrived. A row the feed has takes the server's deleted
  *  / pinned flags (the only authority for it) — a deleted one leaves through
- *  dropRow, taking the send it delivered with it; a new one joins. A NEW ban
- *  notice also takes the banned person's rows the feed already showed from
- *  before it: the server stops serving them (GET excludes a live ban's
- *  author), but a poll only brings newer rows, so a viewer already in the
- *  room would keep the history the ban hid. Rows in the same page are the
- *  server's current answer and stay (an unban since makes them legitimate). */
+ *  dropRow, taking the send it delivered with it; a new one joins (a
+ *  tombstone for one never shown takes the send it names — unseenTombstone).
+ *  A NEW ban notice also takes the banned person's rows the feed already
+ *  showed from before it: the server stops serving them (GET excludes a live
+ *  ban's author), but a poll only brings newer rows, so a viewer already in
+ *  the room would keep the history the ban hid. Rows in the same page are the
+ *  server's current answer and stay (an unban since makes them legitimate);
+ *  a LATER page's row by someone this mount already saw banned, from before
+ *  that ban, does not join (Feed.bans). Quotes resolve after the drops, so a
+ *  reply never quotes a row the ban took. */
 export function receivePoll(
   f: Feed,
   batch: readonly ServerRoomMessage[],
   viewer: string | null
 ): Feed {
   let next = f;
-  const fresh: ChatMessageVM[] = [];
-  const bans: { id: string; handle: string; ts: number }[] = [];
+  const fresh: { vm: ChatMessageVM; replyToId: string | null }[] = [];
+  const bans: FeedBan[] = [];
   for (const raw of batch) {
     const shown = next.rows.find((r) => r.id === raw.id);
     if (shown) {
@@ -406,22 +493,35 @@ export function receivePoll(
       }
       continue;
     }
-    if (raw.deleted || fresh.some((r) => r.id === raw.id)) continue;
+    if (raw.deleted) {
+      next = unseenTombstone(next, raw);
+      continue;
+    }
+    if (next.gone[raw.id] || fresh.some((x) => x.vm.id === raw.id)) continue;
     const vm = vmFromServerMessage(raw, viewer);
     if (noticeKindOf(raw) === "ban" && raw.target) {
       bans.push({ id: raw.target.id, handle: raw.target.handle, ts: vm.ts });
+    } else if (f.bans.some((b) => vm.ts <= b.ts && byAuthor(vm, b))) {
+      // Read before a ban this mount already saw (the owner's own poll
+      // racing their Ban): every fresh read hides it.
+      continue;
     }
-    fresh.push(quoted(vm, raw.replyToId, [...next.rows, ...fresh]));
+    fresh.push({ vm, replyToId: raw.replyToId });
   }
   // `next` holds only rows from BEFORE this page (the page's own join
   // below): the page itself is the server's current answer.
   for (const ban of bans) next = dropAuthorRows(next, ban, ban.ts);
-  return addRows(next, fresh);
+  const joined: ChatMessageVM[] = [];
+  for (const x of fresh) joined.push(quoted(x.vm, x.replyToId, [...next.rows, ...joined]));
+  return addRows(next, joined);
 }
 
 /** A send's POST answered. A row: the send is that row — exactly one row per
- *  server id, and no other send's copy. A refusal: "Not sent". No usable
- *  answer: "Not confirmed" — delivered as soon as a copy is matched to it. */
+ *  server id, and no other send's copy. A deleted row (the idempotent answer
+ *  to a Retry of a send an admin deleted since, or a row this mount already
+ *  saw leave): the send landed and is gone for everyone — it leaves, and no
+ *  row joins. A refusal: "Not sent". No usable answer: "Not confirmed" —
+ *  delivered as soon as a copy is matched to it. */
 export function answerSend(f: Feed, id: string, out: RoomSendOutcome): Feed {
   const send = f.sends.find((s) => s.id === id);
   if (out.kind === "sent") {
@@ -431,6 +531,10 @@ export function answerSend(f: Feed, id: string, out: RoomSendOutcome): Feed {
       sends: f.sends.filter((s) => s.id !== id),
       confirmed: { ...f.confirmed, [m.id]: true },
     };
+    if (m.deleted === true || f.gone[m.id]) {
+      const left = dropRow(rest, m.id);
+      return left.gone[m.id] ? left : { ...left, gone: { ...left.gone, [m.id]: true } };
+    }
     if (f.rows.some((r) => r.id === m.id)) return rest;
     // The POST's row is the sender's by definition — whatever the room knows
     // of the viewer yet.

@@ -966,6 +966,9 @@ function ClipViewerItem({
           // A Post-backed clip's comments are its Post's replies, read and
           // written through /api/posts/[id]/comments; null = read-only.
           postId={clip.postId ?? null}
+          // The rail's stored count, so an all-filtered thread reads "No
+          // comments to show", never "No comments yet".
+          totalCount={commentCount}
           open={commentsOpen}
           onCommentPosted={() =>
             setCommentCount((c) => (typeof c === "number" ? c + 1 : c))

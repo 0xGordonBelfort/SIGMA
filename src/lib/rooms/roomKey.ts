@@ -91,3 +91,9 @@ export function banScope(ref: RoomRef): BanScope | null {
 export function communityBanScope(mint: string): BanScope {
   return `community:${mint}`;
 }
+
+/** The frat room's scope, for the members PATCH (which is keyed by frat id,
+ *  not by room key) — the same string banScope gives sq-<id> and s-<id>. */
+export function fratBanScope(fratId: string): BanScope {
+  return `frat:${fratId}`;
+}

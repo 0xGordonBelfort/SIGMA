@@ -7,9 +7,13 @@
 // It reads GET /api/rooms/[roomKey]/bans (owner only; 403 NOT_ADMIN to anyone
 // else) — the LIVE bans, newest first as the server orders them — and Unban
 // is the rooms API's PATCH {action: "unban", userId}. A row leaves the list
-// only after that PATCH answers ok (founder 2026-10-19: no action shows
-// success unless it happened); a refusal keeps the row and says why. The ban
-// row itself is never deleted on the server — unban stamps liftedAt.
+// only after that PATCH answers ok — or NOT_FOUND, the server saying no live
+// ban exists (lifted from another tab) — (founder 2026-10-19: no action shows
+// success unless it happened); any other refusal keeps the row and says why.
+// A lift that happened is true for whatever list is showing when its answer
+// lands, a reopened sheet's included, and a list read while a lift was still
+// on the wire never brings that person back. The ban row itself is never
+// deleted on the server — unban stamps liftedAt.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -38,8 +42,6 @@ function unbanFailureCopy(error: string, handle: string): string {
   switch (error) {
     case "NOT_ADMIN":
       return "Only this room's owner can unban.";
-    case "NOT_FOUND":
-      return `@${handle} isn't banned here any more.`;
     case "RATE_LIMITED":
       return "Too many moderation actions — wait a minute and try again.";
     case "UNAUTHORIZED":
@@ -77,19 +79,31 @@ export function BannedUsersSheet({
   const [busy, setBusy] = useState<Record<string, true>>({});
   /** The last refusal, by user id — the row stays and says why. */
   const [rowError, setRowError] = useState<Record<string, string>>({});
-  /** Bumped per open: an answer from an earlier open (or a closed sheet)
-   *  never lands on the list. */
+  /** Bumped per open: a list read or a refusal from an earlier open (or a
+   *  closed sheet) never lands on the list. */
   const sessionRef = useRef(0);
+  /** Unbans on the wire, across a close and reopen (busy is per open). */
+  const inflightRef = useRef<Set<string>>(new Set());
+  /** Counts every lift answered; `liftedRef` holds when each user's last
+   *  lift answered. A list read that began before a lift answered may
+   *  predate it — that person is not on it. */
+  const liftSeqRef = useRef(0);
+  const liftedRef = useRef<Map<string, number>>(new Map());
 
   const reload = useCallback(async () => {
     const session = ++sessionRef.current;
+    const since = liftSeqRef.current;
     setLoad({ kind: "loading" });
     setRowError({});
+    setBusy(Object.fromEntries([...inflightRef.current].map((id) => [id, true as const])));
     const res = await fetchRoomBans(roomKey);
     if (session !== sessionRef.current) return;
     setLoad(
       res.ok
-        ? { kind: "ready", bans: res.bans }
+        ? {
+            kind: "ready",
+            bans: res.bans.filter((b) => (liftedRef.current.get(b.userId) ?? -1) <= since),
+          }
         : { kind: "error", message: loadFailureCopy(res.error) }
     );
   }, [roomKey]);
@@ -113,26 +127,37 @@ export function BannedUsersSheet({
   }, [open, onClose]);
 
   async function unban(b: RoomBanEntry) {
-    if (busy[b.userId]) return;
+    if (busy[b.userId] || inflightRef.current.has(b.userId)) return;
     const session = sessionRef.current;
+    inflightRef.current.add(b.userId);
     setBusy((p) => ({ ...p, [b.userId]: true }));
     setRowError((p) => {
       const rest = { ...p };
       delete rest[b.userId];
       return rest;
     });
-    const res = await unbanRoomUser(roomKey, b.userId);
-    if (session !== sessionRef.current) return;
+    let res: Awaited<ReturnType<typeof unbanRoomUser>>;
+    try {
+      res = await unbanRoomUser(roomKey, b.userId);
+    } finally {
+      inflightRef.current.delete(b.userId);
+    }
     setBusy((p) => {
+      if (!p[b.userId]) return p;
       const rest = { ...p };
       delete rest[b.userId];
       return rest;
     });
-    if (!res.ok) {
+    if (!res.ok && res.error !== "NOT_FOUND") {
+      if (session !== sessionRef.current) return;
       setRowError((p) => ({ ...p, [b.userId]: unbanFailureCopy(res.error, b.handle) }));
       return;
     }
-    // The server lifted it: only now does the row leave.
+    // ok: the server lifted it. NOT_FOUND: no live ban exists (lifted from
+    // another tab) — the list must not say banned either. Only now does the
+    // row leave, from whatever list shows (a reopened sheet's included), and
+    // a list read that began before this answer cannot bring it back.
+    liftedRef.current.set(b.userId, ++liftSeqRef.current);
     setLoad((cur) =>
       cur.kind === "ready"
         ? { kind: "ready", bans: cur.bans.filter((x) => x.userId !== b.userId) }

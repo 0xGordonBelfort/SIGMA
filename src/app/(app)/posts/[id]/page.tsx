@@ -153,6 +153,9 @@ export default async function PostDetailPage({
             : null
         }
         initialComments={shapedComments}
+        // The STORED reply total: the thread is block-filtered, so an empty
+        // list beside a non-zero total means none can be shown, not none.
+        totalReplies={shapedTop.counts.comments}
       />
     </div>
   );

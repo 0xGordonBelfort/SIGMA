@@ -20,15 +20,26 @@
 //       (the pin / unpin / delete codes unchanged)
 //   §E  executed: the frat roster rules a Kick / Ban answers to (MIN_MEMBERS,
 //       payouts 3-verified, never the FOUNDER row)
+//   §E2 executed: the members PATCH's write plan — a stale list never
+//       re-seats someone a Kick / Ban / Leave took off (ROSTER_STALE), a
+//       prior binding wins, a banned account never gets a seat
 //   §F  executed against a stubbed prisma: the ban reads (owner exempt,
 //       liftedAt null only, fail OPEN with console.error) and the shared
 //       membership removal (the -1 only on a real removal)
+//   §F2 executed: the ban answer's provenance (roomBanStatus), the
+//       in-transaction ban read, the readability probe, and the shared
+//       advisory locks (lib/rooms/locks)
 //   §G  static: the route shapes — the ban check's place in resolveAccess
 //       relative to the expressions verify-community-gate §6a pins, BANNED on
 //       GET / POST / join, the GET's author filter, the POST's idempotency,
 //       the PATCH's owner check, rate limit, guards, roster rules before any
 //       write, ban BEFORE the removal, unban by liftedAt (never a delete), and
 //       the owner-only bans list
+//   §H  static: the two races the shared locks close — a Ban vs a community
+//       Join (the join re-asks the ban under the lock), and a frat Kick / Ban
+//       vs a roster save or Leave (the members route re-reads the roster and
+//       the bans under it) — and the owner's FratRoom editing the SERVER's
+//       roster, sent with the base the server judges staleness by
 //
 // The route handlers cannot be executed here (requireUser reads the
 // request's cookies), so §G pins their shapes: AST positions where order is
@@ -157,6 +168,10 @@ async function main() {
     check(
       "an unknown prefix or an over-long key parses to nothing",
       rk.parseRoomKey("x-1") === null && rk.parseRoomKey(`c-${"a".repeat(140)}`) === null
+    );
+    check(
+      "the members route's fratBanScope(id) is exactly sq-<id>'s and s-<id>'s scope",
+      rk.fratBanScope("frat1") === scopeOf("sq-frat1") && rk.fratBanScope("frat1") === scopeOf("s-frat1")
     );
   }
 
@@ -347,6 +362,109 @@ async function main() {
   }
 
   // ─────────────────────────────────────────────────────────────────────
+  section("§E2  The members PATCH's write plan: a stale list never re-seats anyone");
+  {
+    check(
+      "handles normalise exactly as the routes store them (trim, one leading @, lower case)",
+      roster.normalizeRosterHandle("  @Alice_1 ") === "alice_1" && roster.normalizeRosterHandle("@@x") === "@x"
+    );
+    // The owner's screen loaded founder + alice + x. x has since been kicked
+    // (their row is gone); the owner now removes alice from that stale list.
+    const prior = [
+      { handle: "boss", userId: "creator" },
+      { handle: "bob", userId: "b" },
+    ];
+    const lookup = new Map([
+      ["x", "x-id"],
+      ["bob", "someone-else"],
+      ["newbie", "n-id"],
+      ["pre", "p-id"],
+    ]);
+    const stale = roster.planRosterEdit({
+      handles: ["bob", "x"],
+      base: new Set(["bob", "x", "alice"]),
+      priorRows: prior,
+      idByHandle: lookup,
+    });
+    check(
+      "a handle the edit KEEPS (in base, submitted) whose row is gone → ROSTER_STALE naming it, no seats",
+      eq(stale, { ok: false, error: "ROSTER_STALE", handles: ["x"] }),
+      JSON.stringify(stale)
+    );
+    // x renamed and a stranger claimed "x": the lookup would bind the stranger.
+    const stranger = roster.planRosterEdit({
+      handles: ["bob", "x"],
+      base: new Set(["bob", "x"]),
+      priorRows: prior,
+      idByHandle: new Map([["x", "stranger"]]),
+    });
+    check(
+      "…whoever the username lookup would find for it now — the stranger who took a freed handle is never seated",
+      !stranger.ok
+    );
+    const readd = roster.planRosterEdit({
+      handles: ["bob", "x"],
+      base: new Set(["bob"]),
+      priorRows: prior,
+      idByHandle: lookup,
+    });
+    check(
+      "a deliberate re-add (a handle NOT in base — new to this edit) binds as any new handle does",
+      eq(readd, { ok: true, seats: [{ handle: "bob", userId: "b" }, { handle: "x", userId: "x-id" }] }),
+      JSON.stringify(readd)
+    );
+    check(
+      "a prior REAL binding wins over the username lookup (bob stays b, never someone-else)",
+      readd.ok && readd.seats[0].userId === "b"
+    );
+    const nullPrior = roster.planRosterEdit({
+      handles: ["pre"],
+      base: new Set(["pre"]),
+      priorRows: [{ handle: "pre", userId: null }],
+      idByHandle: lookup,
+    });
+    check(
+      "a NULL prior binding (named before they signed up) still binds through the lookup, and is not stale",
+      eq(nullPrior, { ok: true, seats: [{ handle: "pre", userId: "p-id" }] }),
+      JSON.stringify(nullPrior)
+    );
+    const older = roster.planRosterEdit({
+      handles: ["bob", "x", "ghost"],
+      base: null,
+      priorRows: prior,
+      idByHandle: lookup,
+    });
+    check(
+      "a client that sends no base (an older bundle) is judged exactly as before",
+      eq(older, {
+        ok: true,
+        seats: [
+          { handle: "bob", userId: "b" },
+          { handle: "x", userId: "x-id" },
+          { handle: "ghost", userId: null },
+        ],
+      }),
+      JSON.stringify(older)
+    );
+    const removal = roster.planRosterEdit({
+      handles: ["bob"],
+      base: new Set(["bob", "x"]),
+      priorRows: prior,
+      idByHandle: lookup,
+    });
+    check(
+      "dropping the gone handle from the list (the edit no longer keeps it) is not stale",
+      removal.ok
+    );
+    check(
+      "a banned bound seat is found; an unbound seat is nobody's; no ban → none",
+      eq(roster.firstBannedSeat([{ handle: "a", userId: null }, { handle: "x", userId: "x-id" }], ["x-id"]), { handle: "x", userId: "x-id" }) &&
+        roster.firstBannedSeat([{ handle: "x", userId: null }], ["x-id"]) === null &&
+        roster.firstBannedSeat([{ handle: "x", userId: "x-id" }], []) === null
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────
   section("§F  The ban reads and the membership removal, executed (stubbed prisma)");
   {
     const { prisma } = await import("../src/lib/prisma");
@@ -460,6 +578,131 @@ async function main() {
       "removing a non-member is a no-op that says so (removed: false), and never decrements",
       eq(r0, { removed: false, memberCount: 5 }) && !ops.some((o) => o.startsWith("update")),
       ops.join(" | ")
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────
+  section("§F2  The ban answer's provenance, the in-transaction read, and the shared locks (executed)");
+  {
+    const { prisma } = await import("../src/lib/prisma");
+    const bans = await import("../src/lib/rooms/bans");
+    const locks = await import("../src/lib/rooms/locks");
+    const queries: unknown[] = [];
+    let rows: { userId: string }[] = [];
+    let fail = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (prisma as any).roomBan = {
+      findFirst: async (q: { where: { userId?: string } }) => {
+        queries.push(q);
+        if (fail) throw new Error("relation \"RoomBan\" does not exist");
+        return q.where.userId === undefined
+          ? (rows[0] ?? null)
+          : (rows.find((r) => r.userId === q.where.userId) ?? null);
+      },
+    };
+    const errors: unknown[][] = [];
+    const realError = console.error;
+    console.error = (...a: unknown[]) => {
+      errors.push(a);
+    };
+    try {
+      rows = [{ userId: "banned" }];
+      const st = (userId: string, ownerId: string | null, scope: "frat:f1" | null = "frat:f1") =>
+        bans.roomBanStatus({ scope, userId, ownerId });
+      const banned = await st("banned", "owner");
+      const clear = await st("someone", "owner");
+      queries.length = 0;
+      const owner = await st("owner", "owner");
+      const noScope = await st("banned", null, null);
+      check(
+        "roomBanStatus: banned / clear / exempt (owner, and a room with no scope — neither asked)",
+        banned === "banned" && clear === "clear" && owner === "exempt" && noScope === "exempt" && queries.length === 0,
+        JSON.stringify({ banned, clear, owner, noScope, asked: queries.length })
+      );
+      fail = true;
+      errors.length = 0;
+      check(
+        "…and \"unreadable\" on a fault, logged once (the join treats it as clear and does NOT re-ask in its transaction)",
+        (await st("banned", "owner")) === "unreadable" && errors.length === 1 && /ban check FAILED/.test(String(errors[0][0]))
+      );
+      errors.length = 0;
+      check(
+        "isBannedFromRoom is exactly roomBanStatus === \"banned\" — a fault still lets the user in",
+        (await bans.isBannedFromRoom({ scope: "frat:f1", userId: "banned", ownerId: "owner" })) === false && errors.length === 1
+      );
+      errors.length = 0;
+      check(
+        "banReadsAvailable: a fault → false, loudly (the members PATCH then writes unchecked — fail open)",
+        (await bans.banReadsAvailable("frat:f1")) === false && errors.length === 1 && /ban read FAILED/.test(String(errors[0][0]))
+      );
+      fail = false;
+      check("…and true when RoomBan can be read", (await bans.banReadsAvailable("frat:f1")) === true);
+    } finally {
+      console.error = realError;
+    }
+
+    const txQueries: unknown[] = [];
+    let txFail = false;
+    const db = {
+      roomBan: {
+        findMany: async (q: { where: { userId: { in: string[] } } }) => {
+          txQueries.push(q);
+          if (txFail) throw new Error("connection reset");
+          return q.where.userId.in.filter((u) => u === "x-id").map((userId) => ({ userId }));
+        },
+      },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const among = (ids: string[], owner: string | null) => bans.liveBansAmong(db as any, "frat:f1", ids, owner);
+    const hit = await among(["a", "x-id", "x-id", "owner"], "owner");
+    check(
+      "liveBansAmong: LIVE bans of exactly these users in this scope, de-duplicated, the owner never asked",
+      eq(hit, ["x-id"]) &&
+        eq(txQueries[0], { where: { scope: "frat:f1", liftedAt: null, userId: { in: ["a", "x-id"] } }, select: { userId: true } }),
+      JSON.stringify(txQueries[0])
+    );
+    txQueries.length = 0;
+    check(
+      "…no query at all when nobody is left to ask (an all-unbound roster, or only the owner)",
+      eq(await among([], null), []) && eq(await among(["owner"], "owner"), []) && txQueries.length === 0
+    );
+    txFail = true;
+    let threw = false;
+    try {
+      await among(["a"], null);
+    } catch {
+      threw = true;
+    }
+    check("…and it THROWS on a fault (inside a transaction it cannot fail open)", threw);
+
+    check(
+      "lock keys: room-ban:<scope>:<userId> and frat-roster:<fratId>",
+      locks.roomUserLockKey("community:M1", "u1") === "room-ban:community:M1:u1" &&
+        locks.fratRosterLockKey("f1") === "frat-roster:f1"
+    );
+    check(
+      "the community Join's key and the Ban's key are one string (communityBanScope(mint) ≡ banScope(c-<mint>), §A)",
+      locks.roomUserLockKey(rk.communityBanScope("M1"), "u1") ===
+        locks.roomUserLockKey(rk.banScope(rk.parseRoomKey("c-M1")!)!, "u1")
+    );
+    check(
+      "the members route's key and a frat Kick / Ban's key are one string, through either room key",
+      locks.fratRosterLockKey("f1") === locks.fratRosterLockKey((rk.parseRoomKey("sq-f1") as { fratId: string }).fratId) &&
+        locks.fratRosterLockKey("f1") === locks.fratRosterLockKey((rk.parseRoomKey("s-f1") as { fratId: string }).fratId)
+    );
+    const raws: { sql: string; values: unknown[] }[] = [];
+    const lockTx = {
+      $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        raws.push({ sql: strings.join("$"), values });
+        return 1;
+      },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await locks.takeRoomLock(lockTx as any, "frat-roster:f1");
+    check(
+      "takeRoomLock is ONE transaction-scoped advisory lock on hashtext(key), the key a bound parameter",
+      eq(raws, [{ sql: "SELECT pg_advisory_xact_lock(hashtext($))", values: ["frat-roster:f1"] }]),
+      JSON.stringify(raws)
     );
   }
 
@@ -664,18 +907,21 @@ async function main() {
     const jpost = fnNamed(jsf, "POST");
     const jdel = fnNamed(jsf, "DELETE");
     if (jpost) {
-      const banIf = ifs(jpost, jsf).find((i) => /^await isBannedFromRoom\(/.test(i.cond));
+      const statusCall = callsTo(jpost, jsf, "roomBanStatus")[0];
+      const banIf = ifs(jpost, jsf).find((i) => i.cond === 'ban === "banned"');
       const gate = callsTo(jpost, jsf, "checkCommunityAccessForUser")[0];
       const create = callsTo(jpost, jsf, "tx.communityMembership.create")[0];
       check(
         `${JOIN}: a live ban refuses the Join with 403 BANNED, before the gate and before any membership is written`,
-        !!banIf && /\{ error: "BANNED" \}, \{ status: 403 \}/.test(banIf.then) &&
+        !!statusCall && !!banIf && /\{ error: "BANNED" \}, \{ status: 403 \}/.test(banIf.then) &&
+          startOf(statusCall, jsf) < banIf.start &&
           banIf.start < startOf(gate, jsf) && banIf.start < startOf(create, jsf)
       );
+      const jcode = stripComments(jpost.getText(jsf), "join POST");
       check(
         "…asking the community's canonical scope, with the creator exempt",
-        !!banIf && /scope: communityBanScope\(mint\)/.test(banIf.cond) &&
-          /ownerId: community\.launch\.createdById/.test(banIf.cond)
+        !!statusCall && /const scope = communityBanScope\(mint\);/.test(jcode) &&
+          /const ban = await roomBanStatus\(\{\s*scope,\s*userId: user\.id,\s*ownerId: community\.launch\.createdById,\s*\}\);/.test(jcode)
       );
       check(
         "…and the gate call keeps verify-community-gate §6b's shape (gated: community.gated, fresh: true)",
@@ -715,6 +961,166 @@ async function main() {
         /if \(!meetsMinMembers\(handles\.length \+ 1\)\) return bad\("NEED_ONE_MEMBER", 422\);/.test(members) &&
         /if \(!meetsPayoutsRule\(verified\)\) \{\s*return bad\("PAYOUTS_NEEDS_3_VERIFIED", 422\);/.test(members) &&
         !/const MIN_MEMBERS\s*=/.test(members)
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────
+  section("§H  The races the shared locks close, and the roster the owner edits");
+  {
+    /** The statements of the callback passed to the first call to `callee`. */
+    const txBody = (root: Node, sf: Node, callee: string): { first: string; text: string } | null => {
+      const call = callsTo(root, sf, callee)[0];
+      const cb = call?.arguments[0];
+      if (!cb || !cb.body || !ts.isBlock(cb.body)) return null;
+      return {
+        first: cb.body.statements[0]?.getText(sf) ?? "",
+        text: stripComments(cb.body.getText(sf), callee),
+      };
+    };
+
+    // ── H1. members PATCH: everything it decides, it decides under the lock ──
+    const MEMBERS = "src/app/api/frats/[id]/members/route.ts";
+    const msf = parse(MEMBERS);
+    const mpatch = fnNamed(msf, "PATCH");
+    const mdel = fnNamed(msf, "DELETE");
+    if (mpatch) {
+      const pt = stripComments(mpatch.getText(msf), "members PATCH");
+      const tx = txBody(mpatch, msf, "prisma.$transaction");
+      check(
+        `${MEMBERS} PATCH: the transaction's FIRST statement takes the frat roster lock`,
+        tx?.first === "await takeRoomLock(tx, fratRosterLockKey(id));",
+        tx?.first
+      );
+      const t = tx?.text ?? "";
+      const at = (re: RegExp) => t.search(re);
+      const prior = at(/const priorRows = await tx\.fratMember\.findMany\(\{\s*where: \{ fratId: id \},/);
+      const plan = at(/const plan = planRosterEdit\(\{ handles, base, priorRows, idByHandle \}\);/);
+      const stale = at(/if \(!plan\.ok\) \{\s*return \{\s*ok: false as const,\s*body: \{ ok: false, error: plan\.error, handles: plan\.handles \},\s*\};\s*\}/);
+      const banRead = at(/if \(checkBans\) \{\s*const banned = await liveBansAmong\(\s*tx,\s*scope,/);
+      const banHit = at(/if \(hit\) \{\s*return \{\s*ok: false as const,\s*body: \{ ok: false, error: "MEMBER_BANNED", handle: hit\.handle \},\s*\};\s*\}/);
+      const del = t.indexOf("tx.fratMember.deleteMany(");
+      const create = t.indexOf("tx.fratMember.createMany(");
+      check(
+        "…then, in order and all under it: the roster as it stands, the plan (ROSTER_STALE), the ban re-read (MEMBER_BANNED), and only then the replace-all",
+        prior > 0 && prior < plan && plan < stale && stale < banRead && banRead < banHit && banHit < del && del < create,
+        `prior ${prior}, plan ${plan}, stale ${stale}, banRead ${banRead}, banHit ${banHit}, delete ${del}, create ${create}`
+      );
+      check(
+        "…the ban re-read is of every seat's bound account with the frat's creator exempt, in fratBanScope(id)",
+        /plan\.seats\.flatMap\(\(seat\) => \(seat\.userId \? \[seat\.userId\] : \[\]\)\),\s*frat\.creatorId\s*\);\s*const hit = firstBannedSeat\(plan\.seats, banned\);/.test(t) &&
+          /const scope = fratBanScope\(id\);\s*const checkBans = await banReadsAvailable\(scope\);/.test(pt) &&
+          pt.indexOf("banReadsAvailable(scope)") < pt.indexOf("prisma.$transaction(")
+      );
+      check(
+        "…the seats written are the plan's, nothing re-derived after it",
+        /data: plan\.seats\.map\(\(seat\) => \(\{\s*fratId: id,\s*handle: seat\.handle,\s*userId: seat\.userId,\s*role: "MEMBER" as const,\s*\}\)\),/.test(t) &&
+          !/priorUserId|idByHandle\.get/.test(t)
+      );
+      check(
+        "…a refusal answers 409 with its body and writes nothing (it returns before the delete)",
+        /if \(!result\.ok\) return NextResponse\.json\(result\.body, \{ status: 409 \}\);/.test(pt)
+      );
+      check(
+        "…the roster is never read OUTSIDE the lock (no prisma.fratMember.findMany left in the PATCH)",
+        callsTo(mpatch, msf, "prisma.fratMember.findMany").length === 0
+      );
+      check(
+        "…and `base` is optional but never silently ignored when malformed (400 BAD_BASE)",
+        /if \(body\.base !== undefined\) \{/.test(pt) &&
+          /if \(typeof m !== "string"\) return bad\("BAD_BASE"\);/.test(pt) &&
+          /base\.add\(normalizeRosterHandle\(m\)\);/.test(pt) &&
+          /const h = normalizeRosterHandle\(m\);/.test(pt)
+      );
+    } else check(`${MEMBERS}: PATCH exists`, false);
+    if (mdel) {
+      const tx = txBody(mdel, msf, "prisma.$transaction");
+      check(
+        `${MEMBERS} DELETE (Leave): its removal waits on the same roster lock, so an in-flight save cannot re-create the row`,
+        tx?.first === "await takeRoomLock(tx, fratRosterLockKey(id));" && /return tx\.fratMember\.deleteMany\(/.test(tx?.text ?? "") &&
+          callsTo(mdel, msf, "prisma.fratMember.deleteMany").length === 0,
+        tx?.first
+      );
+    } else check(`${MEMBERS}: DELETE exists`, false);
+
+    // ── H2. the community Join re-asks the ban under the Ban's own lock ──
+    const JOIN = "src/app/api/communities/[mint]/join/route.ts";
+    const jsf = parse(JOIN);
+    const jpost = fnNamed(jsf, "POST");
+    if (jpost) {
+      const tx = txBody(jpost, jsf, "prisma.$transaction");
+      const t = tx?.text ?? "";
+      check(
+        `${JOIN}: the join transaction's FIRST statement takes room-ban:<scope>:<user>`,
+        tx?.first === "await takeRoomLock(tx, roomUserLockKey(scope, user.id));",
+        tx?.first
+      );
+      const recheck = t.search(/if \(\s*ban === "clear" &&\s*\(await liveBansAmong\(tx, scope, \[user\.id\], community\.launch\.createdById\)\)\.length > 0\s*\) \{\s*throw new JoinBannedError\(\);\s*\}/);
+      check(
+        "…then re-asks the LIVE ban (only after a \"clear\" answer: owner exempt, fault stays fail-open) before the membership insert",
+        recheck > 0 && recheck < t.indexOf("tx.communityMembership.create("),
+        `recheck ${recheck}, create ${t.indexOf("tx.communityMembership.create(")}`
+      );
+      const jcode = stripComments(jpost.getText(jsf), "join POST");
+      check(
+        "…and a ban found there rolls the join back as 403 BANNED (checked before the P2002 no-op)",
+        /if \(e instanceof JoinBannedError\) \{\s*return NextResponse\.json\(\{ error: "BANNED" \}, \{ status: 403 \}\);\s*\}/.test(jcode) &&
+          jcode.indexOf("e instanceof JoinBannedError") < jcode.indexOf('e.code === "P2002"')
+      );
+    } else check(`${JOIN}: POST exists`, false);
+
+    // ── H3. the moderation PATCH's Kick / Ban takes the matching lock ──
+    const ROOMS = "src/app/api/rooms/[roomKey]/messages/route.ts";
+    const rsf = parse(ROOMS);
+    const rpatch = fnNamed(rsf, "PATCH");
+    if (rpatch) {
+      const tx = txBody(rpatch, rsf, "prisma.$transaction");
+      check(
+        `${ROOMS} PATCH: a Kick / Ban transaction's FIRST statement takes the lock its racing write takes — the frat's roster lock, else room-ban:<scope>:<target>`,
+        !!tx &&
+          /^if \(action === "kick" \|\| action === "ban"\) \{\s*await takeRoomLock\(\s*tx,\s*ref\.kind === "frat" \? fratRosterLockKey\(ref\.fratId\) : roomUserLockKey\(scope, target\.id\)\s*\);\s*\}$/.test(tx.first),
+        tx?.first
+      );
+      const t = tx?.text ?? "";
+      check(
+        "…before the RoomBan upsert and before either removal",
+        t.indexOf("takeRoomLock(") >= 0 &&
+          t.indexOf("takeRoomLock(") < t.indexOf("tx.roomBan.upsert(") &&
+          t.indexOf("takeRoomLock(") < t.indexOf("removeCommunityMembership(tx,") &&
+          t.indexOf("takeRoomLock(") < t.indexOf("tx.fratMember.deleteMany(")
+      );
+    } else check(`${ROOMS}: PATCH exists`, false);
+    const locksSrc = read("src/lib/rooms/locks.ts");
+    check(
+      "the locks are transaction-scoped (pg_advisory_xact_lock) — never a session lock on a pooled connection",
+      /pg_advisory_xact_lock\(hashtext\(\$\{key\}\)\)/.test(locksSrc) && !/pg_advisory_lock\b/.test(locksSrc)
+    );
+
+    // ── H4. the owner's FratRoom edits the SERVER's roster ──
+    const FRAT = "src/components/frats/FratRoom.tsx";
+    const fr = read(FRAT);
+    check(
+      `${FRAT}: a server frat's roster is the server's — the localStorage overlay no longer wins over it (and is repaired to it)`,
+      /const seedCast = server\.members;\s*const s = server;\s*syncRosterMirror\(server\.id, server\.members\);/.test(fr) &&
+        !/overlay \? \{ \.\.\.server, members: overlay \} : server/.test(fr)
+    );
+    check(
+      "…the overlay is still the roster for backendless frats (the client resolution keeps it)",
+      /const overlay = loadFratMembers\(s\.id\);\s*if \(overlay\) s = \{ \.\.\.s, members: overlay \};/.test(fr)
+    );
+    check(
+      "…every save sends the base it was made on, so the server can refuse a stale list",
+      /members: next\.filter\(\(m\) => !m\.founder\)\.map\(\(m\) => m\.handle\),\s*base: \(prev \?\? \[\]\)\.filter\(\(m\) => !m\.founder\)\.map\(\(m\) => m\.handle\),/.test(fr)
+    );
+    check(
+      "…an ok save adopts the server's answer; a stale / banned refusal re-reads the server's roster and says whether it could",
+      /adoptServerRoster\(id, fratFromServer\(data\.frat\)\.members\);/.test(fr) &&
+        /const stale = code === "ROSTER_STALE" \|\| code === "MEMBER_BANNED";\s*const reloaded = stale \? await refreshRoster\(\) : false;\s*setMembersError\(rosterRefusalCopy\(code, data, reloaded\)\);/.test(fr) &&
+        /const next = reloaded\s*\?/.test(fr)
+    );
+    check(
+      "…and Manage Members re-reads the server roster when it opens and while it stays open (a Kick in the room changes it under the panel)",
+      /if \(!membersOpen \|\| !serverRoster\) return;\s*void refreshRoster\(\);\s*const timer = setInterval\(\(\) => void refreshRoster\(\), ROSTER_REFRESH_MS\);\s*return \(\) => clearInterval\(timer\);/.test(fr) &&
+        /if \(!fresh \|\| savingRef\.current > 0 \|\| seq !== rosterSeqRef\.current\) return false;/.test(fr)
     );
   }
 }
