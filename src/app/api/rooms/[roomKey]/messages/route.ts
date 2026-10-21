@@ -5,7 +5,8 @@
 // interface and merges these under its seeded demo layer, so the locked
 // room UI is untouched.
 //
-//   GET   /api/rooms/[roomKey]/messages?after=<messageId>   read (paged)
+//   GET   /api/rooms/[roomKey]/messages?after=<messageId>   read (paged; ?from=<messageId>
+//                                                           pages from that row itself)
 //   POST  /api/rooms/[roomKey]/messages                     send
 //   PATCH /api/rooms/[roomKey]/messages                     moderate (pin/unpin/delete,
 //                                                           and warn/kick/ban/unban — see
@@ -55,7 +56,9 @@
 // resolveAccess before any membership or ownership short-circuit, and refuses
 // them the community Join too (communities/[mint]/join). The owner is never
 // ban-checked. A banned author's messages are left out of every GET page
-// (moderation notices about them stay), and come back if the ban is lifted.
+// (moderation notices about them stay), and come back if the ban is lifted —
+// the Unban writes an "unban" notice, so every open copy of the room hears of
+// it on its next poll and can re-read the history it had dropped.
 // The m- and p- kinds have no owner and no scope: nothing is banned there.
 
 import { NextResponse } from "next/server";
@@ -63,25 +66,23 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { checkCommunityAccessForUser } from "@/lib/communities/gate";
-import { removeCommunityMembership } from "@/lib/communities/membership";
 import { getBadgesForUsers } from "@/lib/badges";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
-import {
-  countVerifiedSeats,
-  rosterAfterRemoval,
-  rosterRuleViolation,
-} from "@/lib/frats/roster";
 import { isBannedFromRoom, liveBannedUserIds } from "@/lib/rooms/bans";
 import { banScope, parseRoomKey, type RoomRef } from "@/lib/rooms/roomKey";
-import { fratRosterLockKey, roomUserLockKey, takeRoomLock } from "@/lib/rooms/locks";
 import {
   isNoticeKind,
   moderationRefusal,
-  noticeBody,
   NOTICE_KINDS,
   parseClientId,
   parseModerationRequest,
 } from "@/lib/rooms/moderation";
+import {
+  moderateUserInTx,
+  rosterFratOf,
+  SENDER_SELECT,
+  unbanInTx,
+} from "@/lib/rooms/moderationWrites";
 
 export const dynamic = "force-dynamic";
 
@@ -346,12 +347,8 @@ async function signedOutRead(req: Request, ref: RoomRef) {
   return bad("UNAUTHORIZED", 401);
 }
 
-// `id` rides along so a viewer can DM a message's author (ChatRoom's
-// "Send DM"). Not a new disclosure: user ids are already public through
-// GET /api/users/search and /api/users/[username]/profile.
-const SENDER_SELECT = {
-  select: { id: true, username: true, displayName: true, avatarUrl: true },
-} as const;
+// The sender fields every row carries (`id` included, for "Send DM") are
+// SENDER_SELECT, shared with the notices lib/rooms/moderationWrites writes.
 
 type MessageRow = {
   id: string;
@@ -409,9 +406,9 @@ function serializeMessage(m: MessageRow, viewerId: string, targets: NoticeTarget
     replyToId: m.replyToId,
     pinnedAt: m.pinnedAt ? m.pinnedAt.toISOString() : null,
     createdAt: m.createdAt.toISOString(),
-    // null = an ordinary message; "warn" | "kick" | "ban" = a moderation
-    // notice, whose `sender` is the moderator and whose `target` is who it
-    // is about (null when that account no longer exists).
+    // null = an ordinary message; "warn" | "kick" | "ban" | "unban" = a
+    // moderation notice, whose `sender` is the moderator and whose `target`
+    // is who it is about (null when that account no longer exists).
     kind,
     target: kind && m.targetUserId ? targets.get(m.targetUserId) ?? null : null,
     clientId: m.sender.id === viewerId ? m.clientId : null,
@@ -471,12 +468,20 @@ export async function GET(
 
   const url = new URL(req.url);
   const after = url.searchParams.get("after");
+  // ── `from`: THE SAME CURSOR, INCLUSIVE ──
+  // The row itself and every row after it, oldest first. A room giving back
+  // the rows an unban lifted pages for them from the OLDEST of them (ChatRoom's
+  // restore read): an exclusive cursor would need a row before it, and the
+  // room may hold none. `after` wins when both are given. A cursor this room
+  // does not have is ignored (the newest page), as `after`'s always was.
+  const from = after ? null : url.searchParams.get("from");
+  const cursor = after ?? from;
 
   // Cursor by message id: resolve its createdAt, then page forward.
   let afterDate: Date | null = null;
-  if (after) {
+  if (cursor) {
     const anchor = await prisma.roomMessage.findUnique({
-      where: { id: after },
+      where: { id: cursor },
       select: { createdAt: true, roomKey: true },
     });
     if (anchor && anchor.roomKey === roomKey) afterDate = anchor.createdAt;
@@ -485,7 +490,7 @@ export async function GET(
   const messages = await prisma.roomMessage.findMany({
     where: {
       roomKey,
-      ...(afterDate ? { createdAt: { gt: afterDate } } : {}),
+      ...(afterDate ? { createdAt: from ? { gte: afterDate } : { gt: afterDate } } : {}),
       ...(hidden.length > 0
         ? {
             OR: [
@@ -667,15 +672,20 @@ export async function PATCH(
   // senderId, read here, never a handle or id from the client (unban, which
   // can only lift a ban, is the exception). Nothing is answered ok unless it
   // happened: a Kick that removes nobody is refused (NOT_A_MEMBER), the
-  // frat's roster rules refuse BEFORE anything is written, and a Kick / Ban's
-  // removal and its notice commit together or not at all.
+  // frat's roster rules refuse BEFORE anything is written — judged on the
+  // roster as it stands under the roster lock — and every verb's write and
+  // its notice commit together or not at all.
   //   warn → a notice, nothing else
   //   kick → community: the membership goes (Leave's own transaction body —
   //          they can Join again); frat: their MEMBER roster row goes (never
   //          FOUNDER), under the roster rules; collection: not applicable
   //   ban  → RoomBan FIRST (liftedAt null), then the removal kick makes
   //          (collection: the ban alone), then the notice
-  //   unban → liftedAt = now. The row is never deleted.
+  //   unban → liftedAt = now, then an "unban" notice. The row is never deleted.
+  // Warn / Kick / Ban answer {ok, action, notice, removedMember}: whether a
+  // community membership or a frat MEMBER row was actually removed, so a host
+  // can move its member count without re-reading the roster. Unban answers
+  // {ok, notice}.
   // Rate limited apart from the message verbs, which stay as they were (an
   // owner clearing spam deletes many rows in a minute).
   const rl = rateLimit(`rooms:moderate:${user.id}`, {
@@ -690,13 +700,30 @@ export async function PATCH(
   if (!scope) return bad("NOT_ADMIN", 403);
 
   if (request.verb === "unban") {
-    // Lift, never delete: the row stays as the record that the ban was.
-    const lifted = await prisma.roomBan.updateMany({
-      where: { scope, userId: request.userId, liftedAt: null },
-      data: { liftedAt: new Date() },
+    // Named in the notice by their CURRENT handle, as a Kick / Ban target is.
+    // An account that no longer exists has no ban left to lift (RoomBan
+    // cascades with the user): the same 404 as no live ban.
+    const unbanned = await prisma.user.findUnique({
+      where: { id: request.userId },
+      select: { id: true, username: true },
     });
-    if (lifted.count === 0) return bad("NOT_FOUND", 404);
-    return NextResponse.json({ ok: true });
+    if (!unbanned) return bad("NOT_FOUND", 404);
+    // Lift, never delete: the row stays as the record that the ban was. The
+    // lift and its notice commit together: the notice is how every open copy
+    // of the room learns — on the poll it already runs — that this person's
+    // history is back, so neither may exist without the other.
+    const notice = await prisma.$transaction((tx) =>
+      unbanInTx(tx, { scope, roomKey, actorId: user.id, user: unbanned })
+    );
+    if (!notice) return bad("NOT_FOUND", 404);
+    return NextResponse.json({
+      ok: true,
+      notice: serializeMessage(
+        notice,
+        user.id,
+        new Map([[unbanned.id, { id: unbanned.id, handle: unbanned.username }]])
+      ),
+    });
   }
 
   const { action, messageId, reason } = request;
@@ -722,105 +749,76 @@ export async function PATCH(
   });
   if (!target) return bad("NOT_FOUND", 404);
 
-  // ── THE FRAT'S ROSTER RULES, BEFORE ANYTHING IS WRITTEN ──
-  // A Kick or Ban that takes someone off the roster is judged as the roster
-  // edit that drops them (PATCH /api/frats/[id]/members): at least
-  // MIN_MEMBERS with the founder, and a payouts frat keeps its 3 verified.
-  // Refused here, the ban is not written either — no half-done Ban.
-  if (ref.kind === "frat" && action !== "warn") {
-    const frat = await prisma.frat.findUnique({
-      where: { id: ref.fratId },
-      select: {
-        creatorId: true,
-        payoutsEnabled: true,
-        members: { select: { userId: true, handle: true, role: true } },
-      },
+  // The frat whose roster this Kick / Ban may change, or null (Warn, and
+  // every other kind of room).
+  const rosterFratId = rosterFratOf(ref, action);
+
+  // ── A PAYOUTS FRAT'S BADGES, READ BEFORE THE TRANSACTION ──
+  // Badges are several reads on the shared client, and the transaction below
+  // pins its own pooled connection for as long as it holds the roster lock —
+  // asking the pool for another from inside it can wait forever. So they are
+  // read here, for every account on the roster as it stands NOW, and the
+  // transaction judges the roster IT reads under the lock against them
+  // (badgesCoverSeats): a bound seat this read never asked about means a
+  // roster save committed in between, the badges are for a different roster,
+  // and the Kick / Ban is refused 409 ROSTER_CHANGED with nothing written —
+  // never counted on a guess. A missing answer can only refuse, never pass.
+  let asked: ReadonlySet<string> = new Set();
+  let badges: Awaited<ReturnType<typeof getBadgesForUsers>> = new Map();
+  if (rosterFratId !== null) {
+    const now = await prisma.frat.findUnique({
+      where: { id: rosterFratId },
+      select: { creatorId: true, payoutsEnabled: true, members: { select: { userId: true } } },
     });
-    if (!frat) return bad("NOT_FOUND", 404);
-    const after = rosterAfterRemoval(frat.members, frat.creatorId, target.id);
-    if (after.removed === 0 && action === "kick") return bad("NOT_A_MEMBER", 409);
-    if (after.removed > 0) {
-      let verified = 0;
-      if (frat.payoutsEnabled) {
-        const bound = after.seats
-          .map((seat) => seat.userId)
-          .filter((id): id is string => !!id);
-        const badges = await getBadgesForUsers(bound);
-        verified = countVerifiedSeats(after.seats, (uid) =>
-          isSyndicateEligible(badges.get(uid) ?? [])
-        );
-      }
-      const rule = rosterRuleViolation({
-        size: after.seats.length,
-        payoutsEnabled: frat.payoutsEnabled,
-        verified,
-      });
-      if (rule) return bad(rule);
+    if (!now) return bad("NOT_FOUND", 404);
+    if (now.payoutsEnabled) {
+      const ids = [
+        ...new Set([now.creatorId, ...now.members.flatMap((r) => (r.userId ? [r.userId] : []))]),
+      ];
+      badges = await getBadgesForUsers(ids);
+      asked = new Set(ids);
     }
   }
 
   // One transaction: the ban, the removal and the notice land together, or
-  // none of them does and the caller is told so. Inside it, the order is the
-  // stream moderation route's: the durable ban FIRST, then the removal.
+  // none of them does and the caller is told so (lib/rooms/moderationWrites
+  // holds the body and its order, executed by verify-room-moderation): the
+  // lock FIRST — the frat's roster lock the members PATCH and Leave also take
+  // first, else the room-ban key a community Join takes — then a frat's
+  // roster read and rules UNDER that lock, every refusal before any write,
+  // the durable ban, the removal, the notice. Either the racing write commits
+  // first and this transaction reads its result, or it waits and reads this
+  // ban / this missing row — never a seat or a membership written back on a
+  // read this transaction made false, and never a roster rule judged on a
+  // roster a save has since replaced.
   //
-  // A Kick or Ban first takes the lock the write it must not interleave with
-  // also takes (lib/rooms/locks): a community Join of this user (it re-asks
-  // the ban under the same lock), or the frat's roster edit and Leave (the
-  // members route, which re-reads the roster and the bans under it). Either
-  // the other write commits first and this removal sees its row, or it waits
-  // and sees this ban / this missing row — never a seat or a membership
-  // written back on a read this transaction made false.
-  const notice = await prisma.$transaction(async (tx) => {
-    if (action === "kick" || action === "ban") {
-      await takeRoomLock(
-        tx,
-        ref.kind === "frat" ? fratRosterLockKey(ref.fratId) : roomUserLockKey(scope, target.id)
-      );
-    }
-    if (action === "ban") {
-      await tx.roomBan.upsert({
-        where: { scope_userId: { scope, userId: target.id } },
-        create: { scope, userId: target.id, bannedById: user.id, reason },
-        // A re-ban after an unban is a new ban: live again, by this actor,
-        // for this reason, dated now.
-        update: { liftedAt: null, bannedById: user.id, reason, createdAt: new Date() },
-      });
-    }
-    if (action === "kick" || action === "ban") {
-      let removed = false;
-      if (ref.kind === "community" && access.communityId) {
-        const left = await removeCommunityMembership(tx, access.communityId, target.id);
-        removed = left.removed;
-      } else if (ref.kind === "frat") {
-        const off = await tx.fratMember.deleteMany({
-          where: { fratId: ref.fratId, userId: target.id, role: "MEMBER" },
-        });
-        removed = off.count > 0;
-      }
-      // Kick IS the removal: one that removes nobody did not happen. (A Ban
-      // of a non-member still stands — it is what stops them joining.)
-      if (action === "kick" && !removed) return null;
-    }
-    return tx.roomMessage.create({
-      data: {
-        roomKey,
-        senderId: user.id,
-        body: noticeBody(action, target.username),
-        kind: action,
-        targetUserId: target.id,
-      },
-      include: { sender: SENDER_SELECT },
-    });
-  });
-  if (!notice) return bad("NOT_A_MEMBER", 409);
+  // READ COMMITTED, deliberately (no isolationLevel): every statement after
+  // the lock must see what the writer it waited for committed. A REPEATABLE
+  // READ snapshot would be taken by the lock statement itself, before the
+  // wait (lib/frats/read).
+  const outcome = await prisma.$transaction((tx) =>
+    moderateUserInTx(tx, {
+      action,
+      ref,
+      scope,
+      roomKey,
+      actorId: user.id,
+      target,
+      reason,
+      communityId: access.communityId,
+      badges: { asked, isEligible: (uid) => isSyndicateEligible(badges.get(uid) ?? []) },
+    })
+  );
+  if (!outcome.ok) return bad(outcome.error, outcome.status);
 
   return NextResponse.json({
     ok: true,
     action,
     notice: serializeMessage(
-      notice,
+      outcome.notice,
       user.id,
       new Map([[target.id, { id: target.id, handle: target.username }]])
     ),
+    removedMember: outcome.removedMember,
   });
 }

@@ -22,7 +22,13 @@
 //       wait; the owner's Banned users sheet drops a row only after the
 //       unban answers ok (or NOT_FOUND: no live ban), on whatever list
 //       shows; server pin / unpin / delete follow the server's verdict; a
-//       signed-out read of a room with no entity is a 404, not a 401
+//       signed-out read of a room with no entity is a 404, not a 401; a host
+//       hears of a Warn / Kick / Ban / Unban only after the server's ok, and
+//       its member count follows the server's removedMember at once (FratRoom
+//       re-reads its roster, CommunityPage takes one off); an unban's notice
+//       cues one read of the room's first page (never the poll's cursor), and
+//       the owner's own Unban does the same; a banned room asks again slowly
+//       (as a no-access room does) and only a real page reopens it
 //   §C  the live room: Host Follow is the real follow; no menu item closes
 //       silently pretending to act
 //   §D  a DM share pays its SHARE engagement only after the DM is delivered
@@ -41,7 +47,19 @@
 //       as system lines and a ban takes the person's history with it (and
 //       every quote of it, and every later page's copy of it), a deleted
 //       send never comes back as an empty row or a Retry, a Retry waiting
-//       in line takes its own row, and none of it touches storage
+//       in line takes its own row, an unban gives the history back (the ban
+//       set cleared, the first page's rows joining exactly once, quotes and
+//       all — never a deleted one), the first-page read an unban cues is
+//       asked once per unban and retried without looping, a host hears of a
+//       moderation only after the server's ok (lifted out of ChatRoom /
+//       BannedUsersSheet and run), the restore read gives back rows older
+//       than the first page and never moves the poll's cursor (the room's
+//       real merge lifted out and run against a fake paged rooms API), the
+//       banned room's slow re-ask reopens it only on a real page and stops
+//       saying "banned" once the server says the ban is over (lifted out and
+//       run), the hosts' member counts follow removedMember and a roster read
+//       begun before a Kick never lands (lifted out of FratRoom /
+//       CommunityPage and run), and none of it touches storage
 //   §I  quick wins: a repost / quote of a post refuses a block (403 BLOCKED)
 //       and a post the viewer may not read (404) before the write, and every
 //       caller says so instead of a silent snap-back or a raw code; the clip
@@ -56,12 +74,15 @@
 //   npm run verify:honest-actions
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
 import type { ChatMessageVM } from "../src/lib/chat/store";
 import type { ServerRoomMessage } from "../src/lib/chat/serverSync";
 
 const ROOT = join(__dirname, "..");
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const ts: any = createRequire(join(ROOT, "package.json"))("typescript");
 
 let failures = 0;
 let passes = 0;
@@ -278,6 +299,124 @@ section("§B  Chat rooms");
       /liftedRef\.current\.set\(b\.userId, \+\+liftSeqRef\.current\);/.test(unban) &&
       /inflightRef\.current\.add\(b\.userId\);/.test(unban) && /finally \{\s*inflightRef\.current\.delete\(b\.userId\);\s*\}/.test(unban),
     "src/components/chat/BannedUsersSheet.tsx: reload() / unban()"
+  );
+  // Added 2026-10-20 (moderation gaps, founder: "after a kick, the frat
+  // header member count stays stale until the owner opens Manage Members";
+  // "after an unban, the person's old messages reappear on the next full
+  // page load instead of instantly"). The decisions are executed in §H21–H24;
+  // these pin where each is wired.
+  const fratSrc = read("src/components/frats/FratRoom.tsx");
+  const communitySrc = read("src/components/communities/CommunityPage.tsx");
+  const memberRemoved = body(fratSrc, /const memberRemoved = useCallback\(\s*\(target: \{ id: string; handle: string \}\) => \{/);
+  check(
+    "a host hears of a Kick / Ban only after the PATCH's ok, with the server's removedMember — FratRoom re-reads its roster (dropping the target at once, never the founder), CommunityPage takes one off its count (never below 0); Warn and Unban move no count",
+    okAt > 0 && onServer.search(/onUserModeratedRef\.current\?\.\(\s*action,/) > okAt &&
+      /res\.removedMember\s*\);/.test(onServer) &&
+      /removedMember: data\.removedMember === true,/.test(read("src/lib/chat/serverSync.ts")) &&
+      /onUserModerated=\{\(action, target, removedMember\) => \{\s*if \(\(action === "kick" \|\| action === "ban"\) && removedMember\) memberRemoved\(target\);\s*\}\}/.test(fratSrc) &&
+      /void refreshRoster\(\);/.test(memberRemoved) && /m\.founder \|\| !isTarget\(m\)/.test(memberRemoved) &&
+      /if \(savingRef\.current === 0\) rosterSeqRef\.current \+= 1;/.test(memberRemoved) &&
+      /onUserModerated=\{\(action, _target, removedMember\) => userModerated\(action, removedMember\)\}/.test(communitySrc) &&
+      /if \(\(action === "kick" \|\| action === "ban"\) && removedMember\) \{\s*setMembers\(\(m\) => Math\.max\(0, m - 1\)\);\s*\}/.test(communitySrc),
+    `${f} / FratRoom.tsx / CommunityPage.tsx / serverSync.ts: onUserModerated after the ok; the hosts' count updates`
+  );
+  const mergeFn = body(s, /const merge = \(page: RoomFetchResult, viewer: string \| null, live = false, restoring = false\) => \{/);
+  const readFirst = body(s, /const readFirstPage = async \(\) => \{/);
+  const restoreOlder = body(s, /const restoreOlder = async \(/);
+  const settleOnFn = body(s, /const settleOn = async \(page: RoomFetchResult\) => \{/);
+  const inSheet = body(s, /\(room: string, b: RoomBanEntry, notice: ServerRoomMessage \| null, lifted: boolean\) => \{/);
+  // Updated on purpose 2026-10-20 (moderation gaps review: R1-server-3 — a
+  // first page read across an unban's commit can carry the notice and still
+  // leave that person's rows out, so ANY page's fresh unban notice cues the
+  // restore read, not only a poll's; R2-client-2 — the rows older than the
+  // first page are paged for; R2-client-4 — the cue's predicate and order
+  // are pinned, not just its presence, and the whole path runs in §H22b).
+  const hadAt = mergeFn.indexOf("const had = feedRef.current;");
+  const commitAt = mergeFn.indexOf("commitFeed((f) => receivePoll(f, batch, viewer));");
+  const unbannedExpr = /const unbanned = ([\s\S]*?\);)\n/.exec(mergeFn)?.[1] ?? "";
+  check(
+    "an unban gives the history back on the poll the room already runs: a fresh unban notice in ANY merged page (a poll's, a first page's, a restore page's) cues the restore read — judged on the feed from BEFORE the merge, so a notice the feed already holds (or dropped) cues nothing",
+    /if \(!restoring\) lastServerIdRef\.current = batch\[batch\.length - 1\]\.id;/.test(mergeFn) &&
+      hadAt > 0 && hadAt < commitAt &&
+      /^batch\.some\(\s*\(raw\) =>\s*noticeKindOf\(raw\) === "unban" &&\s*!raw\.deleted &&\s*!had\.gone\[raw\.id\] &&\s*!had\.rows\.some\(\(r\) => r\.id === raw\.id\)\s*\);$/.test(unbannedExpr) &&
+      mergeFn.search(/if \(unbanned\) askFirstPage\(\);/) > commitAt &&
+      /if \(\s*live &&\s*me &&\s*batch\.some\(/.test(mergeFn),
+    `${f}: merge's unbanned predicate (from \`had\`, before the commit; no live guard) — the viewer's own kick / ban still live-only`
+  );
+  check(
+    "…the restore read: the room's FIRST page (no cursor), then — for the rows the lifts seen before it began gave back that are older than that page — the pages from the OLDEST of them (inclusive), each merged without moving the poll's cursor, at most RESTORE_PAGES, the unfound forgotten; served only once all of that answered, retried by the next tick otherwise; a page that asked before the room was server-backed is read when it settles",
+    /const asked = feedRef\.current\.lifted;/.test(readFirst) &&
+      readFirst.indexOf("const asked = feedRef.current.lifted;") < readFirst.indexOf("await fetchRoomMessagesDetailed(roomKey)") &&
+      /const page = await fetchRoomMessagesDetailed\(roomKey\);/.test(readFirst) &&
+      /merge\(page, viewerRef\.current, false, true\);\s*if \(!\(await restoreOlder\(page\.messages, asked\)\)\) return;\s*firstServed = covers;\s*served = true;/.test(readFirst) &&
+      /for \(let n = 0; n < RESTORE_PAGES; n\+\+\) \{\s*const page = await fetchRoomMessagesDetailed\(roomKey, cursor, inclusive\);/.test(restoreOlder) &&
+      /merge\(page, viewerRef\.current, false, true\);/.test(restoreOlder) &&
+      /commitFeed\(\(f\) => forgetLifted\(f, asked\)\);\s*return true;/.test(restoreOlder) &&
+      /const RESTORE_PAGES = 10;/.test(s) &&
+      /merge\(inc, viewerRef\.current, true\);\s*if \(firstServed < firstAsks\) void readFirstPage\(\);/.test(tick) &&
+      /merge\(page, viewer\);\s*settleWith\("server"\);\s*if \(firstServed < firstAsks\) void readFirstPage\(\);\s*return true;/.test(settleOnFn) &&
+      /qs = after \? `\?\$\{inclusive \? "from" : "after"\}=\$\{encodeURIComponent\(after\)\}` : "";/.test(read("src/lib/chat/serverSync.ts")) &&
+      /const from = after \? null : url\.searchParams\.get\("from"\);/.test(read("src/app/api/rooms/[roomKey]/messages/route.ts")) &&
+      /createdAt: from \? \{ gte: afterDate \} : \{ gt: afterDate \}/.test(read("src/app/api/rooms/[roomKey]/messages/route.ts")),
+    `${f}: readFirstPage / restoreOlder / tick / settleOn; serverSync's inclusive cursor; the rooms GET's ?from= (executed in §H22, §H22b)`
+  );
+  check(
+    "…and the owner's own Unban does the same, telling the host only on ok",
+    /restoreRef\.current = askFirstPage;/.test(s) &&
+      /onUnbanned=\{unbannedInSheet\}/.test(s) &&
+      /restoreRef\.current\?\.\(\);\s*if \(lifted\) onUserModeratedRef\.current\?\.\("unban",/.test(inSheet) &&
+      /onUnbannedRef\.current\?\.\(roomKey, b, res\.ok \? res\.notice : null, res\.ok\);/.test(unban) &&
+      unban.indexOf("onUnbannedRef.current?.(") > unbanOk,
+    `${f}: unbannedInSheet; BannedUsersSheet.tsx: unban()'s onUnbanned after the refusal's return`
+  );
+  // Added 2026-10-20 (moderation gaps: the unbanned person's OWN room stayed
+  // on "You've been banned from this chat" until a reload — a banned room
+  // polled no more, so the unban's notice never reached the one person it is
+  // about). The decision is executed in §H25; this pins where it is wired.
+  const bannedAsk = body(s, /const askWhileBanned = \(\) => \{/);
+  check(
+    "a banned room asks again (askWhileBanned: every NO_ACCESS_RECHECK_MS while visible, and on the host's cue, as a no-access room does) from every way into the state — a first read, a poll, a no-access re-ask, a refused send (the tick hands it off) — and the sync effect's cleanup ends it; the effect never restarts for it",
+    bannedAsk !== "" &&
+      /if \(first === ROOM_BANNED\) \{\s*settleWith\("banned"\);\s*askWhileBanned\(\);\s*return;\s*\}/.test(s) &&
+      /if \(read === ROOM_BANNED\) \{\s*stopPoll\(\);\s*settleWith\("banned"\);\s*askWhileBanned\(\);\s*return;\s*\}/.test(tick) &&
+      /if \(page === ROOM_BANNED\) \{\s*endRecheck\(\);\s*settleWith\("banned"\);\s*askWhileBanned\(\);\s*return;\s*\}/.test(body(s, /const noAccess = \(\) => \{/)) &&
+      /if \(settledRef\.current === "banned" \|\| settledRef\.current === "removed"\) \{\s*stopPoll\(\);\s*if \(settledRef\.current === "banned"\) askWhileBanned\(\);\s*return;\s*\}/.test(tick) &&
+      (s.match(/\baskWhileBanned\(\)/g) ?? []).length === 4 &&
+      /recheckRef\.current = \(\) => void recheck\(\);/.test(bannedAsk) &&
+      /recheckTimer = setInterval\(\(\) => \{\s*if \(document\.visibilityState === "visible"\) void recheck\(\);\s*\}, NO_ACCESS_RECHECK_MS\);/.test(bannedAsk) &&
+      /return \(\) => \{\s*stop = true;\s*epochRef\.current \+= 1;\s*stopPoll\(\);\s*endRecheck\(\);/.test(s),
+    `${f}: askWhileBanned, its four call sites (mount, tick's BANNED, noAccess's BANNED, tick's final-room hand-off) and the effect's cleanup`
+  );
+  // Updated on purpose 2026-10-20 (moderation gaps review, R2-client-1): the
+  // ban check runs before the roster and the gate, so 403 MEMBERS_ONLY or
+  // GATE_NOT_MET on a banned room's re-ask says no live ban stands — the
+  // room stopped saying "banned" falsely: a frat ex-member settles
+  // "removed" (final), a holder below the gate goes to no access (its own
+  // re-ask). Neither shows a composer before a real page.
+  check(
+    "…and only a real page reopens it: its one way to \"server\" is settleOn (the page merged, then settled) with the poll started after; BANNED again, a failed read, a 404 and a 401 leave it banned; chat off is final, as on a no-access re-ask; MEMBERS_ONLY (a frat, unbanned but no member) settles \"removed\" and GATE_NOT_MET (unbanned, below the gate) hands to no access — both read RAW, before firstRead folds them into no access",
+    /if \(stop \|\| asking \|\| settling \|\| settledRef\.current !== "banned"\) return;/.test(bannedAsk) &&
+      /const raw = await fetchRoomMessagesDetailed\(roomKey\);\s*if \(stop \|\| settledRef\.current !== "banned"\) return;\s*if \(raw === ROOM_MEMBERS_ONLY\) \{\s*endRecheck\(\);\s*settleWith\("removed"\);\s*return;\s*\}\s*if \(raw === ROOM_GATE_NOT_MET\) \{\s*endRecheck\(\);\s*noAccess\(\);\s*return;\s*\}\s*const page = firstRead\(raw\);/.test(bannedAsk) &&
+      /if \(typeof page !== "object" \|\| page === null\) return;\s*endRecheck\(\);\s*if \(await settleOn\(page\)\) startPoll\(\);/.test(bannedAsk) &&
+      (bannedAsk.match(/settleWith\(/g) ?? []).length === 2 &&
+      (bannedAsk.match(/\bnoAccess\(/g) ?? []).length === 1 &&
+      /if \(page === ROOM_CHAT_DISABLED\) \{\s*endRecheck\(\);\s*settleWith\("chat-off"\);\s*return;\s*\}/.test(bannedAsk) &&
+      !/merge\(|commitFeed\(|setChatOff|settle\(/.test(bannedAsk) &&
+      /merge\(page, viewer\);\s*settleWith\("server"\);/.test(body(s, /const settleOn = async \(page: RoomFetchResult\) => \{/)),
+    `${f}: askWhileBanned's answer handling (executed in §H25)`
+  );
+  // Added 2026-10-20 (moderation gaps review, R2-client-3): the 409 the
+  // roster-lock pass introduced says nothing happened only because of a
+  // race — the one refusal where trying again is the answer.
+  check(
+    "a Kick / Ban refused 409 ROSTER_CHANGED says the roster just changed, nothing was done, try again — never the generic \"Couldn't …\" (executed in §H23)",
+    /case "ROSTER_CHANGED":\s*return `The roster just changed — nothing was done to \$\{who\}\. Try again\.`;/.test(body(s, /function moderationFailureCopy\(/))
+  );
+  check(
+    "…an unban notice is a system line like the others (noticeKindOf knows \"unban\"; executed in §H21)",
+    /k === "warn" \|\| k === "kick" \|\| k === "ban" \|\| k === "unban" \? k : "warn"/.test(read("src/lib/chat/serverSync.ts")) &&
+      /export type RoomNoticeKind = "warn" \| "kick" \| "ban" \| "unban";/.test(read("src/lib/chat/store.ts")),
+    "src/lib/chat/serverSync.ts noticeKindOf / src/lib/chat/store.ts RoomNoticeKind"
   );
   check(
     "…a server-backed message's pin / unpin / delete follow the rooms API's admin verdict, and the host's grant reaches only a room with no backend",
@@ -813,6 +952,7 @@ async function sectionH() {
       [/clientId: s\.clientId,/, "every POST of a send carries the clientId it was typed with (a Retry included)"],
       [/if \(out\.kind === "refused"\) refusedRef\.current\(id, out\.error\);/, "a stated refusal reaches the room (BANNED / MEMBERS_ONLY / JOIN_REQUIRED)"],
       [/const landed = copyIdOf\(feedRef\.current, id\);\s*if \(landed !== null\) \{\s*serverIdOfRef\.current\.set\(id, landed\);\s*commitFeed\(\(f\) => confirmByCopy\(f, id\)\);\s*return;\s*\}/, "a Retry whose own row arrived while it waited is confirmed by it, never posted again (§H18)"],
+      [/if \(notice\) commitFeed\(\(f\) => receivePoll\(f, \[notice\], viewerRef\.current\)\);\s*else \{\s*const at = Date\.now\(\) \+ clockRef\.current\.offsetMs;\s*commitFeed\(\(f\) => liftBan\(f, \{ id: b\.userId, handle: b\.handle \}, at\)\);\s*\}/, "the owner's own Unban lifts the ban through receivePoll (its notice) or liftBan (§H21, §H24)"],
     ];
     const gone = PINS.filter(([re]) => !re.test(s)).map(([, what]) => what);
     check("H0 ChatRoom composes the send model the way §H runs it", gone.length === 0, `${f} no longer matches: ${gone.join("; ")}`);
@@ -1591,6 +1731,20 @@ async function sectionH() {
         globalThis.fetch = json(403, { ok: false, error: code });
         check(`H16 …the coarse read keeps its old meaning for ${code} (null)`, (await ss.fetchRoomMessages("sq-x")) === null);
       }
+      // Added 2026-10-20 (R2-client-2): the restore read pages FROM a row.
+      const urls: string[] = [];
+      globalThis.fetch = (async (u: unknown) => {
+        urls.push(String(u));
+        return new Response(JSON.stringify({ ok: true, messages: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }) as unknown as typeof fetch;
+      await ss.fetchRoomMessagesDetailed("sq-x");
+      await ss.fetchRoomMessagesDetailed("sq-x", "cm1");
+      await ss.fetchRoomMessagesDetailed("sq-x", "cm1", true);
+      check(
+        "H16 a read with no cursor is the first page; a cursor is `after` (the poll) — or `from`, inclusive, when the restore read asks for it",
+        JSON.stringify(urls) === JSON.stringify(["/api/rooms/sq-x/messages", "/api/rooms/sq-x/messages?after=cm1", "/api/rooms/sq-x/messages?from=cm1"]),
+        JSON.stringify(urls)
+      );
       const N = { ...srv("cmh16n", "@bob was banned from the chat", T0), kind: "ban" as const, target: { id: "u-bob", handle: "bob" } };
       globalThis.fetch = capture(200, { ok: true, action: "ban", notice: N });
       const banned = await ss.moderateRoomMessage("c-x", "cmh16m", "ban", "  spam  ");
@@ -1617,6 +1771,23 @@ async function sectionH() {
       globalThis.fetch = capture(200, { ok: true });
       const lifted = await ss.unbanRoomUser("c-x", "u-bob");
       check("H16 unban sends {action: \"unban\", userId} and reads ok", lifted.ok === true && JSON.stringify(sentBodies[sentBodies.length - 1]) === JSON.stringify({ action: "unban", userId: "u-bob" }), JSON.stringify(sentBodies[sentBodies.length - 1]));
+      // Added 2026-10-20 (moderation gaps): the unban's notice, and the
+      // server's word on whether a Kick / Ban took a membership.
+      const U = { ...srv("cmh16u", "@bob was unbanned", T0), kind: "unban" as const, target: { id: "u-bob", handle: "bob" } };
+      globalThis.fetch = json(200, { ok: true, notice: U });
+      const unbanned = await ss.unbanRoomUser("c-x", "u-bob");
+      check("H16 an unban answered ok carries its \"unban\" notice (and moves no member)", unbanned.ok === true && unbanned.notice?.id === "cmh16u" && unbanned.removedMember === false, JSON.stringify(unbanned));
+      const REMOVED: [string, unknown, boolean][] = [
+        ["removedMember: true", true, true],
+        ["removedMember: false (a ban of a non-member)", false, false],
+        ["no removedMember at all (an older server)", undefined, false],
+        ["a removedMember that is not a boolean", "yes", false],
+      ];
+      for (const [what, v, want] of REMOVED) {
+        globalThis.fetch = json(200, { ok: true, action: "kick", notice: N, ...(v === undefined ? {} : { removedMember: v }) });
+        const out = await ss.moderateRoomMessage("c-x", "cmh16m", "kick");
+        check(`H16 a kick answered ok with ${what} → removedMember ${want} (never a guess)`, out.ok === true && out.removedMember === want, JSON.stringify(out));
+      }
       globalThis.fetch = json(200, { bans: [{ userId: "u-bob", handle: "bob", displayName: "", avatarUrl: null, reason: "spam", createdAt: iso(T0) }, { handle: "noid" }] });
       const list = await ss.fetchRoomBans("c-x");
       check(
@@ -1757,6 +1928,1059 @@ async function sectionH() {
       sm.dropRow(poll(f, srv("cmh20w", "other", T0 + 3 * SEC, { handle: "carol" })), "cmh20w"),
       [`cmh20x "<spam>" delivered`, `cmh20y "lol what" delivered ↩<spam>`]
     );
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // H21–H24 added 2026-10-20 (moderation gaps: "after an unban, the person's
+  // old messages reappear on the next full page load instead of instantly";
+  // "the frat header member count stays stale until the owner opens Manage
+  // Members — refresh it on the kick response").
+  await scenario("H21  an unban gives the person's history back: the ban set cleared, the first page's rows joining exactly once — never a deleted one", () => {
+    const BOB = { id: "u-bob", handle: "bob" };
+    const note = (id: string, kind: "ban" | "unban", text: string, at: number, target = BOB): ServerRoomMessage => ({ ...srv(id, text, at), kind, target });
+    const tomb = (r: ServerRoomMessage): ServerRoomMessage => ({ ...r, body: "", deleted: true });
+    const b1 = srv("cmh21b1", "gm", T0, { handle: "bob" });
+    const a1 = srv("cmh21a1", "wagmi", T0 + SEC, { handle: "alice" });
+    const r1 = srv("cmh21r1", "lol", T0 + 2 * SEC, { handle: "alice", replyToId: "cmh21b1" });
+    const b2 = srv("cmh21b2", "ser", T0 + 3 * SEC, { handle: "bob" });
+    const b3 = srv("cmh21b3", "rug", T0 + 4 * SEC, { handle: "bob" });
+    const banN = note("cmh21B", "ban", "@bob was banned from the chat", T0 + 10 * SEC);
+    const unbanN = note("cmh21U", "unban", "@bob was unbanned", T0 + 20 * SEC);
+    const B = `cmh21B "@bob was banned from the chat" delivered`;
+    const U = `cmh21U "@bob was unbanned" delivered`;
+    const vm = ss.vmFromServerMessage(unbanN, VIEWER);
+    check(
+      "H21 an unban notice is a system line (\"@bob was unbanned\"): not the owner speaking, its kind kept",
+      vm.system === true && vm.notice === "unban" && vm.mine === false && vm.userId === undefined && vm.text === "@bob was unbanned" && ss.noticeKindOf({ kind: "unban" }) === "unban",
+      JSON.stringify(vm)
+    );
+    const open = poll(sm.EMPTY_FEED, b1, a1, r1, b2, b3);
+    const deleted = sm.dropRow(open, "cmh21b3"); // an admin deleted bob's "rug" before the ban
+    const banned = poll(deleted, banN);
+    screenIs("H21 the ban takes bob's rows and alice's quote of one", banned, [`cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered`, B]);
+    check(
+      "H21 …the feed remembers the ban, and which rows it took (the deleted one is not among them)",
+      banned.bans.length === 1 && Object.keys(banned.hidden).sort().join() === "cmh21b1,cmh21b2",
+      JSON.stringify({ bans: banned.bans, hidden: banned.hidden })
+    );
+    const lifted = poll(banned, unbanN);
+    screenIs("H21 the unban notice joins as a line; the rows wait for a page that carries them (a poll never does: they are older than its cursor)", lifted, [`cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered`, B, U]);
+    check(
+      "H21 …the bans set is cleared, and the rows the ban took leave `gone` — the deleted one stays gone",
+      lifted.bans.length === 0 && Object.keys(lifted.hidden).length === 0 && !lifted.gone["cmh21b1"] && !lifted.gone["cmh21b2"] && lifted.gone["cmh21b3"] === true,
+      JSON.stringify({ bans: lifted.bans, hidden: lifted.hidden, gone: lifted.gone })
+    );
+    // Added 2026-10-20 (R2-client-2): what the unban gave back is waited for
+    // (Feed.lifted, with each row's time) until a page carries it.
+    check(
+      "H21 …and the rows it gave back are waited for, each with its own time (Feed.lifted — where the restore read pages from)",
+      Object.keys(lifted.lifted).sort().join() === "cmh21b1,cmh21b2" && lifted.lifted["cmh21b1"].ts === T0 && lifted.lifted["cmh21b2"].ts === T0 + 3 * SEC,
+      JSON.stringify(lifted.lifted)
+    );
+    const firstPage = [b1, a1, r1, b2, tomb(b3), banN, unbanN];
+    const restored = poll(lifted, ...firstPage);
+    const WANT = [`cmh21b1 "gm" delivered`, `cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered ↩gm`, `cmh21b2 "ser" delivered`, B, U];
+    screenIs("H21 the first-page read merged: bob's rows are back, in place, and alice's reply quotes him again", restored, WANT);
+    check("H21 …and nothing is waited for any more", Object.keys(restored.lifted).length === 0, JSON.stringify(restored.lifted));
+    const half = poll(lifted, b2);
+    check(
+      "H21 a page carrying only some of them: those join, the rest are still waited for — by the SAME lift (stillLifted)",
+      Object.keys(half.lifted).join() === "cmh21b1" && Object.keys(sm.stillLifted(half, lifted.lifted)).join() === "cmh21b1",
+      JSON.stringify(half.lifted)
+    );
+    const forgot = sm.forgetLifted(half, lifted.lifted);
+    check(
+      "H21 forgetLifted stops waiting for what no page served — and a page that carries it later still lets it join",
+      Object.keys(forgot.lifted).length === 0 && poll(forgot, b1).rows.some((r) => r.id === "cmh21b1") && sm.forgetLifted(forgot, lifted.lifted) === forgot
+    );
+    const rebanned = poll(half, note("cmh21B3", "ban", "@bob was banned from the chat", T0 + 25 * SEC));
+    check(
+      "H21 a re-ban before a page carried them takes the rows still waited for back (hidden and gone again), and the row that had joined with them",
+      Object.keys(rebanned.lifted).length === 0 && Object.keys(rebanned.hidden).sort().join() === "cmh21b1,cmh21b2" &&
+        rebanned.gone["cmh21b1"] === true && !rebanned.rows.some((r) => r.id === "cmh21b2"),
+      JSON.stringify({ lifted: rebanned.lifted, hidden: rebanned.hidden })
+    );
+    const relifted = poll(rebanned, note("cmh21U3", "unban", "@bob was unbanned", T0 + 26 * SEC));
+    check(
+      "H21 …and a later unban gives them back again — a NEW lift: the earlier read's forgetLifted cannot drop them",
+      Object.keys(relifted.lifted).sort().join() === "cmh21b1,cmh21b2" && Object.keys(sm.stillLifted(relifted, lifted.lifted)).length === 0 &&
+        sm.forgetLifted(relifted, lifted.lifted) === relifted,
+      JSON.stringify(relifted.lifted)
+    );
+    check(
+      "H21 a tombstone for a row waited for ends the wait (deleted is for good)",
+      Object.keys(poll(lifted, tomb(b1)).lifted).join() === "cmh21b2" && poll(lifted, tomb(b1)).gone["cmh21b1"] === true
+    );
+    screenIs("H21 …merged again (a second read, the owner's answer and the poll both): each row exactly once", poll(restored, ...firstPage), WANT);
+    check("H21 …(one row per server id)", poll(restored, ...firstPage).rows.length === restored.rows.length && new Set(restored.rows.map((r) => r.id)).size === restored.rows.length);
+    screenIs("H21 …the poll carrying the unban notice again changes nothing", poll(restored, unbanN), WANT);
+    screenIs("H21 …and a stale page still carrying the deleted row live never brings it back", poll(restored, b3), WANT);
+    screenIs("H21 the owner's own Unban answer (its notice through receivePoll) then the first page: the same", poll(sm.receivePoll(banned, [unbanN], VIEWER), ...firstPage), WANT);
+    screenIs(
+      "H21 a first page that itself brings the unban (a read another unban cued, ahead of the poll) restores in that same merge — the page is read after the lift",
+      poll(banned, ...firstPage),
+      WANT
+    );
+    // Deleted while the ban hid it.
+    const delWhileHidden = poll(banned, tomb(b2));
+    check("H21 a tombstone for a row the ban hid takes it out of what an unban gives back", Object.keys(delWhileHidden.hidden).join() === "cmh21b1" && delWhileHidden.gone["cmh21b2"] === true, JSON.stringify(delWhileHidden.hidden));
+    screenIs(
+      "H21 …so after the unban a page still carrying it live never resurrects it",
+      poll(poll(delWhileHidden, unbanN), b1, a1, r1, b2, banN, unbanN),
+      [`cmh21b1 "gm" delivered`, `cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered ↩gm`, B, U]
+    );
+    // The ban and its lift in one page.
+    const same = poll(deleted, banN, unbanN);
+    screenIs("H21 a ban and its unban in the same page take nothing: the page says bob is unbanned", same, [`cmh21b1 "gm" delivered`, `cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered ↩gm`, `cmh21b2 "ser" delivered`, B, U]);
+    check("H21 …and no ban is remembered", same.bans.length === 0 && Object.keys(same.hidden).length === 0, JSON.stringify(same.bans));
+    const fresh = poll(sm.EMPTY_FEED, b1, a1, r1, b2, banN, unbanN);
+    screenIs("H21 a mount opened after both reads the first page as it is: bob's rows, both lines", fresh, [`cmh21b1 "gm" delivered`, `cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered ↩gm`, `cmh21b2 "ser" delivered`, B, U]);
+    screenIs("H21 …and remembers no ban: a later page's row by bob joins", poll(fresh, srv("cmh21b4", "back", T0 + 5 * SEC, { handle: "bob" })), [`cmh21b1 "gm" delivered`, `cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered ↩gm`, `cmh21b2 "ser" delivered`, `cmh21b4 "back" delivered`, B, U]);
+    // A re-ban after the unban stands.
+    const reban = poll(restored, note("cmh21B2", "ban", "@bob was banned from the chat", T0 + 30 * SEC));
+    const RB = [`cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered`, B, U, `cmh21B2 "@bob was banned from the chat" delivered`];
+    screenIs("H21 a re-ban after the unban takes bob's rows again", reban, RB);
+    check("H21 …an unban older than the ban this mount remembers lifts nothing", sm.liftBan(reban, BOB, T0 + 20 * SEC) === reban && poll(reban, unbanN) === reban);
+    screenIs("H21 …and a first page read before the re-ban never brings his rows back", poll(reban, b1, a1, r1, b2), RB);
+    // A mount that never saw the ban.
+    const never = poll(poll(sm.EMPTY_FEED, a1, r1), unbanN);
+    screenIs("H21 a mount opened during the ban (its notice off the first page): the unban changes no row by itself", never, [`cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered`, U]);
+    screenIs("H21 …and the first-page read it cues brings bob's rows (and the quote)", poll(never, b1, a1, r1, b2, unbanN), [`cmh21b1 "gm" delivered`, `cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered ↩gm`, `cmh21b2 "ser" delivered`, U]);
+    // The owner's NOT_FOUND (lifted from another tab): liftBan with no notice.
+    const noNotice = sm.liftBan(banned, BOB, T0 + 15 * SEC);
+    check("H21 liftBan with no notice (the sheet's NOT_FOUND) clears the ban and what it took", noNotice.bans.length === 0 && Object.keys(noNotice.hidden).length === 0, JSON.stringify(noNotice.bans));
+    screenIs("H21 …and the first page brings the rows back", poll(noNotice, b1, a1, r1, b2, tomb(b3), banN), [`cmh21b1 "gm" delivered`, `cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered ↩gm`, `cmh21b2 "ser" delivered`, B]);
+    check("H21 …while lifting someone else's ban (nobody's here) changes nothing", sm.liftBan(banned, { id: "u-carol", handle: "carol" }, T0 + 15 * SEC) === banned && sm.liftBan(sm.EMPTY_FEED, BOB, T0) === sm.EMPTY_FEED);
+    // The viewer's own reply to bob, still sending.
+    let s = sm.addSend(open, sm.makeSend(typedRow("local-h21", "ratio", T0 + 5 * SEC, { handle: "bob", displayName: "bob", text: "gm" }), null, "cmh21b1", "queued"));
+    s = sm.startPost(s, "local-h21", T0 + 5 * SEC, CLOCK, false);
+    s = poll(s, banN);
+    screenIs("H21 the viewer's own reply to bob, sending through the ban, lost its quote", s, [`cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered`, `local-h21 "ratio" Sending…`, B]);
+    screenIs(
+      "H21 …and has it back once the unban's first page brings bob's row",
+      poll(poll(s, unbanN), b1, a1, r1, b2, b3, banN, unbanN),
+      [`cmh21b1 "gm" delivered`, `cmh21a1 "wagmi" delivered`, `cmh21r1 "lol" delivered ↩gm`, `cmh21b2 "ser" delivered`, `cmh21b3 "rug" delivered`, `local-h21 "ratio" Sending… ↩gm`, B, U]
+    );
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H22  the first-page read an unban cues (lifted out of ChatRoom): one per unban, never the poll's cursor, retried by the tick without looping", async () => {
+    const src = read("src/components/chat/ChatRoom.tsx");
+    const from = src.indexOf("let firstAsks = 0;");
+    const MARK = "restoreRef.current = askFirstPage;";
+    const to = src.indexOf(MARK, from);
+    check("H22 the read's scheduling lifts out of ChatRoom's sync effect", from > 0 && to > from);
+    if (!(from > 0 && to > from)) return;
+    const block = src.slice(from, to + MARK.length);
+    // Updated 2026-10-20 (R2-client-2): the read now also pages for the rows
+    // older than the first page (restoreOlder, in the same block). Here the
+    // merge is a recording stub over an empty feed — nothing is lifted, so no
+    // older page is read — and the scheduling alone is judged; §H22b runs the
+    // whole read with the room's real merge.
+    const js = ts.transpile(
+      `function __lifted(stop, settledRef, fetchRoomMessagesDetailed, roomKey, merge, viewerRef, restoreRef, feedRef, commitFeed, stillLifted, forgetLifted, lastServerIdRef, RESTORE_PAGES) {\n${block}\nreturn { askFirstPage, readFirstPage };\n}`,
+      { target: ts.ScriptTarget.ES2020 }
+    );
+    const lift = new Function(`${js}\nreturn __lifted;`)();
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    function harness(stop = false) {
+      const reads: { args: unknown[]; answer: (v: unknown) => void }[] = [];
+      const merges: unknown[][] = [];
+      const settledRef = { current: "server" as string };
+      const restoreRef: { current: unknown } = { current: null };
+      const feedRef = { current: sm.EMPTY_FEED };
+      const api = lift(
+        stop,
+        settledRef,
+        (...args: unknown[]) => new Promise((answer) => reads.push({ args, answer })),
+        "c-x",
+        (...a: unknown[]) => merges.push(a),
+        { current: VIEWER },
+        restoreRef,
+        feedRef,
+        (fn: (f: Feed) => Feed) => {
+          feedRef.current = fn(feedRef.current);
+        },
+        sm.stillLifted,
+        sm.forgetLifted,
+        { current: "cm-cursor" },
+        10
+      ) as { askFirstPage: () => void; readFirstPage: () => Promise<void> };
+      return { api, reads, merges, settledRef, restoreRef };
+    }
+    const PAGE = { admin: true, messages: [srv("cmh22", "gm", T0)] };
+    const h = harness();
+    check("H22 the room's restore hook is that ask", h.restoreRef.current === h.api.askFirstPage);
+    h.api.askFirstPage();
+    check("H22 an unban asks one read — of the FIRST page (no cursor)", h.reads.length === 1 && JSON.stringify(h.reads[0].args) === JSON.stringify(["c-x"]), JSON.stringify(h.reads.map((r) => r.args)));
+    h.api.askFirstPage();
+    check("H22 …a second unban while it is out waits for it (never two reads at once)", h.reads.length === 1);
+    h.reads[0].answer(PAGE);
+    await settle();
+    check(
+      "H22 …the page is merged as a first page that never moves the poll's cursor (merge(page, viewer, false, true))",
+      h.merges.length === 1 && h.merges[0][0] === PAGE && h.merges[0][1] === VIEWER && h.merges[0][2] === false && h.merges[0][3] === true,
+      JSON.stringify(h.merges.map((m) => m.slice(1)))
+    );
+    check("H22 …and the second unban gets a read of its own, begun after it", h.reads.length === 2);
+    h.reads[1].answer(PAGE);
+    await settle();
+    check("H22 …then nothing more is read (every ask answered)", h.merges.length === 2 && h.reads.length === 2);
+    await h.api.readFirstPage();
+    check("H22 the tick's retry with nothing asked reads nothing", h.reads.length === 2);
+    h.api.askFirstPage();
+    h.reads[2].answer(ss.ROOM_FETCH_RETRY);
+    await settle();
+    check("H22 a read that fails (429 / 5xx / a blip) merges nothing and does not loop", h.merges.length === 2 && h.reads.length === 3);
+    void h.api.readFirstPage();
+    check("H22 …the next tick asks again", h.reads.length === 4);
+    h.reads[3].answer(PAGE);
+    await settle();
+    check("H22 …and that answer is merged", h.merges.length === 3 && h.reads.length === 4);
+    h.api.askFirstPage();
+    h.reads[4].answer(ss.ROOM_BANNED);
+    await settle();
+    check("H22 any answer but a page (BANNED, no access, chat off) is the poll's to act on — never merged", h.merges.length === 3);
+    h.settledRef.current = "banned";
+    void h.api.readFirstPage();
+    h.api.askFirstPage();
+    check("H22 a room no longer settled server-backed reads nothing", h.reads.length === 5);
+    const stopped = harness(true);
+    stopped.api.askFirstPage();
+    check("H22 …nor does a room that stopped (changed or unmounted)", stopped.reads.length === 0);
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // H22b added 2026-10-20 (moderation gaps review: R1-server-3, R2-client-2,
+  // R2-client-4). The room's REAL merge, its restore read (first page, then
+  // the older pages) and settleOn are lifted out of ChatRoom together and run
+  // against a fake rooms API that pages exactly as the route does (newest
+  // PAGE rows with no cursor; PAGE rows after — or, with `from`, from — a
+  // cursor, oldest first; a banned author's rows left out, notices kept),
+  // over the real sendModel feed.
+  await scenario("H22b  the restore read with the room's real merge: an unban gives back rows older than the first page; the cue's predicate; the poll's cursor never moves (lifted out of ChatRoom)", async () => {
+    const src = read("src/components/chat/ChatRoom.tsx");
+    const from = src.indexOf("const merge = (page: RoomFetchResult");
+    const MARK = "restoreRef.current = askFirstPage;";
+    const to = src.indexOf(MARK, from);
+    const settleOnText = body(src, /const settleOn = async \(page: RoomFetchResult\) => \{/);
+    const pagesAt = /const RESTORE_PAGES = (\d+);/.exec(src);
+    const routePage = /const PAGE = (\d+);/.exec(read("src/app/api/rooms/[roomKey]/messages/route.ts"));
+    const ok = from > 0 && to > from && settleOnText !== "" && pagesAt !== null && routePage !== null;
+    check("H22b merge, the restore read and settleOn lift out of ChatRoom's sync effect; RESTORE_PAGES and the route's PAGE are read", ok);
+    if (!ok) return;
+    const PAGE = Number(routePage![1]);
+    const RESTORE_PAGES = Number(pagesAt![1]);
+    check("H22b …the route's page is 100 rows and one restore read pages through 10 at most", PAGE === 100 && RESTORE_PAGES === 10, `${PAGE} / ${RESTORE_PAGES}`);
+    const FREE = [
+      "setServerAdmin", "clockRef", "lastServerIdRef", "feedRef", "noticeKindOf", "commitFeed", "receivePoll", "noteRemoval",
+      "setPinTimes", "settledRef", "fetchRoomMessagesDetailed", "roomKey", "viewerRef", "restoreRef", "stillLifted", "forgetLifted",
+      "RESTORE_PAGES", "viewerHandleRef", "loadViewerHandle", "settleWith", "setTimeout", "clearTimeout",
+    ];
+    const js = ts.transpile(
+      `function __lifted(env) {\nconst { ${FREE.join(", ")} } = env;\nlet stop = false;\nlet settling = false;\nlet viewerWait = null;\n${src.slice(from, to + MARK.length)}\n${settleOnText}\nreturn { merge, askFirstPage, readFirstPage, settleOn, setStop: (v) => { stop = v; } };\n}`,
+      { target: ts.ScriptTarget.ES2020 }
+    );
+    const lift = new Function(`${js}\nreturn __lifted;`)();
+    const turn = async () => {
+      for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+    const BOB = { id: "u-bob", handle: "bob" };
+    const note = (id: string, kind: "ban" | "unban" | "kick", at: number, target = BOB): ServerRoomMessage => ({
+      ...srv(id, `@${target.handle} ${kind}`, at, { handle: "owner" }),
+      kind,
+      target,
+    });
+    /** The rooms API, as far as the room reads it. Past READ_CAP reads it
+     *  only fails: a read that keeps asking for itself (a cue that no longer
+     *  tells a held notice from a fresh one) then FAILS these checks instead
+     *  of spinning on microtasks forever. */
+    const READ_CAP = 60;
+    function api(room: ServerRoomMessage[], banned: Set<string>, o: { failAt?: number; ignoreCursor?: boolean } = {}) {
+      const reads: string[] = [];
+      const fetch = async (_key: string, cursor?: string | null, inclusive?: boolean) => {
+        reads.push(cursor ? `${inclusive ? "from" : "after"}=${cursor}` : "first");
+        if (o.failAt === reads.length || reads.length > READ_CAP) return ss.ROOM_FETCH_RETRY;
+        const shown = room.filter((m) => m.kind || !banned.has(m.sender.id ?? "")).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+        const anchor = cursor && !o.ignoreCursor ? room.find((m) => m.id === cursor) : undefined;
+        const messages = anchor
+          ? shown.filter((m) => (inclusive ? Date.parse(m.createdAt) >= Date.parse(anchor.createdAt) : Date.parse(m.createdAt) > Date.parse(anchor.createdAt))).slice(0, PAGE)
+          : shown.slice(-PAGE);
+        return { admin: false, messages };
+      };
+      return { fetch, reads };
+    }
+    function room(fetch: unknown, o: { settled?: string | null; feed?: Feed; cursor?: string | null } = {}) {
+      const log: string[] = [];
+      const feedRef = { current: o.feed ?? sm.EMPTY_FEED };
+      const lastServerIdRef = { current: o.cursor ?? null };
+      const settledRef = { current: o.settled === undefined ? "server" : o.settled };
+      const env: Record<string, unknown> = {
+        setServerAdmin: () => {},
+        clockRef: { current: CLOCK },
+        lastServerIdRef,
+        feedRef,
+        noticeKindOf: ss.noticeKindOf,
+        commitFeed: (fn: (f: Feed) => Feed) => {
+          feedRef.current = fn(feedRef.current);
+        },
+        receivePoll: sm.receivePoll,
+        noteRemoval: (seen: boolean) => log.push(`removed:${seen}`),
+        setPinTimes: () => {},
+        settledRef,
+        fetchRoomMessagesDetailed: fetch,
+        roomKey: "c-x",
+        viewerRef: { current: VIEWER },
+        restoreRef: { current: null },
+        stillLifted: sm.stillLifted,
+        forgetLifted: sm.forgetLifted,
+        RESTORE_PAGES,
+        viewerHandleRef: { current: VIEWER },
+        loadViewerHandle: async () => VIEWER,
+        settleWith: (v: string) => {
+          log.push(`settle:${v}`);
+          settledRef.current = v;
+        },
+        setTimeout,
+        clearTimeout,
+      };
+      const fns = lift(env) as {
+        merge: (page: unknown, viewer: string | null, live?: boolean, restoring?: boolean) => void;
+        askFirstPage: () => void;
+        readFirstPage: () => Promise<void>;
+        settleOn: (page: unknown) => Promise<boolean>;
+        setStop: (v: boolean) => void;
+      };
+      return { ...fns, feedRef, lastServerIdRef, settledRef, log };
+    }
+    const at = (i: number) => T0 + i * SEC;
+    const ids = (f: Feed) => f.rows.map((r) => r.id);
+
+    // A room the mount opened at 100 rows, which then grew to 250 by polls.
+    // bob posted r005, r050, r120 and r240; alice replied to r005 at r006.
+    const BOBS = new Set([5, 50, 120, 240]);
+    const msgs: ServerRoomMessage[] = [];
+    for (let i = 0; i < 250; i++) {
+      const id = `r${String(i).padStart(3, "0")}`;
+      msgs.push(srv(id, `m${i}`, at(i), { handle: BOBS.has(i) ? "bob" : i === 6 ? "alice" : "carol", ...(i === 6 ? { replyToId: "r005" } : {}) }));
+    }
+    const banN = note("nB", "ban", at(300));
+    const unbanN = note("nU", "unban", at(301));
+    const opened = sm.receivePoll(sm.receivePoll(sm.EMPTY_FEED, msgs.slice(0, 100), VIEWER), msgs.slice(100), VIEWER);
+    const banned = sm.receivePoll(opened, [banN], VIEWER);
+    check(
+      "H22b the ban took bob's four rows (one far older than any first page) and alice's quote of r005",
+      [5, 50, 120, 240].every((i) => !ids(banned).includes(`r${String(i).padStart(3, "0")}`)) && Object.keys(banned.hidden).length === 4 &&
+        banned.rows.find((r) => r.id === "r006")?.replyTo == null
+    );
+    const server = api([...msgs, banN, unbanN], new Set());
+    const R = room(server.fetch, { feed: banned, cursor: "nB" });
+    R.merge({ admin: false, messages: [unbanN] }, VIEWER, true);
+    check("H22b a poll's fresh unban notice moves the poll's cursor to it and asks the restore read at once — the room's FIRST page", R.lastServerIdRef.current === "nU" && server.reads.join(" ") === "first", server.reads.join(" "));
+    await turn();
+    const want = [5, 50, 120, 240].map((i) => `r${String(i).padStart(3, "0")}`);
+    check(
+      "H22b …then pages from the OLDEST row the first page did not carry (inclusive), forward, until every row is back — no more",
+      server.reads.join(" ") === "first from=r005 after=r104",
+      server.reads.join(" ")
+    );
+    check(
+      "H22b …every one of bob's rows is back, exactly once, in place; nothing is waited for any more",
+      want.every((id) => ids(R.feedRef.current).filter((x) => x === id).length === 1) &&
+        R.feedRef.current.rows.length === 252 && Object.keys(R.feedRef.current.lifted).length === 0 &&
+        ids(R.feedRef.current).join() === [...ids(R.feedRef.current)].sort((a, b) => (R.feedRef.current.rows.find((r) => r.id === a)!.ts - R.feedRef.current.rows.find((r) => r.id === b)!.ts)).join(),
+      `${R.feedRef.current.rows.length} rows, lifted ${Object.keys(R.feedRef.current.lifted).join()}`
+    );
+    check("H22b …alice's reply quotes r005 again", R.feedRef.current.rows.find((r) => r.id === "r006")?.replyTo?.text === "m5");
+    check("H22b …and the poll's cursor never moved (every restore page merged as restoring)", R.lastServerIdRef.current === "nU");
+    R.merge({ admin: false, messages: [unbanN] }, VIEWER, true);
+    await turn();
+    check("H22b a poll re-carrying the same unban notice asks nothing", server.reads.length === 3, server.reads.join(" "));
+
+    // A row the ban took that the server no longer serves (gone without a
+    // tombstone): the read pages past it once, forgets it, and stops.
+    const lost = api([...msgs.filter((m) => m.id !== "r050"), banN, unbanN], new Set());
+    const L = room(lost.fetch, { feed: banned, cursor: "nB" });
+    L.merge({ admin: false, messages: [unbanN] }, VIEWER, true);
+    await turn();
+    check(
+      "H22b a row no page serves is forgotten once the pages pass it — bounded, and the rest still come back",
+      lost.reads.join(" ") === "first from=r005 after=r105" && Object.keys(L.feedRef.current.lifted).length === 0 &&
+        !ids(L.feedRef.current).includes("r050") && ["r005", "r120", "r240"].every((id) => ids(L.feedRef.current).includes(id)),
+      lost.reads.join(" ")
+    );
+    // A page that fails: the read is not served; the next tick reads again
+    // and pages only for what is still missing.
+    const flaky = api([...msgs, banN, unbanN], new Set(), { failAt: 3 });
+    const F = room(flaky.fetch, { feed: banned, cursor: "nB" });
+    F.merge({ admin: false, messages: [unbanN] }, VIEWER, true);
+    await turn();
+    check(
+      "H22b a restore page that fails leaves the read unserved (r120 still waited for) and reads nothing more on its own",
+      flaky.reads.join(" ") === "first from=r005 after=r104" && Object.keys(F.feedRef.current.lifted).join() === "r120",
+      `${flaky.reads.join(" ")} / ${Object.keys(F.feedRef.current.lifted).join()}`
+    );
+    await F.readFirstPage();
+    await turn();
+    check(
+      "H22b …the next tick's retry reads the first page again and pages from the row still missing — then every row is back",
+      flaky.reads.join(" ") === "first from=r005 after=r104 first from=r120" && Object.keys(F.feedRef.current.lifted).length === 0 &&
+        want.every((id) => ids(F.feedRef.current).includes(id)),
+      flaky.reads.join(" ")
+    );
+    // A server that ignores the cursor (an older deployment, no `from`): it
+    // answers the newest page again, which is past every row looked for — the
+    // read stops there and forgets them.
+    const stuck = api([...msgs, banN, unbanN], new Set(), { ignoreCursor: true });
+    const S = room(stuck.fetch, { feed: banned, cursor: "nU" });
+    S.merge({ admin: false, messages: [unbanN] }, VIEWER, true);
+    await turn();
+    check(
+      "H22b a server that ignores the cursor (the newest page again) is paged once, then the rows it cannot serve are forgotten — never a loop",
+      stuck.reads.join(" ") === "first from=r005" && Object.keys(S.feedRef.current.lifted).length === 0,
+      stuck.reads.join(" ")
+    );
+    // A server that answers the same old page forever: RESTORE_PAGES bounds it.
+    const endless = async (_k: string, cursor?: string | null) => ({ admin: false, messages: cursor ? msgs.slice(0, 100) : msgs.slice(150, 250) });
+    let endlessReads = 0;
+    const counted = async (...a: [string, (string | null)?]) => {
+      endlessReads += 1;
+      return endless(...a);
+    };
+    const E2 = room(counted, { feed: banned, cursor: "nB" });
+    E2.merge({ admin: false, messages: [unbanN] }, VIEWER, true);
+    await turn();
+    check(
+      "H22b a server that answers the same page forever is read RESTORE_PAGES times past the first page, then the rows are forgotten — bounded",
+      endlessReads === 1 + RESTORE_PAGES && Object.keys(E2.feedRef.current.lifted).length === 0,
+      `${endlessReads} reads`
+    );
+
+    // The cue's predicate.
+    const P = api([...msgs.slice(0, 10), unbanN], new Set());
+    const fresh = room(P.fetch, { cursor: "r009" });
+    fresh.merge({ admin: false, messages: msgs.slice(0, 10) }, VIEWER, true);
+    check("H22b a page with no unban notice asks nothing", P.reads.length === 0);
+    fresh.merge({ admin: false, messages: [{ ...unbanN, deleted: true }] }, VIEWER, true);
+    check("H22b …nor does a deleted unban notice", P.reads.length === 0);
+    const dropped = room(P.fetch, { feed: { ...sm.EMPTY_FEED, gone: { nU: true } } });
+    dropped.merge({ admin: false, messages: [unbanN] }, VIEWER, true);
+    check("H22b …nor one the feed already dropped", P.reads.length === 0);
+    // R1-server-3: a FIRST page read across an unban's commit carries the
+    // notice but still leaves bob's rows out. Mounting on it, the room asks
+    // a read before it is server-backed and reads it the moment it settles.
+    const straddle = api([...msgs.slice(0, 10), unbanN], new Set());
+    const M = room(straddle.fetch, { settled: null });
+    const torn = { admin: false, messages: [...msgs.slice(0, 10).filter((m) => m.sender.handle !== "bob"), unbanN] };
+    const settled = await M.settleOn(torn);
+    check(
+      "H22b a mount's first page that carries a fresh unban notice (read across the lift's commit) settles the room, THEN reads the first page again at once",
+      settled === true && M.log.join(" | ") === "settle:server" && straddle.reads.join(" ") === "first",
+      `${M.log.join(" | ")} / ${straddle.reads.join(" ")}`
+    );
+    await turn();
+    check(
+      "H22b …and that read brings bob's rows the torn page left out; the poll's cursor stays where the mount put it",
+      ids(M.feedRef.current).includes("r005") && M.lastServerIdRef.current === "nU" && straddle.reads.length === 1,
+      ids(M.feedRef.current).join()
+    );
+    const plain = api(msgs.slice(0, 10), new Set());
+    const M2 = room(plain.fetch, { settled: null });
+    await M2.settleOn({ admin: false, messages: msgs.slice(0, 10) });
+    await turn();
+    check("H22b …while a mount whose first page has no unban notice reads nothing more", plain.reads.length === 0 && M2.log.join() === "settle:server");
+    // The cursor guard, and the viewer's own kick: live pages only.
+    const C = room(api(msgs, new Set()).fetch, { cursor: "r100" });
+    C.merge({ admin: false, messages: msgs.slice(0, 3) }, VIEWER, false, true);
+    check("H22b a restoring page never moves the poll's cursor", C.lastServerIdRef.current === "r100");
+    C.merge({ admin: false, messages: msgs.slice(3, 5) }, VIEWER);
+    check("H22b …a first page (mount) does", C.lastServerIdRef.current === "r004");
+    C.merge({ admin: false, messages: msgs.slice(5, 7) }, VIEWER, true);
+    check("H22b …and so does a poll", C.lastServerIdRef.current === "r006");
+    const kickMe = note("nK", "kick", at(400), { id: `u-${VIEWER}`, handle: VIEWER });
+    const K = room(api(msgs, new Set()).fetch);
+    K.merge({ admin: false, messages: [kickMe] }, VIEWER, false, true);
+    K.merge({ admin: false, messages: [kickMe] }, VIEWER);
+    check("H22b a kick notice about the viewer in a first or restore page is history — no removal", K.log.length === 0, K.log.join(" | "));
+    const K2 = room(api(msgs, new Set()).fetch);
+    K2.merge({ admin: false, messages: [kickMe] }, VIEWER, true);
+    check("H22b …on a poll it is the removal", K2.log.join(" | ") === "removed:true", K2.log.join(" | "));
+    // A room that changed or unmounted mid-read touches nothing more.
+    const slow: ((v: unknown) => void)[] = [];
+    const X = room(async () => new Promise((r) => slow.push(r)), { feed: banned, cursor: "nB" });
+    X.merge({ admin: false, messages: [unbanN] }, VIEWER, true);
+    X.setStop(true);
+    slow[0]?.({ admin: false, messages: msgs.slice(150) });
+    await turn();
+    check("H22b a read that answers after the room stopped merges nothing and pages no further", slow.length === 1 && !ids(X.feedRef.current).includes("r240"));
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H23  a host hears of a Warn / Kick / Ban only after the server's ok, with its removedMember (moderateOnServer, lifted out of ChatRoom)", async () => {
+    const src = read("src/components/chat/ChatRoom.tsx");
+    const fnText = body(src, /const moderateOnServer = async \(/);
+    check("H23 moderateOnServer lifts out of ChatRoom", fnText !== "");
+    if (!fnText) return;
+    const FREE = ["setOpenMenu", "moderatingRef", "showToast", "setModerating", "epochRef", "moderateRoomMessage", "roomKey", "moderationFailureCopy", "commitFeed", "receivePoll", "viewerRef", "MODERATION_VERB", "clockRef", "dropAuthorRows", "onUserModeratedRef"];
+    const js = ts.transpile(`function __lifted(env) {\nconst { ${FREE.join(", ")} } = env;\n${fnText}\nreturn moderateOnServer;\n}`, { target: ts.ScriptTarget.ES2020 });
+    const lift = new Function(`${js}\nreturn __lifted;`)();
+    const BOB = { id: "u-bob", handle: "bob" };
+    const spam = srv("cmh23m", "spam", T0, { handle: "bob" });
+    const m = ss.vmFromServerMessage(spam, VIEWER);
+    const N = (kind: "warn" | "kick" | "ban"): ServerRoomMessage => ({ ...srv(`cmh23${kind}`, `@bob ${kind}`, T0 + 5 * SEC), kind, target: BOB });
+    type Mod = import("../src/lib/chat/serverSync").RoomModerationOutcome;
+    // The room's own refusal copy (and its verbs), lifted too — for the rows
+    // that judge the words, not just that a refusal was shown.
+    const copyText = body(src, /function moderationFailureCopy\(/);
+    const verbText = /const MODERATION_VERB[^=]*= (\{[\s\S]*?\n\});/.exec(src)?.[1] ?? "";
+    check("H23 …and so do the room's refusal copy and its verbs", copyText !== "" && verbText !== "");
+    const realCopy = new Function(
+      "MODERATION_NO_ANSWER",
+      `${ts.transpile(`const MODERATION_VERB = ${verbText};\n${copyText}`, { target: ts.ScriptTarget.ES2020 })}\nreturn moderationFailureCopy;`
+    )(ss.MODERATION_NO_ANSWER) as (a: string, e: string, h: string) => string;
+    async function run(action: "warn" | "kick" | "ban", outcome: Mod, o: { busy?: boolean; roomChanges?: boolean; realCopy?: boolean } = {}) {
+      const log: string[] = [];
+      let feed = poll(sm.EMPTY_FEED, spam);
+      const env: Record<string, unknown> = {
+        setOpenMenu: () => {},
+        moderatingRef: { current: o.busy === true },
+        showToast: (t: string) => log.push(`toast:${t}`),
+        setModerating: () => {},
+        epochRef: { current: 0 },
+        moderateRoomMessage: async () => {
+          log.push("patch");
+          if (o.roomChanges) (env.epochRef as { current: number }).current += 1;
+          return outcome;
+        },
+        roomKey: "sq-x",
+        moderationFailureCopy: o.realCopy ? realCopy : (_a: string, e: string) => `refused ${e}`,
+        commitFeed: (fn: (f: Feed) => Feed) => {
+          feed = fn(feed);
+          log.push("feed");
+        },
+        receivePoll: sm.receivePoll,
+        viewerRef: { current: VIEWER },
+        MODERATION_VERB: { warn: { past: "warned" }, kick: { past: "removed" }, ban: { past: "banned" } },
+        clockRef: { current: CLOCK },
+        dropAuthorRows: sm.dropAuthorRows,
+        onUserModeratedRef: { current: (a: string, t: { id: string; handle: string }, r: boolean) => log.push(`host:${a}:${t.id}:${t.handle}:${r}`) },
+      };
+      await lift(env)(m, action);
+      return { log: log.join(" | "), feed };
+    }
+    const ok = (notice: ServerRoomMessage | null, removedMember: boolean): Mod => ({ ok: true, notice, message: null, removedMember });
+    const CASES: [string, "warn" | "kick" | "ban", Mod, string, { busy?: boolean; roomChanges?: boolean }?][] = [
+      ["a Kick answered ok, a member removed", "kick", ok(N("kick"), true), "patch | feed | host:kick:u-bob:bob:true"],
+      ["a Ban answered ok, a member removed", "ban", ok(N("ban"), true), "patch | feed | host:ban:u-bob:bob:true"],
+      ["a Ban of a non-member answered ok (removedMember false)", "ban", ok(N("ban"), false), "patch | feed | host:ban:u-bob:bob:false"],
+      ["a Warn answered ok", "warn", ok(N("warn"), false), "patch | feed | host:warn:u-bob:bob:false"],
+      ["a Kick answered ok with no notice (an older server)", "kick", ok(null, false), "patch | toast:@bob was removed. | host:kick:u-bob:bob:false"],
+      ["a Kick refused (409 NOT_A_MEMBER)", "kick", { ok: false, status: 409, error: "NOT_A_MEMBER" }, "patch | toast:refused NOT_A_MEMBER"],
+      ["a Ban refused by the roster rules (422)", "ban", { ok: false, status: 422, error: "NEED_ONE_MEMBER" }, "patch | toast:refused NEED_ONE_MEMBER"],
+      ["a Kick with no answer", "kick", { ok: false, status: null, error: ss.MODERATION_NO_ANSWER }, `patch | toast:refused ${ss.MODERATION_NO_ANSWER}`],
+      ["a Kick answered ok after the room changed under it", "kick", ok(N("kick"), true), "patch", { roomChanges: true }],
+      ["a second tap while one is out", "kick", ok(N("kick"), true), "toast:Wait for the last moderation to finish, then try again.", { busy: true }],
+    ];
+    for (const [what, action, outcome, want, o] of CASES) {
+      const got = await run(action, outcome, o);
+      check(`H23 ${what} → ${want.includes("host:") ? "the host hears it, after the feed" : "the host hears nothing"}`, got.log === want, `got  ${got.log}\n      want ${want}`);
+    }
+    const banned = await run("ban", ok(N("ban"), true));
+    check("H23 …and the ban's notice took bob's row out of the owner's feed", !banned.feed.rows.some((r) => r.id === "cmh23m") && banned.feed.bans.length === 1);
+    // Added 2026-10-20 (moderation gaps review, R2-client-3): the 409 the
+    // roster-lock pass introduced, in the room's own words.
+    const raced = await run("ban", { ok: false, status: 409, error: "ROSTER_CHANGED" }, { realCopy: true });
+    check(
+      "H23 a Ban refused 409 ROSTER_CHANGED (a roster save raced it; nothing written) tells the owner the roster changed, nothing was done, try again — no host call, no feed change",
+      raced.log === "patch | toast:The roster just changed — nothing was done to @bob. Try again." &&
+        raced.feed.rows.some((r) => r.id === "cmh23m") && raced.feed.bans.length === 0,
+      raced.log
+    );
+    check(
+      "H23 …while a code the room has no words for still says only that it failed (never success)",
+      realCopy("kick", "SOMETHING_NEW", "bob") === "Couldn't remove @bob." &&
+        realCopy("ban", "PAYOUTS_NEEDS_3_VERIFIED", "bob") === "Payouts are on — the roster must keep 3+ Verified members, so @bob stays."
+    );
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  await scenario("H24  the owner's Unban tells the room only where the row leaves the list, and the room restores the history then (lifted out of BannedUsersSheet / ChatRoom)", async () => {
+    const sheetSrc = read("src/components/chat/BannedUsersSheet.tsx");
+    const unbanText = body(sheetSrc, /async function unban\(b: RoomBanEntry\) \{/);
+    const roomSrc = read("src/components/chat/ChatRoom.tsx");
+    const arrow = body(roomSrc, /\(room: string, b: RoomBanEntry, notice: ServerRoomMessage \| null, lifted: boolean\) => \{/);
+    check("H24 the sheet's unban() and the room's unbannedInSheet lift out", unbanText !== "" && arrow !== "");
+    if (!unbanText || !arrow) return;
+    const SHEET_FREE = ["busy", "inflightRef", "sessionRef", "setBusy", "setRowError", "unbanRoomUser", "roomKey", "unbanFailureCopy", "liftedRef", "liftSeqRef", "setLoad", "onUnbannedRef"];
+    const liftSheet = new Function(
+      `${ts.transpile(`function __lifted(env) {\nconst { ${SHEET_FREE.join(", ")} } = env;\n${unbanText}\nreturn unban;\n}`, { target: ts.ScriptTarget.ES2020 })}\nreturn __lifted;`
+    )();
+    const ROOM_FREE = ["roomKey", "settledRef", "commitFeed", "receivePoll", "viewerRef", "clockRef", "liftBan", "restoreRef", "onUserModeratedRef"];
+    const liftRoom = new Function(
+      `${ts.transpile(`function __lifted(env) {\nconst { ${ROOM_FREE.join(", ")} } = env;\nconst fn = ${arrow};\nreturn fn;\n}`, { target: ts.ScriptTarget.ES2020 })}\nreturn __lifted;`
+    )();
+    const entry = { userId: "u-bob", handle: "bob", displayName: "bob", avatarUrl: null, reason: null, createdAt: iso(T0) };
+    const unbanN: ServerRoomMessage = { ...srv("cmh24u", "@bob was unbanned", T0 + 20 * SEC), kind: "unban", target: { id: "u-bob", handle: "bob" } };
+    type Mod = import("../src/lib/chat/serverSync").RoomModerationOutcome;
+    async function runSheet(outcome: Mod, o: { closeWhileOut?: boolean } = {}) {
+      const log: string[] = [];
+      let load = { kind: "ready", bans: [entry] };
+      const env: Record<string, unknown> = {
+        busy: {},
+        inflightRef: { current: new Set<string>() },
+        sessionRef: { current: 1 },
+        setBusy: (fn: unknown) => {
+          if (typeof fn === "function") fn({ [entry.userId]: true });
+        },
+        setRowError: (fn: (p: Record<string, string>) => Record<string, string>) => {
+          const next = fn({});
+          if (next[entry.userId]) log.push(`error:${next[entry.userId]}`);
+        },
+        unbanRoomUser: async (room: string, uid: string) => {
+          log.push(`patch:${room}:${uid}`);
+          if (o.closeWhileOut) (env.sessionRef as { current: number }).current += 1;
+          return outcome;
+        },
+        roomKey: "sq-x",
+        unbanFailureCopy: (e: string) => `refused ${e}`,
+        liftedRef: { current: new Map<string, number>() },
+        liftSeqRef: { current: 0 },
+        setLoad: (fn: (l: typeof load) => typeof load) => {
+          load = fn(load);
+          log.push(`list:${load.bans.length}`);
+        },
+        onUnbannedRef: {
+          current: (room: string, b: { userId: string }, notice: ServerRoomMessage | null, lifted: boolean) =>
+            log.push(`room:${room}:${b.userId}:${notice ? notice.id : "none"}:${lifted}`),
+        },
+      };
+      await liftSheet(env)(entry);
+      return log.join(" | ");
+    }
+    const SHEET: [string, Mod, string, { closeWhileOut?: boolean }?][] = [
+      ["answered ok with its notice", { ok: true, notice: unbanN, message: null, removedMember: false }, "patch:sq-x:u-bob | list:0 | room:sq-x:u-bob:cmh24u:true"],
+      ["answered NOT_FOUND (lifted from another tab)", { ok: false, status: 404, error: "NOT_FOUND" }, "patch:sq-x:u-bob | list:0 | room:sq-x:u-bob:none:false"],
+      ["refused (429 RATE_LIMITED)", { ok: false, status: 429, error: "RATE_LIMITED" }, "patch:sq-x:u-bob | error:refused RATE_LIMITED"],
+      ["with no answer", { ok: false, status: null, error: ss.MODERATION_NO_ANSWER }, `patch:sq-x:u-bob | error:refused ${ss.MODERATION_NO_ANSWER}`],
+      ["answered ok after the sheet closed (the lift happened)", { ok: true, notice: unbanN, message: null, removedMember: false }, "patch:sq-x:u-bob | list:0 | room:sq-x:u-bob:cmh24u:true", { closeWhileOut: true }],
+    ];
+    for (const [what, outcome, want, o] of SHEET) {
+      const got = await runSheet(outcome, o);
+      check(`H24 an unban ${what} → ${want.includes("room:") ? "the room hears it, after the row leaves the list" : "the room hears nothing"}`, got === want, `got  ${got}\n      want ${want}`);
+    }
+    // The room's half.
+    const BOB = { id: "u-bob", handle: "bob" };
+    const before = poll(
+      poll(sm.EMPTY_FEED, srv("cmh24b", "gm", T0, { handle: "bob" }), srv("cmh24a", "wagmi", T0 + SEC, { handle: "alice" })),
+      { ...srv("cmh24B", "@bob was banned from the chat", T0 + 10 * SEC), kind: "ban", target: BOB }
+    );
+    function runRoom(args: [string, typeof entry, ServerRoomMessage | null, boolean], settled = "server") {
+      const log: string[] = [];
+      let feed = before;
+      const env: Record<string, unknown> = {
+        roomKey: "sq-x",
+        settledRef: { current: settled },
+        commitFeed: (fn: (f: Feed) => Feed) => {
+          feed = fn(feed);
+          log.push("feed");
+        },
+        receivePoll: sm.receivePoll,
+        viewerRef: { current: VIEWER },
+        // The server's clock an hour after T0, whatever this machine's says.
+        clockRef: { current: { offsetMs: T0 + 3_600 * SEC - Date.now(), measured: true } },
+        liftBan: sm.liftBan,
+        restoreRef: { current: () => log.push("first-page read") },
+        onUserModeratedRef: { current: (a: string, t: { id: string; handle: string }, r: boolean) => log.push(`host:${a}:${t.id}:${r}`) },
+      };
+      liftRoom(env)(...args);
+      return { log: log.join(" | "), feed };
+    }
+    const withNotice = runRoom(["sq-x", entry, unbanN, true]);
+    check(
+      "H24 the room, on an ok with its notice: the ban lifts through receivePoll, the first-page read is asked, then the host hears \"unban\" (moving no count)",
+      withNotice.log === "feed | first-page read | host:unban:u-bob:false" && withNotice.feed.bans.length === 0 && withNotice.feed.rows.some((r) => r.id === "cmh24u") && !withNotice.feed.gone["cmh24b"],
+      withNotice.log
+    );
+    const notFound = runRoom(["sq-x", entry, null, false]);
+    check(
+      "H24 …on NOT_FOUND: liftBan at the server's now, the read asked, and the host hears nothing (no PATCH of this tab's lifted it)",
+      notFound.log === "feed | first-page read" && notFound.feed.bans.length === 0 && !notFound.feed.gone["cmh24b"],
+      notFound.log
+    );
+    check("H24 …a sheet answering for another room changes nothing here", runRoom(["sq-other", entry, unbanN, true]).log === "");
+    check("H24 …nor in a room no longer settled server-backed", runRoom(["sq-x", entry, unbanN, true], "banned").log === "");
+    screenIs(
+      "H24 …and the first page that read brings merges bob's row back",
+      poll(withNotice.feed, srv("cmh24b", "gm", T0, { handle: "bob" }), srv("cmh24a", "wagmi", T0 + SEC, { handle: "alice" }), { ...srv("cmh24B", "@bob was banned from the chat", T0 + 10 * SEC), kind: "ban", target: BOB }, unbanN),
+      [`cmh24b "gm" delivered`, `cmh24a "wagmi" delivered`, `cmh24B "@bob was banned from the chat" delivered`, `cmh24u "@bob was unbanned" delivered`]
+    );
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // H25 added 2026-10-20 (moderation gaps: the unbanned person's own room
+  // stayed on its final "You've been banned" state until a reload, because a
+  // banned room stops polling). The re-ask, settleOn and firstRead are lifted
+  // out of ChatRoom and run on a fake clock: the room re-asks slowly while
+  // visible and on the host's cue, and comes back only on a real page.
+  await scenario("H25  a banned room asks again slowly and reopens only on a real page (lifted out of ChatRoom)", async () => {
+    const src = read("src/components/chat/ChatRoom.tsx");
+    const ask = body(src, /const askWhileBanned = \(\) => \{/);
+    const from = src.indexOf("const endRecheck = () => {");
+    const to = ask === "" ? -1 : src.indexOf(ask) + ask.length;
+    const settleOnText = body(src, /const settleOn = async \(page: RoomFetchResult\) => \{/);
+    const firstReadText = body(src, /function firstRead\(/);
+    const ms = /const NO_ACCESS_RECHECK_MS = ([\d_]+);/.exec(src);
+    check(
+      "H25 the banned re-ask (with endRecheck), settleOn, firstRead and the re-ask's interval lift out of ChatRoom",
+      ask !== "" && from > 0 && to > from && settleOnText !== "" && firstReadText !== "" && ms !== null
+    );
+    if (!(ask !== "" && from > 0 && to > from && settleOnText !== "" && firstReadText !== "" && ms !== null)) return;
+    const RECHECK_MS = Number(ms[1].replace(/_/g, ""));
+    check("H25 …the same slow re-ask a no-access room has (NO_ACCESS_RECHECK_MS, ~30 s)", RECHECK_MS === 30_000, String(RECHECK_MS));
+    const FREE = [
+      "recheckRef", "setInterval", "clearInterval", "document", "NO_ACCESS_RECHECK_MS", "settledRef",
+      "fetchRoomMessagesDetailed", "roomKey", "ROOM_CHAT_DISABLED", "ROOM_MEMBERS_ONLY", "ROOM_GATE_NOT_MET",
+      "ROOM_NO_ACCESS", "ROOM_BANNED", "ROOM_FETCH_RETRY", "settleWith", "startPoll", "merge", "viewerHandleRef", "viewerRef", "loadViewerHandle",
+      "setTimeout", "clearTimeout", "noAccess", "readFirstPage",
+    ];
+    // settleOn also serves a restore read its page asked for (firstAsks —
+    // §H22b runs that with the real merge; the stub merge here asks none).
+    const js = ts.transpile(
+      `function __lifted(env) {\nconst { ${FREE.join(", ")} } = env;\nlet stop = false;\nlet settling = false;\nlet recheckTimer = null;\nlet viewerWait = null;\nlet firstAsks = 0;\nlet firstServed = 0;\n${firstReadText}\n${settleOnText}\n${src.slice(from, to)}\nreturn { askWhileBanned, setStop: (v) => { stop = v; }, setSettling: (v) => { settling = v; } };\n}`,
+      { target: ts.ScriptTarget.ES2020 }
+    );
+    const lift = new Function(`${js}\nreturn __lifted;`)();
+    const turn = () => new Promise((r) => setTimeout(r, 0));
+    const PAGE = { admin: false, messages: [srv("cmh25a", "gm", T0, { handle: "alice" }), srv("cmh25m", "back again", T0 + SEC, { handle: VIEWER })] };
+    type Interval = { fn: () => void; ms: number; cleared: boolean };
+    function harness(o: { settled?: string; handleKnown?: boolean } = {}) {
+      const reads: { args: unknown[]; answer: (v: unknown) => void }[] = [];
+      const log: string[] = [];
+      const intervals: Interval[] = [];
+      const settledRef = { current: o.settled ?? "banned" };
+      const recheckRef: { current: null | (() => void) } = { current: null };
+      const doc = { visibilityState: "visible" };
+      let viewerAnswer: (v: string | null) => void = () => {};
+      const env: Record<string, unknown> = {
+        recheckRef,
+        setInterval: (fn: () => void, every: number) => {
+          const h: Interval = { fn, ms: every, cleared: false };
+          intervals.push(h);
+          return h;
+        },
+        clearInterval: (h: Interval) => {
+          h.cleared = true;
+        },
+        document: doc,
+        NO_ACCESS_RECHECK_MS: RECHECK_MS,
+        settledRef,
+        fetchRoomMessagesDetailed: (...args: unknown[]) => new Promise((answer) => reads.push({ args, answer })),
+        roomKey: "sq-x",
+        ROOM_CHAT_DISABLED: ss.ROOM_CHAT_DISABLED,
+        ROOM_MEMBERS_ONLY: ss.ROOM_MEMBERS_ONLY,
+        ROOM_GATE_NOT_MET: ss.ROOM_GATE_NOT_MET,
+        ROOM_NO_ACCESS: ss.ROOM_NO_ACCESS,
+        ROOM_BANNED: ss.ROOM_BANNED,
+        ROOM_FETCH_RETRY: ss.ROOM_FETCH_RETRY,
+        settleWith: (v: string) => {
+          log.push(`settle:${v}`);
+          settledRef.current = v;
+        },
+        startPoll: () => log.push("poll"),
+        merge: (page: unknown, viewer: unknown, ...rest: unknown[]) =>
+          log.push(`merge:${page === PAGE ? "page" : "?"}:${String(viewer)}${rest.length > 0 ? `:${rest.join(",")}` : ""}`),
+        viewerHandleRef: { current: o.handleKnown === false ? undefined : VIEWER },
+        viewerRef: { current: VIEWER },
+        loadViewerHandle: () => new Promise<string | null>((r) => (viewerAnswer = r)),
+        setTimeout,
+        clearTimeout,
+        noAccess: () => {
+          log.push("noAccess");
+          settledRef.current = "no-access";
+        },
+        readFirstPage: async () => {
+          log.push("restore-read");
+        },
+      };
+      const api = lift(env) as { askWhileBanned: () => void; setStop: (v: boolean) => void; setSettling: (v: boolean) => void };
+      const live = () => intervals.filter((h) => !h.cleared);
+      const fire = () => live().forEach((h) => h.fn());
+      return { api, reads, log, intervals, live, fire, settledRef, recheckRef, doc, viewer: (v: string | null) => viewerAnswer(v) };
+    }
+
+    const h = harness();
+    h.api.askWhileBanned();
+    check(
+      "H25 banned: one slow re-ask is set (every NO_ACCESS_RECHECK_MS), the host's cue is wired to it, and nothing is read at once",
+      h.live().length === 1 && h.live()[0].ms === RECHECK_MS && typeof h.recheckRef.current === "function" && h.reads.length === 0 && h.log.length === 0
+    );
+    h.doc.visibilityState = "hidden";
+    h.fire();
+    check("H25 …a hidden tab's tick reads nothing", h.reads.length === 0);
+    h.doc.visibilityState = "visible";
+    h.fire();
+    check("H25 …a visible tick reads the room's FIRST page (no cursor)", h.reads.length === 1 && JSON.stringify(h.reads[0].args) === JSON.stringify(["sq-x"]), JSON.stringify(h.reads.map((r) => r.args)));
+    h.fire();
+    check("H25 …and never two reads at once", h.reads.length === 1);
+    // Updated on purpose 2026-10-20 (R2-client-1): 403 MEMBERS_ONLY and 403
+    // GATE_NOT_MET are no longer "stays banned" — the server asks the ban
+    // first, so either says no live ban stands (asserted below).
+    const STAY: [string, unknown][] = [
+      ["BANNED again", ss.ROOM_BANNED],
+      ["a failed read (429 / 5xx / a blip)", ss.ROOM_FETCH_RETRY],
+      ["a 404 (the room's entity is gone)", null],
+      ["a 401 / another 403 (signed out — it says nothing about the ban)", ss.ROOM_NO_ACCESS],
+    ];
+    let i = 0;
+    for (const [what, answer] of STAY) {
+      if (i > 0) h.fire();
+      h.reads[i].answer(answer);
+      await turn();
+      i += 1;
+      check(
+        `H25 ${what} → the room stays banned, nothing merged or settled, still asking`,
+        h.reads.length === i && h.log.length === 0 && h.settledRef.current === "banned" && h.live().length === 1 && typeof h.recheckRef.current === "function",
+        JSON.stringify({ reads: h.reads.length, log: h.log, settled: h.settledRef.current, live: h.live().length })
+      );
+    }
+    h.fire();
+    check("H25 a later tick asks again", h.reads.length === i + 1);
+    h.reads[i].answer(PAGE);
+    await turn();
+    check(
+      "H25 a real page reopens the room: merged (a first page: never live), THEN settled \"server\" (composer and history back), THEN the poll starts",
+      h.log.join(" | ") === `merge:page:${VIEWER} | settle:server | poll`,
+      h.log.join(" | ")
+    );
+    check("H25 …and the re-ask ends with it (no timer, no host cue)", h.live().length === 0 && h.recheckRef.current === null);
+    h.intervals[0].fn();
+    check("H25 …a stray tick of the ended timer reads nothing", h.reads.length === i + 1);
+
+    const cue = harness();
+    cue.api.askWhileBanned();
+    cue.doc.visibilityState = "hidden";
+    cue.recheckRef.current?.();
+    check("H25 the host's join / gate cue asks at once", cue.reads.length === 1);
+    cue.reads[0].answer(PAGE);
+    await turn();
+    check("H25 …and its page reopens the room the same way", cue.log.join(" | ") === `merge:page:${VIEWER} | settle:server | poll`, cue.log.join(" | "));
+
+    // The ban check runs BEFORE the roster and the gate (resolveAccess): a
+    // frat's MEMBERS_ONLY or a gated room's GATE_NOT_MET says the ban is
+    // over and the person is no member now — never "banned" again.
+    const frat = harness();
+    frat.api.askWhileBanned();
+    frat.fire();
+    frat.reads[0].answer(ss.ROOM_MEMBERS_ONLY);
+    await turn();
+    check(
+      "H25 403 MEMBERS_ONLY (a frat: unbanned, the ban took the roster row) → \"removed\" — final, true copy (\"no longer on the roster\"), no more asking, nothing merged",
+      frat.log.join(" | ") === "settle:removed" && frat.settledRef.current === "removed" && frat.live().length === 0 && frat.recheckRef.current === null,
+      frat.log.join(" | ")
+    );
+    frat.intervals[0].fn();
+    check("H25 …a stray tick of the ended timer reads nothing", frat.reads.length === 1);
+    const gated = harness();
+    gated.api.askWhileBanned();
+    gated.fire();
+    gated.reads[0].answer(ss.ROOM_GATE_NOT_MET);
+    await turn();
+    check(
+      "H25 403 GATE_NOT_MET (a gated community: unbanned, below the gate) → the no-access state (noAccess: the Join / gate cue and its own re-ask) — its timer ended, nothing merged, no poll, no composer before a real page",
+      gated.log.join(" | ") === "noAccess" && gated.settledRef.current === "no-access" && gated.live().length === 0 && gated.recheckRef.current === null,
+      gated.log.join(" | ")
+    );
+    gated.intervals[0].fn();
+    check("H25 …and the banned re-ask reads no more once handed off", gated.reads.length === 1);
+
+    const off = harness();
+    off.api.askWhileBanned();
+    off.fire();
+    off.reads[0].answer(ss.ROOM_CHAT_DISABLED);
+    await turn();
+    check(
+      "H25 chat off is the room's own final answer: it settles chat-off and stops asking — nothing merged, no poll",
+      off.log.join(" | ") === "settle:chat-off" && off.live().length === 0 && off.recheckRef.current === null,
+      off.log.join(" | ")
+    );
+
+    const stopped = harness();
+    stopped.api.askWhileBanned();
+    stopped.fire();
+    stopped.api.setStop(true);
+    stopped.reads[0].answer(PAGE);
+    await turn();
+    check("H25 a page answering after the room changed or unmounted reopens nothing", stopped.log.length === 0 && stopped.settledRef.current === "banned", stopped.log.join(" | "));
+    stopped.fire();
+    check("H25 …and a stopped room reads no more", stopped.reads.length === 1);
+
+    const moved = harness();
+    moved.api.askWhileBanned();
+    moved.fire();
+    moved.settledRef.current = "chat-off";
+    moved.reads[0].answer(PAGE);
+    await turn();
+    check("H25 a page answering a room no longer banned changes nothing", moved.log.length === 0, moved.log.join(" | "));
+
+    const busy = harness();
+    busy.api.askWhileBanned();
+    busy.api.setSettling(true);
+    busy.fire();
+    check("H25 a tick while a settle waits on the viewer reads nothing", busy.reads.length === 0);
+
+    const notBanned = harness({ settled: "server" });
+    notBanned.api.askWhileBanned();
+    notBanned.fire();
+    notBanned.recheckRef.current?.();
+    check("H25 a room that is not banned is never asked by it", notBanned.reads.length === 0);
+
+    const twice = harness();
+    twice.api.askWhileBanned();
+    twice.api.askWhileBanned();
+    check("H25 asked to start twice, one re-ask runs (the first is ended)", twice.live().length === 1 && twice.intervals.length === 2 && twice.intervals[0].cleared);
+
+    const waiting = harness({ handleKnown: false });
+    waiting.api.askWhileBanned();
+    waiting.fire();
+    waiting.reads[0].answer(PAGE);
+    await turn();
+    check("H25 a page while the viewer's handle is still loading settles nothing yet", waiting.log.length === 0 && waiting.settledRef.current === "banned", waiting.log.join(" | "));
+    waiting.api.setStop(true);
+    waiting.viewer(VIEWER);
+    await turn();
+    check("H25 …and if the room changed or unmounted meanwhile, nothing is merged and no poll starts", waiting.log.length === 0, waiting.log.join(" | "));
+    const loads = harness({ handleKnown: false });
+    loads.api.askWhileBanned();
+    loads.fire();
+    loads.reads[0].answer(PAGE);
+    await turn();
+    loads.viewer(VIEWER);
+    await turn();
+    check("H25 …otherwise the page merges with the handle once it is known, then settles and polls", loads.log.join(" | ") === `merge:page:${VIEWER} | settle:server | poll`, loads.log.join(" | "));
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // H26 added 2026-10-20 (moderation gaps review, R2-client-4): the hosts'
+  // halves of a Kick / Ban were regex-pinned only, each line on its own, so
+  // moving `void refreshRoster()` above the seq bump (every post-Kick re-read
+  // then thrown away) passed. FratRoom's memberRemoved — with the REAL
+  // refreshRoster it re-reads through — its onUserModerated wiring, and
+  // CommunityPage's userModerated are lifted out and run.
+  await scenario("H26  a host's member count follows the server's removedMember, and a roster read begun before the Kick never lands (lifted out of FratRoom / CommunityPage)", async () => {
+    const fratSrc = read("src/components/frats/FratRoom.tsx");
+    const communitySrc = read("src/components/communities/CommunityPage.tsx");
+    /** `start` (ending in the body's `{`) through its matching `}`. */
+    const arrowAt = (src: string, start: string): string => {
+      const i = src.indexOf(start);
+      if (i < 0) return "";
+      const open = i + start.length - 1;
+      let depth = 0;
+      for (let j = open; j < src.length; j++) {
+        if (src[j] === "{") depth++;
+        else if (src[j] === "}" && --depth === 0) return src.slice(i, j + 1);
+      }
+      return "";
+    };
+    const refreshText = arrowAt(fratSrc, "async (): Promise<boolean> => {");
+    const removedText = arrowAt(fratSrc, "(target: { id: string; handle: string }) => {");
+    const WIRE = "onUserModerated={";
+    const wireText = arrowAt(fratSrc, `${WIRE}(action, target, removedMember) => {`).slice(WIRE.length);
+    const userModText = body(communitySrc, /function userModerated\(/);
+    const ok = refreshText !== "" && removedText !== "" && wireText !== "" && userModText !== "";
+    check("H26 FratRoom's refreshRoster, memberRemoved and its onUserModerated wiring, and CommunityPage's userModerated, lift out", ok);
+    if (!ok) return;
+    const FREE = ["rosterSeqRef", "savingRef", "fetchServerFrat", "id", "adoptServerRoster", "setState"];
+    const liftFrat = new Function(
+      `${ts.transpile(
+        `function __lifted(env) {\nconst { ${FREE.join(", ")} } = env;\nconst refreshRoster = ${refreshText};\nconst memberRemoved = ${removedText};\nconst onUserModerated = ${wireText};\nreturn { refreshRoster, memberRemoved, onUserModerated };\n}`,
+        { target: ts.ScriptTarget.ES2020 }
+      )}\nreturn __lifted;`
+    )();
+    type M = { handle: string; userId: string | null; founder?: boolean };
+    const FOUNDER: M = { handle: "boss", userId: "u-boss", founder: true };
+    const BOB: M = { handle: "bob", userId: "u-bob" };
+    const CAROL: M = { handle: "carol", userId: "u-carol" };
+    function fratRoom(members: M[] = [FOUNDER, BOB, CAROL], o: { saving?: number } = {}) {
+      const log: string[] = [];
+      const reads: ((v: unknown) => void)[] = [];
+      let state: { status: string; s: { members: M[] } } = { status: "ready", s: { members } };
+      const env = {
+        rosterSeqRef: { current: 0 },
+        savingRef: { current: o.saving ?? 0 },
+        fetchServerFrat: () => new Promise((r) => reads.push(r)),
+        id: "sq-f",
+        adoptServerRoster: (_id: string, m: M[]) => log.push(`adopt:${m.map((x) => x.handle).join(",")}`),
+        setState: (fn: (p: typeof state) => typeof state) => {
+          state = fn(state);
+        },
+      };
+      const api = liftFrat(env) as {
+        refreshRoster: () => Promise<boolean>;
+        memberRemoved: (t: { id: string; handle: string }) => void;
+        onUserModerated: (a: string, t: { id: string; handle: string }, r: boolean) => void;
+      };
+      return { api, log, reads, env, shown: () => state.s.members.map((m) => m.handle).join(","), state: () => state };
+    }
+    const turn = () => new Promise((r) => setTimeout(r, 0));
+
+    const h = fratRoom();
+    const early = h.api.refreshRoster(); // Manage Members' timer: a read already out
+    h.api.memberRemoved({ id: "u-bob", handle: "bob" });
+    check("H26 a Kick that took bob's row: the header stops counting him at once (the founder stays)", h.shown() === "boss,carol", h.shown());
+    check("H26 …and the roster is re-read from the server", h.reads.length === 2);
+    h.reads[0]({ id: "sq-f", members: [FOUNDER, BOB, CAROL] });
+    h.reads[1]({ id: "sq-f", members: [FOUNDER, CAROL] });
+    await turn();
+    check(
+      "H26 …the read begun BEFORE the Kick (it still lists bob) never lands; the one the Kick began is adopted",
+      h.log.join(" | ") === "adopt:boss,carol" && (await early) === false,
+      h.log.join(" | ")
+    );
+    const saving = fratRoom([FOUNDER, BOB, CAROL], { saving: 1 });
+    saving.api.memberRemoved({ id: "u-bob", handle: "bob" });
+    saving.reads[0]({ id: "sq-f", members: [FOUNDER, CAROL] });
+    await turn();
+    check(
+      "H26 with a roster save out, the save's own answer is the roster: the count still drops at once, the seq is left to the save, the re-read adopts nothing",
+      saving.shown() === "boss,carol" && saving.env.rosterSeqRef.current === 0 && saving.log.length === 0,
+      `${saving.shown()} / seq ${saving.env.rosterSeqRef.current} / ${saving.log.join(" | ")}`
+    );
+    const founder = fratRoom();
+    const before = founder.state();
+    founder.api.memberRemoved({ id: "u-boss", handle: "boss" });
+    check("H26 the founder's row is never the one taken", founder.state() === before && founder.shown() === "boss,bob,carol");
+    const renamed = fratRoom([FOUNDER, { handle: "bobby", userId: "u-bob" }, { handle: "dave", userId: null }]);
+    renamed.api.memberRemoved({ id: "u-bob", handle: "bob" });
+    check("H26 a seat is matched by its account where both have one (a renamed member)", renamed.shown() === "boss,dave", renamed.shown());
+    renamed.api.memberRemoved({ id: "", handle: "Dave" });
+    check("H26 …and by handle where the seat has no account", renamed.shown() === "boss", renamed.shown());
+    const wire = fratRoom();
+    for (const [a, r] of [["warn", false], ["unban", false], ["kick", false], ["ban", false]] as [string, boolean][]) {
+      wire.api.onUserModerated(a, { id: "u-bob", handle: "bob" }, r);
+    }
+    check("H26 FratRoom's wiring: Warn, Unban, and a Kick / Ban that removed nobody move no count and read nothing", wire.shown() === "boss,bob,carol" && wire.reads.length === 0);
+    wire.api.onUserModerated("ban", { id: "u-bob", handle: "bob" }, true);
+    check("H26 …a Ban that removed a row does", wire.shown() === "boss,carol" && wire.reads.length === 1);
+
+    const liftCommunity = new Function(
+      "setMembers",
+      `${ts.transpile(userModText, { target: ts.ScriptTarget.ES2020 })}\nreturn userModerated;`
+    );
+    let count = 2;
+    const calls: string[] = [];
+    const userModerated = liftCommunity((fn: (n: number) => number) => {
+      count = fn(count);
+      calls.push(String(count));
+    }) as (a: string, r: boolean) => void;
+    userModerated("warn", false);
+    userModerated("unban", false);
+    userModerated("kick", false);
+    userModerated("ban", false);
+    check("H26 CommunityPage: Warn, Unban and a removal of nobody leave the count alone", count === 2 && calls.length === 0);
+    userModerated("kick", true);
+    userModerated("ban", true);
+    userModerated("kick", true);
+    check("H26 …a Kick / Ban that took a membership takes one off — never below 0", count === 0 && calls.join() === "1,0,0", calls.join());
   });
 
   // ───────────────────────────────────────────────────────────────────────

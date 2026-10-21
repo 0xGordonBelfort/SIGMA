@@ -908,6 +908,17 @@ export function CommunityPage({
     }
   }
 
+  /** The owner's own Kick / Ban in the room took a member out (ChatRoom's
+   *  onUserModerated: the PATCH answered ok with removedMember — the server
+   *  already took its -1 off Community.memberCount in the same transaction).
+   *  The header follows at once, never below 0. Warn and Unban move nobody,
+   *  and nothing here moves on a guess. */
+  function userModerated(action: "warn" | "kick" | "ban" | "unban", removedMember: boolean) {
+    if ((action === "kick" || action === "ban") && removedMember) {
+      setMembers((m) => Math.max(0, m - 1));
+    }
+  }
+
   /** Join for the chat gate — resolves true when membership took. Demo
    *  rooms join locally (no Community row exists to POST against; the old
    *  honest-error would dead-end the founder's join-to-chat flow). */
@@ -1369,6 +1380,7 @@ export function CommunityPage({
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
         onMembershipLost={membershipLost}
+        onUserModerated={(action, _target, removedMember) => userModerated(action, removedMember)}
         /* The grind window, ticking on the header's own eye line left of the
            + — whatever the creator picked when they bolted the marketing
            mechanic on (24h at the short end, 21d at the long one). */

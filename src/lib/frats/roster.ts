@@ -12,7 +12,10 @@
 //     caller, never trusted from a client meter.
 //
 // Refusing is the only thing these do: neither can switch payouts on (see
-// the "PAYOUTS IS AN OPT-IN" note in the members route).
+// the "PAYOUTS IS AN OPT-IN" note in the members route). A Leave cannot be
+// refused on them (consent is the point of Leave): a roster it leaves
+// breaking the payouts rule switches payouts OFF instead, in the same commit
+// as the removal (lib/rooms/moderationWrites' leaveFratInTx).
 //
 // The members PATCH's own write plan lives here too (planRosterEdit): which
 // account each seat binds to, and the ROSTER_STALE refusal that stops a
@@ -55,6 +58,21 @@ export function countVerifiedSeats(
   return verified;
 }
 
+/** Were badges read for every BOUND seat on this roster? `asked` is the set
+ *  of accounts a badge read covered (asked for — an account with no badges
+ *  is still covered: it has none). The moderation PATCH, the members PATCH
+ *  and Leave read badges before their transaction and the roster inside it,
+ *  under the roster lock; a bound seat outside `asked` is one a roster save
+ *  added in between, so the count would be judged for a roster the badges
+ *  were never read for — the caller refuses instead (409 ROSTER_CHANGED,
+ *  nothing written). Unbound seats need no badges. */
+export function badgesCoverSeats(
+  seats: readonly RosterSeat[],
+  asked: ReadonlySet<string>
+): boolean {
+  return seats.every((s) => s.userId === null || asked.has(s.userId));
+}
+
 /** Does a payouts roster with `verified` verified teammates still qualify? */
 export function meetsPayoutsRule(verified: number): boolean {
   return verified >= PAYOUT_MIN_VERIFIED;
@@ -92,6 +110,37 @@ export function rosterAfterRemoval(
       ...kept.map((r) => ({ userId: r.userId, handle: r.handle })),
     ],
     removed: members.length - kept.length,
+  };
+}
+
+/** The roster a Leave by `leaver` would leave, judged exactly as a Kick of
+ *  them is (rosterAfterRemoval): the founder's seat plus every MEMBER row
+ *  that is not theirs. Their rows are matched the way Leave always matched
+ *  them — their binding, or an UNBOUND row carrying their own username
+ *  (case-insensitive: someone named before they signed up, whose seat was
+ *  written with no account) — and only ever theirs. A FOUNDER row is never
+ *  one (the creator cannot leave). `leaving` = the ids of the rows the Leave
+ *  removes (empty = they are not on the roster). */
+export function rosterAfterLeave(
+  rows: readonly {
+    id: string;
+    userId: string | null;
+    handle: string;
+    role: "FOUNDER" | "MEMBER";
+  }[],
+  creatorId: string,
+  leaver: { id: string; username: string }
+): { seats: RosterSeat[]; leaving: string[] } {
+  const name = leaver.username.toLowerCase();
+  const theirs = (r: { userId: string | null; handle: string }) =>
+    r.userId === leaver.id || (r.userId === null && r.handle.toLowerCase() === name);
+  const members = rows.filter((r) => r.role === "MEMBER");
+  return {
+    seats: [
+      { userId: creatorId, handle: "" },
+      ...members.filter((r) => !theirs(r)).map((r) => ({ userId: r.userId, handle: r.handle })),
+    ],
+    leaving: members.filter(theirs).map((r) => r.id),
   };
 }
 

@@ -108,6 +108,9 @@ function rosterRefusalCopy(
     const who = typeof data?.handle === "string" ? `@${data.handle}` : "That member";
     return `${who} is banned from this frat's chat, so nothing was saved — unban them before giving them a seat. ${next}`;
   }
+  if (code === "ROSTER_CHANGED") {
+    return `The roster changed while this was saving (a kick, a ban or a leave), so nothing was saved. ${next}`;
+  }
   return "Roster change didn't save — try again.";
 }
 
@@ -522,6 +525,30 @@ export function FratRoom({
     adoptServerRoster(fresh.id, fresh.members);
     return true;
   }, [id, adoptServerRoster]);
+  /** The owner's Kick / Ban in the room took someone off the SERVER's roster
+   *  (ChatRoom's onUserModerated: the PATCH answered ok with removedMember).
+   *  The header stops counting them at once — the server's own word, never a
+   *  guess — and the roster is re-read from the server, so the list (and the
+   *  base the next Manage Members save is judged by) matches it exactly. The
+   *  founder's row is never the one taken. A roster read already out began
+   *  before the removal and would seat them again, so it is retired the way
+   *  a save retires one (rosterSeqRef) — unless a save is out, whose own
+   *  answer is the server's word and adopts as it always has. */
+  const memberRemoved = useCallback(
+    (target: { id: string; handle: string }) => {
+      const handle = target.handle.toLowerCase();
+      if (savingRef.current === 0) rosterSeqRef.current += 1;
+      setState((p) => {
+        if (p.status !== "ready") return p;
+        const isTarget = (m: FratMemberVM) =>
+          target.id && m.userId ? m.userId === target.id : m.handle.toLowerCase() === handle;
+        const members = p.s.members.filter((m) => m.founder || !isTarget(m));
+        return members.length === p.s.members.length ? p : { ...p, s: { ...p.s, members } };
+      });
+      void refreshRoster();
+    },
+    [refreshRoster]
+  );
   const serverRoster = state.status === "ready" && state.server;
   useEffect(() => {
     if (!membersOpen || !serverRoster) return;
@@ -641,7 +668,10 @@ export function FratRoom({
       }
       // A list the server says is out of date is not put back as the truth:
       // the server's roster is re-read, and the strip says whether it was.
-      const stale = code === "ROSTER_STALE" || code === "MEMBER_BANNED";
+      // ROSTER_CHANGED: a payouts frat's roster moved between the badge read
+      // and the save — the same re-read.
+      const stale =
+        code === "ROSTER_STALE" || code === "MEMBER_BANNED" || code === "ROSTER_CHANGED";
       const reloaded = stale ? await refreshRoster() : false;
       setMembersError(rosterRefusalCopy(code, data, reloaded));
     })();
@@ -854,6 +884,11 @@ export function FratRoom({
               : { ...p, s: { ...p.s, members } };
           })
         }
+        // The owner's own Kick / Ban took a roster row (the server said so):
+        // the header's count follows at once. Warn and Unban move nobody.
+        onUserModerated={(action, target, removedMember) => {
+          if ((action === "kick" || action === "ban") && removedMember) memberRemoved(target);
+        }}
         livePin={
           demoOn && s.isLive && founder
             ? {
