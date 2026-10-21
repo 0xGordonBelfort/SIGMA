@@ -28,7 +28,13 @@
 //       re-reads its roster, CommunityPage takes one off); an unban's notice
 //       cues one read of the room's first page (never the poll's cursor), and
 //       the owner's own Unban does the same; a banned room asks again slowly
-//       (as a no-access room does) and only a real page reopens it
+//       (as a no-access room does) and only a real page reopens it; every
+//       OTHER viewer's member count follows a Kick / Ban on the room's poll
+//       — the rooms GET answers Community.memberCount on every community
+//       page (to members and non-members alike) and CommunityPage takes that
+//       absolute count, ordered, never a move on a notice; the room tells a
+//       page's Kick / Ban notices once per page (FratRoom re-reads its roster
+//       once), never for history, never twice for the moderator
 //   §C  the live room: Host Follow is the real follow; no menu item closes
 //       silently pretending to act
 //   §D  a DM share pays its SHARE engagement only after the DM is delivered
@@ -59,7 +65,19 @@
 //       saying "banned" once the server says the ban is over (lifted out and
 //       run), the hosts' member counts follow removedMember and a roster read
 //       begun before a Kick never lands (lifted out of FratRoom /
-//       CommunityPage and run), and none of it touches storage
+//       CommunityPage and run), every other viewer's count is the server's
+//       absolute memberCount from each served page — the route's
+//       resolveAccess (lifted and run) gives it to a non-member reader too,
+//       serverSync reads it with when the page was asked, the room tells it
+//       last on every page (none while the moderator's own PATCH is out),
+//       and CommunityPage lands it only if asked after what the header
+//       shows (a join / leave answer, the moderator's own answer, a removal,
+//       a newer page), never while a join / leave is out, never a relative
+//       move on a notice; a page's notices reach the host once per page (one
+//       FratRoom roster read) — never for a mount's history, never twice for
+//       the moderator (the room's merge, moderateOnServer and the hosts'
+//       handlers lifted out and run together), and none of it touches
+//       storage
 //   §I  quick wins: a repost / quote of a post refuses a block (403 BLOCKED)
 //       and a post the viewer may not read (404) before the write, and every
 //       caller says so instead of a silent snap-back or a raw code; the clip
@@ -202,7 +220,10 @@ section("§B  Chat rooms");
     "…one moderation at a time: while one is out the items are disabled, and a tap that gets through is told to wait — never dropped without a word",
     /if \(moderatingRef\.current\) \{\s*showToast\("Wait for the last moderation to finish, then try again\."\);\s*return;\s*\}/.test(onServer) &&
       /moderatingRef\.current = true;\s*setModerating\(true\);/.test(onServer) &&
-      /finally \{\s*moderatingRef\.current = false;\s*setModerating\(false\);\s*\}/.test(onServer) &&
+      // Updated on purpose 2026-10-21 (member counts for other viewers): the
+      // finally also hands on the member notices parked while it was out
+      // (all but the PATCH's own — executed in §H27).
+      /finally \{\s*moderatingRef\.current = false;\s*setModerating\(false\);\s*if \(parkedNoticesRef\.current === parked\) parkedNoticesRef\.current = null;\s*if \(epochRef\.current === epoch\) tellMemberNotices\(parked\.list\.filter\(\(n\) => n\.id !== own\)\);\s*\}/.test(onServer) &&
       /moderationBusy=\{serverMod && moderating\}/.test(s) &&
       (s.match(/(?<!-)disabled=\{moderationBusy\}/g) ?? []).length === 3 &&
       (s.match(/aria-disabled=\{moderationBusy\}/g) ?? []).length === 3,
@@ -309,15 +330,16 @@ section("§B  Chat rooms");
   const communitySrc = read("src/components/communities/CommunityPage.tsx");
   const memberRemoved = body(fratSrc, /const memberRemoved = useCallback\(\s*\(target: \{ id: string; handle: string \}\) => \{/);
   check(
-    "a host hears of a Kick / Ban only after the PATCH's ok, with the server's removedMember — FratRoom re-reads its roster (dropping the target at once, never the founder), CommunityPage takes one off its count (never below 0); Warn and Unban move no count",
+    "a host hears of a Kick / Ban only after the PATCH's ok, with the server's removedMember and the count that removal left — FratRoom re-reads its roster (dropping the target at once, never the founder), CommunityPage shows the answer's count as is (an older server's answer, with none: one off), never below 0; Warn and Unban move no count",
     okAt > 0 && onServer.search(/onUserModeratedRef\.current\?\.\(\s*action,/) > okAt &&
-      /res\.removedMember\s*\);/.test(onServer) &&
-      /removedMember: data\.removedMember === true,/.test(read("src/lib/chat/serverSync.ts")) &&
+      /res\.removedMember,\s*res\.memberCount\s*\);/.test(onServer) &&
+      /removedMember: data\.removedMember === true,\s*\.\.\.\(memberCount !== undefined \? \{ memberCount \} : \{\}\),/.test(read("src/lib/chat/serverSync.ts")) &&
+      /removedMember: boolean,\s*memberCount\?: number\s*\) => void;/.test(s) &&
       /onUserModerated=\{\(action, target, removedMember\) => \{\s*if \(\(action === "kick" \|\| action === "ban"\) && removedMember\) memberRemoved\(target\);\s*\}\}/.test(fratSrc) &&
       /void refreshRoster\(\);/.test(memberRemoved) && /m\.founder \|\| !isTarget\(m\)/.test(memberRemoved) &&
       /if \(savingRef\.current === 0\) rosterSeqRef\.current \+= 1;/.test(memberRemoved) &&
-      /onUserModerated=\{\(action, _target, removedMember\) => userModerated\(action, removedMember\)\}/.test(communitySrc) &&
-      /if \(\(action === "kick" \|\| action === "ban"\) && removedMember\) \{\s*setMembers\(\(m\) => Math\.max\(0, m - 1\)\);\s*\}/.test(communitySrc),
+      /onUserModerated=\{\(action, _target, removedMember, count\) => userModerated\(action, removedMember, count\)\}/.test(communitySrc) &&
+      /if \(\(action === "kick" \|\| action === "ban"\) && removedMember\) \{\s*setMembers\(count !== undefined \? Math\.max\(0, count\) : \(m\) => Math\.max\(0, m - 1\)\);\s*\}/.test(communitySrc),
     `${f} / FratRoom.tsx / CommunityPage.tsx / serverSync.ts: onUserModerated after the ok; the hosts' count updates`
   );
   const mergeFn = body(s, /const merge = \(page: RoomFetchResult, viewer: string \| null, live = false, restoring = false\) => \{/);
@@ -342,6 +364,38 @@ section("§B  Chat rooms");
       mergeFn.search(/if \(unbanned\) askFirstPage\(\);/) > commitAt &&
       /if \(\s*live &&\s*me &&\s*batch\.some\(/.test(mergeFn),
     `${f}: merge's unbanned predicate (from \`had\`, before the commit; no live guard) — the viewer's own kick / ban still live-only`
+  );
+  // Added 2026-10-21 (founder: "other viewers won't see the updated member
+  // count until their next roster load … worth acting on"). Updated on
+  // purpose the same day (review MC-1..MC-4): the count is the server's
+  // absolute memberCount from every served page — never a move made on a
+  // notice — and a page's notices reach the host once, as one list. The
+  // decisions are executed in §H27; this pins where each is wired.
+  const tellFn = body(s, /const tellMemberNotices = useCallback\(\(list: readonly MemberNotice\[\]\) => \{/);
+  const metaFn = body(s, /const tellRoomMeta = useCallback\(\(page: RoomFetchResult\) => \{/);
+  const metaCalls = [...mergeFn.matchAll(/\btellRoomMeta\(page\);/g)].map((m) => m.index ?? -1);
+  check(
+    "every OTHER reader's member count is the server's: merge tells the host each served page's memberCount — on the empty-page return too, and LAST (after the viewer's own removal); none while the moderator's own PATCH is out; a page's Kick / Ban notices go to the host ONCE, as one list (judged on the feed from BEFORE the commit, the first page only setting the floor); FratRoom re-reads its roster on them (never a local removal); CommunityPage takes the count from onRoomMeta and no notice",
+    /let noticeFloor: number \| null = null;/.test(s) &&
+      /const floor = noticeFloor;\s*if \(floor === null\) noticeFloor = memberNoticeFloor\(batch\);\s*if \(batch\.length === 0\) \{\s*tellRoomMeta\(page\);\s*return;\s*\}/.test(mergeFn) &&
+      mergeFn.indexOf("const memberNews = floor === null ? [] : freshMemberNotices(had, batch, floor);") > hadAt &&
+      mergeFn.indexOf("const memberNews = floor === null ? [] : freshMemberNotices(had, batch, floor);") < commitAt &&
+      mergeFn.search(/if \(memberNews\.length > 0\) tellMemberNotices\(memberNews\);/) > commitAt &&
+      metaCalls.length === 2 && (s.match(/\btellRoomMeta\(/g) ?? []).length === 2 &&
+      metaCalls[1] > mergeFn.indexOf("noteRemoval(true);") && metaCalls[1] > mergeFn.search(/if \(memberNews\.length > 0\)/) &&
+      /if \(list\.length > 0\) onMemberNoticeRef\.current\?\.\(list\);/.test(tellFn) && !/for \(const/.test(tellFn) &&
+      /if \(page\.memberCount === undefined \|\| page\.askedAt === undefined\) return;\s*const parked = parkedNoticesRef\.current;\s*if \(parked && parked\.epoch === epochRef\.current\) return;\s*onRoomMetaRef\.current\?\.\(\{ memberCount: page\.memberCount, askedAt: page\.askedAt \}\);/.test(metaFn) &&
+      (s.match(/\btellMemberNotices\(/g) ?? []).length === 2 &&
+      /parkedNoticesRef\.current = parked;/.test(onServer) && /own = notice\?\.id \?\? null;/.test(onServer) &&
+      /onMemberNotice\?: \(list: readonly MemberNotice\[\]\) => void;/.test(s) &&
+      /onRoomMeta\?: \(meta: \{ memberCount: number; askedAt: number \}\) => void;/.test(s) &&
+      /onMemberNotice=\{\(\) => memberNoticed\(\)\}/.test(fratSrc) &&
+      !/setState\(/.test(body(fratSrc, /const memberNoticed = useCallback\(\(\) => \{/)) &&
+      /onRoomMeta=\{\(meta\) => roomCount\(meta\)\}/.test(communitySrc) && !/onMemberNotice=/.test(communitySrc) &&
+      /import \{ pageClock \} from "@\/lib\/chat\/serverSync";/.test(communitySrc) &&
+      /function setMembers\(next: number \| \(\(m: number\) => number\)\) \{\s*countAtRef\.current = pageClock\(\);\s*setMemberCount\(next\);\s*\}/.test(communitySrc) &&
+      /const askedAt = pageClock\(\);\s*const res = await fetch\(/.test(read("src/lib/chat/serverSync.ts")),
+    `${f}: merge's tellRoomMeta / member-notice cue, tellMemberNotices, tellRoomMeta, moderateOnServer's parking; FratRoom.tsx / CommunityPage.tsx: onMemberNotice / onRoomMeta; serverSync.ts: askedAt (executed in §H27)`
   );
   check(
     "…the restore read: the room's FIRST page (no cursor), then — for the rows the lifts seen before it began gave back that are older than that page — the pages from the OLDEST of them (inclusive), each merged without moving the poll's cursor, at most RESTORE_PAGES, the unfound forgotten; served only once all of that answered, retried by the next tick otherwise; a page that asked before the room was server-backed is read when it settles",
@@ -2176,9 +2230,12 @@ async function sectionH() {
       "setServerAdmin", "clockRef", "lastServerIdRef", "feedRef", "noticeKindOf", "commitFeed", "receivePoll", "noteRemoval",
       "setPinTimes", "settledRef", "fetchRoomMessagesDetailed", "roomKey", "viewerRef", "restoreRef", "stillLifted", "forgetLifted",
       "RESTORE_PAGES", "viewerHandleRef", "loadViewerHandle", "settleWith", "setTimeout", "clearTimeout",
+      // The member-notice cue and the page's count (§H27 runs them; told to
+      // sinks here).
+      "memberNoticeFloor", "freshMemberNotices", "tellMemberNotices", "tellRoomMeta",
     ];
     const js = ts.transpile(
-      `function __lifted(env) {\nconst { ${FREE.join(", ")} } = env;\nlet stop = false;\nlet settling = false;\nlet viewerWait = null;\n${src.slice(from, to + MARK.length)}\n${settleOnText}\nreturn { merge, askFirstPage, readFirstPage, settleOn, setStop: (v) => { stop = v; } };\n}`,
+      `function __lifted(env) {\nconst { ${FREE.join(", ")} } = env;\nlet stop = false;\nlet settling = false;\nlet viewerWait = null;\nlet noticeFloor = null;\n${src.slice(from, to + MARK.length)}\n${settleOnText}\nreturn { merge, askFirstPage, readFirstPage, settleOn, setStop: (v) => { stop = v; } };\n}`,
       { target: ts.ScriptTarget.ES2020 }
     );
     const lift = new Function(`${js}\nreturn __lifted;`)();
@@ -2243,6 +2300,10 @@ async function sectionH() {
         },
         setTimeout,
         clearTimeout,
+        memberNoticeFloor: sm.memberNoticeFloor,
+        freshMemberNotices: sm.freshMemberNotices,
+        tellMemberNotices: () => {},
+        tellRoomMeta: () => {},
       };
       const fns = lift(env) as {
         merge: (page: unknown, viewer: string | null, live?: boolean, restoring?: boolean) => void;
@@ -2416,12 +2477,12 @@ async function sectionH() {
   });
 
   // ───────────────────────────────────────────────────────────────────────
-  await scenario("H23  a host hears of a Warn / Kick / Ban only after the server's ok, with its removedMember (moderateOnServer, lifted out of ChatRoom)", async () => {
+  await scenario("H23  a host hears of a Warn / Kick / Ban only after the server's ok, with its removedMember and the count it left (moderateOnServer, lifted out of ChatRoom)", async () => {
     const src = read("src/components/chat/ChatRoom.tsx");
     const fnText = body(src, /const moderateOnServer = async \(/);
     check("H23 moderateOnServer lifts out of ChatRoom", fnText !== "");
     if (!fnText) return;
-    const FREE = ["setOpenMenu", "moderatingRef", "showToast", "setModerating", "epochRef", "moderateRoomMessage", "roomKey", "moderationFailureCopy", "commitFeed", "receivePoll", "viewerRef", "MODERATION_VERB", "clockRef", "dropAuthorRows", "onUserModeratedRef"];
+    const FREE = ["setOpenMenu", "moderatingRef", "showToast", "setModerating", "epochRef", "moderateRoomMessage", "roomKey", "moderationFailureCopy", "commitFeed", "receivePoll", "viewerRef", "MODERATION_VERB", "clockRef", "dropAuthorRows", "onUserModeratedRef", "parkedNoticesRef", "tellMemberNotices"];
     const js = ts.transpile(`function __lifted(env) {\nconst { ${FREE.join(", ")} } = env;\n${fnText}\nreturn moderateOnServer;\n}`, { target: ts.ScriptTarget.ES2020 });
     const lift = new Function(`${js}\nreturn __lifted;`)();
     const BOB = { id: "u-bob", handle: "bob" };
@@ -2463,15 +2524,33 @@ async function sectionH() {
         MODERATION_VERB: { warn: { past: "warned" }, kick: { past: "removed" }, ban: { past: "banned" } },
         clockRef: { current: CLOCK },
         dropAuthorRows: sm.dropAuthorRows,
-        onUserModeratedRef: { current: (a: string, t: { id: string; handle: string }, r: boolean) => log.push(`host:${a}:${t.id}:${t.handle}:${r}`) },
+        onUserModeratedRef: {
+          current: (a: string, t: { id: string; handle: string }, r: boolean, ...rest: unknown[]) =>
+            log.push(`host:${a}:${t.id}:${t.handle}:${r}${rest.length > 0 && rest[0] !== undefined ? `:count=${String(rest[0])}` : ""}`),
+        },
+        // Nothing parks here (no page merges while these PATCHes are out —
+        // §H27 runs that); a non-empty hand-on would show in the log.
+        parkedNoticesRef: { current: null },
+        tellMemberNotices: (list: unknown[]) => {
+          if (list.length > 0) log.push(`told:${list.length}`);
+        },
       };
       await lift(env)(m, action);
       return { log: log.join(" | "), feed };
     }
-    const ok = (notice: ServerRoomMessage | null, removedMember: boolean): Mod => ({ ok: true, notice, message: null, removedMember });
+    const ok = (notice: ServerRoomMessage | null, removedMember: boolean, memberCount?: number): Mod => ({
+      ok: true,
+      notice,
+      message: null,
+      removedMember,
+      ...(memberCount !== undefined ? { memberCount } : {}),
+    });
     const CASES: [string, "warn" | "kick" | "ban", Mod, string, { busy?: boolean; roomChanges?: boolean }?][] = [
-      ["a Kick answered ok, a member removed", "kick", ok(N("kick"), true), "patch | feed | host:kick:u-bob:bob:true"],
-      ["a Ban answered ok, a member removed", "ban", ok(N("ban"), true), "patch | feed | host:ban:u-bob:bob:true"],
+      // Added 2026-10-21 (review MA-1): the answer's own count rides to the host.
+      ["a Kick answered ok, a member removed, with the count it left", "kick", ok(N("kick"), true, 11), "patch | feed | host:kick:u-bob:bob:true:count=11"],
+      ["a Ban answered ok, a member removed, with the count it left", "ban", ok(N("ban"), true, 0), "patch | feed | host:ban:u-bob:bob:true:count=0"],
+      ["a Kick answered ok, a member removed (an older server: no count)", "kick", ok(N("kick"), true), "patch | feed | host:kick:u-bob:bob:true"],
+      ["a Ban answered ok, a member removed (an older server: no count)", "ban", ok(N("ban"), true), "patch | feed | host:ban:u-bob:bob:true"],
       ["a Ban of a non-member answered ok (removedMember false)", "ban", ok(N("ban"), false), "patch | feed | host:ban:u-bob:bob:false"],
       ["a Warn answered ok", "warn", ok(N("warn"), false), "patch | feed | host:warn:u-bob:bob:false"],
       ["a Kick answered ok with no notice (an older server)", "kick", ok(null, false), "patch | toast:@bob was removed. | host:kick:u-bob:bob:false"],
@@ -2968,10 +3047,10 @@ async function sectionH() {
     );
     let count = 2;
     const calls: string[] = [];
-    const userModerated = liftCommunity((fn: (n: number) => number) => {
-      count = fn(count);
+    const userModerated = liftCommunity((next: number | ((n: number) => number)) => {
+      count = typeof next === "function" ? next(count) : next;
       calls.push(String(count));
-    }) as (a: string, r: boolean) => void;
+    }) as (a: string, r: boolean, c?: number) => void;
     userModerated("warn", false);
     userModerated("unban", false);
     userModerated("kick", false);
@@ -2980,7 +3059,921 @@ async function sectionH() {
     userModerated("kick", true);
     userModerated("ban", true);
     userModerated("kick", true);
-    check("H26 …a Kick / Ban that took a membership takes one off — never below 0", count === 0 && calls.join() === "1,0,0", calls.join());
+    check("H26 …a Kick / Ban that took a membership, answered by an older server (no count), takes one off — never below 0", count === 0 && calls.join() === "1,0,0", calls.join());
+    // Added 2026-10-21 (review MA-1): the PATCH answers the count its own
+    // removal left, and the header shows it as is.
+    calls.length = 0;
+    userModerated("kick", true, 12);
+    check("H26 …a Kick answered with the count it left shows that count, ABSOLUTE (12 — never the shown 0 minus one)", count === 12 && calls.join() === "12", calls.join());
+    userModerated("ban", true, 12);
+    check("H26 …a Ban answered with the count it left shows it as is too (12 again — never 11)", count === 12 && calls.join() === "12,12", calls.join());
+    userModerated("kick", true, -4);
+    check("H26 …never below 0", count === 0, String(count));
+    calls.length = 0;
+    userModerated("warn", false, 9);
+    userModerated("ban", false, 9);
+    userModerated("kick", false, 9);
+    check("H26 …and a count beside a removal of nobody (or a Warn) moves nothing", count === 0 && calls.length === 0, calls.join());
+  });
+
+  // ───────────────────────────────────────────────────────────────────────
+  // H27 added 2026-10-21 (founder: "other viewers won't see the updated
+  // member count until their next roster load … worth acting on" — investor
+  // demos). Rewritten on purpose the same day (review MC-1..MC-4): the first
+  // design moved CommunityPage's count by -1 on a Kick notice and re-read it
+  // on a Ban — a base that never followed joins drifted below the server's
+  // (a spammer who joined after the page loaded, then got kicked), an
+  // absolute read followed by a notice it already counted took one off twice,
+  // every notice cost each viewer a read, and a Ban never moved a non-member's
+  // count at all. Now the count is the SERVER's, absolute, on every page:
+  //   A. the pure halves (sendModel) — what is news on a page
+  //   B. the route's resolveAccess, lifted and run: Community.memberCount
+  //      read with the row it already loads, for every reader it lets in —
+  //      a non-member included; null for every other kind of room
+  //   C. serverSync: the page's memberCount (a finite number, or none) and
+  //      when it was asked (pageClock, before the request goes out)
+  //   D. the room — its real merge, settleOn, tellMemberNotices, tellRoomMeta
+  //      and moderateOnServer lifted out of ChatRoom and run together: the
+  //      count told on every served page, last; none while the moderator's
+  //      own PATCH is out; a page's notices told once, as one list
+  //   E. FratRoom: one roster re-read per page, never a local removal
+  //   F. CommunityPage — setMembers, roomCount, userModerated, membershipLost,
+  //      join and toggleMembership lifted out and run on a fake pageClock:
+  //      absolute counts only, ordered so a stale read never lands over a
+  //      newer value; then wired to the lifted room through its own
+  //      onRoomMeta / onUserModerated / onMembershipLost wiring
+  // Updated on purpose the same day (review MA-1, MA-3): the owner's own
+  // Kick / Ban answer carries the count its transaction left, and the
+  // owner's header shows it as is (a -1 only from an older server's answer,
+  // which has none) — a join between the owner's last poll and the Kick is
+  // counted. And it is every READER's count: a viewer the room serves no
+  // page to (signed out, a gated non-holder, banned) keeps the page-load
+  // count — pinned below as the boundary, not a gap the test hides.
+  await scenario("H27  every reader's member count is the server's: an absolute memberCount on every served page and on the owner's own Kick / Ban answer, ordered against the page's own moves; a page's notices told once (lifted out of the route / serverSync / ChatRoom / FratRoom / CommunityPage)", async () => {
+    type Who = { id: string; handle: string };
+    type Mod = import("../src/lib/chat/serverSync").RoomModerationOutcome;
+    const BOB: Who = { id: "u-bob", handle: "bob" };
+    const CAROL: Who = { id: "u-carol", handle: "carol" };
+    const DAVE: Who = { id: "u-dave", handle: "dave" };
+    const ERIN: Who = { id: "u-erin", handle: "erin" };
+    const ME: Who = { id: "u-maxg", handle: VIEWER };
+    const at = (i: number) => T0 + i * SEC;
+    const note = (id: string, kind: string, when: number, target: Who | null = BOB): ServerRoomMessage => ({
+      ...srv(id, `@${target?.handle ?? "?"} ${kind}`, when, { handle: "owner" }),
+      kind: kind as ServerRoomMessage["kind"],
+      target,
+    });
+    const said = (list: readonly { kind: string; target: Who }[]) => list.map((n) => `${n.kind}:${n.target.handle}`).join(",");
+    const turn = async () => {
+      for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+
+    // ── A. the pure halves (sendModel) ──
+    check("H27 a first page with no rows has no history: the floor is -Infinity", sm.memberNoticeFloor([]) === -Infinity);
+    check(
+      "H27 …otherwise the floor is the NEWEST createdAt the page carried (order aside; a createdAt that does not parse moves nothing)",
+      sm.memberNoticeFloor([srv("a", "x", at(1)), srv("b", "x", at(5)), srv("c", "x", at(3)), { ...srv("d", "x", at(9)), createdAt: "not a date" }]) === at(5)
+    );
+    const batch = [
+      note("nK", "kick", at(11), BOB),
+      note("nB", "ban", at(12), CAROL),
+      note("nW", "warn", at(13), DAVE),
+      note("nU", "unban", at(14), DAVE),
+      { ...note("nKdel", "kick", at(15), DAVE), deleted: true },
+      note("nKnobody", "kick", at(16), null),
+      note("nKold", "kick", at(9), DAVE),
+      note("nK", "kick", at(11), BOB),
+      note("nX", "mute", at(17), DAVE),
+      note("nKedge", "kick", at(10), DAVE),
+      srv("r20", "gm", at(20), { handle: "alice" }),
+    ];
+    const news = sm.freshMemberNotices(sm.EMPTY_FEED, batch, at(10));
+    check(
+      "H27 freshMemberNotices: a Kick and a Ban are news — once each, in page order; a Warn, an Unban, a kind this build does not know, a deleted one, one about nobody and one older than the floor are not; one AT the floor is",
+      said(news) === "kick:bob,ban:carol,kick:dave" && news.map((n) => n.id).join() === "nK,nB,nKedge",
+      said(news)
+    );
+    check(
+      "H27 …a notice the feed holds is never news again (receivePoll holds every one it told)",
+      sm.freshMemberNotices(sm.receivePoll(sm.EMPTY_FEED, batch, VIEWER), batch, at(10)).length === 0
+    );
+    check(
+      "H27 …nor one the feed saw leave",
+      sm.freshMemberNotices({ ...sm.EMPTY_FEED, gone: { nK: true } }, [note("nK", "kick", at(11))], -Infinity).length === 0
+    );
+
+    // ── B. the route: resolveAccess reads Community.memberCount for every reader it lets in ──
+    const routeSrc = read("src/app/api/rooms/[roomKey]/messages/route.ts");
+    const raText = body(routeSrc, /async function resolveAccess\(/);
+    check(
+      "H27 resolveAccess is in the rooms route; GET answers the access's memberCount on every page, beside admin",
+      raText !== "" && /admin: access\.admin,\s*memberCount: access\.memberCount,\s*messages: page\.map\(/.test(routeSrc)
+    );
+    if (raText !== "") {
+      const liftAccess = new Function(
+        `${ts.transpile(
+          `function __lifted(env) {\nconst { prisma, isBannedFromRoom, banScope, checkCommunityAccessForUser } = env;\n${raText}\nreturn resolveAccess;\n}`,
+          { target: ts.ScriptTarget.ES2020 }
+        )}\nreturn __lifted;`
+      )();
+      type Access = { ok: boolean; memberCount?: number | null; error?: string; admin?: boolean };
+      async function access(
+        ref: { kind: string; mint?: string; fratId?: string; collectionId?: string },
+        o: { member?: boolean; owner?: boolean; gated?: boolean; holds?: boolean; write?: boolean } = {}
+      ) {
+        const selects: Record<string, unknown>[] = [];
+        const gateAsked: unknown[] = [];
+        const viewer = "u-viewer";
+        const env = {
+          prisma: {
+            community: {
+              findFirst: async (args: { select: Record<string, unknown> }) => {
+                selects.push(args.select);
+                const row: Record<string, unknown> = {
+                  id: "com1",
+                  gateMint: "MINT1",
+                  minHoldRaw: 0n,
+                  chatEnabled: true,
+                  gated: o.gated ?? false,
+                  launch: { createdById: o.owner ? viewer : "u-owner" },
+                  members: o.member ? [{ id: "mem1" }] : [],
+                  memberCount: 12,
+                };
+                // A select that does not ask for a column gets none — the way prisma answers.
+                return Object.fromEntries(Object.entries(row).filter(([k]) => args.select[k] !== undefined));
+              },
+            },
+            frat: { findUnique: async () => ({ creatorId: "u-owner", members: [{ id: "seat1" }] }) },
+            collection: { findUnique: async () => ({ id: "col1", createdById: "u-owner" }) },
+          },
+          isBannedFromRoom: async () => false,
+          banScope: () => "scope",
+          checkCommunityAccessForUser: async (a: { gated: boolean }) => {
+            gateAsked.push(a);
+            return { allowed: !a.gated || o.holds === true };
+          },
+        };
+        const got = (await liftAccess(env)(ref, viewer, o.write === true)) as Access;
+        return { got, selects, gateAsked };
+      }
+      const C = { kind: "community", mint: "MINT1" };
+      const open = await access(C);
+      check(
+        "H27 route: a signed-in NON-MEMBER reading an ungated community gets the room's memberCount (Community.memberCount, read with the row resolveAccess already loads)",
+        open.got.ok === true && open.got.memberCount === 12 && open.selects.length === 1 && open.selects[0].memberCount === true,
+        JSON.stringify(open.got)
+      );
+      const passer = await access(C, { gated: true, holds: true });
+      check(
+        "H27 …a non-member who passes a gated community's gate gets it too (the investor watching a gated room)",
+        passer.got.ok === true && passer.got.memberCount === 12 && passer.gateAsked.length === 1,
+        JSON.stringify(passer.got)
+      );
+      const member = await access(C, { gated: true, member: true });
+      const owner = await access(C, { gated: true, owner: true });
+      check(
+        "H27 …and a member and the owner (who skip the gate) get it",
+        member.got.memberCount === 12 && owner.got.memberCount === 12 && member.gateAsked.length === 0 && owner.gateAsked.length === 0
+      );
+      const refused = await access(C, { gated: true, holds: false });
+      check(
+        "H27 …a reader the gate refuses gets no page and no count (403 GATE_NOT_MET)",
+        refused.got.ok === false && refused.got.error === "GATE_NOT_MET" && refused.got.memberCount === undefined,
+        JSON.stringify(refused.got)
+      );
+      const kinds = await Promise.all([
+        access({ kind: "frat", fratId: "f1" }, { member: true }),
+        access({ kind: "collection", collectionId: "col1" }),
+        access({ kind: "market", mint: "MINT1" }),
+        access({ kind: "presale", mint: "MINT1" }),
+      ]);
+      check(
+        "H27 …every other kind of room answers memberCount null (a frat counts its roster, an open room has no members)",
+        kinds.every((k) => k.got.ok === true && k.got.memberCount === null),
+        kinds.map((k) => JSON.stringify(k.got)).join(" ")
+      );
+    }
+
+    // ── C. serverSync: the page's memberCount, and when it was asked ──
+    const realFetch = globalThis.fetch;
+    try {
+      let clockAtCall = NaN;
+      const answer = (text: string) => (async () => {
+        clockAtCall = ss.pageClock();
+        await new Promise((r) => setTimeout(r, 5));
+        return new Response(text, { status: 200, headers: { "Content-Type": "application/json" } });
+      }) as unknown as typeof fetch;
+      const before = ss.pageClock();
+      globalThis.fetch = answer(JSON.stringify({ ok: true, admin: false, memberCount: 12, messages: [] }));
+      const got = (await ss.fetchRoomMessagesDetailed("c-x")) as { memberCount?: number; askedAt?: number };
+      check(
+        "H27 serverSync: a page's memberCount is read as the server sent it, with askedAt — on pageClock, taken BEFORE the request went out",
+        got.memberCount === 12 && typeof got.askedAt === "number" && got.askedAt >= before && got.askedAt <= clockAtCall,
+        JSON.stringify({ got, before, clockAtCall })
+      );
+      const odd: [string, string][] = [
+        ["null (a frat room)", JSON.stringify({ ok: true, admin: false, memberCount: null, messages: [] })],
+        ["absent (an older server)", JSON.stringify({ ok: true, admin: false, messages: [] })],
+        ["a string", JSON.stringify({ ok: true, admin: false, memberCount: "12", messages: [] })],
+        ["not finite", `{"ok":true,"admin":false,"memberCount":1e400,"messages":[]}`],
+      ];
+      const oddGot: string[] = [];
+      for (const [, text] of odd) {
+        globalThis.fetch = answer(text);
+        const r = (await ss.fetchRoomMessagesDetailed("c-x")) as unknown as Record<string, unknown>;
+        oddGot.push(`${"memberCount" in r}/${typeof r.askedAt}`);
+      }
+      check(
+        `H27 …a count that is ${odd.map((o) => o[0]).join(", ")} is no count at all (the page still carries askedAt)`,
+        oddGot.every((x) => x === "false/number"),
+        oddGot.join(" ")
+      );
+      // The owner's own Kick / Ban answer (review MA-1): the count its
+      // transaction left, as the server sent it — or none.
+      const kickN: ServerRoomMessage = note("nKpatch", "kick", at(50), BOB);
+      const patchAnswer = (extra: string) => (async () =>
+        new Response(`{"ok":true,"action":"kick","notice":${JSON.stringify(kickN)},"removedMember":true${extra}}`, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as unknown as typeof fetch;
+      globalThis.fetch = patchAnswer(`,"memberCount":12`);
+      const patched = await ss.moderateRoomMessage("c-x", "cmh27m", "kick");
+      check(
+        "H27 serverSync: the moderation PATCH's memberCount is read as the server sent it (the count that removal left), beside removedMember",
+        patched.ok === true && patched.removedMember === true && patched.memberCount === 12,
+        JSON.stringify(patched)
+      );
+      const oddPatch: [string, string][] = [
+        ["null (a frat, a Ban of a non-member)", `,"memberCount":null`],
+        ["absent (an older server)", ""],
+        ["a string", `,"memberCount":"12"`],
+        ["not finite", `,"memberCount":1e400`],
+      ];
+      const oddPatchGot: string[] = [];
+      for (const [, extra] of oddPatch) {
+        globalThis.fetch = patchAnswer(extra);
+        const r = (await ss.moderateRoomMessage("c-x", "cmh27m", "kick")) as unknown as Record<string, unknown>;
+        oddPatchGot.push(`${r.ok}/${"memberCount" in r}/${r.removedMember}`);
+      }
+      check(
+        `H27 …a PATCH count that is ${oddPatch.map((o) => o[0]).join(", ")} is no count at all (the answer is still ok, removedMember still the server's)`,
+        oddPatchGot.every((x) => x === "true/false/true"),
+        oddPatchGot.join(" ")
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    const syncSrc = read("src/lib/chat/serverSync.ts");
+    check(
+      "H27 …pageClock is the monotonic clock (performance.now()) — a device clock set back never makes every later page read as older than a move",
+      /export function pageClock\(\): number \{\s*return performance\.now\(\);\s*\}/.test(syncSrc)
+    );
+
+    // ── D. the room: the real merge, settleOn, tellMemberNotices, tellRoomMeta and moderateOnServer ──
+    const src = read("src/components/chat/ChatRoom.tsx");
+    const from = src.indexOf("let noticeFloor: number | null = null;");
+    const MARK = "restoreRef.current = askFirstPage;";
+    const to = from < 0 ? -1 : src.indexOf(MARK, from);
+    const settleOnText = body(src, /const settleOn = async \(page: RoomFetchResult\) => \{/);
+    const tellText = body(src, /const tellMemberNotices = useCallback\(\(list: readonly MemberNotice\[\]\) => \{/);
+    const metaText = body(src, /const tellRoomMeta = useCallback\(\(page: RoomFetchResult\) => \{/);
+    const modText = body(src, /const moderateOnServer = async \(/);
+    const pagesAt = /const RESTORE_PAGES = (\d+);/.exec(src);
+    const okRoom = from > 0 && to > from && settleOnText !== "" && tellText !== "" && metaText !== "" && modText !== "" && pagesAt !== null;
+    check("H27 the merge (from its floor), settleOn, tellMemberNotices, tellRoomMeta and moderateOnServer lift out of ChatRoom", okRoom);
+    if (!okRoom) return;
+    const FREE = [
+      "setServerAdmin", "clockRef", "lastServerIdRef", "feedRef", "noticeKindOf", "commitFeed", "receivePoll", "noteRemoval",
+      "setPinTimes", "settledRef", "fetchRoomMessagesDetailed", "roomKey", "viewerRef", "restoreRef", "stillLifted", "forgetLifted",
+      "RESTORE_PAGES", "viewerHandleRef", "loadViewerHandle", "settleWith", "setTimeout", "clearTimeout",
+      "memberNoticeFloor", "freshMemberNotices", "useCallback", "parkedNoticesRef", "epochRef", "onMemberNoticeRef", "onRoomMetaRef",
+      "setOpenMenu", "moderatingRef", "showToast", "setModerating", "moderateRoomMessage", "moderationFailureCopy",
+      "MODERATION_VERB", "dropAuthorRows", "onUserModeratedRef",
+    ];
+    const liftRoom = new Function(
+      `${ts.transpile(
+        `function __lifted(env) {\nconst { ${FREE.join(", ")} } = env;\nlet stop = false;\nlet settling = false;\nlet viewerWait = null;\n${tellText}, []);\n${metaText}, []);\n${src.slice(from, to + MARK.length)}\n${settleOnText}\n${modText}\nreturn { merge, settleOn, moderateOnServer, tellMemberNotices };\n}`,
+        { target: ts.ScriptTarget.ES2020 }
+      )}\nreturn __lifted;`
+    )();
+    type Page = { admin: boolean; messages: ServerRoomMessage[]; memberCount?: number; askedAt?: number };
+    /** A page with no count (a frat room's, an older server's). */
+    const page = (...messages: ServerRoomMessage[]): Page => ({ admin: true, messages });
+    /** A community room's page: its count, and when it was asked. */
+    const pg = (memberCount: number, askedAt: number, ...messages: ServerRoomMessage[]): Page => ({ admin: true, messages, memberCount, askedAt });
+    type Hosts = {
+      notices?: (list: readonly { kind: string; target: Who }[]) => void;
+      meta?: (m: { memberCount: number; askedAt: number }) => void;
+      moderated?: (a: string, t: Who, r: boolean, c?: number) => void;
+      removal?: (seen: boolean) => void;
+    };
+    function room(o: { fetch?: (...a: unknown[]) => Promise<unknown>; patch?: () => Promise<Mod>; hosts?: Hosts } = {}) {
+      const log: string[] = [];
+      const feedRef = { current: sm.EMPTY_FEED };
+      const settledRef: { current: string | null } = { current: null };
+      const epochRef = { current: 0 };
+      const h = o.hosts ?? {};
+      const env: Record<string, unknown> = {
+        setServerAdmin: () => {},
+        clockRef: { current: CLOCK },
+        lastServerIdRef: { current: null },
+        feedRef,
+        noticeKindOf: ss.noticeKindOf,
+        commitFeed: (fn: (f: Feed) => Feed) => {
+          feedRef.current = fn(feedRef.current);
+        },
+        receivePoll: sm.receivePoll,
+        noteRemoval: (seen: boolean) => {
+          log.push(`removed:${seen}`);
+          h.removal?.(seen);
+        },
+        setPinTimes: () => {},
+        settledRef,
+        fetchRoomMessagesDetailed: o.fetch ?? (async () => ss.ROOM_FETCH_RETRY),
+        roomKey: "c-x",
+        viewerRef: { current: VIEWER },
+        restoreRef: { current: null },
+        stillLifted: sm.stillLifted,
+        forgetLifted: sm.forgetLifted,
+        RESTORE_PAGES: Number(pagesAt![1]),
+        viewerHandleRef: { current: VIEWER },
+        loadViewerHandle: async () => VIEWER,
+        settleWith: (v: string) => {
+          settledRef.current = v;
+        },
+        setTimeout,
+        clearTimeout,
+        memberNoticeFloor: sm.memberNoticeFloor,
+        freshMemberNotices: sm.freshMemberNotices,
+        useCallback: <T,>(fn: T) => fn,
+        parkedNoticesRef: { current: null },
+        epochRef,
+        onMemberNoticeRef: {
+          current: (list: readonly { kind: string; target: Who }[]) => {
+            log.push(`notices:${said(list)}`);
+            h.notices?.(list);
+          },
+        },
+        onRoomMetaRef: {
+          current: (m: { memberCount: number; askedAt: number }) => {
+            log.push(`count:${m.memberCount}@${m.askedAt}`);
+            h.meta?.(m);
+          },
+        },
+        setOpenMenu: () => {},
+        moderatingRef: { current: false },
+        showToast: (t: string) => log.push(`toast:${t}`),
+        setModerating: () => {},
+        moderateRoomMessage: async () => (o.patch ? o.patch() : { ok: false, status: null, error: ss.MODERATION_NO_ANSWER }),
+        moderationFailureCopy: (_a: string, e: string) => `refused ${e}`,
+        MODERATION_VERB: { warn: { past: "warned" }, kick: { past: "removed" }, ban: { past: "banned" } },
+        dropAuthorRows: sm.dropAuthorRows,
+        onUserModeratedRef: {
+          current: (a: string, t: Who, r: boolean, c?: number) => {
+            log.push(`host:${a}:${t.handle}:${r}${c !== undefined ? `:count=${c}` : ""}`);
+            h.moderated?.(a, t, r, c);
+          },
+        },
+      };
+      const fns = liftRoom(env) as {
+        merge: (page: Page, viewer: string | null, live?: boolean, restoring?: boolean) => void;
+        settleOn: (page: Page) => Promise<boolean>;
+        moderateOnServer: (m: ChatMessageVM, action: "warn" | "kick" | "ban") => Promise<void>;
+        tellMemberNotices: (list: unknown[]) => void;
+      };
+      return { ...fns, log, feedRef, settledRef, epochRef };
+    }
+    const said2 = (r: { log: string[] }) => r.log.join(" | ");
+    const counts = (r: { log: string[] }) => r.log.filter((l) => l.startsWith("count:")).join(" | ");
+    const noticesOf = (r: { log: string[] }) => r.log.filter((l) => l.startsWith("notices:")).join(" | ");
+
+    // The mount: its first page carries last week's Kick of dave and Ban of
+    // erin — history, told to nobody — and the room's count.
+    const oldKick = note("nKold", "kick", at(2), DAVE);
+    const oldBan = note("nBold", "ban", at(3), ERIN);
+    const firstRows = [srv("r1", "gm", at(1), { handle: "alice" }), oldKick, oldBan, srv("r4", "wagmi", at(4), { handle: "alice" })];
+    const R = room();
+    await R.settleOn(pg(12, 100, ...firstRows));
+    check(
+      "H27 room: a mount's first page settles the room, tells no notice (history) — and tells the host the page's count, with when it was asked",
+      R.settledRef.current === "server" && said2(R) === "count:12@100",
+      said2(R)
+    );
+    R.merge(pg(11, 106), VIEWER, true);
+    check("H27 …an EMPTY poll tells the count too (most polls are empty, and a join writes no row)", said2(R) === "count:12@100 | count:11@106", said2(R));
+    const kick1 = note("nK1", "kick", at(10), BOB);
+    const ban1 = note("nB1", "ban", at(11), CAROL);
+    R.log.length = 0;
+    R.merge(pg(9, 112, kick1, note("nW1", "warn", at(11), DAVE), ban1), VIEWER, true);
+    check(
+      "H27 …a poll's Kick and Ban are told ONCE, as one list (its Warn is not) — then the page's own count, absolute, never the notices' arithmetic",
+      said2(R) === "notices:kick:bob,ban:carol | count:9@112",
+      said2(R)
+    );
+    R.log.length = 0;
+    R.merge(pg(9, 118, kick1, srv("r12", "lol", at(12), { handle: "alice" })), VIEWER, true);
+    check("H27 …a page re-carrying them tells no notice again — its count still rides", said2(R) === "count:9@118", said2(R));
+    R.log.length = 0;
+    const gap = note("nKgap", "kick", at(3), DAVE);
+    const kick2 = note("nK2", "kick", at(20), DAVE);
+    R.merge(pg(8, 124, oldKick, oldBan, gap, kick1, kick2), VIEWER, false, true);
+    check(
+      "H27 …a restoring page tells only its news (never the first page's history, never a notice older than its newest row), as one list, and its count",
+      said2(R) === "notices:kick:dave | count:8@124" && R.feedRef.current.rows.some((r) => r.id === "nK2"),
+      said2(R)
+    );
+    R.log.length = 0;
+    R.merge(page(note("nK3", "kick", at(21), ERIN)), VIEWER, true);
+    R.merge({ ...pg(7, 130), askedAt: undefined }, VIEWER, true);
+    check(
+      "H27 …a page with no count (a frat room, an older server) or no askedAt tells no count — only its news",
+      said2(R) === "notices:kick:erin",
+      said2(R)
+    );
+
+    // An empty first page: no history — the first notice after it is news.
+    const E = room();
+    await E.settleOn(pg(3, 10));
+    E.merge(pg(2, 16, note("nKe", "kick", at(1), BOB)), VIEWER, true);
+    check("H27 an empty first page tells its count and no notice; every notice after it is news", said2(E) === "count:3@10 | notices:kick:bob | count:2@16", said2(E));
+
+    // The viewer's own removal on a live page: told first, the count LAST.
+    const V = room();
+    await V.settleOn(pg(12, 100, srv("r1", "gm", at(1), { handle: "alice" })));
+    V.log.length = 0;
+    V.merge(pg(11, 106, note("nKme", "kick", at(5), ME)), VIEWER, true);
+    check(
+      "H27 a live page that removes the viewer tells the host of the removal BEFORE the page's count (its move is stamped first; the page, asked before it, is the older word)",
+      said2(V) === "notices:kick:maxg | removed:true | count:11@106",
+      said2(V)
+    );
+
+    // The restore read an unban cues, through the real askFirstPage path.
+    const unban = note("nU3", "unban", at(30), ERIN);
+    const kick3 = note("nK3", "kick", at(31), CAROL);
+    const restoreReads: string[] = [];
+    const U = room({
+      fetch: async (...a: unknown[]) => {
+        restoreReads.push(a[1] ? `after=${String(a[1])}` : "first");
+        return pg(10, 140, srv("r29", "gm", at(29), { handle: "alice" }), unban, kick3);
+      },
+    });
+    await U.settleOn(page(...firstRows));
+    U.merge(page(unban), VIEWER, true);
+    await turn();
+    check(
+      "H27 the restore read an unban cues tells the Kick it brings — once — and its count; the poll that brings the Kick later tells nothing more",
+      restoreReads.join() === "first" && said2(U) === "notices:kick:carol | count:10@140",
+      `${restoreReads.join()} / ${said2(U)}`
+    );
+    U.merge(page(kick3), VIEWER, true);
+    check("H27 …(the poll's copy is held)", noticesOf(U) === "notices:kick:carol", said2(U));
+
+    // ── the moderator: their own Kick told once, through onUserModerated; no count while the PATCH is out ──
+    const spam = srv("cmh27m", "spam", at(40), { handle: "bob" });
+    const spamVm = ss.vmFromServerMessage(spam, VIEWER);
+    const ownKick = note("nKown", "kick", at(41), BOB);
+    const otherKick = note("nKother", "kick", at(42), CAROL);
+    const ok = (n: ServerRoomMessage | null, removedMember: boolean, memberCount?: number): Mod => ({
+      ok: true,
+      notice: n,
+      message: null,
+      removedMember,
+      ...(memberCount !== undefined ? { memberCount } : {}),
+    });
+    async function moderator(patch: (r: ReturnType<typeof room>) => Promise<Mod>, hosts?: Hosts) {
+      const r: ReturnType<typeof room> = room({ patch: () => patch(r), hosts });
+      await r.settleOn(page(spam));
+      return r;
+    }
+    const M1 = await moderator(async () => ok(ownKick, true, 11));
+    await M1.moderateOnServer(spamVm, "kick");
+    M1.merge(pg(11, 200, ownKick), VIEWER, true);
+    check(
+      "H27 the moderator's Kick: the PATCH's answer is told (onUserModerated, removedMember and the count it left), its poll copy after is not; the page after the answer tells its count",
+      said2(M1) === "host:kick:bob:true:count=11 | count:11@200",
+      said2(M1)
+    );
+    const M2 = await moderator(async (r) => {
+      r.merge(pg(11, 150, ownKick), VIEWER, true);
+      r.merge(pg(11, 156), VIEWER, true);
+      return ok(ownKick, true);
+    });
+    await M2.moderateOnServer(spamVm, "kick");
+    check(
+      "H27 …pages that come while the PATCH is out tell NO count (they may or may not count this Kick — the host's -1 on the answer is the word) and park the notice the answer names",
+      said2(M2) === "host:kick:bob:true",
+      said2(M2)
+    );
+    const M3 = await moderator(async (r) => {
+      r.merge(pg(10, 150, ownKick), VIEWER, true);
+      r.merge(pg(10, 156, otherKick), VIEWER, true);
+      return ok(ownKick, true);
+    });
+    await M3.moderateOnServer(spamVm, "kick");
+    M3.merge(pg(10, 210), VIEWER, true);
+    check(
+      "H27 …the other Kicks those pages carried (the owner's other tab) are told once the PATCH answers — after the host heard its own, as ONE list — and the next page's count is told",
+      said2(M3) === "host:kick:bob:true | notices:kick:carol | count:10@210",
+      said2(M3)
+    );
+    const M4 = await moderator(async (r) => {
+      r.merge(pg(11, 150, ownKick), VIEWER, true);
+      return { ok: false, status: null, error: ss.MODERATION_NO_ANSWER };
+    });
+    await M4.moderateOnServer(spamVm, "kick");
+    check(
+      "H27 …a PATCH with no answer whose Kick landed anyway: nothing told the host of it, so its notice is",
+      said2(M4) === `toast:refused ${ss.MODERATION_NO_ANSWER} | notices:kick:bob`,
+      said2(M4)
+    );
+    const M5 = await moderator(async () => ok(null, false));
+    await M5.moderateOnServer(spamVm, "kick");
+    M5.merge(page(ownKick), VIEWER, true);
+    M5.merge(page(ownKick), VIEWER, true);
+    check(
+      "H27 …an older server's ok with no notice (and no removedMember: the host moved nothing) — the poll's copy is told, once",
+      said2(M5) === "toast:@bob was removed. | host:kick:bob:false | notices:kick:bob",
+      said2(M5)
+    );
+    const M6 = await moderator(async (r) => {
+      r.merge(pg(11, 150, ownKick), VIEWER, true);
+      r.epochRef.current += 1;
+      return ok(ownKick, true);
+    });
+    await M6.moderateOnServer(spamVm, "kick");
+    check("H27 …the room changed while it was out: nothing the old room parked is told, nor the old PATCH's answer", M6.log.length === 0, said2(M6));
+    const M7 = await moderator(async (r) => {
+      r.epochRef.current += 1;
+      r.merge(pg(9, 150, otherKick), VIEWER, true);
+      return ok(ownKick, true);
+    });
+    await M7.moderateOnServer(spamVm, "kick");
+    check(
+      "H27 …while the NEW room's notices and count are told at once, never held behind the old room's PATCH",
+      said2(M7) === "notices:kick:carol | count:9@150",
+      said2(M7)
+    );
+    const M8 = await moderator(async () => ({ ok: false, status: 409, error: "NOT_A_MEMBER" }));
+    await M8.moderateOnServer(spamVm, "kick");
+    check("H27 …a Kick refused NOT_A_MEMBER wrote no notice: nothing is told", said2(M8) === "toast:refused NOT_A_MEMBER", said2(M8));
+
+    // ── E. FratRoom: one roster re-read per page — never a local removal ──
+    const fratSrc = read("src/components/frats/FratRoom.tsx");
+    const arrowAt = (s: string, start: string): string => {
+      const i = s.indexOf(start);
+      if (i < 0) return "";
+      const open = i + start.length - 1;
+      let depth = 0;
+      for (let j = open; j < s.length; j++) {
+        if (s[j] === "{") depth++;
+        else if (s[j] === "}" && --depth === 0) return s.slice(i, j + 1);
+      }
+      return "";
+    };
+    const refreshText = arrowAt(fratSrc, "async (): Promise<boolean> => {");
+    const noticedText = body(fratSrc, /const memberNoticed = useCallback\(\(\) => \{/);
+    const fratWire = /onMemberNotice=\{(\(\) => memberNoticed\(\))\}/.exec(fratSrc)?.[1] ?? "";
+    const okFrat = refreshText !== "" && noticedText !== "" && fratWire !== "";
+    check("H27 FratRoom's refreshRoster, memberNoticed and its onMemberNotice wiring lift out", okFrat);
+    if (okFrat) {
+      const liftFrat = new Function(
+        `${ts.transpile(
+          `function __lifted(env) {\nconst { rosterSeqRef, savingRef, fetchServerFrat, id, adoptServerRoster, useCallback } = env;\nconst refreshRoster = ${refreshText};\n${noticedText}, []);\nconst onMemberNotice = ${fratWire};\nreturn { refreshRoster, onMemberNotice };\n}`,
+          { target: ts.ScriptTarget.ES2020 }
+        )}\nreturn __lifted;`
+      )();
+      type Seat = { handle: string; userId: string | null; founder?: boolean };
+      const BOSS: Seat = { handle: "boss", userId: "u-boss", founder: true };
+      const B: Seat = { handle: "bob", userId: "u-bob" };
+      const Cs: Seat = { handle: "carol", userId: "u-carol" };
+      function frat(o: { saving?: number } = {}) {
+        const log: string[] = [];
+        const reads: ((v: unknown) => void)[] = [];
+        const env = {
+          rosterSeqRef: { current: 0 },
+          savingRef: { current: o.saving ?? 0 },
+          fetchServerFrat: () => new Promise((r) => reads.push(r)),
+          id: "sq-f",
+          adoptServerRoster: (_id: string, m: Seat[]) => log.push(`adopt:${m.map((x) => x.handle).join(",")}`),
+          useCallback: <T,>(fn: T) => fn,
+        };
+        const api = liftFrat(env) as { refreshRoster: () => Promise<boolean>; onMemberNotice: (list: readonly unknown[]) => void };
+        return { api, log, reads, env };
+      }
+      // The room and FratRoom together: one page, three notices, ONE read.
+      const f0 = frat();
+      const FR = room({ hosts: { notices: (list) => f0.api.onMemberNotice(list) } });
+      await FR.settleOn(page(srv("r1", "gm", at(1), { handle: "alice" })));
+      FR.merge(page(note("fK1", "kick", at(5), BOB), note("fB1", "ban", at(6), CAROL), note("fK2", "kick", at(7), DAVE)), VIEWER, true);
+      check(
+        "H27 FratRoom + the room: a page with three Kick / Ban notices re-reads the roster ONCE (one host call per page, never one per notice)",
+        f0.reads.length === 1 && noticesOf(FR) === "notices:kick:bob,ban:carol,kick:dave",
+        `${f0.reads.length} reads / ${noticesOf(FR)}`
+      );
+      FR.merge(page(note("fK3", "kick", at(8), ERIN)), VIEWER, true);
+      FR.merge(page(), VIEWER, true);
+      check("H27 …the next page's notice is one more read; a page with none is none", f0.reads.length === 2, `${f0.reads.length} reads`);
+      const f1 = frat();
+      f1.api.onMemberNotice([{ kind: "kick", target: BOB }]);
+      check("H27 FratRoom: a notice removes nobody on its word — it re-reads the roster from the server", f1.log.length === 0 && f1.reads.length === 1);
+      f1.reads[0]({ id: "sq-f", members: [BOSS, Cs] });
+      await turn();
+      check("H27 …and the header counts what the server answers", f1.log.join(" | ") === "adopt:boss,carol", f1.log.join(" | "));
+      const f2 = frat();
+      const early = f2.api.refreshRoster(); // Manage Members' timer: a read already out
+      f2.api.onMemberNotice([{ kind: "kick", target: BOB }]);
+      f2.reads[1]({ id: "sq-f", members: [BOSS, Cs] });
+      f2.reads[0]({ id: "sq-f", members: [BOSS, B, Cs] });
+      await turn();
+      check(
+        "H27 …a roster read begun BEFORE the notice (still listing bob) never lands, whatever order they answer in; the notice's read is adopted",
+        f2.log.join(" | ") === "adopt:boss,carol" && (await early) === false,
+        f2.log.join(" | ")
+      );
+      const f3 = frat({ saving: 1 });
+      f3.api.onMemberNotice([{ kind: "kick", target: BOB }]);
+      f3.reads[0]({ id: "sq-f", members: [BOSS, Cs] });
+      await turn();
+      check(
+        "H27 …with a roster save out, the seq is the save's and its own answer is the roster: the re-read adopts nothing",
+        f3.env.rosterSeqRef.current === 0 && f3.log.length === 0,
+        `seq ${f3.env.rosterSeqRef.current} / ${f3.log.join(" | ")}`
+      );
+    }
+
+    // ── F. CommunityPage: absolute counts only, ordered ──
+    const communitySrc = read("src/components/communities/CommunityPage.tsx");
+    const setText = body(communitySrc, /function setMembers\(/);
+    const roomCountText = body(communitySrc, /function roomCount\(meta: \{ memberCount: number; askedAt: number \}\) \{/);
+    const userModText = body(communitySrc, /function userModerated\(/);
+    const lostText = body(communitySrc, /function membershipLost\(\) \{/);
+    const joinText = body(communitySrc, /async function join\(\): Promise<boolean> \{/);
+    const toggleText = body(communitySrc, /async function toggleMembership\(\) \{/);
+    const metaWire = /onRoomMeta=\{(\(meta\) => roomCount\(meta\))\}/.exec(communitySrc)?.[1] ?? "";
+    const modWire = /onUserModerated=\{(\(action, _target, removedMember, count\) => userModerated\(action, removedMember, count\))\}/.exec(communitySrc)?.[1] ?? "";
+    const okCommunity =
+      setText !== "" && roomCountText !== "" && userModText !== "" && lostText !== "" && joinText !== "" && toggleText !== "" && metaWire !== "" && modWire !== "";
+    check("H27 CommunityPage's setMembers, roomCount, userModerated, membershipLost, join, toggleMembership and its onRoomMeta / onUserModerated wiring lift out", okCommunity);
+    check(
+      "H27 CommunityPage makes NO move on a notice: it takes no onMemberNotice, and the relative notice / re-read paths (memberNotice, recountMembers) are gone",
+      !/onMemberNotice=/.test(communitySrc) && !/\bmemberNotice\b|\brecountMembers\b|\bcountSeqRef\b|\brecountsOutRef\b/.test(communitySrc)
+    );
+    if (!okCommunity) return;
+    const liftCommunity = new Function(
+      `${ts.transpile(
+        `function __lifted(env) {\nconst { setMemberCount, countAtRef, pageClock, demo, setError, fetch, mint, joinRefusal, router, window } = env;\nlet busy = false;\nlet isMember = env.isMember;\nconst setBusy = (v) => { busy = v; };\nconst setIsMember = (v) => { isMember = v; };\n${setText}\n${roomCountText}\n${userModText}\n${lostText}\n${joinText}\n${toggleText}\nconst onRoomMeta = ${metaWire};\nconst onUserModerated = ${modWire};\nreturn { setMembers, roomCount, userModerated, membershipLost, join, toggleMembership, onRoomMeta, onUserModerated, busy: () => busy, isMember: () => isMember };\n}`,
+        { target: ts.ScriptTarget.ES2020 }
+      )}\nreturn __lifted;`
+    )();
+    type Answer = { ok: boolean; status: number; json: () => Promise<unknown> };
+    function community(start: number, o: { isMember?: boolean } = {}) {
+      let count = start;
+      const clock = { now: 0 };
+      const posts: { url: string; method: string; answer: (v: Answer) => void; fail: (e: unknown) => void }[] = [];
+      const env = {
+        setMemberCount: (next: number | ((m: number) => number)) => {
+          count = typeof next === "function" ? next(count) : next;
+        },
+        countAtRef: { current: -Infinity },
+        pageClock: () => clock.now,
+        isMember: o.isMember ?? false,
+        demo: false,
+        setError: () => {},
+        fetch: (url: string, init: { method: string }) =>
+          new Promise<Answer>((answer, fail) => posts.push({ url, method: init?.method ?? "GET", answer, fail })),
+        mint: "MINT1",
+        joinRefusal: () => "refused",
+        router: { refresh: () => {} },
+        // Never the shared storage stub (H10 counts its writes).
+        window: { localStorage: { setItem: () => {}, removeItem: () => {} } },
+      };
+      const api = liftCommunity(env) as {
+        setMembers: (n: number | ((m: number) => number)) => void;
+        roomCount: (m: { memberCount: number; askedAt: number }) => void;
+        userModerated: (a: string, r: boolean, c?: number) => void;
+        membershipLost: () => void;
+        join: () => Promise<boolean>;
+        toggleMembership: () => Promise<void>;
+        onRoomMeta: (m: { memberCount: number; askedAt: number }) => void;
+        onUserModerated: (a: string, t: Who, r: boolean, c?: number) => void;
+        busy: () => boolean;
+        isMember: () => boolean;
+      };
+      const reply = async (i: number, body: unknown, status = 200) => {
+        posts[i].answer({ ok: status >= 200 && status < 300, status, json: async () => body });
+        await turn();
+      };
+      return { api, posts, reply, env, clock, count: () => count };
+    }
+    const meta = (memberCount: number, askedAt: number) => ({ memberCount, askedAt });
+
+    const nm = community(5, { isMember: false });
+    nm.clock.now = 20;
+    nm.api.onRoomMeta(meta(12, 10));
+    check("H27 CommunityPage: a room page's count is taken as is — absolute — by a viewer who is NO member too", nm.count() === 12, String(nm.count()));
+    nm.api.onRoomMeta(meta(-3, 11));
+    check("H27 …never below 0", nm.count() === 0, String(nm.count()));
+    const o1 = community(5);
+    o1.api.roomCount(meta(7, 30));
+    o1.api.roomCount(meta(6, 25));
+    check("H27 …a page ASKED earlier that lands later never lands over a newer one", o1.count() === 7, String(o1.count()));
+    o1.api.roomCount(meta(8, 30));
+    check("H27 …nor one asked at the same moment (which came first is unknown: the shown count stays)", o1.count() === 7, String(o1.count()));
+    o1.api.roomCount(meta(9, 31));
+    check("H27 …a page asked later does", o1.count() === 9, String(o1.count()));
+
+    const mod = community(12);
+    mod.api.roomCount(meta(12, 10));
+    mod.clock.now = 40;
+    mod.api.onUserModerated("kick", BOB, true);
+    mod.api.roomCount(meta(12, 35));
+    check(
+      "H27 the owner's own Kick answered by an older server (no count): one off at once — and a page asked BEFORE the answer (it may not count the Kick) never lands over it",
+      mod.count() === 11,
+      String(mod.count())
+    );
+    mod.api.roomCount(meta(13, 41));
+    check("H27 …a page asked after it is the server's number, absolute (someone joined meanwhile)", mod.count() === 13, String(mod.count()));
+    // MA-1: the owner's last page landed 12; Y joined (13), then the owner
+    // kicked X (12). The answer carries the transaction's 12.
+    const abs = community(12);
+    abs.api.roomCount(meta(12, 10));
+    abs.clock.now = 40;
+    abs.api.onUserModerated("kick", BOB, true, 12);
+    check(
+      "H27 the owner's own Kick answered WITH its count: the header shows the server's 12 at once — never 11, the shown 12 minus one (a join since the owner's last poll is counted)",
+      abs.count() === 12,
+      String(abs.count())
+    );
+    abs.api.roomCount(meta(13, 35));
+    check("H27 …stamped: a page asked BEFORE the answer (13: the join, not yet the Kick) never lands over it", abs.count() === 12, String(abs.count()));
+    abs.api.roomCount(meta(12, 41));
+    check("H27 …and the next page agrees", abs.count() === 12, String(abs.count()));
+    const absBan = community(3);
+    absBan.clock.now = 50;
+    absBan.api.onUserModerated("ban", BOB, true, 7);
+    absBan.api.onUserModerated("warn", BOB, false, 99);
+    absBan.api.onUserModerated("ban", CAROL, false, 99);
+    check(
+      "H27 …a Ban's count lands the same way (3 → the server's 7); a Warn, or a Ban that removed nobody, moves nothing whatever it carries",
+      absBan.count() === 7,
+      String(absBan.count())
+    );
+
+    const lost = community(12, { isMember: true });
+    lost.clock.now = 50;
+    lost.api.membershipLost();
+    lost.api.roomCount(meta(12, 45));
+    check("H27 the viewer's own removal: one off, stamped — a page asked before it never puts them back", lost.count() === 11 && lost.api.isMember() === false, String(lost.count()));
+
+    // join(): the real flow.
+    const j = community(12);
+    j.clock.now = 60;
+    const joining = j.api.join();
+    check("H27 join(): the POST goes out, the join is out (busy)", j.posts.length === 1 && j.posts[0].method === "POST" && j.api.busy() === true);
+    j.api.roomCount(meta(11, 61)); // asked and answered while the join is out
+    check("H27 …a page that lands while the join is out never lands (the answer is the server's word on it)", j.count() === 12, String(j.count()));
+    j.clock.now = 66;
+    await j.reply(0, { joined: true, memberCount: 13 });
+    await joining;
+    check("H27 …the join's answer sets the server's count (absolute)", j.count() === 13 && j.api.busy() === false && j.api.isMember() === true, String(j.count()));
+    j.api.roomCount(meta(12, 63)); // asked while the join was out, landing after its answer
+    check("H27 …a page asked before the answer never lands over it, even landing after (no flicker back to 12)", j.count() === 13, String(j.count()));
+    j.api.roomCount(meta(14, 67));
+    check("H27 …a page asked after it does", j.count() === 14, String(j.count()));
+
+    // toggleMembership(): the leave, optimistic, then the server's number.
+    const lv = community(14, { isMember: true });
+    lv.clock.now = 70;
+    const leaving = lv.api.toggleMembership();
+    check("H27 leave: optimistic one off at once, the DELETE out", lv.count() === 13 && lv.posts[0]?.method === "DELETE" && lv.api.busy() === true, String(lv.count()));
+    lv.api.roomCount(meta(14, 71));
+    check("H27 …a page that lands while it is out never undoes the optimistic move", lv.count() === 13, String(lv.count()));
+    lv.clock.now = 75;
+    await lv.reply(0, { joined: false, memberCount: 12 });
+    await leaving;
+    lv.api.roomCount(meta(14, 72));
+    check("H27 …the answer's count is the word; a page asked before it never lands after", lv.count() === 12, String(lv.count()));
+    const fail = community(14, { isMember: true });
+    fail.clock.now = 80;
+    const failing = fail.api.toggleMembership();
+    fail.clock.now = 85;
+    await fail.reply(0, {}, 500);
+    await failing;
+    fail.api.roomCount(meta(13, 82));
+    check("H27 …a refused leave rolls back, stamped: a page asked while it was out never lands after", fail.count() === 14 && fail.api.isMember() === true, String(fail.count()));
+    fail.api.roomCount(meta(15, 86));
+    check("H27 …the next page does", fail.count() === 15, String(fail.count()));
+
+    // ── the room and CommunityPage together, through CommunityPage's own wiring ──
+    function wired(
+      start: number,
+      o: { isMember?: boolean; patch?: (r: ReturnType<typeof room>, c: ReturnType<typeof community>) => Promise<Mod> } = {}
+    ) {
+      const c = community(start, o);
+      const hosts: Hosts = {
+        meta: (m) => c.api.onRoomMeta(m),
+        moderated: (a, t, removed, count) => c.api.onUserModerated(a, t, removed, count),
+        removal: () => c.api.membershipLost(),
+      };
+      const patch = o.patch;
+      const r: ReturnType<typeof room> = room({ patch: patch ? () => patch(r, c) : undefined, hosts });
+      return { c, r };
+    }
+    // MC-1: a member who joined after the investor's page loaded is kicked.
+    const inv = wired(12);
+    inv.c.clock.now = 101;
+    await inv.r.settleOn(pg(12, 100, srv("r1", "gm", at(1), { handle: "alice" })));
+    inv.c.clock.now = 107;
+    inv.r.merge(pg(16, 106), VIEWER, true); // four joined since: the server says 16
+    check("H27 together (MC-1): joins after the page loaded reach a viewer on the next poll — the server's 16", inv.c.count() === 16, String(inv.c.count()));
+    inv.c.clock.now = 113;
+    inv.r.merge(pg(12, 112, note("s1", "kick", at(10), BOB), note("s2", "kick", at(11), CAROL), note("s3", "ban", at(12), DAVE), note("s4", "kick", at(13), ERIN)), VIEWER, true);
+    check("H27 …all four kicked / banned: the header is the server's 12 — never 16 minus four notices, never below the server", inv.c.count() === 12, String(inv.c.count()));
+    // MC-2: a page whose count was read BEFORE the Kick its rows carry.
+    const race = wired(12);
+    await race.r.settleOn(pg(12, 100));
+    race.c.clock.now = 107;
+    race.r.merge(pg(12, 106, note("k1", "kick", at(10), BOB)), VIEWER, true);
+    check("H27 together (MC-2): a page carrying a Kick its count does not show yet moves nothing on the notice's word", race.c.count() === 12, String(race.c.count()));
+    race.c.clock.now = 113;
+    race.r.merge(pg(11, 112), VIEWER, true);
+    check("H27 …the next poll's count shows it — counted once, never twice", race.c.count() === 11, String(race.c.count()));
+    // MC-4: a non-member watching a Ban.
+    const watcher = wired(20, { isMember: false });
+    await watcher.r.settleOn(pg(20, 100));
+    watcher.c.clock.now = 107;
+    watcher.r.merge(pg(19, 106, note("b1", "ban", at(10), BOB)), VIEWER, true);
+    check("H27 together (MC-4): a NON-member watching a Ban sees the server's count follow it on the same poll", watcher.c.count() === 19, String(watcher.c.count()));
+    // The viewer's own removal on a live page whose count already left them out.
+    const me = wired(12, { isMember: true });
+    await me.r.settleOn(pg(12, 100));
+    me.c.clock.now = 107;
+    me.r.merge(pg(11, 106, note("km", "kick", at(10), ME)), VIEWER, true);
+    check(
+      "H27 together: the viewer kicked, on a page whose count already left them out — 11, never 10 (the removal is stamped first; the page's count, asked before it, is not taken over it)",
+      me.c.count() === 11 && me.c.api.isMember() === false,
+      String(me.c.count())
+    );
+    me.c.clock.now = 113;
+    me.r.merge(pg(11, 112), VIEWER, true);
+    check("H27 …and the next poll agrees", me.c.count() === 11, String(me.c.count()));
+    // The moderator: a poll that lands while the PATCH is out already counts the Kick.
+    const owner = wired(12, {
+      patch: async (r, c) => {
+        c.clock.now = 151;
+        r.merge(pg(11, 150, ownKick), VIEWER, true); // asked and answered while the PATCH is out
+        c.clock.now = 160;
+        return ok(ownKick, true);
+      },
+    });
+    await owner.r.settleOn(pg(12, 100, spam));
+    await owner.r.moderateOnServer(spamVm, "kick");
+    check(
+      "H27 together: the owner's Kick — a poll that came while the PATCH was out (already 11) is not told, so the answer's one off lands on 12: 11, never 10",
+      owner.c.count() === 11,
+      `${owner.c.count()} / ${said2(owner.r)}`
+    );
+    owner.r.merge(pg(11, 155), VIEWER, true); // asked while it was out, landing after
+    owner.c.clock.now = 166;
+    owner.r.merge(pg(11, 165), VIEWER, true);
+    check("H27 …a page asked before the answer never lands after it; the next one is the server's number", owner.c.count() === 11, String(owner.c.count()));
+    // MA-1, together: the owner's last page landed 12; between it and the
+    // Kick, Y joined (13); the Kick leaves 12. A poll asked after the join
+    // and before the Kick comes while the PATCH is out — and the answer
+    // carries the transaction's 12.
+    const raid = wired(12, {
+      patch: async (r, c) => {
+        c.clock.now = 151;
+        r.merge(pg(13, 150), VIEWER, true); // the join, not yet the Kick: not told while the PATCH is out
+        c.clock.now = 160;
+        return ok(ownKick, true, 12);
+      },
+    });
+    await raid.r.settleOn(pg(12, 100, spam));
+    await raid.r.moderateOnServer(spamVm, "kick");
+    check(
+      "H27 together (MA-1): someone joined between the owner's last poll and the Kick — the owner's header is the answer's 12, the server's number, never 11",
+      raid.c.count() === 12 && said2(raid.r).includes("host:kick:bob:true:count=12"),
+      `${raid.c.count()} / ${said2(raid.r)}`
+    );
+    raid.r.merge(pg(13, 155), VIEWER, true); // asked while it was out, landing after
+    check("H27 …a page asked before the answer (13) never lands after it", raid.c.count() === 12, String(raid.c.count()));
+    raid.c.clock.now = 166;
+    raid.r.merge(pg(12, 165), VIEWER, true);
+    check("H27 …and the next poll agrees with every other viewer's: 12", raid.c.count() === 12, String(raid.c.count()));
+    // A join answered while the room polls.
+    const jw = wired(12);
+    await jw.r.settleOn(pg(12, 100));
+    jw.c.clock.now = 104;
+    const jwJoin = jw.c.api.join();
+    jw.r.merge(pg(12, 103), VIEWER, true); // asked before the join, landing while it is out
+    jw.c.clock.now = 108;
+    await jw.c.reply(0, { joined: true, memberCount: 13 });
+    await jwJoin;
+    jw.r.merge(pg(12, 106), VIEWER, true); // asked while it was out, landing after its answer
+    check("H27 together: a join answered between polls — 13, and the polls asked around it never pull it back to 12", jw.c.count() === 13, String(jw.c.count()));
   });
 
   // ───────────────────────────────────────────────────────────────────────

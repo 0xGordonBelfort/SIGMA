@@ -36,7 +36,11 @@
 //       frat's roster read and rules UNDER it, every refusal before any
 //       write (a roster save landing before the lock is what is judged),
 //       ROSTER_CHANGED for badges read for another roster, ban → removal →
-//       notice, removedMember exactly when a row went; Unban lifts (never
+//       notice, removedMember exactly when a row went — and a community's
+//       memberCount as that removal left it (the -1's own answer; null when
+//       no membership went: a frat, a collection, Warn, a Ban of a
+//       non-member), which the PATCH answers for the owner's header; Unban
+//       lifts (never
 //       deletes) and writes its "unban" notice in the same transaction; and
 //       Leave (leaveFratInTx): the lock first, the roster rules judged under
 //       it, the removal and its payouts correction in ONE commit
@@ -45,7 +49,9 @@
 //       plain reads did) and read through it alone
 //   §G  static: the route shapes — the ban check's place in resolveAccess
 //       relative to the expressions verify-community-gate §6a pins, BANNED on
-//       GET / POST / join, the GET's author filter, the POST's idempotency,
+//       GET / POST / join, the GET's author filter, the GET's memberCount
+//       (Community.memberCount on every community page, from the row
+//       resolveAccess already reads; null elsewhere), the POST's idempotency,
 //       the PATCH's owner check, rate limit, guards, roster rules before any
 //       write, ban BEFORE the removal, unban by liftedAt (never a delete), and
 //       the owner-only bans list
@@ -918,8 +924,8 @@ async function main() {
       ok.log.join(" → ")
     );
     check(
-      "…answering ok with removedMember: true (a MEMBER row went), the notice {kind, actor, target, body}",
-      okOut.ok === true && okOut.removedMember === true &&
+      "…answering ok with removedMember: true (a MEMBER row went), memberCount null (a frat's roster is its count), the notice {kind, actor, target, body}",
+      okOut.ok === true && okOut.removedMember === true && okOut.memberCount === null &&
         okOut.notice.kind === "ban" && okOut.notice.senderId === "creator" && okOut.notice.targetUserId === "a" &&
         okOut.notice.body === "@alice was banned from the chat",
       JSON.stringify(okOut)
@@ -1016,6 +1022,21 @@ async function main() {
         eq(cKick.log, ["lock room-ban:community:M1:a", "communityMembership.deleteMany", "community.update", "roomMessage.create kick"]),
       cKick.log.join(" → ")
     );
+    // Added 2026-10-21 (review MA-1: the owner's header took -1 off a count
+    // up to one poll old; the transaction already had the server's number).
+    check(
+      "…answering memberCount: the count the −1 itself answered (Community.memberCount after the decrement, under its row lock) — ABSOLUTE, the owner's header takes it as is",
+      cKickOut.ok === true && cKickOut.memberCount === 9,
+      JSON.stringify(cKickOut.ok === true ? { removedMember: cKickOut.removedMember, memberCount: cKickOut.memberCount } : cKickOut)
+    );
+    const cBanMember = recorder({ communityRemoved: 1 });
+    const cBanMemberOut = await run(cBanMember, "ban", community, { communityId: "com1" });
+    check(
+      "…a community Ban of a member: the ban, the −1, the notice; removedMember: true and that −1's memberCount",
+      cBanMemberOut.ok === true && cBanMemberOut.removedMember === true && cBanMemberOut.memberCount === 9 &&
+        eq(cBanMember.log, ["lock room-ban:community:M1:a", "roomBan.upsert", "communityMembership.deleteMany", "community.update", "roomMessage.create ban"]),
+      cBanMember.log.join(" → ")
+    );
     const cNone = recorder({ communityRemoved: 0 });
     const cNoneOut = await run(cNone, "kick", community, { communityId: "com1" });
     check(
@@ -1026,24 +1047,24 @@ async function main() {
     const cBan = recorder({ communityRemoved: 0 });
     const cBanOut = await run(cBan, "ban", community, { communityId: "com1" });
     check(
-      "…a community Ban of a non-member: the ban, no −1, the notice; removedMember: false",
-      cBanOut.ok === true && cBanOut.removedMember === false &&
+      "…a community Ban of a non-member: the ban, no −1, the notice; removedMember: false, memberCount null (no membership went — never the unmoved count's read)",
+      cBanOut.ok === true && cBanOut.removedMember === false && cBanOut.memberCount === null &&
         eq(cBan.log, ["lock room-ban:community:M1:a", "roomBan.upsert", "communityMembership.deleteMany", "community.findUnique", "roomMessage.create ban"]),
       cBan.log.join(" → ")
     );
     const colBan = recorder({});
     const colBanOut = await run(colBan, "ban", collection);
     check(
-      "collection Ban: the lock, the ban alone (no membership to remove), the notice; removedMember: false",
-      colBanOut.ok === true && colBanOut.removedMember === false &&
+      "collection Ban: the lock, the ban alone (no membership to remove), the notice; removedMember: false, memberCount null",
+      colBanOut.ok === true && colBanOut.removedMember === false && colBanOut.memberCount === null &&
         eq(colBan.log, ["lock room-ban:collection:c1:a", "roomBan.upsert", "roomMessage.create ban"]),
       colBan.log.join(" → ")
     );
     const warn = recorder({ roster: { creatorId: "creator", payoutsEnabled: false, members: members("a") } });
     const warnOut = await run(warn, "warn", frat);
     check(
-      "Warn: no lock, no roster read, no rules (it removes nobody) — the notice alone; removedMember: false",
-      warnOut.ok === true && warnOut.removedMember === false && eq(warn.log, ["roomMessage.create warn"]),
+      "Warn: no lock, no roster read, no rules (it removes nobody) — the notice alone; removedMember: false, memberCount null",
+      warnOut.ok === true && warnOut.removedMember === false && warnOut.memberCount === null && eq(warn.log, ["roomMessage.create warn"]),
       warn.log.join(" → ")
     );
 
@@ -1308,9 +1329,38 @@ async function main() {
         !!communityBan && !!fratBan && !!collBan
       );
       const raText = stripComments(ra.getText(sf), "resolveAccess");
+      // Updated on purpose 2026-10-21 (other viewers' member counts, review
+      // MC-1..MC-4): every granted access carries memberCount — the
+      // community row's own column, null for every other kind (executed in
+      // verify-honest-actions §H27).
       check(
-        "the open kinds (m- / p-) return before any ban lookup, with no owner",
-        /if \(ref\.kind === "market" \|\| ref\.kind === "presale"\) \{\s*return \{ ok: true, admin: false, ownerId: null, communityId: null \};\s*\}/.test(raText)
+        "the open kinds (m- / p-) return before any ban lookup, with no owner (and no member count)",
+        /if \(ref\.kind === "market" \|\| ref\.kind === "presale"\) \{\s*return \{ ok: true, admin: false, ownerId: null, communityId: null, memberCount: null \};\s*\}/.test(raText)
+      );
+      const communityFind = callsTo(ra, sf, "prisma.community.findFirst")[0];
+      const communitySelect = prop(communityFind?.arguments[0], "select")?.initializer;
+      let grantedInit: Node;
+      walkAst(ra, (n) => {
+        if (ts.isVariableDeclaration(n) && n.name.getText(sf) === "granted") grantedInit = n.initializer;
+      });
+      const literalGrants: Node[] = [];
+      walkAst(ra, (n) => {
+        if (
+          ts.isReturnStatement(n) && n.expression && ts.isObjectLiteralExpression(n.expression) &&
+          prop(n.expression, "ok")?.initializer?.getText(sf) === "true"
+        ) {
+          literalGrants.push(n.expression);
+        }
+      });
+      check(
+        "resolveAccess: every granted access carries memberCount — a community's own Community.memberCount, selected WITH the row it already loads (one community read, no extra query), null for the open / collection / frat kinds",
+        prop(communitySelect, "memberCount")?.initializer?.getText(sf) === "true" &&
+          prop(grantedInit, "memberCount")?.initializer?.getText(sf) === "community.memberCount" &&
+          literalGrants.length === 3 &&
+          literalGrants.every((o) => prop(o, "memberCount")?.initializer?.getText(sf) === "null") &&
+          callsTo(ra, sf, /^prisma\.community\./).length === 1 &&
+          /communityId: string \| null;\s*memberCount: number \| null;\s*\}/.test(code),
+        `select ${prop(communitySelect, "memberCount")?.initializer?.getText(sf)}, granted ${prop(grantedInit, "memberCount")?.initializer?.getText(sf)}, ${literalGrants.length} literal grants`
       );
     }
 
@@ -1348,6 +1398,16 @@ async function main() {
           /const targets = await noticeTargets\(page\);/.test(code) &&
           /admin: access\.admin,/.test(code) &&
           callsTo(sf, sf, "prisma.user.findMany").length === 1
+      );
+      const pageJson = callsTo(get, sf, "NextResponse.json")
+        .map((c: Node) => c.arguments[0])
+        .find((o: Node) => !!prop(o, "messages"));
+      check(
+        "GET: every page answers the room's memberCount (access.memberCount — absolute, for every reader resolveAccess let in; null outside a community), beside admin and messages",
+        prop(pageJson, "memberCount")?.initializer?.getText(sf) === "access.memberCount" &&
+          prop(pageJson, "admin")?.initializer?.getText(sf) === "access.admin" &&
+          prop(pageJson, "ok")?.initializer?.getText(sf) === "true",
+        pageJson?.getText(sf)
       );
     }
 
@@ -1446,9 +1506,9 @@ async function main() {
         `preRead ${preRead}, badgeRead ${badgeRead}`
       );
       check(
-        "PATCH: a refusal from the transaction answers its own code and status; ok answers {ok, action, notice, removedMember}",
+        "PATCH: a refusal from the transaction answers its own code and status; ok answers {ok, action, notice, removedMember, memberCount} — the count the transaction's own removal left",
         /if \(!outcome\.ok\) return bad\(outcome\.error, outcome\.status\);/.test(pt) &&
-          /ok: true,\s*action,\s*notice: serializeMessage\(\s*outcome\.notice,[\s\S]*?\),\s*removedMember: outcome\.removedMember,\s*\}\);/.test(pt)
+          /ok: true,\s*action,\s*notice: serializeMessage\(\s*outcome\.notice,[\s\S]*?\),\s*removedMember: outcome\.removedMember,\s*memberCount: outcome\.memberCount,\s*\}\);/.test(pt)
       );
 
       // ── the transaction bodies' text, beside §F3's execution of them ──
@@ -1496,10 +1556,12 @@ async function main() {
           /where: \{ fratId: ref\.fratId, userId: target\.id, role: "MEMBER" \}/.test(mt)
       );
       check(
-        "…removedMember is exactly the removal's own answer (left.removed / off.count > 0), and the notice is {kind, actor, target, noticeBody}",
-        /removedMember = left\.removed;/.test(mt) && /removedMember = off\.count > 0;/.test(mt) &&
+        "…removedMember is exactly the removal's own answer (left.removed / off.count > 0), memberCount the community removal's count and only when it removed someone (null otherwise), and the notice is {kind, actor, target, noticeBody}",
+        /removedMember = left\.removed;\s*if \(left\.removed\) memberCount = left\.memberCount;/.test(mt) && /removedMember = off\.count > 0;/.test(mt) &&
+          /let memberCount: number \| null = null;/.test(mt) && (mt.match(/memberCount = /g) ?? []).length === 1 &&
           /senderId: m\.actorId,\s*body: noticeBody\(action, target\.username\),\s*kind: action,\s*targetUserId: target\.id,/.test(mt) &&
-          /return \{ ok: true, notice, removedMember \};/.test(mt)
+          /return \{ ok: true, notice, removedMember, memberCount \};/.test(mt) &&
+          /\| \{ ok: true; notice: NoticeRow; removedMember: boolean; memberCount: number \| null \}/.test(read(MW))
       );
       const ut = ub ? stripComments(ub.getText(mwsf), "unbanInTx") : "";
       check(

@@ -624,6 +624,60 @@ function freshNotices(
   return out;
 }
 
+/** A Kick / Ban notice that is news to this feed — what a host's member
+ *  count follows (ChatRoom's onMemberNotice). `id` is the notice row's. */
+export interface MemberNotice {
+  id: string;
+  kind: "kick" | "ban";
+  target: { id: string; handle: string };
+}
+
+/** Where a mount's member notices start: the newest createdAt its FIRST page
+ *  carried. Everything that page carried is history (to a viewer opening the
+ *  room now, last week's Kick is not a Kick), and so is anything older: a
+ *  later page can carry rows from before it — a re-opened room's newest page,
+ *  a restore read paging back through what the mount holds — and a notice
+ *  there that the feed does not hold (one the first page left out) is still
+ *  not news. The poll itself reads strictly after its cursor, the first
+ *  page's newest row, so it never brings one. Erring that way leaves a count
+ *  stale, never moves it on a guess. A page with no rows has no history to
+ *  replay: -Infinity, every notice after it is news. A createdAt that does
+ *  not parse moves nothing. */
+export function memberNoticeFloor(batch: readonly ServerRoomMessage[]): number {
+  let floor = -Infinity;
+  for (const raw of batch) {
+    const at = Date.parse(raw.createdAt);
+    if (at > floor) floor = at;
+  }
+  return floor;
+}
+
+/** The Kick / Ban notices in this page that are NEWS: not a row the feed
+ *  shows, not one it saw leave (`gone`), not deleted, about someone (a
+ *  target), and created no earlier than `floor` (memberNoticeFloor of the
+ *  mount's first page) — each once, in page order. Judged on the feed as it
+ *  stood BEFORE the page merged: receivePoll then holds every one of them,
+ *  so a later page re-carrying it finds it held and it is never news twice
+ *  — the moderator's poll included, once their own PATCH merged the notice
+ *  it answered. A Warn moves no member and an Unban gives no membership
+ *  back: neither is a member notice. */
+export function freshMemberNotices(
+  f: Feed,
+  batch: readonly ServerRoomMessage[],
+  floor: number
+): MemberNotice[] {
+  const out: MemberNotice[] = [];
+  for (const raw of batch) {
+    const kind = noticeKindOf(raw);
+    if ((kind !== "kick" && kind !== "ban") || !raw.target || raw.deleted) continue;
+    if (f.gone[raw.id] || f.rows.some((r) => r.id === raw.id)) continue;
+    if (out.some((n) => n.id === raw.id)) continue;
+    if (!(Date.parse(raw.createdAt) >= floor)) continue;
+    out.push({ id: raw.id, kind, target: { id: raw.target.id, handle: raw.target.handle } });
+  }
+  return out;
+}
+
 /** A GET / poll page arrived. A row the feed has takes the server's deleted
  *  / pinned flags (the only authority for it) — a deleted one leaves through
  *  dropRow, taking the send it delivered with it; a new one joins (a

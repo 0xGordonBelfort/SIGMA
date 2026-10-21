@@ -107,6 +107,14 @@ type RoomAccess =
       /** The Community row behind a c- room (Kick and Ban remove its
        *  membership); null for every other kind. */
       communityId: string | null;
+      /** That row's memberCount, read with the row itself — no extra query.
+       *  The GET answers it on every page, to every viewer it lets read
+       *  (member or not), so each READER's header counts what the server
+       *  counts within one poll: joins, leaves, Kicks and Bans alike, with no
+       *  push channel. A viewer it refuses (signed out, a gated non-holder,
+       *  banned) is served no page, so no count: their header keeps the
+       *  page-load number. null for every other kind of room. */
+      memberCount: number | null;
     }
   | { ok: false; status: number; error: string };
 
@@ -130,7 +138,7 @@ async function resolveAccess(
     // gesture on a different subject. No per-subject moderation over this API
     // yet. The GATED conversation for a launch is its community room (c-<mint>)
     // and that is unaffected.
-    return { ok: true, admin: false, ownerId: null, communityId: null };
+    return { ok: true, admin: false, ownerId: null, communityId: null, memberCount: null };
   }
 
   if (ref.kind === "collection") {
@@ -155,6 +163,7 @@ async function resolveAccess(
       admin: collection.createdById === userId,
       ownerId: collection.createdById,
       communityId: null,
+      memberCount: null,
     };
   }
 
@@ -177,7 +186,7 @@ async function resolveAccess(
     if (!admin && frat.members.length === 0) {
       return { ok: false, status: 403, error: "MEMBERS_ONLY" };
     }
-    return { ok: true, admin, ownerId: frat.creatorId, communityId: null };
+    return { ok: true, admin, ownerId: frat.creatorId, communityId: null, memberCount: null };
   }
 
   // Community room.
@@ -189,6 +198,7 @@ async function resolveAccess(
       minHoldRaw: true,
       chatEnabled: true,
       gated: true,
+      memberCount: true,
       launch: { select: { createdById: true } },
       members: { where: { userId }, select: { id: true } },
     },
@@ -233,6 +243,7 @@ async function resolveAccess(
     admin,
     ownerId: community.launch.createdById,
     communityId: community.id,
+    memberCount: community.memberCount,
   };
 
   if (write) {
@@ -511,6 +522,15 @@ export async function GET(
   return NextResponse.json({
     ok: true,
     admin: access.admin,
+    // ── THE ROOM'S MEMBER COUNT, ABSOLUTE, ON EVERY PAGE ──
+    // A c- room's Community.memberCount (resolveAccess read it with the row);
+    // null for every other kind. Every reader's header takes it as the
+    // server's number — never a move made on a notice — so a Kick of someone
+    // who joined after the viewer's page loaded, or a Ban seen by a viewer
+    // who is no member, reads right within one poll. It is read before the
+    // page's rows: a page can carry a Kick its count does not yet show, and
+    // the next poll's count does.
+    memberCount: access.memberCount,
     messages: page.map((m) => serializeMessage(m, user.id, targets)),
   });
 }
@@ -682,10 +702,14 @@ export async function PATCH(
   //   ban  → RoomBan FIRST (liftedAt null), then the removal kick makes
   //          (collection: the ban alone), then the notice
   //   unban → liftedAt = now, then an "unban" notice. The row is never deleted.
-  // Warn / Kick / Ban answer {ok, action, notice, removedMember}: whether a
-  // community membership or a frat MEMBER row was actually removed, so a host
-  // can move its member count without re-reading the roster. Unban answers
-  // {ok, notice}.
+  // Warn / Kick / Ban answer {ok, action, notice, removedMember, memberCount}:
+  // removedMember = a community membership or a frat MEMBER row was actually
+  // removed, so a host can move its member count without re-reading the
+  // roster; memberCount = a community's Community.memberCount as the removal
+  // left it, from the same transaction (ABSOLUTE — the owner's header takes
+  // it as is, so a join or leave since the owner's last poll is counted
+  // too), null when no membership went (a frat, a collection, Warn, a Ban of
+  // a non-member). Unban answers {ok, notice}.
   // Rate limited apart from the message verbs, which stay as they were (an
   // owner clearing spam deletes many rows in a minute).
   const rl = rateLimit(`rooms:moderate:${user.id}`, {
@@ -820,5 +844,6 @@ export async function PATCH(
       new Map([[target.id, { id: target.id, handle: target.username }]])
     ),
     removedMember: outcome.removedMember,
+    memberCount: outcome.memberCount,
   });
 }

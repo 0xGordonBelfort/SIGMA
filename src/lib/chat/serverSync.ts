@@ -73,6 +73,25 @@ export interface RoomFetchResult {
    *  the header is missing or the round trip was too slow for the reading to
    *  mean anything. */
   serverClockOffsetMs?: number;
+  /** The room's member count as the server read it for this page — a
+   *  community room's Community.memberCount, which the rooms GET answers on
+   *  every page to every viewer it lets read (a refused read — signed out, a
+   *  gated non-holder, banned — is no page, and carries none). ABSOLUTE: a
+   *  host shows it, never adds to it. Absent for every other kind of room,
+   *  from an older server, and for anything that is not a finite number. */
+  memberCount?: number;
+  /** When this page was ASKED for, on pageClock() — what a host orders the
+   *  page's memberCount by against its own moves of the count (a join's
+   *  answer, a removal) and against other pages: a page asked before a move
+   *  may not count what that move counted. */
+  askedAt?: number;
+}
+
+/** The clock a room page's askedAt is read on, and a host stamps its own
+ *  moves of a count with: monotonic (performance.now()), so a device clock
+ *  set back never makes every later page read as older than the last move. */
+export function pageClock(): number {
+  return performance.now();
 }
 
 /** A read that failed for a reason that says NOTHING about whether the room
@@ -162,6 +181,7 @@ export async function fetchRoomMessagesDetailed(
   try {
     const qs = after ? `?${inclusive ? "from" : "after"}=${encodeURIComponent(after)}` : "";
     const sentAt = Date.now();
+    const askedAt = pageClock();
     const res = await fetch(
       `/api/rooms/${encodeURIComponent(roomKey)}/messages${qs}`,
       { cache: "no-store" }
@@ -191,12 +211,19 @@ export async function fetchRoomMessagesDetailed(
       ok?: boolean;
       admin?: boolean;
       messages?: ServerRoomMessage[];
+      memberCount?: unknown;
     };
     if (!data.ok || !Array.isArray(data.messages)) return null;
+    const memberCount =
+      typeof data.memberCount === "number" && Number.isFinite(data.memberCount)
+        ? data.memberCount
+        : undefined;
     return {
       admin: data.admin === true,
       messages: data.messages,
       serverClockOffsetMs: clockOffsetFrom(res, sentAt, answeredAt),
+      ...(memberCount !== undefined ? { memberCount } : {}),
+      askedAt,
     };
   } catch {
     // Transport failure (offline, aborted navigation, JSON parse) — same
@@ -308,7 +335,11 @@ export async function sendRoomMessage(
  *  notice row it wrote (warn / kick / ban / unban), `message` the row it
  *  changed (pin / unpin / delete), `removedMember` whether a Kick / Ban took
  *  a membership or a frat roster row with it (the server's own word — false
- *  when it said nothing, so a host never adjusts a count on a guess). Not ok:
+ *  when it said nothing, so a host never adjusts a count on a guess),
+ *  `memberCount` the community's member count as that removal left it (the
+ *  same transaction's number — ABSOLUTE: a host shows it, never adds to it;
+ *  absent when no membership went, from an older server, and for anything
+ *  that is not a finite number). Not ok:
  *  `error` is the code the server stated, or NO_ANSWER when nothing usable
  *  came back (the action may still have landed — the next poll shows its
  *  notice if it did). */
@@ -318,6 +349,7 @@ export type RoomModerationOutcome =
       notice: ServerRoomMessage | null;
       message: ServerRoomMessage | null;
       removedMember: boolean;
+      memberCount?: number;
     }
   | { ok: false; status: number | null; error: string };
 
@@ -344,15 +376,21 @@ async function patchRoom(
       notice?: ServerRoomMessage;
       message?: ServerRoomMessage;
       removedMember?: unknown;
+      memberCount?: unknown;
     } | null;
     if (res.ok && data?.ok === true) {
       const row = (m: ServerRoomMessage | undefined) =>
         m && typeof m.id === "string" && typeof m.createdAt === "string" ? m : null;
+      const memberCount =
+        typeof data.memberCount === "number" && Number.isFinite(data.memberCount)
+          ? data.memberCount
+          : undefined;
       return {
         ok: true,
         notice: row(data.notice),
         message: row(data.message),
         removedMember: data.removedMember === true,
+        ...(memberCount !== undefined ? { memberCount } : {}),
       };
     }
     if (!res.ok && typeof data?.error === "string") {

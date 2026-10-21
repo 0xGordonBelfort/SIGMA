@@ -70,12 +70,18 @@ export interface UserModeration {
 }
 
 export type UserModerationOutcome =
-  | { ok: true; notice: NoticeRow; removedMember: boolean }
+  | { ok: true; notice: NoticeRow; removedMember: boolean; memberCount: number | null }
   | { ok: false; status: number; error: string };
 
 /** Warn / Kick / Ban inside the caller's transaction. A refusal returns
  *  before anything is written. `removedMember` = a community membership or a
- *  frat MEMBER row was actually removed. */
+ *  frat MEMBER row was actually removed. `memberCount` = the community's
+ *  Community.memberCount as this removal left it — the -1's own answer, read
+ *  under the row lock the decrement holds until commit, so no join or leave
+ *  lands between it and the commit: ABSOLUTE, the server's number, which the
+ *  owner's header takes as is (never a -1 on whatever it last showed). null
+ *  when no membership went: a frat (its roster is its count), a collection,
+ *  Warn, and a Ban of a non-member. */
 export async function moderateUserInTx(
   tx: Prisma.TransactionClient,
   m: UserModeration
@@ -145,10 +151,12 @@ export async function moderateUserInTx(
     });
   }
   let removedMember = false;
+  let memberCount: number | null = null;
   if (action === "kick" || action === "ban") {
     if (ref.kind === "community" && m.communityId) {
       const left = await removeCommunityMembership(tx, m.communityId, target.id);
       removedMember = left.removed;
+      if (left.removed) memberCount = left.memberCount;
     } else if (ref.kind === "frat") {
       const off = await tx.fratMember.deleteMany({
         where: { fratId: ref.fratId, userId: target.id, role: "MEMBER" },
@@ -173,7 +181,7 @@ export async function moderateUserInTx(
     },
     include: { sender: SENDER_SELECT },
   });
-  return { ok: true, notice, removedMember };
+  return { ok: true, notice, removedMember, memberCount };
 }
 
 /** Unban inside the caller's transaction: lift the LIVE ban (liftedAt = now —

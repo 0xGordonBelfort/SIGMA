@@ -17,6 +17,7 @@ import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileH
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import { PERSONAS } from "@/lib/mock-content";
 import type { ChatAuthorVM } from "@/lib/chat/store";
+import { pageClock } from "@/lib/chat/serverSync";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
@@ -875,7 +876,18 @@ export function CommunityPage({
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed, canDock, mint, panelMode, leaderboardProps, hasDockChart, realChart, demoOn]);
-  const [members, setMembers] = useState(memberCount);
+  const [members, setMemberCount] = useState(memberCount);
+  /** When what the header count shows was last decided, on pageClock() (the
+   *  clock every room page's askedAt is read on): the moment of the page's
+   *  own move (a join / leave answer, the owner's own Kick / Ban answer, a
+   *  removal), or the askedAt of the room page it came from. A room page's
+   *  count lands only if it was ASKED later than this (roomCount). */
+  const countAtRef = useRef(-Infinity);
+  /** Every move of the header count but a room page's own landing. */
+  function setMembers(next: number | ((m: number) => number)) {
+    countAtRef.current = pageClock();
+    setMemberCount(next);
+  }
   // The header's Follow⇄Subscribe button owns one follow truth, lifted here
   // the same way DockTokenSemiView lifts it (its round-18 note).
   const [plFollowing, setPlFollowing] = useState(false);
@@ -910,13 +922,41 @@ export function CommunityPage({
 
   /** The owner's own Kick / Ban in the room took a member out (ChatRoom's
    *  onUserModerated: the PATCH answered ok with removedMember — the server
-   *  already took its -1 off Community.memberCount in the same transaction).
-   *  The header follows at once, never below 0. Warn and Unban move nobody,
-   *  and nothing here moves on a guess. */
-  function userModerated(action: "warn" | "kick" | "ban" | "unban", removedMember: boolean) {
+   *  already took its -1 off Community.memberCount in the same transaction,
+   *  and answered the count that left: `count`). The header shows that
+   *  count at once — ABSOLUTE, the server's number, so a join or leave since
+   *  the owner's last poll is counted too, never a -1 on a count up to one
+   *  poll old — never below 0. Only an older server's answer, which carries
+   *  no count, takes one off what the header shows. Stamped (setMembers)
+   *  either way, so a room page asked before the answer never lands over
+   *  it, and the room told no page's count while the PATCH was out
+   *  (ChatRoom's onRoomMeta); the next page is the server's number. Warn and
+   *  Unban move nobody, and nothing here moves on a guess. */
+  function userModerated(action: "warn" | "kick" | "ban" | "unban", removedMember: boolean, count?: number) {
     if ((action === "kick" || action === "ban") && removedMember) {
-      setMembers((m) => Math.max(0, m - 1));
+      setMembers(count !== undefined ? Math.max(0, count) : (m) => Math.max(0, m - 1));
     }
+  }
+
+  /** EVERY READER'S header count, from the server (founder 2026-10-21:
+   *  other viewers' counts follow a Kick / Ban, for investor demos): every
+   *  viewer the room lets read. The room's every served page carries
+   *  Community.memberCount (ChatRoom's onRoomMeta — the rooms GET reads it
+   *  on each request, for every viewer it lets read, member or not), so the
+   *  header follows joins, leaves, Kicks and Bans within one 6-second poll,
+   *  with no push channel. Signed-out viewers, gated non-holders and banned
+   *  viewers are served no page, so they keep the page-load count. It is
+   *  ABSOLUTE, and nothing here ever moves the count on a notice's word.
+   *  Ordered, so a stale read never lands over a newer value: a page lands
+   *  only if it was asked AFTER what the header shows was decided
+   *  (countAtRef) — a page asked before a join / leave answer, the owner's
+   *  own Kick / Ban answer, a removal or a page asked later may not count
+   *  what that one counted, and is dropped — and never while a join / leave
+   *  is out (busy: its answer is the server's word on it). */
+  function roomCount(meta: { memberCount: number; askedAt: number }) {
+    if (busy || !(meta.askedAt > countAtRef.current)) return;
+    countAtRef.current = meta.askedAt;
+    setMemberCount(Math.max(0, meta.memberCount));
   }
 
   /** Join for the chat gate — resolves true when membership took. Demo
@@ -1380,7 +1420,8 @@ export function CommunityPage({
         viewerHandle={viewerHandle ?? null}
         joinGate={{ joined: isMember, busy, onJoin: join }}
         onMembershipLost={membershipLost}
-        onUserModerated={(action, _target, removedMember) => userModerated(action, removedMember)}
+        onUserModerated={(action, _target, removedMember, count) => userModerated(action, removedMember, count)}
+        onRoomMeta={(meta) => roomCount(meta)}
         /* The grind window, ticking on the header's own eye line left of the
            + — whatever the creator picked when they bolted the marketing
            mechanic on (24h at the short end, 21d at the long one). */

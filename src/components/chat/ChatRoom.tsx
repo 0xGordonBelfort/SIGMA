@@ -86,8 +86,10 @@ import {
   dropAuthorRows,
   dropRow,
   forgetLifted,
+  freshMemberNotices,
   liftBan,
   makeSend,
+  memberNoticeFloor,
   newSendRoute,
   receivePoll,
   replyTargetId,
@@ -99,6 +101,7 @@ import {
   stillLifted,
   type Feed,
   type HiddenRow,
+  type MemberNotice,
   type RoomSettle,
   type ServerClock,
 } from "@/lib/chat/sendModel";
@@ -1024,6 +1027,8 @@ export function ChatRoom({
   backendless = false,
   onMembershipLost,
   onUserModerated,
+  onMemberNotice,
+  onRoomMeta,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -1152,12 +1157,54 @@ export function ChatRoom({
    *  a Kick / Ban took a community membership or a frat roster row with it
    *  (always false for Warn and Unban), so a host can move its member count
    *  without a re-read it would otherwise have to guess at: FratRoom re-reads
-   *  its roster, CommunityPage takes one off its header count. */
+   *  its roster, CommunityPage shows `memberCount` — the community's count as
+   *  the removal left it, from the PATCH's own transaction, ABSOLUTE — or,
+   *  from an older server that answers none, takes one off its header count.
+   *  `memberCount` is absent whenever no membership went (a frat, Warn,
+   *  Unban, a Ban of a non-member). */
   onUserModerated?: (
     action: "warn" | "kick" | "ban" | "unban",
     target: { id: string; handle: string },
-    removedMember: boolean
+    removedMember: boolean,
+    memberCount?: number
   ) => void;
+  /** EVERY OTHER reader's half of a Kick / Ban (founder 2026-10-21: "other
+   *  viewers won't see the updated member count until their next roster
+   *  load") — every viewer the room serves pages to; one it refuses merges
+   *  no page and hears none. The Kick and Ban notices that are NEWS to this
+   *  mount on a page it merged — a poll's, a restore read's, a re-opened
+   *  room's — told ONCE PER PAGE, as one list, never empty, on the room's
+   *  own 6-second poll (no push channel; none is added), so a host that
+   *  re-reads (FratRoom re-reads its roster) makes one read per page, never
+   *  one per notice.
+   *  Never for history: nothing the mount's first page carried, nothing older
+   *  than its newest row (sendModel's memberNoticeFloor / freshMemberNotices).
+   *  Never for the moderator's own Kick / Ban — onUserModerated told the host
+   *  that one, with the server's removedMember; the notices a page brings
+   *  while the PATCH is out wait for the answer, the one the answer names is
+   *  dropped and the rest are told as one list (moderateOnServer). A notice
+   *  is not a count — a Ban's does not even say whether it took a
+   *  membership — so a host re-reads on one, or counts from onRoomMeta,
+   *  never moves a count on its word. The target may be the viewer
+   *  themself — onMembershipLost tells that half. */
+  onMemberNotice?: (list: readonly MemberNotice[]) => void;
+  /** The room's member count as the server read it for a page this mount
+   *  merged (RoomFetchResult.memberCount — a community room's
+   *  Community.memberCount, on every page the rooms GET serves, to every
+   *  viewer it lets read, member or not; a viewer it refuses — signed out, a
+   *  gated non-holder, banned — merges no page, so is told no count and
+   *  keeps the page-load one), with when that page was asked
+   *  (`askedAt`, serverSync's pageClock). ABSOLUTE: the host shows it, and
+   *  orders it against its own moves by `askedAt`. Told for every served
+   *  page that carries one — a first page, an empty poll, a restore read —
+   *  and LAST, after whatever that page told the host about the viewer's own
+   *  membership (onMembershipLost), so the host's move is stamped first and
+   *  a page read before it is the older word. Not told while this mount's
+   *  own moderation PATCH is out in the same room: such a page may or may not
+   *  count that Kick / Ban, and the host takes its count from the answer
+   *  (onUserModerated's memberCount) — the next page, asked after it, is
+   *  told. */
+  onRoomMeta?: (meta: { memberCount: number; askedAt: number }) => void;
 }) {
   /** The local layer (see the hydrate below); null until it is read. */
   const [localRows, setLocalRows] = useState<ChatMessageVM[] | null>(null);
@@ -1369,6 +1416,37 @@ export function ChatRoom({
   onMembershipLostRef.current = onMembershipLost;
   const onUserModeratedRef = useRef(onUserModerated);
   onUserModeratedRef.current = onUserModerated;
+  const onMemberNoticeRef = useRef(onMemberNotice);
+  onMemberNoticeRef.current = onMemberNotice;
+  /** While this mount's own Kick / Ban PATCH is out (moderateOnServer), the
+   *  member notices its pages bring wait here, in the room (`epoch`) they
+   *  came from, for its answer: the one it names is the moderator's own,
+   *  already told through onUserModerated. null: no PATCH is out. */
+  const parkedNoticesRef = useRef<{ epoch: number; list: MemberNotice[] } | null>(null);
+  /** Tell the host of member notices that are news (onMemberNotice) — once,
+   *  as one list, never an empty one — or park them while this mount's own
+   *  moderation is out in the same room. */
+  const tellMemberNotices = useCallback((list: readonly MemberNotice[]) => {
+    const parked = parkedNoticesRef.current;
+    if (parked && parked.epoch === epochRef.current) {
+      parked.list.push(...list);
+      return;
+    }
+    if (list.length > 0) onMemberNoticeRef.current?.(list);
+  }, []);
+  const onRoomMetaRef = useRef(onRoomMeta);
+  onRoomMetaRef.current = onRoomMeta;
+  /** Tell the host the member count a served page carried (onRoomMeta) —
+   *  unless this mount's own moderation is out in the same room: that page
+   *  may or may not count the Kick / Ban, and the host moves its count on the
+   *  answer. A page with no count (any room but a community's, an older
+   *  server) or no askedAt tells nothing. */
+  const tellRoomMeta = useCallback((page: RoomFetchResult) => {
+    if (page.memberCount === undefined || page.askedAt === undefined) return;
+    const parked = parkedNoticesRef.current;
+    if (parked && parked.epoch === epochRef.current) return;
+    onRoomMetaRef.current?.({ memberCount: page.memberCount, askedAt: page.askedAt });
+  }, []);
   const joinedRef = useRef(joinGate?.joined === true);
   joinedRef.current = joinGate?.joined === true;
   /** The loss was told to the host — once, until the viewer joins again. */
@@ -1537,6 +1615,9 @@ export function ChatRoom({
     let quick: ReturnType<typeof setTimeout> | null = null;
     let recheckTimer: ReturnType<typeof setInterval> | null = null;
     let viewerWait: ReturnType<typeof setTimeout> | null = null;
+    /** Where this mount's member notices start (memberNoticeFloor): null
+     *  until its first page merges — that page sets it and tells nothing. */
+    let noticeFloor: number | null = null;
     /** `live`: a poll's page (rows newer than what the mount had), never a
      *  first page — whose kick / ban notices about the viewer are history (a
      *  viewer kicked last week who rejoined must not read as removed now).
@@ -1548,7 +1629,23 @@ export function ChatRoom({
         clockRef.current = { offsetMs: page.serverClockOffsetMs, measured: true };
       }
       const batch = page.messages;
-      if (batch.length === 0) return;
+      // ── A KICK / BAN NOTICE ON THIS POLL IS TOLD TO THE HOST ONCE ──
+      // The first page this mount merges (settleOn's — nothing merges before
+      // the room settles) is history: it sets the floor and tells the host
+      // of no notice, an empty one included. Every later page — a poll, a
+      // restore read, a re-opened room's page — tells it of the Kick / Ban
+      // notices that are news (freshMemberNotices: not held, no older than
+      // the floor), as one list; the moderator's own notices wait on their
+      // PATCH (tellMemberNotices). The header COUNT is the page's own memberCount
+      // (tellRoomMeta, last), never a move made on a notice.
+      const floor = noticeFloor;
+      if (floor === null) noticeFloor = memberNoticeFloor(batch);
+      if (batch.length === 0) {
+        // Most polls are empty, and a join writes no row: the count rides
+        // on every page all the same.
+        tellRoomMeta(page);
+        return;
+      }
       if (!restoring) lastServerIdRef.current = batch[batch.length - 1].id;
       // ── AN UNBAN GIVES THE PERSON'S HISTORY BACK, ON THIS SAME POLL ──
       // The room has no push channel: every viewer learns of an unban from
@@ -1574,8 +1671,10 @@ export function ChatRoom({
           !had.gone[raw.id] &&
           !had.rows.some((r) => r.id === raw.id)
       );
+      const memberNews = floor === null ? [] : freshMemberNotices(had, batch, floor);
       commitFeed((f) => receivePoll(f, batch, viewer));
       if (unbanned) askFirstPage();
+      if (memberNews.length > 0) tellMemberNotices(memberNews);
       // A fresh kick / ban notice about the viewer: their membership went.
       const me = viewer?.toLowerCase();
       if (
@@ -1589,6 +1688,11 @@ export function ChatRoom({
       ) {
         noteRemoval(true);
       }
+      // ── THE HEADER'S MEMBER COUNT: THE SERVER'S, FROM EVERY SERVED PAGE ──
+      // Last: a removal this page told the host of (onMembershipLost) moved
+      // its count first and stamped it, so this page — asked before that
+      // move, its count read before its rows — is the older word to it.
+      tellRoomMeta(page);
       // Server pins join the recency stack with their server timestamps.
       setPinTimes((prev) => {
         const out = { ...prev };
@@ -1932,7 +2036,7 @@ export function ChatRoom({
       if (restoreRef.current === askFirstPage) restoreRef.current = null;
       if (viewerWait) clearTimeout(viewerWait);
     };
-  }, [roomKey, backendless, settle, commitFeed, settleWith, setNoticeList, noteRemoval]);
+  }, [roomKey, backendless, settle, commitFeed, settleWith, setNoticeList, noteRemoval, tellMemberNotices, tellRoomMeta]);
 
   // The host's cue for a no-access room: the viewer just joined, or the token
   // gate lifted (rule 3). A no-op in any other state.
@@ -2497,6 +2601,22 @@ export function ChatRoom({
     moderatingRef.current = true;
     setModerating(true);
     const epoch = epochRef.current;
+    // ── THE MODERATOR'S OWN NOTICE IS TOLD ONCE: THROUGH onUserModerated ──
+    // A poll can carry the notice before the PATCH's answer does (it commits
+    // first). Member notices a page brings while this is out wait here
+    // (tellMemberNotices) for the answer: the one it names is this Kick /
+    // Ban, which the host hears below with the server's removedMember —
+    // never again as a notice. The rest are told once it answers. No notice
+    // in the answer (an older server, which says no removedMember either), a
+    // refusal or no answer: whatever came is told as any viewer's would be —
+    // nothing told the host of it. A room changed meanwhile tells nothing.
+    // While it is out, no page's member count is told either (tellRoomMeta):
+    // the answer's own memberCount is the word (an older server's answer has
+    // none, and the host takes one off), and the next page is told.
+    const parked = { epoch, list: [] as MemberNotice[] };
+    parkedNoticesRef.current = parked;
+    /** The notice this PATCH answered with, once it has. */
+    let own: string | null = null;
     try {
       const res = await moderateRoomMessage(roomKey, m.id, action);
       if (epochRef.current !== epoch) return;
@@ -2505,6 +2625,7 @@ export function ChatRoom({
         return;
       }
       const notice = res.notice;
+      own = notice?.id ?? null;
       // The server's notice row is the success: it joins the feed exactly as
       // every other viewer's poll will carry it (a ban's also takes the
       // person's earlier rows with it — receivePoll).
@@ -2515,15 +2636,20 @@ export function ChatRoom({
         commitFeed((f) => dropAuthorRows(f, { id: m.userId, handle: m.handle }, until));
       }
       // The host's half (its member count), only now — after the server's
-      // ok — and with the server's own word on whether a membership went.
+      // ok — with the server's own word on whether a membership went, and
+      // the count that removal left (absent when none went, or from an older
+      // server).
       onUserModeratedRef.current?.(
         action,
         { id: notice?.target?.id ?? m.userId ?? "", handle: notice?.target?.handle ?? m.handle },
-        res.removedMember
+        res.removedMember,
+        res.memberCount
       );
     } finally {
       moderatingRef.current = false;
       setModerating(false);
+      if (parkedNoticesRef.current === parked) parkedNoticesRef.current = null;
+      if (epochRef.current === epoch) tellMemberNotices(parked.list.filter((n) => n.id !== own));
     }
   };
   const warnOnServer = (m: ChatMessageVM) => void moderateOnServer(m, "warn");

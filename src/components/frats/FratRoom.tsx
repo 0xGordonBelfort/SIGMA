@@ -549,6 +549,20 @@ export function FratRoom({
     },
     [refreshRoster]
   );
+  /** Kick / Ban notices reached this room on a page it merged — another
+   *  viewer's half of the owner's action (ChatRoom's onMemberNotice, told
+   *  ONCE PER PAGE with the page's whole list, so this is one re-read per
+   *  page, never one per notice; the owner's own page heard it through
+   *  onUserModerated). A notice is not the roster — a Ban's does not even
+   *  say whether it took a row — so nothing is removed here on its word: the
+   *  roster is re-read from the server and the header counts what it
+   *  answers. A read already out began before the notices and may still
+   *  list them, so it is retired the way memberRemoved retires one — unless
+   *  a save is out, whose own answer is the server's word. */
+  const memberNoticed = useCallback(() => {
+    if (savingRef.current === 0) rosterSeqRef.current += 1;
+    void refreshRoster();
+  }, [refreshRoster]);
   const serverRoster = state.status === "ready" && state.server;
   useEffect(() => {
     if (!membersOpen || !serverRoster) return;
@@ -889,6 +903,9 @@ export function FratRoom({
         onUserModerated={(action, target, removedMember) => {
           if ((action === "kick" || action === "ban") && removedMember) memberRemoved(target);
         }}
+        // Every other viewer: a page's Kick / Ban notices (one list per page)
+        // re-read the roster from the server once — never a local removal.
+        onMemberNotice={() => memberNoticed()}
         livePin={
           demoOn && s.isLive && founder
             ? {
