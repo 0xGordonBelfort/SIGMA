@@ -72,11 +72,22 @@ export interface OwnSend {
   since: number;
 }
 
-/** A ban this mount saw take effect: who (their user id where known, else
- *  the handle) and when (server clock). */
-export interface FeedBan {
+/** A person, as a ban or an unban names them: their user id where known,
+ *  else the handle. */
+export interface FeedPerson {
   id: string | null;
   handle: string;
+}
+
+/** A ban this mount saw take effect: who and when (server clock). */
+export interface FeedBan extends FeedPerson {
+  ts: number;
+}
+
+/** A row a ban took (Feed.hidden) or an unban gave back (Feed.lifted): whose
+ *  it is, and its time (server clock) — where the room pages from to find it
+ *  again. */
+export interface HiddenRow extends FeedPerson {
   ts: number;
 }
 
@@ -98,8 +109,20 @@ export interface Feed {
   /** The bans this mount saw take effect (a ban notice, the owner's own ban
    *  answer). A LATER page's row by that person, stamped at or before the
    *  ban, never joins: it was read before the ban committed, and every fresh
-   *  read hides it. */
+   *  read hides it. An unban after it lifts it (liftBan). */
   bans: readonly FeedBan[];
+  /** The rows a ban took, by whose they are — every one also in `gone`. A
+   *  ban is reversible where a delete is not: lifting it (liftBan) takes its
+   *  rows out of `gone` and into `lifted`, so the next page that carries them
+   *  brings them back. A tombstone for one takes it out of here first:
+   *  deleted is for good, whatever an unban says. */
+  hidden: Readonly<Record<string, HiddenRow>>;
+  /** The rows an unban gave back (liftBan) that no page has carried since —
+   *  what the room's restore read pages for. One leaves when a page carries
+   *  it (it joins), when a tombstone says it was deleted, when a re-ban takes
+   *  it again (back into `hidden`), or when the restore read found no page
+   *  serving it (forgetLifted). */
+  lifted: Readonly<Record<string, HiddenRow>>;
 }
 export const EMPTY_FEED: Feed = {
   rows: [],
@@ -109,6 +132,8 @@ export const EMPTY_FEED: Feed = {
   arrivals: 0,
   gone: {},
   bans: [],
+  hidden: {},
+  lifted: {},
 };
 
 /** Where a send typed now goes, by how the room settled. A room the session
@@ -293,29 +318,119 @@ function byAuthor(r: ChatMessageVM, who: { id?: string | null; handle: string })
     : r.handle.toLowerCase() === who.handle.toLowerCase();
 }
 
+/** Do two namings (a ban, an unban, a hidden row's author) name one person?
+ *  By user id where both have one, else by handle. */
+function samePerson(a: FeedPerson, b: FeedPerson): boolean {
+  return a.id && b.id ? a.id === b.id : a.handle.toLowerCase() === b.handle.toLowerCase();
+}
+
 /** Remember a ban (one entry per person, the latest ban's time). */
 function noteBan(f: Feed, ban: FeedBan): Feed {
-  const same = (b: FeedBan) =>
-    b.id && ban.id ? b.id === ban.id : b.handle.toLowerCase() === ban.handle.toLowerCase();
-  const had = f.bans.find(same);
+  const had = f.bans.find((b) => samePerson(b, ban));
   if (had && had.ts >= ban.ts) return f;
-  return { ...f, bans: [...f.bans.filter((b) => !same(b)), ban] };
+  return { ...f, bans: [...f.bans.filter((b) => !samePerson(b, ban)), ban] };
 }
 
 /** A ban took effect: the banned person's rows the feed shows from before
  *  `until` leave it (dropRow each — notices about them stay), and the ban is
  *  remembered, so a later page read before it committed cannot bring one
  *  back. Matched by the author's user id where the row has one, else by
- *  handle. */
+ *  handle. Each row it takes is `hidden` as well as gone — an unban can give
+ *  it back (liftBan). A row an earlier unban gave back that no page has
+ *  carried yet (`lifted`) is taken again the same way: hidden and gone. */
 export function dropAuthorRows(
   f: Feed,
   who: { id?: string | null; handle: string },
   until: number
 ): Feed {
+  const person: FeedPerson = { id: who.id ?? null, handle: who.handle };
   const theirs = f.rows.filter((r) => r.ts <= until && byAuthor(r, who));
-  let next = noteBan(f, { id: who.id ?? null, handle: who.handle, ts: until });
+  let next = noteBan(f, { ...person, ts: until });
   for (const r of theirs) next = dropRow(next, r.id);
-  return next;
+  const back = Object.entries(next.lifted).filter(([, r]) => r.ts <= until && samePerson(r, person));
+  if (theirs.length === 0 && back.length === 0) return next;
+  const hidden = { ...next.hidden };
+  for (const r of theirs) hidden[r.id] = { ...person, ts: r.ts };
+  if (back.length === 0) return { ...next, hidden };
+  const lifted = { ...next.lifted };
+  const gone = { ...next.gone };
+  for (const [id, r] of back) {
+    // A fresh entry: a later unban's lift is not this one (forgetLifted).
+    hidden[id] = { ...r };
+    gone[id] = true;
+    delete lifted[id];
+  }
+  return { ...next, hidden, lifted, gone };
+}
+
+/** A ban was lifted (an "unban" notice, or the owner's own Unban answer) at
+ *  `at` (server clock). The ban this mount remembered for that person, if it
+ *  is no later than the lift (a re-ban after it stands), is forgotten — a
+ *  later page's row by them joins again — and the rows it took leave `gone`
+ *  and `hidden` for `lifted`, so the next page that carries them lets them
+ *  join, each once. A poll only brings rows newer than its cursor, so the
+ *  room reads for them: its first page, then (for rows older than that) the
+ *  pages from the oldest of them (ChatRoom's restore read, Feed.lifted). A
+ *  row deleted meanwhile is not among them (its tombstone took it out of
+ *  `hidden`), and nothing deleted ever comes back. Nothing changes when no
+ *  remembered ban is lifted. */
+export function liftBan(f: Feed, who: FeedPerson, at: number): Feed {
+  const isLifted = (b: FeedBan) => samePerson(b, who) && b.ts <= at;
+  if (!f.bans.some(isLifted)) return f;
+  const gone = { ...f.gone };
+  const hidden = { ...f.hidden };
+  const lifted = { ...f.lifted };
+  for (const [id, row] of Object.entries(f.hidden)) {
+    if (!samePerson(row, who)) continue;
+    delete gone[id];
+    delete hidden[id];
+    lifted[id] = row;
+  }
+  return { ...f, bans: f.bans.filter((b) => !isLifted(b)), gone, hidden, lifted };
+}
+
+/** The rows of `asked` (Feed.lifted as a restore read found it when it
+ *  began) the feed still waits for: still lifted, by that same lift — a row
+ *  taken again by a re-ban, or given back by a later unban since, is that
+ *  later lift's, not this read's. */
+export function stillLifted(
+  f: Feed,
+  asked: Readonly<Record<string, HiddenRow>>
+): Record<string, HiddenRow> {
+  const out: Record<string, HiddenRow> = {};
+  for (const [id, row] of Object.entries(asked)) if (f.lifted[id] === row) out[id] = row;
+  return out;
+}
+
+/** The restore read paged as far as it pages and no page carried these: the
+ *  server does not serve them (deleted, banned again, or past what one read
+ *  pages through), so the room stops waiting for them. Only the entries of
+ *  the same lift (stillLifted) — never a later unban's. Nothing else moves:
+ *  a page that carries one later still lets it join. */
+export function forgetLifted(f: Feed, which: Readonly<Record<string, HiddenRow>>): Feed {
+  const drop = Object.keys(stillLifted(f, which));
+  if (drop.length === 0) return f;
+  const lifted = { ...f.lifted };
+  for (const id of drop) delete lifted[id];
+  return { ...f, lifted };
+}
+
+/** A row deleted for good is no ban's to give back — hidden or lifted. */
+function unhide(f: Feed, id: string): Feed {
+  if (!f.hidden[id] && !f.lifted[id]) return f;
+  const hidden = { ...f.hidden };
+  const lifted = { ...f.lifted };
+  delete hidden[id];
+  delete lifted[id];
+  return { ...f, hidden, lifted };
+}
+
+/** Rows that joined are no longer waited for. */
+function landed(f: Feed, joined: readonly ChatMessageVM[]): Feed {
+  if (!joined.some((r) => f.lifted[r.id])) return f;
+  const lifted = { ...f.lifted };
+  for (const r of joined) delete lifted[r.id];
+  return { ...f, lifted };
 }
 
 /** Seeded history's ids (lib/chat/store's seedRoomHistory). */
@@ -457,8 +572,56 @@ function unseenTombstone(f: Feed, raw: ServerRoomMessage): Feed {
   const key = typeof raw.clientId === "string" && raw.clientId !== "" ? raw.clientId : null;
   const sends =
     key === null ? f.sends : f.sends.filter((s) => s.phase === "sending" || s.clientId !== key);
-  if (f.gone[raw.id] && sends.length === f.sends.length) return f;
-  return { ...f, sends, gone: f.gone[raw.id] ? f.gone : { ...f.gone, [raw.id]: true } };
+  // A row a ban took and an admin then deleted: no unban brings it back.
+  const g = unhide(f, raw.id);
+  if (g.gone[raw.id] && sends.length === g.sends.length) return g;
+  return { ...g, sends, gone: g.gone[raw.id] ? g.gone : { ...g.gone, [raw.id]: true } };
+}
+
+/** The rows of the feed (and this mount's sends) that reply to a row that
+ *  just joined and show no quote of it — a ban took the quote with its
+ *  parent (dropRow), and the unban brought the parent back — quote it again,
+ *  as a fresh read of the room would. */
+function requote(f: Feed, joined: readonly ChatMessageVM[]): Feed {
+  if (joined.length === 0) return f;
+  const parents = new Map(joined.map((r) => [r.id, r]));
+  const quoteOf = (id: string | null | undefined) => {
+    const p = id ? parents.get(id) : undefined;
+    return p ? { handle: p.handle, displayName: p.displayName, text: p.text } : null;
+  };
+  let touched = false;
+  const rows = f.rows.map((r) => {
+    if (r.replyTo || !r.replyToId) return r;
+    const replyTo = quoteOf(r.replyToId);
+    if (!replyTo) return r;
+    touched = true;
+    return { ...r, replyTo };
+  });
+  const sends = f.sends.map((s) => {
+    if (s.row.replyTo || !s.replyToId) return s;
+    const replyTo = quoteOf(s.replyToId);
+    if (!replyTo) return s;
+    touched = true;
+    return { ...s, row: { ...s.row, replyTo } };
+  });
+  return touched ? { ...f, rows, sends } : f;
+}
+
+/** A NEW notice of `kind` in this page (not one the feed already holds),
+ *  as the person it names and when. */
+function freshNotices(
+  f: Feed,
+  batch: readonly ServerRoomMessage[],
+  kind: "ban" | "unban",
+  viewer: string | null
+): FeedBan[] {
+  const out: FeedBan[] = [];
+  for (const raw of batch) {
+    if (noticeKindOf(raw) !== kind || !raw.target || raw.deleted) continue;
+    if (f.gone[raw.id] || f.rows.some((r) => r.id === raw.id)) continue;
+    out.push({ id: raw.target.id, handle: raw.target.handle, ts: vmFromServerMessage(raw, viewer).ts });
+  }
+  return out;
 }
 
 /** A GET / poll page arrived. A row the feed has takes the server's deleted
@@ -472,13 +635,24 @@ function unseenTombstone(f: Feed, raw: ServerRoomMessage): Feed {
  *  server's current answer and stay (an unban since makes them legitimate);
  *  a LATER page's row by someone this mount already saw banned, from before
  *  that ban, does not join (Feed.bans). Quotes resolve after the drops, so a
- *  reply never quotes a row the ban took. */
+ *  reply never quotes a row the ban took.
+ *
+ *  A NEW unban notice lifts the ban it follows (liftBan) BEFORE the page's
+ *  rows are judged — the page was read after the lift, and the rows the ban
+ *  hid may ride in it (the room's first-page read, which the notice cues) —
+ *  and a ban notice in the same page that an unban there follows takes
+ *  nothing: the page says they are unbanned. A row that joins quotes back
+ *  into the replies to it (requote). */
 export function receivePoll(
   f: Feed,
   batch: readonly ServerRoomMessage[],
   viewer: string | null
 ): Feed {
+  const unbans = freshNotices(f, batch, "unban", viewer);
   let next = f;
+  for (const u of unbans) next = liftBan(next, u, u.ts);
+  /** The bans still standing once this page's unbans are counted. */
+  const standing = next.bans;
   const fresh: { vm: ChatMessageVM; replyToId: string | null }[] = [];
   const bans: FeedBan[] = [];
   for (const raw of batch) {
@@ -501,7 +675,7 @@ export function receivePoll(
     const vm = vmFromServerMessage(raw, viewer);
     if (noticeKindOf(raw) === "ban" && raw.target) {
       bans.push({ id: raw.target.id, handle: raw.target.handle, ts: vm.ts });
-    } else if (f.bans.some((b) => vm.ts <= b.ts && byAuthor(vm, b))) {
+    } else if (standing.some((b) => vm.ts <= b.ts && byAuthor(vm, b))) {
       // Read before a ban this mount already saw (the owner's own poll
       // racing their Ban): every fresh read hides it.
       continue;
@@ -509,11 +683,15 @@ export function receivePoll(
     fresh.push({ vm, replyToId: raw.replyToId });
   }
   // `next` holds only rows from BEFORE this page (the page's own join
-  // below): the page itself is the server's current answer.
-  for (const ban of bans) next = dropAuthorRows(next, ban, ban.ts);
+  // below): the page itself is the server's current answer. A ban this page
+  // also shows lifted takes nothing.
+  for (const ban of bans) {
+    if (unbans.some((u) => samePerson(u, ban) && u.ts >= ban.ts)) continue;
+    next = dropAuthorRows(next, ban, ban.ts);
+  }
   const joined: ChatMessageVM[] = [];
   for (const x of fresh) joined.push(quoted(x.vm, x.replyToId, [...next.rows, ...joined]));
-  return addRows(next, joined);
+  return landed(requote(addRows(next, joined), joined), joined);
 }
 
 /** A send's POST answered. A row: the send is that row — exactly one row per
@@ -532,7 +710,7 @@ export function answerSend(f: Feed, id: string, out: RoomSendOutcome): Feed {
       confirmed: { ...f.confirmed, [m.id]: true },
     };
     if (m.deleted === true || f.gone[m.id]) {
-      const left = dropRow(rest, m.id);
+      const left = m.deleted === true ? unhide(dropRow(rest, m.id), m.id) : dropRow(rest, m.id);
       return left.gone[m.id] ? left : { ...left, gone: { ...left.gone, [m.id]: true } };
     }
     if (f.rows.some((r) => r.id === m.id)) return rest;

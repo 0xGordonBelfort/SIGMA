@@ -22,9 +22,13 @@
 // other reader.
 //
 // ROOM MODERATION (2026-10-20). The room's OWNER warns, kicks, bans and
-// unbans through the PATCH; each answers a NOTICE row (kind warn | kick | ban,
-// sender = the owner, target = the person) that every viewer's poll carries
-// and the room renders as a system line. A banned viewer's read and send
+// unbans through the PATCH; each answers a NOTICE row (kind warn | kick | ban
+// | unban, sender = the owner, target = the person) that every viewer's poll
+// carries and the room renders as a system line. An unban's notice is also
+// the room's cue to read its first page again (and, for rows older than it,
+// the pages from the oldest of them — fetchRoomMessagesDetailed's
+// `inclusive`): the rows the ban hid are served once more, and a poll (rows
+// after its cursor) never brings them. A banned viewer's read and send
 // answer 403 BANNED (ROOM_BANNED); a frat member taken off the roster reads
 // 403 MEMBERS_ONLY (ROOM_MEMBERS_ONLY); a community member taken off its
 // roster who no longer holds the gate's token reads 403 GATE_NOT_MET
@@ -97,8 +101,8 @@ export const ROOM_NO_ACCESS = "no-access" as const;
 
 /** 403 BANNED: the room's owner banned this viewer (a live RoomBan for the
  *  room's scope). Final for the mount — the room says so and shows nothing
- *  else, on a first read or on any later poll. Only fetchRoomMessagesDetailed
- *  returns it. */
+ *  else, on a first read or on any later poll — until its slow re-ask is
+ *  served a real page (an unban). Only fetchRoomMessagesDetailed returns it. */
 export const ROOM_BANNED = "banned" as const;
 
 /** 403 MEMBERS_ONLY: a members-only room (a frat) whose roster does not hold
@@ -149,10 +153,14 @@ export async function fetchRoomMessages(
 
 export async function fetchRoomMessagesDetailed(
   roomKey: string,
-  after?: string | null
+  after?: string | null,
+  /** true: the page starts AT `after` (the row itself, then every row after
+   *  it — the rooms API's `from`), not after it. The restore read an unban
+   *  cues pages from the oldest row it gave back. */
+  inclusive = false
 ): Promise<RoomFetchDetail> {
   try {
-    const qs = after ? `?after=${encodeURIComponent(after)}` : "";
+    const qs = after ? `?${inclusive ? "from" : "after"}=${encodeURIComponent(after)}` : "";
     const sentAt = Date.now();
     const res = await fetch(
       `/api/rooms/${encodeURIComponent(roomKey)}/messages${qs}`,
@@ -297,12 +305,20 @@ export async function sendRoomMessage(
 }
 
 /** A moderation PATCH's answer. ok: the server did it — `notice` is the
- *  notice row it wrote (warn / kick / ban), `message` the row it changed
- *  (pin / unpin / delete). Not ok: `error` is the code the server stated, or
- *  NO_ANSWER when nothing usable came back (the action may still have
- *  landed — the next poll shows its notice if it did). */
+ *  notice row it wrote (warn / kick / ban / unban), `message` the row it
+ *  changed (pin / unpin / delete), `removedMember` whether a Kick / Ban took
+ *  a membership or a frat roster row with it (the server's own word — false
+ *  when it said nothing, so a host never adjusts a count on a guess). Not ok:
+ *  `error` is the code the server stated, or NO_ANSWER when nothing usable
+ *  came back (the action may still have landed — the next poll shows its
+ *  notice if it did). */
 export type RoomModerationOutcome =
-  | { ok: true; notice: ServerRoomMessage | null; message: ServerRoomMessage | null }
+  | {
+      ok: true;
+      notice: ServerRoomMessage | null;
+      message: ServerRoomMessage | null;
+      removedMember: boolean;
+    }
   | { ok: false; status: number | null; error: string };
 
 export const MODERATION_NO_ANSWER = "NO_ANSWER";
@@ -327,11 +343,17 @@ async function patchRoom(
       error?: unknown;
       notice?: ServerRoomMessage;
       message?: ServerRoomMessage;
+      removedMember?: unknown;
     } | null;
     if (res.ok && data?.ok === true) {
       const row = (m: ServerRoomMessage | undefined) =>
         m && typeof m.id === "string" && typeof m.createdAt === "string" ? m : null;
-      return { ok: true, notice: row(data.notice), message: row(data.message) };
+      return {
+        ok: true,
+        notice: row(data.notice),
+        message: row(data.message),
+        removedMember: data.removedMember === true,
+      };
     }
     if (!res.ok && typeof data?.error === "string") {
       return { ok: false, status: res.status, error: data.error };
@@ -359,7 +381,8 @@ export async function moderateRoomMessage(
   });
 }
 
-/** Lift a ban (owner only): the RoomBan row is kept, stamped liftedAt. */
+/** Lift a ban (owner only): the RoomBan row is kept, stamped liftedAt, and
+ *  the answer's `notice` is the "unban" line every viewer's poll carries. */
 export async function unbanRoomUser(
   roomKey: string,
   userId: string
@@ -427,7 +450,7 @@ export function isServerMessageId(id: string): boolean {
 export function noticeKindOf(m: Pick<ServerRoomMessage, "kind">): RoomNoticeKind | null {
   const k = m.kind;
   if (k === null || k === undefined) return null;
-  return k === "warn" || k === "kick" || k === "ban" ? k : "warn";
+  return k === "warn" || k === "kick" || k === "ban" || k === "unban" ? k : "warn";
 }
 
 /** Map a wire message into the room VM. `mine` keys off the viewer's

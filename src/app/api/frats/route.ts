@@ -5,7 +5,8 @@
 //
 //   POST /api/frats          create a frat (auth; creator becomes FOUNDER)
 //   GET  /api/frats          board list (public); ?mine=1 → only the
-//                            caller's frats (founded or member of)
+//                            caller's frats (founded or member of); one
+//                            committed snapshot per response (lib/frats/read)
 //
 // Enforcement lives HERE, not in the client meter:
 //   • payoutsEnabled requires ≥ PAYOUT_MIN_VERIFIED (3) registered
@@ -22,6 +23,7 @@
 
 import { NextResponse } from "next/server";
 import { randomBytes } from "crypto";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
@@ -29,6 +31,7 @@ import { getBadgesForUsers } from "@/lib/badges";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
 import { isVerifiedHandle, PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
 import { serializeFrat, type FratWithMembers } from "@/lib/frats/serialize";
+import { readFratBoard } from "@/lib/frats/read";
 import { getCreatorSubSettings } from "@/lib/creatorSubs";
 
 export const dynamic = "force-dynamic";
@@ -228,7 +231,7 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const mine = url.searchParams.get("mine") === "1";
 
-  let where = {};
+  let where: Prisma.FratWhereInput = {};
   if (mine) {
     let user;
     try {
@@ -241,19 +244,14 @@ export async function GET(req: Request) {
     };
   }
 
-  const frats = await prisma.frat.findMany({
-    where,
-    include: {
-      members: {
-        include: {
-          user: { select: { username: true, displayName: true, avatarUrl: true } },
-        },
-        orderBy: { createdAt: "asc" },
-      },
-    },
-    orderBy: { createdAt: "desc" },
-    take: 200,
-  });
+  // ── ONE COMMITTED SNAPSHOT PER BOARD ──
+  // The frat rows, their rosters and the members' accounts are separate
+  // SELECTs; read in one REPEATABLE READ, read-only transaction, a roster
+  // save, Kick, Ban or Leave committing mid-read is in this response entirely
+  // or not at all — never a frat counted against half of one, nor a roster
+  // beside a payouts flag it no longer earns (Leave clears the flag in the
+  // same commit as its removal) (lib/frats/read).
+  const frats = await readFratBoard(where);
 
   return NextResponse.json({ ok: true, frats: frats.map(serializeFrat) });
 }

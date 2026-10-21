@@ -14,10 +14,21 @@
 
 import type { RoomRef } from "./roomKey";
 
+/** The verbs addressed by a MESSAGE — Warn / Kick / Ban its author. */
+export const USER_ACTIONS = ["warn", "kick", "ban"] as const;
+export type UserAction = (typeof USER_ACTIONS)[number];
+
+export function isUserAction(v: unknown): v is UserAction {
+  return typeof v === "string" && (USER_ACTIONS as readonly string[]).includes(v);
+}
+
 /** RoomMessage.kind: null = an ordinary message; these = a moderation notice
  *  (only the moderation PATCH ever writes one; the send POST never accepts
- *  a kind). */
-export const NOTICE_KINDS = ["warn", "kick", "ban"] as const;
+ *  a kind). "unban" is the notice an Unban writes: it is how every open copy
+ *  of the room learns, on the poll it already runs, that this person's
+ *  history is back (the GET stops leaving their rows out the moment the ban
+ *  is lifted). RoomMessage.kind is free TEXT — a new kind needs no SQL. */
+export const NOTICE_KINDS = [...USER_ACTIONS, "unban"] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
 export function isNoticeKind(v: unknown): v is NoticeKind {
@@ -33,6 +44,8 @@ export function noticeBody(kind: NoticeKind, handle: string): string {
       return `@${handle} was removed from the chat`;
     case "ban":
       return `@${handle} was banned from the chat`;
+    case "unban":
+      return `@${handle} was unbanned`;
   }
 }
 
@@ -61,7 +74,7 @@ export type ModerationRequest =
   /** The message verbs that predate people moderation — unchanged. */
   | { verb: "message"; action: "pin" | "unpin" | "delete"; messageId: string }
   /** Warn / Kick / Ban the author of `messageId`. */
-  | { verb: "user"; action: NoticeKind; messageId: string; reason: string | null }
+  | { verb: "user"; action: UserAction; messageId: string; reason: string | null }
   /** Lift a live ban. */
   | { verb: "unban"; userId: string };
 
@@ -97,7 +110,7 @@ export function parseModerationRequest(
   if (action === "pin" || action === "unpin" || action === "delete") {
     return { ok: true, req: { verb: "message", action, messageId } };
   }
-  if (!isNoticeKind(action)) return { ok: false, error: "BAD_ACTION" };
+  if (!isUserAction(action)) return { ok: false, error: "BAD_ACTION" };
 
   let reason: string | null = null;
   if (body.reason !== undefined && body.reason !== null) {
@@ -121,7 +134,7 @@ export type ModerationRefusal =
  *  owner is never a target, and an open collection room has no membership
  *  for a Kick to remove (Ban is its only removal). */
 export function moderationRefusal(args: {
-  action: NoticeKind;
+  action: UserAction;
   roomKind: RoomRef["kind"];
   actorId: string;
   ownerId: string | null;

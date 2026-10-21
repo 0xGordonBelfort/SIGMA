@@ -85,6 +85,8 @@ import {
   discardSend as dropFromFeed,
   dropAuthorRows,
   dropRow,
+  forgetLifted,
+  liftBan,
   makeSend,
   newSendRoute,
   receivePoll,
@@ -94,7 +96,9 @@ import {
   serialChain,
   settleQueue,
   startPost,
+  stillLifted,
   type Feed,
+  type HiddenRow,
   type RoomSettle,
   type ServerClock,
 } from "@/lib/chat/sendModel";
@@ -110,9 +114,12 @@ import {
   isServerMessageId,
   moderateRoomMessage,
   newClientId,
+  noticeKindOf,
   sendRoomMessage,
+  type RoomBanEntry,
   type RoomFetchDetail,
   type RoomFetchResult,
+  type ServerRoomMessage,
 } from "@/lib/chat/serverSync";
 import { BannedUsersSheet } from "@/components/chat/BannedUsersSheet";
 import { seedFrom } from "@/lib/communities/demo";
@@ -151,6 +158,11 @@ const NO_ACCESS_RECHECK_MS = 30_000;
 /** A first read that failed for a reason that says nothing (429 / 5xx /
  *  transport) is retried once this soon, before the 6 s poll takes over. */
 const FIRST_RETRY_MS = 1_500;
+/** The most pages (the rooms API's PAGE = 100 rows each) one restore read
+ *  pages through for the rows an unban gave back that are older than the
+ *  room's first page — a bound, so a server that never passes them cannot
+ *  keep the read going. */
+const RESTORE_PAGES = 10;
 
 /** A FIRST read's answer (the mount's, a no-access recheck's): 403
  *  MEMBERS_ONLY and 403 GATE_NOT_MET are plain no access there — this mount
@@ -201,6 +213,8 @@ function moderationFailureCopy(action: UserModeration, error: string, handle: st
       return `A frat keeps at least one member besides its founder, so ${who} stays.`;
     case "PAYOUTS_NEEDS_3_VERIFIED":
       return `Payouts are on — the roster must keep 3+ Verified members, so ${who} stays.`;
+    case "ROSTER_CHANGED":
+      return `The roster just changed — nothing was done to ${who}. Try again.`;
     case "RATE_LIMITED":
       return "Too many moderation actions — wait a minute and try again.";
     case "NOT_FOUND":
@@ -1009,6 +1023,7 @@ export function ChatRoom({
   announceRef,
   backendless = false,
   onMembershipLost,
+  onUserModerated,
 }: {
   /** Stable id — storage + seed key (e.g. `c-<mint>` / `s-<syndicate id>`). */
   roomKey: string;
@@ -1130,6 +1145,19 @@ export function ChatRoom({
    *  flips its own membership state (CommunityPage: isMember → false, so the
    *  join gate comes back). Called once per loss. */
   onMembershipLost?: () => void;
+  /** The owner's Warn / Kick / Ban (a message's ⋯) or Unban (the Banned
+   *  users sheet) HAPPENED — fired only once the rooms API's PATCH answered
+   *  ok, never on a refusal or no answer, and never for the demo
+   *  walkthrough's local items. `removedMember` is the server's own word that
+   *  a Kick / Ban took a community membership or a frat roster row with it
+   *  (always false for Warn and Unban), so a host can move its member count
+   *  without a re-read it would otherwise have to guess at: FratRoom re-reads
+   *  its roster, CommunityPage takes one off its header count. */
+  onUserModerated?: (
+    action: "warn" | "kick" | "ban" | "unban",
+    target: { id: string; handle: string },
+    removedMember: boolean
+  ) => void;
 }) {
   /** The local layer (see the hydrate below); null until it is read. */
   const [localRows, setLocalRows] = useState<ChatMessageVM[] | null>(null);
@@ -1258,8 +1286,8 @@ export function ChatRoom({
   //  7. System lines (a join, a linked token) are this mount's, in memory,
   //     everywhere but a room with no backend — stamped on the server's clock
   //     like a send, and stored only once the room settles local. The
-  //     server's own lines (moderation notices: kind warn / kick / ban) are
-  //     server rows like any other, rendered as system lines.
+  //     server's own lines (moderation notices: kind warn / kick / ban /
+  //     unban) are server rows like any other, rendered as system lines.
   //  8. Every send carries a clientId, made when it is typed and reused by
   //     every Retry: the POST answers the row it already wrote for that key,
   //     so a retried "Not confirmed" send never lands twice. A row carrying a
@@ -1272,7 +1300,18 @@ export function ChatRoom({
   //     answer) takes the send with it: no empty row, no Retry.
   //  9. 403 BANNED on any read or send, or 403 MEMBERS_ONLY once the room was
   //     readable, settles the room final ("banned" / "removed"), like chat
-  //     off: nothing shows and nothing sends.
+  //     off: nothing shows and nothing sends. A banned room alone still asks
+  //     again slowly (askWhileBanned): only a real page — the server serving
+  //     the viewer the room again, an unban — reopens it; an unban that
+  //     leaves them no member answers for itself (a frat: "removed"; a gate
+  //     they no longer meet: no access, asked again as any such room is).
+  // 10. A ban takes the person's rows out of every open copy of the room (its
+  //     notice, on the poll); an unban gives them back the same way: its
+  //     notice lifts the ban (liftBan) and cues one restore read — the room's
+  //     first page, then, for the rows it gave back that are older than that
+  //     page, the pages from the oldest of them on (RESTORE_PAGES at most) —
+  //     every page merged like any page: each row once, never a deleted one,
+  //     and the poll's cursor never moved.
   // A room with no backend is the local layer, exactly as it always was: at
   // once when the host knows it (`backendless`), after the room's one 404
   // otherwise — the one change from the local-first model, which showed every
@@ -1328,6 +1367,8 @@ export function ChatRoom({
   // comes back (onMembershipLost) and a rejoin opens it again.
   const onMembershipLostRef = useRef(onMembershipLost);
   onMembershipLostRef.current = onMembershipLost;
+  const onUserModeratedRef = useRef(onUserModerated);
+  onUserModeratedRef.current = onUserModerated;
   const joinedRef = useRef(joinGate?.joined === true);
   joinedRef.current = joinGate?.joined === true;
   /** The loss was told to the host — once, until the viewer joins again. */
@@ -1451,11 +1492,16 @@ export function ChatRoom({
     if (note) setRefusals((p) => ({ ...p, [id]: note }));
   };
 
-  /** While the room answers "no access": ask it again. Set by the sync
-   *  effect, run on its slow tick and on the host's cue (below) — never by
-   *  restarting the effect, which would reset what the room shows and drop
-   *  the sends it refused. */
+  /** While the room answers "no access" (or "banned"): ask it again. Set by
+   *  the sync effect, run on its slow tick and on the host's cue (below) —
+   *  never by restarting the effect, which would reset what the room shows
+   *  and drop the sends it refused. */
   const recheckRef = useRef<(() => void) | null>(null);
+  /** An unban was seen (a poll's notice, or the owner's own Unban): the
+   *  restore read — the room's first page again, then the older pages the
+   *  rows it gave back sit in — merged. Set by the sync effect (see
+   *  askFirstPage there); null while the room is not syncing. */
+  const restoreRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     settle(null);
@@ -1472,6 +1518,7 @@ export function ChatRoom({
     chainRef.current = serialChain();
     clockRef.current = UNMEASURED_CLOCK;
     recheckRef.current = null;
+    restoreRef.current = null;
     // ── A ROOM THE HOST KNOWS HAS NO BACKEND IS LOCAL AT ONCE ──
     // No GET to wait on, so no spinner and no "Sending…" while a throttled
     // or failed read retries — the local layer, as it always was.
@@ -1491,17 +1538,44 @@ export function ChatRoom({
     let recheckTimer: ReturnType<typeof setInterval> | null = null;
     let viewerWait: ReturnType<typeof setTimeout> | null = null;
     /** `live`: a poll's page (rows newer than what the mount had), never a
-     *  first page — whose kick / ban notices are history (a viewer kicked
-     *  last week who rejoined must not read as removed now). */
-    const merge = (page: RoomFetchResult, viewer: string | null, live = false) => {
+     *  first page — whose kick / ban notices about the viewer are history (a
+     *  viewer kicked last week who rejoined must not read as removed now).
+     *  `restoring`: a page of the restore read an unban cued (askFirstPage)
+     *  — it never moves the poll's cursor, which keeps its own place. */
+    const merge = (page: RoomFetchResult, viewer: string | null, live = false, restoring = false) => {
       setServerAdmin(page.admin);
       if (page.serverClockOffsetMs !== undefined) {
         clockRef.current = { offsetMs: page.serverClockOffsetMs, measured: true };
       }
       const batch = page.messages;
       if (batch.length === 0) return;
-      lastServerIdRef.current = batch[batch.length - 1].id;
+      if (!restoring) lastServerIdRef.current = batch[batch.length - 1].id;
+      // ── AN UNBAN GIVES THE PERSON'S HISTORY BACK, ON THIS SAME POLL ──
+      // The room has no push channel: every viewer learns of an unban from
+      // its notice, on the poll it already runs. The rows the ban hid are
+      // OLDER than the poll's cursor, so no poll ever brings them — a fresh
+      // unban notice cues the restore read (the room's first page, then the
+      // older pages its rows sit in), merged through receivePoll like any
+      // page: the lifted ban (liftBan) lets them join, once each, and nothing
+      // deleted comes back.
+      //
+      // ANY page's fresh unban notice cues it, a first page's too: the rooms
+      // GET reads its ban list and its page as two statements, so a page read
+      // across an unban's commit can carry the notice and still leave that
+      // person's rows out. Read again, the page has them (the lift committed
+      // with the notice). Only a notice the feed does not already hold cues,
+      // so the read that re-carries it cues nothing: one more read, never a
+      // loop.
+      const had = feedRef.current;
+      const unbanned = batch.some(
+        (raw) =>
+          noticeKindOf(raw) === "unban" &&
+          !raw.deleted &&
+          !had.gone[raw.id] &&
+          !had.rows.some((r) => r.id === raw.id)
+      );
       commitFeed((f) => receivePoll(f, batch, viewer));
+      if (unbanned) askFirstPage();
       // A fresh kick / ban notice about the viewer: their membership went.
       const me = viewer?.toLowerCase();
       if (
@@ -1524,6 +1598,85 @@ export function ChatRoom({
         return out;
       });
     };
+    // ── THE RESTORE READ AN UNBAN CUES ──
+    // Every ask is counted; a read covers the asks made before it began, so
+    // an unban seen while a read is out gets a read of its own. A read that
+    // fails (a 429, a 5xx, a blip) leaves its asks open, and the next tick
+    // asks again — within one poll, never a loop. Any answer but a page is
+    // the poll's to act on (BANNED, removed, chat off), never this read's.
+    let firstAsks = 0;
+    let firstServed = 0;
+    let readingFirst = false;
+    // ── …AND THE ROWS OLDER THAN THAT FIRST PAGE ──
+    // The first page is the room's newest PAGE rows; a mount open a while
+    // holds far more, and a row the ban took from deep in it is older than
+    // any first page. So the rows the unban gave back that the first page
+    // did not carry (Feed.lifted, as it stood when the read began — a later
+    // unban's rows are that unban's read) are paged for: from the OLDEST of
+    // them (inclusive), forward, each page merged as a restoring page (the
+    // poll's cursor never moves), until every one is back, a page passes the
+    // newest of them or reaches the poll's cursor, the room runs out, or
+    // RESTORE_PAGES pages were read. What none of those pages carried is not
+    // served (deleted, banned again, or past the bound) and is forgotten
+    // (forgetLifted), so no later read pages for it again. A row as new as
+    // the first page's oldest needs no page: the first page carried it if it
+    // is served at all. A page that fails ends the read unserved — its asks
+    // stay open, and the next read pages again for what is still missing.
+    const restoreOlder = async (
+      first: readonly ServerRoomMessage[],
+      asked: Readonly<Record<string, HiddenRow>>
+    ): Promise<boolean> => {
+      const oldestFirst = first.length > 0 ? Date.parse(first[0].createdAt) : -Infinity;
+      const want = Object.entries(stillLifted(feedRef.current, asked)).filter(
+        ([, row]) => row.ts < oldestFirst
+      );
+      if (want.length > 0) {
+        const newest = Math.max(...want.map(([, row]) => row.ts));
+        let cursor = want.reduce((a, b) => (b[1].ts < a[1].ts ? b : a))[0];
+        let inclusive = true;
+        for (let n = 0; n < RESTORE_PAGES; n++) {
+          const page = await fetchRoomMessagesDetailed(roomKey, cursor, inclusive);
+          if (stop || settledRef.current !== "server") return false;
+          if (typeof page !== "object" || page === null) return false;
+          merge(page, viewerRef.current, false, true);
+          if (Object.keys(stillLifted(feedRef.current, asked)).length === 0) return true;
+          const rows = page.messages;
+          if (rows.length === 0) break;
+          const last = rows[rows.length - 1];
+          if (Date.parse(last.createdAt) >= newest) break;
+          if (rows.some((r) => r.id === lastServerIdRef.current)) break;
+          cursor = last.id;
+          inclusive = false;
+        }
+      }
+      commitFeed((f) => forgetLifted(f, asked));
+      return true;
+    };
+    const readFirstPage = async () => {
+      if (stop || readingFirst || firstServed >= firstAsks || settledRef.current !== "server") return;
+      readingFirst = true;
+      const covers = firstAsks;
+      // What the lifts seen before this read began gave back (Feed.lifted).
+      const asked = feedRef.current.lifted;
+      let served = false;
+      try {
+        const page = await fetchRoomMessagesDetailed(roomKey);
+        if (stop || settledRef.current !== "server") return;
+        if (typeof page !== "object" || page === null) return;
+        merge(page, viewerRef.current, false, true);
+        if (!(await restoreOlder(page.messages, asked))) return;
+        firstServed = covers;
+        served = true;
+      } finally {
+        readingFirst = false;
+      }
+      if (served && firstServed < firstAsks) void readFirstPage();
+    };
+    const askFirstPage = () => {
+      firstAsks += 1;
+      void readFirstPage();
+    };
+    restoreRef.current = askFirstPage;
     /** The room's first real page: it IS server-backed. A host that passed no
      *  handle waits (5 s at most) for the shared /api/me read, so the
      *  viewer's own rows read as theirs from the first page on. */
@@ -1541,6 +1694,9 @@ export function ChatRoom({
       if (stop) return false;
       merge(page, viewer);
       settleWith("server");
+      // The page itself cued a restore read (a fresh unban notice in it):
+      // asked before the room was server-backed, read now.
+      if (firstServed < firstAsks) void readFirstPage();
       return true;
     };
     const startPoll = () => {
@@ -1556,6 +1712,66 @@ export function ChatRoom({
       recheckRef.current = null;
       if (recheckTimer) clearInterval(recheckTimer);
       recheckTimer = null;
+    };
+    // ── A BAN IS FINAL UNTIL THE SERVER SERVES THE ROOM AGAIN ──
+    // A banned room polls no more (nothing to show, nothing to send), so the
+    // unban's notice — which every other open copy of the room hears on its
+    // poll — never reaches the one person it is about. Their room asks again
+    // the way a no-access room does: every NO_ACCESS_RECHECK_MS while
+    // visible, and at once on the host's join / gate cue (recheckRef). Only a
+    // real page reopens it — merged and settled "server", the poll started
+    // (settleOn), never before the server answers.
+    //
+    // The rooms API asks the ban BEFORE the roster and the gate
+    // (resolveAccess), so two answers say no live ban stands any more — the
+    // room must stop saying "banned" — and what is left is the room's answer
+    // to someone who is no member now (the ban took their membership, and an
+    // unban gives none back):
+    //   403 MEMBERS_ONLY (a frat) → "removed": no longer on the roster —
+    //       final, as it is everywhere (a re-add opens it on the next visit)
+    //   403 GATE_NOT_MET (a gated community they no longer hold enough of) →
+    //       no access (noAccess): the seeded view with the Join / gate cue,
+    //       and its own re-ask, which a real page opens
+    // Neither shows a composer before a real page. BANNED again, a failed
+    // read, a 404, or any other 401 / 403 (signed out — nothing about the
+    // ban) leave the banned state exactly as it is; chat off is the room's
+    // own final answer, as it is to a no-access room's re-ask.
+    const askWhileBanned = () => {
+      endRecheck();
+      let asking = false;
+      const recheck = async () => {
+        if (stop || asking || settling || settledRef.current !== "banned") return;
+        asking = true;
+        try {
+          const raw = await fetchRoomMessagesDetailed(roomKey);
+          if (stop || settledRef.current !== "banned") return;
+          if (raw === ROOM_MEMBERS_ONLY) {
+            endRecheck();
+            settleWith("removed");
+            return;
+          }
+          if (raw === ROOM_GATE_NOT_MET) {
+            endRecheck();
+            noAccess();
+            return;
+          }
+          const page = firstRead(raw);
+          if (page === ROOM_CHAT_DISABLED) {
+            endRecheck();
+            settleWith("chat-off");
+            return;
+          }
+          if (typeof page !== "object" || page === null) return;
+          endRecheck();
+          if (await settleOn(page)) startPoll();
+        } finally {
+          asking = false;
+        }
+      };
+      recheckRef.current = () => void recheck();
+      recheckTimer = setInterval(() => {
+        if (document.visibilityState === "visible") void recheck();
+      }, NO_ACCESS_RECHECK_MS);
     };
     // ── NO ACCESS IS NOT FINAL ──
     // A 401 / 403 says THIS session may not read the room now. Joining, buying
@@ -1580,6 +1796,7 @@ export function ChatRoom({
           if (page === ROOM_BANNED) {
             endRecheck();
             settleWith("banned");
+            askWhileBanned();
             return;
           }
           // Still no access, a failed read, or a 404 (the room's entity is
@@ -1597,9 +1814,11 @@ export function ChatRoom({
       }, NO_ACCESS_RECHECK_MS);
     };
     const tick = async () => {
-      // A final room (a refused send settled it) polls no more.
+      // A final room (a refused send settled it) polls no more — a banned
+      // one asks again slowly instead (askWhileBanned).
       if (settledRef.current === "banned" || settledRef.current === "removed") {
         stopPoll();
+        if (settledRef.current === "banned") askWhileBanned();
         return;
       }
       // Hidden tabs skip the poll — nothing to paint, nothing to fetch.
@@ -1610,9 +1829,11 @@ export function ChatRoom({
         if (stop || settling || read === ROOM_FETCH_RETRY) return;
         const unsettled = settledRef.current === null;
         if (read === ROOM_BANNED) {
-          // Banned — on a first answer or on any later poll: final.
+          // Banned — on a first answer or on any later poll: final, asked
+          // again slowly.
           stopPoll();
           settleWith("banned");
+          askWhileBanned();
           return;
         }
         if (read === ROOM_MEMBERS_ONLY && settledRef.current === "server") {
@@ -1658,6 +1879,8 @@ export function ChatRoom({
           return;
         }
         merge(inc, viewerRef.current, true);
+        // A restore read an unban asked for that has not been served yet.
+        if (firstServed < firstAsks) void readFirstPage();
       } finally {
         ticking = false;
       }
@@ -1677,8 +1900,10 @@ export function ChatRoom({
         return;
       }
       if (first === ROOM_BANNED) {
-        // Final too: the room says so and shows nothing else.
+        // Final too: the room says so and shows nothing else — no poll, only
+        // the slow re-ask an unban answers with a page.
         settleWith("banned");
+        askWhileBanned();
         return;
       }
       if (first === null) {
@@ -1704,6 +1929,7 @@ export function ChatRoom({
       epochRef.current += 1;
       stopPoll();
       endRecheck();
+      if (restoreRef.current === askFirstPage) restoreRef.current = null;
       if (viewerWait) clearTimeout(viewerWait);
     };
   }, [roomKey, backendless, settle, commitFeed, settleWith, setNoticeList, noteRemoval]);
@@ -2288,6 +2514,13 @@ export function ChatRoom({
         const until = Date.now() + clockRef.current.offsetMs;
         commitFeed((f) => dropAuthorRows(f, { id: m.userId, handle: m.handle }, until));
       }
+      // The host's half (its member count), only now — after the server's
+      // ok — and with the server's own word on whether a membership went.
+      onUserModeratedRef.current?.(
+        action,
+        { id: notice?.target?.id ?? m.userId ?? "", handle: notice?.target?.handle ?? m.handle },
+        res.removedMember
+      );
     } finally {
       moderatingRef.current = false;
       setModerating(false);
@@ -2300,6 +2533,29 @@ export function ChatRoom({
    *  has an owner — never m- / p-, whose admin is nobody. */
   const canReviewBans =
     serverBacked === true && serverAdmin && /^(c|sq|s|col)-/.test(roomKey);
+  /** The owner's Unban in the Banned users sheet answered that no live ban
+   *  exists for that person now: `lifted` — this PATCH lifted it, `notice`
+   *  the "unban" line every viewer's poll will carry — or NOT_FOUND (lifted
+   *  from another tab). Their history is the server's again, so the owner
+   *  sees it at once: the ban this mount remembered is lifted (the notice
+   *  through receivePoll, exactly as a poll brings it; without one, liftBan
+   *  at the server's now) and the room runs its restore read — the same
+   *  read a poll's unban notice cues. The host hears of it only on the ok. A
+   *  sheet answering for another room (the room changed under it) is
+   *  ignored. */
+  const unbannedInSheet = useCallback(
+    (room: string, b: RoomBanEntry, notice: ServerRoomMessage | null, lifted: boolean) => {
+      if (room !== roomKey || settledRef.current !== "server") return;
+      if (notice) commitFeed((f) => receivePoll(f, [notice], viewerRef.current));
+      else {
+        const at = Date.now() + clockRef.current.offsetMs;
+        commitFeed((f) => liftBan(f, { id: b.userId, handle: b.handle }, at));
+      }
+      restoreRef.current?.();
+      if (lifted) onUserModeratedRef.current?.("unban", { id: b.userId, handle: b.handle }, false);
+    },
+    [roomKey, commitFeed]
+  );
   // ── A GATED ROOM'S WORDS DO NOT RIDE OUT IN A DM ──
   // The prefill used to quote the message ("Re: “…” in <room>") on the theory
   // that quoting the author back to themselves leaks nothing — but the DM
@@ -2583,7 +2839,9 @@ export function ChatRoom({
   // The server refused this viewer the room (403 BANNED; or 403 MEMBERS_ONLY
   // in a room this mount could read). No feed, no composer and nothing of
   // the local layer: a banned viewer typing into a room nobody else can see
-  // would be the silent failure the send model was built to end.
+  // would be the silent failure the send model was built to end. A banned
+  // room leaves this state only when its slow re-ask is served a real page
+  // (askWhileBanned in the sync effect).
   if (settled === "banned" || settled === "removed") {
     const banned = settled === "banned";
     return (
@@ -3126,6 +3384,7 @@ export function ChatRoom({
           roomName={roomName}
           open={bansOpen}
           onClose={() => setBansOpen(false)}
+          onUnbanned={unbannedInSheet}
         />
       )}
       {quoteStream && (

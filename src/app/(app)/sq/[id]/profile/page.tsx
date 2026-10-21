@@ -5,7 +5,7 @@
 // design) fall through to the client FratProfileFallback, which re-runs
 // the FratRoom's own resolution (localStorage + demo cohorts) and 404s
 // honestly when nothing matches.
-import { prisma } from "@/lib/prisma";
+import { readFratWithRoster } from "@/lib/frats/read";
 import { serializeFrat } from "@/lib/frats/serialize";
 import {
   FratProfile,
@@ -21,26 +21,9 @@ export default async function FratProfilePage({
 }) {
   const { id } = await params;
 
-  const frat =
-    id.length <= 128
-      ? await prisma.frat.findUnique({
-          where: { id },
-          include: {
-            members: {
-              include: {
-                user: {
-                  select: {
-                    username: true,
-                    displayName: true,
-                    avatarUrl: true,
-                  },
-                },
-              },
-              orderBy: { createdAt: "asc" },
-            },
-          },
-        })
-      : null;
+  // One committed snapshot, exactly as GET /api/frats/[id] reads it
+  // (lib/frats/read).
+  const frat = id.length <= 128 ? await readFratWithRoster(id) : null;
 
   if (frat) return <FratProfile frat={serializeFrat(frat)} serverBacked />;
   return <FratProfileFallback id={id} />;

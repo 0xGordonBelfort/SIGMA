@@ -4,7 +4,7 @@
 // public exactly like the leaderboard rows).
 
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { readFratWithRoster } from "@/lib/frats/read";
 import { serializeFrat } from "@/lib/frats/serialize";
 
 export const dynamic = "force-dynamic";
@@ -18,17 +18,13 @@ export async function GET(
     return NextResponse.json({ ok: false, error: "BAD_ID" }, { status: 400 });
   }
 
-  const frat = await prisma.frat.findUnique({
-    where: { id },
-    include: {
-      members: {
-        include: {
-          user: { select: { username: true, displayName: true, avatarUrl: true } },
-        },
-        orderBy: { createdAt: "asc" },
-      },
-    },
-  });
+  // The frat row, its roster and the members' accounts from ONE committed
+  // snapshot (lib/frats/read): the room header's member count and the
+  // profile's payouts state never mix a roster from before a Kick, Ban,
+  // Leave or roster save with one from after it. Each of those commits
+  // whole — Leave's payoutsEnabled correction with its removal — so the
+  // snapshot never shows a roster beside a payouts flag it no longer earns.
+  const frat = await readFratWithRoster(id);
   if (!frat) {
     return NextResponse.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
   }

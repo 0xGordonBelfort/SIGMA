@@ -23,8 +23,10 @@ export interface ChatAuthorVM {
   avatarUrl: string | null;
 }
 
-/** A moderation notice the rooms API wrote (RoomMessage.kind). */
-export type RoomNoticeKind = "warn" | "kick" | "ban";
+/** A moderation notice the rooms API wrote (RoomMessage.kind). "unban": the
+ *  owner lifted a ban — the rows it hid are served again (sendModel's
+ *  liftBan, and the room's first-page read). */
+export type RoomNoticeKind = "warn" | "kick" | "ban" | "unban";
 
 export interface ChatMessageVM extends ChatAuthorVM {
   id: string;

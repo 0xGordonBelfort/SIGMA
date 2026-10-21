@@ -14,6 +14,11 @@
 // lands, a reopened sheet's included, and a list read while a lift was still
 // on the wire never brings that person back. The ban row itself is never
 // deleted on the server — unban stamps liftedAt.
+//
+// The same answer tells the room that owns the sheet (onUnbanned): the
+// person's history is the server's again, so the room lifts the ban it
+// remembered and reads its first page — the owner sees the messages back at
+// once, not on the next full page load.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -24,6 +29,7 @@ import {
   fetchRoomBans,
   unbanRoomUser,
   type RoomBanEntry,
+  type ServerRoomMessage,
 } from "@/lib/chat/serverSync";
 
 type Load =
@@ -68,12 +74,26 @@ export function BannedUsersSheet({
   roomName,
   open,
   onClose,
+  onUnbanned,
 }: {
   roomKey: string;
   roomName: string;
   open: boolean;
   onClose: () => void;
+  /** No live ban exists for `entry` in `room` now — called exactly where the
+   *  row leaves the list: the unban answered ok (`lifted`, with the server's
+   *  "unban" notice when it sent one) or NOT_FOUND (lifted elsewhere; no
+   *  notice, `lifted` false). Never on a refusal or no answer. Called for a
+   *  lift that lands after the sheet closed too: the lift happened. */
+  onUnbanned?: (
+    room: string,
+    entry: RoomBanEntry,
+    notice: ServerRoomMessage | null,
+    lifted: boolean
+  ) => void;
 }) {
+  const onUnbannedRef = useRef(onUnbanned);
+  onUnbannedRef.current = onUnbanned;
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   /** Unban in flight, by user id. */
   const [busy, setBusy] = useState<Record<string, true>>({});
@@ -163,6 +183,9 @@ export function BannedUsersSheet({
         ? { kind: "ready", bans: cur.bans.filter((x) => x.userId !== b.userId) }
         : cur
     );
+    // The room it was lifted in (this call's own roomKey) shows their
+    // history again at once.
+    onUnbannedRef.current?.(roomKey, b, res.ok ? res.notice : null, res.ok);
   }
 
   if (!open || typeof document === "undefined") return null;
