@@ -4,7 +4,7 @@
 // for new messages, renders + composer.
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Send, Loader2, Users, X } from "lucide-react";
+import { ArrowLeft, Send, Loader2, UserPlus, Users, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 // Thread fixtures for the viewer's demo switch — [] for every id with it off.
@@ -15,6 +15,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { cn } from "@/lib/utils";
 import type { DMAttachment } from "@/lib/dmAttachment";
 import { takePendingShare } from "@/lib/pendingShare";
+import { GroupMembersModal } from "./GroupMembersModal";
 
 interface Message {
   id: string;
@@ -41,6 +42,10 @@ interface Other {
 
 /** Page size of GET /api/conversations/[id]/messages (its default take). */
 const DM_PAGE_SIZE = 50;
+
+/** Stable default for `others`: a fresh `[]` per render would re-run the
+ *  roster-sync effect every render (setMembers → render → new [] → …). */
+const NO_OTHERS: Other[] = [];
 
 /** Why a send was refused, in the user's terms. Mirrors the branches of
  *  POST /api/conversations/[id]/messages exactly. */
@@ -72,7 +77,7 @@ export function ConversationThread({
   initialOther,
   isGroup = false,
   title = null,
-  others = [],
+  others = NO_OTHERS,
 }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
@@ -96,6 +101,13 @@ export function ConversationThread({
   // A shared card staged from the Share sheet — pre-loaded in the composer,
   // ready to send (with an optional typed note).
   const [pendingCard, setPendingCard] = useState<DMAttachment | null>(null);
+  // The group roster, live. `others` is the server's snapshot at page load;
+  // adding people (GroupMembersModal → POST …/participants) and the
+  // members_changed tick on `dm:{id}` both replace it, so the header count
+  // and the member list never wait for a reload (beta item 1).
+  const [members, setMembers] = useState<Other[]>(others);
+  useEffect(() => setMembers(others), [others]);
+  const [membersOpen, setMembersOpen] = useState(false);
   const supabase = createClient();
   const scrollRef = useRef<HTMLDivElement>(null);
   // Synchronous in-flight guard + monotonic counter — immune to the async
@@ -230,6 +242,17 @@ export function ConversationThread({
         // and pull the real message over the authenticated, participant-gated
         // route instead.
         const sig = payload.payload as { type?: string; messageId?: string };
+        if (sig?.type === "members_changed") {
+          // Roster tick: re-read the participants over the cookie-authed,
+          // participant-gated GET (the channel never carries who was added).
+          void fetch(`/api/conversations/${conversationId}`, { credentials: "same-origin" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d: { conversation?: { others?: Other[] } } | null) => {
+              if (Array.isArray(d?.conversation?.others)) setMembers(d.conversation.others);
+            })
+            .catch(() => {});
+          return;
+        }
         if (sig?.type !== "new_message" || typeof sig.messageId !== "string") {
           return;
         }
@@ -429,21 +452,53 @@ export function ConversationThread({
           <ArrowLeft size={18} />
         </Link>
         {isGroup ? (
-          <div className="-mx-1 flex min-w-0 items-center gap-2.5 px-1 py-1">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
-              <Users size={20} />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-[14px] font-bold text-white">
-                {title?.trim() ||
-                  others.map((o) => o.displayName ?? o.username).join(", ") ||
-                  "Group"}
+          <>
+            {/* The identity block opens the roster; the + is the direct
+                "add people" entry (beta item 1). Fixture threads have no
+                server conversation to add to, so they stay static. */}
+            <button
+              type="button"
+              onClick={() => !isDemoThread && setMembersOpen(true)}
+              disabled={isDemoThread}
+              data-testid="dm-group-header"
+              className="group -mx-1 flex min-w-0 items-center gap-2.5 rounded-xl px-1 py-1 text-left transition-colors hover:bg-white/[0.04] disabled:hover:bg-transparent"
+            >
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
+                <Users size={20} />
               </div>
-              <div className="truncate text-[12px] text-ink-500">
-                {others.length + 1} members
+              <div className="min-w-0">
+                <div className="truncate text-[14px] font-bold text-white group-hover:underline">
+                  {title?.trim() ||
+                    members.map((o) => o.displayName ?? o.username).join(", ") ||
+                    "Group"}
+                </div>
+                <div className="truncate text-[12px] text-ink-500" data-testid="dm-group-member-count">
+                  {members.length + 1} members
+                </div>
               </div>
-            </div>
-          </div>
+            </button>
+            {!isDemoThread && (
+              <button
+                type="button"
+                onClick={() => setMembersOpen(true)}
+                aria-label="Add people"
+                title="Add people"
+                data-testid="dm-group-add-people"
+                className="ml-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-green-400/50 bg-green-400/10 text-green-400 transition hover:bg-green-400/20"
+              >
+                <UserPlus size={18} />
+              </button>
+            )}
+            {membersOpen && (
+              <GroupMembersModal
+                conversationId={conversationId}
+                members={members}
+                currentUserId={currentUserId}
+                onAdded={(next) => setMembers(next)}
+                onClose={() => setMembersOpen(false)}
+              />
+            )}
+          </>
         ) : (
           initialOther &&
           (isDemoThread ? (

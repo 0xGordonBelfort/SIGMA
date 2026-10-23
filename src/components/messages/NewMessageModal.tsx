@@ -10,13 +10,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Loader2, Search as SearchIcon, Users, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/lib/utils";
-
-interface Person {
-  id: string;
-  username: string;
-  displayName: string | null;
-  avatarUrl: string | null;
-}
+import { usePeopleSearch, usePeopleSuggestions, type Person } from "./usePeoplePicker";
 
 // NO FILLER LIST HERE. The suggestions used to fall back to six `mock-N`
 // ids under DEMO_MODE when an account had no follows/followers — which is
@@ -26,15 +20,15 @@ interface Person {
 // with @sigma_og. Try again." — transient-failure copy for something that
 // can never succeed. An empty list falls through to the honest
 // "Search for someone to message." state below instead.
+// The Suggested list and the live search live in usePeoplePicker, shared
+// with GroupMembersModal (add people to a group, beta item 1).
 
 export function NewMessageModal({ onClose }: { onClose: () => void }) {
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const [q, setQ] = useState("");
-  const [people, setPeople] = useState<Person[]>([]);
-  const [results, setResults] = useState<Person[]>([]);
-  const [loadingList, setLoadingList] = useState(true);
-  const [searching, setSearching] = useState(false);
+  const { people, loading: loadingList } = usePeopleSuggestions();
+  const { results, searching } = usePeopleSearch(q);
   const [creating, setCreating] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Group-creation mode: multi-select people + an optional name.
@@ -49,59 +43,6 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-
-  // Default list = people you follow + your followers (deduped).
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const me = (await fetch("/api/me").then((r) => r.json()))?.user;
-        const uname: string | undefined = me?.username;
-        if (!uname) throw new Error("no-user");
-        const [fol, fer] = await Promise.all([
-          fetch(`/api/users/${uname}/following?limit=30`).then((r) => r.json()).catch(() => ({ users: [] })),
-          fetch(`/api/users/${uname}/followers?limit=30`).then((r) => r.json()).catch(() => ({ users: [] })),
-        ]);
-        const seen = new Set<string>();
-        const merged: Person[] = [...(fol.users ?? []), ...(fer.users ?? [])]
-          .map((u: Person) => ({
-            id: u.id,
-            username: u.username,
-            displayName: u.displayName ?? null,
-            avatarUrl: u.avatarUrl ?? null,
-          }))
-          .filter((u: Person) => (seen.has(u.id) ? false : (seen.add(u.id), true)));
-        if (!cancelled) setPeople(merged);
-      } catch {
-        if (!cancelled) setPeople([]);
-      } finally {
-        if (!cancelled) setLoadingList(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  // Live search.
-  useEffect(() => {
-    if (!q.trim()) {
-      setResults([]);
-      return;
-    }
-    setSearching(true);
-    const t = setTimeout(async () => {
-      try {
-        const d = await fetch(`/api/users/search?q=${encodeURIComponent(q)}`).then((r) => r.json());
-        setResults(d.users ?? []);
-      } catch {
-        setResults([]);
-      } finally {
-        setSearching(false);
-      }
-    }, 200);
-    return () => clearTimeout(t);
-  }, [q]);
 
   async function openDM(u: Person) {
     if (creating) return;
