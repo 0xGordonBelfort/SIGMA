@@ -426,9 +426,10 @@ export function LeftSidebar({
   // the loop below. Founder 2026-10-09 moved it from under /streams to the
   // very bottom of the nav: BELOW Communities, ABOVE the footer's Create
   // button. Because it is JSX and not data, "moving" it meant relocating
-  // the render gate (`item.href === "/streams"` → `"/communities"`), not
-  // reordering anything here. /communities is the LAST entry below, which
-  // is what puts the button at the foot of the list.
+  // the render gate (`item.href === "/streams"` → `"/communities"`, and
+  // since 2026-10-23 → `"/portfolio"`), not reordering anything here.
+  // /portfolio (Dashboard) is the LAST entry below, which is what puts the
+  // button at the foot of the list, under Dashboard, under Communities.
   const items: NavItem[] = [
     { href: "/feed", label: "For You", icon: Home },
     {
@@ -445,9 +446,8 @@ export function LeftSidebar({
     // Crypto + wallet.
     //   • /launchpad hosts both Fair Launch and Sigma Presale.
     //     DEX trading now lives INSIDE the Sigma Terminal.
-    //   • /portfolio is the new dedicated wallet/portfolio page,
-    //     slotted directly below it so the trading + wallet
-    //     surfaces read as a paired block.
+    //   • /portfolio (Dashboard) used to sit directly below it; since
+    //     2026-10-23 it is the last row, between Communities and MAXX AI.
     // "Sigma DEX" (was "Trenches", founder 2026-10-09) — the unified
     // token creation + discovery destination. Label and href both come
     // from the SIGMA_DEX_NAV constant above so the mobile drawer cannot
@@ -456,22 +456,6 @@ export function LeftSidebar({
     // the special-case below; lucide Rocket is just a placeholder to
     // satisfy NavItem.icon's type contract.
     { ...SIGMA_DEX_NAV, icon: Rocket },
-        /* LABEL "Dashboard", HREF /portfolio (founder 2026-10-09).
-       ⚠️ THE HREF STAYS /portfolio. Do not "fix" it to /dashboard — that
-       is the single most likely wrong edit on this line. The founder's
-       decision is that this row is the ONE surface called Dashboard, and
-       /portfolio is the page being merged INTO, not away from.
-       The Σ wallet bubble's competing Dashboard button (→ /dashboard) has
-       been REMOVED, so this row is now the only control bearing the word.
-       /dashboard still resolves as a direct URL and still renders the
-       creator hub; it simply has no entry point in the nav.
-       ⚠️ THE MERGE IS NOT FINISHED. /portfolio holds the holdings half
-       (overview · tokens · diamonds · collectibles · liquidity · activity);
-       the creator half (launches · Big Red · creator revenue · founder
-       tools) still lives at /dashboard. Until it lands, this label promises
-       more than the destination delivers — that gap is known and owned,
-       not an oversight. */
-    { href: "/portfolio", label: "Dashboard", icon: Wallet },
     // Marketplace — secondary market for earned reward diamonds.
     { href: "/diamonds", label: "Marketplace", icon: Gem },
     // ⚠️ BAG WORK HAS NO NAV ROW — ON PURPOSE (founder 2026-10-11: "move the
@@ -493,12 +477,29 @@ export function LeftSidebar({
       icon: MessageCircle,
       showUnreadMessages: true,
     },
-    // ⚠️ LAST ROW. The MAXX AI button is rendered conditionally after
-    // THIS entry in the loop below, which is what pins it to the bottom of
-    // the nav. Adding a row after /communities would silently push MAXX AI
-    // up out of the position the founder asked for — append above this
-    // line, or move the gate too.
     { href: "/communities", label: "Communities", icon: Users },
+    // ⚠️ LAST ROW (founder 2026-10-23, beta item 5: "Left nav order:
+    // dashboards between communities and Max AI"). The MAXX AI button is
+    // rendered conditionally after THIS entry in the loop below, which is
+    // what pins it to the bottom of the nav. Adding a row after /portfolio
+    // would silently push MAXX AI up out of the position the founder asked
+    // for — append above this line, or move the gate too.
+        /* LABEL "Dashboard", HREF /portfolio (founder 2026-10-09).
+       ⚠️ THE HREF STAYS /portfolio. Do not "fix" it to /dashboard — that
+       is the single most likely wrong edit on this line. The founder's
+       decision is that this row is the ONE surface called Dashboard, and
+       /portfolio is the page being merged INTO, not away from.
+       The Σ wallet bubble's competing Dashboard button (→ /dashboard) has
+       been REMOVED, so this row is now the only control bearing the word.
+       /dashboard still resolves as a direct URL and still renders the
+       creator hub; it simply has no entry point in the nav.
+       ⚠️ THE MERGE IS NOT FINISHED. /portfolio holds the holdings half
+       (overview · tokens · diamonds · collectibles · liquidity · activity);
+       the creator half (launches · Big Red · creator revenue · founder
+       tools) still lives at /dashboard. Until it lands, this label promises
+       more than the destination delivers — that gap is known and owned,
+       not an oversight. */
+    { href: "/portfolio", label: "Dashboard", icon: Wallet },
     // Clips is no longer in this list and never was a conditional row here:
     // round 27 relocated it into the bottom-right utility tile cluster (see
     // the footer grid below), where it still opens the TikTok-style reel
@@ -725,19 +726,21 @@ export function LeftSidebar({
                   )}
                 </Link>
                 {/* ── MAXX AI ──────────────────────────────────────────
-                    THE BOTTOM ROW of the nav, gated on /communities — the
-                    last entry in `items` — so it renders below Communities
-                    and above the footer's Create button (founder
-                    2026-10-09). It previously sat under "Live", gated on
-                    "/streams"; moving it was a gate change, because this is
-                    JSX and not a row in the array.
+                    THE BOTTOM ROW of the nav, gated on /portfolio (the
+                    Dashboard row) — the last entry in `items` — so it
+                    renders below Dashboard and above the footer's Create
+                    button. Founder 2026-10-23 (beta item 5): Dashboard sits
+                    between Communities and MAXX AI; before that the gate was
+                    "/communities" (2026-10-09) and "/streams" before that.
+                    Moving it is a gate change, because this is JSX and not a
+                    row in the array.
 
                     It lives outside `items` because clicking it opens a
                     surface (the Docking Station where one exists, the modal
                     everywhere else) rather than navigating, so it cannot
                     use the Link-based render path the array feeds. Same
                     chrome / spacing as the regular rows. */}
-                {item.href === "/communities" && (
+                {item.href === "/portfolio" && (
                   <button
                     type="button"
                     onClick={openMax}

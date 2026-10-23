@@ -334,22 +334,6 @@ export function MobileNavDrawer({
     // LeftSidebar). Lucide Rocket is a placeholder for the NavItem.icon
     // type contract.
     { ...SIGMA_DEX_NAV, icon: Rocket },
-        /* LABEL "Dashboard", HREF /portfolio (founder 2026-10-09).
-       ⚠️ THE HREF STAYS /portfolio. Do not "fix" it to /dashboard — that
-       is the single most likely wrong edit on this line. The founder's
-       decision is that this row is the ONE surface called Dashboard, and
-       /portfolio is the page being merged INTO, not away from.
-       The Σ wallet bubble's competing Dashboard button (→ /dashboard) has
-       been REMOVED, so this row is now the only control bearing the word.
-       /dashboard still resolves as a direct URL and still renders the
-       creator hub; it simply has no entry point in the nav.
-       ⚠️ THE MERGE IS NOT FINISHED. /portfolio holds the holdings half
-       (overview · tokens · diamonds · collectibles · liquidity · activity);
-       the creator half (launches · Big Red · creator revenue · founder
-       tools) still lives at /dashboard. Until it lands, this label promises
-       more than the destination delivers — that gap is known and owned,
-       not an oversight. */
-    { href: "/portfolio", label: "Dashboard", icon: Wallet },
     { href: "/diamonds", label: "Marketplace", icon: Gem },
     // ⚠️ BAG WORK HAS NO NAV ROW — ON PURPOSE (founder 2026-10-11: "move the
     // entire Bagwork page into the marketplace as a navigation tab, coming
@@ -369,12 +353,30 @@ export function MobileNavDrawer({
     },
     // Content + community.
     { href: "/clips", label: "Clips", icon: Film },
-    // ⚠️ The MAXX AI button renders conditionally after THIS entry in the
-    // loop below, which is what places it between Communities and the
-    // Organizations/Settings footer stand-ins. Inserting a row directly
-    // after /communities would silently displace it — insert above this
-    // line, or move the gate with it.
     { href: "/communities", label: "Communities", icon: Users },
+    // Dashboard sits between Communities and MAXX AI (founder 2026-10-23,
+    // beta item 5), mirroring the desktop rail.
+    // ⚠️ The MAXX AI button renders conditionally after THIS entry in the
+    // loop below, which is what places it between Dashboard and the
+    // Organizations/Settings footer stand-ins. Inserting a row directly
+    // after /portfolio would silently displace it — insert above this
+    // line, or move the gate with it.
+        /* LABEL "Dashboard", HREF /portfolio (founder 2026-10-09).
+       ⚠️ THE HREF STAYS /portfolio. Do not "fix" it to /dashboard — that
+       is the single most likely wrong edit on this line. The founder's
+       decision is that this row is the ONE surface called Dashboard, and
+       /portfolio is the page being merged INTO, not away from.
+       The Σ wallet bubble's competing Dashboard button (→ /dashboard) has
+       been REMOVED, so this row is now the only control bearing the word.
+       /dashboard still resolves as a direct URL and still renders the
+       creator hub; it simply has no entry point in the nav.
+       ⚠️ THE MERGE IS NOT FINISHED. /portfolio holds the holdings half
+       (overview · tokens · diamonds · collectibles · liquidity · activity);
+       the creator half (launches · Big Red · creator revenue · founder
+       tools) still lives at /dashboard. Until it lands, this label promises
+       more than the destination delivers — that gap is known and owned,
+       not an oversight. */
+    { href: "/portfolio", label: "Dashboard", icon: Wallet },
     { href: "/orgs", label: "Organizations", icon: Building2 },
     { href: "/settings", label: "Settings", icon: Settings },
   ];
@@ -588,7 +590,7 @@ export function MobileNavDrawer({
                       footer stand-ins. See the array comment above for
                       why that is the faithful mobile reading of "above
                       Create" on a surface with no Create button. */}
-                  {item.href === "/communities" && (
+                  {item.href === "/portfolio" && (
                     <button
                       type="button"
                       onClick={() => {
