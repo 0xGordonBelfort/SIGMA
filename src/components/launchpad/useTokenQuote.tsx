@@ -67,7 +67,7 @@ export function useTokenQuote() {
    *  AND a green button claiming the repost had happened. Returning the
    *  outcome is what lets a caller with persistent state stay honest; callers
    *  that only wanted the toast can keep ignoring it. */
-  async function repost(launch: FakeSigmaLaunch): Promise<boolean> {
+  async function repost(launch: FakeSigmaLaunch, body: string | null = null): Promise<boolean> {
     // This used to ignore BOTH the response status and any thrown error, so a
     // 401 (signed out) or a 5xx produced no post and NO feedback — the user
     // saw the menu close and believed they had reposted. Confirm or explain.
@@ -76,7 +76,7 @@ export function useTokenQuote() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          body: null,
+          body,
           media: [],
           quotedLaunchMint: launch.mint,
         }),
@@ -100,7 +100,7 @@ export function useTokenQuote() {
         );
         return false;
       }
-      flashItemToast(`Reposted $${launch.ticker}`);
+      flashItemToast(body ? "Shared to your feed" : `Reposted $${launch.ticker}`);
       return true;
     } catch {
       flashItemToast("Couldn't repost — check your connection.");

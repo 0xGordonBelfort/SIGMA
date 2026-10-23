@@ -36,51 +36,17 @@ import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { supabaseAdmin } from "@/lib/supabase/server";
+import {
+  MAX_STAKE_USDC,
+  MIN_STAKE_USDC,
+  placePaperBet,
+  serializableTransaction,
+} from "@/lib/prediction-markets/paperBet";
 
-const MIN_STAKE_USDC = 1;
-const MAX_STAKE_USDC = 10_000;
-// Per-user bet cap (mirrors the /api/clips per-author hourly cap
-// pattern — a DB count over the last hour, no extra limiter state).
-// Generous: this is play money, so the cap only bounds runaway
-// loops / scripted spam, not real usage.
+// Per-user bet cap (route-level; the AMM step itself lives in
+// src/lib/prediction-markets/paperBet.ts, shared with the thesis-market
+// create route — beta item 26).
 const BET_LIMIT_PER_HOUR = 30;
-const VIRTUAL_LIQUIDITY = 500; // Higher value = smoother price curve on small bets
-const PRICE_MIN = 0.01;
-const PRICE_MAX = 0.99;
-// How many times a bet may be replayed after a serialization conflict.
-const MAX_BET_ATTEMPTS = 3;
-
-/**
- * Run `fn` as one SERIALIZABLE transaction, replaying it when Postgres
- * aborts it with a serialization conflict (Prisma P2034).
- *
- * The AMM below read-modify-writes each outcome: it reads volumeUsdc,
- * adds the stake in JS and writes the absolute result back. Prisma's
- * interactive transactions run at READ COMMITTED unless told otherwise,
- * so two concurrent bets on the same market both read the same starting
- * volume and one stake silently vanishes — from the outcome ledger AND
- * from the price derived off it — while the market-level { increment }
- * still counts both, drifting market.volumeUsdc away from the sum of its
- * outcomes permanently. SERIALIZABLE turns that lost update into an
- * abort instead; the losing bet is legitimate, so replay it against the
- * committed state rather than 500ing the user.
- */
-async function serializableTransaction<T>(
-  fn: (tx: Prisma.TransactionClient) => Promise<T>
-): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await prisma.$transaction(fn, {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-      });
-    } catch (err) {
-      const conflict =
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === "P2034";
-      if (!conflict || attempt >= MAX_BET_ATTEMPTS) throw err;
-    }
-  }
-}
 
 export async function POST(req: Request) {
   let user;
@@ -175,147 +141,24 @@ export async function POST(req: Request) {
   // ── Atomic bet placement ─────────────────────────────────────
   try {
     const result = await serializableTransaction(async (tx) => {
-      const market = await tx.predictionMarket.findUnique({
+      const placed = await placePaperBet(tx, {
+        marketId,
+        outcomeId,
+        userId: user.id,
+        stake,
+      });
+      if (placed.kind !== "ok") return placed;
+      // What the broadcast needs beyond the step's own result.
+      const m = await tx.predictionMarket.findUnique({
         where: { id: marketId },
-        include: { outcomes: true },
+        select: { slug: true, outcomes: { where: { id: outcomeId }, select: { label: true } } },
       });
-      if (!market) return { kind: "error" as const, code: "MARKET_NOT_FOUND" };
-      // Enforce the header contract: escrow (parimutuel) markets
-      // settle on-chain via /api/predictions/escrow/* and must NEVER
-      // take paper money — a paper bet here would inflate the real
-      // market's volume, overwrite its outcome prices, and render
-      // fake activity on a real-money surface.
-      if (market.escrowAddress !== null || market.engine === "PARIMUTUEL")
-        return { kind: "error" as const, code: "NOT_A_PAPER_MARKET" };
-      if (market.status !== "OPEN")
-        return { kind: "error" as const, code: "MARKET_CLOSED" };
-      if (market.closesAt.getTime() <= Date.now())
-        return { kind: "error" as const, code: "MARKET_PAST_CLOSE" };
-
-      const chosen = market.outcomes.find((o) => o.id === outcomeId);
-      if (!chosen)
-        return { kind: "error" as const, code: "OUTCOME_NOT_FOUND" };
-
-      // Freeze the user-facing price BEFORE the bet moves the curve.
-      const priceAtBet = chosen.currentPrice;
-      const priceNum = Number(priceAtBet);
-      if (!Number.isFinite(priceNum) || priceNum <= 0) {
-        return { kind: "error" as const, code: "PRICE_INVALID" };
-      }
-      const shares = stake / priceNum;
-
-      // Compute the post-bet volumes (chosen +stake, others unchanged)
-      // and derive new prices from the stake-ratio AMM with the
-      // virtual-liquidity seed. Same formula for every outcome so
-      // binary AND future multi-outcome markets share one code path.
-      const newVolumes = market.outcomes.map((o) => ({
-        id: o.id,
-        volume:
-          Number(o.volumeUsdc) + (o.id === outcomeId ? stake : 0),
-      }));
-      const denom = newVolumes.reduce(
-        (sum, o) => sum + o.volume + VIRTUAL_LIQUIDITY,
-        0
-      );
-
-      // Capture timestamp for ALL snapshots written in this
-      // transaction so the chart's per-bet event lines up on a
-      // single point in time across outcomes.
-      const capturedAt = new Date();
-
-      // Update every outcome (chosen gets +stake on volume; both get
-      // the recomputed currentPrice). Sequential awaits, never
-      // Promise.all: an interactive transaction is a single connection,
-      // so parallel calls interleave statements on it. What actually
-      // makes this read-modify-write safe is the SERIALIZABLE isolation
-      // level — see serializableTransaction.
-      const updatedOutcomes = [];
-      for (const o of newVolumes) {
-        // Stake-ratio AMM with virtual-liquidity seed — picked
-        // deliberately for v1 because it's the simplest model that
-        // (a) gives sensible prices on the very first bet, (b)
-        // smoothly converges to the crowd's belief as real stake
-        // accumulates, and (c) has zero off-chain state to
-        // maintain. LMSR / CPMM are better long-term but require a
-        // bookkeeping layer (b parameter / virtual reserves) that
-        // isn't worth building before the trading surface has
-        // shipped. Replace this block — not the schema — when the
-        // upgrade lands.
-        const rawPrice = (o.volume + VIRTUAL_LIQUIDITY) / denom;
-        const clamped = Math.max(
-          PRICE_MIN,
-          Math.min(PRICE_MAX, rawPrice)
-        );
-        const updated = await tx.predictionOutcome.update({
-          where: { id: o.id },
-          data: {
-            volumeUsdc: new Prisma.Decimal(o.volume),
-            currentPrice: new Prisma.Decimal(clamped),
-          },
-        });
-        updatedOutcomes.push(updated);
-
-        // Snapshot row — drives the multi-line chart. Same
-        // capturedAt across all outcomes for this bet so the
-        // chart's per-event ticks line up across lines.
-        await tx.predictionPriceSnapshot.create({
-          data: {
-            marketId,
-            outcomeId: o.id,
-            price: new Prisma.Decimal(clamped),
-            volumeUsdc: new Prisma.Decimal(o.volume),
-            capturedAt,
-          },
-        });
-      }
-
-      const bet = await tx.predictionBet.create({
-        data: {
-          marketId,
-          outcomeId,
-          userId: user.id,
-          stakeUsdc: new Prisma.Decimal(stake),
-          priceAtBet,
-          shares: new Prisma.Decimal(shares),
-          status: "OPEN",
-        },
-        select: { id: true },
-      });
-
-      const updatedMarket = await tx.predictionMarket.update({
-        where: { id: marketId },
-        data: {
-          volumeUsdc: { increment: new Prisma.Decimal(stake) },
-          betCount: { increment: 1 },
-        },
-        select: { volumeUsdc: true, betCount: true },
-      });
-
       return {
-        kind: "ok" as const,
-        bet: {
-          id: bet.id,
-          stakeUsdc: stake,
-          priceAtBet: priceNum,
-          shares,
-        },
-        market: {
-          volumeUsdc: updatedMarket.volumeUsdc.toString(),
-          betCount: updatedMarket.betCount,
-          outcomes: updatedOutcomes.map((o) => ({
-            id: o.id,
-            label: o.label,
-            currentPrice: o.currentPrice.toString(),
-            volumeUsdc: o.volumeUsdc.toString(),
-          })),
-        },
-        // Realtime broadcast fields — captured inside the tx so the
-        // broadcast payload below has slug + the chosen outcome's
-        // label without an extra round-trip after commit.
+        ...placed,
         _broadcast: {
-          slug: market.slug,
-          outcomeLabel: chosen.label,
-          createdAt: capturedAt.toISOString(),
+          slug: m?.slug ?? "",
+          outcomeLabel: m?.outcomes[0]?.label ?? "",
+          createdAt: new Date().toISOString(),
         },
       };
     });

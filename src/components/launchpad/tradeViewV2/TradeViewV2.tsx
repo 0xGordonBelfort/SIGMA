@@ -27,6 +27,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useCallback,
   useRef,
   useState,
   type RefObject,
@@ -113,8 +114,13 @@ import {
   Settings,
   Share,
   Sparkles,
+  Repeat,
+  TrendingUp,
   X,
 } from "lucide-react";
+import { useQuickBuy } from "@/lib/quickbuy";
+import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
+import type { ThesisMarketRow } from "@/app/api/launchpad/[mint]/thesis-markets/route";
 
 /* ── tiny local class combiner (kept local so the file has zero app imports) ── */
 function cx(...parts: Array<string | false | null | undefined>): string {
@@ -1787,10 +1793,16 @@ const ROW_MENU_ITEMS = [
   { icon: MonitorPlay, label: "Video Overlay" },
 ] as const;
 
-type RowMenuActions = Record<
-  (typeof ROW_MENU_ITEMS)[number]["label"],
-  () => void
->;
+type RowMenuActions = Record<string, () => void>;
+
+/** The holder row's own ⋮ (founder 2026-10-23, beta item 28): share to
+ *  feed, repost, quote post, and the reaction-video option already built. */
+const HOLDER_MENU_ITEMS = [
+  { icon: Share, label: "Share to feed" },
+  { icon: Repeat, label: "Repost" },
+  { icon: Quote, label: "Quote Post" },
+  { icon: Clapperboard, label: "Reaction Video" },
+] as const;
 
 /** Per-panel wiring for RowMenu — mounted once by HoldersPanel / CalloutsCard
  *  (mirrors HoldersList: one useTokenQuote + useShareDM per list, handlers per
@@ -1800,6 +1812,19 @@ function useRowMenuActions() {
   const launch = useTv2Launch();
   const { openQuote, repost, openReact, composer } = useTokenQuote();
   const { shareViaDM, dmModal } = useShareDM();
+  /** Holder rows (beta item 28). "Share to feed" posts the holder's thesis
+   *  (or their position) as the text over the token's Q-card; the other
+   *  three are the token actions the board rows use. */
+  const buildHolder = (dm: ShareDMPayload, thesis: string | null): RowMenuActions => ({
+    "Share to feed": () =>
+      void repost(
+        launch,
+        thesis ? `${dm.title}'s thesis on $${launch.ticker}: “${thesis}”` : dm.message
+      ),
+    Repost: () => void repost(launch),
+    "Quote Post": () => openQuote(launch),
+    "Reaction Video": () => openReact(launch),
+  });
   const build = (dm: ShareDMPayload): RowMenuActions => ({
     Post: () => void repost(launch),
     "Quote Post": () => openQuote(launch),
@@ -1811,15 +1836,18 @@ function useRowMenuActions() {
     "Video Overlay": () =>
       flashItemToast("Video Overlay — coming to Live Rooms"),
   });
-  return { build, composer, dmModal };
+  return { build, buildHolder, composer, dmModal };
 }
 
 function RowMenu({
   label = "Row actions",
   actions,
+  items = ROW_MENU_ITEMS,
 }: {
   label?: string;
   actions: RowMenuActions;
+  /** The menu's rows — the standard six, or a surface's own set. */
+  items?: readonly { icon: typeof PenSquare; label: string }[];
 }) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -1901,7 +1929,7 @@ function RowMenu({
             style={{ top: pos.top, right: pos.right }}
             className="fixed z-[350] w-[198px] overflow-hidden rounded-xl border border-[#2a2f2a] bg-[#151815] p-1 shadow-[0_18px_44px_-12px_rgba(0,0,0,0.85)]"
           >
-            {ROW_MENU_ITEMS.map(({ icon: Icon, label: item }) => (
+            {items.map(({ icon: Icon, label: item }) => (
               <button
                 key={item}
                 type="button"
@@ -2073,6 +2101,88 @@ function HoldersPanel() {
   const TAB_LABEL: Record<"holders" | "trades", string> = { holders: "Holders", trades: "Swaps" };
   const [holderIdx, setHolderIdx] = useState<number | null>(null);
   const holders = useTv2Holders(TOKEN.mint);
+  // THESES (founder 2026-10-23, beta item 27): a holder's written
+  // conviction, inline on their row — the latest callout quote the holder
+  // posted on this token, with its heart count. Liked theses float up:
+  // rows with a thesis sort by hearts first, the rest keep their rank.
+  // Only holders can post one (the thesis route checks the holding).
+  const thesisCallouts = useTv2Callouts(TOKEN.mint);
+  const [heartBumps, setHeartBumps] = useState<Record<string, number>>({});
+  const thesisByHandle = useMemo(() => {
+    const m = new Map<string, { id: string; text: string; hearts: number; time: string }>();
+    // rows arrive newest first — the first with a note per handle is the latest
+    for (const c of thesisCallouts.rows) {
+      if (!c.note || !c.handle) continue;
+      const key = c.handle.toLowerCase();
+      if (!m.has(key)) m.set(key, { id: c.key, text: c.note, hearts: (c.hearts ?? 0) + (heartBumps[c.key] ?? 0), time: c.time });
+    }
+    return m;
+  }, [thesisCallouts.rows, heartBumps]);
+  const thesisFor = (handle: string | null) => (handle ? thesisByHandle.get(handle.toLowerCase()) ?? null : null);
+  const rankedHolders = useMemo(() => {
+    const withThesis = holders.rows.filter((h) => thesisFor(h.handle));
+    const without = holders.rows.filter((h) => !thesisFor(h.handle));
+    withThesis.sort((a, b) => (thesisFor(b.handle)?.hearts ?? 0) - (thesisFor(a.handle)?.hearts ?? 0) || a.rank - b.rank);
+    return [...withThesis, ...without];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holders.rows, thesisByHandle]);
+  const me = useWalletMe(true);
+  const viewerIsHolder = !!me?.username && holders.rows.some((h) => h.handle?.toLowerCase() === me.username?.toLowerCase());
+  const [thesisDraft, setThesisDraft] = useState("");
+  const [thesisBusy, setThesisBusy] = useState(false);
+  const [thesisNote, setThesisNote] = useState<string | null>(null);
+  const [thesisOpen, setThesisOpen] = useState(false);
+  async function postThesis() {
+    const quote = thesisDraft.trim();
+    if (!quote || thesisBusy) return;
+    setThesisBusy(true);
+    setThesisNote(null);
+    try {
+      const res = await fetch(`/api/launchpad/${encodeURIComponent(TOKEN.mint)}/thesis`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ quote }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setThesisNote(
+          res.status === 401
+            ? "Sign in to post a thesis."
+            : data.error === "NOT_A_HOLDER"
+              ? `Only holders can post a thesis on ${TOKEN.ticker}.`
+              : data.error === "NO_WALLET"
+                ? "Connect a wallet that holds the token first."
+                : res.status === 429
+                  ? "Slow down — try again in a moment."
+                  : "Couldn't post the thesis. Try again."
+        );
+        return;
+      }
+      setThesisDraft("");
+      setThesisOpen(false);
+      setThesisNote("Thesis posted.");
+      thesisCallouts.reload?.();
+    } catch {
+      setThesisNote("Couldn't reach Sigma. Try again.");
+    } finally {
+      setThesisBusy(false);
+    }
+  }
+  async function heartThesis(id: string) {
+    setHeartBumps((b) => ({ ...b, [id]: (b[id] ?? 0) + 1 }));
+    try {
+      const res = await fetch(`/api/callouts/${id}/heart`, { method: "POST" });
+      if (!res.ok) {
+        setHeartBumps((b) => ({ ...b, [id]: (b[id] ?? 0) - 1 }));
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setThesisNote(
+          data.error === "OWN_CALLOUT" ? "You can't heart your own thesis." : res.status === 401 ? "Sign in to heart a thesis." : "Couldn't heart that thesis right now."
+        );
+      }
+    } catch {
+      setHeartBumps((b) => ({ ...b, [id]: (b[id] ?? 0) - 1 }));
+    }
+  }
   // Paginated holders (founder 2026-08-10: the list scrolled endlessly on
   // 13" screens). Client-side pages over the fetched top set; absolute
   // indices are preserved so ranks and the profile-modal hook stay honest.
@@ -2091,7 +2201,7 @@ function HoldersPanel() {
   useEffect(() => {
     setHolderPage((p) => Math.min(p, holderPageCount - 1));
   }, [holderPageCount]);
-  const pagedHolders = holders.rows.slice(
+  const pagedHolders = rankedHolders.slice(
     holderPage * HOLDERS_PAGE,
     (holderPage + 1) * HOLDERS_PAGE
   );
@@ -2189,6 +2299,51 @@ function HoldersPanel() {
                 <span className="text-center">Hearts</span>
                 <span />
               </div>
+              {/* Post a thesis — holders only (beta item 27). The route
+                  re-checks the holding on a live read; this only decides
+                  whether to offer the composer. */}
+              {viewerIsHolder && (
+                <div className="border-b border-[#191c19] py-2" data-testid="tv2-thesis-composer">
+                  {thesisOpen ? (
+                    <div className="space-y-1.5">
+                      <textarea
+                        value={thesisDraft}
+                        onChange={(e) => setThesisDraft(e.target.value)}
+                        maxLength={280}
+                        rows={2}
+                        placeholder={`Your thesis on ${TOKEN.ticker} — why you hold`}
+                        className="w-full resize-none rounded-lg border border-[#232723] bg-[#0f120f] px-3 py-2 text-[13px] text-white placeholder:text-[#5b635b] focus:border-[#4ade80]/50 focus:outline-none"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button type="button" onClick={() => setThesisOpen(false)} className="h-8 rounded-lg px-3 text-[12px] font-bold text-[#8b938b] transition hover:text-white">
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={postThesis}
+                          disabled={thesisBusy || thesisDraft.trim().length < 3}
+                          className="h-8 rounded-lg bg-[#4ade80] px-3.5 text-[12px] font-bold text-[#052e16] transition hover:bg-[#86efac] disabled:opacity-50"
+                        >
+                          {thesisBusy ? "Posting…" : "Post thesis"}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setThesisOpen(true)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#2b4a36] bg-[#12281a] px-3 text-[12px] font-bold text-[#4ade80] transition hover:bg-[#16331f]"
+                    >
+                      <PenSquare size={13} /> Post your thesis
+                    </button>
+                  )}
+                </div>
+              )}
+              {thesisNote && (
+                <p role="status" className="py-1.5 text-[12px] text-[#c9d1c9]">
+                  {thesisNote}
+                </p>
+              )}
               {holders.loading ? (
                 <TableState text="Reading holders from chain…" pulse />
               ) : holders.error ? (
@@ -2240,6 +2395,12 @@ function HoldersPanel() {
                         <span className="block truncate font-mono text-[11.5px] font-medium text-[#8b938b]">
                           {h.wallet}
                         </span>
+                        {thesisFor(h.handle) && (
+                          <span className="mt-1 block max-w-[320px] text-[12px] leading-snug text-[#c9d1c9]" data-testid="tv2-holder-thesis">
+                            “{thesisFor(h.handle)!.text}”
+                            <span className="ml-1.5 text-[11px] text-[#8b938b]">· holds {h.balance} ({h.supply}) · PnL —</span>
+                          </span>
+                        )}
                       </span>
                     ) : (
                       <span className="min-w-0" data-testid="tv2-holder-identity-wallet">
@@ -2263,19 +2424,35 @@ function HoldersPanel() {
                   <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#e6eae6]">
                     {h.supply}
                   </span>
-                  {/* Entry mcap / PnL / Diamonds / Hearts have no backing store —
-                      see /api/launchpad/[mint]/holders. Shown as "—", never derived. */}
+                  {/* Entry mcap / PnL / Diamonds have no backing store — see
+                      /api/launchpad/[mint]/holders. Shown as "—", never derived.
+                      Hearts: the row's THESIS hearts (beta item 27). */}
                   <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
+                    —
+                  </span>
+                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]" title="No position snapshots exist yet — PnL is not derived">
                     —
                   </span>
                   <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
                     —
                   </span>
-                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
-                    —
-                  </span>
-                  <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#4d564d]">
-                    —
+                  <span className="flex justify-center" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                    {(() => {
+                      const th = thesisFor(h.handle);
+                      return th ? (
+                        <button
+                          type="button"
+                          onClick={() => void heartThesis(th.id)}
+                          aria-label={`Heart this thesis (${th.hearts})`}
+                          data-testid="tv2-thesis-heart"
+                          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12.5px] font-bold tabular-nums text-[#fb7185] transition hover:bg-white/[0.06]"
+                        >
+                          <Heart size={13} fill="currentColor" /> {th.hearts}
+                        </button>
+                      ) : (
+                        <span className="text-[13.5px] font-semibold tabular-nums text-[#4d564d]">—</span>
+                      );
+                    })()}
                   </span>
                   <span
                     className="flex justify-end"
@@ -2284,13 +2461,17 @@ function HoldersPanel() {
                   >
                     <RowMenu
                       label={`Actions for ${h.handle ? "@" + h.handle : h.wallet}`}
-                      actions={rowMenu.build({
-                        // DM payload — HoldersList's holder-share grammar.
-                        title: h.handle ? `@${h.handle}` : h.wallet,
-                        subtitle: `${h.supply} of ${TOKEN.ticker}`,
-                        avatarUrl: h.avatarUrl ?? undefined,
-                        message: `${h.handle ? `@${h.handle}` : h.wallet} holds ${h.supply} of ${TOKEN.ticker}`,
-                      })}
+                      items={HOLDER_MENU_ITEMS}
+                      actions={rowMenu.buildHolder(
+                        {
+                          // DM payload — HoldersList's holder-share grammar.
+                          title: h.handle ? `@${h.handle}` : h.wallet,
+                          subtitle: `${h.supply} of ${TOKEN.ticker}`,
+                          avatarUrl: h.avatarUrl ?? undefined,
+                          message: `${h.handle ? `@${h.handle}` : h.wallet} holds ${h.supply} of ${TOKEN.ticker}`,
+                        },
+                        thesisFor(h.handle)?.text ?? null
+                      )}
                     />
                   </span>
                 </div>
@@ -3600,6 +3781,314 @@ function calloutToSelected(c: Tv2CalloutRow, fallbackMc: number): SelectedCallou
   };
 }
 
+/* ── Thesis markets (founder 2026-10-23, beta item 26) ────────────────────────
+   Below Recent callouts. A regular thesis is text; a thesis MARKET is a
+   binary yes/no conviction bet: the poster seeds the pool with an opening
+   position, others buy yes or no. Each card: the question, the poster's
+   opening side and size, the current odds, the pool depth. Hovering Yes or
+   No preps the buy (the Quick Buy amount at the live price); with
+   quick-trade ON a tap fires it, OFF a tap opens the compact confirm. */
+function fmtOdds(p: number) {
+  return `${Math.round(Math.max(0.01, Math.min(0.99, p)) * 100)}¢`;
+}
+
+function ThesisMarketsCard() {
+  const TOKEN = useTv2Display();
+  const quickBuy = useQuickBuy();
+  const [markets, setMarkets] = useState<ThesisMarketRow[] | null>(null);
+  const [error, setError] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [prep, setPrep] = useState<{ id: string; side: "YES" | "NO" } | null>(null);
+  const [confirm, setConfirm] = useState<{ id: string; side: "YES" | "NO"; stake: number } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [side, setSide] = useState<"YES" | "NO">("YES");
+  const [stake, setStake] = useState(25);
+  const [posting, setPosting] = useState(false);
+  const endpoint = `/api/launchpad/${encodeURIComponent(TOKEN.mint)}/thesis-markets`;
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(endpoint, { cache: "no-store" });
+      if (!res.ok) throw new Error(String(res.status));
+      const d = (await res.json()) as { markets?: ThesisMarketRow[] };
+      setMarkets(d.markets ?? []);
+      setError(false);
+    } catch {
+      setError(true);
+      setMarkets((m) => m ?? []);
+    }
+  }, [endpoint]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const say = (msg: string) => setNote(msg);
+
+  async function buy(m: ThesisMarketRow, s: "YES" | "NO", usd: number) {
+    const outcomeId = s === "YES" ? m.outcomes.yes : m.outcomes.no;
+    setBusy(m.id);
+    setConfirm(null);
+    try {
+      const res = await fetch("/api/prediction-markets/bet", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ marketId: m.id, outcomeId, stakeUsdc: Math.max(1, Math.round(usd)) }),
+      });
+      const j = (await res.json().catch(() => ({}))) as { error?: string; message?: string; bet?: { priceAtBet: number } };
+      if (!res.ok) {
+        say(res.status === 401 ? "Sign in to bet." : j.message ?? `Couldn't place that bet (${j.error ?? res.status}).`);
+        return;
+      }
+      say(`Bought ${s} for $${Math.round(usd)} @ ${j.bet ? fmtOdds(j.bet.priceAtBet) : fmtOdds(s === "YES" ? m.yesPrice : 1 - m.yesPrice)}`);
+      void load();
+    } catch {
+      say("Couldn't reach Sigma. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // Tap: quick-trade on → fire at the Quick Buy amount; off → compact confirm.
+  function tap(m: ThesisMarketRow, s: "YES" | "NO") {
+    if (busy) return;
+    if (quickBuy.on) {
+      void buy(m, s, quickBuy.amountUsd);
+    } else {
+      setConfirm({ id: m.id, side: s, stake: quickBuy.amountUsd || 25 });
+    }
+  }
+
+  async function post() {
+    if (posting || question.trim().length < 15) return;
+    setPosting(true);
+    setNote(null);
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ question: question.trim(), side, stakeUsdc: stake }),
+      });
+      const j = (await res.json().catch(() => ({}))) as { error?: string; markets?: ThesisMarketRow[] };
+      if (!res.ok) {
+        say(res.status === 401 ? "Sign in to post a thesis market." : res.status === 429 ? "Slow down — try again in a moment." : j.error === "VALIDATION" ? "A question needs 15–200 characters and a stake of $1–$10,000." : "Couldn't open the market. Try again.");
+        return;
+      }
+      if (j.markets) setMarkets(j.markets);
+      setQuestion("");
+      setComposerOpen(false);
+      say(`Market open — you seeded ${side} with $${stake}.`);
+    } catch {
+      say("Couldn't reach Sigma. Try again.");
+    } finally {
+      setPosting(false);
+    }
+  }
+
+  return (
+    <div className={cx(CARD, "flex flex-col p-4")} data-testid="tv2-thesis-markets">
+      <div className="flex items-center gap-2 text-[15px] font-bold text-white">
+        <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#2b4a36] bg-[#12281a] text-[#4ade80]">
+          <TrendingUp size={13} />
+        </span>
+        Thesis markets
+        <span className="rounded bg-[#242824] px-1.5 py-px text-[11px] font-bold text-[#c9d1c9]">
+          {markets?.length ?? 0}
+        </span>
+        <button
+          type="button"
+          onClick={() => setComposerOpen((v) => !v)}
+          className="ml-auto inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#2b4a36] bg-[#12281a] px-2.5 text-[11.5px] font-bold text-[#4ade80] transition hover:bg-[#16331f]"
+          data-testid="tv2-thesis-market-new"
+        >
+          <PenSquare size={12} /> Post a thesis market
+        </button>
+      </div>
+      <p className="mt-1 text-[11.5px] text-[#8b938b]">
+        Yes / no conviction bets on {TOKEN.ticker}. The poster seeds the pool; everyone else buys a side.
+      </p>
+
+      {composerOpen && (
+        <div className="mt-3 space-y-2 rounded-xl border border-[#232723] bg-[#0f120f] p-3" data-testid="tv2-thesis-market-composer">
+          <textarea
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            maxLength={200}
+            rows={2}
+            placeholder={`Will ${TOKEN.ticker} …? (a yes / no question, 15–200 characters)`}
+            className="w-full resize-none rounded-lg border border-[#232723] bg-[#151815] px-3 py-2 text-[13px] text-white placeholder:text-[#5b635b] focus:border-[#4ade80]/50 focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11.5px] font-bold uppercase tracking-wide text-[#8b938b]">Your side</span>
+            {(["YES", "NO"] as const).map((sd) => (
+              <button
+                key={sd}
+                type="button"
+                onClick={() => setSide(sd)}
+                className={cx(
+                  "h-8 rounded-lg px-3 text-[12px] font-extrabold transition",
+                  side === sd
+                    ? sd === "YES"
+                      ? "bg-[#4ade80] text-[#052e16]"
+                      : "bg-[#fb7185] text-[#4c0519]"
+                    : "border border-[#2a2f2a] text-[#c9d1c9] hover:bg-white/[0.06]"
+                )}
+              >
+                {sd}
+              </button>
+            ))}
+            <span className="ml-2 text-[11.5px] font-bold uppercase tracking-wide text-[#8b938b]">Opening stake</span>
+            <div className="flex items-center gap-1">
+              {[10, 25, 100, 500].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setStake(v)}
+                  className={cx(
+                    "h-8 rounded-lg px-2.5 text-[12px] font-extrabold tabular-nums transition",
+                    stake === v ? "bg-green-500/[0.24] text-green-200" : "bg-green-500/[0.10] text-green-300 hover:bg-green-500/[0.18]"
+                  )}
+                >
+                  ${v}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={post}
+              disabled={posting || question.trim().length < 15}
+              className="ml-auto h-8 rounded-lg bg-[#4ade80] px-3.5 text-[12px] font-bold text-[#052e16] transition hover:bg-[#86efac] disabled:opacity-50"
+              data-testid="tv2-thesis-market-post"
+            >
+              {posting ? "Opening…" : `Open market · seed ${side} $${stake}`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {note && (
+        <p role="status" className="mt-2 text-[12px] text-[#c9d1c9]">
+          {note}
+        </p>
+      )}
+
+      <div className="mt-3 space-y-2">
+        {markets === null ? (
+          <TableState text="Loading thesis markets…" pulse />
+        ) : error && markets.length === 0 ? (
+          <TableState text="Thesis markets unavailable." />
+        ) : markets.length === 0 ? (
+          <TableState text={`No thesis markets on ${TOKEN.ticker} yet — post the first.`} />
+        ) : (
+          markets.map((m) => {
+            const yes = m.yesPrice;
+            const no = 1 - m.yesPrice;
+            const prepping = prep?.id === m.id ? prep.side : null;
+            const prepUsd = quickBuy.amountUsd || 25;
+            const confirming = confirm?.id === m.id ? confirm : null;
+            return (
+              <div key={m.id} className="rounded-xl border border-[#232723] bg-[#0f120f] p-3" data-testid="tv2-thesis-market">
+                <div className="flex items-start gap-2.5">
+                  <Tv2Img src={m.poster.avatarUrl} alt="" hidden seed={m.poster.username} className="h-8 w-8 shrink-0 rounded-lg object-cover text-[13px]" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13.5px] font-bold leading-snug text-white">{m.question}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-[#8b938b]">
+                      <span className="font-semibold text-[#c9d1c9]">@{m.poster.username}</span>
+                      {m.opening && (
+                        <>
+                          <span>·</span>
+                          <span>
+                            opened{" "}
+                            <span className={cx("font-bold", m.opening.side === "YES" ? "text-[#4ade80]" : "text-[#fb7185]")}>{m.opening.side}</span>{" "}
+                            with ${Math.round(m.opening.stakeUsdc)}
+                          </span>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span>pool ${Math.round(m.poolUsdc).toLocaleString()}</span>
+                      <span>·</span>
+                      <span>{m.betCount} {m.betCount === 1 ? "bet" : "bets"}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-2.5 grid grid-cols-2 gap-2">
+                  {(["YES", "NO"] as const).map((sd) => {
+                    const price = sd === "YES" ? yes : no;
+                    return (
+                      <button
+                        key={sd}
+                        type="button"
+                        onMouseEnter={() => setPrep({ id: m.id, side: sd })}
+                        onMouseLeave={() => setPrep((p) => (p?.id === m.id ? null : p))}
+                        onFocus={() => setPrep({ id: m.id, side: sd })}
+                        onBlur={() => setPrep((p) => (p?.id === m.id ? null : p))}
+                        onClick={() => tap(m, sd)}
+                        disabled={busy === m.id}
+                        data-testid={`tv2-thesis-${sd.toLowerCase()}`}
+                        className={cx(
+                          "flex h-10 items-center justify-between rounded-lg px-3 text-[12.5px] font-extrabold transition active:scale-[0.98] disabled:opacity-60",
+                          sd === "YES"
+                            ? "bg-green-500/[0.16] text-green-300 hover:bg-green-500/[0.26]"
+                            : "bg-rose-500/[0.14] text-rose-300 hover:bg-rose-500/[0.24]",
+                          prepping === sd && "ring-1 ring-inset ring-white/25"
+                        )}
+                      >
+                        <span>{sd}</span>
+                        <span className="tabular-nums">
+                          {prepping === sd
+                            ? `Buy $${Math.round(prepUsd)} @ ${fmtOdds(price)}${quickBuy.on ? " ⚡" : ""}`
+                            : fmtOdds(price)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {confirming && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-[#2a2f2a] bg-[#151815] px-3 py-2" data-testid="tv2-thesis-confirm">
+                    <span className="text-[12px] text-[#c9d1c9]">
+                      Buy <span className={cx("font-bold", confirming.side === "YES" ? "text-[#4ade80]" : "text-[#fb7185]")}>{confirming.side}</span> for
+                    </span>
+                    <span className="inline-flex items-center rounded-lg border border-[#2a2f2a] bg-[#0f120f] px-2 text-[12px] font-bold text-white">
+                      $
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={confirming.stake}
+                        onChange={(e) => setConfirm({ ...confirming, stake: Math.max(1, Math.min(10000, Number(e.target.value) || 1)) })}
+                        className="w-16 bg-transparent py-1 text-right tabular-nums text-white focus:outline-none"
+                        aria-label="Stake in USD"
+                      />
+                    </span>
+                    <span className="text-[11.5px] text-[#8b938b]">@ {fmtOdds(confirming.side === "YES" ? yes : no)}</span>
+                    <button type="button" onClick={() => setConfirm(null)} className="ml-auto h-7 rounded-lg px-2.5 text-[12px] font-bold text-[#8b938b] transition hover:text-white">
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void buy(m, confirming.side, confirming.stake)}
+                      className="h-7 rounded-lg bg-[#4ade80] px-3 text-[12px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
+                      data-testid="tv2-thesis-confirm-buy"
+                    >
+                      Confirm
+                    </button>
+                  </div>
+                )}
+                {m.mine && (m.mine.yesUsdc > 0 || m.mine.noUsdc > 0) && (
+                  <p className="mt-1.5 text-[11px] text-[#8b938b]">
+                    You hold{m.mine.yesUsdc > 0 ? ` $${Math.round(m.mine.yesUsdc)} YES` : ""}{m.mine.yesUsdc > 0 && m.mine.noUsdc > 0 ? " and" : ""}{m.mine.noUsdc > 0 ? ` $${Math.round(m.mine.noUsdc)} NO` : ""}.
+                  </p>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Recent callouts card — matches the Holders/Trades card height (≈522px, the
  *  6-row holders table beside it in the main column) and lists each callout with
  *  its own ⋮ menu. */
@@ -3893,6 +4382,7 @@ export function TradeViewV2() {
             <StatsCard />
             <AuditCard />
             <CalloutsCard />
+            <ThesisMarketsCard />
           </div>
         </div>
       </div>

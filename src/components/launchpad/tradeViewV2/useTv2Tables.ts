@@ -545,7 +545,7 @@ export function useTv2CalloutsFeed(mint: string | null) {
 }
 
 export function useTv2Callouts(mint: string) {
-  const { data, loading, error } = useJson<CalloutsResponse>(
+  const { data, loading, error, reload } = useJson<CalloutsResponse>(
     mint ? `/api/callouts/by-mint?mint=${encodeURIComponent(mint)}` : null,
   );
   const rows: Tv2CalloutRow[] = useMemo(
@@ -579,5 +579,6 @@ export function useTv2Callouts(mint: string) {
       })),
     [data],
   );
-  return { rows, loading, error };
+  // `reload`: a just-posted thesis (beta item 27) re-reads the list.
+  return { rows, loading, error, reload };
 }

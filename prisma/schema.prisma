@@ -2341,6 +2341,12 @@ model PredictionMarket {
   // /prediction-markets page directly with no live-room context.
   streamId String?
   stream   Stream? @relation(fields: [streamId], references: [id], onDelete: SetNull)
+  // THESIS MARKET (founder 2026-10-23, beta item 26): a binary yes/no
+  // conviction bet posted against a token from the trading modal — the
+  // poster seeds the pool with an opening position, others buy yes or no.
+  // The token it is about; null for every other market. Hand-applied by
+  // prisma/sql/2026-10-23-thesis-market-token.sql.
+  tokenMint String?
 
   // Authorship + moderation audit.
   createdById    String
@@ -2460,6 +2466,7 @@ model PredictionMarket {
   // placement and no INCLUDE), and NOT one of the four hand-managed objects in
   // prisma/sql/. Declared 2026-09-13 so it stops showing up as a DROP.
   @@index([engine, status, challengeEndsAt])
+  @@index([tokenMint, status])
 }
 
 // A bonded challenge against a market's proposed outcome.
