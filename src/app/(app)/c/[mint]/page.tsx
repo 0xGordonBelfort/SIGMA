@@ -86,6 +86,52 @@ export default async function TokenCommunityPage({
   const demo = await getDemoMode();
 
   if (!launch) {
+    // ── AN EXTERNAL COMMUNITY (founder 2026-10-23, beta item 21) ──
+    // A token Sigma did not launch, whose community someone created from the
+    // trading view. Open: any signed-in user reads and writes the room (the
+    // rooms API's external branch), no holder gate, no membership rows — so
+    // the page hands CommunityPage an already-joined, ungated, chat-on room
+    // and the creator's identity. No pre-launch board, no dev wallet, no
+    // market-cap stats (nothing indexes an external pair here).
+    const external = await prisma.externalCommunity.findUnique({
+      where: { mint },
+      select: {
+        mint: true,
+        name: true,
+        ticker: true,
+        imageUrl: true,
+        createdBy: { select: { username: true, avatarUrl: true } },
+      },
+    });
+    if (external) {
+      const viewer = await getCurrentUser();
+      return (
+        <CommunityPage
+          mint={external.mint}
+          name={external.name}
+          ticker={external.ticker}
+          imageUrl={external.imageUrl}
+          gateMint={external.mint}
+          minHoldRaw="0"
+          memberCount={0}
+          gated={false}
+          chatEnabled
+          allowed
+          hasWallet={false}
+          balanceRaw="0"
+          joined
+          viewerHandle={viewer?.username ?? null}
+          devWallet={null}
+          creator={{
+            handle: external.createdBy.username,
+            avatarUrl: external.createdBy.avatarUrl,
+            isReal: true,
+          }}
+          marketCapUsd={null}
+          change24hPct={0}
+        />
+      );
+    }
     // DEMO FALLBACK. /communities renders 46 cards with the viewer's demo
     // switch on, and every one of them links here — but those cards are built
     // from the demo cohort, whose mints cannot exist in the (frozen) database.

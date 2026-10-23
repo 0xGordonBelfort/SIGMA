@@ -51,9 +51,13 @@ async function roomOwner(
     where: { launch: { mint: ref.mint } },
     select: { chatEnabled: true, launch: { select: { createdById: true } } },
   });
-  return row
-    ? { found: true, chatOff: !row.chatEnabled, ownerId: row.launch.createdById }
-    : { found: false };
+  if (row) return { found: true, chatOff: !row.chatEnabled, ownerId: row.launch.createdById };
+  // An external community (beta item 21): open room, its creator moderates.
+  const external = await prisma.externalCommunity.findUnique({
+    where: { mint: ref.mint },
+    select: { createdById: true },
+  });
+  return external ? { found: true, chatOff: false, ownerId: external.createdById } : { found: false };
 }
 
 export async function GET(

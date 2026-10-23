@@ -1266,9 +1266,14 @@ async function main() {
     if (ra) {
       const all = ifs(ra, sf);
       const banIfs = all.filter((i) => /^await isBannedFromRoom\(/.test(i.cond));
+      // Four since 2026-10-23 (beta item 21): an EXTERNAL community — a token
+      // Sigma did not launch, created from the trading view — is an open room
+      // served by its own branch, and a Ban is its only removal, so it asks
+      // the same question with the same scope. The three originals are
+      // unchanged.
       check(
-        "resolveAccess has exactly three ban checks (collection, frat, community), each 403 BANNED",
-        banIfs.length === 3 &&
+        "resolveAccess has exactly four ban checks (collection, frat, external community, community), each 403 BANNED",
+        banIfs.length === 4 &&
           banIfs.every((i) => /status:\s*403/.test(i.then) && /error:\s*"BANNED"/.test(i.then)),
         banIfs.map((i) => i.cond).join(" | ")
       );

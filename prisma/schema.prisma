@@ -158,6 +158,7 @@ model User {
   dmParticipations         ConversationParticipant[]
   sentMessages             DirectMessage[]
   dmReactions            DirectMessageReaction[] @relation("DirectMessageReactions")
+  externalCommunities    ExternalCommunity[] @relation("ExternalCommunitiesCreated")
   ownedOrgs                Organization[]            @relation("OrgOwner")
   orgMemberships           OrganizationMember[]
   // Users I follow
@@ -5122,6 +5123,34 @@ model RoomBan {
 
   @@unique([scope, userId])
   @@index([userId])
+}
+
+// ──────────────────────────────────────────────────────────
+// EXTERNAL COMMUNITIES — a community for a token Sigma did NOT launch
+// (founder 2026-10-23, beta item 21: "Swap to create community, ungated —
+// anyone can create. Community is a marketing surface, not a security
+// boundary."). Community proper is keyed to a TokenLaunch and carries the
+// holder gate; this row is the open-room counterpart for an external pair:
+// any signed-in user reads and writes its `c-<mint>` room, the creator
+// moderates (pin / delete / warn / kick / ban through the rooms API, bans
+// scoped community:<mint> like any room), nothing is gated. One per mint.
+// Hand-applied by prisma/sql/2026-10-23-external-community.sql.
+// ──────────────────────────────────────────────────────────
+model ExternalCommunity {
+  id          String   @id @default(cuid())
+  // The DEX screener's chain-scoped identity ("chain:address") or a bare
+  // mint — whatever the trading view carries for the token.
+  mint        String   @unique
+  chain       String
+  name        String
+  ticker      String
+  imageUrl    String?
+  createdById String
+  createdBy   User     @relation("ExternalCommunitiesCreated", fields: [createdById], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([createdById])
 }
 
 // ──────────────────────────────────────────────────────────

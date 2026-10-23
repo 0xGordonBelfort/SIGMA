@@ -193,7 +193,29 @@ async function resolveAccess(
       members: { where: { userId }, select: { id: true } },
     },
   });
-  if (!community) return { ok: false, status: 404, error: "NOT_FOUND" };
+  if (!community) {
+    // ── AN EXTERNAL COMMUNITY (beta item 21): a token Sigma did not launch ──
+    // Open to every signed-in user, read and write — "a marketing surface,
+    // not a security boundary". Moderated by its creator; a Ban (RoomBan,
+    // scoped community:<mint> like any room) is the removal. No membership
+    // row, no gate: there is no holder base to gate on.
+    const external = await prisma.externalCommunity.findUnique({
+      where: { mint: ref.mint },
+      select: { id: true, createdById: true },
+    });
+    if (!external) return { ok: false, status: 404, error: "NOT_FOUND" };
+    if (
+      await isBannedFromRoom({ scope: banScope(ref), userId, ownerId: external.createdById })
+    ) {
+      return { ok: false, status: 403, error: "BANNED" };
+    }
+    return {
+      ok: true,
+      admin: external.createdById === userId,
+      ownerId: external.createdById,
+      communityId: null,
+    };
+  }
 
   // ── THE CHAT IS OPTIONAL, AND OFF MEANS THERE IS NO ROOM ──
   // Founder 2026-10-17: "The backend chat is a separate toggle, default on,
