@@ -261,6 +261,24 @@ const SIGNATURES: Record<string, string[]> = {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+section("§B2  The 2026-10-23 beta pass: new surfaces carry no fixture of their own");
+{
+  const composer = read("src/components/streams/NewStreamComposer.tsx");
+  check(
+    "the Go Live form's fixture pre-fill (getTerminalEntryByMint, the mock detector) renders only behind the viewer's switch",
+    /const demo = useDemoMode\(\);/.test(composer) && /if \(!demo\) return;\s*void import\("@\/components\/launchpad\/terminalData"\)/.test(composer),
+    "NewStreamComposer must read useDemoMode() and return before the terminalData import with the switch off"
+  );
+  const tokenTabs = read("src/components/communities/TokenProfileTabs.tsx");
+  check(
+    "the token profile's tabs read real data through the Tv2 hooks (their stand-ins follow the switch) and label a stand-in 'Demo data'",
+    /useTv2Holders\(mint\)/.test(tokenTabs) && /useTv2Trades\(mint, "24h", 50\)/.test(tokenTabs) && (tokenTabs.match(/Demo data/g) ?? []).length >= 2 && !/DEMO_MODE/.test(tokenTabs)
+  );
+  const followModal = read("src/components/profile/FollowListModal.tsx") + read("src/components/messages/GroupMembersModal.tsx") + read("src/components/messages/usePeoplePicker.ts");
+  check("the follow-list and group-members modals ship no filler rows (every row comes from a route that applies the switch)", !/mock-\d|sigma_og|FILLER|DEMO_MODE/.test(followModal));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // §C runs the libraries. tsx compiles this file to CJS, so the executed
 // sections run in the async tail below; each is fenced so a failing import
 // reports itself instead of hiding the checks after it.

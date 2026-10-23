@@ -1,5 +1,7 @@
 "use client";
 
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+
 import {
   createContext,
   useContext,
@@ -352,6 +354,8 @@ export function NewStreamPage() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [backgroundUrl, setBackgroundUrl] = useState<string | null>(null);
+  // The viewer's demo switch — the one gate on fixture content.
+  const demo = useDemoMode();
   /* Recording. The union survives the move from two pills to one switch so
      the POST body's `recordingEnabled: recordOption === "LIVE_AND_RECORD"`
      line is byte-for-byte what it was; `recording` is just the boolean view
@@ -650,6 +654,11 @@ export function NewStreamPage() {
       // the local board so an arrived-from-launchpad row is indistinguishable
       // from a searched one. Lazy import: only the pre-fill path pays for it,
       // and a miss simply leaves the URL values in place.
+      // The board entry is FIXTURE content (getTerminalEntryByMint is the
+      // mock detector and stays ungated); rendering it as the tagged
+      // token's name and art follows the viewer's demo switch like every
+      // other fixture read (beta item 17). Off, the URL's values stand.
+      if (!demo) return;
       void import("@/components/launchpad/terminalData")
         .then((m) => {
           const entry = m.getTerminalEntryByMint(mint);
