@@ -13,12 +13,17 @@
 // the ticker's procedural hue gradient — paint, never data.
 
 import Link from "next/link";
-import { ArrowLeft, CandlestickChart, MessageCircle, Twitter, Send, Globe2, ExternalLink, Users } from "lucide-react";
+import { ArrowLeft, CandlestickChart, Twitter, Send, Globe2, ExternalLink, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { CommunityArt } from "@/components/communities/CommunityArt";
 import { formatCompact, formatUsdCompact } from "@/lib/communities/format";
+import {
+  TokenChatPlus,
+  TokenProfileChart,
+  TokenProfileTabs,
+} from "@/components/communities/TokenProfileTabs";
 
 export interface CommunityProfileData {
   mint: string;
@@ -48,6 +53,8 @@ export interface CommunityProfileData {
    *  link names the community, and the CTA is the trading view instead.
    *  Absent → chat on (the column's default, and the demo cohort's). */
   chatEnabled?: boolean;
+  /** The dev wallet (TokenLaunch.creatorAddress) — the Dev wallet tab. */
+  creatorAddress?: string | null;
 }
 
 /** Trust the stored media type, fall back to the URL extension — the DEX
@@ -159,25 +166,17 @@ export function CommunityProfile({ data }: { data: CommunityProfileData }) {
             />
           </span>
         </div>
-        <div className="pt-3">
-          {chatOn ? (
-            <Link
-              href={`/c/${data.mint}`}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-semibold text-black transition hover:bg-ink-200"
-            >
-              <MessageCircle size={14} /> Open chat
-            </Link>
-          ) : (
-            // No chat → the CTA is the thing that IS here: the token's
-            // trading view (the same ?v2= resolver /c/[mint]'s Chart tab
-            // routes to without a dock).
-            <Link
-              href={`/launchpad?tab=dex&v2=${data.mint}`}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-4 text-sm font-semibold text-black transition hover:bg-ink-200"
-            >
-              <CandlestickChart size={14} /> Trade ${data.ticker}
-            </Link>
-          )}
+        <div className="flex items-center gap-2 pt-3">
+          {/* The + links the token's BACKEND CHAT (beta item 9, founder
+              2026-10-23) — hidden when the creator launched without one.
+              The trade CTA stays: the trading view is always there. */}
+          <TokenChatPlus mint={data.mint} chatOn={chatOn} />
+          <Link
+            href={`/launchpad?tab=dex&v2=${data.mint}`}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-green-400/50 bg-green-400/10 px-3.5 text-sm font-semibold text-green-300 transition hover:bg-green-400/20"
+          >
+            <CandlestickChart size={14} /> Trade ${data.ticker}
+          </Link>
         </div>
       </div>
 
@@ -253,12 +252,9 @@ export function CommunityProfile({ data }: { data: CommunityProfileData }) {
         />
       </div>
 
-      {/* Description. */}
-      {data.description && (
-        <p className="mt-4 px-1 text-sm leading-relaxed text-ink-200">
-          {data.description}
-        </p>
-      )}
+      {/* The chart — a tap opens the semi-expanded trading dock for a quick
+          trade (beta item 10). */}
+      <TokenProfileChart mint={data.mint} ticker={data.ticker} />
 
       {/* Socials — the DEX rail's pill row; missing links simply hide. */}
       {hasSocials && (
@@ -301,6 +297,16 @@ export function CommunityProfile({ data }: { data: CommunityProfileData }) {
           )}
         </div>
       )}
+
+      {/* Posts · Holders · Thesis · Dev wallet · Swaps (beta item 8). The
+          description is the dev's write-up and lives in the Thesis tab now. */}
+      <TokenProfileTabs
+        mint={data.mint}
+        ticker={data.ticker}
+        creatorAddress={data.creatorAddress ?? null}
+        creatorHandle={data.creator.isReal ? data.creator.handle : null}
+        description={data.description}
+      />
     </div>
   );
 }

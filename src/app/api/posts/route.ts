@@ -80,6 +80,45 @@ export async function GET(req: Request) {
     return NextResponse.json({ posts: shaped });
   }
 
+  // ── Posts about a token (beta item 8, founder 2026-10-23): the token
+  // profile's Posts tab, "first as marketing surface". Every top-level post
+  // that quotes the launch (quotedLaunchMint), newest first, with the same
+  // block and protected-account rules as the Clips feed. Cursor-paged.
+  const launchMint = url.searchParams.get("launchMint")?.trim();
+  if (launchMint) {
+    if (launchMint.length > 64) {
+      return NextResponse.json({ error: "INVALID_MINT" }, { status: 400 });
+    }
+    const cursor = url.searchParams.get("cursor");
+    const cursorAt = cursor ? new Date(cursor) : null;
+    if (cursorAt && Number.isNaN(cursorAt.getTime())) {
+      return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
+    }
+    const blockedAuthorIds = me ? await blockedAuthorIdsFor(me.id) : [];
+    const posts = await prisma.post.findMany({
+      where: {
+        parentPostId: null,
+        quotedLaunchMint: launchMint,
+        ...(cursorAt ? { createdAt: { lt: cursorAt } } : {}),
+        ...(blockedAuthorIds.length
+          ? { authorId: { notIn: blockedAuthorIds } }
+          : {}),
+        ...visibleAuthorWhere(me?.id ?? null),
+      },
+      orderBy: { createdAt: "desc" },
+      take: limit,
+      include: feedPostInclude(me?.id ?? null),
+    });
+    const shaped = await shapePosts(posts, me, demo);
+    return NextResponse.json({
+      posts: shaped,
+      nextCursor:
+        posts.length === limit
+          ? posts[posts.length - 1].createdAt.toISOString()
+          : null,
+    });
+  }
+
   // ── For You: materialized scores + per-viewer boosts + discovery ──
   // Anonymous viewers get the base ranking (no boosts, no reposts).
   const page = Math.max(

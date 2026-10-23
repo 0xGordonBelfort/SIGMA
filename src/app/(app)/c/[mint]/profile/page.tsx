@@ -148,6 +148,7 @@ export default async function CommunityProfilePage({
     // made one: /c/[mint] back-fills it with the schema default (chat on), so
     // the profile says the same.
     chatEnabled: launch.community?.chatEnabled ?? true,
+    creatorAddress: launch.creatorAddress ?? null,
   };
 
   return <CommunityProfile data={data} />;
