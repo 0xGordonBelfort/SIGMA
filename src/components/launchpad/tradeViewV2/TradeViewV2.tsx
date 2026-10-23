@@ -366,12 +366,31 @@ function ProfileCardHeader({ p }: { p: Tv2Profile }) {
         {/* relative z-10 so the framed avatar sits ON TOP of the banner — the
             banner is position:relative (paints above static siblings otherwise),
             which made the pfp render under it (#3). */}
-        <Tv2Img
-          src={p.avatarUrl}
-          alt=""
-          seed={p.handle}
-          className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-2 ring-[#151815]"
-        />
+        {/* The graphic links to the profile on the SAME gate as the handle
+            below (beta item 7): a wallet with no Sigma account behind it has
+            nowhere to go, so it stays a plain image. */}
+        {p.handleIsResolved === false ? (
+          <Tv2Img
+            src={p.avatarUrl}
+            alt=""
+            seed={p.handle}
+            className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-2 ring-[#151815]"
+          />
+        ) : (
+          <a
+            href={`/profile/${p.handle}`}
+            aria-label={`@${p.handle}'s profile`}
+            data-testid="avatar-profile-link"
+            className="relative z-10 -mt-9 block h-16 w-16 rounded-xl ring-2 ring-[#151815] transition hover:ring-green-400/60"
+          >
+            <Tv2Img
+              src={p.avatarUrl}
+              alt=""
+              seed={p.handle}
+              className="h-16 w-16 rounded-xl object-cover text-[22px]"
+            />
+          </a>
+        )}
         <div className="mt-2 flex items-center gap-1.5">
           <span className="truncate text-[15px] font-bold text-white">{p.name}</span>
           {p.badges && p.badges.length > 0 && <BadgeRow badges={p.badges} size={13} />}

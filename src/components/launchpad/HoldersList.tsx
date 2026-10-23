@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 // HoldersList — scrollable holder directory for a token. Extracted
 // from TokenChatHoldersPanel so it can be reused in the non-live
 // Trading View's data dropdown (Recent Trades / Holders / Callouts).
@@ -136,20 +138,49 @@ export function HoldersList({
               <span className="text-[10px] font-extrabold tabular-nums text-ink-500 w-5 text-right shrink-0">
                 {h.rank}
               </span>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={pravatarFor(username ?? h.wallet, 80)}
-                alt=""
-                aria-hidden
-                loading="lazy"
-                decoding="async"
-                className="shrink-0 rounded-md object-cover bg-ink-900"
-                style={
-                  compact
-                    ? { width: 28, height: 28 }
-                    : { width: 40, height: 40 }
-                }
-              />
+              {/* The graphic links to the holder's profile when the handle
+                  is a REAL Sigma account (beta item 7); a cast handle
+                  borrowed off the wallet in hideWallets mode has no profile
+                  behind it and stays a plain image. */}
+              {h.username ? (
+                <Link
+                  href={`/profile/${h.username}`}
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={`@${h.username}'s profile`}
+                  className="shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-400"
+                  data-testid="avatar-profile-link"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={pravatarFor(username ?? h.wallet, 80)}
+                    alt=""
+                    aria-hidden
+                    loading="lazy"
+                    decoding="async"
+                    className="block rounded-md object-cover bg-ink-900"
+                    style={
+                      compact
+                        ? { width: 28, height: 28 }
+                        : { width: 40, height: 40 }
+                    }
+                  />
+                </Link>
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={pravatarFor(username ?? h.wallet, 80)}
+                  alt=""
+                  aria-hidden
+                  loading="lazy"
+                  decoding="async"
+                  className="shrink-0 rounded-md object-cover bg-ink-900"
+                  style={
+                    compact
+                      ? { width: 28, height: 28 }
+                      : { width: 40, height: 40 }
+                  }
+                />
+              )}
               {/* Identity — @handle to the LEFT of the abbreviated
                   wallet (when known), with % held on the subline. */}
               <div className="min-w-0 flex-1 flex flex-col leading-tight">

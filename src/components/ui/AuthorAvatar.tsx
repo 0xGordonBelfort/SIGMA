@@ -54,6 +54,10 @@ interface AuthorAvatarProps {
   /** When true, the orb (Max-only path) plays the subtle 4s
    *  breathing pulse. No effect on the standard Avatar path. */
   breathing?: boolean;
+  /** Link the graphic to /profile/<username> (beta item 7). Human
+   *  avatars only — Max's orb opens Max, not a profile. Off by default so
+   *  no avatar already sitting inside a link grows a nested anchor. */
+  linkToProfile?: boolean;
 }
 
 export function AuthorAvatar({
@@ -62,6 +66,7 @@ export function AuthorAvatar({
   className,
   glow = false,
   breathing = false,
+  linkToProfile = false,
 }: AuthorAvatarProps) {
   if (isMaxAI(user)) {
     // Max AI path — render the glowing particle orb. We DON'T
@@ -86,6 +91,7 @@ export function AuthorAvatar({
       alt={alt}
       size={size}
       className={className}
+      profileHandle={linkToProfile && user.username ? user.username : null}
     />
   );
 }

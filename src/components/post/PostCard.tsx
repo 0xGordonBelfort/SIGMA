@@ -627,7 +627,15 @@ export const PostCard = memo(function PostCard({
         )}
       >
         <div className="flex items-center gap-2 text-xs">
-          <Avatar src={post.author.avatarUrl} alt={post.author.username} size={32} />
+          {/* The quote frame is a clickable div (not an anchor), so the
+              author's graphic can carry its own profile link (beta item 7);
+              Avatar stops the click before it reaches openQuoted. */}
+          <Avatar
+            src={post.author.avatarUrl}
+            alt={post.author.username}
+            size={32}
+            profileHandle={post.author.username}
+          />
           <span className="font-bold text-white truncate">
             {post.author.displayName ?? post.author.username}
           </span>
