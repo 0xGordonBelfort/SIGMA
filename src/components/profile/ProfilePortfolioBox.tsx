@@ -9,15 +9,13 @@
 //   • VALUE, large and bold, with the CENTS dropped to the muted ink tone —
 //     FOMO renders "$3,737,210" white and ".79" grey, which is what makes
 //     the figure read as money rather than as a long number.
-//   • THE WINDOW'S MOVE directly beneath it, green up / red down, with the
-//     window's own label ("24h") trailing in grey.
-//   • 24H / 7D / 30D in the top right. They are REAL: each window is its own
-//     series and its own delta (lib/profile-demo), so switching re-draws and
-//     re-prices. Nothing here is a dead control.
-//   • THE CHART takes the space — a big line plus the area wash under it,
-//     coloured by the window's direction exactly as FOMO colours its own
-//     (green on an up window, red on a down one; their 24h-down screenshot
-//     is red, their 7d-up screenshot green).
+//   • THE OVERALL MOVE directly beneath it, green up / red down — the
+//     account's whole-life delta (value − invested), no window label.
+//     Founder 2026-10-23 (beta items 11 + 12): the 24H / 7D / 30D toggles
+//     are GONE — overall portfolio value only, matching FOMO — and the
+//     chart is a clean stroke, no gradient wash under the line.
+//   • THE CHART takes the space — a big line coloured by the overall
+//     direction (green up, red down), stroke only.
 //   • TOTAL CASH at the foot behind the house hollow money mark in a
 //     square-rounded tile, label over value.
 //
@@ -26,13 +24,16 @@
 // keeps fixture money off a real user's profile. The Positions and Holdings
 // tabs below carry their own "Demo data" chip for the lists they draw.
 
-import { useId, useMemo, useState } from "react";
-import { cn } from "@/lib/utils";
+import { useMemo } from "react";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 
-/** The three windows the tabs switch between. Mirrors profile-demo's
- *  PortfolioRange — kept structural so the real feed can fill it later. */
+/** The series the data layer still carries per window (profile-demo keeps
+ *  all three); the widget draws the longest one as the overall picture
+ *  and never offers a toggle (beta item 11). */
 export type PortfolioRange = "24h" | "7d" | "30d";
+
+/** The widest window on offer — what "overall" draws. */
+export const OVERALL_RANGE: PortfolioRange = "30d";
 
 export interface PortfolioSeries {
   /** Oldest → newest samples, ending at the headline value. */
@@ -47,12 +48,6 @@ export interface ProfilePortfolio {
   investedUsd: number;
   ranges: Record<PortfolioRange, PortfolioSeries>;
 }
-
-const RANGES: { id: PortfolioRange; tab: string; suffix: string }[] = [
-  { id: "24h", tab: "24H", suffix: "24h" },
-  { id: "7d", tab: "7D", suffix: "7d" },
-  { id: "30d", tab: "30D", suffix: "30d" },
-];
 
 /** "$3,737,210" + ".79" — split so the cents can take the muted tone. */
 function splitUsd(n: number): [string, string] {
@@ -76,51 +71,30 @@ export function ProfilePortfolioBox({
 }: {
   portfolio: ProfilePortfolio;
 }) {
-  const [range, setRange] = useState<PortfolioRange>("24h");
-  const active = RANGES.find((r) => r.id === range) ?? RANGES[0];
-  const series = portfolio.ranges[range];
-  const up = series.changeUsd >= 0;
+  // Overall only (beta item 11): the whole-life delta is value − invested,
+  // and the widest series on offer is the picture. No window state, no tabs.
+  const series = portfolio.ranges[OVERALL_RANGE] ?? portfolio.ranges["7d"] ?? portfolio.ranges["24h"];
+  const overallChangeUsd = portfolio.valueUsd - portfolio.investedUsd;
+  const up = overallChangeUsd >= 0;
   const [value, cents] = splitUsd(portfolio.valueUsd);
   const [cashWhole, cashCents] = splitUsd(portfolio.cashUsd);
 
   return (
     <div data-testid="profile-portfolio-box" className="mt-4">
-      {/* Headline + window tabs on one line, the way FOMO stacks them. */}
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="text-[34px] font-extrabold leading-none tracking-[-0.02em] text-white tabular-nums">
-            {value}
-            <span className="text-ink-500">{cents}</span>
-          </div>
-          <div className="mt-2 text-[13.5px] font-semibold tabular-nums">
-            <span className={up ? "text-green-400" : "text-rose-400"}>
-              {signedUsd(series.changeUsd)}
-            </span>{" "}
-            <span className="text-ink-500">{active.suffix}</span>
-          </div>
+      <div className="min-w-0">
+        <div className="text-[34px] font-extrabold leading-none tracking-[-0.02em] text-white tabular-nums">
+          {value}
+          <span className="text-ink-500">{cents}</span>
         </div>
-
-        <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-ink-900/80 p-0.5">
-          {RANGES.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setRange(r.id)}
-              aria-pressed={r.id === range}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-[11px] font-bold tabular-nums transition-colors",
-                r.id === range
-                  ? "bg-ink-700 text-white"
-                  : "text-ink-400 hover:text-ink-200"
-              )}
-            >
-              {r.tab}
-            </button>
-          ))}
+        <div className="mt-2 text-[13.5px] font-semibold tabular-nums" data-testid="profile-portfolio-overall">
+          <span className={up ? "text-green-400" : "text-rose-400"}>
+            {signedUsd(overallChangeUsd)}
+          </span>{" "}
+          <span className="text-ink-500">all time</span>
         </div>
       </div>
 
-      <PortfolioChart points={series.points} up={up} />
+      <PortfolioChart points={series?.points ?? []} up={up} />
 
       {/* Total cash — the house hollow money mark in a square-rounded tile
           (founder 2026-10-06: the app's corner language, not a circle), the
@@ -144,16 +118,15 @@ export function ProfilePortfolioBox({
   );
 }
 
-/** The line and the wash under it. Pure SVG, no library: one path for the
- *  stroke, the same path closed to the baseline for the gradient fill. */
+/** The line, and only the line (beta item 12: no gradient wash under it —
+ *  a clean stroke, like FOMO). Pure SVG, no library. */
 function PortfolioChart({ points, up }: { points: number[]; up: boolean }) {
-  const gradientId = useId();
   const w = 600;
   const h = 190;
   const stroke = up ? "rgb(74,222,128)" : "rgb(248,113,113)";
 
-  const { line, area } = useMemo(() => {
-    if (!points || points.length < 2) return { line: "", area: "" };
+  const line = useMemo(() => {
+    if (!points || points.length < 2) return "";
     const min = Math.min(...points);
     const max = Math.max(...points);
     const span = Math.max(1e-4, max - min);
@@ -162,13 +135,9 @@ function PortfolioChart({ points, up }: { points: number[]; up: boolean }) {
     const coords = points.map(
       (p, i) => [i * stepX, 6 + (h - 12) * (1 - (p - min) / span)] as const
     );
-    const d = coords
+    return coords
       .map(([x, y], i) => (i === 0 ? `M ${x} ${y}` : `L ${x} ${y}`))
       .join(" ");
-    return {
-      line: d,
-      area: `${d} L ${w} ${h} L 0 ${h} Z`,
-    };
   }, [points]);
 
   if (!line) return null;
@@ -179,14 +148,8 @@ function PortfolioChart({ points, up }: { points: number[]; up: boolean }) {
       preserveAspectRatio="none"
       className="mt-3 block h-[190px] w-full"
       aria-hidden
+      data-testid="profile-portfolio-chart"
     >
-      <defs>
-        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={stroke} stopOpacity="0.22" />
-          <stop offset="100%" stopColor={stroke} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path d={area} fill={`url(#${gradientId})`} />
       <path
         d={line}
         fill="none"

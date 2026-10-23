@@ -96,5 +96,61 @@ section("§A  Item 3 — follow lists as a searchable modal");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+section("§B  Item 4 — every Follow-row path rings the bell, awaited");
+{
+  const follow = read("src/app/api/users/[username]/follow/route.ts");
+  check("the follow route AWAITS createNotification (no fire-and-forget on a serverless runtime) and never fails the follow on a bell error",
+    /if \(!existing\) \{\s*try \{\s*await createNotification\(\{\s*recipientId: target\.id,\s*actorId: me\.id,\s*type: "NEW_FOLLOWER",\s*\}\);/.test(follow) && !/createNotification\(\{[^}]*\}\)\.catch\(\(\) => \{\}\)/.test(follow));
+  const boot = read("src/app/api/me/bootstrap/route.ts");
+  check("the founder auto-follow rings the founder's bell on the FIRST follow only (existence read before the upsert, bell awaited)",
+    /const already = await prisma\.follow\.findUnique\(/.test(boot) && /if \(!already\) \{\s*await createNotification\(\{\s*recipientId: founder\.id,\s*actorId: user\.id,\s*type: "NEW_FOLLOWER",/.test(boot));
+  const writers = ["src/app/api/users/[username]/follow/route.ts", "src/app/api/me/bootstrap/route.ts"];
+  const allSrc = require("node:child_process").execSync("grep -rl 'prisma.follow.upsert\\|prisma.follow.create' src", { cwd: ROOT }).toString().trim().split("\n").sort();
+  check("those two are the only Follow-row writers (a third would need its own bell)", allSrc.join(",") === writers.sort().join(","), allSrc.join(", "));
+  const n = read("src/lib/notifications.ts");
+  check("NEW_FOLLOWER still honours the recipient's notifNewFollower preference inside the one funnel", /NEW_FOLLOWER: "notifNewFollower"/.test(n) && /prisma\.notification\.create\(/.test(n));
+  const row = read("src/components/notifications/NotificationRow.tsx");
+  check("the bell renders NEW_FOLLOWER as 'started following you.' linking to the actor's profile", /case "NEW_FOLLOWER"/.test(row) && /started following you\./.test(row));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§C  Item 6 — the Follow pill is brand green");
+{
+  const h = read("src/app/(app)/profile/[username]/ProfileHeader.tsx");
+  check("ProfileHeader's not-following pill: bg-green-400 (#4ade80) on black, no white", /"border-transparent bg-green-400 text-black hover:bg-green-300 disabled:opacity-60"/.test(h) && !/bg-white text-black hover:bg-ink-200/.test(h));
+  const ul = read("src/components/users/UserList.tsx");
+  check("UserList's Follow pill matches (the follow modals and the /followers pages)", /"bg-green-400 text-black hover:bg-green-300"/.test(ul) && !/bg-white text-black/.test(ul));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§D  Item 7 — a profile graphic is a link to that profile");
+{
+  const av = read("src/components/ui/Avatar.tsx");
+  check("Avatar takes profileHandle and wraps the tile in a Link that stops propagation (so a clickable parent keeps its own tap)",
+    /profileHandle\?: string \| null;/.test(av) && /if \(!profileHandle\) return tile;/.test(av) && /href=\{`\/profile\/\$\{profileHandle\}`\}\s*onClick=\{\(e\) => e\.stopPropagation\(\)\}/.test(av));
+  const aa = read("src/components/ui/AuthorAvatar.tsx");
+  check("AuthorAvatar passes the handle only when asked (linkToProfile) and only for humans (Max's orb path is untouched)",
+    /linkToProfile = false,/.test(aa) && /profileHandle=\{linkToProfile && user\.username \? user\.username : null\}/.test(aa) && /if \(isMaxAI\(user\)\) \{[\s\S]*?<MaxAvatar/.test(aa));
+  const pc = read("src/components/post/PostCard.tsx");
+  check("PostCard: the quoted post's author graphic links (the quote frame is a div, not an anchor)", /src=\{post\.author\.avatarUrl\}\s*alt=\{post\.author\.username\}\s*size=\{32\}\s*profileHandle=\{post\.author\.username\}/.test(pc));
+  check("…and the main author's avatar is still a Link (unchanged)", /<Link href=\{`\/profile\/\$\{post\.author\.username\}`\}[\s\S]{0,200}<Avatar/.test(pc) || /href=\{`\/profile\/\$\{post\.author\.username\}`\}/.test(pc));
+  const hl = read("src/components/launchpad/HoldersList.tsx");
+  check("HoldersList: a REAL handle links; a cast handle (hideWallets) stays a plain image", /\{h\.username \? \(\s*<Link\s*href=\{`\/profile\/\$\{h\.username\}`\}/.test(hl) && /\) : \(\s*<img/.test(hl));
+  const tv = read("src/components/launchpad/tradeViewV2/TradeViewV2.tsx");
+  check("the creator hover card's avatar links on the same gate as its @handle (an unresolved wallet stays plain)", /\{p\.handleIsResolved === false \? \(\s*<Tv2Img[\s\S]*?\) : \(\s*<a\s*href=\{`\/profile\/\$\{p\.handle\}`\}/.test(tv));
+  check("no nested anchors: the DM inbox rows (already Links) do not pass profileHandle", !/profileHandle/.test(read("src/components/messages/ConversationList.tsx")));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§E  Items 11 + 12 — overall value only, a clean stroke");
+{
+  const p = read("src/components/profile/ProfilePortfolioBox.tsx");
+  check("no range toggles: no useState, no RANGES tab list, no 24H/7D/30D buttons", !/useState/.test(p) && !/const RANGES/.test(p) && !/"24H"|"7D"|"30D"/.test(p) && !/setRange/.test(p));
+  check("the headline delta is the whole-life move (value − invested) labelled 'all time'", /const overallChangeUsd = portfolio\.valueUsd - portfolio\.investedUsd;/.test(p) && /signedUsd\(overallChangeUsd\)/.test(p) && /all time/.test(p));
+  check("the chart draws the widest series on offer as the overall picture", /OVERALL_RANGE: PortfolioRange = "30d"/.test(p) && /portfolio\.ranges\[OVERALL_RANGE\]/.test(p));
+  check("no gradient wash: no linearGradient, no useId, no area path, one stroke path with fill=none", !/linearGradient/.test(p) && !/useId/.test(p) && !/area/.test(p) && (p.match(/<path/g) ?? []).length === 1 && /fill="none"/.test(p));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);
