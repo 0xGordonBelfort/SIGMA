@@ -115,12 +115,26 @@ export async function POST(
     create: { followerId: me.id, followingId: target.id },
   });
 
+  // AWAITED (beta item 4, founder 2026-10-23: "Follow alerts missing from
+  // notifications"). This used to be fire-and-forget: on a serverless
+  // runtime the function can be frozen the moment the response is sent,
+  // before the block lookup, the preference read and the insert complete —
+  // the follow landed, the bell row did not. Awaiting costs the follower
+  // one indexed lookup and one insert of latency; a bell failure still
+  // never fails the follow (logged, not thrown).
   if (!existing) {
-    createNotification({
-      recipientId: target.id,
-      actorId: me.id,
-      type: "NEW_FOLLOWER",
-    }).catch(() => {});
+    try {
+      await createNotification({
+        recipientId: target.id,
+        actorId: me.id,
+        type: "NEW_FOLLOWER",
+      });
+    } catch (e) {
+      console.error(
+        `[follow] NEW_FOLLOWER bell failed for ${me.id} -> ${target.id}:`,
+        e instanceof Error ? e.message : e
+      );
+    }
   }
 
   return NextResponse.json({

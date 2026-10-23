@@ -12,6 +12,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { createNotification } from "@/lib/notifications";
 import {
   isValidSolana,
   isValidBitcoin,
@@ -530,6 +531,21 @@ export async function POST(req: Request) {
     );
   } else if (founder.id !== user.id) {
     try {
+      // First time only: the founder's bell rings for every new signup
+      // (beta item 4). This path wrote the Follow row directly and never
+      // rang the bell, so the founder saw no alert for anyone who joined —
+      // and a later Follow click on the founder found the row and skipped
+      // the bell too. Same NEW_FOLLOWER funnel as the follow route
+      // (self / block / preference rules apply inside createNotification).
+      const already = await prisma.follow.findUnique({
+        where: {
+          followerId_followingId: {
+            followerId: user.id,
+            followingId: founder.id,
+          },
+        },
+        select: { id: true },
+      });
       await prisma.follow.upsert({
         where: {
           followerId_followingId: {
@@ -541,6 +557,18 @@ export async function POST(req: Request) {
         create: { followerId: user.id, followingId: founder.id },
       });
       followedFounder = true;
+      if (!already) {
+        await createNotification({
+          recipientId: founder.id,
+          actorId: user.id,
+          type: "NEW_FOLLOWER",
+        }).catch((e) =>
+          console.error(
+            `[bootstrap] founder NEW_FOLLOWER bell failed for user ${user.id}:`,
+            e instanceof Error ? e.message : e
+          )
+        );
+      }
     } catch (e) {
       console.error(
         `[bootstrap] founder auto-follow failed for user ${user.id}:`,
