@@ -225,7 +225,7 @@ export function UserList({
               "h-8 px-4 rounded-full text-sm font-semibold transition",
               u.viewerFollows
                 ? "bg-transparent border border-ink-400 text-white hover:bg-ink-700"
-                : "bg-white text-black hover:bg-ink-200"
+                : "bg-green-400 text-black hover:bg-green-300"
             )}
             style={{ minWidth: 86 }}
           >

@@ -707,7 +707,7 @@ export function ProfileHeader({
                 disabled={followLoading}
                 className={cn(
                   ROW_TEXT,
-                  "border-transparent bg-white text-black hover:bg-ink-200 disabled:opacity-60"
+                  "border-transparent bg-green-400 text-black hover:bg-green-300 disabled:opacity-60"
                 )}
                 style={{ minWidth: 96 }}
               >
