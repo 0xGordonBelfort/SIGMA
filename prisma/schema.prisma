@@ -157,8 +157,8 @@ model User {
   reposts                  Repost[]
   dmParticipations         ConversationParticipant[]
   sentMessages             DirectMessage[]
-  dmReactions            DirectMessageReaction[] @relation("DirectMessageReactions")
-  externalCommunities    ExternalCommunity[] @relation("ExternalCommunitiesCreated")
+  dmReactions              DirectMessageReaction[]   @relation("DirectMessageReactions")
+  externalCommunities      ExternalCommunity[]       @relation("ExternalCommunitiesCreated")
   ownedOrgs                Organization[]            @relation("OrgOwner")
   orgMemberships           OrganizationMember[]
   // Users I follow
@@ -530,7 +530,7 @@ model ConversationParticipant {
 }
 
 model DirectMessage {
-  id             String   @id @default(cuid())
+  id             String    @id @default(cuid())
   conversationId String
   senderId       String
   body           String
@@ -547,10 +547,10 @@ model DirectMessage {
   replyToId      String?
   pinnedAt       DateTime?
   deletedAt      DateTime?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime  @default(now())
 
-  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  sender       User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  conversation Conversation            @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User                    @relation(fields: [senderId], references: [id], onDelete: Cascade)
   reactions    DirectMessageReaction[]
 
   @@index([conversationId, createdAt])
@@ -617,6 +617,11 @@ model Post {
   streamId         String?
   // Quote post — references the post being quoted
   quotedPostId     String?
+  // The thesis market this post shares (founder correction 2026-10-23: a
+  // new thesis market auto-shares to the timeline). A loose id like
+  // quotedLaunchMint — the shaper resolves it; a vanished market leaves the
+  // post standing. Applied by prisma/sql/2026-10-23-post-quoted-market.sql.
+  quotedMarketId   String?
   // Token Q-card — mint of a launch this post quotes (renders the
   // LaunchCueCard "Q-card" on the timeline). Not a DB relation: it
   // points at a FakeSigmaLaunch by mint, resolved client/shaper side.
@@ -667,6 +672,7 @@ model Post {
   @@index([createdAt])
   @@index([parentPostId, createdAt])
   @@index([quotedPostId])
+  @@index([quotedMarketId])
   // Ranked For You reads sort on the materialized score.
   @@index([feedScore])
   // Subscriber-only content lookups per creator (phase 3).
@@ -2339,8 +2345,8 @@ model PredictionMarket {
   // Origin stream — set when a host proposes a market from a live
   // room. Optional because markets can be created from the
   // /prediction-markets page directly with no live-room context.
-  streamId String?
-  stream   Stream? @relation(fields: [streamId], references: [id], onDelete: SetNull)
+  streamId  String?
+  stream    Stream? @relation(fields: [streamId], references: [id], onDelete: SetNull)
   // THESIS MARKET (founder 2026-10-23, beta item 26): a binary yes/no
   // conviction bet posted against a token from the trading modal — the
   // poster seeds the pool with an opening position, others buy yes or no.
@@ -2960,14 +2966,14 @@ model TokenLaunch {
   /// express holders through `holdersBps`; the resolver reads this flag as
   /// the split 0 / 0 / leg so a pre-pivot row keeps its meaning. `goldenHour`
   /// above is the older standalone card's flag, read the same way.
-  gold           Boolean @default(false)
+  gold             Boolean @default(false)
   /// The creator's chosen hour (UTC, 0–23) in which the HOLDERS share of the
   /// creator leg is not charged (the Golden Hour waives that share only, O4).
   /// Set at creation, changeable by the creator afterwards via
   /// `set_gold_hour` / `setGoldHour` — the chain is the authority and this
   /// column mirrors it. Null when the launch has no hour (`holdersBps` 0 —
   /// the chain stores 255 — or a legacy row that is not Gold).
-  goldHourUtc    Int?
+  goldHourUtc      Int?
   /// Big Red's buyback/liquidity split in bps of the pot (2000–8000, step
   /// 100; 5000 = even). Persisted so the dashboard can show the split the
   /// creator picked BEFORE a chain read lands; `BigRedState.buyback_bps` is
@@ -2981,14 +2987,14 @@ model TokenLaunch {
   /// stock badge (D6: shown when the registry class is `equity`) had no
   /// data. Null on rows that predate it; readers treat null as the chain's
   /// native coin for DISPLAY only and never backfill.
-  quoteAssetKey  String?
+  quoteAssetKey    String?
   /// The TEAM wallet (docs/fee-split-pivot-2026-10-11.md F5: the referral
   /// system became the team wallet). The ONE wallet the creator named at
   /// creation to receive `teamBps` of the creator leg on every trade, OUT OF
   /// THE CREATOR'S OWN CUT; Sigma's and the liquidity legs never change. Both
   /// write routes re-run the badge check (D9) before persisting it. Null = no
   /// team share (teamBps 0), or a legacy row.
-  referralWallet String?
+  referralWallet   String?
 
   // ── The fee split (pivot §6.1 O9, §6.7) — HAND-APPLIED SQL ONLY ──
   // prisma/sql/2026-10-11-fee-split.sql adds the three columns; the build
@@ -3090,11 +3096,11 @@ model TokenLaunch {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  trades           TokenTrade[]
-  whitelistEntries LaunchWhitelistEntry[]
+  trades            TokenTrade[]
+  whitelistEntries  LaunchWhitelistEntry[]
   // The launch's token-gated community (1:1). Optional back-relation —
   // auto-created on launch so every coin has a community at /c/[mint].
-  community        Community?
+  community         Community?
   // The pre-launch marketing allocation registered at creation (1:1,
   // optional). The
   // campaign outlives the launch row — SetNull on its side — because the
@@ -5219,17 +5225,17 @@ model MarketToken {
 
   // 24h transaction count (buys + sells) — drives the screener's TXNS
   // column. Nullable: a pair the vendor has no tape for prints an em dash.
-  txns24h Int?
+  txns24h      Int?
   // Per-window tape (founder 2026-10-23, beta item 16: the DEX timeframe
   // selector is 5m · 1h · 6h · 24h, each a MEASURED figure from the vendor,
   // never a ratio of the 24h). Nullable — the vendor omits short windows on
   // quiet pairs. Hand-applied by prisma/sql/2026-10-23-market-token-windows.sql.
-  volume5mUsd Decimal? @db.Decimal(20, 6)
-  volume1hUsd Decimal? @db.Decimal(20, 6)
-  volume6hUsd Decimal? @db.Decimal(20, 6)
-  txns5m      Int?
-  txns1h      Int?
-  txns6h      Int?
+  volume5mUsd  Decimal? @db.Decimal(20, 6)
+  volume1hUsd  Decimal? @db.Decimal(20, 6)
+  volume6hUsd  Decimal? @db.Decimal(20, 6)
+  txns5m       Int?
+  txns1h       Int?
+  txns6h       Int?
   // The pool's paired asset (beta item 18: the row's corner overlay is the
   // liquidity-pool pair, hover names the paired asset). Same SQL file.
   quoteSymbol  String?
@@ -5469,20 +5475,20 @@ model MarketingParticipant {
 // (src/lib/marketing/tickerMatch.ts) at scoring time; a post naming n
 // registered tickers splits its points n ways via XPostScore.
 model XPost {
-  id            String     @id // X post id
+  id            String       @id // X post id
   xAccountId    String
-  xAccount      XAccount   @relation(fields: [xAccountId], references: [id], onDelete: Cascade)
+  xAccount      XAccount     @relation(fields: [xAccountId], references: [id], onDelete: Cascade)
   authorXUserId String
   kind          XPostKind
   text          String
   postedAt      DateTime
-  likeCount     Int        @default(0)
-  replyCount    Int        @default(0)
-  repostCount   Int        @default(0)
-  quoteCount    Int        @default(0)
+  likeCount     Int          @default(0)
+  replyCount    Int          @default(0)
+  repostCount   Int          @default(0)
+  quoteCount    Int          @default(0)
   tickers       String[]
-  fetchedAt     DateTime   @default(now())
-  updatedAt     DateTime   @updatedAt
+  fetchedAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
   scores        XPostScore[]
 
   @@index([xAccountId, postedAt])

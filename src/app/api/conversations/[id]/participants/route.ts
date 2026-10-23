@@ -26,10 +26,14 @@ import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { getBadgesForUsers } from "@/lib/badges";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
-import { GROUP_MAX_PARTICIPANTS, blockPairs, planGroupAdd } from "@/lib/messages/groupAdd";
+import { blockPairs, planGroupAdd } from "@/lib/messages/groupAdd";
 
+// No group-size cap (founder correction 2026-10-23). The bound here is the
+// REQUEST's — one picker's worth of ids per call, so a single body cannot
+// carry an unbounded list — never a ceiling on the group.
+const ADD_BATCH_MAX = 200;
 const AddSchema = z.object({
-  userIds: z.array(z.string().min(1)).min(1).max(GROUP_MAX_PARTICIPANTS),
+  userIds: z.array(z.string().min(1)).min(1).max(ADD_BATCH_MAX),
 });
 
 export async function POST(

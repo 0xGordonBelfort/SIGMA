@@ -49,7 +49,9 @@ import {
   type LucideIcon,
   Loader2,
   RotateCw,
+  Target,
 } from "lucide-react";
+import { ThesisMarketsBoard } from "@/components/thesis/ThesisMarketsBoard";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
 import { useSigma, type UseSigmaApi } from "@/lib/solana/useSigma";
@@ -1218,6 +1220,7 @@ const SUBTAB_ICON: Record<DexSubTab, LucideIcon> = {
   gainers: TrendingUp,
   movers: Activity,
   allpairs: List,
+  thesis: Target,
 };
 
 // Round 20: BuyAmountSelector + the second-bar Instant Buy cluster were
@@ -3271,7 +3274,11 @@ export function DexScreener({
               message. Telling a user "No tokens match" while the market feed
               is still loading — or while it is DOWN — sends them to widen
               filters that were never the problem. */}
-          {!rowsLoaded && rowsLoading ? (
+          {sub === "thesis" ? (
+            // Thesis markets across every token (founder correction
+            // 2026-10-23) — the shared cards, not pair rows.
+            <ThesisMarketsBoard testIdPrefix="dex-thesis" />
+          ) : !rowsLoaded && rowsLoading ? (
             <div
               className="mt-6 flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/10 py-12 text-[13px] text-ink-500"
               data-testid="dex-rows-loading"

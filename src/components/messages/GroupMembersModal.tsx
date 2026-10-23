@@ -24,7 +24,7 @@ export interface GroupMember extends Person {
 
 /** Why an add was refused, in the user's terms. Mirrors the branches of
  *  POST /api/conversations/[id]/participants exactly. */
-export function addMembersFailureMessage(status: number, code?: string, max?: number): string {
+export function addMembersFailureMessage(status: number, code?: string): string {
   if (status === 429) return "Slow down — try again in a moment.";
   if (status === 403) {
     return code === "BLOCKED"
@@ -33,7 +33,6 @@ export function addMembersFailureMessage(status: number, code?: string, max?: nu
   }
   if (status === 404) return "One of those accounts no longer exists.";
   if (status === 400) {
-    if (code === "GROUP_FULL") return `Groups hold up to ${max ?? 20} people.`;
     if (code === "NOT_A_GROUP") return "Start a group from New Message to add more people.";
     if (code === "NO_NEW_MEMBERS") return "Everyone you picked is already here.";
     return "Those people couldn't be added as picked.";
@@ -95,7 +94,6 @@ export function GroupMembersModal({
       const data = (await res.json().catch(() => ({}))) as {
         others?: GroupMember[];
         error?: string;
-        max?: number;
       };
       if (res.ok && Array.isArray(data.others)) {
         onAdded(data.others);
@@ -104,7 +102,7 @@ export function GroupMembersModal({
         setAdding(false);
         return;
       }
-      setError(addMembersFailureMessage(res.status, data.error, data.max));
+      setError(addMembersFailureMessage(res.status, data.error));
     } catch {
       setError("Couldn't reach Sigma. Check your connection and try again.");
     }

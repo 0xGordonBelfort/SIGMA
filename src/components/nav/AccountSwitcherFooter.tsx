@@ -184,9 +184,11 @@ export interface AccountSwitcherFooterProps {
    *  the action tiles the rail owns), then the Σ account-balance tile —
    *  every tile the 36px square of the nav's Marketplace / DEX tiles.
    *  "stack" is the original three-row layout the mobile drawer keeps. */
-  variant?: "stack" | "row";
-  /** The tiles the rail places between the rank tile and the Σ (row only). */
-  rowTiles?: React.ReactNode;
+  variant?: "stack" | "panel";
+  /** panel: the full-width Create control the rail places on top. */
+  createSlot?: React.ReactNode;
+  /** panel: the four action tiles the rail places under the rank bar. */
+  tiles?: React.ReactNode;
   /** Viewer's rank on the global diamond board and the board's size. Null
    *  rank renders the count alone rather than a fabricated position. */
   diamondRank?: number | null;
@@ -204,7 +206,8 @@ export function AccountSwitcherFooter({
   onSwitched,
   showSearch = true,
   variant = "stack",
-  rowTiles,
+  createSlot,
+  tiles,
   diamondRank = null,
   diamondTotal = 0,
 }: AccountSwitcherFooterProps) {
@@ -760,31 +763,6 @@ export function AccountSwitcherFooter({
   // The rank TILE (row layout): the same leaderboard launcher as the bar,
   // as a 36px square — the diamond over a compact figure (rank when it
   // resolved, the diamond total otherwise), the full facts in the tooltip.
-  const rankTile = (
-    <Link
-      ref={pointsBarRef}
-      href="/leaderboard"
-      onClick={diamondBoard.onTriggerClick}
-      onMouseEnter={preloadDiamondLeaderboard}
-      onFocus={preloadDiamondLeaderboard}
-      title={barSummary || "Diamond Leaderboard"}
-      aria-label={
-        barSummarySpoken
-          ? `${barSummarySpoken} — open Diamond Leaderboard`
-          : "Open Diamond Leaderboard"
-      }
-      data-testid="footer-rank-tile"
-      className="inline-flex h-9 w-9 shrink-0 flex-col items-center justify-center gap-[1px] rounded-lg border border-green-400/50 bg-green-400/10 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/20 active:scale-95"
-    >
-      <DiamondGlyph size={13} className="shrink-0 text-green-300" />
-      <span
-        key={livePoints}
-        className="sigma-count-pop max-w-[34px] truncate text-[8px] font-black leading-none tabular-nums"
-      >
-        {diamondRank != null ? `#${diamondRank}` : formatPoints(livePoints)}
-      </span>
-    </Link>
-  );
   const linkedAccountsRow = (
     <>
         {linkedAccounts.length > 0 && (
@@ -898,7 +876,7 @@ export function AccountSwitcherFooter({
           // stays proportional. Default state is GREEN
           // (connected) since Privy provisions on signup —
           // see displayedAddress fallback above.
-          variant === "row" ? "h-9 w-9" : "h-8 w-8",
+          "h-8 w-8",
           "rounded-lg inline-flex items-center justify-center border p-0 transition-all duration-150 ease-out active:scale-95",
           // Open state brightens the tile the way the old address
           // control did, so the trigger reads as "currently showing
@@ -926,7 +904,7 @@ export function AccountSwitcherFooter({
             so passing 26 produces a ~21px visible Σ —
             proportional to the previous 30-in-36 ratio. */}
         <SigmaMark
-          size={variant === "row" ? 28 : 26}
+          size={26}
           fill="transparent"
           stroke="transparent"
           glyphFill={accentGlyph}
@@ -1032,16 +1010,27 @@ export function AccountSwitcherFooter({
 
   return (
     <>
-      {variant === "row" ? (
-        <div className="space-y-2">
-          {linkedAccountsRow}
+      {variant === "panel" ? (
+        /* ── THE PANEL (founder correction 2026-10-23) ─────────────────
+           Top to bottom, every row the rail's full width:
+             [ Create — full size                     ]
+             [ rank bar                               ]
+             [callouts][settings][verification][clips]   ← under the rank bar
+             [Σ] [linked accounts → ]                    ← the Σ stays bottom-left
+           The Σ keeps its wallet hover (portfolio panel: deposit, withdraw)
+           and its stack size; the other icons on its eye line run right. */
+        <div className="space-y-2" data-testid="footer-panel">
+          {createSlot}
+          <div className="px-2">{rankBar}</div>
+          <div className="flex items-center gap-1.5 px-2" data-testid="footer-tiles">
+            {tiles}
+          </div>
           <div
-            className="-mx-1 flex items-center justify-between gap-[3px] border-t border-ink-700/60 pt-2"
-            data-testid="footer-row"
+            className="flex items-center gap-3 border-t border-ink-700/60 px-2 pt-2"
+            data-testid="footer-wallet-row"
           >
-            {rankTile}
-            {rowTiles}
             {sigmaTrigger}
+            {linkedAccountsRow}
           </div>
         </div>
       ) : (

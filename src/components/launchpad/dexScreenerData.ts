@@ -21,13 +21,17 @@ export type DexSubTab =
   | "newpairs"
   | "gainers"
   | "movers"
-  | "allpairs";
+  | "allpairs"
+  /** Thesis markets across every token (founder correction 2026-10-23) —
+   *  the screener renders the shared board instead of pair rows. */
+  | "thesis";
 
 export const DEX_SUBTABS: { key: DexSubTab; label: string }[] = [
   { key: "allpairs", label: "All Pairs" },
   { key: "newpairs", label: "New Pairs" },
   { key: "gainers", label: "Top Gainers" },
   { key: "movers", label: "Top Movers" },
+  { key: "thesis", label: "Thesis Markets" },
   { key: "watchlist", label: "Watchlist" },
 ];
 
@@ -810,6 +814,9 @@ export function rowsForSubTab(rows: DexRow[], tab: DexSubTab, window: DexWindow 
       return r.sort((a, b) => b.change24h - a.change24h);
     case "movers":
       return r.sort((a, b) => (volumeForWindow(b, window) ?? 0) - (volumeForWindow(a, window) ?? 0));
+    case "thesis":
+      // Not pair rows at all — the screener mounts ThesisMarketsBoard.
+      return [];
     case "allpairs":
     default:
       return r.sort(byTrending(window));

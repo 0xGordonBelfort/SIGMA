@@ -4,16 +4,15 @@
 // the thread and the users, then asks this what the add means.
 //
 // Founder 2026-10-23 (beta item 1): any current participant can add; a 1:1
-// never grows in place (its pairKey dedupe would break); groups hold 20.
-
-/** Same ceiling as CreateSchema's userIds in POST /api/conversations. */
-export const GROUP_MAX_PARTICIPANTS = 20;
+// never grows in place (its pairKey dedupe would break). Founder correction
+// 2026-10-23: NO SIZE CAP — "no twenty, no thousand"; a group grows as far
+// as its members take it. The route still refuses a non-member (403) and a
+// blocked pairing (403), and that is the whole rule.
 
 export type GroupAddRefusal =
   | { ok: false; error: "FORBIDDEN"; status: 403 }
   | { ok: false; error: "NOT_A_GROUP"; status: 400 }
-  | { ok: false; error: "NO_NEW_MEMBERS"; status: 400 }
-  | { ok: false; error: "GROUP_FULL"; status: 400; max: number };
+  | { ok: false; error: "NO_NEW_MEMBERS"; status: 400 };
 
 export type GroupAddPlan = { ok: true; add: string[] } | GroupAddRefusal;
 
@@ -23,9 +22,7 @@ export function planGroupAdd(input: {
   memberIds: Iterable<string>;
   isGroup: boolean;
   requestedIds: Iterable<string>;
-  max?: number;
 }): GroupAddPlan {
-  const max = input.max ?? GROUP_MAX_PARTICIPANTS;
   const members = new Set(input.memberIds);
   if (!members.has(input.viewerId)) return { ok: false, error: "FORBIDDEN", status: 403 };
   if (!input.isGroup) return { ok: false, error: "NOT_A_GROUP", status: 400 };
@@ -34,9 +31,6 @@ export function planGroupAdd(input: {
     (id) => id !== input.viewerId && !members.has(id)
   );
   if (add.length === 0) return { ok: false, error: "NO_NEW_MEMBERS", status: 400 };
-  if (members.size + add.length > max) {
-    return { ok: false, error: "GROUP_FULL", status: 400, max };
-  }
   return { ok: true, add };
 }
 

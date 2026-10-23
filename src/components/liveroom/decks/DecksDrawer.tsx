@@ -103,6 +103,8 @@ import {
 // (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
 // triggers the same purchase execution flow as /diamonds.
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
+import { ThesisMarketCard } from "@/components/thesis/ThesisMarketCard";
+import { useThesisMarkets } from "@/components/thesis/useThesisMarkets";
 import { TokenCalloutsPanel } from "@/components/liveroom/content/ContentSlot";
 import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
 import { SocialIcon, XLogo } from "@/components/launchpad/TerminalTokenRow";
@@ -4214,8 +4216,13 @@ function PredictionsPanel({
   onMenu: (rect: DOMRect) => void;
 }) {
   const { markets } = useDeckFixtures();
+  // REAL thesis markets, every token (founder correction 2026-10-23:
+  // "appear under a thesis markets tab in live rooms") — the shared card,
+  // above whatever demo furniture the room carries.
+  const real = useThesisMarkets(null);
   const q = query.trim().toLowerCase();
   const shown = markets.filter((m) => !q || m.question.toLowerCase().includes(q));
+  const realShown = (real.markets ?? []).filter((m) => !q || m.question.toLowerCase().includes(q));
   const engagementBaseline = useMemo<EngagementBaseline[]>(
     () =>
       markets.map((m) => ({
@@ -4229,6 +4236,13 @@ function PredictionsPanel({
     <CardEngagementScope items={engagementBaseline}>
       {/* Callout-family bubbles — see the DECK_BUBBLE note. */}
       <div data-deck-scroll className={DECK_BUBBLE_SCROLLER}>
+        {realShown.length > 0 && (
+          <div className="space-y-2 px-1 pb-2" data-testid="deck-thesis-markets">
+            {realShown.map((m) => (
+              <ThesisMarketCard key={m.id} market={m} showToken testIdPrefix="deck-thesis" onChanged={() => void real.reload()} />
+            ))}
+          </div>
+        )}
         <div className={DECK_BUBBLE_LIST}>
           {shown.map((m) => (
             <MarketBubble
@@ -4240,7 +4254,8 @@ function PredictionsPanel({
           ))}
         </div>
         {shown.length === 0 &&
-          (markets.length === 0 ? (
+          realShown.length === 0 &&
+          (markets.length === 0 && (real.markets ?? []).length === 0 ? (
             <DeckNoFeed />
           ) : (
             // Same distinction every other deck draws: an empty FEED and an

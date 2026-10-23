@@ -42,7 +42,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
-import { blockPairs, GROUP_MAX_PARTICIPANTS, planGroupAdd } from "../src/lib/messages/groupAdd";
+import { blockPairs, planGroupAdd } from "../src/lib/messages/groupAdd";
 import {
   DM_REACTION_EMOJIS,
   dmActionAllowed,
@@ -92,15 +92,16 @@ section("§A  Executed: the add-member rules");
   check("a non-participant is refused → FORBIDDEN 403 (before the group check)", !r5.ok && r5.error === "FORBIDDEN" && r5.status === 403, JSON.stringify(r5));
   const r6 = planGroupAdd({ viewerId: "x", memberIds: ["x", "a"], isGroup: false, requestedIds: ["c"] });
   check("…and FORBIDDEN wins over NOT_A_GROUP only when the viewer is outside", !r6.ok && r6.error === "NOT_A_GROUP", JSON.stringify(r6));
-  const full = Array.from({ length: GROUP_MAX_PARTICIPANTS - 1 }, (_, i) => `u${i}`);
-  const r7 = planGroupAdd({ viewerId: "u0", memberIds: full, isGroup: true, requestedIds: ["n1"] });
-  const r8 = planGroupAdd({ viewerId: "u0", memberIds: full, isGroup: true, requestedIds: ["n1", "n2"] });
+  const big = Array.from({ length: 2500 }, (_, i) => `u${i}`);
+  const r7 = planGroupAdd({ viewerId: "u0", memberIds: big, isGroup: true, requestedIds: ["n1", "n2"] });
   check(
-    `the cap is ${GROUP_MAX_PARTICIPANTS} people total: 19 + 1 fits, 19 + 2 → GROUP_FULL carrying max`,
-    r7.ok && !r8.ok && r8.error === "GROUP_FULL" && r8.max === GROUP_MAX_PARTICIPANTS,
-    JSON.stringify({ r7, r8 })
+    "NO size cap (founder correction 2026-10-23): a 2,500-member group still takes two more",
+    r7.ok && r7.add.join(",") === "n1,n2",
+    JSON.stringify(r7)
   );
-  check("GROUP_MAX_PARTICIPANTS matches the create route's userIds max", GROUP_MAX_PARTICIPANTS === 20 && /userIds: z\.array\(z\.string\(\)\.min\(1\)\)\.max\(20\)/.test(read("src/app/api/conversations/route.ts")));
+  const lib = read("src/lib/messages/groupAdd.ts");
+  check("no GROUP_FULL branch and no GROUP_MAX_PARTICIPANTS anywhere in the add path", !/GROUP_FULL|GROUP_MAX_PARTICIPANTS/.test(lib) && !/GROUP_FULL|GROUP_MAX_PARTICIPANTS/.test(read("src/app/api/conversations/[id]/participants/route.ts")) && !/GROUP_FULL/.test(read("src/components/messages/GroupMembersModal.tsx")));
+  check("the route bounds the REQUEST (one batch of ids), never the group", /const ADD_BATCH_MAX = 200;/.test(read("src/app/api/conversations/[id]/participants/route.ts")) && /\.min\(1\)\.max\(ADD_BATCH_MAX\)/.test(read("src/app/api/conversations/[id]/participants/route.ts")));
   const pairs = blockPairs(["me", "a"], ["c", "d"]);
   const key = (p: { blockerId: string; blockedId: string }) => `${p.blockerId}>${p.blockedId}`;
   const want = ["me>c", "c>me", "a>c", "c>a", "me>d", "d>me", "a>d", "d>a"];
@@ -149,7 +150,7 @@ section("§D  One people picker");
   check("usePeoplePicker owns the Suggested fetch and the debounced search", /export function usePeopleSuggestions\(/.test(hook) && /export function usePeopleSearch\(q: string\)/.test(hook) && /\/api\/users\/search\?q=/.test(hook));
   check("NewMessageModal reads the hook and keeps no copy of either fetch", /usePeopleSuggestions\(\)/.test(nm) && /usePeopleSearch\(q\)/.test(nm) && !/\/api\/users\/search/.test(nm) && !/following\?limit=30/.test(nm));
   check("GroupMembersModal reads the same hook, filters people already inside, posts to the participants route", /usePeopleSuggestions\(\)/.test(gm) && /usePeopleSearch\(q\)/.test(gm) && /filter\(\(u\) => !memberIds\.has\(u\.id\)\)/.test(gm) && /\/api\/conversations\/\$\{conversationId\}\/participants/.test(gm));
-  check("the modal's refusal copy mirrors every route branch", ["BLOCKED", "GROUP_FULL", "NOT_A_GROUP", "NO_NEW_MEMBERS", "429", "404", "401"].every((c) => has(gm, c)));
+  check("the modal's refusal copy mirrors every route branch", ["BLOCKED", "NOT_A_GROUP", "NO_NEW_MEMBERS", "429", "404", "401"].every((c) => has(gm, c)));
   check("no filler people list anywhere in the picker (honest empty state)", !/mock-\d|sigma_og|FILLER/.test(hook + gm + nm));
 }
 

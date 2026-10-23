@@ -149,6 +149,9 @@ const CreateSchema = z.object({
   // Mint of a launch this post quotes — renders as a token Q-card on
   // the timeline (resolved against FakeSigmaLaunch in the shaper).
   quotedLaunchMint: z.string().nullable().optional(),
+  // Id of the THESIS MARKET this post shares (founder correction
+  // 2026-10-23) — renders the shared ThesisMarketCard under the body.
+  quotedMarketId: z.string().max(64).nullable().optional(),
   // When set, the post is a "live space share" — feed renders it as a card
   // with the live-space metadata. Author can pair quote text with the share.
   streamId: z.string().nullable().optional(),
@@ -185,7 +188,7 @@ export async function POST(req: Request) {
   }
   // Quote posts may have empty body + no media (the quoted post itself is
   // content). Stream-share posts are similarly content-bearing on their own.
-  const isQuote = !!body.quotedPostId || !!body.quotedLaunchMint;
+  const isQuote = !!body.quotedPostId || !!body.quotedLaunchMint || !!body.quotedMarketId;
   const isStreamShare = !!body.streamId;
   if (!isQuote && !isStreamShare && !body.body && body.media.length === 0) {
     return NextResponse.json(
@@ -296,6 +299,17 @@ export async function POST(req: Request) {
     }
   }
 
+  if (body.quotedMarketId) {
+    // A thesis market only — a plain prediction market is not a post card.
+    const market = await prisma.predictionMarket.findFirst({
+      where: { id: body.quotedMarketId, tokenMint: { not: null } },
+      select: { id: true },
+    });
+    if (!market) {
+      return NextResponse.json({ error: "MARKET_NOT_FOUND" }, { status: 404 });
+    }
+  }
+
   const hasVideo = body.media.some((m) => m.kind === "video");
   const hasImage = body.media.some((m) => m.kind === "image");
   let type: "TEXT" | "PHOTO" | "VIDEO" | "MIXED" = "TEXT";
@@ -310,6 +324,7 @@ export async function POST(req: Request) {
       type,
       quotedPostId: body.quotedPostId ?? null,
       quotedLaunchMint: body.quotedLaunchMint ?? null,
+      quotedMarketId: body.quotedMarketId ?? null,
       streamId: body.streamId ?? null,
       media: {
         create: body.media.map((m, i) => ({

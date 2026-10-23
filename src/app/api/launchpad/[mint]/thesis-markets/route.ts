@@ -12,6 +12,10 @@
 //          signed-in user may post (a regular thesis is text; a thesis
 //          MARKET is money behind it, open to everyone).
 //
+// The reader is src/lib/thesisMarkets/list.ts — one for every surface (the
+// DEX's Thesis Markets tab and the live room's deck read the global
+// /api/thesis-markets). A new market auto-shares to the timeline (POST).
+//
 // A thesis market is SCOPED TO ITS TOKEN PAGE. It is user-created without
 // the admin approval a suggested market goes through, so every site-wide
 // open-market read (the /prediction-markets feed, the home feed's discovery
@@ -39,10 +43,10 @@ import {
 } from "@/lib/prediction-markets/paperBet";
 import { resolveExternalToken } from "@/lib/communities/externalCommunity";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
+import { listThesisMarkets, thesisMarketShareBody } from "@/lib/thesisMarkets/list";
 
 export const dynamic = "force-dynamic";
 
-const LIST_LIMIT = 20;
 const QUESTION_MIN = 15;
 const QUESTION_MAX = 200;
 /** A slug collision (6 random chars) is replayed, like a serialization
@@ -59,100 +63,6 @@ function slugFor(question: string): string {
       .replace(/^-|-$/g, "")
       .slice(0, 60) || "thesis";
   return `${base}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-export interface ThesisMarketRow {
-  id: string;
-  slug: string;
-  question: string;
-  poster: { username: string; displayName: string | null; avatarUrl: string | null };
-  /** The poster's opening position — their earliest bet on this market. */
-  opening: { side: "YES" | "NO"; stakeUsdc: number } | null;
-  /** The Yes outcome's current price, 0..1 — "the current odds". */
-  yesPrice: number;
-  /** Pool depth: every stake that has gone in, in USD. */
-  poolUsdc: number;
-  betCount: number;
-  closesAt: string;
-  outcomes: { yes: string; no: string };
-  /** The viewer's own open stake, by side (so a card can say "you hold"). */
-  mine: { yesUsdc: number; noUsdc: number } | null;
-}
-
-function sideOf(label: string): "YES" | "NO" {
-  return label.toLowerCase() === "yes" ? "YES" : "NO";
-}
-
-async function listMarkets(mint: string, viewerId: string | null): Promise<ThesisMarketRow[]> {
-  const rows = await prisma.predictionMarket.findMany({
-    where: { tokenMint: mint, status: "OPEN", engine: "AMM", escrowAddress: null },
-    orderBy: [{ volumeUsdc: "desc" }, { createdAt: "desc" }],
-    take: LIST_LIMIT,
-    include: {
-      outcomes: { orderBy: { order: "asc" }, select: { id: true, label: true, currentPrice: true } },
-      createdBy: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-    },
-  });
-  if (rows.length === 0) return [];
-  const ids = rows.map((m) => m.id);
-  const sideByOutcome = new Map<string, "YES" | "NO">();
-  for (const m of rows) for (const o of m.outcomes) sideByOutcome.set(o.id, sideOf(o.label));
-
-  // The poster's opening position: their earliest bet on their own market —
-  // one row per market (distinct), never every bet the market has taken.
-  const openings = await prisma.predictionBet.findMany({
-    where: {
-      status: "OPEN",
-      OR: rows.map((m) => ({ marketId: m.id, userId: m.createdBy.id })),
-    },
-    orderBy: { createdAt: "asc" },
-    distinct: ["marketId"],
-    select: { marketId: true, outcomeId: true, stakeUsdc: true },
-  });
-  const byMarket = new Map<string, { side: "YES" | "NO"; stakeUsdc: number }>();
-  for (const b of openings) {
-    byMarket.set(b.marketId, {
-      side: sideByOutcome.get(b.outcomeId) ?? "NO",
-      stakeUsdc: Number(b.stakeUsdc),
-    });
-  }
-  // The viewer's own stakes, summed in the database by side.
-  const mineBy = new Map<string, { yesUsdc: number; noUsdc: number }>();
-  if (viewerId) {
-    const sums = await prisma.predictionBet.groupBy({
-      by: ["marketId", "outcomeId"],
-      where: { marketId: { in: ids }, userId: viewerId, status: "OPEN" },
-      _sum: { stakeUsdc: true },
-    });
-    for (const s of sums) {
-      const cur = mineBy.get(s.marketId) ?? { yesUsdc: 0, noUsdc: 0 };
-      const usd = Number(s._sum.stakeUsdc ?? 0);
-      if (sideByOutcome.get(s.outcomeId) === "YES") cur.yesUsdc += usd;
-      else cur.noUsdc += usd;
-      mineBy.set(s.marketId, cur);
-    }
-  }
-  return rows.map((m) => {
-    const yes = m.outcomes.find((o) => sideOf(o.label) === "YES") ?? m.outcomes[0];
-    const no = m.outcomes.find((o) => sideOf(o.label) === "NO") ?? m.outcomes[1];
-    return {
-      id: m.id,
-      slug: m.slug,
-      question: m.question,
-      poster: {
-        username: m.createdBy.username,
-        displayName: m.createdBy.displayName,
-        avatarUrl: m.createdBy.avatarUrl,
-      },
-      opening: byMarket.get(m.id) ?? null,
-      yesPrice: yes ? Number(yes.currentPrice) : 0.5,
-      poolUsdc: Number(m.volumeUsdc),
-      betCount: m.betCount,
-      closesAt: m.closesAt.toISOString(),
-      outcomes: { yes: yes?.id ?? "", no: no?.id ?? "" },
-      mine: viewerId ? (mineBy.get(m.id) ?? { yesUsdc: 0, noUsdc: 0 }) : null,
-    };
-  });
 }
 
 /** The token a market may be about: a Sigma launch (its mint) or an indexed
@@ -177,7 +87,7 @@ export async function GET(
   } catch {
     viewerId = null;
   }
-  const markets = await listMarkets(mint, viewerId);
+  const markets = await listThesisMarkets({ mint, viewerId });
   return NextResponse.json({ markets });
 }
 
@@ -280,6 +190,26 @@ export async function POST(
     }
   }
 
-  const markets = await listMarkets(mint, user.id);
-  return NextResponse.json({ ok: true, marketId: result.id, markets });
+  // AUTO-SHARE TO THE TIMELINE (founder correction 2026-10-23): the new
+  // market is a post from its poster, the card under it the market itself
+  // (quotedMarketId). Best effort — a share that fails never fails the
+  // market that already exists.
+  let shared = false;
+  try {
+    const [row] = await listThesisMarkets({ ids: [result.id], viewerId: user.id });
+    await prisma.post.create({
+      data: {
+        authorId: user.id,
+        body: thesisMarketShareBody({ ticker: row?.token?.ticker ?? null, side: body.side, stakeUsdc: stake }),
+        type: "TEXT",
+        quotedMarketId: result.id,
+      },
+      select: { id: true },
+    });
+    shared = true;
+  } catch (err) {
+    console.error("[thesis-markets] timeline share failed:", err instanceof Error ? err.message : err);
+  }
+  const markets = await listThesisMarkets({ mint, viewerId: user.id });
+  return NextResponse.json({ ok: true, marketId: result.id, shared, markets });
 }

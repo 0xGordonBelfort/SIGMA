@@ -86,30 +86,39 @@ section("§A  Item 5 — Dashboard between Communities and MAXX AI");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-section("§B  Item 13 — one row at the bottom of the rail");
+section("§B  Correction 2026-10-23 — the footer panel");
 {
-  check("AccountSwitcherFooter has a \"row\" variant with rowTiles, defaulting to the stacked layout", /variant\?: "stack" \| "row";/.test(footer) && /rowTiles\?: React\.ReactNode;/.test(footer) && /variant = "stack",/.test(footer));
-  check("the row renders rank tile → rowTiles → Σ, in one flex row with a top hairline", /data-testid="footer-row"[\s\S]*?\{rankTile\}\s*\{rowTiles\}\s*\{sigmaTrigger\}/.test(footer) && /"-mx-1 flex items-center justify-between gap-\[3px\] border-t border-ink-700\/60 pt-2"/.test(footer));
-  check("the rank tile is a 36px square launching the Diamond Leaderboard (same handlers as the bar), diamond over a compact figure", /data-testid="footer-rank-tile"/.test(footer) && /className="inline-flex h-9 w-9 shrink-0 flex-col items-center justify-center/.test(footer) && /const rankTile = \(\s*<Link\s*ref=\{pointsBarRef\}\s*href="\/leaderboard"\s*onClick=\{diamondBoard\.onTriggerClick\}/.test(footer));
-  check("the Σ tile is 36px in the row (32px in the stack), glyph scaled with it", /variant === "row" \? "h-9 w-9" : "h-8 w-8",/.test(footer) && /size=\{variant === "row" \? 28 : 26\}/.test(footer));
-  check("each piece is built once and placed by the layout (rank bar, Σ trigger, linked-accounts row)", /const rankBar = \(/.test(footer) && /const sigmaTrigger = \(/.test(footer) && /const linkedAccountsRow = \(/.test(footer) && (footer.match(/ref=\{portfolioRootRef\}/g) ?? []).length === 1 && (footer.match(/ref=\{pointsBarRef\}/g) ?? []).length === 2);
+  check("AccountSwitcherFooter has a \"panel\" variant with createSlot + tiles, defaulting to the stacked layout", /variant\?: "stack" \| "panel";/.test(footer) && /createSlot\?: React\.ReactNode;/.test(footer) && /tiles\?: React\.ReactNode;/.test(footer) && /variant = "stack",/.test(footer) && !/rowTiles/.test(footer));
+  check("the panel, top to bottom: Create (full width) → rank bar → the four tiles → the Σ row with the linked accounts running right", /data-testid="footer-panel"[\s\S]*?\{createSlot\}\s*<div className="px-2">\{rankBar\}<\/div>\s*<div className="flex items-center gap-1\.5 px-2" data-testid="footer-tiles">\s*\{tiles\}\s*<\/div>\s*<div\s*className="flex items-center gap-3 border-t border-ink-700\/60 px-2 pt-2"\s*data-testid="footer-wallet-row"\s*>\s*\{sigmaTrigger\}\s*\{linkedAccountsRow\}/.test(footer));
+  check("the Σ keeps its stack size (32px, glyph 26) and its portfolio hover — one trigger, built once", /"h-8 w-8",/.test(footer) && /size=\{26\}/.test(footer) && (footer.match(/ref=\{portfolioRootRef\}/g) ?? []).length === 1 && !/const rankTile = \(/.test(footer));
+  check("the wide rank bar is the panel's rank row (one mount per layout)", /const rankBar = \(/.test(footer) && (footer.match(/ref=\{pointsBarRef\}/g) ?? []).length === 1);
   check("the stacked layout still exists for the mobile drawer (rank bar + wallet row + PTS pill)", /\{rankBar\}/.test(footer) && /\{sigmaTrigger\}/.test(footer) && /showSearch && \(\s*<a\s*ref=\{pointsPillRef\}/.test(footer));
 
   const footerBlock = rail.slice(rail.indexOf("<AccountSwitcherFooter"), rail.indexOf("</aside>"));
-  check("the desktop rail mounts the footer in the row variant, search off", /variant="row"/.test(footerBlock) && /showSearch=\{false\}/.test(footerBlock));
-  const tiles = footerBlock.slice(footerBlock.indexOf("rowTiles={"), footerBlock.indexOf("viewerUsername="));
+  check("the desktop rail mounts the panel, search off, Create full-size on top", /variant="panel"/.test(footerBlock) && /showSearch=\{false\}/.test(footerBlock) && /createSlot=\{<CreateMenu \/>\}/.test(footerBlock));
+  const tiles = footerBlock.slice(footerBlock.indexOf("tiles={"), footerBlock.indexOf("viewerUsername="));
   const order = [
-    tiles.indexOf("<CreateMenu compact />"),
     tiles.indexOf('aria-label="Open the Callout leaderboard"'),
     tiles.indexOf("<SettingsGearMenu"),
     tiles.indexOf("<OrganizationsIconButton"),
     tiles.indexOf('aria-label="Open Clips"'),
   ];
-  check("rowTiles, left to right: Create · Callouts · Settings · Verification (Organizations) · Clips", order.every((i) => i >= 0) && order.every((v, i, a) => i === 0 || v > a[i - 1]), order.join(","));
-  check("the rail no longer draws the full-width Create bar, the stacked footer or the 2×2 grid", !/<div className="mb-\[5px\]">\s*<CreateMenu \/>/.test(rail) && !/-mt-8 ml-auto grid w-fit grid-cols-2 gap-2/.test(rail));
-  check("CreateMenu's compact tile is the 36px solid-green square; its menu opens upward from the tile", /compact\s*\? "h-9 w-9 inline-flex items-center justify-center rounded-lg bg-green-400 text-black/.test(rail) && /compact \? "left-0 w-56" : "left-2 right-2"/.test(rail) && /data-testid=\{compact \? "footer-create-tile" : undefined\}/.test(rail));
-  check("every action tile keeps the NavIconTile square (h-9 w-9 rounded-lg, green hairline)", (tiles.match(/h-9 w-9 inline-flex items-center justify-center rounded-lg border/g) ?? []).length === 2 && /h-9 w-9 inline-flex items-center justify-center rounded-lg border/.test(rail.slice(rail.indexOf("function OrganizationsIconButton"))) && /h-9 w-9 inline-flex items-center justify-center rounded-lg border/.test(rail.slice(rail.indexOf("function SettingsGearMenu"))));
-  check("the mobile drawer still mounts the stacked footer (no row variant there)", /<AccountSwitcherFooter/.test(drawer) && !/variant="row"/.test(drawer));
+  check("the four tiles under the rank bar, left to right: Callouts · Settings · Verification (Organizations) · Clips — Create is not among them", order.every((i) => i >= 0) && order.every((v, i, a) => i === 0 || v > a[i - 1]) && !/<CreateMenu compact \/>/.test(tiles), order.join(","));
+  check("the full-width Create control is CreateMenu's non-compact bar (w-full h-11, the dropdown spanning the rail)", /: "w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500/.test(rail) && /compact \? "left-0 w-56" : "left-2 right-2"/.test(rail));
+  check("every action tile keeps the NavIconTile square (h-9 w-9 rounded-lg, green hairline)", (tiles.match(/h-9 w-9 inline-flex items-center justify-center rounded-lg border/g) ?? []).length === 2 && /h-9 w-9 inline-flex items-center justify-center rounded-lg border/.test(rail.slice(rail.indexOf("function OrganizationsIconButton"))));
+  check("the mobile drawer still mounts the stacked footer (no panel there)", /<AccountSwitcherFooter/.test(drawer) && !/variant="panel"/.test(drawer));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§C  Correction 2026-10-23 — the scrunch order: rail first, then the dock");
+{
+  const dockUx = read("src/components/dock/DockUxContext.tsx");
+  const navWide = Number((rail.match(/const NAV_WIDE_QUERY = "\(min-width: (\d+)px\)";/) ?? [])[1]);
+  const dockMin = Number((dockUx.match(/export const DOCK_MIN_WIDTH_PX = (\d+);/) ?? [])[1]);
+  check(`the rail goes icon-only at a WIDER viewport (${navWide - 1}) than the dock leaves at (${dockMin})`, navWide > dockMin && navWide === 1441 && dockMin === 1200);
+  check("the rail follows the width unless the user chose; the chevron sets the choice", /const navCollapsed = navChoice \?\? !navWide;/.test(rail) && /const toggleNavPinned = \(\) => setNavChoice\(!navCollapsed\);/.test(rail));
+  check("a hand-expanded rail LAPSES when the viewport crosses under the dock's width (transition only, never first paint)", /const wasWideRef = useRef\(wideDesktop\);/.test(rail) && /if \(wasWideRef\.current && !wideDesktop && navChoice === false\) setNavChoice\(null\);\s*wasWideRef\.current = wideDesktop;/.test(rail));
+  check("the collapsed rail is icon-only (76px) and the dock column is hidden under its width, so the centre column is what remains", /navCollapsed \? "w-\[76px\] sigma-nav-collapsed" : "w-72"/.test(rail) && /const wideDesktop = useWideDesktop\(\);/.test(read("src/components/nav/AppShell.tsx")) && /registerDockSlot\(wideDesktop && showColumn \? asideRef\.current : null\);/.test(read("src/components/nav/AppShell.tsx")));
 }
 
 // ─────────────────────────────────────────────────────────────────────────

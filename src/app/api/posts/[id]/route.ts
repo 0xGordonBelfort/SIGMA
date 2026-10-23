@@ -4,6 +4,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import { listThesisMarkets } from "@/lib/thesisMarkets/list";
 import { getCurrentUser, requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { viewerMayOpenPost } from "@/lib/posts";
@@ -50,9 +51,14 @@ export async function GET(
     posts: [{ id: post.id, authorId: post.authorId }],
   });
   const gate = locked.get(post.id);
+  // The thesis market this post shares — the same reader the feed uses.
+  const quotedThesisMarket = post.quotedMarketId
+    ? (await listThesisMarkets({ ids: [post.quotedMarketId], viewerId: viewer?.id ?? null }).catch(() => []))[0] ?? null
+    : null;
   return NextResponse.json({
     post: {
       ...post,
+      quotedThesisMarket,
       body: gate ? null : post.body,
       media: gate
         ? post.media.map((m) => ({

@@ -118,9 +118,10 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
-import { useQuickBuy } from "@/lib/quickbuy";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
-import type { ThesisMarketRow } from "@/app/api/launchpad/[mint]/thesis-markets/route";
+import type { ThesisMarketRow } from "@/lib/thesisMarkets/list";
+import { ThesisMarketCard } from "@/components/thesis/ThesisMarketCard";
+import { thesisMarketsEndpoint, useThesisMarkets } from "@/components/thesis/useThesisMarkets";
 
 /* ── tiny local class combiner (kept local so the file has zero app imports) ── */
 function cx(...parts: Array<string | false | null | undefined>): string {
@@ -3819,80 +3820,19 @@ function calloutToSelected(c: Tv2CalloutRow, fallbackMc: number): SelectedCallou
    opening side and size, the current odds, the pool depth. Hovering Yes or
    No preps the buy (the Quick Buy amount at the live price); with
    quick-trade ON a tap fires it, OFF a tap opens the compact confirm. */
-function fmtOdds(p: number) {
-  return `${Math.round(Math.max(0.01, Math.min(0.99, p)) * 100)}¢`;
-}
-
 function ThesisMarketsCard() {
   const TOKEN = useTv2Display();
-  const quickBuy = useQuickBuy();
-  const [markets, setMarkets] = useState<ThesisMarketRow[] | null>(null);
-  const [error, setError] = useState(false);
+  // The shared reader + the shared card (src/components/thesis): the same
+  // card the DEX tab, the live-room deck and the timeline draw.
+  const { markets, error, reload, setMarkets } = useThesisMarkets(TOKEN.mint);
   const [note, setNote] = useState<string | null>(null);
-  const [prep, setPrep] = useState<{ id: string; side: "YES" | "NO" } | null>(null);
-  const [confirm, setConfirm] = useState<{ id: string; side: "YES" | "NO"; stake: number } | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [side, setSide] = useState<"YES" | "NO">("YES");
   const [stake, setStake] = useState(25);
   const [posting, setPosting] = useState(false);
-  const endpoint = `/api/launchpad/${encodeURIComponent(TOKEN.mint)}/thesis-markets`;
-
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(endpoint, { cache: "no-store" });
-      if (!res.ok) throw new Error(String(res.status));
-      const d = (await res.json()) as { markets?: ThesisMarketRow[] };
-      setMarkets(d.markets ?? []);
-      setError(false);
-    } catch {
-      setError(true);
-      setMarkets((m) => m ?? []);
-    }
-  }, [endpoint]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-
+  const endpoint = thesisMarketsEndpoint(TOKEN.mint);
   const say = (msg: string) => setNote(msg);
-
-  async function buy(m: ThesisMarketRow, s: "YES" | "NO", usd: number) {
-    const outcomeId = s === "YES" ? m.outcomes.yes : m.outcomes.no;
-    setBusy(m.id);
-    setConfirm(null);
-    try {
-      const res = await fetch("/api/prediction-markets/bet", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ marketId: m.id, outcomeId, stakeUsdc: Math.max(1, Math.round(usd)) }),
-      });
-      const j = (await res.json().catch(() => ({}))) as { error?: string; message?: string; bet?: { priceAtBet: number } };
-      if (!res.ok) {
-        say(res.status === 401 ? "Sign in to bet." : j.message ?? `Couldn't place that bet (${j.error ?? res.status}).`);
-        return;
-      }
-      say(`Bought ${s} for $${Math.round(usd)} @ ${j.bet ? fmtOdds(j.bet.priceAtBet) : fmtOdds(s === "YES" ? m.yesPrice : 1 - m.yesPrice)}`);
-      void load();
-    } catch {
-      say("Couldn't reach Sigma. Try again.");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  // The stake a hover promises and a tap sends — the Quick Buy amount, or
-  // $25 while it is unset (review 2026-10-23: the two used to differ).
-  const stakeFor = () => quickBuy.amountUsd || 25;
-  // Tap: quick-trade on → fire at that stake; off → compact confirm.
-  function tap(m: ThesisMarketRow, s: "YES" | "NO") {
-    if (busy) return;
-    if (quickBuy.on) {
-      void buy(m, s, stakeFor());
-    } else {
-      setConfirm({ id: m.id, side: s, stake: stakeFor() });
-    }
-  }
 
   async function post() {
     if (posting || question.trim().length < 15) return;
@@ -3904,15 +3844,15 @@ function ThesisMarketsCard() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ question: question.trim(), side, stakeUsdc: stake }),
       });
-      const j = (await res.json().catch(() => ({}))) as { error?: string; markets?: ThesisMarketRow[] };
+      const j = (await res.json().catch(() => ({}))) as { error?: string; shared?: boolean; markets?: ThesisMarketRow[] };
       if (!res.ok) {
-        say(res.status === 401 ? "Sign in to post a thesis market." : res.status === 429 ? "Slow down — try again in a moment." : j.error === "VALIDATION" ? "A question needs 15–200 characters and a stake of $1–$10,000." : "Couldn't open the market. Try again.");
+        say(res.status === 401 ? "Sign in to post a thesis market." : res.status === 429 ? "Slow down — try again in a moment." : j.error === "VALIDATION" ? "A question needs 15–200 characters and a stake of $1–$10,000." : j.error === "TOKEN_NOT_FOUND" ? "Sigma doesn't know this token yet." : "Couldn't open the market. Try again.");
         return;
       }
       if (j.markets) setMarkets(j.markets);
       setQuestion("");
       setComposerOpen(false);
-      say(`Market open — you seeded ${side} with $${stake}.`);
+      say(`Market open — you seeded ${side} with $${stake}.${j.shared ? " It's on your timeline too." : ""}`);
     } catch {
       say("Couldn't reach Sigma. Try again.");
     } finally {
@@ -3940,7 +3880,7 @@ function ThesisMarketsCard() {
         </button>
       </div>
       <p className="mt-1 text-[11.5px] text-[#8b938b]">
-        Yes / no conviction bets on {TOKEN.ticker}. The poster seeds the pool; everyone else buys a side.
+        Yes / no conviction bets on {TOKEN.ticker}. The poster seeds the pool; everyone else buys a side. A new market is shared to your timeline.
       </p>
 
       {composerOpen && (
@@ -4015,108 +3955,9 @@ function ThesisMarketsCard() {
         ) : markets.length === 0 ? (
           <TableState text={`No thesis markets on ${TOKEN.ticker} yet — post the first.`} />
         ) : (
-          markets.map((m) => {
-            const yes = m.yesPrice;
-            const no = 1 - m.yesPrice;
-            const prepping = prep?.id === m.id ? prep.side : null;
-            const prepUsd = stakeFor();
-            const confirming = confirm?.id === m.id ? confirm : null;
-            return (
-              <div key={m.id} className="rounded-xl border border-[#232723] bg-[#0f120f] p-3" data-testid="tv2-thesis-market">
-                <div className="flex items-start gap-2.5">
-                  <Tv2Img src={m.poster.avatarUrl} alt="" hidden seed={m.poster.username} className="h-8 w-8 shrink-0 rounded-lg object-cover text-[13px]" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13.5px] font-bold leading-snug text-white">{m.question}</div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-[#8b938b]">
-                      <span className="font-semibold text-[#c9d1c9]">@{m.poster.username}</span>
-                      {m.opening && (
-                        <>
-                          <span>·</span>
-                          <span>
-                            opened{" "}
-                            <span className={cx("font-bold", m.opening.side === "YES" ? "text-[#4ade80]" : "text-[#fb7185]")}>{m.opening.side}</span>{" "}
-                            with ${Math.round(m.opening.stakeUsdc)}
-                          </span>
-                        </>
-                      )}
-                      <span>·</span>
-                      <span>pool ${Math.round(m.poolUsdc).toLocaleString()}</span>
-                      <span>·</span>
-                      <span>{m.betCount} {m.betCount === 1 ? "bet" : "bets"}</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="mt-2.5 grid grid-cols-2 gap-2">
-                  {(["YES", "NO"] as const).map((sd) => {
-                    const price = sd === "YES" ? yes : no;
-                    return (
-                      <button
-                        key={sd}
-                        type="button"
-                        onMouseEnter={() => setPrep({ id: m.id, side: sd })}
-                        onMouseLeave={() => setPrep((p) => (p?.id === m.id ? null : p))}
-                        onFocus={() => setPrep({ id: m.id, side: sd })}
-                        onBlur={() => setPrep((p) => (p?.id === m.id ? null : p))}
-                        onClick={() => tap(m, sd)}
-                        disabled={busy === m.id}
-                        data-testid={`tv2-thesis-${sd.toLowerCase()}`}
-                        className={cx(
-                          "flex h-10 items-center justify-between rounded-lg px-3 text-[12.5px] font-extrabold transition active:scale-[0.98] disabled:opacity-60",
-                          sd === "YES"
-                            ? "bg-green-500/[0.16] text-green-300 hover:bg-green-500/[0.26]"
-                            : "bg-rose-500/[0.14] text-rose-300 hover:bg-rose-500/[0.24]",
-                          prepping === sd && "ring-1 ring-inset ring-white/25"
-                        )}
-                      >
-                        <span>{sd}</span>
-                        <span className="tabular-nums">
-                          {prepping === sd
-                            ? `Buy $${Math.round(prepUsd)} @ ${fmtOdds(price)}${quickBuy.on ? " ⚡" : ""}`
-                            : fmtOdds(price)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {confirming && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-[#2a2f2a] bg-[#151815] px-3 py-2" data-testid="tv2-thesis-confirm">
-                    <span className="text-[12px] text-[#c9d1c9]">
-                      Buy <span className={cx("font-bold", confirming.side === "YES" ? "text-[#4ade80]" : "text-[#fb7185]")}>{confirming.side}</span> for
-                    </span>
-                    <span className="inline-flex items-center rounded-lg border border-[#2a2f2a] bg-[#0f120f] px-2 text-[12px] font-bold text-white">
-                      $
-                      <input
-                        type="number"
-                        min={1}
-                        max={10000}
-                        value={confirming.stake}
-                        onChange={(e) => setConfirm({ ...confirming, stake: Math.max(1, Math.min(10000, Number(e.target.value) || 1)) })}
-                        className="w-16 bg-transparent py-1 text-right tabular-nums text-white focus:outline-none"
-                        aria-label="Stake in USD"
-                      />
-                    </span>
-                    <span className="text-[11.5px] text-[#8b938b]">@ {fmtOdds(confirming.side === "YES" ? yes : no)}</span>
-                    <button type="button" onClick={() => setConfirm(null)} className="ml-auto h-7 rounded-lg px-2.5 text-[12px] font-bold text-[#8b938b] transition hover:text-white">
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void buy(m, confirming.side, confirming.stake)}
-                      className="h-7 rounded-lg bg-[#4ade80] px-3 text-[12px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
-                      data-testid="tv2-thesis-confirm-buy"
-                    >
-                      Confirm
-                    </button>
-                  </div>
-                )}
-                {m.mine && (m.mine.yesUsdc > 0 || m.mine.noUsdc > 0) && (
-                  <p className="mt-1.5 text-[11px] text-[#8b938b]">
-                    You hold{m.mine.yesUsdc > 0 ? ` $${Math.round(m.mine.yesUsdc)} YES` : ""}{m.mine.yesUsdc > 0 && m.mine.noUsdc > 0 ? " and" : ""}{m.mine.noUsdc > 0 ? ` $${Math.round(m.mine.noUsdc)} NO` : ""}.
-                  </p>
-                )}
-              </div>
-            );
-          })
+          markets.map((m) => (
+            <ThesisMarketCard key={m.id} market={m} testIdPrefix="tv2-thesis" onChanged={() => void reload()} />
+          ))
         )}
       </div>
     </div>

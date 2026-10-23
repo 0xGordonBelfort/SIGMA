@@ -356,6 +356,20 @@ export function LeftSidebar({
   // (<=1440 collapsed, above it the full rail).
   const navCollapsed = navChoice ?? !navWide;
   const toggleNavPinned = () => setNavChoice(!navCollapsed);
+  // SCRUNCH ORDER (founder correction 2026-10-23): "left nav collapses to
+  // icon-only first, then the docking station collapses, leaving only the
+  // center column." By width alone that holds — the rail goes icon-only at
+  // ≤1440 (NAV_WIDE_QUERY), the dock leaves at <1200 (DOCK_MIN_WIDTH_PX). A
+  // hand-expanded rail is the one way round it, so that choice LAPSES the
+  // moment the viewport crosses under the dock's width (a true→false
+  // transition, never the first paint, where useWideDesktop starts false):
+  // the rail collapses there, the centre column keeps its room, and the
+  // chevron can expand it again by hand at that width.
+  const wasWideRef = useRef(wideDesktop);
+  useEffect(() => {
+    if (wasWideRef.current && !wideDesktop && navChoice === false) setNavChoice(null);
+    wasWideRef.current = wideDesktop;
+  }, [wideDesktop, navChoice]);
   const { pageDock, dockOverride, setDockOverride, setDockExtended } =
     useDockUx();
   const dockAvailable = wideDesktop && (isDockPath(pathname ?? "") || pageDock);
@@ -896,19 +910,17 @@ export function LeftSidebar({
           </div>
         ) : (
         <>
-        {/* ── ONE ROW (founder 2026-10-23, beta item 13) ──────────────
-            "Bottom-left nav: rank box, create button, and the five action
-            tiles — callouts, settings, verification, clips, account-balance
-            hover — all in one horizontal row at the bottom, sized like the
-            marketplace and DEX squares." Seven 36px tiles, left to right:
-              [rank] [create] [callouts] [settings] [verification] [clips] [Σ]
-            AccountSwitcherFooter owns the rank tile and the Σ (its portfolio
-            hover panel, the leaderboard launcher); the rail hands it the
-            five in between. Create's dropdown and the gear menu still open
-            UPWARD from their tiles. The full-width Create bar, the wide
-            rank bar and the 2×2 grid are gone from the desktop rail; the
-            mobile drawer keeps the stacked layout.
-            [Authorized frozen-nav exception — the founder's beta item 13.] */}
+        {/* ── THE FOOTER PANEL (founder correction 2026-10-23) ────────
+            "Create button on top, full size. Directly below it, same width,
+            the rank panel. The Sigma symbol with its wallet-balance hover —
+            deposit, withdraw — stays exactly where it is on the left. The
+            other nav icons sit on that same eye line, running right from
+            the Sigma symbol. The four action tiles move to just below the
+            ranking bar, not squeezed into one row."
+            AccountSwitcherFooter owns the rank bar, the Σ and the linked
+            accounts; the rail hands it the Create control and the four
+            tiles. Create's dropdown and the gear menu open UPWARD.
+            [Authorized frozen-nav exception — the founder's correction.] */}
         <AccountSwitcherFooter
           linkedAccounts={linkedAccounts}
           points={points}
@@ -920,10 +932,10 @@ export function LeftSidebar({
           // ShellTopBar is `hidden lg:block`, so there the footer row is the
           // only search entry point in the whole app.
           showSearch={false}
-          variant="row"
-          rowTiles={
+          variant="panel"
+          createSlot={<CreateMenu />}
+          tiles={
             <>
-              <CreateMenu compact />
               {/* Callout leaderboard — returns and multiples. Megaphone
                   matches the 📣 glyph the callout composer already uses. */}
               <button

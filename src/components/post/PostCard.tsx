@@ -61,6 +61,8 @@ import {
 } from "@/components/cuecards/TimelineCueCards";
 import { launchToPredictionShape } from "@/lib/launchpad/launchToPredictionShape";
 import { marketToCueVM } from "@/components/cuecards/adapters";
+import { ThesisMarketCard } from "@/components/thesis/ThesisMarketCard";
+import type { ThesisMarketRow } from "@/lib/thesisMarkets/list";
 import {
   LivePredictionCard,
   type LivePredictionCardData,
@@ -163,6 +165,10 @@ export interface PostCardData {
    *  MARKET. Rendered as a LivePredictionCard Q-card with a
    *  MarketEngagementRow beneath it. */
   quotedMarket?: LivePredictionCardData | null;
+  /** When non-null, this post shares a THESIS MARKET (founder correction
+   *  2026-10-23) — the shared ThesisMarketCard under the body, the post's
+   *  own engagement bar beneath; not a prediction-market Q-card. */
+  quotedThesisMarket?: ThesisMarketRow | null;
   media: {
     id: string;
     url: string;
@@ -585,6 +591,7 @@ export const PostCard = memo(function PostCard({
     !post.quotedPost &&
     !post.quotedLaunch &&
     !post.quotedMarket &&
+    !post.quotedThesisMarket &&
     !post.gated
   ) {
     return null;
@@ -972,6 +979,14 @@ export const PostCard = memo(function PostCard({
           {/* Quoted post embed */}
           {!isQcard && post.quotedPost && (
             <PostCard post={post.quotedPost} embedded />
+          )}
+
+          {/* The thesis market this post shares — the one card every thesis
+              surface draws, with its token named. */}
+          {!isQcard && !embedded && post.quotedThesisMarket && (
+            <div className="mt-3" data-testid="post-thesis-share">
+              <ThesisMarketCard market={post.quotedThesisMarket} showToken testIdPrefix="post-thesis" />
+            </div>
           )}
 
           {!post.gated && !isQcard && post.media.length > 0 && (

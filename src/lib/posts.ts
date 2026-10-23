@@ -2,6 +2,7 @@
 // PostCard expects. Used by /api/posts, /api/posts/trending, /api/bookmarks,
 // and any server page that renders posts directly.
 import { prisma } from "@/lib/prisma";
+import { listThesisMarkets, type ThesisMarketRow } from "@/lib/thesisMarkets/list";
 import type { Prisma } from "@prisma/client";
 import { getBadgesForUsers } from "@/lib/badges";
 import { listLiveKitParticipants } from "@/lib/livekit";
@@ -301,6 +302,10 @@ export interface ShapedPost {
    *  to the FAKE_SIGMA_LAUNCHES fixtures for fixture mints. PostCard
    *  renders it as a LaunchCueCard "Q-card". */
   quotedLaunch: FakeSigmaLaunch | null;
+  /** The thesis market this post shares (quotedMarketId) — resolved by
+   *  the one reader every thesis surface uses; null when the market is
+   *  gone or closed. PostCard renders the shared ThesisMarketCard. */
+  quotedThesisMarket: ThesisMarketRow | null;
 }
 
 /**
@@ -513,6 +518,7 @@ export async function shapePosts(
       // `isQcard = !embedded && …`), so don't burn a tokenLaunch
       // batch resolving launches the UI will never show.
       quotedLaunchMint: null,
+      quotedMarketId: null,
     })),
     me,
     demo
@@ -553,6 +559,21 @@ export async function shapePosts(
   }
 
   // Badge lookups (authors of top-level posts only — quoted authors get badges in their own shape)
+  // Thesis markets the page's posts share — one batched read.
+  const quotedMarketIds = [
+    ...new Set(rows.map((p) => p.quotedMarketId).filter((m: any): m is string => !!m)),
+  ];
+  const marketById = new Map<string, ThesisMarketRow>();
+  if (quotedMarketIds.length) {
+    try {
+      for (const m of await listThesisMarkets({ ids: quotedMarketIds, viewerId: me?.id ?? null })) {
+        marketById.set(m.id, m);
+      }
+    } catch (err) {
+      console.error("[posts] thesis markets failed:", err instanceof Error ? err.message : err);
+    }
+  }
+
   const badgeMap = await getBadgesForUsers(rows.map((p) => p.author.id));
 
   // ── SUBSCRIBER-ONLY REDACTION (creator subs, phase 3) ─────────────
@@ -719,6 +740,7 @@ export async function shapePosts(
       quotedLaunch: p.quotedLaunchMint
         ? launchByMint.get(p.quotedLaunchMint) ?? null
         : null,
+      quotedThesisMarket: p.quotedMarketId ? marketById.get(p.quotedMarketId) ?? null : null,
     };
   });
 }
