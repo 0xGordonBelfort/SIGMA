@@ -97,7 +97,9 @@ export function CommunityPage({
   imageUrl: string | null;
   gateMint: string;
   minHoldRaw: string;
-  memberCount: number;
+  /** Null for a room with no membership model (an external community):
+   *  the count is not shown rather than shown as 0. */
+  memberCount: number | null;
   allowed: boolean;
   /** PRE-LAUNCH ROOM (founder 2026-10-16). Present while the token's
    *  pre-launch marketing window is open — the dock hosts THIS hashtag's
@@ -875,7 +877,7 @@ export function CommunityPage({
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed, canDock, mint, panelMode, leaderboardProps, hasDockChart, realChart, demoOn]);
-  const [members, setMembers] = useState(memberCount);
+  const [members, setMembers] = useState<number | null>(memberCount);
   // The header's Follow⇄Subscribe button owns one follow truth, lifted here
   // the same way DockTokenSemiView lifts it (its round-18 note).
   const [plFollowing, setPlFollowing] = useState(false);
@@ -898,7 +900,7 @@ export function CommunityPage({
   function membershipLost() {
     if (!isMember) return;
     setIsMember(false);
-    setMembers((m) => Math.max(0, m - 1));
+    setMembers((m) => (m == null ? m : Math.max(0, m - 1)));
     // Forget the remembered join too, or the next mount would read this
     // device's flag and show the room as joined again.
     try {
@@ -915,7 +917,7 @@ export function CommunityPage({
    *  and nothing here moves on a guess. */
   function userModerated(action: "warn" | "kick" | "ban" | "unban", removedMember: boolean) {
     if ((action === "kick" || action === "ban") && removedMember) {
-      setMembers((m) => Math.max(0, m - 1));
+      setMembers((m) => (m == null ? m : Math.max(0, m - 1)));
     }
   }
 
@@ -927,7 +929,7 @@ export function CommunityPage({
     if (isMember) return true;
     if (demo) {
       setIsMember(true);
-      setMembers((m) => m + 1);
+      setMembers((m) => (m == null ? m : m + 1));
       try {
         window.localStorage.setItem(`sigma:community-joined:${mint}`, "1");
       } catch {
@@ -981,10 +983,10 @@ export function CommunityPage({
     setError(null);
     const joining = !isMember;
     setIsMember(joining);
-    setMembers((m) => Math.max(0, m + (joining ? 1 : -1)));
+    setMembers((m) => (m == null ? m : Math.max(0, m + (joining ? 1 : -1))));
     const rollback = () => {
       setIsMember(!joining);
-      setMembers((m) => Math.max(0, m + (joining ? -1 : 1)));
+      setMembers((m) => (m == null ? m : Math.max(0, m + (joining ? -1 : 1))));
     };
     try {
       const res = await fetch(
@@ -1234,10 +1236,14 @@ export function CommunityPage({
               {up ? "+" : ""}
               {change24hPct.toFixed(1)}%
             </span>
-            <span className="text-ink-600">·</span>
-            <span className="inline-flex shrink-0 items-center gap-1">
-              <Users size={11} /> {formatCount(members)}
-            </span>
+            {members != null && (
+              <>
+                <span className="text-ink-600">·</span>
+                <span className="inline-flex shrink-0 items-center gap-1">
+                  <Users size={11} /> {formatCount(members)}
+                </span>
+              </>
+            )}
             {/* The lock follows Community.gated, not the threshold: "any
                 holder" (minHoldRaw 0) IS a gate — hold at least one base
                 unit — and showing no lock for it told a non-holder the room

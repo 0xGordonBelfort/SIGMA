@@ -1793,7 +1793,12 @@ const ROW_MENU_ITEMS = [
   { icon: MonitorPlay, label: "Video Overlay" },
 ] as const;
 
-type RowMenuActions = Record<string, () => void>;
+type RowMenuItem<L extends string> = { icon: typeof PenSquare; label: L };
+/** Every row of a menu has an action — a label with none fails tsc, not
+ *  the click (review 2026-10-23). */
+type RowMenuActions<L extends string> = Record<L, () => void>;
+type StandardMenuLabel = (typeof ROW_MENU_ITEMS)[number]["label"];
+type HolderMenuLabel = (typeof HOLDER_MENU_ITEMS)[number]["label"];
 
 /** The holder row's own ⋮ (founder 2026-10-23, beta item 28): share to
  *  feed, repost, quote post, and the reaction-video option already built. */
@@ -1815,7 +1820,7 @@ function useRowMenuActions() {
   /** Holder rows (beta item 28). "Share to feed" posts the holder's thesis
    *  (or their position) as the text over the token's Q-card; the other
    *  three are the token actions the board rows use. */
-  const buildHolder = (dm: ShareDMPayload, thesis: string | null): RowMenuActions => ({
+  const buildHolder = (dm: ShareDMPayload, thesis: string | null): RowMenuActions<HolderMenuLabel> => ({
     "Share to feed": () =>
       void repost(
         launch,
@@ -1825,7 +1830,7 @@ function useRowMenuActions() {
     "Quote Post": () => openQuote(launch),
     "Reaction Video": () => openReact(launch),
   });
-  const build = (dm: ShareDMPayload): RowMenuActions => ({
+  const build = (dm: ShareDMPayload): RowMenuActions<StandardMenuLabel> => ({
     Post: () => void repost(launch),
     "Quote Post": () => openQuote(launch),
     "Send via DM": () => shareViaDM(dm),
@@ -1839,15 +1844,15 @@ function useRowMenuActions() {
   return { build, buildHolder, composer, dmModal };
 }
 
-function RowMenu({
+function RowMenu<L extends string>({
   label = "Row actions",
   actions,
-  items = ROW_MENU_ITEMS,
+  items,
 }: {
   label?: string;
-  actions: RowMenuActions;
+  actions: RowMenuActions<L>;
   /** The menu's rows — the standard six, or a surface's own set. */
-  items?: readonly { icon: typeof PenSquare; label: string }[];
+  items: readonly RowMenuItem<L>[];
 }) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -2108,6 +2113,11 @@ function HoldersPanel() {
   // Only holders can post one (the thesis route checks the holding).
   const thesisCallouts = useTv2Callouts(TOKEN.mint);
   const [heartBumps, setHeartBumps] = useState<Record<string, number>>({});
+  // A re-read (after a post) carries the server's counts, hearts included:
+  // the optimistic bumps fold into it rather than stacking on top.
+  useEffect(() => {
+    setHeartBumps({});
+  }, [thesisCallouts.rows]);
   const thesisByHandle = useMemo(() => {
     const m = new Map<string, { id: string; text: string; hearts: number; time: string }>();
     // rows arrive newest first — the first with a note per handle is the latest
@@ -2127,7 +2137,27 @@ function HoldersPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [holders.rows, thesisByHandle]);
   const me = useWalletMe(true);
-  const viewerIsHolder = !!me?.username && holders.rows.some((h) => h.handle?.toLowerCase() === me.username?.toLowerCase());
+  // The composer is offered on the thesis route's own answer (GET: the same
+  // live holding read its POST makes), so EVERY holder sees it — not only
+  // the top-N sample's linked wallets (review 2026-10-23). The sample is the
+  // fallback while that read is in flight or for a token without a launch.
+  const [viewerHolder, setViewerHolder] = useState<boolean | null>(null);
+  useEffect(() => {
+    setViewerHolder(null);
+    if (!me?.username) return;
+    let cancelled = false;
+    fetch(`/api/launchpad/${encodeURIComponent(TOKEN.mint)}/thesis`, { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { holder?: boolean } | null) => {
+        if (!cancelled && d && typeof d.holder === "boolean") setViewerHolder(d.holder);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [TOKEN.mint, me?.username]);
+  const sampleSaysHolder = !!me?.username && holders.rows.some((h) => h.handle?.toLowerCase() === me.username?.toLowerCase());
+  const viewerIsHolder = viewerHolder ?? sampleSaysHolder;
   const [thesisDraft, setThesisDraft] = useState("");
   const [thesisBusy, setThesisBusy] = useState(false);
   const [thesisNote, setThesisNote] = useState<string | null>(null);
@@ -2597,6 +2627,7 @@ function HoldersPanel() {
                   <span className="whitespace-nowrap text-[12px] text-[#8b938b]">{t.time}</span>
                   <RowMenu
                     label={`Actions for ${t.handle ? "@" + t.handle : t.wallet}`}
+                    items={ROW_MENU_ITEMS}
                     actions={rowMenu.build({
                       // DM payload — TradingDataPanel's trade-share grammar.
                       title: t.handle ? `@${t.handle}` : t.wallet,
@@ -2638,9 +2669,9 @@ function HoldersPanel() {
             </div>
           </>
         )}
-      {holderIdx !== null && holders.rows[holderIdx] && (
+      {holderIdx !== null && rankedHolders[holderIdx] && (
         <HolderModal
-          holder={holders.rows[holderIdx]}
+          holder={rankedHolders[holderIdx]}
           onClose={() => setHolderIdx(null)}
         />
       )}
@@ -3850,13 +3881,16 @@ function ThesisMarketsCard() {
     }
   }
 
-  // Tap: quick-trade on → fire at the Quick Buy amount; off → compact confirm.
+  // The stake a hover promises and a tap sends — the Quick Buy amount, or
+  // $25 while it is unset (review 2026-10-23: the two used to differ).
+  const stakeFor = () => quickBuy.amountUsd || 25;
+  // Tap: quick-trade on → fire at that stake; off → compact confirm.
   function tap(m: ThesisMarketRow, s: "YES" | "NO") {
     if (busy) return;
     if (quickBuy.on) {
-      void buy(m, s, quickBuy.amountUsd);
+      void buy(m, s, stakeFor());
     } else {
-      setConfirm({ id: m.id, side: s, stake: quickBuy.amountUsd || 25 });
+      setConfirm({ id: m.id, side: s, stake: stakeFor() });
     }
   }
 
@@ -3985,7 +4019,7 @@ function ThesisMarketsCard() {
             const yes = m.yesPrice;
             const no = 1 - m.yesPrice;
             const prepping = prep?.id === m.id ? prep.side : null;
-            const prepUsd = quickBuy.amountUsd || 25;
+            const prepUsd = stakeFor();
             const confirming = confirm?.id === m.id ? confirm : null;
             return (
               <div key={m.id} className="rounded-xl border border-[#232723] bg-[#0f120f] p-3" data-testid="tv2-thesis-market">
@@ -4183,6 +4217,7 @@ function CalloutsCard() {
             >
               <RowMenu
                 label={`Actions for @${c.handle}'s callout`}
+                items={ROW_MENU_ITEMS}
                 actions={rowMenu.build({
                   // DM payload — CalloutsList's callout-share grammar.
                   title: `@${c.handle}`,

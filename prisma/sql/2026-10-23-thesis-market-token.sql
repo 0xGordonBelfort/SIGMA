@@ -11,9 +11,16 @@
 --
 -- schema.prisma declares the column (the beta pass commit "Trading modal:
 -- thesis markets, holder theses, the holder menu"). Until this file is
--- applied, GET/POST /api/launchpad/[mint]/thesis-markets fail P2022; every
--- other PredictionMarket read that selects default scalars (the open
--- markets feed, the bet route) fails the same way — apply BEFORE deploying.
+-- applied, every PredictionMarket read or write that selects default
+-- scalars fails with P2022 — and that is most of the prediction stack, not
+-- only the thesis-market routes: the open-markets feed and the home feed's
+-- discovery cards (caught: the cards silently vanish), the paper bet route,
+-- the ESCROW mirror (POST /api/predictions/escrow/bets — an on-chain deposit
+-- that has already happened gets no bet row until the client retries) and
+-- escrow market creation, the suggest and admin create routes, the sim bet
+-- route, and the resolution routes' updates. Apply BEFORE deploying — HEAD
+-- against a database without this column has no working prediction
+-- markets, real-money ones included.
 --
 --   npx prisma db execute --file ./prisma/sql/2026-10-23-thesis-market-token.sql --schema ./prisma/schema.prisma
 --

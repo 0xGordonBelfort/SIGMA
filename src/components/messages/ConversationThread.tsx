@@ -306,7 +306,17 @@ export function ConversationThread({
             .then((d: { message?: Message } | null) => {
               const next = d?.message;
               if (!next) return;
-              setMessages((prev) => prev.map((x) => (x.id === next.id ? next : x)));
+              setMessages((prev) =>
+                prev.map((x) => {
+                  if (x.id === next.id) return next;
+                  // A deleted parent: the replies quoting it read
+                  // "unavailable" now, as the server shapes them on reload.
+                  if (next.deleted && x.replyTo && x.replyTo.id === next.id && !x.replyTo.unavailable) {
+                    return { ...x, replyTo: { ...x.replyTo, text: "", unavailable: true } };
+                  }
+                  return x;
+                })
+              );
             })
             .catch(() => {});
           return;
@@ -314,7 +324,9 @@ export function ConversationThread({
         if (sig?.type === "members_changed") {
           // Roster tick: re-read the participants over the cookie-authed,
           // participant-gated GET (the channel never carries who was added).
-          void fetch(`/api/conversations/${conversationId}`, { credentials: "same-origin" })
+          // ?peek=1: a roster read, not the viewer opening the thread — it
+          // marks nothing read and clears no bell.
+          void fetch(`/api/conversations/${conversationId}?peek=1`, { credentials: "same-origin" })
             .then((r) => (r.ok ? r.json() : null))
             .then((d: { conversation?: { others?: Other[] } } | null) => {
               if (Array.isArray(d?.conversation?.others)) setMembers(d.conversation.others);
@@ -444,11 +456,11 @@ export function ConversationThread({
       return;
     }
 
-    const rollback = (reason: string) => {
+    const rollback = (reason: string, restoreReply = true) => {
       setMessages((m) => m.filter((x) => x.id !== tempId));
       setDraft((d) => d || body);
       if (attachment) setPendingCard((c) => c ?? attachment);
-      if (reply) setReplyTarget((r) => r ?? reply);
+      if (reply && restoreReply) setReplyTarget((r) => r ?? reply);
       setSendError(reason);
     };
 
@@ -469,6 +481,13 @@ export function ConversationThread({
         const code = (
           (await res.json().catch(() => null)) as { error?: string } | null
         )?.error;
+        if (res.status === 404 && code === "REPLY_TARGET_NOT_FOUND") {
+          // The message being replied to was deleted mid-compose: the chip
+          // is dropped, not restored — a retry with it would fail forever.
+          setReplyTarget(null);
+          rollback("The message you were replying to was deleted. Send yours as a new message.", false);
+          return;
+        }
         rollback(sendFailureMessage(res.status, code));
         return;
       }

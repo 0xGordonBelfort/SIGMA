@@ -90,7 +90,9 @@ export async function GET() {
   try {
     const demo = await getDemoMode();
     const rows = (await prisma.predictionMarket.findMany({
-      where: { status: "OPEN" },
+      // A thesis market (tokenMint set, beta item 26) is unmoderated and
+      // belongs to its token page — never the site-wide feed.
+      where: { status: "OPEN", tokenMint: null },
       orderBy: [
         { volumeUsdc: "desc" },
         { betCount: "desc" },

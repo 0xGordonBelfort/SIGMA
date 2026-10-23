@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Loader2, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 
 /** Base58 Solana mint shape — the same guard /api/launchpad/[mint] applies to
  *  its path param, so we never spend a request on something it will 400. */
@@ -403,7 +404,7 @@ export function TokenLinkField({
                     No mint
                   </span>
                 )}
-                {t.phase && (
+                {t.phase && (PRESALES_SURFACED || t.phase !== "presale") && (
                   <span
                     className={cn(
                       "shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide",

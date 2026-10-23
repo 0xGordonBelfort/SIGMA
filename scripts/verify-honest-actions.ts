@@ -317,7 +317,7 @@ section("§B  Chat rooms");
       /void refreshRoster\(\);/.test(memberRemoved) && /m\.founder \|\| !isTarget\(m\)/.test(memberRemoved) &&
       /if \(savingRef\.current === 0\) rosterSeqRef\.current \+= 1;/.test(memberRemoved) &&
       /onUserModerated=\{\(action, _target, removedMember\) => userModerated\(action, removedMember\)\}/.test(communitySrc) &&
-      /if \(\(action === "kick" \|\| action === "ban"\) && removedMember\) \{\s*setMembers\(\(m\) => Math\.max\(0, m - 1\)\);\s*\}/.test(communitySrc),
+      /if \(\(action === "kick" \|\| action === "ban"\) && removedMember\) \{\s*setMembers\(\(m\) => \(m == null \? m : Math\.max\(0, m - 1\)\)\);\s*\}/.test(communitySrc),
     `${f} / FratRoom.tsx / CommunityPage.tsx / serverSync.ts: onUserModerated after the ok; the hosts' count updates`
   );
   const mergeFn = body(s, /const merge = \(page: RoomFetchResult, viewer: string \| null, live = false, restoring = false\) => \{/);

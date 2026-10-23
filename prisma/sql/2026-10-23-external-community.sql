@@ -14,9 +14,14 @@
 --
 -- schema.prisma declares this table (the beta pass commit "Trading modal:
 -- create community on non-Sigma tokens"). Until this file is applied, the
--- create route, the rooms API's external branch and /c/[mint] for an
--- external mint fail P2022 (a Sigma launch's community is untouched: its
--- branch runs first and never selects this table).
+-- table does not exist (P2021), and that reaches further than the external
+-- rows themselves: /c/[mint] queries it for EVERY mint that is not a
+-- TokenLaunch — the 46 demo community cards and the pre-launch rooms fall
+-- through that lookup first — so each of those pages 500s; the rooms API's
+-- community branch and the bans route turn every "no Community row" 404
+-- into a 500 (ChatRoom reads a 404 as "no backend" and a 500 as an error).
+-- A Sigma launch's own community page and room are untouched: their branch
+-- runs first and never selects this table. Apply this BEFORE deploying.
 --
 --   npx prisma db execute --file ./prisma/sql/2026-10-23-external-community.sql --schema ./prisma/schema.prisma
 --

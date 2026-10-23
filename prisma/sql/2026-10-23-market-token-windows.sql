@@ -13,8 +13,10 @@
 -- schema.prisma declares these columns (the beta pass commit "DEX data:
 -- per-window volume and txns, the pool's quote asset"). Until this file is
 -- applied, every MarketToken read that selects them fails with P2022 —
--- GET /api/market-tokens (the DEX screener's rows) and the sync sweep.
--- Apply this BEFORE deploying that commit.
+-- GET /api/market-tokens answers { tokens: [], error: "READ_FAILED" } (an
+-- empty DEX screener), every upsert of the sync sweep errors (upserted 0,
+-- prune skipped), and the external-community create route's token lookup
+-- fails. Apply this BEFORE deploying that commit.
 --
 --   npx prisma db execute --file ./prisma/sql/2026-10-23-market-token-windows.sql --schema ./prisma/schema.prisma
 --

@@ -70,6 +70,8 @@ import { getBadgesForUsers } from "@/lib/badges";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
 import { isBannedFromRoom, liveBannedUserIds } from "@/lib/rooms/bans";
 import { banScope, parseRoomKey, type RoomRef } from "@/lib/rooms/roomKey";
+import { canonicalRoomRef, findExternalCommunity, storageRoomKey } from "@/lib/communities/externalCommunity";
+import { safeDecodeURIComponent } from "@/lib/safeDecode";
 import {
   isNoticeKind,
   moderationRefusal,
@@ -199,10 +201,7 @@ async function resolveAccess(
     // not a security boundary". Moderated by its creator; a Ban (RoomBan,
     // scoped community:<mint> like any room) is the removal. No membership
     // row, no gate: there is no holder base to gate on.
-    const external = await prisma.externalCommunity.findUnique({
-      where: { mint: ref.mint },
-      select: { id: true, createdById: true },
-    });
+    const external = await findExternalCommunity(ref.mint);
     if (!external) return { ok: false, status: 404, error: "NOT_FOUND" };
     if (
       await isBannedFromRoom({ scope: banScope(ref), userId, ownerId: external.createdById })
@@ -348,7 +347,10 @@ async function roomEntityExists(ref: RoomRef): Promise<boolean> {
     where: { launch: { mint: ref.mint } },
     select: { id: true },
   });
-  return row !== null;
+  if (row) return true;
+  // An external community (beta item 21) is a room too: its history is the
+  // signed-out answer's 401, never a "no backend" 404.
+  return (await findExternalCommunity(ref.mint)) !== null;
 }
 
 /** The signed-out read's answer: 404 for a room with no entity, else 401.
@@ -447,9 +449,12 @@ export async function GET(
   req: Request,
   { params }: { params: Promise<{ roomKey: string }> }
 ) {
-  const { roomKey } = await params;
-  const ref = parseRoomKey(roomKey);
-  if (!ref) return bad("BAD_ROOM_KEY");
+  const { roomKey: rawKey } = await params;
+  const decodedKey = safeDecodeURIComponent(rawKey);
+  const parsed = parseRoomKey(decodedKey);
+  if (!parsed) return bad("BAD_ROOM_KEY");
+  const ref = await canonicalRoomRef(parsed);
+  const roomKey = storageRoomKey(ref, decodedKey);
 
   let user;
   try {
@@ -541,9 +546,12 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ roomKey: string }> }
 ) {
-  const { roomKey } = await params;
-  const ref = parseRoomKey(roomKey);
-  if (!ref) return bad("BAD_ROOM_KEY");
+  const { roomKey: rawKey } = await params;
+  const decodedKey = safeDecodeURIComponent(rawKey);
+  const parsed = parseRoomKey(decodedKey);
+  if (!parsed) return bad("BAD_ROOM_KEY");
+  const ref = await canonicalRoomRef(parsed);
+  const roomKey = storageRoomKey(ref, decodedKey);
 
   let user;
   try {
@@ -637,9 +645,12 @@ export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ roomKey: string }> }
 ) {
-  const { roomKey } = await params;
-  const ref = parseRoomKey(roomKey);
-  if (!ref) return bad("BAD_ROOM_KEY");
+  const { roomKey: rawKey } = await params;
+  const decodedKey = safeDecodeURIComponent(rawKey);
+  const parsedKey = parseRoomKey(decodedKey);
+  if (!parsedKey) return bad("BAD_ROOM_KEY");
+  const ref = await canonicalRoomRef(parsedKey);
+  const roomKey = storageRoomKey(ref, decodedKey);
 
   let user;
   try {

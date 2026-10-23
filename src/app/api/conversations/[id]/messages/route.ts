@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { dmBlockedAgainstOthers } from "@/lib/messages/dmBlocks";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { createNotification } from "@/lib/notifications";
@@ -150,22 +151,15 @@ export async function POST(
   if (!allowed) return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
 
   // Blocks refuse sends in BOTH directions against the other participant.
+  if (await dmBlockedAgainstOthers(id, user.id)) {
+    return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+  }
+  // The recipients — every other participant — for the bells and the inbox
+  // ticks below.
   const others = await prisma.conversationParticipant.findMany({
     where: { conversationId: id, userId: { not: user.id } },
     select: { userId: true },
   });
-  if (others.length > 0) {
-    const blocked = await prisma.block.findFirst({
-      where: {
-        OR: others.flatMap((o) => [
-          { blockerId: user.id, blockedId: o.userId },
-          { blockerId: o.userId, blockedId: user.id },
-        ]),
-      },
-      select: { id: true },
-    });
-    if (blocked) return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
-  }
 
   // Malformed or invalid bodies are the client's fault — surface a 400
   // instead of letting the ZodError bubble up as an opaque 500.
@@ -315,6 +309,11 @@ export async function PATCH(
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
   const action: DmMessageAction = data.action;
+  // A pin rings the other side; a block refuses it like a send. Deleting
+  // your own message only takes back and stays allowed.
+  if (action !== "delete" && (await dmBlockedAgainstOthers(id, user.id))) {
+    return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+  }
 
   const row = await prisma.directMessage.findFirst({
     where: { id: data.messageId, conversationId: id },

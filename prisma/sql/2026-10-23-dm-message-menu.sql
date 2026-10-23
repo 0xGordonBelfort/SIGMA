@@ -13,10 +13,13 @@
 --
 -- schema.prisma declares these objects (the beta pass commit "DMs: the
 -- Telegram-style message menu"). Until this file is applied, every
--- DirectMessage read that selects the new columns fails with P2022 — that
--- is the /api/conversations/[id]/messages route (the thread) and nothing
--- else: the admin page and admin user search select explicit columns. Apply
--- this BEFORE deploying that commit.
+-- DirectMessage read that selects the new columns fails with P2022. That
+-- is NOT only the thread: GET /api/conversations (the inbox list — its
+-- `messages: { take: 1 }` preview is a default select) 500s on every DM
+-- page load, as does the thread route and the single-message GET. The
+-- admin page and admin user search select explicit columns and survive.
+-- Apply this BEFORE deploying that commit — a build of HEAD against a
+-- database without it has no working inbox.
 --
 --   npx prisma db execute --file ./prisma/sql/2026-10-23-dm-message-menu.sql --schema ./prisma/schema.prisma
 --

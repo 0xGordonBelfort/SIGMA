@@ -987,6 +987,8 @@ export function ProfileHeader({
           <Link
             href={`/profile/${user.username}/followers`}
             onClick={(e) => {
+              // Like StatTile: a modifier / middle click keeps the full page.
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
               e.preventDefault();
               setFollowList("followers");
             }}

@@ -198,7 +198,7 @@ const RESYNCABLE_TABS: readonly LaunchpadTab[] = [
   "dex",
   "multidex",
   "creator",
-  "presale",
+  ...(PRESALES_SURFACED ? (["presale"] as LaunchpadTab[]) : []),
   "predictions",
   "perps",
 ];

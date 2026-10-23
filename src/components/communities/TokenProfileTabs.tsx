@@ -403,13 +403,13 @@ function DevWalletTab({
       <div className="mt-3 grid grid-cols-2 gap-2">
         <div className="rounded-xl border border-ink-700 bg-ink-900/60 px-3 py-2.5">
           <div className="text-[15px] font-extrabold tabular-nums text-white">
-            {loading && !dev ? "…" : dev ? dev.supply : "0%"}
+            {loading && !dev ? "…" : dev ? dev.supply : "—"}
           </div>
           <div className="mt-0.5 text-[10.5px] font-bold uppercase tracking-wide text-ink-500">Of supply held</div>
         </div>
         <div className="rounded-xl border border-ink-700 bg-ink-900/60 px-3 py-2.5">
           <div className="text-[15px] font-extrabold tabular-nums text-white">
-            {loading && !dev ? "…" : dev ? dev.balance : "0"}
+            {loading && !dev ? "…" : dev ? dev.balance : "—"}
           </div>
           <div className="mt-0.5 text-[10.5px] font-bold uppercase tracking-wide text-ink-500">Tokens</div>
         </div>

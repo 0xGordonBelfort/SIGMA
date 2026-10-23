@@ -95,6 +95,11 @@ export function ProfilePortfolioBox({
       </div>
 
       <PortfolioChart points={series?.points ?? []} up={up} />
+      {/* The figure above is whole-life; the widest series on offer is 30
+          days — the line says so rather than passing for all time. */}
+      <div className="mt-1 text-[10.5px] font-semibold uppercase tracking-wide text-ink-600">
+        Last 30 days
+      </div>
 
       {/* Total cash — the house hollow money mark in a square-rounded tile
           (founder 2026-10-06: the app's corner language, not a circle), the

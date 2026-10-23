@@ -4,7 +4,9 @@
 // emoji column would otherwise take any string.
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { dmBlockedAgainstOthers } from "@/lib/messages/dmBlocks";
 import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
@@ -34,6 +36,10 @@ export async function POST(
     select: { userId: true },
   });
   if (!member) return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+  // A reaction rings the other side; a block refuses it like a send.
+  if (await dmBlockedAgainstOthers(id, user.id)) {
+    return NextResponse.json({ error: "BLOCKED" }, { status: 403 });
+  }
 
   let data: z.infer<typeof BodySchema>;
   try {
@@ -54,17 +60,28 @@ export async function POST(
     select: { id: true },
   });
   if (existing) {
-    await prisma.directMessageReaction.delete({ where: { id: existing.id } });
+    // A double tap races two deletes: the second finds nothing — fine.
+    await prisma.directMessageReaction
+      .deleteMany({ where: { id: existing.id } });
   } else {
-    await prisma.directMessageReaction.create({
-      data: { messageId: row.id, userId: user.id, emoji: data.emoji },
-    });
+    try {
+      await prisma.directMessageReaction.create({
+        data: { messageId: row.id, userId: user.id, emoji: data.emoji },
+      });
+    } catch (err) {
+      // A double tap races two creates: the unique key refuses the second
+      // (P2002); the reaction exists, which is what the tap asked for.
+      const dup = err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
+      if (!dup) throw err;
+    }
   }
   const rows = await prisma.directMessageReaction.findMany({
     where: { messageId: row.id },
     select: { userId: true, emoji: true },
   });
   const reactions = summarizeReactions(rows, user.id);
+  // The truth after the write, not the guess before it.
+  const mine = rows.some((r) => r.userId === user.id && r.emoji === data.emoji);
 
   // Signal only — the id; readers fetch the message over the authed GET.
   await supabaseAdmin
@@ -76,5 +93,5 @@ export async function POST(
     })
     .catch(() => {});
 
-  return NextResponse.json({ reactions, mine: !existing });
+  return NextResponse.json({ reactions, mine });
 }

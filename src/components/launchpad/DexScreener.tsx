@@ -2536,7 +2536,7 @@ function applyFilters(rows: DexRow[], f: DexFilters): DexRow[] {
   });
 }
 
-/* ── Time Range selector — a segmented control (4h / 6h / 12h / 24h) that
+/* ── Time Range selector — a segmented control (5m / 1h / 6h / 24h) that
    drives the Volume column + the second-nav Volume/TXNS totals. ── */
 function TimeRangeSelector({
   value,
@@ -2552,7 +2552,7 @@ function TimeRangeSelector({
     <div
       role="group"
       aria-label="Time range"
-      title="Time range — drives the Volume column and the 24h Volume / TXNS totals"
+      title="Time range — drives the Volume column and the Volume / TXNS totals"
       className="inline-flex h-10 shrink-0 items-center gap-0.5 rounded-xl border border-ink-700 bg-ink-800 p-1"
     >
       {options.map((w) => {

@@ -34,19 +34,19 @@
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { requireUser } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import {
+  BET_LIMIT_PER_HOUR,
   MAX_STAKE_USDC,
   MIN_STAKE_USDC,
   placePaperBet,
+  recentPaperBetCount,
   serializableTransaction,
 } from "@/lib/prediction-markets/paperBet";
 
 // Per-user bet cap (route-level; the AMM step itself lives in
 // src/lib/prediction-markets/paperBet.ts, shared with the thesis-market
 // create route — beta item 26).
-const BET_LIMIT_PER_HOUR = 30;
 
 export async function POST(req: Request) {
   let user;
@@ -107,16 +107,7 @@ export async function POST(req: Request) {
   // /api/clips creation cap — count the caller's rows in the last
   // hour and 429 past the threshold.
   try {
-    const recentBets = await prisma.predictionBet.count({
-      where: {
-        userId: user.id,
-        createdAt: { gt: new Date(Date.now() - 60 * 60 * 1000) },
-        // Paper rows only — escrow-mirrored bets carry a
-        // depositTxHash and must not burn down the play-money
-        // allowance (real on-chain trading has no paper cap).
-        depositTxHash: null,
-      },
-    });
+    const recentBets = await recentPaperBetCount(user.id);
     if (recentBets >= BET_LIMIT_PER_HOUR) {
       return NextResponse.json(
         {
@@ -158,7 +149,9 @@ export async function POST(req: Request) {
         _broadcast: {
           slug: m?.slug ?? "",
           outcomeLabel: m?.outcomes[0]?.label ?? "",
-          createdAt: new Date().toISOString(),
+          // The snapshot's own instant, so the realtime marker and the
+          // chart tick for this bet share one timestamp.
+          createdAt: placed.capturedAt.toISOString(),
         },
       };
     });

@@ -35,6 +35,8 @@
 // recipient had no claim anywhere and every slice burned.
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { findExternalCommunity } from "@/lib/communities/externalCommunity";
+import { safeDecodeURIComponent } from "@/lib/safeDecode";
 import { getCurrentUser } from "@/lib/auth";
 import { checkCommunityAccessForUser } from "@/lib/communities/gate";
 import { CommunityPage } from "@/components/communities/CommunityPage";
@@ -57,7 +59,7 @@ export default async function TokenCommunityPage({
   const { mint: rawMint } = await params;
   // A chain-scoped external mint ("base:0x…", beta item 21) arrives
   // percent-encoded in the path; a base58 or 0x mint decodes to itself.
-  const mint = decodeURIComponent(rawMint);
+  const mint = safeDecodeURIComponent(rawMint);
 
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },
@@ -96,16 +98,7 @@ export default async function TokenCommunityPage({
     // the page hands CommunityPage an already-joined, ungated, chat-on room
     // and the creator's identity. No pre-launch board, no dev wallet, no
     // market-cap stats (nothing indexes an external pair here).
-    const external = await prisma.externalCommunity.findUnique({
-      where: { mint },
-      select: {
-        mint: true,
-        name: true,
-        ticker: true,
-        imageUrl: true,
-        createdBy: { select: { username: true, avatarUrl: true } },
-      },
-    });
+    const external = await findExternalCommunity(mint);
     if (external) {
       const viewer = await getCurrentUser();
       return (
@@ -116,7 +109,7 @@ export default async function TokenCommunityPage({
           imageUrl={external.imageUrl}
           gateMint={external.mint}
           minHoldRaw="0"
-          memberCount={0}
+          memberCount={null}
           gated={false}
           chatEnabled
           allowed

@@ -14,7 +14,8 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
-import { CHAINS, type Chain } from "@/lib/marketTokens/dexscreener";
+import { resolveExternalToken, splitMint } from "@/lib/communities/externalCommunity";
+import { safeDecodeURIComponent } from "@/lib/safeDecode";
 
 export async function POST(
   _req: Request,
@@ -31,14 +32,17 @@ export async function POST(
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { mint: raw } = await params;
-  const mint = decodeURIComponent(raw).trim();
+  const mint = safeDecodeURIComponent(raw).trim();
   if (!mint || mint.length > 128) {
     return NextResponse.json({ error: "INVALID_MINT" }, { status: 400 });
   }
 
-  // A Sigma launch keeps its real Community (holder gate and all).
-  const launch = await prisma.tokenLaunch.findUnique({
-    where: { mint },
+  // A Sigma launch keeps its real Community (holder gate and all) — found by
+  // its mint OR by the bare address under a chain prefix: "solana:<mint>"
+  // must never open a second, ungated room beside the gated one.
+  const { address } = splitMint(mint);
+  const launch = await prisma.tokenLaunch.findFirst({
+    where: { mint: { in: address === mint ? [mint] : [mint, address] } },
     select: { mint: true },
   });
   if (launch) {
@@ -46,36 +50,25 @@ export async function POST(
   }
 
   // Name the token: "chain:address" (the screener's identity) or a bare
-  // address — one row on one chain.
-  const colon = mint.indexOf(":");
-  const chain = colon > 0 ? mint.slice(0, colon) : null;
-  const address = colon > 0 ? mint.slice(colon + 1) : mint;
-  const token = chain
-    ? (CHAINS as readonly string[]).includes(chain)
-      ? await prisma.marketToken.findUnique({
-          where: { chain_tokenAddress: { chain: chain as Chain, tokenAddress: address } },
-          select: { chain: true, tokenAddress: true, name: true, symbol: true, imageUrl: true },
-        })
-      : null
-    : await prisma.marketToken.findFirst({
-        where: { tokenAddress: address },
-        select: { chain: true, tokenAddress: true, name: true, symbol: true, imageUrl: true },
-      });
-  if (!token) return NextResponse.json({ error: "TOKEN_NOT_FOUND" }, { status: 404 });
+  // address. The row is keyed on the canonical "chain:address" whichever
+  // form arrived, so one token has one room, one moderator, one ban scope.
+  const resolved = await resolveExternalToken(mint);
+  if (!resolved) return NextResponse.json({ error: "TOKEN_NOT_FOUND" }, { status: 404 });
+  const { key, token } = resolved;
 
   // Idempotent: the row that exists is the answer (whoever made it), and a
   // concurrent first press lands on the unique key and reads the same row.
   const existing = await prisma.externalCommunity.findUnique({
-    where: { mint },
+    where: { mint: key },
     select: { mint: true },
   });
   const row =
     existing ??
     (await prisma.externalCommunity.upsert({
-      where: { mint },
+      where: { mint: key },
       update: {},
       create: {
-        mint,
+        mint: key,
         chain: token.chain,
         name: token.name,
         ticker: token.symbol,

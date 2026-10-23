@@ -17,6 +17,23 @@ export const VIRTUAL_LIQUIDITY = 500; // Higher value = smoother price curve on 
 export const PRICE_MIN = 0.01;
 export const PRICE_MAX = 0.99;
 const MAX_BET_ATTEMPTS = 3;
+/** Paper bets per user per hour — the bet route's anti-spam cap, shared so
+ *  a thesis-market's opening position counts against the same allowance
+ *  (review 2026-10-23). */
+export const BET_LIMIT_PER_HOUR = 30;
+
+/** The caller's paper bets in the last hour. Escrow-mirrored bets carry a
+ *  depositTxHash and must not burn down the play-money allowance (real
+ *  on-chain trading has no paper cap). */
+export async function recentPaperBetCount(userId: string): Promise<number> {
+  return prisma.predictionBet.count({
+    where: {
+      userId,
+      createdAt: { gt: new Date(Date.now() - 60 * 60 * 1000) },
+      depositTxHash: null,
+    },
+  });
+}
 
 /**
  * Run `fn` as one SERIALIZABLE transaction, replaying it when Postgres
@@ -47,6 +64,8 @@ export type PaperBetResult =
   | {
       kind: "ok";
       bet: { id: string; stakeUsdc: number; priceAtBet: number; shares: number };
+      /** The instant stamped on every snapshot row this bet wrote. */
+      capturedAt: Date;
       market: {
         volumeUsdc: string;
         betCount: number;
@@ -149,6 +168,7 @@ export async function placePaperBet(
   return {
     kind: "ok",
     bet: { id: bet.id, stakeUsdc: stake, priceAtBet: priceNum, shares },
+    capturedAt,
     market: {
       volumeUsdc: updatedMarket.volumeUsdc.toString(),
       betCount: updatedMarket.betCount,

@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 
 export async function GET(
-  _: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   let user;
@@ -35,7 +35,11 @@ export async function GET(
 
   // Mark the thread read, and clear any DM bell notifications for it so the
   // badge count reflects reality once you've opened the conversation.
-  await Promise.all([
+  // ?peek=1 is a roster re-read (a members_changed tick in a thread that may
+  // sit in a background tab) — it is not the viewer opening the thread, so
+  // it marks nothing read and clears no bell (review 2026-10-23).
+  const peek = new URL(req.url).searchParams.get("peek") === "1";
+  if (!peek) await Promise.all([
     prisma.conversationParticipant.update({
       where: { conversationId_userId: { conversationId: id, userId: user.id } },
       data: { lastReadAt: new Date() },

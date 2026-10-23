@@ -1,5 +1,7 @@
 "use client";
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
+
 // PinnedItemsBar — the modal's pinned area, rendered as a single-item
 // horizontal CAROUSEL: only one slide is visible at a time and the user
 // swipes / drags left-right to reach the others. A centered dot indicator
@@ -44,7 +46,7 @@ const KIND_LABEL: Record<PinnedItem["kind"], string> = {
   post: "Post",
   superChat: "Super Chat",
   maxAi: "Max AI",
-  presale: "Presale",
+  presale: PRESALES_SURFACED ? "Presale" : "Launch",
   predictionMarket: "Market",
   comment: "Comment",
   agent: "Agent",

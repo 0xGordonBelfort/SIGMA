@@ -2045,14 +2045,14 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
  *  RICHER than a pre-sale's, so this is HeaderActionRow's full tile list
  *  (the expanded trading page's own row) rather than the pre-sale subset:
  *  the two entries a pre-sale had to drop are both legitimate here —
- *  Creator Rewards (the fee stream is live once the token trades) and
- *  Liquidity (there is a pool). Order matches HeaderActionRow exactly:
+ *  Liquidity (there is a pool); Creator Rewards went with the retired
+ *  contract (beta item 24, 2026-10-23). Order matches HeaderActionRow exactly:
  *    Alerts · Watchlist · Telegram · Website · X · Contract ·
- *    Creator Rewards · Liquidity · ♥ · ◆
+ *    Liquidity · ♥ · ◆
  *  with Contract slotted after the socials, matching where the pre-sale
  *  row already puts it, so the two dock rows read as one system.
  *
- *  Creator Rewards and Liquidity still have no real flow behind them — but
+ *  Liquidity still has no real flow behind it — but
  *  as of 2026-08-12 they no longer PRETEND to. Handed neither href nor
  *  onClick, HeaderGridIcon mounts a plain <button onClick={undefined}>: a
  *  toned ring with a hover state and a tooltip describing behaviour, which

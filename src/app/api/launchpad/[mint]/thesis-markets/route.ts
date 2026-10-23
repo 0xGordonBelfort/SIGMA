@@ -12,6 +12,15 @@
 //          signed-in user may post (a regular thesis is text; a thesis
 //          MARKET is money behind it, open to everyone).
 //
+// A thesis market is SCOPED TO ITS TOKEN PAGE. It is user-created without
+// the admin approval a suggested market goes through, so every site-wide
+// open-market read (the /prediction-markets feed, the home feed's discovery
+// cards, the live cards) excludes rows with a tokenMint — the market is
+// reachable from the token it is about, and from its own /prediction-
+// markets/<slug> page, nowhere else (review 2026-10-23). The mint must name
+// a token Sigma knows (a launch or an indexed pair): a demo fixture mint
+// can never seed a real market.
+//
 // Paper (AMM) markets only — an on-chain parimutuel market is created
 // elsewhere and never through here.
 import { NextResponse } from "next/server";
@@ -21,17 +30,24 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import {
+  BET_LIMIT_PER_HOUR,
   MAX_STAKE_USDC,
   MIN_STAKE_USDC,
   placePaperBet,
+  recentPaperBetCount,
   serializableTransaction,
 } from "@/lib/prediction-markets/paperBet";
+import { resolveExternalToken } from "@/lib/communities/externalCommunity";
+import { safeDecodeURIComponent } from "@/lib/safeDecode";
 
 export const dynamic = "force-dynamic";
 
 const LIST_LIMIT = 20;
 const QUESTION_MIN = 15;
 const QUESTION_MAX = 200;
+/** A slug collision (6 random chars) is replayed, like a serialization
+ *  conflict, rather than 500ing the poster. */
+const SLUG_ATTEMPTS = 3;
 
 function slugFor(question: string): string {
   const base =
@@ -63,6 +79,10 @@ export interface ThesisMarketRow {
   mine: { yesUsdc: number; noUsdc: number } | null;
 }
 
+function sideOf(label: string): "YES" | "NO" {
+  return label.toLowerCase() === "yes" ? "YES" : "NO";
+}
+
 async function listMarkets(mint: string, viewerId: string | null): Promise<ThesisMarketRow[]> {
   const rows = await prisma.predictionMarket.findMany({
     where: { tokenMint: mint, status: "OPEN", engine: "AMM", escrowAddress: null },
@@ -75,30 +95,46 @@ async function listMarkets(mint: string, viewerId: string | null): Promise<Thesi
   });
   if (rows.length === 0) return [];
   const ids = rows.map((m) => m.id);
-  // The poster's opening position: their earliest bet on their market.
+  const sideByOutcome = new Map<string, "YES" | "NO">();
+  for (const m of rows) for (const o of m.outcomes) sideByOutcome.set(o.id, sideOf(o.label));
+
+  // The poster's opening position: their earliest bet on their own market —
+  // one row per market (distinct), never every bet the market has taken.
   const openings = await prisma.predictionBet.findMany({
-    where: { marketId: { in: ids }, status: "OPEN" },
+    where: {
+      status: "OPEN",
+      OR: rows.map((m) => ({ marketId: m.id, userId: m.createdBy.id })),
+    },
     orderBy: { createdAt: "asc" },
-    select: { marketId: true, userId: true, stakeUsdc: true, outcome: { select: { label: true } } },
+    distinct: ["marketId"],
+    select: { marketId: true, outcomeId: true, stakeUsdc: true },
   });
   const byMarket = new Map<string, { side: "YES" | "NO"; stakeUsdc: number }>();
-  const mineBy = new Map<string, { yesUsdc: number; noUsdc: number }>();
-  const creatorOf = new Map(rows.map((m) => [m.id, m.createdBy.id]));
   for (const b of openings) {
-    const side: "YES" | "NO" = b.outcome.label.toLowerCase() === "yes" ? "YES" : "NO";
-    if (!byMarket.has(b.marketId) && b.userId === creatorOf.get(b.marketId)) {
-      byMarket.set(b.marketId, { side, stakeUsdc: Number(b.stakeUsdc) });
-    }
-    if (viewerId && b.userId === viewerId) {
-      const cur = mineBy.get(b.marketId) ?? { yesUsdc: 0, noUsdc: 0 };
-      if (side === "YES") cur.yesUsdc += Number(b.stakeUsdc);
-      else cur.noUsdc += Number(b.stakeUsdc);
-      mineBy.set(b.marketId, cur);
+    byMarket.set(b.marketId, {
+      side: sideByOutcome.get(b.outcomeId) ?? "NO",
+      stakeUsdc: Number(b.stakeUsdc),
+    });
+  }
+  // The viewer's own stakes, summed in the database by side.
+  const mineBy = new Map<string, { yesUsdc: number; noUsdc: number }>();
+  if (viewerId) {
+    const sums = await prisma.predictionBet.groupBy({
+      by: ["marketId", "outcomeId"],
+      where: { marketId: { in: ids }, userId: viewerId, status: "OPEN" },
+      _sum: { stakeUsdc: true },
+    });
+    for (const s of sums) {
+      const cur = mineBy.get(s.marketId) ?? { yesUsdc: 0, noUsdc: 0 };
+      const usd = Number(s._sum.stakeUsdc ?? 0);
+      if (sideByOutcome.get(s.outcomeId) === "YES") cur.yesUsdc += usd;
+      else cur.noUsdc += usd;
+      mineBy.set(s.marketId, cur);
     }
   }
   return rows.map((m) => {
-    const yes = m.outcomes.find((o) => o.label.toLowerCase() === "yes") ?? m.outcomes[0];
-    const no = m.outcomes.find((o) => o.label.toLowerCase() === "no") ?? m.outcomes[1];
+    const yes = m.outcomes.find((o) => sideOf(o.label) === "YES") ?? m.outcomes[0];
+    const no = m.outcomes.find((o) => sideOf(o.label) === "NO") ?? m.outcomes[1];
     return {
       id: m.id,
       slug: m.slug,
@@ -119,12 +155,22 @@ async function listMarkets(mint: string, viewerId: string | null): Promise<Thesi
   });
 }
 
+/** The token a market may be about: a Sigma launch (its mint) or an indexed
+ *  pair (its "chain:address", or a bare address that resolves to one). The
+ *  stored tokenMint is the form the token page reads under — the mint as
+ *  given, since that is what the page's GET asks for. */
+async function knownToken(mint: string): Promise<boolean> {
+  const launch = await prisma.tokenLaunch.findUnique({ where: { mint }, select: { id: true } });
+  if (launch) return true;
+  return (await resolveExternalToken(mint)) !== null;
+}
+
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ mint: string }> }
 ) {
   const { mint: raw } = await params;
-  const mint = decodeURIComponent(raw);
+  const mint = safeDecodeURIComponent(raw);
   let viewerId: string | null = null;
   try {
     viewerId = (await requireUser()).id;
@@ -157,7 +203,7 @@ export async function POST(
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { mint: raw } = await params;
-  const mint = decodeURIComponent(raw);
+  const mint = safeDecodeURIComponent(raw);
   if (!mint || mint.length > 128) {
     return NextResponse.json({ error: "INVALID_MINT" }, { status: 400 });
   }
@@ -167,46 +213,72 @@ export async function POST(
   } catch {
     return NextResponse.json({ error: "VALIDATION" }, { status: 400 });
   }
+  if (!(await knownToken(mint))) {
+    return NextResponse.json({ error: "TOKEN_NOT_FOUND" }, { status: 404 });
+  }
+  // The opening position is a paper bet: it counts against the bet route's
+  // hourly allowance like any other.
+  if ((await recentPaperBetCount(user.id)) >= BET_LIMIT_PER_HOUR) {
+    return NextResponse.json(
+      {
+        error: "RATE_LIMITED",
+        message: `Paper-bet limit reached (${BET_LIMIT_PER_HOUR}/hour). Try again in a bit.`,
+        retryAfterMinutes: 60,
+      },
+      { status: 429 }
+    );
+  }
   const stake = Math.round(body.stakeUsdc * 100) / 100;
   const now = Date.now();
   const closesAt = new Date(now + body.closesInHours * 3_600_000);
   // Resolution a day after close — the market's own clock, like suggest.
   const resolvesAt = new Date(closesAt.getTime() + 24 * 3_600_000);
 
-  const result = await serializableTransaction(async (tx) => {
-    const market = await tx.predictionMarket.create({
-      data: {
-        slug: slugFor(body.question),
-        question: body.question,
-        description: null,
-        category: "CRYPTO",
-        status: "OPEN",
-        engine: "AMM",
-        closesAt,
-        resolvesAt,
-        createdById: user.id,
-        tokenMint: mint,
-        outcomes: {
-          create: [
-            { label: "Yes", order: 0, currentPrice: new Prisma.Decimal(0.5) },
-            { label: "No", order: 1, currentPrice: new Prisma.Decimal(0.5) },
-          ],
+  const create = () =>
+    serializableTransaction(async (tx) => {
+      const market = await tx.predictionMarket.create({
+        data: {
+          slug: slugFor(body.question),
+          question: body.question,
+          description: null,
+          category: "CRYPTO",
+          status: "OPEN",
+          engine: "AMM",
+          closesAt,
+          resolvesAt,
+          createdById: user.id,
+          tokenMint: mint,
+          outcomes: {
+            create: [
+              { label: "Yes", order: 0, currentPrice: new Prisma.Decimal(0.5) },
+              { label: "No", order: 1, currentPrice: new Prisma.Decimal(0.5) },
+            ],
+          },
         },
-      },
-      include: { outcomes: { orderBy: { order: "asc" }, select: { id: true, label: true } } },
+        include: { outcomes: { orderBy: { order: "asc" }, select: { id: true, label: true } } },
+      });
+      const outcome = market.outcomes.find((o) => o.label === (body.side === "YES" ? "Yes" : "No"));
+      if (!outcome) throw new Error("outcome missing");
+      // The poster's opening position — the pool's seed.
+      const bet = await placePaperBet(tx, {
+        marketId: market.id,
+        outcomeId: outcome.id,
+        userId: user.id,
+        stake,
+      });
+      if (bet.kind !== "ok") throw new Error(bet.code);
+      return { id: market.id };
     });
-    const outcome = market.outcomes.find((o) => o.label === (body.side === "YES" ? "Yes" : "No"));
-    if (!outcome) throw new Error("outcome missing");
-    // The poster's opening position — the pool's seed.
-    const bet = await placePaperBet(tx, {
-      marketId: market.id,
-      outcomeId: outcome.id,
-      userId: user.id,
-      stake,
-    });
-    if (bet.kind !== "ok") throw new Error(bet.code);
-    return { id: market.id };
-  });
+  let result: { id: string } | null = null;
+  for (let attempt = 1; result === null; attempt++) {
+    try {
+      result = await create();
+    } catch (err) {
+      const slugTaken =
+        err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
+      if (!slugTaken || attempt >= SLUG_ATTEMPTS) throw err;
+    }
+  }
 
   const markets = await listMarkets(mint, user.id);
   return NextResponse.json({ ok: true, marketId: result.id, markets });

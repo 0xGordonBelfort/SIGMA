@@ -12,7 +12,7 @@
 // §E pins that the class strings here stay byte-identical to ChatRoom's, so
 // the two cannot drift apart silently.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { REACTION_EMOJIS } from "@/lib/reactionEmojis";
 import { cn } from "@/lib/utils";
 
@@ -55,6 +55,17 @@ export function useDropPosition() {
 
 /** The transparent full-screen catcher behind an open popup. */
 export function PopupBackdrop({ label, onClose }: { label: string; onClose: () => void }) {
+  // Escape closes, like a click outside (review 2026-10-23).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
     <button
       type="button"

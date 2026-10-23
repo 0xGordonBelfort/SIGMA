@@ -16,6 +16,8 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { banScope, parseRoomKey, type RoomRef } from "@/lib/rooms/roomKey";
+import { canonicalRoomRef, findExternalCommunity } from "@/lib/communities/externalCommunity";
+import { safeDecodeURIComponent } from "@/lib/safeDecode";
 
 export const dynamic = "force-dynamic";
 
@@ -53,10 +55,7 @@ async function roomOwner(
   });
   if (row) return { found: true, chatOff: !row.chatEnabled, ownerId: row.launch.createdById };
   // An external community (beta item 21): open room, its creator moderates.
-  const external = await prisma.externalCommunity.findUnique({
-    where: { mint: ref.mint },
-    select: { createdById: true },
-  });
+  const external = await findExternalCommunity(ref.mint);
   return external ? { found: true, chatOff: false, ownerId: external.createdById } : { found: false };
 }
 
@@ -65,8 +64,9 @@ export async function GET(
   { params }: { params: Promise<{ roomKey: string }> }
 ) {
   const { roomKey } = await params;
-  const ref = parseRoomKey(roomKey);
-  if (!ref) return bad("BAD_ROOM_KEY");
+  const parsed = parseRoomKey(safeDecodeURIComponent(roomKey));
+  if (!parsed) return bad("BAD_ROOM_KEY");
+  const ref = await canonicalRoomRef(parsed);
 
   let user;
   try {
