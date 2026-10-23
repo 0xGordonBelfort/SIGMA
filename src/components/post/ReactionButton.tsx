@@ -51,20 +51,10 @@ import { cn } from "@/lib/utils";
 // Order is "popular first" — ❤️ stays the lead because it's the
 // short-tap default, then the other big-usage reactions (laugh,
 // fire, 100, clap), then the lower-frequency long-tail.
-export const REACTION_EMOJIS = [
-  "❤️",
-  "😂",
-  "🔥",
-  "💯",
-  "👏",
-  "😢",
-  "😡",
-  "💀",
-  "👍",
-  "👎",
-  "⭕",
-] as const;
-export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
+// The list lives in src/lib/reactionEmojis.ts (a plain module server code
+// can import); re-exported here so every existing consumer is unmoved.
+import { REACTION_EMOJIS, type ReactionEmoji } from "@/lib/reactionEmojis";
+export { REACTION_EMOJIS, type ReactionEmoji };
 
 export const LONG_PRESS_MS = 450;
 

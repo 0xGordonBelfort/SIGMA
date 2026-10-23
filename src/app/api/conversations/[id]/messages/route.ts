@@ -7,7 +7,46 @@ import { requireUser } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { createNotification } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
-import { DMAttachmentSchema, parseDMAttachment } from "@/lib/dmAttachment";
+import { DMAttachmentSchema } from "@/lib/dmAttachment";
+import {
+  dmActionAllowed,
+  shapeDirectMessage,
+  type DmMessageAction,
+  type DmParentLike,
+} from "@/lib/messages/shapeDm";
+
+/** The sender fields every shaped message carries. */
+const SENDER_SELECT = {
+  select: { id: true, username: true, displayName: true, avatarUrl: true },
+} as const;
+
+/** Rows the reply quotes of a page need: the parents, looked up once per
+ *  page (replyToId is a plain column, not an FK). A parent outside the
+ *  thread can never be returned — the where pins the conversation. */
+async function loadParents(conversationId: string, ids: string[]): Promise<Map<string, DmParentLike>> {
+  const want = [...new Set(ids)];
+  if (want.length === 0) return new Map();
+  const rows = await prisma.directMessage.findMany({
+    where: { conversationId, id: { in: want } },
+    select: {
+      id: true,
+      body: true,
+      attachment: true,
+      deletedAt: true,
+      sender: { select: { id: true, username: true, displayName: true } },
+    },
+  });
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** A SIGNAL on dm:{id} — never content (the channel is public; see the
+ *  comment on the send path below). */
+async function tickThread(conversationId: string, payload: Record<string, string>) {
+  await supabaseAdmin
+    .channel(`dm:${conversationId}`)
+    .send({ type: "broadcast", event: "message", payload })
+    .catch(() => {});
+}
 
 async function assertParticipant(conversationId: string, userId: string) {
   const p = await prisma.conversationParticipant.findUnique({
@@ -58,21 +97,20 @@ export async function GET(
     orderBy: { createdAt: "desc" },
     take: limit,
     include: {
-      sender: {
-        select: { id: true, username: true, displayName: true, avatarUrl: true },
-      },
+      sender: SENDER_SELECT,
+      reactions: { select: { userId: true, emoji: true } },
     },
   });
+  const parents = await loadParents(
+    id,
+    messages.flatMap((m) => (m.replyToId ? [m.replyToId] : []))
+  );
 
-  // Return in chronological order
+  // Return in chronological order. A deleted row goes out blanked (body "",
+  // attachment null, deleted: true) — shapeDirectMessage is the one place
+  // that rule lives.
   return NextResponse.json({
-    messages: messages.reverse().map((m) => ({
-      id: m.id,
-      body: m.body,
-      attachment: parseDMAttachment(m.attachment),
-      createdAt: m.createdAt.toISOString(),
-      sender: m.sender,
-    })),
+    messages: messages.reverse().map((m) => shapeDirectMessage(m, user.id, parents)),
   });
 }
 
@@ -80,6 +118,9 @@ const PostSchema = z
   .object({
     body: z.string().max(2000).optional(),
     attachment: DMAttachmentSchema.optional(),
+    // Reply threading (beta item 2): the parent must be a live message of
+    // THIS conversation, checked below — a client cannot quote across threads.
+    replyToId: z.string().min(1).max(64).optional(),
   })
   // A message must carry text and/or an attachment.
   .refine((d) => (d.body?.trim().length ?? 0) > 0 || !!d.attachment, {
@@ -137,6 +178,17 @@ export async function POST(
   const body = parsed.body?.trim() ?? "";
   const attachment = parsed.attachment ?? null;
 
+  // The reply target has to exist in this thread and not be deleted —
+  // otherwise the quote would point at nothing from the first render.
+  let parents = new Map<string, DmParentLike>();
+  if (parsed.replyToId) {
+    parents = await loadParents(id, [parsed.replyToId]);
+    const parent = parents.get(parsed.replyToId);
+    if (!parent || parent.deletedAt) {
+      return NextResponse.json({ error: "REPLY_TARGET_NOT_FOUND" }, { status: 404 });
+    }
+  }
+
   const [message] = await prisma.$transaction([
     prisma.directMessage.create({
       data: {
@@ -144,11 +196,11 @@ export async function POST(
         senderId: user.id,
         body,
         attachment: (attachment ?? undefined) as Prisma.InputJsonValue | undefined,
+        replyToId: parsed.replyToId ?? null,
       },
       include: {
-        sender: {
-          select: { id: true, username: true, displayName: true, avatarUrl: true },
-        },
+        sender: SENDER_SELECT,
+        reactions: { select: { userId: true, emoji: true } },
       },
     }),
     prisma.conversation.update({
@@ -163,13 +215,7 @@ export async function POST(
     }),
   ]);
 
-  const shaped = {
-    id: message.id,
-    body: message.body,
-    attachment,
-    createdAt: message.createdAt.toISOString(),
-    sender: message.sender,
-  };
+  const shaped = shapeDirectMessage(message, user.id, parents);
 
   // SIGNAL ONLY — never the message itself.
   //
@@ -231,6 +277,78 @@ export async function POST(
         .catch(() => {})
     )
   );
+
+  return NextResponse.json({ message: shaped });
+}
+
+// Pin / unpin / delete one message (beta item 2) — the room chat's PATCH
+// grammar ({ action, messageId }), with DM permissions: any participant pins
+// or unpins (a DM has no admin), only the sender deletes. Deleting also
+// unpins. The row is never rewritten: deletedAt is set and the read path
+// blanks it (shapeDirectMessage), so moderation history survives.
+const PatchSchema = z.object({
+  action: z.enum(["pin", "unpin", "delete"]),
+  messageId: z.string().min(1).max(64),
+});
+
+export async function PATCH(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const gate = rateLimit(`dm:${user.id}`, SOCIAL_LIMITS.dm);
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
+  const { id } = await params;
+  const allowed = await assertParticipant(id, user.id);
+  if (!allowed) return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
+
+  let data: z.infer<typeof PatchSchema>;
+  try {
+    data = PatchSchema.parse(await req.json());
+  } catch {
+    return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
+  }
+  const action: DmMessageAction = data.action;
+
+  const row = await prisma.directMessage.findFirst({
+    where: { id: data.messageId, conversationId: id },
+    select: { id: true, senderId: true, deletedAt: true, pinnedAt: true },
+  });
+  if (!row) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+
+  const verdict = dmActionAllowed({
+    action,
+    viewerId: user.id,
+    senderId: row.senderId,
+    deleted: row.deletedAt != null,
+  });
+  if (!verdict.ok) return NextResponse.json({ error: verdict.error }, { status: verdict.status });
+
+  const now = new Date();
+  const patch =
+    action === "pin"
+      ? { pinnedAt: now }
+      : action === "unpin"
+        ? { pinnedAt: null }
+        : { deletedAt: now, pinnedAt: null };
+  const updated = await prisma.directMessage.update({
+    where: { id: row.id },
+    data: patch,
+    include: {
+      sender: SENDER_SELECT,
+      reactions: { select: { userId: true, emoji: true } },
+    },
+  });
+  const parents = await loadParents(id, updated.replyToId ? [updated.replyToId] : []);
+  const shaped = shapeDirectMessage(updated, user.id, parents);
+
+  await tickThread(id, { type: "message_updated", messageId: row.id });
 
   return NextResponse.json({ message: shaped });
 }

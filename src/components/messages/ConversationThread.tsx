@@ -4,7 +4,20 @@
 // for new messages, renders + composer.
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Send, Loader2, UserPlus, Users, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Loader2,
+  MoreHorizontal,
+  Pin,
+  PinOff,
+  Reply,
+  Send,
+  SmilePlus,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 // Thread fixtures for the viewer's demo switch — [] for every id with it off.
@@ -16,6 +29,16 @@ import { cn } from "@/lib/utils";
 import type { DMAttachment } from "@/lib/dmAttachment";
 import { takePendingShare } from "@/lib/pendingShare";
 import { GroupMembersModal } from "./GroupMembersModal";
+import {
+  MENU_ITEM_CLASS,
+  MENU_PANEL_CLASS,
+  PopupBackdrop,
+  ReactionChips,
+  ReactionPicker,
+  ReplyQuote,
+  useDropPosition,
+} from "@/components/chat/MessagePrimitives";
+import type { DmReactionSummary, DmReplyQuote } from "@/lib/messages/shapeDm";
 
 interface Message {
   id: string;
@@ -30,6 +53,27 @@ interface Message {
   };
   /** Optimistic (not yet server-confirmed) — rendered dimmed. */
   pending?: boolean;
+  // Telegram-style menu (beta item 2) — GET /api/conversations/[id]/messages
+  // shapes these; a fixture thread leaves them unset.
+  replyToId?: string | null;
+  replyTo?: DmReplyQuote | null;
+  pinnedAt?: string | null;
+  deleted?: boolean;
+  reactions?: DmReactionSummary[];
+}
+
+/** Which popup a row has open — one row at a time, like the room chat. */
+type OpenMenu = { id: string; kind: "actions" | "emoji" } | null;
+
+/** Why a pin / delete / reaction was refused, in the user's terms. Mirrors
+ *  the PATCH and reactions routes exactly. */
+function actionFailureMessage(status: number, code?: string): string {
+  if (status === 429) return "Slow down — try again in a moment.";
+  if (status === 403) return code === "NOT_SENDER" ? "Only the sender can delete a message." : "You can't do that in this conversation.";
+  if (status === 409) return "That message was deleted.";
+  if (status === 404) return "That message is gone.";
+  if (status === 401) return "You're signed out. Reload and sign in.";
+  return "Couldn't do that. Try again.";
 }
 
 interface Other {
@@ -108,6 +152,14 @@ export function ConversationThread({
   const [members, setMembers] = useState<Other[]>(others);
   useEffect(() => setMembers(others), [others]);
   const [membersOpen, setMembersOpen] = useState(false);
+  // Message menu state (beta item 2): the reply the composer is quoting, the
+  // one open popup, a delete armed for its confirming tap, and the last
+  // refused action's reason (shown in the composer like a refused send).
+  const [replyTarget, setReplyTarget] = useState<Message | null>(null);
+  const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+  const [deleteArmed, setDeleteArmed] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pinIdx, setPinIdx] = useState(0);
   const supabase = createClient();
   const scrollRef = useRef<HTMLDivElement>(null);
   // Synchronous in-flight guard + monotonic counter — immune to the async
@@ -242,6 +294,23 @@ export function ConversationThread({
         // and pull the real message over the authenticated, participant-gated
         // route instead.
         const sig = payload.payload as { type?: string; messageId?: string };
+        if (sig?.type === "message_updated" && typeof sig.messageId === "string") {
+          // Pin / unpin / delete / reaction: the channel carries the id only;
+          // the shaped message comes over the authed, participant-gated GET.
+          // A message outside the loaded pages is ignored — it will arrive
+          // in its final state when its page loads.
+          const mid = sig.messageId;
+          if (!messagesRef.current.some((x) => x.id === mid)) return;
+          void fetch(`/api/conversations/${conversationId}/messages/${mid}`, { credentials: "same-origin" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d: { message?: Message } | null) => {
+              const next = d?.message;
+              if (!next) return;
+              setMessages((prev) => prev.map((x) => (x.id === next.id ? next : x)));
+            })
+            .catch(() => {});
+          return;
+        }
         if (sig?.type === "members_changed") {
           // Roster tick: re-read the participants over the cookie-authed,
           // participant-gated GET (the channel never carries who was added).
@@ -332,6 +401,7 @@ export function ConversationThread({
     // Optimistic: show the message instantly (dimmed) and reconcile with the
     // server's row when it lands; roll back + restore the draft on failure.
     const tempId = `temp-${++tempSeq.current}-${Date.now()}`;
+    const reply = replyTarget;
     const optimistic: Message = {
       id: tempId,
       body,
@@ -344,11 +414,23 @@ export function ConversationThread({
         avatarUrl: null,
       },
       pending: true,
+      replyToId: reply?.id ?? null,
+      replyTo: reply
+        ? {
+            id: reply.id,
+            senderId: reply.sender.id,
+            displayName: reply.sender.displayName ?? reply.sender.username,
+            text: reply.body || (reply.attachment ? "📈 Shared card" : ""),
+            unavailable: false,
+          }
+        : null,
+      reactions: [],
     };
     setMessages((m) => [...m, optimistic]);
     setSending(true);
     setDraft("");
     setPendingCard(null);
+    setReplyTarget(null);
 
     // DEMO_MODE-ONLY: a fixture thread has no server row to POST to, so the
     // message is confirmed locally (it would otherwise 404 and roll straight
@@ -366,6 +448,7 @@ export function ConversationThread({
       setMessages((m) => m.filter((x) => x.id !== tempId));
       setDraft((d) => d || body);
       if (attachment) setPendingCard((c) => c ?? attachment);
+      if (reply) setReplyTarget((r) => r ?? reply);
       setSendError(reason);
     };
 
@@ -376,6 +459,7 @@ export function ConversationThread({
         body: JSON.stringify({
           body,
           ...(attachment ? { attachment } : {}),
+          ...(reply ? { replyToId: reply.id } : {}),
         }),
       });
       if (!res.ok) {
@@ -409,6 +493,93 @@ export function ConversationThread({
   }
 
   const threadItems = useMemo(() => buildThreadItems(messages), [messages]);
+
+  /** Pinned messages, newest pin first — derived from the loaded pages. */
+  const pins = useMemo(
+    () =>
+      messages
+        .filter((m) => m.pinnedAt && !m.deleted && !m.pending)
+        .sort((a, b) => (b.pinnedAt ?? "").localeCompare(a.pinnedAt ?? "")),
+    [messages]
+  );
+  const currentPin = pins.length > 0 ? pins[Math.min(pinIdx, pins.length - 1)] : null;
+
+  function jumpTo(messageId: string) {
+    const el = document.getElementById(`dm-${messageId}`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("ring-1", "ring-green-400/60");
+    setTimeout(() => el.classList.remove("ring-1", "ring-green-400/60"), 1200);
+  }
+
+  function jumpToPinned() {
+    if (!currentPin) return;
+    jumpTo(currentPin.id);
+    if (pins.length > 1) setPinIdx((i) => (i + 1) % pins.length);
+  }
+
+  async function patchMessage(m: Message, action: "pin" | "unpin" | "delete") {
+    setOpenMenu(null);
+    setDeleteArmed(null);
+    if (isDemoThread || m.pending) return;
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/conversations/${conversationId}/messages`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, messageId: m.id }),
+      });
+      const data = (await res.json().catch(() => null)) as { message?: Message; error?: string } | null;
+      if (!res.ok || !data?.message) {
+        setActionError(actionFailureMessage(res.status, data?.error));
+        return;
+      }
+      const next = data.message;
+      setMessages((prev) => prev.map((x) => (x.id === next.id ? next : x)));
+      if (replyTarget?.id === next.id && next.deleted) setReplyTarget(null);
+    } catch {
+      setActionError("Couldn't reach Sigma. Check your connection and try again.");
+    }
+  }
+
+  async function toggleReaction(m: Message, emoji: string) {
+    setOpenMenu(null);
+    if (isDemoThread || m.pending || m.deleted) return;
+    setActionError(null);
+    // Optimistic flip of the viewer's own chip; the route's summary replaces it.
+    const before = m.reactions ?? [];
+    const mine = before.find((r) => r.emoji === emoji)?.mine ?? false;
+    const optimistic = mine
+      ? before.map((r) => (r.emoji === emoji ? { ...r, count: r.count - 1, mine: false } : r)).filter((r) => r.count > 0)
+      : before.some((r) => r.emoji === emoji)
+        ? before.map((r) => (r.emoji === emoji ? { ...r, count: r.count + 1, mine: true } : r))
+        : [...before, { emoji, count: 1, mine: true }];
+    setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, reactions: optimistic } : x)));
+    try {
+      const res = await fetch(`/api/conversations/${conversationId}/messages/${m.id}/reactions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ emoji }),
+      });
+      const data = (await res.json().catch(() => null)) as { reactions?: DmReactionSummary[]; error?: string } | null;
+      if (!res.ok || !data?.reactions) {
+        setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, reactions: before } : x)));
+        setActionError(actionFailureMessage(res.status, data?.error));
+        return;
+      }
+      const confirmed = data.reactions;
+      setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, reactions: confirmed } : x)));
+    } catch {
+      setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, reactions: before } : x)));
+      setActionError("Couldn't reach Sigma. Check your connection and try again.");
+    }
+  }
+
+  function startReply(m: Message) {
+    setOpenMenu(null);
+    if (m.deleted || m.pending) return;
+    setReplyTarget(m);
+  }
 
   // Identity block of a 1:1 thread header. Normally a link to the other
   // person's profile — but a DEMO_MODE fixture persona has no User row (the
@@ -516,9 +687,59 @@ export function ConversationThread({
         )}
       </header>
 
+      {/* Pinned bar — the room chat's grammar: the latest pin, a tap jumps
+          to it (and cycles when there are several), unpin from the bar. */}
+      {currentPin && (
+        <div
+          className="flex shrink-0 items-center border-b border-ink-800 bg-ink-900/70 px-3 py-1.5"
+          data-testid="dm-pinned-bar"
+        >
+          <button
+            type="button"
+            onClick={jumpToPinned}
+            aria-label={`Pinned message ${Math.min(pinIdx, pins.length - 1) + 1} of ${pins.length} — jump to it`}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-white/[0.03]"
+          >
+            <span className="flex shrink-0 flex-col gap-[2px]" aria-hidden>
+              {(pins.length > 3 ? [0, 1, 2] : pins.map((_, i) => i)).map((i) => (
+                <span
+                  key={i}
+                  className={cn(
+                    "w-[3px] rounded-full",
+                    pins.length > 3 ? "h-2" : "h-3",
+                    i === Math.min(pinIdx, pins.length - 1) % 3 ? "bg-green-400" : "bg-green-400/30"
+                  )}
+                />
+              ))}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-green-300/90">
+                Pinned{pins.length > 1 ? ` ${Math.min(pinIdx, pins.length - 1) + 1}/${pins.length}` : ""}
+                <span className="ml-1.5 normal-case tracking-normal text-ink-500">
+                  {currentPin.sender.id === currentUserId ? "You" : currentPin.sender.displayName ?? currentPin.sender.username}
+                </span>
+              </span>
+              <span className="block truncate text-[12.5px] text-ink-200">
+                {currentPin.body || (currentPin.attachment ? "📈 Shared card" : "")}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void patchMessage(currentPin, "unpin")}
+            aria-label="Unpin"
+            title="Unpin"
+            className="ml-1 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-500 transition hover:bg-white/10 hover:text-white"
+          >
+            <PinOff size={13} />
+          </button>
+        </div>
+      )}
+
       {/* Messages */}
       <div
         ref={scrollRef}
+        data-chat-scroll
         onScroll={(e) => {
           // Near the top with more history above → pull the next page.
           if (e.currentTarget.scrollTop <= 60) void loadOlder();
@@ -560,11 +781,27 @@ export function ConversationThread({
                   key={it.m.id}
                   m={it.m}
                   fromMe={it.m.sender.id === currentUserId}
+                  newGroup={it.newGroup}
                   // Suppress the group top-margin right after a divider — the
-                  // divider's own my-3 already provides the gap.
-                  newGroup={it.newGroup && threadItems[i - 1]?.kind !== "divider"}
+                  // divider's own my-3 already provides the gap. (Only the
+                  // margin: the sender label still shows on the first message
+                  // of a day, which it used to lose along with the margin.)
+                  afterDivider={threadItems[i - 1]?.kind === "divider"}
                   groupEnd={it.groupEnd}
                   isGroup={isGroup}
+                  interactive={!isDemoThread}
+                  menuOpen={openMenu?.id === it.m.id ? openMenu.kind : null}
+                  onMenu={(kind) => {
+                    setOpenMenu(kind ? { id: it.m.id, kind } : null);
+                    if (kind !== "actions") setDeleteArmed(null);
+                  }}
+                  deleteArmed={deleteArmed === it.m.id}
+                  onArmDelete={() => setDeleteArmed(it.m.id)}
+                  onReply={startReply}
+                  onTogglePin={(m) => void patchMessage(m, m.pinnedAt ? "unpin" : "pin")}
+                  onDelete={(m) => void patchMessage(m, "delete")}
+                  onReact={(m, emoji) => void toggleReaction(m, emoji)}
+                  onJumpTo={jumpTo}
                 />
               )
             )}
@@ -584,11 +821,40 @@ export function ConversationThread({
             onRemove={() => setPendingCard(null)}
           />
         )}
+        {/* Reply chip — the room composer's recipe. */}
+        {replyTarget && (
+          <div
+            className="flex items-center gap-2 rounded-lg border-l-2 border-green-400/70 bg-white/[0.04] px-2.5 py-1.5"
+            data-testid="dm-reply-chip"
+          >
+            <Reply size={12} className="shrink-0 text-green-300" />
+            <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-300">
+              Replying to{" "}
+              <span className="font-bold text-green-300">
+                {replyTarget.sender.id === currentUserId ? "yourself" : replyTarget.sender.displayName ?? replyTarget.sender.username}
+              </span>{" "}
+              — {replyTarget.body || (replyTarget.attachment ? "📈 Shared card" : "")}
+            </span>
+            <button
+              type="button"
+              onClick={() => setReplyTarget(null)}
+              aria-label="Cancel reply"
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-md text-ink-500 transition hover:bg-white/10 hover:text-white"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
         {/* Refused send — the reason, where the rolled-back draft reappears.
             Cleared the moment the next send is attempted. */}
         {sendError && (
           <p role="alert" className="text-[12.5px] text-red-400">
             {sendError}
+          </p>
+        )}
+        {actionError && !sendError && (
+          <p role="alert" className="text-[12.5px] text-red-400">
+            {actionError}
           </p>
         )}
         <div className="flex items-center gap-2">
@@ -728,69 +994,193 @@ function MessageBubbleRow({
   m,
   fromMe,
   newGroup,
+  afterDivider = false,
   groupEnd,
   isGroup = false,
+  interactive = true,
+  menuOpen,
+  onMenu,
+  deleteArmed,
+  onArmDelete,
+  onReply,
+  onTogglePin,
+  onDelete,
+  onReact,
+  onJumpTo,
 }: {
   m: Message;
   fromMe: boolean;
   newGroup: boolean;
+  /** The row right after a day divider: no top margin (the divider's own). */
+  afterDivider?: boolean;
   groupEnd: boolean;
   /** Group threads label who sent each message — a 1:1 thread doesn't need
    *  it (there is only one other person). */
   isGroup?: boolean;
+  /** False on a fixture thread: no server row to pin, delete or react to. */
+  interactive?: boolean;
+  menuOpen: "actions" | "emoji" | null;
+  onMenu: (kind: "actions" | "emoji" | null) => void;
+  deleteArmed: boolean;
+  onArmDelete: () => void;
+  onReply: (m: Message) => void;
+  onTogglePin: (m: Message) => void;
+  onDelete: (m: Message) => void;
+  onReact: (m: Message, emoji: string) => void;
+  onJumpTo: (messageId: string) => void;
 }) {
   const card =
     m.attachment && m.attachment.type === "pnl_card" ? m.attachment : null;
   const hasText = Boolean(m.body?.trim());
+  const { pos, measure } = useDropPosition();
+  // Both popups anchor on the ⋯ trigger: measuring the React menu ITEM (which
+  // sits inside the already-open menu, well left of the trigger on a
+  // right-aligned row) read "room to the right" and let the emoji grid run
+  // past the viewport edge.
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const reactions = m.reactions ?? [];
+  const canAct = interactive && !m.pending && !m.deleted;
 
   // Legacy attachment-only DM whose attachment no longer passes the tightened
   // http(s)-only schema arrives as attachment:null + empty body — show a muted
-  // placeholder rather than an empty bubble.
-  if (!hasText && !card) {
+  // placeholder rather than an empty bubble. A deleted message takes the
+  // same muted shape with its own words (the row stays so replies to it and
+  // the thread's grouping keep their place).
+  if (m.deleted || (!hasText && !card)) {
     return (
       <div
+        id={`dm-${m.id}`}
         className={cn(
-          "flex",
+          "flex rounded-2xl",
           fromMe ? "justify-end" : "justify-start",
-          newGroup ? "mt-3" : "mt-0.5"
+          newGroup && !afterDivider ? "mt-3" : "mt-0.5"
         )}
+        data-testid={m.deleted ? "dm-deleted" : undefined}
       >
         <div className="max-w-[75%] rounded-2xl bg-ink-800/60 px-3.5 py-2 text-[13px] italic leading-snug text-ink-500 ring-1 ring-inset ring-white/[0.04]">
-          Unsupported attachment
+          {m.deleted ? "Message deleted" : "Unsupported attachment"}
         </div>
       </div>
     );
   }
 
-  return (
-    <div
-      className={cn(
-        "flex flex-col",
-        fromMe ? "items-end" : "items-start",
-        newGroup ? "mt-3" : "mt-0.5",
-        m.pending && "opacity-60"
-      )}
-    >
-      <div
+  // The ⋯ trigger and its popups: the room chat's row, with DM permissions
+  // (pin and unpin for everyone, delete for the sender, react for everyone).
+  const actions = canAct && (
+    <span className="relative mb-1 shrink-0 self-end">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={(e) => {
+          measure(e.currentTarget, 190);
+          onMenu(menuOpen === "actions" ? null : "actions");
+        }}
+        aria-label="Message actions"
+        aria-expanded={menuOpen === "actions"}
+        data-testid="dm-message-actions"
         className={cn(
-          "flex max-w-[80%] flex-col gap-1",
-          fromMe ? "items-end" : "items-start"
+          "grid h-6 w-6 place-items-center rounded-[5px] text-ink-500 opacity-0 transition hover:bg-white/10 hover:text-white focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-60",
+          (m.pinnedAt || menuOpen) && "text-green-300 opacity-100"
         )}
       >
-        {/* Group threads carry no sender identity otherwise — every
-            participant's messages rendered identically, so a group chat was
-            unreadable. Shown once per run of consecutive messages, and never
-            for your own (they're already right-aligned). */}
-        {isGroup && !fromMe && newGroup && (
-          <span className="px-1 text-[11px] font-bold text-ink-300">
-            {m.sender.displayName ?? m.sender.username}
-          </span>
-        )}
-        {hasText && <TextBubble body={m.body} fromMe={fromMe} />}
-        {card && <PnlCardBubble card={card} fromMe={fromMe} />}
+        <MoreHorizontal size={13} />
+      </button>
+      {menuOpen === "actions" && (
+        <>
+          <PopupBackdrop label="Close menu" onClose={() => onMenu(null)} />
+          <div
+            role="menu"
+            className={cn("absolute", pos.down ? "top-8" : "bottom-8", pos.right ? "right-0" : "left-0", MENU_PANEL_CLASS)}
+          >
+            <button type="button" role="menuitem" onClick={() => onReply(m)} className={MENU_ITEM_CLASS}>
+              <Reply size={14} className="text-green-300" /> Reply
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                measure(triggerRef.current, 130);
+                onMenu("emoji");
+              }}
+              className={MENU_ITEM_CLASS}
+            >
+              <SmilePlus size={14} className="text-green-300" /> React
+            </button>
+            <button type="button" role="menuitem" onClick={() => onTogglePin(m)} className={MENU_ITEM_CLASS}>
+              {m.pinnedAt ? <PinOff size={14} className="text-green-300" /> : <Pin size={14} className="text-green-300" />}
+              {m.pinnedAt ? "Unpin" : "Pin"}
+            </button>
+            {fromMe && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => (deleteArmed ? onDelete(m) : onArmDelete())}
+                aria-label={deleteArmed ? "Confirm delete" : "Delete"}
+                className={cn(MENU_ITEM_CLASS, "text-rose-300", deleteArmed && "bg-rose-500/15")}
+              >
+                <Trash2 size={14} /> {deleteArmed ? "Confirm delete" : "Delete"}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {menuOpen === "emoji" && (
+        <ReactionPicker pos={pos} onPick={(emoji) => onReact(m, emoji)} onClose={() => onMenu(null)} />
+      )}
+    </span>
+  );
+
+  return (
+    <div
+      id={`dm-${m.id}`}
+      className={cn(
+        "group/msg flex flex-col rounded-2xl transition-shadow",
+        fromMe ? "items-end" : "items-start",
+        newGroup && !afterDivider ? "mt-3" : "mt-0.5",
+        m.pending && "opacity-60"
+      )}
+      data-testid="dm-row"
+    >
+      <div className={cn("flex max-w-[86%] items-end gap-1", fromMe ? "flex-row-reverse" : "flex-row")}>
+        <div
+          className={cn(
+            "flex min-w-0 max-w-full flex-col gap-1",
+            fromMe ? "items-end" : "items-start"
+          )}
+        >
+          {/* Group threads carry no sender identity otherwise — every
+              participant's messages rendered identically, so a group chat was
+              unreadable. Shown once per run of consecutive messages, and never
+              for your own (they're already right-aligned). */}
+          {isGroup && !fromMe && newGroup && (
+            <span className="px-1 text-[11px] font-bold text-ink-300">
+              {m.sender.displayName ?? m.sender.username}
+            </span>
+          )}
+          {m.replyTo && (
+            <ReplyQuote
+              displayName={m.replyTo.displayName}
+              text={m.replyTo.text}
+              mine={fromMe}
+              unavailable={m.replyTo.unavailable}
+              onClick={m.replyTo.unavailable ? undefined : () => onJumpTo(m.replyTo!.id)}
+            />
+          )}
+          {hasText && <TextBubble body={m.body} fromMe={fromMe} />}
+          {card && <PnlCardBubble card={card} fromMe={fromMe} />}
+          {reactions.length > 0 && (
+            <ReactionChips
+              reactions={reactions}
+              onToggle={canAct ? (emoji) => onReact(m, emoji) : undefined}
+              alignEnd={fromMe}
+            />
+          )}
+        </div>
+        {actions}
       </div>
       {groupEnd && (
-        <span className="mt-1 px-1 text-[10.5px] font-medium text-ink-400">
+        <span className="mt-1 flex items-center gap-1 px-1 text-[10.5px] font-medium text-ink-400">
+          {m.pinnedAt && !m.pending && <Pin size={9} className="text-green-300" aria-label="Pinned" />}
           {m.pending ? "Sending…" : formatTime(m.createdAt)}
         </span>
       )}

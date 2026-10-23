@@ -157,6 +157,7 @@ model User {
   reposts                  Repost[]
   dmParticipations         ConversationParticipant[]
   sentMessages             DirectMessage[]
+  dmReactions            DirectMessageReaction[] @relation("DirectMessageReactions")
   ownedOrgs                Organization[]            @relation("OrgOwner")
   orgMemberships           OrganizationMember[]
   // Users I follow
@@ -536,12 +537,42 @@ model DirectMessage {
   // bubble in the thread. Null for plain text messages. Shape is validated at
   // the API layer (see lib/dmAttachment).
   attachment     Json?
+  // Telegram-style message menu (founder 2026-10-23, beta item 2) — the
+  // same three columns RoomMessage carries. Hand-applied by
+  // prisma/sql/2026-10-23-dm-message-menu.sql. replyToId is a plain column,
+  // not an FK, so a deleted parent degrades to "message unavailable" instead
+  // of cascading. pinnedAt: any participant pins/unpins. deletedAt: only the
+  // sender deletes; the body is blanked on read (serialize), never rewritten.
+  replyToId      String?
+  pinnedAt       DateTime?
+  deletedAt      DateTime?
   createdAt      DateTime @default(now())
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender       User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  reactions    DirectMessageReaction[]
 
   @@index([conversationId, createdAt])
+  @@index([conversationId, pinnedAt])
+}
+
+// Emoji reactions on a DM — one row per (message, user, emoji); a second
+// tap of the same emoji deletes the row (toggle). Persisted, unlike room
+// chat reactions (localStorage only today), because a DM reaction only
+// the reactor can see is not a reaction. Hand-applied by
+// prisma/sql/2026-10-23-dm-message-menu.sql.
+model DirectMessageReaction {
+  id        String   @id @default(cuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+
+  message DirectMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User          @relation("DirectMessageReactions", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
 }
 
 // ──────────────────────────────────────────────────────────
