@@ -5184,6 +5184,20 @@ model MarketToken {
   // 24h transaction count (buys + sells) — drives the screener's TXNS
   // column. Nullable: a pair the vendor has no tape for prints an em dash.
   txns24h Int?
+  // Per-window tape (founder 2026-10-23, beta item 16: the DEX timeframe
+  // selector is 5m · 1h · 6h · 24h, each a MEASURED figure from the vendor,
+  // never a ratio of the 24h). Nullable — the vendor omits short windows on
+  // quiet pairs. Hand-applied by prisma/sql/2026-10-23-market-token-windows.sql.
+  volume5mUsd Decimal? @db.Decimal(20, 6)
+  volume1hUsd Decimal? @db.Decimal(20, 6)
+  volume6hUsd Decimal? @db.Decimal(20, 6)
+  txns5m      Int?
+  txns1h      Int?
+  txns6h      Int?
+  // The pool's paired asset (beta item 18: the row's corner overlay is the
+  // liquidity-pool pair, hover names the paired asset). Same SQL file.
+  quoteSymbol  String?
+  quoteAddress String?
 
   // When the PAIR was created on-chain, from DexScreener's pairCreatedAt.
   // Drives "age" and the New Pairs sub-tab. Nullable — plenty of older

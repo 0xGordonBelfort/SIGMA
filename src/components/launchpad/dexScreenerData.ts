@@ -8,6 +8,7 @@
 
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LaunchSplitBps } from "@/lib/launchpad/fees";
+import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
 import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
 import {
   badgeChainFrom,
@@ -105,6 +106,18 @@ export type MarketTokenApiRow = {
   change1hPct: number | null;
   change6hPct: number | null;
   txns24h: number | null;
+  // Per-window tape + the pool's quote (beta items 16 + 18). Optional on the
+  // wire so a payload from before the columns landed still parses.
+  volume5mUsd?: number | null;
+  volume1hUsd?: number | null;
+  volume6hUsd?: number | null;
+  txns5m?: number | null;
+  txns1h?: number | null;
+  txns6h?: number | null;
+  quoteSymbol?: string | null;
+  quoteAddress?: string | null;
+  pairAddress?: string | null;
+  dexId?: string | null;
   pairCreatedAt: string | null;
 };
 
@@ -114,6 +127,34 @@ export type MarketTokenApiRow = {
  *  the `?? "solana"` at the call site is unreachable today — a seventh vendor
  *  chain must be added HERE in the same change, or it would silently wear
  *  Solana's identity. */
+/** The pool's paired asset for a row. A Sigma launch pairs against its
+ *  quote asset (SOL / ETH when the key is null); an external pair carries
+ *  the vendor's quote token. */
+function quoteFor(
+  sigma: SigmaLaunchFacts | null,
+  t: MarketTokenApiRow,
+  chain: DexChain
+): DexRow["quote"] {
+  const native = chain === "solana" ? "SOL" : "ETH";
+  if (sigma) {
+    const key = sigma.quoteAssetKey ?? null;
+    const asset = key ? quoteAssetByKey(key) : null;
+    return asset
+      ? { symbol: asset.symbol, address: asset.address ?? null, dexId: "sigma", native: false }
+      : { symbol: native, address: null, dexId: "sigma", native: true };
+  }
+  if (t.quoteSymbol) {
+    const sym = t.quoteSymbol.toUpperCase();
+    return {
+      symbol: t.quoteSymbol,
+      address: t.quoteAddress ?? null,
+      dexId: t.dexId ?? null,
+      native: sym === "SOL" || sym === "WSOL" || sym === "ETH" || sym === "WETH" || sym === "BNB" || sym === "WBNB",
+    };
+  }
+  return null;
+}
+
 const DS_TO_DEX_CHAIN: Record<string, DexChain> = {
   solana: "solana",
   base: "base",
@@ -285,6 +326,27 @@ export function marketTokenToDexRow(
     marketCapUsd: orZero(t.marketCapUsd),
     volumeUsd24h: orZero(t.volume24hUsd),
     txns24h: orZero(t.txns24h),
+    // Measured per-window figures; null = the vendor did not report that
+    // window (quiet pair), which the board prints as an em dash.
+    volumeByWindow: {
+      "5m": t.volume5mUsd ?? null,
+      "1h": t.volume1hUsd ?? null,
+      "6h": t.volume6hUsd ?? null,
+      "24h": t.volume24hUsd ?? null,
+    },
+    txnsByWindow: {
+      "5m": t.txns5m ?? null,
+      "1h": t.txns1h ?? null,
+      "6h": t.txns6h ?? null,
+      "24h": t.txns24h ?? null,
+    },
+    // No unique-wallet figure exists for an external pair (DexScreener's
+    // public API has none); the sort's tie-break falls to the window's
+    // transaction count. A Sigma launch could carry a real count later.
+    uniqueWallets24h: null,
+    // The pool pair: a Sigma launch's quote asset, else the vendor's quote
+    // token. SOL / ETH when the key is null (the native coin).
+    quote: quoteFor(sigma, t, chain),
     liquidityUsd: orZero(t.liquidityUsd),
     // ⚠️ DexScreener does not report holder counts. NULL, so the column
     // prints an em dash — a real token with an unknown holder count must
@@ -301,6 +363,17 @@ export function marketTokenToDexRow(
     dexUrl: t.dexUrl,
   };
 }
+
+/** The DEX screener's timeframe (beta item 16). Every figure behind it is
+ *  MEASURED — the vendor reports each window — never a ratio of the 24h. */
+export type DexWindow = "5m" | "1h" | "6h" | "24h";
+export const DEX_WINDOWS: DexWindow[] = ["5m", "1h", "6h", "24h"];
+
+/** Below this pool depth a row cannot LEAD the board: it sorts after every
+ *  row that clears the floor, whatever its volume (founder 2026-10-23:
+ *  "liquidity depth as floor so thin pools can't lead"). A thin pool is
+ *  still LISTED — the floor orders, it never hides. */
+export const DEX_LIQUIDITY_FLOOR_USD = 10_000;
 
 export interface DexRow {
   /** Synthesized launch — drives the social hooks + the token-view opener. */
@@ -328,6 +401,15 @@ export interface DexRow {
   /** Deterministic 24h transaction count — drives the second-nav TXNS total
    *  (scaled per the selected time range). */
   txns24h: number;
+  /** Measured volume / txns per window (beta item 16); null = unreported. */
+  volumeByWindow: Record<DexWindow, number | null>;
+  txnsByWindow: Record<DexWindow, number | null>;
+  /** Distinct trading wallets over 24h — the sort's tie-break when known.
+   *  Null for external pairs (the vendor has no such figure). */
+  uniqueWallets24h: number | null;
+  /** The liquidity pool's paired asset (beta item 18): symbol for the corner
+   *  overlay, the rest for its hover. */
+  quote: { symbol: string; address: string | null; dexId: string | null; native: boolean } | null;
   liquidityUsd: number;
   /** ⚠️ NULLABLE since the board reads real market data: DexScreener does
    *  not report holder counts. Render an em dash, never 0 — "unknown" and
@@ -623,6 +705,12 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     marketCapUsd,
     volumeUsd24h,
     txns24h,
+    // Fixture rows carry only the 24h figure (an invented 5m/1h/6h would
+    // be a ratio again); the shorter windows print an em dash.
+    volumeByWindow: { "5m": null, "1h": null, "6h": null, "24h": volumeUsd24h },
+    txnsByWindow: { "5m": null, "1h": null, "6h": null, "24h": txns24h },
+    uniqueWallets24h: null,
+    quote: { symbol: chain === "solana" ? "SOL" : "ETH", address: null, dexId: isSigma ? "sigma" : null, native: true },
     liquidityUsd,
     holders,
     ageHours,
@@ -675,14 +763,45 @@ export function byAge(dir: "newest" | "oldest") {
   };
 }
 
-/** Filter + sort the rows for a given sub-tab. */
-export function rowsForSubTab(rows: DexRow[], tab: DexSubTab): DexRow[] {
+/** The row's volume / txns for a window. 24h is the row's primary figure
+ *  and always present; a shorter window the vendor did not report is null
+ *  (the board prints an em dash). */
+export function volumeForWindow(row: DexRow, w: DexWindow): number | null {
+  return w === "24h" ? row.volumeUsd24h : (row.volumeByWindow?.[w] ?? null);
+}
+export function txnsForWindow(row: DexRow, w: DexWindow): number | null {
+  return w === "24h" ? row.txns24h : (row.txnsByWindow?.[w] ?? null);
+}
+
+/** THE default order (founder 2026-10-23, beta item 16): rows that clear
+ *  the liquidity floor first, then the window's volume descending, then
+ *  unique wallets over 24h (the window's transaction count when no wallet
+ *  figure exists), then liquidity. An unreported window volume sorts as
+ *  0, never above a measured figure. */
+export function byTrending(w: DexWindow, floorUsd = DEX_LIQUIDITY_FLOOR_USD) {
+  return (a: DexRow, b: DexRow): number => {
+    const af = a.liquidityUsd >= floorUsd ? 1 : 0;
+    const bf = b.liquidityUsd >= floorUsd ? 1 : 0;
+    if (af !== bf) return bf - af;
+    const av = volumeForWindow(a, w) ?? 0;
+    const bv = volumeForWindow(b, w) ?? 0;
+    if (av !== bv) return bv - av;
+    const aw = a.uniqueWallets24h ?? txnsForWindow(a, w) ?? 0;
+    const bw = b.uniqueWallets24h ?? txnsForWindow(b, w) ?? 0;
+    if (aw !== bw) return bw - aw;
+    return b.liquidityUsd - a.liquidityUsd;
+  };
+}
+
+/** Filter + sort the rows for a given sub-tab. `window` drives the default
+ *  (All pairs / Watchlist) order and the Movers tab. */
+export function rowsForSubTab(rows: DexRow[], tab: DexSubTab, window: DexWindow = "24h"): DexRow[] {
   const r = [...rows];
   switch (tab) {
     case "watchlist":
       // Watchlist is filtered by the favorites store in the component (it
-      // needs client state); keep the full market-cap order here.
-      return r.sort((a, b) => b.marketCapUsd - a.marketCapUsd);
+      // needs client state); keep the trending order here.
+      return r.sort(byTrending(window));
     case "newpairs":
       return r
         .filter((x) => x.bucket === "new" || (x.ageHours !== null && x.ageHours < 72))
@@ -690,9 +809,9 @@ export function rowsForSubTab(rows: DexRow[], tab: DexSubTab): DexRow[] {
     case "gainers":
       return r.sort((a, b) => b.change24h - a.change24h);
     case "movers":
-      return r.sort((a, b) => b.volumeUsd24h - a.volumeUsd24h);
+      return r.sort((a, b) => (volumeForWindow(b, window) ?? 0) - (volumeForWindow(a, window) ?? 0));
     case "allpairs":
     default:
-      return r.sort((a, b) => b.marketCapUsd - a.marketCapUsd);
+      return r.sort(byTrending(window));
   }
 }

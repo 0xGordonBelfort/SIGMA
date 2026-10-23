@@ -232,9 +232,12 @@ export type DsPair = {
   marketCap?: number;
   fdv?: number;
   liquidity?: { usd?: number };
-  volume?: { h24?: number };
+  volume?: { m5?: number; h1?: number; h6?: number; h24?: number };
   priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
   txns?: {
+    m5?: { buys?: number; sells?: number };
+    h1?: { buys?: number; sells?: number };
+    h6?: { buys?: number; sells?: number };
     h24?: { buys?: number; sells?: number };
   };
   /** Unix ms. Present on most pairs, absent on plenty of older ones. */
@@ -265,6 +268,16 @@ export type NormalizedToken = {
   change1hPct: number | null;
   change6hPct: number | null;
   txns24h: number | null;
+  // Per-window tape (beta item 16) — measured, nullable like the windows.
+  volume5mUsd: number | null;
+  volume1hUsd: number | null;
+  volume6hUsd: number | null;
+  txns5m: number | null;
+  txns1h: number | null;
+  txns6h: number | null;
+  // The pool's paired asset (beta item 18). Null when the vendor omits it.
+  quoteSymbol: string | null;
+  quoteAddress: string | null;
   pairCreatedAt: Date | null;
 };
 
@@ -408,7 +421,15 @@ function normalize(pair: DsPair): NormalizedToken | null {
     change5mPct: signed(pair.priceChange?.m5),
     change1hPct: signed(pair.priceChange?.h1),
     change6hPct: signed(pair.priceChange?.h6),
-    txns24h: txnCount(pair),
+    txns24h: txnCount(pair, "h24"),
+    volume5mUsd: num(pair.volume?.m5),
+    volume1hUsd: num(pair.volume?.h1),
+    volume6hUsd: num(pair.volume?.h6),
+    txns5m: txnCount(pair, "m5"),
+    txns1h: txnCount(pair, "h1"),
+    txns6h: txnCount(pair, "h6"),
+    quoteSymbol: pair.quoteToken?.symbol ? pair.quoteToken.symbol.slice(0, 32) : null,
+    quoteAddress: pair.quoteToken?.address ?? null,
     pairCreatedAt:
       typeof pair.pairCreatedAt === "number" && Number.isFinite(pair.pairCreatedAt)
         ? new Date(pair.pairCreatedAt)
@@ -418,9 +439,9 @@ function normalize(pair: DsPair): NormalizedToken | null {
 
 /** buys + sells over 24h. Null when the vendor reports neither — a pair
  *  with an unknown tape must not read as a pair with zero trades. */
-function txnCount(pair: DsPair): number | null {
-  const b = pair.txns?.h24?.buys;
-  const s = pair.txns?.h24?.sells;
+function txnCount(pair: DsPair, window: "m5" | "h1" | "h6" | "h24"): number | null {
+  const b = pair.txns?.[window]?.buys;
+  const s = pair.txns?.[window]?.sells;
   const buys = typeof b === "number" && Number.isFinite(b) ? b : null;
   const sells = typeof s === "number" && Number.isFinite(s) ? s : null;
   if (buys === null && sells === null) return null;
