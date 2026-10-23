@@ -36,6 +36,7 @@ import { formatPoints } from "@/lib/points";
 import { formatCount } from "@/lib/streams/format";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { PinCommunitiesModal } from "@/components/profile/PinCommunitiesModal";
+import { FollowListModal, type FollowListKind } from "@/components/profile/FollowListModal";
 import { WithdrawModal } from "@/components/wallet/WithdrawModal";
 import {
   EditProfileModal,
@@ -203,6 +204,10 @@ export function ProfileHeader({
   });
   const [editOpen, setEditOpen] = useState(false);
   const [pinCommunitiesOpen, setPinCommunitiesOpen] = useState(false);
+  // Followers / Following open as a searchable modal (beta item 3); the
+  // tiles keep their hrefs so a middle-click or a new tab still lands on
+  // the full page.
+  const [followList, setFollowList] = useState<FollowListKind | null>(null);
   const [startingDm, setStartingDm] = useState(false);
   // DM-start failure (blocked either direction, signed out, network) —
   // surfaced inline with the NewMessageModal.openDM / UserSearch.startDm
@@ -981,6 +986,10 @@ export function ProfileHeader({
         {!isOwner && user.mutualCount > 0 && (
           <Link
             href={`/profile/${user.username}/followers`}
+            onClick={(e) => {
+              e.preventDefault();
+              setFollowList("followers");
+            }}
             className="mt-3 flex items-center gap-2 text-xs text-ink-300 hover:underline"
           >
             <div className="flex -space-x-2">
@@ -1020,11 +1029,13 @@ export function ProfileHeader({
             href={`/profile/${user.username}/following`}
             value={user.followingCount}
             label="Following"
+            onOpen={() => setFollowList("following")}
           />
           <StatTile
             href={`/profile/${user.username}/followers`}
             value={followersCount}
             label="Followers"
+            onOpen={() => setFollowList("followers")}
           />
           {/* Subscribers replaces the old Posts tile. The lifetime post total
               moved up to the join-date line as muted text — a tile is a
@@ -1047,6 +1058,15 @@ export function ProfileHeader({
           />
         </div>
       </div>
+
+      {followList && (
+        <FollowListModal
+          username={user.username}
+          kind={followList}
+          count={followList === "followers" ? followersCount : user.followingCount}
+          onClose={() => setFollowList(null)}
+        />
+      )}
 
       {isOwner && (
         <PinCommunitiesModal
@@ -1288,14 +1308,28 @@ function StatTile({
   href,
   value,
   label,
+  onOpen,
 }: {
   href: string;
   value: number;
   label: string;
+  /** Open in place (a modal) on a plain click; the href stays for
+   *  middle-click, cmd-click and new tabs. */
+  onOpen?: () => void;
 }) {
   return (
     <Link
       href={href}
+      onClick={
+        onOpen
+          ? (e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+              e.preventDefault();
+              onOpen();
+            }
+          : undefined
+      }
+      data-testid={onOpen ? `profile-stat-${label.toLowerCase()}` : undefined}
       title={`${value.toLocaleString()} ${label.toLowerCase()}`}
       className="group flex flex-col items-center justify-center gap-0.5 rounded-xl border border-ink-700/70 bg-ink-950 px-1 py-2.5 sm:py-3 text-center transition-all duration-150 ease-out hover:border-green-400/40 hover:bg-ink-800 hover:-translate-y-px active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
     >

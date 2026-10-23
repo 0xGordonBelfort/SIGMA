@@ -21,9 +21,13 @@ interface UserRow {
 export function UserList({
   endpoint,
   emptyText,
+  variant = "page",
 }: {
   endpoint: string;
   emptyText: string;
+  /** "modal": inside FollowListModal — no page-gutter bleed, tighter rows,
+   *  and the empty state sits lower-key under the search box. */
+  variant?: "page" | "modal";
 }) {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -170,11 +174,13 @@ export function UserList({
 
   if (users.length === 0)
     return (
-      <div className="px-6 py-16 text-center text-ink-400">{emptyText}</div>
+      <div className={cn("px-6 text-center text-ink-400", variant === "modal" ? "py-10 text-[13px]" : "py-16")}>
+        {emptyText}
+      </div>
     );
 
   return (
-    <div className="-mx-4">
+    <div className={variant === "modal" ? undefined : "-mx-4"}>
       {/* Follow/unfollow failure — the CommunityPage errorBanner grammar. */}
       {followError && (
         <div
@@ -187,7 +193,10 @@ export function UserList({
       {users.map((u) => (
         <div
           key={u.id}
-          className="flex items-center gap-3 px-4 py-3 border-b border-ink-600 hover:bg-ink-800/50 transition"
+          className={cn(
+            "flex items-center gap-3 border-b transition hover:bg-ink-800/50",
+            variant === "modal" ? "border-ink-800 px-3 py-2.5" : "border-ink-600 px-4 py-3"
+          )}
         >
           <Link href={`/profile/${u.username}`} className="shrink-0">
             <Avatar src={u.avatarUrl} alt={u.username} size={44} />

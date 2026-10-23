@@ -8,6 +8,7 @@ import { getBadgesForUsers } from "@/lib/badges";
 // 404). See src/lib/profile-demo.ts.
 import { demoFollowRows, demoPersonaProfile } from "@/lib/profile-demo";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { matchQuery } from "@/lib/profile/followSearch";
 
 export async function GET(
   req: Request,
@@ -36,6 +37,19 @@ export async function GET(
   if (before && Number.isNaN(before.getTime())) {
     return NextResponse.json({ error: "INVALID_CURSOR" }, { status: 400 });
   }
+  // Search within the list (beta item 3: the profile header's follow
+  // modals carry a search box). Matches handle or display name, case-
+  // insensitive; trimmed and capped so a pasted essay cannot become a
+  // Prisma filter. Paginates like the unfiltered list.
+  const q = (url.searchParams.get("q") ?? "").trim().slice(0, 60);
+  const nameFilter = q
+    ? {
+        OR: [
+          { username: { contains: q, mode: "insensitive" as const } },
+          { displayName: { contains: q, mode: "insensitive" as const } },
+        ],
+      }
+    : {};
 
   const target = await prisma.user.findUnique({
     where: { username: username.toLowerCase() },
@@ -47,7 +61,7 @@ export async function GET(
     // cohort, so with it off a persona 404s like any unknown handle.
     if (demoPersonaProfile(username, demo)) {
       return NextResponse.json({
-        users: demoFollowRows(username, "following", demo),
+        users: matchQuery(demoFollowRows(username, "following", demo), q),
         nextCursor: null,
       });
     }
@@ -58,6 +72,7 @@ export async function GET(
     where: {
       followerId: target.id,
       ...(before ? { createdAt: { lt: before } } : {}),
+      ...(q ? { following: nameFilter } : {}),
     },
     orderBy: { createdAt: "desc" },
     take: limit,
@@ -90,7 +105,7 @@ export async function GET(
   // back genuinely empty. Skipped with the viewer's switch off. See the
   // followers route.
   if (demo && users.length === 0 && !before) {
-    const fixtureRows = demoFollowRows(username, "following", demo);
+    const fixtureRows = matchQuery(demoFollowRows(username, "following", demo), q);
     if (fixtureRows.length > 0) {
       return NextResponse.json({ users: fixtureRows, nextCursor: null });
     }
