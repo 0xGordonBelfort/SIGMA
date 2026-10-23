@@ -149,6 +149,7 @@ export default async function StreamPage({
         hostUsername: s.creator.username,
         hostName: s.creator.displayName ?? s.creator.username,
         hostAvatarUrl: s.creator.avatarUrl,
+        backgroundUrl: s.backgroundUrl,
         viewerIsHost: s.creatorId === me.id,
       }}
     />

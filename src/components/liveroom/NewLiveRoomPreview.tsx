@@ -610,6 +610,17 @@ export function NewLiveRoomPreview({
       : null;
 
   const [contentMode, setContentMode] = useState<ContentMode>("video");
+  // The Go Live graphic (beta item 14, founder 2026-10-23): shown at the top
+  // of the space instead of the host's PFP until the host picks a content
+  // mode or turns a camera on. The opener hands it over in the meta
+  // (Go Live, /streams/[id]); card and drawer openers get it from the
+  // stream row on hydration. contentMode is local to each viewer and not
+  // broadcast, so an audience member keeps the graphic until their own
+  // room re-opens — the same limit every mode switch already has.
+  const [serverBackgroundUrl, setServerBackgroundUrl] = useState<string | null>(null);
+  const [graphicDismissed, setGraphicDismissed] = useState(false);
+  const roomBackgroundUrl =
+    roomMeta?.backgroundUrl ?? serverBackgroundUrl ?? null;
   const [role, setRole] = useState<"host" | "audience">(
     viewerIsRoomHost ? "host" : "audience"
   );
@@ -2265,6 +2276,11 @@ export function NewLiveRoomPreview({
       setServerTitle(
         typeof stream?.title === "string" && stream.title ? stream.title : null
       );
+      setServerBackgroundUrl(
+        typeof stream?.backgroundUrl === "string" && stream.backgroundUrl
+          ? stream.backgroundUrl
+          : null
+      );
 
       /* REAL REQUESTS. The same payload carries every PENDING speak request
          for a host (creator or StreamHost row) and only the viewer's OWN rows
@@ -3211,7 +3227,10 @@ export function NewLiveRoomPreview({
     if (!p) return;
     if (!p.video && videoCount >= MAX_VIDEO_GUESTS) return;
     setFlag(userId, "video", !p.video);
-    if (!p.video) setContentMode("video"); // surface the grid when turning on
+    if (!p.video) {
+      setContentMode("video"); // surface the grid when turning on
+      setGraphicDismissed(true); // a camera is video: the graphic yields
+    }
   };
   /* ── REAL MODERATION, NOT STAGE DECORATION ────────────────────────────────
      Everything below used to stop at the local `stage` array — the muted flag
@@ -3720,6 +3739,7 @@ export function NewLiveRoomPreview({
   const handlePickContentMode = (next: ContentMode) => {
     if (!isHost && contentMode === "video") return; // host locked video
     setContentMode(next);
+    setGraphicDismissed(true); // the host chose chart / video / …
   };
 
   // Token passed to the top bar: null when detached; graduated overlays
@@ -4139,6 +4159,13 @@ export function NewLiveRoomPreview({
               username: currentHost.username,
               avatarUrl: currentHost.avatarUrl,
             }}
+            // The Go Live graphic, until the host switches mode or a camera
+            // turns on; null falls back to the host PFP placeholder.
+            backgroundUrl={
+              !graphicDismissed && !cameraOnIds.has(currentHost.userId)
+                ? roomBackgroundUrl
+                : null
+            }
             hostCameraOn={cameraOnIds.has(currentHost.userId)}
             // Toggle ONLY when the viewer IS the host — same rule as the
             // per-tile onToggleCamera above (a viewer can never flip someone
@@ -4507,7 +4534,7 @@ export function NewLiveRoomPreview({
             space={{
               id: "preview",
               title: roomTitle,
-              backgroundUrl: currentHost.avatarUrl ?? null,
+              backgroundUrl: roomBackgroundUrl ?? currentHost.avatarUrl ?? null,
               mode: "STAGE",
               durationSec: Math.max(1, clipElapsed),
               host: {

@@ -884,6 +884,9 @@ export function NewStreamPage() {
         hostUsername: me?.username,
         hostUserId: me?.id,
         hostAvatarUrl: me?.avatarUrl ?? null,
+        // The graphic the host just added (the server fell back to their
+        // banner when none was uploaded — the room reads that from the row).
+        backgroundUrl: backgroundUrl ?? null,
         listenerCount: 0,
         // The creator IS the host — this is the own-room path the room's
         // `viewerIsHost` flag exists for, so the host gets host chrome

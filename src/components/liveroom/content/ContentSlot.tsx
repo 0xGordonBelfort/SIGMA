@@ -421,8 +421,13 @@ export function ContentSlot({
   canToggleFastChat = true,
   canPin = true,
   token,
+  backgroundUrl,
 }: {
   mode: ContentMode;
+  /** The Go Live graphic (Stream.backgroundUrl). In Video mode with no
+   *  participants and the camera off it replaces the host PFP placeholder
+   *  (beta item 14); the parent drops it once the host switches mode. */
+  backgroundUrl?: string | null;
   /** The room is parked (minimized). Detaches the heavy Sigma app-share iframe
    *  so a backgrounded room isn't running a second full app instance. */
   paused?: boolean;
@@ -729,6 +734,7 @@ export function ContentSlot({
               host={videoHost}
               cameraOn={hostCameraOn}
               onToggleCamera={onToggleHostCamera}
+              backgroundUrl={backgroundUrl}
             />
           ))}
         {mode === "streamer" && (
@@ -5234,9 +5240,12 @@ function VideoPanel({
   host,
   cameraOn = false,
   onToggleCamera,
+  backgroundUrl,
 }: {
   /** The host's identity — their profile picture is the default placeholder. */
   host?: { username: string; avatarUrl: string | null };
+  /** The Go Live graphic — preferred over the PFP while the camera is off. */
+  backgroundUrl?: string | null;
   /** Camera on → the PFP is treated as the live feed (mock: no real camera). */
   cameraOn?: boolean;
   /** When provided, a camera toggle button renders bottom-left. */
@@ -5250,7 +5259,18 @@ function VideoPanel({
       className="group/vpanel relative h-full w-full overflow-hidden"
       style={{ background: INK_900 }}
     >
-      {host ? (
+      {backgroundUrl && !cameraOn ? (
+        // The graphic the host added when going live (beta item 14) — the
+        // space's cover until the host switches to chart or video.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={backgroundUrl}
+          alt=""
+          aria-hidden
+          data-testid="liveroom-go-live-graphic"
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      ) : host ? (
         // Host PFP = the default placeholder; stands in for the live feed when
         // the camera is on (the preview has no real camera). <CamAvatar/> keeps
         // the first-initial layer permanently underneath, so a null / blank /

@@ -68,6 +68,10 @@ export interface LiveRoomMeta {
    *  caller having to assert viewerIsHost. */
   hostUserId?: string;
   hostAvatarUrl?: string | null;
+  /** The graphic added in the Go Live flow (Stream.backgroundUrl). The room
+   *  shows it at the top of the space until the host switches to chart or
+   *  video (founder 2026-10-23, beta item 14). */
+  backgroundUrl?: string | null;
   /** Live listener/viewer count the opener knew (card/drawer row count). */
   listenerCount?: number;
   /** True ONLY when the signed-in viewer is this room's creator (a Go Live /
