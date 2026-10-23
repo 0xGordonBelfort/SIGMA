@@ -54,7 +54,10 @@ export default async function TokenCommunityPage({
 }: {
   params: Promise<{ mint: string }>;
 }) {
-  const { mint } = await params;
+  const { mint: rawMint } = await params;
+  // A chain-scoped external mint ("base:0x…", beta item 21) arrives
+  // percent-encoded in the path; a base58 or 0x mint decodes to itself.
+  const mint = decodeURIComponent(rawMint);
 
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },
