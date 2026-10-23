@@ -231,7 +231,6 @@ import {
   // legitimately had to drop (no fee stream before launch).
   Heart,
   Info,
-  HandCoins,
   Link2,
   // 2026-08-06 — the launch bar mirrors the Predictions row slot for slot,
   // which means it carries a 📣 Call.
@@ -2090,13 +2089,8 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
       />
       <DockWatchlistTile mint={l.mint} subject="token" />
       <DockLaunchLinkTiles launch={l} subject="token" />
-      <HeaderGridIcon
-        tone="green"
-        label="Creator Rewards"
-        desc="Smart-contract creator rewards earned from this token's activity."
-        icon={<HandCoins size={15} />}
-        onClick={() => flashItemToast("Creator rewards — coming soon")}
-      />
+      {/* "Creator Rewards" tile removed (beta item 24): the contract is
+          retired — Gold Standard, Big Red and Bagwork are current. */}
       <HeaderGridIcon
         tone="blue"
         label="Liquidity"

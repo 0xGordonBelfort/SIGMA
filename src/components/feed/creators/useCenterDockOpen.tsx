@@ -83,6 +83,10 @@ function toLaunch(token: BoardToken): FakeSigmaLaunch {
     creator: "",
     kind: "fair",
     phase: "live",
+    // The row's REAL chain (the vendor says "bsc" where the launch union
+    // says "bnb") — without it the ticket defaulted every board token to
+    // Solana, so Chainlink wore a Solana badge (beta item 24).
+    chain: (token.chain === "bsc" ? "bnb" : token.chain) as FakeSigmaLaunch["chain"],
     priceUsd: token.priceUsd ?? 0,
     change24h: token.change24hPct ?? 0,
     marketCapUsd: token.marketCapUsd ?? 0,

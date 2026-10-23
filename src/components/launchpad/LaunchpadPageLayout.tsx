@@ -448,7 +448,9 @@ export function LaunchpadPageLayout({
   const dexEntryByMint = useMemo(() => {
     const m = new Map<string, TerminalEntry>();
     for (const r of dexRows) {
-      m.set(r.launch.mint, terminalEntryFromLaunch(r.launch, demo, r.bucket));
+      // The row's origin rides on the entry (beta items 21–25): a cold
+      // ?v2= deep link for a screener row must not guess from the mint.
+      m.set(r.launch.mint, { ...terminalEntryFromLaunch(r.launch, demo, r.bucket), isSigma: r.isSigma });
     }
     return m;
   }, [dexRows, demo]);
@@ -1908,7 +1910,7 @@ export function LaunchpadPageLayout({
           <DockTokenSemiView
             token={entryToTv2Token(dexSemiEntry)}
             presale={dexSemiEntry.launch.phase === "presale"}
-            aggregated={dexSemiEntry.launch.mint.includes(":")}
+            aggregated={dexSemiEntry.isSigma === false}
             favoriteKey={dexSemiEntry.launch.mint}
             onClose={() => setDexSemiEntry(null)}
             onExpand={() => {

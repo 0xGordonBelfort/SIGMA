@@ -102,9 +102,11 @@ export function useOpenTokenSemi(): {
         if (seq !== openSeq.current) return; // a newer click superseded us
         const Semi = semiMod.DockTokenSemiView as ComponentType<SemiViewProps>;
         setSemiView(() => Semi);
-        const token = convMod.entryToTv2Token(
-          termMod.terminalEntryFromLaunch(launch, demo)
-        );
+        const token = convMod.entryToTv2Token({
+          ...termMod.terminalEntryFromLaunch(launch, demo),
+          // The caller's verdict rides on the entry (beta items 21–25).
+          ...(opts?.aggregated != null ? { isSigma: !opts.aggregated } : {}),
+        });
         const presale = launch.phase === "presale";
         const expand = () => {
           dismiss();

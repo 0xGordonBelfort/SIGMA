@@ -2051,7 +2051,9 @@ function DexRowItem({
     <div
       role="button"
       tabIndex={0}
-      onClick={() => h.onOpen(terminalEntryFromLaunch(launch, h.demo, row.bucket))}
+      // The row knows its origin (a joined TokenLaunch row); the entry
+      // carries it so the ticket never has to guess from the mint's shape.
+      onClick={() => h.onOpen({ ...terminalEntryFromLaunch(launch, h.demo, row.bucket), isSigma: row.isSigma })}
       className={cn(
         // Boosted rows are NOT outlined — the boost is signalled by the gold
         // Sigma-E marker + the gold, gently-pulsing token name, not a border.

@@ -135,5 +135,7 @@ export function fakeLaunchToTv2Token(l: FakeSigmaLaunch): Tv2TokenData {
       l.raisedSol != null && l.chain !== "robinhood"
         ? BigInt(Math.round(l.raisedSol * 1e9)).toString()
         : null,
+    // Every fixture here is a Sigma launch.
+    isSigma: true,
   };
 }

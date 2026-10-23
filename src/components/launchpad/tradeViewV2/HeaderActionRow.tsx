@@ -15,7 +15,7 @@
 // animations are identical.
 
 import React, { useEffect, useState } from "react";
-import { Bell, Droplet, Globe, HandCoins, Heart, Send, Star } from "lucide-react";
+import { Bell, Droplet, Globe, Heart, Send, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { Popover, XLogo } from "@/components/launchpad/TerminalTokenRow";
@@ -294,19 +294,12 @@ export function HeaderActionRow({
           icon={<XLogo size={14} />}
         />
       )}
-      {/* Creator Rewards + Liquidity have no wired flow yet. HeaderGridIcon
-          falls back to <button onClick={undefined}> when it gets neither href
-          nor onClick, so both used to mount as a toned ring with a hover state
-          and a tooltip promising behaviour, and swallow every click in silence
-          — exactly what Alerts above was fixed for on 2026-08-10. Same house
-          treatment here rather than a third dead tile. */}
-      <HeaderGridIcon
-        tone="green"
-        label="Creator Rewards"
-        desc="Smart-contract creator rewards earned from this token's activity."
-        icon={<HandCoins size={15} />}
-        onClick={() => flashItemToast("Creator rewards — coming soon")}
-      />
+      {/* The "Creator Rewards" tile is GONE (founder 2026-10-23, beta item
+          24): that contract is retired — Gold Standard, Big Red and Bagwork
+          are current — and the tile rendered on every token, Sigma or not.
+          Liquidity has no wired flow yet; HeaderGridIcon falls back to
+          <button onClick={undefined}> when it gets neither href nor onClick,
+          so it keeps the house "coming soon" toast rather than a dead tile. */}
       <HeaderGridIcon
         tone="blue"
         label="Liquidity"

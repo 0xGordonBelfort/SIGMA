@@ -37,6 +37,12 @@ export interface Tv2Creator {
 export interface Tv2TokenData {
   /** The serialized launch — the canonical shape (LaunchCardData). */
   launch: LaunchCardData;
+  /** Sigma launched this token (a TokenLaunch row exists). False for an
+   *  external pair the DEX screener or the For You board aggregated. Drives
+   *  the community CTA (create vs join), the bonding bar (an external pair
+   *  is bonded by definition), the chain badge and the holder / swap row
+   *  identity (founder 2026-10-23, beta items 21, 22, 24, 25). */
+  isSigma: boolean;
   creator: Tv2Creator;
   /** TokenLaunch.description — the "About" copy. Not part of LaunchCardData;
    *  null when the creator never wrote one (the card then hides the section). */
@@ -268,6 +274,8 @@ export interface Tv2Display {
    *  offers the community page, never a "Join community" into a chat that
    *  does not exist (founder 2026-10-17, audit §9; §3.10 #19). */
   communityChat: boolean;
+  /** Sigma launched this token — see Tv2TokenData.isSigma. */
+  isSigma: boolean;
 }
 
 export function useTv2Display(): Tv2Display {
@@ -284,12 +292,17 @@ export function useTv2Display(): Tv2Display {
     // away, so every Robinhood token wore a Solana badge.
     // An external pair carries its own chain (base, bnb, …); feeChain folds
     // every EVM chain into one fee schedule, so it only names Sigma's two.
+    // An external pair with NO chain is a bug upstream, not Solana — the
+    // label says "—" rather than wearing Solana's badge (beta item 24).
     chain:
       l.chain === "robinhood"
         ? "Robinhood"
-        : !l.chain || l.chain === "solana"
+        : l.chain === "solana" || (!l.chain && data.isSigma)
           ? "Solana"
-          : dexChainMeta(l.chain).label,
+          : l.chain
+            ? dexChainMeta(l.chain).label
+            : "—",
+    isSigma: data.isSigma,
     imageUrl: l.imageUrl,
     bannerUrl: l.bannerUrl,
     tagline: l.tagline,

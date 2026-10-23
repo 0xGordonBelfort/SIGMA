@@ -238,6 +238,15 @@ export async function GET(
   const solUsd = await fetchSolUsd().catch(() => null);
 
   const identities = await resolveWalletIdentities(merged.map((r) => r.wallet));
+  // The dev's wallet (the holders route's rule) so a swap row can wear the
+  // Dev tag (beta item 25). Null when the launch has no creator address.
+  const devWallet =
+    (
+      await prisma.tokenLaunch.findUnique({
+        where: { mint },
+        select: { creatorAddress: true },
+      })
+    )?.creatorAddress ?? null;
 
   const trades = merged.map((r) => {
     const sol = Number(r.solLamports) / 1e9;
@@ -252,6 +261,7 @@ export async function GET(
       handle: id?.handle ?? null,
       displayName: id?.displayName ?? null,
       avatarUrl: id?.avatarUrl ?? null,
+      isDev: devWallet != null && r.wallet === devWallet,
       sol,
       // NOTE: `usd` uses the CURRENT spot SOL/USD, not the rate at fill time —
       // it is an approximation of today's value, not the settled trade value.

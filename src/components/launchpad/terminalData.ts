@@ -34,6 +34,10 @@ export type TerminalTab = "trending" | "dex" | "multidex";
 export interface TerminalEntry {
   launch: FakeSigmaLaunch;
   bucket: TerminalBucket;
+  /** The caller's authoritative origin when it knows it (a DEX row's
+   *  isSigma, a semi opener's `aggregated`). Absent → entryToTv2Token
+   *  decides from the mint's shape and the Sigma facts. */
+  isSigma?: boolean;
   /** Bonding-curve fill toward graduation, 0-100. */
   /** 0-100, or NULL when the raise has not been indexed — never 0 for
    *  unknown. The denominator is the launch's OWN chain: 85 SOL on Solana,

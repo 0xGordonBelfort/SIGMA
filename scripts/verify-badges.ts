@@ -387,13 +387,19 @@ console.log("\n── 5. The chain pill — bottom-right of the token graphic on
   const MOUNTS: { file: string; min: number; why: string }[] = [
     { file: "src/components/cuecards/CreatorTokenCueCard.tsx", min: 2, why: "grid + timeline layouts" },
     { file: "src/components/launchpad/TerminalTokenRow.tsx", min: 1, why: "board row art" },
-    { file: "src/components/launchpad/DexScreener.tsx", min: 1, why: "DEX row avatar" },
     { file: "src/components/launchpad/TokenTradingView.tsx", min: 1, why: "trading view header art" },
   ];
   for (const m of MOUNTS) {
     const src = stripComments(read(m.file));
     const n = (src.match(/<ChainPill\b/g) ?? []).length;
     check(n >= m.min, `${m.file}: <ChainPill> mounted ${n}× (${m.why}, needs ≥ ${m.min})`);
+  }
+  // The DEX row's corner is the POOL PAIR, not the chain (founder 2026-10-23,
+  // beta item 18: the far-left plate already carries the chain). It wears the
+  // ChainPill's corner class so the geometry is unchanged.
+  {
+    const dex = stripComments(read("src/components/launchpad/DexScreener.tsx"));
+    check(!/<ChainPill\b/.test(dex) && /<PairPill quote=\{row\.quote\} chain=\{row\.chain\} \/>/.test(dex) && /CHAIN_PILL_CORNER_CLASS/.test(dex), "DexScreener: the row's corner pill is the pool pair in the ChainPill corner slot (no <ChainPill>)");
   }
   // The LIVE pill stays in its top corner — nothing moved it to the bottom.
   const cue = stripComments(read("src/components/cuecards/CreatorTokenCueCard.tsx"));

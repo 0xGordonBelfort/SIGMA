@@ -3444,7 +3444,7 @@ export function LaunchCreateInline({
               tone="green"
               title="Tokenized agent"
               subtitle="Automated buybacks and burns."
-              info="Turns your coin into an AI agent that uses accumulated creator rewards to automatically buy back and burn supply over time."
+              info="Turns your coin into an AI agent that uses the creator's share of the fee split to automatically buy back and burn supply over time."
               on={agentEnabled}
               onToggle={() => setAgentEnabled((v) => !v)}
               accent={A}

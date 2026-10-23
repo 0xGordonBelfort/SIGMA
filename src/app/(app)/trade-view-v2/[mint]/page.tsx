@@ -144,6 +144,7 @@ export default async function TradeViewV2MintPage({
           following: 0,
         },
         communityMembers: null,
+        isSigma: true,
         // Fixtures are Solana rows; whole SOL -> lamports.
         raisedRaw:
           fixture.raisedSol != null
@@ -198,6 +199,8 @@ export default async function TradeViewV2MintPage({
     // rendered it, in dollars, as a figure a billion times too large. The
     // context divides by the LAUNCH'S OWN chain's scale — see tv2CurveFacts.
     raisedRaw: row.raisedLamports != null ? row.raisedLamports.toString() : null,
+    // A TokenLaunch row IS the definition of a Sigma launch.
+    isSigma: true,
     // `description` is on the row but not in serializeForCard's shape — it's the
     // About copy, and the only other source is /api/launchpad/metadata.
     description: row.description ?? null,

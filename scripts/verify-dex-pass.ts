@@ -156,7 +156,7 @@ section("§D  The click opens the semi ticket first");
   const l = read("src/components/launchpad/LaunchpadPageLayout.tsx");
   const mount = l.slice(l.indexOf("<DexScreener"), l.indexOf("/>", l.indexOf("<DexScreener")));
   check("the screener's onOpen is the semi opener, not the full V2", /onOpen=\{openDexSemi\}/.test(mount) && !/onOpen=\{openTokenV2\}/.test(mount));
-  check("the ticket is DockTokenSemiView in TakeoverModalShell, aggregated for a chain-scoped external mint, keyed for the watchlist", /<DockTokenSemiView\s*token=\{entryToTv2Token\(dexSemiEntry\)\}[\s\S]*?aggregated=\{dexSemiEntry\.launch\.mint\.includes\(":"\)\}[\s\S]*?favoriteKey=\{dexSemiEntry\.launch\.mint\}/.test(l));
+  check("the ticket is DockTokenSemiView in TakeoverModalShell, aggregated when the row said not Sigma, keyed for the watchlist", /<DockTokenSemiView\s*token=\{entryToTv2Token\(dexSemiEntry\)\}[\s\S]*?aggregated=\{dexSemiEntry\.isSigma === false\}[\s\S]*?favoriteKey=\{dexSemiEntry\.launch\.mint\}/.test(l));
   check("⤢ Expand closes the ticket and opens the full in-page V2 (one more click)", /onExpand=\{\(\) => \{\s*const entry = dexSemiEntry;\s*setDexSemiEntry\(null\);\s*openTokenV2\(entry\);/.test(l));
   check("the opener caches the entry so the V2 resolver finds it", /const openDexSemi = useCallback\(\(entry: TerminalEntry\) => \{\s*setEntryCache\(\(prev\) => \(\{ \.\.\.prev, \[entry\.launch\.mint\]: entry \}\)\);\s*setDexSemiEntry\(entry\);/.test(l));
 }

@@ -157,5 +157,11 @@ export function entryToTv2Token(entry: TerminalEntry): Tv2TokenData {
       l.raisedSol != null && l.chain !== "robinhood"
         ? BigInt(Math.round(l.raisedSol * 1e9)).toString()
         : null,
+    // Sigma launched it unless the caller says otherwise (an aggregated
+    // pair) or the entry is the screener's chain-scoped external shim
+    // ("chain:address" with no Sigma facts).
+    isSigma:
+      entry.isSigma ??
+      !(l.mint.includes(":") && (l as { features?: unknown }).features == null),
   };
 }

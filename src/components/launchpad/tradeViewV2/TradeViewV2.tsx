@@ -171,6 +171,7 @@ function Tv2Img({
    Real mints resolve server-side at /trade-view-v2/[mint] and never touch this.
    Shaped as Tv2TokenData so both routes drive the SAME context + components. */
 export const TV2_DEMO_TOKEN: Tv2TokenData = {
+  isSigma: true,
   launch: {
     mint: "7Bread1sTheBestTokenXXXXXXXXXXXXXXXXXXXXXXXX",
     ticker: "Bread",
@@ -953,7 +954,9 @@ function MarketCapBlock() {
             DEX the same bar flips to its ATH treatment (gold fill, full). */}
         <BondingBar
           seed={TOKEN.mint}
-          mode={TOKEN.phase === "graduated" ? "ath" : "bonding"}
+          // Bonded means graduated (beta item 22): a graduated launch and
+          // every external pair (bonded by definition) show the ATH bar only.
+          mode={TOKEN.phase === "graduated" || !TOKEN.isSigma ? "ath" : "bonding"}
           athValue={TOKEN.ath ?? undefined}
           raised={bondingRaised}
           remaining={bondingRemaining}
@@ -2066,6 +2069,8 @@ function useHandleBadges(handles: string[]): Record<string, UserBadge[]> {
 function HoldersPanel() {
   const TOKEN = useTv2Display();
   const [tab, setTab] = useState<"holders" | "trades">("holders");
+  // "Trades" reads "Swaps" (founder 2026-10-23, beta item 25).
+  const TAB_LABEL: Record<"holders" | "trades", string> = { holders: "Holders", trades: "Swaps" };
   const [holderIdx, setHolderIdx] = useState<number | null>(null);
   const holders = useTv2Holders(TOKEN.mint);
   // Paginated holders (founder 2026-08-10: the list scrolled endlessly on
@@ -2136,7 +2141,7 @@ function HoldersPanel() {
               : "text-[#8b938b] hover:text-white"
           )}
         >
-          {t}
+          {TAB_LABEL[t]}
         </button>
       ))}
     </div>
@@ -2216,24 +2221,44 @@ function HoldersPanel() {
                       seed={h.fullWallet ?? h.key}
                       className="h-9 w-9 shrink-0 rounded-lg object-cover text-[15px]"
                     />
-                    <span className="min-w-0">
-                      <span className="block truncate font-mono text-[13.5px] font-semibold text-white">
-                        {h.wallet}
-                        {h.isDev && (
-                          <span className="ml-1.5 rounded bg-[#2a2015] px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wide text-[#eab308]">
-                            Dev
-                          </span>
-                        )}
-                      </span>
-                      <span className="flex min-w-0 items-center text-[12px] font-medium text-[#8b938b]">
-                        {/* No Sigma user owns this wallet — show the balance
-                            rather than inventing a handle. */}
-                        <span className="truncate">
-                          {h.handle ? `@${h.handle}` : `${h.balance} ${TOKEN.ticker}`}
+                    {/* Identity (beta item 25): on a Sigma launch a resolved
+                        holder leads with @handle + affiliate badges and the
+                        wallet drops to the subline; an unresolved wallet, and
+                        every row on an external pair, keeps the address with
+                        the Dev tag. */}
+                    {TOKEN.isSigma && h.handle ? (
+                      <span className="min-w-0" data-testid="tv2-holder-identity-handle">
+                        <span className="flex min-w-0 items-center gap-1.5 text-[13.5px] font-semibold text-white">
+                          <span className="truncate">@{h.handle}</span>
+                          <BadgeRow badges={badgesFor(h.handle)} size={12} />
+                          {h.isDev && (
+                            <span className="rounded bg-[#2a2015] px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wide text-[#eab308]">
+                              Dev
+                            </span>
+                          )}
                         </span>
-                        {h.handle && <BadgeRow badges={badgesFor(h.handle)} size={12} />}
+                        <span className="block truncate font-mono text-[11.5px] font-medium text-[#8b938b]">
+                          {h.wallet}
+                        </span>
                       </span>
-                    </span>
+                    ) : (
+                      <span className="min-w-0" data-testid="tv2-holder-identity-wallet">
+                        <span className="block truncate font-mono text-[13.5px] font-semibold text-white">
+                          {h.wallet}
+                          {h.isDev && (
+                            <span className="ml-1.5 rounded bg-[#2a2015] px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase tracking-wide text-[#eab308]">
+                              Dev
+                            </span>
+                          )}
+                        </span>
+                        <span className="flex min-w-0 items-center text-[12px] font-medium text-[#8b938b]">
+                          <span className="truncate">
+                            {h.handle ? `@${h.handle}` : `${h.balance} ${TOKEN.ticker}`}
+                          </span>
+                          {h.handle && <BadgeRow badges={badgesFor(h.handle)} size={12} />}
+                        </span>
+                      </span>
+                    )}
                   </span>
                   <span className="text-center text-[13.5px] font-semibold tabular-nums text-[#e6eae6]">
                     {h.supply}
@@ -2341,10 +2366,26 @@ function HoldersPanel() {
                   />
                   <span className="min-w-0">
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-mono text-[13.5px] font-semibold text-white">
-                        {t.wallet}
-                      </span>
-                      {t.handle && (
+                      {/* Same identity rule as the holders (beta item 25). */}
+                      {TOKEN.isSigma && t.handle ? (
+                        <>
+                          <span className="truncate text-[13.5px] font-semibold text-white">@{t.handle}</span>
+                          <BadgeRow badges={badgesFor(t.handle)} size={12} />
+                          <span className="hidden truncate font-mono text-[11px] font-medium text-[#8b938b] sm:inline">
+                            {t.wallet}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="truncate font-mono text-[13.5px] font-semibold text-white">
+                          {t.wallet}
+                        </span>
+                      )}
+                      {t.isDev && (
+                        <span className="shrink-0 rounded bg-[#2a2015] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[#eab308]">
+                          Dev
+                        </span>
+                      )}
+                      {!TOKEN.isSigma && t.handle && (
                         <span className="flex shrink-0 items-center text-[12px] font-medium text-[#8b938b]">
                           <span>@{t.handle}</span>
                           <BadgeRow badges={badgesFor(t.handle)} size={12} />
@@ -3025,6 +3066,24 @@ export function TradePanel({
           <span>$0</span>
           <span>$15,000</span>
         </div>
+        {/* Quick-select presets (founder 2026-10-23, beta item 23) — the
+            semi-expanded ticket's quick-populate row, same four figures,
+            same placement under the amount, same face. Additive, like the
+            dock's: 500 once → $500, again → $1,000, capped at the slider. */}
+        <div className="flex shrink-0 items-center gap-1.5 pt-2" data-testid="tv2-trade-presets">
+          {[50, 100, 250, 500].map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setAmount((a) => Math.min(15000, a + v))}
+              data-testid={`tv2-trade-fill-${v}`}
+              title={`Add $${v}`}
+              className="h-9 min-w-0 flex-1 rounded-lg bg-green-500/[0.16] text-[13px] font-extrabold tabular-nums text-green-300 transition hover:bg-green-500/[0.24] hover:text-green-200 active:scale-[0.97]"
+            >
+              ${v}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Sell % presets — SELL TAB ONLY. `pctPreset` is read exclusively
@@ -3310,6 +3369,72 @@ function AuditCard() {
   );
 }
 
+/** "Create community" for a non-Sigma token (beta item 21): POSTs the
+ *  ungated create route and lands in the room. Idempotent server-side, so a
+ *  second press simply opens the room that exists. */
+function CreateCommunityButton({
+  mint,
+  ticker,
+  size = "md",
+}: {
+  mint: string;
+  ticker: string;
+  /** "lg" = the card's main CTA face; "md" = the hover bubble's. */
+  size?: "md" | "lg";
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function create() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/communities/${encodeURIComponent(mint)}/create`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as { href?: string; error?: string };
+      if (!res.ok || !data.href) {
+        setError(
+          res.status === 401
+            ? "Sign in to create a community."
+            : res.status === 404
+              ? "This token isn't on the board yet."
+              : res.status === 429
+                ? "Slow down — try again in a moment."
+                : "Couldn't create the community. Try again."
+        );
+        return;
+      }
+      router.push(data.href);
+    } catch {
+      setError("Couldn't reach Sigma. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        onClick={create}
+        disabled={busy}
+        data-testid="tv2-create-community"
+        data-origin="external"
+        className={cx(
+          "mt-3 flex w-full items-center justify-center rounded-lg bg-[#4ade80] font-bold text-[#052e16] transition hover:bg-[#86efac] disabled:opacity-60",
+          size === "lg" ? "h-10 gap-2 text-[13.5px]" : "h-9 gap-1.5 text-[12.5px]"
+        )}
+      >
+        {busy ? "Creating…" : `Create ${ticker} community`} <ArrowRight size={size === "lg" ? 15 : 14} />
+      </button>
+      {error && (
+        <p role="alert" className="mt-2 text-[11.5px] leading-snug text-rose-300">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 function CommunityCard() {
   const TOKEN = useTv2Display();
   // Hover mechanics for the community bubble (#3) — same open/close pattern as the
@@ -3382,7 +3507,13 @@ function CommunityCard() {
                 seed={TOKEN.communityHandle}
                 className="relative z-10 -mt-9 h-16 w-16 rounded-xl object-cover text-[22px] ring-4 ring-[#151815]"
               />
-              <div className="mt-2 text-[15px] font-bold text-white">{TOKEN.ticker} community</div>
+              <div
+              className="mt-2 text-[15px] font-bold text-white"
+              data-testid="tv2-community-label"
+              data-origin={TOKEN.isSigma ? "sigma" : "external"}
+            >
+              {TOKEN.ticker} community
+            </div>
               <div className="text-[13px] font-semibold text-[#4d9fff]">
                 @{TOKEN.communityHandle}
               </div>
@@ -3395,13 +3526,20 @@ function CommunityCard() {
               {/* Chat off (the creator's choice, 2026-10-17): the page is
                   still the community's public entry, but there is no room to
                   join — so the button names the page, not a join. */}
-              <a
-                href={TOKEN.communityHref}
-                className="mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-[#4ade80] text-[12.5px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
-              >
-                {TOKEN.communityChat ? "Join community" : "Community page"} <ArrowRight size={14} />
-              </a>
-              {!TOKEN.communityChat && (
+              {TOKEN.isSigma ? (
+                <a
+                  href={TOKEN.communityHref}
+                  className="mt-3 flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-[#4ade80] text-[12.5px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
+                >
+                  {TOKEN.communityChat ? "Join community" : "Community page"} <ArrowRight size={14} />
+                </a>
+              ) : (
+                // A token Sigma did not launch has no community until someone
+                // makes one (founder 2026-10-23, beta item 21): ungated —
+                // anyone creates it, and lands in its open room.
+                <CreateCommunityButton mint={TOKEN.mint} ticker={TOKEN.ticker} />
+              )}
+              {TOKEN.isSigma && !TOKEN.communityChat && (
                 <p className="mt-2 text-[11.5px] leading-snug text-[#8b938b]">
                   The creator launched {TOKEN.ticker} without a community chat.
                 </p>
@@ -3411,13 +3549,18 @@ function CommunityCard() {
         )}
       </div>
       {/* Main CTA — navigates to the token's community page (#3). With the
-          chat off it is the page, not a join (see the bubble above). */}
-      <a
-        href={TOKEN.communityHref}
-        className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#4ade80] text-[13.5px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
-      >
-        {TOKEN.communityChat ? "Join community" : "Community page"} <ArrowRight size={15} />
-      </a>
+          chat off it is the page, not a join (see the bubble above). On a
+          token Sigma did not launch it CREATES the community (beta item 21). */}
+      {TOKEN.isSigma ? (
+        <a
+          href={TOKEN.communityHref}
+          className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#4ade80] text-[13.5px] font-bold text-[#052e16] transition hover:bg-[#86efac]"
+        >
+          {TOKEN.communityChat ? "Join community" : "Community page"} <ArrowRight size={15} />
+        </a>
+      ) : (
+        <CreateCommunityButton mint={TOKEN.mint} ticker={TOKEN.ticker} size="lg" />
+      )}
     </div>
   );
 }

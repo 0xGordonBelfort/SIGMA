@@ -324,8 +324,9 @@ function SwapChartDemo({ height = 440, pair: pairProp }: SwapChartPanelProps) {
       },
       description: null,
       communityMembers: null,
-      // Synthetic pair context — no curve, no raise.
+      // Synthetic pair context — no curve, no raise, not a Sigma launch.
       raisedRaw: null,
+      isSigma: false,
     }),
     [pair, anchor, windowChangePct]
   );

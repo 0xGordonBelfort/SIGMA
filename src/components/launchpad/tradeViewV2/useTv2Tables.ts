@@ -278,6 +278,8 @@ export interface Tv2TradeRow {
   handle: string | null;
   displayName: string | null;
   avatarUrl: string | null;
+  /** The launch's creator wallet traded (the holders route's Dev rule). */
+  isDev: boolean;
   amount: string; // "0.50 SOL"
   usd: string | null; // null when the SOL/USD oracle is down
   time: string;
@@ -312,6 +314,7 @@ interface TradesResponse {
     handle: string | null;
     displayName: string | null;
     avatarUrl: string | null;
+    isDev?: boolean;
     sol: number;
     usd: number | null;
     tokens: number;
@@ -374,6 +377,7 @@ export function useTv2Trades(mint: string, window = "24h", limit = 50) {
         handle: "handle" in t ? t.handle : null,
         displayName: "displayName" in t ? t.displayName : null,
         avatarUrl: "avatarUrl" in t ? t.avatarUrl : null,
+        isDev: "isDev" in t ? !!t.isDev : false,
         // USD-first: the tape prints dollars; withheld ("—") when the
         // oracle couldn't price the row — never the SOL figure.
         amount: fmtUsd(t.usd) ?? "—",
