@@ -1,0 +1,166 @@
+// verify-dex-pass — the DEX screener items of the 2026-10-23 beta pass.
+//
+// ── WHAT THIS IS ──
+// Founder 2026-10-23:
+//  15 "DEX trending rows drop sequential numbers."
+//  16 "DEX default sort: 24-hour volume descending, tie-break unique wallets
+//     over 24 hours, liquidity depth as floor so thin pools can't lead. Add
+//     timeframe selector — 5 minute, 1 hour, 6 hour, 24 hour."
+//  18 "DEX row bottom-right overlay: drop the redundant chain badge. Left
+//     icon stays as chain. Overlay becomes the liquidity pool pair — hover
+//     shows paired asset. E for DEX-boosted and world for multi-aggregated
+//     tokens keep their jobs."
+//  20 "DEX token click opens semi-expanded dock modal first, not full
+//     expanded. Full modal is one more click."
+//
+// ── WHAT THIS GATE PINS ──
+//   §A  executed: the default order (byTrending) — the liquidity floor in
+//       front, volume for the window desc, unique wallets then the window's
+//       txns as the tie-break, liquidity last; an unreported window sorts
+//       as 0; the floor orders and never hides
+//   §B  the data: the vendor's per-window volume / txns and quote token are
+//       normalized, stored (schema + SQL), served and mapped; the client
+//       computes nothing from a ratio any more
+//   §C  the screener: 5m · 1h · 6h · 24h for every viewer, the window drives
+//       the order and the totals, no rank digits anywhere, the corner pill
+//       is the pool pair with a hover, the Σ-E and the globe stay
+//   §D  the click: a DEX row opens the semi ticket; ⤢ Expand is the full V2
+//
+// Static checks read comment-stripped source, so a comment can never satisfy
+// a check. A deliberate change to any pinned shape makes this gate fail by
+// design and needs updating here on purpose.
+//
+//   npm run verify:dex-pass
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { stripComments } from "./lib/strip-comments.mjs";
+import {
+  byTrending,
+  DEX_LIQUIDITY_FLOOR_USD,
+  DEX_WINDOWS,
+  rowsForSubTab,
+  volumeForWindow,
+  type DexRow,
+} from "../src/components/launchpad/dexScreenerData";
+
+const ROOT = join(__dirname, "..");
+
+let failures = 0;
+let passes = 0;
+function check(name: string, ok: boolean, detail = "") {
+  if (ok) {
+    passes += 1;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failures += 1;
+    console.log(`  ✗ ${name}${detail ? `\n      ${detail}` : ""}`);
+  }
+}
+function section(title: string) {
+  console.log(`\n${title}`);
+}
+function read(rel: string): string {
+  const abs = join(ROOT, rel);
+  if (!existsSync(abs)) return "";
+  return stripComments(readFileSync(abs, "utf8"), rel);
+}
+
+function row(ticker: string, o: Partial<DexRow> & { volume24h: number; liq: number; txns?: number; wallets?: number | null; vol?: Partial<Record<"5m" | "1h" | "6h", number | null>> }): DexRow {
+  return {
+    launch: { mint: ticker, ticker } as unknown as DexRow["launch"],
+    isSigma: false,
+    chain: "solana",
+    bucket: "mid",
+    priceUsd: 1,
+    change5m: null,
+    change1h: null,
+    change6h: null,
+    change24h: 0,
+    marketCapUsd: 1_000_000,
+    volumeUsd24h: o.volume24h,
+    txns24h: o.txns ?? 0,
+    volumeByWindow: { "5m": o.vol?.["5m"] ?? null, "1h": o.vol?.["1h"] ?? null, "6h": o.vol?.["6h"] ?? null, "24h": o.volume24h },
+    txnsByWindow: { "5m": null, "1h": null, "6h": null, "24h": o.txns ?? 0 },
+    uniqueWallets24h: o.wallets ?? null,
+    quote: null,
+    liquidityUsd: o.liq,
+    holders: null,
+    ageHours: 100,
+    diamonds: 0,
+    hearts: 0,
+    features: { contract: null, split: null, marketing: false, agent: false, stockPair: false, pairUsdc: false },
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§A  Executed: the default order");
+{
+  const deep = row("DEEP", { volume24h: 500_000, liq: 200_000, txns: 100 });
+  const thin = row("THIN", { volume24h: 9_000_000, liq: 2_000, txns: 9_000 });
+  const mid = row("MID", { volume24h: 500_000, liq: 50_000, txns: 300 });
+  const low = row("LOW", { volume24h: 10_000, liq: 50_000, txns: 5 });
+  const order = (rows: DexRow[], w: "5m" | "1h" | "6h" | "24h" = "24h") => [...rows].sort(byTrending(w)).map((r) => r.launch.ticker).join(" ");
+  check("a thin pool cannot lead, whatever its volume (the floor orders; it does not hide)", order([deep, thin, mid, low]).startsWith("MID DEEP LOW") && order([deep, thin, mid, low]).endsWith("THIN"), order([deep, thin, mid, low]));
+  check("above the floor: volume for the window desc, then txns as the wallet proxy (MID 300 > DEEP 100)", order([deep, mid]) === "MID DEEP");
+  const w1 = row("W1", { volume24h: 100, liq: 50_000, txns: 1, wallets: 900 });
+  const w2 = row("W2", { volume24h: 100, liq: 50_000, txns: 999, wallets: 10 });
+  check("a real unique-wallet figure wins the tie-break over the txns proxy", order([w2, w1]) === "W1 W2");
+  const a5 = row("A5", { volume24h: 1_000, liq: 50_000, vol: { "5m": 50 } });
+  const b5 = row("B5", { volume24h: 9_000, liq: 50_000, vol: { "5m": null } });
+  check("the window picks the figure: 5m sorts by the 5m volume, an unreported window sorts as 0", order([b5, a5], "5m") === "A5 B5" && order([b5, a5], "24h") === "B5 A5");
+  check("volumeForWindow: 24h is the row's primary figure, a short window is the measured one or null", volumeForWindow(a5, "24h") === 1_000 && volumeForWindow(a5, "5m") === 50 && volumeForWindow(b5, "5m") === null);
+  check("rowsForSubTab: All pairs and Watchlist use the trending order for the window; Movers is window volume", rowsForSubTab([deep, thin, mid], "allpairs")[0].launch.ticker === "MID" && rowsForSubTab([deep, thin, mid], "watchlist")[0].launch.ticker === "MID" && rowsForSubTab([deep, thin], "movers")[0].launch.ticker === "THIN");
+  check("the floor is $10,000 of pool depth and the windows are 5m · 1h · 6h · 24h", DEX_LIQUIDITY_FLOOR_USD === 10_000 && DEX_WINDOWS.join(",") === "5m,1h,6h,24h");
+  const liqTie = [row("L1", { volume24h: 100, liq: 60_000, txns: 1 }), row("L2", { volume24h: 100, liq: 90_000, txns: 1 })];
+  check("liquidity is the last key", order(liqTie) === "L2 L1");
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§B  The data is measured, never a ratio");
+{
+  const ds = read("src/lib/marketTokens/dexscreener.ts");
+  check("the vendor type reads volume.{m5,h1,h6,h24}, txns.{m5,h1,h6,h24} and quoteToken", /volume\?: \{ m5\?: number; h1\?: number; h6\?: number; h24\?: number \};/.test(ds) && /m5\?: \{ buys\?: number; sells\?: number \};/.test(ds) && /quoteToken\?: DsToken;/.test(ds));
+  check("normalize() keeps each window and the quote token (symbol capped at 32)", /volume5mUsd: num\(pair\.volume\?\.m5\)/.test(ds) && /txns6h: txnCount\(pair, "h6"\)/.test(ds) && /quoteSymbol: pair\.quoteToken\?\.symbol \? pair\.quoteToken\.symbol\.slice\(0, 32\) : null/.test(ds));
+  const sync = read("src/lib/marketTokens/sync.ts");
+  check("the sync writes all eight new columns", ["volume5mUsd", "volume1hUsd", "volume6hUsd", "txns5m", "txns1h", "txns6h", "quoteSymbol", "quoteAddress"].every((c) => new RegExp(`${c}: t\\.${c},`).test(sync)));
+  const schema = readFileSync(join(ROOT, "prisma/schema.prisma"), "utf8");
+  const mt = schema.slice(schema.indexOf("model MarketToken {"), schema.indexOf("\n}", schema.indexOf("model MarketToken {")));
+  check("schema: MarketToken carries the eight nullable columns", ["volume5mUsd", "volume1hUsd", "volume6hUsd", "txns5m", "txns1h", "txns6h", "quoteSymbol", "quoteAddress"].every((c) => new RegExp(`${c}\\s+(Decimal|Int|String)\\?`).test(mt)));
+  const sql = readFileSync(join(ROOT, "prisma/sql/2026-10-23-market-token-windows.sql"), "utf8");
+  check("the SQL file adds exactly those columns, IF NOT EXISTS, nothing destructive", (sql.match(/ADD COLUMN IF NOT EXISTS/g) ?? []).length === 8 && /"volume5mUsd"\s+DECIMAL\(20,6\)/.test(sql) && /"quoteAddress" TEXT/.test(sql) && !/\b(DROP|TRUNCATE|DELETE FROM|UPDATE )\b/.test(sql.replace(/--.*$/gm, "")));
+  const route = read("src/app/api/market-tokens/route.ts");
+  check("GET /api/market-tokens serves them (Decimals as numbers, null stays null)", /volume5mUsd: r\.volume5mUsd === null \? null : Number\(r\.volume5mUsd\)/.test(route) && /quoteSymbol: r\.quoteSymbol,/.test(route));
+  const data = read("src/components/launchpad/dexScreenerData.ts");
+  check("the row carries volumeByWindow / txnsByWindow / uniqueWallets24h / quote; the mapper fills them from the wire", /volumeByWindow: Record<DexWindow, number \| null>;/.test(data) && /uniqueWallets24h: number \| null;/.test(data) && /quote: quoteFor\(sigma, t, chain\),/.test(data));
+  check("a Sigma row's pair is its quote asset (SOL / ETH when native); an external row's is the vendor's quote token", /quoteAssetByKey\(key\)/.test(data) && /dexId: "sigma"/.test(data) && /symbol: t\.quoteSymbol,/.test(data));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§C  The screener");
+{
+  const s = read("src/components/launchpad/DexScreener.tsx");
+  check("VolWindow is the measured DexWindow; VOL_FACTOR and the 4h/12h interpolation are gone", /type VolWindow = DexWindow;/.test(s) && !/VOL_FACTOR/.test(s) && !/"4h"|"12h"/.test(s) && /const VOL_WINDOWS: VolWindow\[\] = DEX_WINDOWS;/.test(s));
+  check("the selector offers every window to every viewer (no demo gate), and the shown window is the selected one", /options=\{VOL_WINDOWS\}/.test(s) && /const windowShown: VolWindow = volWindow;/.test(s) && !/demo \? VOL_WINDOWS/.test(s));
+  check("the window drives the order (rowsForSubTab gets it) and the Volume cell (em dash when unreported)", /rowsForSubTab\(allRows, sub, volWindow\)/.test(s) && /const volForWindow = volumeForWindow\(row, h\.volWindow\);/.test(s) && /volForWindow === null \? "—" : fmtUsd\(volForWindow\)/.test(s));
+  check("the second-nav totals sum the measured window figures", /v \+= volumeForWindow\(r, windowShown\) \?\? 0;/.test(s) && /t \+= txnsForWindow\(r, windowShown\) \?\? 0;/.test(s) && !/rangeFactor/.test(s));
+  check("changeForWindow is a direct lookup per window", /case "5m":\s*return row\.change5m;/.test(s) && /case "1h":\s*return row\.change1h;/.test(s));
+  check("no sequential numbers: no rank prop, no digit in the star, no rank column span", !/rank=\{i \+ 1\}/.test(s) && !/<RankStar rank=/.test(s) && !/-translate-y-\[0\.5px\] text-\[10px\] font-black leading-none tabular-nums/.test(s) && !/w-3\.5 shrink-0 text-right text-\[10px\] font-black leading-none tabular-nums text-ink-500/.test(s) && /aria-label=\{starred \? "Remove from watchlist" : "Add to watchlist"\}/.test(s));
+  check("the corner overlay is the pool pair (PairPill in the chain pill's corner slot) with a hover naming the paired asset and the pool", /\{row\.quote && <PairPill quote=\{row\.quote\} chain=\{row\.chain\} \/>\}/.test(s) && /function PairPill\(/.test(s) && /Paired with \{sym\}/.test(s) && /CHAIN_PILL_CORNER_CLASS/.test(s) && !/<ChainPill chain=\{row\.chain\} \/>/.test(s));
+  check("the far-left chain plate, the Σ-E boost marker and the globe keep their jobs", /<DexChainPlate chain=\{row\.chain\} \/>/.test(s) && /function BoostBadge\(/.test(s) && /function GlobeBadge\(/.test(s) && /<TokenOriginMarker/.test(s));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§D  The click opens the semi ticket first");
+{
+  const l = read("src/components/launchpad/LaunchpadPageLayout.tsx");
+  const mount = l.slice(l.indexOf("<DexScreener"), l.indexOf("/>", l.indexOf("<DexScreener")));
+  check("the screener's onOpen is the semi opener, not the full V2", /onOpen=\{openDexSemi\}/.test(mount) && !/onOpen=\{openTokenV2\}/.test(mount));
+  check("the ticket is DockTokenSemiView in TakeoverModalShell, aggregated for a chain-scoped external mint, keyed for the watchlist", /<DockTokenSemiView\s*token=\{entryToTv2Token\(dexSemiEntry\)\}[\s\S]*?aggregated=\{dexSemiEntry\.launch\.mint\.includes\(":"\)\}[\s\S]*?favoriteKey=\{dexSemiEntry\.launch\.mint\}/.test(l));
+  check("⤢ Expand closes the ticket and opens the full in-page V2 (one more click)", /onExpand=\{\(\) => \{\s*const entry = dexSemiEntry;\s*setDexSemiEntry\(null\);\s*openTokenV2\(entry\);/.test(l));
+  check("the opener caches the entry so the V2 resolver finds it", /const openDexSemi = useCallback\(\(entry: TerminalEntry\) => \{\s*setEntryCache\(\(prev\) => \(\{ \.\.\.prev, \[entry\.launch\.mint\]: entry \}\)\);\s*setDexSemiEntry\(entry\);/.test(l));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+console.log(`\n${passes} passed, ${failures} failed`);
+if (failures > 0) process.exit(1);

@@ -85,7 +85,7 @@ import {
   badgeInfoFor,
   type TokenContractBadge,
 } from "@/lib/launchpad/badges";
-import { ChainPill } from "./ChainPill";
+import { CHAIN_PILL_CORNER_CLASS } from "./ChainPill";
 import { EthereumChainLogo } from "@/components/wallet/ChainLogos";
 import { StockPairChip } from "./StockPairChip";
 import { useShareDM, type ShareDMPayload } from "./useShareDM";
@@ -97,30 +97,28 @@ import { useDexRows } from "./useDexRows";
 import {
   byAge,
   rowsForSubTab,
+  volumeForWindow,
+  txnsForWindow,
   DEX_SUBTABS,
+  DEX_WINDOWS,
   dexChainMeta,
   type DexRow,
   type DexSubTab,
+  type DexWindow,
 } from "./dexScreenerData";
 
 
 /* ── view state types ── */
-/** Global time range driving the Volume column + the second-nav Volume/TXNS
- *  totals. Selected from the second-nav Time Range control. */
-type VolWindow = "4h" | "6h" | "12h" | "24h";
+/** Global time range driving the Volume column, the default order and the
+ *  second-nav Volume/TXNS totals. Selected from the second-nav Time Range
+ *  control. 5m · 1h · 6h · 24h (founder 2026-10-23, beta item 16) — every
+ *  figure behind a window is MEASURED (DexScreener reports each one), so the
+ *  selector is live for every viewer; the old 4h/6h/12h ratios of the 24h
+ *  figure, and their demo gate, are gone. */
+type VolWindow = DexWindow;
 type AgeSort = "default" | "newest" | "oldest";
-
-/** Display rate used to convert the USD price into a SOL-denominated price.
- *  Fallback only — rows render the live useSolUsd() value once it loads. */
-/** Fraction of 24h volume (and txns) attributable to each shorter window. */
-const VOL_FACTOR: Record<VolWindow, number> = {
-  "4h": 0.17,
-  "6h": 0.26,
-  "12h": 0.55,
-  "24h": 1,
-};
 /** Ordered Time Range options for the second-nav selector. */
-const VOL_WINDOWS: VolWindow[] = ["4h", "6h", "12h", "24h"];
+const VOL_WINDOWS: VolWindow[] = DEX_WINDOWS;
 
 /* ── shared grid: header + every row use the SAME template so columns align.
    Token | IconGrid | MCap | Price | Age | 5m | 1h | 6h | 24h | Volume |
@@ -221,25 +219,22 @@ function XGlyph({ size = 11 }: { size?: number }) {
 /* ── big Star that also shows the row's (grayed-out) rank number, and toggles
    the watchlist ── */
 function RankStar({
-  rank,
   starred,
   onActivate,
 }: {
-  rank: number;
   starred: boolean;
   onActivate: (e: React.MouseEvent) => void;
 }) {
+  // No digit inside the star any more (founder 2026-10-23, beta item 15:
+  // "DEX trending rows drop sequential numbers") — the star is the
+  // watchlist toggle and nothing else.
   return (
     <button
       type="button"
       onClick={onActivate}
       onMouseDown={(e) => e.stopPropagation()}
       aria-pressed={starred}
-      aria-label={
-        starred
-          ? `Rank ${rank} — remove from watchlist`
-          : `Rank ${rank} — add to watchlist`
-      }
+      aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
       title={starred ? "In your watchlist" : "Star this token"}
       className="group/star relative inline-flex h-9 w-9 shrink-0 items-center justify-center transition active:scale-90"
     >
@@ -254,17 +249,6 @@ function RankStar({
             : "text-ink-600 group-hover/star:text-yellow-300/70"
         )}
       />
-      <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
-        <span
-          className={cn(
-            "-translate-y-[0.5px] text-[10px] font-black leading-none tabular-nums",
-            // Grayed/subtle — visible but not bright, in both states.
-            starred ? "text-black/40" : "text-ink-500"
-          )}
-        >
-          {rank}
-        </span>
-      </span>
     </button>
   );
 }
@@ -311,18 +295,16 @@ function sparkSeries(seed: string, change: number): number[] {
 /** Percent change appropriate to the selected time range — interpolates the
  *  4h / 12h windows from the row's 1h / 6h / 24h figures. */
 function changeForWindow(row: DexRow, window: VolWindow): number | null {
-  // Interpolating from a MISSING endpoint would invent the answer, so a
-  // null operand propagates instead of being read as 0%. 24h is non-null
-  // by contract, which is why the 24h case never degrades.
+  // A direct lookup now: every window on offer is one the vendor reports.
+  // A MISSING short window stays null (the row prints an em dash) — never
+  // 0%, which would read as "flat" when the truth is "unknown".
   switch (window) {
-    case "4h":
-      if (row.change1h === null || row.change6h === null) return null;
-      return row.change1h + (row.change6h - row.change1h) * 0.6;
+    case "5m":
+      return row.change5m;
+    case "1h":
+      return row.change1h;
     case "6h":
       return row.change6h;
-    case "12h":
-      if (row.change6h === null) return null;
-      return row.change6h + (row.change24h - row.change6h) * 0.6;
     case "24h":
     default:
       return row.change24h;
@@ -1396,12 +1378,14 @@ function DexAvatar({
         compact ? "h-[32px] w-[32px]" : "h-[46px] w-[46px]"
       )}
     >
-      {/* Chain pill — bottom-right of the token graphic on every surface
-          (spec §6.1); the far-left square is the chain PLATE, this is the
-          pill the cue cards and the board wear. Mounted on the un-clipped
-          wrapper so it overlaps the corner. Renders nothing for chains the
-          pill has no mark for (Base/BNB/…) — the plate carries those. */}
-      <ChainPill chain={row.chain} />
+      {/* Pool-pair pill — bottom-right of the token graphic (founder
+          2026-10-23, beta item 18): the chain already leads the row on the
+          far-left plate, so the corner names the liquidity pool's PAIRED
+          asset instead; hover says what it is paired with and on which
+          pool. Mounted on the un-clipped wrapper so it overlaps the corner.
+          The Σ-E boost marker and the globe keep their jobs beside the
+          ticker. */}
+      {row.quote && <PairPill quote={row.quote} chain={row.chain} />}
       {/* Row avatar — lifts subtly on hover. */}
       <span
         className={cn(
@@ -1680,6 +1664,49 @@ function SigmaOriginBadge({ size }: { size: number }) {
 }
 
 /** Blue multi-DEX globe marker (bordered blue tile) + its hover popover. */
+/** The liquidity pool's paired asset, as the token graphic's corner pill:
+ *  the quote symbol (SOL · USDC · STRCX · …) in a 16px charcoal chip with a
+ *  thin green hairline, hover naming the pair and the pool. */
+function PairPill({
+  quote,
+  chain,
+}: {
+  quote: NonNullable<DexRow["quote"]>;
+  chain: DexRow["chain"];
+}) {
+  const sym = quote.symbol.replace(/^W(SOL|ETH|BNB)$/i, "$1").toUpperCase();
+  const pool =
+    quote.dexId === "sigma"
+      ? "Sigma pool"
+      : quote.dexId
+        ? `${quote.dexId} pool`
+        : `${dexChainMeta(chain).label} pool`;
+  return (
+    <span className={cn(CHAIN_PILL_CORNER_CLASS, "pointer-events-auto")} data-testid="dex-pair-pill">
+      <IconHoverPopover
+        width={200}
+        content={
+          <div>
+            <div className="text-[11px] font-black uppercase tracking-wide text-green-300">
+              Paired with {sym}
+            </div>
+            <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
+              {quote.native ? `The ${sym} liquidity pool on ${pool}.` : `Buyers pay ${sym} — the ${pool}.`}
+            </div>
+          </div>
+        }
+      >
+        <span
+          className="inline-flex h-4 min-w-4 items-center justify-center rounded-[4px] border border-green-400/50 bg-ink-900 px-1 text-[7.5px] font-black leading-none tracking-tight text-green-300"
+          aria-label={`Paired with ${sym}`}
+        >
+          {sym.length > 5 ? sym.slice(0, 5) : sym}
+        </span>
+      </IconHoverPopover>
+    </span>
+  );
+}
+
 function GlobeBadge({ size }: { size: number }) {
   return (
     <IconHoverPopover
@@ -1778,11 +1805,9 @@ interface RowHandlers {
 
 function DexRowItem({
   row,
-  rank,
   h,
 }: {
   row: DexRow;
-  rank: number;
   h: RowHandlers;
 }) {
   const { launch, isSigma } = row;
@@ -2019,7 +2044,8 @@ function DexRowItem({
     }
   };
 
-  const volForWindow = row.volumeUsd24h * VOL_FACTOR[h.volWindow];
+  // Measured for the selected window; null = the vendor did not report it.
+  const volForWindow = volumeForWindow(row, h.volWindow);
 
   return (
     <div
@@ -2038,9 +2064,6 @@ function DexRowItem({
             number OUTSIDE a small star + small logo + a single line. */}
         {h.compact ? (
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="w-3.5 shrink-0 text-right text-[10px] font-black leading-none tabular-nums text-ink-500">
-              {rank}
-            </span>
             {/* ── FAR-LEFT SQUARE (founder 2026-08-24): chain icon at rest,
                 avatar-sized, so the row leads with two squares (chain ·
                 token); the watchlist ☆ swaps in on row hover — same
@@ -2125,7 +2148,7 @@ function DexRowItem({
             <span className="group/chain relative h-[46px] w-[46px] shrink-0">
               <DexChainPlate chain={row.chain} />
               <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
-                <RankStar rank={rank} starred={starred} onActivate={onStar} />
+                <RankStar starred={starred} onActivate={onStar} />
               </span>
             </span>
             <DexAvatar row={row} avatarRef={avatarRef} />
@@ -2254,7 +2277,7 @@ function DexRowItem({
         {/* Volume (selected window) — LEFT-aligned so the teardrop column sits
             centered between the right-aligned Liquidity number and this one. */}
         <span className="text-left text-[15px] font-bold tabular-nums text-ink-100">
-          {fmtUsd(volForWindow)}
+          {volForWindow === null ? "—" : fmtUsd(volForWindow)}
         </span>
 
         {/* Social / Actions — fixed sub-grid, column-aligned across rows.
@@ -2520,7 +2543,7 @@ function TimeRangeSelector({
 }: {
   value: VolWindow;
   onChange: (v: VolWindow) => void;
-  /** The windows on offer — only the measured 24h with the demo switch off. */
+  /** The windows on offer — 5m · 1h · 6h · 24h, all measured. */
   options: VolWindow[];
 }) {
   return (
@@ -2905,16 +2928,16 @@ export function DexScreener({
     stale: rowsStale,
     reload: reloadRows,
   } = useDexRows();
-  const sorted = useMemo(() => rowsForSubTab(allRows, sub), [allRows, sub]);
+  // The window drives the default order too (beta item 16: volume for the
+  // window desc, wallets / txns tie-break, the liquidity floor in front).
+  const sorted = useMemo(() => rowsForSubTab(allRows, sub, volWindow), [allRows, sub, volWindow]);
 
   const favorites = useLocalFavorites();
   const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
   const demo = useDemoMode();
-  // 4h/6h/12h volume and txns are VOL_FACTOR ratios of the 24h figures, and
-  // the 4h/12h % are interpolations. None of them was measured, so they show
-  // only behind the viewer's demo switch; off, the window is pinned to 24h.
-  const windowShown: VolWindow = demo ? volWindow : "24h";
+  // Every window is a measured vendor figure now, for every viewer.
+  const windowShown: VolWindow = volWindow;
   const presetsState = useTradePresets();
   // Round 20: the shared Quick Buy store (header ⚡ Trade Settings).
   const quickBuy = useQuickBuy();
@@ -2951,21 +2974,18 @@ export function DexScreener({
     return base;
   }, [sub, sorted, favorites, ageSort, query, filters]);
 
-  // Aggregate Volume + TXNS across the currently-shown rows, scaled to the
-  // selected Time Range. Drives the second-nav summary stats. Base sums are
-  // window-independent (memoized on the row set); the factor applies live.
-  const { baseVolume, baseTxns } = useMemo(() => {
+  // Aggregate Volume + TXNS across the currently-shown rows for the selected
+  // Time Range — the rows' MEASURED window figures summed (an unreported
+  // window contributes nothing). Drives the second-nav summary stats.
+  const { totalVolume, totalTxns } = useMemo(() => {
     let v = 0;
     let t = 0;
     for (const r of rows) {
-      v += r.volumeUsd24h;
-      t += r.txns24h;
+      v += volumeForWindow(r, windowShown) ?? 0;
+      t += txnsForWindow(r, windowShown) ?? 0;
     }
-    return { baseVolume: v, baseTxns: t };
-  }, [rows]);
-  const rangeFactor = VOL_FACTOR[windowShown];
-  const totalVolume = baseVolume * rangeFactor;
-  const totalTxns = baseTxns * rangeFactor;
+    return { totalVolume: v, totalTxns: t };
+  }, [rows, windowShown]);
 
   const handlers: RowHandlers = {
     onOpen,
@@ -3145,7 +3165,7 @@ export function DexScreener({
           <TimeRangeSelector
             value={windowShown}
             onChange={setVolWindow}
-            options={demo ? VOL_WINDOWS : ["24h"]}
+            options={VOL_WINDOWS}
           />
         </div>
 
@@ -3308,11 +3328,10 @@ export function DexScreener({
                   </button>
                 </div>
               )}
-              {rows.map((row, i) => (
+              {rows.map((row) => (
                 <DexRowItem
                   key={row.launch.mint}
                   row={row}
-                  rank={i + 1}
                   h={handlers}
                 />
               ))}
