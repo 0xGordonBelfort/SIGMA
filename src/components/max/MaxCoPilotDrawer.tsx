@@ -57,6 +57,7 @@
 // is the right move once we decide whether the modal + drawer
 // should literally render identical conversation panels.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -102,7 +103,7 @@ const GREETING_LINE =
 const SUGGESTIONS = [
   "What is Sigma?",
   "How do super chats work?",
-  "What's a presale?",
+  ...(PRESALES_SURFACED ? ["What's a presale?"] : ["What are thesis markets?"]),
 ];
 
 /** localStorage key for remembering the voice preference across

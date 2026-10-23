@@ -17,6 +17,7 @@
 // falls back to the fake datasets so design preview environments still
 // render cards.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { prisma } from "@/lib/prisma";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { serializeForCard } from "@/lib/launchpad/serialize";
@@ -62,7 +63,7 @@ export default async function LaunchpadPage({
     "dex",
     "multidex",
     "creator",
-    "presale",
+    ...(PRESALES_SURFACED ? (["presale"] as LaunchpadTab[]) : []),
     "predictions",
     "perps",
   ];
@@ -141,6 +142,10 @@ export default async function LaunchpadPage({
   // the honest empty state.
   fairLaunches = withDemoFairLaunches(fairLaunches, demo);
   presales = withDemoPresales(presales, demo);
+  // Pre-sales are hidden at the surface level (beta item 19): the rail's
+  // Pre-Sales category, the callout subjects and the Pre-Sales grid all
+  // read this list, so an empty one hides every surface at once.
+  if (!PRESALES_SURFACED) presales = [];
 
   // Signed-in viewer — feeds the bottom bar's PnL share card (real avatar,
   // username, wallet, follower/following counts). Degrades gracefully.

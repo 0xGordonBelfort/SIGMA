@@ -32,6 +32,7 @@
 // column, the 404 peg has no data model — the panel SAYS SO instead of
 // printing a plausible one. A create surface that invents its own economics is
 // how a creator finds out the real terms after they have launched.
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -59,7 +60,7 @@ const TABS: { key: CreateKind; label: string; icon: typeof Coins }[] = [
   // — "presale is a kind, not a separate surface" (CreateSurfacesPreview). It
   // gets its own tab here because the creator is choosing a launch SHAPE, and
   // the two shapes price and graduate differently.
-  { key: "presale", label: "Pre-sale", icon: Flame },
+  ...(PRESALES_SURFACED ? [{ key: "presale" as const, label: "Pre-sale", icon: Flame }] : []),
   { key: "nfts", label: "NFTs", icon: Images },
   // SINGULAR, AND THE 404 IS QUOTED (founder 2026-10-13). It is the name of
   // one thing — the token-and-NFT-pegged hybrid — not a category of several.

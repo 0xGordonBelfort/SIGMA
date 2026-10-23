@@ -33,6 +33,7 @@
 // shell, different body component. They aren't the focus of this rebuild
 // but they still mount + run.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   lazy,
@@ -3362,7 +3363,7 @@ export function ActionBar({
           )}
         >
           <RoundIconButton
-            label={onOpenDecks ? "Open Decks" : "Open presale & predictions"}
+            label={onOpenDecks ? "Open Decks" : PRESALES_SURFACED ? "Open presale & predictions" : "Open predictions"}
             onClick={onOpenDecks ?? onOpenPresale}
             icon={<BarChart3 size={16} />}
             size="sm"
@@ -3946,7 +3947,7 @@ export function PresalePanel({
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="Presale & Predictions"
+      aria-label={PRESALES_SURFACED ? "Presale & Predictions" : "Predictions"}
     >
       {/* Drag-handle hint — tiny pill at the very top so the surface
           reads as a draggable bottom-sheet (currently visual-only;

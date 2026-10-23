@@ -12,6 +12,7 @@
 // (overflow-x-clip) while leaving the vertical axis visible, so the
 // hover modal can drop below the strip without being scroll-clipped.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import {
   BarChart3,
   Bot,
@@ -178,17 +179,21 @@ export const TRENDING_CATEGORIES: TrendingCategoryMeta[] = [
       badge: "bg-green-400",
     },
   },
-  {
-    id: "presale",
-    label: "Pre-Sales",
-    icon: Rocket,
-    accent: {
-      text: "text-blue-300",
-      border: "border-blue-400/50",
-      bg: "bg-blue-400/10",
-      badge: "bg-blue-400",
-    },
-  },
+  ...(PRESALES_SURFACED
+    ? [
+        {
+          id: "presale" as const,
+          label: "Pre-Sales",
+          icon: Rocket,
+          accent: {
+            text: "text-blue-300",
+            border: "border-blue-400/50",
+            bg: "bg-blue-400/10",
+            badge: "bg-blue-400",
+          },
+        },
+      ]
+    : []),
   {
     // Predictions — a separate (non-token) surface; selecting it jumps to the
     // Predictions tab (handled by the dropdown's onChange in the parent).

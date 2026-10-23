@@ -78,6 +78,7 @@
 //                     there is no Docking Station column to populate.
 //   MaxDockView.tsx — the dock takeover, hosts the same MaxConsole.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -133,11 +134,15 @@ const STARTERS: ReadonlyArray<{
     label: "Super Chats",
     prompt: "How do Super Chats work in a live space?",
   },
-  {
-    icon: Rocket,
-    label: "Presales",
-    prompt: "What is a presale on Sigma, and how is it different from a fair launch?",
-  },
+  ...(PRESALES_SURFACED
+    ? [
+        {
+          icon: Rocket,
+          label: "Presales",
+          prompt: "What is a presale on Sigma, and how is it different from a fair launch?",
+        },
+      ]
+    : []),
   {
     icon: Trophy,
     label: "Points",

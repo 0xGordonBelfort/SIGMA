@@ -18,6 +18,7 @@
 // (chart + metrics, or the Add Liquidity screen for a pool) INSIDE the drawer.
 // Vertical SNAP scrolling (2 cards per row) — no parallax. MOCK: no real trade.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import {
   createContext,
   useCallback,
@@ -145,7 +146,7 @@ const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
   { id: "callouts", label: "Callouts", icon: Megaphone },
   { id: "liquidity", label: "Liquidity Pools", icon: Droplet },
   { id: "creator", label: "Creator Tokens", icon: Rocket },
-  { id: "presales", label: "Pre-Sales", icon: Ticket },
+  ...(PRESALES_SURFACED ? [{ id: "presales" as const, label: "Pre-Sales", icon: Ticket }] : []),
   { id: "predictions", label: "Thesis Markets", icon: TrendingUp },
 ];
 
@@ -2116,12 +2117,16 @@ function PlusMenu({
       color: "text-green-300",
       onClick: onCreateToken,
     },
-    {
-      label: "Create Pre-Sale",
-      icon: Ticket,
-      color: "text-blue-300",
-      onClick: onCreatePreSale,
-    },
+    ...(PRESALES_SURFACED
+      ? [
+          {
+            label: "Create Pre-Sale",
+            icon: Ticket,
+            color: "text-blue-300",
+            onClick: onCreatePreSale,
+          },
+        ]
+      : []),
     {
       label: "Create Prediction",
       icon: TrendingUp,

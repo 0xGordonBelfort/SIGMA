@@ -25,6 +25,7 @@
 // empty line; the sample renders only under the demo switch. Neither tab persists
 // anything yet, and each says so: "Lists here are not saved yet".
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useEffect, useMemo, useState } from "react";
 import { PublicKey } from "@solana/web3.js";
 import { ListChecks, UserPlus } from "lucide-react";
@@ -53,7 +54,9 @@ type Scope = "prelaunch" | "collection" | "presale";
 const SCOPES: readonly (readonly [Scope, string])[] = [
   ["prelaunch", "Pre-launch"],
   ["collection", "NFTs"],
-  ["presale", "Pre-sales"],
+  // The Pre-sales TAB follows the surface flag (beta item 19); the list
+  // tooling and the whitelist logic behind it are untouched.
+  ...(PRESALES_SURFACED ? ([["presale", "Pre-sales"]] as const) : []),
 ];
 
 function PreviewChip() {

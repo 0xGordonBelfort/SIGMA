@@ -30,6 +30,7 @@
 // compile-time lockstep by that file's `satisfies readonly DockModuleId[]`.
 // Add to both.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import type { ComponentType, ReactNode } from "react";
 import { createElement } from "react";
 import dynamic from "next/dynamic";
@@ -157,7 +158,9 @@ export const DOCK_MODULES: DockModuleDef[] = [
   { id: "clips", title: "Clips", icon: createElement(Film, { size: 12 }), Component: ClipsModule },
   // Round 29 (ws6): the locked design's cue-card modules.
   { id: "tokens", title: "Creator Tokens", icon: createElement(Coins, { size: 12 }), Component: TokensModule },
-  { id: "presales", title: "Pre-Sales", icon: createElement(TrendingUp, { size: 12 }), Component: PresalesModule },
+  ...(PRESALES_SURFACED
+    ? [{ id: "presales" as const, title: "Pre-Sales", icon: createElement(TrendingUp, { size: 12 }), Component: PresalesModule }]
+    : []),
   { id: "predictions", title: "Thesis Markets", icon: createElement(Target, { size: 12 }), Component: PredictionsModule },
   { id: "swaps", title: "Swaps", icon: createElement(ArrowLeftRight, { size: 12 }), Component: SwapsModule, plate: false },
 ];

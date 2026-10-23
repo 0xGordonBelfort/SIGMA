@@ -10,6 +10,7 @@
 // Rows deep-link to the token's trading view, the same destination the
 // Positions and Holdings rows use.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
@@ -74,7 +75,7 @@ export function ProfileLaunches({
         <span className="text-[10.5px] text-ink-500">Market cap</span>
       </div>
       <div className="mt-2 divide-y divide-ink-700/50">
-        {rows.map((r) => {
+        {rows.filter((r) => PRESALES_SURFACED || r.phase !== "presale").map((r) => {
           const body = (
             <>
               <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-ink-900 text-[18px] ring-1 ring-inset ring-white/10">

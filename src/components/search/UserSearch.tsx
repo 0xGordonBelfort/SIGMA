@@ -1,5 +1,6 @@
 "use client";
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -218,7 +219,7 @@ export function UserSearch({
             <h2 className="px-4 pb-1.5 text-[11px] font-extrabold uppercase tracking-[0.16em] text-ink-500">
               {typing ? "Tokens" : "Trending tokens"}
             </h2>
-            {tokens.map((t) => (
+            {tokens.filter((t) => PRESALES_SURFACED || t.phase !== "presale").map((t) => (
               <Link
                 key={t.mint}
                 href={t.href}
@@ -246,7 +247,7 @@ export function UserSearch({
                         Live
                       </span>
                     )}
-                    {t.phase === "presale" && (
+                    {PRESALES_SURFACED && t.phase === "presale" && (
                       <span className="shrink-0 rounded bg-green-500/15 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-green-300 ring-1 ring-inset ring-green-400/40">
                         Presale
                       </span>

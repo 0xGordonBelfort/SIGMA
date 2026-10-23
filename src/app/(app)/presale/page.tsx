@@ -6,6 +6,7 @@
 // This file stays only to keep saved bookmarks + external links
 // working. Redirects permanently to /launchpad?tab=presale.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { redirect } from "next/navigation";
 
 export const metadata = {
@@ -13,5 +14,7 @@ export const metadata = {
 };
 
 export default function PresalePage() {
-  redirect("/launchpad?tab=presale");
+  // Pre-sales hidden at the surface level (beta item 19): the bookmark lands
+  // on the launchpad's default tab rather than a tab that no longer shows.
+  redirect(PRESALES_SURFACED ? "/launchpad?tab=presale" : "/launchpad");
 }

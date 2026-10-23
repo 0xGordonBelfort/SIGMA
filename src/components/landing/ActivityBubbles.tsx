@@ -1,3 +1,4 @@
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import Image from "next/image";
 import type { CSSProperties } from "react";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
@@ -125,7 +126,7 @@ const BUBBLES: Bubble[] = [
   },
   {
     persona: "shippingdaily", // Maya
-    message: [{ text: "just joined the " }, { text: "$RAKEN presale", accent: "green" }],
+    message: [{ text: "just joined the " }, { text: PRESALES_SURFACED ? "$RAKEN presale" : "$RAKEN launch", accent: "green" }],
     pos: BOTTOM_RIGHT,
     at: 27.5,
   },

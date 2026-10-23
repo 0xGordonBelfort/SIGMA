@@ -14,6 +14,7 @@
 // exported from MobileLiveLayout) so this file has no import back into
 // the old room.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useEffect, useRef, useState } from "react";
 import {
   BarChart3,
@@ -536,7 +537,7 @@ export function LiveActionBar({
           <RoundIconButton
             label={
               decksLabel ??
-              (onOpenDecks ? "Open Decks" : "Open presale & predictions")
+              (onOpenDecks ? "Open Decks" : PRESALES_SURFACED ? "Open presale & predictions" : "Open predictions")
             }
             onClick={onOpenDecks ?? onOpenPresale}
             icon={decksIcon ?? <BarChart3 size={16} />}

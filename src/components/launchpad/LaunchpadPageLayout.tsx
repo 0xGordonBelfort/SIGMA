@@ -21,6 +21,7 @@
 // STRICT: the live modals and token detail views are NOT modified here.
 // The dense board + its card are a separate surface layered on top.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import {
   Suspense,
   lazy,
@@ -852,8 +853,13 @@ export function LaunchpadPageLayout({
     if (createParam === "coin") {
       targetTab = "dex"; // non-presale tab ⇒ FAIR_LAUNCH kind
       setCreateOpen(true);
-    } else if (createParam === "presale") {
+    } else if (createParam === "presale" && PRESALES_SURFACED) {
       targetTab = "presale"; // presale tab ⇒ PUMP_MAX kind
+      setCreateOpen(true);
+    } else if (createParam === "presale") {
+      // Pre-sales are hidden (beta item 19): the old deep link opens the
+      // fair-launch composer instead of a surface that no longer shows.
+      targetTab = "dex";
       setCreateOpen(true);
     } else if (createParam === "prediction") {
       targetTab = "predictions";
@@ -2110,12 +2116,14 @@ function TerminalHeader({
                   active={activeTab === "creator"}
                   onClick={() => onTabChange("creator")}
                 />
-                <TabButton
-                  label="Pre-Sales"
-                  icon={<Flame size={13} />}
-                  active={activeTab === "presale"}
-                  onClick={() => onTabChange("presale")}
-                />
+                {PRESALES_SURFACED && (
+                  <TabButton
+                    label="Pre-Sales"
+                    icon={<Flame size={13} />}
+                    active={activeTab === "presale"}
+                    onClick={() => onTabChange("presale")}
+                  />
+                )}
                 <TabButton
                   label="Thesis Markets"
                   icon={<TrendingUp size={13} />}

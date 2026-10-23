@@ -29,6 +29,7 @@
 // "launchpad" vs "presale" flips the headline so the rail reads
 // as the active tab's own content. DETAIL is fully data-driven.
 
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { useState, lazy, Suspense } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, Coins, Flame, Maximize2, Users, X } from "lucide-react";
@@ -620,7 +621,9 @@ function DefaultContent({ context }: { context: SharedLaunchRailContext }) {
   const subhead =
     context === "presale"
       ? "Project-grade raises with locked LP at graduation. Fair launches live on /launchpad."
-      : "Casual community fair launches. Project-grade raises live on /presale.";
+      : PRESALES_SURFACED
+        ? "Casual community fair launches. Project-grade raises live on /presale."
+        : "Casual community fair launches with locked LP at graduation.";
   return (
     <div className="p-4 space-y-4">
       <header className="space-y-1">

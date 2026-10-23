@@ -3,6 +3,7 @@
 // (id validation). Plain TS module: safe in both server and client
 // graphs. The DockModuleId import below is type-only, so the route
 // never pulls the module components' runtime graph.
+import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import type { DockModuleId } from "@/components/dock/modules";
 
 /** Pages that render the desktop Docking Station column. Matched by
@@ -208,7 +209,8 @@ export function isDockModuleId(v: unknown): v is DockModuleId {
 export const DEFAULT_DOCK_MODULES: DockModuleId[] = [
   "live-tokens",
   "tokens",
-  "presales",
+  // Pre-sales are hidden at the surface level (beta item 19).
+  ...(PRESALES_SURFACED ? (["presales"] as DockModuleId[]) : []),
   "predictions",
 ];
 
