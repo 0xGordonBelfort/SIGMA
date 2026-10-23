@@ -896,27 +896,19 @@ export function LeftSidebar({
           </div>
         ) : (
         <>
-        {/* Universal Create button — pinned at the bottom of the rail,
-            directly above the footer counter. Visible on every page.
-            Opens a dropdown of the four creation flows (opens UPWARD
-            since it sits at the bottom of the sidebar).
-
-            NO top margin. Two earlier passes pushed Create down by one then
-            two nav eye-lines (58px, then 116px) to "restore" spacing the
-            removed PTS pill had occupied. That was the wrong fix: this
-            footer is bottom-anchored inside a flex column, so growing it
-            just steals height from the scrollable nav above and opens a
-            large empty band instead of a compact rail. The rail reads
-            correctly with Create sitting straight under the nav list.
-
-            mb-[5px] is the one deliberate gap here: CreateMenu's own
-            wrapper already ends in py-1 (4px), so this brings the space
-            between the Create button and the diamond ranking bar directly
-            below it to 9px — enough to read as two separate controls
-            instead of a stacked pair, without reopening a band. */}
-        <div className="mb-[5px]">
-          <CreateMenu />
-        </div>
+        {/* ── ONE ROW (founder 2026-10-23, beta item 13) ──────────────
+            "Bottom-left nav: rank box, create button, and the five action
+            tiles — callouts, settings, verification, clips, account-balance
+            hover — all in one horizontal row at the bottom, sized like the
+            marketplace and DEX squares." Seven 36px tiles, left to right:
+              [rank] [create] [callouts] [settings] [verification] [clips] [Σ]
+            AccountSwitcherFooter owns the rank tile and the Σ (its portfolio
+            hover panel, the leaderboard launcher); the rail hands it the
+            five in between. Create's dropdown and the gear menu still open
+            UPWARD from their tiles. The full-width Create bar, the wide
+            rank bar and the 2×2 grid are gone from the desktop rail; the
+            mobile drawer keeps the stacked layout.
+            [Authorized frozen-nav exception — the founder's beta item 13.] */}
         <AccountSwitcherFooter
           linkedAccounts={linkedAccounts}
           points={points}
@@ -928,6 +920,57 @@ export function LeftSidebar({
           // ShellTopBar is `hidden lg:block`, so there the footer row is the
           // only search entry point in the whole app.
           showSearch={false}
+          variant="row"
+          rowTiles={
+            <>
+              <CreateMenu compact />
+              {/* Callout leaderboard — returns and multiples. Megaphone
+                  matches the 📣 glyph the callout composer already uses. */}
+              <button
+                type="button"
+                onClick={calloutBoard.open}
+                aria-label="Open the Callout leaderboard"
+                title="Callouts — returns & multiples"
+                aria-haspopup="dialog"
+                aria-expanded={calloutBoard.active}
+                className={cn(
+                  "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+                  calloutBoard.active
+                    ? "border-green-300 bg-green-400/20 text-green-300"
+                    : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
+                )}
+              >
+                <Megaphone size={18} strokeWidth={calloutBoard.active ? 2.5 : 2} />
+              </button>
+              <SettingsGearMenu isAdmin={!!isAdmin} pathname={pathname} />
+              {/* Verification — the Badges & Subscriptions storefront. */}
+              <OrganizationsIconButton pathname={pathname} />
+              {/* Clips — opens the TikTok-style reel modal, never navigates;
+                  active while the modal is open or when deep-linked onto
+                  /clips. */}
+              <button
+                type="button"
+                onClick={() => setClipsOpen(true)}
+                onMouseEnter={clipsChunk}
+                onFocus={clipsChunk}
+                aria-label="Open Clips"
+                title="Clips"
+                aria-haspopup="dialog"
+                aria-expanded={clipsOpen}
+                className={cn(
+                  "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
+                  clipsOpen || pathname.startsWith("/clips")
+                    ? "border-green-300 bg-green-400/20 text-green-300"
+                    : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
+                )}
+              >
+                <Film
+                  size={18}
+                  strokeWidth={clipsOpen || pathname.startsWith("/clips") ? 2.5 : 2}
+                />
+              </button>
+            </>
+          }
           viewerUsername={username}
           viewerDisplayName={displayName}
           viewerAvatarUrl={avatarUrl}
@@ -937,90 +980,6 @@ export function LeftSidebar({
             if (typeof window !== "undefined") window.location.reload();
           }}
         />
-
-        {/* Bottom-right utility icons — a neat little group of small square
-            controls that sit apart from the main scrolling nav list, right-
-            aligned directly under the diamond-points (PTS) pill. Two tiles:
-            Organizations (links to /orgs) and the green Settings gear (opens
-            the Settings / Bookmarks / Creator Studio / Dashboard dropdown).
-            Both share the exact 36×36 green-tile treatment so they read as a
-            matched pair beneath the points bubble. */}
-        {/* Item 5: the flat row of three became a 2×2 grid, still right-
-            aligned. `w-fit ml-auto` keeps the cluster hugging the right edge
-            exactly as `justify-end` did, and `grid-cols-2` wraps the fourth
-            tile onto a second line instead of stretching the footer wider.
-            Two 36px tiles + an 8px gap = 80px, which is precisely the w-20
-            the PTS pill above was built to match — the comment in
-            AccountSwitcherFooter describing that alignment has been wrong
-            since Clips made it a third tile (3×36+2×8 = 124px), and this
-            restores it. */}
-        {/* -mt-8 pulls the grid's FIRST row up onto the wallet row's
-            eye-line, so it reads:
-
-              [Σ]                    [Clips][Orgs]
-                                     [Callout][Settings]
-
-            That right-hand slot (x196-276 in the wallet row) is exactly
-            where the duplicate PTS pill used to sit — removing it left a
-            hole, and the icons now occupy it instead of starting a third
-            stacked band below. -32px lands the grid's top on the Σ tile's
-            top.
-
-            The collision margin GREW on 2026-10-09: the wallet row used to
-            run out to x~90 with the truncated address beside the Σ tile, and
-            that address is now hidden (its content moved inside the panel the
-            Σ opens — see AccountSwitcherFooter). The row's own content stops
-            at the 32px tile, so there is more clearance here than the number
-            above was ever sized against, not less. */}
-        <div className="-mt-8 ml-auto grid w-fit grid-cols-2 gap-2">
-          {/* Clips — round 27 (user-authorized relocation from the main nav
-              list): the exact 36×36 green-tile treatment of its two cluster
-              neighbours, same behavior as the old row (opens the TikTok-style
-              reel modal — never navigates; active while the modal is open or
-              when deep-linked onto /clips). */}
-          <button
-            type="button"
-            onClick={() => setClipsOpen(true)}
-            onMouseEnter={clipsChunk}
-            onFocus={clipsChunk}
-            aria-label="Open Clips"
-            title="Clips"
-            aria-haspopup="dialog"
-            aria-expanded={clipsOpen}
-            className={cn(
-              "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
-              clipsOpen || pathname.startsWith("/clips")
-                ? "border-green-300 bg-green-400/20 text-green-300"
-                : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
-            )}
-          >
-            <Film
-              size={18}
-              strokeWidth={clipsOpen || pathname.startsWith("/clips") ? 2.5 : 2}
-            />
-          </button>
-          <OrganizationsIconButton pathname={pathname} />
-          {/* Callout leaderboard — returns and multiples. Megaphone matches
-              the 📣 glyph the callout composer already uses, so the icon
-              reads as "calls" rather than as another notification bell. */}
-          <button
-            type="button"
-            onClick={calloutBoard.open}
-            aria-label="Open the Callout leaderboard"
-            title="Callouts — returns & multiples"
-            aria-haspopup="dialog"
-            aria-expanded={calloutBoard.active}
-            className={cn(
-              "h-9 w-9 inline-flex items-center justify-center rounded-lg border transition-all duration-150 ease-out active:scale-95",
-              calloutBoard.active
-                ? "border-green-300 bg-green-400/20 text-green-300"
-                : "border-green-400/50 bg-green-400/10 text-green-400 hover:border-green-300 hover:bg-green-400/20"
-            )}
-          >
-            <Megaphone size={18} strokeWidth={calloutBoard.active ? 2.5 : 2} />
-          </button>
-          <SettingsGearMenu isAdmin={!!isAdmin} pathname={pathname} />
-        </div>
         </>
         )}
       </div>
@@ -1138,7 +1097,7 @@ const CREATE_OPTIONS = [
   { key: "callout", label: "Create Callout", icon: Megaphone },
 ] as const;
 
-function CreateMenu() {
+function CreateMenu({ compact = false }: { compact?: boolean }) {
   const router = useRouter();
   const quote = useQuoteCompose();
   const [open, setOpen] = useState(false);
@@ -1148,21 +1107,30 @@ function CreateMenu() {
   // shadows can't be reached by class overrides, so we swap them here.)
   const { liquidityMode } = useTerminalMode();
   return (
-    <div className="relative px-2 py-1">
+    <div className={compact ? "relative" : "relative px-2 py-1"}>
+      {/* compact (beta item 13): the 36px square of the rail's tiles, solid
+          brand green like the collapsed rail's +; the full-width bar stays
+          for every other caller. */}
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-label={compact ? "Create" : undefined}
+        title={compact ? "Create" : undefined}
+        data-testid={compact ? "footer-create-tile" : undefined}
         className={cn(
-          "w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out will-change-transform active:translate-y-0 active:scale-[0.97] hover:-translate-y-0.5",
-          liquidityMode
-            ? "hover:shadow-[0_18px_40px_-12px_rgba(56,189,248,0.9)]"
-            : "hover:shadow-[0_18px_40px_-12px_rgba(74,222,128,0.9)]"
+          compact
+            ? "h-9 w-9 inline-flex items-center justify-center rounded-lg bg-green-400 text-black transition-all duration-150 ease-out hover:bg-green-300 active:scale-95"
+            : "w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black font-extrabold text-[15px] tracking-tight transition-all duration-150 ease-out will-change-transform active:translate-y-0 active:scale-[0.97] hover:-translate-y-0.5",
+          !compact &&
+            (liquidityMode
+              ? "hover:shadow-[0_18px_40px_-12px_rgba(56,189,248,0.9)]"
+              : "hover:shadow-[0_18px_40px_-12px_rgba(74,222,128,0.9)]")
         )}
       >
         <Plus size={18} strokeWidth={2.75} />
-        <span>Create</span>
+        {!compact && <span>Create</span>}
       </button>
 
       {open && (
@@ -1178,7 +1146,10 @@ function CreateMenu() {
           <div
             role="menu"
             aria-label="Create"
-            className="absolute left-2 right-2 bottom-[calc(100%+2px)] z-50 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]"
+            className={cn(
+              "absolute bottom-[calc(100%+2px)] z-50 p-1 rounded-2xl bg-ink-700 border border-ink-600 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)]",
+              compact ? "left-0 w-56" : "left-2 right-2"
+            )}
           >
             {/* Create Post — opens the global composer (same action as the
                 removed bottom-right Σ FAB + the mobile bottom-nav Σ button),

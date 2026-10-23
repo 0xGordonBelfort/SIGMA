@@ -179,6 +179,14 @@ export interface AccountSwitcherFooterProps {
    *  there the shell top bar's ⌘K input makes it a duplicate — and gets the
    *  diamond counter in its place. */
   showSearch?: boolean;
+  /** "row" (founder 2026-10-23, beta item 13): the desktop rail's footer
+   *  is ONE horizontal row — the rank tile, then `rowTiles` (Create and
+   *  the action tiles the rail owns), then the Σ account-balance tile —
+   *  every tile the 36px square of the nav's Marketplace / DEX tiles.
+   *  "stack" is the original three-row layout the mobile drawer keeps. */
+  variant?: "stack" | "row";
+  /** The tiles the rail places between the rank tile and the Σ (row only). */
+  rowTiles?: React.ReactNode;
   /** Viewer's rank on the global diamond board and the board's size. Null
    *  rank renders the count alone rather than a fabricated position. */
   diamondRank?: number | null;
@@ -195,6 +203,8 @@ export function AccountSwitcherFooter({
   referralUrl,
   onSwitched,
   showSearch = true,
+  variant = "stack",
+  rowTiles,
   diamondRank = null,
   diamondTotal = 0,
 }: AccountSwitcherFooterProps) {
@@ -655,8 +665,386 @@ export function AccountSwitcherFooter({
     </div>
   );
 
+  // The rank bar (desktop stack), the Σ trigger and the linked-accounts row
+  // are built once and placed by whichever layout is on: the three-row
+  // "stack" below, or the single "row" the desktop rail asks for (beta
+  // item 13). Each is mounted exactly once either way.
+  const rankBar = (
+    <Link
+      ref={pointsBarRef}
+      href="/leaderboard"
+      onClick={diamondBoard.onTriggerClick}
+      // Warm the lazy board chunk on hover/focus so the intercepted
+      // click paints as fast as the old static import did.
+      onMouseEnter={preloadDiamondLeaderboard}
+      onFocus={preloadDiamondLeaderboard}
+      // Precise expansion of the visible face — exact total + board
+      // size. See barFacts above for why this is joined, not templated.
+      title={barSummary || "Diamond Leaderboard"}
+      aria-label={
+        barSummarySpoken
+          ? `${barSummarySpoken} — open Diamond Leaderboard`
+          : "Open Diamond Leaderboard"
+      }
+      // rounded-xl, not rounded-full: it reads as a bar sharing the
+      // Create button's rectangle rather than a stray pill, and it is
+      // the same radius Create uses.
+      // LEFT-PACKED, not justify-between. space-between divides the
+      // slack by the number of GAPS, so when a chunk drops out the
+      // survivors get flung to opposite edges: with `rankChunk` null it
+      // opened a measured 141px hole in the middle of a 248px bar. That
+      // state is not exotic — getLayoutDiamondRank returns rank null for
+      // anyone missing from the 60s-cached ranked scan, i.e. exactly a
+      // user who just finished onboarding, so the hole would greet new
+      // accounts. Packing left keeps one consistent gap-2 rhythm in
+      // every combination and spends the slack as trailing padding
+      // inside the pill, where it reads as air rather than a gap.
+      className="flex h-10 w-full items-center justify-start gap-2 rounded-xl border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
+    >
+      {/* 1 — IDENTITY. Square with rounded corners: 24px inside the
+          40px bar leaves 8px of breathing room top and bottom, and at
+          that size <Avatar>'s own radius already resolves to 8px, so
+          the repo's `!rounded-lg` idiom is exactly what it paints
+          rather than fighting it. shrink-0 — it is a picture, and a
+          squashed avatar is a broken avatar. */}
+      {handleChunk ? (
+        <span className="min-w-0 truncate text-[13px] font-extrabold leading-[15px]">
+          {handleChunk}
+        </span>
+      ) : hasIdentityTile ? (
+        <Avatar
+          src={viewerAvatarUrl ?? null}
+          alt={identityLabel ?? "Your account"}
+          size={24}
+          className="!rounded-lg shrink-0"
+        />
+      ) : null}
+
+      {/* 2 — RANK. shrink-0: a truncated rank is a wrong rank. */}
+      {rankChunk && (
+        <span className="shrink-0 text-[11px] font-semibold tabular-nums text-green-400/70">
+          {rankChunk}
+        </span>
+      )}
+
+      {/* 3 — ◆ + TOTAL, as one tight pair (gap-1) so the glyph reads as
+          the number's unit rather than as a third free-floating item
+          that justify-between would push away from it. */}
+      {totalChunk ? (
+        <span className="flex shrink-0 items-center gap-1">
+          <DiamondGlyph size={15} className="shrink-0 text-green-300" />
+          {/* Re-keyed on every value change so the shared
+              sigma-count-pop replays when a diamond lands — the fly-to
+              target stays the <Link> (pointsBarRef), which never
+              remounts, so the bus keeps a live element. */}
+          <span
+            key={livePoints}
+            className="sigma-count-pop shrink-0 text-[12px] font-extrabold tabular-nums"
+            style={{
+              textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
+            }}
+          >
+            {totalChunk}
+          </span>
+        </span>
+      ) : !rankChunk ? (
+        // Neither stat resolved — name the destination rather than
+        // leave a green rectangle holding only an avatar. A labelled
+        // control, not a fabricated stat.
+        <span className="shrink-0 text-[13px] font-extrabold">
+          Leaderboard
+        </span>
+      ) : null}
+    </Link>
+  );
+  // The rank TILE (row layout): the same leaderboard launcher as the bar,
+  // as a 36px square — the diamond over a compact figure (rank when it
+  // resolved, the diamond total otherwise), the full facts in the tooltip.
+  const rankTile = (
+    <Link
+      ref={pointsBarRef}
+      href="/leaderboard"
+      onClick={diamondBoard.onTriggerClick}
+      onMouseEnter={preloadDiamondLeaderboard}
+      onFocus={preloadDiamondLeaderboard}
+      title={barSummary || "Diamond Leaderboard"}
+      aria-label={
+        barSummarySpoken
+          ? `${barSummarySpoken} — open Diamond Leaderboard`
+          : "Open Diamond Leaderboard"
+      }
+      data-testid="footer-rank-tile"
+      className="inline-flex h-9 w-9 shrink-0 flex-col items-center justify-center gap-[1px] rounded-lg border border-green-400/50 bg-green-400/10 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/20 active:scale-95"
+    >
+      <DiamondGlyph size={13} className="shrink-0 text-green-300" />
+      <span
+        key={livePoints}
+        className="sigma-count-pop max-w-[34px] truncate text-[8px] font-black leading-none tabular-nums"
+      >
+        {diamondRank != null ? `#${diamondRank}` : formatPoints(livePoints)}
+      </span>
+    </Link>
+  );
+  const linkedAccountsRow = (
+    <>
+        {linkedAccounts.length > 0 && (
+        <div className="flex items-center">
+          {linkedAccounts.map((a, i) => (
+            <button
+              key={a.id}
+              type="button"
+              onClick={() => switchTo(a.id)}
+              // The address rides the tooltip + accessible name rather than
+              // rendering inline: this is a deliberately compact overlapping
+              // avatar cluster (-ml-2.5), and inline text would break the
+              // frozen footer layout. Prefer the Privy embedded wallet, fall
+              // back to a connected external one, and say so plainly when an
+              // account has neither instead of showing an empty gap.
+              title={
+                truncateAddress(
+                  a.user.embeddedWalletAddress ?? a.user.walletAddress
+                )
+                  ? `Switch to @${a.user.username} · ${truncateAddress(
+                      a.user.embeddedWalletAddress ?? a.user.walletAddress
+                    )}`
+                  : `Switch to @${a.user.username} · no wallet yet`
+              }
+              aria-label={
+                truncateAddress(
+                  a.user.embeddedWalletAddress ?? a.user.walletAddress
+                )
+                  ? `Switch to @${a.user.username}, wallet ${truncateAddress(
+                      a.user.embeddedWalletAddress ?? a.user.walletAddress
+                    )}`
+                  : `Switch to @${a.user.username}, no wallet yet`
+              }
+              className={
+                "shrink-0 h-9 w-9 rounded-full overflow-hidden ring-2 ring-black hover:ring-white transition relative " +
+                (i === 0 ? "" : "-ml-2.5")
+              }
+              style={{ zIndex: linkedAccounts.length - i }}
+            >
+              <Avatar
+                src={a.user.avatarUrl}
+                alt={a.user.username}
+                size={36}
+              />
+            </button>
+          ))}
+        </div>
+      )}
+
+    </>
+  );
+  const sigmaTrigger = (
+    <div
+      ref={portfolioRootRef}
+      className="relative shrink-0"
+      onPointerEnter={(e) => {
+        if (e.pointerType === "mouse") openPortfolio();
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === "mouse") schedulePortfolioClose();
+      }}
+    >
+      {/* Sigma tile — square with rounded corners, the Σ painted in
+          brand green (blue in Liquidity mode). The tile background
+          uses the matching tinted accent so it reads as a cohesive
+          coloured chip rather than a bare icon.
+
+          A <button>, not the <a href="/feed"> it used to be: this
+          is the portfolio trigger now, and it has to WORK ON TOUCH,
+          where there is no hover to open the panel with. See the
+          file header for why /feed was safe to drop.
+
+          It opens UPWARD (the panel is bottom-anchored) since this
+          footer sits at the bottom of the viewport. */}
+      <button
+        ref={portfolioTriggerRef}
+        type="button"
+        onClick={() => {
+          if (!portfolioOpen) positionPortfolio();
+          setPortfolioOpen((v) => !v);
+        }}
+        // Warm the lazy PortfolioPanel chunk before the surface is
+        // needed: hover already mounts it via openPortfolio, so these
+        // two cover the paths that DON'T hover — keyboard focus, and
+        // the touch press that precedes a tap.
+        onFocus={preloadPortfolioPanel}
+        onPointerDown={preloadPortfolioPanel}
+        aria-haspopup="dialog"
+        aria-expanded={portfolioOpen}
+        // THE ADDRESS SURVIVES HERE. It is off the visible row by
+        // founder decision, but withholding it from the accessible
+        // name too would leave a screen-reader user with an
+        // unlabelled green square. "not connected" rather than a
+        // guess when nothing resolved — the panel behind this button
+        // shows an em dash in the same case.
+        aria-label={`Sigma Wallet — ${
+          displayedAddress
+            ? shortenWalletAddress(displayedAddress)
+            : "not connected"
+        } — open portfolio`}
+        title={
+          displayedAddress
+            ? `Sigma Wallet ${shortenWalletAddress(displayedAddress)} — open portfolio`
+            : "Sigma Wallet — open portfolio"
+        }
+        className={cn(
+          // Tile sized to match the PTS pill's exact height
+          // (h-8 = 32px) so the Sigma symbol and the points
+          // pill read as a cohesive pair on the same row.
+          // Width matches height (square tile) so the symbol
+          // stays proportional. Default state is GREEN
+          // (connected) since Privy provisions on signup —
+          // see displayedAddress fallback above.
+          variant === "row" ? "h-9 w-9" : "h-8 w-8",
+          "rounded-lg inline-flex items-center justify-center border p-0 transition-all duration-150 ease-out active:scale-95",
+          // Open state brightens the tile the way the old address
+          // control did, so the trigger reads as "currently showing
+          // you something" rather than looking identical open and
+          // closed.
+          portfolioOpen
+            ? "bg-green-500/30 border-green-300"
+            : "bg-green-500/20 border-green-400 hover:bg-green-500/30 hover:border-green-300"
+        )}
+        style={{
+          boxShadow: `0 0 12px rgba(${accentGlowRgba}, 0.35)`,
+        }}
+      >
+        {/* Clean Σ glyph only — no internal rounded-square
+            frame. The tile itself supplies the tinted
+            background + the single outer border; the
+            SigmaMark's default white stroke used to paint
+            a SECOND ring on top of that, which the user
+            flagged as a wrong-looking "outer border on the
+            logo." Setting stroke + fill to transparent
+            drops the inner rect entirely so what remains
+            is just the Σ mark in blue/green, centered. */}
+        {/* Σ scaled to fit snug inside the 32px tile. The
+            SigmaMark renders the glyph at 80% of `size`,
+            so passing 26 produces a ~21px visible Σ —
+            proportional to the previous 30-in-36 ratio. */}
+        <SigmaMark
+          size={variant === "row" ? 28 : 26}
+          fill="transparent"
+          stroke="transparent"
+          glyphFill={accentGlyph}
+        />
+      </button>
+
+      {/* The ⋯ account menu used to live under this tile. Its actions
+          (Add another account, Connect / change wallet, Sign out) now
+          live INSIDE the wallet dropdown (PortfolioPanel
+          `accountMenu`) — which the Σ above is now the only way to
+          reach, so the Σ is load-bearing for session controls too. */}
+
+      {portfolioOpen &&
+        portfolioCoords &&
+        createPortal(
+          <div
+            ref={portfolioPanelRef}
+            style={{
+              position: "fixed",
+              left: portfolioCoords.left,
+              bottom: portfolioCoords.bottom,
+              zIndex: 120,
+              // TOP-CLAMPED. This panel is bottom-anchored, so it
+              // grows UPWARD and its top edge can walk off the top of
+              // a short window — where the banner, the very thing the
+              // header exists to show, is the first casualty. Growing
+              // the banner frame to a true 3:1 (74px → 106px, which is
+              // what makes a centred crop lose zero pixels) pushed the
+              // minimum usable viewport from ~840px to ~872px and
+              // opened a band where the top clipped.
+              //
+              // Capping the height to whatever is actually above the
+              // trigger removes that band entirely, and keeps working
+              // if the panel's content grows again later — which a
+              // hand-picked frame height would not. `bottom` is
+              // measured from the trigger, so this expression is the
+              // exact space available; the 8px matches the offset in
+              // that same measurement.
+              maxHeight: `calc(100vh - ${portfolioCoords.bottom}px - 8px)`,
+              overflowY: "auto",
+            }}
+            onMouseEnter={cancelPortfolioClose}
+            onMouseLeave={schedulePortfolioClose}
+          >
+            {/* +5px top padding (pt-4 16px → 21px) grows the
+                bottom-anchored panel's height by 5px, raising its
+                top edge to fully cover the element peeking through
+                above it. Footer dropdown only. */}
+            <PortfolioPanel
+              address={displayedAddress}
+              referralUrl={referralUrl}
+              // No-header case (21px): +5px over PortfolioPanel's own
+              // p-4, so this bottom-anchored panel's top edge rises
+              // over an element that peeks through above it.
+              //
+              // HEADER CASE: NO CLASS — the panel's own p-4 stands, and
+              // WalletIdentityHeader's `-mx-4 -mt-4` cancels it exactly
+              // so the banner is full-bleed into the panel's rounded
+              // top corners (which is why PortfolioPanel carries
+              // `overflow-hidden`).
+              //
+              // A 20px top pad was tried here to "drop the banner 20px
+              // so it stops clipping user banners". BOTH halves of that
+              // measured false and it was reverted:
+              //   • CLIP: unchanged. Toggling 16↔36px on the live node
+              //     left objectFit cover / objectPosition 50% 50% and
+              //     the crop byte-identical. The crop is purely
+              //     frame-vs-image ratio, and it is fixed in
+              //     WalletIdentityHeader by making that frame a true
+              //     aspect-[3/1] — the ratio the app authors banners
+              //     at — so a CENTRED cover crop loses nothing.
+              //     Measured after that change: croppedTop 0.00 /
+              //     croppedBottom 0.00 on both dropdowns. Do NOT
+              //     re-pin object-position to an edge; anchoring to
+              //     one side is what threw the whole overflow off the
+              //     other and caused the original complaint.
+              //   • POSITION: unchanged. This panel is position:fixed
+              //     and BOTTOM-anchored (`bottom:` above), so padding
+              //     grows it UPWARD: panelHeight 738.25→758.25,
+              //     panelTop 159.75→139.75, bannerScreenY 160.75→160.75
+              //     — delta 0.00. All it bought was a 20px band of bare
+              //     panel behind the rounded corners, breaking the
+              //     full-bleed the top bar's copy of this same header
+              //     still has, and costing 20px of viewport fit.
+              className={walletMe ? undefined : "pt-[21px]"}
+              // `showDashboard` used to be passed here. The prop and the
+              // button it gated are gone (founder, 2026-10-09): the nav
+              // row above now reads "Dashboard", so the bubble no longer
+              // offers a second, different destination under that word.
+              // Close on navigate. The panel is portaled to
+              // document.body and this component is a sibling of the
+              // routed children, so it survives the route change and
+              // would otherwise sit over the page you just opened.
+              onNavigate={() => setPortfolioOpen(false)}
+              me={walletMe}
+              accountMenu={accountMenu}
+            />
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+
   return (
     <>
+      {variant === "row" ? (
+        <div className="space-y-2">
+          {linkedAccountsRow}
+          <div
+            className="-mx-1 flex items-center justify-between gap-[3px] border-t border-ink-700/60 pt-2"
+            data-testid="footer-row"
+          >
+            {rankTile}
+            {rowTiles}
+            {sigmaTrigger}
+          </div>
+        </div>
+      ) : (
       <div className="space-y-2">
         {/* ── Row 1 (desktop): Identity + rank + points bar ────────
             Replaces the search field on the desktop rail. Same 40px
@@ -755,92 +1143,7 @@ export function AccountSwitcherFooter({
             than running 8px wider on each side. */}
         {!showSearch && (
           <div className="px-2">
-          <Link
-            ref={pointsBarRef}
-            href="/leaderboard"
-            onClick={diamondBoard.onTriggerClick}
-            // Warm the lazy board chunk on hover/focus so the intercepted
-            // click paints as fast as the old static import did.
-            onMouseEnter={preloadDiamondLeaderboard}
-            onFocus={preloadDiamondLeaderboard}
-            // Precise expansion of the visible face — exact total + board
-            // size. See barFacts above for why this is joined, not templated.
-            title={barSummary || "Diamond Leaderboard"}
-            aria-label={
-              barSummarySpoken
-                ? `${barSummarySpoken} — open Diamond Leaderboard`
-                : "Open Diamond Leaderboard"
-            }
-            // rounded-xl, not rounded-full: it reads as a bar sharing the
-            // Create button's rectangle rather than a stray pill, and it is
-            // the same radius Create uses.
-            // LEFT-PACKED, not justify-between. space-between divides the
-            // slack by the number of GAPS, so when a chunk drops out the
-            // survivors get flung to opposite edges: with `rankChunk` null it
-            // opened a measured 141px hole in the middle of a 248px bar. That
-            // state is not exotic — getLayoutDiamondRank returns rank null for
-            // anyone missing from the 60s-cached ranked scan, i.e. exactly a
-            // user who just finished onboarding, so the hole would greet new
-            // accounts. Packing left keeps one consistent gap-2 rhythm in
-            // every combination and spends the slack as trailing padding
-            // inside the pill, where it reads as air rather than a gap.
-            className="flex h-10 w-full items-center justify-start gap-2 rounded-xl border border-green-400/50 bg-green-400/[0.07] px-3 text-green-300 transition-all duration-150 ease-out hover:border-green-300 hover:bg-green-400/[0.12] active:scale-[0.99]"
-          >
-            {/* 1 — IDENTITY. Square with rounded corners: 24px inside the
-                40px bar leaves 8px of breathing room top and bottom, and at
-                that size <Avatar>'s own radius already resolves to 8px, so
-                the repo's `!rounded-lg` idiom is exactly what it paints
-                rather than fighting it. shrink-0 — it is a picture, and a
-                squashed avatar is a broken avatar. */}
-            {handleChunk ? (
-              <span className="min-w-0 truncate text-[13px] font-extrabold leading-[15px]">
-                {handleChunk}
-              </span>
-            ) : hasIdentityTile ? (
-              <Avatar
-                src={viewerAvatarUrl ?? null}
-                alt={identityLabel ?? "Your account"}
-                size={24}
-                className="!rounded-lg shrink-0"
-              />
-            ) : null}
-
-            {/* 2 — RANK. shrink-0: a truncated rank is a wrong rank. */}
-            {rankChunk && (
-              <span className="shrink-0 text-[11px] font-semibold tabular-nums text-green-400/70">
-                {rankChunk}
-              </span>
-            )}
-
-            {/* 3 — ◆ + TOTAL, as one tight pair (gap-1) so the glyph reads as
-                the number's unit rather than as a third free-floating item
-                that justify-between would push away from it. */}
-            {totalChunk ? (
-              <span className="flex shrink-0 items-center gap-1">
-                <DiamondGlyph size={15} className="shrink-0 text-green-300" />
-                {/* Re-keyed on every value change so the shared
-                    sigma-count-pop replays when a diamond lands — the fly-to
-                    target stays the <Link> (pointsBarRef), which never
-                    remounts, so the bus keeps a live element. */}
-                <span
-                  key={livePoints}
-                  className="sigma-count-pop shrink-0 text-[12px] font-extrabold tabular-nums"
-                  style={{
-                    textShadow: `0 0 4px rgba(${accentGlowRgba}, 0.45)`,
-                  }}
-                >
-                  {totalChunk}
-                </span>
-              </span>
-            ) : !rankChunk ? (
-              // Neither stat resolved — name the destination rather than
-              // leave a green rectangle holding only an avatar. A labelled
-              // control, not a fabricated stat.
-              <span className="shrink-0 text-[13px] font-extrabold">
-                Leaderboard
-              </span>
-            ) : null}
-          </Link>
+          {rankBar}
           </div>
         )}
 
@@ -867,52 +1170,7 @@ export function AccountSwitcherFooter({
         )}
 
         {/* ── Linked accounts (when any) — own row above wallet ─── */}
-        {linkedAccounts.length > 0 && (
-          <div className="flex items-center">
-            {linkedAccounts.map((a, i) => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => switchTo(a.id)}
-                // The address rides the tooltip + accessible name rather than
-                // rendering inline: this is a deliberately compact overlapping
-                // avatar cluster (-ml-2.5), and inline text would break the
-                // frozen footer layout. Prefer the Privy embedded wallet, fall
-                // back to a connected external one, and say so plainly when an
-                // account has neither instead of showing an empty gap.
-                title={
-                  truncateAddress(
-                    a.user.embeddedWalletAddress ?? a.user.walletAddress
-                  )
-                    ? `Switch to @${a.user.username} · ${truncateAddress(
-                        a.user.embeddedWalletAddress ?? a.user.walletAddress
-                      )}`
-                    : `Switch to @${a.user.username} · no wallet yet`
-                }
-                aria-label={
-                  truncateAddress(
-                    a.user.embeddedWalletAddress ?? a.user.walletAddress
-                  )
-                    ? `Switch to @${a.user.username}, wallet ${truncateAddress(
-                        a.user.embeddedWalletAddress ?? a.user.walletAddress
-                      )}`
-                    : `Switch to @${a.user.username}, no wallet yet`
-                }
-                className={
-                  "shrink-0 h-9 w-9 rounded-full overflow-hidden ring-2 ring-black hover:ring-white transition relative " +
-                  (i === 0 ? "" : "-ml-2.5")
-                }
-                style={{ zIndex: linkedAccounts.length - i }}
-              >
-                <Avatar
-                  src={a.user.avatarUrl}
-                  alt={a.user.username}
-                  size={36}
-                />
-              </button>
-            ))}
-          </div>
-        )}
+        {linkedAccountsRow}
 
         {/* ── Wallet row — JUST THE Σ, plus the PTS pill ─────────
             One horizontal row: the green Σ tile on the left, the mobile
@@ -959,196 +1217,7 @@ export function AccountSwitcherFooter({
               rather than de-bouncing the click, because it removes the
               phantom hover entirely instead of racing it. Mouse behaviour is
               unchanged: hover opens, click dismisses. */}
-          <div
-            ref={portfolioRootRef}
-            className="relative shrink-0"
-            onPointerEnter={(e) => {
-              if (e.pointerType === "mouse") openPortfolio();
-            }}
-            onPointerLeave={(e) => {
-              if (e.pointerType === "mouse") schedulePortfolioClose();
-            }}
-          >
-            {/* Sigma tile — square with rounded corners, the Σ painted in
-                brand green (blue in Liquidity mode). The tile background
-                uses the matching tinted accent so it reads as a cohesive
-                coloured chip rather than a bare icon.
-
-                A <button>, not the <a href="/feed"> it used to be: this
-                is the portfolio trigger now, and it has to WORK ON TOUCH,
-                where there is no hover to open the panel with. See the
-                file header for why /feed was safe to drop.
-
-                It opens UPWARD (the panel is bottom-anchored) since this
-                footer sits at the bottom of the viewport. */}
-            <button
-              ref={portfolioTriggerRef}
-              type="button"
-              onClick={() => {
-                if (!portfolioOpen) positionPortfolio();
-                setPortfolioOpen((v) => !v);
-              }}
-              // Warm the lazy PortfolioPanel chunk before the surface is
-              // needed: hover already mounts it via openPortfolio, so these
-              // two cover the paths that DON'T hover — keyboard focus, and
-              // the touch press that precedes a tap.
-              onFocus={preloadPortfolioPanel}
-              onPointerDown={preloadPortfolioPanel}
-              aria-haspopup="dialog"
-              aria-expanded={portfolioOpen}
-              // THE ADDRESS SURVIVES HERE. It is off the visible row by
-              // founder decision, but withholding it from the accessible
-              // name too would leave a screen-reader user with an
-              // unlabelled green square. "not connected" rather than a
-              // guess when nothing resolved — the panel behind this button
-              // shows an em dash in the same case.
-              aria-label={`Sigma Wallet — ${
-                displayedAddress
-                  ? shortenWalletAddress(displayedAddress)
-                  : "not connected"
-              } — open portfolio`}
-              title={
-                displayedAddress
-                  ? `Sigma Wallet ${shortenWalletAddress(displayedAddress)} — open portfolio`
-                  : "Sigma Wallet — open portfolio"
-              }
-              className={cn(
-                // Tile sized to match the PTS pill's exact height
-                // (h-8 = 32px) so the Sigma symbol and the points
-                // pill read as a cohesive pair on the same row.
-                // Width matches height (square tile) so the symbol
-                // stays proportional. Default state is GREEN
-                // (connected) since Privy provisions on signup —
-                // see displayedAddress fallback above.
-                "h-8 w-8 rounded-lg inline-flex items-center justify-center border p-0 transition-all duration-150 ease-out active:scale-95",
-                // Open state brightens the tile the way the old address
-                // control did, so the trigger reads as "currently showing
-                // you something" rather than looking identical open and
-                // closed.
-                portfolioOpen
-                  ? "bg-green-500/30 border-green-300"
-                  : "bg-green-500/20 border-green-400 hover:bg-green-500/30 hover:border-green-300"
-              )}
-              style={{
-                boxShadow: `0 0 12px rgba(${accentGlowRgba}, 0.35)`,
-              }}
-            >
-              {/* Clean Σ glyph only — no internal rounded-square
-                  frame. The tile itself supplies the tinted
-                  background + the single outer border; the
-                  SigmaMark's default white stroke used to paint
-                  a SECOND ring on top of that, which the user
-                  flagged as a wrong-looking "outer border on the
-                  logo." Setting stroke + fill to transparent
-                  drops the inner rect entirely so what remains
-                  is just the Σ mark in blue/green, centered. */}
-              {/* Σ scaled to fit snug inside the 32px tile. The
-                  SigmaMark renders the glyph at 80% of `size`,
-                  so passing 26 produces a ~21px visible Σ —
-                  proportional to the previous 30-in-36 ratio. */}
-              <SigmaMark
-                size={26}
-                fill="transparent"
-                stroke="transparent"
-                glyphFill={accentGlyph}
-              />
-            </button>
-
-            {/* The ⋯ account menu used to live under this tile. Its actions
-                (Add another account, Connect / change wallet, Sign out) now
-                live INSIDE the wallet dropdown (PortfolioPanel
-                `accountMenu`) — which the Σ above is now the only way to
-                reach, so the Σ is load-bearing for session controls too. */}
-
-            {portfolioOpen &&
-              portfolioCoords &&
-              createPortal(
-                <div
-                  ref={portfolioPanelRef}
-                  style={{
-                    position: "fixed",
-                    left: portfolioCoords.left,
-                    bottom: portfolioCoords.bottom,
-                    zIndex: 120,
-                    // TOP-CLAMPED. This panel is bottom-anchored, so it
-                    // grows UPWARD and its top edge can walk off the top of
-                    // a short window — where the banner, the very thing the
-                    // header exists to show, is the first casualty. Growing
-                    // the banner frame to a true 3:1 (74px → 106px, which is
-                    // what makes a centred crop lose zero pixels) pushed the
-                    // minimum usable viewport from ~840px to ~872px and
-                    // opened a band where the top clipped.
-                    //
-                    // Capping the height to whatever is actually above the
-                    // trigger removes that band entirely, and keeps working
-                    // if the panel's content grows again later — which a
-                    // hand-picked frame height would not. `bottom` is
-                    // measured from the trigger, so this expression is the
-                    // exact space available; the 8px matches the offset in
-                    // that same measurement.
-                    maxHeight: `calc(100vh - ${portfolioCoords.bottom}px - 8px)`,
-                    overflowY: "auto",
-                  }}
-                  onMouseEnter={cancelPortfolioClose}
-                  onMouseLeave={schedulePortfolioClose}
-                >
-                  {/* +5px top padding (pt-4 16px → 21px) grows the
-                      bottom-anchored panel's height by 5px, raising its
-                      top edge to fully cover the element peeking through
-                      above it. Footer dropdown only. */}
-                  <PortfolioPanel
-                    address={displayedAddress}
-                    referralUrl={referralUrl}
-                    // No-header case (21px): +5px over PortfolioPanel's own
-                    // p-4, so this bottom-anchored panel's top edge rises
-                    // over an element that peeks through above it.
-                    //
-                    // HEADER CASE: NO CLASS — the panel's own p-4 stands, and
-                    // WalletIdentityHeader's `-mx-4 -mt-4` cancels it exactly
-                    // so the banner is full-bleed into the panel's rounded
-                    // top corners (which is why PortfolioPanel carries
-                    // `overflow-hidden`).
-                    //
-                    // A 20px top pad was tried here to "drop the banner 20px
-                    // so it stops clipping user banners". BOTH halves of that
-                    // measured false and it was reverted:
-                    //   • CLIP: unchanged. Toggling 16↔36px on the live node
-                    //     left objectFit cover / objectPosition 50% 50% and
-                    //     the crop byte-identical. The crop is purely
-                    //     frame-vs-image ratio, and it is fixed in
-                    //     WalletIdentityHeader by making that frame a true
-                    //     aspect-[3/1] — the ratio the app authors banners
-                    //     at — so a CENTRED cover crop loses nothing.
-                    //     Measured after that change: croppedTop 0.00 /
-                    //     croppedBottom 0.00 on both dropdowns. Do NOT
-                    //     re-pin object-position to an edge; anchoring to
-                    //     one side is what threw the whole overflow off the
-                    //     other and caused the original complaint.
-                    //   • POSITION: unchanged. This panel is position:fixed
-                    //     and BOTTOM-anchored (`bottom:` above), so padding
-                    //     grows it UPWARD: panelHeight 738.25→758.25,
-                    //     panelTop 159.75→139.75, bannerScreenY 160.75→160.75
-                    //     — delta 0.00. All it bought was a 20px band of bare
-                    //     panel behind the rounded corners, breaking the
-                    //     full-bleed the top bar's copy of this same header
-                    //     still has, and costing 20px of viewport fit.
-                    className={walletMe ? undefined : "pt-[21px]"}
-                    // `showDashboard` used to be passed here. The prop and the
-                    // button it gated are gone (founder, 2026-10-09): the nav
-                    // row above now reads "Dashboard", so the bubble no longer
-                    // offers a second, different destination under that word.
-                    // Close on navigate. The panel is portaled to
-                    // document.body and this component is a sibling of the
-                    // routed children, so it survives the route change and
-                    // would otherwise sit over the page you just opened.
-                    onNavigate={() => setPortfolioOpen(false)}
-                    me={walletMe}
-                    accountMenu={accountMenu}
-                  />
-                </div>,
-                document.body
-              )}
-          </div>
+          {sigmaTrigger}
 
           {/* PTS pill — MOBILE ONLY. On the desktop rail the wide counter
               bar under Create carries this number, and rendering both put
@@ -1206,6 +1275,7 @@ export function AccountSwitcherFooter({
           )}
         </div>
       </div>
+      )}
 
       {/* Fallback presentation only — the docked branch renders through
           setDockOverride, not here. */}
