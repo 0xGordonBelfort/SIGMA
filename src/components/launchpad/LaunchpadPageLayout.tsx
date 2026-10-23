@@ -983,6 +983,18 @@ export function LaunchpadPageLayout({
   // sizes itself inside — the 13-inch behavior).
   const [semiModalLaunch, setSemiModalLaunch] =
     useState<FakeSigmaLaunch | null>(null);
+  // DEX screener click → the SEMI-expanded ticket FIRST (founder 2026-10-23,
+  // beta item 20: "DEX token click opens semi-expanded dock modal first, not
+  // full expanded. Full modal is one more click."). The screener hands over
+  // a TerminalEntry (its row's launch + bucket); the ticket's ⤢ Expand is
+  // the one road to the full in-page V2 (openTokenV2), so browser back from
+  // there still pops to the screener. The DEX tab has no dock column, so
+  // the ticket rides TakeoverModalShell — the same semi the Q-tabs mount.
+  const [dexSemiEntry, setDexSemiEntry] = useState<TerminalEntry | null>(null);
+  const openDexSemi = useCallback((entry: TerminalEntry) => {
+    setEntryCache((prev) => ({ ...prev, [entry.launch.mint]: entry }));
+    setDexSemiEntry(entry);
+  }, []);
 
   // The token/presale semi-view rides the Q-tab selection (empty until
   // the first card click; selecting another card swaps the content).
@@ -1650,9 +1662,9 @@ export function LaunchpadPageLayout({
             (process.env.NODE_ENV === "development" && !isLiveTerminal) ? (
               <DexScreener
                 searchQuery={searchQuery}
-                // Round 15: DEX-tab clicks land on the NEW TradeView V2
-                // (?v2= flow) — every other surface keeps ?token=.
-                onOpen={openTokenV2}
+                // Beta item 20: a row click opens the SEMI ticket first; the
+                // full V2 (?v2= flow) is its ⤢ Expand, one more click.
+                onOpen={openDexSemi}
                 onOpenLiquidity={() => openLiquidity("all")}
                 onAddLiquidity={(mint) => {
                   // Same deep-link the token-view Add Liquidity uses: opens the
@@ -1876,6 +1888,31 @@ export function LaunchpadPageLayout({
             </TakeoverModalShell>
           );
         })()}
+
+      {/* DEX screener semi ticket (beta item 20) — the SAME DockTokenSemiView,
+          aggregated for an external pair (a chain-scoped "chain:address"
+          mint), Sigma for a launch row. ⤢ Expand → the full in-page V2. */}
+      {dexSemiEntry && (
+        <TakeoverModalShell
+          icon={<Coins size={14} />}
+          title="Token"
+          ariaLabel="Token ticket"
+          onClose={() => setDexSemiEntry(null)}
+        >
+          <DockTokenSemiView
+            token={entryToTv2Token(dexSemiEntry)}
+            presale={dexSemiEntry.launch.phase === "presale"}
+            aggregated={dexSemiEntry.launch.mint.includes(":")}
+            favoriteKey={dexSemiEntry.launch.mint}
+            onClose={() => setDexSemiEntry(null)}
+            onExpand={() => {
+              const entry = dexSemiEntry;
+              setDexSemiEntry(null);
+              openTokenV2(entry);
+            }}
+          />
+        </TakeoverModalShell>
+      )}
 
       {/* Thin bottom utility bar — `fixed`, so it sits in the empty 24px
           (pb-6) gap BENEATH the board and never reduces the Q-card scroll
