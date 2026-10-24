@@ -57,6 +57,7 @@ import { MarketViewV2 } from "./MarketViewV2";
 import { isPaperMarket } from "@/lib/predictions/marketMode";
 import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 import { cn } from "@/lib/utils";
+import Link from "next/link";
 import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
 import { useGridFlip } from "@/components/cuecards/useGridFlip";
 import {
@@ -69,6 +70,7 @@ import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 export function PredictionMarketsPageLayout({
   markets,
+  thesis = false,
   autoSuggest = false,
   onSuggestConsumed,
   wide = false,
@@ -76,6 +78,11 @@ export function PredictionMarketsPageLayout({
   onV2MarketChange,
 }: {
   markets: LivePredictionCardData[];
+  /** THESIS MARKETS (founder 2026-10-24): the same cards and flow, with
+   *  the token-conviction framing — no suggest-a-market composer (a thesis
+   *  market is posted from a token's trading view) and the empty state
+   *  says so. Nothing else changes. */
+  thesis?: boolean;
   /** When flipped true (e.g. by the universal "Create Prediction
    *  Market" item in the left-nav Create menu), auto-opens the
    *  suggest-market drawer once. The parent resets its trigger via
@@ -120,9 +127,12 @@ export function PredictionMarketsPageLayout({
   // drawer can be re-opened later.
   useEffect(() => {
     if (!autoSuggest) return;
-    setSuggestOpen(true);
+    // Thesis: there is no token-less composer — the hint below says where.
+    if (thesis) setThesisHint(true);
+    else setSuggestOpen(true);
     onSuggestConsumed?.();
-  }, [autoSuggest, onSuggestConsumed]);
+  }, [autoSuggest, onSuggestConsumed, thesis]);
+  const [thesisHint, setThesisHint] = useState(false);
 
   // ── Parimutuel create flow — wallet-signed create_market + persist. ──
   const router = useRouter();
@@ -490,25 +500,41 @@ export function PredictionMarketsPageLayout({
             onSearchChange={setSearchQuery}
           />
         )}
-        <div className="py-20 text-center space-y-3">
-          <p className="text-base font-bold text-white">No open markets yet</p>
-          <p className="text-sm text-ink-300">
-            Suggested markets appear here once an admin approves them.
+        <div className="py-20 text-center space-y-3" data-testid={thesis ? "thesis-empty" : undefined}>
+          <p className="text-base font-bold text-white">
+            {thesis ? "No thesis markets yet" : "No open markets yet"}
           </p>
-          <button
-            type="button"
-            onClick={() => setSuggestOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-blue-500/15 border border-blue-400/40 text-blue-200 hover:bg-blue-500/25 transition"
-          >
-            <Plus size={13} />
-            Suggest a market
-          </button>
+          <p className="text-sm text-ink-300">
+            {thesis
+              ? "Yes / no conviction bets on a token's move — posted from a token's trading view. No settlement; the market is the position."
+              : "Suggested markets appear here once an admin approves them."}
+          </p>
+          {thesis ? (
+            <Link
+              href="/launchpad?tab=dex"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-green-500/15 border border-green-400/40 text-green-200 hover:bg-green-500/25 transition"
+            >
+              <Plus size={13} />
+              Post one from a token
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSuggestOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-bold bg-blue-500/15 border border-blue-400/40 text-blue-200 hover:bg-blue-500/25 transition"
+            >
+              <Plus size={13} />
+              Suggest a market
+            </button>
+          )}
         </div>
-        <CreatePredictionComposer
-          open={suggestOpen}
-          onClose={() => setSuggestOpen(false)}
-          onCreate={handleCreateMarket}
-        />
+        {!thesis && (
+          <CreatePredictionComposer
+            open={suggestOpen}
+            onClose={() => setSuggestOpen(false)}
+            onCreate={handleCreateMarket}
+          />
+        )}
       </>
     );
   }
@@ -740,11 +766,23 @@ export function PredictionMarketsPageLayout({
       })}
       </div>
       </div>
-      <CreatePredictionComposer
-        open={suggestOpen}
-        onClose={() => setSuggestOpen(false)}
-        onCreate={handleCreateMarket}
-      />
+      {!thesis && (
+        <CreatePredictionComposer
+          open={suggestOpen}
+          onClose={() => setSuggestOpen(false)}
+          onCreate={handleCreateMarket}
+        />
+      )}
+      {thesis && thesisHint && (
+        <div
+          className="fixed bottom-6 left-1/2 z-[60] -translate-x-1/2 rounded-xl border border-green-400/40 bg-ink-900/95 px-4 py-2.5 text-[12px] text-green-200 shadow-2xl backdrop-blur"
+          role="status"
+          data-testid="thesis-create-hint"
+        >
+          A thesis market is posted from a token&apos;s trading view — open any token on the DEX and use &ldquo;Post a thesis market&rdquo; under Recent callouts.
+          <button type="button" onClick={() => setThesisHint(false)} className="ml-3 font-bold text-white">OK</button>
+        </div>
+      )}
       {expandedMarket && (
         <ExpandedMarketModal
           market={expandedMarket}

@@ -1,17 +1,27 @@
 "use client";
-// Thesis markets, listed (founder correction 2026-10-23: "thesis markets
-// should reuse that same card and flow — rebrand, don't rebuild"). Every
-// row is the prediction market's OWN card, LivePredictionCard, with its
-// own Bet Yes / Bet No → PredictionBetModal flow; the card's chrome reads
-// "Thesis · $TICKER" because `thesis` is set on the data. ThesisMarketList
-// draws a given list (the trading modal, the live room's deck);
-// ThesisMarketsBoard reads the global list (the DEX's Thesis Markets tab).
+// Thesis markets, listed (founder 2026-10-24: "the cards that were live
+// before the rename are the ones to keep — same layout, same Bet Yes /
+// Bet No flow, same chrome"). ThesisMarketsBoard IS the launchpad tab's
+// surface — PredictionMarketsPageLayout in its thesis mode: the locked
+// PredictionMarketCueCard grid, click → the semi ticket (dock or modal),
+// Bet Yes / Bet No → the ticket's bet form, "Thesis · $TICKER" chrome —
+// fed from the global thesis list (the DEX's Thesis Markets sub-tab).
+// ThesisMarketList is the same cue card for a narrow host (the live
+// room's deck), where a bet lands on the token's trading view.
+import { lazy, Suspense } from "react";
 import { RotateCw } from "lucide-react";
-import {
-  LivePredictionCard,
-  type LivePredictionCardData,
-} from "@/components/prediction-markets/LivePredictionCard";
+import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
+import { PredictionMarketCueCard } from "@/components/cuecards/PredictionMarketCueCard";
+import { marketToCueVM } from "@/components/cuecards/adapters";
+import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useThesisMarkets } from "@/components/thesis/useThesisMarkets";
+
+const PredictionMarketsPageLayout = lazy(() =>
+  import("@/components/prediction-markets/PredictionMarketsPageLayout").then(
+    (m) => ({ default: m.PredictionMarketsPageLayout })
+  )
+);
 
 export function ThesisMarketList({
   markets,
@@ -20,13 +30,31 @@ export function ThesisMarketList({
   markets: LivePredictionCardData[];
   testIdPrefix?: string;
 }) {
+  const demo = useDemoMode();
+  const vms = markets
+    .map((m) => marketToCueVM(m, demo))
+    .filter((vm): vm is NonNullable<typeof vm> => vm !== null);
+  const engagement = useCardEngagement(
+    vms.map((vm) => ({ id: vm.id, hearts: vm.hearts, diamonds: vm.diamonds }))
+  );
   return (
     <div className="space-y-2" data-testid={`${testIdPrefix}-list`}>
-      {markets.map((m) => (
-        <div key={m.id} data-testid={`${testIdPrefix}-market`}>
-          <LivePredictionCard market={m} compact />
+      {vms.map((vm) => (
+        <div key={vm.id} data-testid={`${testIdPrefix}-market`}>
+          <PredictionMarketCueCard
+            vm={vm}
+            hearts={engagement.heartsOf(vm.id, vm.hearts)}
+            diamonds={engagement.diamondsOf(vm.id, vm.diamonds)}
+            hearted={engagement.isHearted(vm.id)}
+            onHeart={engagement.onHeart}
+            onStar={engagement.onStar}
+            onDemoProfile={engagement.onDemoProfile}
+            onToast={engagement.showToast}
+            hoverLift={false}
+          />
         </div>
       ))}
+      {engagement.toastPortal}
     </div>
   );
 }
@@ -56,14 +84,10 @@ export function ThesisMarketsBoard({
             <RotateCw size={12} /> Retry
           </button>
         </div>
-      ) : markets.length === 0 ? (
-        <div className="mt-6 rounded-xl border border-dashed border-white/10 py-12 text-center text-[13px] text-ink-500">
-          No thesis markets yet — open one from any token&apos;s trading view.
-        </div>
       ) : (
-        <div className="pb-4">
-          <ThesisMarketList markets={markets} testIdPrefix={testIdPrefix} />
-        </div>
+        <Suspense fallback={null}>
+          <PredictionMarketsPageLayout markets={markets} thesis wide />
+        </Suspense>
       )}
     </div>
   );
