@@ -302,9 +302,10 @@ export default async function AppLayout({
       : null;
 
   return (
-    // Admin-only (founder 2026-10-19): testers flipping demo mid-session
-    // would muddy their feedback, so the switch and the pad are for admins.
-    <DemoModeProvider on={demoOn} controls={DEMO_MODE && isAdminUser(user)}>
+    // Every signed-in viewer on a beta build (founder 2026-10-24: "my team …
+    // should see exactly what I see"). Was admin-only (2026-10-19); this
+    // layout only renders for a signed-in user, so DEMO_MODE alone gates it.
+    <DemoModeProvider on={demoOn} controls={DEMO_MODE}>
     <TerminalModeProvider>
     <AppShell
       username={user.username}

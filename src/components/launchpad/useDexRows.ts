@@ -36,9 +36,11 @@
 // A failed join read is not a failed board: the market rows still render,
 // with every Sigma perk absent rather than guessed, and the next poll retries.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { DexRow, DexChain } from "./dexScreenerData";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
+  buildDexRows,
   marketTokenToDexRow,
   type MarketTokenApiRow,
   type SigmaLaunchFacts,
@@ -158,8 +160,26 @@ function stop() {
   document.removeEventListener("visibilitychange", onVisible);
 }
 
-export function useDexRows(): DexRowsSnapshot & { reload: () => void } {
+/** The fixture universe, built once — deterministic. */
+let demoRowsCache: DexRow[] | null = null;
+function demoRows(): DexRow[] {
+  if (!demoRowsCache) demoRowsCache = buildDexRows(true);
+  return demoRowsCache;
+}
+
+/** Real rows ALWAYS (founder 2026-10-24: "Real market data from Solana and
+ *  the other chains should always load regardless of the demo switch"). With
+ *  the viewer's demo switch ON the fixture tokens are layered ALONGSIDE them
+ *  — never instead of them; a fixture whose mint a real row already carries
+ *  is dropped. OFF, the rows are purely real, and an empty board is an
+ *  honest empty state. `realCount` / `demoCount` say which is which. */
+export function useDexRows(): DexRowsSnapshot & {
+  reload: () => void;
+  realCount: number;
+  demoCount: number;
+} {
   const [state, setState] = useState<DexRowsSnapshot>(snapshot);
+  const demo = useDemoMode();
   useEffect(() => {
     subscribers.add(setState);
     setState(snapshot);
@@ -169,5 +189,16 @@ export function useDexRows(): DexRowsSnapshot & { reload: () => void } {
       if (subscribers.size === 0) stop();
     };
   }, []);
-  return { ...state, reload: () => void load() };
+  const rows = useMemo(() => {
+    if (!demo) return state.rows;
+    const real = new Set(state.rows.map((r) => r.launch.mint));
+    return [...state.rows, ...demoRows().filter((r) => !real.has(r.launch.mint))];
+  }, [demo, state.rows]);
+  return {
+    ...state,
+    rows,
+    realCount: state.rows.length,
+    demoCount: rows.length - state.rows.length,
+    reload: () => void load(),
+  };
 }

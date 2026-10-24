@@ -450,23 +450,25 @@ section("§A  The build ceiling: no beta build, no demo and no controls");
     /\bgetDemoMode\(\)/.test(s),
     why(LAYOUT, "no getDemoMode() call")
   );
-  // Admin-only (founder 2026-10-19): testers must not flip demo mid-session.
+  // Every signed-in viewer (founder 2026-10-24: the team "should see exactly
+  // what I see"; was admin-only 2026-10-19). The (app) layout only renders
+  // for a signed-in user, so the build flag alone gates the controls.
   check(
-    "the controls render for admins only (controls={DEMO_MODE && isAdminUser(user)})",
-    /\bcontrols=\{\s*DEMO_MODE\s*&&\s*isAdminUser\(\s*user\s*\)\s*\}/.test(tag),
+    "the controls render for every signed-in viewer on a beta build (controls={DEMO_MODE})",
+    /\bcontrols=\{\s*DEMO_MODE\s*\}/.test(tag) && !/isAdminUser/.test(tag),
     why(LAYOUT, `tag: ${oneLine(tag) || "none"}`)
   );
 }
 {
-  // …and the cookie itself is honoured for admins only, so a cookie left in
-  // a shared browser can never put a tester into demo content.
+  // …and the cookie is honoured for every SIGNED-IN viewer (the switch they
+  // now see must work), never for a signed-out request.
   const srv = read(SERVER_TS);
   const cookieAt = srv.search(/\bcookies\(\)/);
-  const adminAt = srv.search(/return isAdminUser\(/);
+  const viewerAt = srv.search(/return me != null;/);
   check(
-    "getDemoMode() is true only for an admin viewer (checked after the cookie, before returning)",
-    cookieAt > 0 && adminAt > cookieAt && /if \(!cookieOn\) return false;/.test(srv),
-    why(SERVER_TS, "expected: build ceiling, cookie read, `if (!cookieOn) return false;`, then `return isAdminUser(me)`")
+    "getDemoMode() is true only for a signed-in viewer with the cookie (build ceiling, cookie read, then the viewer)",
+    cookieAt > 0 && viewerAt > cookieAt && /if \(!cookieOn\) return false;/.test(srv) && !/isAdminUser/.test(srv),
+    why(SERVER_TS, "expected: build ceiling, cookie read, `if (!cookieOn) return false;`, then `return me != null;`")
   );
 }
 {

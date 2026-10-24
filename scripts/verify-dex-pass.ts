@@ -170,6 +170,18 @@ section("§F  Founder 2026-10-24 — the Liquidity-pools button lives in the Liq
   check("the DEX sub-tabs carry no Thesis Markets entry (it is the top nav's tab)", !/"thesis"/.test(data) && !/ThesisMarketsBoard/.test(s));
 }
 
+section("§G  Founder 2026-10-24 — real market data always loads; demo layers ON TOP of it");
+{
+  const hook = read("src/components/launchpad/useDexRows.ts");
+  const route = read("src/app/api/market-tokens/route.ts");
+  const sync = read("src/lib/marketTokens/sync.ts");
+  const legacy = read("src/lib/marketTokens/legacyColumns.ts");
+  check("the row store fetches the real board with no demo branch, and the hook layers fixtures ALONGSIDE real rows with demo on (never instead; mint collisions dropped)", /fetch\("\/api\/market-tokens"/.test(hook) && /if \(!demo\) return state\.rows;/.test(hook) && /return \[\.\.\.state\.rows, \.\.\.demoRows\(\)\.filter\(\(r\) => !real\.has\(r\.launch\.mint\)\)\];/.test(hook));
+  check("the market read survives a database without the 2026-10-23 window columns: P2022 → the legacy select, windows null, logged", /if \(!isMissingColumn\(err\)\) throw err;/.test(route) && /select: MARKET_TOKEN_LEGACY_SELECT,/.test(route) && /MISSING_WINDOWS_HINT/.test(route) && /err\.code === "P2022"/.test(legacy));
+  check("…and so does the sync: a P2022 write retries without the window fields, once per process", /if \(!isMissingColumn\(err\)\) throw err;\s*windowsMissing = true;/.test(sync) && /await write\(withoutWindows\(data\)\);/.test(sync) && /update: d,\s*select: \{ id: true \},/.test(sync));
+  check("the screener's banner tells a demo-only board apart from stale real prices", /showing demo tokens only\./.test(read("src/components/launchpad/DexScreener.tsx")));
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);

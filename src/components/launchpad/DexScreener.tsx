@@ -2950,6 +2950,8 @@ export function DexScreener({
     loading: rowsLoading,
     failed: rowsFailed,
     loaded: rowsLoaded,
+    realCount: realRowCount,
+    demoCount: demoRowCount,
     stale: rowsStale,
     reload: reloadRows,
   } = useDexRows();
@@ -3282,9 +3284,11 @@ export function DexScreener({
                   data-testid="dex-rows-stale"
                 >
                   <span>
-                    {rowsFailed
-                      ? "Couldn’t refresh — showing the last good prices."
-                      : "Prices may be delayed."}
+                    {rowsFailed && realRowCount === 0 && demoRowCount > 0
+                      ? "Couldn’t load the market feed — showing demo tokens only."
+                      : rowsFailed
+                        ? "Couldn’t refresh — showing the last good prices."
+                        : "Prices may be delayed."}
                   </span>
                   <button
                     type="button"

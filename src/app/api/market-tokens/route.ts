@@ -12,6 +12,11 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { CHAINS, type Chain } from "@/lib/marketTokens/dexscreener";
+import {
+  MARKET_TOKEN_LEGACY_SELECT,
+  MISSING_WINDOWS_HINT,
+  isMissingColumn,
+} from "@/lib/marketTokens/legacyColumns";
 
 export const dynamic = "force-dynamic";
 
@@ -56,11 +61,34 @@ export async function GET(req: Request) {
       : {};
 
   try {
-    const rows = await prisma.marketToken.findMany({
-      where,
-      orderBy,
-      take: limit,
-    });
+    // Real data ALWAYS loads (founder 2026-10-24): a database that has not
+    // run the 2026-10-23 window/quote SQL answers the legacy columns, the
+    // windows read null (an em dash on the board), and the log says why.
+    let windowsMissing = false;
+    const rows = await prisma.marketToken
+      .findMany({ where, orderBy, take: limit })
+      .catch(async (err) => {
+        if (!isMissingColumn(err)) throw err;
+        windowsMissing = true;
+        console.error(`[market-tokens] ${MISSING_WINDOWS_HINT}`);
+        const legacy = await prisma.marketToken.findMany({
+          where,
+          orderBy,
+          take: limit,
+          select: MARKET_TOKEN_LEGACY_SELECT,
+        });
+        return legacy.map((r) => ({
+          ...r,
+          volume5mUsd: null,
+          volume1hUsd: null,
+          volume6hUsd: null,
+          txns5m: null,
+          txns1h: null,
+          txns6h: null,
+          quoteSymbol: null,
+          quoteAddress: null,
+        }));
+      });
 
     const newest = rows.reduce<number>(
       (acc, r) => Math.max(acc, r.lastSyncedAt.getTime()),
@@ -104,6 +132,7 @@ export async function GET(req: Request) {
       })),
       stale,
       syncedAt: newest ? new Date(newest).toISOString() : null,
+      ...(windowsMissing ? { degraded: "WINDOW_COLUMNS_MISSING" } : {}),
     });
   } catch (err) {
     // Degrade to an honest failure, never a 5xx that takes the tab down.

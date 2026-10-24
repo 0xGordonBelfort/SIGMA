@@ -5,16 +5,16 @@
 // so the value is read from this request's cookies and passed down as an
 // explicit `demo` argument. React cache() dedupes the read within a request.
 //
-// ADMIN-ONLY (founder 2026-10-19): testers flipping demo mid-session muddied
-// their feedback, so only an admin can be in demo mode. The header controls
-// render for admins only, and the cookie is honoured for admins only — a
-// cookie left in a shared browser (an admin demos, then switches to a tester
-// account) can never put a tester into demo content.
+// EVERY SIGNED-IN VIEWER (founder 2026-10-24: the team "should see exactly
+// what I see"). Was admin-only (2026-10-19). The header controls render for
+// every signed-in viewer on a beta build, so the cookie they set is honoured
+// for every signed-in viewer — a switch that reloaded into the same content
+// would be a dead control. A SIGNED-OUT request never gets demo content,
+// whatever cookie the browser carries.
 import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { getCurrentUser } from "./auth";
-import { isAdminUser } from "./admin";
 import { DEMO_MODE, DEMO_COOKIE } from "./demoMode";
 
 export const getDemoMode = cache(async (): Promise<boolean> => {
@@ -32,5 +32,5 @@ export const getDemoMode = cache(async (): Promise<boolean> => {
   // cookie) costs nothing beyond the cookie read.
   if (!cookieOn) return false;
   const me = await getCurrentUser().catch(() => null);
-  return isAdminUser(me);
+  return me != null;
 });

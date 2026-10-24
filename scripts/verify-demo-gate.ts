@@ -100,8 +100,8 @@ const DEV_LEG = /!\s*DEMO_MODE\s*&&\s*process\.env\.NODE_ENV\s*===\s*"developmen
 // cookie); a purely visual grant may only be NARROWED by it.
 const KEEPERS: Record<string, { shapes: RegExp[]; why: string }> = {
   "src/app/(app)/layout.tsx": {
-    shapes: [/controls=\{DEMO_MODE && isAdminUser\(user\)\}/],
-    why: "the header controls render only on a beta build, for admins",
+    shapes: [/controls=\{DEMO_MODE\}/],
+    why: "the header controls render only on a beta build, for every signed-in viewer (founder 2026-10-24)",
   },
   "src/app/api/bagwork/bounties/route.ts": {
     shapes: [/escrowStatus: !configured && DEMO_MODE \? "FUNDED" : "UNFUNDED"/],

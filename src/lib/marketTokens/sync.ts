@@ -24,6 +24,12 @@
 
 import { prisma } from "@/lib/prisma";
 import {
+  MARKET_TOKEN_WINDOW_FIELDS,
+  MISSING_WINDOWS_HINT,
+  isMissingColumn,
+} from "./legacyColumns";
+
+import {
   boardRuleViolation,
   fetchMarketTokens,
   outranksForTicker,
@@ -31,6 +37,16 @@ import {
   type MarketFetch,
   type NormalizedToken,
 } from "./dexscreener";
+
+/** Set once a write proves the window/quote columns are absent, so the rest
+ *  of the sweep skips straight to the legacy write. Per process. */
+let windowsMissing = false;
+
+function withoutWindows<T extends Record<string, unknown>>(d: T): Omit<T, (typeof MARKET_TOKEN_WINDOW_FIELDS)[number]> {
+  const out: Record<string, unknown> = { ...d };
+  for (const k of MARKET_TOKEN_WINDOW_FIELDS) delete out[k];
+  return out as Omit<T, (typeof MARKET_TOKEN_WINDOW_FIELDS)[number]>;
+}
 
 export type SyncResult = {
   fetched: number;
@@ -155,14 +171,33 @@ export async function runMarketTokenSync(
       pairCreatedAt: t.pairCreatedAt,
       lastSyncedAt: now,
     };
-    try {
-      await prisma.marketToken.upsert({
+    const write = (d: typeof data | Omit<typeof data, (typeof MARKET_TOKEN_WINDOW_FIELDS)[number]>) =>
+      prisma.marketToken.upsert({
         where: {
           chain_tokenAddress: { chain: t.chain, tokenAddress: t.tokenAddress },
         },
-        create: { chain: t.chain, tokenAddress: t.tokenAddress, ...data },
-        update: data,
+        create: { chain: t.chain, tokenAddress: t.tokenAddress, ...d },
+        update: d,
+        // A narrow RETURNING: the default one names every declared column,
+        // so it would hit the missing window columns even on a write that
+        // leaves them out.
+        select: { id: true },
       });
+    try {
+      if (windowsMissing) {
+        await write(withoutWindows(data));
+      } else {
+        try {
+          await write(data);
+        } catch (err) {
+          // The database has not run the 2026-10-23 window/quote SQL: keep
+          // the board's real prices fresh with the columns it does have.
+          if (!isMissingColumn(err)) throw err;
+          windowsMissing = true;
+          console.error(`[market-tokens] ${MISSING_WINDOWS_HINT}`);
+          await write(withoutWindows(data));
+        }
+      }
       out.upserted++;
     } catch (err) {
       // One bad row must not abandon the other 199.
