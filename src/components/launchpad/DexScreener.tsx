@@ -124,11 +124,11 @@ const VOL_WINDOWS: VolWindow[] = DEX_WINDOWS;
    LiqIcon | Liquidity | Social. LiqIcon + Social are FIXED px widths so the
    teardrop and every action icon sit on identical vertical lines. ── */
 const DEX_GRID =
-  "grid grid-cols-[minmax(178px,1.4fr)_90px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+  "grid grid-cols-[minmax(232px,1.4fr)_90px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // Compact variant: single-line Token (with the full name) + a wider Tags column
 // (the icon grid flattens to a single row of 8).
 const DEX_GRID_COMPACT =
-  "grid grid-cols-[minmax(206px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+  "grid grid-cols-[minmax(244px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // NARROW variants (13" MacBooks): the full templates' minimums sum to the
 // 1440/1520px floors, so any column under that h-scrolls — and compact is
 // the DEFAULT view. These trim mins + gap so the whole row fits a ~1330px
@@ -136,9 +136,9 @@ const DEX_GRID_COMPACT =
 // the measured table column is under 1520px; ≥1520 columns keep the full
 // templates byte-identical.
 const DEX_GRID_NARROW =
-  "grid grid-cols-[minmax(142px,1.4fr)_80px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+  "grid grid-cols-[minmax(196px,1.4fr)_80px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
 const DEX_GRID_COMPACT_NARROW =
-  "grid grid-cols-[minmax(158px,1.3fr)_120px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+  "grid grid-cols-[minmax(196px,1.3fr)_120px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
 /** The one template picker every aligned surface (rows, header, teardrop
  *  overlay) must share — mixing full/narrow between them breaks column x. */
 function dexGridClass(compact: boolean, narrow: boolean): string {
@@ -153,11 +153,11 @@ function dexGridClass(compact: boolean, narrow: boolean): string {
 const dexMinWClass = (compact: boolean, narrow: boolean) =>
   compact
     ? narrow
-      ? "min-w-[1280px]"
-      : "min-w-[1482px]"
+      ? "min-w-[1318px]"
+      : "min-w-[1520px]"
     : narrow
-      ? "min-w-[1224px]"
-      : "min-w-[1386px]";
+      ? "min-w-[1278px]"
+      : "min-w-[1440px]";
 // The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
 // line up column-for-column on every row. Right-aligned within the 252px cell.
 /** The Liquidity-pools droplet's size on the nav row (h-10 w-10). */
@@ -2809,7 +2809,7 @@ export function DexScreener({
   // Narrow templates whenever the measured column can't hold the full
   // 1520px compact floor (13" MacBooks, dock-open Terminals). tableW===0
   // (pre-measure) keeps the full template to avoid a narrow flash at 1920.
-  const narrow = tableW > 0 && tableW < 1482;
+  const narrow = tableW > 0 && tableW < 1520;
   const subTabsRef = useRef<HTMLDivElement | null>(null);
   // ── The Liquidity-pools droplet: on the nav row's eye line, centred over
   // the Liquidity column header (founder 2026-10-24). No geometry is
