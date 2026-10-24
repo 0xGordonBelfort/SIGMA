@@ -32,7 +32,6 @@ import {
   Droplet,
   Globe,
   GraduationCap,
-  Heart,
   List,
   Lock,
   PictureInPicture2,
@@ -49,6 +48,7 @@ import {
   type LucideIcon,
   Loader2,
   RotateCw,
+  Rocket,
 } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
@@ -125,11 +125,11 @@ const VOL_WINDOWS: VolWindow[] = DEX_WINDOWS;
    LiqIcon | Liquidity | Social. LiqIcon + Social are FIXED px widths so the
    teardrop and every action icon sit on identical vertical lines. ── */
 const DEX_GRID =
-  "grid grid-cols-[minmax(232px,1.4fr)_90px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+  "grid grid-cols-[minmax(178px,1.4fr)_90px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // Compact variant: single-line Token (with the full name) + a wider Tags column
 // (the icon grid flattens to a single row of 8).
 const DEX_GRID_COMPACT =
-  "grid grid-cols-[minmax(244px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+  "grid grid-cols-[minmax(206px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // NARROW variants (13" MacBooks): the full templates' minimums sum to the
 // 1440/1520px floors, so any column under that h-scrolls — and compact is
 // the DEFAULT view. These trim mins + gap so the whole row fits a ~1330px
@@ -137,9 +137,9 @@ const DEX_GRID_COMPACT =
 // the measured table column is under 1520px; ≥1520 columns keep the full
 // templates byte-identical.
 const DEX_GRID_NARROW =
-  "grid grid-cols-[minmax(196px,1.4fr)_80px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+  "grid grid-cols-[minmax(142px,1.4fr)_80px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
 const DEX_GRID_COMPACT_NARROW =
-  "grid grid-cols-[minmax(196px,1.3fr)_120px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+  "grid grid-cols-[minmax(158px,1.3fr)_120px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
 /** The one template picker every aligned surface (rows, header, teardrop
  *  overlay) must share — mixing full/narrow between them breaks column x. */
 function dexGridClass(compact: boolean, narrow: boolean): string {
@@ -154,11 +154,11 @@ function dexGridClass(compact: boolean, narrow: boolean): string {
 const dexMinWClass = (compact: boolean, narrow: boolean) =>
   compact
     ? narrow
-      ? "min-w-[1318px]"
-      : "min-w-[1520px]"
+      ? "min-w-[1280px]"
+      : "min-w-[1482px]"
     : narrow
-      ? "min-w-[1278px]"
-      : "min-w-[1440px]";
+      ? "min-w-[1224px]"
+      : "min-w-[1386px]";
 // The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
 // line up column-for-column on every row. Right-aligned within the 252px cell.
 /** The Liquidity-pools droplet's size on the nav row (h-10 w-10). */
@@ -215,36 +215,37 @@ function XGlyph({ size = 11 }: { size?: number }) {
 
 /* ── big Star that also shows the row's (grayed-out) rank number, and toggles
    the watchlist ── */
-function RankStar({
+/** The watchlist star on the token graphic's top-left corner (founder
+ *  2026-10-24: the far-left plate that hosted it is gone). Shown on row
+ *  hover, and always while starred. Same toggle, same diamond earn. */
+function CornerStar({
   starred,
   onActivate,
+  size,
 }: {
   starred: boolean;
   onActivate: (e: React.MouseEvent) => void;
+  size: number;
 }) {
-  // No digit inside the star any more (founder 2026-10-23, beta item 15:
-  // "DEX trending rows drop sequential numbers") — the star is the
-  // watchlist toggle and nothing else.
   return (
     <button
       type="button"
       onClick={onActivate}
       onMouseDown={(e) => e.stopPropagation()}
       aria-pressed={starred}
-      aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
-      title={starred ? "In your watchlist" : "Star this token"}
-      className="group/star relative inline-flex h-9 w-9 shrink-0 items-center justify-center transition active:scale-90"
+      aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
+      title={starred ? "In your watchlist" : "Star + earn a diamond"}
+      data-testid="dex-row-star"
+      className={cn(
+        "inline-flex items-center justify-center rounded-[4px] bg-ink-900/90 p-[2px] ring-1 ring-black/70 transition active:scale-90",
+        starred ? "opacity-100" : "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+      )}
     >
       <Star
-        size={34}
-        strokeWidth={1.5}
+        size={size}
+        strokeWidth={1.75}
         fill={starred ? "currentColor" : "none"}
-        className={cn(
-          "transition-colors",
-          starred
-            ? "text-yellow-300 drop-shadow-[0_0_6px_rgba(250,204,21,0.5)]"
-            : "text-ink-600 group-hover/star:text-yellow-300/70"
-        )}
+        className={starred ? "text-yellow-300" : "text-ink-400 hover:text-yellow-300"}
       />
     </button>
   );
@@ -1221,109 +1222,96 @@ const SUBTAB_ICON: Record<DexSubTab, LucideIcon> = {
 // removed — the header ⚡ Trade Settings panel (sigma:quickbuy) is the
 // single Quick Buy home; rows read that store.
 
-/* ── FAR-LEFT CHAIN PLATE ─────────────────────────────────────────────
+/* ── THE CHAIN BADGE (founder 2026-10-24) ─────────────────────────────
  *
- * The row's leading square: "this pair trades on chain X".
+ * "Collapse that into one: the token graphic is the main element, and the
+ * chain is a small square badge overlaid on its bottom-right corner …
+ * Use the actual chain logo image — Solana, Ethereum, Base — never the text
+ * abbreviation like SOL or ETH. Exception: for top-100 majors like Bitcoin
+ * where the token graphic is already the chain's logo, skip the overlay."
  *
- * ⚠️ THE BUG THIS REPLACES (2026-10-09). Both call sites rendered
- *     `src={dexChainMeta(row.chain).src ?? "/chains/solana.jpg"}`
- * and `public/chains/` only holds base · bnb · robinhood · solana. The
- * registry declares `ethereum` and `hyperevm` with `src: ""`, which
- * dexChainMeta() deliberately converts to null — so that null hit the `??`
- * and every Ethereum and HyperEVM row (LINK and PEPE are seeded on the
- * ethereum sweep) wore SOLANA'S LOGO. That is not a cosmetic miss: a reader
- * picks a chain off this tile and routes a trade with it.
+ * Replaces BOTH the far-left chain plate (the row led with two squares) and
+ * the pool-pair pill that held this corner (beta item 18): the pair moves
+ * into the badge's hover, so the corner names the chain and the hover names
+ * the chain AND the pool.
  *
- * The fix is to brand NOTHING when there is no asset, rather than to brand
- * it wrong:
- *   • asset present  → the founder-uploaded plate, exactly as before
- *     (including the 2026-08-24 −7% sizing on the two bright tiles).
- *   • ethereum       → the inline currentColor EthereumChainLogo from
- *     components/wallet/ChainLogos — correct, and no binary asset needed.
- *   • anything else  → a neutral ink tile carrying the chain's INITIAL.
- *     Honest and chain-agnostic; "H" for Hyperliquid claims nothing.
- * There is no ethereum or hyperliquid image under public/chains and binary
- * assets cannot be authored here, so an asset-shaped fix is not available.
- *
- * The row still conveys the chain three other ways — data-chain, the
- * `title`, and the accessible name — so an unbranded tile costs a reader a
- * logo, never the truth.
- *
- * NOTE (standing founder decision, untouched): TokenRow.tsx:43 records "NO
- * CHAIN BADGE, BY FOUNDER DECISION (2026-08-28)" — the For You / Live Tokens
- * card style deliberately hides the chain. This plate is NOT that badge: the
- * screener has always led with a chain square (founder 2026-08-24) and this
- * change only stops it lying. Nothing here argues for a badge on TokenRow.
- */
-function DexChainPlate({
-  chain,
-  compact,
-}: {
-  chain: string;
-  compact?: boolean;
-}) {
+ * The logo is always an image of the chain's mark: the uploaded plate under
+ * public/chains when there is one, Ethereum's inline logo, and otherwise the
+ * vendor's chain icon (dd.dexscreener.com — the same vendor every token logo
+ * on this board comes from). Never a letter. */
+const VENDOR_CHAIN_ICON: Record<string, string> = {
+  hyperevm: "https://dd.dexscreener.com/ds-data/chains/hyperevm.png",
+};
+
+/** Majors whose token graphic IS a chain's logo — a chain badge on them
+ *  would read doubled. The L1 natives and their wrapped / bridged forms. */
+const CHAIN_LOGO_MAJORS = new Set([
+  "BTC", "WBTC", "CBBTC", "TBTC", "BTCB",
+  "ETH", "WETH",
+  "SOL", "WSOL",
+  "BNB", "WBNB",
+  "HYPE", "WHYPE",
+  "AVAX", "WAVAX", "POL", "MATIC", "WPOL",
+  "XRP", "CBXRP", "ZEC", "CBZEC", "DOGE", "CBDOGE",
+  "TRX", "TON", "SUI", "APT", "ADA", "DOT", "NEAR", "ATOM", "LTC",
+]);
+export function isChainLogoMajor(ticker: string): boolean {
+  return CHAIN_LOGO_MAJORS.has(ticker.trim().toUpperCase());
+}
+
+function DexChainBadge({ row, compact }: { row: DexRow; compact?: boolean }) {
+  if (isChainLogoMajor(row.launch.ticker)) return null;
+  const chain = row.chain;
   const meta = dexChainMeta(chain);
-  const title = `Trades on ${meta.label}`;
-  // Founder 2026-08-24: the two BRIGHT tiles sit ~7% smaller (their
-  // luminance reads larger at equal pixels); dark tiles keep the full slot.
-  const bright = chain === "base" || chain === "robinhood";
-  const sizeCls = bright
-    ? compact
-      ? "h-[28px] w-[28px]"
-      : "h-[41px] w-[41px]"
-    : "h-full w-full";
-  // Matches the slot's own corner (compact 32px → md/4px, full 46px → lg/5px).
-  const radiusCls = compact ? "rounded-md" : "rounded-lg";
-  // Shared with the <img> below so the hover swap to the watchlist star is
-  // identical whether the plate is a photo or a drawn mark.
-  const baseCls =
-    "pointer-events-none absolute inset-0 m-auto ring-1 ring-inset ring-white/10 transition-opacity duration-150 group-hover/chain:opacity-0";
-
-  if (meta.src) {
-    return (
-      <img
-        src={meta.src}
-        alt={title}
-        title={title}
-        data-testid="dex-row-chain"
-        data-chain={chain}
-        className={cn(baseCls, radiusCls, "object-cover", sizeCls)}
-      />
-    );
-  }
-
+  const src = meta.src ?? VENDOR_CHAIN_ICON[chain] ?? null;
+  const size = compact ? 14 : 16;
+  const quote = row.quote;
+  const sym = quote ? quote.symbol.replace(/^W(SOL|ETH|BNB)$/i, "$1").toUpperCase() : null;
+  const pool = quote
+    ? quote.dexId === "sigma"
+      ? "Sigma pool"
+      : quote.dexId
+        ? `${quote.dexId} pool`
+        : `${meta.label} pool`
+    : null;
+  const title = `Trades on ${meta.label}${sym ? ` · paired with ${sym}` : ""}`;
   return (
-    <span
-      role="img"
-      aria-label={title}
-      title={title}
-      data-testid="dex-row-chain"
-      data-chain={chain}
-      className={cn(
-        baseCls,
-        radiusCls,
-        // Neutral, unbranded: the surface step the rest of the row uses.
-        "flex items-center justify-center bg-ink-700 text-ink-200",
-        sizeCls
-      )}
-    >
-      {chain === "ethereum" ? (
-        // currentColor inline SVG — inherits text-ink-200, no asset.
-        <EthereumChainLogo size={compact ? 15 : 22} />
-      ) : (
+    <span className={cn(CHAIN_PILL_CORNER_CLASS, "pointer-events-auto")} data-testid="dex-row-chain" data-chain={chain}>
+      <IconHoverPopover
+        width={210}
+        content={
+          <div>
+            <div className="text-[11px] font-black uppercase tracking-wide text-green-300">
+              {meta.label}
+            </div>
+            <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
+              {sym && pool
+                ? quote!.native
+                  ? `The ${sym} liquidity pool on ${pool}.`
+                  : `Buyers pay ${sym} — the ${pool}.`
+                : `Trades on ${meta.label}.`}
+            </div>
+          </div>
+        }
+      >
         <span
-          className={cn(
-            "font-black uppercase leading-none",
-            compact ? "text-[13px]" : "text-[17px]"
-          )}
-          aria-hidden
+          role="img"
+          aria-label={title}
+          className="flex items-center justify-center overflow-hidden rounded-[4px] bg-ink-900 ring-1 ring-black/70"
+          style={{ width: size, height: size }}
         >
-          {/* meta.label for a KNOWN chain ("Hyperliquid" → H); for a chain
-              outside the union dexChainMeta returns the raw key as the
-              label, so this still yields a letter rather than a blank. */}
-          {(meta.label || chain).slice(0, 1)}
+          {src ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={src} alt="" aria-hidden className="h-full w-full object-cover" />
+          ) : chain === "ethereum" ? (
+            <EthereumChainLogo size={size - 4} />
+          ) : (
+            // A chain with no mark anywhere: an unbranded tile, never a
+            // letter. The hover and the accessible name still say the chain.
+            <span aria-hidden className="h-full w-full bg-ink-700" />
+          )}
         </span>
-      )}
+      </IconHoverPopover>
     </span>
   );
 }
@@ -1336,10 +1324,14 @@ function DexAvatar({
   row,
   compact,
   avatarRef,
+  starSlot,
 }: {
   row: DexRow;
   compact?: boolean;
   avatarRef: React.RefObject<HTMLSpanElement | null>;
+  /** The watchlist star, on the graphic's top-left corner (it lived on the
+   *  far-left chain plate, which is gone). */
+  starSlot?: React.ReactNode;
 }) {
   const { launch } = row;
   const src = launch.logoUrl ?? launch.imageUrl ?? null;
@@ -1375,14 +1367,14 @@ function DexAvatar({
         compact ? "h-[32px] w-[32px]" : "h-[46px] w-[46px]"
       )}
     >
-      {/* Pool-pair pill — bottom-right of the token graphic (founder
-          2026-10-23, beta item 18): the chain already leads the row on the
-          far-left plate, so the corner names the liquidity pool's PAIRED
-          asset instead; hover says what it is paired with and on which
-          pool. Mounted on the un-clipped wrapper so it overlaps the corner.
-          The Σ-E boost marker and the globe keep their jobs beside the
-          ticker. */}
-      {row.quote && <PairPill quote={row.quote} chain={row.chain} />}
+      {/* Chain badge — bottom-right of the token graphic (founder
+          2026-10-24): the chain's logo, its hover naming the chain and the
+          pool pair; skipped on majors whose graphic IS a chain's logo.
+          Mounted on the un-clipped wrapper so it overlaps the corner. */}
+      <DexChainBadge row={row} compact={compact} />
+      {starSlot && (
+        <span className="pointer-events-auto absolute -left-1 -top-1 z-[9]">{starSlot}</span>
+      )}
       {/* Row avatar — lifts subtly on hover. */}
       <span
         className={cn(
@@ -1661,49 +1653,6 @@ function SigmaOriginBadge({ size }: { size: number }) {
 }
 
 /** Blue multi-DEX globe marker (bordered blue tile) + its hover popover. */
-/** The liquidity pool's paired asset, as the token graphic's corner pill:
- *  the quote symbol (SOL · USDC · STRCX · …) in a 16px charcoal chip with a
- *  thin green hairline, hover naming the pair and the pool. */
-function PairPill({
-  quote,
-  chain,
-}: {
-  quote: NonNullable<DexRow["quote"]>;
-  chain: DexRow["chain"];
-}) {
-  const sym = quote.symbol.replace(/^W(SOL|ETH|BNB)$/i, "$1").toUpperCase();
-  const pool =
-    quote.dexId === "sigma"
-      ? "Sigma pool"
-      : quote.dexId
-        ? `${quote.dexId} pool`
-        : `${dexChainMeta(chain).label} pool`;
-  return (
-    <span className={cn(CHAIN_PILL_CORNER_CLASS, "pointer-events-auto")} data-testid="dex-pair-pill">
-      <IconHoverPopover
-        width={200}
-        content={
-          <div>
-            <div className="text-[11px] font-black uppercase tracking-wide text-green-300">
-              Paired with {sym}
-            </div>
-            <div className="mt-1.5 text-[11.5px] leading-snug text-ink-300">
-              {quote.native ? `The ${sym} liquidity pool on ${pool}.` : `Buyers pay ${sym} — the ${pool}.`}
-            </div>
-          </div>
-        }
-      >
-        <span
-          className="inline-flex h-4 min-w-4 items-center justify-center rounded-[4px] border border-green-400/50 bg-ink-900 px-1 text-[7.5px] font-black leading-none tracking-tight text-green-300"
-          aria-label={`Paired with ${sym}`}
-        >
-          {sym.length > 5 ? sym.slice(0, 5) : sym}
-        </span>
-      </IconHoverPopover>
-    </span>
-  );
-}
-
 function GlobeBadge({ size }: { size: number }) {
   return (
     <IconHoverPopover
@@ -1875,18 +1824,32 @@ function DexRowItem({
   // Heart → reward (flutters a heart, bursts diamonds, flies +1 to the footer
   // counter). Fired from the Social heart OR the avatar-hover heart; the float
   // originates from whichever element was clicked.
+  // ROCKET (founder 2026-10-24: the hearts become rockets — same place,
+  // same interaction). The burst, the user's +1 and the trickle to the rank
+  // bar always run. The CREATOR side — the token's own ◆ +1 and the diamond
+  // that flies to the creator — runs only when the token has a creator on
+  // Sigma: a pair Sigma did not launch (Bitcoin, any external pair) zeroes
+  // the creator allocation instead of failing the animation.
+  const hasSigmaCreator = isSigma && !!launch.creator;
   const fireHeart = (originEl: HTMLElement | null) => {
-    if (hearted) return; // one diamond per token (heart stays lit)
+    if (hearted) return; // one diamond per token (the rocket stays lit)
     setHearted(true);
     setHeartCount((c) => c + 1);
-    setDiamondCount((c) => c + 1);
-    setPulse((p) => p + 1);
+    // The token's ◆ +1 (count AND its pop) is the creator side.
+    if (hasSigmaCreator) {
+      setDiamondCount((c) => c + 1);
+      setPulse((p) => p + 1);
+    }
     const heartRect =
       (originEl ?? heartBtnRef.current)?.getBoundingClientRect() ?? null;
-    const diamondRect = diamondChipRef.current?.getBoundingClientRect() ?? null;
-    const creatorRect = avatarRef.current?.getBoundingClientRect() ?? null;
+    const diamondRect = hasSigmaCreator
+      ? diamondChipRef.current?.getBoundingClientRect() ?? null
+      : null;
+    const creatorRect = hasSigmaCreator
+      ? avatarRef.current?.getBoundingClientRect() ?? null
+      : null;
     if (heartRect)
-      h.rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1, glyph: "heart" });
+      h.rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1, glyph: "rocket" });
   };
   const onHeart = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -2063,40 +2026,12 @@ function DexRowItem({
             number OUTSIDE a small star + small logo + a single line. */}
         {h.compact ? (
           <div className="flex min-w-0 items-center gap-1.5">
-            {/* ── FAR-LEFT SQUARE (founder 2026-08-24): chain icon at rest,
-                avatar-sized, so the row leads with two squares (chain ·
-                token); the watchlist ☆ swaps in on row hover — same
-                toggle, same diamond earn.
-                The plate itself is DexChainPlate (see its header): chains
-                with no uploaded asset render an unbranded mark rather than
-                borrowing Solana's logo, which is what used to happen. ── */}
-            <span className="group/chain relative h-[32px] w-[32px] shrink-0">
-              <DexChainPlate chain={row.chain} compact />
-              <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
-                <button
-                  type="button"
-                  onClick={onStar}
-                  onMouseDown={(e) => e.stopPropagation()}
-                  aria-pressed={starred}
-                  aria-label={starred ? "Remove from watchlist" : "Add to watchlist — earns a diamond"}
-                  title={starred ? "In your watchlist" : "Star + earn a diamond"}
-                  className="shrink-0 transition active:scale-90"
-                >
-                  <Star
-                    size={18}
-                    strokeWidth={1.75}
-                    fill={starred ? "currentColor" : "none"}
-                    className={cn(
-                      "transition-colors",
-                      starred
-                        ? "text-yellow-300"
-                        : "text-ink-600 hover:text-yellow-300/70"
-                    )}
-                  />
-                </button>
-              </span>
-            </span>
-            <DexAvatar row={row} compact avatarRef={avatarRef} />
+            <DexAvatar
+              row={row}
+              compact
+              avatarRef={avatarRef}
+              starSlot={<CornerStar starred={starred} onActivate={onStar} size={11} />}
+            />
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               {/* When boosted, ALL the identity text (ticker · name · tagline)
                   goes gold + gently pulses; the Sigma-E marker sits between. */}
@@ -2136,21 +2071,11 @@ function DexRowItem({
           </div>
         ) : (
           <div className="flex min-w-0 items-center gap-2">
-            {/* ── FAR-LEFT SQUARE (founder 2026-08-24): at rest the CHAIN
-                icon, avatar-sized, so the row leads with two square
-                graphics side-by-side (chain · token). Hovering the row
-                swaps in the watchlist RankStar — same component, same
-                rank digit, same diamond flight — in the same square.
-                The plate itself is DexChainPlate (see its header): chains
-                with no uploaded asset render an unbranded mark rather than
-                borrowing Solana's logo, which is what used to happen. ── */}
-            <span className="group/chain relative h-[46px] w-[46px] shrink-0">
-              <DexChainPlate chain={row.chain} />
-              <span className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover/chain:pointer-events-auto group-hover/chain:opacity-100">
-                <RankStar starred={starred} onActivate={onStar} />
-              </span>
-            </span>
-            <DexAvatar row={row} avatarRef={avatarRef} />
+            <DexAvatar
+              row={row}
+              avatarRef={avatarRef}
+              starSlot={<CornerStar starred={starred} onActivate={onStar} size={13} />}
+            />
             <div className="min-w-0 overflow-hidden">
               <div className="flex items-center gap-1.5 text-[15px] font-extrabold leading-tight text-white">
                 <span
@@ -2282,22 +2207,23 @@ function DexRowItem({
         {/* Social / Actions — fixed sub-grid, column-aligned across rows.
             Order: heart · diamond · buy⚡ · 3-dot. */}
         <div className={ACTION_GRID} onClick={(e) => e.stopPropagation()}>
-          {/* Heart */}
+          {/* Rocket (was the heart — founder 2026-10-24) */}
           <button
             type="button"
             ref={heartBtnRef}
             onClick={onHeart}
             aria-pressed={hearted}
-            aria-label={`Heart $${launch.ticker}`}
+            aria-label={`Rocket $${launch.ticker}`}
+            data-testid="dex-row-rocket"
             className={cn(
               "inline-flex w-full items-center justify-center gap-1 text-[13px] font-extrabold tabular-nums transition-all duration-150 active:scale-90",
               hearted ? "text-rose-300" : "text-rose-400 hover:text-rose-300"
             )}
           >
-            <Heart
+            <Rocket
               size={15}
               fill="currentColor"
-              strokeWidth={0}
+              strokeWidth={1.5}
               className={cn("transition-transform", hearted && "scale-110")}
             />
             <span key={heartCount} className="sigma-count-pop">
@@ -2880,7 +2806,7 @@ export function DexScreener({
   // Narrow templates whenever the measured column can't hold the full
   // 1520px compact floor (13" MacBooks, dock-open Terminals). tableW===0
   // (pre-measure) keeps the full template to avoid a narrow flash at 1920.
-  const narrow = tableW > 0 && tableW < 1520;
+  const narrow = tableW > 0 && tableW < 1482;
   const subTabsRef = useRef<HTMLDivElement | null>(null);
   // ── The Liquidity-pools droplet: on the nav row's eye line, centred over
   // the Liquidity column header (founder 2026-10-24). No geometry is

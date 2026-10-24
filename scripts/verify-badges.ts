@@ -399,7 +399,10 @@ console.log("\n── 5. The chain pill — bottom-right of the token graphic on
   // ChainPill's corner class so the geometry is unchanged.
   {
     const dex = stripComments(read("src/components/launchpad/DexScreener.tsx"));
-    check(!/<ChainPill\b/.test(dex) && /<PairPill quote=\{row\.quote\} chain=\{row\.chain\} \/>/.test(dex) && /CHAIN_PILL_CORNER_CLASS/.test(dex), "DexScreener: the row's corner pill is the pool pair in the ChainPill corner slot (no <ChainPill>)");
+    // Founder 2026-10-24: the corner is the CHAIN badge again (the far-left
+    // plate is gone), the pool pair rides its hover. Still the ChainPill
+    // corner slot, still no <ChainPill>.
+    check(!/<ChainPill\b/.test(dex) && /<DexChainBadge row=\{row\} compact=\{compact\} \/>/.test(dex) && /function DexChainBadge\(/.test(dex) && /CHAIN_PILL_CORNER_CLASS/.test(dex) && !/PairPill/.test(dex), "DexScreener: the row's corner is the chain badge in the ChainPill corner slot, the pool pair in its hover (no <ChainPill>, no PairPill)");
   }
   // The LIVE pill stays in its top corner — nothing moved it to the bottom.
   const cue = stripComments(read("src/components/cuecards/CreatorTokenCueCard.tsx"));
@@ -417,7 +420,7 @@ console.log("\n── 5. The chain pill — bottom-right of the token graphic on
   // chain's graphic may stand in for another's, on the plate or the pill.
   const dexScreener = stripComments(read("src/components/launchpad/DexScreener.tsx"));
   check(!/CHAIN_FALLBACK_SRC/.test(dexScreener) && !/\?\?\s*["']\/chains\//.test(dexScreener), "DexScreener: a chain with no uploaded plate never borrows another chain's plate (no CHAIN_FALLBACK_SRC)");
-  check(/function DexChainPlate\(/.test(dexScreener) && (dexScreener.match(/<DexChainPlate\b/g) ?? []).length === 2, "and both row layouts render the far-left plate through DexChainPlate (img when uploaded, an honest stand-in otherwise)");
+  check(!/DexChainPlate/.test(dexScreener) && /const src = meta\.src \?\? VENDOR_CHAIN_ICON\[chain\] \?\? null;/.test(dexScreener) && /chain === "ethereum" \? \(\s*<EthereumChainLogo/.test(dexScreener) && !/\.slice\(0, 1\)/.test(dexScreener.slice(dexScreener.indexOf("function DexChainBadge("), dexScreener.indexOf("function DexAvatar("))), "and the badge is always a chain's LOGO — the uploaded plate, Ethereum's inline mark, or the vendor's chain icon; never a letter, never another chain's image");
   const badgesHelpers = stripComments(read("src/lib/launchpad/badges.ts"));
   check(/export function isExternalPairChain\(/.test(badgesHelpers) && ["base", "bnb", "ethereum", "hyperevm"].every((c) => badgesHelpers.includes(`chain === "${c}"`)), "isExternalPairChain names all four EVM pair chains (base, bnb, ethereum, hyperevm) — the ONE list");
   check(/export function chainPillFor\(/.test(badgesHelpers), "chainPillFor exists: no pill for an external pair, the badge chain otherwise");

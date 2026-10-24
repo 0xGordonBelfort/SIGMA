@@ -41,7 +41,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { Heart, Star } from "lucide-react";
+import { Heart, Rocket, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
 export interface Pt {
@@ -70,7 +70,7 @@ interface HeartFloat {
   id: string;
   x: number;
   y: number;
-  glyph: "heart" | "star";
+  glyph: "heart" | "star" | "rocket";
 }
 
 /** A celebratory "burst" diamond that fans out from the heart on tap —
@@ -140,7 +140,7 @@ export interface HeartReward {
   /** Which cue floats up from the trigger — a heart (default) or a star.
    *  Lets a "star" action (e.g. watchlist) flutter a star instead of a heart
    *  while still firing the identical diamond reward. */
-  glyph?: "heart" | "star" | "none";
+  glyph?: "heart" | "star" | "rocket" | "none";
   /* "none": a PURCHASE reward (bolt buys, diamond buys, vault wins) — the
      explosion and both diamond flights run, but no ♥/★ floats up: a heart
      over a buy would claim an action the user did not take. */
@@ -362,7 +362,7 @@ export function DiamondRewardsProvider({
             x: heartFrom.x,
             y: heartFrom.y,
             // Narrowed by the guard above — "none" never reaches this array.
-            glyph: (reward.glyph ?? "heart") as "heart" | "star",
+            glyph: (reward.glyph ?? "heart") as "heart" | "star" | "rocket",
           },
         ]);
         window.setTimeout(
@@ -578,6 +578,9 @@ function HeartFloatFx({ h }: { h: HeartFloat }) {
     >
       {isStar ? (
         <Star size={22} fill="currentColor" />
+      ) : h.glyph === "rocket" ? (
+        // The DEX rows' rocket (founder 2026-10-24) — same float, its glyph.
+        <Rocket size={22} fill="currentColor" />
       ) : (
         <Heart size={22} fill="currentColor" />
       )}
