@@ -152,6 +152,8 @@ model User {
   posts                    Post[]
   postDrafts               PostDraft[]
   cueHearts                CueHeart[]
+  dexRockets               DexRocket[]               @relation("DexRocketSender")
+  dexRocketsReceived       DexRocket[]               @relation("DexRocketCreator")
   bookmarks                Bookmark[]
   likes                    Like[]
   reposts                  Repost[]
@@ -753,6 +755,29 @@ model CueHeart {
 
   @@index([subjectId])
   @@index([userId, subjectId, createdAt])
+}
+
+// DEX screener 🚀 ledger (founder 2026-10-24) — one rocket per user per
+// token, the button stays lit. The token is the screener row's identity:
+// MarketToken's (chain, tokenAddress), EVM addresses lowercase. creatorId is
+// stamped at write time from the token's TokenLaunch — NULL when Sigma did
+// not launch it (or the rocketer launched it): the creator allocation zeroed.
+// src/lib/points.ts credits the rocketer, and the creator when set.
+// Hand-applied by prisma/sql/2026-10-24-dex-rocket.sql.
+model DexRocket {
+  id           String   @id @default(cuid())
+  userId       String
+  chain        String
+  tokenAddress String
+  creatorId    String?
+  createdAt    DateTime @default(now())
+
+  user    User  @relation("DexRocketSender", fields: [userId], references: [id], onDelete: Cascade)
+  creator User? @relation("DexRocketCreator", fields: [creatorId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, chain, tokenAddress])
+  @@index([chain, tokenAddress])
+  @@index([creatorId, createdAt])
 }
 
 // Composer "Save to drafts" — a dedicated table (NOT a Post.isDraft flag)

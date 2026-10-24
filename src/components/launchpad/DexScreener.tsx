@@ -93,6 +93,7 @@ import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import { useDexRows } from "./useDexRows";
+import { useDexRockets, type DexRocketsApi } from "./useDexRockets";
 import {
   byAge,
   rowsForSubTab,
@@ -1729,6 +1730,8 @@ interface RowHandlers {
   favorites: FavoritesApi;
   boosts: DexBoostsApi;
   rewards: ReturnType<typeof useDiamondRewards>;
+  /** The 🚀 ledger — hydrated counts + lit state, and the tap's write. */
+  rockets: DexRocketsApi;
   instantBuy: boolean;
   /** Quick Buy amount in DOLLARS (the shared sigma:quickbuy store). */
   buyAmountUsd: number;
@@ -1759,8 +1762,10 @@ function DexRowItem({
   const heartBtnRef = useRef<HTMLButtonElement>(null);
   const diamondChipRef = useRef<HTMLSpanElement>(null);
   const avatarRef = useRef<HTMLSpanElement>(null);
-  const [hearted, setHearted] = useState(false);
-  const [heartCount, setHeartCount] = useState(row.hearts);
+  // The rocket's count and lit state live in the table's ledger store
+  // (useDexRockets): hydrated from the server, so they survive reload.
+  const hearted = h.rockets.lit(launch.mint);
+  const heartCount = h.rockets.countOf(launch.mint, row.hearts);
   const [diamondCount, setDiamondCount] = useState(row.diamonds);
   const [pulse, setPulse] = useState(0);
   // ── TWO-TAP QUICK BUY (founder 2026-08-24, the live rooms' bolt
@@ -1832,8 +1837,15 @@ function DexRowItem({
   const hasSigmaCreator = isSigma && !!launch.creator;
   const fireHeart = (originEl: HTMLElement | null) => {
     if (hearted) return; // one diamond per token (the rocket stays lit)
-    setHearted(true);
-    setHeartCount((c) => c + 1);
+    // The server write (POST /api/dex-rockets): the ledger row credits the
+    // user and, when Sigma launched the token, its creator — the server
+    // resolves that itself. A refusal rolls back the count and the lit
+    // state (the store), the creator's ◆ +1 and the footer's +1 (here).
+    void h.rockets.fire(launch.mint, row.hearts).then((outcome) => {
+      if (outcome !== "refused") return;
+      if (hasSigmaCreator) setDiamondCount((c) => c - 1);
+      h.rewards?.revokeBonus(1);
+    });
     // The token's ◆ +1 (count AND its pop) is the creator side.
     if (hasSigmaCreator) {
       setDiamondCount((c) => c + 1);
@@ -2891,6 +2903,9 @@ export function DexScreener({
   const favorites = useLocalFavorites();
   const boosts = useDexBoosts();
   const rewards = useDiamondRewards();
+  // Every board row's id — the rocket store hydrates the real ones.
+  const rowIds = useMemo(() => allRows.map((r) => r.launch.mint), [allRows]);
+  const rockets = useDexRockets(rowIds);
   const demo = useDemoMode();
   // Every window is a measured vendor figure now, for every viewer.
   const windowShown: VolWindow = volWindow;
@@ -2960,6 +2975,7 @@ export function DexScreener({
     favorites,
     boosts,
     rewards,
+    rockets,
     // Round 20: rows read the SHARED sigma:quickbuy store (the header ⚡
     // Trade Settings panel is the single Quick Buy home) — the removed
     // second-bar cluster's tradePresets.instantBuy + local amount are
