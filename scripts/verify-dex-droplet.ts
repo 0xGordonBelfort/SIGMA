@@ -178,20 +178,28 @@ check(
   /useLayoutEffect\(\(\) => \{\s*measure\(\);\s*\}\);/.test(c) && /ro\.observe\(anchor\)/.test(c) && /ro\.observe\(frame\)/.test(c) && /window\.addEventListener\("resize", onScroll\)/.test(c) && /window\.addEventListener\("scroll", onScroll, \{ capture: true, passive: true \}\)/.test(c) && /document\.fonts\?\.ready/.test(c)
 );
 check(
-  "NO fallback slot: drawn only while its anchor is visible (IntersectionObserver); otherwise hidden in place, never moved",
-  /new IntersectionObserver\(/.test(c) && /const drawn = left !== null && anchorVisible;/.test(c) && /visibility: drawn \? "visible" : "hidden"/.test(c) && !/bottom-full|stacked|fallback slot =|top-\[/.test(c.replace(/no fallback/gi, ""))
+  "NO fallback slot: drawn only while its label is at least half visible, its box inside its frame and right of every keep-out control on ITS line; otherwise NOT DRAWN, in place — never moved",
+  /new IntersectionObserver\(/.test(c) && /e\.intersectionRatio >= 0\.5/.test(c) && /threshold: \[0, 0\.5\]/.test(c) && /const out = next < 0 \|\| next \+ btn\.offsetWidth > frame\.clientWidth \|\| next < keepOutRight;/.test(c) && /keepOut\?: \(\) => ReadonlyArray<HTMLElement \| null>;/.test(c) && /for \(const el of keepOut\?\.\(\) \?\? \[\]\)/.test(c) && /const sharesLine = k\.top < band\.bottom && k\.bottom > band\.top;/.test(c) && /if \(sharesLine\) keepOutRight = Math\.max\(keepOutRight, k\.right - f\.left \+ KEEP_OUT_GAP_PX\);/.test(c) && /const drawn = left !== null && anchorVisible && !blocked;/.test(c) && /visibility: drawn \? "visible" : "hidden"/.test(c) && !/bottom-full|stacked/.test(c)
 );
 check(
   "the screener computes nothing about the droplet: it mounts the component once in the second-nav row and hands it the anchor",
-  (s.match(/<LiquidityDroplet\b/g) ?? []).length === 1 && /<div ref=\{navRowRef\} className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">\s*(?:\{\s*\}\s*)*<LiquidityDroplet\s*anchorRef=\{liqLabelRef\}\s*onOpen=\{\(\) => onOpenLiquidity\?\.\(\)\}\s*onPlaced=\{setDropletBox\}\s*\/>/.test(s) && !/measureLiq|liqPos|LIQ_BTN_PX|getBoundingClientRect\(\)[^;]*liqLabel/.test(s)
+  (s.match(/<LiquidityDroplet\b/g) ?? []).length === 1 && /<div ref=\{navRowRef\} className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">\s*(?:\{\s*\}\s*)*<LiquidityDroplet\s*anchorRef=\{liqLabelRef\}\s*onOpen=\{\(\) => onOpenLiquidity\?\.\(\)\}\s*onPlaced=\{setDropletBox\}\s*keepOut=\{keepOutControls\}\s*\/>/.test(s) && !/measureLiq|liqPos|LIQ_BTN_PX|getBoundingClientRect\(\)[^;]*liqLabel/.test(s)
 );
 check(
   "exactly ONE Liquidity-pools button in the app's DEX surface (the component's); none in the screener, no stacked button, no header headroom for one",
   !/aria-label="Liquidity pools"/.test(s) && (c.match(/aria-label="Liquidity pools"/g) ?? []).length === 1 && !/dex-liquidity-pools-stacked|pt-9|!items-end/.test(s)
 );
 check(
-  "the nav's own controls give way: the sub-tab strip ends before the droplet (and pans), the informational totals yield — the droplet never moves",
-  /const max = sameLine \? Math\.max\(0, dropletBox\.left - 8 - strip\.offsetLeft\) : null;/.test(s) && /style=\{stripMaxPx !== null \? \{ maxWidth: stripMaxPx \} : undefined\}/.test(s) && /className=\{totalsYield \? "hidden" : "hidden items-center gap-3 min-\[1440px\]:inline-flex"\}/.test(s)
+  "the nav's own controls give way: the strip shrinks ONLY on a real overlap with its natural span (never below its first pill), the totals yield; both re-run on every resize — the droplet never moves",
+  /const naturalRight = strip\.offsetLeft \+ strip\.scrollWidth;/.test(s) && /sameLine && dropletBox\.left - 8 < naturalRight/.test(s) && /style=\{stripMaxPx !== null \? \{ maxWidth: stripMaxPx \} : undefined\}/.test(s) && /className=\{totalsYield \? "hidden" : "hidden items-center gap-3 min-\[1440px\]:inline-flex"\}/.test(s) && /new ResizeObserver\(\(\) => applyYield\(\)\)/.test(s) && /window\.addEventListener\("resize", applyYield\)/.test(s)
+);
+check(
+  "the strip's span is stable under its own maxWidth: every pill is shrink-0 + nowrap, so a narrowed strip pans instead of squeezing and the yield cannot undo itself",
+  /function TabButton\([\s\S]{0,400}?"shrink-0 whitespace-nowrap px-3 h-8 rounded-lg/.test(s)
+);
+check(
+  "the keep-out set is every left control that can share the droplet's line: the Filter cluster, the Time range group and the first sub-tab pill",
+  /farLeftRef\.current,\s*timeRangeRef\.current,\s*\(subTabsRef\.current\?\.querySelector\("button"\) as HTMLElement \| null\) \?\? null,/.test(s) && /<div ref=\{farLeftRef\} className="absolute left-0 top-0/.test(s) && /<div ref=\{timeRangeRef\} className="ml-\[176px\] shrink-0 lg:ml-\[221px\]">\s*<TimeRangeSelector/.test(s)
 );
 check(
   "its neighbours on the eye line are h-10: the Filter cluster (absolute left-0 top-0) and the Time range group",

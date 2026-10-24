@@ -47,6 +47,14 @@ export const MARKET_TOKEN_WINDOWS_SELECT = {
   quoteAddress: true,
 } satisfies Prisma.MarketTokenSelect;
 
+/** Tier 3: the legacy columns plus the 7d columns — 7d applied, the
+ *  2026-10-23 windows not. */
+export const MARKET_TOKEN_LEGACY_7D_SELECT = {
+  ...MARKET_TOKEN_LEGACY_SELECT,
+  change7dPct: true,
+  change7dAt: true,
+} satisfies Prisma.MarketTokenSelect;
+
 export const MISSING_7D_HINT =
   "MarketToken 7d columns missing — apply prisma/sql/2026-10-24-market-token-7d.sql";
 

@@ -10,9 +10,11 @@
 // the failure mode this flag exists to prevent.
 
 import { NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { CHAINS, type Chain } from "@/lib/marketTokens/dexscreener";
 import {
+  MARKET_TOKEN_LEGACY_7D_SELECT,
   MARKET_TOKEN_LEGACY_SELECT,
   MARKET_TOKEN_WINDOWS_SELECT,
   MISSING_7D_HINT,
@@ -22,6 +24,13 @@ import {
 import { servable7d } from "@/lib/marketTokens/coingecko7d";
 
 export const dynamic = "force-dynamic";
+
+/** What every read tier returns: the windows' columns (nulls when absent)
+ *  and the 7d pair (nulls when absent). */
+type BoardRow = Prisma.MarketTokenGetPayload<{ select: typeof MARKET_TOKEN_WINDOWS_SELECT }> & {
+  change7dPct: Prisma.Decimal | null;
+  change7dAt: Date | null;
+};
 
 /** Rows older than this are reported as stale. The sync runs every 5
  *  minutes, so 20 covers a couple of missed passes without crying wolf. */
@@ -67,49 +76,56 @@ export async function GET(req: Request) {
     // Real data ALWAYS loads (founder 2026-10-24): a database that has not
     // run the 2026-10-23 window/quote SQL answers the legacy columns, the
     // windows read null (an em dash on the board), and the log says why.
-    // Three tiers: everything → without the 2026-10-24 7d columns → without
-    // the 2026-10-23 windows too. Each missing tier reads null on the board.
+    // Tiers, most complete first: everything → without the 7d columns →
+    // without the 2026-10-23 windows (7d kept) → the legacy columns. A tier
+    // is tried only when the one before it failed on a MISSING COLUMN; each
+    // missing group reads null on the board, and the log names the group.
     let windowsMissing = false;
     let sevenDayMissing = false;
-    const rows = await prisma.marketToken
-      .findMany({ where, orderBy, take: limit })
-      .catch(async (err) => {
-        if (!isMissingColumn(err)) throw err;
+    const noWindows = {
+      volume5mUsd: null,
+      volume1hUsd: null,
+      volume6hUsd: null,
+      txns5m: null,
+      txns1h: null,
+      txns6h: null,
+      quoteSymbol: null,
+      quoteAddress: null,
+    };
+    const noSevenDay = { change7dPct: null, change7dAt: null };
+    const tiers: Array<() => Promise<BoardRow[]>> = [
+      () => prisma.marketToken.findMany({ where, orderBy, take: limit }),
+      async () => {
+        const r = await prisma.marketToken.findMany({ where, orderBy, take: limit, select: MARKET_TOKEN_WINDOWS_SELECT });
         sevenDayMissing = true;
-        console.error(`[market-tokens] ${MISSING_7D_HINT}`);
-        const noSevenDay = { change7dPct: null, change7dAt: null, coingeckoId: null, coingeckoCheckedAt: null };
+        return r.map((x) => ({ ...x, ...noSevenDay }));
+      },
+      async () => {
+        const r = await prisma.marketToken.findMany({ where, orderBy, take: limit, select: MARKET_TOKEN_LEGACY_7D_SELECT });
+        windowsMissing = true;
+        sevenDayMissing = false;
+        return r.map((x) => ({ ...x, ...noWindows }));
+      },
+      async () => {
+        const r = await prisma.marketToken.findMany({ where, orderBy, take: limit, select: MARKET_TOKEN_LEGACY_SELECT });
+        windowsMissing = true;
+        sevenDayMissing = true;
+        return r.map((x) => ({ ...x, ...noWindows, ...noSevenDay }));
+      },
+    ];
+    const loadRows = async (): Promise<BoardRow[]> => {
+      for (const tier of tiers) {
         try {
-          const withWindows = await prisma.marketToken.findMany({
-            where,
-            orderBy,
-            take: limit,
-            select: MARKET_TOKEN_WINDOWS_SELECT,
-          });
-          return withWindows.map((r) => ({ ...r, ...noSevenDay }));
-        } catch (err2) {
-          if (!isMissingColumn(err2)) throw err2;
-          windowsMissing = true;
-          console.error(`[market-tokens] ${MISSING_WINDOWS_HINT}`);
-          const legacy = await prisma.marketToken.findMany({
-            where,
-            orderBy,
-            take: limit,
-            select: MARKET_TOKEN_LEGACY_SELECT,
-          });
-          return legacy.map((r) => ({
-            ...r,
-            volume5mUsd: null,
-            volume1hUsd: null,
-            volume6hUsd: null,
-            txns5m: null,
-            txns1h: null,
-            txns6h: null,
-            quoteSymbol: null,
-            quoteAddress: null,
-            ...noSevenDay,
-          }));
+          return await tier();
+        } catch (err) {
+          if (!isMissingColumn(err)) throw err;
         }
-      });
+      }
+      throw new Error("no MarketToken select tier succeeded");
+    };
+    const rows = await loadRows();
+    if (windowsMissing) console.error(`[market-tokens] ${MISSING_WINDOWS_HINT}`);
+    if (sevenDayMissing) console.error(`[market-tokens] ${MISSING_7D_HINT}`);
 
     const newest = rows.reduce<number>(
       (acc, r) => Math.max(acc, r.lastSyncedAt.getTime()),

@@ -17,10 +17,16 @@
 //   • re-measured after EVERY layout it can observe: each render, a resize
 //     of the anchor or the row, a window resize, any scroll (capture — the
 //     table's own horizontal scroller included), and when web fonts settle.
-//   • drawn only while its anchor is actually visible (IntersectionObserver,
-//     which honours the table scroller's clipping). There is no fallback
-//     position anywhere: when the Liquidity label is not on screen, neither
-//     is the droplet.
+//   • drawn only while its anchor is at least half visible
+//     (IntersectionObserver, which honours the table scroller's clipping),
+//     its own box stays inside its frame, and it does not reach left of the
+//     right edge of any host control that shares ITS line (`keepOut` — the
+//     Filter cluster, the Time range chips, the first sub-tab pill). Only
+//     controls whose vertical band overlaps the droplet's count: below lg
+//     the row wraps and the strip drops to its own line, where it cannot
+//     collide, while the chips stay on the droplet's line. Otherwise it is
+//     NOT DRAWN, in place — never moved. There is no fallback position
+//     anywhere.
 //
 // The nav row's own controls give way to it, never the reverse: it reports
 // its box through `onPlaced` so the host can shorten the sub-tab strip and
@@ -30,6 +36,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Droplet } from "lucide-react";
+
+/** The gap kept between the droplet and a keep-out control — a spacing rule
+ *  for WHETHER it is drawn, never part of WHERE. */
+const KEEP_OUT_GAP_PX = 8;
 
 export interface DropletBox {
   /** Left / right edges in the positioning frame (the nav row), px. */
@@ -41,15 +51,21 @@ export function LiquidityDroplet({
   anchorRef,
   onOpen,
   onPlaced,
+  keepOut,
 }: {
   /** The Liquidity header label element — the ONLY input to the position. */
   anchorRef: React.RefObject<HTMLElement | null>;
+  /** The controls the droplet may not cover. Each one that shares its line
+   *  sets an edge (its right + a gap) the droplet may not reach left of —
+   *  they decide only WHETHER it is drawn, never where. */
+  keepOut?: () => ReadonlyArray<HTMLElement | null>;
   onOpen: () => void;
   /** The droplet's box in its frame, or null while it is not drawn. */
   onPlaced?: (box: DropletBox | null) => void;
 }) {
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const [left, setLeft] = useState<number | null>(null);
+  const [blocked, setBlocked] = useState(false);
   const [anchorVisible, setAnchorVisible] = useState(false);
   const placedRef = useRef<string>("");
 
@@ -69,7 +85,20 @@ export function LiquidityDroplet({
     }
     const next = Math.round(a.left + a.width / 2 - f.left - btn.offsetWidth / 2);
     setLeft((prev) => (prev === next ? prev : next));
-  }, [anchorRef]);
+    // Not drawn (never moved) when it would leave its frame or cover a
+    // keep-out control on its own line. Its vertical band does not depend
+    // on the horizontal measure (top-0, h-10), so reading it here is safe.
+    const band = btn.getBoundingClientRect();
+    let keepOutRight = -Infinity;
+    for (const el of keepOut?.() ?? []) {
+      const k = el?.getBoundingClientRect();
+      if (!k || k.width === 0) continue;
+      const sharesLine = k.top < band.bottom && k.bottom > band.top;
+      if (sharesLine) keepOutRight = Math.max(keepOutRight, k.right - f.left + KEEP_OUT_GAP_PX);
+    }
+    const out = next < 0 || next + btn.offsetWidth > frame.clientWidth || next < keepOutRight;
+    setBlocked((prev) => (prev === out ? prev : out));
+  }, [anchorRef, keepOut]);
 
   // After every render's layout.
   useLayoutEffect(() => {
@@ -92,8 +121,10 @@ export function LiquidityDroplet({
     });
     const io = anchor
       ? new IntersectionObserver(
-          (entries) => setAnchorVisible(entries.some((e) => e.isIntersecting)),
-          { threshold: 0.5 }
+          (entries) => setAnchorVisible(entries.some((e) => e.intersectionRatio >= 0.5)),
+          // 0 guarantees a callback on full exit; 0.5 = "the label is on
+          // screen" (a sliver does not count).
+          { threshold: [0, 0.5] }
         )
       : null;
     if (anchor && io) io.observe(anchor);
@@ -109,7 +140,7 @@ export function LiquidityDroplet({
     // re-subscribe when it changes.
   }, [anchorRef, anchorRef.current, measure]);
 
-  const drawn = left !== null && anchorVisible;
+  const drawn = left !== null && anchorVisible && !blocked;
 
   // Report the box to the host so its own controls can give way.
   useEffect(() => {

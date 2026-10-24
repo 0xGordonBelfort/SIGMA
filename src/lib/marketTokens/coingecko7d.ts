@@ -121,10 +121,14 @@ export function coinIdFor(
   return idx.get(`${p.platform}:${normalizeAddress(chain, tokenAddress)}`) ?? null;
 }
 
+/** A 7d figure beyond this is not a price change we can trust or store
+ *  (the column is Decimal(10,4), max 999,999.9999): refused, not written. */
+export const MAX_ABS_7D_PCT = 100_000;
+
 export type SevenDayVerdict =
   | { kind: "value"; pct: number | null }
   | { kind: "keep" }
-  | { kind: "refuse"; reason: "PRICE_MISMATCH" };
+  | { kind: "refuse"; reason: "PRICE_MISMATCH" | "OUT_OF_RANGE" };
 
 /** One row's verdict from the /coins/markets response, JOINED BY ID:
  *  missing id → keep the last known reading; a price that disagrees with
@@ -136,7 +140,7 @@ export function verdictFor(
 ): SevenDayVerdict {
   const m = byId.get(coinId);
   if (!m) return { kind: "keep" };
-  const cg = m.current_price;
+  const cg = typeof m.current_price === "number" ? m.current_price : null;
   if (cg && boardPriceUsd && cg > 0 && boardPriceUsd > 0) {
     const ratio = cg / boardPriceUsd;
     if (ratio > 1 + PRICE_SANITY || ratio < 1 / (1 + PRICE_SANITY)) {
@@ -144,7 +148,9 @@ export function verdictFor(
     }
   }
   const v = m.price_change_percentage_7d_in_currency;
-  return { kind: "value", pct: typeof v === "number" && Number.isFinite(v) ? Math.round(v * 10_000) / 10_000 : null };
+  if (typeof v !== "number" || !Number.isFinite(v)) return { kind: "value", pct: null };
+  if (Math.abs(v) >= MAX_ABS_7D_PCT) return { kind: "refuse", reason: "OUT_OF_RANGE" };
+  return { kind: "value", pct: Math.round(v * 10_000) / 10_000 };
 }
 
 /** A stored reading the read route may serve: within 24h of our fetch. */
@@ -206,10 +212,21 @@ export type SevenDayResult = {
   kept: number;
   refused: number;
   error: string | null;
+  /** Write batches that failed (each batch fails alone; the rest go on). */
+  batchErrors: number;
 };
 
+/** Time one CoinGecko call may take, plus margin — the step does not START a
+ *  call with less than this left before its deadline. */
+const CALL_RESERVE_MS = FETCH_TIMEOUT_MS + 2_000;
+
 /** The sync's 7d step. Never throws; never blanks a stored reading on error. */
-export async function runSevenDayStep(now = new Date()): Promise<SevenDayResult> {
+export async function runSevenDayStep(
+  now = new Date(),
+  /** Epoch ms the whole invocation must be done by (the cron's maxDuration
+   *  minus a margin). The step never starts a call it cannot finish. */
+  deadlineAt = Number.POSITIVE_INFINITY
+): Promise<SevenDayResult> {
   const out: SevenDayResult = {
     ran: false,
     skipped: null,
@@ -221,7 +238,9 @@ export async function runSevenDayStep(now = new Date()): Promise<SevenDayResult>
     kept: 0,
     refused: 0,
     error: null,
+    batchErrors: 0,
   };
+  const timeLeft = () => deadlineAt - Date.now();
   const cfg = cgConfig();
   if (!cfg) {
     out.skipped = "NO_KEY";
@@ -270,13 +289,24 @@ export async function runSevenDayStep(now = new Date()): Promise<SevenDayResult>
     return out;
   }
   out.ran = true;
+  // One write batch failing (one bad row) must not cost the others.
+  const runBatches = async (ops: Prisma.PrismaPromise<unknown>[]) => {
+    for (let i = 0; i < ops.length; i += 50) {
+      try {
+        await prisma.$transaction(ops.slice(i, i + 50));
+      } catch (err) {
+        out.batchErrors++;
+        console.error("[market-tokens:7d] write batch failed:", (err as Error).message);
+      }
+    }
+  };
 
   try {
     // ── The contract → id map, rebuilt at most every LIST_COOLDOWN_MS and only
     // when some row's mapping is unchecked or older than MAP_TTL_MS.
     const lastListAt = rows.reduce((acc, r) => Math.max(acc, r.coingeckoCheckedAt?.getTime() ?? 0), 0);
     const stale = rows.some((r) => !r.coingeckoCheckedAt || t - r.coingeckoCheckedAt.getTime() > MAP_TTL_MS);
-    if (stale && (!lastListAt || t - lastListAt > LIST_COOLDOWN_MS)) {
+    if (stale && (!lastListAt || t - lastListAt > LIST_COOLDOWN_MS) && timeLeft() > 2 * CALL_RESERVE_MS) {
       const assetPlatforms = await cgGet<Array<{ id: string; chain_identifier: number | null }>>(cfg, "/asset_platforms");
       const platforms = verifiedPlatforms(assetPlatforms);
       const coins = await cgGet<Array<{ id: string; platforms?: Record<string, string | null> }>>(cfg, "/coins/list?include_platform=true");
@@ -294,7 +324,7 @@ export async function runSevenDayStep(now = new Date()): Promise<SevenDayResult>
           select: { id: true },
         });
       });
-      for (let i = 0; i < updates.length; i += 50) await prisma.$transaction(updates.slice(i, i + 50));
+      await runBatches(updates);
       out.listRefreshed = true;
     }
 
@@ -304,6 +334,10 @@ export async function runSevenDayStep(now = new Date()): Promise<SevenDayResult>
     const ids = [...new Set(mapped.map((r) => r.coingeckoId as string))];
     const byId = new Map<string, { current_price: number | null; price_change_percentage_7d_in_currency: number | null }>();
     for (let i = 0; i < ids.length; i += MARKETS_BATCH) {
+      if (timeLeft() < CALL_RESERVE_MS) {
+        out.error = "DEADLINE";
+        break;
+      }
       const chunk = ids.slice(i, i + MARKETS_BATCH);
       const page = await cgGet<
         Array<{ id: string; current_price: number | null; price_change_percentage_7d_in_currency: number | null }>
@@ -332,7 +366,7 @@ export async function runSevenDayStep(now = new Date()): Promise<SevenDayResult>
         })
       );
     }
-    for (let i = 0; i < writes.length; i += 50) await prisma.$transaction(writes.slice(i, i + 50));
+    await runBatches(writes);
   } catch (err) {
     // 429 / timeout / 5xx: the stored readings stand; the next run retries.
     out.error = err instanceof CgHttpError ? `HTTP_${err.status}` : (err as Error).name === "AbortError" ? "TIMEOUT" : (err as Error).message;

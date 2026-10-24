@@ -24,6 +24,7 @@ import {
   LIST_COOLDOWN_MS,
   MAP_TTL_MS,
   SEVEN_DAY_MAX_AGE_MS,
+  MAX_ABS_7D_PCT,
   buildContractIndex,
   cgConfig,
   coinIdFor,
@@ -104,6 +105,8 @@ section("§B  The verdict (executed)");
   const v4 = verdictFor(byId, "missing", 1);
   check("an id missing from the response KEEPS the last reading (never blanks it)", v4.kind === "keep");
   const now = Date.parse("2026-10-24T12:00:00Z");
+  const v5 = verdictFor(new Map([["huge", { current_price: 1, price_change_percentage_7d_in_currency: 2_000_000 }]]), "huge", 1);
+  check(`a 7d figure at or beyond ±${MAX_ABS_7D_PCT.toLocaleString()}% is REFUSED, never written (the column is Decimal(10,4))`, v5.kind === "refuse" && (v5 as { reason: string }).reason === "OUT_OF_RANGE");
   check("a reading is served within 24h of OUR fetch and expires after (ToS §6.1)", servable7d(5, new Date(now - 60_000), now) === 5 && servable7d(5, new Date(now - SEVEN_DAY_MAX_AGE_MS - 1), now) === null && servable7d(null, new Date(now), now) === null);
 }
 
@@ -119,11 +122,16 @@ section("§C  The wiring");
   const lib = read("src/lib/marketTokens/coingecko7d.ts");
   check("the step never throws and keeps stored readings on any error (429 / timeout / 5xx)", /export async function runSevenDayStep[\s\S]*?\} catch \(err\) \{\s*out\.error =/.test(lib) && !/change7dPct: null, change7dAt: null[\s\S]{0,40}catch/.test(lib));
   check("a row that LOSES its mapping loses its reading with it; markets are joined by id, ≤250 ids a call, only price_change_percentage=7d asked", /\{ coingeckoId: null, coingeckoCheckedAt: now, change7dPct: null, change7dAt: null \}/.test(lib) && /for \(const m of page\) byId\.set\(m\.id, m\);/.test(lib) && /price_change_percentage=7d`/.test(lib) && /const MARKETS_BATCH = 250;/.test(lib));
+  check("one failed write batch does not stop the others (counted in batchErrors)", /const runBatches = async/.test(lib) && /out\.batchErrors\+\+;/.test(lib) && !/for \(let i = 0; i < (writes|updates)\.length; i \+= 50\) await prisma\.\$transaction/.test(lib));
+  check("a deadline: the step starts no CoinGecko call it cannot finish (list refresh needs two calls' reserve, each markets page one)", /deadlineAt = Number\.POSITIVE_INFINITY/.test(lib) && /timeLeft\(\) > 2 \* CALL_RESERVE_MS/.test(lib) && /if \(timeLeft\(\) < CALL_RESERVE_MS\) \{\s*out\.error = "DEADLINE";/.test(lib));
   const sync = read("src/lib/marketTokens/sync.ts");
-  check("the sync runs the step after its upserts and reports it", /out\.sevenDay = await runSevenDayStep\(now\);/.test(sync) && /sevenDay: SevenDayResult \| null;/.test(sync));
+  check("the sync hands the step what is left of the cron's 60s (started + 52s)", /const syncStartedAt = Date\.now\(\);/.test(sync) && /runSevenDayStep\(now, syncStartedAt \+ SEVEN_DAY_DEADLINE_MS\)/.test(sync) && /const SEVEN_DAY_DEADLINE_MS = 52_000;/.test(sync));
+  check("the sync runs the step after its upserts and reports it", /out\.sevenDay = await runSevenDayStep\(now, syncStartedAt \+ SEVEN_DAY_DEADLINE_MS\);/.test(sync) && /sevenDay: SevenDayResult \| null;/.test(sync));
   check("the sync's upserts return only their id (they never touch the 7d columns, so a DB without them still syncs)", /update: d,\s*select: \{ id: true \},/.test(sync));
   const route = read("src/app/api/market-tokens/route.ts");
-  check("the read falls back in tiers: everything → without 7d (SEVEN_DAY_COLUMNS_MISSING) → without the windows too", /select: MARKET_TOKEN_WINDOWS_SELECT,/.test(route) && /select: MARKET_TOKEN_LEGACY_SELECT,/.test(route) && /degraded: "SEVEN_DAY_COLUMNS_MISSING"/.test(route));
+  check("the read falls back in FOUR tiers: everything → without 7d → without the windows but WITH 7d → legacy; only on a missing column", /select: MARKET_TOKEN_WINDOWS_SELECT/.test(route) && /select: MARKET_TOKEN_LEGACY_7D_SELECT/.test(route) && /select: MARKET_TOKEN_LEGACY_SELECT/.test(route) && /if \(!isMissingColumn\(err\)\) throw err;/.test(route) && /degraded: "SEVEN_DAY_COLUMNS_MISSING"/.test(route));
+  const dex = read("src/components/launchpad/DexScreener.tsx");
+  check("CoinGecko's attribution shows below the rows (outside the header grid) whenever a real row carries a 7d figure", /allRows\.slice\(0, realRowCount\)\.some\(\(r\) => r\.change7d !== null\)/.test(dex) && /Powered by CoinGecko/.test(dex) && /data-testid="dex-coingecko-attribution"/.test(dex) && /text-\[11px\]/.test(dex.slice(dex.indexOf("dex-coingecko-attribution") - 200, dex.indexOf("dex-coingecko-attribution"))));
   check("the read serves 7d only within 24h of the fetch", /change7dPct: servable7d\(/.test(route));
   const data = read("src/components/launchpad/dexScreenerData.ts");
   check("the row's 7d column reads it (null = em dash); 1h and 24h stay DexScreener's", /change7d: t\.change7dPct \?\? null,/.test(data) && /change1h: t\.change1hPct,/.test(data) && /change24h: orZero\(t\.change24hPct\),/.test(data));

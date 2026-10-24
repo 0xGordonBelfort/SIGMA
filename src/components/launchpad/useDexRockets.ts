@@ -14,9 +14,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isLedgerSubject } from "@/lib/dexRockets";
 
-/** What a tap came to. "recorded" / "already" = the ledger holds it;
+/** What a tap came to. "recorded" = a new ledger row (the diamonds are
+ *  real); "duplicate" = the SERVER already held this user's rocket (another
+ *  tab or device) — the button stays lit, but this tap credited nothing;
+ *  "already" = the client's own lit / in-flight guard (nothing sent);
  *  "local" = a fixture row, session-only; "refused" = rolled back. */
-export type RocketOutcome = "recorded" | "already" | "local" | "refused";
+export type RocketOutcome = "recorded" | "duplicate" | "already" | "local" | "refused";
 
 export type DexRocketsApi = {
   /** The row's rocket count — the ledger's once hydrated, else `fallback`. */
@@ -37,6 +40,10 @@ export function useDexRockets(ids: string[]): DexRocketsApi {
   // Ids with a tap in flight: a hydrate that lands mid-tap must not
   // overwrite the optimistic count with the pre-tap figure.
   const pending = useRef<Set<string>>(new Set());
+  // When each id was last TAPPED (performance.now()). A hydrate batch whose
+  // request was sent before a tap must not overwrite that tap, even when
+  // its answer lands after the POST settled (review 2026-10-24).
+  const tappedAt = useRef<Map<string, number>>(new Map());
   // The latest state for `fire`, which stays referentially stable.
   const countsRef = useRef(counts);
   countsRef.current = counts;
@@ -57,6 +64,9 @@ export function useDexRockets(ids: string[]): DexRocketsApi {
     (async () => {
       for (let i = 0; i < all.length; i += HYDRATE_BATCH) {
         const batch = all.slice(i, i + HYDRATE_BATCH);
+        const sentAt = performance.now();
+        const stale = (id: string) =>
+          pending.current.has(id) || (tappedAt.current.get(id) ?? -1) >= sentAt;
         try {
           const res = await fetch(
             `/api/dex-rockets?ids=${batch.map(encodeURIComponent).join(",")}`,
@@ -72,7 +82,7 @@ export function useDexRockets(ids: string[]): DexRocketsApi {
           setCounts((prev) => {
             const next = { ...prev };
             for (const id of batch) {
-              if (pending.current.has(id)) continue;
+              if (stale(id)) continue;
               next[id] = data.counts?.[id] ?? 0;
             }
             return next;
@@ -80,7 +90,7 @@ export function useDexRockets(ids: string[]): DexRocketsApi {
           setLitIds((prev) => {
             const next = new Set(prev);
             for (const id of batch) {
-              if (pending.current.has(id)) continue;
+              if (stale(id)) continue;
               if (mine.has(id)) next.add(id);
               else next.delete(id);
             }
@@ -113,6 +123,7 @@ export function useDexRockets(ids: string[]): DexRocketsApi {
       setCounts((prev) => ({ ...prev, [id]: before + 1 }));
       if (!isLedgerSubject(id)) return "local";
       pending.current.add(id);
+      tappedAt.current.set(id, performance.now());
       const rollback = () => {
         setLitIds((prev) => {
           const next = new Set(prev);
@@ -139,7 +150,7 @@ export function useDexRockets(ids: string[]): DexRocketsApi {
         if (typeof data.count === "number") {
           setCounts((prev) => ({ ...prev, [id]: data.count! }));
         }
-        return data.already ? "already" : "recorded";
+        return data.already ? "duplicate" : "recorded";
       } catch {
         rollback();
         return "refused";

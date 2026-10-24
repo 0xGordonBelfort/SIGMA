@@ -1196,7 +1196,12 @@ function TabButton({
       aria-selected={active}
       onClick={onClick}
       className={cn(
-        "px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
+        // shrink-0 + nowrap: a pill keeps its natural width, so a strip that is
+        // narrower than its pills PANS (overflow-x-auto) instead of squeezing
+        // them. That also makes the strip's scrollWidth its natural span at
+        // any maxWidth, which the droplet yield below relies on: if the pills
+        // could shrink, every yield would read a smaller span and undo itself.
+        "shrink-0 whitespace-nowrap px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
         active
           ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04]"
           : "text-ink-300 hover:-translate-y-0.5 hover:text-white hover:bg-green-500/10"
@@ -1840,7 +1845,10 @@ function DexRowItem({
     // resolves that itself. A refusal rolls back the count and the lit
     // state (the store), the creator's ◆ +1 and the footer's +1 (here).
     void h.rockets.fire(launch.mint, row.hearts).then((outcome) => {
-      if (outcome !== "refused") return;
+      // "duplicate": the server already held this user's rocket — the
+      // button stays lit, but no diamond was recorded, so the footer's +1
+      // and the creator's ◆ +1 come back off like a refusal's.
+      if (outcome !== "refused" && outcome !== "duplicate") return;
       if (hasSigmaCreator) setDiamondCount((c) => c - 1);
       h.rewards?.revokeBonus(1);
     });
@@ -2836,7 +2844,7 @@ export function DexScreener({
   const [dropletBox, setDropletBox] = useState<DropletBox | null>(null);
   const [stripMaxPx, setStripMaxPx] = useState<number | null>(null);
   const [totalsYield, setTotalsYield] = useState(false);
-  useLayoutEffect(() => {
+  const applyYield = useCallback(() => {
     const strip = subTabsRef.current;
     const nav = navRowRef.current;
     // The totals' natural width, remembered while they are shown, so hiding
@@ -2844,18 +2852,53 @@ export function DexScreener({
     const tw = totalsRef.current?.offsetWidth ?? 0;
     if (tw > 0) totalsWidthRef.current = tw;
     if (!strip || !nav || !dropletBox) {
-      setStripMaxPx(null);
-      setTotalsYield(false);
+      setStripMaxPx((p) => (p === null ? p : null));
+      setTotalsYield((p) => (p === false ? p : false));
       return;
     }
     // Same line only (below lg the row wraps and the strip has its own line).
     const sameLine = strip.offsetTop < 40;
-    const max = sameLine ? Math.max(0, dropletBox.left - 8 - strip.offsetLeft) : null;
+    // Shrink ONLY on a real overlap with the strip's natural span. The pills
+    // are shrink-0, so scrollWidth IS that span whatever maxWidth is applied
+    // (no flip-flop between yields). On a shared line the droplet is never
+    // drawn left of the first pill (it is in keepOutControls), so the strip
+    // always keeps at least one pill.
+    const naturalRight = strip.offsetLeft + strip.scrollWidth;
+    const max =
+      sameLine && dropletBox.left - 8 < naturalRight
+        ? Math.max(0, dropletBox.left - 8 - strip.offsetLeft)
+        : null;
     setStripMaxPx((p) => (p === max ? p : max));
     const totalsLeft = nav.clientWidth - totalsWidthRef.current;
     const collide = totalsWidthRef.current > 0 && dropletBox.right + 8 > totalsLeft;
     setTotalsYield((p) => (p === collide ? p : collide));
   }, [dropletBox]);
+  useLayoutEffect(() => {
+    applyYield();
+  }, [applyYield]);
+  // …and on every resize, not only when the droplet moves.
+  useEffect(() => {
+    const ro = new ResizeObserver(() => applyYield());
+    if (navRowRef.current) ro.observe(navRowRef.current);
+    window.addEventListener("resize", applyYield);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", applyYield);
+    };
+  }, [applyYield]);
+  // The controls the droplet may never cover. It checks each against its
+  // own line, so the wrapped layout below lg (chips on line 1, strip on
+  // line 2) is handled without a breakpoint here.
+  const farLeftRef = useRef<HTMLDivElement | null>(null);
+  const timeRangeRef = useRef<HTMLDivElement | null>(null);
+  const keepOutControls = useCallback(
+    (): ReadonlyArray<HTMLElement | null> => [
+      farLeftRef.current,
+      timeRangeRef.current,
+      (subTabsRef.current?.querySelector("button") as HTMLElement | null) ?? null,
+    ],
+    []
+  );
   const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
   // Restore persisted filters after mount (kept out of the initial state to
   // avoid an SSR/client hydration mismatch).
@@ -2988,6 +3031,7 @@ export function DexScreener({
           anchorRef={liqLabelRef}
           onOpen={() => onOpenLiquidity?.()}
           onPlaced={setDropletBox}
+          keepOut={keepOutControls}
         />
         {/* FAR LEFT — Liquidity teardrop → layout toggle → Filter. Absolute so
             the Time Range lines up under the top-nav "DEX" tab (the ~221px
@@ -2995,7 +3039,7 @@ export function DexScreener({
             here from the right cluster — the LEFT end of the bar, on the same
             vertical line as the screener rows below (left-0 = the table's
             left edge). Behavior unchanged. */}
-        <div className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
+        <div ref={farLeftRef} className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
           <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
           <DexFilterMenu filters={filters} onChange={setFilters} />
         </div>
@@ -3013,7 +3057,7 @@ export function DexScreener({
             alignment below lg, where that nav isn't on screen. 176px still
             clears the cluster; ml-0 would put the selector straight on top
             of the Filter button. */}
-        <div className="ml-[176px] shrink-0 lg:ml-[221px]">
+        <div ref={timeRangeRef} className="ml-[176px] shrink-0 lg:ml-[221px]">
           <TimeRangeSelector
             value={windowShown}
             onChange={setVolWindow}
@@ -3197,6 +3241,23 @@ export function DexScreener({
                   h={handlers}
                 />
               ))}
+              {/* CoinGecko's attribution (its API terms require it on the
+                  free / Demo plans) — whenever a REAL row (the first
+                  realRowCount; fixtures follow them) shows a 7d figure. Below
+                  the rows, outside the header grid. */}
+              {allRows.slice(0, realRowCount).some((r) => r.change7d !== null) && (
+                <p className="pt-2 text-right text-[11px] font-semibold text-ink-500" data-testid="dex-coingecko-attribution">
+                  7d change:{" "}
+                  <a
+                    href="https://www.coingecko.com/en/api"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-ink-300 underline-offset-2 hover:text-white hover:underline"
+                  >
+                    Powered by CoinGecko
+                  </a>
+                </p>
+              )}
             </div>
           )}
         </div>

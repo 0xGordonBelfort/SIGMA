@@ -82,6 +82,10 @@ export type SyncResult = {
  *  on a run that actually succeeded (see the contract above). */
 const PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** The 7d step must be done this long after the sync started — the cron
+ *  route's maxDuration is 60s; this leaves a margin for the response. */
+const SEVEN_DAY_DEADLINE_MS = 52_000;
+
 /** Below this many rows we assume a partial outage and skip pruning. */
 const HEALTHY_BATCH = 20;
 
@@ -92,6 +96,7 @@ export async function runMarketTokenSync(
   now = new Date(),
   opts: { budgetMs?: number; concurrency?: number } = {}
 ): Promise<SyncResult> {
+  const syncStartedAt = Date.now();
   const out: SyncResult = {
     fetched: 0,
     upserted: 0,
@@ -336,8 +341,10 @@ export async function runMarketTokenSync(
   }
 
   // 7d from CoinGecko, on its own cadence (≤ every 20 min) — never throws,
-  // never blanks a stored reading, skips without a key in production.
-  out.sevenDay = await runSevenDayStep(now);
+  // never blanks a stored reading, skips without a key in production. It is
+  // handed what is left of the cron's 60s (maxDuration) minus a margin, and
+  // starts no CoinGecko call it cannot finish inside that.
+  out.sevenDay = await runSevenDayStep(now, syncStartedAt + SEVEN_DAY_DEADLINE_MS);
 
   return out;
 }
