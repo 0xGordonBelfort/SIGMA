@@ -41,7 +41,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { Heart, Rocket, Star } from "lucide-react";
+import { Heart, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 
 export interface Pt {
@@ -579,8 +579,9 @@ function HeartFloatFx({ h }: { h: HeartFloat }) {
       {isStar ? (
         <Star size={22} fill="currentColor" />
       ) : h.glyph === "rocket" ? (
-        // The DEX rows' rocket (founder 2026-10-24) — same float, its glyph.
-        <Rocket size={22} fill="currentColor" />
+        // The DEX rows' rocket (founder 2026-10-24) — the native emoji, the
+        // same float.
+        <span className="text-[22px] leading-none">🚀</span>
       ) : (
         <Heart size={22} fill="currentColor" />
       )}

@@ -48,7 +48,6 @@ import {
   type LucideIcon,
   Loader2,
   RotateCw,
-  Rocket,
 } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
@@ -2207,29 +2206,33 @@ function DexRowItem({
         {/* Social / Actions — fixed sub-grid, column-aligned across rows.
             Order: heart · diamond · buy⚡ · 3-dot. */}
         <div className={ACTION_GRID} onClick={(e) => e.stopPropagation()}>
-          {/* Rocket (was the heart — founder 2026-10-24) */}
-          <button
-            type="button"
-            ref={heartBtnRef}
-            onClick={onHeart}
-            aria-pressed={hearted}
-            aria-label={`Rocket $${launch.ticker}`}
-            data-testid="dex-row-rocket"
-            className={cn(
-              "inline-flex w-full items-center justify-center gap-1 text-[13px] font-extrabold tabular-nums transition-all duration-150 active:scale-90",
-              hearted ? "text-rose-300" : "text-rose-400 hover:text-rose-300"
-            )}
-          >
-            <Rocket
-              size={15}
-              fill="currentColor"
-              strokeWidth={1.5}
-              className={cn("transition-transform", hearted && "scale-110")}
-            />
-            <span key={heartCount} className="sigma-count-pop">
-              {fmtCompact(heartCount)}
-            </span>
-          </button>
+          {/* Rocket (was the heart — founder 2026-10-24): the NATIVE 🚀
+              emoji, no visible count; the count lives in a hover tooltip
+              whose text is green. */}
+          <span className="flex w-full justify-center">
+            <IconHoverPopover
+              width={140}
+              content={
+                <div className="text-[11.5px] font-bold tabular-nums text-green-300" data-testid="dex-row-rocket-tip">
+                  {heartCount.toLocaleString()} {heartCount === 1 ? "rocket" : "rockets"}
+                </div>
+              }
+            >
+              <button
+                type="button"
+                ref={heartBtnRef}
+                onClick={onHeart}
+                aria-pressed={hearted}
+                aria-label={`Rocket $${launch.ticker} — ${heartCount.toLocaleString()} ${heartCount === 1 ? "rocket" : "rockets"}`}
+                data-testid="dex-row-rocket"
+                className="inline-flex items-center justify-center text-[16px] leading-none transition-transform duration-150 active:scale-90"
+              >
+                <span aria-hidden className={cn("transition-transform", hearted && "scale-110")}>
+                  🚀
+                </span>
+              </button>
+            </IconHoverPopover>
+          </span>
 
           {/* Diamond count — clean icon + green number (no chip). */}
           <span
