@@ -49,9 +49,7 @@ import {
   type LucideIcon,
   Loader2,
   RotateCw,
-  Target,
 } from "lucide-react";
-import { ThesisMarketsBoard } from "@/components/thesis/ThesisMarketsBoard";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
 import { useSigma, type UseSigmaApi } from "@/lib/solana/useSigma";
@@ -163,12 +161,6 @@ const dexMinWClass = (compact: boolean, narrow: boolean) =>
       : "min-w-[1440px]";
 // The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
 // line up column-for-column on every row. Right-aligned within the 252px cell.
-/** 1-based index of the teardrop (LiqIcon) column in DEX_GRID — the 88px cell
- *  between Liquidity and Volume. The nav-bar overlay places the Liquidity-pools
- *  button in this column so it sits on the same vertical line as every row's
- *  Add-Liquidity teardrop. Change the grid, change this. */
-const LIQ_COL_INDEX = 11;
-
 const ACTION_GRID =
   "grid grid-cols-[60px_72px_62px_28px] items-center gap-2 justify-self-end";
 
@@ -1220,7 +1212,6 @@ const SUBTAB_ICON: Record<DexSubTab, LucideIcon> = {
   gainers: TrendingUp,
   movers: Activity,
   allpairs: List,
-  thesis: Target,
 };
 
 // Round 20: BuyAmountSelector + the second-bar Instant Buy cluster were
@@ -2869,52 +2860,25 @@ export function DexScreener({
   // at min-width and the columns are fixed px). Scrollbar width is OS- and
   // browser-dependent, so it is measured rather than assumed.
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
-  const [scrollbarPx, setScrollbarPx] = useState(0);
-  // The overlay sits OUTSIDE the scroller (it has to — the button belongs on
-  // the nav row's eye-line, and anything inside the scroller gets clipped
-  // there). So when the table scrolls sideways the rows move and the button
-  // would not: measured -180px off after a 180px scroll. Mirroring scrollLeft
-  // keeps it locked to its column through the scroll.
-  const [tableScrollLeft, setTableScrollLeft] = useState(0);
   // Measured column width drives the narrow grid variant — see DEX_GRID_NARROW.
+  // (The nav-row teardrop overlay that also mirrored scrollLeft and the
+  // scrollbar width is gone — founder 2026-10-24: the Liquidity-pools button
+  // lives IN the Liquidity column header now, so it moves with the text.)
   const [tableW, setTableW] = useState(0);
   useLayoutEffect(() => {
     const el = tableScrollRef.current;
     if (!el) return;
-    const sync = () => {
-      setScrollbarPx(el.offsetWidth - el.clientWidth);
-      setTableScrollLeft(el.scrollLeft);
-      setTableW(el.clientWidth);
-    };
+    const sync = () => setTableW(el.clientWidth);
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(el);
-    el.addEventListener("scroll", sync, { passive: true });
-    return () => {
-      ro.disconnect();
-      el.removeEventListener("scroll", sync);
-    };
+    return () => ro.disconnect();
   }, []);
   // Narrow templates whenever the measured column can't hold the full
   // 1520px compact floor (13" MacBooks, dock-open Terminals). tableW===0
   // (pre-measure) keeps the full template to avoid a narrow flash at 1920.
   const narrow = tableW > 0 && tableW < 1520;
-  // Teardrop-overlay guard: the overlay button tracks its table column via
-  // translateX, so with the table scrolled it can slide LEFT into the nav
-  // row's own controls (the 13" report: "the liquidity icon overlays the
-  // navigation"). Hide it whenever its measured x would cross the sub-tab
-  // strip; it reappears as the column scrolls back under the empty band.
-  const liqBtnRef = useRef<HTMLButtonElement | null>(null);
   const subTabsRef = useRef<HTMLDivElement | null>(null);
-  const [liqHidden, setLiqHidden] = useState(false);
-  useLayoutEffect(() => {
-    const btn = liqBtnRef.current;
-    const tabs = subTabsRef.current;
-    if (!btn || !tabs) return;
-    const b = btn.getBoundingClientRect();
-    const t = tabs.getBoundingClientRect();
-    setLiqHidden(b.width > 0 && b.left < t.right + 8);
-  }, [tableScrollLeft, tableW, narrow, compact]);
   const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
   // Restore persisted filters after mount (kept out of the initial state to
   // avoid an SSR/client hydration mismatch).
@@ -3042,115 +3006,8 @@ export function DexScreener({
             vertical line as the screener rows below (left-0 = the table's
             left edge). Behavior unchanged. */}
         <div className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
-          {/* Reserved 40px slot. The Liquidity teardrop is no longer the first
-              item here — it renders from the grid overlay below, out at the
-              teardrop column — but the toggle and filter keep the x positions
-              they have always had rather than sliding 46px left.
-
-              The slot doubles as the KEYBOARD/AT entry to Liquidity pools:
-              the overlay teardrop is aria-hidden + tabIndex={-1} (its clip
-              box could hide a focused button entirely), so this button is
-              the real one for non-mouse users. pointer-events-none keeps
-              mouse clicks on the "empty" slot from doing anything invisible;
-              it stays transparent until focus lands on it, then shows the
-              teardrop in place. */}
-          <button
-            type="button"
-            onClick={() => onOpenLiquidity?.()}
-            aria-label="Liquidity pools"
-            title="Liquidity pools"
-            // Two modes: while the ALIGNED overlay teardrop is hidden
-            // (narrow columns / scrolled tables — see liqHidden), this slot
-            // button is the visible Liquidity entry for everyone, restoring
-            // the teardrop's pre-round-27 home. Otherwise it stays the
-            // invisible keyboard/AT-only affordance.
-            className={cn(
-              "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition focus-visible:outline-none",
-              liqHidden
-                ? "border border-sky-400/40 bg-sky-500/15 text-sky-300 hover:-translate-y-0.5 hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:border-sky-400/70"
-                : "pointer-events-none border border-transparent text-sky-300 opacity-0 focus-visible:border-sky-400/70 focus-visible:bg-sky-500/15 focus-visible:text-sky-200 focus-visible:opacity-100"
-            )}
-          >
-            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
-          </button>
           <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
           <DexFilterMenu filters={filters} onChange={setFilters} />
-        </div>
-
-        {/* ── Liquidity-pools button, sitting in the TEARDROP COLUMN ──
-            It has to live up here, on the nav row's eye-line, but its x must
-            match the Add-Liquidity teardrops in the rows below. Those rows are
-            inside an `overflow-y/x-auto` scroller, so the button cannot simply
-            be lifted out of the table — the scroller would clip it.
-
-            So this overlay re-creates the table's geometry instead of guessing
-            an offset: the SAME grid template, the same `px-3`, the same
-            1px border box and the same min-width the scroller uses. Column 11
-            therefore resolves to the same x the rows resolve it to, and tracks
-            the minmax(_,fr) columns as the window resizes rather than drifting
-            (they measure 92px at 1680 and 108px at 1920).
-
-            pointer-events-none on the grid so the empty cells never swallow a
-            click meant for the bar; re-enabled on the button alone. */}
-        {/* Clip box: the min-w grid below is WIDER than the nav row on
-            laptop viewports (<~1740px) and used to ride over the right
-            cluster. Clipping here makes the teardrop pan and disappear
-            in lockstep with its table column — the same behavior the
-            scroller gives the column itself. */}
-        <div
-          aria-hidden
-          // overflow-x-clip (not hidden): clip is not a scroll container, so
-          // keyboard focus on the teardrop can't secretly scroll this box,
-          // and y stays visible so the button's 2px hover lift isn't cut.
-          className="pointer-events-none absolute inset-x-0 top-0 h-10 overflow-x-clip"
-        >
-        <div
-          className={cn(
-            "pointer-events-none h-10 w-full",
-            dexMinWClass(compact, narrow)
-          )}
-          // paddingRight reserves the scrollbar the table gives up, so this
-          // grid resolves its fr columns over the exact width the rows do;
-          // translateX mirrors the table's horizontal scroll.
-          style={{
-            paddingRight: scrollbarPx,
-            transform: `translateX(${-tableScrollLeft}px)`,
-          }}
-        >
-          <div
-            className={cn(
-              dexGridClass(compact, narrow),
-              // border-X only. The rows' 1px border shifts their grid box in
-              // horizontally, which this must reproduce to land on the column
-              // — but a top border would also push the button 1px BELOW the
-              // nav row's eye-line. Only the left/right insets affect x.
-              "h-10 border-x border-transparent px-3"
-            )}
-          >
-            {Array.from({ length: LIQ_COL_INDEX - 1 }).map((_, i) => (
-              <span key={i} aria-hidden />
-            ))}
-            <div className="pointer-events-auto flex justify-center">
-              <button
-                ref={liqBtnRef}
-                type="button"
-                onClick={() => onOpenLiquidity?.()}
-                aria-label="Liquidity pools"
-                title="Liquidity pools"
-                // Mouse affordance only (consistent with the aria-hidden
-                // alignment wrapper): the clip box is overflow-x-clip, so
-                // keyboard focus could land on a fully clipped button with
-                // no way to reveal it. Keyboard/AT users get the focusable
-                // button in the far-left cluster's reserved 40px slot.
-                tabIndex={-1}
-                style={liqHidden ? { visibility: "hidden" } : undefined}
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-400/40 bg-sky-500/15 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96]"
-              >
-                <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
-              </button>
-            </div>
-          </div>
-        </div>
         </div>
 
         {/* Time Range — sits directly under the top-nav "DEX" tab (where the
@@ -3259,10 +3116,23 @@ export function DexScreener({
             <span className="text-right">24h</span>
             {/* Liquidity leads the pair (right-aligned so B/M/K line up). */}
             <span className="text-right">Liquidity</span>
-            {/* Teardrop column — the button that owns it renders from the
-                nav bar above (see LIQ_COL_INDEX there); this slot stays blank
-                so the header row keeps the rows' exact column count. */}
-            <span aria-hidden />
+            {/* Liquidity-pools button — IN the teardrop column's header cell
+                (founder 2026-10-24: "anchor it to the column header itself so
+                it moves with the text"). It is a grid cell of the header's own
+                template, so it sits on the rows' teardrop line at every width,
+                pans with the table, and never collapses into the nav row. */}
+            <span className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => onOpenLiquidity?.()}
+                aria-label="Liquidity pools"
+                title="Liquidity pools"
+                data-testid="dex-liquidity-pools"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-sky-400/40 bg-sky-500/15 text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/70"
+              >
+                <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
+              </button>
+            </span>
             {/* Volume reflects the Time Range selected in the second nav. */}
             <span className="text-left">{`Vol ${windowShown}`}</span>
             <span className="text-right">Social / Actions</span>
@@ -3274,11 +3144,7 @@ export function DexScreener({
               message. Telling a user "No tokens match" while the market feed
               is still loading — or while it is DOWN — sends them to widen
               filters that were never the problem. */}
-          {sub === "thesis" ? (
-            // Thesis markets across every token (founder correction
-            // 2026-10-23) — the shared cards, not pair rows.
-            <ThesisMarketsBoard testIdPrefix="dex-thesis" />
-          ) : !rowsLoaded && rowsLoading ? (
+          {!rowsLoaded && rowsLoading ? (
             <div
               className="mt-6 flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/10 py-12 text-[13px] text-ink-500"
               data-testid="dex-rows-loading"

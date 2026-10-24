@@ -161,6 +161,16 @@ section("§D  The click opens the semi ticket first");
   check("the opener caches the entry so the V2 resolver finds it", /const openDexSemi = useCallback\(\(entry: TerminalEntry\) => \{\s*setEntryCache\(\(prev\) => \(\{ \.\.\.prev, \[entry\.launch\.mint\]: entry \}\)\);\s*setDexSemiEntry\(entry\);/.test(l));
 }
 
+section("§F  Founder 2026-10-24 — the Liquidity-pools button lives in the Liquidity column header; Thesis Markets is top-nav only");
+{
+  const s = read("src/components/launchpad/DexScreener.tsx");
+  const header = s.slice(s.indexOf('<span className="text-right">Liquidity</span>'), s.indexOf("{`Vol ${windowShown}`}"));
+  check("the button is a cell of the header's own grid, right after the Liquidity label (so it sits on the rows' teardrop line and pans with the table)", /<span className="flex justify-center">\s*<button[\s\S]*?aria-label="Liquidity pools"[\s\S]*?data-testid="dex-liquidity-pools"/.test(header) && /onClick=\{\(\) => onOpenLiquidity\?\.\(\)\}/.test(header));
+  check("no nav-row overlay, no reserved far-left slot, no scroll mirroring: the only Liquidity-pools button is the header's", (s.match(/aria-label="Liquidity pools"/g) ?? []).length === 1 && !/LIQ_COL_INDEX|liqHidden|liqBtnRef|tableScrollLeft|scrollbarPx/.test(s));
+  const data = read("src/components/launchpad/dexScreenerData.ts");
+  check("the DEX sub-tabs carry no Thesis Markets entry (it is the top nav's tab)", !/"thesis"/.test(data) && !/ThesisMarketsBoard/.test(s));
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);
