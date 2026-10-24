@@ -3091,7 +3091,9 @@ export function DexScreener({
               // drift on the teardrop that now shares this grid. Matching the
               // border makes both boxes identical, so every header cell sits
               // exactly on its column.
-              "sticky top-0 z-10 border border-transparent bg-ink-900/95 px-3 pb-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
+              // items-end: the Liquidity cell is a two-line stack (droplet
+              // over the word); every other label sits on its bottom line.
+              "sticky top-0 z-10 !items-end border border-transparent bg-ink-900/95 px-3 pb-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
             )}
           >
             <span>Token</span>
@@ -3114,14 +3116,13 @@ export function DexScreener({
             <span className="text-right">1h</span>
             <span className="text-right">6h</span>
             <span className="text-right">24h</span>
-            {/* Liquidity leads the pair (right-aligned so B/M/K line up). */}
-            <span className="text-right">Liquidity</span>
-            {/* Liquidity-pools button — IN the teardrop column's header cell
-                (founder 2026-10-24: "anchor it to the column header itself so
-                it moves with the text"). It is a grid cell of the header's own
-                template, so it sits on the rows' teardrop line at every width,
-                pans with the table, and never collapses into the nav row. */}
-            <span className="flex justify-center">
+            {/* Liquidity header — a VERTICAL STACK (founder 2026-10-24): the
+                Liquidity-pools droplet on its own line on top, the word
+                Liquidity under it, the rows' values below. The button is part
+                of this header cell, so it moves with the text at every width
+                and pans with the table; the other labels sit on the bottom
+                line beside "Liquidity" (the header row is items-end). */}
+            <span className="flex flex-col items-end gap-1 text-right" data-testid="dex-liquidity-header">
               <button
                 type="button"
                 onClick={() => onOpenLiquidity?.()}
@@ -3132,7 +3133,11 @@ export function DexScreener({
               >
                 <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
               </button>
+              <span>Liquidity</span>
             </span>
+            {/* Teardrop column — blank in the header so the row keeps the
+                rows' exact column count. */}
+            <span aria-hidden />
             {/* Volume reflects the Time Range selected in the second nav. */}
             <span className="text-left">{`Vol ${windowShown}`}</span>
             <span className="text-right">Social / Actions</span>
