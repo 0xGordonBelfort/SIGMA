@@ -76,6 +76,7 @@ function row(ticker: string, o: Partial<DexRow> & { volume24h: number; liq: numb
     change5m: null,
     change1h: null,
     change6h: null,
+    change7d: null,
     change24h: 0,
     marketCapUsd: 1_000_000,
     volumeUsd24h: o.volume24h,
@@ -186,6 +187,18 @@ section("§G  Founder 2026-10-24 — real market data always loads; demo layers 
   check("the market read survives a database without the 2026-10-23 window columns: P2022 → the legacy select, windows null, logged", /if \(!isMissingColumn\(err\)\) throw err;/.test(route) && /select: MARKET_TOKEN_LEGACY_SELECT,/.test(route) && /MISSING_WINDOWS_HINT/.test(route) && /err\.code === "P2022"/.test(legacy));
   check("…and so does the sync: a P2022 write retries without the window fields, once per process", /if \(!isMissingColumn\(err\)\) throw err;\s*windowsMissing = true;/.test(sync) && /await write\(withoutWindows\(data\)\);/.test(sync) && /update: d,\s*select: \{ id: true \},/.test(sync));
   check("the screener's banner tells a demo-only board apart from stale real prices", /showing demo tokens only\./.test(read("src/components/launchpad/DexScreener.tsx")));
+}
+
+section("§H  Founder 2026-10-24 — the row's % columns are 1h · 24h · 7d; the selector is untouched");
+{
+  const s = read("src/components/launchpad/DexScreener.tsx");
+  const data = read("src/components/launchpad/dexScreenerData.ts");
+  const header = s.slice(s.indexOf("<AgeCell") > 0 ? 0 : 0);
+  check("the header names 1h · 24h · 7d between Age and Liquidity, and no 5m / 6h column", /trigger="Age"[\s\S]*?<span className="text-right">1h<\/span>\s*<span className="text-right">24h<\/span>\s*<span className="text-right">7d<\/span>[\s\S]*?data-testid="dex-liquidity-header"/.test(s) && !/<span className="text-right">5m<\/span>|<span className="text-right">6h<\/span>/.test(s));
+  check("each row renders the same three cells in the same place, same PctCell (green up / red down, em dash when unreported)", /<AgeCell hours=\{row\.ageHours\} \/>\s*(?:\{\s*\}\s*)*<PctCell value=\{row\.change1h\} \/>\s*<PctCell value=\{row\.change24h\} \/>\s*<PctCell value=\{row\.change7d\} \/>/.test(s) && !/<PctCell value=\{row\.change5m\} \/>|<PctCell value=\{row\.change6h\} \/>/.test(s));
+  check("the three columns take exactly the four's width (Liquidity and the droplet do not move): 76+76+84 with one gap fewer = 56·3+60 with three gaps", (s.match(/_64px_76px_76px_84px_/g) ?? []).length === 2 && (s.match(/_56px_70px_70px_78px_/g) ?? []).length === 2 && !/_64px_56px_56px_56px_60px_|_56px_52px_52px_52px_56px_/.test(s) && 76 + 76 + 84 + 2 * 8 === 56 * 3 + 60 + 3 * 8 && 70 + 70 + 78 + 2 * 6 === 52 * 3 + 56 + 3 * 6);
+  check("7d has no vendor source: a real row reads null (em dash); fixtures carry a seeded figure", /change7d: number \| null;/.test(data) && /change7d: null,/.test(data) && /const change7d = /.test(data));
+  check("the timeframe SELECTOR is untouched: 5m · 1h · 6h · 24h", DEX_WINDOWS.join(",") === "5m,1h,6h,24h");
 }
 
 // ─────────────────────────────────────────────────────────────────────────

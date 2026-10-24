@@ -124,11 +124,11 @@ const VOL_WINDOWS: VolWindow[] = DEX_WINDOWS;
    LiqIcon | Liquidity | Social. LiqIcon + Social are FIXED px widths so the
    teardrop and every action icon sit on identical vertical lines. ── */
 const DEX_GRID =
-  "grid grid-cols-[minmax(232px,1.4fr)_90px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+  "grid grid-cols-[minmax(232px,1.4fr)_90px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_76px_76px_84px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // Compact variant: single-line Token (with the full name) + a wider Tags column
 // (the icon grid flattens to a single row of 8).
 const DEX_GRID_COMPACT =
-  "grid grid-cols-[minmax(244px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_56px_56px_56px_60px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
+  "grid grid-cols-[minmax(244px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_76px_76px_84px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // NARROW variants (13" MacBooks): the full templates' minimums sum to the
 // 1440/1520px floors, so any column under that h-scrolls — and compact is
 // the DEFAULT view. These trim mins + gap so the whole row fits a ~1330px
@@ -136,9 +136,9 @@ const DEX_GRID_COMPACT =
 // the measured table column is under 1520px; ≥1520 columns keep the full
 // templates byte-identical.
 const DEX_GRID_NARROW =
-  "grid grid-cols-[minmax(196px,1.4fr)_80px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+  "grid grid-cols-[minmax(196px,1.4fr)_80px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_70px_70px_78px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
 const DEX_GRID_COMPACT_NARROW =
-  "grid grid-cols-[minmax(196px,1.3fr)_120px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_52px_52px_52px_56px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
+  "grid grid-cols-[minmax(196px,1.3fr)_120px_minmax(84px,0.7fr)_minmax(80px,0.6fr)_56px_70px_70px_78px_minmax(84px,0.7fr)_80px_minmax(84px,0.7fr)_220px] items-center gap-1.5";
 /** The one template picker every aligned surface (rows, header, teardrop
  *  overlay) must share — mixing full/narrow between them breaks column x. */
 function dexGridClass(compact: boolean, narrow: boolean): string {
@@ -2128,11 +2128,12 @@ function DexRowItem({
         </span>
         {/* Age (hover → progress bar) */}
         <AgeCell hours={row.ageHours} />
-        {/* 5m / 1h / 6h / 24h performance */}
-        <PctCell value={row.change5m} />
+        {/* 1h / 24h / 7d performance (founder 2026-10-24; was 5m · 1h · 6h ·
+            24h). The three columns take exactly the width the four did, so
+            Liquidity — and the droplet measured off it — do not move. */}
         <PctCell value={row.change1h} />
-        <PctCell value={row.change6h} />
         <PctCell value={row.change24h} />
+        <PctCell value={row.change7d} />
         {/* Liquidity — leads the pair, RIGHT-aligned so the B/M/K line up in a
             clean vertical column. */}
         <span className="text-right text-[15px] font-bold tabular-nums text-ink-100">
@@ -3120,10 +3121,9 @@ export function DexScreener({
               ]}
               onSelect={setAgeSort}
             />
-            <span className="text-right">5m</span>
             <span className="text-right">1h</span>
-            <span className="text-right">6h</span>
             <span className="text-right">24h</span>
+            <span className="text-right">7d</span>
             {/* Liquidity leads the pair (right-aligned so B/M/K line up). The
                 ref is the ANCHOR for the Liquidity-pools droplet on the nav
                 row above: the button is positioned from this label's measured
