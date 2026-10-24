@@ -161,6 +161,9 @@ const dexMinWClass = (compact: boolean, narrow: boolean) =>
       : "min-w-[1440px]";
 // The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
 // line up column-for-column on every row. Right-aligned within the 252px cell.
+/** The Liquidity-pools droplet's size on the nav row (h-10 w-10). */
+const LIQ_BTN_PX = 40;
+
 const ACTION_GRID =
   "grid grid-cols-[60px_72px_62px_28px] items-center gap-2 justify-self-end";
 
@@ -2879,6 +2882,59 @@ export function DexScreener({
   // (pre-measure) keeps the full template to avoid a narrow flash at 1920.
   const narrow = tableW > 0 && tableW < 1520;
   const subTabsRef = useRef<HTMLDivElement | null>(null);
+  // ── The Liquidity-pools droplet: on the nav row's eye line, centred over
+  // the Liquidity column header (founder 2026-10-24). No geometry is
+  // re-created: the header label is MEASURED (its box, in the nav row's
+  // frame) on mount, on every table scroll and on every resize, and the
+  // button is placed from that. It hides only while the column is under
+  // the row's own controls or off the row's edge — there is no fallback
+  // slot anywhere else.
+  const navRowRef = useRef<HTMLDivElement | null>(null);
+  const navRightRef = useRef<HTMLDivElement | null>(null);
+  const liqLabelRef = useRef<HTMLSpanElement | null>(null);
+  const [liqPos, setLiqPos] = useState<{ left: number; hidden: boolean } | null>(null);
+  const measureLiq = useCallback(() => {
+    const nav = navRowRef.current;
+    const label = liqLabelRef.current;
+    if (!nav || !label) {
+      setLiqPos(null);
+      return;
+    }
+    const n = nav.getBoundingClientRect();
+    const l = label.getBoundingClientRect();
+    if (l.width === 0 || n.width === 0) {
+      setLiqPos(null);
+      return;
+    }
+    const centerX = l.left + l.width / 2;
+    const left = Math.round(centerX - n.left - LIQ_BTN_PX / 2);
+    // The sub-tab STRIP flexes to fill the row, so its box is not where the
+    // pills end — the last pill is. The droplet may sit over the strip's
+    // empty band; it hides only when it would cover a pill or the totals.
+    const pills = subTabsRef.current?.querySelectorAll("button");
+    const lastPill = pills && pills.length > 0 ? pills[pills.length - 1].getBoundingClientRect() : null;
+    const right = navRightRef.current?.getBoundingClientRect();
+    const hidden =
+      left < 0 ||
+      left + LIQ_BTN_PX > n.width ||
+      (!!lastPill && centerX - LIQ_BTN_PX / 2 < lastPill.right + 8) ||
+      (!!right && right.width > 0 && centerX + LIQ_BTN_PX / 2 > right.left - 8);
+    setLiqPos((p) => (p && p.left === left && p.hidden === hidden ? p : { left, hidden }));
+  }, []);
+  useLayoutEffect(() => {
+    measureLiq();
+    const scroller = tableScrollRef.current;
+    const ro = new ResizeObserver(measureLiq);
+    if (scroller) ro.observe(scroller);
+    if (navRowRef.current) ro.observe(navRowRef.current);
+    scroller?.addEventListener("scroll", measureLiq, { passive: true });
+    window.addEventListener("resize", measureLiq);
+    return () => {
+      ro.disconnect();
+      scroller?.removeEventListener("scroll", measureLiq);
+      window.removeEventListener("resize", measureLiq);
+    };
+  }, [measureLiq, compact, narrow]);
   const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
   // Restore persisted filters after mount (kept out of the initial state to
   // avoid an SSR/client hydration mismatch).
@@ -2942,6 +2998,11 @@ export function DexScreener({
     if (ageSort === "oldest") return [...base].sort(byAge("oldest"));
     return base;
   }, [sub, sorted, favorites, ageSort, query, filters]);
+  // The header label only exists once rows render — re-measure when the
+  // row set changes (the first measurement can run against an empty table).
+  useEffect(() => {
+    measureLiq();
+  }, [measureLiq, rows.length]);
 
   // Aggregate Volume + TXNS across the currently-shown rows for the selected
   // Time Range — the rows' MEASURED window figures summed (an unreported
@@ -2998,7 +3059,23 @@ export function DexScreener({
           own full-width line (where its existing overflow-x-auto pans it)
           instead of squeezing it into an untappable sliver. The absolute
           cluster is h-10 and line 1 is h-10, so it can't reach line 2. */}
-      <div className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">
+      <div ref={navRowRef} className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">
+        {/* Liquidity-pools droplet — on THIS row's eye line (top-0, h-10 like
+            Filter, the chips and the sub-tabs), at the measured centre of the
+            Liquidity column header below. See measureLiq. */}
+        {liqPos && !liqPos.hidden && (
+          <button
+            type="button"
+            onClick={() => onOpenLiquidity?.()}
+            aria-label="Liquidity pools"
+            title="Liquidity pools"
+            data-testid="dex-liquidity-pools"
+            style={{ left: liqPos.left }}
+            className="absolute top-0 z-20 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-sky-400/40 bg-sky-500/15 text-sky-300 transition hover:-translate-y-0.5 hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/70"
+          >
+            <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
+          </button>
+        )}
         {/* FAR LEFT — Liquidity teardrop → layout toggle → Filter. Absolute so
             the Time Range lines up under the top-nav "DEX" tab (the ~221px
             logo + gap offset). Round 27: the Liquidity Pools quick-link moved
@@ -3057,7 +3134,7 @@ export function DexScreener({
         {/* RIGHT cluster — evenly spaced (gap-3): Volume → TXNS. (Round 27:
             the Liquidity teardrop moved to the FAR-LEFT group.) The bubbles
             update with the selected Time Range. */}
-        <div className="ml-auto inline-flex shrink-0 items-center gap-3">
+        <div ref={navRightRef} className="ml-auto inline-flex shrink-0 items-center gap-3">
           {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled
               to the selected Time Range. Informational, so they yield first:
               hidden below 1440px where the row runs out of width. */}
@@ -3091,9 +3168,9 @@ export function DexScreener({
               // drift on the teardrop that now shares this grid. Matching the
               // border makes both boxes identical, so every header cell sits
               // exactly on its column.
-              // items-end: the Liquidity cell is a two-line stack (droplet
+              // items-end: the Liquidity cell may be a two-line stack (droplet
               // over the word); every other label sits on its bottom line.
-              "sticky top-0 z-10 !items-end border border-transparent bg-ink-900/95 px-3 pb-2 pt-1 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
+              "sticky top-0 z-10 !items-end border border-transparent bg-ink-900/95 px-3 pb-2 pt-9 text-[9.5px] font-bold uppercase tracking-wider text-ink-500 backdrop-blur"
             )}
           >
             <span>Token</span>
@@ -3116,24 +3193,35 @@ export function DexScreener({
             <span className="text-right">1h</span>
             <span className="text-right">6h</span>
             <span className="text-right">24h</span>
-            {/* Liquidity header — a VERTICAL STACK (founder 2026-10-24): the
-                Liquidity-pools droplet on its own line on top, the word
-                Liquidity under it, the rows' values below. The button is part
-                of this header cell, so it moves with the text at every width
-                and pans with the table; the other labels sit on the bottom
-                line beside "Liquidity" (the header row is items-end). */}
-            <span className="flex flex-col items-end gap-1 text-right" data-testid="dex-liquidity-header">
-              <button
-                type="button"
-                onClick={() => onOpenLiquidity?.()}
-                aria-label="Liquidity pools"
-                title="Liquidity pools"
-                data-testid="dex-liquidity-pools"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-sky-400/40 bg-sky-500/15 text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/70"
-              >
-                <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
-              </button>
-              <span>Liquidity</span>
+            {/* Liquidity leads the pair (right-aligned so B/M/K line up). The
+                ref is the ANCHOR for the Liquidity-pools droplet on the nav
+                row above: the button is positioned from this label's measured
+                box (founder 2026-10-24: on the shared eye line with Filter /
+                the chips / the sub-tabs / the totals, centred over the word),
+                so it follows the column through every width and scroll. */}
+            <span className="flex justify-end text-right">
+              <span className="relative inline-block">
+                {/* FALLBACK, never a far-left slot: when the column sits under
+                    the nav row's own pills or totals (13"–16" widths, a
+                    scrolled table), the droplet sits directly above the word
+                    — centred on it, floating up from the header's top edge
+                    toward the nav row — still over the Liquidity column. */}
+                {(!liqPos || liqPos.hidden) && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenLiquidity?.()}
+                    aria-label="Liquidity pools"
+                    title="Liquidity pools"
+                    data-testid="dex-liquidity-pools-stacked"
+                    className="absolute bottom-full left-1/2 mb-1 inline-flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-lg border border-sky-400/40 bg-sky-500/15 text-sky-300 transition hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/70"
+                  >
+                    <Droplet size={13} fill="currentColor" strokeWidth={1.5} />
+                  </button>
+                )}
+                <span ref={liqLabelRef} data-testid="dex-liquidity-header">
+                  Liquidity
+                </span>
+              </span>
             </span>
             {/* Teardrop column — blank in the header so the row keeps the
                 rows' exact column count. */}
