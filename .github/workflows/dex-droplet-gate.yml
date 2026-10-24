@@ -1,0 +1,26 @@
+# The Liquidity droplet's position is FROZEN (founder 2026-10-24): "Any
+# future column or width change has to prove the droplet gate still passes
+# before it merges." This check runs scripts/verify-dex-droplet.ts on every
+# pull request and every push to main. To make it block merges, mark
+# "dex-droplet-gate" as a REQUIRED status check in the repository's branch
+# protection for main (Settings → Branches). The same gate also runs inside
+# `npm run build`, so a failing grid change cannot deploy either.
+name: dex-droplet-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  dex-droplet-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # The gate reads source files only (fs + the local comment stripper):
+      # no install, no database, no secrets.
+      - run: npx --yes tsx@4.19.2 scripts/verify-dex-droplet.ts

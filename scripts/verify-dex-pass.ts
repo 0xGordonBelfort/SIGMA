@@ -168,11 +168,9 @@ section("§D  The click opens the semi ticket first");
   check("the opener caches the entry so the V2 resolver finds it", /const openDexSemi = useCallback\(\(entry: TerminalEntry\) => \{\s*setEntryCache\(\(prev\) => \(\{ \.\.\.prev, \[entry\.launch\.mint\]: entry \}\)\);\s*setDexSemiEntry\(entry\);/.test(l));
 }
 
-section("§F  Founder 2026-10-24 — the Liquidity-pools button lives in the Liquidity column header; Thesis Markets is top-nav only");
+section("§F  Founder 2026-10-24 — Thesis Markets is top-nav only (the droplet is pinned by verify:dex-droplet)");
 {
   const s = read("src/components/launchpad/DexScreener.tsx");
-  check("the droplet sits on the nav row's eye line (absolute top-0, h-10 like its neighbours), placed from the MEASURED Liquidity header label — centred over the word — and remeasured on table scroll and resize; when the column is under the row's pills or totals it stacks above the word in the header instead — never a far-left slot", /<span ref=\{liqLabelRef\} data-testid="dex-liquidity-header">/.test(s) && /\{\(!liqPos \|\| liqPos\.hidden\) && \(\s*<button[\s\S]*?data-testid="dex-liquidity-pools-stacked"\s*className="absolute bottom-full left-1\/2 mb-1 inline-flex h-7 w-7 -translate-x-1\/2/.test(s) && /px-3 pb-2 pt-9 text-\[9\.5px\]/.test(s) && /sticky top-0 z-10 !items-end/.test(s) && /lastPill\.right \+ 8/.test(s) && /const centerX = l\.left \+ l\.width \/ 2;/.test(s) && /const left = Math\.round\(centerX - n\.left - LIQ_BTN_PX \/ 2\);/.test(s) && /scroller\?\.addEventListener\("scroll", measureLiq/.test(s) && /window\.addEventListener\("resize", measureLiq\)/.test(s) && /\{liqPos && !liqPos\.hidden && \(\s*<button[\s\S]*?aria-label="Liquidity pools"[\s\S]*?style=\{\{ left: liqPos\.left \}\}\s*className="absolute top-0 z-20 inline-flex h-10 w-10/.test(s) && !/LIQ_COL_INDEX|liqHidden|liqBtnRef|tableScrollLeft|scrollbarPx/.test(s));
-  check("no geometry overlay, no reserved far-left slot, no scroll mirroring: the eye-line button and its stacked fallback are the only Liquidity-pools buttons, one rendered at a time", (s.match(/aria-label="Liquidity pools"/g) ?? []).length === 2 && !/LIQ_COL_INDEX|liqHidden|liqBtnRef|tableScrollLeft|scrollbarPx/.test(s));
   const data = read("src/components/launchpad/dexScreenerData.ts");
   check("the DEX sub-tabs carry no Thesis Markets entry (it is the top nav's tab)", !/"thesis"/.test(data) && !/ThesisMarketsBoard/.test(s));
 }

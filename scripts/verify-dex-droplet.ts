@@ -23,15 +23,20 @@
 //       · 7d swap does: 76+76+84 with one gap fewer = 56·3+60).
 //   §B  THE HEADER / ROW ORDER. Liquidity is the 4th-from-last cell in the
 //       header and in every row (Liquidity · teardrop · Vol · Social).
-//   §C  THE DROPLET. On the second-nav row's eye line (absolute top-0, h-10
-//       — Filter's and the Time range's height), placed from the MEASURED
-//       Liquidity header label, centred on it, re-measured on scroll, resize
-//       and row changes; its only fallback is directly above that label in
-//       the same header cell. Exactly two Liquidity-pools buttons exist.
+//   §C  THE DROPLET IS ISOLATED (founder 2026-10-24: "its own isolated
+//       component that measures the Liquidity header cell's bounding box
+//       after layout and positions itself from that — no shared grid math,
+//       no offsets, no fallback slots"). LiquidityDroplet.tsx places itself
+//       from the measured label box alone, on the second-nav eye line
+//       (top-0, h-10), re-measured after every layout it can observe; it has
+//       no grid knowledge and no fallback position; the screener computes
+//       nothing about it, and its own controls give way to it.
 //
 // Runs in `npm run build` BEFORE next build, so a grid change that moves the
-// Liquidity column cannot deploy. A deliberate move of the droplet must update
-// the frozen numbers here on purpose.
+// Liquidity column cannot deploy, and in CI (.github/workflows/
+// dex-droplet-gate.yml) on every pull request and push to main, so it cannot
+// merge. A deliberate move of the droplet must update the frozen numbers here
+// on purpose.
 //
 //   npm run verify:dex-droplet
 
@@ -141,8 +146,8 @@ check(
 // ─────────────────────────────────────────────────────────────────────────
 section("§B  Liquidity is the 4th-from-last cell in the header and in every row");
 check(
-  "header: Liquidity cell · blank teardrop · Vol · Social / Actions, then the header closes",
-  /<span ref=\{liqLabelRef\} data-testid="dex-liquidity-header">\s*Liquidity\s*<\/span>\s*<\/span>\s*<\/span>\s*\{\s*\}\s*<span aria-hidden \/>\s*\{\s*\}\s*<span className="text-left">\{`Vol \$\{windowShown\}`\}<\/span>\s*<span className="text-right">Social \/ Actions<\/span>\s*<\/div>/.test(s)
+  "header: the Liquidity cell (its label the droplet's anchor) · blank teardrop · Vol · Social / Actions, then the header closes",
+  /<span className="text-right">\s*<span ref=\{liqLabelRef\} data-testid="dex-liquidity-header">\s*Liquidity\s*<\/span>\s*<\/span>\s*(?:\{\s*\}\s*)*<span aria-hidden \/>\s*(?:\{\s*\}\s*)*<span className="text-left">\{`Vol \$\{windowShown\}`\}<\/span>\s*<span className="text-right">Social \/ Actions<\/span>\s*<\/div>/.test(s)
 );
 {
   const j = s.indexOf("{fmtUsd(row.liquidityUsd)}");
@@ -154,28 +159,44 @@ check(
 check("header and rows share ONE template picker (dexGridClass)", /function dexGridClass\(compact: boolean, narrow: boolean\): string/.test(s) && (s.match(/dexGridClass\(/g) ?? []).length >= 3);
 
 // ─────────────────────────────────────────────────────────────────────────
-section("§C  The droplet: on the second-nav eye line, centred over the Liquidity header label");
+section("§C  The droplet is an ISOLATED component placed from the measured Liquidity label");
+const c = stripComments(readFileSync(join(ROOT, "src/components/launchpad/LiquidityDroplet.tsx"), "utf8"), "LiquidityDroplet.tsx");
 check(
-  "the eye-line button lives in the second-nav row (navRowRef), absolute top-0 at h-10 — the row's own control height",
-  /<div ref=\{navRowRef\} className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">\s*(?:\{\s*\}\s*)*\{liqPos && !liqPos\.hidden && \(\s*<button[\s\S]*?aria-label="Liquidity pools"[\s\S]*?data-testid="dex-liquidity-pools"\s*style=\{\{ left: liqPos\.left \}\}\s*className="absolute top-0 z-20 inline-flex h-10 w-10/.test(s)
+  "position = the anchor box's centre minus its frame's left minus half its own width — pure measurement",
+  /const a = anchor\.getBoundingClientRect\(\);/.test(c) && /const f = frame\.getBoundingClientRect\(\);/.test(c) && /const next = Math\.round\(a\.left \+ a\.width \/ 2 - f\.left - btn\.offsetWidth \/ 2\);/.test(c) && /const frame = btn\?\.offsetParent/.test(c)
 );
 check(
-  "its neighbours on that line are h-10 too: the Filter cluster (absolute left-0 top-0) and the Time range group",
+  "no shared grid math and no offsets: the component knows no grid template, track, column index or pixel constant",
+  !/grid-cols|minmax|dexGridClass|DEX_GRID|LIQ_|tracks|column|\b\d{2,}px\b/.test(c) && !/left:\s*[^l}\s][^}]*\+\s*\d/.test(c)
+);
+check(
+  "the second-nav eye line: absolute top-0, h-10 w-10 (Filter's, the chips' and the pills' height)",
+  /className="absolute top-0 z-20 inline-flex h-10 w-10/.test(c)
+);
+check(
+  "re-measured after every layout it can observe: each render, ResizeObserver on the anchor and its frame, window resize, every scroll (capture), fonts settling",
+  /useLayoutEffect\(\(\) => \{\s*measure\(\);\s*\}\);/.test(c) && /ro\.observe\(anchor\)/.test(c) && /ro\.observe\(frame\)/.test(c) && /window\.addEventListener\("resize", onScroll\)/.test(c) && /window\.addEventListener\("scroll", onScroll, \{ capture: true, passive: true \}\)/.test(c) && /document\.fonts\?\.ready/.test(c)
+);
+check(
+  "NO fallback slot: drawn only while its anchor is visible (IntersectionObserver); otherwise hidden in place, never moved",
+  /new IntersectionObserver\(/.test(c) && /const drawn = left !== null && anchorVisible;/.test(c) && /visibility: drawn \? "visible" : "hidden"/.test(c) && !/bottom-full|stacked|fallback slot =|top-\[/.test(c.replace(/no fallback/gi, ""))
+);
+check(
+  "the screener computes nothing about the droplet: it mounts the component once in the second-nav row and hands it the anchor",
+  (s.match(/<LiquidityDroplet\b/g) ?? []).length === 1 && /<div ref=\{navRowRef\} className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">\s*(?:\{\s*\}\s*)*<LiquidityDroplet\s*anchorRef=\{liqLabelRef\}\s*onOpen=\{\(\) => onOpenLiquidity\?\.\(\)\}\s*onPlaced=\{setDropletBox\}\s*\/>/.test(s) && !/measureLiq|liqPos|LIQ_BTN_PX|getBoundingClientRect\(\)[^;]*liqLabel/.test(s)
+);
+check(
+  "exactly ONE Liquidity-pools button in the app's DEX surface (the component's); none in the screener, no stacked button, no header headroom for one",
+  !/aria-label="Liquidity pools"/.test(s) && (c.match(/aria-label="Liquidity pools"/g) ?? []).length === 1 && !/dex-liquidity-pools-stacked|pt-9|!items-end/.test(s)
+);
+check(
+  "the nav's own controls give way: the sub-tab strip ends before the droplet (and pans), the informational totals yield — the droplet never moves",
+  /const max = sameLine \? Math\.max\(0, dropletBox\.left - 8 - strip\.offsetLeft\) : null;/.test(s) && /style=\{stripMaxPx !== null \? \{ maxWidth: stripMaxPx \} : undefined\}/.test(s) && /className=\{totalsYield \? "hidden" : "hidden items-center gap-3 min-\[1440px\]:inline-flex"\}/.test(s)
+);
+check(
+  "its neighbours on the eye line are h-10: the Filter cluster (absolute left-0 top-0) and the Time range group",
   /className="absolute left-0 top-0 inline-flex h-10 items-center gap-1\.5"/.test(s) && /aria-label="Time range"[\s\S]{0,200}?className="inline-flex h-10 shrink-0/.test(s)
 );
-check(
-  "placed from the MEASURED Liquidity header label: centre over centre, in the nav row's frame",
-  /const label = liqLabelRef\.current;/.test(s) && /const centerX = l\.left \+ l\.width \/ 2;/.test(s) && /const left = Math\.round\(centerX - n\.left - LIQ_BTN_PX \/ 2\);/.test(s) && /const LIQ_BTN_PX = 40;/.test(s)
-);
-check(
-  "re-measured on table scroll, resize (window + ResizeObserver on the table and the nav row) and when the rows change",
-  /scroller\?\.addEventListener\("scroll", measureLiq/.test(s) && /window\.addEventListener\("resize", measureLiq\)/.test(s) && /ro\.observe\(navRowRef\.current\)/.test(s) && /\}, \[measureLiq, rows\.length\]\);/.test(s)
-);
-check(
-  "it steps aside only for the row's own pills and totals; the ONLY fallback is directly above the label in the same header cell",
-  /lastPill\.right \+ 8/.test(s) && /right\.left - 8/.test(s) && /\{\(!liqPos \|\| liqPos\.hidden\) && \(\s*<button[\s\S]*?data-testid="dex-liquidity-pools-stacked"\s*className="absolute bottom-full left-1\/2 mb-1/.test(s) && /sticky top-0 z-10 !items-end[^"]*pt-9/.test(s)
-);
-check("exactly two Liquidity-pools buttons (eye line + its stacked fallback), one rendered at a time; no geometry overlay, no far-left slot", (s.match(/aria-label="Liquidity pools"/g) ?? []).length === 2 && !/LIQ_COL_INDEX|liqHidden|liqBtnRef|tableScrollLeft|scrollbarPx/.test(s));
 
 console.log(`\n${passes} passed, ${failures} failed`);
 if (failures > 0) process.exit(1);
