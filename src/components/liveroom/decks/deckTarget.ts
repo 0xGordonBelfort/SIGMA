@@ -16,6 +16,6 @@ export type DeckTarget =
     } // Creator Tokens tab (+ that token's chart)
   | { kind: "ticker"; ticker: string } // DEX tab + that token's chart
   | { kind: "presale"; ticker?: string } // Pre-Sales tab
-  | { kind: "prediction" } // Predictions tab
+  | { kind: "thesis" } // Thesis Markets tab
   | { kind: "pool"; ticker?: string } // Liquidity Pools tab
   | { kind: "diamonds" }; // Diamond Marketplace tab

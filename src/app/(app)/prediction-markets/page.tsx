@@ -27,9 +27,10 @@ export default async function PredictionMarketsPage({
 }) {
   const sp = await searchParams;
   const market = typeof sp?.market === "string" ? sp.market : "";
-  redirect(
-    market
-      ? `/launchpad?tab=predictions&market=${encodeURIComponent(market)}`
-      : "/launchpad?tab=predictions"
-  );
+  // Founder 2026-10-24: the surface is THESIS MARKETS now — token-conviction
+  // bets, no oracle settlement, no external resolution — and the word
+  // "prediction" is gone from it on purpose. The old ?market= deep link
+  // lands on the tab; the board lists every open market.
+  void market;
+  redirect("/launchpad?tab=thesis");
 }

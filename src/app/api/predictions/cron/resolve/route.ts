@@ -59,6 +59,8 @@ async function run() {
     where: {
       resolutionState: "UNRESOLVED",
       resolvesAt: { lte: nowDate },
+      // Thesis markets are never settled (founder 2026-10-24).
+      tokenMint: null,
       // Only markets a resolver can actually read. Selecting on the spec
       // rather than on oracleSource means rows written before this layer
       // existed are still picked up.
@@ -98,6 +100,7 @@ async function run() {
     where: {
       resolutionState: "PROPOSED",
       disputeWindowEndsAt: { lte: nowDate },
+      tokenMint: null,
     },
     select: { id: true, slug: true },
     orderBy: { disputeWindowEndsAt: "asc" },

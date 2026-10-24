@@ -58,7 +58,7 @@ export type TrendingCategory =
   | "agent"
   | "nfts"
   | "presale"
-  | "predictions"
+  | "thesis"
   | "communities";
 
 interface TrendingCategoryMeta {
@@ -197,7 +197,7 @@ export const TRENDING_CATEGORIES: TrendingCategoryMeta[] = [
   {
     // Predictions — a separate (non-token) surface; selecting it jumps to the
     // Predictions tab (handled by the dropdown's onChange in the parent).
-    id: "predictions",
+    id: "thesis",
     label: "Thesis Markets",
     icon: Sparkles,
     accent: {
@@ -336,8 +336,8 @@ function computeRail(
             (a.launch.holders + a.creatorFollowers * 1.5)
         )
         .slice(0, 10);
-    case "predictions":
-      // Predictions aren't token cue cards — selecting this in the dropdown
+    case "thesis":
+      // Thesis markets aren't token cue cards — selecting this in the dropdown
       // jumps to the Predictions tab (handled by the parent's onChange), so
       // the rail itself renders nothing for this signal.
       return [];

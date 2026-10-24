@@ -71,7 +71,7 @@ section("§B  Every user-facing entry point reads it");
     check(`${name} (${rel})`, IMPORT.test(s) && bad.length === 0, bad.map(String).join(" | "));
   };
   site("src/app/(app)/launchpad/page.tsx", "launchpad: no Pre-Sales tab, no pre-sale rows", /\.\.\.\(PRESALES_SURFACED \? \(\["presale"\] as LaunchpadTab\[\]\) : \[\]\),/, /if \(!PRESALES_SURFACED\) presales = \[\];/);
-  site("src/components/launchpad/LaunchpadPageLayout.tsx", "launchpad layout: the Pre-Sales tab button, the ?create=presale deep link AND the ?tab=presale resync (an old link must not land on the hidden grid)", /\{PRESALES_SURFACED && \(\s*<TabButton\s*label="Pre-Sales"/, /createParam === "presale" && PRESALES_SURFACED/, /"creator",\s*\.\.\.\(PRESALES_SURFACED \? \(\["presale"\] as LaunchpadTab\[\]\) : \[\]\),\s*"predictions",/);
+  site("src/components/launchpad/LaunchpadPageLayout.tsx", "launchpad layout: the Pre-Sales tab button, the ?create=presale deep link AND the ?tab=presale resync (an old link must not land on the hidden grid)", /\{PRESALES_SURFACED && \(\s*<TabButton\s*label="Pre-Sales"/, /createParam === "presale" && PRESALES_SURFACED/, /"creator",\s*\.\.\.\(PRESALES_SURFACED \? \(\["presale"\] as LaunchpadTab\[\]\) : \[\]\),\s*"thesis",/);
   site("src/components/streams/TokenLinkField.tsx", "go-live token picker: no Presale phase tag", /\{t\.phase && \(PRESALES_SURFACED \|\| t\.phase !== "presale"\) && \(/);
   site("src/components/launchpad/PinnedItemsBar.tsx", "pinned items: a pinned pre-sale is labelled a launch", /presale: PRESALES_SURFACED \? "Presale" : "Launch",/);
   site("src/components/launchpad/TrendingCueRail.tsx", "trending rail: the Pre-Sales category", /\.\.\.\(PRESALES_SURFACED\s*\? \[\s*\{\s*id: "presale" as const,\s*label: "Pre-Sales",/);

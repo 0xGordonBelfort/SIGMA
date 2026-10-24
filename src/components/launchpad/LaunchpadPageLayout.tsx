@@ -21,7 +21,9 @@
 // STRICT: the live modals and token detail views are NOT modified here.
 // The dense board + its card are a separate surface layered on top.
 
+import Link from "next/link";
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
+import { ThesisMarketsBoard } from "@/components/thesis/ThesisMarketsBoard";
 import {
   Suspense,
   lazy,
@@ -174,11 +176,6 @@ const TokenTradingView = lazy(() =>
 // search, the pinned right rail, the expanded-market modal and the
 // suggest-market drawer. Lazy so the other Terminal tabs don't pay for
 // it. It self-manages its own right rail via the override context.
-const PredictionMarketsPageLayout = lazy(() =>
-  import("@/components/prediction-markets/PredictionMarketsPageLayout").then(
-    (m) => ({ default: m.PredictionMarketsPageLayout })
-  )
-);
 
 export type LaunchpadTab =
   | "trending"
@@ -186,7 +183,9 @@ export type LaunchpadTab =
   | "multidex"
   | "creator"
   | "presale"
-  | "predictions"
+  /** Thesis markets (founder 2026-10-24): token-conviction bets, the
+   *  board every thesis surface shares. */
+  | "thesis"
   | "perps";
 
 const BOARD_TABS: readonly LaunchpadTab[] = ["trending", "dex", "multidex"];
@@ -199,7 +198,7 @@ const RESYNCABLE_TABS: readonly LaunchpadTab[] = [
   "multidex",
   "creator",
   ...(PRESALES_SURFACED ? (["presale"] as LaunchpadTab[]) : []),
-  "predictions",
+  "thesis",
   "perps",
 ];
 
@@ -220,7 +219,7 @@ interface LaunchpadPageLayoutProps {
   presales: FakeSigmaLaunch[];
   /** OPEN prediction-market feed for the "Sigma Predictions" tab.
    *  Same payload shape as the standalone /prediction-markets page. */
-  predictionMarkets?: LivePredictionCardData[];
+  thesisMarkets?: LivePredictionCardData[];
   /** Hydrated from the server's ?tab= searchParam. The client takes
    *  ownership after first render and updates the URL on switch. */
   initialTab?: LaunchpadTab;
@@ -247,7 +246,7 @@ interface LaunchpadPageLayoutProps {
 export function LaunchpadPageLayout({
   fairLaunches,
   presales,
-  predictionMarkets = [],
+  thesisMarkets = [],
   initialTab = "trending",
   viewer = null,
   boardColumnsOverride,
@@ -326,7 +325,7 @@ export function LaunchpadPageLayout({
         ? "fair"
         : activeTab === "presale"
           ? "presale"
-          : activeTab === "predictions"
+          : activeTab === "thesis"
             ? "markets"
             : null;
     if (!kind) return;
@@ -351,7 +350,7 @@ export function LaunchpadPageLayout({
             )
           );
         } else if (kind === "markets") {
-          const base = predictionMarkets.find((m) =>
+          const base = thesisMarkets.find((m) =>
             m.outcomes.some((o) => o.label.toLowerCase() === "yes")
           );
           if (base) {
@@ -368,7 +367,7 @@ export function LaunchpadPageLayout({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [simulateLiveInserts, activeTab, fairLaunches, presales, predictionMarkets]);
+  }, [simulateLiveInserts, activeTab, fairLaunches, presales, thesisMarkets]);
 
   const liveFair = useMemo(
     () =>
@@ -384,16 +383,10 @@ export function LaunchpadPageLayout({
         : presales,
     [simPresale, presales]
   );
-  const liveMarkets = useMemo(
-    () =>
-      simMarkets.length
-        ? [...simMarkets, ...predictionMarkets].slice(
-            0,
-            predictionMarkets.length
-          )
-        : predictionMarkets,
-    [simMarkets, predictionMarkets]
-  );
+  // The simulator's inserted markets have no consumer now that the Thesis
+  // Markets tab reads live — kept so the review seam still exercises the
+  // state path.
+  void simMarkets;
 
   // Round 19: the header ⭐ dropdown resolver also gets the page's OWN
   // launch pool (real Prisma-backed creators + presales aren't in the
@@ -406,7 +399,10 @@ export function LaunchpadPageLayout({
   // Trigger for the Sigma Predictions suggest-market drawer, flipped
   // on when the universal left-nav Create menu routes here with
   // ?create=prediction. Reset by the child once consumed.
-  const [suggestPrediction, setSuggestPrediction] = useState(false);
+  // ?create=thesis (the Create menu): there is no token-less composer — a
+  // thesis market is posted from a token's trading view — so the tab shows
+  // where to go instead.
+  const [thesisCreateHint, setThesisCreateHint] = useState(false);
   // Create Callout composer — opened by ?create=callout (a callout needs a
   // token/market subject, so this is a search-and-pick picker).
   const [calloutOpen, setCalloutOpen] = useState(false);
@@ -552,7 +548,7 @@ export function LaunchpadPageLayout({
 
   const onBoardTab = isBoardTab(activeTab);
   const isPresaleTab = activeTab === "presale";
-  const isPredictionsTab = activeTab === "predictions";
+  const isThesisTab = activeTab === "thesis";
 
   // Full-width Liquidity section (DEX-tab water-droplet). Replaces the board
   // area while the left nav + terminal header stay put.
@@ -644,7 +640,7 @@ export function LaunchpadPageLayout({
       // on record" rather than "$0").
       marketCapUsd: l.marketCapUsd,
     }));
-    const markets: CalloutSubject[] = predictionMarkets.map((m) => ({
+    const markets: CalloutSubject[] = thesisMarkets.map((m) => ({
       kind: "MARKET",
       id: m.id,
       name: m.question,
@@ -652,7 +648,7 @@ export function LaunchpadPageLayout({
       imageUrl: m.imageUrl,
     }));
     return [...tokens, ...markets];
-  }, [fairLaunches, presales, predictionMarkets]);
+  }, [fairLaunches, presales, thesisMarkets]);
 
   // Open the expanded trading view for a card.
   //
@@ -863,9 +859,9 @@ export function LaunchpadPageLayout({
       // fair-launch composer instead of a surface that no longer shows.
       targetTab = "dex";
       setCreateOpen(true);
-    } else if (createParam === "prediction") {
-      targetTab = "predictions";
-      setSuggestPrediction(true);
+    } else if (createParam === "thesis" || createParam === "prediction") {
+      targetTab = "thesis";
+      setThesisCreateHint(true);
     } else if (createParam === "callout") {
       targetTab = "dex";
       setCalloutOpen(true);
@@ -924,20 +920,17 @@ export function LaunchpadPageLayout({
   // MARKET is reported up (round 36: not just a boolean) so the dock bows
   // out beside the full market page AND the Live Spaces drawer can scope
   // itself to that market's spaces.
-  const [predictionsV2Market, setPredictionsV2Market] =
-    useState<LivePredictionCardData | null>(null);
-  const predictionsV2Open = predictionsV2Market != null;
   const isCueDockTab =
-    activeTab === "creator" || activeTab === "presale" || isPredictionsTab;
+    activeTab === "creator" || activeTab === "presale" || isThesisTab;
   // Full-frame takeovers (?v2= / ?token= / liquidity / create) drop the
   // dock with the rest of the Terminal chrome.
   const fullTakeover = Boolean(
     v2Mint || tokenMint || liquidityOpen || createOpen
   );
   useEffect(() => {
-    setPageDock(isCueDockTab && !fullTakeover && !predictionsV2Open);
+    setPageDock(isCueDockTab && !fullTakeover);
     return () => setPageDock(false);
-  }, [setPageDock, isCueDockTab, fullTakeover, predictionsV2Open]);
+  }, [setPageDock, isCueDockTab, fullTakeover]);
   // Founder 2026-08-24 (rule of thumb): the dock never mirrors the tab
   // the user is already on — the same content twice, side by side,
   // reads as a glitch. Predictions tab hides the Predictions module,
@@ -946,7 +939,7 @@ export function LaunchpadPageLayout({
   // stack is untouched); any other tab restores the module.
   useEffect(() => {
     setHiddenDockModules(
-      isPredictionsTab
+      isThesisTab
         ? ["predictions"]
         : activeTab === "creator"
           ? ["tokens"]
@@ -955,7 +948,7 @@ export function LaunchpadPageLayout({
             : []
     );
     return () => setHiddenDockModules([]);
-  }, [setHiddenDockModules, isPredictionsTab, activeTab]);
+  }, [setHiddenDockModules, isThesisTab, activeTab]);
 
   // Round 35 (item 4): Spaces from the top-right Live Spaces drawer dock
   // the v2 live room (the id convention LiveSpaceCard uses — streamId
@@ -1217,22 +1210,6 @@ export function LaunchpadPageLayout({
     ],
     [realRooms, liveFair, livePresales, demo]
   );
-  const marketSpaces = useMemo(
-    () =>
-      predictionsV2Market
-        ? buildLiveSpaces(
-            {
-              mint: `market-${predictionsV2Market.id}`,
-              creator:
-                predictionsV2Market.category?.toLowerCase() || "predictions",
-              imageUrl: predictionsV2Market.imageUrl,
-            },
-            undefined,
-            demo
-          )
-        : null,
-    [predictionsV2Market, demo]
-  );
   const liveSpaces = useMemo(
     () =>
       anchorLaunch ? buildLiveSpaces(anchorLaunch, liveRooms, demo) : null,
@@ -1258,8 +1235,8 @@ export function LaunchpadPageLayout({
         value={topRailCategory}
         onChange={(c) => {
           // Predictions isn't a token-carousel signal — jump to the tab.
-          if (c === "predictions") {
-            handleTabChange("predictions");
+          if (c === "thesis") {
+            handleTabChange("thesis");
             return;
           }
           setTopRailCategory(c);
@@ -1285,9 +1262,7 @@ export function LaunchpadPageLayout({
                   // Round 36: the badge counts what the drawer will list —
                   // the GLOBAL total by default, the scoped market's
                   // spaces while MarketViewV2 is open.
-                  liveSpacesCount: marketSpaces
-                    ? marketSpaces.totalListeners
-                    : globalSpaceRooms.reduce((s, r) => s + r.listeners, 0),
+                  liveSpacesCount: globalSpaceRooms.reduce((s, r) => s + r.listeners, 0),
                   onLiveSpaces: () => setSpacesOpen((v) => !v),
                   liveSpacesButtonRef: liveSpacesBtnRef,
                 }
@@ -1304,7 +1279,6 @@ export function LaunchpadPageLayout({
       topBarWatchlist,
       trendingSlotNode,
       liveSpaces,
-      marketSpaces,
       globalSpaceRooms,
       startLiveSpace,
     ]
@@ -1523,7 +1497,7 @@ export function LaunchpadPageLayout({
     <TerminalHeader
       activeTab={activeTab}
       onTabChange={handleTabChange}
-      isPredictionsTab={isPredictionsTab}
+      isThesisTab={isThesisTab}
       onOpenSwap={() => openLiquidity("swap")}
       liquidityMode={liquidityOpen}
       liquidityTab={liquidityTab}
@@ -1563,13 +1537,9 @@ export function LaunchpadPageLayout({
           // up: the predictions embed's MarketViewV2 scopes this drawer
           // to that market's spaces (the ?v2= token view brings its own
           // scoped drawer inside TradeViewV2's chrome).
-          ticker={
-            predictionsV2Market
-              ? predictionsV2Market.displayNumber ?? "MARKET"
-              : anchorLaunch.ticker
-          }
-          spaces={marketSpaces ?? liveSpaces}
-          globalRooms={predictionsV2Market ? undefined : globalSpaceRooms}
+          ticker={anchorLaunch.ticker}
+          spaces={liveSpaces}
+          globalRooms={globalSpaceRooms}
           anchorRef={liveSpacesBtnRef}
           // Round 35 (item 4): a Space click POPULATES THE FULL DOCK with
           // that room — the v2 live room's existing docked-takeover
@@ -1708,56 +1678,51 @@ export function LaunchpadPageLayout({
             </div>
           )}
         </div>
-      ) : isPredictionsTab ? (
-        // Sigma Predictions — the FULL standalone prediction experience,
-        // restored verbatim by mounting the exact same
-        // <PredictionMarketsPageLayout /> the /prediction-markets route
-        // uses. That brings back every feature: the six category views,
-        // the interactive world map (zoom + pan + country highlighting)
-        // on Geopolitics, the grid/banner layout toggle, search, the
-        // pinned right rail, the expanded-market modal and the
-        // suggest-market drawer. The Terminal header above it keeps the
-        // tab row (to switch sections) + the rocket Create button; it's
-        // non-sticky here so it doesn't fight the child's own sticky
-        // chrome.
-        // Fixed-height flex column so the top section never parallax-
-        // scrolls: the Terminal header + Top Communities carousel stay
-        // pinned while ONLY the embedded prediction experience scrolls
-        // internally. The child's own sticky category chrome sticks to
-        // the top of that inner scroll area (right under the carousel),
-        // not the viewport, so the two never fight. `-mx-4 px-4` lets
-        // the child's `-mx-4` sticky bar bleed edge-to-edge inside the
-        // scroll container without triggering a horizontal scrollbar.
+      ) : isThesisTab ? (
         <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
           {header}
-          {/* Round 12: the UNIVERSAL alternating carousel replaces the old
-              standalone Dex Boost rail — every tab gets the identical
-              Trending⇄Boost cycle (the header is non-sticky on this tab;
-              the alternator still sits right below it). */}
-          {/* Round 17: rail-card clicks land on TradeView V2 (the ?v2=
-              flow the DEX screener uses) — was the classic ?token= view. */}
           <TerminalRailAlternator
             onOpen={openTokenV2}
             category={topRailCategory}
             presaleEntries={presaleEntries}
           />
-          <div className="min-h-0 flex-1 -mx-4 px-4 overflow-y-auto">
-            <Suspense fallback={null}>
-              <PredictionMarketsPageLayout
-                markets={liveMarkets}
-                autoSuggest={suggestPrediction}
-                onSuggestConsumed={() => setSuggestPrediction(false)}
-                wide
-                // Deep-link IN: the /prediction-markets redirect forwards
-                // ?market=<id> here — the embed opens that market's dock
-                // semi (or in-page V2 below the dock breakpoint) once.
-                autoOpenMarketId={searchParams.get("market")}
-                // Round 35/36: the embed reports the OPEN MarketViewV2
-                // market so the dock bows out beside it and the Live
-                // Spaces drawer scopes to it.
-                onV2MarketChange={setPredictionsV2Market}
-              />
-            </Suspense>
+          {/* THESIS MARKETS (founder 2026-10-24): the same board the DEX's
+              Thesis Markets sub-tab and the live room's deck draw — the
+              market card with its "Thesis · $TICKER" chrome, Bet Yes / Bet
+              No, the odds and the pool. Token-conviction bets only: no
+              oracle settlement, no external resolution. The old embed and
+              its takeover are gone from this tab. */}
+          <div
+            className="min-h-0 flex-1 -mx-4 overflow-y-auto px-4"
+            data-testid="launchpad-thesis-surface"
+          >
+            <div className="mx-auto w-full max-w-[720px] pt-3">
+              <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h2 className="text-[15px] font-bold text-white">Thesis markets</h2>
+                  <p className="mt-0.5 text-[11.5px] text-ink-500">
+                    Yes / no conviction bets on a token&apos;s move. The poster seeds the pool; everyone else buys a side. No settlement — the market is the position.
+                  </p>
+                </div>
+                <Link
+                  href="/launchpad?tab=dex"
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-green-400/50 bg-green-400/10 px-3 text-[12px] font-bold text-green-400 transition hover:bg-green-400/20"
+                  data-testid="launchpad-thesis-open-token"
+                >
+                  <TrendingUp size={13} /> Post one from a token
+                </Link>
+              </div>
+              {thesisCreateHint && (
+                <div
+                  className="mb-3 rounded-xl border border-green-400/40 bg-green-400/[0.08] px-3 py-2 text-[12px] text-green-200"
+                  role="status"
+                  data-testid="launchpad-thesis-create-hint"
+                >
+                  A thesis market is posted from a token&apos;s trading view: open any token on the DEX and use &ldquo;Post a thesis market&rdquo; under Recent callouts.
+                </div>
+              )}
+              <ThesisMarketsBoard testIdPrefix="launchpad-thesis" />
+            </div>
           </div>
         </div>
       ) : activeTab === "perps" ? (
@@ -1939,7 +1904,7 @@ export function LaunchpadPageLayout({
 function TerminalHeader({
   activeTab,
   onTabChange,
-  isPredictionsTab,
+  isThesisTab,
   onOpenSwap,
   liquidityMode,
   liquidityTab,
@@ -1949,7 +1914,7 @@ function TerminalHeader({
 }: {
   activeTab: LaunchpadTab;
   onTabChange: (next: LaunchpadTab) => void;
-  isPredictionsTab: boolean;
+  isThesisTab: boolean;
   /** Opens the Liquidity section defaulted to the Swap interface. */
   onOpenSwap: () => void;
   /** Liquidity (Swap) mode: the header swaps its main tabs for the
@@ -1983,7 +1948,7 @@ function TerminalHeader({
         // Round 32 (amendment): the shell bar is FIXED (60px, z-50) on
         // desktop, so this row pins directly beneath it instead of
         // sliding underneath.
-        isPredictionsTab ? "relative z-40" : "sticky top-0 lg:top-[60px] z-40"
+        isThesisTab ? "relative z-40" : "sticky top-0 lg:top-[60px] z-40"
       )}
     >
 
@@ -2129,8 +2094,8 @@ function TerminalHeader({
                 <TabButton
                   label="Thesis Markets"
                   icon={<TrendingUp size={13} />}
-                  active={activeTab === "predictions"}
-                  onClick={() => onTabChange("predictions")}
+                  active={activeTab === "thesis"}
+                  onClick={() => onTabChange("thesis")}
                 />
                 {/* Perps (round 16) — perpetual futures. Placeholder surface
                     for now; content direction TBD by the user.

@@ -132,7 +132,7 @@ import type { DeckTarget } from "./deckTarget";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
 type Tab =
-  "dex" | "callouts" | "liquidity" | "creator" | "presales" | "predictions";
+  "dex" | "callouts" | "liquidity" | "creator" | "presales" | "thesis";
 
 const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
   { id: "dex", label: "DEX", icon: CandlestickChart },
@@ -149,7 +149,7 @@ const TABS: { id: Tab; label: string; icon: typeof CandlestickChart }[] = [
   { id: "liquidity", label: "Liquidity Pools", icon: Droplet },
   { id: "creator", label: "Creator Tokens", icon: Rocket },
   ...(PRESALES_SURFACED ? [{ id: "presales" as const, label: "Pre-Sales", icon: Ticket }] : []),
-  { id: "predictions", label: "Thesis Markets", icon: TrendingUp },
+  { id: "thesis", label: "Thesis Markets", icon: TrendingUp },
 ];
 
 /* ── Fixtures ─────────────────────────────────────────────────────────── */
@@ -731,8 +731,8 @@ export function DecksDrawer({
       case "diamonds":
         setDiamondsView(true);
         break;
-      case "prediction":
-        setTab("predictions");
+      case "thesis":
+        setTab("thesis");
         break;
       case "presale":
         setTab("presales");

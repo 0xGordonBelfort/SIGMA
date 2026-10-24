@@ -21,7 +21,7 @@ import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { prisma } from "@/lib/prisma";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { serializeForCard } from "@/lib/launchpad/serialize";
-import { getOpenPredictionMarkets } from "@/lib/predictions/getOpenMarkets";
+import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
 import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser } from "@/lib/badges";
 import type { TerminalViewer } from "@/components/launchpad/TerminalBottomBar";
@@ -37,7 +37,6 @@ import {
   withDemoFairLaunches,
   withDemoPresales,
 } from "@/lib/launchpad/demoLaunches";
-import { withDemoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 import { getDemoMode } from "@/lib/demoModeServer";
 
 export const metadata = {
@@ -64,11 +63,14 @@ export default async function LaunchpadPage({
     "multidex",
     "creator",
     ...(PRESALES_SURFACED ? (["presale"] as LaunchpadTab[]) : []),
-    "predictions",
+    "thesis",
     "perps",
   ];
-  const initialTab: LaunchpadTab = TABS.includes(sp?.tab as LaunchpadTab)
-    ? (sp!.tab as LaunchpadTab)
+  // Founder 2026-10-24: the tab is "thesis". Saved links to the old
+  // ?tab=predictions land on it rather than on Trending.
+  const rawTab = sp?.tab === "predictions" ? "thesis" : sp?.tab;
+  const initialTab: LaunchpadTab = TABS.includes(rawTab as LaunchpadTab)
+    ? (rawTab as LaunchpadTab)
     : "trending";
 
   // The viewer's demo switch, once per request (fixtures follow it).
@@ -77,10 +79,10 @@ export default async function LaunchpadPage({
   let fairLaunches: ReturnType<typeof liveFairLaunches> = [];
   let presales: ReturnType<typeof activePresales> = [];
 
-  // Prediction-market feed for the in-Terminal "Sigma Predictions"
-  // tab. Shares the exact fetch path as the standalone /prediction-
-  // markets page; failures degrade to an empty board, never a throw.
-  const predictionMarkets = await getOpenPredictionMarkets(demo);
+  // The open THESIS markets (founder 2026-10-24): the Thesis Markets tab's
+  // board reads them live; the page's copy seeds the callout composer's
+  // subject list and the review-only live-insert simulator.
+  const thesisMarkets = await getThesisMarketCards({ demo });
 
   try {
     const [fairRows, presaleRows] = await Promise.all([
@@ -182,7 +184,7 @@ export default async function LaunchpadPage({
     <LaunchpadPageLayout
       fairLaunches={fairLaunches}
       presales={presales}
-      predictionMarkets={withDemoPredictionMarkets(predictionMarkets, demo)}
+      thesisMarkets={thesisMarkets}
       initialTab={initialTab}
       viewer={viewer}
     />

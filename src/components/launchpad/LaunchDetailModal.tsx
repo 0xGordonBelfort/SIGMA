@@ -1802,6 +1802,7 @@ export function LaunchDetailModal({
                 opens. */}
             {presaleOpen && (
               <LaunchModalPresaleDrawer
+                mint={launch.mint}
                 onClose={() => {
                   // ✕ button or ESC — close the drawer AND reset the
                   // right-column swap back to its defaults.

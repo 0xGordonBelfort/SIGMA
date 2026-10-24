@@ -1646,7 +1646,7 @@ function pinnedToTarget(item: PinnedItem): DeckTarget {
     case "pool":
       return { kind: "pool", ticker: strip(item.title) };
     case "market":
-      return { kind: "prediction" };
+      return { kind: "thesis" };
     case "max":
     case "post":
       // No specific token → open the Creator Tokens tab to browse/trade.

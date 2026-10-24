@@ -683,8 +683,8 @@ export function ShellTopBar({
     <TopRailCategoryDropdown
       value={baseCategory}
       onChange={(c) => {
-        if (c === "predictions") {
-          router.push("/launchpad?tab=predictions");
+        if (c === "thesis") {
+          router.push("/launchpad?tab=thesis");
           return;
         }
         setBaseCategory(c);

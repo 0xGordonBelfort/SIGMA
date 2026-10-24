@@ -21,6 +21,10 @@ import { resolvePriceMarket } from "./resolvers";
 export const RESOLUTION_SELECT = {
   id: true,
   slug: true,
+  // A THESIS market (tokenMint set) has no settlement: no oracle, no
+  // proposal, no challenge, no arbitration (founder 2026-10-24). Every
+  // resolution path reads this and refuses.
+  tokenMint: true,
   question: true,
   status: true,
   engine: true,
@@ -275,6 +279,7 @@ export async function runAutomatedResolver(
   market: ResolutionMarket,
   nowMs = Date.now()
 ): Promise<{ proposed: boolean; code: string; detail?: string }> {
+  if (market.tokenMint) return { proposed: false, code: "THESIS_MARKET" };
   const source = sourceFor(market);
   if (source !== "AUTOMATED") return { proposed: false, code: "NOT_AUTOMATED" };
   if (market.resolutionState !== "UNRESOLVED") return { proposed: false, code: "ALREADY_PROPOSED" };

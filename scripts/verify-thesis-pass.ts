@@ -115,7 +115,31 @@ section("§C  The prediction card and flow, rebranded");
   const dex = read("src/components/launchpad/DexScreener.tsx");
   check("the DEX has a Thesis Markets sub-tab that mounts the board instead of pair rows", /\| "thesis";/.test(dexData) && /\{ key: "thesis", label: "Thesis Markets" \}/.test(dexData) && /case "thesis":\s*return \[\];/.test(dexData) && /thesis: Target,/.test(dex) && /sub === "thesis" \? \(\s*<ThesisMarketsBoard testIdPrefix="dex-thesis" \/>/.test(dex));
   const deck = read("src/components/liveroom/decks/DecksDrawer.tsx");
-  check("the live room's Thesis Markets deck lists the REAL markets above any demo furniture", /\{ id: "predictions", label: "Thesis Markets", icon: TrendingUp \}/.test(deck) && /const real = useThesisMarkets\(null\);/.test(deck) && /data-testid="deck-thesis-markets"/.test(deck) && /<ThesisMarketList markets=\{realShown\} testIdPrefix="deck-thesis" \/>/.test(deck));
+  check("the live room's Thesis Markets deck lists the REAL markets above any demo furniture", /\{ id: "thesis", label: "Thesis Markets", icon: TrendingUp \}/.test(deck) && /const real = useThesisMarkets\(null\);/.test(deck) && /data-testid="deck-thesis-markets"/.test(deck) && /<ThesisMarketList markets=\{realShown\} testIdPrefix="deck-thesis" \/>/.test(deck));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§G  The launchpad's Thesis Markets tab IS the thesis surface; no settlement; the word is thesis");
+{
+  const layout = read("src/components/launchpad/LaunchpadPageLayout.tsx");
+  const page = read("src/app/(app)/launchpad/page.tsx");
+  check("the tab is \"thesis\" (union, resync list, server allowlist) and the old ?tab=predictions lands on it", /\| "thesis"/.test(layout) && /"thesis",\s*"perps",\s*\];/.test(layout) && /"thesis",\s*"perps",\s*\];/.test(page) && /const rawTab = sp\?\.tab === "predictions" \? "thesis" : sp\?\.tab;/.test(page) && !/"predictions"/.test(layout.replace(/\["predictions"\]/g, "")));
+  check("the tab mounts the shared board (the DEX / deck card) — not the prediction embed", /isThesisTab \? \(/.test(layout) && /<ThesisMarketsBoard testIdPrefix="launchpad-thesis" \/>/.test(layout) && !/PredictionMarketsPageLayout/.test(layout) && !/predictionsV2/.test(layout));
+  check("the page seeds it from the thesis reader, never the prediction feed", /getThesisMarketCards\(\{ demo \}\)/.test(page) && !/getOpenPredictionMarkets|withDemoPredictionMarkets/.test(page));
+  check("the surface's copy says what it is: token-conviction bets, no settlement", /No settlement — the market is the position\./.test(layout) && /data-testid="launchpad-thesis-surface"/.test(layout));
+  check("the legacy /prediction-markets bookmark and the top bar's jump both land on the thesis tab", /redirect\("\/launchpad\?tab=thesis"\);/.test(read("src/app/(app)/prediction-markets/page.tsx")) && /router\.push\("\/launchpad\?tab=thesis"\);/.test(read("src/components/chrome/TopBarContext.tsx")));
+  check("NO SETTLEMENT: propose / challenge / arbitrate refuse a thesis market (400 THESIS_MARKET), the automated resolver skips it, the cron never selects it", ["propose", "challenge", "arbitrate"].every((r) => /if \(market\.tokenMint\) \{\s*return NextResponse\.json\(\{ error: "THESIS_MARKET" \}, \{ status: 400 \}\);/.test(read(`src/app/api/prediction-markets/[slug]/resolution/${r}/route.ts`))) && /tokenMint: true,/.test(read("src/lib/predictions/oracle/service.ts")) && /if \(market\.tokenMint\) return \{ proposed: false, code: "THESIS_MARKET" \};/.test(read("src/lib/predictions/oracle/service.ts")) && (read("src/app/api/predictions/cron/resolve/route.ts").match(/tokenMint: null,/g) ?? []).length === 2);
+  const scrub: Record<string, RegExp> = {
+    "src/components/liveroom/decks/DecksDrawer.tsx": /\{ id: "thesis", label: "Thesis Markets"/,
+    "src/components/liveroom/decks/deckTarget.ts": /\{ kind: "thesis" \}/,
+    "src/components/liveroom/content/ContentSlot.tsx": /return \{ kind: "thesis" \};/,
+    "src/components/stream/MobileLiveLayout.tsx": /setTab\("thesis"\)/,
+    "src/components/launchpad/LaunchModalPresaleDrawer.tsx": /\{ id: "thesis", label: "Thesis Markets" \}/,
+    "src/components/launchpad/TrendingCueRail.tsx": /id: "thesis",\s*label: "Thesis Markets",/,
+    "src/components/nav/LeftSidebar.tsx": /\{ key: "thesis", label: "Create Thesis Market"/,
+  };
+  check("every id, label and deep link tied to this surface says thesis (deck tab, deck target, content slot, mobile live tab, the trading modal's drawer, the trending rail's jump, the Create menu)", Object.entries(scrub).every(([f, re]) => re.test(read(f))) && !/"predictions"/.test(read("src/components/liveroom/decks/DecksDrawer.tsx") + read("src/components/stream/MobileLiveLayout.tsx") + read("src/components/launchpad/LaunchModalPresaleDrawer.tsx")));
+  check("the trading modal's drawer lists THIS token's thesis markets, never the prediction feed", /thesisMarketsEndpoint\(mint \?\? null\)/.test(read("src/components/launchpad/LaunchModalPresaleDrawer.tsx")) && !/prediction-markets\/open/.test(read("src/components/launchpad/LaunchModalPresaleDrawer.tsx")) && /mint=\{launch\.mint\}/.test(read("src/components/launchpad/LaunchDetailModal.tsx")));
 }
 
 // ─────────────────────────────────────────────────────────────────────────

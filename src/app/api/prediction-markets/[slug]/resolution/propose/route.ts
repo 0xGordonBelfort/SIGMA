@@ -90,6 +90,11 @@ export async function POST(
     select: RESOLUTION_SELECT,
   });
   if (!market) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  // A thesis market is a token-conviction bet — no settlement, no
+  // resolution (founder 2026-10-24).
+  if (market.tokenMint) {
+    return NextResponse.json({ error: "THESIS_MARKET" }, { status: 400 });
+  }
 
   const source = sourceFor(market);
   const isAdmin = isAdminUser(user);

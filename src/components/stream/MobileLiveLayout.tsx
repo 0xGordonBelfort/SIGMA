@@ -3796,7 +3796,7 @@ function PlusMenuButton({
  * visible above. Tab toggle at the top switches between two card
  * lists:
  *   - "presale"     — Pump.Max Presale Cards (mock placeholders)
- *   - "predictions" — Prediction Market Cards (placeholder copy
+ *   - "thesis" — Thesis Market cards (placeholder copy
  *                     since the markets feature is future work)
  * Translucent dark fill (`bg-black/85`) + `backdrop-blur-md` matches
  * the chart / ticker drawer chrome so this reads as part of the
@@ -3846,7 +3846,7 @@ export function PresalePanel({
   pinnedPredictionMarkets?: LivePredictionCardData[];
   setPinnedPredictionMarkets?: (next: LivePredictionCardData[]) => void;
 }) {
-  const [tab, setTab] = useState<"presale" | "predictions">("presale");
+  const [tab, setTab] = useState<"presale" | "thesis">("presale");
   const demo = useDemoMode();
 
   // Search query for the Pump.Max Feed tab. Filters the feed by
@@ -3979,15 +3979,15 @@ export function PresalePanel({
         </button>
         <button
           type="button"
-          onClick={() => setTab("predictions")}
+          onClick={() => setTab("thesis")}
           className={cn(
             "h-9 px-3.5 rounded-xl border-2 border-black inline-flex items-center text-[12px] font-extrabold tracking-tight transition",
-            tab === "predictions"
+            tab === "thesis"
               ? "bg-yellow-400/40 text-white"
               : "bg-yellow-400/25 text-black/70 hover:bg-yellow-400/35 hover:text-black/90"
           )}
         >
-          Predictions
+          Thesis Markets
         </button>
         <button
           type="button"

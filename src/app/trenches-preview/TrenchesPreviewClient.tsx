@@ -209,7 +209,7 @@ export function TrenchesPreviewClient({
               <LaunchpadPageLayout
                 fairLaunches={fairLaunches}
                 presales={presales}
-                predictionMarkets={predictionMarkets}
+                thesisMarkets={predictionMarkets}
                 initialTab="multidex"
                 viewer={null}
                 boardColumnsOverride={columns}

@@ -36,18 +36,23 @@ import {
   type LivePredictionCardData,
 } from "@/components/prediction-markets/LivePredictionCard";
 import { PredictionBuyForm } from "@/components/prediction-markets/PredictionBuyForm";
+import { thesisMarketsEndpoint } from "@/components/thesis/useThesisMarkets";
 
-type Tab = "predictions" | "presale";
+type Tab = "thesis" | "presale";
 
 const TAB_OPTIONS: Array<{ id: Tab; label: string }> = [
-  { id: "predictions", label: "Thesis Markets" },
+  { id: "thesis", label: "Thesis Markets" },
   { id: "presale", label: "Presale" },
 ];
 
 export function LaunchModalPresaleDrawer({
   onClose,
   onSelectPresale,
+  mint = null,
 }: {
+  /** The token whose thesis markets the drawer lists; null lists every
+   *  open thesis market. */
+  mint?: string | null;
   /** Drawer close — fires from the ✕ button OR ESC. The modal wires
    *  this to reset the swap-panel mode back to Trade so closing the
    *  drawer always returns the right column to its default. */
@@ -57,7 +62,7 @@ export function LaunchModalPresaleDrawer({
    *  stays open — the user closes it manually with the ✕. */
   onSelectPresale?: (launch: FakeSigmaLaunch) => void;
 }) {
-  const [tab, setTab] = useState<Tab>("predictions");
+  const [tab, setTab] = useState<Tab>("thesis");
   const [query, setQuery] = useState("");
   const drawerRef = useRef<HTMLDivElement | null>(null);
 
@@ -73,7 +78,7 @@ export function LaunchModalPresaleDrawer({
   // (so coming back to Predictions lands on the grid, not a stale
   // bet form).
   useEffect(() => {
-    if (tab !== "predictions") setActiveBet(null);
+    if (tab !== "thesis") setActiveBet(null);
   }, [tab]);
 
   // Markets prefetched at the DRAWER level (not at the Predictions-
@@ -89,7 +94,9 @@ export function LaunchModalPresaleDrawer({
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch("/api/prediction-markets/open", {
+        // THIS token's thesis markets (founder 2026-10-24) — the same
+        // reader every thesis surface uses, never the prediction feed.
+        const res = await fetch(thesisMarketsEndpoint(mint ?? null), {
           cache: "no-store",
         });
         if (!res.ok) throw new Error(`Status ${res.status}`);
@@ -109,7 +116,7 @@ export function LaunchModalPresaleDrawer({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [mint]);
 
   // Entry flag — flipped one frame after mount so the slide-up
   // animation runs from closed → open. Without this the drawer
@@ -191,7 +198,7 @@ export function LaunchModalPresaleDrawer({
         <DrawerSectionDropdown value={tab} onChange={setTab} />
         <label className="relative flex-1 min-w-0">
           <span className="sr-only">
-            Search {tab === "presale" ? "presales" : "predictions"}
+            Search {tab === "presale" ? "presales" : "thesis markets"}
           </span>
           <Search
             size={13}
@@ -203,8 +210,8 @@ export function LaunchModalPresaleDrawer({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              tab === "predictions"
-                ? "Search markets…"
+              tab === "thesis"
+                ? "Search thesis markets…"
                 : "Search presales…"
             }
             autoCapitalize="none"

@@ -45,7 +45,7 @@ export default async function TerminalSmokePage({
     "multidex",
     "creator",
     "presale",
-    "predictions",
+    "thesis",
   ];
   const initialTab: LaunchpadTab = TABS.includes(sp?.tab as LaunchpadTab)
     ? (sp!.tab as LaunchpadTab)
@@ -82,7 +82,7 @@ export default async function TerminalSmokePage({
             // real rows win, [] with the flag off.
             fairLaunches={withDemoFairLaunches(fairRows.map(serializeForCard), DEMO_MODE)}
             presales={withDemoPresales(presaleRows.map(serializeForCard), DEMO_MODE)}
-            predictionMarkets={withDemoPredictionMarkets(predictionMarkets, DEMO_MODE)}
+            thesisMarkets={withDemoPredictionMarkets(predictionMarkets, DEMO_MODE)}
             initialTab={initialTab}
             viewer={null}
           />

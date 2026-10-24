@@ -1105,7 +1105,7 @@ function NavIconTile({ children }: { children: React.ReactNode }) {
    A thesis market and a callout stay separate — neither is a token launch. */
 const CREATE_OPTIONS = [
   { key: "token", label: "Create Coin", icon: Coins },
-  { key: "prediction", label: "Create Thesis Market", icon: TrendingUp },
+  { key: "thesis", label: "Create Thesis Market", icon: TrendingUp },
   { key: "callout", label: "Create Callout", icon: Megaphone },
 ] as const;
 
