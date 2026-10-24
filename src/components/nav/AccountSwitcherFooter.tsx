@@ -187,7 +187,7 @@ export interface AccountSwitcherFooterProps {
   variant?: "stack" | "panel";
   /** panel: the full-width Create control the rail places on top. */
   createSlot?: React.ReactNode;
-  /** panel: the four action tiles the rail places under the rank bar. */
+  /** panel: the four action tiles that run right from the Σ on its eye line. */
   tiles?: React.ReactNode;
   /** Viewer's rank on the global diamond board and the board's size. Null
    *  rank renders the count alone rather than a fabricated position. */
@@ -1011,25 +1011,25 @@ export function AccountSwitcherFooter({
   return (
     <>
       {variant === "panel" ? (
-        /* ── THE PANEL (founder correction 2026-10-23) ─────────────────
-           Top to bottom, every row the rail's full width:
-             [ Create — full size                     ]
-             [ rank bar                               ]
-             [callouts][settings][verification][clips]   ← under the rank bar
-             [Σ] [linked accounts → ]                    ← the Σ stays bottom-left
-           The Σ keeps its wallet hover (portfolio panel: deposit, withdraw)
-           and its stack size; the other icons on its eye line run right. */
+        /* ── THE PANEL (founder correction 2026-10-23, confirmed) ───────
+           Top to bottom, the rail's full width:
+             [ Create — full size                       ]
+             [ rank bar                                 ]
+             [Σ] [callouts][settings][verification][clips] [linked → ]
+           The Σ stays bottom-left at its original (stack) size with its
+           wallet hover (portfolio panel: deposit, withdraw); the four
+           action tiles are the remaining nav icons and sit on that SAME
+           eye line, running right from it — below the rank bar, never a
+           separate compressed row of their own. */
         <div className="space-y-2" data-testid="footer-panel">
           {createSlot}
           <div className="px-2">{rankBar}</div>
-          <div className="flex items-center gap-1.5 px-2" data-testid="footer-tiles">
-            {tiles}
-          </div>
           <div
-            className="flex items-center gap-3 border-t border-ink-700/60 px-2 pt-2"
+            className="flex items-center gap-1.5 border-t border-ink-700/60 px-2 pt-2"
             data-testid="footer-wallet-row"
           >
             {sigmaTrigger}
+            {tiles}
             {linkedAccountsRow}
           </div>
         </div>

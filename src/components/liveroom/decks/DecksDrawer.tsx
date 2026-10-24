@@ -103,7 +103,7 @@ import {
 // (demo branch = pure local state, no wallet/on-chain) so the in-drawer Buy
 // triggers the same purchase execution flow as /diamonds.
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
-import { ThesisMarketCard } from "@/components/thesis/ThesisMarketCard";
+import { ThesisMarketList } from "@/components/thesis/ThesisMarketsBoard";
 import { useThesisMarkets } from "@/components/thesis/useThesisMarkets";
 import { TokenCalloutsPanel } from "@/components/liveroom/content/ContentSlot";
 import { CreatorProfileHoverBubble } from "@/components/cuecards/CreatorProfileHoverBubble";
@@ -4237,10 +4237,8 @@ function PredictionsPanel({
       {/* Callout-family bubbles — see the DECK_BUBBLE note. */}
       <div data-deck-scroll className={DECK_BUBBLE_SCROLLER}>
         {realShown.length > 0 && (
-          <div className="space-y-2 px-1 pb-2" data-testid="deck-thesis-markets">
-            {realShown.map((m) => (
-              <ThesisMarketCard key={m.id} market={m} showToken testIdPrefix="deck-thesis" onChanged={() => void real.reload()} />
-            ))}
+          <div className="px-1 pb-2" data-testid="deck-thesis-markets">
+            <ThesisMarketList markets={realShown} testIdPrefix="deck-thesis" />
           </div>
         )}
         <div className={DECK_BUBBLE_LIST}>

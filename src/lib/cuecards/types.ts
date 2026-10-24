@@ -108,6 +108,10 @@ export interface MarketCueCardVM {
   id: string;
   slug: string;
   question: string;
+  /** A THESIS market (founder correction 2026-10-23): where its bet flow
+   *  lives — the token's trading view — since the prediction board carries
+   *  no thesis rows. Null for a prediction market. */
+  thesisHref?: string | null;
   imageUrl: string | null;
   /** Display-ready category label, e.g. "Crypto". */
   category: string;

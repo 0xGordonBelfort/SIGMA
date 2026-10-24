@@ -129,9 +129,10 @@ export function PredictionMarketCueCard({
       onBetOverride(side);
       return;
     }
-    // No in-place bet surface on this mount — route to the market's real
-    // board (the share-link hash convention), where the bet flow lives.
-    router.push(`/prediction-markets#${vm.slug}`);
+    // No in-place bet surface on this mount — route to where the bet flow
+    // lives: a THESIS market's token view (its Thesis markets card), else
+    // the market's real board (the share-link hash convention).
+    router.push(vm.thesisHref ?? `/prediction-markets#${vm.slug}`);
   };
 
   // ── TIMELINE (horizontal) layout — reposted in the For You feed ──────────

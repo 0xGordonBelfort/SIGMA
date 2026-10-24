@@ -1,10 +1,35 @@
 "use client";
-// ThesisMarketsBoard — every open thesis market across tokens, as the
-// shared card with its token named (founder correction 2026-10-23: the
-// DEX's Thesis Markets tab and the live room's Thesis Markets deck).
+// Thesis markets, listed (founder correction 2026-10-23: "thesis markets
+// should reuse that same card and flow — rebrand, don't rebuild"). Every
+// row is the prediction market's OWN card, LivePredictionCard, with its
+// own Bet Yes / Bet No → PredictionBetModal flow; the card's chrome reads
+// "Thesis · $TICKER" because `thesis` is set on the data. ThesisMarketList
+// draws a given list (the trading modal, the live room's deck);
+// ThesisMarketsBoard reads the global list (the DEX's Thesis Markets tab).
 import { RotateCw } from "lucide-react";
-import { ThesisMarketCard } from "@/components/thesis/ThesisMarketCard";
+import {
+  LivePredictionCard,
+  type LivePredictionCardData,
+} from "@/components/prediction-markets/LivePredictionCard";
 import { useThesisMarkets } from "@/components/thesis/useThesisMarkets";
+
+export function ThesisMarketList({
+  markets,
+  testIdPrefix = "thesis",
+}: {
+  markets: LivePredictionCardData[];
+  testIdPrefix?: string;
+}) {
+  return (
+    <div className="space-y-2" data-testid={`${testIdPrefix}-list`}>
+      {markets.map((m) => (
+        <div key={m.id} data-testid={`${testIdPrefix}-market`}>
+          <LivePredictionCard market={m} compact />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function ThesisMarketsBoard({
   testIdPrefix = "thesis",
@@ -36,10 +61,8 @@ export function ThesisMarketsBoard({
           No thesis markets yet — open one from any token&apos;s trading view.
         </div>
       ) : (
-        <div className="space-y-2 pb-4">
-          {markets.map((m) => (
-            <ThesisMarketCard key={m.id} market={m} showToken onChanged={() => void reload()} testIdPrefix={testIdPrefix} />
-          ))}
+        <div className="pb-4">
+          <ThesisMarketList markets={markets} testIdPrefix={testIdPrefix} />
         </div>
       )}
     </div>

@@ -12,9 +12,11 @@
 //          signed-in user may post (a regular thesis is text; a thesis
 //          MARKET is money behind it, open to everyone).
 //
-// The reader is src/lib/thesisMarkets/list.ts — one for every surface (the
-// DEX's Thesis Markets tab and the live room's deck read the global
-// /api/thesis-markets). A new market auto-shares to the timeline (POST).
+// The reader is getThesisMarketCards (src/lib/predictions/getOpenMarkets.ts)
+// — the prediction feed's own card shape with `thesis` set, so every surface
+// (this modal, the DEX's Thesis Markets tab, the live room's deck, the
+// timeline's discovery slots) draws the SAME card and bet flow, rebranded
+// (founder correction 2026-10-23: "rebrand, don't rebuild").
 //
 // A thesis market is SCOPED TO ITS TOKEN PAGE. It is user-created without
 // the admin approval a suggested market goes through, so every site-wide
@@ -43,7 +45,8 @@ import {
 } from "@/lib/prediction-markets/paperBet";
 import { resolveExternalToken } from "@/lib/communities/externalCommunity";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
-import { listThesisMarkets, thesisMarketShareBody } from "@/lib/thesisMarkets/list";
+import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
+import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
 
@@ -81,13 +84,7 @@ export async function GET(
 ) {
   const { mint: raw } = await params;
   const mint = safeDecodeURIComponent(raw);
-  let viewerId: string | null = null;
-  try {
-    viewerId = (await requireUser()).id;
-  } catch {
-    viewerId = null;
-  }
-  const markets = await listThesisMarkets({ mint, viewerId });
+  const markets = await getThesisMarketCards({ mint, demo: await getDemoMode() });
   return NextResponse.json({ markets });
 }
 
@@ -190,26 +187,10 @@ export async function POST(
     }
   }
 
-  // AUTO-SHARE TO THE TIMELINE (founder correction 2026-10-23): the new
-  // market is a post from its poster, the card under it the market itself
-  // (quotedMarketId). Best effort — a share that fails never fails the
-  // market that already exists.
-  let shared = false;
-  try {
-    const [row] = await listThesisMarkets({ ids: [result.id], viewerId: user.id });
-    await prisma.post.create({
-      data: {
-        authorId: user.id,
-        body: thesisMarketShareBody({ ticker: row?.token?.ticker ?? null, side: body.side, stakeUsdc: stake }),
-        type: "TEXT",
-        quotedMarketId: result.id,
-      },
-      select: { id: true },
-    });
-    shared = true;
-  } catch (err) {
-    console.error("[thesis-markets] timeline share failed:", err instanceof Error ? err.message : err);
-  }
-  const markets = await listThesisMarkets({ mint, viewerId: user.id });
-  return NextResponse.json({ ok: true, marketId: result.id, shared, markets });
+  // The new market auto-shares to the timeline by being NEW: the For You
+  // feed's discovery slots lead with the newest thesis markets
+  // (src/lib/feed/scoring.ts fetchDiscoveryMarkets) — the same market card
+  // and bet flow the feed already has, rebranded. Nothing to write here.
+  const markets = await getThesisMarketCards({ mint, demo: await getDemoMode() });
+  return NextResponse.json({ ok: true, marketId: result.id, markets });
 }

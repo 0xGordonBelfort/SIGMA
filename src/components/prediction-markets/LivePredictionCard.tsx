@@ -179,6 +179,17 @@ export interface LivePredictionCardData {
   /** Set once resolved — drives the "Resolved YES · 1.8×" state. */
   winningSide?: "YES" | "NO" | null;
   voided?: boolean | null;
+  /** THESIS MARKET (founder correction 2026-10-23: "thesis markets are not
+   *  prediction markets … reuse that same card and flow — rebrand, don't
+   *  rebuild"): the token the market is about. Set, the card's category
+   *  chrome reads "Thesis · $TICKER" instead of the category. */
+  thesis?: { tokenMint: string; ticker: string | null; sigma: boolean } | null;
+}
+
+/** The category chrome's text: a thesis market names its token. */
+export function marketKicker(market: Pick<LivePredictionCardData, "category" | "thesis">): string {
+  if (market.thesis) return market.thesis.ticker ? `Thesis · $${market.thesis.ticker}` : "Thesis market";
+  return formatCategory(market.category);
 }
 
 export interface LivePredictionCardProps {
@@ -532,7 +543,7 @@ export function LivePredictionCard({
             }}
           />
           <span className="absolute top-1.5 left-1.5 inline-flex items-center px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-sm text-ink-100 text-[8px] font-extrabold tracking-wider uppercase">
-            {formatCategory(market.category)}
+            {marketKicker(market)}
           </span>
           <div className="absolute top-1.5 right-1.5">
             <LivePulseDot closesAt={market.closesAt} />
@@ -585,7 +596,7 @@ export function LivePredictionCard({
 
           {/* Category · market number — the dim sub-line. */}
           <p className="mt-1.5 truncate text-[11px] font-semibold uppercase tracking-wider text-ink-500">
-            {formatCategory(market.category)} · #
+            {marketKicker(market)} · #
             {resolveDisplayNumber(market.id, market.displayNumber)}
           </p>
 
@@ -1026,7 +1037,7 @@ export function LivePredictionCard({
           taps unmolested. */}
       <div className="absolute z-10 top-3 left-3 right-3 flex items-center justify-between gap-1.5 pointer-events-none">
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-black/60 backdrop-blur-md border border-white/15 text-ink-100 text-[10px] font-bold tracking-wider uppercase">
-          {formatCategory(market.category)}
+          {marketKicker(market)}
         </span>
         <LivePulseDot closesAt={market.closesAt} />
         {/* Hidden when no reward is configured (resolve returns 0 outside

@@ -18,6 +18,7 @@
 // are demo content. With it off a card carries only what its row carries
 // (0 hearts, no invented creator, no seeded age).
 
+import { thesisTokenHref } from "@/lib/thesisMarkets/list";
 import { bondingCurvePct } from "@/components/launchpad/CreatorTokenCard";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { chainPillFor, isExternalPairChain } from "@/lib/launchpad/badges";
@@ -179,7 +180,9 @@ export function marketToCueVM(
     slug: m.slug,
     question: m.question,
     imageUrl: m.imageUrl,
-    category: titleCaseCategory(m.category),
+    // A thesis market's chrome names its token (rebrand, not a rebuild).
+    category: m.thesis ? (m.thesis.ticker ? `Thesis · $${m.thesis.ticker}` : "Thesis market") : titleCaseCategory(m.category),
+    thesisHref: m.thesis ? thesisTokenHref(m.thesis.tokenMint, m.thesis.sigma) : null,
     volumeUsd: Number(m.volumeUsdc),
     endsLabel: endsLabel(m.closesAt),
     yesPct: Math.round(yesPrice * 100),

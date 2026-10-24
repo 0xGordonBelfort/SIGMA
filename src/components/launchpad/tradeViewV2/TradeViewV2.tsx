@@ -119,8 +119,8 @@ import {
   X,
 } from "lucide-react";
 import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
-import type { ThesisMarketRow } from "@/lib/thesisMarkets/list";
-import { ThesisMarketCard } from "@/components/thesis/ThesisMarketCard";
+import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
+import { ThesisMarketList } from "@/components/thesis/ThesisMarketsBoard";
 import { thesisMarketsEndpoint, useThesisMarkets } from "@/components/thesis/useThesisMarkets";
 
 /* ── tiny local class combiner (kept local so the file has zero app imports) ── */
@@ -3822,9 +3822,10 @@ function calloutToSelected(c: Tv2CalloutRow, fallbackMc: number): SelectedCallou
    quick-trade ON a tap fires it, OFF a tap opens the compact confirm. */
 function ThesisMarketsCard() {
   const TOKEN = useTv2Display();
-  // The shared reader + the shared card (src/components/thesis): the same
-  // card the DEX tab, the live-room deck and the timeline draw.
-  const { markets, error, reload, setMarkets } = useThesisMarkets(TOKEN.mint);
+  // The prediction market's OWN card and bet flow, rebranded (founder
+  // correction 2026-10-23) — the same card the DEX tab, the live-room deck
+  // and the timeline's discovery slots draw.
+  const { markets, error, setMarkets } = useThesisMarkets(TOKEN.mint);
   const [note, setNote] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [question, setQuestion] = useState("");
@@ -3844,7 +3845,7 @@ function ThesisMarketsCard() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ question: question.trim(), side, stakeUsdc: stake }),
       });
-      const j = (await res.json().catch(() => ({}))) as { error?: string; shared?: boolean; markets?: ThesisMarketRow[] };
+      const j = (await res.json().catch(() => ({}))) as { error?: string; markets?: LivePredictionCardData[] };
       if (!res.ok) {
         say(res.status === 401 ? "Sign in to post a thesis market." : res.status === 429 ? "Slow down — try again in a moment." : j.error === "VALIDATION" ? "A question needs 15–200 characters and a stake of $1–$10,000." : j.error === "TOKEN_NOT_FOUND" ? "Sigma doesn't know this token yet." : "Couldn't open the market. Try again.");
         return;
@@ -3852,7 +3853,7 @@ function ThesisMarketsCard() {
       if (j.markets) setMarkets(j.markets);
       setQuestion("");
       setComposerOpen(false);
-      say(`Market open — you seeded ${side} with $${stake}.${j.shared ? " It's on your timeline too." : ""}`);
+      say(`Market open — you seeded ${side} with $${stake}. It leads the timeline's discovery cards now.`);
     } catch {
       say("Couldn't reach Sigma. Try again.");
     } finally {
@@ -3880,7 +3881,7 @@ function ThesisMarketsCard() {
         </button>
       </div>
       <p className="mt-1 text-[11.5px] text-[#8b938b]">
-        Yes / no conviction bets on {TOKEN.ticker}. The poster seeds the pool; everyone else buys a side. A new market is shared to your timeline.
+        Yes / no conviction bets on {TOKEN.ticker}. The poster seeds the pool; everyone else buys a side. A new market leads the timeline.
       </p>
 
       {composerOpen && (
@@ -3955,9 +3956,7 @@ function ThesisMarketsCard() {
         ) : markets.length === 0 ? (
           <TableState text={`No thesis markets on ${TOKEN.ticker} yet — post the first.`} />
         ) : (
-          markets.map((m) => (
-            <ThesisMarketCard key={m.id} market={m} testIdPrefix="tv2-thesis" onChanged={() => void reload()} />
-          ))
+          <ThesisMarketList markets={markets} testIdPrefix="tv2-thesis" />
         )}
       </div>
     </div>

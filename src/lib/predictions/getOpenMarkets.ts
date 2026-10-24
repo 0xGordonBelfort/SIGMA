@@ -17,9 +17,11 @@
 import { prisma } from "@/lib/prisma";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import type {
+  Prisma,
   PredictionMarket,
   PredictionOutcome,
 } from "@prisma/client";
+import { resolveThesisTokens } from "@/lib/thesisMarkets/list";
 
 const FEED_PAGE_SIZE = 50;
 
@@ -38,16 +40,18 @@ export function simBetExclusion(demo: boolean) {
 
 type MarketWithOutcomes = PredictionMarket & {
   outcomes: PredictionOutcome[];
+  /** The poster — the card's creator row (a thesis market's poster is the
+   *  whole point of the card). */
+  createdBy?: { username: string; displayName: string | null; avatarUrl: string | null } | null;
 };
 
 export async function getOpenPredictionMarkets(
   demo: boolean
 ): Promise<LivePredictionCardData[]> {
-  let markets: LivePredictionCardData[] = [];
-  try {
-    const rows = (await prisma.predictionMarket.findMany({
+  return loadMarketCards(
+    {
       // A thesis market (tokenMint set, beta item 26) is unmoderated and
-      // belongs to its token page — never the site-wide feed.
+      // belongs to its token's surfaces — never the site-wide feed.
       where: { status: "OPEN", tokenMint: null },
       orderBy: [
         { volumeUsdc: "desc" },
@@ -55,8 +59,55 @@ export async function getOpenPredictionMarkets(
         { createdAt: "desc" },
       ],
       take: FEED_PAGE_SIZE,
+    },
+    demo
+  );
+}
+
+/** THESIS MARKETS (founder correction 2026-10-23: "reuse that same card and
+ *  flow — rebrand, don't rebuild"): the OPEN paper markets about one token
+ *  (`mint`) or every token, in the SAME card shape the prediction feed
+ *  serves, with `thesis` set so the card's chrome names the token. Biggest
+ *  pool first, newest next. */
+export async function getThesisMarketCards(opts: {
+  mint?: string;
+  demo: boolean;
+  limit?: number;
+}): Promise<LivePredictionCardData[]> {
+  const take = Math.min(THESIS_MAX_LIMIT, Math.max(1, opts.limit ?? THESIS_DEFAULT_LIMIT));
+  return loadMarketCards(
+    {
+      where: {
+        status: "OPEN",
+        engine: "AMM",
+        escrowAddress: null,
+        tokenMint: opts.mint ? opts.mint : { not: null },
+      },
+      orderBy: [{ volumeUsdc: "desc" }, { createdAt: "desc" }],
+      take,
+    },
+    opts.demo
+  );
+}
+
+const THESIS_DEFAULT_LIMIT = 20;
+const THESIS_MAX_LIMIT = 50;
+
+async function loadMarketCards(
+  query: {
+    where: Prisma.PredictionMarketWhereInput;
+    orderBy: Prisma.PredictionMarketOrderByWithRelationInput[];
+    take: number;
+  },
+  demo: boolean
+): Promise<LivePredictionCardData[]> {
+  let markets: LivePredictionCardData[] = [];
+  try {
+    const rows = (await prisma.predictionMarket.findMany({
+      ...query,
       include: {
         outcomes: { orderBy: { order: "asc" } },
+        createdBy: { select: { username: true, displayName: true, avatarUrl: true } },
       },
     })) as MarketWithOutcomes[];
 
@@ -125,6 +176,11 @@ export async function getOpenPredictionMarkets(
     }
     for (const arr of seriesByOutcome.values()) arr.reverse();
 
+    // The token each THESIS market is about — one batched read, so the
+    // card's chrome can say "Thesis · $TICKER".
+    const tokens = await resolveThesisTokens(
+      rows.map((m) => m.tokenMint).filter((m): m is string => !!m)
+    );
     markets = rows.map((m) =>
       toCardData(
         m,
@@ -134,7 +190,10 @@ export async function getOpenPredictionMarkets(
           label: o.label,
           order: o.order,
           points: seriesByOutcome.get(o.id) ?? [],
-        }))
+        })),
+        m.tokenMint
+          ? { tokenMint: m.tokenMint, ticker: tokens.get(m.tokenMint)?.ticker ?? null, sigma: tokens.get(m.tokenMint)?.sigma ?? false }
+          : null
       )
     );
   } catch (err) {
@@ -167,7 +226,8 @@ function toCardData(
     label: string;
     order: number;
     points: Array<{ t: string; price: string }>;
-  }>
+  }>,
+  thesis: { tokenMint: string; ticker: string | null; sigma: boolean } | null = null
 ): LivePredictionCardData {
   // ── Top traders + recent activity from the bundled bet array.
   // Mirror of the /api/prediction-markets/open aggregation so the
@@ -291,5 +351,8 @@ function toCardData(
     creatorFeeBps: m.creatorFeeBps,
     winningSide: m.winningSide ?? null,
     voided: m.voided,
+    thesis,
+    createdBy: m.createdBy ?? null,
+    createdAt: m.createdAt.toISOString(),
   };
 }

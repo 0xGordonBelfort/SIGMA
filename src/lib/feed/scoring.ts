@@ -54,6 +54,7 @@ import { listParticipantsCached } from "@/lib/streams/liveParticipantsCache";
 // Demo-switch-only: one identity per @handle across every live surface.
 import { canonicalDemoHost } from "@/lib/streams/demoHosts";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
+import { resolveThesisTokens } from "@/lib/thesisMarkets/list";
 import type { LiveSpaceCardData } from "@/components/feed/LiveSpacesGrid";
 
 // ── Score formula constants (shared with the cron's SQL) ─────────────
@@ -539,16 +540,37 @@ async function fetchDiscoveryMarkets(
   demo: boolean
 ): Promise<LivePredictionCardData[]> {
   try {
-    const rows = await prisma.predictionMarket.findMany({
-      // A thesis market (tokenMint set, beta item 26) is unmoderated and
-      // belongs to its token page — never the site-wide feed.
-      where: { status: "OPEN", tokenMint: null },
-      orderBy: [{ volumeUsdc: "desc" }, { betCount: "desc" }],
+    // THE TIMELINE IS WHERE A NEW THESIS MARKET AUTO-SHARES (founder
+    // correction 2026-10-23: "new thesis markets auto-share to the timeline
+    // … reuse that same card and flow"). The newest thesis markets take the
+    // discovery slots first, the usual by-volume markets fill the rest; the
+    // site-wide prediction feed itself still carries no thesis rows.
+    const include = { outcomes: { orderBy: { order: "asc" as const } } };
+    const thesisRows = await prisma.predictionMarket.findMany({
+      where: { status: "OPEN", engine: "AMM", escrowAddress: null, tokenMint: { not: null } },
+      orderBy: [{ createdAt: "desc" }],
       take: 3,
-      include: { outcomes: { orderBy: { order: "asc" } } },
+      include,
     });
+    const rows = [
+      ...thesisRows,
+      ...(thesisRows.length < 3
+        ? await prisma.predictionMarket.findMany({
+            where: { status: "OPEN", tokenMint: null },
+            orderBy: [{ volumeUsdc: "desc" }, { betCount: "desc" }],
+            take: 3 - thesisRows.length,
+            include,
+          })
+        : []),
+    ];
+    const tokens = await resolveThesisTokens(
+      rows.map((m) => m.tokenMint).filter((m): m is string => !!m)
+    );
     if (rows.length) {
       return rows.map((m) => ({
+        thesis: m.tokenMint
+          ? { tokenMint: m.tokenMint, ticker: tokens.get(m.tokenMint)?.ticker ?? null, sigma: tokens.get(m.tokenMint)?.sigma ?? false }
+          : null,
         id: m.id,
         slug: m.slug,
         question: m.question,
