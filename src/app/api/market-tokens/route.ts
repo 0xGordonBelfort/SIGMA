@@ -14,9 +14,12 @@ import { prisma } from "@/lib/prisma";
 import { CHAINS, type Chain } from "@/lib/marketTokens/dexscreener";
 import {
   MARKET_TOKEN_LEGACY_SELECT,
+  MARKET_TOKEN_WINDOWS_SELECT,
+  MISSING_7D_HINT,
   MISSING_WINDOWS_HINT,
   isMissingColumn,
 } from "@/lib/marketTokens/legacyColumns";
+import { servable7d } from "@/lib/marketTokens/coingecko7d";
 
 export const dynamic = "force-dynamic";
 
@@ -64,30 +67,48 @@ export async function GET(req: Request) {
     // Real data ALWAYS loads (founder 2026-10-24): a database that has not
     // run the 2026-10-23 window/quote SQL answers the legacy columns, the
     // windows read null (an em dash on the board), and the log says why.
+    // Three tiers: everything → without the 2026-10-24 7d columns → without
+    // the 2026-10-23 windows too. Each missing tier reads null on the board.
     let windowsMissing = false;
+    let sevenDayMissing = false;
     const rows = await prisma.marketToken
       .findMany({ where, orderBy, take: limit })
       .catch(async (err) => {
         if (!isMissingColumn(err)) throw err;
-        windowsMissing = true;
-        console.error(`[market-tokens] ${MISSING_WINDOWS_HINT}`);
-        const legacy = await prisma.marketToken.findMany({
-          where,
-          orderBy,
-          take: limit,
-          select: MARKET_TOKEN_LEGACY_SELECT,
-        });
-        return legacy.map((r) => ({
-          ...r,
-          volume5mUsd: null,
-          volume1hUsd: null,
-          volume6hUsd: null,
-          txns5m: null,
-          txns1h: null,
-          txns6h: null,
-          quoteSymbol: null,
-          quoteAddress: null,
-        }));
+        sevenDayMissing = true;
+        console.error(`[market-tokens] ${MISSING_7D_HINT}`);
+        const noSevenDay = { change7dPct: null, change7dAt: null, coingeckoId: null, coingeckoCheckedAt: null };
+        try {
+          const withWindows = await prisma.marketToken.findMany({
+            where,
+            orderBy,
+            take: limit,
+            select: MARKET_TOKEN_WINDOWS_SELECT,
+          });
+          return withWindows.map((r) => ({ ...r, ...noSevenDay }));
+        } catch (err2) {
+          if (!isMissingColumn(err2)) throw err2;
+          windowsMissing = true;
+          console.error(`[market-tokens] ${MISSING_WINDOWS_HINT}`);
+          const legacy = await prisma.marketToken.findMany({
+            where,
+            orderBy,
+            take: limit,
+            select: MARKET_TOKEN_LEGACY_SELECT,
+          });
+          return legacy.map((r) => ({
+            ...r,
+            volume5mUsd: null,
+            volume1hUsd: null,
+            volume6hUsd: null,
+            txns5m: null,
+            txns1h: null,
+            txns6h: null,
+            quoteSymbol: null,
+            quoteAddress: null,
+            ...noSevenDay,
+          }));
+        }
       });
 
     const newest = rows.reduce<number>(
@@ -118,6 +139,8 @@ export async function GET(req: Request) {
         change5mPct: r.change5mPct === null ? null : Number(r.change5mPct),
         change1hPct: r.change1hPct === null ? null : Number(r.change1hPct),
         change6hPct: r.change6hPct === null ? null : Number(r.change6hPct),
+        // 7d from CoinGecko — served only within 24h of our fetch.
+        change7dPct: servable7d(r.change7dPct === null ? null : Number(r.change7dPct), r.change7dAt),
         txns24h: r.txns24h,
         volume5mUsd: r.volume5mUsd === null ? null : Number(r.volume5mUsd),
         volume1hUsd: r.volume1hUsd === null ? null : Number(r.volume1hUsd),
@@ -132,7 +155,11 @@ export async function GET(req: Request) {
       })),
       stale,
       syncedAt: newest ? new Date(newest).toISOString() : null,
-      ...(windowsMissing ? { degraded: "WINDOW_COLUMNS_MISSING" } : {}),
+      ...(windowsMissing
+        ? { degraded: "WINDOW_COLUMNS_MISSING" }
+        : sevenDayMissing
+          ? { degraded: "SEVEN_DAY_COLUMNS_MISSING" }
+          : {}),
     });
   } catch (err) {
     // Degrade to an honest failure, never a 5xx that takes the tab down.
