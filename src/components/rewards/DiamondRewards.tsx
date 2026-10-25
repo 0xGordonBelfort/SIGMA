@@ -110,6 +110,10 @@ interface DiamondRewardsValue {
   registerCounter: (el: HTMLElement | null) => () => void;
   /** Heart tap → the app-wide standard reward animation (see HeartReward). */
   rewardFromHeart: (reward: HeartReward) => void;
+  /** Takes back `amount` of `bonus` when the server refused the write the
+   *  reward stood for (the DEX rocket's rollback) — the footer must not
+   *  claim a diamond that was never recorded. The animation already ran. */
+  revokeBonus: (amount: number) => void;
 }
 
 /** The standard heart-reward animation, consistent across every surface
@@ -451,9 +455,13 @@ export function DiamondRewardsProvider({
   // consumer — every cue card, board row and engagement strip mounted
   // anywhere in the tree — re-rendered on each of those ticks. Only `bonus`
   // actually changes; the two callbacks are already useCallback-stable.
+  const revokeBonus = useCallback((amount: number) => {
+    setBonus((b) => b - amount);
+  }, []);
+
   const ctxValue = useMemo(
-    () => ({ bonus, registerCounter, rewardFromHeart }),
-    [bonus, registerCounter, rewardFromHeart]
+    () => ({ bonus, registerCounter, rewardFromHeart, revokeBonus }),
+    [bonus, registerCounter, rewardFromHeart, revokeBonus]
   );
 
   return (

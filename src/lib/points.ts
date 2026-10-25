@@ -35,6 +35,11 @@ export const POINTS = {
   PREDICTION_QUOTE: 4,
   PREDICTION_BOOKMARK: 1,
   PREDICTION_SHARE: 2,
+  // DEX screener 🚀 (founder 2026-10-24) — one per user per token. The
+  // rocketer always earns; the token's creator earns too when Sigma launched
+  // it (DexRocket.creatorId set — NULL zeroes the creator allocation).
+  DEX_ROCKET_SENT: 1,
+  DEX_ROCKET_RECEIVED: 1,
 } as const;
 
 /** Trading rewards — 0.2 diamonds per $1 of BUY volume, i.e. 1 diamond per $5
@@ -119,6 +124,12 @@ export const DAILY_EARN_CAPS = {
   HEARTS_RECEIVED: 200,
   /** One shared daily bucket across all six prediction-market kinds. */
   MARKET_ENGAGEMENT: 100,
+  /** 100 rockets/day fired. Unlike likes (bounded by the posts that exist),
+   *  the rocket's subject universe is the whole market board, so the actor
+   *  side is capped too — far above a human's taps, it bounds a script. */
+  DEX_ROCKETS_SENT: 100,
+  /** 200 rockets/day received by a creator from real accounts. */
+  DEX_ROCKETS_RECEIVED: 200,
 } as const;
 
 /** SQL fragment: TRUE when the engager referenced by `engagerCol` (a
@@ -145,7 +156,8 @@ function realEngagerSql(engagerCol: string): Prisma.Sql {
  * Gated + capped engagement points for a set of users, computed entirely
  * in SQL (set-based — never per-row JS). Covers the six anti-farm
  * categories: likes / reposts / quotes / replies received, stream hearts
- * received, and prediction-market engagement. Per-day grouping uses
+ * received, and prediction-market engagement — plus the DEX screener's
+ * rockets, fired and received. Per-day grouping uses
  * date_trunc on the UTC-stored timestamps, so the caps apply
  * retroactively and consistently over all history.
  *
@@ -265,13 +277,54 @@ async function computeGatedEngagementPoints(
     GROUP BY 1
   `;
 
-  const [coreRows, marketRows] = await Promise.all([
+  // DEX screener rockets (prisma/sql/2026-10-24-dex-rocket.sql). Both sides
+  // from one table: the rocketer's diamond (capped, ungated — the founder's
+  // "every rocket credits the USER"), and the creator's when creatorId is
+  // set (the received-side rules: real-account rocketer, no self-credit,
+  // capped). Queried separately and `.catch`ed so a database without the
+  // table degrades to 0 instead of breaking every balance and the rank.
+  const rocketSql = Prisma.sql`
+    WITH targets AS (SELECT unnest(${userIds}::text[]) AS uid)
+    SELECT "userId", SUM("pts")::float8 AS "pts"
+    FROM (
+      SELECT "userId",
+             SUM(LEAST(${DAILY_EARN_CAPS.DEX_ROCKETS_SENT}::float8, "dayPts")) AS "pts"
+      FROM (
+        SELECT r."userId" AS "userId",
+               date_trunc('day', r."createdAt") AS "day",
+               COUNT(*)::float8 * ${POINTS.DEX_ROCKET_SENT} AS "dayPts"
+        FROM "DexRocket" r
+        JOIN targets t ON t.uid = r."userId"
+        GROUP BY 1, 2
+      ) r1 GROUP BY 1
+      UNION ALL
+      SELECT "userId",
+             SUM(LEAST(${DAILY_EARN_CAPS.DEX_ROCKETS_RECEIVED}::float8, "dayPts")) AS "pts"
+      FROM (
+        SELECT r."creatorId" AS "userId",
+               date_trunc('day', r."createdAt") AS "day",
+               COUNT(*)::float8 * ${POINTS.DEX_ROCKET_RECEIVED} AS "dayPts"
+        FROM "DexRocket" r
+        JOIN targets t ON t.uid = r."creatorId"
+        WHERE r."creatorId" IS NOT NULL
+          AND r."userId" <> r."creatorId"
+          AND ${realEngagerSql('r."userId"')}
+        GROUP BY 1, 2
+      ) r2 GROUP BY 1
+    ) rockets
+    GROUP BY 1
+  `;
+
+  const [coreRows, marketRows, rocketRows] = await Promise.all([
     prisma.$queryRaw<Array<{ userId: string; pts: number }>>(coreSql),
     prisma
       .$queryRaw<Array<{ userId: string; pts: number }>>(marketSql)
       .catch(() => [] as Array<{ userId: string; pts: number }>),
+    prisma
+      .$queryRaw<Array<{ userId: string; pts: number }>>(rocketSql)
+      .catch(() => [] as Array<{ userId: string; pts: number }>),
   ]);
-  for (const r of [...coreRows, ...marketRows]) {
+  for (const r of [...coreRows, ...marketRows, ...rocketRows]) {
     map.set(r.userId, (map.get(r.userId) ?? 0) + Number(r.pts));
   }
   return map;

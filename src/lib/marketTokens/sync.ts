@@ -23,6 +23,7 @@
 //      replaced, and rules 1 and 2 are unchanged by it.
 
 import { prisma } from "@/lib/prisma";
+import { runSevenDayStep, type SevenDayResult } from "./coingecko7d";
 import {
   MARKET_TOKEN_WINDOW_FIELDS,
   MISSING_WINDOWS_HINT,
@@ -73,11 +74,17 @@ export type SyncResult = {
    *  incomplete. Distinguishes "nothing was old enough to prune"
    *  (pruned = 0, pruneSkipped = false) from "we refused to judge". */
   pruneSkipped: boolean;
+  /** The 7d step (CoinGecko) — see src/lib/marketTokens/coingecko7d.ts. */
+  sevenDay: SevenDayResult | null;
 };
 
 /** A row the vendor has not confirmed in this long is dropped — but only
  *  on a run that actually succeeded (see the contract above). */
 const PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The 7d step must be done this long after the sync started — the cron
+ *  route's maxDuration is 60s; this leaves a margin for the response. */
+const SEVEN_DAY_DEADLINE_MS = 52_000;
 
 /** Below this many rows we assume a partial outage and skip pruning. */
 const HEALTHY_BATCH = 20;
@@ -89,6 +96,7 @@ export async function runMarketTokenSync(
   now = new Date(),
   opts: { budgetMs?: number; concurrency?: number } = {}
 ): Promise<SyncResult> {
+  const syncStartedAt = Date.now();
   const out: SyncResult = {
     fetched: 0,
     upserted: 0,
@@ -99,6 +107,7 @@ export async function runMarketTokenSync(
     partial: false,
     coverage: { planned: 0, ok: 0, failed: 0, unstarted: 0 },
     pruneSkipped: false,
+    sevenDay: null,
   };
 
   let fetched: MarketFetch;
@@ -330,6 +339,12 @@ export async function runMarketTokenSync(
       console.error("[market-tokens] prune failed:", (err as Error).message);
     }
   }
+
+  // 7d from CoinGecko, on its own cadence (≤ every 20 min) — never throws,
+  // never blanks a stored reading, skips without a key in production. It is
+  // handed what is left of the cron's 60s (maxDuration) minus a margin, and
+  // starts no CoinGecko call it cannot finish inside that.
+  out.sevenDay = await runSevenDayStep(now, syncStartedAt + SEVEN_DAY_DEADLINE_MS);
 
   return out;
 }

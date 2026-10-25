@@ -33,6 +33,31 @@ export const MARKET_TOKEN_LEGACY_SELECT = {
   lastSyncedAt: true,
 } satisfies Prisma.MarketTokenSelect;
 
+/** Tier 2 of the read: the legacy columns plus the 2026-10-23 windows — for
+ *  a database that has the windows but not the 2026-10-24 7d columns. */
+export const MARKET_TOKEN_WINDOWS_SELECT = {
+  ...MARKET_TOKEN_LEGACY_SELECT,
+  volume5mUsd: true,
+  volume1hUsd: true,
+  volume6hUsd: true,
+  txns5m: true,
+  txns1h: true,
+  txns6h: true,
+  quoteSymbol: true,
+  quoteAddress: true,
+} satisfies Prisma.MarketTokenSelect;
+
+/** Tier 3: the legacy columns plus the 7d columns — 7d applied, the
+ *  2026-10-23 windows not. */
+export const MARKET_TOKEN_LEGACY_7D_SELECT = {
+  ...MARKET_TOKEN_LEGACY_SELECT,
+  change7dPct: true,
+  change7dAt: true,
+} satisfies Prisma.MarketTokenSelect;
+
+export const MISSING_7D_HINT =
+  "MarketToken 7d columns missing — apply prisma/sql/2026-10-24-market-token-7d.sql";
+
 /** The columns the 2026-10-23 SQL adds — stripped from a write when the
  *  database does not have them yet. */
 export const MARKET_TOKEN_WINDOW_FIELDS = [

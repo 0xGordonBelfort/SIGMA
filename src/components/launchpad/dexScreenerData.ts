@@ -105,6 +105,8 @@ export type MarketTokenApiRow = {
   change5mPct: number | null;
   change1hPct: number | null;
   change6hPct: number | null;
+  /** 7d % from CoinGecko (null = no reading). Optional on the wire. */
+  change7dPct?: number | null;
   txns24h: number | null;
   // Per-window tape + the pool's quote (beta items 16 + 18). Optional on the
   // wire so a payload from before the columns landed still parses.
@@ -323,6 +325,9 @@ export function marketTokenToDexRow(
     change1h: t.change1hPct,
     change6h: t.change6hPct,
     change24h: orZero(t.change24hPct),
+    // 7d from CoinGecko (DexScreener's priceChange stops at h24) — null when
+    // the token is not mapped, under 7 days old, or the reading expired.
+    change7d: t.change7dPct ?? null,
     marketCapUsd: orZero(t.marketCapUsd),
     volumeUsd24h: orZero(t.volume24hUsd),
     txns24h: orZero(t.txns24h),
@@ -396,6 +401,12 @@ export interface DexRow {
   change1h: number | null;
   change6h: number | null;
   change24h: number;
+  /** 7-day price change — the row's third % column (founder 2026-10-24:
+   *  the row columns are 1h · 24h · 7d). From CoinGecko, mapped by exact
+   *  contract address (src/lib/marketTokens/coingecko7d.ts); null — an em
+   *  dash — when there is no reading. Demo fixtures carry a seeded figure
+   *  like their other invented % columns. */
+  change7d: number | null;
   marketCapUsd: number;
   volumeUsd24h: number;
   /** Deterministic 24h transaction count — drives the second-nav TXNS total
@@ -598,6 +609,7 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
   const change5m = +(-4 + rnd(t, "5m") * 9).toFixed(1); // -4% .. +5%
   const change1h = +(-11 + rnd(t, "1h") * 24).toFixed(1); // -11% .. +13%
   const change6h = +(-26 + rnd(t, "6h") * 58).toFixed(1); // -26% .. +32%
+  const change7d = +(-60 + rnd(t, "7d") * 260).toFixed(1); // -60% .. +200% (demo fixture)
   const holders = canon?.holders ?? Math.floor(120 + rnd(t, "hold") * 240_000);
   // Canonical rows carry the age stamped on their launchedAt, so a token the
   // board calls "4m old" is not simultaneously 26 days old here.
@@ -702,6 +714,7 @@ function makeRow(spec: { ticker: string; name: string; emoji: string }): DexRow 
     change1h,
     change6h,
     change24h,
+    change7d,
     marketCapUsd,
     volumeUsd24h,
     txns24h,

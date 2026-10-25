@@ -76,6 +76,7 @@ function row(ticker: string, o: Partial<DexRow> & { volume24h: number; liq: numb
     change5m: null,
     change1h: null,
     change6h: null,
+    change7d: null,
     change24h: 0,
     marketCapUsd: 1_000_000,
     volumeUsd24h: o.volume24h,
@@ -167,11 +168,9 @@ section("§D  The click opens the semi ticket first");
   check("the opener caches the entry so the V2 resolver finds it", /const openDexSemi = useCallback\(\(entry: TerminalEntry\) => \{\s*setEntryCache\(\(prev\) => \(\{ \.\.\.prev, \[entry\.launch\.mint\]: entry \}\)\);\s*setDexSemiEntry\(entry\);/.test(l));
 }
 
-section("§F  Founder 2026-10-24 — the Liquidity-pools button lives in the Liquidity column header; Thesis Markets is top-nav only");
+section("§F  Founder 2026-10-24 — Thesis Markets is top-nav only (the droplet is pinned by verify:dex-droplet)");
 {
   const s = read("src/components/launchpad/DexScreener.tsx");
-  check("the droplet sits on the nav row's eye line (absolute top-0, h-10 like its neighbours), placed from the MEASURED Liquidity header label — centred over the word — and remeasured on table scroll and resize; when the column is under the row's pills or totals it stacks above the word in the header instead — never a far-left slot", /<span ref=\{liqLabelRef\} data-testid="dex-liquidity-header">/.test(s) && /\{\(!liqPos \|\| liqPos\.hidden\) && \(\s*<button[\s\S]*?data-testid="dex-liquidity-pools-stacked"\s*className="absolute bottom-full left-1\/2 mb-1 inline-flex h-7 w-7 -translate-x-1\/2/.test(s) && /px-3 pb-2 pt-9 text-\[9\.5px\]/.test(s) && /sticky top-0 z-10 !items-end/.test(s) && /lastPill\.right \+ 8/.test(s) && /const centerX = l\.left \+ l\.width \/ 2;/.test(s) && /const left = Math\.round\(centerX - n\.left - LIQ_BTN_PX \/ 2\);/.test(s) && /scroller\?\.addEventListener\("scroll", measureLiq/.test(s) && /window\.addEventListener\("resize", measureLiq\)/.test(s) && /\{liqPos && !liqPos\.hidden && \(\s*<button[\s\S]*?aria-label="Liquidity pools"[\s\S]*?style=\{\{ left: liqPos\.left \}\}\s*className="absolute top-0 z-20 inline-flex h-10 w-10/.test(s) && !/LIQ_COL_INDEX|liqHidden|liqBtnRef|tableScrollLeft|scrollbarPx/.test(s));
-  check("no geometry overlay, no reserved far-left slot, no scroll mirroring: the eye-line button and its stacked fallback are the only Liquidity-pools buttons, one rendered at a time", (s.match(/aria-label="Liquidity pools"/g) ?? []).length === 2 && !/LIQ_COL_INDEX|liqHidden|liqBtnRef|tableScrollLeft|scrollbarPx/.test(s));
   const data = read("src/components/launchpad/dexScreenerData.ts");
   check("the DEX sub-tabs carry no Thesis Markets entry (it is the top nav's tab)", !/"thesis"/.test(data) && !/ThesisMarketsBoard/.test(s));
 }
@@ -183,9 +182,21 @@ section("§G  Founder 2026-10-24 — real market data always loads; demo layers 
   const sync = read("src/lib/marketTokens/sync.ts");
   const legacy = read("src/lib/marketTokens/legacyColumns.ts");
   check("the row store fetches the real board with no demo branch, and the hook layers fixtures ALONGSIDE real rows with demo on (never instead; mint collisions dropped)", /fetch\("\/api\/market-tokens"/.test(hook) && /if \(!demo\) return state\.rows;/.test(hook) && /return \[\.\.\.state\.rows, \.\.\.demoRows\(\)\.filter\(\(r\) => !real\.has\(r\.launch\.mint\)\)\];/.test(hook));
-  check("the market read survives a database without the 2026-10-23 window columns: P2022 → the legacy select, windows null, logged", /if \(!isMissingColumn\(err\)\) throw err;/.test(route) && /select: MARKET_TOKEN_LEGACY_SELECT,/.test(route) && /MISSING_WINDOWS_HINT/.test(route) && /err\.code === "P2022"/.test(legacy));
+  check("the market read survives a database without the 2026-10-23 window columns (and/or the 7d ones): it falls through select tiers on a missing column only, the missing groups read null, logged", /if \(!isMissingColumn\(err\)\) throw err;/.test(route) && /select: MARKET_TOKEN_LEGACY_SELECT/.test(route) && /select: MARKET_TOKEN_WINDOWS_SELECT/.test(route) && /MISSING_WINDOWS_HINT/.test(route) && /err\.code === "P2022"/.test(legacy));
   check("…and so does the sync: a P2022 write retries without the window fields, once per process", /if \(!isMissingColumn\(err\)\) throw err;\s*windowsMissing = true;/.test(sync) && /await write\(withoutWindows\(data\)\);/.test(sync) && /update: d,\s*select: \{ id: true \},/.test(sync));
   check("the screener's banner tells a demo-only board apart from stale real prices", /showing demo tokens only\./.test(read("src/components/launchpad/DexScreener.tsx")));
+}
+
+section("§H  Founder 2026-10-24 — the row's % columns are 1h · 24h · 7d; the selector is untouched");
+{
+  const s = read("src/components/launchpad/DexScreener.tsx");
+  const data = read("src/components/launchpad/dexScreenerData.ts");
+  const header = s.slice(s.indexOf("<AgeCell") > 0 ? 0 : 0);
+  check("the header names 1h · 24h · 7d between Age and Liquidity, and no 5m / 6h column", /trigger="Age"[\s\S]*?<span className="text-right">1h<\/span>\s*<span className="text-right">24h<\/span>\s*<span className="text-right">7d<\/span>[\s\S]*?data-testid="dex-liquidity-header"/.test(s) && !/<span className="text-right">5m<\/span>|<span className="text-right">6h<\/span>/.test(s));
+  check("each row renders the same three cells in the same place, same PctCell (green up / red down, em dash when unreported)", /<AgeCell hours=\{row\.ageHours\} \/>\s*(?:\{\s*\}\s*)*<PctCell value=\{row\.change1h\} \/>\s*<PctCell value=\{row\.change24h\} \/>\s*<PctCell value=\{row\.change7d\} \/>/.test(s) && !/<PctCell value=\{row\.change5m\} \/>|<PctCell value=\{row\.change6h\} \/>/.test(s));
+  check("the three columns take exactly the four's width (Liquidity and the droplet do not move): 76+76+84 with one gap fewer = 56·3+60 with three gaps", (s.match(/_64px_76px_76px_84px_/g) ?? []).length === 2 && (s.match(/_56px_70px_70px_78px_/g) ?? []).length === 2 && !/_64px_56px_56px_56px_60px_|_56px_52px_52px_52px_56px_/.test(s) && 76 + 76 + 84 + 2 * 8 === 56 * 3 + 60 + 3 * 8 && 70 + 70 + 78 + 2 * 6 === 52 * 3 + 56 + 3 * 6);
+  check("7d comes from CoinGecko (verify:dex-7d pins the source): a real row reads change7dPct, null is an em dash; fixtures carry a seeded figure", /change7d: number \| null;/.test(data) && /change7d: t\.change7dPct \?\? null,/.test(data) && /const change7d = /.test(data));
+  check("the timeframe SELECTOR is untouched: 5m · 1h · 6h · 24h", DEX_WINDOWS.join(",") === "5m,1h,6h,24h");
 }
 
 // ─────────────────────────────────────────────────────────────────────────
