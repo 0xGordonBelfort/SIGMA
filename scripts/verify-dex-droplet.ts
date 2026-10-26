@@ -178,8 +178,20 @@ check(
   /useLayoutEffect\(\(\) => \{\s*measure\(\);\s*\}\);/.test(c) && /ro\.observe\(anchor\)/.test(c) && /ro\.observe\(frame\)/.test(c) && /window\.addEventListener\("resize", onScroll\)/.test(c) && /window\.addEventListener\("scroll", onScroll, \{ capture: true, passive: true \}\)/.test(c) && /document\.fonts\?\.ready/.test(c)
 );
 check(
-  "NO fallback slot: drawn only while its label is at least half visible, its box inside its frame and right of every keep-out control on ITS line; otherwise NOT DRAWN, in place — never moved",
+  "NO fallback slot: drawn only while its label is at least half visible, its box inside its frame and right of every keep-out control on ITS line; otherwise NOT DRAWN — never drawn anywhere else",
   /new IntersectionObserver\(/.test(c) && /e\.intersectionRatio >= 0\.5/.test(c) && /threshold: \[0, 0\.5\]/.test(c) && /const out = next < 0 \|\| next \+ btn\.offsetWidth > frame\.clientWidth \|\| next < keepOutRight;/.test(c) && /keepOut\?: \(\) => ReadonlyArray<HTMLElement \| null>;/.test(c) && /for \(const el of keepOut\?\.\(\) \?\? \[\]\)/.test(c) && /const sharesLine = k\.top < band\.bottom && k\.bottom > band\.top;/.test(c) && /if \(sharesLine\) keepOutRight = Math\.max\(keepOutRight, k\.right - f\.left \+ KEEP_OUT_GAP_PX\);/.test(c) && /const drawn = left !== null && anchorVisible && !blocked;/.test(c) && /visibility: drawn \? "visible" : "hidden"/.test(c) && !/bottom-full|stacked/.test(c)
+);
+check(
+  "the hidden state cannot widen the page: the measured x is rendered ONLY while drawn; hidden, the button rests at its row start (left 0), so a label scrolled off to the right never pushes the page wider (beta 2026-10-25: phones zoomed out to 910px, narrow desktops scrolled sideways)",
+  /style=\{\{\s*left: drawn \? left : 0,\s*visibility: drawn \? "visible" : "hidden",?\s*\}\}/.test(c) &&
+    // exactly one style prop, and no other way to render the measured x
+    (c.match(/style=\{/g) ?? []).length === 1 &&
+    !/translate-x|translateX|translate(?:3d)?\(|marginLeft|insetInlineStart/.test(c) &&
+    // no imperative route to the rendered x (style writes, setProperty,
+    // Object.assign, a style attribute), and the measurement never reads the
+    // button's horizontal position (only band.top / band.bottom), so the
+    // hidden-at-0 vs drawn-at-x switch can never feed back into `blocked`
+    !/\.style\b|setAttribute\(\s*["']style|\.offsetLeft\b|getComputedStyle\(|\bband\.(?!top\b|bottom\b)/.test(c)
 );
 check(
   "the screener computes nothing about the droplet: it mounts the component once in the second-nav row and hands it the anchor",

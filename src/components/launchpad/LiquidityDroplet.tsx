@@ -25,8 +25,15 @@
 //     controls whose vertical band overlaps the droplet's count: below lg
 //     the row wraps and the strip drops to its own line, where it cannot
 //     collide, while the chips stay on the droplet's line. Otherwise it is
-//     NOT DRAWN, in place — never moved. There is no fallback position
-//     anywhere.
+//     NOT DRAWN — never drawn anywhere else. There is no fallback position.
+//   • while not drawn it rests, invisible, at the start of its row (left 0).
+//     A hidden button is still laid out, and at the measured x of a label
+//     scrolled off to the right it would widen the page: phones zoomed the
+//     whole page out to fit and narrow desktop windows scrolled sideways
+//     (beta, 2026-10-25). Resting at the row start keeps it inside the row.
+//     The measurement reads only the button's vertical band (top / bottom),
+//     never its horizontal position, so this cannot feed back into where,
+//     or whether, it is drawn.
 //
 // The nav row's own controls give way to it, never the reverse: it reports
 // its box through `onPlaced` so the host can shorten the sub-tab strip and
@@ -85,8 +92,8 @@ export function LiquidityDroplet({
     }
     const next = Math.round(a.left + a.width / 2 - f.left - btn.offsetWidth / 2);
     setLeft((prev) => (prev === next ? prev : next));
-    // Not drawn (never moved) when it would leave its frame or cover a
-    // keep-out control on its own line. Its vertical band does not depend
+    // Not drawn (never drawn elsewhere) when it would leave its frame or
+    // cover a keep-out control on its own line. Its vertical band does not depend
     // on the horizontal measure (top-0, h-10), so reading it here is safe.
     const band = btn.getBoundingClientRect();
     let keepOutRight = -Infinity;
@@ -162,7 +169,8 @@ export function LiquidityDroplet({
       data-testid="dex-liquidity-pools"
       aria-hidden={drawn ? undefined : true}
       tabIndex={drawn ? undefined : -1}
-      style={{ left: left ?? 0, visibility: drawn ? "visible" : "hidden" }}
+      // Hidden → the row start, so an off-screen measured x never widens the page.
+      style={{ left: drawn ? left : 0, visibility: drawn ? "visible" : "hidden" }}
       className="absolute top-0 z-20 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-sky-400/40 bg-sky-500/15 text-sky-300 transition-colors hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/70"
     >
       <Droplet size={17} fill="currentColor" strokeWidth={1.5} />
