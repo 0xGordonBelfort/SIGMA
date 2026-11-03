@@ -97,6 +97,7 @@ import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import { useDexRows } from "./useDexRows";
+import { LiquidityDroplet, type DropletBox } from "./LiquidityDroplet";
 import { useDexRockets, type DexRocketsApi } from "./useDexRockets";
 import { DexNftList } from "./DexNftList";
 import {
@@ -2161,7 +2162,7 @@ function DexRowItem({
         <AgeCell hours={row.ageHours} />
         {/* 1h / 24h / 7d performance (founder 2026-10-24; was 5m · 1h · 6h ·
             24h). The three columns take exactly the width the four did, so
-            Liquidity — and the header droplet beside it — do not move. */}
+            Liquidity — and the droplet measured off its teardrop column — do not move. */}
         <PctCell value={row.change1h} />
         <PctCell value={row.change24h} />
         <PctCell value={row.change7d} />
@@ -2887,8 +2888,8 @@ export function DexScreener({
 }: {
   onOpen: (entry: TerminalEntry) => void;
   onAddLiquidity?: (mint: string) => void;
-  /** Opens the Liquidity Pools view (the water-drop in the table header,
-   *  between the Liquidity and Vol labels). */
+  /** Opens the Liquidity Pools view (the second-nav water-drop, above the
+   *  column between the Liquidity and Vol labels). */
   onOpenLiquidity?: () => void;
   /** Live query from the context-aware top search bar — filters this table. */
   searchQuery?: string;
@@ -2922,6 +2923,78 @@ export function DexScreener({
   // NFTs list collections, not pairs: the token table, its filter, the time
   // range and the volume totals do not apply on that tab.
   const nftTab = sub === "nfts";
+  const subTabsRef = useRef<HTMLDivElement | null>(null);
+  // ── The Liquidity-pools droplet is ISOLATED (LiquidityDroplet.tsx,
+  // founder 2026-10-24): it measures its anchor after layout and places
+  // itself on the second-nav eye line — nothing here computes its position.
+  // Its anchor is the header's teardrop cell, between the Liquidity and Vol
+  // labels (founder 2026-11-03: that is where it sits, on the nav row's
+  // line, at the nav controls' size). The host only hands it the anchor, and
+  // lets its OWN nav controls give way where the eye line is crowded: the tab
+  // strip shortens (and pans) to end before the droplet, and the
+  // informational totals yield.
+  const navRowRef = useRef<HTMLDivElement | null>(null);
+  const totalsRef = useRef<HTMLSpanElement | null>(null);
+  const totalsWidthRef = useRef(0);
+  const dropletAnchorRef = useRef<HTMLSpanElement | null>(null);
+  const [dropletBox, setDropletBox] = useState<DropletBox | null>(null);
+  const [stripMaxPx, setStripMaxPx] = useState<number | null>(null);
+  const [totalsYield, setTotalsYield] = useState(false);
+  const applyYield = useCallback(() => {
+    const strip = subTabsRef.current;
+    const nav = navRowRef.current;
+    // The totals' natural width, remembered while they are shown, so hiding
+    // them cannot flip the decision back (no flicker).
+    const tw = totalsRef.current?.offsetWidth ?? 0;
+    if (tw > 0) totalsWidthRef.current = tw;
+    if (!strip || !nav || !dropletBox) {
+      setStripMaxPx((p) => (p === null ? p : null));
+      setTotalsYield((p) => (p === false ? p : false));
+      return;
+    }
+    // Same line only (below lg the row wraps and the strip has its own line).
+    const sameLine = strip.offsetTop < 40;
+    // Shrink ONLY on a real overlap with the strip's natural span. The pills
+    // are shrink-0, so scrollWidth IS that span whatever maxWidth is applied
+    // (no flip-flop between yields). On a shared line the droplet is never
+    // drawn left of the first pill (it is in keepOutControls), so the strip
+    // always keeps at least one pill.
+    const naturalRight = strip.offsetLeft + strip.scrollWidth;
+    const max =
+      sameLine && dropletBox.left - 8 < naturalRight
+        ? Math.max(0, dropletBox.left - 8 - strip.offsetLeft)
+        : null;
+    setStripMaxPx((p) => (p === max ? p : max));
+    const totalsLeft = nav.clientWidth - totalsWidthRef.current;
+    const collide = totalsWidthRef.current > 0 && dropletBox.right + 8 > totalsLeft;
+    setTotalsYield((p) => (p === collide ? p : collide));
+  }, [dropletBox]);
+  useLayoutEffect(() => {
+    applyYield();
+  }, [applyYield]);
+  // …and on every resize, not only when the droplet moves.
+  useEffect(() => {
+    const ro = new ResizeObserver(() => applyYield());
+    if (navRowRef.current) ro.observe(navRowRef.current);
+    window.addEventListener("resize", applyYield);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", applyYield);
+    };
+  }, [applyYield]);
+  // The controls the droplet may never cover. It checks each against its
+  // own line, so the wrapped layout below lg (chips on line 1, strip on
+  // line 2) is handled without a breakpoint here.
+  const farLeftRef = useRef<HTMLDivElement | null>(null);
+  const timeRangeRef = useRef<HTMLDivElement | null>(null);
+  const keepOutControls = useCallback(
+    (): ReadonlyArray<HTMLElement | null> => [
+      farLeftRef.current,
+      timeRangeRef.current,
+      (subTabsRef.current?.querySelector("button") as HTMLElement | null) ?? null,
+    ],
+    []
+  );
   const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
   // Restore persisted filters after mount (kept out of the initial state to
   // avoid an SSR/client hydration mismatch).
@@ -3098,8 +3171,9 @@ export function DexScreener({
           selector sits under the top-nav DEX tab and the tabs flow right from
           it; the right cluster holds the Volume / TXNS totals (which track the
           selected Time Range and sit at the table's right edge). The
-          Liquidity-pools droplet is not on this row: it sits in the table
-          header, between the Liquidity and Vol labels (founder 2026-11-03). */}
+          Liquidity-pools droplet sits on this row's eye line, at the nav
+          controls' size, above the table's column between the Liquidity and
+          Vol labels (founder 2026-11-03). */}
       {/* max-lg:flex-wrap — even with the reduced ml below, the far-left
           cluster (170px, absolute) + the Time Range selector (175px) use the
           whole 375px line, leaving the sub-tab strip ~10px and pushing the
@@ -3107,12 +3181,20 @@ export function DexScreener({
           own full-width line (where its existing overflow-x-auto pans it)
           instead of squeezing it into an untappable sliver. The absolute
           cluster is h-10 and line 1 is h-10, so it can't reach line 2. */}
-      <div className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">
+      <div ref={navRowRef} className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">
+        {/* Liquidity-pools droplet — ISOLATED: it places itself from its
+            measured anchor, the header's teardrop cell (LiquidityDroplet.tsx). */}
+        <LiquidityDroplet
+          anchorRef={dropletAnchorRef}
+          onOpen={() => onOpenLiquidity?.()}
+          onPlaced={setDropletBox}
+          keepOut={keepOutControls}
+        />
         {/* FAR LEFT — layout toggle → Filter. Absolute so the Time Range lines
             up under the top-nav "DEX" tab (the ~221px logo + gap offset), on
             the same vertical line as the screener rows below (left-0 = the
             table's left edge). */}
-        <div className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
+        <div ref={farLeftRef} className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
           <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
           <DexFilterMenu filters={filters} onChange={setFilters} disabled={nftTab} />
         </div>
@@ -3129,7 +3211,7 @@ export function DexScreener({
             top-nav "DEX" tab alignment below lg, where that nav isn't on
             screen. 176px still clears the cluster; ml-0 would put the
             selector straight on top of the Filter button. */}
-        <div className="ml-[176px] shrink-0 lg:ml-[221px]">
+        <div ref={timeRangeRef} className="ml-[176px] shrink-0 lg:ml-[221px]">
           <TimeRangeSelector
             value={windowShown}
             onChange={setVolWindow}
@@ -3142,9 +3224,12 @@ export function DexScreener({
             min-w-0 + overflow-x-auto: on laptop widths the strip compresses
             and pans instead of shoving the right cluster off-screen. */}
         <div
+          ref={subTabsRef}
           role="tablist"
           aria-label="DEX tabs"
           className="no-scrollbar [scrollbar-width:none] inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
+          // Gives way to the Liquidity droplet: ends before it and pans.
+          style={stripMaxPx !== null ? { maxWidth: stripMaxPx } : undefined}
         >
           {DEX_SUBTABS.map((t) => {
             const Icon = SUBTAB_ICON[t.key];
@@ -3165,10 +3250,14 @@ export function DexScreener({
         <div className="ml-auto inline-flex shrink-0 items-center gap-3">
           {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled
               to the selected Time Range. Informational, so they yield first:
-              hidden below 1440px where the row runs out of width, and on the
-              NFTs tab, which lists no pairs to sum. */}
+              hidden below 1440px where the row runs out of width, where the
+              droplet needs their place, and on the NFTs tab, which lists no
+              pairs to sum. */}
           {!nftTab && (
-            <span className="hidden items-center gap-3 min-[1440px]:inline-flex">
+            <span
+              ref={totalsRef}
+              className={totalsYield ? "hidden" : "hidden items-center gap-3 min-[1440px]:inline-flex"}
+            >
               <NavStat label={`${windowShown} Volume`} value={fmtUsd(totalVolume)} />
               <NavStat label={`${windowShown} TXNS`} value={fmtCompact(totalTxns)} />
             </span>
@@ -3234,22 +3323,12 @@ export function DexScreener({
             <span className="text-right">
               <span data-testid="dex-liquidity-header">Liquidity</span>
             </span>
-            {/* The Liquidity-pools droplet (founder 2026-11-03: moved down from
-                the second-nav eye line). It sits in the header's teardrop
-                column, between the Liquidity and Vol labels and on their
-                line, so it scrolls with the columns it names. */}
-            <span className="flex items-center justify-center">
-              <button
-                type="button"
-                onClick={() => onOpenLiquidity?.()}
-                aria-label="Liquidity pools"
-                title="Liquidity pools"
-                data-testid="dex-liquidity-pools"
-                className="-my-px inline-flex h-4 w-4 items-center justify-center rounded-[4px] border border-sky-400/40 bg-sky-500/15 text-sky-300 transition-colors hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/70"
-              >
-                <Droplet size={10} fill="currentColor" strokeWidth={1.5} />
-              </button>
-            </span>
+            {/* Teardrop column — between the Liquidity and Vol labels. Blank
+                in the header, so the header keeps the rows' exact column
+                count; it is the Liquidity droplet's ANCHOR, only measured:
+                the droplet itself sits one eye line up, on the second-nav row
+                (founder 2026-11-03). */}
+            <span ref={dropletAnchorRef} aria-hidden data-testid="dex-droplet-anchor" className="block h-3.5" />
             {/* Volume reflects the Time Range selected in the second nav. */}
             <span className="text-left">{`Vol ${windowShown}`}</span>
             <span className="text-right">Social / Actions</span>
