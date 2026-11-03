@@ -1310,13 +1310,174 @@ async function main() {
     }
   }
 
+  console.log("\n── 8. THE GATE IS SHOWN AT ITS CHAIN'S DECIMALS — 18 on Robinhood, 6 on Solana ──");
+  {
+    // Community.minHoldRaw carries no scale. /api/launchpad/evm/record stores a
+    // Robinhood minimum at the ERC-20's 18 decimals, and both displays divided
+    // it by Solana's 10^6: a 1,000-token minimum read "Hold ≥ 1000000.0B" on
+    // the Terminal row's Communities hover card and "Hold ≥
+    // 1,000,000,000,000,000" on the room's lock — 10^12 too large. EXECUTED:
+    // the real mapper, the row's own formatter and the room's own `gateDecimals`
+    // and `requirement` expressions (lifted from their components through the
+    // compiler, since none is exported), and the shared formatter. The board
+    // route's serialization of the column is pinned by text and replayed. The
+    // old divisor is run first, so this section proves it would have caught
+    // the defect.
+    const { mapApiTokenToEntry } = await import("../src/lib/terminal/source");
+    const fmt = await import("../src/lib/communities/format");
+    const code8 = (rel: string) => stripComments(fs.readFileSync(path.join(GATE_ROOT, rel), "utf8"), rel);
+
+    // The row's formatter, lifted through the compiler.
+    const ROW = "src/components/launchpad/TerminalTokenRow.tsx";
+    const rowSf = ts.createSourceFile(ROW, fs.readFileSync(path.join(GATE_ROOT, ROW), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let fmtFn: any = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const walk8 = (n: any): void => {
+      if (ts.isFunctionDeclaration(n) && n.name?.text === "fmtCompact") fmtFn = n;
+      ts.forEachChild(n, walk8);
+    };
+    walk8(rowSf);
+    check(fmtFn !== null, `${ROW}: fmtCompact is found`);
+    const fmtCompact: (n: number) => string = fmtFn
+      ? new Function(`${ts.transpile(`function __lifted(n) {\n${fmtFn.body.getText(rowSf)}\n}`, { target: ts.ScriptTarget.ES2020 })}\nreturn __lifted;`)()
+      : () => "";
+    const rowCode = code8(ROW);
+    check(
+      /`Hold ≥ \$\{fmtCompact\(entry\.communityMinHold\)\} \$\$\{launch\.ticker\} to join the chat\.`/.test(rowCode),
+      "  └ the hover card renders `Hold ≥ ${fmtCompact(entry.communityMinHold)} $${launch.ticker} to join the chat.` (so the lifted formatter IS the render)"
+    );
+    check(
+      /minHold: Number\(row\.community\.minHoldRaw\),/.test(code8("src/app/api/terminal/board/route.ts")),
+      "  └ /api/terminal/board serializes `minHold: Number(row.community.minHoldRaw)` (the input this section feeds the mapper)"
+    );
+
+    const RH_RAW = 1000n * 10n ** 18n; // 1,000 tokens, as evm/record stores it
+    const SOL_RAW = 1000n * 10n ** 6n; // 1,000 tokens, as the Solana metadata route stores it
+    const terminalText = (n: number) => `Hold ≥ ${fmtCompact(n)} $DOGE to join the chat.`;
+
+    // The old divisor really does inflate a Robinhood gate 10^12.
+    const old = fmt.rawToTokenAmount(RH_RAW, fmt.COMMUNITY_TOKEN_DECIMALS);
+    check(
+      old === 1e15 && terminalText(old) === "Hold ≥ 1000000.0B $DOGE to join the chat.",
+      `the old path (Solana's 6 decimals on a Robinhood gate) reads "${terminalText(old)}" — the defect this section exists for`
+    );
+
+    const boardRow8 = (chain: "solana" | "robinhood", mintAddress: string, minHoldRaw: bigint) => ({
+      mintAddress,
+      chain,
+      symbol: "DOGE",
+      name: "Doge",
+      imageUrl: null,
+      priceUsd: 0,
+      marketCapUsd: 0,
+      volumeUsd24h: 0,
+      change24hPct: 0,
+      holderCount: 0,
+      createdAt: "2026-11-03T00:00:00Z",
+      bondingCurvePct: null,
+      graduated: false,
+      creator: { handle: "kira", followers: 0, following: 0 },
+      dev: { wallet: chain === "robinhood" ? EVM_WALLET : SOL_WALLET, migrated: false, soldAgoMinutes: null },
+      holders: { top10Pct: 0, breakdown: [], proTraders: 0 },
+      risk: { insiderPct: 0, snipers: 0, bundlePct: 0 },
+      engagement: { hearts: 0, diamonds: 0, views: 0, retweets: 0, comments: 0 },
+      features: { gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false, pairUsdc: false },
+      // Exactly what /api/terminal/board puts on the wire for this column.
+      community: { members: 3, minHold: Number(minHoldRaw), chatEnabled: true, gated: true },
+    });
+    for (const [chain, mint, raw] of [
+      ["robinhood", EVM_MINT, RH_RAW],
+      ["solana", SOL_MINT, SOL_RAW],
+    ] as const) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const entry = mapApiTokenToEntry(boardRow8(chain, mint, raw) as any);
+      const text = terminalText(entry.communityMinHold);
+      check(
+        entry.communityMinHold === 1000 && text === "Hold ≥ 1.0K $DOGE to join the chat." && !/B \$/.test(text),
+        `EXECUTED: a ${chain} minHold of 1,000 tokens reaches the Terminal hover card as "${text}"`,
+        `communityMinHold ${entry.communityMinHold}; want 1000 and "Hold ≥ 1.0K $DOGE to join the chat."`
+      );
+    }
+
+    // The room: lift CommunityPage's own `gateDecimals` and `requirement`
+    // initializers and run them, so the expression checked is the one the lock
+    // renders.
+    const PAGE = "src/components/communities/CommunityPage.tsx";
+    const page = code8(PAGE);
+    const pageSf = ts.createSourceFile(PAGE, fs.readFileSync(path.join(GATE_ROOT, PAGE), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const inits = new Map<string, string>();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const walkPage = (n: any): void => {
+      if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && ["gateDecimals", "requirement"].includes(n.name.text) && n.initializer) {
+        inits.set(n.name.text, n.initializer.getText(pageSf));
+      }
+      ts.forEachChild(n, walkPage);
+    };
+    walkPage(pageSf);
+    check(inits.has("gateDecimals") && inits.has("requirement"), `${PAGE}: the lock's \`gateDecimals\` and \`requirement\` are found`);
+    check(/title=\{`\$\{requirement\} · \$\{gateMint\}`\}/.test(page), "  └ and the lock's title renders `requirement`");
+    check(!/formatTokenAmount\(minHoldRaw\)/.test(page), "  └ and no call formats minHoldRaw without decimals");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const lift = (params: string[], expr: string): ((...a: any[]) => any) =>
+      new Function(`${ts.transpile(`function __lifted(${params.join(", ")}) {\nreturn (${expr});\n}`, { target: ts.ScriptTarget.ES2020 })}\nreturn __lifted;`)();
+    for (const [chain, mint, raw] of [
+      ["robinhood", EVM_MINT, RH_RAW],
+      ["solana", SOL_MINT, SOL_RAW],
+    ] as const) {
+      const want = `Hold ≥ ${(1000).toLocaleString()} $DOGE`;
+      let shown = "";
+      try {
+        const decimals = lift(["communityTokenDecimals", "isEvmMintParam", "gateMint"], inits.get("gateDecimals") ?? "undefined")(
+          fmt.communityTokenDecimals,
+          isEvmMintParam,
+          mint
+        );
+        shown = lift(["hasThreshold", "formatTokenAmount", "minHoldRaw", "gateDecimals", "ticker"], inits.get("requirement") ?? "undefined")(
+          true,
+          fmt.formatTokenAmount,
+          raw.toString(),
+          decimals,
+          "DOGE"
+        );
+      } catch (e) {
+        shown = `threw ${(e as Error).message}`;
+      }
+      check(shown === want, `EXECUTED: a ${chain} minHoldRaw of 1,000 tokens reaches the room's lock as "${shown}"`, `want "${want}"`);
+    }
+    // Exact, in the viewer's locale, and never rounded across a threshold, on
+    // both scales. The expected strings are the locale's own formatting of the
+    // exact decimal, so this holds on any machine.
+    const localized = (s: string, d: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: d }).format(s as unknown as number);
+    const exact: [string, number, string][] = [
+      ["999999", 6, localized("0.999999", 6)],
+      ["100000000000000000", 18, localized("0.1", 18)],
+      ["1", 18, localized("0.000000000000000001", 18)],
+      ["999999999999999999999", 18, localized("999.999999999999999999", 18)],
+    ];
+    const inexact = exact.filter(([raw, d, want]) => fmt.formatTokenAmount(raw, d) !== want);
+    check(
+      inexact.length === 0 && fmt.formatTokenAmount("999999999999999999999", 18) !== (1000).toLocaleString(),
+      "formatTokenAmount is exact: 0.999999 stays 0.999999 at 6 decimals; 0.1, one base unit, and one base unit under a 1,000-token gate (which a Number rounds to 1,000) print exactly at 18",
+      inexact.map(([raw, d, want]) => `${raw}@${d}: got "${fmt.formatTokenAmount(raw, d)}", want "${want}"`).join("; ")
+    );
+
+    // The write side and the read side agree on Robinhood's scale.
+    const form = code8("src/components/launchpad/LaunchCreateInline.tsx");
+    const formDecimals = /const EVM_LAUNCH_TOKEN_DECIMALS = (\d+);/.exec(form)?.[1];
+    check(
+      formDecimals === String(fmt.EVM_COMMUNITY_TOKEN_DECIMALS) && fmt.communityTokenDecimals("solana") === fmt.COMMUNITY_TOKEN_DECIMALS,
+      `the create form stores a Robinhood gate at ${formDecimals ?? "?"} decimals and the displays read it at ${fmt.EVM_COMMUNITY_TOKEN_DECIMALS}; Solana reads at ${fmt.COMMUNITY_TOKEN_DECIMALS}`
+    );
+  }
+
 }
 
 main()
   .then(() => {
     console.log(
       failures === 0
-        ? "\nThe gate branches on chain, refuses a wallet from the wrong one, opens only for an ungated community, and a chat-off community has no room; every pre-launch surface offers the claim to its recipients only and says what the chain counts.\n"
+        ? "\nThe gate branches on chain, refuses a wallet from the wrong one, opens only for an ungated community, and a chat-off community has no room; every pre-launch surface offers the claim to its recipients only and says what the chain counts; the gate is shown at its own chain's decimals.\n"
         : `\n${failures} check(s) FAILED.\n`
     );
     process.exit(failures === 0 ? 0 : 1);

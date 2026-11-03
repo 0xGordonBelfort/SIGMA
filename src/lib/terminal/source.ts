@@ -29,7 +29,7 @@ import {
   type TerminalTab,
 } from "@/components/launchpad/terminalData";
 import { TERMINAL_ENDPOINTS } from "./fieldMap";
-import { rawToTokenAmount } from "@/lib/communities/format";
+import { communityTokenDecimals, rawToTokenAmount } from "@/lib/communities/format";
 
 export type TerminalDataSourceMode = "mock" | "live";
 
@@ -205,9 +205,9 @@ export interface TerminalApiToken {
   // coin community (Pump.fun "Coin Communities" style)
   community?: {
     members: number;
-    /** Minimum holding to join/chat, in RAW BASE UNITS (the launch's 6
-     *  decimals) exactly as /api/terminal/board serves it off
-     *  Community.minHoldRaw. 0 = open to any holder.
+    /** Minimum holding to join/chat, in RAW BASE UNITS at the launch CHAIN's
+     *  decimals (6 on Solana, 18 on Robinhood) exactly as /api/terminal/board
+     *  serves it off Community.minHoldRaw. 0 = open to any holder.
      *
      *  ⚠️ The VM field it maps to (`communityMinHold`) is whole tokens — the
      *  mapper below divides. Reading this as a token balance is what published
@@ -338,18 +338,23 @@ export function mapApiTokenToEntry(
     communityChatEnabled: api.community?.chatEnabled !== false,
     communityGated: api.community?.gated !== false,
     // ── RAW BASE UNITS IN, WHOLE TOKENS OUT ──
-    // Community.minHoldRaw is raw base units at the launch's 6 decimals, and
-    // /api/terminal/board hands it out unscaled. `communityMinHold` is declared
-    // in terminalData.ts as a token BALANCE, the mock generator emits whole
-    // tokens, and TerminalTokenRow renders it as "Hold >= N $TICKER" — so a
-    // creator asking for 1,000 tokens had the board tell every prospective
-    // buyer to hold 1,000,000,000, i.e. the entire supply. Display-only (the
-    // allow/deny decision runs on exact BigInt in checkCommunityGate), but it
-    // reads as an impossible gate on exactly the tokens whose creators bothered
-    // to configure one. /c/[mint] has always scaled it — CommunityPage uses
-    // formatTokenAmount on the same column.
+    // Community.minHoldRaw is raw base units at the launch CHAIN's decimals —
+    // 6 on Solana, 18 on Robinhood — and /api/terminal/board hands it out
+    // unscaled. `communityMinHold` is declared in terminalData.ts as a token
+    // BALANCE, the mock generator emits whole tokens, and TerminalTokenRow
+    // renders it as "Hold >= N $TICKER" — so a creator asking for 1,000 tokens
+    // had the board tell every prospective buyer to hold 1,000,000,000, i.e.
+    // the entire supply. Display-only (the allow/deny decision runs on exact
+    // BigInt in checkCommunityGate), but it reads as an impossible gate on
+    // exactly the tokens whose creators bothered to configure one. The divisor
+    // is the chain's: dividing a Robinhood gate by Solana's 10^6 showed it
+    // 10^12 too large ("Hold ≥ 1000000.0B" for 1,000). CommunityPage scales the
+    // same column through the same helper.
     communityMinHold: api.community?.minHold
-      ? rawToTokenAmount(BigInt(Math.trunc(api.community.minHold)))
+      ? rawToTokenAmount(
+          BigInt(Math.trunc(api.community.minHold)),
+          communityTokenDecimals(api.chain ?? "solana")
+        )
       : 0,
     priceSeries:
       api.priceSeries && api.priceSeries.length > 1
