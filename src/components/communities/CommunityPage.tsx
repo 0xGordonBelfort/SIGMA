@@ -6,7 +6,13 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Diamond, Info, Lock, MessageCircleOff, Search, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
-import { formatCompact, formatTokenAmount, formatUsdCompact } from "@/lib/communities/format";
+import {
+  communityTokenDecimals,
+  formatCompact,
+  formatTokenAmount,
+  formatUsdCompact,
+} from "@/lib/communities/format";
+import { isEvmMintParam } from "@/lib/launchpad/mintParam";
 import { formatCount } from "@/lib/streams/format";
 import { ChatRoom, type RoomPanelMode } from "@/components/chat/ChatRoom";
 import {
@@ -1142,8 +1148,13 @@ export function CommunityPage({
   }
 
   const hasThreshold = minHoldRaw !== "0";
+  // minHoldRaw is stored at the gate token's own decimals: 6 for a Solana
+  // mint, 18 for a Robinhood ERC-20. The chain comes from gateMint's format,
+  // the same rule checkCommunityGate reads the holding by, so the threshold
+  // shown and the threshold enforced cannot pick different chains.
+  const gateDecimals = communityTokenDecimals(isEvmMintParam(gateMint) ? "robinhood" : "solana");
   const requirement = hasThreshold
-    ? `Hold ≥ ${formatTokenAmount(minHoldRaw)} $${ticker}`
+    ? `Hold ≥ ${formatTokenAmount(minHoldRaw, gateDecimals)} $${ticker}`
     : `Hold any amount of $${ticker}`;
   const short = (s: string) =>
     s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
