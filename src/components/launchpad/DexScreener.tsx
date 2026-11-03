@@ -26,13 +26,16 @@ import { createPortal } from "react-dom";
 import {
   Activity,
   BadgeCheck,
+  CandlestickChart,
   Check,
   ChevronDown,
   CircleDollarSign,
   Droplet,
+  Flame,
   Globe,
   GraduationCap,
-  List,
+  Image as ImageIcon,
+  Laugh,
   Lock,
   PictureInPicture2,
   Quote,
@@ -43,6 +46,7 @@ import {
   Sparkles,
   Star,
   TrendingUp,
+  Trophy,
   Users,
   Zap,
   type LucideIcon,
@@ -93,18 +97,21 @@ import { usePinnedItems, type PinnedItem } from "./pinnedItems";
 import { terminalEntryFromLaunch, type TerminalEntry } from "./terminalData";
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import { useDexRows } from "./useDexRows";
-import { LiquidityDroplet, type DropletBox } from "./LiquidityDroplet";
 import { useDexRockets, type DexRocketsApi } from "./useDexRockets";
+import { DexNftList } from "./DexNftList";
 import {
+  applyDexView,
   byAge,
-  rowsForSubTab,
+  rowsForTab,
   volumeForWindow,
   txnsForWindow,
   DEX_SUBTABS,
+  DEX_VIEWS,
   DEX_WINDOWS,
   dexChainMeta,
   type DexRow,
   type DexSubTab,
+  type DexView,
   type DexWindow,
 } from "./dexScreenerData";
 
@@ -132,8 +139,8 @@ const DEX_GRID =
 const DEX_GRID_COMPACT =
   "grid grid-cols-[minmax(244px,1.3fr)_172px_minmax(92px,0.7fr)_minmax(88px,0.6fr)_64px_76px_76px_84px_minmax(92px,0.7fr)_88px_minmax(92px,0.7fr)_252px] items-center gap-2";
 // NARROW variants (13" MacBooks): the full templates' minimums sum to the
-// 1440/1520px floors, so any column under that h-scrolls — and compact is
-// the DEFAULT view. These trim mins + gap so the whole row fits a ~1330px
+// 1440/1520px floors, so any column under that h-scrolls, in either layout
+// (two-line rows are the default since 2026-11-03). These trim mins + gap so the whole row fits a ~1330px
 // column (1440 viewport − 76px collapsed rail − gutters). Engaged whenever
 // the measured table column is under 1520px; ≥1520 columns keep the full
 // templates byte-identical.
@@ -1198,9 +1205,7 @@ function TabButton({
       className={cn(
         // shrink-0 + nowrap: a pill keeps its natural width, so a strip that is
         // narrower than its pills PANS (overflow-x-auto) instead of squeezing
-        // them. That also makes the strip's scrollWidth its natural span at
-        // any maxWidth, which the droplet yield below relies on: if the pills
-        // could shrink, every yield would read a smaller span and undo itself.
+        // them.
         "shrink-0 whitespace-nowrap px-3 h-8 rounded-lg text-[11px] uppercase font-extrabold tracking-wider inline-flex items-center gap-1.5 transition-all duration-200 ease-out active:scale-[0.96]",
         active
           ? "bg-green-500 text-black -translate-y-[3px] scale-[1.04]"
@@ -1214,11 +1219,19 @@ function TabButton({
 }
 
 const SUBTAB_ICON: Record<DexSubTab, LucideIcon> = {
-  watchlist: Star,
+  trending: Flame,
+  memes: Laugh,
+  top100: Trophy,
+  stocks: CandlestickChart,
+  nfts: ImageIcon,
+};
+
+/** The filter's views keep the icons they had as tabs. */
+const VIEW_ICON: Record<DexView, LucideIcon> = {
   newpairs: Sparkles,
   gainers: TrendingUp,
   movers: Activity,
-  allpairs: List,
+  watchlist: Star,
 };
 
 // Round 20: BuyAmountSelector + the second-bar Instant Buy cluster were
@@ -2148,7 +2161,7 @@ function DexRowItem({
         <AgeCell hours={row.ageHours} />
         {/* 1h / 24h / 7d performance (founder 2026-10-24; was 5m · 1h · 6h ·
             24h). The three columns take exactly the width the four did, so
-            Liquidity — and the droplet measured off it — do not move. */}
+            Liquidity — and the header droplet beside it — do not move. */}
         <PctCell value={row.change1h} />
         <PctCell value={row.change24h} />
         <PctCell value={row.change7d} />
@@ -2364,8 +2377,11 @@ function DexRowItem({
   );
 }
 
-/* ── table filters (Market Cap / Volume / Liquidity ranges + Sigma-only) ── */
+/* ── table filters (a view + Market Cap / Volume / Liquidity ranges + Sigma-only) ── */
 type DexFilters = {
+  /** One of the four views (founder 2026-11-03), or null for the tab's own
+   *  order. Saved and cleared with the rest of the panel. */
+  view: DexView | null;
   mcapMin: string;
   mcapMax: string;
   volMin: string;
@@ -2375,6 +2391,7 @@ type DexFilters = {
   sigmaOnly: boolean;
 };
 const EMPTY_FILTERS: DexFilters = {
+  view: null,
   mcapMin: "",
   mcapMax: "",
   volMin: "",
@@ -2423,7 +2440,11 @@ function loadSavedFilters(): DexFilters {
   try {
     const raw = window.localStorage.getItem(SAVED_FILTERS_KEY);
     if (!raw) return BASELINE_FILTERS;
-    return { ...EMPTY_FILTERS, ...(JSON.parse(raw) as Partial<DexFilters>) };
+    const saved = { ...EMPTY_FILTERS, ...(JSON.parse(raw) as Partial<DexFilters>) };
+    // A payload saved before views existed has none; one naming a view that
+    // no longer exists reads as none too.
+    if (!DEX_VIEWS.some((v) => v.key === saved.view)) saved.view = null;
+    return saved;
   } catch {
     return BASELINE_FILTERS;
   }
@@ -2452,6 +2473,7 @@ function parseAbbrev(s: string): number | null {
 }
 function filtersActive(f: DexFilters): boolean {
   return (
+    f.view !== null ||
     !!f.mcapMin ||
     !!f.mcapMax ||
     !!f.volMin ||
@@ -2487,18 +2509,28 @@ function TimeRangeSelector({
   value,
   onChange,
   options,
+  disabled = false,
 }: {
   value: VolWindow;
   onChange: (v: VolWindow) => void;
   /** The windows on offer — 5m · 1h · 6h · 24h, all measured. */
   options: VolWindow[];
+  /** True on a tab with no pairs to window (NFTs). */
+  disabled?: boolean;
 }) {
   return (
     <div
       role="group"
       aria-label="Time range"
-      title="Time range — drives the Volume column and the Volume / TXNS totals"
-      className="inline-flex h-10 shrink-0 items-center gap-0.5 rounded-xl border border-ink-700 bg-ink-800 p-1"
+      title={
+        disabled
+          ? "The time range applies to the token tabs, not NFTs"
+          : "Time range — drives the Volume column and the Volume / TXNS totals"
+      }
+      className={cn(
+        "inline-flex h-10 shrink-0 items-center gap-0.5 rounded-xl border border-ink-700 bg-ink-800 p-1",
+        disabled && "opacity-40"
+      )}
     >
       {options.map((w) => {
         const active = value === w;
@@ -2507,9 +2539,10 @@ function TimeRangeSelector({
             key={w}
             type="button"
             onClick={() => onChange(w)}
+            disabled={disabled}
             aria-pressed={active}
             className={cn(
-              "h-8 rounded-lg px-2.5 text-[12px] font-bold tabular-nums transition",
+              "h-8 rounded-lg px-2.5 text-[12px] font-bold tabular-nums transition disabled:cursor-not-allowed",
               active
                 ? "bg-green-500 text-black"
                 : "text-ink-300 hover:bg-white/5 hover:text-white"
@@ -2621,9 +2654,12 @@ function FilterRangeRow({
 function DexFilterMenu({
   filters,
   onChange,
+  disabled = false,
 }: {
   filters: DexFilters;
   onChange: (f: DexFilters) => void;
+  /** True on a tab the filter does not apply to (NFTs list collections). */
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -2642,8 +2678,17 @@ function DexFilterMenu({
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+  // A tab the filter does not apply to closes it, so returning to a token tab
+  // never reopens a panel nobody asked for.
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
   const [saved, setSaved] = useState(false);
   const active = filtersActive(filters);
+  // The view is a filter now (founder 2026-11-03), and a saved one reloads
+  // with the board: its icon rides on the button so it is never hidden state.
+  const activeView = filters.view ? DEX_VIEWS.find((v) => v.key === filters.view) ?? null : null;
+  const ActiveViewIcon = activeView ? VIEW_ICON[activeView.key] : null;
   const set = (patch: Partial<DexFilters>) => {
     setSaved(false);
     onChange({ ...filters, ...patch });
@@ -2653,24 +2698,44 @@ function DexFilterMenu({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        disabled={disabled}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={open && !disabled}
+        aria-label={
+          disabled
+            ? "Filter — applies to the token tabs, not NFTs"
+            : activeView
+              ? `Filter — view: ${activeView.label}`
+              : undefined
+        }
+        title={
+          disabled
+            ? "The filter applies to the token tabs, not NFTs"
+            : activeView
+              ? `View: ${activeView.label}`
+              : undefined
+        }
         className={cn(
-          "inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-bold transition active:scale-[0.97]",
-          open || active
+          "inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-bold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100",
+          (open || active) && !disabled
             ? "border-green-400/55 bg-ink-800 text-white"
             : "border-ink-700 bg-ink-800 text-ink-200 hover:border-white/25 hover:text-white"
         )}
       >
         <span className="relative inline-flex">
           <SlidersHorizontal size={14} />
-          {active && (
+          {active && !disabled && (
             <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-green-400" />
           )}
         </span>
         Filter
+        {ActiveViewIcon && !disabled && (
+          <span className="inline-flex text-green-300" data-testid="dex-filter-active-view" aria-hidden>
+            <ActiveViewIcon size={13} />
+          </span>
+        )}
       </button>
-      {open && (
+      {open && !disabled && (
         <div
           role="dialog"
           aria-label="Filter tokens"
@@ -2703,6 +2768,36 @@ function DexFilterMenu({
                 Clear all
               </button>
             )}
+          </div>
+          {/* The four views (founder 2026-11-03: the former tabs). One at a
+              time; tapping the active one returns to the tab's own order. */}
+          <div className="mb-3">
+            <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-ink-300">View</div>
+            {/* Toggle buttons, not radios: tapping the active one clears it,
+                which a radio cannot do (the Time range's pattern). */}
+            <div role="group" aria-label="View" className="grid grid-cols-2 gap-1.5">
+              {DEX_VIEWS.map((v) => {
+                const Icon = VIEW_ICON[v.key];
+                const on = filters.view === v.key;
+                return (
+                  <button
+                    key={v.key}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => set({ view: on ? null : v.key })}
+                    className={cn(
+                      "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                      on
+                        ? "border-green-400/55 bg-green-500 text-black"
+                        : "border-ink-700 bg-ink-800 text-ink-200 hover:border-white/25 hover:text-white"
+                    )}
+                  >
+                    <Icon size={13} />
+                    {v.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <FilterRangeRow
             label="Market Cap"
@@ -2792,29 +2887,24 @@ export function DexScreener({
 }: {
   onOpen: (entry: TerminalEntry) => void;
   onAddLiquidity?: (mint: string) => void;
-  /** Opens the Liquidity Pools view (the second-nav water-drop quick link). */
+  /** Opens the Liquidity Pools view (the water-drop in the table header,
+   *  between the Liquidity and Vol labels). */
   onOpenLiquidity?: () => void;
   /** Live query from the context-aware top search bar — filters this table. */
   searchQuery?: string;
 }) {
-  const [sub, setSub] = useState<DexSubTab>("allpairs");
+  const [sub, setSub] = useState<DexSubTab>("trending");
   const [volWindow, setVolWindow] = useState<VolWindow>("24h");
   const [ageSort, setAgeSort] = useState<AgeSort>("default");
-  // Compact (one-line) is the default view when the DEX tab loads; users can
-  // switch to the comfortable two-line layout via the toggle.
-  const [compact, setCompact] = useState(true);
-  // The nav-bar overlay that carries the Liquidity-pools button spans the bar,
-  // but the rows it must line up with live inside the table scroller — which is
-  // narrower by exactly the vertical scrollbar. With three minmax(_,fr) columns
-  // that difference redistributes and pushes the button off the teardrop
-  // column (measured -4.45px at a 1920 viewport, 0 at 1680 where the table is
-  // at min-width and the columns are fixed px). Scrollbar width is OS- and
-  // browser-dependent, so it is measured rather than assumed.
-  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  // Comfortable (two-line) rows are the default view when the DEX tab loads
+  // (founder 2026-11-03; was compact); the toggle still switches to the
+  // one-line layout.
+  const [compact, setCompact] = useState(false);
   // Measured column width drives the narrow grid variant — see DEX_GRID_NARROW.
-  // (The nav-row teardrop overlay that also mirrored scrollLeft and the
-  // scrollbar width is gone — founder 2026-10-24: the Liquidity-pools button
-  // lives IN the Liquidity column header now, so it moves with the text.)
+  // The rows live inside the table scroller, which is narrower than the page
+  // by the vertical scrollbar (OS- and browser-dependent), so it is measured
+  // rather than assumed.
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const [tableW, setTableW] = useState(0);
   useLayoutEffect(() => {
     const el = tableScrollRef.current;
@@ -2829,76 +2919,9 @@ export function DexScreener({
   // 1520px compact floor (13" MacBooks, dock-open Terminals). tableW===0
   // (pre-measure) keeps the full template to avoid a narrow flash at 1920.
   const narrow = tableW > 0 && tableW < 1520;
-  const subTabsRef = useRef<HTMLDivElement | null>(null);
-  // ── The Liquidity-pools droplet is ISOLATED (LiquidityDroplet.tsx,
-  // founder 2026-10-24): it measures the Liquidity header label after layout
-  // and places itself — nothing here computes its position. The host only
-  // hands it the anchor, and lets its OWN nav controls give way where the
-  // eye line is crowded: the sub-tab strip shortens (and pans) to end before
-  // the droplet, and the informational totals yield.
-  const navRowRef = useRef<HTMLDivElement | null>(null);
-  const navRightRef = useRef<HTMLDivElement | null>(null);
-  const totalsRef = useRef<HTMLSpanElement | null>(null);
-  const totalsWidthRef = useRef(0);
-  const liqLabelRef = useRef<HTMLSpanElement | null>(null);
-  const [dropletBox, setDropletBox] = useState<DropletBox | null>(null);
-  const [stripMaxPx, setStripMaxPx] = useState<number | null>(null);
-  const [totalsYield, setTotalsYield] = useState(false);
-  const applyYield = useCallback(() => {
-    const strip = subTabsRef.current;
-    const nav = navRowRef.current;
-    // The totals' natural width, remembered while they are shown, so hiding
-    // them cannot flip the decision back (no flicker).
-    const tw = totalsRef.current?.offsetWidth ?? 0;
-    if (tw > 0) totalsWidthRef.current = tw;
-    if (!strip || !nav || !dropletBox) {
-      setStripMaxPx((p) => (p === null ? p : null));
-      setTotalsYield((p) => (p === false ? p : false));
-      return;
-    }
-    // Same line only (below lg the row wraps and the strip has its own line).
-    const sameLine = strip.offsetTop < 40;
-    // Shrink ONLY on a real overlap with the strip's natural span. The pills
-    // are shrink-0, so scrollWidth IS that span whatever maxWidth is applied
-    // (no flip-flop between yields). On a shared line the droplet is never
-    // drawn left of the first pill (it is in keepOutControls), so the strip
-    // always keeps at least one pill.
-    const naturalRight = strip.offsetLeft + strip.scrollWidth;
-    const max =
-      sameLine && dropletBox.left - 8 < naturalRight
-        ? Math.max(0, dropletBox.left - 8 - strip.offsetLeft)
-        : null;
-    setStripMaxPx((p) => (p === max ? p : max));
-    const totalsLeft = nav.clientWidth - totalsWidthRef.current;
-    const collide = totalsWidthRef.current > 0 && dropletBox.right + 8 > totalsLeft;
-    setTotalsYield((p) => (p === collide ? p : collide));
-  }, [dropletBox]);
-  useLayoutEffect(() => {
-    applyYield();
-  }, [applyYield]);
-  // …and on every resize, not only when the droplet moves.
-  useEffect(() => {
-    const ro = new ResizeObserver(() => applyYield());
-    if (navRowRef.current) ro.observe(navRowRef.current);
-    window.addEventListener("resize", applyYield);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", applyYield);
-    };
-  }, [applyYield]);
-  // The controls the droplet may never cover. It checks each against its
-  // own line, so the wrapped layout below lg (chips on line 1, strip on
-  // line 2) is handled without a breakpoint here.
-  const farLeftRef = useRef<HTMLDivElement | null>(null);
-  const timeRangeRef = useRef<HTMLDivElement | null>(null);
-  const keepOutControls = useCallback(
-    (): ReadonlyArray<HTMLElement | null> => [
-      farLeftRef.current,
-      timeRangeRef.current,
-      (subTabsRef.current?.querySelector("button") as HTMLElement | null) ?? null,
-    ],
-    []
-  );
+  // NFTs list collections, not pairs: the token table, its filter, the time
+  // range and the volume totals do not apply on that tab.
+  const nftTab = sub === "nfts";
   const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
   // Restore persisted filters after mount (kept out of the initial state to
   // avoid an SSR/client hydration mismatch).
@@ -2919,9 +2942,10 @@ export function DexScreener({
     stale: rowsStale,
     reload: reloadRows,
   } = useDexRows();
-  // The window drives the default order too (beta item 16: volume for the
-  // window desc, wallets / txns tie-break, the liquidity floor in front).
-  const sorted = useMemo(() => rowsForSubTab(allRows, sub, volWindow), [allRows, sub, volWindow]);
+  // The tab's rows in the tab's own order. The window drives the trending
+  // order too (beta item 16: volume for the window desc, wallets / txns
+  // tie-break, the liquidity floor in front).
+  const sorted = useMemo(() => rowsForTab(allRows, sub, volWindow), [allRows, sub, volWindow]);
 
   const favorites = useLocalFavorites();
   const boosts = useDexBoosts();
@@ -2944,11 +2968,14 @@ export function DexScreener({
   const { shareViaDM, dmModal } = useShareDM();
 
   const query = searchQuery.trim().toLowerCase();
+  // The filter's view, inside the tab: New Pairs and Watch List narrow it,
+  // Top Gainers and Top Movers re-sort it.
+  const viewed = useMemo(
+    () => applyDexView(sorted, filters.view, volWindow, (mint) => favorites.has(mint)),
+    [sorted, filters.view, volWindow, favorites]
+  );
   const rows = useMemo(() => {
-    let base =
-      sub === "watchlist"
-        ? sorted.filter((r) => favorites.has(r.launch.mint))
-        : sorted;
+    let base = viewed;
     // Context-aware search: filter by ticker / name / mint / creator.
     if (query) {
       base = base.filter((r) => {
@@ -2966,7 +2993,62 @@ export function DexScreener({
     if (ageSort === "newest") return [...base].sort(byAge("newest"));
     if (ageSort === "oldest") return [...base].sort(byAge("oldest"));
     return base;
-  }, [sub, sorted, favorites, ageSort, query, filters]);
+  }, [viewed, ageSort, query, filters]);
+
+  // Why a list is empty, said once. The tab itself can be empty (a category
+  // with no pairs on the board — real data, so its empty state, never
+  // fixtures), or the view, the search or the ranges can empty it.
+  // Each says what its classifier actually checks (dexScreenerData.ts), so an
+  // empty Stocks tab does not deny the company-named tokens Trending shows.
+  const tabNoun: Record<DexSubTab, string> = {
+    trending: "No pairs on the board yet.",
+    memes: "No pairs from Sigma or a meme launchpad on the board yet.",
+    top100: "No pairs with a known market cap yet.",
+    stocks: "No registry-listed stock tokens on the board yet.",
+    nfts: "",
+  };
+  const emptyText = (() => {
+    if (sorted.length === 0) return tabNoun[sub];
+    if (viewed.length === 0) {
+      if (filters.view === "watchlist") {
+        return favorites.mints.size === 0
+          ? "Star tokens (☆) to add them to your watch list."
+          : "None of your starred tokens are in this tab.";
+      }
+      if (filters.view === "newpairs") return "No pairs under 72 hours old in this tab.";
+    }
+    if (query) return `No tokens match “${searchQuery.trim()}”.`;
+    if (filtersActive(filters)) return "No tokens match your filters — try widening the ranges.";
+    return "No tokens match.";
+  })();
+
+  // Rows are real but the sweep has gone quiet, or the last poll failed on a
+  // populated feed. Said ABOVE the list (or above an empty tab) rather than
+  // replacing it — stale real prices beat an empty board, but presenting them
+  // as current would not.
+  const feedNotice =
+    rowsStale || rowsFailed ? (
+      <div
+        className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-ink-700/70 bg-ink-900 px-3 py-2 text-[12px] text-ink-400"
+        data-testid="dex-rows-stale"
+      >
+        <span>
+          {rowsFailed && realRowCount === 0 && demoRowCount > 0
+            ? "Couldn’t load the market feed — showing demo tokens only."
+            : rowsFailed
+              ? "Couldn’t refresh — showing the last good prices."
+              : "Prices may be delayed."}
+        </span>
+        <button
+          type="button"
+          onClick={reloadRows}
+          className="inline-flex shrink-0 items-center gap-1 font-bold text-ink-200 transition hover:text-white focus:outline-none focus-visible:underline"
+        >
+          <RotateCw size={11} />
+          Retry
+        </button>
+      </div>
+    ) : null;
 
   // Aggregate Volume + TXNS across the currently-shown rows for the selected
   // Time Range — the rows' MEASURED window figures summed (an unreported
@@ -3013,10 +3095,11 @@ export function DexScreener({
     <div className="flex min-h-0 flex-1 flex-col pt-8">
       {/* Second nav row — layout toggle + Filter pinned to the FAR LEFT
           (absolutely positioned so they don't shift the rest); the Time Range
-          selector sits under the top-nav DEX tab and the sub-tabs flow right
-          from it; the Liquidity quick-link follows; the right cluster holds the
-          Instant Buy controls + the Volume / TXNS totals (which track the
-          selected Time Range and sit at the table's right edge). */}
+          selector sits under the top-nav DEX tab and the tabs flow right from
+          it; the right cluster holds the Volume / TXNS totals (which track the
+          selected Time Range and sit at the table's right edge). The
+          Liquidity-pools droplet is not on this row: it sits in the table
+          header, between the Liquidity and Vol labels (founder 2026-11-03). */}
       {/* max-lg:flex-wrap — even with the reduced ml below, the far-left
           cluster (170px, absolute) + the Time Range selector (175px) use the
           whole 375px line, leaving the sub-tab strip ~10px and pushing the
@@ -3024,57 +3107,44 @@ export function DexScreener({
           own full-width line (where its existing overflow-x-auto pans it)
           instead of squeezing it into an untappable sliver. The absolute
           cluster is h-10 and line 1 is h-10, so it can't reach line 2. */}
-      <div ref={navRowRef} className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">
-        {/* Liquidity-pools droplet — ISOLATED: it places itself from the
-            measured Liquidity header label (LiquidityDroplet.tsx). */}
-        <LiquidityDroplet
-          anchorRef={liqLabelRef}
-          onOpen={() => onOpenLiquidity?.()}
-          onPlaced={setDropletBox}
-          keepOut={keepOutControls}
-        />
-        {/* FAR LEFT — Liquidity teardrop → layout toggle → Filter. Absolute so
-            the Time Range lines up under the top-nav "DEX" tab (the ~221px
-            logo + gap offset). Round 27: the Liquidity Pools quick-link moved
-            here from the right cluster — the LEFT end of the bar, on the same
-            vertical line as the screener rows below (left-0 = the table's
-            left edge). Behavior unchanged. */}
-        <div ref={farLeftRef} className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
+      <div className="relative flex shrink-0 items-center gap-3 pb-3 max-lg:flex-wrap">
+        {/* FAR LEFT — layout toggle → Filter. Absolute so the Time Range lines
+            up under the top-nav "DEX" tab (the ~221px logo + gap offset), on
+            the same vertical line as the screener rows below (left-0 = the
+            table's left edge). */}
+        <div className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
           <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
-          <DexFilterMenu filters={filters} onChange={setFilters} />
+          <DexFilterMenu filters={filters} onChange={setFilters} disabled={nftTab} />
         </div>
 
         {/* Time Range — sits directly under the top-nav "DEX" tab (where the
-            sub-tabs used to start) and controls the whole table. ml-[221px]
-            also CLEARS the absolute far-left cluster (40px slot + toggle +
-            Filter ≈ 218px), so it cannot shrink — narrow widths compress the
-            flowing content to its right instead. */}
+            tabs used to start) and controls the whole table. ml-[221px]
+            also CLEARS the absolute far-left cluster (toggle + Filter), so it
+            cannot shrink — narrow widths compress the flowing content to its
+            right instead. */}
         {/* MOBILE: 221px of hard margin + a ~166px shrink-0 selector in a
             plain flex row (nothing up the chain has overflow-x) pushed the
             whole page into horizontal scroll at 375. The margin only exists
-            to clear the far-left absolute cluster (40px slot + toggle +
-            Filter ≈ 170px) — it does NOT need the top-nav "DEX" tab
-            alignment below lg, where that nav isn't on screen. 176px still
-            clears the cluster; ml-0 would put the selector straight on top
-            of the Filter button. */}
-        <div ref={timeRangeRef} className="ml-[176px] shrink-0 lg:ml-[221px]">
+            to clear the far-left absolute cluster — it does NOT need the
+            top-nav "DEX" tab alignment below lg, where that nav isn't on
+            screen. 176px still clears the cluster; ml-0 would put the
+            selector straight on top of the Filter button. */}
+        <div className="ml-[176px] shrink-0 lg:ml-[221px]">
           <TimeRangeSelector
             value={windowShown}
             onChange={setVolWindow}
             options={VOL_WINDOWS}
+            disabled={nftTab}
           />
         </div>
 
-        {/* sub-tab pill — flows right from the Time Range selector.
+        {/* The tabs — flow right from the Time Range selector.
             min-w-0 + overflow-x-auto: on laptop widths the strip compresses
             and pans instead of shoving the right cluster off-screen. */}
         <div
-          ref={subTabsRef}
           role="tablist"
-          aria-label="DEX views"
+          aria-label="DEX tabs"
           className="no-scrollbar [scrollbar-width:none] inline-flex min-w-0 gap-1 overflow-x-auto rounded-xl border border-ink-700 bg-ink-800 p-1"
-          // Gives way to the Liquidity droplet: ends before it and pans.
-          style={stripMaxPx !== null ? { maxWidth: stripMaxPx } : undefined}
         >
           {DEX_SUBTABS.map((t) => {
             const Icon = SUBTAB_ICON[t.key];
@@ -3090,20 +3160,19 @@ export function DexScreener({
           })}
         </div>
 
-        {/* RIGHT cluster — evenly spaced (gap-3): Volume → TXNS. (Round 27:
-            the Liquidity teardrop moved to the FAR-LEFT group.) The bubbles
+        {/* RIGHT cluster — evenly spaced (gap-3): Volume → TXNS. The bubbles
             update with the selected Time Range. */}
-        <div ref={navRightRef} className="ml-auto inline-flex shrink-0 items-center gap-3">
+        <div className="ml-auto inline-flex shrink-0 items-center gap-3">
           {/* Volume + TXNS bubbles — aggregate across the shown rows, scaled
               to the selected Time Range. Informational, so they yield first:
-              hidden below 1440px where the row runs out of width. */}
-          <span
-            ref={totalsRef}
-            className={totalsYield ? "hidden" : "hidden items-center gap-3 min-[1440px]:inline-flex"}
-          >
-            <NavStat label={`${windowShown} Volume`} value={fmtUsd(totalVolume)} />
-            <NavStat label={`${windowShown} TXNS`} value={fmtCompact(totalTxns)} />
-          </span>
+              hidden below 1440px where the row runs out of width, and on the
+              NFTs tab, which lists no pairs to sum. */}
+          {!nftTab && (
+            <span className="hidden items-center gap-3 min-[1440px]:inline-flex">
+              <NavStat label={`${windowShown} Volume`} value={fmtUsd(totalVolume)} />
+              <NavStat label={`${windowShown} TXNS`} value={fmtCompact(totalTxns)} />
+            </span>
+          )}
 
           {/* Round 20: the Instant Buy toggle + amount cluster is GONE —
               the header ⚡ Trade Settings panel is the single Quick Buy
@@ -3111,11 +3180,20 @@ export function DexScreener({
         </div>
       </div>
 
-      {/* Full-width screener table — sticky header, vertical scroll. */}
+      {/* Full-width screener table — sticky header, vertical scroll. The NFTs
+          tab lists collections from their own feed instead. */}
       <div
         ref={tableScrollRef}
         className="min-h-0 flex-1 overflow-y-auto overflow-x-auto"
       >
+        {nftTab ? (
+          <>
+            <p className="pb-2 text-[11.5px] font-semibold text-ink-400" data-testid="dex-nfts-scope">
+              The filter and time range apply to the token tabs, not NFTs.
+            </p>
+            <DexNftList searchQuery={searchQuery} />
+          </>
+        ) : (
         <div className={dexMinWClass(compact, narrow)}>
           {/* Sticky header — Price + Age carry dropdowns; Volume reflects the
               second-nav Time Range. */}
@@ -3152,16 +3230,26 @@ export function DexScreener({
             <span className="text-right">1h</span>
             <span className="text-right">24h</span>
             <span className="text-right">7d</span>
-            {/* Liquidity leads the pair (right-aligned so B/M/K line up). The
-                inner label is the droplet's ANCHOR — it is only measured. */}
+            {/* Liquidity leads the pair (right-aligned so B/M/K line up). */}
             <span className="text-right">
-              <span ref={liqLabelRef} data-testid="dex-liquidity-header">
-                Liquidity
-              </span>
+              <span data-testid="dex-liquidity-header">Liquidity</span>
             </span>
-            {/* Teardrop column — blank in the header so the row keeps the
-                rows' exact column count. */}
-            <span aria-hidden />
+            {/* The Liquidity-pools droplet (founder 2026-11-03: moved down from
+                the second-nav eye line). It sits in the header's teardrop
+                column, between the Liquidity and Vol labels and on their
+                line, so it scrolls with the columns it names. */}
+            <span className="flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => onOpenLiquidity?.()}
+                aria-label="Liquidity pools"
+                title="Liquidity pools"
+                data-testid="dex-liquidity-pools"
+                className="-my-px inline-flex h-4 w-4 items-center justify-center rounded-[4px] border border-sky-400/40 bg-sky-500/15 text-sky-300 transition-colors hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/70"
+              >
+                <Droplet size={10} fill="currentColor" strokeWidth={1.5} />
+              </button>
+            </span>
             {/* Volume reflects the Time Range selected in the second nav. */}
             <span className="text-left">{`Vol ${windowShown}`}</span>
             <span className="text-right">Social / Actions</span>
@@ -3197,43 +3285,20 @@ export function DexScreener({
               </button>
             </div>
           ) : rows.length === 0 ? (
-            <div className="mt-6 rounded-xl border border-dashed border-white/10 py-12 text-center text-[13px] text-ink-500">
-              {query
-                ? `No tokens match “${searchQuery.trim()}”.`
-                : filtersActive(filters)
-                  ? "No tokens match your filters — try widening the ranges."
-                  : sub === "watchlist"
-                    ? "Star tokens (☆) to add them to your watchlist."
-                    : "No tokens match."}
-            </div>
+            // The feed's own state rides above an empty tab too: an empty
+            // category during an outage must not read as a quiet market.
+            <>
+              {feedNotice && <div className="mt-2">{feedNotice}</div>}
+              <div
+                className="mt-6 rounded-xl border border-dashed border-white/10 py-12 text-center text-[13px] text-ink-500"
+                data-testid="dex-rows-empty"
+              >
+                {emptyText}
+              </div>
+            </>
           ) : (
             <div className="space-y-1.5 pb-4">
-              {/* Rows are real but the sweep has gone quiet, or the last poll
-                  failed on a populated table. Say so ABOVE the data rather
-                  than replacing it — stale real prices beat an empty board,
-                  but presenting them as current would not. */}
-              {(rowsStale || rowsFailed) && (
-                <div
-                  className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-ink-700/70 bg-ink-900 px-3 py-2 text-[12px] text-ink-400"
-                  data-testid="dex-rows-stale"
-                >
-                  <span>
-                    {rowsFailed && realRowCount === 0 && demoRowCount > 0
-                      ? "Couldn’t load the market feed — showing demo tokens only."
-                      : rowsFailed
-                        ? "Couldn’t refresh — showing the last good prices."
-                        : "Prices may be delayed."}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={reloadRows}
-                    className="inline-flex shrink-0 items-center gap-1 font-bold text-ink-200 transition hover:text-white focus:outline-none focus-visible:underline"
-                  >
-                    <RotateCw size={11} />
-                    Retry
-                  </button>
-                </div>
-              )}
+              {feedNotice}
               {rows.map((row) => (
                 <DexRowItem
                   key={row.launch.mint}
@@ -3261,6 +3326,7 @@ export function DexScreener({
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Hook modals — rendered once. */}
