@@ -36,13 +36,20 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
 import {
+  applyDexView,
   byTrending,
   DEX_LIQUIDITY_FLOOR_USD,
+  DEX_SUBTABS,
+  DEX_TOP_N,
+  DEX_VIEWS,
   DEX_WINDOWS,
-  rowsForSubTab,
+  isMemeRow,
+  isStockRow,
+  rowsForTab,
   volumeForWindow,
   type DexRow,
 } from "../src/components/launchpad/dexScreenerData";
+import { PUMP_PAIRS } from "../src/lib/launchpad/pumpPairs";
 
 const ROOT = join(__dirname, "..");
 
@@ -111,7 +118,16 @@ section("§A  Executed: the default order");
   const b5 = row("B5", { volume24h: 9_000, liq: 50_000, vol: { "5m": null } });
   check("the window picks the figure: 5m sorts by the 5m volume, an unreported window sorts as 0", order([b5, a5], "5m") === "A5 B5" && order([b5, a5], "24h") === "B5 A5");
   check("volumeForWindow: 24h is the row's primary figure, a short window is the measured one or null", volumeForWindow(a5, "24h") === 1_000 && volumeForWindow(a5, "5m") === 50 && volumeForWindow(b5, "5m") === null);
-  check("rowsForSubTab: All pairs and Watchlist use the trending order for the window; Movers is window volume", rowsForSubTab([deep, thin, mid], "allpairs")[0].launch.ticker === "MID" && rowsForSubTab([deep, thin, mid], "watchlist")[0].launch.ticker === "MID" && rowsForSubTab([deep, thin], "movers")[0].launch.ticker === "THIN");
+  check("rowsForTab: Trending is the trending order for the window", rowsForTab([deep, thin, mid], "trending").map((r) => r.launch.ticker).join(" ") === "MID DEEP THIN");
+  check("the Watch List view narrows to the starred rows and keeps the tab's order", applyDexView([thin, deep, mid], "watchlist", "24h", (m) => m !== "DEEP").map((r) => r.launch.ticker).join(" ") === "THIN MID");
+  check("the Top Movers view is window volume; no view is the tab's own order", applyDexView([deep, thin], "movers", "24h", () => false)[0].launch.ticker === "THIN" && applyDexView([deep, thin], null, "24h", () => false).map((r) => r.launch.ticker).join(" ") === "DEEP THIN");
+  {
+    const aged = (t: string, ageHours: number | null, change24h = 0) => ({ ...row(t, { volume24h: 1, liq: 1 }), ageHours, change24h });
+    const np = applyDexView([aged("OLD", 100), aged("NEW10", 10), aged("NEW5", 5), aged("UNK", null)], "newpairs", "24h", () => false);
+    check("the New Pairs view keeps pairs under 72 h, newest first (an unknown age is not new)", np.map((r) => r.launch.ticker).join(" ") === "NEW5 NEW10");
+    const g = applyDexView([aged("A", 1, 5), aged("B", 1, 50), aged("C", 1, -3)], "gainers", "24h", () => false);
+    check("the Top Gainers view is 24h change, largest first", g.map((r) => r.launch.ticker).join(" ") === "B A C");
+  }
   check("the floor is $10,000 of pool depth and the windows are 5m · 1h · 6h · 24h", DEX_LIQUIDITY_FLOOR_USD === 10_000 && DEX_WINDOWS.join(",") === "5m,1h,6h,24h");
   const liqTie = [row("L1", { volume24h: 100, liq: 60_000, txns: 1 }), row("L2", { volume24h: 100, liq: 90_000, txns: 1 })];
   check("liquidity is the last key", order(liqTie) === "L2 L1");
@@ -143,14 +159,14 @@ section("§C  The screener");
   const s = read("src/components/launchpad/DexScreener.tsx");
   check("VolWindow is the measured DexWindow; VOL_FACTOR and the 4h/12h interpolation are gone", /type VolWindow = DexWindow;/.test(s) && !/VOL_FACTOR/.test(s) && !/"4h"|"12h"/.test(s) && /const VOL_WINDOWS: VolWindow\[\] = DEX_WINDOWS;/.test(s));
   check("the selector offers every window to every viewer (no demo gate), and the shown window is the selected one", /options=\{VOL_WINDOWS\}/.test(s) && /const windowShown: VolWindow = volWindow;/.test(s) && !/demo \? VOL_WINDOWS/.test(s));
-  check("the window drives the order (rowsForSubTab gets it) and the Volume cell (em dash when unreported)", /rowsForSubTab\(allRows, sub, volWindow\)/.test(s) && /const volForWindow = volumeForWindow\(row, h\.volWindow\);/.test(s) && /volForWindow === null \? "—" : fmtUsd\(volForWindow\)/.test(s));
+  check("the window drives the order (rowsForTab and the view get it) and the Volume cell (em dash when unreported)", /rowsForTab\(allRows, sub, volWindow\)/.test(s) && /applyDexView\(sorted, filters\.view, volWindow,/.test(s) && /const volForWindow = volumeForWindow\(row, h\.volWindow\);/.test(s) && /volForWindow === null \? "—" : fmtUsd\(volForWindow\)/.test(s));
   check("the second-nav totals sum the measured window figures", /v \+= volumeForWindow\(r, windowShown\) \?\? 0;/.test(s) && /t \+= txnsForWindow\(r, windowShown\) \?\? 0;/.test(s) && !/rangeFactor/.test(s));
   check("changeForWindow is a direct lookup per window", /case "5m":\s*return row\.change5m;/.test(s) && /case "1h":\s*return row\.change1h;/.test(s));
   check("no sequential numbers: no rank prop, no digit in the star, no rank column span", !/rank=\{i \+ 1\}/.test(s) && !/<RankStar rank=/.test(s) && !/-translate-y-\[0\.5px\] text-\[10px\] font-black leading-none tabular-nums/.test(s) && !/w-3\.5 shrink-0 text-right text-\[10px\] font-black leading-none tabular-nums text-ink-500/.test(s) && /aria-label=\{starred \? "Remove from watchlist" : "Add to watchlist — earns a diamond"\}/.test(s) && !/function RankStar\(/.test(s));
   check("ONE graphic (founder 2026-10-24): the token graphic carries the chain badge on its bottom-right corner (the ChainPill corner slot) whose hover names the chain and the pool pair; no far-left plate, no pair pill", /<DexChainBadge row=\{row\} compact=\{compact\} \/>/.test(s) && /function DexChainBadge\(/.test(s) && /paired with \$\{sym\}/.test(s) && /CHAIN_PILL_CORNER_CLASS/.test(s) && !/DexChainPlate|PairPill|group\/chain/.test(s));
   check("majors whose graphic IS a chain's logo (Bitcoin and the L1 natives, wrapped forms too) get no badge", /if \(isChainLogoMajor\(row\.launch\.ticker\)\) return null;/.test(s) && ["\"BTC\"", "\"CBBTC\"", "\"WETH\"", "\"SOL\"", "\"HYPE\""].every((t) => s.includes(t)));
   check("the watchlist star moved onto the graphic's top-left corner (both layouts), shown on row hover and while starred", (s.match(/starSlot=\{<CornerStar starred=\{starred\} onActivate=\{onStar\}/g) ?? []).length === 2 && /starred \? "opacity-100" : "opacity-0 group-hover\/row:opacity-100/.test(s));
-  check("the grid widths are the ones the Liquidity droplet's eye-line position was set on (founder 2026-10-24: undo the rocket edit's narrowing)", /minmax\(232px,1\.4fr\)_90px/.test(s) && /minmax\(244px,1\.3fr\)_172px/.test(s) && /minmax\(196px,1\.4fr\)_80px/.test(s) && /minmax\(196px,1\.3fr\)_120px/.test(s) && /tableW < 1520/.test(s) && /"min-w-\[1520px\]"/.test(s) && /"min-w-\[1440px\]"/.test(s));
+  check("the grid widths frozen 2026-10-24, which place Liquidity and the header droplet beside it (founder 2026-10-24: undo the rocket edit's narrowing)", /minmax\(232px,1\.4fr\)_90px/.test(s) && /minmax\(244px,1\.3fr\)_172px/.test(s) && /minmax\(196px,1\.4fr\)_80px/.test(s) && /minmax\(196px,1\.3fr\)_120px/.test(s) && /tableW < 1520/.test(s) && /"min-w-\[1520px\]"/.test(s) && /"min-w-\[1440px\]"/.test(s));
   check("ROCKETS (founder 2026-10-24): the Social/Actions heart is a rocket — same place, same tap — and fires the diamond reward with the rocket glyph", /data-testid="dex-row-rocket"/.test(s) && /🚀/.test(s) && !/<Rocket\b/.test(s) && !/<Heart\b/.test(s) && /glyph: "rocket"/.test(s) && /h\.glyph === "rocket"[\s\S]*?🚀/.test(read("src/components/rewards/DiamondRewards.tsx")));
   check("…the native 🚀 with NO visible count: the count lives in a hover tooltip whose text is green (never red)", /<IconHoverPopover\s*width=\{140\}\s*content=\{\s*<div className="text-\[11\.5px\] font-bold tabular-nums text-green-300" data-testid="dex-row-rocket-tip">/.test(s) && !/text-rose/.test(s.slice(s.indexOf("{/* Rocket (was the heart"), s.indexOf("{/* Diamond count"))) && !/\{fmtCompact\(heartCount\)\}/.test(s));
   check("…and a token with no creator on Sigma still animates (burst + the user's diamond to the rank bar) with the creator allocation zeroed — no ◆ +1, no creator flight", /const hasSigmaCreator = isSigma && !!launch\.creator;/.test(s) && /if \(hasSigmaCreator\) \{\s*setDiamondCount\(\(c\) => c \+ 1\);\s*setPulse\(\(p\) => p \+ 1\);\s*\}/.test(s) && /const diamondRect = hasSigmaCreator/.test(s) && /const creatorRect = hasSigmaCreator/.test(s));
@@ -197,6 +213,89 @@ section("§H  Founder 2026-10-24 — the row's % columns are 1h · 24h · 7d; th
   check("the three columns take exactly the four's width (Liquidity and the droplet do not move): 76+76+84 with one gap fewer = 56·3+60 with three gaps", (s.match(/_64px_76px_76px_84px_/g) ?? []).length === 2 && (s.match(/_56px_70px_70px_78px_/g) ?? []).length === 2 && !/_64px_56px_56px_56px_60px_|_56px_52px_52px_52px_56px_/.test(s) && 76 + 76 + 84 + 2 * 8 === 56 * 3 + 60 + 3 * 8 && 70 + 70 + 78 + 2 * 6 === 52 * 3 + 56 + 3 * 6);
   check("7d comes from CoinGecko (verify:dex-7d pins the source): a real row reads change7dPct, null is an em dash; fixtures carry a seeded figure", /change7d: number \| null;/.test(data) && /change7d: t\.change7dPct \?\? null,/.test(data) && /const change7d = /.test(data));
   check("the timeframe SELECTOR is untouched: 5m · 1h · 6h · 24h", DEX_WINDOWS.join(",") === "5m,1h,6h,24h");
+}
+
+section("§I  Founder 2026-11-03 — the second nav: two-line rows by default, five tabs, the four views in the filter");
+{
+  const s = read("src/components/launchpad/DexScreener.tsx");
+  const nft = read("src/components/launchpad/DexNftList.tsx");
+  check("rows load two-line (comfortable); the toggle still switches to one-line", /const \[compact, setCompact\] = useState\(false\);/.test(s) && /<LayoutToggle compact=\{compact\} onToggle=\{\(\) => setCompact\(\(c\) => !c\)\} \/>/.test(s));
+  check("the tabs, in order: Trending · Memes · Top 100 · Stocks · NFTs; Trending is the default", DEX_SUBTABS.map((t) => t.label).join(" · ") === "Trending · Memes · Top 100 · Stocks · NFTs" && /useState<DexSubTab>\("trending"\)/.test(s));
+  check("the filter's views, in order: New Pairs · Top Gainers · Top Movers · Watch List — one at a time, inside the tab, above the ranges", DEX_VIEWS.map((v) => v.label).join(" · ") === "New Pairs · Top Gainers · Top Movers · Watch List" && /role="group" aria-label="View"/.test(s) && /aria-pressed=\{on\}\s*onClick=\{\(\) => set\(\{ view: on \? null : v\.key \}\)\}/.test(s) && !/role="radio"/.test(s) && s.indexOf('role="group" aria-label="View"') < s.indexOf('label="Market Cap"') && /mcapMin: "3K"/.test(s));
+
+  // Memes and Stocks are real rows sorted by what the board already holds —
+  // no symbol guess. A registry mint, a Sigma launch, a launchpad venue.
+  const equity = PUMP_PAIRS.find((p) => p.class === "equity" && p.address);
+  const meme = PUMP_PAIRS.find((p) => p.class === "meme" && p.address);
+  const at = (mint: string, o: Partial<DexRow> = {}) => ({ ...row("X", { volume24h: 1, liq: 1 }), ...o, launch: { mint, ticker: "X" } as unknown as DexRow["launch"] });
+  const venue = (dexId: string) => ({ symbol: "SOL", address: null, dexId, native: true });
+  check(
+    "Memes: a Sigma launch, a registry meme, or a pair on a meme launchpad's venue (pump.fun, PumpSwap…) — not a plain Raydium pair",
+    !!meme &&
+      isMemeRow(at("solana:any", { isSigma: true })) &&
+      isMemeRow(at(`solana:${meme!.address}`)) &&
+      isMemeRow(at("solana:any", { quote: venue("pumpswap") })) &&
+      isMemeRow(at("bnb:0xabc", { chain: "bnb", quote: venue("fourmeme") })) &&
+      !isMemeRow(at("solana:any", { quote: venue("raydium") }))
+  );
+  check(
+    "Stocks: the row's own token is an equity in the registries; a company-named token on another chain is not claimed",
+    !!equity &&
+      isStockRow(at(`solana:${equity!.address}`)) &&
+      !isStockRow(at(`base:${equity!.address}`, { chain: "base" })) &&
+      !isStockRow(at("base:0xnvda", { chain: "base" })) &&
+      !isStockRow(at("solana:any", { quote: venue("pumpswap") })) &&
+      // A registry class wins over the venue: a listed stock pooled on
+      // PumpSwap is a stock, and not also a meme.
+      isStockRow(at(`solana:${equity!.address}`, { quote: venue("pumpswap") })) &&
+      !isMemeRow(at(`solana:${equity!.address}`, { quote: venue("pumpswap") }))
+  );
+  const caps = Array.from({ length: DEX_TOP_N + 5 }, (_, i) => ({ ...row(`C${i}`, { volume24h: 1, liq: 1 }), marketCapUsd: i }));
+  const top = rowsForTab(caps, "top100");
+  check(
+    "Top 100: the 100 largest market caps, largest first; an unknown cap (0) is left out, not ranked last",
+    DEX_TOP_N === 100 && top.length === 100 && top[0].marketCapUsd === DEX_TOP_N + 4 &&
+      // Below the ceiling, so only the cap filter can drop the unknown one.
+      rowsForTab([0, 5, 9].map((c, i) => ({ ...row(`S${i}`, { volume24h: 1, liq: 1 }), marketCapUsd: c })), "top100").map((r) => r.marketCapUsd).join(",") === "9,5"
+  );
+  check(
+    "NFTs list collections from the real feed, with no fixture rows: no pairs on that tab; filter, time range and totals do not apply",
+    rowsForTab(caps, "nfts").length === 0 &&
+      /\{nftTab \? \(\s*<>\s*<p className="[^"]*" data-testid="dex-nfts-scope">\s*The filter and time range apply to the token tabs, not NFTs\.\s*<\/p>\s*<DexNftList searchQuery=\{searchQuery\} \/>/.test(s) &&
+      /<DexFilterMenu filters=\{filters\} onChange=\{setFilters\} disabled=\{nftTab\} \/>/.test(s) &&
+      /<TimeRangeSelector\s*value=\{windowShown\}\s*onChange=\{setVolWindow\}\s*options=\{VOL_WINDOWS\}\s*disabled=\{nftTab\}\s*\/>/.test(s) &&
+      /\{!nftTab && \(\s*<span className="hidden items-center gap-3 min-\[1440px\]:inline-flex">\s*<NavStat/.test(s) &&
+      /useCollections\(\{ take: TAKE, q: q \|\| undefined \}\)/.test(nft)
+  );
+  {
+    // The NFT list may read the real feed and nothing else: its whole import
+    // set is pinned, so no demo or fixture module can reach that tab.
+    const allowed = new Set(["react", "next/link", "lucide-react", "@/lib/utils", "@/lib/marketplace/client", "@/lib/marketplace/money"]);
+    const imports = [...nft.matchAll(/from "([^"]+)"/g)].map((m) => m[1]);
+    check(
+      "the NFT list imports only the real collections client, its formatter and UI basics — no demo or fixture source",
+      imports.length > 0 && imports.every((i) => allowed.has(i)) && !/demo|fixture|sample|mock/i.test(nft),
+      imports.filter((i) => !allowed.has(i)).join(", ")
+    );
+  }
+  {
+    // EXECUTED: a board with nothing in a category lists nothing there — no
+    // padding with other rows — and the board says so in its empty state.
+    const plain = at("solana:any", { quote: venue("raydium") });
+    check(
+      "an empty category is empty, and says so in the board's own empty state — never filled",
+      rowsForTab([plain], "memes").length === 0 &&
+        rowsForTab([plain], "stocks").length === 0 &&
+        rowsForTab([{ ...plain, marketCapUsd: 0 }], "top100").length === 0 &&
+        /if \(sorted\.length === 0\) return tabNoun\[sub\];/.test(s) &&
+        /data-testid="dex-rows-empty"/.test(s) &&
+        /data-testid="dex-nfts-empty"/.test(nft)
+    );
+    check(
+      "the feed's own state shows above an empty tab too, so an outage never reads as an empty category",
+      /\{feedNotice && <div className="mt-2">\{feedNotice\}<\/div>\}\s*<div\s*className="mt-6 rounded-xl border border-dashed border-white\/10 py-12 text-center text-\[13px\] text-ink-500"\s*data-testid="dex-rows-empty"/.test(s)
+    );
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────

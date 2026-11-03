@@ -8,7 +8,8 @@
 
 import type { FakeSigmaLaunch } from "./fakeLaunches";
 import type { LaunchSplitBps } from "@/lib/launchpad/fees";
-import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+import { QUOTE_ASSETS, quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
+import { PUMP_PAIRS } from "@/lib/launchpad/pumpPairs";
 import { canonicalMarketForTicker } from "@/lib/launchpad/demoLaunches";
 import {
   badgeChainFrom,
@@ -16,19 +17,29 @@ import {
   type TokenContractBadge,
 } from "@/lib/launchpad/badges";
 
-export type DexSubTab =
-  | "watchlist"
-  | "newpairs"
-  | "gainers"
-  | "movers"
-  | "allpairs";
+/** The board's tabs (founder 2026-11-03): what the board LISTS. Each tab is
+ *  real data — the market rows, or for NFTs the collections API — and an
+ *  empty category is an empty state, never filled with fixtures. */
+export type DexSubTab = "trending" | "memes" | "top100" | "stocks" | "nfts";
 
 export const DEX_SUBTABS: { key: DexSubTab; label: string }[] = [
-  { key: "allpairs", label: "All Pairs" },
+  { key: "trending", label: "Trending" },
+  { key: "memes", label: "Memes" },
+  { key: "top100", label: "Top 100" },
+  { key: "stocks", label: "Stocks" },
+  { key: "nfts", label: "NFTs" },
+];
+
+/** The filter's views (founder 2026-11-03: the four former tabs moved into
+ *  the filter). One at a time, applied inside the current tab; none keeps
+ *  the tab's own order. */
+export type DexView = "newpairs" | "gainers" | "movers" | "watchlist";
+
+export const DEX_VIEWS: { key: DexView; label: string }[] = [
   { key: "newpairs", label: "New Pairs" },
   { key: "gainers", label: "Top Gainers" },
   { key: "movers", label: "Top Movers" },
-  { key: "watchlist", label: "Watchlist" },
+  { key: "watchlist", label: "Watch List" },
 ];
 
 /** The chain a screener pair trades on (founder 2026-08-24: the row's
@@ -806,25 +817,109 @@ export function byTrending(w: DexWindow, floorUsd = DEX_LIQUIDITY_FLOOR_USD) {
   };
 }
 
-/** Filter + sort the rows for a given sub-tab. `window` drives the default
- *  (All pairs / Watchlist) order and the Movers tab. */
-export function rowsForSubTab(rows: DexRow[], tab: DexSubTab, window: DexWindow = "24h"): DexRow[] {
-  const r = [...rows];
+/** How many rows the Top 100 tab lists. */
+export const DEX_TOP_N = 100;
+
+/** The venues DexScreener reports (`dexId`) for a token born on a meme
+ *  launchpad's bonding curve, or on the AMM that curve graduates into: a
+ *  token trading there was launched as a meme. pump.fun's curve and
+ *  PumpSwap, four.meme, Meteora's dynamic bonding curve, Moonshot, Raydium
+ *  LaunchLab. */
+export const MEME_LAUNCHPAD_DEX_IDS: ReadonlySet<string> = new Set([
+  "pumpfun",
+  "pumpswap",
+  "fourmeme",
+  "meteoradbc",
+  "moonshot",
+  "launchlab",
+]);
+
+/** Asset class by Solana mint, from the two hand-curated registries: the
+ *  admission registry (QUOTE_ASSETS) first, the pump.fun pairing catalogue
+ *  (PUMP_PAIRS) second — the same precedence quoteClassOf uses for keys.
+ *  Both list Solana mints only, so a pair on another chain has no class here. */
+const CLASS_BY_SOLANA_MINT: ReadonlyMap<string, string> = (() => {
+  const m = new Map<string, string>();
+  for (const p of PUMP_PAIRS) if (p.address) m.set(p.address, p.class);
+  for (const a of QUOTE_ASSETS) if (a.chain === "solana" && a.address) m.set(a.address, a.class);
+  return m;
+})();
+
+/** The registry class of the row's own token, or null when no registry
+ *  lists it. Exact mint match, never a symbol guess. */
+function registryClassOf(row: DexRow): string | null {
+  if (row.chain !== "solana") return null;
+  const mint = row.launch.mint.startsWith("solana:") ? row.launch.mint.slice("solana:".length) : row.launch.mint;
+  return CLASS_BY_SOLANA_MINT.get(mint) ?? null;
+}
+
+/** A meme, by data the board already holds: launched on Sigma (a meme
+ *  launchpad), listed as a meme in the registries, or — for a token no
+ *  registry lists — trading on a meme launchpad's venue as DexScreener
+ *  reports it. A registry class wins over the venue, so a listed stock or
+ *  stablecoin pooled on PumpSwap is not also a meme. */
+export function isMemeRow(row: DexRow): boolean {
+  if (row.isSigma) return true;
+  const cls = registryClassOf(row);
+  if (cls) return cls === "meme";
+  const venue = row.quote?.dexId;
+  return venue != null && MEME_LAUNCHPAD_DEX_IDS.has(venue);
+}
+
+/** A tokenised stock, by registry only: the row's own token is an equity in
+ *  QUOTE_ASSETS or PUMP_PAIRS. A name that reads like a company is not
+ *  evidence — no registry lists the Base or Robinhood stock tokens yet, so
+ *  they are not claimed here. */
+export function isStockRow(row: DexRow): boolean {
+  return registryClassOf(row) === "equity";
+}
+
+/** The rows a tab lists, in the tab's own order. `window` drives the
+ *  trending order. NFTs list collections, not pairs, so they have no rows
+ *  here. */
+export function rowsForTab(rows: DexRow[], tab: DexSubTab, window: DexWindow = "24h"): DexRow[] {
   switch (tab) {
-    case "watchlist":
-      // Watchlist is filtered by the favorites store in the component (it
-      // needs client state); keep the trending order here.
-      return r.sort(byTrending(window));
+    case "memes":
+      return rows.filter(isMemeRow).sort(byTrending(window));
+    case "stocks":
+      return rows.filter(isStockRow).sort(byTrending(window));
+    case "top100":
+      // Largest market cap first. An unknown cap (0 on the row) is not ranked
+      // as the smallest — it is left out.
+      return rows
+        .filter((r) => r.marketCapUsd > 0)
+        .sort((a, b) => b.marketCapUsd - a.marketCapUsd)
+        .slice(0, DEX_TOP_N);
+    case "nfts":
+      return [];
+    case "trending":
+    default:
+      return [...rows].sort(byTrending(window));
+  }
+}
+
+/** Apply the filter's view to a tab's rows. New Pairs and Watch List narrow
+ *  the list (Watch List keeps the tab's order); Top Gainers and Top Movers
+ *  re-sort it. `isStarred` is the favorites store, which only the component
+ *  holds. */
+export function applyDexView(
+  rows: DexRow[],
+  view: DexView | null,
+  window: DexWindow,
+  isStarred: (mint: string) => boolean
+): DexRow[] {
+  switch (view) {
     case "newpairs":
-      return r
+      return rows
         .filter((x) => x.bucket === "new" || (x.ageHours !== null && x.ageHours < 72))
         .sort(byAge("newest"));
     case "gainers":
-      return r.sort((a, b) => b.change24h - a.change24h);
+      return [...rows].sort((a, b) => b.change24h - a.change24h);
     case "movers":
-      return r.sort((a, b) => (volumeForWindow(b, window) ?? 0) - (volumeForWindow(a, window) ?? 0));
-    case "allpairs":
+      return [...rows].sort((a, b) => (volumeForWindow(b, window) ?? 0) - (volumeForWindow(a, window) ?? 0));
+    case "watchlist":
+      return rows.filter((r) => isStarred(r.launch.mint));
     default:
-      return r.sort(byTrending(window));
+      return rows;
   }
 }
