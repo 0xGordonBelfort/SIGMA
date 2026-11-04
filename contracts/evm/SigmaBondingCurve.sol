@@ -236,6 +236,12 @@ contract SigmaBondingCurve {
     /// @notice A launch delay above MAX_LAUNCH_DELAY was requested.
     error DelayTooLong();
     error SlippageExceeded();
+    /// @notice A curve buy named no slippage floor (minTokensOut == 0). Mirrors
+    ///         Solana's MinTokensOutZero (6114, curve.rs `check_buy_floor`):
+    ///         a zero floor is no floor, and on a public mempool it is a free
+    ///         sandwich. Checked AFTER the clamp re-pricing, before the fill
+    ///         is compared with the floor (review 2026-11-04, parity item 2).
+    error MinTokensOutZero();
     error InsufficientCurveTokens();
     error NotGraduatable();
     error AlreadyGraduated();
@@ -413,6 +419,28 @@ contract SigmaBondingCurve {
     ///         it deepens the pool every holder eventually trades against,
     ///         rather than being extracted. `false` routes it to the treasury.
     bool public immutable snipeTaxToLp;
+
+    /// @notice Seconds per snipe-tax TIER on this chain (review 2026-11-04,
+    ///         parity E1). The schedule is three tiers — 99%, 49.5%, 24.75% —
+    ///         then zero; each tier lasts `SNIPE_TAX_HALF_LIFE * snipeTaxStep`
+    ///         and the window `SNIPE_TAX_WINDOW * snipeTaxStep`.
+    ///
+    /// ⚠️ WHY A STEP AND NOT SECONDS. The tiers were written for sub-second
+    /// blocks (Solana, BSC, Robinhood/Orbit). On Ethereum every block is 12 s
+    /// apart, so the 1 s tiers collapsed to "the creation block pays 99%, the
+    /// next block pays 0" — and a DELAYED open that landed mid-slot (any
+    /// delaySeconds with delay mod 12 in 1..9) put the first tradable block 3+
+    /// seconds past the open: NO tax for anyone. A step equal to the chain's
+    /// slot time gives every tier exactly one block, and `_openMarket` rounds
+    /// the open up to a step multiple so the open is always a block boundary.
+    ///
+    /// Derived from block.chainid at construction (`_snipeStepFor`), not a
+    /// constructor argument and not a setter: immutable, not admin-tunable, and
+    /// the eight positional constructor arguments every harness encodes stay
+    /// unchanged. scripts/evm/chainTargets.ts carries the same figure per chain
+    /// and deploy-launchpad.ts refuses a deploy whose read-back disagrees.
+    /// 1 on every fast chain, i.e. bit-for-bit the Solana schedule there.
+    uint32 public immutable snipeTaxStep;
 
     /// @notice Deploys Big Red vaults on request. address(0) means Big Red is
     ///         unavailable in this deployment, and asking for it reverts rather
@@ -756,6 +784,7 @@ contract SigmaBondingCurve {
         minBuyQuote = minBuyQuote_;
         graduationFeeBps = graduationFeeBps_;
         snipeTaxToLp = snipeTaxToLp_;
+        snipeTaxStep = _snipeStepFor(block.chainid);
         bigRedFactory = bigRedFactory_;
         poolFactory = poolFactory_;
     }
@@ -811,12 +840,38 @@ contract SigmaBondingCurve {
         return vs - newVs;
     }
 
-    /// @notice Snipe tax in bps for a buy `elapsed` seconds after creation.
-    ///         99% at t=0, halving each whole second, hard zero at >= 3s.
-    function snipeTaxBps(uint64 elapsed) public pure returns (uint16) {
-        if (elapsed >= SNIPE_TAX_WINDOW) return 0;
-        uint256 halvings = elapsed / SNIPE_TAX_HALF_LIFE;
+    /// @notice Snipe tax in bps for a buy `elapsed` seconds after the OPEN
+    ///         (`Market.tradingStartsAt`). 99%, halving each tier, hard zero
+    ///         from the window on. A tier is `SNIPE_TAX_HALF_LIFE * snipeTaxStep`
+    ///         seconds: 1 s on fast chains (the Solana schedule), one 12 s slot
+    ///         on Ethereum, one 2 s block on Base.
+    function snipeTaxBps(uint64 elapsed) public view returns (uint16) {
+        uint256 step = snipeTaxStep;
+        if (elapsed >= SNIPE_TAX_WINDOW * step) return 0;
+        uint256 halvings = elapsed / (SNIPE_TAX_HALF_LIFE * step);
         return uint16(uint256(SNIPE_TAX_OPENING_BPS) >> halvings);
+    }
+
+    /// @dev Seconds per snipe-tax tier for a chain id. Ethereum mainnet and its
+    ///      testnets: 12 (one slot). Base and Base Sepolia: 2 (one block).
+    ///      Everything else — BSC (~0.45 s), Robinhood/Orbit (~0.25 s), local
+    ///      devnets — 1, which is exactly Solana's schedule. Mirrored by
+    ///      scripts/evm/chainTargets.ts `snipeTaxStepSeconds`.
+    function _snipeStepFor(uint256 chainId) private pure returns (uint32) {
+        if (chainId == 1 || chainId == 11155111 || chainId == 17000 || chainId == 560048) return 12;
+        if (chainId == 8453 || chainId == 84532) return 2;
+        return 1;
+    }
+
+    /// @dev The snipe-tax rate THIS buyer pays now: zero for the market's
+    ///      creator at every point of the window (Solana `snipe_fee_bps_for`,
+    ///      curve.rs:192 — every creator-signed buy, not only the first, so a
+    ///      dust buy cannot strip it), the schedule for everyone else. Guarded
+    ///      for a pre-open read (quotes): elapsed is clamped to 0.
+    function _taxBpsFor(Market storage m, address buyer) private view returns (uint16) {
+        if (buyer == m.creator) return 0;
+        uint64 nowTs = uint64(block.timestamp);
+        return snipeTaxBps(nowTs < m.tradingStartsAt ? 0 : nowTs - m.tradingStartsAt);
     }
 
     // ── Instructions ────────────────────────────────────────────────────────
@@ -911,6 +966,13 @@ contract SigmaBondingCurve {
     /// not be assembled off-chain either. Solana gets this free — one
     /// transaction carries both instructions.
     ///
+    /// ── DELAYED LAUNCHES (review 2026-11-04, parity item 4) ──
+    /// The creator's buy executes HERE, at the opening price, even when
+    /// `delaySeconds > 0` — it used to revert TradingNotOpen, which forced a
+    /// delayed launch's creator into a second transaction at the open with the
+    /// public mempool between them. Everyone else still waits for the open, and
+    /// the creator's SELLS are gated by it too, so the delay still binds exits.
+    ///
     /// ⚠️ THE CREATOR'S BUY IS EXEMPT FROM THE SNIPE TAX; NOBODY ELSE'S IS.
     /// `m.createdAt` is left at the creation timestamp on purpose, so every
     /// other buyer in that same block still faces snipeTaxBps(0). Backdating
@@ -957,7 +1019,7 @@ contract SigmaBondingCurve {
         // pays the team wallet and the holders exactly as every later trade
         // does — there is no window in which the creator banks the leg whole,
         // which the retired two-transaction referral had by construction.
-        _buy(token, msg.value, minTokensOut, false);
+        _buy(token, msg.value, minTokensOut, true);
     }
 
     function _createLaunchSplit(
@@ -1041,7 +1103,15 @@ contract SigmaBondingCurve {
         // The open, and the snipe-tax epoch with it. Equal to createdAt when the
         // creator asks for no delay, so a zero-delay launch behaves exactly as it
         // did before this field existed.
-        m.tradingStartsAt = uint64(block.timestamp) + delaySeconds;
+        // Rounded UP to a whole snipe-tax step (parity E1): block timestamps
+        // on Ethereum (12 s) and Base (2 s) sit on a fixed grid, `createdAt` is
+        // on it, so the open is on it too and the first tradable block is AT
+        // the open (elapsed 0, the 99% tier) rather than up to 11 s past it.
+        // A no-op where the step is 1 (Solana-equivalent chains).
+        {
+            uint64 step = snipeTaxStep;
+            m.tradingStartsAt = uint64(block.timestamp) + ((uint64(delaySeconds) + step - 1) / step) * step;
+        }
         // The stall clock starts here and is reset by every trade below.
         m.lastActivityAt = uint64(block.timestamp);
         // The graduation fee this market will pay, fixed now (see the field).
@@ -1088,6 +1158,40 @@ contract SigmaBondingCurve {
         uint16 taxBps,
         uint32 delaySeconds
     ) external nonReentrant returns (address token) {
+        return _createBagworkLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap, taxBps, delaySeconds);
+    }
+
+    /// @notice Create a BAGWORK market AND take the creator's first position in
+    ///         the SAME call — `launchAndBuySplit`'s twin for the other token
+    ///         shape (review 2026-11-04, parity item 4: every launch path has an
+    ///         atomic create-and-buy). Same six create arguments, then the floor
+    ///         and the deadline; the amount is msg.value. The creator's buy is
+    ///         exempt from the snipe tax, must name a non-zero floor (measured on
+    ///         what ARRIVES, net of the token's own tax), executes even if the
+    ///         open is delayed, and a clamped fill refunds the excess. Any revert
+    ///         undoes the launch with it.
+    function launchAndBuyBagwork(
+        string calldata name_,
+        string calldata symbol_,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap,
+        uint16 taxBps,
+        uint32 delaySeconds,
+        uint256 minTokensOut,
+        uint256 deadline
+    ) external payable nonReentrant beforeDeadline(deadline) returns (address token) {
+        token = _createBagworkLaunch(name_, symbol_, bigRedBuybackBps, bigRedAutoTriggerMcap, taxBps, delaySeconds);
+        _buy(token, msg.value, minTokensOut, true);
+    }
+
+    function _createBagworkLaunch(
+        string calldata name_,
+        string calldata symbol_,
+        uint16 bigRedBuybackBps,
+        uint256 bigRedAutoTriggerMcap,
+        uint16 taxBps,
+        uint32 delaySeconds
+    ) internal returns (address token) {
         if (paused) revert Paused();
         if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
         // No factory, no bytecode to deploy. Nothing else is required to value
@@ -1172,7 +1276,7 @@ contract SigmaBondingCurve {
         nonReentrant
         beforeDeadline(deadline)
     {
-        _buy(token, msg.value, minTokensOut, true);
+        _buy(token, msg.value, minTokensOut, false);
     }
 
     /// The body of `buy`, parameterised on the amount and on whether the opening
@@ -1184,12 +1288,14 @@ contract SigmaBondingCurve {
     /// how those three diverge, and the middle one is a defect this file already had
     /// to fix once (see the comment inside the clamp). One body, two entry points.
     ///
-    /// @param applySnipeTax False ONLY for the creator's buy inside `launchAndBuySplit`.
-    ///        `m.createdAt` is deliberately left at the creation timestamp, so every
-    ///        other buyer in that same block still faces snipeTaxBps(0). Backdating
-    ///        createdAt instead would have exempted the snipers too, which is the
-    ///        anti-snipe deleted rather than bypassed for one party.
-    function _buy(address token, uint256 quoteIn, uint256 minTokensOut, bool applySnipeTax)
+    /// @param atCreate True ONLY inside `launchAndBuySplit` / `launchAndBuyBagwork`,
+    ///        in the call that created the market: the creator's opening buy skips
+    ///        the open gate (it is minted at the opening price even on a delayed
+    ///        launch). The snipe-tax exemption is NOT this flag — it is
+    ///        `_taxBpsFor`, keyed on msg.sender == m.creator, so it holds for the
+    ///        creator's plain buy() too, and every other buyer in the same block
+    ///        still faces the opening tier (tradingStartsAt is never backdated).
+    function _buy(address token, uint256 quoteIn, uint256 minTokensOut, bool atCreate)
         internal
     {
         if (paused) revert Paused();
@@ -1202,7 +1308,13 @@ contract SigmaBondingCurve {
         // would be advisory for exactly the party who set it. One gate, no special
         // case: test_LaunchAndBuyRespectsTheGate asserts the whole call reverts, which
         // atomically undoes the launch as well.
-        if (block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
+        // `atCreate` is true ONLY inside launchAndBuySplit / launchAndBuyBagwork,
+        // i.e. in the very call that created this market, for its creator
+        // (parity item 4). The creator's opening position is minted there, at
+        // the opening price, whatever the delay: the create and the buy are one
+        // call, so no transaction can be ordered between them. Every other
+        // buyer — and the creator's own later buys — still faces the gate.
+        if (!atCreate && block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
         if (quoteIn < minBuyQuote) revert TradeTooSmall();
         // Fold the pre-trade price into the TWAP before anything moves it.
         _twapAccumulate(token, m);
@@ -1213,8 +1325,10 @@ contract SigmaBondingCurve {
         // old createdAt anchor, any delay >= SNIPE_TAX_WINDOW meant trading opened
         // after the tax had already decayed to zero. The gate above guarantees
         // block.timestamp >= tradingStartsAt here, so this cannot underflow.
-        uint16 taxBps =
-            applySnipeTax ? snipeTaxBps(uint64(block.timestamp) - m.tradingStartsAt) : 0;
+        // ⚠️ THE CREATOR IS EXEMPT ON EVERY BUY IN THE WINDOW (parity item 1),
+        // not only inside launch-and-buy: plain buy(), a delayed open, a
+        // Bagwork launch. Mirrors Solana curve.rs `snipe_fee_bps_for`.
+        uint16 taxBps = _taxBpsFor(m, msg.sender);
         uint256 snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
         uint256 afterTax = quoteIn - snipeTax;
 
@@ -1262,6 +1376,10 @@ contract SigmaBondingCurve {
             refund = quoteIn - executedGross;
         }
         if (tokensOut == 0) revert InsufficientCurveTokens();
+        // Solana's order (curve.rs `check_buy_floor`): nothing delivered →
+        // InsufficientCurveTokens, then a zero floor → MinTokensOutZero, then the
+        // fill against the floor → SlippageExceeded (below, on what arrives).
+        if (minTokensOut == 0) revert MinTokensOutZero();
         // The slippage floor is checked BELOW, on what the buyer receives.
 
         // Gold, inside the hour: the HOLDERS share of the creator leg comes
@@ -1847,6 +1965,26 @@ contract SigmaBondingCurve {
         view
         returns (uint256 tokensOut, uint256 fee, uint256 snipeTax, uint256 refund)
     {
+        return _quoteBuy(token, quoteIn, address(0));
+    }
+
+    /// @notice `quoteBuy` for a NAMED buyer: the market's creator is quoted
+    ///         with the snipe tax at zero, exactly as `_buy` will charge them
+    ///         (parity item 1c, mirrors the Solana client's creator-aware
+    ///         `quoteBuyFill`). Any other address returns what quoteBuy does.
+    function quoteBuyFor(address token, uint256 quoteIn, address buyer)
+        external
+        view
+        returns (uint256 tokensOut, uint256 fee, uint256 snipeTax, uint256 refund)
+    {
+        return _quoteBuy(token, quoteIn, buyer);
+    }
+
+    function _quoteBuy(address token, uint256 quoteIn, address buyer)
+        private
+        view
+        returns (uint256 tokensOut, uint256 fee, uint256 snipeTax, uint256 refund)
+    {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
@@ -1856,10 +1994,7 @@ contract SigmaBondingCurve {
         // which is precisely when a UI most wants to show one. Quoting elapsed 0
         // returns the opening rate, which is what a buyer would actually pay at the
         // open, so the preview stays honest rather than optimistic.
-        uint64 sinceOpen = uint64(block.timestamp) < m.tradingStartsAt
-            ? 0
-            : uint64(block.timestamp) - m.tradingStartsAt;
-        uint16 taxBps = snipeTaxBps(sinceOpen);
+        uint16 taxBps = _taxBpsFor(m, buyer);
         snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
         uint256 afterTax = quoteIn - snipeTax;
         fee = feeCut(afterTax, TRADE_FEE_BPS);

@@ -27,8 +27,11 @@
  * ── Timing (snipe tax, stall clock, TWAP, timelock) ──
  * Every time rule in the contracts reads `block.timestamp`, which is whole
  * SECONDS on every chain here. The snipe tax (SNIPE_TAX_OPENING_BPS 99%,
- * 1 s half-life, 3 s window) therefore covers a different number of BLOCKS
- * per chain; see `snipeTaxNote` on each entry. The 30-minute TWAP, 48 h
+ * halving per tier, zero after three tiers) uses a per-chain TIER LENGTH,
+ * `snipeTaxStepSeconds` (review 2026-11-04): 1 s on sub-second chains (the
+ * Solana schedule), one block on Ethereum (12 s) and Base (2 s), with a
+ * delayed open rounded up to a whole tier so it lands on a block. See
+ * `snipeTaxNote` on each entry. The 30-minute TWAP, 48 h
  * timelock, 24 h Bagwork window and 90-day stall period are long enough that
  * block-time differences do not matter for them.
  *
@@ -68,6 +71,12 @@ export interface DeployTarget {
   testnet: boolean;
   blockTimeNote: string;
   snipeTaxNote: string;
+  /** Seconds per snipe-tax tier the curve derives from this chain id
+   *  (SigmaBondingCurve `_snipeStepFor` → `snipeTaxStep()`; review 2026-11-04,
+   *  parity E1). One block per tier on Ethereum (12) and Base (2); 1 — the
+   *  Solana schedule — on every sub-second chain. deploy-launchpad.ts refuses a
+   *  deploy whose read-back differs; verify-curve-parity pins the two together. */
+  snipeTaxStepSeconds: number;
 }
 
 export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
@@ -83,6 +92,7 @@ export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
     testnet: false,
     blockTimeNote: "Arbitrum Orbit: ~0.25 s blocks; timestamps are the sequencer's, whole seconds, may lag L1.",
     snipeTaxNote: "Many blocks share each second: the 3 s window spans ~12 blocks, and every block in the opening second pays 99%.",
+    snipeTaxStepSeconds: 1,
   },
   "robinhood-testnet": {
     key: "robinhood-testnet",
@@ -96,6 +106,7 @@ export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
     testnet: true,
     blockTimeNote: "As mainnet (Arbitrum Orbit).",
     snipeTaxNote: "As mainnet.",
+    snipeTaxStepSeconds: 1,
   },
   ethereum: {
     key: "ethereum",
@@ -109,7 +120,8 @@ export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
     testnet: false,
     blockTimeNote: "12 s slots (missed slots stretch it); public mempool, builder/PBS ordering.",
     snipeTaxNote:
-      "The 3 s window is shorter than one slot: only buys in the market's opening block pay the tax (99% at elapsed 0); the next block is ≥12 s later and pays none. A delayed open (tradingStartsAt) lands mid-slot, so the first block after it pays the elapsed-seconds rate.",
+      "One tier per 12 s slot (snipeTaxStep 12): the opening block pays 99%, +12 s 49.5%, +24 s 24.75%, none from +36 s. A delayed open is rounded UP to a slot multiple at creation, so the first tradable block is always at the open.",
+    snipeTaxStepSeconds: 12,
   },
   sepolia: {
     key: "sepolia",
@@ -123,6 +135,7 @@ export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
     testnet: true,
     blockTimeNote: "12 s slots.",
     snipeTaxNote: "As Ethereum.",
+    snipeTaxStepSeconds: 12,
   },
   base: {
     key: "base",
@@ -135,7 +148,8 @@ export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
     explorer: "https://basescan.org",
     testnet: false,
     blockTimeNote: "OP Stack: 2 s blocks (Flashblocks preconfirm at ~200 ms but the block timestamp is still the 2 s block's); single sequencer, private mempool.",
-    snipeTaxNote: "The 3 s window covers 1–2 blocks: the opening block pays 99%, the next (t+2 s) ~25%, then none.",
+    snipeTaxNote: "One tier per 2 s block (snipeTaxStep 2): 99%, 49.5%, 24.75%, none from +6 s. A delayed open is rounded up to an even second.",
+    snipeTaxStepSeconds: 2,
   },
   "base-sepolia": {
     key: "base-sepolia",
@@ -149,6 +163,7 @@ export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
     testnet: true,
     blockTimeNote: "As Base.",
     snipeTaxNote: "As Base.",
+    snipeTaxStepSeconds: 2,
   },
   bsc: {
     key: "bsc",
@@ -164,6 +179,7 @@ export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
       "0.45 s blocks since the Fermi hard fork (2026-01-14, BEP-619); validators produce 16 consecutive blocks per turn. block.timestamp is still whole seconds, so ~2 blocks share each second.",
     snipeTaxNote:
       "The 3 s window spans ~6–7 blocks; every block in the opening second pays 99%. A single validator's 7.2 s turn covers the whole window, so ordering inside it is that validator's.",
+    snipeTaxStepSeconds: 1,
   },
   "bsc-testnet": {
     key: "bsc-testnet",
@@ -177,6 +193,7 @@ export const DEPLOY_TARGETS: Record<DeployTargetKey, DeployTarget> = {
     testnet: true,
     blockTimeNote: "0.45 s since Fermi (testnet 2025-11-10).",
     snipeTaxNote: "As BSC.",
+    snipeTaxStepSeconds: 1,
   },
 };
 

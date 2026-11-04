@@ -58,7 +58,7 @@ contract SigmaBagworkFalsificationTest is Test {
         vm.deal(w, w.balance + q);
         vm.prank(w);
         if (address(pool) != address(0)) pool.swapQuoteForToken{value: q}(0, address(0), type(uint256).max);
-        else curve.buy{value: q}(address(token), 0, address(0), type(uint256).max);
+        else curve.buy{value: q}(address(token), 1, address(0), type(uint256).max);
     }
 
     function _sell(address w, uint256 t) internal {
@@ -74,8 +74,22 @@ contract SigmaBagworkFalsificationTest is Test {
         (,,, uint256 refund) = curve.quoteBuy(address(token), 1_000 ether);
         uint256 crossing = 1_000 ether - refund;
         vm.deal(address(curve), address(curve).balance + crossing);
+        // ⚠️ THE VENUE BUYING FROM ITSELF CAN NAME NO FLOOR (review 2026-11-04).
+        // The curve's tokens move curve -> curve, so the buyer's balance delta
+        // the floor is measured on is 0, and a zero floor now reverts
+        // MinTokensOutZero (Solana 6114 parity). This device is test-only — no
+        // production path has the curve call its own buy() — so the floor read
+        // is satisfied by mocking ONLY the two balanceOf(curve) reads _buy makes
+        // (before/after), then cleared. Nothing the specs measure reads them.
+        {
+            bytes[] memory reads = new bytes[](2);
+            reads[0] = abi.encode(uint256(0));
+            reads[1] = abi.encode(uint256(1));
+            vm.mockCalls(address(token), abi.encodeWithSignature("balanceOf(address)", address(curve)), reads);
+        }
         vm.prank(address(curve));
-        curve.buy{value: crossing}(address(token), 0, address(0), type(uint256).max);
+        curve.buy{value: crossing}(address(token), 1, address(0), type(uint256).max);
+        vm.clearMockedCalls();
         curve.graduate(address(token));
         pool = SigmaPool(payable(curve.migrate(address(token))));
     }
@@ -425,7 +439,7 @@ contract SigmaBagworkFalsificationTest is Test {
         address a = actors[0];
         vm.deal(a, 1 ether);
         vm.prank(a);
-        curve.buy{value: 1 ether}(plain, 0, address(0), type(uint256).max);
+        curve.buy{value: 1 ether}(plain, 1, address(0), type(uint256).max);
         uint256 bal = SigmaBagworkToken(plain).balanceOf(a);
         // 100% out, by transfer then by sale, with no wall, no tax, no line.
         vm.prank(a);

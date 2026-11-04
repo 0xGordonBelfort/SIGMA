@@ -188,6 +188,12 @@ async function main() {
   console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ${NATIVE})`);
   console.log(`  graduation fee     ${graduationFeeBps} bps   (contract cap: ${MAX_GRADUATION_FEE_BPS}; snapshotted per market)`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
+  // Review 2026-11-04 (parity E1): the tier length is derived ON CHAIN from
+  // block.chainid (SigmaBondingCurve `_snipeStepFor`); this is the figure the
+  // selected target expects, and the read-back after the deploy must match it.
+  console.log(
+    `  snipe tax tier     ${DEPLOY_TARGET.snipeTaxStepSeconds} s per tier (rate halves each tier; none from ${3 * DEPLOY_TARGET.snipeTaxStepSeconds} s)`
+  );
   // ⚠️ THREE LEGS, NOT FOUR, AND THE SLICE IS INSIDE THE CREATOR'S.
   // THIS IS THE REPAIR deploy-pool.ts ALREADY CARRIES, APPLIED TO ITS TWIN.
   // Both lines were right while bonding_evm stated the creator leg NET of the
@@ -428,6 +434,23 @@ async function main() {
   if (receipt.status !== "success") die(`Deploy reverted. ${robinhoodChain.blockExplorers?.default.url}/tx/${hash}`);
 
   console.log(`\n✓ SigmaBondingCurve deployed at ${receipt.contractAddress}`);
+  // ⚠️ READ THE SNIPE STEP BACK. The contract picks it from block.chainid, so a
+  // deploy to a chain whose id is not the selected target's (wrong RPC, a fork)
+  // would ship a curve whose anti-snipe runs on the wrong clock. Refuse loudly.
+  if (receipt.contractAddress) {
+    const step = (await publicClient.readContract({
+      address: receipt.contractAddress,
+      abi: artifact.abi,
+      functionName: "snipeTaxStep",
+    })) as number | bigint;
+    if (Number(step) !== DEPLOY_TARGET.snipeTaxStepSeconds) {
+      die(
+        `snipeTaxStep() read back ${step}, but ${DEPLOY_TARGET.key} expects ${DEPLOY_TARGET.snipeTaxStepSeconds}. ` +
+          `The RPC is not chain ${DEPLOY_TARGET.chainId}, or _snipeStepFor and chainTargets.ts disagree.`
+      );
+    }
+    console.log(`  snipeTaxStep()     ${step} s — matches ${DEPLOY_TARGET.key}`);
+  }
   console.log(`  ${robinhoodChain.blockExplorers?.default.url}/address/${receipt.contractAddress}`);
 
   // The one-shot Gold binding, sent by the deployer — which IS the authority,

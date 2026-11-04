@@ -293,7 +293,7 @@ async function main() {
   const gradTarget = await readUint(curve, SEL.graduationQuote);
   let graduated = false;
   for (let i = 0; i < 40 && !graduated; i += 1) {
-    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER + NO_DEADLINE, GRAD_BUY);
+    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, GRAD_BUY);
     if (b.execResult.exceptionError) { console.log("   buy", i, "reverted:", revertName(b)); break; }
     const g = await call(CREATOR, curve, SEL.graduate + encAddr(token));
     // NotGraduatable on the early rounds is expected — the loop is what gets

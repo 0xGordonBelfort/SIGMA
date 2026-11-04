@@ -53,7 +53,7 @@ contract SigmaBagworkGasTest is Test {
         vm.deal(w, w.balance + q);
         vm.prank(w);
         gas = gasleft();
-        curve.buy{value: q}(t, 0, address(0), type(uint256).max);
+        curve.buy{value: q}(t, 1, address(0), type(uint256).max);
         gas -= gasleft();
     }
 
@@ -77,8 +77,22 @@ contract SigmaBagworkGasTest is Test {
         (,,, uint256 refund) = curve.quoteBuy(t, 1_000 ether);
         uint256 crossing = 1_000 ether - refund;
         vm.deal(address(curve), address(curve).balance + crossing);
+        // ⚠️ THE VENUE BUYING FROM ITSELF CAN NAME NO FLOOR (review 2026-11-04).
+        // The curve's tokens move curve -> curve, so the buyer's balance delta
+        // the floor is measured on is 0, and a zero floor now reverts
+        // MinTokensOutZero (Solana 6114 parity). This device is test-only — no
+        // production path has the curve call its own buy() — so the floor read
+        // is satisfied by mocking ONLY the two balanceOf(curve) reads _buy makes
+        // (before/after), then cleared. Nothing the specs measure reads them.
+        {
+            bytes[] memory reads = new bytes[](2);
+            reads[0] = abi.encode(uint256(0));
+            reads[1] = abi.encode(uint256(1));
+            vm.mockCalls(t, abi.encodeWithSignature("balanceOf(address)", address(curve)), reads);
+        }
         vm.prank(address(curve));
-        curve.buy{value: crossing}(t, 0, address(0), type(uint256).max);
+        curve.buy{value: crossing}(t, 1, address(0), type(uint256).max);
+        vm.clearMockedCalls();
         curve.graduate(t);
         p = SigmaPool(payable(curve.migrate(t)));
     }

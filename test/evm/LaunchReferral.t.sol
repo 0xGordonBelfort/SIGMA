@@ -127,7 +127,7 @@ contract LaunchSplitTest is Test {
         vm.prank(TRADER);
         // The third argument is the retired per-trade referrer, ignored by the
         // curve. address(0) is what every current caller passes.
-        curve.buy{value: amount}(token, 0, address(0), type(uint256).max);
+        curve.buy{value: amount}(token, 1, address(0), type(uint256).max);
     }
 
     function _sellHalf(address token) internal returns (uint256 feeCharged) {
@@ -323,7 +323,7 @@ contract LaunchSplitTest is Test {
         address token = _launch(CREATOR, TEAM, 10, 60, 0, NO_HOUR, 0);
 
         vm.prank(TRADER);
-        curve.buy{value: SPEND}(token, 0, STRANGER, type(uint256).max);
+        curve.buy{value: SPEND}(token, 1, STRANGER, type(uint256).max);
 
         uint256 fee = _fee(SPEND);
         assertEq(curve.claimable(TEAM), _share(fee, 10), "the named team wallet was paid");
@@ -346,7 +346,7 @@ contract LaunchSplitTest is Test {
     function test_SelfReferralByATraderIsInert() public {
         address token = _allDev(CREATOR);
         vm.prank(TRADER);
-        curve.buy{value: SPEND}(token, 0, TRADER, type(uint256).max);
+        curve.buy{value: SPEND}(token, 1, TRADER, type(uint256).max);
 
         uint256 fee = _fee(SPEND);
         assertEq(curve.claimable(TRADER), 0, "a trader cannot rebate themselves");
@@ -498,7 +498,7 @@ contract LaunchSplitTest is Test {
         vm.warp(vm.getBlockTimestamp() + 10);
         vm.prank(CREATOR);
         address token = curve.launchAndBuySplit{value: SPEND}(
-            "LB", "LB", 0, farHour, TEAM, 10, 20, 40, 0, 0, 0, type(uint256).max
+            "LB", "LB", 0, farHour, TEAM, 10, 20, 40, 0, 0, 1, type(uint256).max
         );
 
         uint256 fee = _fee(SPEND);
@@ -515,7 +515,7 @@ contract LaunchSplitTest is Test {
     function test_LaunchAndBuySplit_RefusesABadSplit() public {
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.SplitSumMismatch.selector);
-        curve.launchAndBuySplit{value: SPEND}("LB", "LB", 0, farHour, TEAM, 10, 20, 50, 0, 0, 0, type(uint256).max);
+        curve.launchAndBuySplit{value: SPEND}("LB", "LB", 0, farHour, TEAM, 10, 20, 50, 0, 0, 1, type(uint256).max);
         assertEq(curve.launchCount(), 0);
     }
 

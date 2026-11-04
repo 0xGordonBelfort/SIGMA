@@ -101,7 +101,7 @@ contract ReferralSurvivesGraduationTest is Test {
     /// refunds the rest, then the authority migrates.
     function _graduate(address token) internal returns (SigmaPool pool) {
         vm.prank(TRADER);
-        curve.buy{value: 10 ether}(token, 0, address(0), type(uint256).max);
+        curve.buy{value: 10 ether}(token, 1, address(0), type(uint256).max);
         curve.graduate(token);
         vm.prank(AUTHORITY);
         pool = SigmaPool(payable(curve.migrate(token)));
@@ -153,7 +153,7 @@ contract ReferralSurvivesGraduationTest is Test {
         vm.prank(TRADER);
         // The third argument is the curve's retired per-trade referrer. An
         // ATTACKER here proves the curve half of the rule in the same breath.
-        curve.buy{value: SPEND}(token, 0, ATTACKER, type(uint256).max);
+        curve.buy{value: SPEND}(token, 1, ATTACKER, type(uint256).max);
         assertEq(curve.claimable(TEAM), _curveShare(curveFee, 10), "curve: the team wallet took its 10");
         assertEq(curve.claimable(token), _curveShare(curveFee, 40), "curve: the holders took their 40");
         assertEq(curve.claimable(ATTACKER), 0, "curve: and the trader's pick took nothing");

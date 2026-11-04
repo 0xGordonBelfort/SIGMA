@@ -94,7 +94,7 @@ contract SigmaBagworkSpecTest is BagworkSpec {
         if (_graduated()) {
             pool.swapQuoteForToken{value: quoteIn}(0, address(0), type(uint256).max);
         } else {
-            curve.buy{value: quoteIn}(address(token), 0, address(0), type(uint256).max);
+            curve.buy{value: quoteIn}(address(token), 1, address(0), type(uint256).max);
         }
     }
 
@@ -301,8 +301,22 @@ contract SigmaBagworkSpecTest is BagworkSpec {
         (,,, uint256 refund) = curve.quoteBuy(address(token), CROSSING_PROBE);
         uint256 crossing = CROSSING_PROBE - refund;
         vm.deal(address(curve), address(curve).balance + crossing);
+        // ⚠️ THE VENUE BUYING FROM ITSELF CAN NAME NO FLOOR (review 2026-11-04).
+        // The curve's tokens move curve -> curve, so the buyer's balance delta
+        // the floor is measured on is 0, and a zero floor now reverts
+        // MinTokensOutZero (Solana 6114 parity). This device is test-only — no
+        // production path has the curve call its own buy() — so the floor read
+        // is satisfied by mocking ONLY the two balanceOf(curve) reads _buy makes
+        // (before/after), then cleared. Nothing the specs measure reads them.
+        {
+            bytes[] memory reads = new bytes[](2);
+            reads[0] = abi.encode(uint256(0));
+            reads[1] = abi.encode(uint256(1));
+            vm.mockCalls(address(token), abi.encodeWithSignature("balanceOf(address)", address(curve)), reads);
+        }
         vm.prank(address(curve));
-        curve.buy{value: crossing}(address(token), 0, address(0), type(uint256).max);
+        curve.buy{value: crossing}(address(token), 1, address(0), type(uint256).max);
+        vm.clearMockedCalls();
 
         curve.graduate(address(token));
         pool = SigmaPool(payable(curve.migrate(address(token))));

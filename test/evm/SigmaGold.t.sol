@@ -127,7 +127,7 @@ contract SigmaGoldTest is Test {
 
     function _buy(address who, address token, uint256 amount, address referrer) internal {
         vm.prank(who);
-        curve.buy{value: amount}(token, 0, referrer, type(uint256).max);
+        curve.buy{value: amount}(token, 1, referrer, type(uint256).max);
     }
 
     function _sellAll(address who, address token, address referrer) internal returns (uint256 sold) {
@@ -312,7 +312,7 @@ contract SigmaGoldTest is Test {
     function test_LaunchAndBuyGold_CreatesBuysAndIsUntaxed() public {
         vm.prank(CREATOR);
         address atomic = curve.launchAndBuySplit{value: 0.1 ether}(
-            "A", "A", 0, farHour, address(0), 0, 0, 70, 0, 0, 0, type(uint256).max
+            "A", "A", 0, farHour, address(0), 0, 0, 70, 0, 0, 1, type(uint256).max
         );
         assertEq(uint256(_holdersBps(atomic)), 70);
         uint256 atomicTokens = IERC20(atomic).balanceOf(CREATOR);

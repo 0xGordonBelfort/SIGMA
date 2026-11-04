@@ -130,7 +130,7 @@ contract FeeSplitTest is Test {
 
     function _buy(address token, uint256 amount, address word) internal {
         vm.prank(TRADER);
-        curve.buy{value: amount}(token, 0, word, type(uint256).max);
+        curve.buy{value: amount}(token, 1, word, type(uint256).max);
     }
 
     /// Sell HALF, so sell()'s clamp to realQuoteReserves stays out of the

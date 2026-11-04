@@ -72,7 +72,7 @@ contract ReviewFixesTest is Test {
 
     function _buy(address who, address t, uint256 amount) internal {
         vm.prank(who);
-        curve.buy{value: amount}(t, 0, address(0), MAX);
+        curve.buy{value: amount}(t, 1, address(0), MAX);
     }
 
     function _sell(address who, address t, uint256 amount) internal {
@@ -193,7 +193,7 @@ contract ReviewFixesTest is Test {
         IERC20(t).approve(address(curve), MAX);
         for (uint256 i = 1; i <= 50; i++) {
             (uint256 vq0, uint256 vt0,,,,) = _mkt(t);
-            curve.buy{value: 0.0137 ether + i * 7919}(t, 0, address(0), MAX);
+            curve.buy{value: 0.0137 ether + i * 7919}(t, 1, address(0), MAX);
             (uint256 vq1, uint256 vt1,,,,) = _mkt(t);
             assertGe(vq1 * vt1, vq0 * vt0, "a buy never shrinks k");
             curve.sell(t, 1e18 + i * 104729, 0, address(0), MAX);
@@ -244,7 +244,7 @@ contract ReviewFixesTest is Test {
         vm.startPrank(ALICE);
         IERC20(t).approve(address(curve), MAX);
         for (uint256 i; i < 10; i++) {
-            curve.buy{value: 0.1 ether}(t, 0, address(0), MAX);
+            curve.buy{value: 0.1 ether}(t, 1, address(0), MAX);
             curve.sell(t, IERC20(t).balanceOf(ALICE) / 3, 0, address(0), MAX);
         }
         vm.stopPrank();
@@ -252,7 +252,7 @@ contract ReviewFixesTest is Test {
         assertGt(unpulled, 0, "fixture: a pot sits unpulled at the venue");
 
         vm.prank(BOB);
-        curve.buy{value: 0.5 ether}(t, 0, address(0), MAX);
+        curve.buy{value: 0.5 ether}(t, 1, address(0), MAX);
         g.pull();
         assertEq(g.claimable(BOB), 0, "Bob captured none of the pot earned before he held");
         vm.prank(BOB);
@@ -427,7 +427,7 @@ contract ReviewFixesTest is Test {
 
         vm.prank(ALICE);
         vm.expectRevert(SigmaBondingCurve.Paused.selector);
-        curve.buy{value: 1 ether}(t, 0, address(0), MAX);
+        curve.buy{value: 1 ether}(t, 1, address(0), MAX);
 
         uint256 before = ALICE.balance;
         _sell(ALICE, t, IERC20(t).balanceOf(ALICE));
@@ -444,7 +444,7 @@ contract ReviewFixesTest is Test {
         uint256 past = vm.getBlockTimestamp() - 1;
         vm.prank(ALICE);
         vm.expectRevert(SigmaBondingCurve.Expired.selector);
-        curve.buy{value: 1 ether}(t, 0, address(0), past);
+        curve.buy{value: 1 ether}(t, 1, address(0), past);
 
         _buy(ALICE, t, 1 ether);
         vm.startPrank(ALICE);
@@ -455,11 +455,11 @@ contract ReviewFixesTest is Test {
 
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.Expired.selector);
-        curve.launchAndBuySplit{value: 0.1 ether}("L", "L", 0, 255, address(0), 0, 70, 0, 0, 0, 0, past);
+        curve.launchAndBuySplit{value: 0.1 ether}("L", "L", 0, 255, address(0), 0, 70, 0, 0, 0, 1, past);
 
         // At the deadline second itself, still valid.
         vm.prank(ALICE);
-        curve.buy{value: 0.1 ether}(t, 0, address(0), vm.getBlockTimestamp());
+        curve.buy{value: 0.1 ether}(t, 1, address(0), vm.getBlockTimestamp());
     }
 
     function test_Deadline_PoolSwapsAndLiquidity() public {

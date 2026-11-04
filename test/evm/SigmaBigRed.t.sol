@@ -155,7 +155,7 @@ contract SigmaBigRedTest is Test {
     /// and roll a block so the pre-block depth is populated.
     function _seed(address token, SigmaBigRed vault) internal returns (SigmaPool pool) {
         vm.prank(BUYER);
-        curve.buy{value: 10 ether}(token, 0, address(0), type(uint256).max); // clamps to the curve's remaining supply
+        curve.buy{value: 10 ether}(token, 1, address(0), type(uint256).max); // clamps to the curve's remaining supply
         curve.graduate(token);
         vm.prank(AUTHORITY);
         pool = SigmaPool(payable(curve.migrate(token)));
@@ -238,7 +238,7 @@ contract SigmaBigRedTest is Test {
         // mobile type (uint64) and 1.3e20 overflows it before the division.
         uint256 spend = 1 ether;
         vm.prank(BUYER);
-        curve.buy{value: spend}(token, 0, address(0), type(uint256).max);
+        curve.buy{value: spend}(token, 1, address(0), type(uint256).max);
         uint256 fee = _fee(spend);
         uint256 leg = _wholeLeg(fee);
         assertEq(curve.claimable(address(vault)), leg, "the vault holds the creator leg");
@@ -299,7 +299,7 @@ contract SigmaBigRedTest is Test {
 
         uint256 spend = 1 ether; // typed, not a bare literal — see the twin above
         vm.prank(BUYER);
-        curve.buy{value: spend}(token, 0, address(0), type(uint256).max);
+        curve.buy{value: spend}(token, 1, address(0), type(uint256).max);
         uint256 fee = _fee(spend);
 
         assertEq(
@@ -348,9 +348,9 @@ contract SigmaBigRedTest is Test {
 
         uint256 spend = 1 ether;
         vm.prank(BUYER);
-        curve.buy{value: spend}(referred, 0, address(0), type(uint256).max);
+        curve.buy{value: spend}(referred, 1, address(0), type(uint256).max);
         vm.prank(BUYER);
-        curve.buy{value: spend}(control, 0, address(0), type(uint256).max);
+        curve.buy{value: spend}(control, 1, address(0), type(uint256).max);
 
         assertGt(_protoReserve(referred), 0, "fixture: the buys actually accrued");
         assertEq(
@@ -380,7 +380,7 @@ contract SigmaBigRedTest is Test {
         (address token, SigmaBigRed vault) = _launchWithTeam(CREATOR, 5000);
 
         vm.prank(BUYER);
-        curve.buy{value: 1 ether}(token, 0, address(0), type(uint256).max);
+        curve.buy{value: 1 ether}(token, 1, address(0), type(uint256).max);
         uint256 vaultBefore = curve.claimable(address(vault));
         uint256 partnerBefore = curve.claimable(PARTNER);
 

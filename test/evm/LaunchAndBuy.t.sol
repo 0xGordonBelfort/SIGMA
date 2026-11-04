@@ -51,7 +51,7 @@ contract LaunchAndBuyTest is Test {
 
     function test_CreatesAndBuysInOneCall() public {
         vm.prank(CREATOR);
-        address token = curve.launchAndBuySplit{value: BUY}("Test", "TST", 0, 255, address(0), 0, 70, 0, 0, 0, 0, type(uint256).max);
+        address token = curve.launchAndBuySplit{value: BUY}("Test", "TST", 0, 255, address(0), 0, 70, 0, 0, 0, 1, type(uint256).max);
 
         assertTrue(token != address(0), "no token was created");
         assertGt(
@@ -71,14 +71,14 @@ contract LaunchAndBuyTest is Test {
     /// the only way to state "untaxed" without restating the tax formula here.
     function test_CreatorPaysNoSnipeTax() public {
         vm.prank(CREATOR);
-        address atomic = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 0, type(uint256).max);
+        address atomic = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 1, type(uint256).max);
         uint256 atomicTokens = IERC20(atomic).balanceOf(CREATOR);
 
         vm.prank(CREATOR);
         address separate = curve.createLaunchSplit("B", "B", 0, 255, address(0), 0, 70, 0, 0, 0);
         vm.warp(block.timestamp + 10); // past SNIPE_TAX_WINDOW, so tax is 0
         vm.prank(CREATOR);
-        curve.buy{value: BUY}(separate, 0, address(0), type(uint256).max);
+        curve.buy{value: BUY}(separate, 1, address(0), type(uint256).max);
         uint256 untaxedTokens = IERC20(separate).balanceOf(CREATOR);
 
         assertEq(
@@ -93,12 +93,12 @@ contract LaunchAndBuyTest is Test {
     /// tax has been removed rather than bypassed for one party.
     function test_ThirdPartyInSameBlockStillPaysFullTax() public {
         vm.prank(CREATOR);
-        address token = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 0, type(uint256).max);
+        address token = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 1, type(uint256).max);
         uint256 creatorTokens = IERC20(token).balanceOf(CREATOR);
 
         // Same block, same spend, no warp: snipeTaxBps(0) is the opening rate.
         vm.prank(SNIPER);
-        curve.buy{value: BUY}(token, 0, address(0), type(uint256).max);
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
         uint256 sniperTokens = IERC20(token).balanceOf(SNIPER);
 
         assertGt(creatorTokens, 0, "fixture: the creator must have bought something");
@@ -127,7 +127,7 @@ contract LaunchAndBuyTest is Test {
     function test_RefusesBelowMinimumBuy() public {
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.TradeTooSmall.selector);
-        curve.launchAndBuySplit{value: 0}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 0, type(uint256).max);
+        curve.launchAndBuySplit{value: 0}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 1, type(uint256).max);
     }
 
     /// createLaunchSplit keeps working untouched — the additive path must not change

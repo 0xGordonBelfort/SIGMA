@@ -593,11 +593,16 @@ ok(SNIPE_HALF_LIFE === 1n, `and the tax halves every 1 second as documented (${S
 // this model does. BY SOURCE — the harnesses execute it.
 const snipeFn =
   stripComments(evmCurveSrc, ".sol").match(/function snipeTaxBps\([\s\S]*?\n    \}/)?.[0] ?? "";
+// 2026-11-04 (parity E1): the tier length is HALF_LIFE x the chain's
+// `snipeTaxStep` (12 on Ethereum, 2 on Base, 1 elsewhere — the Solana
+// schedule). The model below is the step-1 case; the per-chain step is pinned
+// against chainTargets.ts in §6d and executed by test/evm/ParityFixes.t.sol.
 ok(
-  /if \(elapsed >= SNIPE_TAX_WINDOW\) return 0;/.test(snipeFn) &&
-    /uint256 halvings = elapsed \/ SNIPE_TAX_HALF_LIFE;/.test(snipeFn) &&
+  /uint256 step = snipeTaxStep;/.test(snipeFn) &&
+    /if \(elapsed >= SNIPE_TAX_WINDOW \* step\) return 0;/.test(snipeFn) &&
+    /uint256 halvings = elapsed \/ \(SNIPE_TAX_HALF_LIFE \* step\);/.test(snipeFn) &&
     /SNIPE_TAX_OPENING_BPS\) >> halvings\)/.test(snipeFn),
-  "and snipeTaxBps computes OPENING >> (elapsed / HALF_LIFE), zero from the window on"
+  "and snipeTaxBps computes OPENING >> (elapsed / (HALF_LIFE x step)), zero from WINDOW x step on"
 );
 const snipeTaxBps = (elapsed) =>
   elapsed >= SNIPE_WINDOW
@@ -808,6 +813,33 @@ console.log("\n7. HAND-WRITTEN CLIENT ABIs MATCH THE CONTRACT'S SIGNATURES");
     comparisons >= 1,
     `  and at least one client ABI was actually compared (${comparisons})`,
     "no client ABI matched the extractor — the client declares none of createLaunchSplit / launchAndBuySplit / splits, so the checks above proved nothing (the ABI literal has not followed the pivot: Stream C, §6.7)"
+  );
+}
+
+console.log("\n6d. SNIPE-TAX STEP — contract _snipeStepFor vs chainTargets.ts (review 2026-11-04, E1)");
+{
+  const sol = stripComments(evmCurveSrc, ".sol");
+  const fn = sol.match(/function _snipeStepFor\([\s\S]*?\n    \}/)?.[0] ?? "";
+  ok(fn.length > 0, "_snipeStepFor() was found");
+  const stepOf = (id) => {
+    for (const m of fn.matchAll(/if \(([^)]*)\) return (\d+);/g)) {
+      const ids = [...m[1].matchAll(/chainId == (\d+)/g)].map((x) => Number(x[1]));
+      if (ids.includes(id)) return Number(m[2]);
+    }
+    const dflt = fn.match(/\n\s*return (\d+);\s*\n\s*\}$/)?.[1];
+    return dflt ? Number(dflt) : -1;
+  };
+  const targetsSrc = stripComments(
+    fs.readFileSync(path.join(ROOT_DIR, "scripts/evm/chainTargets.ts"), "utf8")
+  );
+  const entries = [...targetsSrc.matchAll(/key: "([\w-]+)",\s*chainId: (\d+),[\s\S]*?snipeTaxStepSeconds: (\d+),/g)];
+  ok(entries.length >= 8, `every deploy target declares snipeTaxStepSeconds (${entries.length} found)`);
+  for (const [, key, id, step] of entries) {
+    check(`${key} (${id}) step`, BigInt(stepOf(Number(id))), BigInt(step));
+  }
+  ok(
+    /\(\(uint64\(delaySeconds\) \+ step - 1\) \/ step\) \* step/.test(sol),
+    "and _openMarket rounds a delayed open UP to a whole step, so the open lands on a block"
   );
 }
 
