@@ -21,8 +21,9 @@
 //
 // Source of truth is the on-chain Market account, decoded server-side via
 // src/lib/solana/marketDecode.ts (curve math mirrors
-// programs/sigma-launchpad/src/curve.rs: u128-checked, floored, fee applied
-// exactly as the program does). When the program env is unset or the market
+// programs/sigma-launchpad/src/curve.rs::quote_buy: fees ceiled, tokens out
+// floored, the snipe fee applied by seconds since open for an anonymous —
+// i.e. non-creator — taker). When the program env is unset or the market
 // account doesn't exist yet, we fall back to the DB-mirrored virtual
 // reserves on TokenLaunch; with neither we 404. RPC/decoder failures fail
 // closed with 502 — never guess on a funds-moving path.
@@ -88,8 +89,14 @@ export async function POST(req: Request) {
     virtualSol: bigint;
     virtualToken: bigint;
     realTokenReserves: bigint;
+    /** On-chain path only: `sell` clamps its gross payout to this
+     *  (lib.rs sell, review 2026-11-01), and quoteSellSolOut mirrors it. */
+    realSolReserves?: bigint;
   } | null = null;
   let feeBps = DEFAULT_TRADE_FEE_BPS;
+  // Snipe-fee inputs, known only from the on-chain Market (the DB fallback
+  // quotes the post-window fill). The caller is anonymous → never the creator.
+  let buyOpts: { elapsedSeconds: bigint; isCreator: boolean } | undefined;
 
   if (isSigmaConfigured()) {
     const [marketPda] = deriveSigmaMarket(mintPk);
@@ -131,6 +138,11 @@ export async function POST(req: Request) {
         virtualSol: market.virtualSol,
         virtualToken: market.virtualToken,
         realTokenReserves: market.realTokenReserves,
+        realSolReserves: market.realSolReserves,
+      };
+      buyOpts = {
+        elapsedSeconds: BigInt(Math.floor(Date.now() / 1000)) - market.tradingStartsAt,
+        isCreator: false,
       };
       const config = configInfo ? decodeConfigAccount(configInfo.data) : null;
       if (config) feeBps = config.tradeFeeBps;
@@ -181,7 +193,7 @@ export async function POST(req: Request) {
 
   const outAmount =
     side === "buy"
-      ? quoteBuyTokensOut(reserves, amountIn, feeBps)
+      ? quoteBuyTokensOut(reserves, amountIn, feeBps, buyOpts)
       : quoteSellSolOut(reserves, amountIn, feeBps);
 
   // Effective per-token USD price for this exact fill — best-effort only.

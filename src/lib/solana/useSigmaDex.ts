@@ -51,7 +51,7 @@ import { appendGoldHookAccounts, isGoldHookProgram } from "@/lib/gold/hookAccoun
 // The split (pivot §6.4): the DEX reads the launchpad's ["split", mint] record
 // by offset from the swap's remaining accounts — the launchpad client's own
 // helpers, reused as-is. Legacy pools still read the ["referral", mint] PDA.
-import { launchReferralKeys, launchSplitKeys, readLaunchReferral, readLaunchSplit } from "@/lib/solana/programs";
+import { deriveFeeVault, feeVaultMeta, launchReferralKeys, launchSplitKeys, readLaunchReferral, readLaunchSplit } from "@/lib/solana/programs";
 import {
   priorityFeeSolToMicroLamportsPerCu,
   type TradeExecutionOverrides,
@@ -365,7 +365,20 @@ export function useSigmaDex(): UseSigmaDexApi {
         readLaunchReferral(connection, mint),
         readLaunchSplit(connection, mint),
       ]);
-      const referrer = split ? (split.teamBps > 0 ? split.teamWallet : null) : (team ?? nominee);
+      // ⚠️ FEE VAULTS (review 2026-11-01): on a pool Sigma launched (non-default
+      // `creator`) the DEX pays the team / partner leg into the recipient's
+      // ["fee_vault", wallet] PDA under the DEX id, found in the referrer slot
+      // or the remaining accounts — never the wallet itself. A split pool with
+      // a team share and no vault is refused (FeeVaultMissing, DEX 6030); a
+      // legacy partner leg with no vault folds to the creator. So the slot
+      // carries the VAULT on a Sigma pool, and the caller's nominee (a wallet,
+      // paid directly) only on a creatorless pool.
+      const dexVault = (w: PublicKey) => deriveFeeVault(w, DEX_PROGRAM_ID)[0];
+      const referrer = split
+        ? (split.teamBps > 0 ? dexVault(split.teamWallet) : null)
+        : creator
+          ? (team ? dexVault(team) : null)
+          : nominee;
 
       let minOut = opts.minOut;
       if (minOut === undefined) {
@@ -405,13 +418,20 @@ export function useSigmaDex(): UseSigmaDexApi {
       let paperHandsTax: SigmaTxResult["paperHandsTax"];
       const prepayIxs: TransactionInstruction[] = [];
       // ── THE SPLIT'S KEYS, ON EVERY TRADE OF A SPLIT POOL (pivot §6.4) ──
-      // The ["split", mint] record (read-only), the team wallet (writable —
-      // already in the referrer slot above, so merged, never doubled) and the
+      // The ["split", mint] record (read-only), the team's DEX fee vault
+      // (writable — already in the referrer slot above, so merged, never
+      // doubled) and the
       // Gold config + vault. Omitting the record is REFUSED (SplitMissing,
       // 6028): the split cannot be routed around. On a legacy pool: the
       // partner's PDA + wallet whenever the launch has one — the program pays
       // the slice only if it can see both.
-      const extra = split ? launchSplitKeys(mint, split) : launchReferralKeys(mint, team);
+      const extra = split ? launchSplitKeys(mint, split, undefined, DEX_PROGRAM_ID) : launchReferralKeys(mint, team, undefined, DEX_PROGRAM_ID);
+      // The creator's DEX fee vault (review 2026-11-01): a Sigma pool pays the
+      // creator / dev leg there, and a SOL swap that owes it without the vault
+      // is refused (FeeVaultMissing, DEX 6030). Writable; unused when the leg
+      // is zero. The named `creator` slot keeps the wallet (pinned to
+      // pool.creator, BadCreatorAccount).
+      if (creator) extra.push(feeVaultMeta(creator, DEX_PROGRAM_ID));
       for (const k of extra) {
         const existing = swapIx.keys.find((m) => m.pubkey.equals(k.pubkey));
         if (existing) existing.isWritable = existing.isWritable || k.isWritable;

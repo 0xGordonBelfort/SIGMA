@@ -124,6 +124,19 @@ const LAUNCHPAD: Record<number, [name: string, sentence: string]> = {
   6100: ["MarketingCuratedFounderPublish", "A founder-curated allocation is published by its founder's own signature, not by the leaderboard's snapshot."],
   6101: ["MarketingNotCurated", "Only a founder-curated allocation takes published slices — this one is filled by the leaderboard."],
   6102: ["MarketingCuratedClaimsMoved", "A claim landed while you were publishing — review the slices and publish again."],
+  // ── Review 2026-11-01 fix wave (programs/sigma-launchpad/src/errors.rs, appended) ──
+  6103: ["FeeVaultMissing", "A fee recipient's vault account was not passed with this trade. Refresh and retry — the client derives it; nothing moved."],
+  6104: ["FeeVaultEmpty", "There is nothing above the vault's rent floor to claim yet."],
+  6105: ["PresaleDurationInvalid", "The presale duration is outside the allowed range. Pick a shorter or longer window and try again."],
+  6106: ["PresaleDeadlinePassed", "This presale's deadline has passed, so it takes no further contributions."],
+  6107: ["PresaleNotRefundable", "Refunds open only after the presale deadline, and only when the target was not reached."],
+  6108: ["ContributionNotClosable", "This contribution still backs an unclaimed presale allocation, so it cannot be closed yet."],
+  6109: ["CurveNotSoldOut", "This token graduates only once its curve has sold out."],
+  6110: ["QuoteMintHasAuthority", "That pair asset keeps a mint or freeze authority (or a similar issuer control), so it cannot back a launch."],
+  6111: ["SellWorthNothing", "This sale is too small: it rounds to zero SOL. Sell a larger amount."],
+  6112: ["FeeVaultTopUpExceedsProceeds", "This sale is too small to cover a fee vault's one-time rent deposit. Sell a larger amount; nothing moved."],
+  6113: ["MigrationFeeExceedsLiquidity", "The graduated liquidity cannot cover the migration fee."],
+  6114: ["MinTokensOutZero", "The buy had no minimum-tokens floor. Refresh the quote and try again; nothing moved."],
 };
 
 export interface DescribableTxError {
@@ -164,7 +177,9 @@ const TOKEN: Record<number, [name: string, sentence: string]> = {
 /** sigma-dex — the rows APPENDED after the deployed baseline's last error
  *  (6023 BadReferrerAccount; programs/sigma-dex/src/errors.rs, in declaration
  *  order; verify-gold pins the roster). The DEX is DEPLOYED, so these numbers
- *  are fixed: appends only. 6026–6027 are the split's (pivot §6.4). The
+ *  are fixed: appends only. 6026–6027 are the split's (pivot §6.4);
+ *  6029–6033 the 2026-11-01 review's (quote-mint authority, fee vaults,
+ *  pool-token tamper). The
  *  pre-existing 6000–6023 keep the generic path — they are the AMM's own
  *  slippage/liquidity/pause rows and the hooks already describe the ones a
  *  user can act on before the prompt. */
@@ -186,6 +201,12 @@ const DEX_APPENDED: Record<number, [name: string, sentence: string]> = {
     "The split record passed with this swap is not this token's. Retry — the client derives the real one; nothing moved.",
   ],
   6028: ["SplitMissing", "This token's split record was not passed with the swap. Retry — the client sends the split record; nothing moved."],
+  // ── Review 2026-11-01 (programs/sigma-dex/src/errors.rs, appended) ──
+  6029: ["QuoteMintHasAuthority", "That pair asset keeps a mint or freeze authority (or a similar issuer control), so it cannot back a pool."],
+  6030: ["FeeVaultMissing", "A fee recipient's vault account was not passed with this swap. Refresh and retry — the client derives it; nothing moved."],
+  6031: ["FeeVaultEmpty", "There is nothing above the vault's rent floor to claim yet."],
+  6032: ["FeeVaultTopUpExceedsProceeds", "This sale is too small to cover a fee vault's one-time rent deposit. Sell a larger amount; nothing moved."],
+  6033: ["PoolTokenAccountTampered", "This pool's token account is not a clean vault for the pool, so the pool cannot be created."],
 };
 
 function lookup(pe: ProgramError): [name: string, sentence: string] | null {

@@ -78,9 +78,9 @@ import {
   // ── The fee split (pivot §6.2) ──
   buildCreateLaunchSplitInstruction,
   deriveLaunchSplit,
-  launchSplitKeys,
   readLaunchSplit,
   type LaunchSplitSnapshot,
+  appendBigRedSplitKeys,
   // ── The marketing bolt-on (pivot §6.2) and its pre-launch modes (2026-10-17) ──
   buildClaimMarketingV2Instruction,
   buildPublishCuratedSnapshotInstruction,
@@ -161,10 +161,12 @@ import { requestPaperHandsAck } from "@/lib/marketing/client/paperHandsAckGate";
 import { logsFromSendError, parseProgramErrorFromLogs, type ProgramError } from "./txErrorLogs";
 import {
   DEFAULT_TRADE_FEE_BPS,
+  applySlippage,
   decodeConfigAccount,
   decodeContributionAccount,
   decodeMarketAccount,
   quoteBuyTokensOut,
+  type BuyQuoteOptions,
   maxUsefulSolIn,
   quoteSellSolOut,
   type SigmaConfigSnapshot,
@@ -482,6 +484,22 @@ async function fetchSigmaConfig(
   const decoded = decodeConfigAccount(account.data);
   if (decoded) configCache = { value: decoded, fetchedAt: Date.now() };
   return decoded;
+}
+
+/** Snipe-fee inputs for a buy quote (review 2026-11-01): whole seconds since
+ *  the market opened, by the CLIENT clock (the program uses Clock at
+ *  execution, so a later landing only lowers the fee), and whether `user` is
+ *  the market's creator — the creator pays no snipe fee (curve.rs
+ *  snipe_fee_bps_for). */
+function buyQuoteOpts(
+  market: Pick<SigmaMarketSnapshot, "creator" | "tradingStartsAt">,
+  user: string | null | undefined
+): BuyQuoteOptions {
+  const elapsed = BigInt(Math.floor(Date.now() / 1000)) - market.tradingStartsAt;
+  return {
+    elapsedSeconds: elapsed < 0n ? 0n : elapsed,
+    isCreator: !!user && user === market.creator,
+  };
 }
 
 /** Treasury for buy/sell — read from the on-chain Config (the program
@@ -838,8 +856,10 @@ export interface UseSigmaApi {
 
   /** Buy on a live market (presale contribution OR fair-launch buy
    *  — same instruction, the program disambiguates on launch_mode).
-   *  `opts.minTokensOut` (default 0n) reaches the chain as the
-   *  min_tokens_out slippage guard. */
+   *  `opts.minTokensOut` reaches the chain as the min_tokens_out slippage
+   *  guard. The program refuses 0 on a curve buy (MinTokensOutZero), so an
+   *  absent/0n floor on a curve market is replaced by a fresh quote at the
+   *  active preset's slippage (1n if the read fails); PresaleFixed ignores it. */
   buy: (mint: PublicKey, solIn: number, opts?: BuyOpts) => Promise<SigmaTxResult>;
 
   /** Sell raw token amount back to the curve. `opts.minSolOut`
@@ -1247,9 +1267,10 @@ export function useSigma(): UseSigmaApi {
       // could buy through would be advisory for exactly the party who set it.
       // The first buy sits in the SAME transaction as create_launch, so the
       // gate takes the launch down with it and the creator is told their coin
-      // failed rather than that their two choices contradict. EVM makes the
-      // same call: launchAndBuy exempts the creator from the snipe TAX and
-      // never from the OPEN.
+      // failed rather than that their two choices contradict. Both chains make
+      // the same call: the creator is exempt from the snipe FEE (EVM
+      // launchAndBuy; Solana curve::snipe_fee_bps_for since review 2026-11-01)
+      // and never from the OPEN.
       if (delaySeconds > 0 && lamports > 0n) {
         throw new TxError({
           message:
@@ -1270,6 +1291,28 @@ export function useSigma(): UseSigmaApi {
       ];
       if (lamports > 0n) {
         const treasury = await requireTreasury(connection);
+        // min_tokens_out = 0 is refused on chain (MinTokensOutZero). The curve
+        // is brand-new and the creator pays no snipe fee, so the fill is fully
+        // determined by Config: quote it exactly and allow one base unit.
+        // (requireTreasury just read and cached the Config.)
+        const cfg = await fetchSigmaConfig(connection);
+        if (!cfg) {
+          throw new TxError({
+            message: "Launchpad config unavailable; cannot price the first buy.",
+            code: "CONFIG_MISSING",
+          });
+        }
+        const firstBuyOut = quoteBuyTokensOut(
+          {
+            virtualSol: cfg.initVirtualSol,
+            virtualToken: cfg.initVirtualToken,
+            realTokenReserves: cfg.curveTokens,
+          },
+          lamports,
+          cfg.tradeFeeBps,
+          { elapsedSeconds: 0n, isCreator: true }
+        );
+        const firstBuyMin = firstBuyOut > 1n ? firstBuyOut - 1n : 1n;
         const { userToken, setupIxs } = await ensureUserTokenAccount(
           mint,
           creator,
@@ -1288,7 +1331,7 @@ export function useSigma(): UseSigmaApi {
             // same signer (lib.rs:160), so the pin is satisfied by construction.
             creator,
             solIn: lamports,
-            minTokensOut: 0n,
+            minTokensOut: firstBuyMin,
             proof: [],
           })
         );
@@ -1549,6 +1592,16 @@ export function useSigma(): UseSigmaApi {
             holdersBps: args.split.holdersBps,
             bump: deriveLaunchSplit(mint)[1],
           };
+          // min_tokens_out = 0 is refused on chain (MinTokensOutZero): quote
+          // the now-live market fresh (creator → no snipe fee) and apply the
+          // app's standard slippage, exactly as useTokenTrade's buy does.
+          // readQuoteInputs is declared below; called, not listed — see the
+          // note on `buy`'s deps.
+          const { market: q, feeBps: qFee } = await readQuoteInputs(mint);
+          const firstBuyMin = applySlippage(
+            quoteBuyTokensOut(q, lamports, qFee, buyQuoteOpts(q, creator.toBase58())),
+            getActivePreset().slippagePct
+          );
           const buyIx = buildBuyInstruction({
             mint,
             user: creator,
@@ -1556,7 +1609,7 @@ export function useSigma(): UseSigmaApi {
             treasury,
             creator,
             solIn: lamports,
-            minTokensOut: 0n,
+            minTokensOut: firstBuyMin > 0n ? firstBuyMin : 1n,
             proof: [],
             tokenProgram: TOKEN_2022_PROGRAM_ID,
             split,
@@ -1596,6 +1649,10 @@ export function useSigma(): UseSigmaApi {
       if (!wallet.address) throw new NoWalletError();
       const user = new PublicKey(wallet.address);
       let lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
+      // min_tokens_out = 0 is refused on chain for curve buys (MinTokensOutZero,
+      // review 2026-11-01). A curve caller that names no floor gets a fresh
+      // slippage-guarded quote below; PresaleFixed ignores the field.
+      let minTokensOut = opts.minTokensOut ?? 0n;
 
       // ── DO NOT SEND MORE SOL THAN THE CURVE CAN STILL FILL ──
       // The DEPLOYED buy() clamps tokens_out to the remaining supply without
@@ -1643,6 +1700,12 @@ export function useSigma(): UseSigmaApi {
             );
             lamports = cap;
           }
+          if (minTokensOut <= 0n) {
+            minTokensOut = applySlippage(
+              quoteBuyTokensOut(market, lamports, feeBps, buyQuoteOpts(market, wallet.address)),
+              getActivePreset().slippagePct
+            );
+          }
         }
       } catch {
         // A failed read must not block a buy — the cap is a mitigation for a
@@ -1679,7 +1742,9 @@ export function useSigma(): UseSigmaApi {
         treasury,
         creator: marketCreator,
         solIn: lamports,
-        minTokensOut: opts.minTokensOut ?? 0n,
+        // Never 0 on the wire: a PresaleFixed contribution ignores it, and a
+        // curve buy whose quote read failed above gets the smallest legal floor.
+        minTokensOut: minTokensOut > 0n ? minTokensOut : 1n,
         tokenProgram: mintInfo.tokenProgram,
         // WHITELIST PROOF (founder 2026-08-30). A FairLaunch or PresaleFixed
         // market takes an empty proof; a PresaleWhitelist market REJECTS one
@@ -2148,15 +2213,15 @@ export function useSigma(): UseSigmaApi {
         const [bigRedVault] = deriveBigRedVault(mint);
         appendGoldHookAccounts(ix, mint, poolPda, creator);
         appendGoldHookAccounts(ix, mint, bigRedVault, poolPda);
-        const split = await readLaunchSplit(connection, mint);
-        if (split) {
-          for (const k of launchSplitKeys(mint, split)) {
-            const existing = ix.keys.find((m) => m.pubkey.equals(k.pubkey));
-            if (existing) existing.isWritable = existing.isWritable || k.isWritable;
-            else ix.keys.push(k);
-          }
-        }
       }
+      // The split's keys, which the DEX swaps inside the fire route by. Read
+      // for EVERY fire, not only the composite-hook branch: the team leg is
+      // owed whenever the record says so. The team destination is the team's
+      // ["fee_vault", team] PDA under the DEX id (review 2026-11-01) — the
+      // inner swaps are the DEX's, so the launchpad-id vault would not be
+      // found (FeeVaultMissing, DEX 6030). The creator's DEX vault is already
+      // in the builder's tail.
+      await appendBigRedSplitKeys(connection, ix, mint);
       // A fire is two DEX swaps, an add_liquidity and up to five transfers (plus
       // the hook on each on a hooked mint) — far past the 200k default. The
       // suites send it under 400k–800k; 600k is the house figure for a
@@ -2584,9 +2649,11 @@ export function useSigma(): UseSigmaApi {
     async (mint: PublicKey, solIn: number): Promise<bigint> => {
       const lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
       const { market, feeBps } = await readQuoteInputs(mint);
-      return quoteBuyTokensOut(market, lamports, feeBps);
+      // Snipe fee by elapsed seconds, waived for the creator — the same fill
+      // the program's buy settles (curve::quote_buy).
+      return quoteBuyTokensOut(market, lamports, feeBps, buyQuoteOpts(market, wallet.address));
     },
-    [readQuoteInputs]
+    [readQuoteInputs, wallet.address]
   );
 
   const quoteSell = useCallback(
