@@ -600,6 +600,40 @@ mod creator_exemption_tests {
         assert!(check_buy_floor(50, 50).is_ok());
     }
 
+    /// The creator's ATOMIC buy — the `buy` that rides in the create
+    /// transaction (create_launch / _split / _gold / _bagwork / _marketing all
+    /// open with `trading_starts_at = now`, so it executes at elapsed 0 on a
+    /// fresh curve). It pays the 130 bps trade fee, ceiled, and nothing else:
+    /// zero snipe fee, no clamp. Expected figures are computed independently
+    /// (five-percent-buy.md / python), not from this module's own formulas.
+    #[test]
+    fn creator_atomic_buy_pays_exactly_trade_fee_and_zero_snipe() {
+        // (sol_in, fee = ceil(sol_in*130/1e4), curve leg, tokens out)
+        let cases: [(u64, u64, u64, u64); 2] = [
+            // 1.5 SOL → 50,462,238.528612 tokens (5.046% of the 1B supply)
+            (1_500_000_000, 19_500_000, 1_480_500_000, 50_462_238_528_612),
+            // the exact-5% send → 50,000,000.005720 tokens
+            (1_485_588_309, 19_312_649, 1_466_275_660, 50_000_000_005_720),
+        ];
+        for (sol_in, fee, leg, out) in cases {
+            for elapsed in [0i64, 1, 2] {
+                let f = fresh(sol_in, elapsed, true);
+                assert_eq!(f.tax_bps, 0, "no snipe RATE for the creator");
+                assert_eq!(f.snipe_fee, 0, "no snipe FEE for the creator");
+                assert_eq!(f.fee, fee, "exactly the 1.3% trade fee, ceiled");
+                assert_eq!(f.fee, (sol_in * 130).div_ceil(10_000));
+                assert_eq!(f.sol_for_curve, leg);
+                assert_eq!(f.fee + f.sol_for_curve, sol_in, "nothing else is taken from the send");
+                assert_eq!(f.tokens_out, out);
+                assert!(check_buy_floor(f.tokens_out, out - 1).is_ok(), "the client's exact-minus-1 floor clears");
+            }
+            // The same send by a third party at the open pays the 99% tier.
+            let t = fresh(sol_in, 0, false);
+            assert_eq!(t.snipe_fee, (sol_in * 9_900).div_ceil(10_000));
+            assert!(t.tokens_out < out / 50);
+        }
+    }
+
     /// The vectors the TS quote (marketDecode.ts `quoteBuyFill`) must equal
     /// exactly. Always computed; written to $SIGMA_QUOTE_FIXTURE when set.
     #[test]

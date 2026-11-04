@@ -62,6 +62,7 @@ import {
   type TxBuilder,
 } from "@/lib/launchpad/sniperMode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { atomicFirstBuyMinOut, FIRST_BUY_MIN_LAMPORTS } from "@/lib/launchpad/firstBuy";
 import {
   LAUNCH_MODE_FAIR_LAUNCH,
   LAUNCH_MODE_PRESALE_FIXED,
@@ -955,6 +956,12 @@ export interface UseSigmaApi {
 
   /** Estimated SOL out (lamports, bigint, net of fee) for a sell. */
   quoteSell: (mint: PublicKey, tokensIn: bigint) => Promise<bigint>;
+  /** Config + wallet SOL balance for the Create modal's first-buy preview
+   *  (src/lib/launchpad/firstBuy.ts). Nulls when unreadable. */
+  readFirstBuyContext: () => Promise<{
+    config: SigmaConfigSnapshot | null;
+    balanceLamports: bigint | null;
+  }>;
 
   /** Read the current Market account state (full decode). Returns
    *  null if the account doesn't exist yet. */
@@ -1302,17 +1309,7 @@ export function useSigma(): UseSigmaApi {
             code: "CONFIG_MISSING",
           });
         }
-        const firstBuyOut = quoteBuyTokensOut(
-          {
-            virtualSol: cfg.initVirtualSol,
-            virtualToken: cfg.initVirtualToken,
-            realTokenReserves: cfg.curveTokens,
-          },
-          lamports,
-          cfg.tradeFeeBps,
-          { elapsedSeconds: 0n, isCreator: true }
-        );
-        const firstBuyMin = firstBuyOut > 1n ? firstBuyOut - 1n : 1n;
+        const firstBuyMin = atomicFirstBuyMinOut(cfg, lamports);
         const { userToken, setupIxs } = await ensureUserTokenAccount(
           mint,
           creator,
@@ -1486,6 +1483,24 @@ export function useSigma(): UseSigmaApi {
             "A launch timer and a first buy cannot be combined: the market is closed " +
             "until the timer ends, so the first buy would be refused. Set one or the other.",
           code: "DELAY_WITH_FIRST_BUY",
+        });
+      }
+      // Refused BEFORE the create is signed rather than reported as a failed
+      // second transaction: below MIN_BUY_LAMPORTS the program answers
+      // TradeTooSmall, and a pair (quote-asset) market refuses the lamport
+      // `buy` this path sends (QuoteMarketUseV2) — its first buy is buy_v2 in
+      // the pair asset, which this flow does not build.
+      if (lamports > 0n && lamports < FIRST_BUY_MIN_LAMPORTS) {
+        throw new TxError({
+          message: "The smallest first buy is 0.001 SOL.",
+          code: "FIRST_BUY_TOO_SMALL",
+        });
+      }
+      if (lamports > 0n && args.pairMarket) {
+        throw new TxError({
+          message:
+            "A first buy in SOL isn't available on a pair market. Skip it and buy after the launch.",
+          code: "FIRST_BUY_ON_PAIR_MARKET",
         });
       }
       const whitelistRoot = args.whitelistRoot ?? null;
@@ -2664,6 +2679,26 @@ export function useSigma(): UseSigmaApi {
     [readQuoteInputs]
   );
 
+  /** What the Create modal's first-buy preview needs: the on-chain Config
+   *  (the fresh curve and the fee) and the connected wallet's SOL balance.
+   *  Either is null when it can't be read; the modal refuses rather than
+   *  guesses. */
+  const readFirstBuyContext = useCallback(async (): Promise<{
+    config: SigmaConfigSnapshot | null;
+    balanceLamports: bigint | null;
+  }> => {
+    const [config, balanceLamports] = await Promise.all([
+      fetchSigmaConfig(connection).catch(() => null),
+      wallet.address
+        ? connection
+            .getBalance(new PublicKey(wallet.address), "confirmed")
+            .then((b) => BigInt(b))
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    return { config, balanceLamports };
+  }, [connection, wallet.address]);
+
   // We evaluate the configured + missingEnvKeys snapshots once per
   // render rather than baking them into useMemo — the values are
   // module-level and don't change at runtime, but reading via the
@@ -2713,6 +2748,7 @@ export function useSigma(): UseSigmaApi {
     setLaunchReferral,
     quoteBuy,
     quoteSell,
+    readFirstBuyContext,
     fetchMarket,
     fetchContribution,
     // Big Red

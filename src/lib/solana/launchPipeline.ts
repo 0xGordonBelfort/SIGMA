@@ -92,7 +92,10 @@ export interface LaunchPipelineInput {
     telegram?: string;
     website?: string;
   };
-  /** Atomic first-buy. 0 to skip. */
+  /** The creator's first buy in SOL, from the Create modal — 0 to skip.
+   *  FAIR_LAUNCH only (presales send 0). Sent by createSplitLaunch as the
+   *  transaction right after the create, creator-signed, so it pays the 1.3%
+   *  trade fee and no snipe fee. */
   firstBuySol: number;
   /** Discriminator — fair launches go through this same pipeline,
    *  Sigma Presales go through the PUMP_MAX branch (no first buy,
@@ -283,6 +286,16 @@ export async function runFairLaunchPipeline(
   // prompt would otherwise be the first place the creator learns of it. The
   // Gold program's "not configured on this cluster" refusal lives in
   // useSigma.createSplitLaunch, which owns that program id.
+  // The creator's first buy (the Create modal's amount; 0 = Skip). Refused
+  // here rather than rounded: a NaN or negative amount would otherwise reach
+  // the wallet prompt as a 0-lamport buy or a BigInt throw.
+  if (!Number.isFinite(input.firstBuySol) || input.firstBuySol < 0) {
+    throw new PipelineError({
+      step: "claiming-mint",
+      code: "FIRST_BUY_INVALID",
+      message: "The first-buy amount must be 0 (skip) or a positive SOL amount.",
+    });
+  }
   const split = input.split;
   const teamWallet = input.teamWallet?.trim() || null;
   const marketing = input.marketing && input.marketing.bps > 0 ? input.marketing : null;
