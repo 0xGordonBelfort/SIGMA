@@ -670,8 +670,10 @@ section("§I  Chain scopes are hyperevm; share lives in the fragment");
 {
   const slug = filterCode.filter(({ s }) => /hyperliquid/.test(s)).map(({ f }) => f);
   check(
-    "the scope menu is All chains · Solana · Ethereum · Base · BNB · Robinhood · Hyperliquid, keyed \"hyperevm\" — no \"hyperliquid\" slug anywhere in the filters code",
-    CHAIN_SCOPES.map((c) => c.key).join(",") === "all,solana,ethereum,base,bnb,robinhood,hyperevm" &&
+    "the chain selector lists All chains · Solana · Robinhood · BNB · Hyperliquid · Base · Ethereum Mainnet (founder 2026-11-04), keyed \"hyperevm\", no ARK — no \"hyperliquid\" slug anywhere in the filters code",
+    CHAIN_SCOPES.map((c) => c.key).join(",") === "all,solana,robinhood,bnb,hyperevm,base,ethereum" &&
+      CHAIN_SCOPES.map((c) => c.label).join(",") === "All chains,Solana,Robinhood,BNB,Hyperliquid,Base,Ethereum Mainnet" &&
+      !CHAIN_SCOPES.some((c) => /\bark\b/i.test(`${c.key} ${c.label}`)) &&
       CHAIN_SCOPE_LABEL.hyperevm === "Hyperliquid" &&
       !isChainScope("hyperliquid") &&
       normalizeConfig({ scope: "hyperliquid" }).scope === "all" &&
@@ -679,6 +681,39 @@ section("§I  Chain scopes are hyperevm; share lives in the fragment");
       slug.length === 0,
     slug.join(", ")
   );
+  check(
+    "the chain selector is a labelled pill with a caret — the scope's name is visible, not just a chain mark — and the Apply pill reads \"Apply to all chains\" until a chain is picked (founder 2026-11-04)",
+    /aria-label=\{`Chains: \$\{scopeName\}`\}[\s\S]{0,400}?<ChainMark scope=\{draft\.scope\} size=\{16\} \/>\s*<span className=\{cn\("truncate", findOpen && "sr-only"\)\}>\{scopeName\}<\/span>\s*<ChevronDown/.test(modal) &&
+      /aria-haspopup="menu"\s*aria-expanded=\{chainOpen\}/.test(modal) &&
+      /Apply to all chains/.test(modal) &&
+      /\{CHAIN_SCOPES\.map\(\(c\) => \{/.test(modal)
+  );
+}
+{
+  const glyph = read("src/components/filters/primitives/ProtocolGlyph.tsx");
+  const AXIOM_GRID: Record<string, string> = {
+    pump: "#73b192", mayhem: "#b26f7d", bags: "#507e30", bonk: "#b8894f", bonkers: "#a85b47", riseRich: "#dfd0ca",
+    stonkfun: "#739faf", printr: "#8b719b", liquid: "#9bd2d5", surge: "#67ac80", soar: "#659bc0", moonshot: "#cf92d0",
+  };
+  const missing = Object.keys(AXIOM_GRID).filter((k) => !new RegExp(`\\n  ${k}: \\(`).test(glyph));
+  // The tone is keyed on hasProtocolGlyph, so a glyph drawn for any other
+  // protocol (sigma, otherDex, unknownVenue, the Show-more launchpads) would
+  // pull it off the green pressed state.
+  const extra = [...glyph.matchAll(/\n  (\w+): \(/g)].map((m) => m[1]).filter((k) => !(k in AXIOM_GRID));
+  const offColour = PROTOCOLS.filter((p) => p.key in AXIOM_GRID && p.color !== AXIOM_GRID[p.key]).map((p) => p.key);
+  check(
+    "every Axiom-grid protocol leads with its drawn glyph and wears its Axiom colour when selected; only those twelve are toned — Sigma and the Show-more venues (Other DEX, Unknown venue included) keep the house green (founder 2026-11-04)",
+    missing.length === 0 &&
+      extra.length === 0 &&
+      offColour.length === 0 &&
+      /hasProtocolGlyph\(k\) \? \(\s*<ProtocolGlyph protocol=\{k\} \/>/.test(modal) &&
+      /tone=\{hasProtocolGlyph\(k\) \? p\.color : undefined\}/.test(modal) &&
+      /const toned = pressed && !!tone;/.test(read(CHIP)) &&
+      !/rounded-full|borderRadius/.test(glyph),
+    [...missing.map((k) => `no glyph: ${k}`), ...extra.map((k) => `glyph outside the Axiom grid: ${k}`), ...offColour.map((k) => `colour drifted: ${k}`)].join(", ")
+  );
+}
+{
   check(
     "Share builds origin + path (+ only the board's own ?tab=) + #sigma-filters=… of the filters in use — the fragment, never a filter query parameter; Export carries the filters in use too (§3.7)",
     SHARE_HASH_KEY === "sigma-filters" &&

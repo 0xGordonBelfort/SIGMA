@@ -59,23 +59,25 @@ export const TERMINAL_BUCKET_TAB: Record<TerminalBucket, TabKey> = {
   graduated: "migrated",
 };
 
-/* ── chain scope (the header chain icon) ──────────────────────────────── */
+/* ── chain scope (the header chain selector) ─────────────────────────── */
 
 /** ⚠️ Hyperliquid's slug is "hyperevm" (DexChain, dexScreenerData.ts:48-54);
  *  "Hyperliquid" is only its label. */
 export const CHAIN_SCOPE_LABEL: Record<ChainScope, string> = {
   all: "All chains",
   solana: "Solana",
-  ethereum: "Ethereum",
+  ethereum: "Ethereum Mainnet",
   base: "Base",
   bnb: "BNB",
   robinhood: "Robinhood",
   hyperevm: "Hyperliquid",
 };
 
-/** The scope menu, in the doc's order (§3.4 header item 3). */
+/** The selector's dropdown: All chains (the default), then every chain Sigma
+ *  supports in the founder's order (2026-11-04, doc §3.4 header item 3).
+ *  Nothing Sigma does not support is listed — no ARK. */
 export const CHAIN_SCOPES: readonly { key: ChainScope; label: string }[] = (
-  ["all", "solana", "ethereum", "base", "bnb", "robinhood", "hyperevm"] as const
+  ["all", "solana", "robinhood", "bnb", "hyperevm", "base", "ethereum"] as const
 ).map((key) => ({ key, label: CHAIN_SCOPE_LABEL[key] }));
 
 export function isChainScope(v: unknown): v is ChainScope {
@@ -133,8 +135,11 @@ export type ProtocolDef = {
   dexIds?: readonly string[];
   /** Listed under "Show more" rather than in the main grid. */
   more?: boolean;
-  /** The square tile's colour (16×16, rounded-[4px] — verify-square-branding
-   *  flags round logos). Brand-ish hues, never the UI's accent blue. */
+  /** The chip's colour when selected (text, 45% border, 9% wash) and the
+   *  letter tile's fill where no glyph is drawn. The twelve Axiom-grid
+   *  protocols carry the colours sampled from the founder's Axiom reference
+   *  (8.webp, founder 2026-11-04: "same glyph, same color") — blue included
+   *  where the protocol is blue; the glyphs are in ProtocolGlyph.tsx. */
   color: string;
   surfaces: SurfaceCoverage;
 };
@@ -153,18 +158,18 @@ export type ProtocolDef = {
  *  have no source at all. */
 export const PROTOCOLS: readonly ProtocolDef[] = [
   { key: "sigma", label: "Sigma", color: "#22c55e", surfaces: BOTH },
-  { key: "pump", label: "Pump", dexIds: ["pumpfun", "pumpswap"], color: "#a3e635", surfaces: cov("all", "none") },
-  { key: "mayhem", label: "Mayhem", color: "#ef4444", surfaces: NONE },
-  { key: "bags", label: "Bags", color: "#16a34a", surfaces: NONE },
-  { key: "bonk", label: "Bonk", color: "#f59e0b", surfaces: NONE },
-  { key: "bonkers", label: "Bonkers", color: "#f97316", surfaces: NONE },
-  { key: "riseRich", label: "Rise Rich", color: "#d6d3d1", surfaces: NONE },
-  { key: "stonkfun", label: "Stonkfun", color: "#2dd4bf", surfaces: NONE },
-  { key: "printr", label: "Printr", color: "#a8a29e", surfaces: NONE },
-  { key: "liquid", label: "Liquid", color: "#5eead4", surfaces: NONE },
-  { key: "surge", label: "Surge", color: "#84cc16", surfaces: NONE },
-  { key: "soar", label: "Soar", color: "#fbbf24", surfaces: NONE },
-  { key: "moonshot", label: "Moonshot", dexIds: ["moonshot"], color: "#c084fc", surfaces: cov("all", "none") },
+  { key: "pump", label: "Pump", dexIds: ["pumpfun", "pumpswap"], color: "#73b192", surfaces: cov("all", "none") },
+  { key: "mayhem", label: "Mayhem", color: "#b26f7d", surfaces: NONE },
+  { key: "bags", label: "Bags", color: "#507e30", surfaces: NONE },
+  { key: "bonk", label: "Bonk", color: "#b8894f", surfaces: NONE },
+  { key: "bonkers", label: "Bonkers", color: "#a85b47", surfaces: NONE },
+  { key: "riseRich", label: "Rise Rich", color: "#dfd0ca", surfaces: NONE },
+  { key: "stonkfun", label: "Stonkfun", color: "#739faf", surfaces: NONE },
+  { key: "printr", label: "Printr", color: "#8b719b", surfaces: NONE },
+  { key: "liquid", label: "Liquid", color: "#9bd2d5", surfaces: NONE },
+  { key: "surge", label: "Surge", color: "#67ac80", surfaces: NONE },
+  { key: "soar", label: "Soar", color: "#659bc0", surfaces: NONE },
+  { key: "moonshot", label: "Moonshot", dexIds: ["moonshot"], color: "#cf92d0", surfaces: cov("all", "none") },
   { key: "fourmeme", label: "Four.meme", dexIds: ["fourmeme"], more: true, color: "#eab308", surfaces: cov("all", "none") },
   { key: "meteoradbc", label: "Meteora DBC", dexIds: ["meteoradbc"], more: true, color: "#fb7185", surfaces: cov("all", "none") },
   // Any reported venue no chip above claims (and not Sigma's own pools).

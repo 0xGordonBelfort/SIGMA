@@ -11,6 +11,10 @@
 // `aria-pressed` carries the state. A disabled chip keeps showing its real
 // state — it is not reset to "off" — because the set still holds it.
 //
+// `tone` (protocol chips) replaces the green "on" with the protocol's own
+// colour, as the Axiom reference wears it (founder 2026-11-04): text in the
+// colour, its border at 45%, a 9% wash behind. Off stays the neutral chip.
+//
 // ProtocolTile — the 16×16 square tile a protocol chip leads with. Square,
 // rounded-[4px], never rounded-full (scripts/verify-square-branding.ts).
 
@@ -31,6 +35,7 @@ export function FilterChip({
   highlighted = false,
   title,
   ariaLabel,
+  tone,
 }: {
   label: ReactNode;
   pressed: boolean;
@@ -46,9 +51,12 @@ export function FilterChip({
   highlighted?: boolean;
   title?: string;
   ariaLabel?: string;
+  /** A `#rrggbb` colour that wears the "on" state instead of green. */
+  tone?: string;
 }) {
   const reasonId = useId();
   const showReason = disabled && !!reason;
+  const toned = pressed && !!tone;
   return (
     <div className={cn("flex min-w-0 flex-col items-start gap-0.5", block && "items-stretch")}>
       <button
@@ -60,16 +68,20 @@ export function FilterChip({
         title={title}
         data-filter-key={filterKey}
         onClick={onToggle}
+        style={toned ? { color: tone, borderColor: `${tone}73`, backgroundColor: `${tone}17` } : undefined}
         className={cn(
           "inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg border px-3 text-[12px] font-bold transition",
           FOCUS_RING,
           block && "w-full",
           centered && "justify-center",
-          pressed
-            ? "border-transparent bg-green-500/20 text-green-300 shadow-[inset_0_0_0_1px_rgba(74,222,128,0.45)]"
-            : "border-[#232723] bg-[#161916] text-[#c9d1c9]",
+          toned
+            ? ""
+            : pressed
+              ? "border-transparent bg-green-500/20 text-green-300 shadow-[inset_0_0_0_1px_rgba(74,222,128,0.45)]"
+              : "border-[#232723] bg-[#161916] text-[#c9d1c9]",
           !disabled && !pressed && "hover:border-[#2c322c] hover:bg-[#1e221e] hover:text-white",
-          !disabled && pressed && "hover:bg-green-500/25",
+          !disabled && toned && "hover:brightness-125",
+          !disabled && pressed && !toned && "hover:bg-green-500/25",
           disabled && "cursor-not-allowed opacity-40",
           highlighted && "ring-2 ring-green-400/70"
         )}

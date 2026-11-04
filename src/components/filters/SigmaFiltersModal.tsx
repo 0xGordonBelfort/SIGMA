@@ -30,6 +30,7 @@ import {
   BadgeDollarSign,
   Ban,
   Check,
+  ChevronDown,
   CircleDashed,
   CircleDollarSign,
   Download,
@@ -118,6 +119,7 @@ import { ChainMark, chainScopeName } from "./primitives/ChainMark";
 import { ChipGrid } from "./primitives/ChipGrid";
 import { ChipInput, type ChipItem, type Suggestion } from "./primitives/ChipInput";
 import { FilterChip, ProtocolTile } from "./primitives/FilterChip";
+import { ProtocolGlyph, hasProtocolGlyph } from "./primitives/ProtocolGlyph";
 import { FilterSwitch } from "./primitives/FilterSwitch";
 import { FocusTrap } from "./primitives/FocusTrap";
 import { Popover } from "./primitives/Popover";
@@ -643,10 +645,16 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
             <span aria-hidden className="inline-flex">
               <SigmaMark size={16} />
             </span>
+          ) : hasProtocolGlyph(k) ? (
+            <ProtocolGlyph protocol={k} />
           ) : (
             <ProtocolTile color={p.color} label={p.label} />
           )
         }
+        // Only the twelve Axiom-grid venues (the ones with a drawn glyph) wear
+        // their own colour; Sigma and the Show-more venues (Four.meme, Meteora
+        // DBC, Other DEX, Unknown venue) keep the house green pressed state.
+        tone={hasProtocolGlyph(k) ? p.color : undefined}
         pressed={on}
         onToggle={() => updateSet((s) => ({ ...s, protocols: toggleChip(s.protocols, k, PROTOCOL_KEYS) }))}
         disabled={!cov.enabled}
@@ -1230,17 +1238,31 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
                     </span>
                   </div>
                 )}
+                {/* The chain selector (doc §3.4 item 3): a labelled pill with a
+                    caret, so it reads as a control and not as a chain badge
+                    (founder 2026-11-04). All chains by default; a pick belongs
+                    to the draft and takes effect on Apply. */}
                 <button
                   ref={chainBtnRef}
                   type="button"
-                  className={cn(ICON_BTN, chainOpen && "bg-[#1e221e]")}
+                  className={cn(
+                    "inline-flex h-8 min-w-0 shrink-0 items-center gap-1.5 rounded-lg border border-[#232723] bg-[#161916] pl-1.5 pr-2 text-[12px] font-bold text-[#c9d1c9] transition hover:border-[#2c322c] hover:bg-[#1e221e] hover:text-white",
+                    FOCUS_RING,
+                    chainOpen && "border-[#2c322c] bg-[#1e221e] text-white"
+                  )}
                   aria-label={`Chains: ${scopeName}`}
                   aria-haspopup="menu"
                   aria-expanded={chainOpen}
                   title={`Filters govern: ${scopeName}`}
                   onClick={() => setChainOpen((v) => !v)}
                 >
-                  <ChainMark scope={draft.scope} size={18} />
+                  <ChainMark scope={draft.scope} size={16} />
+                  <span className={cn("truncate", findOpen && "sr-only")}>{scopeName}</span>
+                  <ChevronDown
+                    size={13}
+                    aria-hidden
+                    className={cn("shrink-0 transition-transform", chainOpen && "rotate-180")}
+                  />
                 </button>
               </div>
 
