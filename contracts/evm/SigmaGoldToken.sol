@@ -105,7 +105,9 @@ interface ISigmaGoldVenue {
 /// slightly LESS than `amount`; the remainder waits in `undistributed` and rides
 /// the next distribution rather than being lost. A per-holder fold floors too,
 /// so the sum of every claim is at most what was distributed. Both floors go
-/// the same way, so `balance ≥ accounted ≥ Σ pending` holds from the first wei.
+/// the same way, so `balance + unpulled ≥ accounted ≥ Σ pending` holds from the
+/// first wei (unpulled = what the curve and pool owe this token; claim() pulls
+/// it before paying, so every payout is backed by ETH actually held).
 contract SigmaGoldToken is ERC20 {
     // ── Errors ──────────────────────────────────────────────────────────────
     error NotCreator();
@@ -285,12 +287,27 @@ contract SigmaGoldToken is ERC20 {
     /// @notice Fold any ETH the ledger does not yet know about into the index.
     ///         Called by `receive()` on every arrival; callable by anyone for
     ///         the arrivals that bypass it.
+    ///
+    ///      ⚠️ INCOME IS BALANCE PLUS WHAT THE VENUES ALREADY OWE US (review
+    ///      2026-11-01, EVM-4). The holders share accrues as claimable[token]
+    ///      on the curve and the pool and used to count only once someone
+    ///      PULLED it — so a buyer could enter after a day of fees, call the
+    ///      permissionless pull(), and take a pro-rata cut of income earned
+    ///      before they held. Counting the unpulled balance as income, and
+    ///      syncing at the top of every transfer (see _update) BEFORE any
+    ///      balance moves, credits every fee to the holders of the moment it
+    ///      was earned. Pulling just converts an IOU into ETH: income unchanged.
     function sync() public {
-        uint256 bal = address(this).balance;
+        uint256 total = address(this).balance + _unpulled();
         uint256 known = accounted;
-        if (bal > known) {
-            accounted = bal;
-            _distribute(bal - known);
+        if (total > known) {
+            accounted = total;
+            _distribute(total - known);
+        } else if (undistributed > 0 && eligibleSupply > 0) {
+            // Income that arrived while nobody was eligible (the first buy's
+            // own leg is recognised before the buyer holds) is spread at the
+            // first sync that has someone to give it to.
+            _distribute(0);
         }
     }
 
@@ -332,10 +349,23 @@ contract SigmaGoldToken is ERC20 {
     ///         The honest "pending" figure for a UI: claimable() alone
     ///         understates until someone pulls.
     function unpulled() external view returns (uint256) {
-        uint256 owed = ISigmaGoldVenue(launchpad).claimable(address(this));
+        return _unpulled();
+    }
+
+    /// @dev Read on EVERY transfer (via sync), so it must never revert: a venue
+    ///      that does not answer counts as owing nothing, and its leg is then
+    ///      recognised when it is pulled (the pre-fix behaviour), never lost.
+    function _unpulled() private view returns (uint256 owed) {
+        owed = _owedBy(launchpad);
         address p = pool;
-        if (p != address(0)) owed += ISigmaGoldVenue(p).claimable(address(this));
-        return owed;
+        if (p != address(0)) owed += _owedBy(p);
+    }
+
+    function _owedBy(address venue) private view returns (uint256) {
+        (bool ok, bytes memory ret) =
+            venue.staticcall(abi.encodeWithSelector(ISigmaGoldVenue.claimable.selector, address(this)));
+        if (!ok || ret.length < 32) return 0;
+        return abi.decode(ret, (uint256));
     }
 
     /// @notice A holder's checkpoint — the index it was last folded at and what
@@ -365,6 +395,10 @@ contract SigmaGoldToken is ERC20 {
             super._update(from, to, value);
             return;
         }
+        // Recognise every fee earned up to this instant BEFORE any balance
+        // moves, so a receiver joins after it and a sender keeps their share
+        // of it (see sync()).
+        sync();
         bool fromVenue = _isVenue(from);
         bool toVenue = _isVenue(to);
         if (!fromVenue) _checkpoint(from);
@@ -408,6 +442,11 @@ contract SigmaGoldToken is ERC20 {
             return;
         }
         uint256 inc = Math.mulDiv(total, ACC_SCALE, supply);
+        if (inc == 0) {
+            // Dust below one index unit: keep waiting, no event per transfer.
+            undistributed = total;
+            return;
+        }
         // What the index can actually hand out at this supply. At most `total`
         // — both divisions floor the same way — and the difference waits.
         uint256 spread = Math.mulDiv(inc, supply, ACC_SCALE);

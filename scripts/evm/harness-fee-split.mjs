@@ -72,6 +72,8 @@ const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 // leg is the single gross 70 and the team share is whatever the creator fixed
 // per launch. Sigma takes exactly its constant 40 whatever the split says.
 const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
+// Review 2026-11-01 (EVM-5): every trade takes a deadline.
+const NO_DEADLINE = encUint((1n << 256n) - 1n);
 
 const SEL = {
   // ⚠️ TEN PARAMETERS SINCE THE FEE-SPLIT PIVOT, AND ONE CREATE. The selector
@@ -85,7 +87,7 @@ const SEL = {
   ),
   splits: sel("splits(address)"),
   setGoldFactory: sel("setGoldFactory(address)"),
-  buy: sel("buy(address,uint256,address)"),
+  buy: sel("buy(address,uint256,address,uint256)"),
   graduate: sel("graduate(address)"),
   claimable: sel("claimable(address)"),
   markets: sel("markets(address)"),
@@ -311,7 +313,7 @@ async function main() {
   // below rather than pretended away.
   console.log("\n── Buying, and measuring where the fee actually went ──");
   const BUY = 10n ** 18n; // 1 ETH
-  const bought = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER, BUY);
+  const bought = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER + NO_DEADLINE, BUY);
   check(!bought.execResult.exceptionError, `buy of 1 ETH succeeded${bought.execResult.exceptionError ? ` (${bought.execResult.exceptionError})` : ""}`);
 
   const readClaimable = async (who) => {
@@ -459,7 +461,7 @@ async function main() {
   let protocolAtGraduation = 0n;
   let treasuryBeforeGraduation = 0n;
   for (let i = 0; i < 40; i++) {
-    const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER, GRAD_BUY, 100);
+    const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER + NO_DEADLINE, GRAD_BUY, 100);
     if (r.execResult.exceptionError) break;
     buys += 1;
     const beforeRaised = await readMarketField(4); // realQuoteReserves
@@ -523,7 +525,7 @@ async function main() {
   // Whether it graduated on this buy or the previous one, the invariant that
   // matters is the same: once graduated, the curve is finalized and refuses
   // further trades.
-  const afterGrad = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER, 10n ** 18n, 100);
+  const afterGrad = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER + NO_DEADLINE, 10n ** 18n, 100);
   // ⚠️ THE REASON, NOT MERELY "it reverted". The message names NotActive and the
   // check tested only that SOMETHING threw — and by this point the curve is also
   // out of tokens, so deleting the `graduated || finalized` guard from buy()
@@ -687,10 +689,19 @@ async function main() {
   // untouched — so the backstop the comment below named could not catch the
   // schedule it was named for. Every statement that computes a swap fee must
   // compute it from SWAP_FEE_BPS over BPS_DENOMINATOR, and nothing else.
+  // Since the 2026-11-01 review (EVM-10) every charge goes through ONE helper,
+  // _feeUp, which rounds UP at the same rate; so the statements must call it,
+  // and its body must be SWAP_FEE_BPS over BPS_DENOMINATOR and nothing else.
   const feeStatements = [...evmPool.matchAll(/\bfee = ([^;]*);/g)].map((m) => m[1].trim());
+  const feeUpBody = (evmPool.match(/function _feeUp\(uint256 amount\) private pure returns \(uint256\) \{\s*return ([^;]*);\s*\}/) ?? [])[1];
+  check(
+    feeUpBody === "(amount * SWAP_FEE_BPS + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR",
+    "the pool's one fee helper is SWAP_FEE_BPS over BPS_DENOMINATOR, rounded up — nothing else",
+    String(feeUpBody)
+  );
   check(
     feeStatements.length >= 2 &&
-      feeStatements.every((rhs) => /^\(\w+(?:\.\w+)? \* SWAP_FEE_BPS\) \/ BPS_DENOMINATOR$/.test(rhs)),
+      feeStatements.every((rhs) => /^_feeUp\(\w+(?:\.\w+)?\)$/.test(rhs)),
     `every swap fee is computed from SWAP_FEE_BPS alone (${feeStatements.length} fee statement(s))`,
     JSON.stringify(feeStatements)
   );
@@ -942,7 +953,7 @@ async function main() {
     // 0 — created and traded in the same second, the 99% opening tax would eat
     // every figure below by a factor of a hundred.
     const creatorBefore = await readClaimable(DEPLOYER.toString());
-    const b = await call(BUYER, curve, SEL.buy + encAddr(splitToken) + encUint(0) + NO_REFERRER, BUY, 200);
+    const b = await call(BUYER, curve, SEL.buy + encAddr(splitToken) + encUint(0) + NO_REFERRER + NO_DEADLINE, BUY, 200);
     check(!b.execResult.exceptionError, "a 1 ETH buy past the snipe window succeeds", revertName(b));
     const splitFee = (BUY * 130n) / 10000n; // no tax at t=200
     const leg = (splitFee * 70n) / 130n;
@@ -986,7 +997,7 @@ async function main() {
       const before = (await vm.stateManager.getAccount(BUYER)).balance;
       // t=2: snipeTaxBps(2) = 2475. Both sends exhaust the 4.2 ETH curve, so
       // both fills are the entire CURVE_TOKENS allocation.
-      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0) + NO_REFERRER, send, 2);
+      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0) + NO_REFERRER + NO_DEADLINE, send, 2);
       const after = (await vm.stateManager.getAccount(BUYER)).balance;
       return { net: before - after, err: r.execResult.exceptionError, token: tk };
     };
@@ -1016,7 +1027,7 @@ async function main() {
       const [qTokens, qFee, qTax, qRefund] = [w(0), w(1), w(2), w(3)];
 
       const before = (await vm.stateManager.getAccount(BUYER)).balance;
-      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0) + NO_REFERRER, SEND, 2);
+      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(0) + NO_REFERRER + NO_DEADLINE, SEND, 2);
       const after = (await vm.stateManager.getAccount(BUYER)).balance;
       check(!r.execResult.exceptionError, "and the same buy executes");
       const actualNet = before - after;

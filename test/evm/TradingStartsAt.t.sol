@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// E3: an on-chain launch delay. `tradingStartsAt` is stamped at creation and every
@@ -39,7 +40,7 @@ contract TradingStartsAtTest is Test {
 
     function setUp() public {
         curve = new SigmaBondingCurve(
-            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 100, false, address(0), address(0)
+            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 100, false, address(0), address(new SigmaPoolFactory())
         );
         vm.deal(CREATOR, 100 ether);
         vm.deal(BUYER, 100 ether);
@@ -58,7 +59,7 @@ contract TradingStartsAtTest is Test {
         address token = _launch(DELAY);
         vm.prank(BUYER);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 0, address(0), type(uint256).max);
     }
 
     /// "Every swap", so the sell side is gated too. A gate on buy alone would leave
@@ -67,7 +68,7 @@ contract TradingStartsAtTest is Test {
         address token = _launch(DELAY);
         vm.prank(BUYER);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.sell(token, 1, 0, address(0));
+        curve.sell(token, 1, 0, address(0), type(uint256).max);
     }
 
     // ── 2. the boundary, inclusive ────────────────────────────────────────────
@@ -77,7 +78,7 @@ contract TradingStartsAtTest is Test {
         vm.warp(opensAt);
         assertEq(vm.getBlockTimestamp(), opensAt, "the warp did not land where expected");
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 0, address(0), type(uint256).max);
         assertGt(IERC20(token).balanceOf(BUYER), 0, "the buy at exactly the open did not execute");
     }
 
@@ -89,7 +90,7 @@ contract TradingStartsAtTest is Test {
         vm.warp(uint64(vm.getBlockTimestamp()) + DELAY - 1);
         vm.prank(BUYER);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 0, address(0), type(uint256).max);
     }
 
     // ── 3. after ──────────────────────────────────────────────────────────────
@@ -97,7 +98,7 @@ contract TradingStartsAtTest is Test {
         address token = _launch(DELAY);
         vm.warp(uint64(vm.getBlockTimestamp()) + DELAY + 500);
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 0, address(0), type(uint256).max);
         assertGt(IERC20(token).balanceOf(BUYER), 0);
     }
 
@@ -113,7 +114,7 @@ contract TradingStartsAtTest is Test {
         uint256 before = curve.launchCount();
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.launchAndBuySplit{value: BUY}("A", "A", DELAY, 255, address(0), 0, 70, 0, 0, 0, 0);
+        curve.launchAndBuySplit{value: BUY}("A", "A", DELAY, 255, address(0), 0, 70, 0, 0, 0, 0, type(uint256).max);
         assertEq(curve.launchCount(), before, "the launch survived a gate-blocked buy");
     }
 
@@ -121,7 +122,7 @@ contract TradingStartsAtTest is Test {
     /// and not launchAndBuy being broken.
     function test_LaunchAndBuyWithZeroDelayStillWorks() public {
         vm.prank(CREATOR);
-        address token = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 0);
+        address token = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 0, type(uint256).max);
         assertGt(IERC20(token).balanceOf(CREATOR), 0);
     }
 
@@ -134,13 +135,13 @@ contract TradingStartsAtTest is Test {
         uint64 opensAt = uint64(vm.getBlockTimestamp()) + DELAY;
         vm.warp(opensAt); // elapsed-since-open == 0, so the opening rate applies
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 0, address(0), type(uint256).max);
         uint256 taxed = IERC20(token).balanceOf(BUYER);
 
         // The same spend on the same market once the window has passed.
         vm.warp(uint64(vm.getBlockTimestamp()) + 10);
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 0, address(0), type(uint256).max);
         uint256 untaxedDelta = IERC20(token).balanceOf(BUYER) - taxed;
 
         assertGt(taxed, 0, "fixture: the taxed buy must have executed");
@@ -157,7 +158,7 @@ contract TradingStartsAtTest is Test {
         address token = _launch(0);
         // Immediately tradable, and the snipe tax applies from this instant.
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 0, address(0), type(uint256).max);
         assertGt(IERC20(token).balanceOf(BUYER), 0, "a zero-delay market must be tradable at once");
     }
 

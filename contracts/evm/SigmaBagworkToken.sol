@@ -8,14 +8,14 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// pre-graduation spot price, and for nothing else: the floor is a constant in
 /// this contract, so the venue holds no figure the floor depends on.
 interface IBagworkVenue {
-    function curveSpot(address token) external view returns (uint256 virtualQuote, uint256 virtualToken);
+    /// Time-weighted price, wei per base unit x 1e18 (SigmaBondingCurve.twapPrice).
+    function twapPrice(address token) external view returns (uint256);
 }
 
-/// A SigmaPool: this token's AMM after graduation. Reserves only — no swap
-/// path is ever called.
+/// A SigmaPool: this token's AMM after graduation. Its time-weighted price
+/// only — no swap path is ever called.
 interface IBagworkPool {
-    function reserveQuote() external view returns (uint256);
-    function reserveToken() external view returns (uint256);
+    function twapPrice() external view returns (uint256);
 }
 
 /// @title SigmaBagworkToken
@@ -481,26 +481,30 @@ contract SigmaBagworkToken is ERC20 {
     ///      can leave a wallet holding nothing, so no outflow reaches this —
     ///      but a view caller asking what an empty bag is worth gets the
     ///      honest answer rather than the walled one.
+    ///
+    ///      ⚠️ TIME-AVERAGED, NOT SPOT (review 2026-11-01, EVM-3). The floor
+    ///      exemption is the one place a holder's own trade size is waived, and
+    ///      spot let a second wallet push the price down in the same block so
+    ///      a whale's bag read "under 0.5 ETH" and walked through the 20% wall.
+    ///      The price is now the venue's TWAP (30-minute window): a price set
+    ///      inside the current second has no weight, and moving the average
+    ///      means holding the price down, in public, against every arbitrageur.
     function _valuation(uint256 balance) private view returns (uint256 valueWei, bool priced) {
         if (balance == 0) return (0, true);
-        (uint256 quoteReserve, uint256 tokenReserve) = _spot();
-        // A pool with nothing on either side prices nothing — and an
-        // unpriceable bag is WALLED at the caller above, which is the strictest
-        // outcome, not a gap. A floor can only ever LIFT the wall.
-        if (quoteReserve == 0 || tokenReserve == 0) return (0, false);
-        valueWei = Math.mulDiv(balance, quoteReserve, tokenReserve);
+        uint256 price = _price();
+        // A venue with no price prices nothing — and an unpriceable bag is
+        // WALLED at the caller above, which is the strictest outcome, not a
+        // gap. A floor can only ever LIFT the wall.
+        if (price == 0) return (0, false);
+        valueWei = Math.mulDiv(balance, price, 1e18);
         priced = true;
     }
 
-    /// @dev The token's own pool: the curve's virtual reserves before
-    ///      graduation, the AMM's real reserves after.
-    function _spot() private view returns (uint256 quoteReserve, uint256 tokenReserve) {
+    /// @dev The token's own venue's TWAP: the curve's before graduation, the
+    ///      AMM's after.
+    function _price() private view returns (uint256) {
         address p = pool;
-        if (p != address(0)) {
-            quoteReserve = IBagworkPool(p).reserveQuote();
-            tokenReserve = IBagworkPool(p).reserveToken();
-        } else {
-            (quoteReserve, tokenReserve) = IBagworkVenue(launchpad).curveSpot(address(this));
-        }
+        if (p != address(0)) return IBagworkPool(p).twapPrice();
+        return IBagworkVenue(launchpad).twapPrice(address(this));
     }
 }

@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBigRedFactory} from "../../contracts/evm/SigmaBigRedFactory.sol";
 import {SigmaGoldFactory} from "../../contracts/evm/SigmaGoldFactory.sol";
@@ -76,7 +77,7 @@ contract ReferralSurvivesGraduationTest is Test {
             0, // graduationFeeBps_: zero, so the seed is the raise plus the LP leg and nothing else
             false, // snipeTaxToLp_
             address(bigRedFactory),
-            address(0) // poolFactory_: the pool is deployed by hand and migrated by the authority
+            address(new SigmaPoolFactory()) // poolFactory_: the pool is deployed by hand and migrated by the authority
         );
         vm.prank(AUTHORITY);
         curve.setGoldFactory(address(goldFactory));
@@ -100,11 +101,10 @@ contract ReferralSurvivesGraduationTest is Test {
     /// refunds the rest, then the authority migrates.
     function _graduate(address token) internal returns (SigmaPool pool) {
         vm.prank(TRADER);
-        curve.buy{value: 10 ether}(token, 0, address(0));
+        curve.buy{value: 10 ether}(token, 0, address(0), type(uint256).max);
         curve.graduate(token);
-        pool = new SigmaPool(address(curve), token, CREATOR, TREASURY);
         vm.prank(AUTHORITY);
-        curve.migrate(token, address(pool));
+        pool = SigmaPool(payable(curve.migrate(token)));
         vm.roll(block.number + 1);
     }
 
@@ -115,7 +115,8 @@ contract ReferralSurvivesGraduationTest is Test {
     /// The pool's legs from the POOL's own constants, cut as the pool cuts them:
     /// the leg floored from the fee once, the shares floored from the leg.
     function _poolFee(SigmaPool pool, uint256 amount) internal view returns (uint256) {
-        return (amount * pool.SWAP_FEE_BPS()) / pool.BPS_DENOMINATOR();
+        // Rounded UP, as the pool does since review fix EVM-10.
+        return (amount * pool.SWAP_FEE_BPS() + pool.BPS_DENOMINATOR() - 1) / pool.BPS_DENOMINATOR();
     }
 
     function _poolLeg(SigmaPool pool, uint256 fee) internal view returns (uint256) {
@@ -152,7 +153,7 @@ contract ReferralSurvivesGraduationTest is Test {
         vm.prank(TRADER);
         // The third argument is the curve's retired per-trade referrer. An
         // ATTACKER here proves the curve half of the rule in the same breath.
-        curve.buy{value: SPEND}(token, 0, ATTACKER);
+        curve.buy{value: SPEND}(token, 0, ATTACKER, type(uint256).max);
         assertEq(curve.claimable(TEAM), _curveShare(curveFee, 10), "curve: the team wallet took its 10");
         assertEq(curve.claimable(token), _curveShare(curveFee, 40), "curve: the holders took their 40");
         assertEq(curve.claimable(ATTACKER), 0, "curve: and the trader's pick took nothing");
@@ -178,7 +179,7 @@ contract ReferralSurvivesGraduationTest is Test {
         uint256 teamBefore = pool.claimable(TEAM);
         uint256 tokenBefore = pool.claimable(token);
         vm.prank(TRADER);
-        pool.swapQuoteForToken{value: SPEND}(0, ATTACKER);
+        pool.swapQuoteForToken{value: SPEND}(0, ATTACKER, type(uint256).max);
 
         assertEq(
             pool.claimable(TEAM) - teamBefore,
@@ -209,7 +210,7 @@ contract ReferralSurvivesGraduationTest is Test {
         SigmaPool pool = _graduate(token);
 
         vm.prank(TRADER);
-        pool.swapQuoteForToken{value: SPEND}(0, address(0));
+        pool.swapQuoteForToken{value: SPEND}(0, address(0), type(uint256).max);
         uint256 balance = IERC20(token).balanceOf(TRADER);
         assertGt(balance, 0, "fixture: the buy delivered tokens");
 
@@ -222,7 +223,7 @@ contract ReferralSurvivesGraduationTest is Test {
         vm.prank(TRADER);
         IERC20(token).approve(address(pool), balance);
         vm.prank(TRADER);
-        pool.swapTokenForQuote(balance, 0, ATTACKER);
+        pool.swapTokenForQuote(balance, 0, ATTACKER, type(uint256).max);
 
         assertEq(pool.claimable(TEAM) - teamBefore, _poolShare(pool, sellFee, 10), "sell: team");
         assertEq(pool.claimable(token) - tokenBefore, _poolShare(pool, sellFee, 40), "sell: holders");
@@ -243,7 +244,7 @@ contract ReferralSurvivesGraduationTest is Test {
 
         uint256 poolFee = _poolFee(pool, SPEND);
         vm.prank(TRADER);
-        pool.swapQuoteForToken{value: SPEND}(0, ATTACKER);
+        pool.swapQuoteForToken{value: SPEND}(0, ATTACKER, type(uint256).max);
 
         assertEq(pool.claimable(ATTACKER), 0, "the named address is paid nothing");
         assertEq(pool.claimable(CREATOR), _poolLeg(pool, poolFee), "and the creator keeps the WHOLE 70 bps leg");
@@ -266,7 +267,7 @@ contract ReferralSurvivesGraduationTest is Test {
         uint256 poolFee = _poolFee(pool, SPEND);
         uint256 teamBefore = pool.claimable(TEAM);
         vm.prank(TRADER);
-        pool.swapQuoteForToken{value: SPEND}(0, address(0));
+        pool.swapQuoteForToken{value: SPEND}(0, address(0), type(uint256).max);
 
         assertEq(pool.claimable(vault), _poolDev(pool, poolFee, 35, 0), "the vault takes the dev 35");
         assertEq(pool.claimable(TEAM) - teamBefore, _poolShare(pool, poolFee, 35), "the team takes its 35");
@@ -297,7 +298,7 @@ contract ReferralSurvivesGraduationTest is Test {
         uint256 poolFee = _poolFee(pool, SPEND);
         uint256 tokenBefore = pool.claimable(token);
         vm.prank(TRADER);
-        pool.swapQuoteForToken{value: SPEND}(0, address(0));
+        pool.swapQuoteForToken{value: SPEND}(0, address(0), type(uint256).max);
         assertEq(pool.claimable(vault), _poolDev(pool, poolFee, 0, 35), "the vault takes the dev 35");
         assertEq(pool.claimable(token) - tokenBefore, _poolShare(pool, poolFee, 35), "the token takes the holders' 35");
         assertEq(pool.claimable(TREASURY), _poolHouse(pool, poolFee), "Sigma's own 40");
@@ -337,7 +338,7 @@ contract ReferralSurvivesGraduationTest is Test {
 
         uint256 before = TRADER.balance;
         vm.prank(TRADER);
-        uint256 out = pool.swapQuoteForToken{value: SPEND}(0, ATTACKER);
+        uint256 out = pool.swapQuoteForToken{value: SPEND}(0, ATTACKER, type(uint256).max);
         assertEq(out, qOut, "the fill is the quoted fill, priced on the full fee");
         assertEq(before - TRADER.balance, SPEND - waived, "the buyer got the holders' 40 of 70 back");
         assertEq(pool.claimable(token), 0, "nothing for the holders in the hour");

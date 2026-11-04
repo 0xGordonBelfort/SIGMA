@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
 import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
@@ -37,7 +38,7 @@ contract SigmaBagworkFalsificationTest is Test {
 
     function setUp() public {
         curve = new SigmaBondingCurve(
-            address(this), AUTHORITY_TREASURY, INIT_VQ, 1 wei, 0, false, address(0), address(0)
+            address(this), AUTHORITY_TREASURY, INIT_VQ, 1 wei, 0, false, address(0), address(new SigmaPoolFactory())
         );
         factory = new SigmaBagworkFactory();
         curve.setBagworkConfig(address(factory));
@@ -56,8 +57,8 @@ contract SigmaBagworkFalsificationTest is Test {
     function _buy(address w, uint256 q) internal {
         vm.deal(w, w.balance + q);
         vm.prank(w);
-        if (address(pool) != address(0)) pool.swapQuoteForToken{value: q}(0, address(0));
-        else curve.buy{value: q}(address(token), 0, address(0));
+        if (address(pool) != address(0)) pool.swapQuoteForToken{value: q}(0, address(0), type(uint256).max);
+        else curve.buy{value: q}(address(token), 0, address(0), type(uint256).max);
     }
 
     function _sell(address w, uint256 t) internal {
@@ -65,19 +66,18 @@ contract SigmaBagworkFalsificationTest is Test {
         vm.prank(w);
         token.approve(venue, t);
         vm.prank(w);
-        if (venue == address(pool)) pool.swapTokenForQuote(t, 0, address(0));
-        else curve.sell(address(token), t, 0, address(0));
+        if (venue == address(pool)) pool.swapTokenForQuote(t, 0, address(0), type(uint256).max);
+        else curve.sell(address(token), t, 0, address(0), type(uint256).max);
     }
 
     function _graduate() internal {
-        pool = new SigmaPool(address(curve), address(token), CREATOR, AUTHORITY_TREASURY);
         (,,, uint256 refund) = curve.quoteBuy(address(token), 1_000 ether);
         uint256 crossing = 1_000 ether - refund;
         vm.deal(address(curve), address(curve).balance + crossing);
         vm.prank(address(curve));
-        curve.buy{value: crossing}(address(token), 0, address(0));
+        curve.buy{value: crossing}(address(token), 0, address(0), type(uint256).max);
         curve.graduate(address(token));
-        curve.migrate(address(token), address(pool));
+        pool = SigmaPool(payable(curve.migrate(address(token))));
     }
 
     /// An outflow the wall cannot refuse: what is left of 20% of the live
@@ -388,12 +388,12 @@ contract SigmaBagworkFalsificationTest is Test {
         token.approve(address(pool), tokens);
         vm.deal(lp, lp.balance + 10 ether);
         vm.prank(lp);
-        uint256 minted = pool.addLiquidity{value: 10 ether}(tokens, 1);
+        uint256 minted = pool.addLiquidity{value: 10 ether}(tokens, 1, type(uint256).max);
         assertGt(minted, 0);
         assertEq(pool.reserveToken(), token.balanceOf(address(pool)), "the reserve is what the pool holds");
         // Removing the whole position pays out of what is held, never more.
         vm.prank(lp);
-        (, uint256 tokensOut) = pool.removeLiquidity(minted, 0, 0);
+        (, uint256 tokensOut) = pool.removeLiquidity(minted, 0, 0, type(uint256).max);
         assertLe(tokensOut, tokens - (tokens * 300) / BPS, "shares were minted for what arrived, not what was sent");
         assertEq(pool.reserveToken(), token.balanceOf(address(pool)));
     }
@@ -425,7 +425,7 @@ contract SigmaBagworkFalsificationTest is Test {
         address a = actors[0];
         vm.deal(a, 1 ether);
         vm.prank(a);
-        curve.buy{value: 1 ether}(plain, 0, address(0));
+        curve.buy{value: 1 ether}(plain, 0, address(0), type(uint256).max);
         uint256 bal = SigmaBagworkToken(plain).balanceOf(a);
         // 100% out, by transfer then by sale, with no wall, no tax, no line.
         vm.prank(a);
@@ -434,7 +434,7 @@ contract SigmaBagworkFalsificationTest is Test {
         vm.prank(a);
         SigmaBagworkToken(plain).approve(address(curve), bal - bal / 2);
         vm.prank(a);
-        curve.sell(plain, bal - bal / 2, 0, address(0));
+        curve.sell(plain, bal - bal / 2, 0, address(0), type(uint256).max);
         assertEq(SigmaBagworkToken(plain).balanceOf(a), 0, "and has no wall");
     }
 
@@ -461,7 +461,10 @@ contract SigmaBagworkFalsificationTest is Test {
         SigmaBagworkToken t = venue.launch(0);
         address whale = actors[0];
         address sink = actors[1];
-        uint256 bag = 1_000_000e18;
+        // One whole token: since EVM-4 the valuation is `bag × price / 1e18`
+        // with an 18-decimal price, so a 1e18 bag makes the valuation the price
+        // itself and "one wei under the floor" stays exactly one wei.
+        uint256 bag = 1e18;
         venue.handOut(whale, bag);
         assertEq(t.balanceOf(whale), bag, "precondition: an untaxed hand-out is exact");
 
@@ -842,6 +845,13 @@ contract MockFloorVenue {
 
     function curveSpot(address) external view returns (uint256, uint256) {
         return (quoteReserve, tokenReserve);
+    }
+
+    /// The token now values bags at its venue's TWAP (review 2026-11-01); a
+    /// mock venue's "average" is just the figures the test set.
+    function twapPrice(address) external view returns (uint256) {
+        if (quoteReserve == 0 || tokenReserve == 0) return 0;
+        return (quoteReserve * 1e18) / tokenReserve;
     }
 
     function setSpot(uint256 quoteReserve_, uint256 tokenReserve_) external {

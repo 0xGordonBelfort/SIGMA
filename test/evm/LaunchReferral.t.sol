@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaBigRedFactory} from "../../contracts/evm/SigmaBigRedFactory.sol";
 import {SigmaGoldFactory} from "../../contracts/evm/SigmaGoldFactory.sol";
 import {SigmaGoldToken} from "../../contracts/evm/SigmaGoldToken.sol";
@@ -86,7 +87,7 @@ contract LaunchSplitTest is Test {
             0, // graduationFeeBps_: nothing here graduates
             false, // snipeTaxToLp_: the snipe tax is warped away, not routed
             address(bigRedFactory),
-            address(0) // poolFactory_: no migration in this suite
+            address(new SigmaPoolFactory()) // poolFactory_: no migration in this suite
         );
         vm.prank(AUTHORITY);
         curve.setGoldFactory(address(goldFactory));
@@ -126,7 +127,7 @@ contract LaunchSplitTest is Test {
         vm.prank(TRADER);
         // The third argument is the retired per-trade referrer, ignored by the
         // curve. address(0) is what every current caller passes.
-        curve.buy{value: amount}(token, 0, address(0));
+        curve.buy{value: amount}(token, 0, address(0), type(uint256).max);
     }
 
     function _sellHalf(address token) internal returns (uint256 feeCharged) {
@@ -139,11 +140,12 @@ contract LaunchSplitTest is Test {
         vm.prank(TRADER);
         IERC20(token).approve(address(curve), half);
         vm.prank(TRADER);
-        curve.sell(token, half, 0, address(0));
+        curve.sell(token, half, 0, address(0), type(uint256).max);
     }
 
     function _fee(uint256 amount) internal view returns (uint256) {
-        return (amount * curve.TRADE_FEE_BPS()) / curve.BPS_DENOMINATOR();
+        // Rounded UP, as the curve's feeCut does since review fix EVM-10.
+        return curve.feeCut(amount, curve.TRADE_FEE_BPS());
     }
 
     /// The legs as the contract cuts them, from its own constants so a constant
@@ -321,7 +323,7 @@ contract LaunchSplitTest is Test {
         address token = _launch(CREATOR, TEAM, 10, 60, 0, NO_HOUR, 0);
 
         vm.prank(TRADER);
-        curve.buy{value: SPEND}(token, 0, STRANGER);
+        curve.buy{value: SPEND}(token, 0, STRANGER, type(uint256).max);
 
         uint256 fee = _fee(SPEND);
         assertEq(curve.claimable(TEAM), _share(fee, 10), "the named team wallet was paid");
@@ -333,7 +335,7 @@ contract LaunchSplitTest is Test {
         vm.prank(TRADER);
         IERC20(token).approve(address(curve), half);
         vm.prank(TRADER);
-        curve.sell(token, half, 0, STRANGER);
+        curve.sell(token, half, 0, STRANGER, type(uint256).max);
 
         assertEq(curve.claimable(TEAM) - teamBefore, _share(sellFee, 10), "sell the same");
         assertEq(curve.claimable(STRANGER), 0, "still nothing");
@@ -344,7 +346,7 @@ contract LaunchSplitTest is Test {
     function test_SelfReferralByATraderIsInert() public {
         address token = _allDev(CREATOR);
         vm.prank(TRADER);
-        curve.buy{value: SPEND}(token, 0, TRADER);
+        curve.buy{value: SPEND}(token, 0, TRADER, type(uint256).max);
 
         uint256 fee = _fee(SPEND);
         assertEq(curve.claimable(TRADER), 0, "a trader cannot rebate themselves");
@@ -476,7 +478,7 @@ contract LaunchSplitTest is Test {
         vm.prank(TRADER);
         IERC20(token).approve(address(curve), half);
         vm.prank(TRADER);
-        curve.sell(token, half, 0, address(0));
+        curve.sell(token, half, 0, address(0), type(uint256).max);
 
         assertEq(TRADER.balance - before, qOut, "the seller receives exactly what quoteSell promised");
         uint256 fullFee = _fee(qOut + qFee);
@@ -496,7 +498,7 @@ contract LaunchSplitTest is Test {
         vm.warp(vm.getBlockTimestamp() + 10);
         vm.prank(CREATOR);
         address token = curve.launchAndBuySplit{value: SPEND}(
-            "LB", "LB", 0, farHour, TEAM, 10, 20, 40, 0, 0, 0
+            "LB", "LB", 0, farHour, TEAM, 10, 20, 40, 0, 0, 0, type(uint256).max
         );
 
         uint256 fee = _fee(SPEND);
@@ -513,7 +515,7 @@ contract LaunchSplitTest is Test {
     function test_LaunchAndBuySplit_RefusesABadSplit() public {
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.SplitSumMismatch.selector);
-        curve.launchAndBuySplit{value: SPEND}("LB", "LB", 0, farHour, TEAM, 10, 20, 50, 0, 0, 0);
+        curve.launchAndBuySplit{value: SPEND}("LB", "LB", 0, farHour, TEAM, 10, 20, 50, 0, 0, 0, type(uint256).max);
         assertEq(curve.launchCount(), 0);
     }
 

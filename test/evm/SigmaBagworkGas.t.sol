@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test, console2} from "forge-std/Test.sol";
 import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
 import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
@@ -38,7 +39,7 @@ contract SigmaBagworkGasTest is Test {
     SigmaPool internal plainPool;
 
     function setUp() public {
-        curve = new SigmaBondingCurve(address(this), TREASURY, 30 ether, 1 wei, 0, false, address(0), address(0));
+        curve = new SigmaBondingCurve(address(this), TREASURY, 30 ether, 1 wei, 0, false, address(0), address(new SigmaPoolFactory()));
         SigmaBagworkFactory factory = new SigmaBagworkFactory();
         curve.setBagworkConfig(address(factory));
         vm.prank(CREATOR);
@@ -52,7 +53,7 @@ contract SigmaBagworkGasTest is Test {
         vm.deal(w, w.balance + q);
         vm.prank(w);
         gas = gasleft();
-        curve.buy{value: q}(t, 0, address(0));
+        curve.buy{value: q}(t, 0, address(0), type(uint256).max);
         gas -= gasleft();
     }
 
@@ -61,7 +62,7 @@ contract SigmaBagworkGasTest is Test {
         SigmaLaunchToken(t).approve(address(curve), amt);
         vm.prank(w);
         gas = gasleft();
-        curve.sell(t, amt, 0, address(0));
+        curve.sell(t, amt, 0, address(0), type(uint256).max);
         gas -= gasleft();
     }
 
@@ -73,14 +74,13 @@ contract SigmaBagworkGasTest is Test {
     }
 
     function _graduateInto(address t) internal returns (SigmaPool p) {
-        p = new SigmaPool(address(curve), t, CREATOR, TREASURY);
         (,,, uint256 refund) = curve.quoteBuy(t, 1_000 ether);
         uint256 crossing = 1_000 ether - refund;
         vm.deal(address(curve), address(curve).balance + crossing);
         vm.prank(address(curve));
-        curve.buy{value: crossing}(t, 0, address(0));
+        curve.buy{value: crossing}(t, 0, address(0), type(uint256).max);
         curve.graduate(t);
-        curve.migrate(t, address(p));
+        p = SigmaPool(payable(curve.migrate(t)));
     }
 
     function test_gasReport() public {
@@ -133,11 +133,11 @@ contract SigmaBagworkGasTest is Test {
         vm.deal(A, 10 ether);
         vm.prank(A);
         g = gasleft();
-        plainPool.swapQuoteForToken{value: 1 ether}(0, address(0));
+        plainPool.swapQuoteForToken{value: 1 ether}(0, address(0), type(uint256).max);
         uint256 gPlainPoolBuy = g - gasleft();
         vm.prank(A);
         g = gasleft();
-        bagPool.swapQuoteForToken{value: 1 ether}(0, address(0));
+        bagPool.swapQuoteForToken{value: 1 ether}(0, address(0), type(uint256).max);
         uint256 gBagPoolBuy = g - gasleft();
         console2.log("pool buy                    plain %d  bagwork %d  delta %d", gPlainPoolBuy, gBagPoolBuy, gBagPoolBuy - gPlainPoolBuy);
 
@@ -146,13 +146,13 @@ contract SigmaBagworkGasTest is Test {
         plain.approve(address(plainPool), sellAmt);
         vm.prank(A);
         g = gasleft();
-        plainPool.swapTokenForQuote(sellAmt, 0, address(0));
+        plainPool.swapTokenForQuote(sellAmt, 0, address(0), type(uint256).max);
         uint256 gPlainPoolSell = g - gasleft();
         vm.prank(A);
         bag.approve(address(bagPool), sellAmt);
         vm.prank(A);
         g = gasleft();
-        bagPool.swapTokenForQuote(sellAmt, 0, address(0));
+        bagPool.swapTokenForQuote(sellAmt, 0, address(0), type(uint256).max);
         uint256 gBagPoolSell = g - gasleft();
         console2.log("pool sell, inside wall      plain %d  bagwork %d  delta %d", gPlainPoolSell, gBagPoolSell, gBagPoolSell - gPlainPoolSell);
     }

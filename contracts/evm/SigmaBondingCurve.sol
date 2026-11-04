@@ -83,6 +83,9 @@ interface ISigmaBagworkFactory {
 interface ISigmaBagworkToken {
     function setPool(address pool) external;
     function setBigRed(address bigRed) external;
+    /// The token's own transfer tax, 0-300 bps. Read so a buy's slippage
+    /// floor and the quote views can speak in what the buyer RECEIVES.
+    function taxBps() external view returns (uint16);
 }
 
 /// @title SigmaBondingCurve
@@ -265,6 +268,18 @@ contract SigmaBondingCurve {
     ///         The vault redirects the DEV share only (O3), so it would be
     ///         inert — refused for the same reason a bare trigger is.
     error BigRedNothingToRedirect();
+    /// @notice A trade or liquidity call landed after its caller's deadline.
+    error Expired();
+    /// @notice A timelocked admin function was called other than through
+    ///         `executeAdmin` (or an op that is not timelockable was queued).
+    error NotTimelock();
+    error TimelockOpNotAllowed();
+    error TimelockNotQueued();
+    error TimelockNotReady();
+    error TimelockExpired();
+    /// @notice `acceptAuthority` was called by someone other than the
+    ///         pending authority.
+    error NotPendingAuthority();
 
     // ── Fee constants (bps). These are READ by the fee math below. ──────────
     uint16 public constant BPS_DENOMINATOR = 10_000;
@@ -295,6 +310,36 @@ contract SigmaBondingCurve {
     /// @notice Safety ceiling on the configurable graduation fee. Mirrors
     ///         constants.rs:47 MAX_FEE_BPS.
     uint16 public constant MAX_FEE_BPS = 500;
+    /// @notice HARD CEILING on the graduation fee, 1.00%. Enforced by the
+    ///         constructor and by the (timelocked) setConfig.
+    ///
+    /// ⚠️ WHY 100 AND NOT MAX_FEE_BPS (500). The graduation fee is taken from
+    /// the raise in one shot, at the moment every holder's liquidity is being
+    /// locked, so a 5% ceiling let one key move 5% of every graduating raise
+    /// to the treasury. The deploy default is 0 (scripts/evm/deploy-launchpad.ts,
+    /// `--graduation-fee-bps` default) and Solana's GRADUATION_FEE_BPS is 0;
+    /// the only non-zero value anywhere in the tree is FeeSplit.t.sol's 100.
+    /// 100 keeps that configuration legal and nothing above it. The value a
+    /// market graduates at is ALSO snapshotted per market at creation
+    /// (`marketGraduationFeeBps`), so a change only affects future launches.
+    uint16 public constant MAX_GRADUATION_FEE_BPS = 100;
+
+    /// @notice Minimum delay between `scheduleAdmin` and `executeAdmin`.
+    ///         48h: long enough for holders and indexers to see a queued
+    ///         treasury / fee / authority change and react (exits are never
+    ///         paused — see `sell`), short enough for routine operations.
+    uint256 public constant TIMELOCK_DELAY = 48 hours;
+    /// @notice A queued op not executed within this window after its ETA is
+    ///         dead and must be re-queued, so a forgotten op cannot be fired
+    ///         months later in a different context.
+    uint256 public constant TIMELOCK_GRACE_PERIOD = 14 days;
+
+    /// @notice Averaging window for the per-market TWAP (`twapPrice`). The
+    ///         average covers between one and two windows of history.
+    uint32 public constant TWAP_PERIOD = 30 minutes;
+    /// @notice Fixed-point scale of every price this contract reports:
+    ///         wei of quote per base unit of token, times 1e18.
+    uint256 public constant PRICE_SCALE = 1e18;
 
     // ── Curve constants, token side (mirrors constants.rs at 1e18) ──────────
     uint256 public constant TOTAL_SUPPLY = 1_000_000_000e18; // 1e9 * 1e18
@@ -345,6 +390,12 @@ contract SigmaBondingCurve {
 
     // ── Config (mirrors the Solana ["config"] PDA singleton) ────────────────
     address public authority;
+    /// @notice Set by a (timelocked) `transferAuthority`; becomes `authority`
+    ///         only when it calls `acceptAuthority` itself.
+    address public pendingAuthority;
+    /// @notice keccak256(calldata) => earliest execution time, for every
+    ///         admin op queued through `scheduleAdmin`. Zero = not queued.
+    mapping(bytes32 => uint256) public timelockEta;
     address public treasury;
     uint16 public graduationFeeBps;
     bool public paused;
@@ -566,6 +617,32 @@ contract SigmaBondingCurve {
     mapping(address => Market) public markets;
     address[] public allMarkets;
 
+    /// @notice The graduation fee each market will pay, SNAPSHOTTED at
+    ///         creation from `graduationFeeBps`. A mapping, not a Market
+    ///         field, for the tuple-arity reason recorded on `splits`.
+    ///
+    /// ⚠️ THIS IS WHAT graduate() READS. It used to read the live config,
+    /// which the authority could raise (to MAX_FEE_BPS = 5%) in the block
+    /// before a graduation and take 5% of the raise. Now a change — which is
+    /// itself timelocked and capped at MAX_GRADUATION_FEE_BPS — only reaches
+    /// launches created after it.
+    mapping(address => uint16) public marketGraduationFeeBps;
+
+    /// @dev Per-market time-weighted average price state. Uniswap-v2-style
+    ///      cumulative price plus two checkpoints at least TWAP_PERIOD apart.
+    struct PriceObs {
+        uint256 cumulative;
+        uint64 timestamp;
+    }
+    struct Twap {
+        uint256 cumulative;
+        uint64 lastUpdate;
+        PriceObs older;
+        PriceObs newer;
+        uint256 openPrice;
+    }
+    mapping(address => Twap) private _twap;
+
     /// @notice Pull-payment balances, in wei. Creator, treasury, anyone owed.
     mapping(address => uint256) public claimable;
 
@@ -617,6 +694,12 @@ contract SigmaBondingCurve {
     ///         creator made.
     event BagworkLaunch(address indexed token, uint16 taxBps);
     event BagworkConfigUpdated(address bagworkFactory);
+    event PausedSet(bool paused);
+    event AdminScheduled(bytes32 indexed id, bytes data, uint256 eta);
+    event AdminExecuted(bytes32 indexed id, bytes data);
+    event AdminCancelled(bytes32 indexed id);
+    event AuthorityProposed(address indexed pending);
+    event AuthorityTransferred(address indexed previous, address indexed next);
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrancy();
@@ -627,6 +710,17 @@ contract SigmaBondingCurve {
 
     modifier onlyAuthority() {
         if (msg.sender != authority) revert NotAuthority();
+        _;
+    }
+
+    /// @dev Reachable ONLY through `executeAdmin`, i.e. after TIMELOCK_DELAY.
+    modifier onlyTimelock() {
+        if (msg.sender != address(this)) revert NotTimelock();
+        _;
+    }
+
+    modifier beforeDeadline(uint256 deadline) {
+        if (block.timestamp > deadline) revert Expired();
         _;
     }
 
@@ -642,7 +736,12 @@ contract SigmaBondingCurve {
     ) {
         if (authority_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         if (initVirtualQuote_ == 0) revert MathError();
-        if (graduationFeeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
+        if (graduationFeeBps_ > MAX_GRADUATION_FEE_BPS) revert FeeTooHigh();
+        // The pool factory is now the ONLY way a raise leaves the curve —
+        // migrate() and migrateStalled() both deploy through it — so a curve
+        // built without one could never migrate anything. Refused here, at
+        // the one moment the mistake is free.
+        if (poolFactory_ == address(0) || poolFactory_.code.length == 0) revert ZeroAddress();
         // The invariant the Solana program does not have: the legs must sum to
         // the total, checked at construction rather than asserted in a comment.
         // THREE terms: 70 + 20 + 40. The fourth (REFERRAL_FEE_BPS) retired with
@@ -661,24 +760,27 @@ contract SigmaBondingCurve {
         poolFactory = poolFactory_;
     }
 
-    // ── Curve math — the exact semantics of curve.rs ────────────────────────
-    // Forward helpers FLOOR (Solidity integer division already does). The two
-    // inverses round UP. That asymmetry is load-bearing and is copied
-    // deliberately: see curve.rs:36-43. Flooring `newVt` makes the fill up to
-    // one base unit larger, so rounding runs in the BUYER's favour and k shrinks
-    // very slightly per buy; `quoteInForTokens` is the exact inverse of that
-    // floor and is only safe because of it.
+    // ── Curve math ──────────────────────────────────────────────────────────
+    // ⚠️ EVERY ROUNDING NOW RUNS IN THE CURVE'S FAVOUR (review 2026-11-01,
+    // findings #5/#6, the EVM twin of Solana L-1/L-2). The forward helpers used
+    // to FLOOR the new reserve, which handed the trader up to one base unit /
+    // one wei per trade and shrank k on every buy AND every sell (measured:
+    // 50 of 50 of each). Both now CEIL the new reserve, so k never decreases.
+    // `quoteInForTokens` and `grossUp` are unchanged: ceil(k / targetVt) is
+    // still the exact smallest input under a ceiled forward, and with fees
+    // rounded UP, ceil(net * 1e4 / (1e4 - bps)) is the exact smallest gross.
 
-    /// @dev `amount * bps / 10_000`, floored. Mirrors curve.rs:14-21.
+    /// @dev `ceil(amount * bps / 10_000)` — fees round UP, so no trade of any
+    ///      size is fee-free (a 76-wei sell used to pay 0). Rates unchanged.
     function feeCut(uint256 amount, uint16 bps) public pure returns (uint256) {
-        return (amount * bps) / BPS_DENOMINATOR;
+        return (amount * bps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
     }
 
-    /// @dev out = vt - floor(k / (vs + dQuote)). Mirrors curve.rs:25-47.
+    /// @dev out = vt - ceil(k / (vs + dQuote)).
     function buyTokensOut(uint256 vs, uint256 vt, uint256 quoteForCurve) public pure returns (uint256) {
         uint256 k = vs * vt;
         uint256 newVs = vs + quoteForCurve;
-        uint256 newVt = k / newVs;
+        uint256 newVt = (k + newVs - 1) / newVs; // ceilDiv: the curve keeps the dust
         return vt - newVt;
     }
 
@@ -701,11 +803,11 @@ contract SigmaBondingCurve {
         return (net * BPS_DENOMINATOR + denom - 1) / denom; // ceilDiv
     }
 
-    /// @dev out = vs - floor(k / (vt + dTok)). Mirrors curve.rs:102-116.
+    /// @dev out = vs - ceil(k / (vt + dTok)).
     function sellQuoteOut(uint256 vs, uint256 vt, uint256 tokensIn) public pure returns (uint256) {
         uint256 k = vs * vt;
         uint256 newVt = vt + tokensIn;
-        uint256 newVs = k / newVt;
+        uint256 newVs = (k + newVt - 1) / newVt; // ceilDiv: the curve keeps the dust
         return vs - newVs;
     }
 
@@ -826,8 +928,9 @@ contract SigmaBondingCurve {
     /// abi.decode here would move a compile-time check to runtime and strip
     /// the ABI of its own documentation.
     ///
-    /// @param minTokensOut Slippage floor for the creator's buy. A revert here
-    ///        undoes the launch too, which is the point of it being one call.
+    /// @param minTokensOut Slippage floor for the creator's buy, on what the
+    ///        creator RECEIVES. A revert here undoes the launch too.
+    /// @param deadline Unix seconds after which the whole call reverts.
     function launchAndBuySplit(
         string calldata name_,
         string calldata symbol_,
@@ -839,8 +942,9 @@ contract SigmaBondingCurve {
         uint16 holdersBps,
         uint16 bigRedBuybackBps,
         uint256 bigRedAutoTriggerMcap,
-        uint256 minTokensOut
-    ) external payable nonReentrant returns (address token) {
+        uint256 minTokensOut,
+        uint256 deadline
+    ) external payable nonReentrant beforeDeadline(deadline) returns (address token) {
         token = _createLaunchSplit(
             name_,
             symbol_,
@@ -940,6 +1044,13 @@ contract SigmaBondingCurve {
         m.tradingStartsAt = uint64(block.timestamp) + delaySeconds;
         // The stall clock starts here and is reset by every trade below.
         m.lastActivityAt = uint64(block.timestamp);
+        // The graduation fee this market will pay, fixed now (see the field).
+        marketGraduationFeeBps[token] = graduationFeeBps;
+        // TWAP origin: the opening price, observed at creation.
+        Twap storage t = _twap[token];
+        t.lastUpdate = uint64(block.timestamp);
+        t.newer = PriceObs(0, uint64(block.timestamp));
+        t.openPrice = _spotPrice(m);
     }
 
     /// @notice Create a BAGWORK market: the same curve, the same open-time rule
@@ -1050,10 +1161,16 @@ contract SigmaBondingCurve {
     /// that it is unused — that unusedness is the point, and the ABI keeps the
     /// type and position. SigmaPool's slot is the same: it reads this curve's
     /// split by staticcall and honours nothing a swapper passes.
-    function buy(address token, uint256 minTokensOut, address /* referrer */ )
+    ///
+    /// ⚠️ `deadline` IS NEW (review 2026-11-01) AND CHANGES THE SELECTOR, from
+    /// buy(address,uint256,address) to buy(address,uint256,address,uint256).
+    /// A transaction held by a wallet or a sequencer used to execute whenever
+    /// it landed; now it reverts `Expired` once block.timestamp > deadline.
+    function buy(address token, uint256 minTokensOut, address, /* referrer */ uint256 deadline)
         external
         payable
         nonReentrant
+        beforeDeadline(deadline)
     {
         _buy(token, msg.value, minTokensOut, true);
     }
@@ -1087,6 +1204,8 @@ contract SigmaBondingCurve {
         // atomically undoes the launch as well.
         if (block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
         if (quoteIn < minBuyQuote) revert TradeTooSmall();
+        // Fold the pre-trade price into the TWAP before anything moves it.
+        _twapAccumulate(token, m);
 
         // Snipe tax first, off the gross. It is a tax on entering early, so it
         // must not be discounted by the trade fee that follows it.
@@ -1143,7 +1262,7 @@ contract SigmaBondingCurve {
             refund = quoteIn - executedGross;
         }
         if (tokensOut == 0) revert InsufficientCurveTokens();
-        if (tokensOut < minTokensOut) revert SlippageExceeded();
+        // The slippage floor is checked BELOW, on what the buyer receives.
 
         // Gold, inside the hour: the HOLDERS share of the creator leg comes
         // back to the buyer with the clamp refund. The curve still received
@@ -1161,7 +1280,15 @@ contract SigmaBondingCurve {
         // eventually looks abandoned.
         m.lastActivityAt = uint64(block.timestamp);
 
+        // ── THE FLOOR IS ON WHAT ARRIVES (review #13) ──
+        // A Bagwork token taxes the curve -> buyer transfer, so `tokensOut`
+        // overstated the fill by up to 3% and a buyer whose floor was the exact
+        // quote landed 3% under it. Measure the buyer's balance across the
+        // transfer and hold the floor against that. Plain and Gold tokens
+        // deliver `tokensOut` exactly, so nothing changes for them.
+        uint256 held = IERC20(token).balanceOf(msg.sender);
         if (!IERC20(token).transfer(msg.sender, tokensOut)) revert TransferFailed();
+        if (IERC20(token).balanceOf(msg.sender) - held < minTokensOut) revert SlippageExceeded();
         if (refund + goldRefund > 0) _send(msg.sender, refund + goldRefund);
 
         // quoteAmount and feePaid are what the buyer was CHARGED, net of a
@@ -1192,14 +1319,30 @@ contract SigmaBondingCurve {
     /// it nowhere: the two paths share `_routeFee`, and one of them still
     /// claiming to honour a per-trade referrer is how a caller learns the
     /// wrong rule from the ABI.
-    function sell(address token, uint256 tokensIn, uint256 minQuoteOut, address /* referrer */ )
-        external
-        nonReentrant
-    {
-        if (paused) revert Paused();
+    ///
+    /// ⚠️ SELLS IGNORE `paused` (review 2026-11-01). Pause stops NEW risk
+    /// entering — creates and buys — and never traps holders: it used to gate
+    /// this function too, with no expiry, so one key could freeze every exit
+    /// on every bonding market indefinitely. The AMM has no pause at all, so
+    /// after this change no venue can hold a holder's exit hostage.
+    ///
+    /// ⚠️ `deadline` IS NEW and changes the selector to
+    /// sell(address,uint256,uint256,address,uint256).
+    function sell(
+        address token,
+        uint256 tokensIn,
+        uint256 minQuoteOut,
+        address, /* referrer */
+        uint256 deadline
+    ) external nonReentrant beforeDeadline(deadline) {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
+        // LOCKED AT SELLOUT (review #8, mirrors the Solana L-4 fix). Once the
+        // curve has sold its last token the market waits only for graduate();
+        // a sell here would re-open the curve and let anyone keep a market
+        // from ever reaching the sellout graduation now requires.
+        if (m.realTokenReserves == 0) revert NotActive();
         // Both directions. A gate on buy alone leaves the pre-open window
         // one-directional, which is not a closed market.
         if (block.timestamp < m.tradingStartsAt) revert TradingNotOpen();
@@ -1226,6 +1369,9 @@ contract SigmaBondingCurve {
         // sit before it. Harmless and unavoidable: the floor cannot be checked
         // against a figure that is not known until the tokens land, and a
         // revert below unwinds the transfer with it.
+        // TWAP first, so a Bagwork wall valuation inside the transfer below
+        // reads an average whose newest second is already closed.
+        _twapAccumulate(token, m);
         uint256 held = IERC20(token).balanceOf(address(this));
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensIn)) revert TransferFailed();
         uint256 received = IERC20(token).balanceOf(address(this)) - held;
@@ -1239,6 +1385,9 @@ contract SigmaBondingCurve {
         // final holder, permanently, with a MathError that named nothing.
         // Clamping pays out everything the curve actually holds.
         if (quoteOutGross > m.realQuoteReserves) quoteOutGross = m.realQuoteReserves;
+        // A sell worth nothing is refused rather than absorbed: the seller's
+        // tokens would vanish into the reserve for 0 wei.
+        if (quoteOutGross == 0) revert TradeTooSmall();
         uint256 fee = feeCut(quoteOutGross, TRADE_FEE_BPS);
         uint256 quoteOut = quoteOutGross - fee;
         if (quoteOut < minQuoteOut) revert SlippageExceeded();
@@ -1253,10 +1402,12 @@ contract SigmaBondingCurve {
         m.virtualQuote -= quoteOutGross;
         m.realQuoteReserves -= quoteOutGross;
         m.realTokenReserves += received;
-        // Reset the stall clock. sweepStalledReserve measures staleness, not
-        // age, so every trade has to push it forward or a live market
-        // eventually looks abandoned.
-        m.lastActivityAt = uint64(block.timestamp);
+        // Reset the stall clock — but ONLY for a sell at least the size of the
+        // minimum buy (review #7, mirrors the Solana L-3 fix). A 1-base-unit
+        // sell for 0 wei used to stamp it, so anyone could keep a dead market
+        // "alive" for gas every 89 days and hold its LP / protocol / snipe-tax
+        // reserves out of sweepStalledReserve forever.
+        if (quoteOutGross >= minBuyQuote) m.lastActivityAt = uint64(block.timestamp);
 
         _send(msg.sender, quoteOut + goldRefund);
 
@@ -1283,10 +1434,18 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated) revert AlreadyGraduated();
-        if (m.realQuoteReserves < graduationQuote) revert NotGraduatable();
+        // ⚠️ AT SELLOUT, NOT AT THE QUOTE THRESHOLD (review #8, the Solana L-4
+        // choice). Graduating on `realQuoteReserves >= graduationQuote` fired
+        // up to ~13,043 tokens before the curve emptied, and _migrateInto moves
+        // only lpReservedTokens — so those tokens stayed in this contract with
+        // no function able to move them. The sellout raise is the 85/30 point
+        // (>= graduationQuote by construction of the curve shape), the last
+        // buy is clamped and re-priced, and sell() locks at sellout, so this
+        // cannot be raced.
+        if (m.realTokenReserves != 0) revert NotGraduatable();
 
         uint256 raised = m.realQuoteReserves;
-        uint256 gradFee = feeCut(raised, graduationFeeBps);
+        uint256 gradFee = feeCut(raised, marketGraduationFeeBps[token]);
         // Graduation is where the held legs stop being held: the protocol leg
         // becomes revenue, the LP leg becomes liquidity.
         uint256 heldProtocol = m.protocolFeeReserve;
@@ -1310,7 +1469,16 @@ contract SigmaBondingCurve {
     /// @dev    `pool` is the AMM pool contract for this token. The pool's own
     ///         `seed` entrypoint is what locks the liquidity; this contract
     ///         only hands over the assets and marks the market migrated.
-    function migrate(address token, address pool) external nonReentrant onlyAuthority {
+    ///
+    /// ⚠️ IT NO LONGER TAKES A POOL (review 2026-11-01). It accepted any
+    /// address that had code, answered seed() and returned true from
+    /// seeded() — which a 20-line contract does — so the authority key alone
+    /// stood between the whole raise and an attacker's "pool". It now deploys
+    /// the pool through `poolFactory`, exactly as migrateStalled does, so a
+    /// wrong destination is not expressible. Selector changed to
+    /// migrate(address). Returns the pool it deployed (also on Market.pool).
+    function migrate(address token) external nonReentrant onlyAuthority returns (address pool) {
+        pool = _deployPool(token);
         _migrateInto(token, pool);
     }
 
@@ -1347,15 +1515,18 @@ contract SigmaBondingCurve {
         if (m.migrated) revert AlreadyGraduated();
         if (m.lastActivityAt == 0) revert NotStalled();
         if (block.timestamp < uint256(m.lastActivityAt) + STALL_PERIOD) revert NotStalled();
-        if (poolFactory == address(0)) revert ZeroAddress();
+        _migrateInto(token, _deployPool(token));
+    }
 
-        address pool = ISigmaPoolFactory(poolFactory).create(
-            address(this),
-            token,
-            m.creator,
-            treasury
-        );
-        _migrateInto(token, pool);
+    /// @dev The ONE way a pool comes into existence for a market: the
+    ///      immutable factory, with this contract as launchpad and the live
+    ///      treasury. Both migrate paths use it.
+    function _deployPool(address token) private returns (address) {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        if (!m.graduated) revert NotGraduatable();
+        if (m.migrated) revert AlreadyGraduated();
+        return ISigmaPoolFactory(poolFactory).create(address(this), token, m.creator, treasury);
     }
 
     function _migrateInto(address token, address pool) private {
@@ -1459,6 +1630,9 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated) revert AlreadyGraduated();
+        // A SOLD-OUT market is not stalled, it is graduatable (anyone may call
+        // graduate()); its held legs belong to the pool seed.
+        if (m.realTokenReserves == 0) revert NotStalled();
         // A market with no activity stamp is not provably stalled. Without
         // this, an unstamped (zero) clock reads as "last traded at the epoch"
         // and the sweep would be open immediately — a guard that fails OPEN is
@@ -1485,15 +1659,100 @@ contract SigmaBondingCurve {
         emit Claimed(msg.sender, amount);
     }
 
+    /// @notice Withdraw the CALLER's accrued fees to another address (review
+    ///         #12/#13). A team wallet, creator or vault that is a contract
+    ///         unable to receive ETH could only ever call claim() and revert,
+    ///         stranding its balance forever. Only the owner of the balance
+    ///         can move it; `to` is just where it goes.
+    function claimTo(address payable to) external nonReentrant {
+        if (to == address(0)) revert ZeroAddress();
+        uint256 amount = claimable[msg.sender];
+        if (amount == 0) revert NothingToClaim();
+        claimable[msg.sender] = 0;
+        _send(to, amount);
+        emit Claimed(msg.sender, amount);
+    }
+
     // ── Authority ───────────────────────────────────────────────────────────
 
-    function setConfig(address treasury_, uint16 graduationFeeBps_, bool paused_) external onlyAuthority {
+    // ── Timelock (review 2026-11-01) ──
+    // Sensitive admin ops — treasury, graduation fee, authority hand-over,
+    // re-pointing the Bagwork factory — are `onlyTimelock`: callable only by
+    // this contract itself, which happens only inside `executeAdmin`, at least
+    // TIMELOCK_DELAY after the exact calldata was queued with `scheduleAdmin`.
+    // The authority is expected to be a Safe multisig (see
+    // docs in evm-fixes-summary / deploy-launchpad.ts); the delay is enforced
+    // here so it holds whatever the authority is. Routine and emergency ops
+    // stay immediate: setPaused (which can no longer trap exits),
+    // migrate (which can no longer choose a destination), syncPoolTreasury
+    // (which can only push the CURRENT treasury), and the one-shot
+    // setGoldFactory / first setBagworkConfig used at bring-up.
+
+    /// @notice Queue an admin call. `data` is the full calldata of one of the
+    ///         timelocked functions. Returns its id, keccak256(data).
+    function scheduleAdmin(bytes calldata data) external onlyAuthority returns (bytes32 id) {
+        if (data.length < 4) revert TimelockOpNotAllowed();
+        bytes4 sel = bytes4(data[:4]);
+        if (
+            sel != this.setConfig.selector && sel != this.transferAuthority.selector
+                && sel != this.setBagworkConfig.selector
+        ) revert TimelockOpNotAllowed();
+        id = keccak256(data);
+        // A live entry cannot be re-queued (that would reset its clock); an
+        // EXPIRED one can, so a lapsed op does not need a cancel first.
+        uint256 queued = timelockEta[id];
+        if (queued != 0 && block.timestamp <= queued + TIMELOCK_GRACE_PERIOD) revert AlreadySet();
+        uint256 eta = block.timestamp + TIMELOCK_DELAY;
+        timelockEta[id] = eta;
+        emit AdminScheduled(id, data, eta);
+    }
+
+    /// @notice Run a queued admin call once its delay has passed.
+    function executeAdmin(bytes calldata data) external onlyAuthority {
+        bytes32 id = keccak256(data);
+        uint256 eta = timelockEta[id];
+        if (eta == 0) revert TimelockNotQueued();
+        if (block.timestamp < eta) revert TimelockNotReady();
+        if (block.timestamp > eta + TIMELOCK_GRACE_PERIOD) revert TimelockExpired();
+        delete timelockEta[id];
+        (bool ok, bytes memory ret) = address(this).call(data);
+        if (!ok) {
+            // memory-safe: only reads `ret`. Unannotated assembly turns off
+            // via_ir's stack-to-memory mover and the 18-word `markets` getter
+            // then fails with stack-too-deep.
+            assembly ("memory-safe") {
+                revert(add(ret, 0x20), mload(ret))
+            }
+        }
+        emit AdminExecuted(id, data);
+    }
+
+    /// @notice Drop a queued admin call.
+    function cancelAdmin(bytes32 id) external onlyAuthority {
+        if (timelockEta[id] == 0) revert TimelockNotQueued();
+        delete timelockEta[id];
+        emit AdminCancelled(id);
+    }
+
+    /// @notice Treasury and graduation fee. TIMELOCKED. The fee is capped at
+    ///         MAX_GRADUATION_FEE_BPS and reaches only markets created after
+    ///         it (see marketGraduationFeeBps).
+    ///
+    /// ⚠️ SIGNATURE CHANGED from setConfig(address,uint16,bool): pause is its
+    /// own immediate call now, so an emergency never waits 48h.
+    function setConfig(address treasury_, uint16 graduationFeeBps_) external onlyTimelock {
         if (treasury_ == address(0)) revert ZeroAddress();
-        if (graduationFeeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
+        if (graduationFeeBps_ > MAX_GRADUATION_FEE_BPS) revert FeeTooHigh();
         treasury = treasury_;
         graduationFeeBps = graduationFeeBps_;
+        emit ConfigUpdated(treasury_, graduationFeeBps_, paused);
+    }
+
+    /// @notice Emergency stop for creates and buys. IMMEDIATE, and cannot
+    ///         trap anyone: sells, claims, graduation and migration ignore it.
+    function setPaused(bool paused_) external onlyAuthority {
         paused = paused_;
-        emit ConfigUpdated(treasury_, graduationFeeBps_, paused_);
+        emit PausedSet(paused_);
     }
 
     /// @notice Push this contract's current treasury to a pool it seeded.
@@ -1508,9 +1767,21 @@ contract SigmaBondingCurve {
         ISigmaPool(pool).setTreasury(treasury);
     }
 
-    function transferAuthority(address next) external onlyAuthority {
+    /// @notice Step 1 of 2, TIMELOCKED: propose the next authority. It takes
+    ///         effect only when `next` calls `acceptAuthority` — a typo can no
+    ///         longer hand the contract to an address nobody controls.
+    function transferAuthority(address next) external onlyTimelock {
         if (next == address(0)) revert ZeroAddress();
-        authority = next;
+        pendingAuthority = next;
+        emit AuthorityProposed(next);
+    }
+
+    /// @notice Step 2 of 2: the proposed authority takes over.
+    function acceptAuthority() external {
+        if (msg.sender != pendingAuthority || msg.sender == address(0)) revert NotPendingAuthority();
+        emit AuthorityTransferred(authority, msg.sender);
+        authority = msg.sender;
+        pendingAuthority = address(0);
     }
 
     /// @notice Name the Gold factory. Once. See the field for why this is a
@@ -1536,7 +1807,14 @@ contract SigmaBondingCurve {
     ///         exception for the dollar-stable pool this call also wrote. See
     ///         `bagworkFactory`'s docblock for that history, and for why this
     ///         is not one-shot the way `setGoldFactory` is.
-    function setBagworkConfig(address bagworkFactory_) external onlyAuthority {
+    ///
+    /// ⚠️ FIRST WRITE IMMEDIATE, RE-POINTS TIMELOCKED (review 2026-11-01). The
+    /// bring-up binding needs no wait; every later re-point decides the code
+    /// of future launches and so goes through scheduleAdmin/executeAdmin.
+    function setBagworkConfig(address bagworkFactory_) external {
+        if (bagworkFactory == address(0) ? msg.sender != authority : msg.sender != address(this)) {
+            revert NotTimelock();
+        }
         if (bagworkFactory_ == address(0)) revert ZeroAddress();
         // Must be a CONTRACT, the same check setGoldFactory makes and for the
         // same reason: an EOA typo passes a non-zero check, and the failure
@@ -1625,12 +1903,18 @@ contract SigmaBondingCurve {
         uint256 waived = _goldWaived(token, fee);
         fee -= waived;
         refund += waived;
+        // NET of a Bagwork token's transfer tax: what the buyer will RECEIVE,
+        // which is what buy() now holds the slippage floor against.
+        tokensOut -= _bagworkTax(token, tokensOut);
     }
 
     function quoteSell(address token, uint256 tokensIn) external view returns (uint256 quoteOut, uint256 fee) {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
-        uint256 gross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn);
+        // Priced on what the curve will RECEIVE (net of a Bagwork tax) and
+        // clamped exactly as sell() clamps, so the preview is the trade.
+        uint256 gross = sellQuoteOut(m.virtualQuote, m.virtualToken, tokensIn - _bagworkTax(token, tokensIn));
+        if (gross > m.realQuoteReserves) gross = m.realQuoteReserves;
         fee = feeCut(gross, TRADE_FEE_BPS);
         quoteOut = gross - fee;
         // Mirror of sell(): the waived holders share is paid out with the net quote.
@@ -1639,7 +1923,61 @@ contract SigmaBondingCurve {
         quoteOut += waived;
     }
 
+    /// @notice Time-weighted average price of `token` on the curve: wei of
+    ///         quote per base unit, x PRICE_SCALE, averaged over the last one
+    ///         to two TWAP_PERIODs (or since creation, if younger).
+    ///
+    /// ⚠️ THIS, NOT `curveSpot`, IS WHAT A BAGWORK TOKEN VALUES BAGS AT
+    /// (review 2026-11-01, EVM-3). Spot could be pushed down in the same block
+    /// by a second wallet so a whale's bag read "under the 0.5 ETH floor" and
+    /// escaped the 20%/24h wall. A price moved inside the current second has
+    /// zero weight here, and moving the average needs the price HELD for a
+    /// meaningful part of the window against every arbitrageur.
+    function twapPrice(address token) public view returns (uint256) {
+        Market storage m = markets[token];
+        if (m.token == address(0)) revert UnknownMarket();
+        Twap storage t = _twap[token];
+        uint256 cum = t.cumulative + _spotPrice(m) * (block.timestamp - t.lastUpdate);
+        // The NEWEST checkpoint at least TWAP_PERIOD old, so the window is
+        // [30 min, ~60 min] while the market trades and never stretches back
+        // over a long-stale history when it goes quiet (a quiet market's
+        // price since its last checkpoint is its spot, held).
+        PriceObs memory ref =
+            (block.timestamp - t.newer.timestamp >= TWAP_PERIOD || t.older.timestamp == 0) ? t.newer : t.older;
+        if (block.timestamp <= ref.timestamp) return t.openPrice;
+        return (cum - ref.cumulative) / (block.timestamp - ref.timestamp);
+    }
+
     // ── Internals ───────────────────────────────────────────────────────────
+
+    function _spotPrice(Market storage m) private view returns (uint256) {
+        return (m.virtualQuote * PRICE_SCALE) / m.virtualToken;
+    }
+
+    /// @dev Fold the price that has held since the last update into the
+    ///      cumulative, and roll the checkpoints once TWAP_PERIOD has passed.
+    ///      Called BEFORE a trade moves the reserves.
+    function _twapAccumulate(address token, Market storage m) private {
+        Twap storage t = _twap[token];
+        uint64 nowTs = uint64(block.timestamp);
+        uint64 dt = nowTs - t.lastUpdate;
+        if (dt > 0) {
+            t.cumulative += _spotPrice(m) * dt;
+            t.lastUpdate = nowTs;
+        }
+        if (nowTs - t.newer.timestamp >= TWAP_PERIOD) {
+            t.older = t.newer;
+            t.newer = PriceObs(t.cumulative, nowTs);
+        }
+    }
+
+    /// @dev A Bagwork token's transfer tax on `amount` (the token's own floor
+    ///      formula, SigmaBagworkToken._update), zero for every other kind.
+    function _bagworkTax(address token, uint256 amount) private view returns (uint256) {
+        if (!isBagwork[token]) return 0;
+        return (amount * ISigmaBagworkToken(token).taxBps()) / BPS_DENOMINATOR;
+    }
+
 
     /// @dev The HOLDERS share a Gold market's hour waives on a fee of `fee`, or
     ///      zero: no holders share, or outside the hour. ONE definition with

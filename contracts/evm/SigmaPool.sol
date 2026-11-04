@@ -125,12 +125,18 @@ contract SigmaPool {
     error AlreadySet();
     /// @notice setGoldToken was handed an address that is not this pool's token.
     error WrongToken();
+    /// @notice A swap or liquidity call landed after its caller's deadline.
+    error Expired();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant SWAP_FEE_BPS = 130; // 1.30% total
     uint16 public constant CREATOR_FEE_BPS = 70; // 0.70% — the creator leg, and the denominator of its split
     uint16 public constant LP_FEE_BPS = 20; // 0.20% — retained, grows every share
     uint16 public constant HOUSE_FEE_BPS = 40; // 0.40% — Sigma's leg, whole
+    /// @notice Averaging window of `twapPrice` (one to two windows of history).
+    uint32 public constant TWAP_PERIOD = 30 minutes;
+    /// @notice Every price this pool reports is wei per token base unit x 1e18.
+    uint256 public constant PRICE_SCALE = 1e18;
 
     /// @notice The bonding curve that seeds this pool. Only it may call `seed`.
     address public immutable launchpad;
@@ -319,6 +325,16 @@ contract SigmaPool {
 
     uint256 private _lock = 1;
 
+    /// @dev Uniswap-v2-style cumulative price plus two checkpoints at least
+    ///      TWAP_PERIOD apart. See `twapPrice`.
+    uint256 private _priceCumulative;
+    uint64 private _cumulativeUpdatedAt;
+    uint256 private _olderCumulative;
+    uint64 private _olderAt;
+    uint256 private _newerCumulative;
+    uint64 private _newerAt;
+    uint256 private _seedPrice;
+
     event Seeded(uint256 quote, uint256 tokens, uint256 lockedShares);
     event Swap(address indexed trader, bool quoteIn, uint256 amountIn, uint256 amountOut, uint256 fee);
     event LiquidityAdded(address indexed lp, uint256 quote, uint256 tokens, uint256 sharesMinted);
@@ -461,6 +477,10 @@ contract SigmaPool {
         lockedShares = minted;
         totalShares = minted;
         seeded = true;
+        // TWAP origin: the graduation price, observed at seed.
+        _seedPrice = (quote * PRICE_SCALE) / tokens;
+        _cumulativeUpdatedAt = uint64(block.timestamp);
+        _newerAt = uint64(block.timestamp);
         emit Seeded(quote, tokens, minted);
     }
 
@@ -481,24 +501,31 @@ contract SigmaPool {
     /// commented out because solc is right that it is unused — that unusedness
     /// is the point, and it is load-bearing here: with no `referrer` in scope,
     /// an edit that re-routes the slice to a caller's word cannot compile.
-    function swapQuoteForToken(uint256 minTokensOut, address /* referrer */ )
+    ///
+    /// ⚠️ `deadline` IS NEW (review 2026-11-01): selector is now
+    /// swapQuoteForToken(uint256,address,uint256). And `minTokensOut` is held
+    /// against what the buyer RECEIVES (a Bagwork token taxes the pool ->
+    /// buyer leg), which is also what this returns.
+    function swapQuoteForToken(uint256 minTokensOut, address, /* referrer */ uint256 deadline)
         external
         payable
         nonReentrant
         returns (uint256 out)
     {
         _touch();
+        _twapAccumulate();
+        if (block.timestamp > deadline) revert Expired();
         if (!seeded) revert NotSeeded();
         if (msg.value == 0) revert ZeroAmount();
 
-        uint256 fee = (msg.value * SWAP_FEE_BPS) / BPS_DENOMINATOR;
+        // Rounded UP (review #6): no swap of any size is fee-free.
+        uint256 fee = _feeUp(msg.value);
         uint256 inAfterFee = msg.value - fee;
         // x*y=k on real reserves. The LP leg is added to the reserve below, so
         // k grows and every share is worth more — that is how an LP is paid,
         // rather than by a transfer to them.
         out = (reserveToken * inAfterFee) / (reserveQuote + inAfterFee);
         if (out == 0) revert ZeroAmount();
-        if (out < minTokensOut) revert SlippageExceeded();
 
         // ONE resolution, TWO readers — the splitter and the Gold reversal, so
         // the debit cannot be taken from a different party than the credit.
@@ -512,11 +539,15 @@ contract SigmaPool {
         reserveQuote += inAfterFee + lpCut;
         reserveToken -= out;
 
+        uint256 held = IERC20(token).balanceOf(msg.sender);
         if (!IERC20(token).transfer(msg.sender, out)) revert TransferFailed();
+        uint256 delivered = IERC20(token).balanceOf(msg.sender) - held;
+        if (delivered < minTokensOut) revert SlippageExceeded();
         if (waived > 0) _send(msg.sender, waived);
         // amountIn and fee are what the buyer was CHARGED, net of a waived
         // leg, so amountIn − fee is still exactly what reached the reserve.
         emit Swap(msg.sender, true, msg.value - waived, out, fee - waived);
+        out = delivered;
     }
 
     /// @notice Sell tokens for ETH.
@@ -529,12 +560,17 @@ contract SigmaPool {
     /// and one of them still honouring a caller's word is how an integrator
     /// learns the wrong rule from the ABI. The same mistake the curve's own
     /// `sell` comment records.
-    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address /* referrer */ )
+    ///
+    /// ⚠️ `deadline` IS NEW: selector is now
+    /// swapTokenForQuote(uint256,uint256,address,uint256).
+    function swapTokenForQuote(uint256 tokensIn, uint256 minQuoteOut, address, /* referrer */ uint256 deadline)
         external
         nonReentrant
         returns (uint256 out)
     {
         _touch();
+        _twapAccumulate();
+        if (block.timestamp > deadline) revert Expired();
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0) revert ZeroAmount();
         // ── PRICE WHAT ARRIVED, NOT WHAT WAS SENT ──
@@ -578,8 +614,11 @@ contract SigmaPool {
         // extra coverage the guard does not have. The mirror to the DEX is the
         // real reason, and it is enough.
         if (gross == 0) revert ZeroAmount();
-        uint256 fee = (gross * SWAP_FEE_BPS) / BPS_DENOMINATOR;
+        uint256 fee = _feeUp(gross);
         out = gross - fee;
+        // With the fee rounded UP a 1-wei gross is all fee; refuse it rather
+        // than take the seller's tokens for nothing.
+        if (out == 0) revert ZeroAmount();
         if (out < minQuoteOut) revert SlippageExceeded();
 
         // Resolved once and handed to both, as on the buy side.
@@ -628,8 +667,21 @@ contract SigmaPool {
         minted = byQuote < byToken ? byQuote : byToken;
     }
 
-    function addLiquidity(uint256 tokensIn, uint256 minShares) external payable nonReentrant returns (uint256 minted) {
+    ///
+    /// ⚠️ `deadline` IS NEW: selector is now addLiquidity(uint256,uint256,uint256).
+    /// ⚠️ THE AMOUNTS TAKEN ROUND UP (review EVM-8): `quoteUsed`/`tokensUsed`
+    /// were floored, so a dust add could mint shares worth ~1 wei for 0 quote.
+    /// Ceiling them is still within what was sent: minted <= floor(q*S/R), so
+    /// ceil(minted*R/S) <= q.
+    function addLiquidity(uint256 tokensIn, uint256 minShares, uint256 deadline)
+        external
+        payable
+        nonReentrant
+        returns (uint256 minted)
+    {
         _touch();
+        _twapAccumulate();
+        if (block.timestamp > deadline) revert Expired();
         if (!seeded) revert NotSeeded();
         if (tokensIn == 0 || msg.value == 0) revert ZeroAmount();
 
@@ -638,8 +690,8 @@ contract SigmaPool {
         if (minted < minShares) revert SlippageExceeded();
 
         // Take only the matching amounts; refund the rest of the ETH.
-        uint256 quoteUsed = (minted * reserveQuote) / totalShares;
-        uint256 tokensUsed = (minted * reserveToken) / totalShares;
+        uint256 quoteUsed = _mulDivUp(minted, reserveQuote, totalShares);
+        uint256 tokensUsed = _mulDivUp(minted, reserveToken, totalShares);
         uint256 held = IERC20(token).balanceOf(address(this));
         if (!IERC20(token).transferFrom(msg.sender, address(this), tokensUsed)) revert TransferFailed();
         uint256 received = IERC20(token).balanceOf(address(this)) - held;
@@ -654,7 +706,7 @@ contract SigmaPool {
             minted = quoteAddLiquidity(msg.value, received);
             if (minted == 0) revert ZeroAmount();
             if (minted < minShares) revert SlippageExceeded();
-            quoteUsed = (minted * reserveQuote) / totalShares;
+            quoteUsed = _mulDivUp(minted, reserveQuote, totalShares);
             tokensUsed = received;
         }
 
@@ -722,12 +774,16 @@ contract SigmaPool {
     ///        composition guard rather than a theft guard — but it is a
     ///        `require!` the Rust has and the port did not.
     /// @param minTokensOut Floor on the token leg.
-    function removeLiquidity(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut)
+    /// @param deadline NEW: selector is now
+    ///        removeLiquidity(uint256,uint256,uint256,uint256).
+    function removeLiquidity(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut, uint256 deadline)
         external
         nonReentrant
         returns (uint256 quoteOut, uint256 tokensOut)
     {
         _touch();
+        _twapAccumulate();
+        if (block.timestamp > deadline) revert Expired();
         if (shareAmount == 0) revert ZeroAmount();
         if (shares[msg.sender] < shareAmount) revert InsufficientShares();
 
@@ -789,6 +845,29 @@ contract SigmaPool {
         totalClaimable -= amount;
         _send(msg.sender, amount);
         emit Claimed(msg.sender, amount);
+    }
+
+    /// @notice Withdraw the CALLER's ETH balance to `to` (review #12/#13): a
+    ///         recipient contract that cannot receive ETH is no longer stuck.
+    function claimTo(address payable to) external nonReentrant {
+        if (to == address(0)) revert ZeroAmount();
+        uint256 amount = claimable[msg.sender];
+        if (amount == 0) revert NothingToClaim();
+        claimable[msg.sender] = 0;
+        totalClaimable -= amount;
+        _send(to, amount);
+        emit Claimed(msg.sender, amount);
+    }
+
+    /// @notice Withdraw the CALLER's token balance to `to`.
+    function claimTokensTo(address to) external nonReentrant {
+        if (to == address(0)) revert ZeroAmount();
+        uint256 amount = claimableToken[msg.sender];
+        if (amount == 0) revert NothingToClaim();
+        claimableToken[msg.sender] = 0;
+        totalClaimableToken -= amount;
+        if (!IERC20(token).transfer(to, amount)) revert TransferFailed();
+        emit TokensClaimed(msg.sender, amount);
     }
 
     /// @notice Claim token-denominated balances (surplus routed by `skim`).
@@ -884,6 +963,25 @@ contract SigmaPool {
         return depth;
     }
 
+    /// @notice Time-weighted average price: wei per token base unit x 1e18,
+    ///         over the last one to two TWAP_PERIODs (or since seed). A price
+    ///         set inside the current second carries zero weight.
+    ///
+    /// ⚠️ THE PRICE A PERMISSIONLESS DECISION MAY READ (review 2026-11-01).
+    /// A Bagwork bag's wall valuation and a Big Red auto-fire's trigger and
+    /// slippage floor all read spot before, and spot is one swap away from any
+    /// value the caller likes. Zero before seed.
+    function twapPrice() public view returns (uint256) {
+        if (!seeded || reserveToken == 0) return 0;
+        uint256 cum = _priceCumulative + _spotPriceX18() * (block.timestamp - _cumulativeUpdatedAt);
+        // Newest checkpoint at least TWAP_PERIOD old (see the curve's twapPrice).
+        (uint256 refCum, uint64 refAt) = (block.timestamp - _newerAt >= TWAP_PERIOD || _olderAt == 0)
+            ? (_newerCumulative, _newerAt)
+            : (_olderCumulative, _olderAt);
+        if (block.timestamp <= refAt) return _seedPrice;
+        return (cum - refCum) / (block.timestamp - refAt);
+    }
+
     /* ── Views ─────────────────────────────────────────────────────────── */
 
     /// @notice The market's split as THIS POOL applies it — the team wallet
@@ -912,18 +1010,24 @@ contract SigmaPool {
     /// @dev On a Gold pool inside the hour `fee` is what the buyer actually
     ///      keeps paying; the waived leg comes back to them and is not part of
     ///      the fill, so `out` is unchanged. Zero adjustment everywhere else.
+    ///      `out` is NET of the token's own transfer tax (a Bagwork token
+    ///      taxes the pool -> buyer leg): what the buyer receives, which is
+    ///      what swapQuoteForToken holds `minTokensOut` against.
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256 out, uint256 fee) {
-        fee = (quoteIn * SWAP_FEE_BPS) / BPS_DENOMINATOR;
+        fee = _feeUp(quoteIn);
         uint256 inAfterFee = quoteIn - fee;
         out = (reserveToken * inAfterFee) / (reserveQuote + inAfterFee);
+        out -= _tokenTax(out);
         (,, uint16 holdersBps) = _launchSplit();
         fee -= _goldWaived(fee, holdersBps);
     }
 
     /// @dev Mirror of swapTokenForQuote: the waived leg is paid out with the net.
+    ///      Priced on what the pool RECEIVES (net of a Bagwork tax).
     function quoteSwapTokenForQuote(uint256 tokensIn) external view returns (uint256 out, uint256 fee) {
-        uint256 gross = (reserveQuote * tokensIn) / (reserveToken + tokensIn);
-        fee = (gross * SWAP_FEE_BPS) / BPS_DENOMINATOR;
+        uint256 net = tokensIn - _tokenTax(tokensIn);
+        uint256 gross = (reserveQuote * net) / (reserveToken + net);
+        fee = _feeUp(gross);
         out = gross - fee;
         (,, uint16 holdersBps) = _launchSplit();
         uint256 waived = _goldWaived(fee, holdersBps);
@@ -1095,6 +1199,47 @@ contract SigmaPool {
             _prevBlockReserveQuote = reserveQuote;
             _lastTouchBlock = block.number;
         }
+    }
+
+    function _spotPriceX18() private view returns (uint256) {
+        return (reserveQuote * PRICE_SCALE) / reserveToken;
+    }
+
+    /// @dev Fold the price that held since the last update into the
+    ///      cumulative and roll the checkpoints. Called at the top of every
+    ///      reserve-moving entrypoint, BEFORE the reserves change.
+    function _twapAccumulate() private {
+        if (!seeded || reserveToken == 0) return;
+        uint64 nowTs = uint64(block.timestamp);
+        uint64 dt = nowTs - _cumulativeUpdatedAt;
+        if (dt > 0) {
+            _priceCumulative += _spotPriceX18() * dt;
+            _cumulativeUpdatedAt = nowTs;
+        }
+        if (nowTs - _newerAt >= TWAP_PERIOD) {
+            _olderCumulative = _newerCumulative;
+            _olderAt = _newerAt;
+            _newerCumulative = _priceCumulative;
+            _newerAt = nowTs;
+        }
+    }
+
+    /// @dev Swap fee rounded UP. Rate unchanged (SWAP_FEE_BPS).
+    function _feeUp(uint256 amount) private pure returns (uint256) {
+        return (amount * SWAP_FEE_BPS + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
+    }
+
+    function _mulDivUp(uint256 a, uint256 b, uint256 d) private pure returns (uint256) {
+        return (a * b + d - 1) / d;
+    }
+
+    /// @dev The token's own transfer tax on `amount` when it is a Bagwork
+    ///      token (answers taxBps()), else 0. Staticcall, fail-closed to 0,
+    ///      for the one-contract-per-file reason `_goldWaived` gives.
+    function _tokenTax(uint256 amount) private view returns (uint256) {
+        (bool ok, bytes memory ret) = token.staticcall(abi.encodeWithSignature("taxBps()"));
+        if (!ok || ret.length < 32) return 0;
+        return (amount * abi.decode(ret, (uint256))) / BPS_DENOMINATOR;
     }
 
     function _send(address to, uint256 amount) private {

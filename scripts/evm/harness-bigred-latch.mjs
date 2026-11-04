@@ -62,6 +62,8 @@ const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 // rather than as a referrer somebody forgot to pass. Big Red's own _swap passes
 // address(0) for the same reason.
 const NO_REFERRER = encAddr("0x0000000000000000000000000000000000000000");
+// Review 2026-11-01 (EVM-5): every trade and liquidity call takes a deadline.
+const NO_DEADLINE = encUint((1n << 256n) - 1n);
 
 const SEL = {
   // ⚠️ TEN PARAMETERS SINCE THE FEE-SPLIT PIVOT, AND ONE CREATE. A selector
@@ -73,9 +75,9 @@ const SEL = {
     "createLaunchSplit(string,string,uint32,uint8,address,uint16,uint16,uint16,uint16,uint256)"
   ),
   markets: sel("markets(address)"),
-  buy: sel("buy(address,uint256,address)"),
+  buy: sel("buy(address,uint256,address,uint256)"),
   graduate: sel("graduate(address)"),
-  migrate: sel("migrate(address,address)"),
+  migrate: sel("migrate(address)"),
   graduationQuote: sel("graduationQuote()"),
   setPool: sel("setPool(address)"),
   fire: sel("fire(bool,uint256)"),
@@ -96,14 +98,14 @@ const SEL = {
   totalClaimableToken: sel("totalClaimableToken()"),
   reserveToken: sel("reserveToken()"),
   transfer: sel("transfer(address,uint256)"),
-  removeLiqToCreator: sel("removeLiquidityToCreator(uint256,uint256,uint256)"),
+  removeLiqToCreator: sel("removeLiquidityToCreator(uint256,uint256,uint256,uint256)"),
   shares: sel("shares(address)"),
   approve: sel("approve(address,uint256)"),
-  swapTokenForQuote: sel("swapTokenForQuote(uint256,uint256,address)"),
-  swapQuoteForToken: sel("swapQuoteForToken(uint256,address)"),
-  removeLiquidity: sel("removeLiquidity(uint256,uint256,uint256)"),
+  swapTokenForQuote: sel("swapTokenForQuote(uint256,uint256,address,uint256)"),
+  swapQuoteForToken: sel("swapQuoteForToken(uint256,address,uint256)"),
+  removeLiquidity: sel("removeLiquidity(uint256,uint256,uint256,uint256)"),
   minAutoBpsC: sel("MIN_AUTO_FIRE_BPS_OF_DEPTH()"),
-  addLiquidity: sel("addLiquidity(uint256,uint256)"),
+  addLiquidity: sel("addLiquidity(uint256,uint256,uint256)"),
   claim: sel("claim()"),
   claimTokens: sel("claimTokens()"),
   reserveQuoteForSizeBound: sel("reserveQuoteForSizeBound()"),
@@ -291,7 +293,7 @@ async function main() {
   const gradTarget = await readUint(curve, SEL.graduationQuote);
   let graduated = false;
   for (let i = 0; i < 40 && !graduated; i += 1) {
-    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER, GRAD_BUY);
+    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(0) + NO_REFERRER + NO_DEADLINE, GRAD_BUY);
     if (b.execResult.exceptionError) { console.log("   buy", i, "reverted:", revertName(b)); break; }
     const g = await call(CREATOR, curve, SEL.graduate + encAddr(token));
     // NotGraduatable on the early rounds is expected — the loop is what gets
@@ -300,65 +302,51 @@ async function main() {
   }
   check(graduated, `market graduated (target ${gradTarget} wei)`);
 
-  const pool = await deploy(
-    artifact("SigmaPool"),
-    encAddr(curve.toString()) +
-      encAddr(token) +
-      encAddr(CREATOR.toString()) +
-      encAddr(TREASURY.toString())
-  );
   // ⚠️ EVERY WAY VALUE CAN REACH THE POOL BEFORE seed() RUNS.
-  // deploy-pool.ts deploys in one transaction and migrates in another, so a
-  // deployed-but-unseeded pool exists for a window anyone can act in. skim() is
-  // the only thing that can CREDIT in that window (every other mutating
-  // entrypoint gates on `seeded`), and seed() used to derive its excess from the
-  // raw balance — so anything skim had already credited was credited again and
-  // the pool ended up owing more than it held.
-  //
-  // Enumerated and stacked in ONE sequence, because seed() only happens once:
-  //   D1  receive()            — a plain send
-  //   D2  FORCED balance       — selfdestruct, or funding the address before it
-  //                              is deployed. No pool code ever runs.
-  //   T1  ERC-20 transfer      — no hook, so again no code runs
-  //   D3  a donation AFTER the last skim, never credited
-  //   T2  tokens after the last skim
-  // then migrate/seed, then skim again.
+  // Since the 2026-11-01 review (EVM-1/6) migrate(token) DEPLOYS the pool
+  // through the curve's poolFactory and seeds it in the same call, so the old
+  // deployed-but-unseeded window — where skim() could credit a donation that
+  // seed() then credited again — no longer exists. What remains is value sent
+  // to the pool's address BEFORE it has code: the factory deploys with plain
+  // CREATE, so the address is predictable, and nothing can stop a send to it.
+  // No pool code runs for any of these; seed() must still count each exactly
+  // once.
+  //   D1  a plain send to the empty address
+  //   D2  FORCED balance (selfdestruct / pre-deployment funding)
+  //   T1  ERC-20 transfer to the empty address
+  //   D3, T2 more of the same, later
+  // then migrate/seed, then skim.
+  const factoryNonce = (await vm.stateManager.getAccount(poolFactory)).nonce;
+  const pool = Address.generate(poolFactory, factoryNonce);
   const E = 10n ** 18n;
   const D1 = E * 3n;
   const D2 = E / 2n;
   const D3 = E / 4n;
-  const poolBalance = async () => (await vm.stateManager.getAccount(pool)).balance;
+  const poolBalance = async () => (await vm.stateManager.getAccount(pool))?.balance ?? 0n;
   const tokenBal = async (who) =>
     readUint(Address.fromString(token), SEL.balanceOf + encAddr(who.toString()));
 
   await call(STRANGER, pool, "0x", D1);
-  const s1 = await call(STRANGER, pool, SEL.skim);
-  check(!s1.execResult.exceptionError, "D1: a plain pre-seed donation can be skimmed", revertName(s1));
-
-  // FORCED. setBalance bypasses receive() entirely, which is what selfdestruct
-  // and pre-deployment funding do on chain.
   await setBalance(pool, (await poolBalance()) + D2);
   const buyerTok = await tokenBal(BUYER);
   const T1 = buyerTok / 200n;
   await call(BUYER, Address.fromString(token), SEL.transfer + encAddr(pool.toString()) + encUint(T1));
-  const s2 = await call(STRANGER, pool, SEL.skim);
-  check(!s2.execResult.exceptionError, "D2 (forced) + T1 (tokens) are skimmable too", revertName(s2));
-  check(
-    (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === D1 + D2,
-    "both ETH donations are credited exactly once between them"
-  );
-  check(
-    (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === T1,
-    "and the token donation exactly once"
-  );
-
-  // Now surplus that NO skim has seen, so seed() must credit the ETH leg itself.
   await setBalance(pool, (await poolBalance()) + D3);
   const T2 = buyerTok / 200n;
   await call(BUYER, Address.fromString(token), SEL.transfer + encAddr(pool.toString()) + encUint(T2));
+  check((await poolBalance()) === D1 + D2 + D3, "the pool's future address holds every pre-deployment ETH donation");
+  check(
+    (await tokenBal(pool)) === T1 + T2 && ((await vm.stateManager.getContractCode(pool))?.length ?? 0) === 0,
+    "and every pre-deployment token transfer — while the address still has NO code"
+  );
 
-  const migrated = await call(CREATOR, curve, SEL.migrate + encAddr(token) + encAddr(pool.toString()));
+  const migrated = await call(CREATOR, curve, SEL.migrate + encAddr(token));
   check(!migrated.execResult.exceptionError, `pool seeded at ${pool}`, revertName(migrated));
+  check(
+    !migrated.execResult.exceptionError &&
+      ("0x" + bytesToHex(migrated.execResult.returnValue).slice(-40)).toLowerCase() === pool.toString().toLowerCase(),
+    "and migrate(token) returns the factory's fresh deployment — the address predicted from its nonce"
+  );
 
   // A DECOY the launchpad never seeded. token()/launchpad() match — anyone can
   // deploy such a pool — so those two checks alone let a one-shot setter be
@@ -430,12 +418,12 @@ async function main() {
   // ── THE ACCOUNTING, read from chain after the seed ──
   check(
     (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === D1 + D2 + D3,
-    "every ETH donation is credited EXACTLY ONCE across skim and seed together",
+    "every ETH donation is credited EXACTLY ONCE by seed()",
     `expected ${D1 + D2 + D3}`
   );
   check(
-    (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === T1,
-    "seed() credits no token excess of its own — it defers to skim, so T2 is still surplus"
+    (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === 0n,
+    "seed() credits no token excess of its own — it defers to skim, so T1 and T2 are still surplus"
   );
   {
     const bal = await poolBalance();
@@ -451,12 +439,16 @@ async function main() {
     const tct = await readUint(pool, SEL.totalClaimableToken);
     check(tb >= rt + tct, `and SOLVENT in tokens: ${tb} >= ${rt} + ${tct}`);
   }
-  // The leftover token donation is still reachable, and nothing else is.
+  // The token donations are still reachable, and nothing else is.
   const s3 = await call(STRANGER, pool, SEL.skim);
   check(!s3.execResult.exceptionError, "the post-seed skim finds the uncredited tokens", revertName(s3));
   check(
     (await readUint(pool, SEL.claimableToken + encAddr(TREASURY.toString()))) === T1 + T2,
-    "and credits exactly T2 more — no ETH double-count sneaks in with it"
+    "and credits exactly T1 + T2 — no ETH double-count sneaks in with it"
+  );
+  check(
+    (await readUint(pool, SEL.claimable + encAddr(TREASURY.toString()))) === D1 + D2 + D3,
+    "and the ETH credit is unchanged by the skim"
   );
   const s4 = await call(STRANGER, pool, SEL.skim);
   check(revertName(s4) === "NothingToClaim", "a further skim finds nothing at all", `got ${revertName(s4)}`);
@@ -613,7 +605,7 @@ async function main() {
     const jit = await call(
       BUYER,
       pool,
-      SEL.addLiquidity + encUint(buyerTokens) + encUint(1),
+      SEL.addLiquidity + encUint(buyerTokens) + encUint(1) + NO_DEADLINE,
       // addLiquidity mints min(byQuote, byToken) and takes only the matching
       // side, so the achievable inflation here is bounded by the tokens this
       // buyer happens to hold. On chain a flash loan removes that bound
@@ -729,7 +721,7 @@ async function main() {
     // have to be VALID, because addLiquidity mints min(byQuote, byToken) and a
     // 2-base-unit add rounds that to zero and reverts.
     await setBalance(BUYER, 10n ** 18n * 50n);
-    const buyBack = await call(BUYER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER, 10n ** 18n * 5n);
+    const buyBack = await call(BUYER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER + NO_DEADLINE, 10n ** 18n * 5n);
     check(!buyBack.execResult.exceptionError, "the attacker acquires a token balance", revertName(buyBack));
     const boundBefore = await readUint(pool, SEL.reserveQuoteForSizeBound);
     const spotBefore = await readUint(pool, SEL.reserveQuote);
@@ -755,7 +747,7 @@ async function main() {
       const dust = await call(
         BUYER,
         pool,
-        SEL.addLiquidity + encUint(dustTokens) + encUint(1),
+        SEL.addLiquidity + encUint(dustTokens) + encUint(1) + NO_DEADLINE,
         10n ** 12n
       );
       if (!dust.execResult.exceptionError) landed += 1;
@@ -910,7 +902,7 @@ async function main() {
       const impossible = await call(
         CREATOR,
         vault,
-        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(2n ** 200n) + encUint(0)
+        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(2n ** 200n) + encUint(0) + NO_DEADLINE
       );
       check(
         revertName(impossible) === "SlippageExceeded",
@@ -923,7 +915,7 @@ async function main() {
       const impossibleTokens = await call(
         CREATOR,
         vault,
-        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(0) + encUint(2n ** 200n)
+        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(0) + encUint(2n ** 200n) + NO_DEADLINE
       );
       check(
         revertName(impossibleTokens) === "SlippageExceeded",
@@ -933,7 +925,7 @@ async function main() {
       const ok_ = await call(
         CREATOR,
         vault,
-        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(1) + encUint(1)
+        SEL.removeLiqToCreator + encUint(vaultShares) + encUint(1) + encUint(1) + NO_DEADLINE
       );
       check(!ok_.execResult.exceptionError, "and a reachable floor still redeems", revertName(ok_));
     }
@@ -958,7 +950,7 @@ async function main() {
     const pulled = await call(
       BUYER,
       pool,
-      SEL.removeLiquidity + encUint(lp) + encUint(1) + encUint(1)
+      SEL.removeLiquidity + encUint(lp) + encUint(1) + encUint(1) + NO_DEADLINE
     );
     check(
       lp > 0n && !pulled.execResult.exceptionError,
@@ -1069,7 +1061,7 @@ async function main() {
     const tok = Address.fromString(token);
     await call(STRANGER, tok, SEL.approve + encAddr(pool.toString()) + encUint(tokens));
     const before = await readUint(pool, SEL.reserveQuote);
-    const r = await call(STRANGER, pool, SEL.addLiquidity + encUint(tokens) + encUint(1), quoteCap);
+    const r = await call(STRANGER, pool, SEL.addLiquidity + encUint(tokens) + encUint(1) + NO_DEADLINE, quoteCap);
     const after = await readUint(pool, SEL.reserveQuote);
     return { ok: !r.execResult.exceptionError, why: revertName(r), quote: after - before };
   };
@@ -1086,7 +1078,7 @@ async function main() {
     // for ONE block of capital exposure.
     await setBalance(STRANGER, 10n ** 18n * 10_000n);
     NOW += 1_300; // past every earlier chain, so the next add STARTS one
-    const bought = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER, 10n ** 18n * 20n);
+    const bought = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER + NO_DEADLINE, 10n ** 18n * 20n);
     check(!bought.execResult.exceptionError, "the attacker buys tokens to provide with", revertName(bought));
     const all = await strangerTokens();
     const dust = all / 1000n > 0n ? all / 1000n : 1n;
@@ -1150,7 +1142,7 @@ async function main() {
     // flash-loan throttle on every firing, the unbounded-carry defect by
     // another route.
     NOW += 1_300;
-    const bought2 = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER, 10n ** 18n * 20n);
+    const bought2 = await call(STRANGER, pool, SEL.swapQuoteForToken + encUint(1) + NO_REFERRER + NO_DEADLINE, 10n ** 18n * 20n);
     check(!bought2.execResult.exceptionError, "the provider buys tokens again", revertName(bought2));
     const all2 = await strangerTokens();
     const dust2 = all2 / 1000n > 0n ? all2 / 1000n : 1n;
@@ -1160,7 +1152,7 @@ async function main() {
     const sharesBefore = await readUint(pool, SEL.shares + encAddr(STRANGER.toString()));
     const flash = await provideAs(all2 - dust2 * 3n, 10n ** 18n * 9_000n);
     const minted = (await readUint(pool, SEL.shares + encAddr(STRANGER.toString()))) - sharesBefore;
-    const pulled = await call(STRANGER, pool, SEL.removeLiquidity + encUint(minted) + encUint(1) + encUint(1));
+    const pulled = await call(STRANGER, pool, SEL.removeLiquidity + encUint(minted) + encUint(1) + encUint(1) + NO_DEADLINE);
     check(
       e1.ok && flash.ok && flash.quote > 0n && !pulled.execResult.exceptionError,
       `a dust add, then an add of ${flash.quote} and its removal, all in one block`,

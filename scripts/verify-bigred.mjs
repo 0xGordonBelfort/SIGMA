@@ -264,7 +264,9 @@ check(
 );
 check(/bool public autoFired/.test(bigRed), "the one-shot auto latch exists");
 check(
-  /if \(autoFired\) revert AutoAlreadyFired\(\);[\s\S]{0,200}?autoFired = true;/.test(bigRed),
+  // 260, not 200: the EVM-9 TWAP guard (_requireSpotNearTwap) sits between
+  // the check and the set since the 2026-11-01 review.
+  /if \(autoFired\) revert AutoAlreadyFired\(\);[\s\S]{0,260}?autoFired = true;/.test(bigRed),
   "and fire() checks AND sets it, so auto cannot repeat"
 );
 check(
@@ -328,7 +330,9 @@ check(
 );
 check(
   /uint256 expectedShares = ISigmaPoolFull\(p\)\.quoteAddLiquidity\(lpQuote, lpTokens\);/.test(fireBody) &&
-    /addLiquidity\{value: lpQuote\}\(lpTokens, minShares\)/.test(fireBody),
+    // The pool's deadline (EVM-5, 2026-11-01) is `block.timestamp` from a
+    // contract caller: the vault's own call executes now or not at all.
+    /addLiquidity\{value: lpQuote\}\(lpTokens, minShares, block\.timestamp\)/.test(fireBody),
   "the LP add carries a DERIVED minShares, not the literal 1"
 );
 // ⚠️ AND THE DERIVATION ITSELF, PLUS THE POOL'S ENFORCEMENT. The pair above
@@ -544,7 +548,7 @@ check(
 );
 check(
   poolSwapCalls.length === 1 &&
-    /^floor_,\s*address\(0\)$/.test(poolSwapCalls[0]) &&
+    /^floor_,\s*address\(0\),\s*block\.timestamp$/.test(poolSwapCalls[0]) &&
     /if \(out < floor_\) revert SlippageExceeded\(\);/.test(swapBody),
   "and every swap passes that floor to the pool with NO referrer AND re-checks the fill"
 );
@@ -755,7 +759,7 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
     "and totalClaimableToken is decremented on claimTokens() — its debit side"
   );
   check(
-    /function removeLiquidity\(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut\)/.test(poolSrc) &&
+    /function removeLiquidity\(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut, uint256 deadline\)/.test(poolSrc) &&
       /if \(quoteOut < minQuoteOut \|\| tokensOut < minTokensOut\) revert SlippageExceeded\(\);/.test(poolSrc),
     "removeLiquidity carries min_sol_out / min_token_out, which the Rust has and the port did not"
   );

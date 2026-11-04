@@ -130,7 +130,8 @@ contract PoolUnreferredSplitTest is Test {
     /* ── the legs, exactly as the pool cuts them ─────────────────────────── */
 
     function _fee(uint256 amount) internal view returns (uint256) {
-        return (amount * pool.SWAP_FEE_BPS()) / pool.BPS_DENOMINATOR();
+        // Rounded UP, as the pool does since review fix EVM-10.
+        return (amount * pool.SWAP_FEE_BPS() + pool.BPS_DENOMINATOR() - 1) / pool.BPS_DENOMINATOR();
     }
 
     function _leg(uint256 fee) internal view returns (uint256) {
@@ -166,7 +167,7 @@ contract PoolUnreferredSplitTest is Test {
         fee = _fee(SPEND);
         vm.deal(TRADER, SPEND);
         vm.prank(TRADER);
-        pool.swapQuoteForToken{value: SPEND}(0, word);
+        pool.swapQuoteForToken{value: SPEND}(0, word, type(uint256).max);
     }
 
     function _assertSolvent() internal view {
@@ -327,7 +328,7 @@ contract PoolUnreferredSplitTest is Test {
             vm.prank(TRADER);
             token.approve(address(pool), balance);
             vm.prank(TRADER);
-            uint256 got = pool.swapTokenForQuote(balance, 0, address(0xBAD));
+            uint256 got = pool.swapTokenForQuote(balance, 0, address(0xBAD), type(uint256).max);
             assertEq(got, quotedOut, "the seller received the quoted net");
 
             assertEq(pool.claimable(TEAM) - teamBefore, _share(sellFee, t), "sell: team");
@@ -382,7 +383,7 @@ contract PoolUnreferredSplitTest is Test {
         assertEq(uint256(t) + h, 0);
         vm.deal(TRADER, SPEND);
         vm.prank(TRADER);
-        deaf.swapQuoteForToken{value: SPEND}(0, address(0));
+        deaf.swapQuoteForToken{value: SPEND}(0, address(0), type(uint256).max);
         uint256 fee = (SPEND * deaf.SWAP_FEE_BPS()) / deaf.BPS_DENOMINATOR();
         assertEq(deaf.claimable(CREATOR), (fee * deaf.CREATOR_FEE_BPS()) / deaf.SWAP_FEE_BPS(), "all-dev");
     }
@@ -418,7 +419,7 @@ contract PoolUnreferredSplitTest is Test {
         vm.deal(TRADER, SPEND);
         uint256 before = TRADER.balance;
         vm.prank(TRADER);
-        uint256 out = pool.swapQuoteForToken{value: SPEND}(0, address(0xBAD));
+        uint256 out = pool.swapQuoteForToken{value: SPEND}(0, address(0xBAD), type(uint256).max);
         assertEq(out, qOut, "the fill is the quoted fill, priced on the full fee");
         assertEq(before - TRADER.balance, SPEND - waived, "the buyer got the holders' share back");
         assertEq(pool.claimable(address(gold)), 0, "nothing for the holders in the hour");
@@ -443,7 +444,7 @@ contract PoolUnreferredSplitTest is Test {
         gold.approve(address(pool), tokensIn);
         before = TRADER.balance;
         vm.prank(TRADER);
-        uint256 got = pool.swapTokenForQuote(tokensIn, 0, address(0));
+        uint256 got = pool.swapTokenForQuote(tokensIn, 0, address(0), type(uint256).max);
         assertEq(got, sOut, "the seller received the quoted net plus the waived share");
         assertEq(TRADER.balance - before, sOut);
         assertEq(pool.claimable(address(gold)), 0);

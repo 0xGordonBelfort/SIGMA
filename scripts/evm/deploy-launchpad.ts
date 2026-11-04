@@ -10,9 +10,15 @@
  *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --testnet            # dry run against the testnet (46630)
  *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --testnet --execute  # deploys there with faucet ETH
  *   npx tsx scripts/evm/deploy-launchpad.ts --eth-usd 2487 --execute            # deploys to MAINNET — real ETH
+ *   npx tsx scripts/evm/deploy-launchpad.ts --chain base --eth-usd 2487         # dry run, Base (8453), 4.2 ETH
+ *   npx tsx scripts/evm/deploy-launchpad.ts --chain bsc --eth-usd 610           # dry run, BSC (56), 12.6 BNB; --eth-usd is BNB/USD here
+ *
+ * `--chain` keys and per-chain facts (graduation target, RPC env, explorer,
+ * block time, snipe-tax timing) live in scripts/evm/chainTargets.ts. Without
+ * `--chain` this is the Robinhood deploy it always was.
  *
  * Required env:
- *   EVM_DEPLOYER_PRIVATE_KEY   0x-prefixed 32-byte key, funded with ETH on 4663
+ *   EVM_DEPLOYER_PRIVATE_KEY   0x-prefixed 32-byte key, funded with the native asset on the target chain
  *   NEXT_PUBLIC_PLATFORM_TREASURY_EVM   the treasury address fees route to
  *
  * ── WHY --eth-usd IS MANDATORY AND NOT FETCHED ──
@@ -38,7 +44,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import fs from "node:fs";
 import path from "node:path";
 
-import { targetChain } from "./robinhoodTarget";
+import { selectDeployTarget } from "./chainTargets";
 import { FEE_TIERS } from "../../src/lib/launchpad/fees";
 
 /* ── THE SPLIT THIS DEPLOY PRINTS IS READ, NEVER TYPED ──
@@ -78,7 +84,16 @@ const CURVE_GRADUATION_NUM = 85n;
  * no external seed, no creator deposit, no protocol top-up, LP burned,
  * liquidity locked permanently. Only the graduation point differs.
  */
-const GRADUATION_TARGET_WEI = 4_200_000_000_000_000_000n; // 4.2 ETH
+// Per chain since the 2026-11-01 review: 4.2 ETH on Robinhood (unchanged),
+// Ethereum and Base; 12.6 BNB on BSC. See scripts/evm/chainTargets.ts.
+const { target: DEPLOY_TARGET, chain: SELECTED_CHAIN } = selectDeployTarget();
+const GRADUATION_TARGET_WEI = DEPLOY_TARGET.graduationTargetWei;
+const NATIVE = DEPLOY_TARGET.nativeSymbol;
+/** Mirrors of SigmaBondingCurve constants (review 2026-11-01): the
+ *  graduation-fee cap (EVM-2) and the admin timelock window (EVM-1). */
+const MAX_GRADUATION_FEE_BPS = 100; // SigmaBondingCurve.MAX_GRADUATION_FEE_BPS
+const TIMELOCK_DELAY_HOURS = 48; // SigmaBondingCurve.TIMELOCK_DELAY
+const TIMELOCK_GRACE_DAYS = 14; // SigmaBondingCurve.TIMELOCK_GRACE_PERIOD
 /** MIN_BUY_LAMPORTS is 0.001 SOL (programs/sigma-launchpad/src/constants.rs:80). Expressed in USD so a
  *  minimum buy means the same thing to a person on either chain.
  *
@@ -97,9 +112,11 @@ function arg(name: string): string | undefined {
   return i === -1 ? undefined : process.argv[i + 1];
 }
 const EXECUTE = process.argv.includes("--execute");
-// Mainnet 4663 by default; `--testnet` targets 46630 (scripts/evm/robinhoodTarget.ts).
-// The chain-id probe below refuses a node that is not the one selected.
-const robinhoodChain = targetChain();
+// Mainnet 4663 by default; `--testnet` targets 46630 (scripts/evm/robinhoodTarget.ts);
+// `--chain <key>` any entry of scripts/evm/chainTargets.ts. The name is kept
+// from the Robinhood-only days: it is the SELECTED chain. The chain-id probe
+// below refuses a node that is not the one selected.
+const robinhoodChain = SELECTED_CHAIN;
 
 function die(msg: string): never {
   console.error(`\n✗ ${msg}\n`);
@@ -120,6 +137,11 @@ async function main() {
 
   const minBuyUsd = Number(arg("min-buy-usd") ?? DEFAULT_MIN_BUY_USD);
   const graduationFeeBps = Number(arg("graduation-fee-bps") ?? 0);
+  // MAX_GRADUATION_FEE_BPS on the contract (review 2026-11-01, EVM-2): the
+  // constructor reverts above it, so refuse here before anything is signed.
+  if (!Number.isInteger(graduationFeeBps) || graduationFeeBps < 0 || graduationFeeBps > MAX_GRADUATION_FEE_BPS) {
+    die(`--graduation-fee-bps must be an integer 0..${MAX_GRADUATION_FEE_BPS} (the contract's cap), got "${arg("graduation-fee-bps")}"`);
+  }
   // Default true: the snipe tax deepens the pool everyone eventually trades
   // against rather than being extracted to the treasury.
   const snipeTaxToLp = arg("snipe-tax-to") !== "treasury";
@@ -151,18 +173,20 @@ async function main() {
   console.log(`  chain              ${robinhoodChain.name} (${robinhoodChain.id})`);
   console.log(`  rpc                ${robinhoodChain.rpcUrls.default.http[0]}`);
   console.log(`  treasury           ${treasury}`);
-  console.log(`  ETH reference      $${ethUsd.toLocaleString()}`);
-  console.log(`  graduates at       ${formatEther(derivedGraduationWei)} ETH   (target ${formatEther(GRADUATION_TARGET_WEI)}, mirrors Pons)`);
+  console.log(`  ${NATIVE} reference      $${ethUsd.toLocaleString()}`);
+  console.log(`  graduates at       ${formatEther(derivedGraduationWei)} ${NATIVE}   (target ${formatEther(GRADUATION_TARGET_WEI)}, at SELLOUT)`);
+  console.log(`  block time         ${DEPLOY_TARGET.blockTimeNote}`);
+  console.log(`  snipe-tax timing   ${DEPLOY_TARGET.snipeTaxNote}`);
   // The ratio is DERIVED rather than allowlisted. Both constants are declared
   // at the top of this file and are precisely what this line describes, so an
   // interpolation is shorter than an allowlist entry and maintains itself; an
   // allowlist entry would have to be re-proven in another file every time
   // either constant moved, which is the drift this whole pass exists to stop.
   console.log(
-    `  initVirtualQuote   ${formatEther(initVirtualQuote)} ETH   (${CURVE_GRADUATION_NUM}/${CURVE_VIRTUAL_NUM} curve shape preserved)`
+    `  initVirtualQuote   ${formatEther(initVirtualQuote)} ${NATIVE}   (${CURVE_GRADUATION_NUM}/${CURVE_VIRTUAL_NUM} curve shape preserved)`
   );
-  console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ETH)`);
-  console.log(`  graduation fee     ${graduationFeeBps} bps`);
+  console.log(`  minimum buy        $${minBuyUsd}  (${formatEther(minBuyQuote)} ${NATIVE})`);
+  console.log(`  graduation fee     ${graduationFeeBps} bps   (contract cap: ${MAX_GRADUATION_FEE_BPS}; snapshotted per market)`);
   console.log(`  snipe tax goes to  ${snipeTaxToLp ? "LP reserve" : "treasury"}`);
   // ⚠️ THREE LEGS, NOT FOUR, AND THE SLICE IS INSIDE THE CREATOR'S.
   // THIS IS THE REPAIR deploy-pool.ts ALREADY CARRIES, APPLIED TO ITS TWIN.
@@ -206,13 +230,17 @@ async function main() {
   // like the treasury does, and VERIFIES the address has code rather than
   // trusting its shape.
   const poolFactoryEnv = process.env.NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM;
-  const acceptNoFactory = process.argv.includes("--no-pool-factory");
-  if (!poolFactoryEnv && !acceptNoFactory) {
+  // Review 2026-11-01 (EVM-1/6): migrate() now deploys the pool THROUGH this
+  // factory and the constructor reverts on a zero or code-less address, so
+  // there is no longer a --no-pool-factory escape hatch.
+  if (process.argv.includes("--no-pool-factory")) {
+    die("--no-pool-factory is retired: the curve's constructor now REQUIRES a pool factory (migrate deploys through it).");
+  }
+  if (!poolFactoryEnv) {
     die(
       "NEXT_PUBLIC_SIGMA_POOL_FACTORY_EVM is not set.\n" +
-        "  poolFactory is IMMUTABLE. Without it, migrateStalled cannot run and a\n" +
-        "  lost authority key strands every graduated market's raise forever.\n" +
-        "  Deploy SigmaPoolFactory first, or pass --no-pool-factory to accept that."
+        "  poolFactory is IMMUTABLE and REQUIRED: migrate() and migrateStalled() both\n" +
+        "  deploy the pool through it. Deploy SigmaPoolFactory to this chain first."
     );
   }
   if (poolFactoryEnv && !/^0x[0-9a-fA-F]{40}$/.test(poolFactoryEnv)) {
@@ -347,7 +375,7 @@ async function main() {
     const { createPublicClient: mkProbe, http: httpProbe } = await import("viem");
     const nodeChainId = await mkProbe({ chain: robinhoodChain, transport: httpProbe() }).getChainId();
     if (nodeChainId !== robinhoodChain.id) {
-      die(`The RPC serves chain ${nodeChainId}, not ${robinhoodChain.id} (${robinhoodChain.name}). Check ROBINHOOD_RPC_URL.`);
+      die(`The RPC serves chain ${nodeChainId}, not ${robinhoodChain.id} (${robinhoodChain.name}). Check ${DEPLOY_TARGET.rpcEnv}.`);
     }
     console.log(`  node chain id      ${nodeChainId} (matches the registry)`);
   }
@@ -366,8 +394,8 @@ async function main() {
   const publicClient = createPublicClient({ chain: robinhoodChain, transport: http() });
   const balance = await publicClient.getBalance({ address: account.address });
   console.log(`\n  deployer           ${account.address}`);
-  console.log(`  balance            ${formatEther(balance)} ETH`);
-  if (balance === 0n) die("Deployer has no ETH on this chain. Fund it and retry.");
+  console.log(`  balance            ${formatEther(balance)} ${NATIVE}`);
+  if (balance === 0n) die(`Deployer has no ${NATIVE} on this chain. Fund it and retry.`);
 
   const walletClient = createWalletClient({ account, chain: robinhoodChain, transport: http() });
   console.log("\n  deploying…");
@@ -392,7 +420,7 @@ async function main() {
       // exists to close.
       // The binding verified above — shape and code probe — as bigRedFactory's
       // is, not a second read of the env.
-      (poolFactoryEnv ?? "0x0000000000000000000000000000000000000000") as `0x${string}`,
+      poolFactoryEnv as `0x${string}`,
     ],
   });
   console.log(`  tx                 ${hash}`);
@@ -427,6 +455,14 @@ async function main() {
   } else {
     console.log("\n  Gold factory not bound (NEXT_PUBLIC_SIGMA_GOLD_FACTORY_EVM unset) — a createLaunchSplit with a holders share reverts until setGoldFactory is called.");
   }
+
+  // Review 2026-11-01 (EVM-1): the deployer EOA is only the BOOTSTRAP
+  // authority (it has to send setGoldFactory / setBagworkConfig above). Hand
+  // it to a multisig through the timelock, two-step:
+  console.log(`\n  NEXT: move authority to a Safe (${TIMELOCK_DELAY_HOURS} h timelock, then the Safe accepts):`);
+  console.log(`    1. authority: scheduleAdmin(abi.encodeCall(transferAuthority, (SAFE)))`);
+  console.log(`    2. ≥${TIMELOCK_DELAY_HOURS} h later, within ${TIMELOCK_GRACE_DAYS} days: executeAdmin(<same calldata>)`);
+  console.log(`    3. from the Safe: acceptAuthority()`);
 
   console.log(`\n  Set this in your env so the app can find it:`);
   console.log(`    NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM=${receipt.contractAddress}\n`);
