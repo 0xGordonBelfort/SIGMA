@@ -53,7 +53,7 @@ import {
    for the wider column: the label/desc column now has ~340px instead of
    ~200px, so descriptions wrap to fewer lines and rows can breathe). ── */
 
-function SettingsSectionHeader({ label }: { label: string }) {
+export function SettingsSectionHeader({ label }: { label: string }) {
   return (
     <div className="px-1 pb-1 pt-1 font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[#8b938b]">
       {label}
@@ -61,7 +61,7 @@ function SettingsSectionHeader({ label }: { label: string }) {
   );
 }
 
-function SettingsSwitch({
+export function SettingsSwitch({
   checked,
   onChange,
   ariaLabel,

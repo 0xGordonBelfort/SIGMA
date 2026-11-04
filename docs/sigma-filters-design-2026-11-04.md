@@ -403,7 +403,7 @@ Moving a field from Stage 1 to Stage 2 is a one-line registry change, once its d
 **Header** (`h-14 px-5`, one row, left to right, following Axiom's order):
 1. **Search** (magnifier, `32×32` icon button). It opens a "Find a filter" field in place of the title. Typing jumps to and highlights matching field labels across all sections, switching section tab if needed. Esc returns to the title.
 2. **Title:** "Sigma Filters", `text-[15px] font-extrabold text-white`.
-3. **Chain** (`32×32` icon button). It shows the scope chain's mark, or a stacked-chains mark for All chains, and opens the scope menu: All chains, Solana, Ethereum, Base, BNB, Robinhood, Hyperliquid (slug `hyperevm`). It belongs to the draft and takes effect on Apply.
+3. **Chain selector** (an `h-8` pill: the scope chain's mark, or a stacked-chains mark for All chains, then the scope's name and a caret; founder 2026-11-04: it must read as a control, not a label). It opens a dropdown of every chain Sigma supports: All chains (the default), Solana, Robinhood, BNB, Hyperliquid (slug `hyperevm`), Base, Ethereum Mainnet. Nothing Sigma does not support is listed (no ARK). The pick belongs to the draft and takes effect on Apply; the pill reads "Apply to all chains" until a chain is picked.
 4. **Presets:** a segmented track with buttons 1, 2 and 3 (`28×28`, numerals). The active slot uses the house active idiom, `bg-green-500 text-black`.
 5. **Import** (download glyph), **Export** (upload glyph), **Share**, **Close (X)**: `32×32` icon buttons on `#161916`, hover `#1e221e`. The glyphs follow your brief. Each has an explicit `aria-label` ("Import filters", "Export filters", "Share filters") so the glyph direction never confuses a screen reader.
 
@@ -530,7 +530,7 @@ The Display tab replaces the section body with display settings. It has no keywo
 | Body text | `#c9d1c9` |
 | Accent | Tailwind `green-500` / `green-400` / `green-300` |
 
-Wells paint no fill (one-tone rule). No alpha ink classes such as `bg-ink-950/70`, because they slip the TwoToneTheme remap (`src/components/dock/constants.ts:146-151`). No blue anywhere: your insert made the pill green, and Sigma has no blue CTA. The muted rose of exclude chips is the only non-green accent.
+Wells paint no fill (one-tone rule). No alpha ink classes such as `bg-ink-950/70`, because they slip the TwoToneTheme remap (`src/components/dock/constants.ts:146-151`). No blue anywhere in Sigma's own controls: your insert made the pill green, and Sigma has no blue CTA. The one exception is the twelve Axiom-grid venue chips under Protocols (Pump, Mayhem, Bags, Bonk, Bonkers, Rise Rich, Stonkfun, Printr, Liquid, Surge, Soar, Moonshot): each wears its protocol's own glyph and colour, sampled from the Axiom reference (founder 2026-11-04: "same glyph, same color for each protocol"), so Soar, Stonkfun and Liquid are blue. Sigma and the Show-more venues (Four.meme, Meteora DBC, Other DEX, Unknown venue) keep the green pressed state. Otherwise the muted rose of exclude chips is the only non-green accent.
 
 ### 3.9 Accessibility, keyboard, mobile, motion
 

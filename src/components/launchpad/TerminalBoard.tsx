@@ -9,9 +9,12 @@
 // Toolbar wiring: the quick-buy amount is column state threaded down to
 // every row's Fast Buy button, and P1/P2/P3 read/write the shared
 // tradePresets store (whose active slippage the Fast Buy path applies).
-// Filters are APPLIED to the column's row list (bundled/dev-sold/pro data
-// all live on TerminalEntry); sound alerts + exit strategy have no engine
-// yet and say so honestly (house toast / coming-soon caption).
+// Filtering is Sigma Filters (docs/sigma-filters-design-2026-11-04.md): each
+// column's [Filter][switch] pair opens the one app-wide modal on that
+// column's tab and reads the one shared store, so the DEX board and all three
+// columns follow the same filters and the same on/off switch. Sound alerts +
+// exit strategy have no engine yet and say so honestly (house toast /
+// coming-soon caption).
 // The trending cue rail is owned by the parent (pinned above the board),
 // not rendered here.
 
@@ -22,13 +25,16 @@ import {
   GraduationCap,
   Search,
   Zap,
-  SlidersHorizontal,
   BellOff,
   LogOut,
   ListChecks,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SigmaFiltersButton } from "@/components/filters/SigmaFiltersButton";
+import { TERMINAL_BUCKET_TAB } from "@/lib/filters/fields";
+import { filterTerminalColumn } from "@/lib/filters/predicate";
+import { useSigmaFilters, useSigmaFiltersModal } from "@/lib/filters/sigmaFilters";
 import {
   QUICK_BUY_MAX_USD,
   QUICK_BUY_PRESETS,
@@ -84,15 +90,14 @@ const ORDER: TerminalBucket[] = ["new", "mid", "graduated"];
    and this one could not even select the $50 default. The store's ladder is
    now imported above. */
 
-/** Column row filters (the sliders panel). Applied in BoardColumn's row
- *  list — thresholds mirror the safety popover's own warn cutoffs
- *  (TerminalTokenRow's KV rows: Bundled warns > 12%). */
-interface ColumnFilters {
-  hideBundled: boolean;
-  hideDevSold: boolean;
-  proOnly: boolean;
-}
-const BUNDLED_WARN_PCT = 12;
+/* ⚠️ The per-column Filters popover (Hide bundled / Hide dev-sold / Pro
+   holders only, unpersisted useState per column) is GONE — Sigma Filters
+   replaces it (founder 2026-11-04; doc §3.10). On live data none of the three
+   was honest: bundlePct is hardcoded 0 and devSoldAgoMin always null by the
+   board route, so two did nothing, and proHolders is hardcoded 0, so "Pro
+   holders only" emptied every column. They fold in as the modal's Audit →
+   Bundle % and Hide dev-sold, both shown disabled ("No data yet") until real
+   data exists; Pro holders only is retired (§5 Q11). */
 
 export function TerminalBoard({
   tab,
@@ -231,13 +236,8 @@ function BoardColumn({
     },
     [quickBuyState]
   );
-  // Row filters live at the column level too (same pattern as quickBuy) so
-  // the toolbar's checkboxes actually filter THIS list, not dead local state.
-  const [filters, setFilters] = useState<ColumnFilters>({
-    hideBundled: false,
-    hideDevSold: false,
-    proOnly: false,
-  });
+  // Sigma Filters — the ONE shared store (DEX board + all three columns).
+  const sigmaFilters = useSigmaFilters();
 
   // Pinned row callbacks — TerminalTokenRow is memoized, so its props
   // must be referentially stable across search keystrokes. The refs track
@@ -266,18 +266,16 @@ function BoardColumn({
         return terms.every((t) => hay.includes(t));
       })
     : entries;
-  // Filters — the same fields the row's T10 safety popover reads:
-  //   • Hide bundled  → bundlePct above the popover's warn cutoff (12%).
-  //   • Hide dev-sold → devSoldAgoMin set (the row shows "Sold Xm ago").
-  //   • Pro only      → at least one pro trader holding.
-  const items = searched.filter(
-    (e) =>
-      !(filters.hideBundled && e.bundlePct > BUNDLED_WARN_PCT) &&
-      !(filters.hideDevSold && e.devSoldAgoMin != null) &&
-      !(filters.proOnly && e.proHolders <= 0)
-  );
-  const filtersActive =
-    filters.hideBundled || filters.hideDevSold || filters.proOnly;
+  // Sigma Filters, ANDed after the searches (which stay where they are, doc
+  // §3.3 #6). The column is the routing unit: New → New Pairs, Rising → Final
+  // Stretch, Graduated → Migrated — the tab the DEX board also reads, so the
+  // baseline's $3K Market Cap floor applies here too (founder accepted §5 Q4).
+  // With the master switch off this returns `searched` itself.
+  const items = filterTerminalColumn(searched, sigmaFilters, bucket);
+  // "Did the filters hide anything", not "is a filter set": the baseline sets
+  // the $3K floor on Graduated from the first visit, so a set-ness test would
+  // turn that column's feed-outage row into a misleading "No matches.".
+  const filtersHid = items.length < searched.length;
 
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-white/10 bg-ink-900/40">
@@ -301,9 +299,14 @@ function BoardColumn({
           </span>
         </div>
 
-        {/* Search + trade controls toolbar. */}
-        <div className="mt-1.5 flex items-center gap-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 py-1 transition-colors focus-within:border-green-400/55">
+        {/* Search + trade controls toolbar. ⚠️ It WRAPS when the column is
+            narrow: the Sigma Filters [Filter][switch] pair is ~46px wider
+            than the Filters chip it replaced, and at lg with the nav rail a
+            column is ~300px, which crushed the search to 0px. The search
+            keeps a usable 80px basis; past that the toolbar drops under it,
+            right-aligned. On a wide column it is one line, as before. */}
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 grow basis-20 items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 px-2 py-1 transition-colors focus-within:border-green-400/55">
             <Search size={12} className="shrink-0 text-ink-500" />
             <input
               type="search"
@@ -328,15 +331,13 @@ function BoardColumn({
             bucket={bucket}
             quickBuy={quickBuy}
             onQuickBuy={setQuickBuy}
-            filters={filters}
-            onFilters={setFilters}
           />
         </div>
       </div>
 
       <div className="flex flex-col gap-2 p-2">
         {items.length === 0 ? (
-          error && !loading && !q && !filtersActive ? (
+          error && !loading && !q && !filtersHid ? (
             // Feed outage ≠ empty market. Button grammar copies the deep-link
             // gate's "Back to the board" (LaunchpadPageLayout), column-sized.
             <div className="flex flex-col items-center gap-2 py-10 text-center text-[12px] text-ink-500">
@@ -353,7 +354,7 @@ function BoardColumn({
             <div className="py-10 text-center text-[12px] text-ink-500">
               {loading
                 ? "Loading live tokens…"
-                : q || filtersActive
+                : q || filtersHid
                   ? "No matches."
                   : "Nothing here yet."}
             </div>
@@ -377,25 +378,28 @@ function BoardColumn({
 /* ── Per-column trade controls ──────────────────────────────────────── */
 
 function ColumnToolbar({
+  bucket,
   quickBuy,
   onQuickBuy,
-  filters,
-  onFilters,
 }: {
+  /** Which column this toolbar sits in — picks the Sigma Filters tab its
+   *  Filter button opens on (TERMINAL_BUCKET_TAB). */
   bucket: TerminalBucket;
   /** Active quick-buy amount (SOL) — owned by the column so the rows'
    *  Fast Buy buttons read the same value. */
   quickBuy: number;
   onQuickBuy: (v: number) => void;
-  /** Row filters — owned by the column (same lift as quickBuy) so the
-   *  checkboxes drive the actual row list. */
-  filters: ColumnFilters;
-  onFilters: (next: ColumnFilters) => void;
 }) {
   // Each control's state is held here and persists for the session.
-  const [open, setOpen] = useState<null | "buy" | "presets" | "filters" | "exit">(
-    null
-  );
+  const [open, setOpen] = useState<null | "buy" | "presets" | "exit">(null);
+  // ⚠️ The Sigma Filters modal sits at z-[200], but these popovers portal at
+  // 2147483646/7 (below), so an open one would cover the modal. Opening the
+  // modal closes it — the effect clears the state, and the render guard on the
+  // portal keeps it off screen for the frame before the effect runs.
+  const sigmaFiltersModal = useSigmaFiltersModal();
+  useEffect(() => {
+    if (sigmaFiltersModal) setOpen(null);
+  }, [sigmaFiltersModal]);
   // P1/P2/P3 read + write the shared tradePresets store, so the active
   // preset's slippage is what the Fast Buy path applies as min_tokens_out.
   const { active: preset, presets } = useTradePresets();
@@ -426,7 +430,14 @@ function ColumnToolbar({
   }, [open]);
 
   return (
-    <div ref={barRef} className="relative flex shrink-0 items-center gap-1">
+    // ml-auto right-aligns the toolbar once it wraps under the search;
+    // max-w-full + flex-wrap let its own chips wrap rather than be clipped
+    // by the column's overflow-hidden when even a whole line is too narrow
+    // (a clipped Exit strategy chip would be a dead control).
+    <div
+      ref={barRef}
+      className="relative ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1"
+    >
       {/* Quick buy amount */}
       <ToolButton
         label={`Quick buy $${quickBuy}`}
@@ -447,14 +458,14 @@ function ColumnToolbar({
         <span className="text-[9px] font-bold">{preset}</span>
       </ToolButton>
 
-      {/* Filters */}
-      <ToolButton
-        label="Filters"
-        active={open === "filters"}
-        onClick={() => toggle("filters")}
-      >
-        <SlidersHorizontal size={12} />
-      </ToolButton>
+      {/* Sigma Filters — [Filter][switch]. Opens the one modal on this
+          column's tab; the switch is the store's single master flag, so all
+          three columns' switches (and the DEX board's) move together. */}
+      <SigmaFiltersButton
+        surface="terminal"
+        tab={TERMINAL_BUCKET_TAB[bucket]}
+        size="toolbar"
+      />
 
       {/* Sound alerts — no alert engine exists yet, so this is an honest
           "coming soon" (the house toast the board's unwired ⋮ actions use)
@@ -477,6 +488,7 @@ function ColumnToolbar({
 
       {open &&
         menuPos &&
+        !sigmaFiltersModal &&
         createPortal(
           <>
             <button
@@ -557,26 +569,6 @@ function ColumnToolbar({
               </ToolPanel>
             )}
 
-            {open === "filters" && (
-              <ToolPanel title="Filters">
-                <CheckRow
-                  label="Hide bundled launches"
-                  checked={filters.hideBundled}
-                  onChange={(v) => onFilters({ ...filters, hideBundled: v })}
-                />
-                <CheckRow
-                  label="Hide dev-sold"
-                  checked={filters.hideDevSold}
-                  onChange={(v) => onFilters({ ...filters, hideDevSold: v })}
-                />
-                <CheckRow
-                  label="Pro holders only"
-                  checked={filters.proOnly}
-                  onChange={(v) => onFilters({ ...filters, proOnly: v })}
-                />
-              </ToolPanel>
-            )}
-
             {open === "exit" && (
               <ToolPanel title="Exit strategy">
                 <NumRow
@@ -654,34 +646,6 @@ function ToolPanel({
       </div>
       {children}
     </div>
-  );
-}
-
-function CheckRow({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={() => onChange(!checked)}
-      className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-[11px] text-ink-200 transition hover:bg-white/[0.06]"
-    >
-      <span
-        className={cn(
-          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border",
-          checked ? "border-green-400 bg-green-500 text-black" : "border-ink-600"
-        )}
-      >
-        {checked && <span className="text-[9px] font-black leading-none">✓</span>}
-      </span>
-      <span className="text-left">{label}</span>
-    </button>
   );
 }
 

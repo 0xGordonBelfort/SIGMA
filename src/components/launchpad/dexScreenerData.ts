@@ -30,13 +30,17 @@ export const DEX_SUBTABS: { key: DexSubTab; label: string }[] = [
   { key: "nfts", label: "NFTs" },
 ];
 
-/** The filter's views (founder 2026-11-03: the four former tabs moved into
- *  the filter). One at a time, applied inside the current tab; none keeps
- *  the tab's own order. */
+/** The board's views (founder 2026-11-03: the four former tabs moved into
+ *  the filter; 2026-11-04: they live on the Sigma Filters Display tab). One
+ *  at a time, applied inside the current tab; none keeps the tab's own order. */
 export type DexView = "newpairs" | "gainers" | "movers" | "watchlist";
 
+// ⚠️ The "newpairs" view is LABELLED "Newest" (founder 2026-11-04, Sigma
+// Filters §3.6 / §5 Q9) so it cannot be confused with the Sigma Filters
+// modal's New Pairs column tab. The key is unchanged: it is what the store
+// persists in `display.view`, and what an old saved DEX filter carries over.
 export const DEX_VIEWS: { key: DexView; label: string }[] = [
-  { key: "newpairs", label: "New Pairs" },
+  { key: "newpairs", label: "Newest" },
   { key: "gainers", label: "Top Gainers" },
   { key: "movers", label: "Top Movers" },
   { key: "watchlist", label: "Watch List" },
@@ -177,8 +181,15 @@ const DS_TO_DEX_CHAIN: Record<string, DexChain> = {
   hyperevm: "hyperevm",
 };
 
-/** Nullable → 0 ONLY where the row's own type demands a number and zero is
- *  the honest reading. Never used for a price or a market cap. */
+/** Nullable → 0 where a consumer's type still demands a number (the price
+ *  and 24h figures, and the launch shim's cap, which FakeSigmaLaunch types as
+ *  a number).
+ *
+ *  ⚠️ NOT for the row's Market Cap or Liquidity (founder 2026-11-04, Sigma
+ *  Filters §3.3): those stay null when the vendor does not report them, so
+ *  the filter can tell an unknown cap from a real $0 — an unknown value FAILS
+ *  a bound that is set instead of passing a max as 0. Every board consumer
+ *  (the trending order, Top 100) reads that null exactly as it read the 0. */
 const orZero = (n: number | null): number => (n === null ? 0 : n);
 
 /** The row's chain, carried onto the launch shim unchanged. FakeSigmaLaunch's
@@ -339,7 +350,8 @@ export function marketTokenToDexRow(
     // 7d from CoinGecko (DexScreener's priceChange stops at h24) — null when
     // the token is not mapped, under 7 days old, or the reading expired.
     change7d: t.change7dPct ?? null,
-    marketCapUsd: orZero(t.marketCapUsd),
+    // null = unreported (never 0): see orZero above.
+    marketCapUsd: t.marketCapUsd,
     volumeUsd24h: orZero(t.volume24hUsd),
     txns24h: orZero(t.txns24h),
     // Measured per-window figures; null = the vendor did not report that
@@ -363,7 +375,8 @@ export function marketTokenToDexRow(
     // The pool pair: a Sigma launch's quote asset, else the vendor's quote
     // token. SOL / ETH when the key is null (the native coin).
     quote: quoteFor(sigma, t, chain),
-    liquidityUsd: orZero(t.liquidityUsd),
+    // null = unreported (never 0): see orZero above. Prints as an em dash.
+    liquidityUsd: t.liquidityUsd,
     // ⚠️ DexScreener does not report holder counts. NULL, so the column
     // prints an em dash — a real token with an unknown holder count must
     // not render as a token with no holders.
@@ -418,7 +431,11 @@ export interface DexRow {
    *  dash — when there is no reading. Demo fixtures carry a seeded figure
    *  like their other invented % columns. */
   change7d: number | null;
-  marketCapUsd: number;
+  /** ⚠️ NULLABLE since Sigma Filters (founder 2026-11-04, §3.3): null = the
+   *  vendor reported no cap. The board's sorts and tabs read null exactly as
+   *  they read 0 before; only the filter tells them apart (an unknown cap
+   *  fails a set bound). Prints as an em dash. */
+  marketCapUsd: number | null;
   volumeUsd24h: number;
   /** Deterministic 24h transaction count — drives the second-nav TXNS total
    *  (scaled per the selected time range). */
@@ -432,7 +449,9 @@ export interface DexRow {
   /** The liquidity pool's paired asset (beta item 18): symbol for the corner
    *  overlay, the rest for its hover. */
   quote: { symbol: string; address: string | null; dexId: string | null; native: boolean } | null;
-  liquidityUsd: number;
+  /** ⚠️ NULLABLE, as marketCapUsd above: null = unreported pool depth, read
+   *  as 0 by the trending order and the liquidity floor. */
+  liquidityUsd: number | null;
   /** ⚠️ NULLABLE since the board reads real market data: DexScreener does
    *  not report holder counts. Render an em dash, never 0 — "unknown" and
    *  "nobody holds this" are different facts. */
@@ -775,7 +794,7 @@ export function buildDexRows(demo: boolean): DexRow[] {
 /** Age comparator that keeps UNKNOWN ages out of both extremes.
  *
  *  A null age is "we do not know when this pair was created". Sorting it as
- *  0 would park every unindexed pair at the top of New Pairs; sorting it as
+ *  0 would park every unindexed pair at the top of Newest; sorting it as
  *  Infinity would park them all at the top of Oldest. Neither is a fact, so
  *  unknowns sink to the bottom whichever way the column is pointed. */
 export function byAge(dir: "newest" | "oldest") {
@@ -801,11 +820,14 @@ export function txnsForWindow(row: DexRow, w: DexWindow): number | null {
  *  the liquidity floor first, then the window's volume descending, then
  *  unique wallets over 24h (the window's transaction count when no wallet
  *  figure exists), then liquidity. An unreported window volume sorts as
- *  0, never above a measured figure. */
+ *  0, never above a measured figure; so does an unreported (null) liquidity,
+ *  exactly as when the mapper still wrote it as 0. */
 export function byTrending(w: DexWindow, floorUsd = DEX_LIQUIDITY_FLOOR_USD) {
   return (a: DexRow, b: DexRow): number => {
-    const af = a.liquidityUsd >= floorUsd ? 1 : 0;
-    const bf = b.liquidityUsd >= floorUsd ? 1 : 0;
+    const al = a.liquidityUsd ?? 0;
+    const bl = b.liquidityUsd ?? 0;
+    const af = al >= floorUsd ? 1 : 0;
+    const bf = bl >= floorUsd ? 1 : 0;
     if (af !== bf) return bf - af;
     const av = volumeForWindow(a, w) ?? 0;
     const bv = volumeForWindow(b, w) ?? 0;
@@ -813,7 +835,7 @@ export function byTrending(w: DexWindow, floorUsd = DEX_LIQUIDITY_FLOOR_USD) {
     const aw = a.uniqueWallets24h ?? txnsForWindow(a, w) ?? 0;
     const bw = b.uniqueWallets24h ?? txnsForWindow(b, w) ?? 0;
     if (aw !== bw) return bw - aw;
-    return b.liquidityUsd - a.liquidityUsd;
+    return bl - al;
   };
 }
 
@@ -884,11 +906,11 @@ export function rowsForTab(rows: DexRow[], tab: DexSubTab, window: DexWindow = "
     case "stocks":
       return rows.filter(isStockRow).sort(byTrending(window));
     case "top100":
-      // Largest market cap first. An unknown cap (0 on the row) is not ranked
-      // as the smallest — it is left out.
+      // Largest market cap first. An unknown cap (null on the row, or a 0) is
+      // not ranked as the smallest — it is left out.
       return rows
-        .filter((r) => r.marketCapUsd > 0)
-        .sort((a, b) => b.marketCapUsd - a.marketCapUsd)
+        .filter((r) => (r.marketCapUsd ?? 0) > 0)
+        .sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0))
         .slice(0, DEX_TOP_N);
     case "nfts":
       return [];
@@ -898,10 +920,10 @@ export function rowsForTab(rows: DexRow[], tab: DexSubTab, window: DexWindow = "
   }
 }
 
-/** Apply the filter's view to a tab's rows. New Pairs and Watch List narrow
- *  the list (Watch List keeps the tab's order); Top Gainers and Top Movers
- *  re-sort it. `isStarred` is the favorites store, which only the component
- *  holds. */
+/** Apply the board's view (a Sigma Filters Display setting since 2026-11-04)
+ *  to a tab's rows. Newest (key "newpairs") and Watch List narrow the list
+ *  (Watch List keeps the tab's order); Top Gainers and Top Movers re-sort it.
+ *  `isStarred` is the favorites store, which only the component holds. */
 export function applyDexView(
   rows: DexRow[],
   view: DexView | null,

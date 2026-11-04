@@ -24,10 +24,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } fr
 import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { createPortal } from "react-dom";
 import {
-  Activity,
   BadgeCheck,
   CandlestickChart,
-  Check,
   ChevronDown,
   CircleDollarSign,
   Droplet,
@@ -37,15 +35,8 @@ import {
   Image as ImageIcon,
   Laugh,
   Lock,
-  PictureInPicture2,
-  Quote,
-  Repeat2,
-  Save,
   Send,
-  SlidersHorizontal,
-  Sparkles,
   Star,
-  TrendingUp,
   Trophy,
   Users,
   Zap,
@@ -99,6 +90,10 @@ import { useDexRows } from "./useDexRows";
 import { LiquidityDroplet, type DropletBox } from "./LiquidityDroplet";
 import { useDexRockets, type DexRocketsApi } from "./useDexRockets";
 import { DexNftList } from "./DexNftList";
+import { SigmaFiltersButton } from "@/components/filters/SigmaFiltersButton";
+import { VIEW_ICON } from "@/components/filters/viewIcons";
+import { useSigmaFilters } from "@/lib/filters/sigmaFilters";
+import { filterDexRows } from "@/lib/filters/predicate";
 import {
   applyDexView,
   byAge,
@@ -106,12 +101,10 @@ import {
   volumeForWindow,
   txnsForWindow,
   DEX_SUBTABS,
-  DEX_VIEWS,
   DEX_WINDOWS,
   dexChainMeta,
   type DexRow,
   type DexSubTab,
-  type DexView,
   type DexWindow,
 } from "./dexScreenerData";
 
@@ -178,8 +171,13 @@ const ACTION_GRID =
 const STRIP_FILTER_GAP_PX = 8;
 
 /* ── number formatters (file-local) ── */
-function fmtUsd(n: number): string {
-  if (!Number.isFinite(n)) return "—";
+/** USD, abbreviated. Takes null since the row's Market Cap and Liquidity are
+ *  nullable (Sigma Filters, founder 2026-11-04): an unreported figure prints
+ *  an em dash, never "$0". ⚠️ Widened HERE rather than guarded at the cell:
+ *  verify-dex-droplet §B finds the Liquidity cell by its exact call literal,
+ *  so a ternary there would fail the build. */
+function fmtUsd(n: number | null): string {
+  if (n === null || !Number.isFinite(n)) return "—";
   if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;
@@ -1229,14 +1227,6 @@ const SUBTAB_ICON: Record<DexSubTab, LucideIcon> = {
   top100: Trophy,
   stocks: CandlestickChart,
   nfts: ImageIcon,
-};
-
-/** The filter's views keep the icons they had as tabs. */
-const VIEW_ICON: Record<DexView, LucideIcon> = {
-  newpairs: Sparkles,
-  gainers: TrendingUp,
-  movers: Activity,
-  watchlist: Star,
 };
 
 // Round 20: BuyAmountSelector + the second-bar Instant Buy cluster were
@@ -2387,132 +2377,6 @@ function DexRowItem({
   );
 }
 
-/* ── table filters (a view + Market Cap / Volume / Liquidity ranges + Sigma-only) ── */
-type DexFilters = {
-  /** One of the four views (founder 2026-11-03), or null for the tab's own
-   *  order. Saved and cleared with the rest of the panel. */
-  view: DexView | null;
-  mcapMin: string;
-  mcapMax: string;
-  volMin: string;
-  volMax: string;
-  liqMin: string;
-  liqMax: string;
-  sigmaOnly: boolean;
-};
-const EMPTY_FILTERS: DexFilters = {
-  view: null,
-  mcapMin: "",
-  mcapMax: "",
-  volMin: "",
-  volMax: "",
-  liqMin: "",
-  liqMax: "",
-  sigmaOnly: false,
-};
-
-/**
- * The baseline guard a first-time visitor sees (founder 2026-08-28): a $3K
- * minimum market cap.
- *
- * ⚠️ IT LIVES HERE, IN THE FILTER PANEL, AND NOT IN INGESTION — and that
- * placement is the whole point of the instruction it implements. The ask
- * was for a guard "users can adjust or remove in their own filters". A
- * floor applied during ingestion cannot be adjusted or removed by anyone:
- * a row we never store is not a row a filter can bring back. As a filter
- * default it is visible in the panel, editable to any value, and cleared
- * in one click — which is what was actually described.
- *
- * It excludes nothing today. The smallest cap on the board is wif at
- * $3,029, so this is a floor waiting for the market to fall below it
- * rather than one currently trimming the list. Worth knowing because the
- * rows it will eventually catch are fresh bonds — the same rows the
- * liquidity floor was removed to protect — and here that is recoverable
- * by clearing the filter instead of permanent.
- */
-const BASELINE_FILTERS: DexFilters = { ...EMPTY_FILTERS, mcapMin: "3K" };
-
-/* ── saved-filters persistence (localStorage) ── */
-const SAVED_FILTERS_KEY = "sigma:dex:savedFilters";
-/** Read persisted filters.
- *
- *  NOTHING SAVED and EXPLICITLY CLEARED are different states, and the
- *  distinction is what lets the baseline be both a default and removable:
- *   • no stored key at all  -> a first-time visitor, so apply the baseline
- *   • a stored payload      -> the user has touched the panel; spread it
- *                              over EMPTY so a cleared mcapMin STAYS
- *                              cleared instead of being re-imposed on
- *                              every reload.
- *  Storage unavailable (private mode, blocked) is treated as "unknown",
- *  not as "cleared", so the guard still applies. */
-function loadSavedFilters(): DexFilters {
-  if (typeof window === "undefined") return BASELINE_FILTERS;
-  try {
-    const raw = window.localStorage.getItem(SAVED_FILTERS_KEY);
-    if (!raw) return BASELINE_FILTERS;
-    const saved = { ...EMPTY_FILTERS, ...(JSON.parse(raw) as Partial<DexFilters>) };
-    // A payload saved before views existed has none; one naming a view that
-    // no longer exists reads as none too.
-    if (!DEX_VIEWS.some((v) => v.key === saved.view)) saved.view = null;
-    return saved;
-  } catch {
-    return BASELINE_FILTERS;
-  }
-}
-/** Persist the given filters (no-op on the server / when storage is blocked). */
-function persistFilters(f: DexFilters): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(SAVED_FILTERS_KEY, JSON.stringify(f));
-  } catch {
-    /* storage full / disabled — saving is best-effort */
-  }
-}
-
-/** Parse "1.5m" / "500k" / "2b" / "1000" / "$1,000,000" → number (null if blank/invalid). */
-function parseAbbrev(s: string): number | null {
-  const t = s.trim().toLowerCase().replace(/[$,\s]/g, "");
-  if (!t) return null;
-  const m = t.match(/^(\d*\.?\d+)([kmb])?$/);
-  if (!m) return null;
-  let v = parseFloat(m[1]);
-  if (m[2] === "k") v *= 1e3;
-  else if (m[2] === "m") v *= 1e6;
-  else if (m[2] === "b") v *= 1e9;
-  return Number.isFinite(v) ? v : null;
-}
-function filtersActive(f: DexFilters): boolean {
-  return (
-    f.view !== null ||
-    !!f.mcapMin ||
-    !!f.mcapMax ||
-    !!f.volMin ||
-    !!f.volMax ||
-    !!f.liqMin ||
-    !!f.liqMax ||
-    f.sigmaOnly
-  );
-}
-/** Apply the active filters to a row list (the actual filtering logic). */
-function applyFilters(rows: DexRow[], f: DexFilters): DexRow[] {
-  const mcMin = parseAbbrev(f.mcapMin);
-  const mcMax = parseAbbrev(f.mcapMax);
-  const vMin = parseAbbrev(f.volMin);
-  const vMax = parseAbbrev(f.volMax);
-  const lMin = parseAbbrev(f.liqMin);
-  const lMax = parseAbbrev(f.liqMax);
-  return rows.filter((r) => {
-    if (mcMin != null && r.marketCapUsd < mcMin) return false;
-    if (mcMax != null && r.marketCapUsd > mcMax) return false;
-    if (vMin != null && r.volumeUsd24h < vMin) return false;
-    if (vMax != null && r.volumeUsd24h > vMax) return false;
-    if (lMin != null && r.liquidityUsd < lMin) return false;
-    if (lMax != null && r.liquidityUsd > lMax) return false;
-    if (f.sigmaOnly && !r.isSigma) return false;
-    return true;
-  });
-}
-
 /* ── Time Range selector — a segmented control (5m / 1h / 6h / 24h) that
    drives the Volume column + the second-nav Volume/TXNS totals. ── */
 function TimeRangeSelector({
@@ -2581,314 +2445,6 @@ function NavStat({ label, value }: { label: string; value: string }) {
   );
 }
 
-/* ── comfortable ⇄ compact layout toggle ── */
-function LayoutToggle({
-  compact,
-  onToggle,
-}: {
-  compact: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-pressed={compact}
-      aria-label={compact ? "Comfortable rows" : "Compact rows"}
-      title={compact ? "Switch to comfortable rows" : "Switch to compact rows"}
-      className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-ink-700 bg-ink-800 text-ink-200 transition hover:-translate-y-0.5 hover:border-white/25 hover:text-white active:scale-[0.96]"
-    >
-      {/* simple two-line (comfortable) vs one-line (compact) glyph that
-          mirrors the current row style and flips on toggle. */}
-      <svg width={18} height={18} viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-        {compact ? (
-          <rect x="3" y="10.5" width="18" height="3" rx="1.5" />
-        ) : (
-          <>
-            <rect x="3" y="7" width="18" height="3" rx="1.5" />
-            <rect x="3" y="14" width="18" height="3" rx="1.5" />
-          </>
-        )}
-      </svg>
-    </button>
-  );
-}
-
-/* ── filter menu — Market Cap / Volume / Liquidity ranges + Sigma-only ── */
-function FilterRangeRow({
-  label,
-  hint,
-  minVal,
-  maxVal,
-  onMin,
-  onMax,
-}: {
-  label: string;
-  hint: string;
-  minVal: string;
-  maxVal: string;
-  onMin: (v: string) => void;
-  onMax: (v: string) => void;
-}) {
-  const inputCls =
-    "h-8 w-full min-w-0 rounded-lg border border-ink-700 bg-ink-800 px-2.5 text-[12px] tabular-nums text-white placeholder:text-ink-500 transition focus:border-green-400/50 focus:outline-none";
-  return (
-    <div className="mb-2.5">
-      <div className="mb-1 flex items-baseline justify-between">
-        <span className="text-[11px] font-bold uppercase tracking-wide text-ink-300">
-          {label}
-        </span>
-        <span className="text-[9.5px] text-ink-600">{hint}</span>
-      </div>
-      <div className="flex items-center gap-1.5">
-        <input
-          value={minVal}
-          onChange={(e) => onMin(e.target.value)}
-          placeholder="Min"
-          inputMode="decimal"
-          className={inputCls}
-        />
-        <span className="text-ink-600">–</span>
-        <input
-          value={maxVal}
-          onChange={(e) => onMax(e.target.value)}
-          placeholder="Max"
-          inputMode="decimal"
-          className={inputCls}
-        />
-      </div>
-    </div>
-  );
-}
-
-function DexFilterMenu({
-  filters,
-  onChange,
-  disabled = false,
-}: {
-  filters: DexFilters;
-  onChange: (f: DexFilters) => void;
-  /** True on a tab the filter does not apply to (NFTs list collections). */
-  disabled?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-  // A tab the filter does not apply to closes it, so returning to a token tab
-  // never reopens a panel nobody asked for.
-  useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
-  const [saved, setSaved] = useState(false);
-  const active = filtersActive(filters);
-  // The view is a filter now (founder 2026-11-03), and a saved one reloads
-  // with the board: its icon rides on the button so it is never hidden state.
-  const activeView = filters.view ? DEX_VIEWS.find((v) => v.key === filters.view) ?? null : null;
-  const ActiveViewIcon = activeView ? VIEW_ICON[activeView.key] : null;
-  const set = (patch: Partial<DexFilters>) => {
-    setSaved(false);
-    onChange({ ...filters, ...patch });
-  };
-  return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        disabled={disabled}
-        aria-haspopup="dialog"
-        aria-expanded={open && !disabled}
-        aria-label={
-          disabled
-            ? "Filter — applies to the token tabs, not NFTs"
-            : activeView
-              ? `Filter — view: ${activeView.label}`
-              : undefined
-        }
-        title={
-          disabled
-            ? "The filter applies to the token tabs, not NFTs"
-            : activeView
-              ? `View: ${activeView.label}`
-              : undefined
-        }
-        className={cn(
-          "inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-bold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100",
-          (open || active) && !disabled
-            ? "border-green-400/55 bg-ink-800 text-white"
-            : "border-ink-700 bg-ink-800 text-ink-200 hover:border-white/25 hover:text-white"
-        )}
-      >
-        <span className="relative inline-flex">
-          <SlidersHorizontal size={14} />
-          {active && !disabled && (
-            <span className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-green-400" />
-          )}
-        </span>
-        Filter
-        {ActiveViewIcon && !disabled && (
-          <span className="inline-flex text-green-300" data-testid="dex-filter-active-view" aria-hidden>
-            <ActiveViewIcon size={13} />
-          </span>
-        )}
-      </button>
-      {open && !disabled && (
-        <div
-          role="dialog"
-          aria-label="Filter tokens"
-          className="absolute left-0 top-[calc(100%+8px)] z-50 w-[300px] rounded-2xl border border-ink-700 bg-ink-900 p-3.5 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9)]"
-        >
-          <div className="mb-2.5 flex items-center justify-between">
-            <span className="text-[12.5px] font-extrabold text-white">Filters</span>
-            {active && (
-              <button
-                type="button"
-                onClick={() => {
-                  onChange(EMPTY_FILTERS);
-                  // PERSIST THE CLEAR, don't just apply it.
-                  //
-                  // Clearing used to be session-only — persistence happened
-                  // solely through the separate "Save Filters" button. That
-                  // was harmless while the default was empty: clearing an
-                  // empty default changes nothing on reload.
-                  //
-                  // It stops being harmless now that a $3K market-cap
-                  // baseline ships on first visit. Without this write, a
-                  // user who clears the guard gets it back on every reload
-                  // unless they also happen to press Save — so the guard
-                  // would be effectively unremovable, which is the one
-                  // thing it was required not to be.
-                  persistFilters(EMPTY_FILTERS);
-                }}
-                className="text-[11px] font-bold text-ink-400 transition hover:text-white"
-              >
-                Clear all
-              </button>
-            )}
-          </div>
-          {/* The four views (founder 2026-11-03: the former tabs). One at a
-              time; tapping the active one returns to the tab's own order. */}
-          <div className="mb-3">
-            <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-ink-300">View</div>
-            {/* Toggle buttons, not radios: tapping the active one clears it,
-                which a radio cannot do (the Time range's pattern). */}
-            <div role="group" aria-label="View" className="grid grid-cols-2 gap-1.5">
-              {DEX_VIEWS.map((v) => {
-                const Icon = VIEW_ICON[v.key];
-                const on = filters.view === v.key;
-                return (
-                  <button
-                    key={v.key}
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => set({ view: on ? null : v.key })}
-                    className={cn(
-                      "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-                      on
-                        ? "border-green-400/55 bg-green-500 text-black"
-                        : "border-ink-700 bg-ink-800 text-ink-200 hover:border-white/25 hover:text-white"
-                    )}
-                  >
-                    <Icon size={13} />
-                    {v.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <FilterRangeRow
-            label="Market Cap"
-            hint="e.g. 1M – 500M"
-            minVal={filters.mcapMin}
-            maxVal={filters.mcapMax}
-            onMin={(v) => set({ mcapMin: v })}
-            onMax={(v) => set({ mcapMax: v })}
-          />
-          <FilterRangeRow
-            label="Volume (24h)"
-            hint="e.g. 100K – 50M"
-            minVal={filters.volMin}
-            maxVal={filters.volMax}
-            onMin={(v) => set({ volMin: v })}
-            onMax={(v) => set({ volMax: v })}
-          />
-          <FilterRangeRow
-            label="Liquidity"
-            hint="e.g. 50K – 10M"
-            minVal={filters.liqMin}
-            maxVal={filters.liqMax}
-            onMin={(v) => set({ liqMin: v })}
-            onMax={(v) => set({ liqMax: v })}
-          />
-          <button
-            type="button"
-            onClick={() => set({ sigmaOnly: !filters.sigmaOnly })}
-            className="mt-1 flex w-full items-center justify-between rounded-lg px-1 py-1.5 text-left transition hover:bg-white/[0.03]"
-          >
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-bold text-ink-100">
-              <SigmaBadge size={13} />
-              Sigma launches only
-            </span>
-            <span
-              className={cn(
-                "relative h-4 w-7 rounded-full transition",
-                filters.sigmaOnly ? "bg-green-500" : "bg-ink-700"
-              )}
-            >
-              <span
-                className={cn(
-                  "absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all",
-                  filters.sigmaOnly ? "left-3.5" : "left-0.5"
-                )}
-              />
-            </span>
-          </button>
-          {/* Save Filters — persists the current filter set to localStorage so
-              it survives reloads + restores on the next visit. */}
-          <button
-            type="button"
-            onClick={() => {
-              persistFilters(filters);
-              setSaved(true);
-            }}
-            className={cn(
-              "mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-[12px] font-bold transition active:scale-[0.98]",
-              saved
-                ? "border-green-400/55 bg-green-500/15 text-green-300"
-                : "border-green-400/40 bg-green-500/10 text-green-300 hover:border-green-400/70 hover:bg-green-500/20"
-            )}
-          >
-            {saved ? (
-              <>
-                <Check size={14} />
-                Filters saved
-              </>
-            ) : (
-              <>
-                <Save size={14} />
-                Save Filters
-              </>
-            )}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function DexScreener({
   onOpen,
   onAddLiquidity,
@@ -2906,10 +2462,16 @@ export function DexScreener({
   const [sub, setSub] = useState<DexSubTab>("trending");
   const [volWindow, setVolWindow] = useState<VolWindow>("24h");
   const [ageSort, setAgeSort] = useState<AgeSort>("default");
-  // Comfortable (two-line) rows are the default view when the DEX tab loads
-  // (founder 2026-11-03; was compact); the toggle still switches to the
-  // one-line layout.
-  const [compact, setCompact] = useState(false);
+  // ── Sigma Filters (docs/sigma-filters-design-2026-11-04.md) — the ONE
+  // persisted store the DEX board and the Terminal both read. It owns the
+  // filter sets, the master on/off switch, the view and the row density
+  // (and carried the old `sigma:dex:savedFilters` slot over once).
+  const sf = useSigmaFilters();
+  // Row density is a Display setting now (§3.6: applied live, persisted,
+  // never suspended by the switch); the nav footprint of the old layout
+  // toggle went to the on/off switch. Comfortable (two-line) rows stay the
+  // default (founder 2026-11-03).
+  const compact = sf.display.density === "compact";
   // Measured column width drives the narrow grid variant — see DEX_GRID_NARROW.
   // The rows live inside the table scroller, which is narrower than the page
   // by the vertical scrollbar (OS- and browser-dependent), so it is measured
@@ -3066,13 +2628,6 @@ export function DexScreener({
       window.removeEventListener("resize", alignStrip);
     };
   }, [alignStrip]);
-  const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
-  // Restore persisted filters after mount (kept out of the initial state to
-  // avoid an SSR/client hydration mismatch).
-  useEffect(() => {
-    const saved = loadSavedFilters();
-    if (filtersActive(saved)) setFilters(saved);
-  }, []);
   // Real multi-chain market data (Solana / Base / BNB / Ethereum /
   // Hyperliquid / Robinhood), replacing the 50 hash-seeded fixture rows.
   // One shared, refcounted fetch behind this and the four other consumers.
@@ -3112,36 +2667,44 @@ export function DexScreener({
   const { shareViaDM, dmModal } = useShareDM();
 
   const query = searchQuery.trim().toLowerCase();
-  // The filter's view, inside the tab: New Pairs and Watch List narrow it,
-  // Top Gainers and Top Movers re-sort it.
+  // The view (a Sigma Filters Display setting), inside the tab: Newest and
+  // Watch List narrow it, Top Gainers and Top Movers re-sort it. It stays in
+  // force while the filter switch is off — it is a board control.
   const viewed = useMemo(
-    () => applyDexView(sorted, filters.view, volWindow, (mint) => favorites.has(mint)),
-    [sorted, filters.view, volWindow, favorites]
+    () => applyDexView(sorted, sf.display.view, volWindow, (mint) => favorites.has(mint)),
+    [sorted, sf.display.view, volWindow, favorites]
   );
+  // Context-aware search: filter by ticker / name / mint / creator. Kept
+  // apart from the filter step below so the empty state can say which of the
+  // two emptied the list.
+  const searched = useMemo(() => {
+    if (!query) return viewed;
+    return viewed.filter((r) => {
+      const l = r.launch;
+      return (
+        l.ticker.toLowerCase().includes(query) ||
+        l.name.toLowerCase().includes(query) ||
+        l.mint.toLowerCase().includes(query) ||
+        (l.creator ?? "").toLowerCase().includes(query)
+      );
+    });
+  }, [viewed, query]);
   const rows = useMemo(() => {
-    let base = viewed;
-    // Context-aware search: filter by ticker / name / mint / creator.
-    if (query) {
-      base = base.filter((r) => {
-        const l = r.launch;
-        return (
-          l.ticker.toLowerCase().includes(query) ||
-          l.name.toLowerCase().includes(query) ||
-          l.mint.toLowerCase().includes(query) ||
-          (l.creator ?? "").toLowerCase().includes(query)
-        );
-      });
-    }
-    // Metric filters (Market Cap / Volume / Liquidity ranges + Sigma-only).
-    if (filtersActive(filters)) base = applyFilters(base, filters);
+    // Sigma Filters (doc §3.3): every DEX row follows the MIGRATED set — the
+    // board lists pools already trading — under the active preset's chain
+    // scope. Nothing is filtered while the master switch is off. The $3K
+    // baseline (src/lib/filters/model.ts) is that set's Market Cap min, and
+    // it is never a no-op: it hides every row whose cap is unknown, because
+    // an unknown cap is null and fails a set bound.
+    const base = filterDexRows(searched, sf);
     if (ageSort === "newest") return [...base].sort(byAge("newest"));
     if (ageSort === "oldest") return [...base].sort(byAge("oldest"));
     return base;
-  }, [viewed, ageSort, query, filters]);
+  }, [searched, ageSort, sf]);
 
   // Why a list is empty, said once. The tab itself can be empty (a category
   // with no pairs on the board — real data, so its empty state, never
-  // fixtures), or the view, the search or the ranges can empty it.
+  // fixtures), or the view, the search or Sigma Filters can empty it.
   // Each says what its classifier actually checks (dexScreenerData.ts), so an
   // empty Stocks tab does not deny the company-named tokens Trending shows.
   const tabNoun: Record<DexSubTab, string> = {
@@ -3154,15 +2717,18 @@ export function DexScreener({
   const emptyText = (() => {
     if (sorted.length === 0) return tabNoun[sub];
     if (viewed.length === 0) {
-      if (filters.view === "watchlist") {
+      if (sf.display.view === "watchlist") {
         return favorites.mints.size === 0
           ? "Star tokens (☆) to add them to your watch list."
           : "None of your starred tokens are in this tab.";
       }
-      if (filters.view === "newpairs") return "No pairs under 72 hours old in this tab.";
+      if (sf.display.view === "newpairs") return "No pairs under 72 hours old in this tab.";
     }
-    if (query) return `No tokens match “${searchQuery.trim()}”.`;
-    if (filtersActive(filters)) return "No tokens match your filters — try widening the ranges.";
+    if (searched.length === 0) return `No tokens match “${searchQuery.trim()}”.`;
+    // The search (if any) found rows and Sigma Filters hid every one. Text
+    // only, as before — the remedies sit in the nav: Filter opens the modal,
+    // the switch beside it suspends the filters without losing them.
+    if (sf.enabled) return "No tokens match your Sigma Filters — widen them, or switch them off beside Filter.";
     return "No tokens match.";
   })();
 
@@ -3234,10 +2800,14 @@ export function DexScreener({
     narrow,
     demo,
   };
+  // The active view rides on the Filter button as its icon, so a view is
+  // never hidden state (founder 2026-11-03) — the same icon the Display tab
+  // draws for it (src/components/filters/viewIcons.tsx).
+  const ActiveViewIcon = sf.display.view ? VIEW_ICON[sf.display.view] : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col pt-8">
-      {/* Second nav row — layout toggle + Filter pinned to the FAR LEFT
+      {/* Second nav row — Filter + its Sigma Filters switch pinned to the FAR LEFT
           (absolutely positioned so they don't shift the rest); the Time Range
           selector sits under the top-nav DEX tab and the tabs flow right from
           it; the right cluster holds the Volume / TXNS totals (which track the
@@ -3261,18 +2831,27 @@ export function DexScreener({
           onPlaced={setDropletBox}
           keepOut={keepOutControls}
         />
-        {/* FAR LEFT — layout toggle → Filter. Absolute so the Time Range lines
-            up under the top-nav "DEX" tab (the ~221px logo + gap offset), on
-            the same vertical line as the screener rows below (left-0 = the
-            table's left edge). */}
+        {/* FAR LEFT — [Filter][switch] (Sigma Filters, doc §3.1). Absolute so
+            the Time Range lines up under the top-nav "DEX" tab (the ~221px
+            logo + gap offset), on the same vertical line as the screener rows
+            below (left-0 = the table's left edge). Filter opens the Sigma
+            Filters modal on the Migrated tab, the set this board follows; the
+            switch is the store's one master on/off, shared with the Terminal.
+            ⚠️ The switch sits in the old layout toggle's h-10 w-10 footprint
+            (row density moved to the modal's Display tab), so the cluster
+            keeps its width and verify-dex-droplet §C holds unchanged. */}
         <div ref={farLeftRef} className="absolute left-0 top-0 inline-flex h-10 items-center gap-1.5">
-          <LayoutToggle compact={compact} onToggle={() => setCompact((c) => !c)} />
-          <DexFilterMenu filters={filters} onChange={setFilters} disabled={nftTab} />
+          <SigmaFiltersButton
+            surface="dex"
+            disabled={nftTab}
+            viewIcon={ActiveViewIcon ? <ActiveViewIcon size={13} /> : undefined}
+            disabledTitle="The filter applies to the token tabs, not NFTs"
+          />
         </div>
 
         {/* Time Range — sits directly under the top-nav "DEX" tab (where the
             tabs used to start) and controls the whole table. ml-[221px]
-            also CLEARS the absolute far-left cluster (toggle + Filter), so it
+            also CLEARS the absolute far-left cluster (Filter + switch), so it
             cannot shrink — narrow widths compress the flowing content to its
             right instead. */}
         {/* MOBILE: 221px of hard margin + a ~166px shrink-0 selector in a
