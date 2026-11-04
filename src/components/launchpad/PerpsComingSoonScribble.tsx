@@ -3,7 +3,9 @@
 // PerpsComingSoonScribble — the hand-annotation on the Sigma Terminal's
 // Perps tab: one yellow line struck through the button, the words
 // "COMING SOON" in yellow handwritten capitals, and a small arced arrow at
-// the top-right whose hump arcs over and points down at those words.
+// the top-left that starts at the Perps tab, arcs over, and points down at
+// those words (founder 2026-11-04: it used to run right to left, out of
+// empty space).
 //
 // ⚠️ THIS IS NEW WORK, NOT A RESTORATION. The brief called it "the Perps
 // scribble restored", but there was never a scribble in the tree: no
@@ -129,18 +131,18 @@ export function PerpsComingSoonNote({ className }: { className?: string }) {
         className
       )}
     >
-      {/* Arced arrow, top-right. It starts at the right edge, humps up over
-          the middle, and comes down on the left with its head aimed at the
-          words below — the hump is what points at them. 26×13 units drawn
-          into a 26×13 box, so one unit is one pixel and the stroke needs no
-          scaling correction. */}
+      {/* Arced arrow, top-left. It starts at the left edge — beside the
+          Perps tab it annotates — humps up over the middle, and comes down
+          on the right with its head aimed at the words below. 26×13 units
+          drawn into a 26×13 box, so one unit is one pixel and the stroke
+          needs no scaling correction. */}
       <svg
         aria-hidden
         viewBox="0 0 26 13"
-        className="absolute right-0 top-[3px] h-[13px] w-[26px] text-yellow-300"
+        className="absolute left-0 top-[3px] h-[13px] w-[26px] text-yellow-300"
       >
         <path
-          d="M24 11 C 22 2, 10 1, 5 9"
+          d="M2 11 C 4 2, 16 1, 21 9"
           fill="none"
           stroke="currentColor"
           strokeWidth={1.6}
@@ -148,7 +150,7 @@ export function PerpsComingSoonNote({ className }: { className?: string }) {
         />
         {/* Arrowhead — two barbs opening back up the arc from its tip. */}
         <path
-          d="M9.4 6.6 L5 9 L5.2 4"
+          d="M16.6 6.6 L21 9 L20.8 4"
           fill="none"
           stroke="currentColor"
           strokeWidth={1.6}
