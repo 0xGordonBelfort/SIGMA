@@ -172,6 +172,9 @@ const dexMinWClass = (compact: boolean, narrow: boolean) =>
 // line up column-for-column on every row. Right-aligned within the 252px cell.
 const ACTION_GRID =
   "grid grid-cols-[60px_72px_62px_28px] items-center gap-2 justify-self-end";
+/** The least room kept between the Filter cluster and the time range when
+ *  the strip moves left to put NFTs over the 7d column (founder 2026-11-03). */
+const STRIP_FILTER_GAP_PX = 8;
 
 /* ── number formatters (file-local) ── */
 function fmtUsd(n: number): string {
@@ -2998,38 +3001,45 @@ export function DexScreener({
     []
   );
   // ── The time range + tabs line up over the 7d column (founder 2026-11-03:
-  // "shift the entire time-range and tab strip to the right so NFTs sits
-  // directly above the 7-day column"). Pure measurement, like the droplet:
-  // the NFTs pill's centre is put on the 7d header cell's centre by a left
-  // padding on the time-range group, so both move together and nothing else
-  // on the row does. It only ever moves RIGHT (founder, same day): where the
-  // pill already sits right of the column — about 1440px and below, where
-  // the table is narrower — the group stays where it was, clear of the
-  // Filter button. Below lg the tabs wrap to their own line, so it does not
-  // apply. The 7d column is read as if the table were unscrolled, so the
-  // strip never chases a horizontal scroll; on the NFTs tab (no table) the
-  // last placement holds.
+  // "shift the entire time-range and tab strip ... so NFTs sits directly
+  // above the 7-day column"). Pure measurement, like the droplet: the NFTs
+  // pill's centre is put on the 7d header cell's centre by the time-range
+  // group's left margin, so the group moves as one and nothing else on the
+  // row does. It moves in EITHER direction (founder, same day: "both ways,
+  // eight pixels from Filter") — right on wide screens, left where the table
+  // is narrower than the strip — but never brings the time range closer than
+  // STRIP_FILTER_GAP_PX to the Filter cluster's live right edge (it grows
+  // when a view's icon shows), so where the room runs out the pill stops
+  // short of the column rather than covering Filter. Below lg the tabs wrap
+  // to their own line and the class margins apply. The 7d column is read as
+  // if the table were unscrolled, so the strip never chases a horizontal
+  // scroll; on the NFTs tab (no table) the last placement holds.
   const sevenDayHeadRef = useRef<HTMLSpanElement | null>(null);
-  const [stripShift, setStripShift] = useState(0);
-  const stripShiftRef = useRef(0);
-  stripShiftRef.current = stripShift;
+  const [stripMargin, setStripMargin] = useState<number | null>(null);
   const alignStrip = useCallback(() => {
     const strip = subTabsRef.current;
+    const group = timeRangeRef.current;
+    const leftCluster = farLeftRef.current;
     const nfts = strip?.lastElementChild as HTMLElement | null | undefined;
     const col = sevenDayHeadRef.current;
     const scroller = tableScrollRef.current;
-    if (!strip || !nfts || !col || !scroller) return;
+    if (!strip || !group || !leftCluster || !nfts || !col || !scroller) return;
     if (strip.offsetTop >= 40) {
-      setStripShift((p) => (p === 0 ? p : 0));
+      setStripMargin((p) => (p === null ? p : null));
       return;
     }
     const c = col.getBoundingClientRect();
     const n = nfts.getBoundingClientRect();
     if (c.width === 0 || n.width === 0) return;
     const colCentre = c.left + scroller.scrollLeft + c.width / 2;
-    const pillCentre = n.left + n.width / 2 - stripShiftRef.current;
-    const next = Math.max(0, Math.round(colCentre - pillCentre));
-    setStripShift((p) => (p === next ? p : next));
+    const pillCentre = n.left + n.width / 2;
+    // The group is the row's first in-flow item, so its left edge minus its
+    // margin is where the row's content starts.
+    const margin = parseFloat(getComputedStyle(group).marginLeft) || 0;
+    const contentLeft = group.getBoundingClientRect().left - margin;
+    const floor = leftCluster.getBoundingClientRect().right + STRIP_FILTER_GAP_PX - contentLeft;
+    const next = Math.round(Math.max(floor, margin + colCentre - pillCentre));
+    setStripMargin((p) => (p === next ? p : next));
   }, []);
   // After every render's layout (tab, density, the narrow grid), and after
   // every layout change it can observe.
@@ -3040,6 +3050,7 @@ export function DexScreener({
     const ro = new ResizeObserver(() => alignStrip());
     if (navRowRef.current) ro.observe(navRowRef.current);
     if (tableScrollRef.current) ro.observe(tableScrollRef.current);
+    if (farLeftRef.current) ro.observe(farLeftRef.current);
     window.addEventListener("resize", alignStrip);
     let cancelled = false;
     void document.fonts?.ready.then(() => {
@@ -3270,9 +3281,10 @@ export function DexScreener({
         <div
           ref={timeRangeRef}
           className="ml-[176px] shrink-0 lg:ml-[221px]"
-          // Slides the time range and the tabs right together until NFTs sits
-          // over the 7d column (alignStrip above); 0 leaves them where they were.
-          style={stripShift > 0 ? { paddingLeft: stripShift } : undefined}
+          // Moves the time range and the tabs together, either way, until NFTs
+          // sits over the 7d column (alignStrip above); null keeps the class
+          // margins (below lg, and before the first measurement).
+          style={stripMargin !== null ? { marginLeft: stripMargin } : undefined}
         >
           <TimeRangeSelector
             value={windowShown}
