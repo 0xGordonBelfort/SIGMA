@@ -86,6 +86,7 @@ import { assert } from "chai";
 import * as fs from "fs";
 import * as path from "path";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
+import { feeVaultPda, pushFeeVaults } from "./lib/fee-vaults";
 
 // One commitment for every read, write and preflight — see tests/gold.ts.
 const envProvider = anchor.AnchorProvider.env();
@@ -441,12 +442,16 @@ const fetchSplit = (mint: PublicKey) => lpAccount.launchSplit.fetch(splitPda(min
 type Meta = { pubkey: PublicKey; isSigner: boolean; isWritable: boolean };
 /** ["split", mint], read-only — the whole flag. Omitted, the trade is LEGACY. */
 const splitKey = (mint: PublicKey): Meta => ({ pubkey: splitPda(mint), isSigner: false, isWritable: false });
-/** The team wallet's own system account — writable, or the trade is refused. */
-const teamKey = (teamWallet: PublicKey, writable = true): Meta => ({ pubkey: teamWallet, isSigner: false, isWritable: writable });
+/** The team's ["fee_vault", team] PDA (review 2026-11-01) — writable, or the
+ *  trade is refused (FeeVaultMissing). Under the launchpad id for curve
+ *  trades, the DEX id for a swap; the wallet itself is no longer credited. */
+const teamKey = (teamWallet: PublicKey, writable = true, programId: PublicKey = LAUNCHPAD_ID): Meta =>
+  ({ pubkey: feeVaultPda(teamWallet, programId), isSigner: false, isWritable: writable });
 const mintKey = (mint: PublicKey): Meta => ({ pubkey: mint, isSigner: false, isWritable: false });
 const referralRemaining = (mint: PublicKey, dest: PublicKey): Meta[] => [
   { pubkey: referralPda(mint), isSigner: false, isWritable: false },
-  { pubkey: dest, isSigner: false, isWritable: true },
+  // The partner's ["fee_vault", partner] PDA on a SOL market (review 2026-11-01).
+  { pubkey: feeVaultPda(dest, LAUNCHPAD_ID), isSigner: false, isWritable: true },
 ];
 
 /** Append the composite hook's accounts through spl-token's STANDARD resolver
@@ -472,7 +477,7 @@ async function buy(buyer: Keypair, mint: PublicKey, solIn: bigint, o: TradeOpts 
   const userToken = ataOf(mint, buyer.publicKey, tokenProgram);
   const { creator } = await lpAccount.market.fetch(market, "confirmed");
   const ix: TransactionInstruction = await launchpad.methods
-    .buy(new BN(solIn.toString()), new BN(0), [])
+    .buy(new BN(solIn.toString()), new BN(1), [])
     .accountsPartial({
       config: lpConfig,
       market,
@@ -493,6 +498,7 @@ async function buy(buyer: Keypair, mint: PublicKey, solIn: bigint, o: TradeOpts 
     .instruction();
   if (hook) await withGoldHook(ix, mint, vaultTokenPda(mint), userToken, vaultAuthPda(mint));
   for (const k of o.remaining ?? []) ix.keys.push(k);
+  pushFeeVaults(ix, LAUNCHPAD_ID, creator); // the dev / creator leg's vault (review 2026-11-01)
   return send([ix], [buyer]);
 }
 async function sell(seller: Keypair, mint: PublicKey, tokensIn: bigint, o: TradeOpts = {}) {
@@ -520,6 +526,7 @@ async function sell(seller: Keypair, mint: PublicKey, tokensIn: bigint, o: Trade
     .instruction();
   if (hook) await withGoldHook(ix, mint, userToken, vaultTokenPda(mint), seller.publicKey);
   for (const k of o.remaining ?? []) ix.keys.push(k);
+  pushFeeVaults(ix, LAUNCHPAD_ID, creator); // the dev / creator leg's vault (review 2026-11-01)
   return send([ix], [seller]);
 }
 /** Sigma's and the LP legs are HELD during bonding — observable only here. */
@@ -559,7 +566,8 @@ async function splitMarket(a: Partial<CreateArgs> & { hourUtc?: number } = {}) {
   return { creator, team, buyer, mint, logs, args };
 }
 /** What a trade on a team-bearing split market appends after the hook's accounts. */
-const fullRemaining = (mint: PublicKey, team: PublicKey): Meta[] => [splitKey(mint), teamKey(team)];
+const fullRemaining = (mint: PublicKey, team: PublicKey, programId: PublicKey = LAUNCHPAD_ID): Meta[] =>
+  [splitKey(mint), teamKey(team, true, programId)];
 
 /* ── one-time program config ── */
 before(async () => {
@@ -716,7 +724,7 @@ describe("fee-split — create_launch_split and the 10/20/20 money path on the c
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const buyer0 = await lamportsOf(buyer.publicKey);
     await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint)] }), "TeamWalletMissing", "the split without the team wallet");
-    await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint), teamKey(team.publicKey, false)] }), "TeamWalletMissing", "a read-only team wallet");
+    await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint), teamKey(team.publicKey, false)] }), "FeeVaultMissing", "a read-only team fee vault");
     const held = await tokenBal(ataOf(mint, buyer.publicKey));
     await expectFail(sell(buyer, mint, held / 4n, { remaining: [splitKey(mint)] }), "TeamWalletMissing", "the sell refuses the same way");
     assert.equal(await lamportsOf(creator.publicKey), creator0);
@@ -1041,7 +1049,7 @@ describe("fee-split — a pair market (O6): no holders share, the team paid in t
   const teamQuoteKey = (): Meta => ({ pubkey: teamQuote, isSigner: false, isWritable: true });
   async function buyV2(quoteIn: bigint, remaining: Meta[]) {
     const ix: TransactionInstruction = await launchpad.methods
-      .buyV2(new BN(quoteIn.toString()), new BN(0))
+      .buyV2(new BN(quoteIn.toString()), new BN(1))
       .accountsPartial(v2Accounts(trader.publicKey, traderQuote))
       .instruction();
     await withGoldHook(ix, mint, vaultTokenPda(mint), ataOf(mint, trader.publicKey), vaultAuthPda(mint));
@@ -1175,6 +1183,8 @@ async function graduateAndMigrate(payer: Keypair, m: PublicKey) {
       dexProgram: DEX_ID, dexConfig, pool: p, poolToken, tokenProgram: TOKEN_2022_PROGRAM_ID,
       quoteConfig: quoteConfigPda(m), marketQuoteVault: null, poolQuote: poolQuotePda(m), poolQuoteVault: null, quoteMint: null, quoteTokenProgram: null,
       payer: wallet.publicKey, systemProgram: SystemProgram.programId,
+      // Migrate::treasury, APPENDED LAST (review 2026-11-01).
+      treasury: platformTreasury,
     })
     .instruction();
   await withGoldHook(ix, m, vaultTokenPda(m), poolToken, vaultAuthPda(m));
@@ -1218,6 +1228,7 @@ async function ammSwapOn(c: DexCtx, user: Keypair, amountIn: bigint, solToToken:
   if (solToToken) await withGoldHook(ix, c.mint, poolToken, userToken, c.pool);
   else await withGoldHook(ix, c.mint, userToken, poolToken, user.publicKey);
   for (const k of remaining) ix.keys.push(k);
+  pushFeeVaults(ix, DEX_ID, c.creator); // the creator's DEX fee vault (review 2026-11-01)
   return send([ix], [user]);
 }
 function dexEvents(logs: string[]): { name: string; data: any }[] {
@@ -1266,7 +1277,7 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
   const ctx = (referrer: PublicKey | null = null): DexCtx => ({ mint: f.mint, pool, creator: f.creator.publicKey, referrer });
   const ammSwap = (user: Keypair, amountIn: bigint, solToToken: boolean, remaining: Meta[] = [], referrer: PublicKey | null = null) =>
     ammSwapOn(ctx(referrer), user, amountIn, solToToken, remaining);
-  const splitAndTeam = (): Meta[] => fullRemaining(f.mint, f.team.publicKey);
+  const splitAndTeam = (): Meta[] => fullRemaining(f.mint, f.team.publicKey, DEX_ID);
 
   before(async () => {
     FAR_HOUR = farHour(await chainNow());
@@ -1321,7 +1332,7 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     const { mint, team } = f;
     const team0 = await lamportsOf(team.publicKey);
     const vault0 = await lamportsOf(goldVaultPda(mint));
-    const { logs } = await ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)], team.publicKey);
+    const { logs } = await ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)], feeVaultPda(team.publicKey, DEX_ID));
     assert.equal(((await lamportsOf(team.publicKey)) - team0).toString(), "1000000", "paid through the named slot");
     assert.equal(((await lamportsOf(goldVaultPda(mint))) - vault0).toString(), "2000000");
     assert.equal(swapEventOf(logs).referralFee.toString(), "1000000");
@@ -1329,9 +1340,11 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
 
   it("the team wallet omitted → TeamWalletMissing (6026): a split pool never folds the team's cut, and a stranger in the referrer slot is not the team", async () => {
     const { mint } = f;
-    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)]), "TeamWalletMissing");
-    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)]), "6026");
-    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)], trader.publicKey), "TeamWalletMissing", "the nominee is not the recorded team wallet");
+    // Review 2026-11-01: the team leg needs ["fee_vault", team] (DEX id) —
+    // FeeVaultMissing (6030), no longer TeamWalletMissing (6026).
+    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)]), "FeeVaultMissing");
+    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)]), "6030");
+    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)], trader.publicKey), "FeeVaultMissing", "the nominee is not the recorded team's vault");
   });
 
   it("the split PDA omitted on a Gold-hooked pool → SplitMissing (6028), buy and sell: the DEX follows the launchpad's rule — the only legacy pools are plain-mint pools", async () => {
@@ -1339,7 +1352,7 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     const creator0 = await lamportsOf(creator.publicKey);
     const team0 = await lamportsOf(team.publicKey);
     const vault0 = await lamportsOf(goldVaultPda(mint));
-    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [teamKey(team.publicKey)]), "SplitMissing", "the team wallet present, the split not");
+    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [teamKey(team.publicKey, true, DEX_ID)]), "SplitMissing", "the team wallet present, the split not");
     await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, []), "6028", "hook accounts only");
     const held = await tokenBal(ataOf(mint, trader.publicKey));
     await expectFail(ammSwap(trader, held / 4n, false, []), "SplitMissing", "the sell likewise");

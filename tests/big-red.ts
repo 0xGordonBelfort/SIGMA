@@ -81,6 +81,7 @@ import {
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
+import { feeVaultMeta } from "./lib/fee-vaults";
 
 // Run the firing suites only when sigma_dex is deployed alongside (see header).
 const RUN_FIRING = process.env.BIGRED_FIRING === "1";
@@ -237,7 +238,7 @@ async function buy(buyer: Keypair, mint: PublicKey, solIn: BN) {
   const market = marketPda(mint);
   const { creator } = await lpAccount.market.fetch(market);
   return launchpad.methods
-    .buy(solIn, new BN(0), [])
+    .buy(solIn, new BN(1), [])
     .accountsPartial({
       config: lpConfig(),
       market,
@@ -257,6 +258,9 @@ async function buy(buyer: Keypair, mint: PublicKey, solIn: BN) {
       // a NEW client, so they pass it and exercise `transfer_checked`.
       mint,
     })
+    // Review 2026-11-01: the creator leg lands in ["fee_vault", creator]
+    // (launchpad id), never the wallet — FeeVaultMissing without it.
+    .remainingAccounts([feeVaultMeta(creator, launchpad.programId)])
     .signers([buyer])
     .rpc();
 }
@@ -334,6 +338,9 @@ async function graduateAndMigrate(payer: Keypair, mint: PublicKey) {
       // initialised — but the ordinal is unconditional.
       payer: provider.wallet.publicKey,
       systemProgram: SystemProgram.programId,
+      // Migrate::treasury, APPENDED LAST (review 2026-11-01): the migration-fee
+      // recipient, pinned to config.platform_treasury.
+      treasury,
     })
     .rpc();
 }
@@ -387,6 +394,9 @@ async function executeBigRed(cranker: Keypair, mint: PublicKey, creator: PublicK
   return launchpad.methods
     .executeBigRed()
     .accountsPartial(execAccounts(mint, creator, cranker.publicKey))
+    // Review 2026-11-01: the inner DEX swaps pay the creator leg into
+    // ["fee_vault", creator] under the DEX id (FeeVaultMissing, DEX 6030).
+    .remainingAccounts([feeVaultMeta(creator, dex.programId)])
     .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 })])
     .signers([cranker])
     .rpc();
@@ -402,6 +412,7 @@ async function executeBigRedRaw(
   return launchpad.methods
     .executeBigRed()
     .accountsPartial(execAccounts(mint, creator, signer.publicKey, overrides))
+    .remainingAccounts([feeVaultMeta(creator, dex.programId)])
     .preInstructions([ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 })])
     .signers([signer])
     .rpc();
@@ -586,7 +597,7 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
     const { creator: mktCreator } = await lpAccount.market.fetch(market);
 
     const ix = await launchpad.methods
-      .buy(sol(1), new BN(0), [])
+      .buy(sol(1), new BN(1), [])
       .accountsPartial({
         config: lpConfig(),
         market,
@@ -613,7 +624,7 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
     // this test and be read as proof the window closed.
     const truncatedMustFail = async (n: number, what: string) => {
       const short = await launchpad.methods
-        .buy(sol(1), new BN(0), [])
+        .buy(sol(1), new BN(1), [])
         .accountsPartial({
           config: lpConfig(), market, vaultToken: vaultTokenPda(mint),
           vault: vaultAuthPda(mint), user: buyer.publicKey, userToken,
@@ -1031,7 +1042,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
     const beforeLamports = await connection.getBalance(bigRedVaultPda(mint));
 
     await launchpad.methods
-      .buyV2(new BN(QUOTE_IN), new BN(0))
+      .buyV2(new BN(QUOTE_IN), new BN(1))
       .accountsPartial({
         config: lpConfig(),
         market: marketPda(mint),
@@ -1135,7 +1146,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
     let threw: unknown = null;
     try {
       await launchpad.methods
-        .buyV2(new BN(1_000_000_000), new BN(0))
+        .buyV2(new BN(1_000_000_000), new BN(1))
         .accountsPartial({
           config: lpConfig(), market: marketPda(mint), quoteConfig: quoteConfigPda(mint),
           mint,
@@ -1763,7 +1774,7 @@ describe("Phase I — the creator can reclaim their QUOTE pot", () => {
       provider.wallet.publicKey, 50_000_000_000);
 
     await launchpad.methods
-      .buyV2(new BN(10_000_000_000), new BN(0))
+      .buyV2(new BN(10_000_000_000), new BN(1))
       .accountsPartial({
         config: lpConfig(), market: marketPda(mint), quoteConfig: quoteConfigPda(mint),
         mint, quoteMint, vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
@@ -1831,7 +1842,7 @@ describe("Phase I — the creator can reclaim their QUOTE pot", () => {
     //
     // Accrue a second pot so there is something at stake in the attempt.
     await launchpad.methods
-      .buyV2(new BN(5_000_000_000), new BN(0))
+      .buyV2(new BN(5_000_000_000), new BN(1))
       .accountsPartial({
         config: lpConfig(), market: marketPda(mint), quoteConfig: quoteConfigPda(mint),
         mint, quoteMint, vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
@@ -2270,7 +2281,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     let threw: unknown = null;
     try {
       await launchpad.methods
-        .buyV2(new BN(999_999), new BN(0))
+        .buyV2(new BN(999_999), new BN(1))
         .accountsPartial({
           config: lpConfig(),
           market: marketPda(mint),
@@ -2311,7 +2322,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     // And the floor itself is EXACTLY v1's, not merely "some minimum": one unit
     // more must be accepted, which is what pins the two paths to one value.
     await launchpad.methods
-      .buyV2(new BN(1_000_000), new BN(0))
+      .buyV2(new BN(1_000_000), new BN(1))
       .accountsPartial({
         config: lpConfig(),
         market: marketPda(mint),
@@ -2347,7 +2358,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     buyerToken: PublicKey, buyerQuote: PublicKey, creatorQuote: PublicKey, amount: BN
   ) {
     await launchpad.methods
-      .buyV2(amount, new BN(0))
+      .buyV2(amount, new BN(1))
       .accountsPartial({
         config: lpConfig(), market: marketPda(mint), quoteConfig: quoteConfigPda(mint),
         mint, quoteMint, vaultToken: vaultTokenPda(mint), vault: vaultAuthPda(mint),
@@ -2415,6 +2426,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
         quoteTokenProgram: TOKEN_PROGRAM_ID,
         payer: provider.wallet.publicKey,
         systemProgram: SystemProgram.programId,
+        treasury, // Migrate::treasury, appended last (review 2026-11-01)
       })
       .rpc();
     return lpLeg;
@@ -3263,6 +3275,7 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
         tokenProgram: TOKEN_PROGRAM_ID,
         mint,
       })
+      .remainingAccounts([feeVaultMeta(mktCreator, launchpad.programId)]) // review 2026-11-01
       .signers([trader])
       .rpc();
     const after = await snap(mint, trader.publicKey, creator.publicKey);
@@ -3331,7 +3344,7 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
     const vaultBefore = await tokenBal(quoteVaultPda(mint));
     const creatorQuoteBefore = await tokenBal(creatorQuote);
     await launchpad.methods
-      .buyV2(new BN(10_000_000_000), new BN(0))
+      .buyV2(new BN(10_000_000_000), new BN(1))
       .accountsPartial({
         config: lpConfig(),
         market: marketPda(mint),
@@ -3526,6 +3539,8 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
         referrerQuote: null,
         quoteTokenProgram: null,
       })
+      // Review 2026-11-01: the creator's ["fee_vault", creator] under the DEX id.
+      .remainingAccounts([feeVaultMeta(creator, dex.programId)])
       .signers([trader])
       .rpc();
     // `getTransaction` returns null for a few hundred ms after the signature

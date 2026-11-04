@@ -82,6 +82,7 @@ import {
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
+import { feeVaultMeta, feeVaultPda } from "./lib/fee-vaults";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -327,9 +328,12 @@ async function configureBigRed(
  *  let this ship to a deployed program. The config is read-only (a trade never
  *  writes it); the destination MUST be writable or `find_launch_referral`
  *  refuses rather than letting the CPI fail with someone else's error. */
-const referralRemaining = (mint: PublicKey, partner: PublicKey) => [
+// Review 2026-11-01: the partner's leg is credited to ["fee_vault", partner]
+// under the VENUE's id (the launchpad's on the curve, the DEX's on the AMM),
+// never to the wallet itself.
+const referralRemaining = (mint: PublicKey, partner: PublicKey, programId: PublicKey = launchpad.programId) => [
   { pubkey: referralPda(mint), isSigner: false, isWritable: false },
-  { pubkey: partner, isSigner: false, isWritable: true },
+  { pubkey: feeVaultPda(partner, programId), isSigner: false, isWritable: true },
 ];
 
 /** One curve buy. `referral` omitted = the unreferred call, byte-for-byte what
@@ -346,7 +350,7 @@ async function buy(
   const market = marketPda(mint);
   const { creator } = await lpAccount.market.fetch(market, "confirmed");
   let b = launchpad.methods
-    .buy(solIn, new BN(0), [])
+    .buy(solIn, new BN(1), [])
     .accountsPartial({
       config: lpConfig,
       market,
@@ -364,7 +368,8 @@ async function buy(
       mint,
       quoteConfig: quoteConfigPda(mint),
     });
-  if (opts.remaining) b = b.remainingAccounts(opts.remaining);
+  // The creator's ["fee_vault", creator] rides on every trade (review 2026-11-01).
+  b = b.remainingAccounts([...(opts.remaining ?? []), feeVaultMeta(creator, launchpad.programId)]);
   await b.signers([buyer]).rpc(TX);
   return userToken;
 }
@@ -393,7 +398,7 @@ async function sell(
       mint,
       quoteConfig: quoteConfigPda(mint),
     });
-  if (opts.remaining) b = b.remainingAccounts(opts.remaining);
+  b = b.remainingAccounts([...(opts.remaining ?? []), feeVaultMeta(creator, launchpad.programId)]);
   return b.signers([seller]).rpc(TX);
 }
 
@@ -764,8 +769,8 @@ describe("launch referral — refusals", () => {
       buy(buyer, mint, sol(1), {
         remaining: [{ pubkey: referralPda(mint), isSigner: false, isWritable: false }],
       }),
-      "ReferralWalletMismatch",
-      "the ['referral', mint] config was passed without the partner's wallet"
+      "FeeVaultMissing",
+      "the ['referral', mint] config was passed without the partner's fee vault"
     );
   });
 
@@ -785,7 +790,7 @@ describe("launch referral — refusals", () => {
     // slice cannot be redirected by a trader who would rather pay themselves.
     await expectFail(
       buy(buyer, mint, sol(1), { remaining: referralRemaining(mint, impostor.publicKey) }),
-      "ReferralWalletMismatch",
+      "FeeVaultMissing",
       "the passed wallet is not the one the launch named"
     );
     assert.equal(await lamportsOf(impostor.publicKey), BigInt(1 * LAMPORTS_PER_SOL), "and the impostor was paid nothing");
@@ -807,11 +812,11 @@ describe("launch referral — refusals", () => {
       buy(buyer, mint, sol(1), {
         remaining: [
           { pubkey: referralPda(mint), isSigner: false, isWritable: false },
-          { pubkey: partner.publicKey, isSigner: false, isWritable: false },
+          { pubkey: feeVaultPda(partner.publicKey, launchpad.programId), isSigner: false, isWritable: false },
         ],
       }),
-      "ReferralWalletMismatch",
-      "the partner's wallet was passed read-only"
+      "FeeVaultMissing",
+      "the partner's fee vault was passed read-only"
     );
   });
 });
@@ -913,7 +918,7 @@ describe("launch referral — a quote market pays the partner in the pair asset"
     const r0 = await reserves(mint);
 
     await launchpad.methods
-      .buyV2(new BN(QUOTE_IN.toString()), new BN(0))
+      .buyV2(new BN(QUOTE_IN.toString()), new BN(1))
       .accountsPartial(v2Accounts(mint, quoteMint, creator.publicKey, trader.publicKey, traderQuote, creatorQuote))
       .remainingAccounts(quoteRemaining(mint, partnerQuote))
       .signers([trader])
@@ -971,7 +976,7 @@ describe("launch referral — a quote market pays the partner in the pair asset"
     const c0 = await tokenBal(creatorQuote);
     const r0 = await reserves(mint);
     await launchpad.methods
-      .buyV2(new BN(QUOTE_IN.toString()), new BN(0))
+      .buyV2(new BN(QUOTE_IN.toString()), new BN(1))
       .accountsPartial(v2Accounts(mint, quoteMint, creator.publicKey, trader.publicKey, traderQuote, creatorQuote))
       .signers([trader])
       .rpc(TX);
@@ -1007,7 +1012,7 @@ describe("launch referral — a quote market pays the partner in the pair asset"
     // right mint owned by the wrong wallet is not the partner's custody.
     await expectFail(
       launchpad.methods
-        .buyV2(new BN("100000000"), new BN(0))
+        .buyV2(new BN("100000000"), new BN(1))
         .accountsPartial(v2Accounts(mint, quoteMint, creator.publicKey, trader.publicKey, traderQuote, creatorQuote))
         .remainingAccounts(quoteRemaining(mint, impostorQuote))
         .signers([trader])
@@ -1181,7 +1186,7 @@ describe("launch referral — a split market: the team wallet beside the holders
     const market = marketPda(mint);
     const { creator } = await lpAccount.market.fetch(market, "confirmed");
     const ix: TransactionInstruction = await launchpad.methods
-      .buy(solIn, new BN(0), [])
+      .buy(solIn, new BN(1), [])
       .accountsPartial({
         config: lpConfig,
         market,
@@ -1206,7 +1211,9 @@ describe("launch referral — a split market: the team wallet beside the holders
     );
     assert.equal(ix.keys.length, before + 7, "the composite hook's FIVE extras plus the hook program and its validation account");
     ix.keys.push({ pubkey: splitPda(mint), isSigner: false, isWritable: false });
-    ix.keys.push({ pubkey: opts.team, isSigner: false, isWritable: true });
+    // The team's and the creator's fee vaults (review 2026-11-01).
+    ix.keys.push(feeVaultMeta(opts.team, launchpad.programId));
+    ix.keys.push(feeVaultMeta(creator, launchpad.programId));
     for (const k of opts.extra ?? []) ix.keys.push(k);
     const { fee } = await send([ix], [buyer]);
     return { userToken, txFee: fee };
@@ -1673,7 +1680,7 @@ describe("launch referral — the quote market's Token-2022 path", () => {
     const r0 = await reserves(mint);
 
     await launchpad.methods
-      .buyV2(new BN(QUOTE_IN.toString()), new BN(0))
+      .buyV2(new BN(QUOTE_IN.toString()), new BN(1))
       .accountsPartial(v2Accounts22(mint, quoteMint, creator.publicKey, trader.publicKey, traderQuote, creatorQuote))
       .remainingAccounts(quoteRemaining(mint, partnerQuote))
       .signers([trader])
@@ -1744,7 +1751,7 @@ describe("launch referral — the quote market's Token-2022 path", () => {
     const c0 = await tokenBal(creatorQuote, T22);
     const r0 = await reserves(mint);
     await launchpad.methods
-      .buyV2(new BN(QUOTE_IN.toString()), new BN(0))
+      .buyV2(new BN(QUOTE_IN.toString()), new BN(1))
       .accountsPartial(v2Accounts22(mint, quoteMint, creator.publicKey, trader.publicKey, traderQuote, creatorQuote))
       .signers([trader])
       .rpc(TX);
@@ -1785,7 +1792,7 @@ describe("launch referral — the quote market's Token-2022 path", () => {
     // the nearest miss there is.
     await expectFail(
       launchpad.methods
-        .buyV2(new BN("100000000"), new BN(0))
+        .buyV2(new BN("100000000"), new BN(1))
         .accountsPartial(v2Accounts22(mint, quoteMint, creator.publicKey, trader.publicKey, traderQuote, creatorQuote))
         .remainingAccounts(quoteRemaining(mint, impostorQuote))
         .signers([trader])
@@ -1958,6 +1965,7 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
         quoteTokenProgram: null,
         payer: wallet.publicKey,
         systemProgram: SystemProgram.programId,
+        treasury: platformTreasury, // Migrate::treasury, appended last (review 2026-11-01)
       })
       .rpc(TX);
   }
@@ -2003,7 +2011,8 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
         referrerQuote: null,
         quoteTokenProgram: null,
       });
-    if (o.remaining) b = b.remainingAccounts(o.remaining);
+    // The creator's ["fee_vault", creator] under the DEX id (review 2026-11-01).
+    b = b.remainingAccounts([...(o.remaining ?? []), feeVaultMeta(creator, dex.programId)]);
     const sig = await b.signers([trader]).rpc(TX);
     const tx = await connection.getTransaction(sig, {
       commitment: "confirmed",
@@ -2121,7 +2130,7 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
 
   it("THE FOUNDER'S SPEC: the SAME wallet is paid 0.10% on the AMM after graduation", async () => {
     const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
-      remaining: referralRemaining(mint, partner.publicKey),
+      remaining: referralRemaining(mint, partner.publicKey, dex.programId),
     });
     assert.equal(
       m.partner, bpsOfIn(STD_REFERRAL_FEE_BPS),
@@ -2154,7 +2163,7 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     const atk0 = await lamportsOf(attacker.publicKey);
     const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
       referrer: attacker.publicKey,
-      remaining: referralRemaining(mint, partner.publicKey),
+      remaining: referralRemaining(mint, partner.publicKey, dex.programId),
     });
     assert.equal(
       await lamportsOf(attacker.publicKey), atk0,
@@ -2203,11 +2212,11 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     // the slice would be coming from, or going to, somewhere other than the
     // creator's 0.50%.
     const referred = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
-      remaining: referralRemaining(mint, partner.publicKey),
+      remaining: referralRemaining(mint, partner.publicKey, dex.programId),
     });
     const nominated = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
       referrer: attacker.publicKey,
-      remaining: referralRemaining(mint, partner.publicKey),
+      remaining: referralRemaining(mint, partner.publicKey, dex.programId),
     });
     const withheld = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
       referrer: attacker.publicKey,
