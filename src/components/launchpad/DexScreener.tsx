@@ -58,7 +58,6 @@ import { cn } from "@/lib/utils";
 import { useSigma, type UseSigmaApi } from "@/lib/solana/useSigma";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -168,10 +167,12 @@ const dexMinWClass = (compact: boolean, narrow: boolean) =>
     : narrow
       ? "min-w-[1278px]"
       : "min-w-[1440px]";
-// The far-right action cluster — a fixed sub-grid so heart/diamond/buy/menu
-// line up column-for-column on every row. Right-aligned within the 252px cell.
+// The far-right action cluster — a fixed sub-grid so rocket + diamond total /
+// buy / menu line up column-for-column on every row. Right-aligned within the
+// 252px cell, so Buy and ⋮ keep their place; the rocket sits in the 72px cell
+// the diamond icon held (founder 2026-11-04).
 const ACTION_GRID =
-  "grid grid-cols-[60px_72px_62px_28px] items-center gap-2 justify-self-end";
+  "grid grid-cols-[72px_62px_28px] items-center gap-2 justify-self-end";
 /** The least room kept between the Filter cluster and the time range when
  *  the strip moves left to put NFTs over the 7d column (founder 2026-11-03). */
 const STRIP_FILTER_GAP_PX = 8;
@@ -2242,12 +2243,16 @@ function DexRowItem({
         </span>
 
         {/* Social / Actions — fixed sub-grid, column-aligned across rows.
-            Order: heart · diamond · buy⚡ · 3-dot. */}
+            Order: rocket + diamond total · buy⚡ · 3-dot. */}
         <div className={ACTION_GRID} onClick={(e) => e.stopPropagation()}>
-          {/* Rocket (was the heart — founder 2026-10-24): the NATIVE 🚀
-              emoji, no visible count; the count lives in a hover tooltip
-              whose text is green. */}
-          <span className="flex w-full justify-center">
+          {/* Rocket + diamond total (founder 2026-11-04): the rocket takes
+              the diamond icon's spot. The NATIVE 🚀 (was the heart — founder
+              2026-10-24) is still the tap that records the rocket and fires
+              the diamond reward; the green number beside it is the diamond
+              points this token has gathered — the figure the ◆ icon used to
+              label, and where the reward's diamonds land. The rockets' own
+              count stays in the rocket's hover tooltip, whose text is green. */}
+          <span className="flex w-full items-center justify-center gap-1">
             <IconHoverPopover
               width={140}
               content={
@@ -2270,28 +2275,27 @@ function DexRowItem({
                 </span>
               </button>
             </IconHoverPopover>
-          </span>
-
-          {/* Diamond count — clean icon + green number (no chip). */}
-          <span
-            ref={diamondChipRef}
-            className="relative flex w-full items-center justify-center gap-1 text-[13px] font-extrabold tabular-nums text-green-300"
-            title={`${diamondCount.toLocaleString()} diamond reward points`}
-          >
-            <DiamondGlyph size={14} glow />
-            <span key={diamondCount} className="sigma-count-pop">
-              {fmtCompact(diamondCount)}
-            </span>
-            {pulse > 0 && (
-              <span
-                key={`pulse-${pulse}`}
-                aria-hidden
-                className="sigma-bond-reward pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 text-[11px] font-extrabold text-green-300"
-                style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
-              >
-                +1
+            {/* The diamond total — green, no icon of its own now. */}
+            <span
+              ref={diamondChipRef}
+              data-testid="dex-row-diamonds"
+              className="relative text-[13px] font-extrabold tabular-nums text-green-300"
+              title={`${diamondCount.toLocaleString()} diamond reward points`}
+            >
+              <span key={diamondCount} className="sigma-count-pop">
+                {fmtCompact(diamondCount)}
               </span>
-            )}
+              {pulse > 0 && (
+                <span
+                  key={`pulse-${pulse}`}
+                  aria-hidden
+                  className="sigma-bond-reward pointer-events-none absolute -top-3 left-1/2 -translate-x-1/2 text-[11px] font-extrabold text-green-300"
+                  style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
+                >
+                  +1
+                </span>
+              )}
+            </span>
           </span>
 
           {/* Buy ⚡ — Instant Buy ON = quick buy; OFF = open token modal.

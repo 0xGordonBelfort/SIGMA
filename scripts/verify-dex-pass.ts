@@ -168,7 +168,7 @@ section("§C  The screener");
   check("the watchlist star moved onto the graphic's top-left corner (both layouts), shown on row hover and while starred", (s.match(/starSlot=\{<CornerStar starred=\{starred\} onActivate=\{onStar\}/g) ?? []).length === 2 && /starred \? "opacity-100" : "opacity-0 group-hover\/row:opacity-100/.test(s));
   check("the grid widths are the ones the Liquidity droplet's eye-line position was set on (founder 2026-10-24: undo the rocket edit's narrowing)", /minmax\(232px,1\.4fr\)_90px/.test(s) && /minmax\(244px,1\.3fr\)_172px/.test(s) && /minmax\(196px,1\.4fr\)_80px/.test(s) && /minmax\(196px,1\.3fr\)_120px/.test(s) && /tableW < 1520/.test(s) && /"min-w-\[1520px\]"/.test(s) && /"min-w-\[1440px\]"/.test(s));
   check("ROCKETS (founder 2026-10-24): the Social/Actions heart is a rocket — same place, same tap — and fires the diamond reward with the rocket glyph", /data-testid="dex-row-rocket"/.test(s) && /🚀/.test(s) && !/<Rocket\b/.test(s) && !/<Heart\b/.test(s) && /glyph: "rocket"/.test(s) && /h\.glyph === "rocket"[\s\S]*?🚀/.test(read("src/components/rewards/DiamondRewards.tsx")));
-  check("…the native 🚀 with NO visible count: the count lives in a hover tooltip whose text is green (never red)", /<IconHoverPopover\s*width=\{140\}\s*content=\{\s*<div className="text-\[11\.5px\] font-bold tabular-nums text-green-300" data-testid="dex-row-rocket-tip">/.test(s) && !/text-rose/.test(s.slice(s.indexOf("{/* Rocket (was the heart"), s.indexOf("{/* Diamond count"))) && !/\{fmtCompact\(heartCount\)\}/.test(s));
+  check("…the native 🚀 with NO visible count: the count lives in a hover tooltip whose text is green (never red)", /<IconHoverPopover\s*width=\{140\}\s*content=\{\s*<div className="text-\[11\.5px\] font-bold tabular-nums text-green-300" data-testid="dex-row-rocket-tip">/.test(s) && s.indexOf("<div className={ACTION_GRID}") > 0 && !/text-rose/.test(s.slice(s.indexOf("<div className={ACTION_GRID}"), s.indexOf("<FeeHoverPopover", s.indexOf("<div className={ACTION_GRID}")))) && !/\{fmtCompact\(heartCount\)\}/.test(s));
   check("…and a token with no creator on Sigma still animates (burst + the user's diamond to the rank bar) with the creator allocation zeroed — no ◆ +1, no creator flight", /const hasSigmaCreator = isSigma && !!launch\.creator;/.test(s) && /if \(hasSigmaCreator\) \{\s*setDiamondCount\(\(c\) => c \+ 1\);\s*setPulse\(\(p\) => p \+ 1\);\s*\}/.test(s) && /const diamondRect = hasSigmaCreator/.test(s) && /const creatorRect = hasSigmaCreator/.test(s));
   check("the Σ-E boost marker and the globe keep their jobs", /function BoostBadge\(/.test(s) && /function GlobeBadge\(/.test(s) && /<TokenOriginMarker/.test(s));
 }
@@ -292,6 +292,26 @@ section("§I  Founder 2026-11-03 — the second nav: two-line rows by default, f
       !/paddingLeft: stripShift/.test(s) &&
       DEX_SUBTABS[DEX_SUBTABS.length - 1].key === "nfts"
   );
+  {
+    // Founder 2026-11-04: the rocket takes the diamond icon's spot. One cell
+    // holds the 🚀 (still the rocket tap and the reward's origin) and the
+    // green diamond total (still the reward's landing point); no ◆ icon.
+    // Comments are stripped from `s`, so the cell is found by code: from
+    // the action grid's opening to the Buy button's fee popover.
+    const cellStart = s.indexOf("<div className={ACTION_GRID}");
+    const cell = s.slice(cellStart, s.indexOf("<FeeHoverPopover", cellStart));
+    check(
+      "the rocket and the green diamond total share the cell the diamond icon held; no diamond icon; Buy and ⋮ keep their cells",
+      cellStart > 0 &&
+        /const ACTION_GRID =\s*"grid grid-cols-\[72px_62px_28px\] items-center gap-2 justify-self-end";/.test(s) &&
+        /data-testid="dex-row-rocket"/.test(cell) &&
+        /onClick=\{onHeart\}/.test(cell) &&
+        /ref=\{diamondChipRef\}\s*data-testid="dex-row-diamonds"\s*className="relative text-\[13px\] font-extrabold tabular-nums text-green-300"/.test(cell) &&
+        /\{fmtCompact\(diamondCount\)\}/.test(cell) &&
+        !/DiamondGlyph/.test(s) &&
+        cell.indexOf('data-testid="dex-row-rocket"') < cell.indexOf('data-testid="dex-row-diamonds"')
+    );
+  }
   check(
     "the chain badge on the token graphic is 12% larger: 18px in two-line rows, 16px in one-line (was 16 / 14)",
     /const size = compact \? 16 : 18;/.test(s)
