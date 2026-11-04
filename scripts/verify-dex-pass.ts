@@ -279,13 +279,17 @@ section("§I  Founder 2026-11-03 — the second nav: two-line rows by default, f
     );
   }
   check(
-    "the time range and tabs slide right together until NFTs sits over the 7d column — measured, only ever rightward, and only when the tabs share the eye line (founder 2026-11-03)",
-    /const next = Math\.max\(0, Math\.round\(colCentre - pillCentre\)\);/.test(s) &&
+    "the time range and tabs move together, either way, until NFTs sits over the 7d column — measured, never closer than 8px to the Filter cluster's live right edge, and only when the tabs share the eye line (founder 2026-11-03: \"both ways, eight pixels from Filter\")",
+    /const STRIP_FILTER_GAP_PX = 8;/.test(s) &&
+      /const next = Math\.round\(Math\.max\(floor, margin \+ colCentre - pillCentre\)\);/.test(s) &&
+      /const floor = leftCluster\.getBoundingClientRect\(\)\.right \+ STRIP_FILTER_GAP_PX - contentLeft;/.test(s) &&
       /const colCentre = c\.left \+ scroller\.scrollLeft \+ c\.width \/ 2;/.test(s) &&
       /const nfts = strip\?\.lastElementChild as HTMLElement \| null \| undefined;/.test(s) &&
-      /if \(strip\.offsetTop >= 40\) \{/.test(s) &&
-      /style=\{stripShift > 0 \? \{ paddingLeft: stripShift \} : undefined\}/.test(s) &&
+      /if \(strip\.offsetTop >= 40\) \{\s*setStripMargin\(\(p\) => \(p === null \? p : null\)\);/.test(s) &&
+      /style=\{stripMargin !== null \? \{ marginLeft: stripMargin \} : undefined\}/.test(s) &&
+      /if \(farLeftRef\.current\) ro\.observe\(farLeftRef\.current\);/.test(s) &&
       /<span ref=\{sevenDayHeadRef\} className="text-right">7d<\/span>/.test(s) &&
+      !/paddingLeft: stripShift/.test(s) &&
       DEX_SUBTABS[DEX_SUBTABS.length - 1].key === "nfts"
   );
   check(
