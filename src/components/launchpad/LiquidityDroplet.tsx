@@ -167,7 +167,11 @@ export function LiquidityDroplet({
       data-testid="dex-liquidity-pools"
       aria-hidden={drawn ? undefined : true}
       tabIndex={drawn ? undefined : -1}
-      style={{ left: left ?? 0, visibility: drawn ? "visible" : "hidden" }}
+      // An undrawn droplet parks at 0: hidden is not out of layout, so left at
+      // a column past a phone's edge (x≈888 at 375px) widened the page and
+      // every fixed overlay with it. measure() reads only the anchor and the
+      // frame for `left`, so where it parks never feeds back.
+      style={{ left: drawn ? left! : 0, visibility: drawn ? "visible" : "hidden" }}
       className="absolute top-0 z-20 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-sky-400/40 bg-sky-500/15 text-sky-300 transition-colors hover:border-sky-400/70 hover:bg-sky-500/25 hover:text-sky-200 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/70"
     >
       <Droplet size={17} fill="currentColor" strokeWidth={1.5} />

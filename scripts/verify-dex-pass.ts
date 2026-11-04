@@ -30,6 +30,16 @@
 // a check. A deliberate change to any pinned shape makes this gate fail by
 // design and needs updating here on purpose.
 //
+// ⚠️ RE-CUT 2026-11-04 (Sigma Filters Stage 1, docs/sigma-filters-design-
+// 2026-11-04.md §3.12). The DEX filter dropdown became the shared Sigma
+// Filters modal, so four pins moved with the code they pin — same intent,
+// new location: the view the order reads (§C) and the row density (§I) come
+// from the store's `display`; the four views (the first renamed "Newest") and
+// the density control live on the modal's Display tab; the $3K floor is the
+// Migrated set's Market Cap min in the baseline; and the NFT check finds the
+// Filter control as `<SigmaFiltersButton surface="dex" disabled={nftTab}`.
+// Everything else Sigma Filters owns is pinned by verify:sigma-filters.
+//
 //   npm run verify:dex-pass
 
 import { existsSync, readFileSync } from "node:fs";
@@ -50,6 +60,7 @@ import {
   type DexRow,
 } from "../src/components/launchpad/dexScreenerData";
 import { PUMP_PAIRS } from "../src/lib/launchpad/pumpPairs";
+import { baselineConfig, baselineState } from "../src/lib/filters/model";
 
 const ROOT = join(__dirname, "..");
 
@@ -159,7 +170,8 @@ section("§C  The screener");
   const s = read("src/components/launchpad/DexScreener.tsx");
   check("VolWindow is the measured DexWindow; VOL_FACTOR and the 4h/12h interpolation are gone", /type VolWindow = DexWindow;/.test(s) && !/VOL_FACTOR/.test(s) && !/"4h"|"12h"/.test(s) && /const VOL_WINDOWS: VolWindow\[\] = DEX_WINDOWS;/.test(s));
   check("the selector offers every window to every viewer (no demo gate), and the shown window is the selected one", /options=\{VOL_WINDOWS\}/.test(s) && /const windowShown: VolWindow = volWindow;/.test(s) && !/demo \? VOL_WINDOWS/.test(s));
-  check("the window drives the order (rowsForTab and the view get it) and the Volume cell (em dash when unreported)", /rowsForTab\(allRows, sub, volWindow\)/.test(s) && /applyDexView\(sorted, filters\.view, volWindow,/.test(s) && /const volForWindow = volumeForWindow\(row, h\.volWindow\);/.test(s) && /volForWindow === null \? "—" : fmtUsd\(volForWindow\)/.test(s));
+  // The view is now a Sigma Filters Display setting (the store's display.view).
+  check("the window drives the order (rowsForTab and the view get it) and the Volume cell (em dash when unreported)", /rowsForTab\(allRows, sub, volWindow\)/.test(s) && /const sf = useSigmaFilters\(\);/.test(s) && /applyDexView\(sorted, sf\.display\.view, volWindow,/.test(s) &&/const volForWindow = volumeForWindow\(row, h\.volWindow\);/.test(s) && /volForWindow === null \? "—" : fmtUsd\(volForWindow\)/.test(s));
   check("the second-nav totals sum the measured window figures", /v \+= volumeForWindow\(r, windowShown\) \?\? 0;/.test(s) && /t \+= txnsForWindow\(r, windowShown\) \?\? 0;/.test(s) && !/rangeFactor/.test(s));
   check("changeForWindow is a direct lookup per window", /case "5m":\s*return row\.change5m;/.test(s) && /case "1h":\s*return row\.change1h;/.test(s));
   check("no sequential numbers: no rank prop, no digit in the star, no rank column span", !/rank=\{i \+ 1\}/.test(s) && !/<RankStar rank=/.test(s) && !/-translate-y-\[0\.5px\] text-\[10px\] font-black leading-none tabular-nums/.test(s) && !/w-3\.5 shrink-0 text-right text-\[10px\] font-black leading-none tabular-nums text-ink-500/.test(s) && /aria-label=\{starred \? "Remove from watchlist" : "Add to watchlist — earns a diamond"\}/.test(s) && !/function RankStar\(/.test(s));
@@ -215,13 +227,43 @@ section("§H  Founder 2026-10-24 — the row's % columns are 1h · 24h · 7d; th
   check("the timeframe SELECTOR is untouched: 5m · 1h · 6h · 24h", DEX_WINDOWS.join(",") === "5m,1h,6h,24h");
 }
 
-section("§I  Founder 2026-11-03 — the second nav: two-line rows by default, five tabs, the four views in the filter");
+section("§I  Founder 2026-11-03 — the second nav: two-line rows by default, five tabs, the four views in the filter (since 2026-11-04: the Sigma Filters Display tab)");
 {
   const s = read("src/components/launchpad/DexScreener.tsx");
   const nft = read("src/components/launchpad/DexNftList.tsx");
-  check("rows load two-line (comfortable); the toggle still switches to one-line", /const \[compact, setCompact\] = useState\(false\);/.test(s) && /<LayoutToggle compact=\{compact\} onToggle=\{\(\) => setCompact\(\(c\) => !c\)\} \/>/.test(s));
+  const modal = read("src/components/filters/SigmaFiltersModal.tsx");
+  const chip = read("src/components/filters/primitives/FilterChip.tsx");
+  // The modal's Display tab body, found by code (comments are stripped).
+  const displayAt = modal.indexOf("const displaySection =");
+  const displayTab = displayAt >= 0 ? modal.slice(displayAt, modal.indexOf("const sectionCounts", displayAt)) : "";
+  check(
+    "rows load two-line (comfortable) by default; the density control — now the Display tab's Row density, persisted in the Sigma Filters store — still switches to one-line",
+    /const sf = useSigmaFilters\(\);/.test(s) &&
+      /const compact = sf\.display\.density === "compact";/.test(s) &&
+      baselineState().display.density === "comfortable" &&
+      /role="group" aria-label="Row density"/.test(displayTab) &&
+      /\(\["comfortable", "compact"\] as const\)\.map\(/.test(displayTab) &&
+      /pressed=\{display\.density === d\}\s*onToggle=\{\(\) => setDisplay\(\{ density: d \}\)\}/.test(displayTab) &&
+      !/const \[compact, setCompact\]/.test(s) &&
+      !/<LayoutToggle\b|function LayoutToggle\(/.test(s)
+  );
   check("the tabs, in order: Trending · Memes · Top 100 · Stocks · NFTs; Trending is the default", DEX_SUBTABS.map((t) => t.label).join(" · ") === "Trending · Memes · Top 100 · Stocks · NFTs" && /useState<DexSubTab>\("trending"\)/.test(s));
-  check("the filter's views, in order: New Pairs · Top Gainers · Top Movers · Watch List — one at a time, inside the tab, above the ranges", DEX_VIEWS.map((v) => v.label).join(" · ") === "New Pairs · Top Gainers · Top Movers · Watch List" && /role="group" aria-label="View"/.test(s) && /aria-pressed=\{on\}\s*onClick=\{\(\) => set\(\{ view: on \? null : v\.key \}\)\}/.test(s) && !/role="radio"/.test(s) && s.indexOf('role="group" aria-label="View"') < s.indexOf('label="Market Cap"') && /mcapMin: "3K"/.test(s));
+  check(
+    "the views, in order: Newest · Top Gainers · Top Movers · Watch List — one at a time (tap the active one to clear), on the Sigma Filters Display tab, outside the filter ranges; the $3K default is the Migrated set's Market Cap min in the baseline",
+    DEX_VIEWS.map((v) => v.label).join(" · ") === "Newest · Top Gainers · Top Movers · Watch List" &&
+      DEX_VIEWS.map((v) => v.key).join(",") === "newpairs,gainers,movers,watchlist" &&
+      /role="group" aria-label="View"/.test(displayTab) &&
+      /\{DEX_VIEWS\.map\(\(v\) => \{/.test(displayTab) &&
+      /const on = display\.view === v\.key;/.test(displayTab) &&
+      /pressed=\{on\}\s*onToggle=\{\(\) => setDisplay\(\{ view: on \? null : v\.key \}\)\}/.test(displayTab) &&
+      /aria-pressed=\{pressed\}/.test(chip) &&
+      !/role="radio"/.test(modal) &&
+      displayTab.indexOf('aria-label="View"') < displayTab.indexOf('aria-label="Row density"') &&
+      !/label="Market Cap"|RangeRow|rangeRow/.test(displayTab) &&
+      /\{tab === "display" \? \(\s*displaySection/.test(modal) &&
+      baselineConfig().sets.migrated.metrics.mcap.min === "3K" &&
+      !/mcapMin: "3K"/.test(s)
+  );
 
   // Memes and Stocks are real rows sorted by what the board already holds —
   // no symbol guess. A registry mint, a Sigma launch, a launchpad venue.
@@ -262,7 +304,8 @@ section("§I  Founder 2026-11-03 — the second nav: two-line rows by default, f
     "NFTs list collections from the real feed, with no fixture rows: no pairs on that tab; filter, time range and totals do not apply",
     rowsForTab(caps, "nfts").length === 0 &&
       /\{nftTab \? \(\s*<>\s*<p className="[^"]*" data-testid="dex-nfts-scope">\s*The filter and time range apply to the token tabs, not NFTs\.\s*<\/p>\s*<DexNftList searchQuery=\{searchQuery\} \/>/.test(s) &&
-      /<DexFilterMenu filters=\{filters\} onChange=\{setFilters\} disabled=\{nftTab\} \/>/.test(s) &&
+      /<SigmaFiltersButton\s*surface="dex"\s*disabled=\{nftTab\}/.test(s) &&
+      !/<DexFilterMenu\b/.test(s) &&
       /<TimeRangeSelector\s*value=\{windowShown\}\s*onChange=\{setVolWindow\}\s*options=\{VOL_WINDOWS\}\s*disabled=\{nftTab\}\s*\/>/.test(s) &&
       /\{!nftTab && \(\s*<span\s*ref=\{totalsRef\}\s*className=\{totalsYield \? "hidden" : "hidden items-center gap-3 min-\[1440px\]:inline-flex"\}\s*>\s*<NavStat/.test(s) &&
       /useCollections\(\{ take: TAKE, q: q \|\| undefined \}\)/.test(nft)
