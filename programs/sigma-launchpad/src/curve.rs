@@ -1,8 +1,17 @@
 //! Bonding-curve math (pump.fun constant-product on virtual reserves) +
-//! merkle whitelist verification. All curve math is u128-checked. The forward
-//! helpers (`buy_tokens_out`, `sell_sol_out`, `fee_cut`) floor their division;
-//! the two INVERSES (`sol_in_for_tokens`, `gross_up`) round UP on purpose, so
-//! the SOL a clamped fill is charged can never fall short of what it costs.
+//! merkle whitelist verification. All curve math is u128-checked.
+//!
+//! ROUNDING POLICY (2026-11-01 review, L-1/L-2): EVERY division rounds in the
+//! PROGRAM'S favour, never the trader's — the same direction pump.fun's curve
+//! takes (`buy_quote` +1, `tokens_for_quote` on `q-1`, `sell_quote` floored,
+//! fees `checked_ceil_div`; pumpfun-source programs/pump/src/lib.rs:1991-2457,
+//! util/fee.rs:13-23):
+//!   * `buy_tokens_out`  — tokens OUT are floored  (new_vt rounded UP)
+//!   * `sell_sol_out`    — SOL OUT is floored       (new_vs rounded UP)
+//!   * `fee_cut`         — the fee is CEILED, so no non-zero trade is fee-free
+//!   * `sol_in_for_tokens`, `gross_up` — the inverses round UP
+//! so k = virtual_sol * virtual_token never decreases across a trade, and the
+//! sum of every holder's sell quote can never exceed `real_sol_reserves`.
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::hash::hashv;
@@ -11,12 +20,19 @@ use crate::constants::BPS_DENOMINATOR;
 use crate::constants::{SNIPE_FEE_HALF_LIFE_SECONDS, SNIPE_FEE_OPENING_BPS, SNIPE_FEE_WINDOW_SECONDS};
 use crate::errors::LaunchpadError;
 
-/// Fee cut: `amount * bps / 10_000`, floored.
+/// Fee cut: `ceil(amount * bps / 10_000)`.
+///
+/// CEILED, not floored (review L-2). Flooring made every sell whose gross was
+/// <= 76 lamports fee-free at 130 bps; pump.fun ceils (util/fee.rs:13-23).
+/// The fee LEVEL is unchanged — this moves at most one base unit per trade.
 pub fn fee_cut(amount: u64, bps: u16) -> Result<u64> {
+    let d = BPS_DENOMINATOR as u128;
     let v = (amount as u128)
         .checked_mul(bps as u128)
         .ok_or(LaunchpadError::MathOverflow)?
-        .checked_div(BPS_DENOMINATOR as u128)
+        .checked_add(d - 1)
+        .ok_or(LaunchpadError::MathOverflow)?
+        .checked_div(d)
         .ok_or(LaunchpadError::MathOverflow)?;
     u64::try_from(v).map_err(|_| LaunchpadError::MathOverflow.into())
 }
@@ -34,31 +50,34 @@ pub fn buy_tokens_out(
     let new_vs = vs
         .checked_add(sol_for_curve as u128)
         .ok_or(LaunchpadError::MathOverflow)?;
-    // FLOOR, not a ceiling — `checked_div` truncates. Since `out = vt - new_vt`,
-    // flooring new_vt makes the fill up to one token base unit LARGER, and the
-    // caller stores vs+dsol / vt-out, so k shrinks by (k mod new_vs) per buy.
-    // The rounding therefore runs in the BUYER's favour, never the curve's.
-    // Deliberate (it matches pump.fun) and load-bearing: `sol_in_for_tokens`
-    // below is the exact inverse of THIS floor and is only safe because of it.
-    // Do not "fix" this to a real ceiling without changing that helper in
-    // lockstep — it would make the clamped-fill price under-deliver.
-    let new_vt = k.checked_div(new_vs).ok_or(LaunchpadError::MathOverflow)?;
+    // CEILING on new_vt, so `out = vt - new_vt` is FLOORED: the buyer gets at
+    // most the exact constant-product amount, and k = new_vs * new_vt never
+    // shrinks. (This used to floor new_vt — rounding the fill UP, in the
+    // buyer's favour — with a comment claiming that matched pump.fun. It did
+    // not: pump.fun floors the tokens out, `(q-1)*vT/(vQ+q-1)`. Review L-1.)
+    // `sol_in_for_tokens` below is still its exact inverse — see there.
+    let new_vt = ceil_div(k, new_vs)?;
     let out = vt.checked_sub(new_vt).ok_or(LaunchpadError::MathOverflow)?;
     u64::try_from(out).map_err(|_| LaunchpadError::MathOverflow.into())
 }
 
-// ── PORTED FROM programs/sigma-launchpad/src/curve.rs ──
-// The fork was branched before the curve-exhaustion overcharge fix and
-// never received these two helpers, so its buy() clamped tokens_out
-// without re-deriving what to charge. Kept byte-identical to the
-// original so the two curves cannot drift.
+/// `ceil(a / b)` in u128, checked.
+fn ceil_div(a: u128, b: u128) -> Result<u128> {
+    require!(b > 0, LaunchpadError::MathOverflow);
+    Ok(a.checked_add(b - 1).ok_or(LaunchpadError::MathOverflow)? / b)
+}
+
 /// Minimum `sol_for_curve` that buys AT LEAST `tokens_out` on this curve.
 ///
 /// The exact inverse of `buy_tokens_out`, which computes
-/// `out = vt - floor(k / (vs + sol))`. Solving for the smallest `sol`:
+/// `out = vt - ceil(k / (vs + sol))`. Solving for the smallest `sol`:
 ///   target_vt = vt - out
-///   new_vs    = ceil(k / target_vt)      // so floor(k/new_vs) <= target_vt
+///   need ceil(k / new_vs) <= target_vt  <=>  k / new_vs <= target_vt
+///   (target_vt is an integer)           <=>  new_vs >= k / target_vt
+///   new_vs    = ceil(k / target_vt)
 ///   sol       = new_vs - vs
+/// The formula is unchanged by the L-1 rounding flip: with a ceiling on new_vt
+/// the inequality is the same one, now with no slack.
 /// Rounding UP is what makes it safe: it can only ever deliver slightly MORE
 /// than `tokens_out`, never less, so no caller can be short-changed by it.
 pub fn sol_in_for_tokens(
@@ -85,6 +104,10 @@ pub fn sol_in_for_tokens(
 
 /// Smallest fee-INCLUSIVE amount whose net (after `fee_cut`) is at least `net`.
 ///
+/// With `fee_cut` ceiled, `g - fee_cut(g) = floor(g*(D-b)/D)`, so the smallest
+/// g with that >= net is exactly `ceil(net*D/(D-b))` — the formula below, now
+/// TIGHT (it was one unit loose against the old floored fee).
+///
 /// `buy` is quoted gross: the user names a total and the fee comes out of it.
 /// So reducing the curve leg on a clamped fill also has to reduce the fee, or
 /// the fee stays sized to a trade that did not happen.
@@ -104,7 +127,9 @@ pub fn gross_up(net: u64, bps: u16) -> Result<u64> {
 }
 
 /// SOL out (gross, pre-fee) for a sell of `tokens_in` against the virtual
-/// reserves. sol_out = vs - k/(vt + dtok).
+/// reserves. sol_out = vs - ceil(k/(vt + dtok)), i.e. FLOORED (review L-1: it
+/// used to floor new_vs, which rounded the payout UP — a 1-base-unit sell paid
+/// 1 lamport for ~3e-5 lamports of value).
 pub fn sell_sol_out(
     virtual_sol: u64,
     virtual_token: u64,
@@ -116,7 +141,7 @@ pub fn sell_sol_out(
     let new_vt = vt
         .checked_add(tokens_in as u128)
         .ok_or(LaunchpadError::MathOverflow)?;
-    let new_vs = k.checked_div(new_vt).ok_or(LaunchpadError::MathOverflow)?;
+    let new_vs = ceil_div(k, new_vt)?;
     let out = vs.checked_sub(new_vs).ok_or(LaunchpadError::MathOverflow)?;
     u64::try_from(out).map_err(|_| LaunchpadError::MathOverflow.into())
 }
@@ -224,8 +249,10 @@ mod snipe_fee_tests {
     /// exceed the minimal gross by one. At that residue it lands exactly on
     /// `sol_in`, so the charge is the whole authorised send and the tax is one
     /// unit past the naive cut. The buyer still never pays more than they
-    /// authorised, which is the guarantee that actually matters; tightening
-    /// `gross_up` would touch the trade-fee clamp path for one lamport.
+    /// authorised, which is the guarantee that actually matters.
+    /// 2026-11-01 (review L-2): with `fee_cut` now ceiled, `gross_up` is TIGHT
+    /// (see its docblock) and the `+1` comes instead from the ceiled naive
+    /// cut's own rounding; the bound is kept as the measured envelope.
     ///
     /// The bound of 1 is MEASURED, not assumed: 7 bps values x ~2,000 sends,
     /// probing 1, cap/1000, cap/2, cap-2, cap-1 and cap. Maximum overshoot
@@ -291,5 +318,76 @@ mod snipe_fee_tests {
             tax >= charged * 98 && tax <= charged * 100,
             "tax {tax} is not the 99% tier applied to the executed charge {charged}"
         );
+    }
+}
+
+/// Review L-1 / L-2 (2026-11-01): the curve rounds in the PROGRAM's favour.
+#[cfg(test)]
+mod rounding_tests {
+    use super::*;
+    use crate::constants::{CURVE_TOKENS, GRADUATION_SOL_THRESHOLD, INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, TRADE_FEE_BPS};
+
+    #[test]
+    fn no_non_zero_amount_is_fee_free() {
+        assert_eq!(fee_cut(0, TRADE_FEE_BPS).unwrap(), 0);
+        assert_eq!(fee_cut(1, TRADE_FEE_BPS).unwrap(), 1);
+        assert_eq!(fee_cut(76, TRADE_FEE_BPS).unwrap(), 1);
+        // The LEVEL is unchanged: an exact multiple is not rounded at all.
+        assert_eq!(fee_cut(1_000_000_000, TRADE_FEE_BPS).unwrap(), 13_000_000);
+    }
+
+    #[test]
+    fn gross_up_is_tight_against_the_ceiled_fee() {
+        for &bps in &[1u16, 130, 2_475, 4_950, 9_900] {
+            for net in [1u64, 2, 75, 76, 77, 999, 1_000_000, 85_000_000_007] {
+                let g = gross_up(net, bps).unwrap();
+                assert!(g - fee_cut(g, bps).unwrap() >= net, "bps={bps} net={net}");
+                assert!(g == 0 || (g - 1) - fee_cut(g - 1, bps).unwrap() < net, "not minimal: bps={bps} net={net}");
+            }
+        }
+    }
+
+    #[test]
+    fn dust_sell_is_worth_nothing_and_k_never_shrinks() {
+        let (mut vs, mut vt) = (INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN);
+        assert_eq!(sell_sol_out(vs, vt, 1).unwrap(), 0, "1 base unit is worth < 1 lamport");
+        let mut k = vs as u128 * vt as u128;
+        let mut x: u64 = 0x9E37_79B9;
+        for _ in 0..2_000 {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            let sol = 1 + x % 3_000_000_000;
+            let out = buy_tokens_out(vs, vt, sol).unwrap();
+            vs += sol; vt -= out;
+            let k2 = vs as u128 * vt as u128;
+            assert!(k2 >= k); k = k2;
+            let tin = (x >> 3) % (out + 1);
+            let so = sell_sol_out(vs, vt, tin).unwrap();
+            vs -= so; vt += tin;
+            let k2 = vs as u128 * vt as u128;
+            assert!(k2 >= k); k = k2;
+        }
+    }
+
+    #[test]
+    fn sell_all_never_exceeds_real_reserves() {
+        let (mut vs, mut vt) = (INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN);
+        let mut sold: u64 = 0;
+        for sol in [1_000_000u64, 7, 123_456_789, 999_999_999, 3_000_000_001, 42] {
+            let out = buy_tokens_out(vs, vt, sol).unwrap();
+            vs += sol; vt -= out; sold += out;
+        }
+        let real = vs - INIT_VIRTUAL_SOL;
+        assert!(sell_sol_out(vs, vt, sold).unwrap() <= real);
+    }
+
+    #[test]
+    fn sellout_raise_meets_the_old_graduation_threshold() {
+        // L-4: graduation moved from `real_sol >= threshold` to full sellout.
+        let cost = sol_in_for_tokens(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, CURVE_TOKENS).unwrap();
+        assert!(cost >= GRADUATION_SOL_THRESHOLD, "sellout raise {cost}");
+        // The inverse rounds up, so it buys AT LEAST the curve (`buy` clamps
+        // to real_token_reserves); one lamport less must buy LESS.
+        assert!(buy_tokens_out(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, cost).unwrap() >= CURVE_TOKENS);
+        assert!(buy_tokens_out(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, cost - 1).unwrap() < CURVE_TOKENS);
     }
 }

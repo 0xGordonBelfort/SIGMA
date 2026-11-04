@@ -356,7 +356,7 @@ fn find_launch_referral<'a, 'info>(
     market_mint: &Pubkey,
     quote: Option<(&Pubkey, &Pubkey)>,
     remaining: &'a [AccountInfo<'info>],
-) -> Result<Option<&'a AccountInfo<'info>>> {
+) -> Result<Option<(Pubkey, &'a AccountInfo<'info>)>> {
     let mut partner: Option<Pubkey> = None;
     for ai in remaining {
         if ai.owner != &crate::ID || ai.data_is_empty() {
@@ -390,12 +390,13 @@ fn find_launch_referral<'a, 'info>(
         return Ok(None);
     };
     let dest = match quote {
-        // SOL market: the partner's own address, system-owned. `transfer` would
-        // fail on anything else anyway; naming it here turns a system-program
-        // error about an account the trader never chose into our own message.
-        None => remaining
-            .iter()
-            .find(|ai| *ai.key == partner && ai.owner == &system_program::ID),
+        // SOL market: the partner's ["fee_vault", partner] PDA — NOT the
+        // partner's wallet (review H-1/M-1). A wallet is an outside account:
+        // its owner can re-assign it or drain it below the rent floor, and
+        // either made every trade that credited it revert. The vault is
+        // signable by this program alone; the partner drains it with
+        // `claim_fee_vault`.
+        None => Some(find_fee_vault(&partner, remaining)?),
         // Pair market: a token account of the MARKET'S quote mint whose
         // AUTHORITY is the partner. Address-checked by mint + owner rather than
         // by re-deriving the ATA, matching the `creator_quote` slot two
@@ -421,7 +422,7 @@ fn find_launch_referral<'a, 'info>(
     // A read-only destination cannot be credited. Caught here so the trade
     // names the referral rather than failing inside a CPI.
     require!(dest.is_writable, LaunchpadError::ReferralWalletMismatch);
-    Ok(Some(dest))
+    Ok(Some((partner, dest)))
 }
 
 /* ── Fee split (docs/fee-split-pivot-2026-10-11.md §6.2) — APPENDED ──────── */
@@ -489,7 +490,7 @@ fn split_cuts(creator_slice: u64, s: &LaunchSplit) -> Result<SplitCuts> {
 }
 
 /// Where a split market's TEAM share goes — REQUIRED whenever `team_bps > 0`.
-/// On a SOL market the partner's own system-owned, writable account; on a pair
+/// On a SOL market the team's ["fee_vault", team] PDA; on a pair
 /// market a token account of the market's quote mint whose authority is the
 /// partner (matched by content, exactly as `find_launch_referral` matches it).
 /// Absent or unwritable, the trade is refused (`TeamWalletMissing`): unlike the
@@ -502,9 +503,14 @@ fn find_team_destination<'a, 'info>(
 ) -> Result<&'a AccountInfo<'info>> {
     let team = s.team_wallet;
     let dest = match quote {
-        None => remaining
-            .iter()
-            .find(|ai| *ai.key == team && ai.owner == &system_program::ID),
+        // SOL market: the team's ["fee_vault", team] PDA, never the team
+        // wallet itself. Review H-1: this used to require the WALLET to be
+        // system-owned on every buy and sell, so whoever held the team key could
+        // `SystemProgram::Assign` it away and make every trade on the market
+        // revert (TeamWalletMissing) — a creator-controlled freeze of all exits.
+        // The vault cannot be re-assigned by anyone but this program, which
+        // never does.
+        None => Some(find_fee_vault(&team, remaining)?),
         Some((quote_mint, quote_program)) => remaining.iter().find(|ai| {
             if ai.owner != quote_program || ai.data_is_empty() {
                 return false;
@@ -831,6 +837,31 @@ fn open_market(
     m.trading_starts_at = now
         .checked_add(delay_seconds as i64)
         .ok_or(LaunchpadError::MathOverflow)?;
+    // PresaleFixed deadline (review H-2) — see `presale_deadline`. The create
+    // argument's first four bytes are the duration; the rest must be zero so a
+    // client that meant to send a merkle root fails loudly instead of getting
+    // a 4-billion-second presale.
+    if matches!(mode, LaunchMode::PresaleFixed) {
+        require!(
+            whitelist_root[4..].iter().all(|b| *b == 0),
+            LaunchpadError::PresaleDurationInvalid
+        );
+        let mut d = [0u8; 4];
+        d.copy_from_slice(&whitelist_root[0..4]);
+        let mut duration = u32::from_le_bytes(d);
+        if duration == 0 {
+            duration = PRESALE_DEFAULT_DURATION_SECONDS;
+        }
+        require!(
+            (PRESALE_MIN_DURATION_SECONDS..=PRESALE_MAX_DURATION_SECONDS).contains(&duration),
+            LaunchpadError::PresaleDurationInvalid
+        );
+        let deadline = m
+            .trading_starts_at
+            .checked_add(duration as i64)
+            .ok_or(LaunchpadError::MathOverflow)?;
+        m.whitelist_root[0..8].copy_from_slice(&deadline.to_le_bytes());
+    }
     m.protocol_fee_reserve = 0;
     m.vault_bump = vault_bump;
     m.bump = market_bump;
@@ -2139,6 +2170,14 @@ pub mod sigma_launchpad {
                 (m.fixed_raise_target, m.total_contributed)
             };
             require!(contributed < target, LaunchpadError::RaiseCapReached);
+            // Review H-2: the raise has a deadline. After it, money only flows
+            // OUT (`refund_presale`) — a contribution that could land after
+            // refunds opened would race them and could lift a failed raise over
+            // its target with the refunded contributors' tokens.
+            require!(
+                Clock::get()?.unix_timestamp < presale_deadline(&ctx.accounts.market)?,
+                LaunchpadError::PresaleDeadlinePassed
+            );
             let remaining = target - contributed;
             let amount = sol_in.min(remaining);
             // Move SOL to the market PDA (curve/raise vault).
@@ -2366,43 +2405,55 @@ pub mod sigma_launchpad {
                 if s.team_bps > 0 {
                     // Keyed on the SHARE, not the lamport figure — the DEX does
                     // the same — so a trade too small to carry a team lamport
-                    // still has to show the team wallet (O2).
+                    // still has to show the team's vault (O2). Review H-1: the
+                    // destination is the team's ["fee_vault", team] PDA, which no
+                    // outside party can make unpayable.
                     let dest = find_team_destination(s, None, ctx.remaining_accounts)?;
                     if cuts.team > 0 {
-                        system_program::transfer(
-                            CpiContext::new(
-                                ctx.accounts.system_program.to_account_info(),
-                                system_program::Transfer {
-                                    from: ctx.accounts.user.to_account_info(),
-                                    to: dest.clone(),
-                                },
-                            ),
+                        let top = credit_vault_from_user(
+                            &ctx.accounts.system_program.to_account_info(),
+                            &ctx.accounts.user.to_account_info(),
+                            dest,
                             cuts.team,
                         )?;
+                        emit!(FeeVaultCredited { mint: ctx.accounts.market.mint, recipient: s.team_wallet, role: 1, amount: cuts.team, rent_top_up: top });
                     }
                 }
                 if cuts.dev > 0 {
                     // Big Red redirects the DEV share only (O3): the team's is
                     // the partner's by contract, the holders' is Gold's.
-                    let dest = if ctx.accounts.big_red_state.enabled {
-                        ctx.accounts
-                            .big_red_vault
-                            .as_ref()
-                            .ok_or(LaunchpadError::BigRedVaultMissing)?
-                            .to_account_info()
+                    if ctx.accounts.big_red_state.enabled {
+                        // Rent-funded at enable (configure_big_red) and never
+                        // drained below its floor (execute/reclaim), so a
+                        // small credit cannot trip the rent-state rule.
+                        system_program::transfer(
+                            CpiContext::new(
+                                ctx.accounts.system_program.to_account_info(),
+                                system_program::Transfer {
+                                    from: ctx.accounts.user.to_account_info(),
+                                    to: ctx
+                                        .accounts
+                                        .big_red_vault
+                                        .as_ref()
+                                        .ok_or(LaunchpadError::BigRedVaultMissing)?
+                                        .to_account_info(),
+                                },
+                            ),
+                            cuts.dev,
+                        )?;
                     } else {
-                        ctx.accounts.creator.to_account_info()
-                    };
-                    system_program::transfer(
-                        CpiContext::new(
-                            ctx.accounts.system_program.to_account_info(),
-                            system_program::Transfer {
-                                from: ctx.accounts.user.to_account_info(),
-                                to: dest,
-                            },
-                        ),
-                        cuts.dev,
-                    )?;
+                        // Review H-1/M-1: the creator's ["fee_vault", creator],
+                        // not the creator wallet.
+                        let creator_key = ctx.accounts.market.creator;
+                        let v = find_fee_vault(&creator_key, ctx.remaining_accounts)?;
+                        let top = credit_vault_from_user(
+                            &ctx.accounts.system_program.to_account_info(),
+                            &ctx.accounts.user.to_account_info(),
+                            v,
+                            cuts.dev,
+                        )?;
+                        emit!(FeeVaultCredited { mint: ctx.accounts.market.mint, recipient: creator_key, role: 0, amount: cuts.dev, rent_top_up: top });
+                    }
                 }
                 split_paid = Some((cuts.team, cuts.dev, holders_paid));
             } else {
@@ -2454,18 +2505,16 @@ pub mod sigma_launchpad {
                     creator_leg_waived = creator_slice;
                 } else {
                     if referral_cut > 0 {
-                        system_program::transfer(
-                            CpiContext::new(
-                                ctx.accounts.system_program.to_account_info(),
-                                system_program::Transfer {
-                                    from: ctx.accounts.user.to_account_info(),
-                                    to: referral_dest
-                                        .ok_or(LaunchpadError::ReferralWalletMismatch)?
-                                        .clone(),
-                                },
-                            ),
+                        // The partner's ["fee_vault", partner] (H-1/M-1).
+                        let (partner, rv) =
+                            referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?;
+                        let top = credit_vault_from_user(
+                            &ctx.accounts.system_program.to_account_info(),
+                            &ctx.accounts.user.to_account_info(),
+                            rv,
                             referral_cut,
                         )?;
+                        emit!(FeeVaultCredited { mint: ctx.accounts.market.mint, recipient: partner, role: 2, amount: referral_cut, rent_top_up: top });
                     }
                     if creator_cut > 0 {
                         // Where the creator's own remainder goes. Resolved only
@@ -2473,32 +2522,49 @@ pub mod sigma_launchpad {
                         // market whose leg never reaches the vault cannot brick
                         // an honest trade. A failure here still unwinds the
                         // partner's transfer above — the transaction is one.
-                        let creator_dest = if let Some(g) = gold.as_ref() {
-                            g.vault.clone()
+                        // Gold vault and Big Red vault are PDAs rent-funded at
+                        // setup and never drained below their floor, so a
+                        // direct credit is safe. The creator's own leg goes to
+                        // their ["fee_vault", creator] (H-1/M-1), never the
+                        // wallet.
+                        let pda_dest = if let Some(g) = gold.as_ref() {
+                            Some(g.vault.clone())
                         } else if ctx.accounts.big_red_state.enabled {
                             // BIG RED IS A REDIRECT, NOT AN EXTRA FEE. Enabled, the
                             // creator's own leg goes into the ["bigred", mint] vault to fund
-                            // the buyback; disabled, it goes to the creator's wallet exactly
-                            // as in the main program. It never comes out of the treasury's
-                            // share, which is what "same mechanics as Solana" has to mean.
-                            ctx.accounts
-                                .big_red_vault
-                                .as_ref()
-                                .ok_or(LaunchpadError::BigRedVaultMissing)?
-                                .to_account_info()
+                            // the buyback. It never comes out of the treasury's share.
+                            Some(
+                                ctx.accounts
+                                    .big_red_vault
+                                    .as_ref()
+                                    .ok_or(LaunchpadError::BigRedVaultMissing)?
+                                    .to_account_info(),
+                            )
                         } else {
-                            ctx.accounts.creator.to_account_info()
+                            None
                         };
-                        system_program::transfer(
-                            CpiContext::new(
-                                ctx.accounts.system_program.to_account_info(),
-                                system_program::Transfer {
-                                    from: ctx.accounts.user.to_account_info(),
-                                    to: creator_dest,
-                                },
-                            ),
-                            creator_cut,
-                        )?;
+                        if let Some(dest) = pda_dest {
+                            system_program::transfer(
+                                CpiContext::new(
+                                    ctx.accounts.system_program.to_account_info(),
+                                    system_program::Transfer {
+                                        from: ctx.accounts.user.to_account_info(),
+                                        to: dest,
+                                    },
+                                ),
+                                creator_cut,
+                            )?;
+                        } else {
+                            let creator_key = ctx.accounts.market.creator;
+                            let v = find_fee_vault(&creator_key, ctx.remaining_accounts)?;
+                            let top = credit_vault_from_user(
+                                &ctx.accounts.system_program.to_account_info(),
+                                &ctx.accounts.user.to_account_info(),
+                                v,
+                                creator_cut,
+                            )?;
+                            emit!(FeeVaultCredited { mint: ctx.accounts.market.mint, recipient: creator_key, role: 0, amount: creator_cut, rent_top_up: top });
+                        }
                     }
                 }
             }
@@ -2548,6 +2614,15 @@ pub mod sigma_launchpad {
             .protocol_fee_reserve
             .checked_add(treasury_cut)
             .ok_or(LaunchpadError::MathOverflow)?;
+        // Review L-4: the curve SOLD OUT. Lock it (pump.fun's `complete`) so
+        // `graduate` sees exactly zero curve tokens left — graduation now
+        // requires full sellout, so no unsold curve inventory is ever left
+        // stranded in the vault after migrate. Status stays Active until
+        // `graduate` runs; buys/sells are refused meanwhile (`!finalized`).
+        if m.real_token_reserves == 0 && !matches!(m.launch_mode, LaunchMode::PresaleFixed) {
+            m.finalized = true;
+            emit!(CurveSoldOut { mint: m.mint, real_sol_reserves: m.real_sol_reserves });
+        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -2682,9 +2757,11 @@ pub mod sigma_launchpad {
             .amount
             .checked_sub(vault_before)
             .ok_or(LaunchpadError::MathOverflow)?;
-        // A transfer whose entire amount was withheld buys nothing. Refused
-        // rather than priced at zero, so a dust sell cannot rewrite
-        // `last_activity_at` and hold a dead market off the 90-day sweep.
+        // A transfer whose entire amount was withheld buys nothing.
+        // ⚠️ THIS USED TO CLAIM IT ALSO STOPPED DUST SELLS FROM REWRITING
+        // `last_activity_at`. It did not — a 1-base-unit sell passed this and
+        // reset the stall clock (review L-3). That job is now done by
+        // MIN_ACTIVITY_LAMPORTS at the state update below.
         require!(received > 0, LaunchpadError::TradeTooSmall);
 
         let (virtual_sol, virtual_token) = {
@@ -2692,8 +2769,15 @@ pub mod sigma_launchpad {
             (m.virtual_sol, m.virtual_token)
         };
         // ⚠️ CLAMP, DO NOT REVERT — and re-derive the fee on the clamped gross.
-        // buy_tokens_out FLOORS new_vt in the buyer's favour (curve.rs:36-39),
-        // so k = virtual_sol * virtual_token shrinks by (k mod new_vs) on every
+        // ── 2026-11-01 (review L-1): the drift described below NO LONGER
+        // EXISTS. curve.rs now rounds every division in the curve's favour, so
+        // k never shrinks and a full-circulating-supply sell quotes AT MOST
+        // real_sol_reserves (sigma_curve_fuzz.py §3 measures 0 over-quotes).
+        // The clamp is kept as a pure safety net — it can no longer bind on a
+        // market created after the fix, and on a pre-fix market it still pays
+        // out exactly what the curve holds. Historical note follows.
+        // buy_tokens_out USED TO FLOOR new_vt in the buyer's favour,
+        // so k = virtual_sol * virtual_token shrank by (k mod new_vs) on every
         // buy, while real_sol_reserves is exactly virtual_sol - INIT_VIRTUAL_SOL.
         // Selling the entire circulating supply returns virtual_token to
         // INIT_VIRTUAL_TOKEN, so the quote comes out STRICTLY GREATER than
@@ -2723,12 +2807,17 @@ pub mod sigma_launchpad {
                 sol_out_gross = m.real_sol_reserves;
             }
         }
+        // Review L-1: with the payout floored, a dust sell can be worth 0
+        // lamports. Refused rather than settled for nothing (it would otherwise
+        // move tokens into the curve for free and, pre-L-3, reset the clock).
+        require!(sol_out_gross > 0, LaunchpadError::SellWorthNothing);
         let fee = curve::fee_cut(sol_out_gross, trade_fee_bps)?;
         let sol_out = sol_out_gross.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
-        require!(sol_out >= min_sol_out, LaunchpadError::SlippageExceeded);
-
-        // SOL out: market PDA → user, fee → treasury (direct lamport debit).
-        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), sol_out)?;
+        // Slippage is checked AFTER the fee legs are paid (below), on what the
+        // seller actually receives: a one-time recipient-vault rent top-up
+        // comes out of the proceeds (review M-1), so it must be inside the floor.
+        // Sum of every vault top-up this sell paid out of the seller's proceeds.
+        let mut seller_top_up: u64 = 0;
         // Mirrors buy() exactly. Leaving sell on the old shape would have made
         // the two directions charge DIFFERENT splits: buy carving 20 bps for the
         // LP reserve and paying the creator, sell doing neither and handing the
@@ -2782,22 +2871,30 @@ pub mod sigma_launchpad {
                     }
                 }
                 if s.team_bps > 0 {
+                    // The team's ["fee_vault", team] (H-1/M-1).
                     let dest = find_team_destination(s, None, ctx.remaining_accounts)?;
                     if cuts.team > 0 {
-                        debit_market(&ctx.accounts.market, dest, cuts.team)?;
+                        let top = credit_vault_from_market(&ctx.accounts.market, dest, cuts.team)?;
+                        seller_top_up = seller_top_up.checked_add(top).ok_or(LaunchpadError::MathOverflow)?;
+                        emit!(FeeVaultCredited { mint: ctx.accounts.market.mint, recipient: s.team_wallet, role: 1, amount: cuts.team, rent_top_up: top });
                     }
                 }
                 if cuts.dev > 0 {
-                    let dest = if ctx.accounts.big_red_state.enabled {
-                        ctx.accounts
+                    if ctx.accounts.big_red_state.enabled {
+                        let dest = ctx
+                            .accounts
                             .big_red_vault
                             .as_ref()
                             .ok_or(LaunchpadError::BigRedVaultMissing)?
-                            .to_account_info()
+                            .to_account_info();
+                        debit_market(&ctx.accounts.market, &dest, cuts.dev)?;
                     } else {
-                        ctx.accounts.creator.clone()
-                    };
-                    debit_market(&ctx.accounts.market, &dest, cuts.dev)?;
+                        let creator_key = ctx.accounts.market.creator;
+                        let v = find_fee_vault(&creator_key, ctx.remaining_accounts)?;
+                        let top = credit_vault_from_market(&ctx.accounts.market, v, cuts.dev)?;
+                        seller_top_up = seller_top_up.checked_add(top).ok_or(LaunchpadError::MathOverflow)?;
+                        emit!(FeeVaultCredited { mint: ctx.accounts.market.mint, recipient: creator_key, role: 0, amount: cuts.dev, rent_top_up: top });
+                    }
                 }
                 split_paid = Some((cuts.team, cuts.dev, holders_paid));
             } else {
@@ -2822,27 +2919,33 @@ pub mod sigma_launchpad {
                     creator_leg_waived = creator_slice;
                 } else {
                     if referral_cut > 0 {
-                        debit_market(
-                            &ctx.accounts.market,
-                            referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?,
-                            referral_cut,
-                        )?;
+                        // The partner's ["fee_vault", partner] (H-1/M-1).
+                        let (partner, rv) =
+                            referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?;
+                        let top = credit_vault_from_market(&ctx.accounts.market, rv, referral_cut)?;
+                        seller_top_up = seller_top_up.checked_add(top).ok_or(LaunchpadError::MathOverflow)?;
+                        emit!(FeeVaultCredited { mint: ctx.accounts.market.mint, recipient: partner, role: 2, amount: referral_cut, rent_top_up: top });
                     }
                     if creator_cut > 0 {
-                        let creator_dest = if let Some(g) = gold.as_ref() {
-                            g.vault.clone()
+                        if let Some(g) = gold.as_ref() {
+                            debit_market(&ctx.accounts.market, g.vault, creator_cut)?;
                         } else if ctx.accounts.big_red_state.enabled {
-                            // Big Red redirects the creator's OWN leg; with it off the
-                            // creator is paid directly, as in the main program.
-                            ctx.accounts
+                            // Big Red redirects the creator's OWN leg.
+                            let dest = ctx
+                                .accounts
                                 .big_red_vault
                                 .as_ref()
                                 .ok_or(LaunchpadError::BigRedVaultMissing)?
-                                .to_account_info()
+                                .to_account_info();
+                            debit_market(&ctx.accounts.market, &dest, creator_cut)?;
                         } else {
-                            ctx.accounts.creator.clone()
-                        };
-                        debit_market(&ctx.accounts.market, &creator_dest, creator_cut)?;
+                            // The creator's ["fee_vault", creator] (H-1/M-1).
+                            let creator_key = ctx.accounts.market.creator;
+                            let v = find_fee_vault(&creator_key, ctx.remaining_accounts)?;
+                            let top = credit_vault_from_market(&ctx.accounts.market, v, creator_cut)?;
+                            seller_top_up = seller_top_up.checked_add(top).ok_or(LaunchpadError::MathOverflow)?;
+                            emit!(FeeVaultCredited { mint: ctx.accounts.market.mint, recipient: creator_key, role: 0, amount: creator_cut, rent_top_up: top });
+                        }
                     }
                 }
             }
@@ -2853,15 +2956,28 @@ pub mod sigma_launchpad {
             // real_sol_reserves drops by the full gross.
         }
 
+        // SOL out: market PDA → user, LESS any one-time vault rent top-up the
+        // legs above took out of the proceeds. Moved AFTER the legs (it used to
+        // run first) so that figure is known; the transaction is atomic either
+        // way. The slippage floor applies to what actually lands.
+        let seller_receives = sol_out
+            .checked_sub(seller_top_up)
+            .ok_or(LaunchpadError::FeeVaultTopUpExceedsProceeds)?;
+        require!(seller_receives >= min_sol_out, LaunchpadError::SlippageExceeded);
+        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), seller_receives)?;
+
         let m = &mut ctx.accounts.market;
         m.virtual_token = m.virtual_token.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.virtual_sol = m.virtual_sol.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_sol_reserves = m.real_sol_reserves.checked_sub(sol_out_gross).ok_or(LaunchpadError::MathOverflow)?;
         m.real_token_reserves = m.real_token_reserves.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
-        // Every trade resets the stall clock — that is what makes the
-        // sweep measure staleness rather than age.
-        m.last_activity_at = Clock::get()?.unix_timestamp;
+        // Only a MEANINGFUL sell resets the stall clock (review L-3): buys are
+        // floored at MIN_BUY_LAMPORTS, and a sell must carry the same gross
+        // value, or one dust sell per 89 days held a dead market off the sweep.
+        if sol_out_gross >= MIN_ACTIVITY_LAMPORTS {
+            m.last_activity_at = Clock::get()?.unix_timestamp;
+        }
         m.protocol_fee_reserve = m
             .protocol_fee_reserve
             .checked_add(treasury_cut)
@@ -2872,7 +2988,7 @@ pub mod sigma_launchpad {
             is_buy: false,
             // What the seller actually received: inside a Gold market's hour
             // the creator leg came back to them with the proceeds.
-            sol_amount: sol_out
+            sol_amount: seller_receives
                 .checked_add(creator_leg_waived)
                 .ok_or(LaunchpadError::MathOverflow)?,
             // What the curve ABSORBED — equal to tokens_in for a plain mint,
@@ -2896,14 +3012,14 @@ pub mod sigma_launchpad {
     /// met. Locks the curve, reserves LP SOL + tokens, emits `Graduated`.
     /// (Pool open = the Sigma DEX `migrate` CPI, wired once that program lands.)
     pub fn graduate(ctx: Context<Graduate>) -> Result<()> {
-        let (mode, real_sol, total_contrib, threshold, target, grad_fee_bps) = {
+        let (mode, real_sol, real_tokens, total_contrib, target, grad_fee_bps) = {
             let m = &ctx.accounts.market;
             require!(m.status == MarketStatus::Active, LaunchpadError::AlreadyGraduated);
             (
                 m.launch_mode,
                 m.real_sol_reserves,
+                m.real_token_reserves,
                 m.total_contributed,
-                ctx.accounts.config.graduation_sol_threshold,
                 m.fixed_raise_target,
                 ctx.accounts.config.graduation_fee_bps,
             )
@@ -2912,7 +3028,18 @@ pub mod sigma_launchpad {
             require!(total_contrib >= target, LaunchpadError::NotGraduatable);
             total_contrib
         } else {
-            require!(real_sol >= threshold, LaunchpadError::NotGraduatable);
+            // Review L-4: a curve graduates at FULL SELLOUT, not at the SOL
+            // threshold. Graduating at `real_sol >= threshold` left up to
+            // ~13,043 whole tokens of curve inventory in the vault after
+            // migrate with no instruction that could ever move them — supply
+            // that was minted, counted as circulating by indexers, and owned by
+            // nobody. Sellout is pump.fun's own trigger (`complete`), and the
+            // curve constants put the sellout raise at ≈85.005 SOL, i.e. at or
+            // above the old threshold (sigma_curve_fuzz.py §6), so the pool is
+            // seeded with at least what the threshold promised. It is also
+            // denomination-agnostic, which the lamport threshold never was for
+            // a quote market. `graduation_sol_threshold` is no longer read here.
+            require!(real_tokens == 0, LaunchpadError::CurveNotSoldOut);
             real_sol
         };
 
@@ -3014,6 +3141,104 @@ pub mod sigma_launchpad {
         Ok(())
     }
 
+    /// Review H-2 (2026-11-01) — refund a FAILED fixed raise.
+    ///
+    /// Callable by each contributor for their own row once the raise's
+    /// deadline has passed without reaching `fixed_raise_target`. Returns the
+    /// full contribution — PresaleFixed takes NO trade, snipe or creator fee on
+    /// the way in (the branch in `buy` moves `amount` and nothing else into
+    /// the Market PDA), so there is no fee to return or to keep — and closes the
+    /// Contribution row to the contributor, returning its rent too.
+    ///
+    /// `total_contributed` and `real_sol_reserves` are decremented so the
+    /// market's books still balance against its lamports, and so a market whose
+    /// every contributor has refunded reads as an empty raise.
+    pub fn refund_presale(ctx: Context<RefundPresale>) -> Result<()> {
+        let amount = ctx.accounts.contribution.amount;
+        {
+            let m = &ctx.accounts.market;
+            require!(matches!(m.launch_mode, LaunchMode::PresaleFixed), LaunchpadError::WrongMode);
+            require!(m.status == MarketStatus::Active, LaunchpadError::PresaleNotRefundable);
+            require!(
+                Clock::get()?.unix_timestamp >= presale_deadline(m)?,
+                LaunchpadError::PresaleNotRefundable
+            );
+            require!(m.total_contributed < m.fixed_raise_target, LaunchpadError::PresaleNotRefundable);
+        }
+        require!(!ctx.accounts.contribution.claimed, LaunchpadError::AlreadyClaimed);
+        require!(amount > 0, LaunchpadError::NothingToClaim);
+
+        // The user is the transaction's own signer and is credited a sum that
+        // is at least rent of the closed Contribution row, so this credit can
+        // never trip the rent-state rule (M-1).
+        debit_market(&ctx.accounts.market, &ctx.accounts.user.to_account_info(), amount)?;
+
+        ctx.accounts.contribution.amount = 0;
+        let m = &mut ctx.accounts.market;
+        m.total_contributed = m.total_contributed.checked_sub(amount).ok_or(LaunchpadError::MathOverflow)?;
+        m.real_sol_reserves = m.real_sol_reserves.checked_sub(amount).ok_or(LaunchpadError::MathOverflow)?;
+        emit!(PresaleRefunded {
+            mint: m.mint,
+            contributor: ctx.accounts.user.key(),
+            amount,
+            total_contributed: m.total_contributed,
+        });
+        Ok(())
+    }
+
+    /// Review L-5 (2026-11-01) — close a Contribution row that can no longer
+    /// matter and return its rent to the user.
+    ///
+    /// `Buy` carries `contribution` as `init_if_needed` on EVERY buy (the slot
+    /// is part of the frozen wire format, see the Buy struct), so every curve
+    /// buyer pays ~0.0012 SOL rent for a row that stays all-zero forever.
+    /// Closable when it holds nothing (`amount == 0`: every curve-mode row, and
+    /// a refunded presale row) or when its presale allocation has been claimed.
+    ///
+    /// CLAIM ACCOUNTING IS UNAFFECTED: `claim_presale` prices each row as
+    /// `amount * real_token_reserves / total_contributed`, and none of those
+    /// three is changed by a close; a closed claimed row cannot be re-claimed
+    /// because a re-created row starts at amount 0 (`NothingToClaim`), and a
+    /// graduated presale refuses new contributions.
+    pub fn close_contribution(ctx: Context<CloseContribution>) -> Result<()> {
+        let c = &ctx.accounts.contribution;
+        require!(c.amount == 0 || c.claimed, LaunchpadError::ContributionNotClosable);
+        emit!(ContributionClosed {
+            market: ctx.accounts.market.key(),
+            user: ctx.accounts.user.key(),
+        });
+        Ok(())
+    }
+
+    /// Review H-1 (2026-11-01) — the recipient drains their fee vault.
+    ///
+    /// ["fee_vault", recipient] accrues the creator / team / referral shares of
+    /// every SOL-market trade in place of a direct transfer to the wallet (see
+    /// FEE_VAULT_SEED). Everything above the rent-exempt floor goes to the
+    /// recipient, who must sign; the floor stays so the vault is never left
+    /// in the 0 < lamports < rent state the next trade's credit would trip on.
+    pub fn claim_fee_vault(ctx: Context<ClaimFeeVault>) -> Result<()> {
+        let rent_min = Rent::get()?.minimum_balance(0);
+        let have = ctx.accounts.fee_vault.lamports();
+        let amount = have.saturating_sub(rent_min);
+        require!(amount > 0, LaunchpadError::FeeVaultEmpty);
+        let recipient = ctx.accounts.recipient.key();
+        let seeds: &[&[u8]] = &[FEE_VAULT_SEED, recipient.as_ref(), &[ctx.bumps.fee_vault]];
+        system_program::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.system_program.to_account_info(),
+                system_program::Transfer {
+                    from: ctx.accounts.fee_vault.to_account_info(),
+                    to: ctx.accounts.recipient.to_account_info(),
+                },
+                &[seeds],
+            ),
+            amount,
+        )?;
+        emit!(FeeVaultClaimed { recipient, amount });
+        Ok(())
+    }
+
     /// Migrate a graduated market's reserved liquidity into the Sigma DEX. Moves
     /// the LP SOL (market PDA → pool PDA) + LP tokens (vault → pool vault), then
     /// CPIs the DEX `seed_pool` to snapshot them as locked liquidity. One-shot.
@@ -3026,6 +3251,38 @@ pub mod sigma_launchpad {
             require!(m.lp_reserved_sol > 0, LaunchpadError::NothingToClaim);
             (m.lp_reserved_sol, m.lp_reserved_tokens, m.mint, m.vault_bump, m.bump, m.creator)
         };
+        // ── 0. THE MIGRATION FEE (review 2026-11-01) — see MIGRATION_FEE_LAMPORTS.
+        // Decided before anything moves. On a SOL market it comes off the
+        // curve's SOL first, so everything below seeds `pool_sol`, not
+        // `lp_sol`; on a quote market the payer pays it in SOL and the quote
+        // leg is untouched.
+        let is_quote_market = !ctx.accounts.quote_config.data_is_empty();
+        let pool_sol = migration_pool_sol(lp_sol, is_quote_market)?;
+        if is_quote_market {
+            system_program::transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.to_account_info(),
+                    system_program::Transfer {
+                        from: ctx.accounts.payer.to_account_info(),
+                        to: ctx.accounts.treasury.to_account_info(),
+                    },
+                ),
+                MIGRATION_FEE_LAMPORTS,
+            )?;
+        } else {
+            // Market PDA → treasury, lamport debit. The treasury receives
+            // 0.015 SOL, above the rent-exempt minimum of an empty account, so
+            // this credit can never trip the rent-state rule; `debit_market`
+            // keeps the Market PDA itself rent-exempt.
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury.to_account_info(), MIGRATION_FEE_LAMPORTS)?;
+        }
+        emit!(MigrationFeePaid {
+            mint: mint_key,
+            fee: MIGRATION_FEE_LAMPORTS,
+            from_curve: !is_quote_market,
+            pool_sol,
+        });
+        let lp_sol = pool_sol;
 
         // 1. Move LP tokens: launchpad vault → DEX pool vault (signed by vault PDA).
         let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[vault_bump]];
@@ -4247,7 +4504,7 @@ pub mod sigma_launchpad {
                     .checked_sub(referral_cut)
                     .ok_or(LaunchpadError::MathOverflow)?;
                 let rd = if referral_cut > 0 {
-                    Some(referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?.clone())
+                    Some(referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?.1.clone())
                 } else {
                     None
                 };
@@ -4319,6 +4576,15 @@ pub mod sigma_launchpad {
             .ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.last_activity_at = Clock::get()?.unix_timestamp;
+        // Review L-4: the curve SOLD OUT. Lock it (pump.fun's `complete`) so
+        // `graduate` sees exactly zero curve tokens left — graduation now
+        // requires full sellout, so no unsold curve inventory is ever left
+        // stranded in the vault after migrate. Status stays Active until
+        // `graduate` runs; buys/sells are refused meanwhile (`!finalized`).
+        if m.real_token_reserves == 0 && !matches!(m.launch_mode, LaunchMode::PresaleFixed) {
+            m.finalized = true;
+            emit!(CurveSoldOut { mint: m.mint, real_sol_reserves: m.real_sol_reserves });
+        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -4436,6 +4702,8 @@ pub mod sigma_launchpad {
         if quote_out_gross > reserves {
             quote_out_gross = reserves;
         }
+        // Review L-1/L-3 — see `sell`.
+        require!(quote_out_gross > 0, LaunchpadError::SellWorthNothing);
         let fee = curve::fee_cut(quote_out_gross, trade_fee_bps)?;
         let quote_out = quote_out_gross.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
         require!(quote_out >= min_quote_out, LaunchpadError::SlippageExceeded);
@@ -4514,7 +4782,7 @@ pub mod sigma_launchpad {
                     .checked_sub(referral_cut)
                     .ok_or(LaunchpadError::MathOverflow)?;
                 let rd = if referral_cut > 0 {
-                    Some(referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?.clone())
+                    Some(referral_dest.ok_or(LaunchpadError::ReferralWalletMismatch)?.1.clone())
                 } else {
                     None
                 };
@@ -4561,7 +4829,11 @@ pub mod sigma_launchpad {
         m.real_token_reserves = m.real_token_reserves.checked_add(received).ok_or(LaunchpadError::MathOverflow)?;
         m.lp_fee_reserve = m.lp_fee_reserve.checked_add(lp_cut).ok_or(LaunchpadError::MathOverflow)?;
         m.protocol_fee_reserve = m.protocol_fee_reserve.checked_add(treasury_cut).ok_or(LaunchpadError::MathOverflow)?;
-        m.last_activity_at = Clock::get()?.unix_timestamp;
+        // Review L-3: same floor buy_v2 applies to buys (MIN_BUY_LAMPORTS in
+        // raw quote base units), so dust cannot hold the stall clock.
+        if quote_out_gross >= MIN_ACTIVITY_LAMPORTS {
+            m.last_activity_at = Clock::get()?.unix_timestamp;
+        }
         emit!(TradeEvent {
             mint: m.mint,
             trader: ctx.accounts.user.key(),
@@ -4846,18 +5118,51 @@ pub mod sigma_launchpad {
 /// QUOTE side — a transfer fee makes the stored reserve disagree with the vault
 /// on every single transfer, and a transfer hook puts arbitrary code on the
 /// value path.
+///
+/// ── Review M-2 (2026-11-01): AUTHORITIES TOO, AND LEGACY SPL MINTS TOO ──
+/// The extension list alone let through every issuer power that matters more
+/// than a fee: a PermanentDelegate can transfer or burn the curve's quote
+/// vault outright; a freeze authority can freeze the vault (no sell ever pays
+/// again) or freeze sellers; a mint authority can mint unbounded quote and buy
+/// out the curve; DefaultAccountState=Frozen makes every new vault/ATA
+/// unusable without the issuer; NonTransferable makes the vault unspendable.
+/// A legacy SPL Token mint returned early before — it has no extensions, but
+/// it has both authorities, so it is now checked too.
+///
+/// ⚠️ THIS REFUSES USDC / USDT / PYUSD (all keep a freeze authority, PYUSD a
+/// PermanentDelegate). Those are already refused today by
+/// QUOTE_DECIMALS_SUPPORTED = 9, so nothing live changes — but whoever lifts
+/// the decimals gate must decide here: QUOTE_ALLOW_FREEZE_AUTHORITY /
+/// QUOTE_ALLOW_MINT_AUTHORITY (any issuer) or QUOTE_TRUSTED_ISSUER_MINTS
+/// (named mints only) in constants.rs.
+///
+/// Pausable: spl-token-2022 6.0.0 has no Pausable variant, so a pausable mint's
+/// unknown extension type makes `get_extension_types` fail and the mint is
+/// refused (fail closed). Re-check when bumping spl-token-2022.
 fn reject_hazardous_quote_mint(mint: &AccountInfo) -> Result<()> {
     use anchor_spl::token_interface::spl_token_2022::extension::{
-        BaseStateWithExtensions, ExtensionType, StateWithExtensions,
+        default_account_state::DefaultAccountState, BaseStateWithExtensions, ExtensionType,
+        StateWithExtensions,
     };
+    use anchor_spl::token_interface::spl_token_2022::state::{AccountState, Mint as MintState};
+    let trusted = QUOTE_TRUSTED_ISSUER_MINTS.iter().any(|k| k == mint.key);
+    let data = mint.try_borrow_data()?;
+    // StateWithExtensions unpacks a plain 82-byte legacy SPL mint as a base
+    // with no extensions (same base layout), so one path covers both programs.
+    let state = StateWithExtensions::<MintState>::unpack(&data)?;
+    if !trusted {
+        require!(
+            QUOTE_ALLOW_MINT_AUTHORITY || state.base.mint_authority.is_none(),
+            LaunchpadError::QuoteMintHasAuthority
+        );
+        require!(
+            QUOTE_ALLOW_FREEZE_AUTHORITY || state.base.freeze_authority.is_none(),
+            LaunchpadError::QuoteMintHasAuthority
+        );
+    }
     if *mint.owner == anchor_spl::token::ID {
         return Ok(());
     }
-    let data = mint.try_borrow_data()?;
-    let state =
-        StateWithExtensions::<anchor_spl::token_interface::spl_token_2022::state::Mint>::unpack(
-            &data,
-        )?;
     for ext in state.get_extension_types()? {
         match ext {
             ExtensionType::TransferFeeConfig => {
@@ -4866,10 +5171,163 @@ fn reject_hazardous_quote_mint(mint: &AccountInfo) -> Result<()> {
             ExtensionType::TransferHook => {
                 return Err(LaunchpadError::QuoteMintHasTransferHook.into())
             }
+            // A SET delegate only: a zeroed delegate grants nobody anything.
+            ExtensionType::PermanentDelegate if !trusted && !QUOTE_ALLOW_PERMANENT_DELEGATE => {
+                use anchor_spl::token_interface::spl_token_2022::extension::permanent_delegate::PermanentDelegate;
+                let d = state.get_extension::<PermanentDelegate>()?;
+                require!(
+                    Option::<Pubkey>::from(d.delegate).is_none(),
+                    LaunchpadError::QuoteMintHasAuthority
+                );
+            }
+            ExtensionType::NonTransferable => {
+                return Err(LaunchpadError::QuoteMintHasAuthority.into())
+            }
+            ExtensionType::DefaultAccountState => {
+                let d = state.get_extension::<DefaultAccountState>()?;
+                require!(
+                    d.state != AccountState::Frozen as u8,
+                    LaunchpadError::QuoteMintHasAuthority
+                );
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+/// What the pool is seeded with after the migration fee: `lp_sol - fee` on a
+/// SOL market (deducted from the curve, as pump does), `lp_sol` unchanged on a
+/// quote market (the payer pays the fee in SOL). Refuses a SOL market whose
+/// liquidity would not survive the fee.
+pub fn migration_pool_sol(lp_sol: u64, is_quote_market: bool) -> Result<u64> {
+    if is_quote_market {
+        return Ok(lp_sol);
+    }
+    require!(lp_sol > MIGRATION_FEE_LAMPORTS, LaunchpadError::MigrationFeeExceedsLiquidity);
+    Ok(lp_sol - MIGRATION_FEE_LAMPORTS)
+}
+
+/* ── Recipient fee vaults (review H-1 / M-1, 2026-11-01) ─────────────────── */
+
+/// ["fee_vault", recipient] on this program. See FEE_VAULT_SEED.
+fn fee_vault_address(recipient: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[FEE_VAULT_SEED, recipient.as_ref()], &crate::ID).0
+}
+
+/// The recipient's fee vault, found in the REMAINING accounts by its derived
+/// address. Present-and-writable is required: the only party who can omit it
+/// is the transaction's own builder, so omission blocks nobody else.
+///
+/// The owner check cannot be failed by an outsider: an unfunded PDA reads as
+/// System-owned with 0 lamports, and only this program could sign an
+/// `assign`/`allocate` for it — which it never does.
+fn find_fee_vault<'a, 'info>(
+    recipient: &Pubkey,
+    remaining: &'a [AccountInfo<'info>],
+) -> Result<&'a AccountInfo<'info>> {
+    let key = fee_vault_address(recipient);
+    let v = remaining
+        .iter()
+        .find(|ai| *ai.key == key)
+        .ok_or(LaunchpadError::FeeVaultMissing)?;
+    require!(
+        v.is_writable && v.owner == &system_program::ID && v.data_is_empty(),
+        LaunchpadError::FeeVaultMissing
+    );
+    Ok(v)
+}
+
+/// Lamports a credit of `amount` into `vault` must be topped up by so the
+/// vault ends rent-exempt. Non-zero only on the FIRST credit(s) of a fresh or
+/// fully drained vault — after that `claim_fee_vault` always leaves the floor.
+/// (The runtime refuses any transaction that leaves a previously-empty account
+/// holding 0 < lamports < rent-exempt minimum — the M-1 brick.)
+fn vault_rent_top_up(vault: &AccountInfo, amount: u64) -> Result<u64> {
+    if amount == 0 {
+        return Ok(0);
+    }
+    let rent_min = Rent::get()?.minimum_balance(0);
+    let after = vault
+        .lamports()
+        .checked_add(amount)
+        .ok_or(LaunchpadError::MathOverflow)?;
+    Ok(rent_min.saturating_sub(after))
+}
+
+/// BUY side: the trader pays `amount` (+ any one-time rent top-up — pump.fun's
+/// `ensure_rent_exempt` makes the trader pay the same) into the vault.
+/// Returns the top-up paid.
+fn credit_vault_from_user<'info>(
+    system_program_ai: &AccountInfo<'info>,
+    user: &AccountInfo<'info>,
+    vault: &AccountInfo<'info>,
+    amount: u64,
+) -> Result<u64> {
+    if amount == 0 {
+        return Ok(0);
+    }
+    let top_up = vault_rent_top_up(vault, amount)?;
+    system_program::transfer(
+        CpiContext::new(
+            system_program_ai.clone(),
+            system_program::Transfer { from: user.clone(), to: vault.clone() },
+        ),
+        amount.checked_add(top_up).ok_or(LaunchpadError::MathOverflow)?,
+    )?;
+    Ok(top_up)
+}
+
+/// SELL side: the curve pays `amount` into the vault, plus any one-time rent
+/// top-up, which the CALLER must take out of the seller's proceeds (so the
+/// curve's own accounting is untouched and the seller pays it exactly as a
+/// buyer would). Returns the top-up.
+fn credit_vault_from_market<'info>(
+    market: &Account<'info, Market>,
+    vault: &AccountInfo<'info>,
+    amount: u64,
+) -> Result<u64> {
+    if amount == 0 {
+        return Ok(0);
+    }
+    let top_up = vault_rent_top_up(vault, amount)?;
+    debit_market(market, vault, amount.checked_add(top_up).ok_or(LaunchpadError::MathOverflow)?)?;
+    Ok(top_up)
+}
+
+/* ── PresaleFixed deadline (review H-2, 2026-11-01) ────────────────────────── */
+//
+// ⚠️ STORED IN `Market.whitelist_root[0..8]`, NOT A NEW FIELD. Market's layout
+// is frozen (marketDecode.ts reads it by offset and pins MARKET_ACCOUNT_LEN;
+// sigma-bagwork mirrors its prefix), and `whitelist_root` is unused — written
+// as all-zero by `open_market` — on every PresaleFixed market. So a PresaleFixed
+// market carries its deadline there as an i64 LE unix timestamp, bytes 8..32
+// stay zero. No byte moves, no account grows, no reader of any other mode sees
+// a change. The CREATE argument rides the same way: `create_launch*`'s
+// `whitelist_root` argument was ignored for PresaleFixed, and now its first
+// four bytes carry the raise duration in seconds (u32 LE; 0 = default).
+// A legacy PresaleFixed market (created before this) reads deadline 0 and is
+// treated as `trading_starts_at + PRESALE_DEFAULT_DURATION_SECONDS`, so its
+// contributors gain a refund path too.
+
+fn presale_deadline(m: &Market) -> Result<i64> {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&m.whitelist_root[0..8]);
+    let stored = i64::from_le_bytes(b);
+    if stored != 0 {
+        return Ok(stored);
+    }
+    m.trading_starts_at
+        .checked_add(PRESALE_DEFAULT_DURATION_SECONDS as i64)
+        .ok_or_else(|| LaunchpadError::MathOverflow.into())
+}
+
+/// Encode a PresaleFixed raise duration into the `whitelist_root` create
+/// argument (for clients and tests). Bytes 4..32 must be zero.
+pub fn encode_presale_duration_arg(duration_seconds: u32) -> [u8; 32] {
+    let mut r = [0u8; 32];
+    r[0..4].copy_from_slice(&duration_seconds.to_le_bytes());
+    r
 }
 
 /* ── Helper: debit curve SOL from the program-owned Market PDA ───────────── */
@@ -5778,6 +6236,49 @@ pub struct SweepStalledLpReserve<'info> {
 }
 
 #[derive(Accounts)]
+pub struct RefundPresale<'info> {
+    #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    #[account(
+        mut,
+        seeds = [CONTRIBUTION_SEED, market.key().as_ref(), user.key().as_ref()],
+        bump = contribution.bump,
+        has_one = user,
+        close = user,
+    )]
+    pub contribution: Account<'info, Contribution>,
+    #[account(mut)]
+    pub user: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct CloseContribution<'info> {
+    #[account(seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    /// Canonical bump, NOT `contribution.bump`: a row created by a curve-mode
+    /// buy is never written, so its stored bump (and `user`) read zero. The
+    /// seeds bind the row to this signer, which `has_one` would otherwise do.
+    #[account(
+        mut,
+        seeds = [CONTRIBUTION_SEED, market.key().as_ref(), user.key().as_ref()],
+        bump,
+        close = user,
+    )]
+    pub contribution: Account<'info, Contribution>,
+    #[account(mut)]
+    pub user: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimFeeVault<'info> {
+    #[account(mut)]
+    pub recipient: Signer<'info>,
+    #[account(mut, seeds = [FEE_VAULT_SEED, recipient.key().as_ref()], bump)]
+    pub fee_vault: SystemAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 pub struct ClaimPresale<'info> {
     #[account(mut, seeds = [MARKET_SEED, market.mint.as_ref()], bump = market.bump)]
     pub market: Account<'info, Market>,
@@ -5879,6 +6380,10 @@ pub struct Migrate<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     pub system_program: Program<'info, System>,
+    /// CHECK: migration-fee recipient (review 2026-11-01), pinned to
+    /// `config.platform_treasury`. APPENDED LAST — ordinals above unmoved.
+    #[account(mut, address = config.platform_treasury)]
+    pub treasury: UncheckedAccount<'info>,
 }
 
 /* ── Big Red V2 accounts ────────────────────────────────────────────────── */
@@ -6881,5 +7386,43 @@ mod unfloored_bagwork_trade_tests {
         assert_eq!(u16::from_le_bytes([buf[74], buf[75]]), 20);
         assert_eq!(u16::from_le_bytes([buf[76], buf[77]]), 20);
         assert_eq!(buf[78], 251);
+    }
+}
+
+/// Review 2026-11-01: the PumpSwap-equivalent migration fee.
+#[cfg(test)]
+mod migration_fee_tests {
+    use super::*;
+
+    #[test]
+    fn the_fee_is_pumps_documented_pool_migration_fee() {
+        // pump-public-docs docs/PUMP_PROGRAM_README.md:65-67 — "15000001".
+        assert_eq!(MIGRATION_FEE_LAMPORTS, 15_000_001);
+    }
+
+    #[test]
+    fn sol_market_seeds_the_pool_net_of_the_fee() {
+        // The post-L-4 sellout raise (GRADUATION_FEE_BPS is 0; the real
+        // lp_reserved_sol also adds the accrued LP leg). Whatever it is, the
+        // pool opens on exactly lp_sol - fee: 0.0176% less SOL here.
+        let lp = 85_005_359_057u64;
+        assert_eq!(migration_pool_sol(lp, false).unwrap(), lp - 15_000_001);
+        assert!(migration_pool_sol(15_000_001, false).is_err(), "would seed a pool with 0 SOL");
+        assert!(migration_pool_sol(1, false).is_err());
+        assert_eq!(migration_pool_sol(15_000_002, false).unwrap(), 1);
+    }
+
+    #[test]
+    fn quote_market_pool_is_untouched_the_payer_pays() {
+        assert_eq!(migration_pool_sol(7_650_000_000, true).unwrap(), 7_650_000_000);
+        assert_eq!(migration_pool_sol(1, true).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_fee_cannot_leave_the_treasury_sub_rent() {
+        // A credit from 0 must reach the rent-exempt minimum of a 0-data
+        // account (890_880 lamports at the default rent) or the runtime
+        // rejects the transaction.
+        assert!(MIGRATION_FEE_LAMPORTS > Rent::default().minimum_balance(0));
     }
 }
