@@ -4600,8 +4600,10 @@ pub mod sigma_launchpad {
     /// ["quote_vault", mint] — the address the `quote_vault` slot below is
     /// `init` on — so Anchor's `init` fails inside the SYSTEM PROGRAM with
     ///
+    /// ```text
     ///     Allocate: account {...} already in use
     ///     (SystemError::AccountAlreadyInUse, 0x0)
+    /// ```
     ///
     /// during `try_accounts`, BEFORE the handler body runs. There is no
     /// `LaunchpadError` for it and there deliberately cannot be: the refusal is
