@@ -390,3 +390,42 @@ const _: () = assert!(
     STD_CREATOR_FEE_BPS + STD_REFERRAL_FEE_BPS == SPLIT_LEG_BPS,
     "the standard tier's gross creator leg IS the split denominator"
 );
+
+// ── Quote-mint AUTHORITY policy (review M-2, 2026-11-01) ────────────────────
+// Mirrors sigma-launchpad's constants of the same names. Applies to the QUOTE
+// mint only (`init_pool_quote`); the POOL TOKEN mint keeps the founder's
+// 2026-09-21 tokenized-equity decision (permanent delegate etc. admitted).
+// A quote mint with a live mint authority, freeze authority, PermanentDelegate,
+// NonTransferable or DefaultAccountState=Frozen is refused.
+// ⚠️ THAT REFUSES USDC / USDT / PYUSD. Flip a flag below (any issuer) or list
+// the mint in DEX_QUOTE_TRUSTED_ISSUER_MINTS (that issuer only) to admit one.
+pub const DEX_QUOTE_ALLOW_MINT_AUTHORITY: bool = false;
+pub const DEX_QUOTE_ALLOW_FREEZE_AUTHORITY: bool = false;
+pub const DEX_QUOTE_TRUSTED_ISSUER_MINTS: [Pubkey; 0] = [];
+/// ⚠️ CONFLICTS WITH THE FOUNDER'S 2026-09-21 DECISION as it applied to QUOTE
+/// mints ("a stock-paired quote asset is still quotable" — STRCx-class
+/// tokenized equity carries a live PermanentDelegate). Review M-2 asked for the
+/// refusal; set this to `true` to restore the old quote-side behaviour, or list
+/// specific mints in DEX_QUOTE_TRUSTED_ISSUER_MINTS. Pool-token mints are NOT
+/// affected either way.
+pub const DEX_QUOTE_ALLOW_PERMANENT_DELEGATE: bool = false;
+
+/// ["fee_vault", recipient] — a System-owned, data-less PDA under THIS
+/// program (review 2026-11-01, DEX H-2). Every creator / team / recorded-
+/// referral cut on a SOL pool Sigma seeded is credited here instead of to the
+/// wallet, and only `claim_fee_vault`, signed by the recipient, drains it.
+///
+/// WHY THE DEX OWNS ITS OWN VAULTS RATHER THAN CREDITING THE LAUNCHPAD'S.
+/// Crediting is ownership-agnostic — the DEX could add lamports to the
+/// launchpad's ["fee_vault", r] just as well. Taking them OUT is not: a
+/// System-owned PDA only moves lamports through a system transfer the
+/// DERIVING program signs for with `invoke_signed`, and the runtime derives
+/// the signer from the caller's own program id. So a vault derived under the
+/// launchpad id can only ever be drained by launchpad code. Crediting it from
+/// here would make every DEX fee's release depend on another program's
+/// deployed claim instruction and on this crate's pinned LAUNCHPAD_PROGRAM_ID
+/// matching the deployed one (a mismatch strands the money at an address no
+/// program can sign for). A DEX-owned vault is drained by DEX code, from the
+/// same id that derived it. Same seed bytes as the launchpad's, different
+/// program id, so the two never alias.
+pub const FEE_VAULT_SEED: &[u8] = b"fee_vault";
