@@ -208,7 +208,7 @@ section("§H  Founder 2026-10-24 — the row's % columns are 1h · 24h · 7d; th
   const s = read("src/components/launchpad/DexScreener.tsx");
   const data = read("src/components/launchpad/dexScreenerData.ts");
   const header = s.slice(s.indexOf("<AgeCell") > 0 ? 0 : 0);
-  check("the header names 1h · 24h · 7d between Age and Liquidity, and no 5m / 6h column", /trigger="Age"[\s\S]*?<span className="text-right">1h<\/span>\s*<span className="text-right">24h<\/span>\s*<span className="text-right">7d<\/span>[\s\S]*?data-testid="dex-liquidity-header"/.test(s) && !/<span className="text-right">5m<\/span>|<span className="text-right">6h<\/span>/.test(s));
+  check("the header names 1h · 24h · 7d between Age and Liquidity, and no 5m / 6h column", /trigger="Age"[\s\S]*?<span className="text-right">1h<\/span>\s*<span className="text-right">24h<\/span>\s*<span (?:ref=\{sevenDayHeadRef\} )?className="text-right">7d<\/span>[\s\S]*?data-testid="dex-liquidity-header"/.test(s) && !/<span className="text-right">5m<\/span>|<span className="text-right">6h<\/span>/.test(s));
   check("each row renders the same three cells in the same place, same PctCell (green up / red down, em dash when unreported)", /<AgeCell hours=\{row\.ageHours\} \/>\s*(?:\{\s*\}\s*)*<PctCell value=\{row\.change1h\} \/>\s*<PctCell value=\{row\.change24h\} \/>\s*<PctCell value=\{row\.change7d\} \/>/.test(s) && !/<PctCell value=\{row\.change5m\} \/>|<PctCell value=\{row\.change6h\} \/>/.test(s));
   check("the three columns take exactly the four's width (Liquidity and the droplet do not move): 76+76+84 with one gap fewer = 56·3+60 with three gaps", (s.match(/_64px_76px_76px_84px_/g) ?? []).length === 2 && (s.match(/_56px_70px_70px_78px_/g) ?? []).length === 2 && !/_64px_56px_56px_56px_60px_|_56px_52px_52px_52px_56px_/.test(s) && 76 + 76 + 84 + 2 * 8 === 56 * 3 + 60 + 3 * 8 && 70 + 70 + 78 + 2 * 6 === 52 * 3 + 56 + 3 * 6);
   check("7d comes from CoinGecko (verify:dex-7d pins the source): a real row reads change7dPct, null is an em dash; fixtures carry a seeded figure", /change7d: number \| null;/.test(data) && /change7d: t\.change7dPct \?\? null,/.test(data) && /const change7d = /.test(data));
@@ -278,6 +278,20 @@ section("§I  Founder 2026-11-03 — the second nav: two-line rows by default, f
       imports.filter((i) => !allowed.has(i)).join(", ")
     );
   }
+  check(
+    "the time range and tabs slide right together until NFTs sits over the 7d column — measured, only ever rightward, and only when the tabs share the eye line (founder 2026-11-03)",
+    /const next = Math\.max\(0, Math\.round\(colCentre - pillCentre\)\);/.test(s) &&
+      /const colCentre = c\.left \+ scroller\.scrollLeft \+ c\.width \/ 2;/.test(s) &&
+      /const nfts = strip\?\.lastElementChild as HTMLElement \| null \| undefined;/.test(s) &&
+      /if \(strip\.offsetTop >= 40\) \{/.test(s) &&
+      /style=\{stripShift > 0 \? \{ paddingLeft: stripShift \} : undefined\}/.test(s) &&
+      /<span ref=\{sevenDayHeadRef\} className="text-right">7d<\/span>/.test(s) &&
+      DEX_SUBTABS[DEX_SUBTABS.length - 1].key === "nfts"
+  );
+  check(
+    "the chain badge on the token graphic is 12% larger: 18px in two-line rows, 16px in one-line (was 16 / 14)",
+    /const size = compact \? 16 : 18;/.test(s)
+  );
   {
     // EXECUTED: a board with nothing in a category lists nothing there — no
     // padding with other rows — and the board says so in its empty state.

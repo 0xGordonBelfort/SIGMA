@@ -1281,7 +1281,9 @@ function DexChainBadge({ row, compact }: { row: DexRow; compact?: boolean }) {
   const chain = row.chain;
   const meta = dexChainMeta(chain);
   const src = meta.src ?? VENDOR_CHAIN_ICON[chain] ?? null;
-  const size = compact ? 14 : 16;
+  // 12% larger than the original 14 / 16 (founder 2026-11-03), rounded to
+  // whole pixels.
+  const size = compact ? 16 : 18;
   const quote = row.quote;
   const sym = quote ? quote.symbol.replace(/^W(SOL|ETH|BNB)$/i, "$1").toUpperCase() : null;
   const pool = quote
@@ -2995,6 +2997,60 @@ export function DexScreener({
     ],
     []
   );
+  // ── The time range + tabs line up over the 7d column (founder 2026-11-03:
+  // "shift the entire time-range and tab strip to the right so NFTs sits
+  // directly above the 7-day column"). Pure measurement, like the droplet:
+  // the NFTs pill's centre is put on the 7d header cell's centre by a left
+  // padding on the time-range group, so both move together and nothing else
+  // on the row does. It only ever moves RIGHT (founder, same day): where the
+  // pill already sits right of the column — about 1440px and below, where
+  // the table is narrower — the group stays where it was, clear of the
+  // Filter button. Below lg the tabs wrap to their own line, so it does not
+  // apply. The 7d column is read as if the table were unscrolled, so the
+  // strip never chases a horizontal scroll; on the NFTs tab (no table) the
+  // last placement holds.
+  const sevenDayHeadRef = useRef<HTMLSpanElement | null>(null);
+  const [stripShift, setStripShift] = useState(0);
+  const stripShiftRef = useRef(0);
+  stripShiftRef.current = stripShift;
+  const alignStrip = useCallback(() => {
+    const strip = subTabsRef.current;
+    const nfts = strip?.lastElementChild as HTMLElement | null | undefined;
+    const col = sevenDayHeadRef.current;
+    const scroller = tableScrollRef.current;
+    if (!strip || !nfts || !col || !scroller) return;
+    if (strip.offsetTop >= 40) {
+      setStripShift((p) => (p === 0 ? p : 0));
+      return;
+    }
+    const c = col.getBoundingClientRect();
+    const n = nfts.getBoundingClientRect();
+    if (c.width === 0 || n.width === 0) return;
+    const colCentre = c.left + scroller.scrollLeft + c.width / 2;
+    const pillCentre = n.left + n.width / 2 - stripShiftRef.current;
+    const next = Math.max(0, Math.round(colCentre - pillCentre));
+    setStripShift((p) => (p === next ? p : next));
+  }, []);
+  // After every render's layout (tab, density, the narrow grid), and after
+  // every layout change it can observe.
+  useLayoutEffect(() => {
+    alignStrip();
+  });
+  useEffect(() => {
+    const ro = new ResizeObserver(() => alignStrip());
+    if (navRowRef.current) ro.observe(navRowRef.current);
+    if (tableScrollRef.current) ro.observe(tableScrollRef.current);
+    window.addEventListener("resize", alignStrip);
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) alignStrip();
+    });
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+      window.removeEventListener("resize", alignStrip);
+    };
+  }, [alignStrip]);
   const [filters, setFilters] = useState<DexFilters>(EMPTY_FILTERS);
   // Restore persisted filters after mount (kept out of the initial state to
   // avoid an SSR/client hydration mismatch).
@@ -3211,7 +3267,13 @@ export function DexScreener({
             top-nav "DEX" tab alignment below lg, where that nav isn't on
             screen. 176px still clears the cluster; ml-0 would put the
             selector straight on top of the Filter button. */}
-        <div ref={timeRangeRef} className="ml-[176px] shrink-0 lg:ml-[221px]">
+        <div
+          ref={timeRangeRef}
+          className="ml-[176px] shrink-0 lg:ml-[221px]"
+          // Slides the time range and the tabs right together until NFTs sits
+          // over the 7d column (alignStrip above); 0 leaves them where they were.
+          style={stripShift > 0 ? { paddingLeft: stripShift } : undefined}
+        >
           <TimeRangeSelector
             value={windowShown}
             onChange={setVolWindow}
@@ -3318,7 +3380,7 @@ export function DexScreener({
             />
             <span className="text-right">1h</span>
             <span className="text-right">24h</span>
-            <span className="text-right">7d</span>
+            <span ref={sevenDayHeadRef} className="text-right">7d</span>
             {/* Liquidity leads the pair (right-aligned so B/M/K line up). */}
             <span className="text-right">
               <span data-testid="dex-liquidity-header">Liquidity</span>

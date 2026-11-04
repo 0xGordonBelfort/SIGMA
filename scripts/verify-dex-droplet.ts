@@ -203,7 +203,7 @@ check(
 );
 check(
   "the keep-out set is every left control that can share the droplet's line: the Filter cluster, the Time range group and the first sub-tab pill",
-  /farLeftRef\.current,\s*timeRangeRef\.current,\s*\(subTabsRef\.current\?\.querySelector\("button"\) as HTMLElement \| null\) \?\? null,/.test(s) && /<div ref=\{farLeftRef\} className="absolute left-0 top-0/.test(s) && /<div ref=\{timeRangeRef\} className="ml-\[176px\] shrink-0 lg:ml-\[221px\]">\s*<TimeRangeSelector/.test(s)
+  /farLeftRef\.current,\s*timeRangeRef\.current,\s*\(subTabsRef\.current\?\.querySelector\("button"\) as HTMLElement \| null\) \?\? null,/.test(s) && /<div ref=\{farLeftRef\} className="absolute left-0 top-0/.test(s) && /<div\s*ref=\{timeRangeRef\}\s*className="ml-\[176px\] shrink-0 lg:ml-\[221px\]"[\s\S]{0,400}?>\s*<TimeRangeSelector/.test(s)
 );
 check(
   "its neighbours on the eye line are h-10: the Filter cluster (absolute left-0 top-0) and the Time range group",
