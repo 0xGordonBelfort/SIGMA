@@ -2224,9 +2224,6 @@ pub mod sigma_launchpad {
             let m = &ctx.accounts.market;
             (m.virtual_sol, m.virtual_token, m.real_token_reserves)
         };
-        // The amount the fee is actually charged ON. Equals sol_in on a normal
-        // buy, and the CLAMPED total on a curve-exhausting one — see below.
-        // Every downstream slice of the fee must use this, not sol_in.
         // ── THE SNIPE FEE: OFF THE GROSS, AND BEFORE THE TRADE FEE ──
         // It prices entering early, so it must not be discounted by the trade
         // fee that follows it. Anchored to the OPEN and not to creation: with a
@@ -2234,69 +2231,34 @@ pub mod sigma_launchpad {
         // opens after the fee has already decayed to zero, and the anti-snipe is
         // dead code for every delayed launch. That is EVM's E3 defect; see the
         // COUPLING spec in tests/big-red.ts, which is unsatisfiable under it.
-        let tax_bps = curve::snipe_fee_bps(since_open);
-        let mut snipe_fee = if tax_bps == 0 {
-            0
-        } else {
-            curve::fee_cut(sol_in, tax_bps)?
-        };
-        let after_tax = sol_in.checked_sub(snipe_fee).ok_or(LaunchpadError::MathOverflow)?;
-        let mut fee_base = after_tax;
-        let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
-        let mut sol_for_curve = after_tax.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
-        let mut tokens_out = curve::buy_tokens_out(virtual_sol, virtual_token, sol_for_curve)?;
-        // ── CLAMPING THE TOKENS MUST ALSO CLAMP THE CHARGE ──
-        // This fork was branched before the original fixed exactly this, and
-        // the fix never came across: tokens_out was capped at the curve's
-        // remaining supply while the FULL sol_in was still taken — the excess
-        // landing in real_sol_reserves and later swept into the DEX pool as LP
-        // the buyer owns no share of. Silent, unbounded in the buyer's own
-        // sol_in, and reachable on the GRADUATING buy of every launch, because
-        // the curve exhausts deterministically at the graduation threshold.
         //
-        // NOT gated on launch type, deliberately. An earlier attempt to scope
-        // the equivalent cap to fair launches re-enabled the overcharge for
-        // whitelist launches; the curve branch is the curve branch whatever
-        // opened it. (The PresaleFixed branch above already does the
-        // equivalent with `sol_in.min(remaining)`.)
-        //
-        // So invert the curve for the clamped amount and charge only that.
-        // `.min(sol_in)` is belt-and-braces — the inverse is ceiling-rounded
-        // and could otherwise exceed what the user authorised.
-        if tokens_out > curve_tokens_left {
-            tokens_out = curve_tokens_left; // never over-sell the curve
-            let needed = curve::sol_in_for_tokens(virtual_sol, virtual_token, tokens_out)?;
-            // `.min(after_tax)`, NOT `.min(sol_in)`: the taxed lamports are not
-            // available to the curve, so after_tax is the real ceiling on what
-            // this fill can be charged.
-            let charged = curve::gross_up(needed, trade_fee_bps)?.min(after_tax);
-            fee_base = charged;
-            fee = curve::fee_cut(fee_base, trade_fee_bps)?;
-            sol_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
-            // ⚠️ THE SNIPE FEE MUST FOLLOW THE CHARGE, NOT THE SEND.
-            // `fee` is re-based onto `charged` three lines up. Leaving the tax
-            // cut from the full `sol_in` taxes lamports the program itself
-            // declined to spend — and unlike EVM there is no refund here to
-            // make it visible: the un-executed remainder simply never leaves the
-            // buyer, so an over-taxed sniper sees only a number they cannot
-            // check. It is unbounded in their own `sol_in` and deterministic on
-            // the buy that exhausts the curve, which is the largest of every
-            // launch. EVM had exactly this defect (SigmaBondingCurve._buy) and
-            // it cost 10.97 ETH on a 50 ETH send at the 2s tier.
-            //
-            // `gross_up` is the exact ceiling inverse of `fee_cut`, so
-            // executed_gross - charged is the tax on the executed amount alone.
-            let executed_gross = if tax_bps == 0 {
-                charged
-            } else {
-                curve::gross_up(charged, tax_bps)?.min(sol_in)
-            };
-            snipe_fee = executed_gross
-                .checked_sub(charged)
-                .ok_or(LaunchpadError::MathOverflow)?;
-        }
-        require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
-        require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
+        // ⚠️ THE CREATOR IS EXEMPT (review 2026-11-01, mirrors EVM
+        // `launchAndBuySplit` / `_buy(.., applySnipeTax=false)`). The creator's
+        // first buy rides in the create transaction (or the one right after it),
+        // i.e. at since_open 0-2, so without this the party who made the coin
+        // paid 99% to hold it. EVERY creator-signed buy in the window is exempt,
+        // not only the first: a "first buy" rule lets a bot strip the exemption
+        // with a 0.001 SOL buy. `user` is a Signer and `market.creator` is
+        // written once at create, so only the creator's own key qualifies;
+        // every other signer keeps the exact 9900/4950/2475/0 schedule.
+        let buyer_is_creator = ctx.accounts.user.key() == ctx.accounts.market.creator;
+        let tax_bps = curve::snipe_fee_bps_for(since_open, buyer_is_creator);
+        // The whole fill — snipe fee, trade fee, curve leg, tokens, and the
+        // partial-fill clamp that re-prices all three — is ONE pure function
+        // shared with buy_v2 and pinned by host tests (curve::quote_buy).
+        let curve::BuyFill { snipe_fee, fee, sol_for_curve, tokens_out, .. } = curve::quote_buy(
+            virtual_sol,
+            virtual_token,
+            curve_tokens_left,
+            sol_in,
+            trade_fee_bps,
+            tax_bps,
+        )?;
+        // InsufficientCurveTokens → MinTokensOutZero → SlippageExceeded, all
+        // AFTER the clamp re-pricing. A zero floor is no floor: it let a
+        // 99%-taxed creator buy settle silently. (PresaleFixed contributions
+        // returned above and are not affected.)
+        curve::check_buy_floor(tokens_out, min_tokens_out)?;
 
         // SOL in: (curve principal + LP leg) → market PDA, then the rest of the
         // fee. The LP leg is accrued here rather than paid out for the same
@@ -4354,68 +4316,34 @@ pub mod sigma_launchpad {
             (m.virtual_sol, m.virtual_token, m.real_token_reserves)
         };
 
-        // The amount the fee is charged ON — `quote_in` on a normal buy, the
-        // CLAMPED total on a curve-exhausting one. Every leg derives from it.
         // ── THE SNIPE FEE, IN PAIR-ASSET BASE UNITS ──
         // Same shape as v1's, and correct at this scale only because
         // `init_quote_config` admits 9-decimal pair assets alone
         // (QUOTE_DECIMALS_SUPPORTED) — the fee is a bps CUT rather than an
         // absolute amount, so it is actually scale-free, but the surrounding
         // MIN_BUY floor it interacts with is not.
-        let tax_bps = curve::snipe_fee_bps(since_open);
-        let mut snipe_fee = if tax_bps == 0 {
-            0
-        } else {
-            curve::fee_cut(quote_in, tax_bps)?
-        };
-        let after_tax = quote_in.checked_sub(snipe_fee).ok_or(LaunchpadError::MathOverflow)?;
-        let mut fee_base = after_tax;
-        let mut fee = curve::fee_cut(fee_base, trade_fee_bps)?;
-        let mut quote_for_curve = after_tax.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
-        let mut tokens_out = curve::buy_tokens_out(virtual_quote, virtual_token, quote_for_curve)?;
-
-        // ── THE GRADUATING BUY. WITHOUT THIS CLAMP A QUOTE MARKET CANNOT
-        //    GRADUATE AT ALL. ──
-        // This began life as `require!(tokens_out <= real_token_reserves,
-        // InsufficientCurveTokens)` — the strict half of the hazard `buy`
-        // documents at length a thousand lines up. `buy` clamps the tokens AND
-        // re-bases the charge; buy_v2 did neither, it simply refused.
-        //
-        // That is not a conservative choice, it is a dead end. The curve
-        // exhausts DETERMINISTICALLY at the graduation threshold, so the buy
-        // that would carry `real_sol_reserves` across the line is exactly the
-        // buy whose `tokens_out` exceeds what is left. Every such buy reverted,
-        // `graduate` requires `real_sol >= threshold`, and no sequence of buys
-        // reaches it except one that lands on the boundary to the base unit.
-        // A quote market was unbuyable-out and therefore ungraduatable — found
-        // by a runtime test, invisible to every source-reading gate, because
-        // the instruction is present and correct-looking.
-        //
-        // Same fix as `buy`: sell only what remains, invert the curve for that
-        // amount, and charge only that. `.min(quote_in)` because `gross_up`
-        // rounds up and must never exceed what the user authorised.
-        if tokens_out > real_token_reserves {
-            tokens_out = real_token_reserves; // never over-sell the curve
-            let needed = curve::sol_in_for_tokens(virtual_quote, virtual_token, tokens_out)?;
-            // `.min(after_tax)` — the taxed units are not available to the curve.
-            let charged = curve::gross_up(needed, trade_fee_bps)?.min(after_tax);
-            fee_base = charged;
-            fee = curve::fee_cut(fee_base, trade_fee_bps)?;
-            quote_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
-            // ⚠️ THE SNIPE FEE MUST FOLLOW THE CHARGE, NOT THE SEND — the same
-            // correction v1 carries, and it has to be written twice because the
-            // two instructions share no buy body. See the long note in `buy`.
-            let executed_gross = if tax_bps == 0 {
-                charged
-            } else {
-                curve::gross_up(charged, tax_bps)?.min(quote_in)
-            };
-            snipe_fee = executed_gross
-                .checked_sub(charged)
-                .ok_or(LaunchpadError::MathOverflow)?;
-        }
-        require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
-        require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
+        // Creator exemption — identical rule to `buy` (see the note there).
+        let buyer_is_creator = ctx.accounts.user.key() == ctx.accounts.market.creator;
+        let tax_bps = curve::snipe_fee_bps_for(since_open, buyer_is_creator);
+        // The graduating buy is CLAMPED, never refused: quote_buy sells only
+        // what remains, inverts the curve for that amount and charges only
+        // that (the snipe fee following the charge). Without the clamp a quote
+        // market could never be bought out, and therefore never graduate.
+        let curve::BuyFill {
+            snipe_fee,
+            fee,
+            sol_for_curve: quote_for_curve,
+            tokens_out,
+            ..
+        } = curve::quote_buy(
+            virtual_quote,
+            virtual_token,
+            real_token_reserves,
+            quote_in,
+            trade_fee_bps,
+            tax_bps,
+        )?;
+        curve::check_buy_floor(tokens_out, min_tokens_out)?;
 
         // ONE formula, the same one `buy` uses. See split_trade_fee.
         let legs = split_trade_fee(fee)?;

@@ -182,6 +182,90 @@ pub fn snipe_fee_bps(elapsed: i64) -> u16 {
     SNIPE_FEE_OPENING_BPS >> halvings.min(15)
     }
 
+/// The snipe fee THIS buyer pays: zero for the market's creator, the normal
+/// schedule (`snipe_fee_bps`) for everyone else.
+///
+/// Mirrors EVM's creator exemption (`launchAndBuySplit` → `_buy(.., false)`).
+/// Applies to EVERY creator-signed buy inside the window, not just the first,
+/// so a dust buy by a bot cannot strip it. The open gate is untouched: a
+/// delayed launch still refuses the creator until `trading_starts_at`.
+pub fn snipe_fee_bps_for(elapsed: i64, buyer_is_creator: bool) -> u16 {
+    if buyer_is_creator {
+        0
+    } else {
+        snipe_fee_bps(elapsed)
+    }
+}
+
+/// Everything a curve buy settles, in base units of the pair asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuyFill {
+    /// The snipe-fee rate applied (0 for the creator and from 3 s on).
+    pub tax_bps: u16,
+    /// Snipe fee actually charged (on the EXECUTED gross after a clamp).
+    pub snipe_fee: u64,
+    /// Trade fee (ceiled) on the charged, post-snipe amount.
+    pub fee: u64,
+    /// What enters the curve: `virtual_sol` / `real_sol_reserves` grow by this.
+    pub sol_for_curve: u64,
+    /// Tokens delivered (floored; clamped to the curve's remaining supply).
+    pub tokens_out: u64,
+}
+
+/// The buy fill shared by `buy` and `buy_v2` — the single body both
+/// instructions run, so the client quote (src/lib/solana/marketDecode.ts
+/// `quoteBuyFill`) has exactly one thing to mirror.
+///
+/// Order: snipe fee off the GROSS → trade fee off the remainder → curve.
+/// On a curve-exhausting buy the fill is CLAMPED to `curve_tokens_left`, the
+/// curve is inverted for that amount, and cost, trade fee AND snipe fee are
+/// all re-derived from the executed amount (`gross_up` is the ceiling inverse
+/// of `fee_cut`), so the buyer is never charged for lamports the curve did not
+/// take. The caller checks `min_tokens_out` against the returned
+/// `tokens_out`, i.e. AFTER this re-pricing.
+pub fn quote_buy(
+    virtual_sol: u64,
+    virtual_token: u64,
+    curve_tokens_left: u64,
+    sol_in: u64,
+    trade_fee_bps: u16,
+    tax_bps: u16,
+) -> Result<BuyFill> {
+    let mut snipe_fee = if tax_bps == 0 { 0 } else { fee_cut(sol_in, tax_bps)? };
+    let after_tax = sol_in.checked_sub(snipe_fee).ok_or(LaunchpadError::MathOverflow)?;
+    let mut fee = fee_cut(after_tax, trade_fee_bps)?;
+    let mut sol_for_curve = after_tax.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+    let mut tokens_out = buy_tokens_out(virtual_sol, virtual_token, sol_for_curve)?;
+    if tokens_out > curve_tokens_left {
+        tokens_out = curve_tokens_left; // never over-sell the curve
+        let needed = sol_in_for_tokens(virtual_sol, virtual_token, tokens_out)?;
+        // `.min(after_tax)`: the taxed lamports are not available to the curve.
+        let charged = gross_up(needed, trade_fee_bps)?.min(after_tax);
+        fee = fee_cut(charged, trade_fee_bps)?;
+        sol_for_curve = charged.checked_sub(fee).ok_or(LaunchpadError::MathOverflow)?;
+        // THE SNIPE FEE FOLLOWS THE CHARGE, NOT THE SEND (EVM cost 10.97 ETH
+        // on a 50 ETH send at the 2 s tier before the same correction).
+        let executed_gross = if tax_bps == 0 {
+            charged
+        } else {
+            gross_up(charged, tax_bps)?.min(sol_in)
+        };
+        snipe_fee = executed_gross.checked_sub(charged).ok_or(LaunchpadError::MathOverflow)?;
+    }
+    Ok(BuyFill { tax_bps, snipe_fee, fee, sol_for_curve, tokens_out })
+}
+
+/// A curve buy's floor checks, run on the FINAL (post-clamp) `tokens_out`:
+/// something must be delivered, the caller must have named a non-zero floor
+/// (review 2026-11-01: `min_tokens_out == 0` let a 99%-taxed creator buy
+/// settle silently), and the fill must meet it.
+pub fn check_buy_floor(tokens_out: u64, min_tokens_out: u64) -> Result<()> {
+    require!(tokens_out > 0, LaunchpadError::InsufficientCurveTokens);
+    require!(min_tokens_out > 0, LaunchpadError::MinTokensOutZero);
+    require!(tokens_out >= min_tokens_out, LaunchpadError::SlippageExceeded);
+    Ok(())
+}
+
 /* ── Unit tests: the snipe fee's decay and its clamp correction ───────────────
  *
  * Host tests (`cargo test -p sigma-launchpad --lib`), and they exist because the
@@ -389,5 +473,169 @@ mod rounding_tests {
         // to real_token_reserves); one lamport less must buy LESS.
         assert!(buy_tokens_out(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, cost).unwrap() >= CURVE_TOKENS);
         assert!(buy_tokens_out(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, cost - 1).unwrap() < CURVE_TOKENS);
+    }
+}
+
+/// Review 2026-11-01 (t16u): creator snipe-fee exemption, the shared buy fill,
+/// the zero-floor guard, and the fixture the TS quote is cross-checked against.
+#[cfg(test)]
+mod creator_exemption_tests {
+    use super::*;
+    use crate::constants::{CURVE_TOKENS, INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, TRADE_FEE_BPS};
+
+    const SCHEDULE: [(i64, u16); 4] = [(0, 9_900), (1, 4_950), (2, 2_475), (3, 0)];
+    /// None of these exhausts a fresh curve even untaxed (~86.1 SOL does), so
+    /// no clamp is involved; the clamp has its own test below.
+    const SENDS: [u64; 4] = [1_000_000, 1_485_588_309, 7_777_777_777, 50_000_000_000];
+
+    fn fresh(sol_in: u64, elapsed: i64, creator: bool) -> BuyFill {
+        quote_buy(
+            INIT_VIRTUAL_SOL,
+            INIT_VIRTUAL_TOKEN,
+            CURVE_TOKENS,
+            sol_in,
+            TRADE_FEE_BPS,
+            snipe_fee_bps_for(elapsed, creator),
+        )
+        .unwrap()
+    }
+
+    fn code(e: anchor_lang::error::Error) -> u32 {
+        match e {
+            anchor_lang::error::Error::AnchorError(a) => a.error_code_number,
+            other => panic!("expected an AnchorError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn creator_buy_at_0_1_2s_pays_no_snipe_fee() {
+        for (elapsed, _) in SCHEDULE.iter().take(3) {
+            for &s in &SENDS {
+                let f = fresh(s, *elapsed, true);
+                assert_eq!(f.tax_bps, 0, "elapsed={elapsed}");
+                assert_eq!(f.snipe_fee, 0, "elapsed={elapsed} sol_in={s}");
+                // Nothing else is discounted: exactly the post-window fill.
+                assert_eq!(f, fresh(s, 3, false), "elapsed={elapsed} sol_in={s}");
+                assert_eq!(f.snipe_fee + f.fee + f.sol_for_curve, s, "every lamport accounted");
+            }
+        }
+    }
+
+    #[test]
+    fn third_party_buy_at_0_1_2s_pays_the_full_schedule() {
+        for &(elapsed, bps) in SCHEDULE.iter().take(3) {
+            assert_eq!(snipe_fee_bps_for(elapsed, false), bps);
+            assert_eq!(snipe_fee_bps_for(elapsed, false), snipe_fee_bps(elapsed), "schedule unchanged");
+            for &s in &SENDS {
+                let f = fresh(s, elapsed, false);
+                assert_eq!(f.tax_bps, bps);
+                // None of these sends exhausts the curve, so the tax is the
+                // plain ceiled cut of the whole send...
+                assert_eq!(f.snipe_fee, fee_cut(s, bps).unwrap(), "elapsed={elapsed} sol_in={s}");
+                // ...and the trade fee is the unchanged 130 bps, ceiled, on what is left.
+                assert_eq!(f.fee, fee_cut(s - f.snipe_fee, TRADE_FEE_BPS).unwrap());
+                assert_eq!(f.snipe_fee + f.fee + f.sol_for_curve, s);
+            }
+        }
+        // The 5% buy from five-percent-buy.md, to the lamport.
+        let f = fresh(148_558_830_900, 0, false);
+        assert_eq!((f.snipe_fee, f.fee, f.sol_for_curve, f.tokens_out), (147_073_242_591, 19_312_649, 1_466_275_660, 50_000_000_005_720));
+    }
+
+    #[test]
+    fn creator_after_the_window_pays_exactly_what_a_third_party_pays() {
+        for elapsed in [3i64, 4, 60, 86_400] {
+            for &s in &SENDS {
+                assert_eq!(fresh(s, elapsed, true), fresh(s, elapsed, false));
+                let f = fresh(s, elapsed, true);
+                assert_eq!(f.snipe_fee, 0);
+                assert_eq!(f.fee, fee_cut(s, TRADE_FEE_BPS).unwrap(), "130 bps, unchanged");
+            }
+        }
+        let f = fresh(1_485_588_309, 3, true);
+        assert_eq!((f.fee, f.sol_for_curve, f.tokens_out), (19_312_649, 1_466_275_660, 50_000_000_005_720));
+    }
+
+    /// Partial fill must not regress: on a curve-exhausting send the fill is
+    /// clamped and cost, trade fee and snipe fee are all re-derived from the
+    /// EXECUTED amount — for the creator (no tax) and a sniper (taxed) alike.
+    #[test]
+    fn clamped_fill_reprices_for_creator_and_third_party() {
+        let oversend = 20_000_000_000_000u64; // 20,000 SOL into a fresh curve
+        let needed = sol_in_for_tokens(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, CURVE_TOKENS).unwrap();
+        let charged = gross_up(needed, TRADE_FEE_BPS).unwrap();
+        let c = fresh(oversend, 0, true);
+        assert_eq!(c.tokens_out, CURVE_TOKENS);
+        assert_eq!(c.snipe_fee, 0);
+        assert_eq!(c.fee + c.sol_for_curve, charged);
+        assert_eq!(c.fee, fee_cut(charged, TRADE_FEE_BPS).unwrap());
+        assert!(c.sol_for_curve >= needed);
+        for &(elapsed, bps) in SCHEDULE.iter().take(3) {
+            let t = fresh(oversend, elapsed, false);
+            assert_eq!(t.tokens_out, CURVE_TOKENS);
+            let after_tax = oversend - fee_cut(oversend, bps).unwrap();
+            let ch = charged.min(after_tax);
+            assert_eq!(t.fee + t.sol_for_curve, ch);
+            assert_eq!(t.snipe_fee, gross_up(ch, bps).unwrap().min(oversend) - ch, "tax follows the charge");
+            assert!(t.snipe_fee < fee_cut(oversend, bps).unwrap(), "never taxed on the un-executed remainder");
+        }
+    }
+
+    #[test]
+    fn min_tokens_out_zero_is_rejected_with_the_new_error() {
+        assert_eq!(u32::from(crate::errors::LaunchpadError::MinTokensOutZero), 6114, "appended, next free code");
+        assert_eq!(code(check_buy_floor(50, 0).unwrap_err()), 6114);
+        assert_eq!(code(check_buy_floor(u64::MAX, 0).unwrap_err()), 6114);
+        // Order is preserved: nothing delivered is still InsufficientCurveTokens,
+        // and a non-zero floor above the fill is still SlippageExceeded.
+        assert_eq!(
+            code(check_buy_floor(0, 0).unwrap_err()),
+            u32::from(crate::errors::LaunchpadError::InsufficientCurveTokens)
+        );
+        assert_eq!(
+            code(check_buy_floor(49, 50).unwrap_err()),
+            u32::from(crate::errors::LaunchpadError::SlippageExceeded)
+        );
+        assert!(check_buy_floor(50, 1).is_ok());
+        assert!(check_buy_floor(50, 50).is_ok());
+    }
+
+    /// The vectors the TS quote (marketDecode.ts `quoteBuyFill`) must equal
+    /// exactly. Always computed; written to $SIGMA_QUOTE_FIXTURE when set.
+    #[test]
+    fn emit_quote_fixture() {
+        // Three curve states: fresh, mid-curve, and 5M tokens from sellout.
+        let mut states = vec![(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, CURVE_TOKENS)];
+        let mid_in = 20_000_000_000u64;
+        let mid_out = buy_tokens_out(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, mid_in).unwrap();
+        states.push((INIT_VIRTUAL_SOL + mid_in, INIT_VIRTUAL_TOKEN - mid_out, CURVE_TOKENS - mid_out));
+        let near_out = CURVE_TOKENS - 5_000_000_000_000;
+        let near_in = sol_in_for_tokens(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, near_out).unwrap();
+        let near_tok = buy_tokens_out(INIT_VIRTUAL_SOL, INIT_VIRTUAL_TOKEN, near_in).unwrap();
+        states.push((INIT_VIRTUAL_SOL + near_in, INIT_VIRTUAL_TOKEN - near_tok, CURVE_TOKENS - near_tok));
+        let sends = [
+            1_000_000u64, 1_000_001, 1_234_567, 76_923_077, 999_999_999, 1_000_000_000,
+            1_485_588_309, 7_777_777_777, 50_000_000_000, 86_115_000_000, 148_558_830_900,
+            999_999_999_999, 20_000_000_000_000,
+        ];
+        let mut rows = Vec::new();
+        for &(vs, vt, left) in &states {
+            for &s in &sends {
+                for elapsed in [0i64, 1, 2, 3, 7] {
+                    for creator in [false, true] {
+                        let f = quote_buy(vs, vt, left, s, TRADE_FEE_BPS, snipe_fee_bps_for(elapsed, creator)).unwrap();
+                        assert_eq!(f.snipe_fee + f.fee + f.sol_for_curve <= s, true);
+                        rows.push(format!(
+                            "{{\"vs\":\"{vs}\",\"vt\":\"{vt}\",\"left\":\"{left}\",\"solIn\":\"{s}\",\"elapsed\":{elapsed},\"creator\":{creator},\"feeBps\":{TRADE_FEE_BPS},\"taxBps\":{},\"snipeFee\":\"{}\",\"fee\":\"{}\",\"solForCurve\":\"{}\",\"tokensOut\":\"{}\"}}",
+                            f.tax_bps, f.snipe_fee, f.fee, f.sol_for_curve, f.tokens_out
+                        ));
+                    }
+                }
+            }
+        }
+        assert_eq!(rows.len(), 3 * 13 * 5 * 2);
+        if let Ok(path) = std::env::var("SIGMA_QUOTE_FIXTURE") {
+            std::fs::write(path, format!("[\n{}\n]\n", rows.join(",\n"))).unwrap();
+        }
     }
 }

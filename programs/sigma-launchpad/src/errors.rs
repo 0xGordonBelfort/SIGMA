@@ -308,4 +308,7 @@ pub enum LaunchpadError {
     FeeVaultTopUpExceedsProceeds,
     #[msg("the graduated liquidity cannot cover the migration fee")]
     MigrationFeeExceedsLiquidity,
+    /// 6114. Appended — never renumber the codes above it.
+    #[msg("min_tokens_out must be greater than zero: a zero floor lets a bad fill settle silently")]
+    MinTokensOutZero,
 }
