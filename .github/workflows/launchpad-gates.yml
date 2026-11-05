@@ -33,6 +33,8 @@ jobs:
         run: npm run verify:launch-tx-budget
       - name: first buy and priority-fee math
         run: npm run verify:first-buy
+      - name: Solana wallet signer (legacy + v0 through signSolanaTransaction)
+        run: npm run verify:wallet-bridge
       - name: fee invariants
         run: npm run verify:fees
       - name: Gold

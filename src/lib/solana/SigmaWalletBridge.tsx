@@ -11,15 +11,51 @@
 // Privy isn't configured, the snapshot stays empty and the bridge
 // stays dormant — the useSigma actions then throw NoWalletError,
 // which the UI surfaces as "connect wallet".
+//
+// ── THE SOLANA SIGNER COMES FROM linkedWallets (2026-11-05) ──
+// `snapshot.wallets` is Privy's ROOT useWallets(), which in v3 is EVM-ONLY
+// (PrivySdkHost tags every entry chainType "ethereum"). The Solana wallets
+// live in `linkedWallets` (from the /solana useWallets()), and those entries
+// carry an address but no signing method — signing goes through the snapshot's
+// `signSolanaTransaction`. This bridge used to search `wallets` alone, so it
+// never found a Solana signer: `__sigmaWalletSigner__` stayed null and every
+// launch, buy and sell failed with "Sigma wallet not ready to sign" (seen live
+// on sigma-beta: the Sigma Wallet BzqmuSEC… was linked, the signer was empty).
+//
+// Which wallet:
+//  · The published `address` is the SAME wallet the app shows and pays from:
+//    findDisplayWallet(linkedWallets, "solana"), the selector useSigmaWallet
+//    uses. Bag Work, diamonds, badges and live rooms read `.address` as "the
+//    user's wallet", and useSigma passes useSigmaWallet().address as payer.
+//  · Each signature is made by the wallet the transaction itself names as fee
+//    payer (legacy `feePayer`, v0 static key 0), and only if that is one of
+//    this user's linked Solana wallets. The signer can therefore never drift
+//    from the payer, even with two Solana wallets linked; anything else is
+//    refused before Privy is asked.
+//  · Both formats go through signSolanaTransaction (raw bytes in, signed bytes
+//    out); co-signer signatures survive, and a wallet that rewrote the message
+//    is refused. The signer itself is buildSolanaWindowSigner
+//    (solanaWindowSigner.ts), pure so scripts/verify-wallet-bridge.ts can run it.
+//
+// The EVM path below is unchanged; it only runs when no Solana wallet is linked.
 
 import { useEffect } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import { usePrivyMounted, usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import { findDisplayWallet } from "@/lib/privy/selectWallet";
 import { publishWindowSigner } from "./useSigma";
+import { buildSolanaWindowSigner } from "./solanaWindowSigner";
+import { SOLANA_NETWORK } from "@/lib/solanaConfig";
+
+/** The Privy chain id for the app's Solana cluster. Privy's confirmation
+ *  screen reads the transaction through this chain's RPC — a devnet v0 launch
+ *  signed as mainnet can't be approved (its lookup table isn't on mainnet). */
+const PRIVY_SOLANA_CHAIN =
+  SOLANA_NETWORK === "mainnet-beta" ? "solana:mainnet" : SOLANA_NETWORK === "testnet" ? "solana:testnet" : "solana:devnet";
 
 export function SigmaWalletBridge() {
   const mounted = usePrivyMounted();
-  const { wallets, signSolanaTransaction } = usePrivySnapshot();
+  const { wallets, linkedWallets, signSolanaTransaction } = usePrivySnapshot();
 
   useEffect(() => {
     // t35u: VERSION-0 signing for the one-transaction launch (shared lookup
@@ -36,6 +72,24 @@ export function SigmaWalletBridge() {
       publishWindowSigner(null);
       return;
     }
+
+    // ── SOLANA: the user's Sigma Wallet, from linkedWallets ──
+    const sigmaWallet = findDisplayWallet(linkedWallets, "solana");
+    if (sigmaWallet) {
+      const allowed = new Set(
+        linkedWallets.filter((w) => w.chainType === "solana").map((w) => w.address)
+      );
+      publishWindowSigner(
+        buildSolanaWindowSigner(sigmaWallet.address, allowed, (args) =>
+          signSolanaTransaction({ ...args, chain: PRIVY_SOLANA_CHAIN })
+        )
+      );
+      return () => {
+        publishWindowSigner(null);
+      };
+    }
+
+    // ── Unchanged: the root useWallets() list (EVM-only in Privy v3) ──
     // Prefer the embedded Solana wallet — that's the one signed-in
     // users always have. Fall back to anything Solana-y.
     const embedded = wallets.find(
@@ -68,7 +122,7 @@ export function SigmaWalletBridge() {
     return () => {
       publishWindowSigner(null);
     };
-  }, [mounted, wallets, signSolanaTransaction]);
+  }, [mounted, wallets, linkedWallets, signSolanaTransaction]);
 
   return null;
 }

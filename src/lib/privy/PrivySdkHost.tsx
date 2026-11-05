@@ -63,6 +63,7 @@ import { paymasterContext } from "@/lib/gas/policy";
 // "hyperliquid". Verified: viem/chains.hyperEvm.id === 999.
 import { base, bsc, mainnet, hyperEvm } from "viem/chains";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import { SOLANA_NETWORK, SOLANA_RPC_URL, SOLANA_WS_URL } from "@/lib/solanaConfig";
 import { createClient } from "@/lib/supabase/client";
 import type {
   EvmEoaSendArgs,
@@ -128,6 +129,14 @@ const SOLANA_MAINNET_RPC =
 const SOLANA_MAINNET_WS =
   process.env.NEXT_PUBLIC_SOLANA_MAINNET_WS_URL ??
   "wss://api.mainnet-beta.solana.com";
+// The app's own Solana cluster (solanaConfig) signs through these when it is
+// devnet/testnet: the launchpad, the DEX and the shared lookup table live
+// there, and Privy's confirmation screen must read THAT cluster (see
+// SolanaSignArgs.chain). The other one falls back to the public endpoint.
+const SOLANA_DEVNET_RPC = SOLANA_NETWORK === "devnet" ? SOLANA_RPC_URL : "https://api.devnet.solana.com";
+const SOLANA_DEVNET_WS = SOLANA_NETWORK === "devnet" ? SOLANA_WS_URL : "wss://api.devnet.solana.com";
+const SOLANA_TESTNET_RPC = SOLANA_NETWORK === "testnet" ? SOLANA_RPC_URL : "https://api.testnet.solana.com";
+const SOLANA_TESTNET_WS = SOLANA_NETWORK === "testnet" ? SOLANA_WS_URL : "wss://api.testnet.solana.com";
 
 /**
  * The provisioning contract, enforced instead of merely described.
@@ -253,6 +262,19 @@ const PRIVY_CONFIG = {
         rpc: createSolanaRpc(SOLANA_MAINNET_RPC),
         rpcSubscriptions: createSolanaRpcSubscriptions(SOLANA_MAINNET_WS),
         blockExplorerUrl: "https://explorer.solana.com",
+      },
+      // Signing with `chain: "solana:devnet"` (SigmaWalletBridge, for the
+      // launchpad and DEX) resolves its RPC here; without the entry Privy
+      // throws "No RPC configuration found" during render.
+      "solana:devnet": {
+        rpc: createSolanaRpc(SOLANA_DEVNET_RPC),
+        rpcSubscriptions: createSolanaRpcSubscriptions(SOLANA_DEVNET_WS),
+        blockExplorerUrl: "https://explorer.solana.com/?cluster=devnet",
+      },
+      "solana:testnet": {
+        rpc: createSolanaRpc(SOLANA_TESTNET_RPC),
+        rpcSubscriptions: createSolanaRpcSubscriptions(SOLANA_TESTNET_WS),
+        blockExplorerUrl: "https://explorer.solana.com/?cluster=testnet",
       },
     },
   },
@@ -463,10 +485,13 @@ function SnapshotPublisher({
   };
 
   const stableSignSolanaTransaction = useCallback(
-    async ({ transaction, address }: SolanaSignArgs): Promise<Uint8Array> => {
+    async ({ transaction, address, chain }: SolanaSignArgs): Promise<Uint8Array> => {
       const { signedTransaction } = await signRef.current.solSign({
         transaction,
         wallet: walletFor(address),
+        // Omitted = Privy's default (solana:mainnet), unchanged for callers
+        // that sign mainnet transactions.
+        ...(chain ? { chain } : {}),
       });
       return signedTransaction as Uint8Array;
     },
