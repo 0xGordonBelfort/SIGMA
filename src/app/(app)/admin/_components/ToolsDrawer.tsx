@@ -22,6 +22,7 @@ import { createPortal } from "react-dom";
 import {
   Building2,
   ChevronDown,
+  Pickaxe,
   Search,
   Sparkles,
   Tag,
@@ -38,10 +39,15 @@ import { PlatformDeltaManager } from "../PlatformDeltaManager";
 import { OrgDiscountCodeManager } from "../OrgDiscountCodeManager";
 import { MerchManager } from "../MerchManager";
 import { UserManager } from "../UserManager";
+import { GrindAddressesPanel } from "../GrindAddressesPanel";
 
 export interface ToolsDrawerProps {
   open: boolean;
   onClose: () => void;
+  /** Grind Addresses: the GrindedMint pool. Shown only to the
+   *  blockchainrebels@gmail.com account (canViewGrindAddresses, decided on the
+   *  server); /api/admin/grind-pool returns 403 to everyone else regardless. */
+  showGrindAddresses?: boolean;
 }
 
 interface ToolSection {
@@ -92,7 +98,15 @@ const SECTIONS: ToolSection[] = [
   },
 ];
 
-export function ToolsDrawer({ open, onClose }: ToolsDrawerProps) {
+const GRIND_ADDRESSES_SECTION: ToolSection = {
+  id: "grind-addresses",
+  label: "Grind Addresses",
+  icon: <Pickaxe size={13} />,
+  render: () => <GrindAddressesPanel />,
+};
+
+export function ToolsDrawer({ open, onClose, showGrindAddresses = false }: ToolsDrawerProps) {
+  const sections = showGrindAddresses ? [GRIND_ADDRESSES_SECTION, ...SECTIONS] : SECTIONS;
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
@@ -199,7 +213,7 @@ export function ToolsDrawer({ open, onClose }: ToolsDrawerProps) {
 
         {/* Sections — single scroll column of collapsibles */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-2">
-          {SECTIONS.map((s) => {
+          {sections.map((s) => {
             const isOpen = expanded.has(s.id);
             return (
               <div
@@ -226,7 +240,11 @@ export function ToolsDrawer({ open, onClose }: ToolsDrawerProps) {
                     )}
                   />
                 </button>
-                {isOpen && (
+                {/* `open &&`: a closed drawer stays mounted (translated
+                    off-screen), so without it an expanded section kept
+                    running its effects — Grind Addresses would keep polling
+                    the database with nobody looking. */}
+                {open && isOpen && (
                   <div className="px-4 pb-4 pt-1 border-t border-ink-800/60">
                     {s.render()}
                   </div>

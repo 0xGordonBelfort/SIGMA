@@ -28,7 +28,7 @@ import {
 import { prisma } from "@/lib/prisma";
 import { SUPER_CHAT_CREATOR_PCT } from "@/lib/super-chats-shared";
 import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { canViewGrindAddresses, isAdminUser } from "@/lib/admin";
 import { Avatar } from "@/components/ui/Avatar";
 import { LiveBadge } from "@/components/ui/LiveBadge";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -221,7 +221,7 @@ export default async function FounderDashboard() {
           >
             <Radio size={12} /> Go live
           </Link>
-          <ToolsButton />
+          <ToolsButton showGrindAddresses={canViewGrindAddresses(me)} />
         </div>
       </header>
 

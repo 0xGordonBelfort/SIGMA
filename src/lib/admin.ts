@@ -26,6 +26,26 @@ export async function requireAdmin() {
 }
 
 /**
+ * The one account allowed to see the Grind Addresses tab in the Founder
+ * Dashboard (founder 2026-11-05: "visible only to the max Blockchain Rebels
+ * account"). This NARROWS access, it never grants it: the viewer must ALSO
+ * pass isAdminUser(), so this literal cannot make anyone an admin — unlike the
+ * baked-in FOUNDER_EMAIL fallback the header warns against. If FOUNDER_EMAIL
+ * ever names someone else, the tab is simply hidden from everyone.
+ */
+export const GRIND_DASHBOARD_EMAIL = "blockchainrebels@gmail.com";
+
+export function canViewGrindAddresses(
+  user: { isAdmin?: boolean; email?: string } | null
+): boolean {
+  return (
+    isAdminUser(user) &&
+    !!user?.email &&
+    user.email.toLowerCase().trim() === GRIND_DASHBOARD_EMAIL
+  );
+}
+
+/**
  * Resolve the founder user (by FOUNDER_EMAIL). Returns null if the env var
  * is unset or no Sigma account exists for that email yet.
  */
