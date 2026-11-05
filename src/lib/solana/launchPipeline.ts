@@ -2,8 +2,9 @@
 //
 //   1. Claim a pre-grinded sigma-suffix mint from /api/mint/grinded
 //   2. Upload the token graphic to S3 via /api/launchpad/upload
-//   3. Call useSigma.createFairLaunch(mint, firstBuySol) to sign +
-//      send the on-chain create tx
+//   3. Call useSigma.createSplitLaunch(mint, …) to sign + send the ONE
+//      on-chain transaction (create_launch_split_v3, plus the creator's
+//      first buy in the same transaction when one was asked)
 //   4. POST metadata to /api/launchpad/metadata WITH that signature,
 //      which the route verifies on chain and writes the row LIVE
 //
@@ -92,7 +93,10 @@ export interface LaunchPipelineInput {
     telegram?: string;
     website?: string;
   };
-  /** Atomic first-buy. 0 to skip. */
+  /** The creator's first buy in SOL, from the Create modal — 0 to skip.
+   *  FAIR_LAUNCH only (presales send 0). Sent by createSplitLaunch as the
+   *  transaction right after the create, creator-signed, so it pays the 1.3%
+   *  trade fee and no snipe fee. */
   firstBuySol: number;
   /** Discriminator — fair launches go through this same pipeline,
    *  Sigma Presales go through the PUMP_MAX branch (no first buy,
@@ -215,17 +219,14 @@ export interface LaunchPipelineResult {
   signature: string;
   imageUrl: string | null;
   bannerUrl: string | null;
-  /** Marketing launches only, when `firstBuySol > 0`: the first buy is a
-   *  SECOND transaction (the hooked launch plus a buy exceeds the 1,232-byte
-   *  packet), so it reports separately — its signature, or the error it
-   *  failed with. The launch above it succeeded either way; a form that
-   *  shows this must not read a failed buy as a failed launch. Absent on the
-   *  plain paths, where the first buy is atomic with the create. */
-  firstBuy?: { signature: string } | { error: string; code: string };
+  /** When `firstBuySol > 0`: the creator's first buy, which since t35u rides
+   *  the SAME transaction as the create (create_launch_split_v3 + buy),
+   *  so it carries the create's signature. It has no failure arm — a failed
+   *  buy reverts the launch, which throws like any failed create. */
+  firstBuy?: { signature: string };
   /** Big Red only: the configure_big_red SECOND transaction's outcome — its
-   *  signature, or the error it failed with. Same contract as `firstBuy`:
-   *  the launch above it landed either way, so this is reported, never
-   *  thrown. On failure the vault is not yet armed and nothing accrues to it
+   *  signature, or the error it failed with. The launch above it landed
+   *  either way, so this is reported, never thrown. On failure the vault is not yet armed and nothing accrues to it
    *  until the creator configures it from the dashboard; the form says so. */
   bigRed?: { signature: string } | { error: string; code: string };
   /** Founder-curated only: publish_curated_snapshot's outcome after the
@@ -283,6 +284,16 @@ export async function runFairLaunchPipeline(
   // prompt would otherwise be the first place the creator learns of it. The
   // Gold program's "not configured on this cluster" refusal lives in
   // useSigma.createSplitLaunch, which owns that program id.
+  // The creator's first buy (the Create modal's amount; 0 = Skip). Refused
+  // here rather than rounded: a NaN or negative amount would otherwise reach
+  // the wallet prompt as a 0-lamport buy or a BigInt throw.
+  if (!Number.isFinite(input.firstBuySol) || input.firstBuySol < 0) {
+    throw new PipelineError({
+      step: "claiming-mint",
+      code: "FIRST_BUY_INVALID",
+      message: "The first-buy amount must be 0 (skip) or a positive SOL amount.",
+    });
+  }
   const split = input.split;
   const teamWallet = input.teamWallet?.trim() || null;
   const marketing = input.marketing && input.marketing.bps > 0 ? input.marketing : null;
@@ -526,8 +537,10 @@ export async function runFairLaunchPipeline(
     // trade already routes by them), the Gold config + vault created by CPI
     // with the hour pinned, and the marketing allocation minted into its
     // vault when asked. Kind, root and timer map as the legacy creators did;
-    // the first buy is a second transaction, reported in `result.firstBuy`,
-    // never thrown. Every argument was validated above.
+    // since t35u the first buy rides the SAME transaction (create_launch_
+    // split_v3 + buy, v0 with the shared lookup table), so it lands
+    // with the create or the whole launch fails; `result.firstBuy` carries
+    // the shared signature. Every argument was validated above.
     result = await sigma.createSplitLaunch(mintKeypair, {
       kind: input.kind,
       whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
@@ -563,8 +576,8 @@ export async function runFairLaunchPipeline(
   // hooked paths and because configure_big_red is `has_one = creator` on a
   // Market that must exist first.
   //
-  // NOT thrown on failure, by the same rule as `firstBuy`: the coin is on
-  // chain and the creator's rent has moved. A thrown error here would report
+  // NOT thrown on failure: the coin is on chain and the creator's rent has
+  // moved. A thrown error here would report
   // a failed launch that succeeded, and the retry it invites cannot re-create
   // an `init`ed mint. The vault is simply not yet armed — configure_big_red
   // can be sent again from the dashboard — and the form says exactly that.

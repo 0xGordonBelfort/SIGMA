@@ -43,6 +43,7 @@ import { getConnection } from "@/lib/solanaConfig";
 import { parseSecretKey } from "@/lib/marketing/onchain/solana";
 import {
   appendBigRedFireHookAccounts,
+  appendBigRedSplitKeys,
   buildExecuteBigRedInstruction,
   isBigRedConfigured,
   missingProgramEnvKeys,
@@ -185,6 +186,9 @@ async function runBigRed() {
         // BOTH rows — the pool's and the vault's. See the builder's docblock.
         await appendBigRedFireHookAccounts(connection, ix, { mint, creator, tokenProgram: info.tokenProgram });
       }
+      // A split market's record + team fee vault (DEX id) for the inner swaps
+      // (review 2026-11-01). The creator's DEX vault is in the builder's tail.
+      await appendBigRedSplitKeys(connection, ix, mint);
       const tx = new Transaction().add(
         ComputeBudgetProgram.setComputeUnitLimit({ units: FIRE_COMPUTE_UNITS }),
         ix

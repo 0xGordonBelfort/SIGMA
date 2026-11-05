@@ -279,3 +279,63 @@ pub struct MarketingMemberSet {
     pub status: u8,
     pub approved_count: u32,
 }
+
+// ── 2026-11-01 security-review fix wave — APPENDED ──
+
+/// A curve fee leg was accrued into a recipient's ["fee_vault", recipient].
+/// `role`: 0 creator/dev, 1 split team wallet, 2 launch-referral partner.
+#[event]
+pub struct FeeVaultCredited {
+    pub mint: Pubkey,
+    pub recipient: Pubkey,
+    pub role: u8,
+    pub amount: u64,
+    /// One-time rent top-up paid alongside (by the trader on a buy, out of the
+    /// seller's proceeds on a sell). 0 once the vault is rent-exempt.
+    pub rent_top_up: u64,
+}
+
+/// A recipient withdrew everything above their vault's rent floor.
+#[event]
+pub struct FeeVaultClaimed {
+    pub recipient: Pubkey,
+    pub amount: u64,
+}
+
+/// A PresaleFixed contributor was refunded after the deadline passed short of
+/// the target. `amount` is the full contribution (PresaleFixed takes no fee);
+/// the Contribution account's rent is returned with it when it closes.
+#[event]
+pub struct PresaleRefunded {
+    pub mint: Pubkey,
+    pub contributor: Pubkey,
+    pub amount: u64,
+    pub total_contributed: u64,
+}
+
+/// A Contribution record was closed and its rent returned (L-5).
+#[event]
+pub struct ContributionClosed {
+    pub market: Pubkey,
+    pub user: Pubkey,
+}
+
+/// The buy that sold the curve out locked it (`finalized = true`) pending a
+/// permissionless `graduate` (L-4).
+#[event]
+pub struct CurveSoldOut {
+    pub mint: Pubkey,
+    pub real_sol_reserves: u64,
+}
+
+/// `migrate` paid the PumpSwap-equivalent migration fee (MIGRATION_FEE_LAMPORTS)
+/// to the platform treasury. `from_curve`: true when deducted from the curve's
+/// SOL (SOL market), false when the migrating `payer` paid it (quote market).
+/// `pool_sol` is the SOL / quote amount the pool was seeded with.
+#[event]
+pub struct MigrationFeePaid {
+    pub mint: Pubkey,
+    pub fee: u64,
+    pub from_curve: bool,
+    pub pool_sol: u64,
+}

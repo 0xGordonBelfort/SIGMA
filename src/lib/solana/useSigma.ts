@@ -34,23 +34,20 @@
 
 import { useCallback, useMemo } from "react";
 import {
+  AddressLookupTableAccount,
   ComputeBudgetProgram,
   Connection,
   Keypair,
   PublicKey,
-  SystemProgram,
   Transaction,
   TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
   LAMPORTS_PER_SOL,
 } from "@solana/web3.js";
 import {
-  ExtensionType,
-  TOKEN_2022_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
-  createInitializeMint2Instruction,
-  createInitializeTransferHookInstruction,
   getAssociatedTokenAddressSync,
-  getMintLen,
 } from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
@@ -62,6 +59,7 @@ import {
   type TxBuilder,
 } from "@/lib/launchpad/sniperMode";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { atomicFirstBuyMinOut, FIRST_BUY_MIN_LAMPORTS } from "@/lib/launchpad/firstBuy";
 import {
   LAUNCH_MODE_FAIR_LAUNCH,
   LAUNCH_MODE_PRESALE_FIXED,
@@ -76,11 +74,8 @@ import {
   buildSetLaunchReferralInstruction,
   readLaunchReferral,
   // ── The fee split (pivot §6.2) ──
-  buildCreateLaunchSplitInstruction,
-  deriveLaunchSplit,
-  launchSplitKeys,
   readLaunchSplit,
-  type LaunchSplitSnapshot,
+  appendBigRedSplitKeys,
   // ── The marketing bolt-on (pivot §6.2) and its pre-launch modes (2026-10-17) ──
   buildClaimMarketingV2Instruction,
   buildPublishCuratedSnapshotInstruction,
@@ -119,6 +114,13 @@ import {
   type BigRedChainView,
 } from "./programs";
 import { deriveDexLpMint, deriveDexPool } from "./dexPrograms";
+import { loadSharedAlt } from "./sharedAlt";
+import {
+  MARKETING_LAUNCH_COMPUTE_UNITS,
+  buildAtomicLaunchInstructions,
+  executionBudgetInstructions,
+} from "./atomicLaunch";
+import { PACKET_DATA_SIZE_BYTES, requestedComputeUnitLimit, wireSize } from "./txSize";
 import {
   NO_GOLD_HOUR,
   validateLaunchSplit,
@@ -135,7 +137,7 @@ import { CURATED_CLAIMS_MOVED_MESSAGE, planCuratedPublish, readAllocationClaims 
 // runs Gold's holder tracking AND the paper-hands rule, so a sell from a
 // claimant may owe a prepaid tax — decided per mint at call time.
 import { appendGoldHookAccounts, isGoldHookProgram } from "@/lib/gold/hookAccounts";
-import { goldProgramId, isGoldProgramConfigured } from "@/lib/gold/pda";
+import { isGoldProgramConfigured } from "@/lib/gold/pda";
 // ── The RETIRED paper-hands hook ──
 // A pre-pivot marketing mint (none exists on devnet) takes the RPC-resolved
 // branch; a legacy mint takes neither and its transactions are byte-identical
@@ -161,10 +163,12 @@ import { requestPaperHandsAck } from "@/lib/marketing/client/paperHandsAckGate";
 import { logsFromSendError, parseProgramErrorFromLogs, type ProgramError } from "./txErrorLogs";
 import {
   DEFAULT_TRADE_FEE_BPS,
+  applySlippage,
   decodeConfigAccount,
   decodeContributionAccount,
   decodeMarketAccount,
   quoteBuyTokensOut,
+  type BuyQuoteOptions,
   maxUsefulSolIn,
   quoteSellSolOut,
   type SigmaConfigSnapshot,
@@ -360,13 +364,11 @@ export interface SigmaTxResult {
    *  claim, so it never holds a row and never reaches this) in the SAME
    *  transaction, in addition to the amount moved. Absent when no tax applied. */
   paperHandsTax?: { excess: bigint; tax: bigint };
-  /** Present only on `createMarketingLaunch` with `firstBuySol > 0`. The
-   *  first buy on a hooked launch is a SECOND transaction (the launch plus a
-   *  buy does not fit the 1,232-byte legacy packet), sent after the launch
-   *  confirms. It carries its own signature, or the error it failed with —
-   *  never thrown, because the launch above it has already landed and a
-   *  thrown error would report a created coin as a failed launch. */
-  firstBuy?: { signature: string } | { error: string; code: string };
+  /** Present only on `createSplitLaunch` with `firstBuySol > 0`. Since t35u
+   *  the creator's first buy rides the SAME transaction as the create, so it
+   *  carries the create's signature; it cannot fail on its own — a failed buy
+   *  reverts the whole launch, which is thrown like any failed create. */
+  firstBuy?: { signature: string };
 }
 
 /** Optional slippage guard for `buy`. The value reaches the chain as
@@ -482,6 +484,22 @@ async function fetchSigmaConfig(
   const decoded = decodeConfigAccount(account.data);
   if (decoded) configCache = { value: decoded, fetchedAt: Date.now() };
   return decoded;
+}
+
+/** Snipe-fee inputs for a buy quote (review 2026-11-01): whole seconds since
+ *  the market opened, by the CLIENT clock (the program uses Clock at
+ *  execution, so a later landing only lowers the fee), and whether `user` is
+ *  the market's creator — the creator pays no snipe fee (curve.rs
+ *  snipe_fee_bps_for). */
+function buyQuoteOpts(
+  market: Pick<SigmaMarketSnapshot, "creator" | "tradingStartsAt">,
+  user: string | null | undefined
+): BuyQuoteOptions {
+  const elapsed = BigInt(Math.floor(Date.now() / 1000)) - market.tradingStartsAt;
+  return {
+    elapsedSeconds: elapsed < 0n ? 0n : elapsed,
+    isCreator: !!user && user === market.creator,
+  };
 }
 
 /** Treasury for buy/sell — read from the on-chain Config (the program
@@ -739,7 +757,7 @@ export interface CreateSplitLaunchArgs {
   whitelistRoot?: Uint8Array | null;
   /** Launch timer in SECONDS, 0..86_400. */
   delaySeconds?: number;
-  /** First buy in SOL (FAIR_LAUNCH only), sent as a second transaction; 0 to skip. */
+  /** First buy in SOL (FAIR_LAUNCH only), sent in the SAME transaction as the create (t35u); 0 to skip. */
   firstBuySol?: number;
   /** Whole bps summing to 50 (SPLIT_LEG_BPS_SOLANA). */
   split: LaunchSplitInput;
@@ -754,14 +772,9 @@ export interface CreateSplitLaunchArgs {
   pairMarket?: boolean;
 }
 
-/** Compute units for the hooked launch transaction. The default budget is
- *  200k per instruction, and create_launch_split runs two programs
- *  (launchpad → sigma-gold), inits up to seven accounts and mints twice,
- *  which does not fit. Set explicitly so the launch does not fail on compute
- *  after the wallet prompt; the priority fee scales with this limit, so it is
- *  the smallest round figure the whole transaction fits under with margin.
- *  The marketing claim (a Gold CPI plus a hooked transfer) shares it. */
-const MARKETING_LAUNCH_COMPUTE_UNITS = 600_000;
+// The launch's compute-unit limits (create-only / marketing claim, and the
+// atomic create + first buy) live in ./atomicLaunch beside the
+// instruction list they size.
 
 /** Compute units for a Big Red fire: two DEX swaps, an add_liquidity and up to
  *  five token transfers in one instruction, each hooked on a paper-hands mint.
@@ -822,15 +835,15 @@ export interface UseSigmaApi {
     delaySeconds?: number
   ) => Promise<SigmaTxResult>;
 
-  /** THE create since the fee-split pivot — `create_launch_split` on a
-   *  Token-2022 mint the client creates in the same transaction, carrying the
-   *  composite sigma-gold transfer hook (every launch does, O1): the creator
+  /** THE create since the fee-split pivot — `create_launch_split_v3`, which
+   *  creates the Token-2022 mint itself, carrying the composite sigma-gold
+   *  transfer hook (every launch does, O1): the creator
    *  leg divided across team / dev / holders in whole bps summing to 50,
    *  locked; the team wallet when the team has a share; the Golden Hour when
    *  holders do; the marketing allocation (minted into its vault in the same
-   *  transaction) when asked. The first buy is a SECOND transaction (packet
-   *  size), reported in `firstBuy` rather than thrown, carrying the split
-   *  keys. Refuses before the prompt with the pure rule's codes (SPLIT_SUM,
+   *  transaction) when asked. The first buy rides the SAME transaction (t35u:
+   *  create + buy, v0 against the shared lookup table), so `firstBuy`
+   *  carries the create's signature. Refuses before the prompt with the pure rule's codes (SPLIT_SUM,
    *  SPLIT_TEAM_WALLET_REQUIRED, SPLIT_HOUR, SPLIT_HOLDERS_ON_PAIR,
    *  SPLIT_PRESALE_FIXED, MARKETING_BPS, MARKETING_WINDOW) and
    *  GOLD_NOT_DEPLOYED when the Gold program id is unconfigured. */
@@ -838,8 +851,10 @@ export interface UseSigmaApi {
 
   /** Buy on a live market (presale contribution OR fair-launch buy
    *  — same instruction, the program disambiguates on launch_mode).
-   *  `opts.minTokensOut` (default 0n) reaches the chain as the
-   *  min_tokens_out slippage guard. */
+   *  `opts.minTokensOut` reaches the chain as the min_tokens_out slippage
+   *  guard. The program refuses 0 on a curve buy (MinTokensOutZero), so an
+   *  absent/0n floor on a curve market is replaced by a fresh quote at the
+   *  active preset's slippage (1n if the read fails); PresaleFixed ignores it. */
   buy: (mint: PublicKey, solIn: number, opts?: BuyOpts) => Promise<SigmaTxResult>;
 
   /** Sell raw token amount back to the curve. `opts.minSolOut`
@@ -935,6 +950,12 @@ export interface UseSigmaApi {
 
   /** Estimated SOL out (lamports, bigint, net of fee) for a sell. */
   quoteSell: (mint: PublicKey, tokensIn: bigint) => Promise<bigint>;
+  /** Config + wallet SOL balance for the Create modal's first-buy preview
+   *  (src/lib/launchpad/firstBuy.ts). Nulls when unreadable. */
+  readFirstBuyContext: () => Promise<{
+    config: SigmaConfigSnapshot | null;
+    balanceLamports: bigint | null;
+  }>;
 
   /** Read the current Market account state (full decode). Returns
    *  null if the account doesn't exist yet. */
@@ -1017,7 +1038,12 @@ export function useSigma(): UseSigmaApi {
       instructions: TransactionInstruction[],
       payerAddress: string,
       extraSigners: Keypair[] = [],
-      execution?: TradeExecutionOverrides
+      execution?: TradeExecutionOverrides,
+      /** t35u: send as a VERSION-0 transaction that loads global accounts
+       *  from these lookup tables (the shared SIGMA table). Omitted ⇒ the
+       *  legacy transaction, byte-for-byte as before. Either way the size is
+       *  checked BEFORE the wallet prompt (TX_TOO_LARGE). */
+      versioned?: { lookupTables: AddressLookupTableAccount[] }
     ): Promise<string> => {
       // Grab a fresh blockhash inside the same call so we don't
       // cache a stale one across user retries.
@@ -1041,31 +1067,88 @@ export function useSigma(): UseSigmaApi {
       // `execution` lets the calling surface pin the fee / MEV preference for
       // this one trade (the live room's bolt passes the ⚡ panel's values);
       // undefined keeps the global-store behaviour byte-for-byte.
-      const plan = resolveSniperPlan(getActivePreset(), execution);
-      const budgetIxs = [
-        ComputeBudgetProgram.setComputeUnitPrice({
-          microLamports: plan.computeUnitPriceMicroLamports,
-        }),
-      ];
-      // Sniper: attach a Jito tip transfer so the bundle is prioritized by the
-      // block engine. (No tip on a standard trade.)
-      if (plan.tipLamports > 0) {
-        budgetIxs.push(
-          SystemProgram.transfer({
-            fromPubkey: new PublicKey(payerAddress),
-            toPubkey: new PublicKey(pickJitoTipAccount()),
-            lamports: plan.tipLamports,
-          })
-        );
-      }
+      // Spread the SOL budget over the limit this transaction actually
+      // requests (price × limit is what the network charges): the atomic
+      // launch asks for 900k, and pricing it against the 200k assumption made
+      // a launch pay 4.5× the budget. No explicit limit ⇒ the 200k
+      // assumption, exactly as before.
+      const plan = resolveSniperPlan(getActivePreset(), execution, requestedComputeUnitLimit(instructions));
+      // The compute-unit price, then — Sniper / MEV — a Jito tip transfer so
+      // the bundle is prioritized by the block engine (no tip on a standard
+      // trade). Built in ./atomicLaunch so the byte-budget gate measures it.
+      const budgetIxs = executionBudgetInstructions(
+        new PublicKey(payerAddress),
+        plan,
+        () => new PublicKey(pickJitoTipAccount())
+      );
       tx.add(...budgetIxs, ...instructions);
 
-      // Partial-sign with any required co-signers BEFORE the wallet
-      // signs — the wallet's signature must be applied last so it
-      // covers the final message.
-      if (extraSigners.length > 0) {
-        tx.partialSign(...extraSigners);
+      // The packet limit, checked before anything is signed: a transaction
+      // past 1,232 bytes can never land, and the wallet prompt would be a lie.
+      const allIxs = [...budgetIxs, ...instructions];
+      const size = wireSize(new PublicKey(payerAddress), allIxs, versioned?.lookupTables ?? null);
+      if (size > PACKET_DATA_SIZE_BYTES) {
+        throw new TxError({
+          message: `Transaction too large: ${size} bytes > ${PACKET_DATA_SIZE_BYTES} (${versioned ? "v0 with lookup table" : "legacy"})`,
+          code: "TX_TOO_LARGE",
+        });
       }
+
+      const signer = readWindowSigner();
+      if (!signer) {
+        throw new NoWalletError("Sigma wallet not ready to sign");
+      }
+      let raw: Uint8Array;
+      if (versioned) {
+        // ── VERSION 0 (t35u) ── one message, compiled against the lookup
+        // tables; signers and program ids stay static (web3.js enforces it).
+        const message = new TransactionMessage({
+          payerKey: new PublicKey(payerAddress),
+          recentBlockhash: blockhash.blockhash,
+          instructions: allIxs,
+        }).compileToV0Message(versioned.lookupTables);
+        const vtx = new VersionedTransaction(message);
+        if (extraSigners.length > 0) vtx.sign(extraSigners);
+        if (!signer.signVersionedTransaction) {
+          throw new TxError({
+            message:
+              "This wallet cannot sign a version-0 transaction, which the one-transaction launch needs. " +
+              "Use the Sigma embedded wallet or a wallet that supports versioned transactions.",
+            code: "V0_UNSUPPORTED_WALLET",
+          });
+        }
+        const built = message.serialize();
+        let signedV: VersionedTransaction;
+        try {
+          signedV = await signer.signVersionedTransaction(vtx);
+        } catch (e) {
+          throw new TxError({
+            message: `Wallet refused to sign: ${(e as Error).message}`,
+            code: "SIGN_REJECTED",
+          });
+        }
+        // The wallet must sign OUR message: a wallet that rewrote it (added
+        // an instruction, swapped the blockhash) would invalidate the mint
+        // keypair's signature, and re-signing a message we did not build is
+        // not something we do.
+        const got = signedV.message.serialize();
+        if (got.length !== built.length || got.some((b, i) => b !== built[i])) {
+          throw new TxError({
+            message: "The wallet changed the transaction before signing it; refusing to send.",
+            code: "SIGN_REJECTED",
+          });
+        }
+        // Re-apply the co-signers (idempotent: same message, same bytes) in
+        // case the wallet returned a copy without them.
+        if (extraSigners.length > 0) signedV.sign(extraSigners);
+        raw = signedV.serialize();
+      } else {
+        // Partial-sign with any required co-signers BEFORE the wallet
+        // signs — the wallet's signature must be applied last so it
+        // covers the final message.
+        if (extraSigners.length > 0) {
+          tx.partialSign(...extraSigners);
+        }
 
       // Hand the unsigned tx to whatever wallet object is currently
       // mounted. We use `window.__sigmaWalletSigner__` as a tiny
@@ -1073,24 +1156,21 @@ export function useSigma(): UseSigmaApi {
       // app root). This is the only way to thread Privy's wallet
       // object through a callback that doesn't itself call hooks.
       // See sigma-wallet-bridge.tsx for the bridge component.
-      const signer = readWindowSigner();
-      if (!signer) {
-        throw new NoWalletError("Sigma wallet not ready to sign");
-      }
-      let signed: Transaction;
-      try {
-        signed = await signer.signTransaction(tx);
-      } catch (e) {
-        throw new TxError({
-          message: `Wallet refused to sign: ${(e as Error).message}`,
-          code: "SIGN_REJECTED",
-        });
+        let signed: Transaction;
+        try {
+          signed = await signer.signTransaction(tx);
+        } catch (e) {
+          throw new TxError({
+            message: `Wallet refused to sign: ${(e as Error).message}`,
+            code: "SIGN_REJECTED",
+          });
+        }
+        raw = signed.serialize();
       }
 
       // Send. A standard trade is a single RPC submit. A Sniper trade
       // fans the signed tx out across builders/relays (Jito + bloXroute style)
       // and rebroadcasts so whichever route lands first wins.
-      const raw = signed.serialize();
       let signature: string;
       try {
         signature = await submitRawTransaction(connection, raw, plan);
@@ -1247,9 +1327,10 @@ export function useSigma(): UseSigmaApi {
       // could buy through would be advisory for exactly the party who set it.
       // The first buy sits in the SAME transaction as create_launch, so the
       // gate takes the launch down with it and the creator is told their coin
-      // failed rather than that their two choices contradict. EVM makes the
-      // same call: launchAndBuy exempts the creator from the snipe TAX and
-      // never from the OPEN.
+      // failed rather than that their two choices contradict. Both chains make
+      // the same call: the creator is exempt from the snipe FEE (EVM
+      // launchAndBuy; Solana curve::snipe_fee_bps_for since review 2026-11-01)
+      // and never from the OPEN.
       if (delaySeconds > 0 && lamports > 0n) {
         throw new TxError({
           message:
@@ -1270,6 +1351,18 @@ export function useSigma(): UseSigmaApi {
       ];
       if (lamports > 0n) {
         const treasury = await requireTreasury(connection);
+        // min_tokens_out = 0 is refused on chain (MinTokensOutZero). The curve
+        // is brand-new and the creator pays no snipe fee, so the fill is fully
+        // determined by Config: quote it exactly and allow one base unit.
+        // (requireTreasury just read and cached the Config.)
+        const cfg = await fetchSigmaConfig(connection);
+        if (!cfg) {
+          throw new TxError({
+            message: "Launchpad config unavailable; cannot price the first buy.",
+            code: "CONFIG_MISSING",
+          });
+        }
+        const firstBuyMin = atomicFirstBuyMinOut(cfg, lamports);
         const { userToken, setupIxs } = await ensureUserTokenAccount(
           mint,
           creator,
@@ -1288,7 +1381,7 @@ export function useSigma(): UseSigmaApi {
             // same signer (lib.rs:160), so the pin is satisfied by construction.
             creator,
             solIn: lamports,
-            minTokensOut: 0n,
+            minTokensOut: firstBuyMin,
             proof: [],
           })
         );
@@ -1386,38 +1479,24 @@ export function useSigma(): UseSigmaApi {
     [createLaunch]
   );
 
-  /** The marketing-allocation launch (spec §7.1). One transaction:
-   *
-   *    createAccount(mint, Token-2022, space for [TransferHook])   ← mint signs
-   *    initializeTransferHook(mint, authority None, paper-hands)
-   *    initializeMint2(mint, 6, authority = market PDA, no freeze)
-   *    create_launch_marketing(mode, root, delay, bps)
-   *    [ATA + buy, for an atomic first buy]
-   *
-   *  The mint is created by the CLIENT, not `init`ed by the program, because
-   *  Anchor's `init` cannot add a transfer-hook extension; the program then
-   *  proves the mint is fresh and hooked by exactly the paper-hands program
-   *  before minting into it. The mint keypair still partial-signs — for the
-   *  createAccount, not for the launch instruction.
-   *
-   *  The hook's authority is None (PublicKey.default on the wire) so nobody
-   *  can ever re-point the hook — the program refuses a mutable authority. */
   /** THE create since the fee-split pivot (docs/fee-split-pivot-2026-10-11.md
-   *  §6.2, §6.7) — modelled on the retired createGoldLaunch. ONE transaction:
+   *  §6.2, §6.7). Since t35u it is ONE transaction including the creator's
+   *  first buy, pump.fun's create_v2 + ATA + buy with the ATA folded into buy:
    *
-   *    ComputeBudget · SystemProgram.createAccount(mint)   ← mint signs
-   *    initializeTransferHook(mint, authority None, sigma-gold)
-   *    initializeMint2(mint, 6, authority = market)
-   *    create_launch_split(mode, root, delay, hour, team wallet, 3 shares,
-   *                        marketing bps, marketing window)
+   *    ComputeBudget · create_launch_split_v3   ← program creates the hooked mint; mint signs
+   *    · buy                                    ← program creates the creator's ATA (idempotent)
    *
-   *  Every launch wears the composite Gold hook (O1), so the marketing
-   *  allocation rides the same create as two optional accounts and the first
-   *  buy is a SECOND transaction (the hooked launch plus a buy exceeds the
-   *  1,232-byte packet), reported in `firstBuy` rather than thrown — with the
-   *  split keys appended, so the creator's own opening buy routes exactly as
-   *  every later trade does. The input rule (validateLaunchSplit) runs here
-   *  AND in the builder, so a refusal lands before the prompt with a sentence. */
+   *  sent as a version-0 transaction against the shared SIGMA lookup table
+   *  (lib/solana/sharedAlt.ts). With the Gold hook kept, the client-side mint
+   *  setup (createAccount, initializeTransferHook, initializeMint2) and the
+   *  global keys were what pushed this past 1,232 bytes; v3 moves the setup
+   *  into the program and the table holds the global keys. No second
+   *  transaction is ever sent: without the table a launch goes legacy when
+   *  it fits and is refused (ATOMIC_NEEDS_SHARED_ALT) when it does not. The
+   *  input rule (validateLaunchSplit) runs here AND in the builder, so a
+   *  refusal lands before the prompt with a sentence. A launch timer with a
+   *  first buy stays refused (DELAY_WITH_FIRST_BUY): the program refuses any
+   *  buy before the open, and that rule is unchanged here. */
   const createSplitLaunch = useCallback(
     async (mintKeypair: Keypair, args: CreateSplitLaunchArgs): Promise<SigmaTxResult> => {
       requireConfigured();
@@ -1443,6 +1522,25 @@ export function useSigma(): UseSigmaApi {
             "A launch timer and a first buy cannot be combined: the market is closed " +
             "until the timer ends, so the first buy would be refused. Set one or the other.",
           code: "DELAY_WITH_FIRST_BUY",
+        });
+      }
+      // Refused BEFORE the create is signed, because the buy shares the
+      // create's transaction and a refused buy reverts the whole launch:
+      // below MIN_BUY_LAMPORTS the program answers
+      // TradeTooSmall, and a pair (quote-asset) market refuses the lamport
+      // `buy` this path sends (QuoteMarketUseV2) — its first buy is buy_v2 in
+      // the pair asset, which this flow does not build.
+      if (lamports > 0n && lamports < FIRST_BUY_MIN_LAMPORTS) {
+        throw new TxError({
+          message: "The smallest first buy is 0.001 SOL.",
+          code: "FIRST_BUY_TOO_SMALL",
+        });
+      }
+      if (lamports > 0n && args.pairMarket) {
+        throw new TxError({
+          message:
+            "A first buy in SOL isn't available on a pair market. Skip it and buy after the launch.",
+          code: "FIRST_BUY_ON_PAIR_MARKET",
         });
       }
       const whitelistRoot = args.whitelistRoot ?? null;
@@ -1478,34 +1576,37 @@ export function useSigma(): UseSigmaApi {
         marketing: args.marketing,
       });
       if (refusal) throw new TxError({ message: refusal.message, code: refusal.code });
-      const [market] = deriveSigmaMarket(mint);
-      const space = getMintLen([ExtensionType.TransferHook]);
-      let rent: number;
-      try {
-        rent = await connection.getMinimumBalanceForRentExemption(space, "confirmed");
-      } catch (e) {
-        throw new TxError({
-          message: `RPC unreachable reading rent: ${(e as Error).message}`,
-          code: "RPC_FAILED",
-        });
+      // ── ONE TRANSACTION (t35u, pump.fun's create_v2 + ATA + buy shape) ──
+      //   ComputeBudget limit (+ price, + Sniper tip — added by sendInstructions)
+      //   create_launch_split_v3   ← the PROGRAM creates the hooked mint; mint signs
+      //   [buy, when there is a first buy — it creates the creator's ATA itself]
+      // sent as a version-0 transaction against the shared SIGMA lookup table.
+      // The create and the creator's opening buy land in the same block or
+      // not at all: there is no second transaction for a sniper to beat.
+      const treasury = await requireTreasury(connection);
+      let firstBuy: { lamports: bigint; minTokensOut: bigint } | null = null;
+      if (lamports > 0n) {
+        // The fill is fully determined by Config (fresh curve, elapsed 0,
+        // creator → no snipe fee), so min_tokens_out is computed locally —
+        // there is no market to read back mid-transaction. Exact quote minus
+        // one base unit, never 0 (MinTokensOutZero); a buy past what the
+        // fresh curve holds is clamped by the program exactly as any buy.
+        let cfg: Awaited<ReturnType<typeof fetchSigmaConfig>>;
+        try {
+          cfg = await fetchSigmaConfig(connection);
+        } catch (e) {
+          throw new TxError({ message: `RPC unreachable reading config: ${(e as Error).message}`, code: "RPC_FAILED" });
+        }
+        if (!cfg) {
+          throw new TxError({ message: "Launchpad config not found on this cluster.", code: "CONFIG_NOT_FOUND" });
+        }
+        firstBuy = { lamports, minTokensOut: atomicFirstBuyMinOut(cfg, lamports) };
       }
-      const instructions: TransactionInstruction[] = [
-        // The create CPIs sigma_gold::initialize, writes the split, and with
-        // marketing on inits two more accounts and mints twice — past the
-        // 200k default; the shared ceiling keeps the priority-fee maths in
-        // one place.
-        ComputeBudgetProgram.setComputeUnitLimit({ units: MARKETING_LAUNCH_COMPUTE_UNITS }),
-        SystemProgram.createAccount({
-          fromPubkey: creator,
-          newAccountPubkey: mint,
-          space,
-          lamports: rent,
-          programId: TOKEN_2022_PROGRAM_ID,
-        }),
-        // Authority None (PublicKey.default): nobody can ever repoint the hook.
-        createInitializeTransferHookInstruction(mint, PublicKey.default, goldProgramId(), TOKEN_2022_PROGRAM_ID),
-        createInitializeMint2Instruction(mint, LAUNCH_TOKEN_DECIMALS, market, null, TOKEN_2022_PROGRAM_ID),
-        buildCreateLaunchSplitInstruction({
+      // ComputeBudget limit · create_launch_split_v3 · [buy]
+      // — the one builder the byte-budget gate measures
+      // (scripts/verify-launch-tx-budget.ts).
+      const instructions = buildAtomicLaunchInstructions({
+        create: {
           mint,
           creator,
           mode,
@@ -1518,72 +1619,48 @@ export function useSigma(): UseSigmaApi {
           holdersBps: args.split.holdersBps,
           marketingBps: marketing ? marketing.bps : 0,
           marketingWindowSeconds: marketing ? marketing.windowSeconds : 0,
-          // Founder-curated → create_launch_split_v2 (marketing_mode 1); the
-          // farmed modes keep v1's deployed wire.
           marketingMode: marketing ? marketing.mode : undefined,
           pairMarket: !!args.pairMarket,
-        }),
-      ];
-      const signature = await sendInstructions(instructions, wallet.address, [mintKeypair]);
-      const tradingStartsAt = await readTradingStartsAt(connection, mint);
+        },
+        treasury,
+        firstBuy,
+      });
 
-      // The first buy is a second transaction (packet size — see the docblock).
-      // The hook's accounts are derived locally, so the buyer's ATA may be
-      // created in this same transaction — the resolver never has to read
-      // it. The split is KNOWN from the arguments just signed, so its keys
-      // ride without a read-back (the record was written in the transaction
-      // above; `readLaunchSplit` would see it on the next trade anyway).
-      let firstBuy: SigmaTxResult["firstBuy"];
-      if (lamports > 0n) {
-        try {
-          const treasury = await requireTreasury(connection);
-          const { userToken, setupIxs } = await ensureUserTokenAccount(mint, creator, {
-            assumeMissing: true,
-            tokenProgram: TOKEN_2022_PROGRAM_ID,
+      // The shared lookup table. Without it: a LEGACY transaction when that
+      // still fits (create-only always does; some small first-buy variants
+      // do), otherwise REFUSE — never split the buy into a second
+      // transaction, which is exactly the sniper gap this path closes.
+      const alt = await loadSharedAlt(connection, treasury);
+      let signature: string;
+      try {
+        signature = alt.table
+          ? await sendInstructions(instructions, wallet.address, [mintKeypair], undefined, { lookupTables: [alt.table] })
+          : await sendInstructions(instructions, wallet.address, [mintKeypair]);
+      } catch (e) {
+        if (!alt.table && e instanceof TxError && e.code === "TX_TOO_LARGE") {
+          throw new TxError({
+            message:
+              `The one-transaction launch with a first buy needs the shared SIGMA lookup table (${alt.reason}); ` +
+              "without it this launch is too large for one transaction. Launch without a first buy, or configure the table.",
+            code: "ATOMIC_NEEDS_SHARED_ALT",
           });
-          const split: LaunchSplitSnapshot = {
-            mint,
-            teamWallet: teamWallet ?? PublicKey.default,
-            teamBps: args.split.teamBps,
-            devBps: args.split.devBps,
-            holdersBps: args.split.holdersBps,
-            bump: deriveLaunchSplit(mint)[1],
-          };
-          const buyIx = buildBuyInstruction({
-            mint,
-            user: creator,
-            userToken,
-            treasury,
-            creator,
-            solIn: lamports,
-            minTokensOut: 0n,
-            proof: [],
-            tokenProgram: TOKEN_2022_PROGRAM_ID,
-            split,
-          });
-          // vault_token → the creator's ATA: source owner the vault authority
-          // PDA (no row), destination owner the creator. The config and vault
-          // launchSplitKeys named are merged, never doubled.
-          appendGoldHookAccounts(buyIx, mint, deriveSigmaVaultAuthority(mint)[0], creator);
-          firstBuy = { signature: await sendInstructions([...setupIxs, buyIx], wallet.address, []) };
-        } catch (e) {
-          const code =
-            e instanceof TxError
-              ? e.code
-              : typeof (e as { code?: unknown }).code === "string"
-                ? (e as { code: string }).code
-                : "UNKNOWN";
-          firstBuy = { error: (e as Error).message, code };
         }
+        throw e;
       }
+      if (!alt.table) {
+        // eslint-disable-next-line no-console
+        console.warn(`[sigma] launch sent as a legacy transaction: ${alt.reason}`);
+      }
+      const tradingStartsAt = await readTradingStartsAt(connection, mint);
       return {
         signature,
         mint: mint.toBase58(),
         tradingStartsAt,
-        ...(firstBuy ? { firstBuy } : {}),
+        // Same transaction: the first buy's signature IS the create's.
+        ...(lamports > 0n ? { firstBuy: { signature } } : {}),
       };
     },
-    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+    [wallet.address, sendInstructions, connection]
   );
 
   const buy = useCallback(
@@ -1596,6 +1673,10 @@ export function useSigma(): UseSigmaApi {
       if (!wallet.address) throw new NoWalletError();
       const user = new PublicKey(wallet.address);
       let lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
+      // min_tokens_out = 0 is refused on chain for curve buys (MinTokensOutZero,
+      // review 2026-11-01). A curve caller that names no floor gets a fresh
+      // slippage-guarded quote below; PresaleFixed ignores the field.
+      let minTokensOut = opts.minTokensOut ?? 0n;
 
       // ── DO NOT SEND MORE SOL THAN THE CURVE CAN STILL FILL ──
       // The DEPLOYED buy() clamps tokens_out to the remaining supply without
@@ -1643,6 +1724,12 @@ export function useSigma(): UseSigmaApi {
             );
             lamports = cap;
           }
+          if (minTokensOut <= 0n) {
+            minTokensOut = applySlippage(
+              quoteBuyTokensOut(market, lamports, feeBps, buyQuoteOpts(market, wallet.address)),
+              getActivePreset().slippagePct
+            );
+          }
         }
       } catch {
         // A failed read must not block a buy — the cap is a mitigation for a
@@ -1679,7 +1766,9 @@ export function useSigma(): UseSigmaApi {
         treasury,
         creator: marketCreator,
         solIn: lamports,
-        minTokensOut: opts.minTokensOut ?? 0n,
+        // Never 0 on the wire: a PresaleFixed contribution ignores it, and a
+        // curve buy whose quote read failed above gets the smallest legal floor.
+        minTokensOut: minTokensOut > 0n ? minTokensOut : 1n,
         tokenProgram: mintInfo.tokenProgram,
         // WHITELIST PROOF (founder 2026-08-30). A FairLaunch or PresaleFixed
         // market takes an empty proof; a PresaleWhitelist market REJECTS one
@@ -2148,15 +2237,15 @@ export function useSigma(): UseSigmaApi {
         const [bigRedVault] = deriveBigRedVault(mint);
         appendGoldHookAccounts(ix, mint, poolPda, creator);
         appendGoldHookAccounts(ix, mint, bigRedVault, poolPda);
-        const split = await readLaunchSplit(connection, mint);
-        if (split) {
-          for (const k of launchSplitKeys(mint, split)) {
-            const existing = ix.keys.find((m) => m.pubkey.equals(k.pubkey));
-            if (existing) existing.isWritable = existing.isWritable || k.isWritable;
-            else ix.keys.push(k);
-          }
-        }
       }
+      // The split's keys, which the DEX swaps inside the fire route by. Read
+      // for EVERY fire, not only the composite-hook branch: the team leg is
+      // owed whenever the record says so. The team destination is the team's
+      // ["fee_vault", team] PDA under the DEX id (review 2026-11-01) — the
+      // inner swaps are the DEX's, so the launchpad-id vault would not be
+      // found (FeeVaultMissing, DEX 6030). The creator's DEX vault is already
+      // in the builder's tail.
+      await appendBigRedSplitKeys(connection, ix, mint);
       // A fire is two DEX swaps, an add_liquidity and up to five transfers (plus
       // the hook on each on a hooked mint) — far past the 200k default. The
       // suites send it under 400k–800k; 600k is the house figure for a
@@ -2584,9 +2673,11 @@ export function useSigma(): UseSigmaApi {
     async (mint: PublicKey, solIn: number): Promise<bigint> => {
       const lamports = BigInt(Math.round(solIn * LAMPORTS_PER_SOL));
       const { market, feeBps } = await readQuoteInputs(mint);
-      return quoteBuyTokensOut(market, lamports, feeBps);
+      // Snipe fee by elapsed seconds, waived for the creator — the same fill
+      // the program's buy settles (curve::quote_buy).
+      return quoteBuyTokensOut(market, lamports, feeBps, buyQuoteOpts(market, wallet.address));
     },
-    [readQuoteInputs]
+    [readQuoteInputs, wallet.address]
   );
 
   const quoteSell = useCallback(
@@ -2596,6 +2687,26 @@ export function useSigma(): UseSigmaApi {
     },
     [readQuoteInputs]
   );
+
+  /** What the Create modal's first-buy preview needs: the on-chain Config
+   *  (the fresh curve and the fee) and the connected wallet's SOL balance.
+   *  Either is null when it can't be read; the modal refuses rather than
+   *  guesses. */
+  const readFirstBuyContext = useCallback(async (): Promise<{
+    config: SigmaConfigSnapshot | null;
+    balanceLamports: bigint | null;
+  }> => {
+    const [config, balanceLamports] = await Promise.all([
+      fetchSigmaConfig(connection).catch(() => null),
+      wallet.address
+        ? connection
+            .getBalance(new PublicKey(wallet.address), "confirmed")
+            .then((b) => BigInt(b))
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    return { config, balanceLamports };
+  }, [connection, wallet.address]);
 
   // We evaluate the configured + missingEnvKeys snapshots once per
   // render rather than baking them into useMemo — the values are
@@ -2646,6 +2757,7 @@ export function useSigma(): UseSigmaApi {
     setLaunchReferral,
     quoteBuy,
     quoteSell,
+    readFirstBuyContext,
     fetchMarket,
     fetchContribution,
     // Big Red
@@ -2671,6 +2783,11 @@ export function useSigma(): UseSigmaApi {
 type WindowSigner = {
   address: string;
   signTransaction: (tx: Transaction) => Promise<Transaction>;
+  /** t35u: version-0 signing (the one-transaction launch with the shared
+   *  lookup table). Optional: a wallet that cannot sign v0 leaves it unset
+   *  and the atomic launch refuses (V0_UNSUPPORTED_WALLET) or falls back to
+   *  legacy when that fits — never to two transactions. */
+  signVersionedTransaction?: (tx: VersionedTransaction) => Promise<VersionedTransaction>;
 };
 
 declare global {

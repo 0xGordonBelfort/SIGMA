@@ -86,6 +86,51 @@ pub fn apply_grant(row: &mut PaperHandsRow, excess: u64, tax: u64, now: i64) -> 
     Ok(())
 }
 
+/// The hook's paper-hands decision for one transfer OUT of a wallet that has
+/// a row (`execute` returns before this when the source owner has none —
+/// the curve vault, a pool, anyone who never claimed). Returns whether the
+/// row changed and must be stored. In order, exactly as `execute` ran it
+/// before t35u:
+///
+/// 1. the wallet's 7-day period is over → pass, row untouched;
+/// 2. a self-move (same owner) into an account carrying ImmutableOwner →
+///    pass (`dst_immutable_owner` is asked only when the owners match);
+/// 3. the row must be writable (a read-only pass could only come from a list
+///    this program did not write) → else `BadRow`;
+/// 4. measure: 20 % of `claimed` per 24 h window free, beyond that only
+///    what was prepaid (33 % tax) → else `PaperHandsTaxDue`.
+///
+/// The DESTINATION's identity never matters beyond step 2: a move to a
+/// fresh wallet, an exchange, a pool or a friend is the same outflow.
+pub fn on_outflow(
+    row: &mut PaperHandsRow,
+    src_owner: &Pubkey,
+    dst_owner: &Pubkey,
+    dst_immutable_owner: impl FnOnce() -> Result<bool>,
+    row_writable: bool,
+    amount: u64,
+    now: i64,
+) -> Result<bool> {
+    if period_over(row.first_claim_at, now) {
+        // The row is left as is: a stale window is harmless once nothing
+        // reads it again.
+        return Ok(false);
+    }
+    // A claimant moving between its own accounts is not an outflow — but
+    // only when the destination can never change hands. Token-2022 refuses
+    // SetAuthority(AccountOwner) solely for accounts carrying ImmutableOwner
+    // (ATAs always do); a plain account without it could be handed to a
+    // fresh key with no transfer and no hook, so a self-move into one is a
+    // handover in two steps and is measured like any other outflow.
+    if src_owner == dst_owner && dst_immutable_owner()? {
+        return Ok(false);
+    }
+    require!(row_writable, GoldError::BadRow);
+    let free = free_amount(row.claimed);
+    apply_outflow(row, amount, now, free)?;
+    Ok(true)
+}
+
 /* ── Unit tests: the product's numbers, not the formulas re-evaluated ──────
  *
  * Every expected figure is what the spec promises in tokens and seconds
@@ -312,5 +357,118 @@ mod tests {
             apply_outflow(&mut r, 1, T0, 200),
             Err(e) if e == GoldError::MathOverflow.into()
         ));
+    }
+}
+
+/* ── t35u: the claimer → fresh-wallet case, through the hook's own decision ──
+ *
+ * `on_outflow` is what `execute` runs for a source owner that has a row. The
+ * product promise under test: a marketing claimer can move only 20 % of a
+ * claim per day for 7 days — to ANY destination, a brand-new wallet of their
+ * own included — unless they prepay the 33 % tax on the excess.
+ */
+#[cfg(test)]
+mod claimer_to_fresh_wallet {
+    use super::*;
+
+    const H: i64 = 3_600;
+    const D: i64 = 86_400;
+    const T0: i64 = 1_700_000_000;
+
+    fn claimer(claimed: u64) -> (PaperHandsRow, Pubkey) {
+        let wallet = Pubkey::new_unique();
+        (
+            PaperHandsRow {
+                mint: Pubkey::new_unique(),
+                wallet,
+                claimed,
+                first_claim_at: T0,
+                last_outflow_at: 0,
+                window_outflow: 0,
+                prepaid_excess: 0,
+                bump: 255,
+            },
+            wallet,
+        )
+    }
+
+    /// One transfer from the claimer to `dst` (immutable-owner flag as given).
+    fn send(row: &mut PaperHandsRow, src: &Pubkey, dst: &Pubkey, dst_immutable: bool, amount: u64, at: i64) -> Result<bool> {
+        on_outflow(row, src, dst, || Ok(dst_immutable), true, amount, at)
+    }
+
+    fn tax_due(r: Result<bool>) -> bool {
+        matches!(r, Err(e) if e == GoldError::PaperHandsTaxDue.into())
+    }
+
+    #[test]
+    fn a_fresh_wallet_gets_20pct_a_day_and_not_one_unit_more() {
+        let (mut row, me) = claimer(1_000_000);
+        let fresh = Pubkey::new_unique(); // never seen, no row, an ATA (immutable)
+        assert_eq!(send(&mut row, &me, &fresh, true, 200_000, T0 + H).unwrap(), true);
+        assert!(tax_due(send(&mut row, &me, &fresh, true, 1, T0 + 2 * H)), "the 200,001st unit that day is refused");
+        // A SECOND fresh wallet is the same outflow: the cap is the claimer's.
+        let fresh2 = Pubkey::new_unique();
+        assert!(tax_due(send(&mut row, &me, &fresh2, true, 1, T0 + 3 * H)));
+        assert_eq!(row.window_outflow, 200_000, "a refused move leaves the tally (the transfer reverts)");
+    }
+
+    #[test]
+    fn the_cap_holds_every_day_of_the_seven_and_lifts_at_the_end() {
+        let (mut row, me) = claimer(1_000_000);
+        let fresh = Pubkey::new_unique();
+        for day in 0..7 {
+            let t = T0 + day * D + H;
+            if t >= T0 + 7 * D {
+                break;
+            }
+            assert!(send(&mut row, &me, &fresh, true, 200_000, t).is_ok(), "day {day}: 20% passes");
+            assert!(tax_due(send(&mut row, &me, &fresh, true, 1, t + 1)), "day {day}: one more is refused");
+        }
+        // first_claim_at + 7 d, inclusive: everything left moves freely.
+        assert_eq!(send(&mut row, &me, &fresh, true, 1_000_000, T0 + 7 * D).unwrap(), false);
+    }
+
+    #[test]
+    fn prepaying_33pct_of_the_excess_lets_it_through_to_a_fresh_wallet() {
+        let (mut row, me) = claimer(1_000);
+        let fresh = Pubkey::new_unique();
+        // Wants 300 out today: 200 free, 100 excess, tax ceil(33) = 33.
+        let excess = needed_excess(0, 300, free_amount(1_000)).unwrap();
+        assert_eq!(excess, 100);
+        let tax = tax_for_excess(excess).unwrap();
+        assert_eq!(tax, 33);
+        apply_grant(&mut row, excess, tax, T0 + H).unwrap();
+        // The tax itself leaves the wallet through the hook (it is prepaid too).
+        assert!(send(&mut row, &me, &Pubkey::new_unique(), true, tax, T0 + H).is_ok());
+        assert!(send(&mut row, &me, &fresh, true, 300, T0 + H).is_ok());
+        assert!(tax_due(send(&mut row, &me, &fresh, true, 1, T0 + H)));
+    }
+
+    #[test]
+    fn a_self_move_is_exempt_only_into_an_immutable_owner_account() {
+        let (mut row, me) = claimer(1_000);
+        // Own ATA → own ATA: not an outflow.
+        assert_eq!(send(&mut row, &me, &me, true, 1_000, T0 + H).unwrap(), false);
+        assert_eq!(row.window_outflow, 0);
+        // Own plain account (owner can be reassigned with no hook): measured.
+        assert!(tax_due(send(&mut row, &me, &me, false, 201, T0 + H)));
+        assert!(send(&mut row, &me, &me, false, 200, T0 + H).is_ok());
+        assert_eq!(row.window_outflow, 200);
+    }
+
+    #[test]
+    fn the_immutable_flag_is_only_read_for_a_self_move() {
+        let (mut row, me) = claimer(1_000);
+        let fresh = Pubkey::new_unique();
+        let r = on_outflow(&mut row, &me, &fresh, || panic!("must not read the destination for a non-self move"), true, 10, T0 + H);
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn a_read_only_row_is_refused_not_skipped() {
+        let (mut row, me) = claimer(1_000);
+        let r = on_outflow(&mut row, &me, &Pubkey::new_unique(), || Ok(true), false, 1, T0 + H);
+        assert!(matches!(r, Err(e) if e == GoldError::BadRow.into()));
     }
 }

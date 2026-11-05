@@ -124,7 +124,12 @@ async function main() {
   const config = configInfo && decodeConfigAccount(configInfo.data);
   if (!config) throw new Error("config missing — run launchpad-e2e.ts first");
   const solIn = BigInt(1 * LAMPORTS_PER_SOL);
-  const expectedTokens = quoteBuyTokensOut(market, solIn, config.tradeFeeBps);
+  // The payer created this market and buys inside the snipe window: the
+  // creator is exempt (curve::snipe_fee_bps_for), so the exact quote holds.
+  const expectedTokens = quoteBuyTokensOut(market, solIn, config.tradeFeeBps, {
+    elapsedSeconds: BigInt(Math.floor(Date.now() / 1000)) - market.tradingStartsAt,
+    isCreator: market.creator === payer.publicKey.toBase58(),
+  });
   const userToken = getAssociatedTokenAddressSync(mintKp.publicKey, payer.publicKey);
   const buyTx = new Transaction()
     .add(

@@ -1,0 +1,594 @@
+{
+  "address": "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2",
+  "metadata": {
+    "name": "sigma_paperhands",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma paper-hands — the Token-2022 transfer hook on a marketing-allocation launch mint: for 7 days after launch a claimant may move 20% of its claim per rolling day free, and prepays a 33% tax on the excess (docs/MARKETING_ALLOCATION_SPEC.md §2.1)"
+  },
+  "instructions": [
+    {
+      "name": "enroll",
+      "docs": [
+        "Record a claimant. The marketing program's `claim` CPIs this after",
+        "each payout with the wallet's cumulative claimed total, the claimant's",
+        "own signature carrying through as `payer`. A first claim creates the",
+        "row; a re-claim only raises `claimed` — the live window's tallies are",
+        "the wallet's own history and stay."
+      ],
+      "discriminator": [
+        58,
+        12,
+        36,
+        3,
+        142,
+        28,
+        1,
+        43
+      ],
+      "accounts": [
+        {
+          "name": "allocation",
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                144,
+                129,
+                195,
+                188,
+                221,
+                38,
+                39,
+                37,
+                136,
+                132,
+                89,
+                248,
+                156,
+                88,
+                11,
+                218,
+                152,
+                163,
+                135,
+                73,
+                26,
+                123,
+                188,
+                95,
+                20,
+                8,
+                189,
+                192,
+                220,
+                228,
+                205,
+                159
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "The claimant: pays its own row's rent, and its signature is what",
+            "proves the wallet asked to be measured."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "wallet",
+          "docs": [
+            "party, so nobody can open a row (and a tax) on someone else."
+          ]
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "row",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "claimed_total",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "execute",
+      "docs": [
+        "THE HOOK. Token-2022 invokes this after moving the tokens, with the",
+        "accounts the validation list names. Passes anything that is not a",
+        "claimant's outflow inside the tax period; otherwise refuses when the",
+        "window's excess is not prepaid, and accounts for the movement."
+      ],
+      "discriminator": [
+        105,
+        37,
+        101,
+        197,
+        75,
+        251,
+        102,
+        26
+      ],
+      "accounts": [
+        {
+          "name": "source_token"
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "destination_token"
+        },
+        {
+          "name": "owner"
+        },
+        {
+          "name": "extra_account_meta_list",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  116,
+                  114,
+                  97,
+                  45,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "allocation",
+          "docs": [
+            "owner, discriminator and mint when read."
+          ]
+        },
+        {
+          "name": "row",
+          "docs": [
+            "from the validation list; empty when the source never claimed."
+          ],
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "grant_excess",
+      "docs": [
+        "Buy allowance. The marketing program's `pay_paper_hands_tax` CPIs this",
+        "before it moves the tax to the founder, so the tax transfer and the",
+        "sell it covers both land inside the window this grant anchors."
+      ],
+      "discriminator": [
+        90,
+        73,
+        134,
+        8,
+        134,
+        203,
+        182,
+        164
+      ],
+      "accounts": [
+        {
+          "name": "allocation",
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                144,
+                129,
+                195,
+                188,
+                221,
+                38,
+                39,
+                37,
+                136,
+                132,
+                89,
+                248,
+                156,
+                88,
+                11,
+                218,
+                152,
+                163,
+                135,
+                73,
+                26,
+                123,
+                188,
+                95,
+                20,
+                8,
+                189,
+                192,
+                220,
+                228,
+                205,
+                159
+              ]
+            }
+          }
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "row",
+          "docs": [
+            "`RowMissing` rather than Anchor's generic not-initialized; ownership",
+            "and mint are verified in the handler."
+          ],
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "excess",
+          "type": "u64"
+        },
+        {
+          "name": "tax",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "initialize_extra_account_metas",
+      "docs": [
+        "Told by the marketing program at creation: `init_allocation` CPIs this",
+        "with the Allocation PDA signing, right before the launchpad mints the",
+        "reserved bucket into the vault. Writes the hook's validation account —",
+        "what Token-2022 appends to every transfer of the mint. That the mint",
+        "actually hooks to this program is the marketing program's check",
+        "(`MintNotHooked`, spec §2.2.3.2); a list for an unhooked mint is inert."
+      ],
+      "discriminator": [
+        22,
+        213,
+        130,
+        114,
+        1,
+        174,
+        121,
+        36
+      ],
+      "accounts": [
+        {
+          "name": "allocation",
+          "docs": [
+            "The marketing program's Allocation PDA for this mint, signing through",
+            "the `init_allocation` CPI: only the marketing program opens a mint here."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                144,
+                129,
+                195,
+                188,
+                221,
+                38,
+                39,
+                37,
+                136,
+                132,
+                89,
+                248,
+                156,
+                88,
+                11,
+                218,
+                152,
+                163,
+                135,
+                73,
+                26,
+                123,
+                188,
+                95,
+                20,
+                8,
+                189,
+                192,
+                220,
+                228,
+                205,
+                159
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "The launch creator, whose signature carries through the CPI chain."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "extra_account_meta_list",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  116,
+                  114,
+                  97,
+                  45,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "PaperHandsRow",
+      "discriminator": [
+        140,
+        56,
+        121,
+        173,
+        249,
+        65,
+        151,
+        235
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Unauthorized",
+      "msg": "the row does not belong to this wallet, or the wallet is not the payer"
+    },
+    {
+      "code": 6001,
+      "name": "NotTransferring",
+      "msg": "execute may only run inside a Token-2022 transfer of this mint"
+    },
+    {
+      "code": 6002,
+      "name": "RowMissing",
+      "msg": "the wallet has no paper-hands row: it has never claimed"
+    },
+    {
+      "code": 6003,
+      "name": "BadAllocation",
+      "msg": "the allocation account is not this mint's sigma-marketing Allocation"
+    },
+    {
+      "code": 6004,
+      "name": "PaperHandsTaxDue",
+      "msg": "paper-hands tax due: this outflow exceeds the free 20% of your claim in the last 24 h; pay the tax through Sigma first"
+    },
+    {
+      "code": 6005,
+      "name": "InvalidAmount",
+      "msg": "amount must be greater than zero, and a claim total may not shrink"
+    },
+    {
+      "code": 6006,
+      "name": "MathOverflow",
+      "msg": "math overflow"
+    }
+  ],
+  "types": [
+    {
+      "name": "PaperHandsRow",
+      "docs": [
+        "PDA [\"ph\", mint, wallet]. Created by `enroll` (the claimant pays) on the",
+        "wallet's first claim. Absent ⇒ the wallet never claimed ⇒ never measured:",
+        "the hook passes every outflow from a wallet with no row, which is how",
+        "regular curve and AMM buyers stay untouched without a venue check."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimed",
+            "docs": [
+              "Cumulative allocation claimed — the base the free 20% is taken of.",
+              "Only ever grows (`enroll` on a re-claim raises it)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "last_outflow_at",
+            "docs": [
+              "The rolling clock: 0 = no window yet. Re-anchored by every outflow and",
+              "by every grant, so a 24 h quiet spell resets the window."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "window_outflow",
+            "docs": [
+              "Outflow inside the live window, tax payments included — the tax leaves",
+              "the wallet through the same hook, so it is counted and prepaid for."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "prepaid_excess",
+            "docs": [
+              "Allowance bought in the live window: Σ(excess + tax) over its grants."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    }
+  ]
+}

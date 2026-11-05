@@ -1569,12 +1569,20 @@ function main() {
       "MarketingClaimUseV2", "MarketingGateStale", "MarketingWhitelistEmpty", "MarketingCuratedFounderPublish",
       "MarketingNotCurated", "MarketingCuratedClaimsMoved",
     ];
+    // 6103–6114 — the 2026-11-01 review's fix wave (fee vaults, PresaleFixed
+    // deadline + refund, sellout graduation, quote-mint authorities, dust-sell,
+    // migration fee, zero floor). Another deliberate append after 6102.
+    const REVIEW_2026_11_01_ERRORS = [
+      "FeeVaultMissing", "FeeVaultEmpty", "PresaleDurationInvalid", "PresaleDeadlinePassed",
+      "PresaleNotRefundable", "ContributionNotClosable", "CurveNotSoldOut", "QuoteMintHasAuthority",
+      "SellWorthNothing", "FeeVaultTopUpExceedsProceeds", "MigrationFeeExceedsLiquidity", "MinTokensOutZero",
+    ];
     const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
     const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
       tailAt === 61 &&
-        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS]),
-      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102) — in §6.5's and the 2026-10-17 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114) — in §6.5's and the 2026-10-17 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
       `appended: ${lpTail.join(", ")}`
     );
     // ── The launchpad's INSTRUCTION roster, exact (as verify-gold pins gold's) ──
@@ -1598,6 +1606,11 @@ function main() {
         "publish_marketing_snapshot", "reclaim_big_red", "sell", "sell_v2", "set_launch_referral",
         "set_marketing_authority", "set_marketing_member", "set_marketing_mode", "settle_marketing",
         "sweep_stalled_lp_reserve", "top_up_big_red", "update_config",
+        // Review 2026-11-01: the fee-vault drain and the failed-presale exits.
+        "claim_fee_vault", "close_contribution", "refund_presale",
+        // t35u: the program-created hooked mint, for the one-transaction
+        // create + first buy, which creates the ATA (same body as v1/v2 via create_launch_split_body!).
+        "create_launch_split_v3",
       ];
       const lpIdlIx = existsSync(idlPath)
         ? ((JSON.parse(readFileSync(idlPath, "utf8")) as { instructions: { name: string }[] }).instructions ?? []).map((i) => i.name).sort()
@@ -1661,8 +1674,10 @@ function main() {
     );
     const dexErrors = variantsOf(readFileSync(join(ROOT, "programs/sigma-dex/src/errors.rs"), "utf8"));
     check(
-      JSON.stringify(dexErrors.slice(-4)) === JSON.stringify(["GoldQuotePoolUnsupported", "TeamWalletMissing", "SplitConfigMismatch", "SplitMissing"]),
-      `the DEX's error roster ends GoldQuotePoolUnsupported (6025), TeamWalletMissing (6026), SplitConfigMismatch (6027), SplitMissing (6028) — the split codes appended after the deployed tail (${dexErrors.length} variants)`
+      JSON.stringify(dexErrors.slice(-9)) === JSON.stringify(["GoldQuotePoolUnsupported", "TeamWalletMissing", "SplitConfigMismatch", "SplitMissing",
+        // Review 2026-11-01, appended after SplitMissing.
+        "QuoteMintHasAuthority", "FeeVaultMissing", "FeeVaultEmpty", "FeeVaultTopUpExceedsProceeds", "PoolTokenAccountTampered"]),
+      `the DEX's error roster ends GoldQuotePoolUnsupported (6025), TeamWalletMissing (6026), SplitConfigMismatch (6027), SplitMissing (6028) — the split codes appended after the deployed tail — then the 2026-11-01 review's five (QuoteMintHasAuthority 6029 … PoolTokenAccountTampered 6033) (${dexErrors.length} variants)`
     );
     check(
       /require!\(gold\.is_none\(\), DexError::SplitMissing\)/.test(dexLib),

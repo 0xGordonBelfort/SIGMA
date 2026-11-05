@@ -80,11 +80,17 @@ export function setPriorityFee(cfg: PriorityFeeConfig): void {
 /** Compute-unit price (micro-lamports per CU) for ComputeBudget, derived from
  *  the current (or passed) config. */
 export function getComputeUnitPriceMicroLamports(
-  cfg: PriorityFeeConfig = current
+  cfg: PriorityFeeConfig = current,
+  /** The compute-unit LIMIT the transaction requests. The network charges
+   *  price × limit, so the SOL budget is spread over the real limit — a 900k
+   *  launch priced against the 200k assumption paid 4.5× the budget. Omitted
+   *  ⇒ the assumed 200k, byte-for-byte the previous price. */
+  computeUnits: number = ASSUMED_COMPUTE_UNITS
 ): number {
+  const cu = computeUnits > 0 ? computeUnits : ASSUMED_COMPUTE_UNITS;
   if (cfg.mode === "exactFee") {
     const total = Math.max(0, cfg.exactFeeSol) * MICROLAMPORTS_PER_SOL;
-    return Math.max(1, Math.round(total / ASSUMED_COMPUTE_UNITS));
+    return Math.max(1, Math.round(total / cu));
   }
   // maxCap: the level's base price, capped so total never exceeds maxCapSol.
   // A cap of 0 means "spend nothing on priority fee" — it must floor at the
@@ -95,7 +101,7 @@ export function getComputeUnitPriceMicroLamports(
   // cap (missing/corrupt stored config) falls back to base.
   const base = LEVEL_BASE_MICROLAMPORTS[cfg.level];
   const capPerCu = Math.floor(
-    (Math.max(0, cfg.maxCapSol) * MICROLAMPORTS_PER_SOL) / ASSUMED_COMPUTE_UNITS
+    (Math.max(0, cfg.maxCapSol) * MICROLAMPORTS_PER_SOL) / cu
   );
   return Math.max(
     1,

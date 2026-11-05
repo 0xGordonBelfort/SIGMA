@@ -168,6 +168,35 @@ const _: () = assert!(
 /// Min trade so dust can't spam the curve.
 pub const MIN_BUY_LAMPORTS: u64 = 1_000_000; // 0.001 SOL
 
+/// Minimum GROSS value (lamports, or 9-dp quote base units) a SELL must carry
+/// to count as market activity and reset `last_activity_at` (review L-3).
+/// Mirrors MIN_BUY_LAMPORTS so neither direction can hold a dead market off
+/// the STALL_PERIOD_SECONDS sweep with dust. Smaller sells still SETTLE — a
+/// holder can always exit — they just do not refresh the stall clock.
+pub const MIN_ACTIVITY_LAMPORTS: u64 = MIN_BUY_LAMPORTS;
+
+// ── Recipient fee vaults (review H-1 / M-1) ─────────────────────────────────
+/// ["fee_vault", recipient] — a SYSTEM-OWNED, dataless PDA of this program that
+/// accrues every curve fee leg owed to an OUTSIDE wallet (creator/dev, split
+/// team wallet, launch-referral partner). Keyed by the RECIPIENT, not the mint,
+/// exactly like pump.fun's ["creator-vault", creator]: one vault per wallet
+/// across all launches, drained by `claim_fee_vault` (recipient-signed).
+///
+/// Nobody but this program can sign for it, so nobody can re-assign it, close
+/// it or make it unpayable — which is what the old direct-to-wallet credit let
+/// a creator do to every trader (H-1). The trader who credits it while it is
+/// below its rent floor tops it up first (pump.fun's `ensure_rent_exempt`), so
+/// a small leg can never fail the runtime's rent-state rule (M-1).
+pub const FEE_VAULT_SEED: &[u8] = b"fee_vault";
+
+// ── PresaleFixed deadline (review H-2) ──────────────────────────────────────
+/// Bounds on a PresaleFixed raise window, measured from `trading_starts_at`.
+pub const PRESALE_MIN_DURATION_SECONDS: u32 = 24 * 60 * 60; // 1 day
+pub const PRESALE_MAX_DURATION_SECONDS: u32 = 30 * 24 * 60 * 60; // 30 days
+/// Used when the creator passes 0, and as the deadline of any PresaleFixed
+/// market created BEFORE deadlines existed (its stored deadline reads 0).
+pub const PRESALE_DEFAULT_DURATION_SECONDS: u32 = PRESALE_MAX_DURATION_SECONDS;
+
 // ──────────────────────────────────────────────────────────────────────────
 // Big Red V2 — automated buyback + two-sided liquidity (FORK-ONLY addition).
 // ──────────────────────────────────────────────────────────────────────────
@@ -545,6 +574,30 @@ const _: () = assert!(
 /// forced to read both.
 pub const QUOTE_ALLOWLIST_9DP: [anchor_lang::prelude::Pubkey; 0] = [];
 
+// ── Quote-mint AUTHORITY policy (review M-2) ────────────────────────────────
+// A quote mint's issuer must not be able to move, freeze or inflate the
+// curve's quote vault. `reject_hazardous_quote_mint` therefore refuses, by
+// default: a live MINT authority, a live FREEZE authority, and the Token-2022
+// PermanentDelegate / NonTransferable / DefaultAccountState=Frozen extensions
+// (plus TransferFee / TransferHook as before). Extension types this crate's
+// spl-token-2022 (6.0.0) cannot parse — e.g. Pausable — fail CLOSED.
+//
+// ⚠️ THIS REFUSES EVERY MAJOR ISSUER-BACKED STABLE (USDC, USDT, PYUSD all have
+// a freeze authority, and USDC/USDT a mint authority). Today that is moot —
+// they are 6-decimal and QUOTE_DECIMALS_SUPPORTED already refuses them — but
+// the day the decimals gate widens, admitting one is a DELIBERATE choice made
+// here, by either flipping a flag (all issuers) or naming the mint in
+// QUOTE_TRUSTED_ISSUER_MINTS (that issuer only). Neither is the default.
+// sigma-dex carries the identical policy in its own constants.rs.
+pub const QUOTE_ALLOW_MINT_AUTHORITY: bool = false;
+pub const QUOTE_ALLOW_FREEZE_AUTHORITY: bool = false;
+/// Mints whose mint/freeze authority (and PermanentDelegate) are accepted as
+/// trusted-issuer risk. Empty by decision.
+pub const QUOTE_TRUSTED_ISSUER_MINTS: [anchor_lang::prelude::Pubkey; 0] = [];
+/// Accept a quote mint with a live PermanentDelegate (any issuer). Off: the
+/// delegate can move or burn the curve's quote vault.
+pub const QUOTE_ALLOW_PERMANENT_DELEGATE: bool = false;
+
 /// NATIVE-SOL-ONLY, asserted rather than merely written. A future edit that
 /// gives this list an entry changes its TYPE (`[Pubkey; 0]` → `[Pubkey; 1]`),
 /// so this assert cannot even be left stale — it stops compiling on the
@@ -566,3 +619,23 @@ const _: () = assert!(
      equity, which is why QUOTE_ALLOWLIST_9DP can be empty. Widening it without giving \
      sigma_bagwork::floor_for_quote a matching arm re-opens the unfloored-quote trap"
 );
+
+/// ── MIGRATION FEE (review 2026-11-01, matching PumpSwap) ──────────────────
+/// Charged once by `migrate`, paid to `config.platform_treasury`.
+///
+/// 15_000_001 lamports (0.015000001 SOL) — pump.fun's `Global.pool_migration_fee`
+/// as published in pump-fun/pump-public-docs docs/PUMP_PROGRAM_README.md:65-67
+/// (`"pool_migration_fee": { "type": "u64", "data": "15000001" }`) and :104-107,
+/// and as "0.015 SOL" on https://pump.fun/docs/fees. ON PUMP IT IS A RUNTIME
+/// ADMIN PARAMETER (`set_params(.., pool_migration_fee, ..)`, reconstruction
+/// programs/pump/src/lib.rs:160,270-272; read in migrate.rs:252), not a
+/// constant — this is its documented current value. It is a constant here
+/// because Config's layout is frozen; change this line to move it.
+///
+/// WHO PAYS, as on pump (pump.fun/docs/fees; reconstruction migrate.rs:252-253, 279-282):
+///   * SOL market   — deducted from the curve's SOL (`lp_reserved_sol`) BEFORE
+///     the pool is seeded, so the pool opens on `lp_sol - fee` and its
+///     reserves, price and rent are consistent from the first swap.
+///   * quote market — paid in SOL by `migrate`'s `payer` (the account that
+///     performs the migration), the pool's quote reserve untouched.
+pub const MIGRATION_FEE_LAMPORTS: u64 = 15_000_001;

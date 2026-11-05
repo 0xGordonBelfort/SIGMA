@@ -13,14 +13,25 @@
 // which the UI surfaces as "connect wallet".
 
 import { useEffect } from "react";
+import { VersionedTransaction } from "@solana/web3.js";
 import { usePrivyMounted, usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { publishWindowSigner } from "./useSigma";
 
 export function SigmaWalletBridge() {
   const mounted = usePrivyMounted();
-  const { wallets } = usePrivySnapshot();
+  const { wallets, signSolanaTransaction } = usePrivySnapshot();
 
   useEffect(() => {
+    // t35u: VERSION-0 signing for the one-transaction launch (shared lookup
+    // table). The legacy `signTransaction` above takes a web3 Transaction
+    // only; Privy's Solana signer (PrivySdkHost.stableSignSolanaTransaction →
+    // useSignTransaction from @privy-io/react-auth/solana) takes the RAW
+    // serialized bytes of any transaction version, embedded or connected
+    // external wallet alike — the same path useSignAndSubmit / deBridge use.
+    // The caller (useSigma.sendInstructions) checks the returned message is
+    // byte-identical to the one it built.
+    const v0For = (address: string) => async (tx: VersionedTransaction) =>
+      VersionedTransaction.deserialize(await signSolanaTransaction({ transaction: tx.serialize(), address }));
     if (!mounted) {
       publishWindowSigner(null);
       return;
@@ -37,6 +48,7 @@ export function SigmaWalletBridge() {
       publishWindowSigner({
         address: embedded.address,
         signTransaction: embedded.signTransaction,
+        signVersionedTransaction: v0For(embedded.address),
       });
       return;
     }
@@ -48,6 +60,7 @@ export function SigmaWalletBridge() {
       publishWindowSigner({
         address: imported.address,
         signTransaction: imported.signTransaction,
+        signVersionedTransaction: v0For(imported.address),
       });
       return;
     }
@@ -55,7 +68,7 @@ export function SigmaWalletBridge() {
     return () => {
       publishWindowSigner(null);
     };
-  }, [mounted, wallets]);
+  }, [mounted, wallets, signSolanaTransaction]);
 
   return null;
 }

@@ -298,6 +298,9 @@ async function main() {
           tokenProgram: info.tokenProgram,
         });
       }
+      // A split market's record + team fee vault (DEX id) for the inner swaps
+      // (review 2026-11-01). The creator's DEX vault is in the builder's tail.
+      await programs.appendBigRedSplitKeys(connection, ix, mint);
       const tx = new Transaction().add(
         ComputeBudgetProgram.setComputeUnitLimit({ units: FIRE_COMPUTE_UNITS }),
         ix

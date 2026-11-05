@@ -59,6 +59,7 @@ import {
   GATE_MODE_OPEN,
   GATE_MODE_WHITELIST,
   MARKETING_MODE_CURATED,
+  MARKETING_MODE_FARMED,
   MEMBER_STATUS_APPROVED,
   MEMBER_STATUS_CLEARED,
   MEMBER_STATUS_REMOVED,
@@ -388,6 +389,36 @@ export function deriveLaunchSplit(mint: PublicKey): [PublicKey, number] {
     [Buffer.from("split"), mint.toBuffer()],
     SIGMA_PROGRAM_ID
   );
+}
+
+/** ["fee_vault", recipient]: a fee recipient's lamport vault (FEE_VAULT_SEED,
+ *  review 2026-11-01). Since the review fix wave the launchpad no longer
+ *  credits fee legs (creator / dev, team, legacy referral partner) to the
+ *  recipient's wallet. It credits this system-owned PDA, which the recipient
+ *  drains with `claim_fee_vault`. The program finds the vault BY KEY in the
+ *  remaining accounts (`find_fee_vault`, writable, system-owned, data-empty)
+ *  and refuses a trade that owes the leg without it (FeeVaultMissing, 6103).
+ *
+ *  VENUE MATTERS: the launchpad derives it under ITS id
+ *  (programs/sigma-launchpad/src/lib.rs `fee_vault_address`) and the DEX under
+ *  the DEX id (programs/sigma-dex/src/lib.rs `dex_fee_vault_address`). The
+ *  same recipient therefore has TWO vaults; pass the DEX id for a swap. */
+export function deriveFeeVault(
+  recipient: PublicKey,
+  programId: PublicKey = SIGMA_PROGRAM_ID
+): [PublicKey, number] {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("fee_vault"), recipient.toBuffer()],
+    programId
+  );
+}
+
+/** The writable remaining-account entry for one recipient's fee vault. */
+export function feeVaultMeta(
+  recipient: PublicKey,
+  programId: PublicKey = SIGMA_PROGRAM_ID
+): AccountMeta {
+  return { pubkey: deriveFeeVault(recipient, programId)[0], isSigner: false, isWritable: true };
 }
 
 /* ── The marketing bolt-on's PDAs — launchpad-owned since the pivot (§6.2) ──
@@ -782,7 +813,8 @@ function bigRedVaultKeys(
 export function buildBuyInstruction(args: {
   mint: PublicKey;
   user: PublicKey;
-  /** User's token ATA for `mint` — create idempotently beforehand. */
+  /** User's token ATA for `mint`. `buy` creates it idempotently on chain
+   *  before the tokens move, so no separate create-ATA instruction is needed. */
   userToken: PublicKey;
   treasury: PublicKey;
   /** The launch creator, which MUST equal `Market.creator` — the program pins
@@ -853,18 +885,34 @@ export function buildBuyInstruction(args: {
       // or not an account exists there, and omitting it is precisely the
       // bypass the gate exists to prevent.
       { pubkey: deriveSigmaQuoteConfig(args.mint)[0], isSigner: false, isWritable: false },
+      // ── ATA PROGRAM, APPENDED LAST (named) ────────────────────────────────
+      // REQUIRED on chain: `buy` creates `user_token` (the buyer's ATA)
+      // idempotently right before the tokens move, so a first buy needs no
+      // separate create-ATA instruction. Read-only; loaded from the shared
+      // lookup table on a v0 send. After quote_config: no ordinal moves.
+      { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       // ── THE LAUNCH REFERRAL, AS REMAINING ACCOUNTS (spec §1.6) ───────────
       // Two entries or none; the program finds them by content, not position,
       // so they sit after every named slot and before whatever a hooked mint
       // appends at send time. `buy` is the lamport path by construction (a
       // quote market is refused with QuoteMarketUseV2 by the probe above), so
-      // the destination is the partner's own system-owned address.
+      // the destination is the partner's ["fee_vault", partner] PDA (review
+      // 2026-11-01; the program no longer credits the wallet itself).
       ...launchReferralKeys(args.mint, args.referralWallet),
       // ── THE FEE SPLIT, AS REMAINING ACCOUNTS (pivot §6.2) ─────────────
       // Found by content like the referral (find_launch_split, then the team
       // wallet by key and the Gold route by key). Appended AFTER the referral
       // pair so neither shifts the other; nothing on a legacy market.
       ...(args.split ? launchSplitKeys(args.mint, args.split) : []),
+      // ── THE CREATOR'S FEE VAULT (review 2026-11-01) ─────────────────────
+      // The creator / dev leg is credited to ["fee_vault", market.creator]
+      // under this program id, never to the creator's wallet, and the
+      // program refuses a trade that owes the leg without it
+      // (FeeVaultMissing, 6103). Always sent, writable: a market where the
+      // leg is redirected (Big Red) or routed elsewhere (legacy Gold) simply
+      // leaves it untouched, and sending it unconditionally means a stale
+      // `bigRedEnabled` read can never strand a trade.
+      feeVaultMeta(args.creator),
     ],
     data: Buffer.from(
       concatBytes(
@@ -931,6 +979,10 @@ export function buildSellInstruction(args: {
       ...launchReferralKeys(args.mint, args.referralWallet),
       // The fee split — see buildBuyInstruction. Same tail, after the referral.
       ...(args.split ? launchSplitKeys(args.mint, args.split) : []),
+      // The creator's fee vault — see buildBuyInstruction. On a sell the
+      // one-time rent top-up of a fresh vault comes out of the seller's
+      // proceeds (FeeVaultTopUpExceedsProceeds, 6112, if they cannot cover it).
+      feeVaultMeta(args.creator),
     ],
     data: Buffer.from(
       concatBytes(
@@ -976,6 +1028,73 @@ export function buildClaimPresaleInstruction(args: {
       { pubkey: args.mint, isSigner: false, isWritable: false },
     ],
     data: Buffer.from(IX_CLAIM_PRESALE_DISCRIMINATOR),
+  });
+}
+
+/* ── Review 2026-11-01 instructions (no UI yet; builders for tests/scripts) ──
+ * sha256("global:<name>")[..8], checked against programs/sigma-launchpad by
+ * scripts/verify-ix-accounts.ts. */
+const IX_CLAIM_FEE_VAULT_DISCRIMINATOR = Uint8Array.from([52, 126, 35, 115, 252, 208, 154, 237]);
+const IX_REFUND_PRESALE_DISCRIMINATOR = Uint8Array.from([70, 192, 242, 198, 106, 202, 142, 48]);
+const IX_CLOSE_CONTRIBUTION_DISCRIMINATOR = Uint8Array.from([212, 162, 137, 29, 10, 95, 186, 129]);
+
+/** claim_fee_vault() — the recipient (signer) drains their ["fee_vault",
+ *  recipient] PDA down to its rent floor (FeeVaultEmpty, 6104, when there is
+ *  nothing above it). `programId` picks the venue: the launchpad (default)
+ *  or the DEX id, whose ClaimFeeVault struct is identical. */
+export function buildClaimFeeVaultInstruction(args: {
+  recipient: PublicKey;
+  programId?: PublicKey;
+}): TransactionInstruction {
+  const programId = args.programId ?? SIGMA_PROGRAM_ID;
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: args.recipient, isSigner: true, isWritable: true },
+      { pubkey: deriveFeeVault(args.recipient, programId)[0], isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(IX_CLAIM_FEE_VAULT_DISCRIMINATOR),
+  });
+}
+
+/** refund_presale() — a PRESALE_FIXED contributor takes their lamports back
+ *  after the deadline when the target was missed (PresaleNotRefundable, 6107,
+ *  otherwise). Closes the contribution row to the user. */
+export function buildRefundPresaleInstruction(args: {
+  mint: PublicKey;
+  user: PublicKey;
+}): TransactionInstruction {
+  const [market] = deriveSigmaMarket(args.mint);
+  const [contribution] = deriveSigmaContribution(market, args.user);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      { pubkey: market, isSigner: false, isWritable: true },
+      { pubkey: contribution, isSigner: false, isWritable: true },
+      { pubkey: args.user, isSigner: true, isWritable: true },
+    ],
+    data: Buffer.from(IX_REFUND_PRESALE_DISCRIMINATOR),
+  });
+}
+
+/** close_contribution() — reclaim the rent of a spent contribution row
+ *  (amount 0 or claimed; ContributionNotClosable, 6108, otherwise). The
+ *  market is read-only here. */
+export function buildCloseContributionInstruction(args: {
+  mint: PublicKey;
+  user: PublicKey;
+}): TransactionInstruction {
+  const [market] = deriveSigmaMarket(args.mint);
+  const [contribution] = deriveSigmaContribution(market, args.user);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys: [
+      { pubkey: market, isSigner: false, isWritable: false },
+      { pubkey: contribution, isSigner: false, isWritable: true },
+      { pubkey: args.user, isSigner: true, isWritable: true },
+    ],
+    data: Buffer.from(IX_CLOSE_CONTRIBUTION_DISCRIMINATOR),
   });
 }
 
@@ -1156,12 +1275,19 @@ export async function readLaunchReferral(
 export function launchReferralKeys(
   mint: PublicKey,
   referralWallet: PublicKey | null | undefined,
-  quote?: { quoteMint: PublicKey; quoteTokenProgram: PublicKey }
+  quote?: { quoteMint: PublicKey; quoteTokenProgram: PublicKey },
+  /** Which program's ["fee_vault", partner] PDA is the lamport destination:
+   *  the launchpad (default) for buy/sell, the DEX id for a swap. Ignored on
+   *  a quote market, where the destination is the partner's token account. */
+  feeVaultProgramId: PublicKey = SIGMA_PROGRAM_ID
 ): AccountMeta[] {
   if (!referralWallet) return [];
   const [pda] = deriveLaunchReferral(mint);
   // The destination MUST be writable — it is credited. The config is only
-  // read, so it stays readonly: a trade never writes it.
+  // read, so it stays readonly: a trade never writes it. On the lamport path
+  // it is the partner's FEE VAULT (review 2026-11-01): the program refuses a
+  // partner leg aimed at the wallet itself (ReferralWalletMismatch on the
+  // launchpad; the DEX folds the leg back to the creator).
   const destination = quote
     ? getAssociatedTokenAddressSync(
         quote.quoteMint,
@@ -1169,7 +1295,7 @@ export function launchReferralKeys(
         true,
         quote.quoteTokenProgram
       )
-    : referralWallet;
+    : deriveFeeVault(referralWallet, feeVaultProgramId)[0];
   return [META(pda, false), META(destination, true)];
 }
 
@@ -1313,7 +1439,8 @@ export async function readLaunchSplit(
 /** The remaining accounts a trade on a SPLIT market appends, in this order:
  *    • the ["split", mint] record, read-only (the program only reads it);
  *    • the team wallet's DESTINATION, writable, iff `teamBps > 0` — the
- *      system-owned wallet itself on a SOL market, or its token account of
+ *      team's ["fee_vault", team] PDA on a SOL market (under the launchpad id
+ *      for buy/sell, the DEX id for a swap), or its token account of
  *      the quote mint on a pair market (`quote` names that mint and token
  *      program; the launchpad checks it by mint + authority, as it does the
  *      referral's);
@@ -1328,13 +1455,19 @@ export async function readLaunchSplit(
 export function launchSplitKeys(
   mint: PublicKey,
   split: LaunchSplitSnapshot,
-  quote?: { quoteMint: PublicKey; quoteTokenProgram: PublicKey }
+  quote?: { quoteMint: PublicKey; quoteTokenProgram: PublicKey },
+  /** Which program's ["fee_vault", team] PDA receives the team leg on a SOL
+   *  market: the launchpad (default) for buy/sell, the DEX id for a swap or a
+   *  Big Red fire (its inner swaps are the DEX's). */
+  feeVaultProgramId: PublicKey = SIGMA_PROGRAM_ID
 ): AccountMeta[] {
   const keys: AccountMeta[] = [META(deriveLaunchSplit(mint)[0], false)];
   if (split.teamBps > 0) {
+    // Lamport path: the team's ["fee_vault", team] PDA (review 2026-11-01),
+    // REQUIRED by both venues when the team has a share (FeeVaultMissing).
     const destination = quote
       ? getAssociatedTokenAddressSync(quote.quoteMint, split.teamWallet, true, quote.quoteTokenProgram)
-      : split.teamWallet;
+      : deriveFeeVault(split.teamWallet, feeVaultProgramId)[0];
     keys.push(META(destination, true));
   }
   if (isGoldProgramConfigured()) {
@@ -1358,6 +1491,15 @@ export const CREATE_LAUNCH_SPLIT_ACCOUNT_COUNT = 17;
 export const CREATE_LAUNCH_SPLIT_DATA_BYTES = 8 + 1 + 32 + 4 + 1 + 32 + 2 + 2 + 2 + 2 + 4;
 /** create_launch_split_v2: v1's 90 bytes + `marketing_mode: u8`. */
 export const CREATE_LAUNCH_SPLIT_V2_DATA_BYTES = CREATE_LAUNCH_SPLIT_DATA_BYTES + 1;
+// create_launch_split_v3 (t35u) — v2's eleven args and accounts, but the
+// PROGRAM creates the hooked Token-2022 mint (create_v2 style), so the mint
+// SIGNS this instruction and the Rent sysvar is gone. sha256("global:
+// create_launch_split_v3")[..8].
+const IX_CREATE_LAUNCH_SPLIT_V3_DISCRIMINATOR = Uint8Array.from([78, 146, 57, 173, 178, 67, 64, 195]);
+/** create_launch_split_v3: v2's accounts minus the Rent sysvar. */
+export const CREATE_LAUNCH_SPLIT_V3_ACCOUNT_COUNT = 16;
+/** create_launch_split_v3: v2's 91 bytes — the mode byte is ALWAYS sent (0 farmed, 1 curated). */
+export const CREATE_LAUNCH_SPLIT_V3_DATA_BYTES = CREATE_LAUNCH_SPLIT_V2_DATA_BYTES;
 
 export interface CreateLaunchSplitInstructionArgs {
   mint: PublicKey;
@@ -1509,6 +1651,40 @@ export function buildCreateLaunchSplitInstruction(args: CreateLaunchSplitInstruc
       )
     ),
   });
+}
+
+/** sigma_launchpad::create_launch_split_v3 (t35u) — the create of the
+ *  ATOMIC launch: the program `init`s the Token-2022 mint (TransferHook →
+ *  sigma_gold, authority None; mint authority the market PDA), so the
+ *  client sends NO createAccount / initializeTransferHook / initializeMint2.
+ *  Built from the v1/v2 builder — same validation, same accounts in the same
+ *  order — then: the mint signs (Anchor `init` without seeds needs the
+ *  keypair), the Rent sysvar is dropped (the program has none), and the data
+ *  is v2's: the v3 discriminator, the ten v1 args, the mode byte always
+ *  (0 = farmed OPEN/WHITELIST, 1 = founder-curated). The caller must pass the
+ *  mint keypair as an extra signer. */
+export function buildCreateLaunchSplitV3Instruction(args: CreateLaunchSplitInstructionArgs): TransactionInstruction {
+  const base = buildCreateLaunchSplitInstruction(args);
+  const curated = (args.marketingMode ?? "OPEN") === "CURATED";
+  const keys = base.keys
+    .filter((k) => !k.pubkey.equals(SYSVAR_RENT_PUBKEY))
+    .map((k) => (k.pubkey.equals(args.mint) ? { ...k, isSigner: true, isWritable: true } : k));
+  if (keys.length !== CREATE_LAUNCH_SPLIT_V3_ACCOUNT_COUNT) {
+    throw new Error(`create_launch_split_v3: expected ${CREATE_LAUNCH_SPLIT_V3_ACCOUNT_COUNT} accounts, built ${keys.length}`);
+  }
+  // v1/v2 data minus their discriminator (and v2's trailing mode byte).
+  const argsBytes = base.data.subarray(8, CREATE_LAUNCH_SPLIT_DATA_BYTES);
+  const data = Buffer.from(
+    concatBytes(
+      IX_CREATE_LAUNCH_SPLIT_V3_DISCRIMINATOR,
+      argsBytes,
+      encodeU8(curated ? MARKETING_MODE_CURATED : MARKETING_MODE_FARMED)
+    )
+  );
+  if (data.length !== CREATE_LAUNCH_SPLIT_V3_DATA_BYTES) {
+    throw new Error(`create_launch_split_v3: expected ${CREATE_LAUNCH_SPLIT_V3_DATA_BYTES} data bytes, built ${data.length}`);
+  }
+  return new TransactionInstruction({ programId: SIGMA_PROGRAM_ID, keys, data });
 }
 
 /* ── The marketing bolt-on, on the launchpad (pivot §6.2; Stream M) ─────────
@@ -2517,9 +2693,38 @@ export function buildExecuteBigRedInstruction(args: {
       q ? META(ata(q.quoteMint, args.creator, q.quoteTokenProgram), true) : BIG_RED_NONE(),
       BIG_RED_NONE(), // referrer_quote — the fire never names a referrer
       q ? META(q.quoteTokenProgram, false) : BIG_RED_NONE(),
+      // ── REMAINING: the creator's DEX fee vault (review 2026-11-01) ──────
+      // The fire's inner swaps are DEX swaps on a Sigma pool, and the DEX
+      // pays the creator leg into ["fee_vault", creator] under the DEX id,
+      // refusing a SOL swap that owes it without the vault (FeeVaultMissing,
+      // DEX 6030). execute_big_red forwards its remaining accounts to every
+      // inner CPI, so it rides here. A quote pool pays creator_quote instead.
+      // A split market's TEAM vault comes from launchSplitKeys(mint, split,
+      // undefined, BIG_RED_DEX_PROGRAM_ID), appended by the caller.
+      ...(q ? [] : [feeVaultMeta(args.creator, BIG_RED_DEX_PROGRAM_ID)]),
     ],
     data: Buffer.from(IX_EXECUTE_BIG_RED_DISCRIMINATOR),
   });
+}
+
+/** Merge a split market's keys into a Big Red fire (review 2026-11-01): the
+ *  ["split", mint] record, the TEAM's fee vault under the DEX id when the
+ *  team has a share (the inner swaps are the DEX's and refuse a team leg
+ *  without it — FeeVaultMissing, DEX 6030) and the Gold pair. One chain read
+ *  (cached); a legacy market with no record appends nothing. Keys already on
+ *  the instruction are merged, never doubled. */
+export async function appendBigRedSplitKeys(
+  connection: Connection,
+  ix: TransactionInstruction,
+  mint: PublicKey
+): Promise<void> {
+  const split = await readLaunchSplit(connection, mint);
+  if (!split) return;
+  for (const k of launchSplitKeys(mint, split, undefined, BIG_RED_DEX_PROGRAM_ID)) {
+    const existing = ix.keys.find((m) => m.pubkey.equals(k.pubkey));
+    if (existing) existing.isWritable = existing.isWritable || k.isWritable;
+    else ix.keys.push(k);
+  }
 }
 
 /**

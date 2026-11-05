@@ -80,3 +80,25 @@ pub struct SplitPaid {
     pub holders: u64,
     pub waived: u64,
 }
+
+// ── Recipient fee vaults (review 2026-11-01, DEX H-2) — APPENDED. ──
+
+/// A creator / team / referral cut credited to its ["fee_vault", recipient]
+/// PDA under THIS program instead of to the wallet. `role`: 0 creator (dev),
+/// 1 team (split pool), 2 referral (legacy recorded LaunchReferral wallet).
+/// `rent_top_up` is the one-time amount added so the vault ends rent-exempt
+/// (paid by the buyer on a buy, out of the seller's proceeds on a sell).
+#[event]
+pub struct FeeVaultCredited {
+    pub pool: Pubkey,
+    pub recipient: Pubkey,
+    pub role: u8,
+    pub amount: u64,
+    pub rent_top_up: u64,
+}
+
+#[event]
+pub struct FeeVaultClaimed {
+    pub recipient: Pubkey,
+    pub amount: u64,
+}

@@ -1541,14 +1541,6 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
       why: "an EIP number inside a standard's name, not a quantity — the address beside it is verified against the chain by scripts/evm/deploy-create2-factory.ts --check-proxy",
     },
     {
-      text: "[1/2] deploying pool",
-      why: "a step counter over the two irreversible steps below it; gated by the script's own structure, which stops if the first fails",
-    },
-    {
-      text: "[2/2] migrating the raise",
-      why: "the other half of that same counter",
-    },
-    {
       text: "--eth-usd 2487",
       why: "an EXAMPLE of operator input in a usage line — this script asserts nothing about the rate, which is exactly why the flag is mandatory and never defaulted (pinned by §6)",
     },
@@ -1786,9 +1778,17 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
   // permanently had the WEAKEST guarantee in the repo. A harness refuses a
   // stale, swapped or source-drifted artifact; the deploy, which cannot be
   // undone, accepted any file on disk.
+  // deploy-pool.ts is NOT in this list since the 2026-11-01 EVM review
+  // (EVM-1/6): migrate(token) deploys the pool through the curve's immutable
+  // poolFactory, so that script deploys no bytecode of its own — the pool's
+  // bytecode is the factory's, attested when deploy-pool-factory.ts ran. A
+  // deployContract reappearing there is caught by the check right after this.
+  check(
+    !/deployContract\(/.test(stripComments(read("scripts/evm/deploy-pool.ts"))),
+    "scripts/evm/deploy-pool.ts deploys nothing itself: the pool comes from the factory via migrate(token)"
+  );
   for (const f of [
     "scripts/evm/deploy-launchpad.ts",
-    "scripts/evm/deploy-pool.ts",
     "scripts/evm/deploy-nft-collection.ts",
     "scripts/evm/deploy-pool-factory.ts",
     "scripts/evm/deploy-bigred-factory.ts",
@@ -1808,7 +1808,6 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
     // wrong contract on chain. Each script is tied to its one contract here.
     const EXPECT_CONTRACT = {
       "scripts/evm/deploy-launchpad.ts": "SigmaBondingCurve",
-      "scripts/evm/deploy-pool.ts": "SigmaPool",
       "scripts/evm/deploy-nft-collection.ts": "SigmaNFTCollection",
       // The three factories deploy-launchpad.ts binds (2026-10-16) — the
       // curve's fourth, bagworkFactory, has no deploy script yet. Each script
@@ -1893,18 +1892,22 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
   // a branch reduced to console.warn passed. The !EXECUTE check above was
   // rebuilt on brace balance for exactly this, and this one was left behind.
   // Either operand order is accepted; the property is the refusal.
-  const unsetHead = [
-    "if (!poolFactoryEnv && !acceptNoFactory) {",
-    "if (!acceptNoFactory && !poolFactoryEnv) {",
-  ].find((h) => dl.includes(h));
+  // Since the 2026-11-01 EVM review the constructor REQUIRES a pool factory
+  // (migrate() deploys through it), so there is no trade-off left to accept:
+  // the unset branch refuses unconditionally and the old --no-pool-factory
+  // escape hatch dies too.
+  const unsetHead = ["if (!poolFactoryEnv) {"].find((h) => dl.includes(h));
   check(
     !!unsetHead && /\bdie\(/.test(blockAfter(dl, unsetHead)),
     "deploy-launchpad REFUSES when the pool factory is unset — die() inside that branch, not the next one"
   );
-  check(
-    /--no-pool-factory/.test(dl),
-    "and accepting that trade-off needs an explicit flag — a typed decision, like --execute"
-  );
+  {
+    const retiredHead = 'if (process.argv.includes("--no-pool-factory")) {';
+    check(
+      dl.includes(retiredHead) && /\bdie\(/.test(blockAfter(dl, retiredHead)),
+      "and the retired --no-pool-factory flag refuses rather than deploying a curve the constructor would reject"
+    );
+  }
   // ⚠️ BOUND TO THE BRANCH, NOT TWO STRINGS THAT MERELY BOTH EXIST. This was a
   // getCode call somewhere && "has NO CODE on chain" somewhere, so turning the
   // refusal into console.warn kept both strings and the gate green while an EOA
@@ -1985,6 +1988,16 @@ console.log("\n── 8c. A rendered fee SPLIT in bare bps is DERIVED too ──
           : null;
       });
       const verified = (e) => {
+        // poolFactory_ is REQUIRED since the 2026-11-01 review (the unset
+        // branch above dies), so it is handed the verified binding itself.
+        if (
+          param === "poolFactory_" &&
+          e &&
+          ts.isIdentifier(e) &&
+          !!bind.sym &&
+          symTs(dlU, e) === bind.sym
+        )
+          return true;
         if (!e || !ts.isBinaryExpression(e) || e.operatorToken.kind !== ts.SyntaxKind.QuestionQuestionToken) return false;
         const l = unwrapTs(e.left);
         const r = unwrapTs(e.right);

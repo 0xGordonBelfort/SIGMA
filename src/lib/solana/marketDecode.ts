@@ -268,18 +268,127 @@ export function decodeContributionAccount(
 /* ── Curve quote math (mirror of curve.rs + lib.rs) ──────────── */
 //
 // All math is bigint (JS bigints are arbitrary precision, covering the
-// program's u128 intermediates) with floor division — identical results
-// to the checked u128 math on-chain for all in-range inputs.
+// program's u128 intermediates). Rounding mirrors the program exactly: fees
+// are CEILED (curve::fee_cut), tokens out are FLOORED (ceil on new_vt), and
+// the clamp inverse / gross-up are ceilings. Cross-checked against fixture
+// vectors emitted by curve.rs `creator_exemption_tests::emit_quote_fixture`.
 
-/** Fee cut: `amount * bps / 10_000`, floored (curve.rs::fee_cut). */
+/** Fee cut: `amount * bps / 10_000`, FLOORED. Kept for the DEX quote
+ *  (dexPoolDecode imports it); the launchpad curve uses feeCutCeil. */
 export function feeCut(amount: bigint, bps: number): bigint {
   return (amount * BigInt(bps)) / BPS_DENOMINATOR;
 }
 
-/** Estimated tokens out for a buy of `solInLamports`, mirroring the
- *  curve-buy path of lib.rs::buy exactly:
- *    fee = fee_cut(sol_in); sol_for_curve = sol_in - fee;
- *    out = vt - k/(vs + sol_for_curve); clamp to real_token_reserves.
+/** `ceil(a / b)` for non-negative bigints, b > 0. */
+function ceilDiv(a: bigint, b: bigint): bigint {
+  return (a + b - 1n) / b;
+}
+
+/** Launchpad fee cut: `ceil(amount * bps / 10_000)` (curve.rs::fee_cut). */
+export function feeCutCeil(amount: bigint, bps: number): bigint {
+  return ceilDiv(amount * BigInt(bps), BPS_DENOMINATOR);
+}
+
+/** Snipe-fee schedule (curve.rs::snipe_fee_bps / constants.rs SNIPE_FEE_*):
+ *  9900 bps at the open, halving every second, zero from 3 s on. */
+export const SNIPE_FEE_OPENING_BPS = 9_900;
+export const SNIPE_FEE_WINDOW_SECONDS = 3n;
+export const SNIPE_FEE_HALF_LIFE_SECONDS = 1n;
+
+export function snipeFeeBps(elapsedSeconds: bigint | number): number {
+  const e = BigInt(elapsedSeconds);
+  if (e >= SNIPE_FEE_WINDOW_SECONDS) return 0;
+  const halvings = (e < 0n ? 0n : e) / SNIPE_FEE_HALF_LIFE_SECONDS;
+  return SNIPE_FEE_OPENING_BPS >> Number(halvings > 15n ? 15n : halvings);
+}
+
+/** The rate THIS buyer pays (curve.rs::snipe_fee_bps_for): the market's
+ *  creator is exempt for every buy; everyone else pays the schedule. */
+export function snipeFeeBpsFor(
+  elapsedSeconds: bigint | number,
+  isCreator: boolean
+): number {
+  return isCreator ? 0 : snipeFeeBps(elapsedSeconds);
+}
+
+export interface BuyQuoteOptions {
+  /** Whole seconds since `trading_starts_at` at execution. Omitted → treated
+   *  as past the snipe window (no snipe fee), the previous behaviour. */
+  elapsedSeconds?: bigint | number;
+  /** Signer is `market.creator` → snipe fee 0 at any elapsed. */
+  isCreator?: boolean;
+}
+
+export interface BuyFillQuote {
+  taxBps: number;
+  snipeFee: bigint;
+  fee: bigint;
+  solForCurve: bigint;
+  tokensOut: bigint;
+}
+
+/** The full curve-buy fill, mirroring curve.rs::quote_buy (shared by the
+ *  program's `buy` and `buy_v2`) bit for bit, partial-fill clamp included:
+ *    snipe = ceil(sol_in*tax); fee = ceil((sol_in-snipe)*bps);
+ *    out = vt - ceil(k/(vs + curve_leg)), floored;
+ *    if out > left: out = left; charged = min(gross_up(inverse(left)), after_tax);
+ *    fee/curve leg re-derived from charged; snipe = min(gross_up(charged,tax), sol_in) - charged.
+ *  Returns null on inputs the program would reject with MathOverflow. */
+export function quoteBuyFill(
+  market: Pick<
+    SigmaMarketSnapshot,
+    "virtualSol" | "virtualToken" | "realTokenReserves"
+  >,
+  solInLamports: bigint,
+  tradeFeeBps: number = DEFAULT_TRADE_FEE_BPS,
+  opts: BuyQuoteOptions = {}
+): BuyFillQuote | null {
+  if (solInLamports < 0n) return null;
+  const taxBps =
+    opts.elapsedSeconds === undefined
+      ? 0
+      : snipeFeeBpsFor(opts.elapsedSeconds, opts.isCreator === true);
+  const vs = market.virtualSol;
+  const vt = market.virtualToken;
+  const left = market.realTokenReserves;
+  const grossUp = (net: bigint, bps: number): bigint | null => {
+    const denom = BPS_DENOMINATOR - BigInt(bps);
+    return denom > 0n ? ceilDiv(net * BPS_DENOMINATOR, denom) : null;
+  };
+  let snipeFee = taxBps === 0 ? 0n : feeCutCeil(solInLamports, taxBps);
+  const afterTax = solInLamports - snipeFee;
+  let fee = feeCutCeil(afterTax, tradeFeeBps);
+  let solForCurve = afterTax - fee;
+  const newVs = vs + solForCurve;
+  if (newVs <= 0n) return null;
+  let tokensOut = vt - ceilDiv(vs * vt, newVs);
+  if (tokensOut < 0n) return null;
+  if (tokensOut > left) {
+    tokensOut = left;
+    const targetVt = vt - left;
+    if (targetVt <= 0n) return null;
+    const needed = ceilDiv(vs * vt, targetVt) - vs;
+    if (needed < 0n) return null;
+    const g = grossUp(needed, tradeFeeBps);
+    if (g === null) return null;
+    const charged = g < afterTax ? g : afterTax;
+    fee = feeCutCeil(charged, tradeFeeBps);
+    solForCurve = charged - fee;
+    let executedGross = charged;
+    if (taxBps !== 0) {
+      const gt = grossUp(charged, taxBps);
+      if (gt === null) return null;
+      executedGross = gt < solInLamports ? gt : solInLamports;
+    }
+    snipeFee = executedGross - charged;
+  }
+  return { taxBps, snipeFee, fee, solForCurve, tokensOut };
+}
+
+/** Tokens out for a buy of `solInLamports` — the `tokens_out` of
+ *  quoteBuyFill (ceiled fees, floored output, clamp re-pricing). Pass
+ *  `opts.elapsedSeconds` (and `opts.isCreator`) to apply the snipe fee;
+ *  without them the quote is the post-window fill, as before.
  *  Only meaningful for curve modes (FairLaunch / PresaleWhitelist) —
  *  a PresaleFixed `buy` is a SOL contribution with no tokens out. */
 export function quoteBuyTokensOut(
@@ -288,19 +397,13 @@ export function quoteBuyTokensOut(
     "virtualSol" | "virtualToken" | "realTokenReserves"
   >,
   solInLamports: bigint,
-  tradeFeeBps: number = DEFAULT_TRADE_FEE_BPS
+  tradeFeeBps: number = DEFAULT_TRADE_FEE_BPS,
+  opts: BuyQuoteOptions = {}
 ): bigint {
   if (solInLamports <= 0n) return 0n;
-  const fee = feeCut(solInLamports, tradeFeeBps);
-  const solForCurve = solInLamports - fee;
-  const vs = market.virtualSol;
-  const vt = market.virtualToken;
-  const newVs = vs + solForCurve;
-  if (newVs <= 0n) return 0n;
-  const newVt = (vs * vt) / newVs;
-  let out = vt - newVt;
-  if (out > market.realTokenReserves) out = market.realTokenReserves;
-  return out > 0n ? out : 0n;
+  const fill = quoteBuyFill(market, solInLamports, tradeFeeBps, opts);
+  if (!fill) return 0n;
+  return fill.tokensOut > 0n ? fill.tokensOut : 0n;
 }
 
 /**
@@ -350,11 +453,19 @@ export function maxUsefulSolIn(
 }
 
 /** Estimated SOL out (lamports, net of fee) for a sell of `tokensIn`,
- *  mirroring lib.rs::sell exactly:
- *    gross = vs - k/(vt + tokens_in); fee = fee_cut(gross);
- *    sol_out = gross - fee. */
+ *  mirroring lib.rs::sell (review 2026-11-01 rounding, curve.rs:133-147, :28):
+ *    gross = vs - ceil(k/(vt + tokens_in))   (FLOORED payout)
+ *    gross = min(gross, real_sol_reserves)  (when the snapshot carries it)
+ *    fee   = ceil(gross * bps / 10000)       (fee_cut rounds UP)
+ *    sol_out = gross - fee.
+ *  It used to floor the new reserve and the fee, over-quoting by up to 2
+ *  lamports against the program. Not modelled: the one-time rent top-up of a
+ *  fresh recipient fee vault that `sell` takes from proceeds (<= the
+ *  rent-exempt minimum of a 0-byte account, ~890,880 lamports), which only
+ *  applies when no earlier trade funded that vault. */
 export function quoteSellSolOut(
-  market: Pick<SigmaMarketSnapshot, "virtualSol" | "virtualToken">,
+  market: Pick<SigmaMarketSnapshot, "virtualSol" | "virtualToken"> &
+    Partial<Pick<SigmaMarketSnapshot, "realSolReserves">>,
   tokensIn: bigint,
   tradeFeeBps: number = DEFAULT_TRADE_FEE_BPS
 ): bigint {
@@ -363,10 +474,13 @@ export function quoteSellSolOut(
   const vt = market.virtualToken;
   const newVt = vt + tokensIn;
   if (newVt <= 0n) return 0n;
-  const newVs = (vs * vt) / newVt;
-  const gross = vs - newVs;
+  const newVs = ceilDiv(vs * vt, newVt);
+  let gross = vs - newVs;
+  if (typeof market.realSolReserves === "bigint" && gross > market.realSolReserves) {
+    gross = market.realSolReserves;
+  }
   if (gross <= 0n) return 0n;
-  const fee = feeCut(gross, tradeFeeBps);
+  const fee = feeCutCeil(gross, tradeFeeBps);
   const out = gross - fee;
   return out > 0n ? out : 0n;
 }
