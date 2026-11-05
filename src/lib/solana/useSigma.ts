@@ -364,13 +364,11 @@ export interface SigmaTxResult {
    *  claim, so it never holds a row and never reaches this) in the SAME
    *  transaction, in addition to the amount moved. Absent when no tax applied. */
   paperHandsTax?: { excess: bigint; tax: bigint };
-  /** Present only on `createMarketingLaunch` with `firstBuySol > 0`. The
-   *  first buy on a hooked launch is a SECOND transaction (the launch plus a
-   *  buy does not fit the 1,232-byte legacy packet), sent after the launch
-   *  confirms. It carries its own signature, or the error it failed with —
-   *  never thrown, because the launch above it has already landed and a
-   *  thrown error would report a created coin as a failed launch. */
-  firstBuy?: { signature: string } | { error: string; code: string };
+  /** Present only on `createSplitLaunch` with `firstBuySol > 0`. Since t35u
+   *  the creator's first buy rides the SAME transaction as the create, so it
+   *  carries the create's signature; it cannot fail on its own — a failed buy
+   *  reverts the whole launch, which is thrown like any failed create. */
+  firstBuy?: { signature: string };
 }
 
 /** Optional slippage guard for `buy`. The value reaches the chain as
@@ -759,7 +757,7 @@ export interface CreateSplitLaunchArgs {
   whitelistRoot?: Uint8Array | null;
   /** Launch timer in SECONDS, 0..86_400. */
   delaySeconds?: number;
-  /** First buy in SOL (FAIR_LAUNCH only), sent as a second transaction; 0 to skip. */
+  /** First buy in SOL (FAIR_LAUNCH only), sent in the SAME transaction as the create (t35u); 0 to skip. */
   firstBuySol?: number;
   /** Whole bps summing to 50 (SPLIT_LEG_BPS_SOLANA). */
   split: LaunchSplitInput;
@@ -837,15 +835,15 @@ export interface UseSigmaApi {
     delaySeconds?: number
   ) => Promise<SigmaTxResult>;
 
-  /** THE create since the fee-split pivot — `create_launch_split` on a
-   *  Token-2022 mint the client creates in the same transaction, carrying the
-   *  composite sigma-gold transfer hook (every launch does, O1): the creator
+  /** THE create since the fee-split pivot — `create_launch_split_v3`, which
+   *  creates the Token-2022 mint itself, carrying the composite sigma-gold
+   *  transfer hook (every launch does, O1): the creator
    *  leg divided across team / dev / holders in whole bps summing to 50,
    *  locked; the team wallet when the team has a share; the Golden Hour when
    *  holders do; the marketing allocation (minted into its vault in the same
-   *  transaction) when asked. The first buy is a SECOND transaction (packet
-   *  size), reported in `firstBuy` rather than thrown, carrying the split
-   *  keys. Refuses before the prompt with the pure rule's codes (SPLIT_SUM,
+   *  transaction) when asked. The first buy rides the SAME transaction (t35u:
+   *  create + ATA + buy, v0 against the shared lookup table), so `firstBuy`
+   *  carries the create's signature. Refuses before the prompt with the pure rule's codes (SPLIT_SUM,
    *  SPLIT_TEAM_WALLET_REQUIRED, SPLIT_HOUR, SPLIT_HOLDERS_ON_PAIR,
    *  SPLIT_PRESALE_FIXED, MARKETING_BPS, MARKETING_WINDOW) and
    *  GOLD_NOT_DEPLOYED when the Gold program id is unconfigured. */
@@ -1481,22 +1479,6 @@ export function useSigma(): UseSigmaApi {
     [createLaunch]
   );
 
-  /** The marketing-allocation launch (spec §7.1). One transaction:
-   *
-   *    createAccount(mint, Token-2022, space for [TransferHook])   ← mint signs
-   *    initializeTransferHook(mint, authority None, paper-hands)
-   *    initializeMint2(mint, 6, authority = market PDA, no freeze)
-   *    create_launch_marketing(mode, root, delay, bps)
-   *    [ATA + buy, for an atomic first buy]
-   *
-   *  The mint is created by the CLIENT, not `init`ed by the program, because
-   *  Anchor's `init` cannot add a transfer-hook extension; the program then
-   *  proves the mint is fresh and hooked by exactly the paper-hands program
-   *  before minting into it. The mint keypair still partial-signs — for the
-   *  createAccount, not for the launch instruction.
-   *
-   *  The hook's authority is None (PublicKey.default on the wire) so nobody
-   *  can ever re-point the hook — the program refuses a mutable authority. */
   /** THE create since the fee-split pivot (docs/fee-split-pivot-2026-10-11.md
    *  §6.2, §6.7). Since t35u it is ONE transaction including the creator's
    *  first buy, the pump.fun create_v2 + ATA + buy shape:
@@ -1542,8 +1524,9 @@ export function useSigma(): UseSigmaApi {
           code: "DELAY_WITH_FIRST_BUY",
         });
       }
-      // Refused BEFORE the create is signed rather than reported as a failed
-      // second transaction: below MIN_BUY_LAMPORTS the program answers
+      // Refused BEFORE the create is signed, because the buy shares the
+      // create's transaction and a refused buy reverts the whole launch:
+      // below MIN_BUY_LAMPORTS the program answers
       // TradeTooSmall, and a pair (quote-asset) market refuses the lamport
       // `buy` this path sends (QuoteMarketUseV2) — its first buy is buy_v2 in
       // the pair asset, which this flow does not build.

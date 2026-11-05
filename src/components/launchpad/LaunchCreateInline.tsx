@@ -1278,10 +1278,9 @@ export function LaunchCreateInline({
      *  from the launch. */
     bigRed?: { signature: string } | { error: string; code: string } | null;
     /** The creator's first buy — since t35u the SAME transaction as the
-     *  create (Solana), so it carries the create's signature; the error arm
-     *  stays for the type's other producers. Absent/null when no first buy
-     *  was asked. */
-    firstBuy?: { signature: string } | { error: string; code: string } | null;
+     *  create (Solana), so it carries the create's signature and cannot fail
+     *  apart from the launch. Absent/null when no first buy was asked. */
+    firstBuy?: { signature: string } | null;
     /** Founder-curated only: publish_curated_snapshot's outcome after the
      *  metadata write (§3.4). The coin and its allocation exist either way; a
      *  failure means the slices are not on chain yet, the dashboard's
@@ -2394,8 +2393,8 @@ export function LaunchCreateInline({
             website: website.trim() || undefined,
           },
           // The FirstBuyModal's answer (0 = Skip / not offered). Sent by
-          // createSplitLaunch as the creator-signed buy right after the create:
-          // the 1.3% trade fee, no snipe fee.
+          // createSplitLaunch as the creator's buy IN the create transaction
+          // (t35u): the 1.3% trade fee, no snipe fee.
           firstBuySol,
           kind,
           degenMode: degen,
@@ -3978,13 +3977,6 @@ export function LaunchCreateInline({
                 launch (spec §1.3). The coin exists either way; a failure here
                 means the vault is not yet armed, which the dashboard's
                 Configure can fix — never reported as a failed launch. */}
-            {success.firstBuy && "error" in success.firstBuy && (
-              <div className="text-[11px] leading-relaxed text-amber-200">
-                Your coin is live, but your first buy didn&apos;t go through
-                {success.firstBuy.code ? ` (${success.firstBuy.code})` : ""}: {success.firstBuy.error}{" "}
-                The buy wasn&apos;t made — you can buy from the coin&apos;s page.
-              </div>
-            )}
             {success.bigRed && "error" in success.bigRed && (
               <div className="text-[11px] leading-relaxed text-amber-200">
                 Your coin is live, but Big Red wasn&apos;t configured on chain

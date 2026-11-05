@@ -2,8 +2,9 @@
 //
 //   1. Claim a pre-grinded sigma-suffix mint from /api/mint/grinded
 //   2. Upload the token graphic to S3 via /api/launchpad/upload
-//   3. Call useSigma.createFairLaunch(mint, firstBuySol) to sign +
-//      send the on-chain create tx
+//   3. Call useSigma.createSplitLaunch(mint, …) to sign + send the ONE
+//      on-chain transaction (create_launch_split_v3, plus the creator's
+//      first buy in the same transaction when one was asked)
 //   4. POST metadata to /api/launchpad/metadata WITH that signature,
 //      which the route verifies on chain and writes the row LIVE
 //
@@ -218,17 +219,14 @@ export interface LaunchPipelineResult {
   signature: string;
   imageUrl: string | null;
   bannerUrl: string | null;
-  /** Marketing launches only, when `firstBuySol > 0`: the first buy is a
-   *  SECOND transaction (the hooked launch plus a buy exceeds the 1,232-byte
-   *  packet), so it reports separately — its signature, or the error it
-   *  failed with. The launch above it succeeded either way; a form that
-   *  shows this must not read a failed buy as a failed launch. Absent on the
-   *  plain paths, where the first buy is atomic with the create. */
-  firstBuy?: { signature: string } | { error: string; code: string };
+  /** When `firstBuySol > 0`: the creator's first buy, which since t35u rides
+   *  the SAME transaction as the create (create_launch_split_v3 + ATA + buy),
+   *  so it carries the create's signature. It has no failure arm — a failed
+   *  buy reverts the launch, which throws like any failed create. */
+  firstBuy?: { signature: string };
   /** Big Red only: the configure_big_red SECOND transaction's outcome — its
-   *  signature, or the error it failed with. Same contract as `firstBuy`:
-   *  the launch above it landed either way, so this is reported, never
-   *  thrown. On failure the vault is not yet armed and nothing accrues to it
+   *  signature, or the error it failed with. The launch above it landed
+   *  either way, so this is reported, never thrown. On failure the vault is not yet armed and nothing accrues to it
    *  until the creator configures it from the dashboard; the form says so. */
   bigRed?: { signature: string } | { error: string; code: string };
   /** Founder-curated only: publish_curated_snapshot's outcome after the
@@ -578,8 +576,8 @@ export async function runFairLaunchPipeline(
   // hooked paths and because configure_big_red is `has_one = creator` on a
   // Market that must exist first.
   //
-  // NOT thrown on failure, by the same rule as `firstBuy`: the coin is on
-  // chain and the creator's rent has moved. A thrown error here would report
+  // NOT thrown on failure: the coin is on chain and the creator's rent has
+  // moved. A thrown error here would report
   // a failed launch that succeeded, and the retry it invites cannot re-create
   // an `init`ed mint. The vault is simply not yet armed — configure_big_red
   // can be sent again from the dashboard — and the form says exactly that.
