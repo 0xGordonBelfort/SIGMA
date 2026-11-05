@@ -113,8 +113,22 @@ export type SharedAltLoad =
   | { table: null; reason: string };
 
 /** Fetch and check the configured table. Never throws: a missing, closed,
- *  deactivated or incomplete table is reported, and the caller decides. */
-export async function loadSharedAlt(connection: Connection, treasury: PublicKey): Promise<SharedAltLoad> {
+ *  deactivated or incomplete table is reported, and the caller decides.
+ *
+ *  "Incomplete" is measured against what the transaction will LOAD. The
+ *  default is the atomic launch's list (`sharedAltRequired`), which does not
+ *  include the RecentBlockhashes sysvar — the atomic launch never names it.
+ *  A HELD launch (durable nonce, `withDurableNonce`) does, so its caller must
+ *  pass `{ heldLaunch: true }`: that checks `sharedAltRequiredForHeldLaunch`
+ *  and refuses a table without the sysvar, which would otherwise pass and
+ *  cost the held launch 31 of its 41 spare bytes. No caller passes it yet —
+ *  held launches are not wired into the app (DELAY_WITH_FIRST_BUY, option e).
+ *  The table create-shared-alt.ts builds always holds the sysvar. */
+export async function loadSharedAlt(
+  connection: Connection,
+  treasury: PublicKey,
+  opts: { heldLaunch?: boolean } = {}
+): Promise<SharedAltLoad> {
   const key = sharedAltAddress();
   if (!key) return { table: null, reason: "NEXT_PUBLIC_SIGMA_SHARED_ALT is not set for this cluster" };
   let table: AddressLookupTableAccount | null;
@@ -126,7 +140,8 @@ export async function loadSharedAlt(connection: Connection, treasury: PublicKey)
   if (!table) return { table: null, reason: `shared lookup table ${key.toBase58()} does not exist on this cluster` };
   if (!table.isActive()) return { table: null, reason: `shared lookup table ${key.toBase58()} is deactivated` };
   const have = new Set(table.state.addresses.map((a) => a.toBase58()));
-  const missing = sharedAltRequired(treasury).filter((a) => !have.has(a.toBase58()));
+  const required = opts.heldLaunch ? sharedAltRequiredForHeldLaunch(treasury) : sharedAltRequired(treasury);
+  const missing = required.filter((a) => !have.has(a.toBase58()));
   if (missing.length > 0) {
     return { table: null, reason: `shared lookup table is missing ${missing.map((m) => m.toBase58()).join(", ")}` };
   }
