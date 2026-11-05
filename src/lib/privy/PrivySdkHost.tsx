@@ -499,10 +499,13 @@ function SnapshotPublisher({
   );
 
   const stableSignAndSendSolanaTransaction = useCallback(
-    async ({ transaction, address }: SolanaSignArgs): Promise<Uint8Array> => {
+    async ({ transaction, address, chain }: SolanaSignArgs): Promise<Uint8Array> => {
       const { signature } = await signRef.current.solSignAndSend({
         transaction,
         wallet: walletFor(address),
+        // Same as signing: the cluster Privy reads (confirmation screen, lookup
+        // tables) and sends or sponsors on. Omitted = solana:mainnet.
+        ...(chain ? { chain } : {}),
         options: {
           // `sponsor` belongs INSIDE options on the React hook; at the top
           // level it silently does nothing. See useSignAndSubmit.

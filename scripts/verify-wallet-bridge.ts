@@ -238,9 +238,14 @@ async function main() {
     for (const chain of ["solana:mainnet", "solana:devnet", "solana:testnet"]) {
       check(host.includes(`"${chain}": {`), `PRIVY_CONFIG.solana.rpcs has an entry for ${chain}`);
     }
+    const forwards = host.match(/\.\.\.\(chain \? \{ chain \} : \{\}\)/g) ?? [];
     check(
-      /\.\.\.\(chain \? \{ chain \} : \{\}\)/.test(host),
+      /stableSignSolanaTransaction = useCallback\([\s\S]{0,400}?\.\.\.\(chain \? \{ chain \} : \{\}\)/.test(host),
       "stableSignSolanaTransaction forwards `chain` to Privy's signTransaction"
+    );
+    check(
+      /stableSignAndSendSolanaTransaction = useCallback\([\s\S]{0,500}?\.\.\.\(chain \? \{ chain \} : \{\}\)/.test(host) && forwards.length === 2,
+      "stableSignAndSendSolanaTransaction (sponsored) forwards `chain` too"
     );
   }
 
