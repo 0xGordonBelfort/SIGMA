@@ -68,6 +68,9 @@ import {
 /** Addresses per extend instruction: 20 keeps the extend tx well under the packet. */
 const EXTEND_CHUNK = 20;
 
+/** Slots to step back from the finalized slot for createLookupTable's recentSlot. */
+const RECENT_SLOT_MARGIN = 20;
+
 const BPF_UPGRADEABLE_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 
 /** The id a program's source pins with `declare_id!("…")`. */
@@ -245,7 +248,12 @@ async function main() {
     }
     have = new Set(acct.state.addresses.map((a) => a.toBase58()));
   } else {
-    const slot = await connection.getSlot("finalized");
+    // recentSlot must already be in the SlotHashes sysvar (the last 512
+    // slots, never the current one). A load-balanced RPC can report a
+    // "finalized" slot equal to the newest slot of the node that then
+    // simulates — "N is not a recent slot" (hit on devnet, 2026-11-05).
+    // Step back RECENT_SLOT_MARGIN slots: still far inside the window.
+    const slot = (await connection.getSlot("finalized")) - RECENT_SLOT_MARGIN;
     const [ix, addr] = AddressLookupTableProgram.createLookupTable({
       authority: payer.publicKey,
       payer: payer.publicKey,
