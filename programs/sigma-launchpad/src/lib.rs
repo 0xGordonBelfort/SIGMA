@@ -890,21 +890,19 @@ fn open_market(
 /// beside the args/accounts agreement, and `curated` passed into the fill
 /// (which sets threshold 0 / cap 10_000 BEFORE `MarketingAllocated` is
 /// emitted).
-#[allow(clippy::too_many_arguments)]
-fn create_launch_split_impl(
-    ctx: Context<CreateLaunchSplit>,
-    mode: LaunchMode,
-    whitelist_root: [u8; 32],
-    delay_seconds: u32,
-    hour_utc: u8,
-    team_wallet: Pubkey,
-    team_bps: u16,
-    dev_bps: u16,
-    holders_bps: u16,
-    marketing_bps: u16,
-    marketing_window_seconds: u32,
-    curated: bool,
-) -> Result<()> {
+/// The ONE create body behind `create_launch_split` (v1, farmed),
+/// `create_launch_split_v2` (any mode) and `create_launch_split_v3` (t35u:
+/// the program creates the hooked mint itself, create_v2 style). A macro, not
+/// a fn, because v1/v2 and v3 have different `Accounts` types (v3's mint is
+/// `init`); every account and bump is reached by the SAME field name, so the
+/// three doors expand the identical body and cannot drift. Moved here verbatim
+/// from `create_launch_split_impl` (2026-10-17); only `ctx`/argument names are
+/// macro parameters.
+macro_rules! create_launch_split_body {
+    ($ctx:ident, $mode:ident, $whitelist_root:ident, $delay_seconds:ident, $hour_utc:ident, $team_wallet:ident, $team_bps:ident, $dev_bps:ident, $holders_bps:ident, $marketing_bps:ident, $marketing_window_seconds:ident, $curated:ident) => {{
+    // Rebound to their plain names so the body reads exactly as the fn it
+    // was (and as verify-fee-invariants pins it).
+    let (ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated) = ($ctx, $mode, $whitelist_root, $delay_seconds, $hour_utc, $team_wallet, $team_bps, $dev_bps, $holders_bps, $marketing_bps, $marketing_window_seconds, $curated);
     require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
     require!(
         (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
@@ -1115,6 +1113,48 @@ fn create_launch_split_impl(
     });
     // `marketing::init_allocation` emitted MarketingAllocated itself.
     Ok(())
+    }};
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_launch_split_impl(
+    ctx: Context<CreateLaunchSplit>,
+    mode: LaunchMode,
+    whitelist_root: [u8; 32],
+    delay_seconds: u32,
+    hour_utc: u8,
+    team_wallet: Pubkey,
+    team_bps: u16,
+    dev_bps: u16,
+    holders_bps: u16,
+    marketing_bps: u16,
+    marketing_window_seconds: u32,
+    curated: bool,
+) -> Result<()> {
+    create_launch_split_body!(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated)
+}
+
+/// `create_launch_split_v3`'s body: the same create, on a mint the program
+/// created in this instruction (Anchor `init` + TransferHook → sigma_gold,
+/// authority None, mint authority = market PDA, no freeze authority). The
+/// fresh-mint and extension checks inside the body still run and still hold —
+/// by construction now, not by trusting the client's three setup instructions.
+#[allow(clippy::too_many_arguments)]
+fn create_launch_split_v3_impl(
+    ctx: Context<CreateLaunchSplitV3>,
+    mode: LaunchMode,
+    whitelist_root: [u8; 32],
+    delay_seconds: u32,
+    hour_utc: u8,
+    team_wallet: Pubkey,
+    team_bps: u16,
+    dev_bps: u16,
+    holders_bps: u16,
+    marketing_bps: u16,
+    marketing_window_seconds: u32,
+    curated: bool,
+) -> Result<()> {
+    create_launch_split_body!(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated)
 }
 
 #[program]
@@ -1688,6 +1728,34 @@ pub mod sigma_launchpad {
         marketing_mode: u8,
     ) -> Result<()> {
         create_launch_split_impl(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, marketing::curated_from_mode(marketing_mode)?)
+    }
+
+    /// `create_launch_split_v2` with the MINT CREATED HERE (t35u, the
+    /// pump.fun `create_v2` shape): the program `init`s the Token-2022 mint
+    /// with the sigma_gold hook (authority None) and the market PDA as mint
+    /// authority, instead of trusting three client instructions to have done
+    /// it. Same eleven arguments as v2, same body (`create_launch_split_body!`),
+    /// same accounts minus the Rent sysvar, and the mint now SIGNS. Exists so
+    /// the creator's create, ATA and first buy fit ONE transaction (v0 + the
+    /// shared SIGMA lookup table): with the hook kept, the client-side mint
+    /// setup was what pushed it past 1,232 bytes. A NEW instruction, not a
+    /// change to v1/v2, because those are deployed wire.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_launch_split_v3(
+        ctx: Context<CreateLaunchSplitV3>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        hour_utc: u8,
+        team_wallet: Pubkey,
+        team_bps: u16,
+        dev_bps: u16,
+        holders_bps: u16,
+        marketing_bps: u16,
+        marketing_window_seconds: u32,
+        marketing_mode: u8,
+    ) -> Result<()> {
+        create_launch_split_v3_impl(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, marketing::curated_from_mode(marketing_mode)?)
     }
 
     /* ── Marketing bolt-on (docs/marketing-pivot-2026-10-11.md) — the handlers
@@ -5755,6 +5823,129 @@ pub struct CreateLaunchSplit<'info> {
     pub rent: Sysvar<'info, Rent>,
 }
 
+/// `create_launch_split_v3` (t35u) — `CreateLaunchSplit` with the mint
+/// CREATED by the program (the only difference) and no Rent sysvar. Same
+/// field names, so `create_launch_split_body!` expands unchanged.
+#[derive(Accounts)]
+pub struct CreateLaunchSplitV3<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The launch mint, CREATED HERE (create_v2 style, t35u): a fresh
+    /// Token-2022 mint whose keypair signs the transaction, with exactly one
+    /// extension — TransferHook → sigma_gold, authority None (nobody can ever
+    /// repoint it) — decimals TOKEN_DECIMALS, mint authority = the market PDA
+    /// (revoked in the body after the supply is minted), no freeze authority.
+    /// Replaces the three client instructions (createAccount,
+    /// initializeTransferHook, initializeMint2) v1/v2 trust the client to
+    /// send, which is what lets create + ATA + first buy fit one transaction.
+    /// Declared after `market` (its authority) and before `vault_token`
+    /// (which Anchor initializes against it).
+    #[account(
+        init,
+        payer = creator,
+        mint::decimals = TOKEN_DECIMALS,
+        mint::authority = market,
+        mint::token_program = token_program,
+        extensions::transfer_hook::program_id = gold_program,
+    )]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+        token::token_program = token_program,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    /// Armed later only when the split gives the dev a share (O3).
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["gold", mint] on sigma_gold — created by the CPI.
+    #[account(
+        mut,
+        seeds = [GOLD_CONFIG_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_config: UncheckedAccount<'info>,
+    /// CHECK: ["gold_vault", mint] on sigma_gold — the holders' vault, a
+    /// system-owned PDA the CPI makes rent-exempt.
+    #[account(
+        mut,
+        seeds = [GOLD_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_vault: UncheckedAccount<'info>,
+    /// CHECK: ["extra-account-metas", mint] on sigma_gold — the composite
+    /// hook's validation account, created by the CPI.
+    #[account(
+        mut,
+        seeds = [sigma_gold::constants::EXTRA_ACCOUNT_METAS_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    /// The locked division of the creator leg.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + LaunchSplit::INIT_SPACE,
+        seeds = [SPLIT_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub launch_split: Box<Account<'info, LaunchSplit>>,
+    /// The marketing ledger — present exactly when `marketing_bps > 0`.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + marketing::MarketingAllocation::INIT_SPACE,
+        seeds = [MARKETING_ALLOCATION_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub marketing_allocation: Option<Box<Account<'info, marketing::MarketingAllocation>>>,
+    /// The airdrop bucket — authority = the MARKET PDA, which signs every
+    /// claim transfer and the settle burn. Present exactly when the ledger is.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [MARKETING_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = market,
+        token::token_program = token_program,
+    )]
+    pub marketing_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub gold_program: Program<'info, SigmaGold>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
+    // No `rent` sysvar: nothing here reads it as an account (Anchor's `init`
+    // and the Gold CPI use `Rent::get()`), and one account less is 32 bytes
+    // less in the atomic create + ATA + buy transaction.
+}
+
 /* ── Bagwork accounts (BAGWORK_CONTRACT_SPEC.md) — APPENDED ───────────────── */
 
 #[derive(Accounts)]
@@ -7352,5 +7543,88 @@ mod migration_fee_tests {
         // account (890_880 lamports at the default rent) or the runtime
         // rejects the transaction.
         assert!(MIGRATION_FEE_LAMPORTS > Rent::default().minimum_balance(0));
+    }
+}
+
+/// t35u: `create_launch_split_v3` — the program-created hooked mint (pump.fun
+/// create_v2 style) that lets create + ATA + first buy fit ONE v0
+/// transaction with the shared lookup table. Pins the wire the client
+/// (`buildCreateLaunchSplitV3Instruction`) encodes: discriminator, the v2
+/// argument bytes unchanged, 16 accounts in v2's order minus `rent`, and the
+/// mint a SIGNER (it is `init`ed here).
+#[cfg(test)]
+mod create_launch_split_v3_tests {
+    use super::*;
+    use anchor_lang::{Discriminator, InstructionData, ToAccountMetas};
+
+    #[test]
+    fn discriminator_is_anchors_for_the_name() {
+        assert_eq!(
+            crate::instruction::CreateLaunchSplitV3::DISCRIMINATOR,
+            &[78, 146, 57, 173, 178, 67, 64, 195]
+        );
+    }
+
+    #[test]
+    fn arguments_are_v2s_bytes_unchanged() {
+        let v2 = crate::instruction::CreateLaunchSplitV2 {
+            mode: LaunchMode::FairLaunch,
+            whitelist_root: [7u8; 32],
+            delay_seconds: 0,
+            hour_utc: 14,
+            team_wallet: Pubkey::new_unique(),
+            team_bps: 15,
+            dev_bps: 15,
+            holders_bps: 20,
+            marketing_bps: 500,
+            marketing_window_seconds: 86_400,
+            marketing_mode: 1,
+        };
+        let v3 = crate::instruction::CreateLaunchSplitV3 {
+            mode: LaunchMode::FairLaunch,
+            whitelist_root: v2.whitelist_root,
+            delay_seconds: v2.delay_seconds,
+            hour_utc: v2.hour_utc,
+            team_wallet: v2.team_wallet,
+            team_bps: v2.team_bps,
+            dev_bps: v2.dev_bps,
+            holders_bps: v2.holders_bps,
+            marketing_bps: v2.marketing_bps,
+            marketing_window_seconds: v2.marketing_window_seconds,
+            marketing_mode: v2.marketing_mode,
+        };
+        let (a, b) = (v2.data(), v3.data());
+        // 8 discriminator + 1 + 32 + 4 + 1 + 32 + 2·4 + 4 + 1 = 91 (CREATE_LAUNCH_SPLIT_V3_DATA_BYTES)
+        assert_eq!(b.len(), 91);
+        assert_eq!(a[8..], b[8..]);
+    }
+
+    #[test]
+    fn accounts_are_v2s_minus_rent_with_the_mint_signing() {
+        let mint = Pubkey::new_unique();
+        let v3 = crate::accounts::CreateLaunchSplitV3 {
+            config: Pubkey::new_unique(),
+            market: Pubkey::new_unique(),
+            mint,
+            vault_token: Pubkey::new_unique(),
+            vault: Pubkey::new_unique(),
+            creator: Pubkey::new_unique(),
+            big_red_state: Pubkey::new_unique(),
+            gold_config: Pubkey::new_unique(),
+            gold_vault: Pubkey::new_unique(),
+            extra_account_meta_list: Pubkey::new_unique(),
+            launch_split: Pubkey::new_unique(),
+            marketing_allocation: None,
+            marketing_vault: None,
+            gold_program: Pubkey::new_unique(),
+            token_program: Pubkey::new_unique(),
+            system_program: Pubkey::new_unique(),
+        }
+        .to_account_metas(None);
+        // Optional accounts encode as the program-id placeholder: always 16 metas.
+        assert_eq!(v3.len(), 16);
+        assert_eq!(v3[2].pubkey, mint);
+        assert!(v3[2].is_signer && v3[2].is_writable, "the mint is init'ed by v3, so it signs");
+        assert!(!v3.iter().any(|x| x.pubkey == anchor_lang::solana_program::sysvar::rent::ID));
     }
 }

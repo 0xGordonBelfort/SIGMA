@@ -539,8 +539,10 @@ export async function runFairLaunchPipeline(
     // trade already routes by them), the Gold config + vault created by CPI
     // with the hour pinned, and the marketing allocation minted into its
     // vault when asked. Kind, root and timer map as the legacy creators did;
-    // the first buy is a second transaction, reported in `result.firstBuy`,
-    // never thrown. Every argument was validated above.
+    // since t35u the first buy rides the SAME transaction (create_launch_
+    // split_v3 + ATA + buy, v0 with the shared lookup table), so it lands
+    // with the create or the whole launch fails; `result.firstBuy` carries
+    // the shared signature. Every argument was validated above.
     result = await sigma.createSplitLaunch(mintKeypair, {
       kind: input.kind,
       whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,

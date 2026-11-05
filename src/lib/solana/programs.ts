@@ -59,6 +59,7 @@ import {
   GATE_MODE_OPEN,
   GATE_MODE_WHITELIST,
   MARKETING_MODE_CURATED,
+  MARKETING_MODE_FARMED,
   MEMBER_STATUS_APPROVED,
   MEMBER_STATUS_CLEARED,
   MEMBER_STATUS_REMOVED,
@@ -1483,6 +1484,15 @@ export const CREATE_LAUNCH_SPLIT_ACCOUNT_COUNT = 17;
 export const CREATE_LAUNCH_SPLIT_DATA_BYTES = 8 + 1 + 32 + 4 + 1 + 32 + 2 + 2 + 2 + 2 + 4;
 /** create_launch_split_v2: v1's 90 bytes + `marketing_mode: u8`. */
 export const CREATE_LAUNCH_SPLIT_V2_DATA_BYTES = CREATE_LAUNCH_SPLIT_DATA_BYTES + 1;
+// create_launch_split_v3 (t35u) — v2's eleven args and accounts, but the
+// PROGRAM creates the hooked Token-2022 mint (create_v2 style), so the mint
+// SIGNS this instruction and the Rent sysvar is gone. sha256("global:
+// create_launch_split_v3")[..8].
+const IX_CREATE_LAUNCH_SPLIT_V3_DISCRIMINATOR = Uint8Array.from([78, 146, 57, 173, 178, 67, 64, 195]);
+/** create_launch_split_v3: v2's accounts minus the Rent sysvar. */
+export const CREATE_LAUNCH_SPLIT_V3_ACCOUNT_COUNT = 16;
+/** create_launch_split_v3: v2's 91 bytes — the mode byte is ALWAYS sent (0 farmed, 1 curated). */
+export const CREATE_LAUNCH_SPLIT_V3_DATA_BYTES = CREATE_LAUNCH_SPLIT_V2_DATA_BYTES;
 
 export interface CreateLaunchSplitInstructionArgs {
   mint: PublicKey;
@@ -1634,6 +1644,40 @@ export function buildCreateLaunchSplitInstruction(args: CreateLaunchSplitInstruc
       )
     ),
   });
+}
+
+/** sigma_launchpad::create_launch_split_v3 (t35u) — the create of the
+ *  ATOMIC launch: the program `init`s the Token-2022 mint (TransferHook →
+ *  sigma_gold, authority None; mint authority the market PDA), so the
+ *  client sends NO createAccount / initializeTransferHook / initializeMint2.
+ *  Built from the v1/v2 builder — same validation, same accounts in the same
+ *  order — then: the mint signs (Anchor `init` without seeds needs the
+ *  keypair), the Rent sysvar is dropped (the program has none), and the data
+ *  is v2's: the v3 discriminator, the ten v1 args, the mode byte always
+ *  (0 = farmed OPEN/WHITELIST, 1 = founder-curated). The caller must pass the
+ *  mint keypair as an extra signer. */
+export function buildCreateLaunchSplitV3Instruction(args: CreateLaunchSplitInstructionArgs): TransactionInstruction {
+  const base = buildCreateLaunchSplitInstruction(args);
+  const curated = (args.marketingMode ?? "OPEN") === "CURATED";
+  const keys = base.keys
+    .filter((k) => !k.pubkey.equals(SYSVAR_RENT_PUBKEY))
+    .map((k) => (k.pubkey.equals(args.mint) ? { ...k, isSigner: true, isWritable: true } : k));
+  if (keys.length !== CREATE_LAUNCH_SPLIT_V3_ACCOUNT_COUNT) {
+    throw new Error(`create_launch_split_v3: expected ${CREATE_LAUNCH_SPLIT_V3_ACCOUNT_COUNT} accounts, built ${keys.length}`);
+  }
+  // v1/v2 data minus their discriminator (and v2's trailing mode byte).
+  const argsBytes = base.data.subarray(8, CREATE_LAUNCH_SPLIT_DATA_BYTES);
+  const data = Buffer.from(
+    concatBytes(
+      IX_CREATE_LAUNCH_SPLIT_V3_DISCRIMINATOR,
+      argsBytes,
+      encodeU8(curated ? MARKETING_MODE_CURATED : MARKETING_MODE_FARMED)
+    )
+  );
+  if (data.length !== CREATE_LAUNCH_SPLIT_V3_DATA_BYTES) {
+    throw new Error(`create_launch_split_v3: expected ${CREATE_LAUNCH_SPLIT_V3_DATA_BYTES} data bytes, built ${data.length}`);
+  }
+  return new TransactionInstruction({ programId: SIGMA_PROGRAM_ID, keys, data });
 }
 
 /* ── The marketing bolt-on, on the launchpad (pivot §6.2; Stream M) ─────────

@@ -243,6 +243,11 @@ const CASES: Case[] = [
   // accounts, the ten args and `marketing_mode: u8` (91 bytes, exact under
   // 2c). The farmed modes stay on v1 (the two cases above); 2f pins which
   // discriminator each mode sends.
+  // t35u: the program-created hooked mint (one-transaction create + ATA + buy).
+  { ix: "create_launch_split_v3", idl: lpIdl, via: "buildCreateLaunchSplitV3Instruction (team 10 / dev 20 / holders 20, hour 9, farmed marketing 20% over 7 d — mint signs, no rent)",
+    build: () => lp.buildCreateLaunchSplitV3Instruction({ ...SPLIT_ARGS, hourUtc: 9, teamWallet: TEAM_WALLET, teamBps: 10, devBps: 20, holdersBps: 20, marketingBps: 2000, marketingWindowSeconds: 7 * 86_400 }) },
+  { ix: "create_launch_split_v3", idl: lpIdl, via: "buildCreateLaunchSplitV3Instruction (dev 50, marketing 10% founder-curated)",
+    build: () => lp.buildCreateLaunchSplitV3Instruction({ ...SPLIT_ARGS, hourUtc: 255, teamWallet: null, teamBps: 0, devBps: 50, holdersBps: 0, marketingBps: 1000, marketingWindowSeconds: 21 * 86_400, marketingMode: "CURATED" }) },
   { ix: "create_launch_split_v2", idl: lpIdl, via: "buildCreateLaunchSplitInstruction (marketing 10% founder-curated — v2 wire, 91 B)",
     build: () => lp.buildCreateLaunchSplitInstruction({ ...SPLIT_ARGS, hourUtc: 255, teamWallet: null, teamBps: 0, devBps: 50, holdersBps: 0, marketingBps: 1000, marketingWindowSeconds: 21 * 86_400, marketingMode: "CURATED" }) },
   // Review 2026-11-01: every SOL buy/sell appends the creator's

@@ -1274,9 +1274,10 @@ export function LaunchCreateInline({
      *  rides in the create itself on both chains, so it cannot land apart
      *  from the launch. */
     bigRed?: { signature: string } | { error: string; code: string } | null;
-    /** The creator's first buy — a SECOND transaction after the create. The
-     *  coin exists either way; a failure is reported, never read as a failed
-     *  launch. Absent/null when no first buy was asked. */
+    /** The creator's first buy — since t35u the SAME transaction as the
+     *  create (Solana), so it carries the create's signature; the error arm
+     *  stays for the type's other producers. Absent/null when no first buy
+     *  was asked. */
     firstBuy?: { signature: string } | { error: string; code: string } | null;
     /** Founder-curated only: publish_curated_snapshot's outcome after the
      *  metadata write (§3.4). The coin and its allocation exist either way; a
@@ -2453,7 +2454,7 @@ export function LaunchCreateInline({
         marketingCurated: marketing?.mode === "CURATED",
         // configure_big_red's own outcome, when Big Red was armed.
         bigRed: result.bigRed ?? null,
-        // The first buy's own outcome (a second transaction), when one was asked.
+        // The first buy's outcome (t35u: the same transaction as the create), when one was asked.
         firstBuy: result.firstBuy ?? null,
         // publish_curated_snapshot's own outcome, when the mode is Curated.
         curatedPublish: result.curatedPublish ?? null,

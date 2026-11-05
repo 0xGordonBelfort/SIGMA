@@ -353,30 +353,26 @@ pub mod sigma_gold {
             GoldError::BadRow
         );
         let now = Clock::get()?.unix_timestamp;
-        if paperhands::period_over(row.first_claim_at, now) {
-            // The row is left as is: a stale window is harmless once nothing
-            // reads it again.
-            return Ok(());
+        // The decision itself (period over → pass; self-move into an
+        // ImmutableOwner account → pass; otherwise measure against 20 % of
+        // the claim per 24 h unless the excess is prepaid) is the pure
+        // `paperhands::on_outflow`, host-tested there (t35u: moved verbatim
+        // out of this handler so a claimer → fresh-wallet move is pinned by
+        // a test, not only by reading). It reads the ImmutableOwner flag only
+        // when the owners match, as before.
+        let dst_ai = ctx.accounts.destination_token.to_account_info();
+        if paperhands::on_outflow(
+            &mut row,
+            &src_owner,
+            &dst_owner,
+            || has_immutable_owner(&dst_ai),
+            row_ai.is_writable,
+            amount,
+            now,
+        )? {
+            store_row(row_ai, &row)?;
         }
-        // A claimant moving between its own accounts is not an outflow — but
-        // only when the destination can never change hands. Token-2022
-        // refuses SetAuthority(AccountOwner) solely for accounts carrying
-        // ImmutableOwner (ATAs always do); a plain account without it could be
-        // handed to a fresh key with no transfer and no hook, so a self-move
-        // into one is a handover in two steps and is measured like any other
-        // outflow.
-        if src_owner == dst_owner
-            && has_immutable_owner(&ctx.accounts.destination_token.to_account_info())?
-        {
-            return Ok(());
-        }
-        // The list marks extra 9 writable (Anchor would check this for a named
-        // `mut` field; here it is explicit). A read-only pass could only come
-        // from a list this program did not write.
-        require!(row_ai.is_writable, GoldError::BadRow);
-        let free = paperhands::free_amount(row.claimed);
-        paperhands::apply_outflow(&mut row, amount, now, free)?;
-        store_row(row_ai, &row)
+        Ok(())
     }
 
     /// Pay what the wallet has earned, out of the vault, signed by the

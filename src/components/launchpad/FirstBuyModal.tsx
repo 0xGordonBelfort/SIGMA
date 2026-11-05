@@ -5,7 +5,8 @@
 // pre-sign check has passed; nothing is signed until the creator answers.
 //
 //   • Buy & Create → the amount goes to the create call as `firstBuySol`
-//     (createSplitLaunch sends it, creator-signed, right after the create).
+//     (createSplitLaunch sends it IN the create's transaction — t35u: create
+//     + ATA + buy, one v0 tx against the shared lookup table, all or nothing).
 //   • Skip         → firstBuySol 0, exactly today's flow.
 //   • Esc / ✕ / scrim → CANCEL: back to the form, nothing created.
 //
@@ -39,7 +40,7 @@ export interface FirstBuyModalProps {
   onCancel: () => void;
   /** Create with no first buy (firstBuySol 0) — today's flow. */
   onSkip: () => void;
-  /** Create, then buy `firstBuySol` SOL as the creator. */
+  /** Create AND buy `firstBuySol` SOL as the creator, in one transaction (t35u). */
   onConfirm: (firstBuySol: number) => void;
   /** Reads the on-chain Config and the wallet's SOL balance (useSigma). */
   loadContext: () => Promise<{ config: FirstBuyConfig | null; balanceLamports: bigint | null }>;

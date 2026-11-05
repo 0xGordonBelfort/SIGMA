@@ -1608,6 +1608,9 @@ function main() {
         "sweep_stalled_lp_reserve", "top_up_big_red", "update_config",
         // Review 2026-11-01: the fee-vault drain and the failed-presale exits.
         "claim_fee_vault", "close_contribution", "refund_presale",
+        // t35u: the program-created hooked mint, for the one-transaction
+        // create + ATA + first buy (same body as v1/v2 via create_launch_split_body!).
+        "create_launch_split_v3",
       ];
       const lpIdlIx = existsSync(idlPath)
         ? ((JSON.parse(readFileSync(idlPath, "utf8")) as { instructions: { name: string }[] }).instructions ?? []).map((i) => i.name).sort()
