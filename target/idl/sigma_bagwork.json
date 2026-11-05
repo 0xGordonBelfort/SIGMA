@@ -1,0 +1,1544 @@
+{
+  "address": "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm",
+  "metadata": {
+    "name": "sigma_bagwork",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma Bagwork — the Token-2022 transfer hook that carries the creator-set reflection tax, the two-gate sell throttle and the $1,000 floor on every movement of a Bagwork launch mint (BAGWORK_CONTRACT_SPEC.md)"
+  },
+  "instructions": [
+    {
+      "name": "enroll",
+      "docs": [
+        "Create a wallet's row. Anyone may pay it for any wallet; it grants",
+        "nothing but a ledger entry. Enrolling with the wallet's token account",
+        "counts its balance into the eligible supply from now on — never",
+        "retroactively: `acc_paid` starts at the current index."
+      ],
+      "discriminator": [
+        58,
+        12,
+        36,
+        3,
+        142,
+        28,
+        1,
+        43
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "owner"
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  97,
+                  103,
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "holder",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "owner_token",
+          "docs": [
+            "The wallet's token account for the mint, if it already holds: its",
+            "balance joins the eligible supply from now on."
+          ],
+          "optional": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "initialize",
+      "docs": [
+        "Told by the venue at creation (A9): the launchpad's `create_launch_bagwork`",
+        "CPIs this with the market PDA signing. Verifies the mint carries exactly",
+        "the two extensions the spec requires, configured immutably, records the",
+        "counterparties, and writes the hook's validation account.",
+        "⚠️ TAKES NO FLOOR INPUT, DELIBERATELY. It used to take `stable_decimals`",
+        "and a `quote_usd_pool` account, both of them the creator's to choose and",
+        "neither of them checked against anything — see `floor_reading` for",
+        "what that bought an attacker. The floor now reads this launch's OWN pool",
+        "and PDAs derived from this launch's OWN mint, so there is nothing left",
+        "here for a creator to supply."
+      ],
+      "discriminator": [
+        175,
+        175,
+        109,
+        31,
+        13,
+        152,
+        155,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "docs": [
+            "The launchpad's market PDA for this mint, signing through the",
+            "`create_launch_bagwork` CPI: only the venue introduces a launch here."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  97,
+                  103,
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "extra_account_meta_list",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  116,
+                  114,
+                  97,
+                  45,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "accumulator_authority",
+          "docs": [
+            "vault and signs claim payouts."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  97,
+                  103,
+                  119,
+                  111,
+                  114,
+                  107,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "accumulator_vault"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "tax_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "quote_holdings",
+      "docs": [
+        "The contract's OWN valuation of `balance`, read off THIS LAUNCH'S OWN",
+        "POOL (§4.6) — the same function the hook judges the floor by, over the",
+        "same seeds-bound accounts.",
+        "",
+        "Returns a `FloorQuote`: the value, THE FLOOR IT IS MEASURED AGAINST, the",
+        "unit both are in, and the status. The original signature returned a bare",
+        "`u64` of micro-dollars and collapsed all four, which is the shape of the",
+        "defect this round removed — a caller could not tell a worthless bag from",
+        "a floor that had quietly stopped working, nor a priced reading from one",
+        "measured against no floor at all.",
+        "",
+        "⚠️ RENAMED from `quote_holdings_usd`: the answer is no longer in dollars",
+        "on any path — `FLOOR_SOL` is the only floor, so a `Priced` reading is",
+        "lamports and nothing else is priced. A wire change, permitted because",
+        "this program has never been deployed."
+      ],
+      "discriminator": [
+        207,
+        36,
+        236,
+        53,
+        214,
+        197,
+        16,
+        233
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  97,
+                  103,
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "BagworkConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "BagworkConfig"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "pool",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "BagworkConfig"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                119,
+                12,
+                250,
+                243,
+                31,
+                60,
+                50,
+                207,
+                164,
+                117,
+                56,
+                42,
+                22,
+                23,
+                44,
+                4,
+                54,
+                146,
+                59,
+                30,
+                61,
+                140,
+                253,
+                166,
+                37,
+                165,
+                34,
+                20,
+                166,
+                69,
+                109
+              ]
+            }
+          }
+        },
+        {
+          "name": "quote_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "BagworkConfig"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "pool_quote",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "BagworkConfig"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                119,
+                12,
+                250,
+                243,
+                31,
+                60,
+                50,
+                207,
+                164,
+                117,
+                56,
+                42,
+                22,
+                23,
+                44,
+                4,
+                54,
+                146,
+                59,
+                30,
+                61,
+                140,
+                253,
+                166,
+                37,
+                165,
+                34,
+                20,
+                166,
+                69,
+                109
+              ]
+            }
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "balance",
+          "type": "u64"
+        }
+      ],
+      "returns": {
+        "defined": {
+          "name": "FloorQuote"
+        }
+      }
+    },
+    {
+      "name": "restore_venue_transfer",
+      "docs": [
+        "Make a venue↔venue movement whole (A9's corollary, A10 (d)): the fee",
+        "Token-2022 withheld in one of the venue's own accounts goes straight",
+        "back into that account. Only the launchpad's market PDA may ask, and",
+        "only for an account the venue owns, so nothing can be routed anywhere else."
+      ],
+      "discriminator": [
+        130,
+        110,
+        232,
+        245,
+        141,
+        126,
+        218,
+        174
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "docs": [
+            "The launchpad's market PDA, signing through `migrate`."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  97,
+                  103,
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "docs": [
+            "Read-only: `withdraw_withheld_tokens_from_accounts` moves withheld fees",
+            "between token accounts and never writes the mint — and `migrate` holds",
+            "the mint read-only, so asking for it writable here would be an",
+            "escalation the runtime refuses."
+          ]
+        },
+        {
+          "name": "token_account",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "settle_claim",
+      "docs": [
+        "Fold what the wallet has earned into its pending balance, zero it, and",
+        "return the amount due. The launchpad's `claim_reflections` calls this",
+        "and then pays that amount, grossed up, from the accumulator vault."
+      ],
+      "discriminator": [
+        205,
+        203,
+        21,
+        66,
+        255,
+        231,
+        209,
+        155
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "holder"
+          ]
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  97,
+                  103,
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "BagworkConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "holder",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "BagworkConfig"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [],
+      "returns": "u64"
+    },
+    {
+      "name": "transfer_hook",
+      "docs": [
+        "THE HOOK. Token-2022 invokes this after moving the tokens and withholding",
+        "the fee, with the accounts the validation list names. Refuses when the",
+        "wall binds; otherwise accounts for the movement in O(1)."
+      ],
+      "discriminator": [
+        105,
+        37,
+        101,
+        197,
+        75,
+        251,
+        102,
+        26
+      ],
+      "accounts": [
+        {
+          "name": "source_token"
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "destination_token"
+        },
+        {
+          "name": "owner"
+        },
+        {
+          "name": "extra_account_meta_list",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  116,
+                  114,
+                  97,
+                  45,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  97,
+                  103,
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "holder_source",
+          "docs": [
+            "validation list; may be uninitialized (then the source is a",
+            "counterparty, or the transfer is refused as NotEnrolled)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "holder_destination",
+          "docs": [
+            "receiver has not enrolled and earns nothing until it does."
+          ],
+          "writable": true
+        },
+        {
+          "name": "launchpad_program"
+        },
+        {
+          "name": "market"
+        },
+        {
+          "name": "dex_program"
+        },
+        {
+          "name": "pool"
+        },
+        {
+          "name": "quote_config",
+          "docs": [
+            "curve's quote side is counted in. EMPTY MEANS SOL. Seeds-derived by the",
+            "validation list from the mint, and re-bound to it in `floor_reading`."
+          ]
+        },
+        {
+          "name": "pool_quote",
+          "docs": [
+            "graduated venue. EMPTY MEANS SOL.",
+            "",
+            "⚠️ THIS IS THE LAST ACCOUNT ON THE FLOOR'S PATH. [\"usd_stables\"] used to",
+            "follow it; the floor is one compiled constant now, so every account the",
+            "floor reads is a PDA of this launch's own mint."
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "withdraw_withheld_to_vault",
+      "docs": [
+        "Permissionless: move everything harvested to the mint into the",
+        "accumulator vault. Anyone may first run Token-2022's own",
+        "`harvest_withheld_tokens_to_mint` over any receiving accounts; this",
+        "program is the withdraw authority and the vault the only destination."
+      ],
+      "discriminator": [
+        18,
+        233,
+        252,
+        119,
+        42,
+        171,
+        14,
+        9
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  97,
+                  103,
+                  119,
+                  111,
+                  114,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "writable": true
+        },
+        {
+          "name": "accumulator_vault",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "BagworkConfig",
+      "discriminator": [
+        235,
+        131,
+        93,
+        49,
+        63,
+        223,
+        49,
+        169
+      ]
+    },
+    {
+      "name": "HolderState",
+      "discriminator": [
+        222,
+        82,
+        176,
+        75,
+        3,
+        75,
+        155,
+        184
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "BagworkFloorStatusChanged",
+      "discriminator": [
+        68,
+        70,
+        202,
+        249,
+        113,
+        44,
+        232,
+        84
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "TaxTooHigh",
+      "msg": "the reflection tax is bounded at 300 bps"
+    },
+    {
+      "code": 6001,
+      "name": "MintHookMismatch",
+      "msg": "the mint does not carry Sigma's transfer hook, or its hook authority is not burned"
+    },
+    {
+      "code": 6002,
+      "name": "MintFeeConfigMismatch",
+      "msg": "the mint's transfer-fee config does not match: rate must equal the tax, maximum fee unbounded, config authority burned, withdraw authority the Bagwork PDA"
+    },
+    {
+      "code": 6003,
+      "name": "WrongAccumulatorVault",
+      "msg": "the accumulator vault is not owned by the launchpad's bagwork vault authority for this mint"
+    },
+    {
+      "code": 6004,
+      "name": "WrongVenueAccount",
+      "msg": "a venue account on the floor's path does not belong to this launch"
+    },
+    {
+      "code": 6005,
+      "name": "NotTransferring",
+      "msg": "execute may only run inside a Token-2022 transfer of this mint"
+    },
+    {
+      "code": 6006,
+      "name": "NotEnrolled",
+      "msg": "the wallet is not enrolled: enroll it before its first movement out"
+    },
+    {
+      "code": 6007,
+      "name": "WrongHolder",
+      "msg": "holder row does not belong to this wallet and mint"
+    },
+    {
+      "code": 6008,
+      "name": "CounterpartyCannotEnroll",
+      "msg": "a counterparty (the venue's own account) cannot be enrolled"
+    },
+    {
+      "code": 6009,
+      "name": "HardWall",
+      "msg": "hard wall: cumulative outflows in this window would exceed 20% of the window base while the bag is worth 10 SOL or more — 10 SOL is the only floor, and a launch not quoted in SOL has none at all, so its wall never lifts"
+    },
+    {
+      "code": 6010,
+      "name": "FloorNoVenueReserves",
+      "msg": "the wall stands and the 10 SOL floor cannot lift it: neither the curve nor the AMM has reserves on both sides, so this launch has no price yet"
+    },
+    {
+      "code": 6011,
+      "name": "FloorQuoteHasNoFloor",
+      "msg": "the wall stands and no floor can lift it: this launch is quoted in an asset the program has no floor constant for — 10 SOL on a SOL-quoted launch is the only floor, and every other quote asset has none"
+    },
+    {
+      "code": 6012,
+      "name": "FloorQuoteDecimalsMismatch",
+      "msg": "the wall stands and the 10 SOL floor cannot lift it: this launch's own quote descriptor disagrees with the program's SOL_DECIMALS about the quote asset's scale"
+    },
+    {
+      "code": 6013,
+      "name": "FloorEmptyBag",
+      "msg": "the wall stands and no floor can lift it: this wallet's ledger row tracks a zero balance while tokens are moving out of it, so there is nothing to value — the row was created without the wallet's token account and is desynced from the chain"
+    },
+    {
+      "code": 6014,
+      "name": "FloorUnconsulted",
+      "msg": "internal: the wall refused without the floor having been consulted — this is a bug in sigma-bagwork, not a statement about the bag"
+    },
+    {
+      "code": 6015,
+      "name": "NotAVenueAccount",
+      "msg": "the token account's owner is not one of the venue's own accounts"
+    },
+    {
+      "code": 6016,
+      "name": "MathOverflow",
+      "msg": "math overflow"
+    }
+  ],
+  "types": [
+    {
+      "name": "BagworkConfig",
+      "docs": [
+        "Per-launch config and the reflection accumulator's index — PDA [\"bagwork\", mint].",
+        "",
+        "One row for the whole launch. The index is the Synthetix/MasterChef shape:",
+        "`acc_per_share` grows by tax × 2^64 / eligible_supply on every taxed",
+        "movement, and a holder's claimable is pending + tracked_balance ×",
+        "(acc_per_share − acc_paid) / 2^64. Nothing loops over holders."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "tax_bps",
+            "docs": [
+              "The creator's reflection tax, 0..=300 bps. Immutable: the mint's",
+              "transfer-fee config carries the same rate with its authority burned."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "curve_vault_authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "big_red",
+            "type": "pubkey"
+          },
+          {
+            "name": "accumulator_authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "accumulator_vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "floor_status",
+            "docs": [
+              "⚠️ THE FLOOR'S STATE IS RECORDED, NOT INFERRED. The `FloorStatus` of the",
+              "last outflow that consulted the floor — `Priced` (0) when the wall is",
+              "live, and otherwise WHICH reason the launch could not be valued. A wall",
+              "that stops existing quietly is worse than no wall, so there is no path",
+              "on which the floor fails without leaving this field and a",
+              "`BagworkFloorStatusChanged` event behind. `FloorStatus::Unconsulted`",
+              "until the first outflow large enough to reach the wall.",
+              "",
+              "A non-`Priced` status never LIFTS the wall — an unpriceable bag is",
+              "walled (`throttle_core`) — so this field reads \"the wall is on and the",
+              "floor cannot lift it\", never \"the protection is off\"."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "acc_per_share",
+            "type": "u128"
+          },
+          {
+            "name": "eligible_supply",
+            "type": "u64"
+          },
+          {
+            "name": "total_tax_collected",
+            "docs": [
+              "Cumulative tax ever WITHHELD and counted here, in base units — the whole",
+              "fee of every taxed movement, including the slice held back as gross-up",
+              "float. Monotone; unchanged by claims.",
+              "",
+              "⚠️ NOT THE SAME AS WHAT HOLDERS WERE CREDITED. The hold-back",
+              "(`retained_float`) is counted here and never distributed, so the figure",
+              "credited to `acc_per_share` is",
+              "`total_tax_collected − retained_float − undistributed_tax`."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "undistributed_tax",
+            "docs": [
+              "Tax counted while no wallet was eligible; folded in at the next",
+              "distribution with a recipient rather than stranded. Net of the",
+              "hold-back: only distributable tax ever waits here."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "retained_float",
+            "docs": [
+              "Cumulative tax-on-the-tax HELD BACK from `acc_per_share`, in base units.",
+              "Monotone, never spent, and the reason the accumulator vault holds MORE",
+              "than the sum of pending entitlements.",
+              "",
+              "⚠️ WHY A FIELD AND NOT A COMMENT. The vault pays claims in the taxed",
+              "mint, so a claim must be GROSSED UP (`claim_reflections`) to land what",
+              "is owed — and a vault holding exactly what it owes cannot fund the",
+              "gross-up. `take_income` therefore credits only `fee − fee_on_fee` and",
+              "leaves `fee_on_fee` behind, which makes `vault >= grossup(owed)` an",
+              "invariant instead of a hope (see `WithheldFee` in lib.rs). The surplus",
+              "that creates is DESIGNED, and without this field it would not be",
+              "DERIVABLE: no event records per-transfer income, so an auditor holding",
+              "only the vault balance and this account could not tell designed float",
+              "from an unharvested fee, a stray donation, or a leak. Those readings",
+              "have opposite consequences, so the number is stored rather than",
+              "reconstructed.",
+              "",
+              "The identity to audit a fully-harvested vault against:",
+              "`vault == retained_float + undistributed_tax + Σ pending entitlements",
+              "+ per-share flooring dust`",
+              "and the dust is always in the vault's favour.",
+              "",
+              "⚠️ APPENDED AT THE END, AFTER `bump`, ON PURPOSE. Borsh reads fields in",
+              "declaration order, so an append is the only layout change that is safe",
+              "even for an account that already exists. No `BagworkConfig` exists today",
+              "(no Bagwork mint has been created), so the position costs nothing — and",
+              "this program is OUTSIDE the §B parity gate, so nothing but discipline",
+              "would have caught a mid-struct insert. Taking the safe form was free."
+            ],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BagworkFloorStatusChanged",
+      "docs": [
+        "Emitted when an outflow consults the floor and the floor cannot value the",
+        "bag — the LOUD half of §4.6's no-silent-disable rule. `status` is a",
+        "`FloorStatus`; `previous` is what the config said before. The wall is ON",
+        "whenever this fires: the floor failing never lifts it."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "previous",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FloorQuote",
+      "docs": [
+        "What `quote_holdings` answers: the valuation, THE FLOOR IT WAS MEASURED",
+        "AGAINST, the unit both are in, and why the reading is or is not usable. A",
+        "named struct rather than a tuple because Anchor drops a tuple return from the",
+        "IDL — the return type would silently not exist for clients.",
+        "",
+        "A zero `value` with a non-`Priced` status is NOT \"worth nothing\": it is",
+        "\"not valuable from here, and here is why\"."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "value",
+            "docs": [
+              "The bag's value in `unit`'s base units. 0 unless `status` is `Priced`."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "floor",
+            "docs": [
+              "The floor it was compared against, in the SAME base units — so a caller",
+              "never has to know which constant applied to check the comparison, and a",
+              "redeploy that moves a floor is visible in the answer. 0 unless `Priced`."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "unit",
+            "docs": [
+              "Which floor that was, and hence the unit of both numbers above."
+            ],
+            "type": {
+              "defined": {
+                "name": "FloorUnit"
+              }
+            }
+          },
+          {
+            "name": "status",
+            "type": {
+              "defined": {
+                "name": "FloorStatus"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "FloorStatus",
+      "docs": [
+        "Why the floor could — or could not — value a bag, recorded on the config and",
+        "returned by `quote_holdings`. Only `Priced` can lift the wall.",
+        "",
+        "⚠️ NO STATUS HERE IS \"THE WALL IS OFF\". Every non-`Priced` variant leaves",
+        "the wall STANDING and refuses with its own named error (`floor_refusal`).",
+        "There is no value of this enum that disables §4.6's protection, which is the",
+        "property the founder asked for in so many words: \"empty means no wall can be",
+        "lifted, which is the loud refusal, not a silent disable.\"",
+        "",
+        "⚠️ THE DISCRIMINANTS ARE SEQUENTIAL AND MUST STAY SEQUENTIAL. Borsh writes",
+        "an enum's VARIANT INDEX, while `status as u8` writes the declared",
+        "discriminant; the two agree only while they are the same number, and",
+        "`BagworkConfig.floor_status` (a stored `u8`, written with `as u8`) has to",
+        "mean the same thing as this enum on the wire. A gap here would make a client",
+        "decoding the account and a client decoding `FloorQuote` disagree silently —",
+        "which is the class of defect this whole round removed."
+      ],
+      "repr": {
+        "kind": "rust"
+      },
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Priced"
+          },
+          {
+            "name": "EmptyBag"
+          },
+          {
+            "name": "NoVenueReserves"
+          },
+          {
+            "name": "QuoteHasNoFloor"
+          },
+          {
+            "name": "QuoteDecimalsMismatch"
+          },
+          {
+            "name": "Unconsulted"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FloorUnit",
+      "docs": [
+        "WHICH FLOOR a reading was measured against, and therefore what unit its two",
+        "numbers are in.",
+        "",
+        "⚠️ THE UNIT IS STATED EVEN THOUGH THERE IS ONLY ONE FLOOR, AND DELIBERATELY.",
+        "The former `FloorQuote` carried a single `usd_e6`, so every reading was",
+        "micro-dollars and the unit was implicit — a client that assumed the wrong",
+        "basis was out by a factor of a thousand with nothing to warn it. `FLOOR_SOL`",
+        "is now the only floor, so every `Priced` reading is `NativeSol` and in",
+        "lamports; the enum stays because an IMPLICIT unit is exactly the defect this",
+        "round removed, and because `None` carries a real distinction — a reading with",
+        "no floor applied is not a reading of zero lamports. Sequential discriminants,",
+        "same rule as `FloorStatus`."
+      ],
+      "repr": {
+        "kind": "rust"
+      },
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "None"
+          },
+          {
+            "name": "NativeSol"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HolderState",
+      "docs": [
+        "One wallet's row — PDA [\"holder\", mint, wallet]. Constant size, created by",
+        "`enroll` (anyone may pay the rent for any wallet; it grants nothing).",
+        "",
+        "`tracked_balance` is the sum of the wallet's token accounts for this mint as",
+        "seen through the hook since enrollment: every movement of the mint passes",
+        "the hook, so it stays exact for any account enrolled with its balance."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "acc_paid",
+            "type": "u128"
+          },
+          {
+            "name": "pending",
+            "type": "u64"
+          },
+          {
+            "name": "tracked_balance",
+            "type": "u64"
+          },
+          {
+            "name": "disqualified",
+            "type": "bool"
+          },
+          {
+            "name": "last_outflow_at",
+            "docs": [
+              "The wallet's last outflow; the window stays live 24 h from it (A8)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "window_base",
+            "type": "u64"
+          },
+          {
+            "name": "window_outflow",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -103,6 +103,7 @@ import { createHash } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
+import { feeVaultPda, pushFeeVaults } from "./lib/fee-vaults";
 
 // One commitment for every read, write and preflight — see tests/gold.ts.
 const envProvider = anchor.AnchorProvider.env();
@@ -532,7 +533,9 @@ async function withGoldHook(ix: TransactionInstruction, mint: PublicKey, source:
   return ix;
 }
 /** What a trade on this split market appends after the hook's accounts. */
-const splitAndTeam = (mint: PublicKey): Meta[] => [ro(splitPda(mint)), rw(team.publicKey)];
+// Review 2026-11-01: the team leg is credited to ["fee_vault", team] under the
+// launchpad id, never to the wallet (FeeVaultMissing without it).
+const splitAndTeam = (mint: PublicKey): Meta[] => [ro(splitPda(mint)), rw(feeVaultPda(team.publicKey, LAUNCHPAD_ID))];
 
 /* ── curve trades on the marketing launch (a 10/20/20 split market) ── */
 async function curveBuy(buyer: Keypair, mint: PublicKey, lamports: number) {
@@ -541,7 +544,7 @@ async function curveBuy(buyer: Keypair, mint: PublicKey, lamports: number) {
   const { creator: mktCreator } = await lpAccount.market.fetch(market, "confirmed");
   const { platformTreasury } = await lpAccount.config.fetch(lpConfig, "confirmed");
   const ix: TransactionInstruction = await launchpad.methods
-    .buy(new BN(lamports), new BN(0), [])
+    .buy(new BN(lamports), new BN(1), [])
     .accountsPartial({
       config: lpConfig,
       market,
@@ -562,6 +565,7 @@ async function curveBuy(buyer: Keypair, mint: PublicKey, lamports: number) {
     .instruction();
   await withGoldHook(ix, mint, vaultTokenPda(mint), userToken, vaultAuthPda(mint));
   for (const k of splitAndTeam(mint)) ix.keys.push(k);
+  pushFeeVaults(ix, LAUNCHPAD_ID, mktCreator); // the dev leg's vault
   return send([ix], [buyer]);
 }
 async function curveSell(seller: Keypair, mint: PublicKey, tokens: bigint) {
@@ -588,6 +592,7 @@ async function curveSell(seller: Keypair, mint: PublicKey, tokens: bigint) {
     .instruction();
   await withGoldHook(ix, mint, userToken, vaultTokenPda(mint), seller.publicKey);
   for (const k of splitAndTeam(mint)) ix.keys.push(k);
+  pushFeeVaults(ix, LAUNCHPAD_ID, mktCreator); // the dev leg's vault
   return send([ix], [seller]);
 }
 /** A plain Token-2022 transfer — NOT through any venue; spl-token resolves the hook's accounts itself. */

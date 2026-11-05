@@ -1,0 +1,396 @@
+{
+  "address": "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V",
+  "metadata": {
+    "name": "sigma_nft_royalty",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma basic NFT collections — exact royalty split between Sigma's 1.3% and the creator's 0-5%"
+  },
+  "instructions": [
+    {
+      "name": "claim",
+      "docs": [
+        "Pay the signer their own ledger. There is no path that pays anyone else,",
+        "and no authority that can redirect one."
+      ],
+      "discriminator": [
+        62,
+        198,
+        214,
+        193,
+        213,
+        159,
+        108,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "claimant",
+          "docs": [
+            "Must be the recorded treasury or the recorded creator; `claim` checks",
+            "which and pays only that ledger."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  111,
+                  121,
+                  97,
+                  108,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.collection",
+                "account": "RoyaltyConfig"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "initialize",
+      "docs": [
+        "Create the split config for one `mpl-core` collection. Signed by the",
+        "creator, once. `royalty_bps` is fixed here for the life of the",
+        "collection — there is no setter."
+      ],
+      "discriminator": [
+        175,
+        175,
+        109,
+        31,
+        13,
+        152,
+        155,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "creator",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "collection",
+          "docs": [
+            "only — this program reads nothing out of it, so its shape is the",
+            "client's problem and a wrong key simply yields a config nobody names."
+          ]
+        },
+        {
+          "name": "treasury",
+          "docs": [
+            "signed — it never has to be present again."
+          ]
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  111,
+                  121,
+                  97,
+                  108,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "collection"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "royalty_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "split",
+      "docs": [
+        "Attribute arrived royalty to the two ledgers. PERMISSIONLESS: it moves",
+        "no lamports out, so a cranker can pay the transaction fee and gain",
+        "nothing but a tidier ledger.",
+        "",
+        "§10.5: the denominator is read from the account, never compiled."
+      ],
+      "discriminator": [
+        124,
+        189,
+        27,
+        43,
+        216,
+        40,
+        147,
+        66
+      ],
+      "accounts": [
+        {
+          "name": "cranker",
+          "docs": [
+            "Anyone. Pays the transaction fee and gains nothing."
+          ],
+          "signer": true
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  111,
+                  121,
+                  97,
+                  108,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.collection",
+                "account": "RoyaltyConfig"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "RoyaltyConfig",
+      "discriminator": [
+        43,
+        108,
+        34,
+        11,
+        206,
+        64,
+        166,
+        81
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "Claimed",
+      "discriminator": [
+        217,
+        192,
+        123,
+        72,
+        108,
+        150,
+        248,
+        33
+      ]
+    },
+    {
+      "name": "ConfigInitialized",
+      "discriminator": [
+        181,
+        49,
+        200,
+        156,
+        19,
+        167,
+        178,
+        91
+      ]
+    },
+    {
+      "name": "RoyaltySplit",
+      "discriminator": [
+        123,
+        7,
+        225,
+        206,
+        42,
+        89,
+        165,
+        204
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "RoyaltyTooHigh",
+      "msg": "royalty_bps exceeds the 500 bps ceiling a creator may choose"
+    },
+    {
+      "code": 6001,
+      "name": "NothingToSplit",
+      "msg": "nothing has arrived that is not already attributed to a ledger"
+    },
+    {
+      "code": 6002,
+      "name": "NotAParty",
+      "msg": "the signer is neither the recorded treasury nor the recorded creator"
+    },
+    {
+      "code": 6003,
+      "name": "NothingToClaim",
+      "msg": "this party's ledger is empty"
+    },
+    {
+      "code": 6004,
+      "name": "WouldBreakRentExemption",
+      "msg": "paying this would drop the config below rent exemption"
+    },
+    {
+      "code": 6005,
+      "name": "MathOverflow",
+      "msg": "math overflow"
+    }
+  ],
+  "types": [
+    {
+      "name": "Claimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "collection",
+            "type": "pubkey"
+          },
+          {
+            "name": "who",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ConfigInitialized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "collection",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "type": "pubkey"
+          },
+          {
+            "name": "royalty_bps",
+            "type": "u16"
+          },
+          {
+            "name": "total_bps",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RoyaltyConfig",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "collection",
+            "docs": [
+              "The `mpl-core` collection whose Royalties plugin names this PDA."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "type": "pubkey"
+          },
+          {
+            "name": "royalty_bps",
+            "docs": [
+              "The creator's choice, 0..=MAX_ROYALTY_BPS, fixed at initialize."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "claimable_treasury",
+            "type": "u64"
+          },
+          {
+            "name": "claimable_creator",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RoyaltySplit",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "collection",
+            "type": "pubkey"
+          },
+          {
+            "name": "to_sigma",
+            "type": "u64"
+          },
+          {
+            "name": "to_creator",
+            "type": "u64"
+          },
+          {
+            "name": "royalty_bps_at_split",
+            "type": "u16"
+          }
+        ]
+      }
+    }
+  ]
+}

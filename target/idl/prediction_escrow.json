@@ -1,0 +1,1855 @@
+{
+  "address": "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma",
+  "metadata": {
+    "name": "prediction_escrow",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma prediction markets — trustless parimutuel escrow"
+  },
+  "instructions": [
+    {
+      "name": "claim",
+      "docs": [
+        "Winner pulls their pro-rata payout. One tx per winner (no unbounded loop)."
+      ],
+      "discriminator": [
+        62,
+        198,
+        214,
+        193,
+        213,
+        159,
+        108,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "Market"
+              }
+            ]
+          },
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "arg",
+                "path": "side"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_token",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "side",
+          "type": {
+            "defined": {
+              "name": "Side"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "claim_refund",
+      "docs": [
+        "Refund a stake from a voided market (full, no fee)."
+      ],
+      "discriminator": [
+        15,
+        16,
+        30,
+        161,
+        255,
+        228,
+        97,
+        60
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "Market"
+              }
+            ]
+          },
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "arg",
+                "path": "side"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_token",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "side",
+          "type": {
+            "defined": {
+              "name": "Side"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "close_market",
+      "docs": [
+        "Authority-only janitor: after the long claim grace, sweep whatever SOL is",
+        "left on the Market PDA to the platform wallet and close it, reclaiming",
+        "rent. Read that literally — it is NOT only floor dust: for a SOL market",
+        "the PDA's lamports ARE the pot, so an unclaimed WINNER's entire payout is",
+        "forfeited to the platform along with the remainders. Closing makes",
+        "remaining Positions unclaimable — only callable past CLAIM_GRACE_SECS",
+        "(90 days) so winners have had ample time.",
+        "",
+        "SOL ONLY. A USDC market is REFUSED (UsdcVaultWouldStrand): closing the",
+        "Market PDA destroys the vault's signing authority, so any USDC still in",
+        "it would be unreachable forever. This line previously said the caller",
+        "\"must also close the vault token account in the same tx\" — CloseMarket",
+        "has no vault, token-program or platform-token account to do that with,",
+        "so the instruction could not honour its own instruction.",
+        "",
+        "NOTE (auditor): confirm the product wants forfeiture of unclaimed winnings",
+        "vs. an indefinitely-open claim. This is the only path that touches funds",
+        "without a matching Position, so it is authority-gated + time-locked."
+      ],
+      "discriminator": [
+        88,
+        154,
+        248,
+        186,
+        48,
+        14,
+        123,
+        244
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "docs": [
+            "`close = platform_wallet` returns the Market PDA rent to the platform",
+            "wallet once the grace has elapsed."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "platform_wallet",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "create_market",
+      "docs": [
+        "Create a market. `duration_secs` in [MIN_DURATION_SECS, MAX_DURATION_SECS]",
+        "= [5 min, 7 days] (constants.rs); betting closes a small buffer before",
+        "`resolves_at`. A flat SOL create fee → platform wallet.",
+        "⚠️ SOURCE bound only. The build currently DEPLOYED still enforces the old",
+        "24h cap, so the app clamps to DEPLOYED_MAX_DURATION_SEC = 86_400",
+        "(src/lib/predictions/duration.ts) until this program is redeployed —",
+        "raise that constant only together with the redeploy."
+      ],
+      "discriminator": [
+        103,
+        226,
+        97,
+        235,
+        200,
+        188,
+        251,
+        254
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.market_count",
+                "account": "Config"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "platform_wallet",
+          "docs": [
+            "Must match config.platform_wallet — receives the create fee."
+          ],
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "currency",
+          "type": {
+            "defined": {
+              "name": "Currency"
+            }
+          }
+        },
+        {
+          "name": "resolution",
+          "type": {
+            "defined": {
+              "name": "Resolution"
+            }
+          }
+        },
+        {
+          "name": "feed_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "comparator",
+          "type": {
+            "defined": {
+              "name": "Comparator"
+            }
+          }
+        },
+        {
+          "name": "threshold_e6",
+          "type": "i64"
+        },
+        {
+          "name": "duration_secs",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "initialize_config",
+      "docs": [
+        "One-time: create the global Config. `authority` is intended to be a",
+        "multisig — ⚠️ multisig is deferred future work, not a current control (docs/custom-pairs.md §5.7e-f); today it is a",
+        "plain keypair that is also the upgrade authority. Params are validated",
+        "against the fee cap."
+      ],
+      "discriminator": [
+        208,
+        127,
+        21,
+        1,
+        194,
+        190,
+        196,
+        70
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "program_data",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  10,
+                  199,
+                  105,
+                  170,
+                  234,
+                  210,
+                  177,
+                  244,
+                  85,
+                  39,
+                  202,
+                  152,
+                  217,
+                  168,
+                  63,
+                  17,
+                  111,
+                  127,
+                  24,
+                  59,
+                  35,
+                  117,
+                  196,
+                  52,
+                  250,
+                  155,
+                  234,
+                  146,
+                  239,
+                  234,
+                  111,
+                  173
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                2,
+                168,
+                246,
+                145,
+                78,
+                136,
+                161,
+                176,
+                226,
+                16,
+                21,
+                62,
+                247,
+                99,
+                174,
+                43,
+                0,
+                194,
+                185,
+                61,
+                22,
+                193,
+                36,
+                210,
+                192,
+                83,
+                122,
+                16,
+                4,
+                128,
+                0,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "authority",
+          "type": "pubkey"
+        },
+        {
+          "name": "platform_wallet",
+          "type": "pubkey"
+        },
+        {
+          "name": "usdc_mint",
+          "type": "pubkey"
+        },
+        {
+          "name": "platform_fee_bps",
+          "type": "u16"
+        },
+        {
+          "name": "creator_fee_bps",
+          "type": "u16"
+        },
+        {
+          "name": "create_fee_lamports",
+          "type": "u64"
+        },
+        {
+          "name": "min_bet_lamports",
+          "type": "u64"
+        },
+        {
+          "name": "min_bet_usdc",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "place_bet",
+      "docs": [
+        "Place a bet. Transfers `amount` into the market vault (native SOL onto",
+        "the Market PDA, or USDC into the PDA token vault) and records the",
+        "per-(market,user,side) Position."
+      ],
+      "discriminator": [
+        222,
+        62,
+        67,
+        220,
+        63,
+        166,
+        126,
+        33
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "arg",
+                "path": "side"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "usdc_mint",
+          "optional": true
+        },
+        {
+          "name": "user_token",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "side",
+          "type": {
+            "defined": {
+              "name": "Side"
+            }
+          }
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "resolve",
+      "docs": [
+        "Resolve after `resolves_at`. PRICE_PYTH is permissionless (reads Pyth);",
+        "HOST/COMMUNITY must be signed by the market `resolver`. One-sided pools or",
+        "stale/uncertain oracle → VOID (full refunds, no fee)."
+      ],
+      "discriminator": [
+        246,
+        150,
+        236,
+        206,
+        108,
+        63,
+        58,
+        10
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "Market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "signer",
+          "docs": [
+            "Permissionless for PRICE_PYTH; must equal market.resolver for HOST."
+          ],
+          "signer": true
+        },
+        {
+          "name": "price_update",
+          "docs": [
+            "feed id + freshness are verified in `pyth::read_price_e6`."
+          ],
+          "optional": true
+        },
+        {
+          "name": "platform_wallet",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "creator",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "platform_token",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "creator_token",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "host_outcome",
+          "type": {
+            "option": {
+              "defined": {
+                "name": "Side"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "update_config",
+      "docs": [
+        "Authority-only param updates (partial). Can NEVER touch markets/funds."
+      ],
+      "discriminator": [
+        29,
+        158,
+        252,
+        191,
+        10,
+        83,
+        219,
+        99
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "platform_wallet",
+          "type": {
+            "option": "pubkey"
+          }
+        },
+        {
+          "name": "platform_fee_bps",
+          "type": {
+            "option": "u16"
+          }
+        },
+        {
+          "name": "creator_fee_bps",
+          "type": {
+            "option": "u16"
+          }
+        },
+        {
+          "name": "create_fee_lamports",
+          "type": {
+            "option": "u64"
+          }
+        },
+        {
+          "name": "min_bet_lamports",
+          "type": {
+            "option": "u64"
+          }
+        },
+        {
+          "name": "min_bet_usdc",
+          "type": {
+            "option": "u64"
+          }
+        },
+        {
+          "name": "paused",
+          "type": {
+            "option": "bool"
+          }
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Config",
+      "discriminator": [
+        155,
+        12,
+        170,
+        224,
+        30,
+        250,
+        204,
+        130
+      ]
+    },
+    {
+      "name": "Market",
+      "discriminator": [
+        219,
+        190,
+        213,
+        55,
+        0,
+        227,
+        198,
+        154
+      ]
+    },
+    {
+      "name": "Position",
+      "discriminator": [
+        170,
+        188,
+        143,
+        228,
+        122,
+        64,
+        247,
+        208
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "BetPlaced",
+      "discriminator": [
+        88,
+        88,
+        145,
+        226,
+        126,
+        206,
+        32,
+        0
+      ]
+    },
+    {
+      "name": "ConfigUpdated",
+      "discriminator": [
+        40,
+        241,
+        230,
+        122,
+        11,
+        19,
+        198,
+        194
+      ]
+    },
+    {
+      "name": "MarketCreated",
+      "discriminator": [
+        88,
+        184,
+        130,
+        231,
+        226,
+        84,
+        6,
+        58
+      ]
+    },
+    {
+      "name": "MarketResolved",
+      "discriminator": [
+        89,
+        67,
+        230,
+        95,
+        143,
+        106,
+        199,
+        202
+      ]
+    },
+    {
+      "name": "MarketVoided",
+      "discriminator": [
+        217,
+        12,
+        138,
+        39,
+        108,
+        75,
+        89,
+        26
+      ]
+    },
+    {
+      "name": "PayoutClaimed",
+      "discriminator": [
+        200,
+        39,
+        105,
+        112,
+        116,
+        63,
+        58,
+        149
+      ]
+    },
+    {
+      "name": "RefundClaimed",
+      "discriminator": [
+        136,
+        64,
+        242,
+        99,
+        4,
+        244,
+        208,
+        130
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Paused",
+      "msg": "Program is paused"
+    },
+    {
+      "code": 6001,
+      "name": "FeeTooHigh",
+      "msg": "Fee bps exceed the safety cap"
+    },
+    {
+      "code": 6002,
+      "name": "InvalidDuration",
+      "msg": "Duration must be between 5 minutes and 7 days"
+    },
+    {
+      "code": 6003,
+      "name": "InvalidWindow",
+      "msg": "closes_at must be before resolves_at (minus the resolve buffer)"
+    },
+    {
+      "code": 6004,
+      "name": "InvalidPriceConfig",
+      "msg": "Threshold/comparator required for a Pyth price market"
+    },
+    {
+      "code": 6005,
+      "name": "MarketNotOpen",
+      "msg": "Market is not open"
+    },
+    {
+      "code": 6006,
+      "name": "MarketClosed",
+      "msg": "Betting has closed for this market"
+    },
+    {
+      "code": 6007,
+      "name": "BetTooSmall",
+      "msg": "Bet is below the minimum"
+    },
+    {
+      "code": 6008,
+      "name": "NotResolvable",
+      "msg": "Market is not resolvable yet"
+    },
+    {
+      "code": 6009,
+      "name": "AlreadyResolved",
+      "msg": "Market already resolved or voided"
+    },
+    {
+      "code": 6010,
+      "name": "Unauthorized",
+      "msg": "Not authorized"
+    },
+    {
+      "code": 6011,
+      "name": "MissingOutcome",
+      "msg": "Missing the host outcome for a host/community market"
+    },
+    {
+      "code": 6012,
+      "name": "WrongPythFeed",
+      "msg": "Pyth price update is for the wrong feed"
+    },
+    {
+      "code": 6013,
+      "name": "StalePrice",
+      "msg": "Pyth price is stale"
+    },
+    {
+      "code": 6014,
+      "name": "LowConfidence",
+      "msg": "Pyth price confidence is too low"
+    },
+    {
+      "code": 6015,
+      "name": "NotResolved",
+      "msg": "Market is not resolved"
+    },
+    {
+      "code": 6016,
+      "name": "NotVoided",
+      "msg": "Market is not voided"
+    },
+    {
+      "code": 6017,
+      "name": "NotWinningSide",
+      "msg": "Position is not on the winning side"
+    },
+    {
+      "code": 6018,
+      "name": "AlreadyClaimed",
+      "msg": "Position already settled"
+    },
+    {
+      "code": 6019,
+      "name": "WrongTokenAccounts",
+      "msg": "Wrong or missing token accounts for this currency"
+    },
+    {
+      "code": 6020,
+      "name": "InvalidMint",
+      "msg": "Token mint does not match the configured USDC mint"
+    },
+    {
+      "code": 6021,
+      "name": "WrongFeeRecipient",
+      "msg": "Wrong fee recipient account"
+    },
+    {
+      "code": 6022,
+      "name": "MathOverflow",
+      "msg": "Math overflow"
+    },
+    {
+      "code": 6023,
+      "name": "NotCloseable",
+      "msg": "Market not eligible to close yet"
+    },
+    {
+      "code": 6024,
+      "name": "UsdcVaultWouldStrand",
+      "msg": "USDC markets cannot be closed until the vault is drained by a vault-aware close instruction"
+    }
+  ],
+  "types": [
+    {
+      "name": "BetPlaced",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "side",
+            "type": {
+              "defined": {
+                "name": "Side"
+              }
+            }
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "pool_yes",
+            "type": "u64"
+          },
+          {
+            "name": "pool_no",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Comparator",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Gte"
+          },
+          {
+            "name": "Lte"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "docs": [
+        "Global singleton — PDA [\"config\"]. The authority can only tune params: no",
+        "instruction in this program moves user funds.",
+        "",
+        "⚠️ NOT A MULTISIG TODAY — FUTURE WORK, NOT A CURRENT CONTROL.",
+        "This said \"Authority is a Squads multisig\". It is not: the recorded",
+        "authority is System-Program-owned with zero data (a plain keypair), and the",
+        "same key is the BPF upgrade authority on every program. Multisig is deferred",
+        "by founder decision (solo operator); see docs/custom-pairs.md §5.7e-f.",
+        "",
+        "⚠️ AND THE SECOND HALF NEEDED THE SAME TREATMENT. \"It can NEVER move",
+        "user funds\" is true of the ROLE and false of the KEYHOLDER: no",
+        "instruction here lets the authority move user or curve funds, but the holder",
+        "of this key can deploy one, because it is also the upgrade authority. The",
+        "guarantee is PROCEDURAL, not structural — it holds exactly as long as that",
+        "key is not used to change the program."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "platform_wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "usdc_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "platform_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "creator_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "create_fee_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "min_bet_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "min_bet_usdc",
+            "type": "u64"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "market_count",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ConfigUpdated",
+      "docs": [
+        "The off-chain mirror (the app's indexer) consumes these to keep the",
+        "PredictionMarket/PredictionBet Postgres rows fresh."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "platform_wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "platform_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "creator_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Currency",
+      "docs": [
+        "Bet currency. Raw amounts are base units: lamports (SOL) / 1e6 (USDC)."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Sol"
+          },
+          {
+            "name": "Usdc"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Market",
+      "docs": [
+        "A market — PDA [\"market\", market_id]. Also the SOL escrow vault (holds",
+        "lamports) and the USDC vault-token authority."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market_id",
+            "type": "u64"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "currency",
+            "type": {
+              "defined": {
+                "name": "Currency"
+              }
+            }
+          },
+          {
+            "name": "resolution",
+            "type": {
+              "defined": {
+                "name": "Resolution"
+              }
+            }
+          },
+          {
+            "name": "feed_id",
+            "docs": [
+              "Pyth feed id (32 bytes). Verified against the PriceUpdateV2 at resolve."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "comparator",
+            "type": {
+              "defined": {
+                "name": "Comparator"
+              }
+            }
+          },
+          {
+            "name": "threshold_e6",
+            "docs": [
+              "Threshold in micro-USD (1e6). Compared after normalizing the Pyth expo."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "resolver",
+            "docs": [
+              "Authority allowed to resolve Host/Community markets (the creator for v1)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "closes_at",
+            "type": "i64"
+          },
+          {
+            "name": "resolves_at",
+            "type": "i64"
+          },
+          {
+            "name": "resolved_at",
+            "type": "i64"
+          },
+          {
+            "name": "status",
+            "type": {
+              "defined": {
+                "name": "MarketStatus"
+              }
+            }
+          },
+          {
+            "name": "winning_side",
+            "type": {
+              "defined": {
+                "name": "WinningSide"
+              }
+            }
+          },
+          {
+            "name": "pool_yes",
+            "type": "u64"
+          },
+          {
+            "name": "pool_no",
+            "type": "u64"
+          },
+          {
+            "name": "fee_total",
+            "docs": [
+              "Fee taken at resolve (platform + creator), snapshot."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "rent_reserve_lamports",
+            "docs": [
+              "Lamports held for rent-exemption on the Market PDA — NEVER part of the",
+              "pot. (SOL pot = pool_yes + pool_no held on top of this.)"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarketCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "market_id",
+            "type": "u64"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "currency",
+            "type": {
+              "defined": {
+                "name": "Currency"
+              }
+            }
+          },
+          {
+            "name": "resolution",
+            "type": {
+              "defined": {
+                "name": "Resolution"
+              }
+            }
+          },
+          {
+            "name": "feed_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "comparator",
+            "type": {
+              "defined": {
+                "name": "Comparator"
+              }
+            }
+          },
+          {
+            "name": "threshold_e6",
+            "type": "i64"
+          },
+          {
+            "name": "closes_at",
+            "type": "i64"
+          },
+          {
+            "name": "resolves_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarketResolved",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "winning_side",
+            "type": {
+              "defined": {
+                "name": "WinningSide"
+              }
+            }
+          },
+          {
+            "name": "pot",
+            "type": "u64"
+          },
+          {
+            "name": "fee_total",
+            "type": "u64"
+          },
+          {
+            "name": "resolved_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarketStatus",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Open"
+          },
+          {
+            "name": "Resolved"
+          },
+          {
+            "name": "Voided"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarketVoided",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "reason",
+            "docs": [
+              "0 = oracle stale/uncertain, 1 = one-sided pool."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "resolved_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PayoutClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Position",
+      "docs": [
+        "A bettor's position — PDA [\"position\", market, user, side]. This IS the bet",
+        "record users verify on Solscan and claim against."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "side",
+            "type": {
+              "defined": {
+                "name": "Side"
+              }
+            }
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "claimed",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RefundClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "user",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Resolution",
+      "docs": [
+        "How a market resolves."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "PricePyth"
+          },
+          {
+            "name": "Host"
+          },
+          {
+            "name": "Community"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Side",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Yes"
+          },
+          {
+            "name": "No"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WinningSide",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "None"
+          },
+          {
+            "name": "Yes"
+          },
+          {
+            "name": "No"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,2765 @@
+{
+  "address": "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma",
+  "metadata": {
+    "name": "sigma_dex",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma DEX — own constant-product AMM (SOL/token pools, graduation target)"
+  },
+  "instructions": [
+    {
+      "name": "add_liquidity",
+      "docs": [
+        "Add liquidity. First deposit sets the price (sol_in : token_in). Later",
+        "deposits must match the pool ratio (token_in derived from sol_in)."
+      ],
+      "discriminator": [
+        181,
+        157,
+        89,
+        67,
+        143,
+        182,
+        52,
+        72
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "lp_mint",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112,
+                  95,
+                  109,
+                  105,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          },
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "pool_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "user_token",
+          "writable": true
+        },
+        {
+          "name": "user_lp",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "lp_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "pool_quote",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_quote_vault",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "quote_mint",
+          "optional": true
+        },
+        {
+          "name": "user_quote",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "quote_token_program",
+          "optional": true
+        }
+      ],
+      "args": [
+        {
+          "name": "sol_in",
+          "type": "u64"
+        },
+        {
+          "name": "max_token_in",
+          "type": "u64"
+        },
+        {
+          "name": "min_lp_out",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "claim_fee_vault",
+      "docs": [
+        "PHASE I — name this pool's quote asset and open its vault.",
+        "[\"pool_quote\", token_mint] + [\"pool_quote_vault\", token_mint].",
+        "",
+        "⚠️ LAUNCHPAD-ONLY, THE SAME GATE `seed_pool` USES. `authority` must be",
+        "the launchpad's market PDA for this mint, derived with",
+        "`seeds::program = LAUNCHPAD_PROGRAM_ID`, so only a `migrate` CPI can",
+        "designate a pool's quote asset. If anyone could attach a PoolQuote to an",
+        "arbitrary pool they would reinterpret its `sol_reserves` as token units",
+        "and drain it through the branch that reads them.",
+        "",
+        "⚠️ BEFORE THE POOL HOLDS ANYTHING, OR NOT AT ALL. Naming a quote asset on",
+        "a pool with live reserves would reinterpret lamports already in it as",
+        "quote base units — the same 100,000x revaluation `init_quote_config`",
+        "refuses on the launchpad side.",
+        "Review 2026-11-01 (DEX H-2) — the recipient drains their DEX fee vault.",
+        "Everything above the rent-exempt floor goes to the signing recipient;",
+        "the floor stays so the next credit never meets the rent-state rule."
+      ],
+      "discriminator": [
+        52,
+        126,
+        35,
+        115,
+        252,
+        208,
+        154,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "recipient",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "fee_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "recipient"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "init_pool",
+      "docs": [
+        "Create a SOL/token pool (empty). Permissionless; one per mint."
+      ],
+      "discriminator": [
+        116,
+        233,
+        199,
+        204,
+        115,
+        159,
+        171,
+        36
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint"
+        },
+        {
+          "name": "lp_mint",
+          "docs": [
+            "LP mint — authority = pool PDA."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112,
+                  95,
+                  109,
+                  105,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_token",
+          "docs": [
+            "Pool token vault — ATA owned by the pool PDA.",
+            "",
+            "⚠️ `init_if_needed`, NOT `init` (review 2026-11-01, DEX graduation",
+            "blocking). ATA creation is permissionless, so anyone could create the",
+            "pool PDA's ATA ahead of `init_pool` — and Anchor's `init` emits a",
+            "NON-idempotent `associated_token::create`, which then failed and left a",
+            "graduated market with no pool to migrate into (curve closed, ~85 SOL and",
+            "the LP tokens stuck in launchpad PDAs). pump's `migrate` creates its pool",
+            "ATAs with the ATA program's CreateIdempotent (pumpfun-source",
+            "programs/pump/src/migrate.rs `create_token_account`, ix data `1`).",
+            "",
+            "On the existing-account path Anchor still checks the address is the",
+            "canonical ATA of (pool, token_mint, token_program), that its owner is",
+            "the pool and its mint `token_mint`, and that it is owned by",
+            "`token_program`. `init_pool` then re-checks `pool_token_is_clean` —",
+            "no delegate, no close authority (an ATA is initialized BY the ATA",
+            "program, so a stranger cannot set either, and only the pool PDA could",
+            "later; the check is belt-and-braces). A pre-existing BALANCE is a",
+            "donation: `seed_pool` snapshots the vault's actual balance, so it is",
+            "folded into the reserves exactly as a donation made after `init_pool`",
+            "always was."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "rent",
+          "address": "SysvarRent111111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "init_pool_quote",
+      "discriminator": [
+        21,
+        97,
+        76,
+        208,
+        85,
+        177,
+        194,
+        130
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "quote_mint"
+        },
+        {
+          "name": "pool_quote",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_quote_vault",
+          "docs": [
+            "The pool's quote vault. Authority is the Pool PDA, the same authority",
+            "that already holds `pool_token`, so the pool signs both sides with one",
+            "set of seeds."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "docs": [
+            "The launchpad's market PDA for this mint — the same gate seed_pool uses."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "quote_token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "initialize_config",
+      "discriminator": [
+        208,
+        127,
+        21,
+        1,
+        194,
+        190,
+        196,
+        70
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "program_data",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  9,
+                  119,
+                  12,
+                  250,
+                  243,
+                  31,
+                  60,
+                  50,
+                  207,
+                  164,
+                  117,
+                  56,
+                  42,
+                  22,
+                  23,
+                  44,
+                  4,
+                  54,
+                  146,
+                  59,
+                  30,
+                  61,
+                  140,
+                  253,
+                  166,
+                  37,
+                  165,
+                  34,
+                  20,
+                  166,
+                  69,
+                  109
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                2,
+                168,
+                246,
+                145,
+                78,
+                136,
+                161,
+                176,
+                226,
+                16,
+                21,
+                62,
+                247,
+                99,
+                174,
+                43,
+                0,
+                194,
+                185,
+                61,
+                22,
+                193,
+                36,
+                210,
+                192,
+                83,
+                122,
+                16,
+                4,
+                128,
+                0,
+                0
+              ]
+            }
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "authority",
+          "type": "pubkey"
+        },
+        {
+          "name": "treasury",
+          "type": "pubkey"
+        },
+        {
+          "name": "default_fee_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "remove_liquidity",
+      "docs": [
+        "Remove liquidity — burn LP, withdraw pro-rata SOL + token."
+      ],
+      "discriminator": [
+        80,
+        85,
+        209,
+        72,
+        24,
+        206,
+        177,
+        108
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "lp_mint",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112,
+                  95,
+                  109,
+                  105,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          },
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "pool_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "user_token",
+          "writable": true
+        },
+        {
+          "name": "user_lp",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "user"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "lp_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "pool_quote",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_quote_vault",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "quote_mint",
+          "optional": true
+        },
+        {
+          "name": "user_quote",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "quote_token_program",
+          "optional": true
+        }
+      ],
+      "args": [
+        {
+          "name": "lp_in",
+          "type": "u64"
+        },
+        {
+          "name": "min_sol_out",
+          "type": "u64"
+        },
+        {
+          "name": "min_token_out",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "seed_pool",
+      "docs": [
+        "Seed a pool from a launchpad graduation. The caller (the launchpad) has",
+        "ALREADY moved `sol_amount` lamports onto the pool PDA and `token_amount`",
+        "tokens into the pool vault; this snapshots them as the reserves and",
+        "permanently LOCKS the liquidity (sets lp_supply but mints no withdrawable",
+        "LP, pump.fun-style). One-shot.",
+        "",
+        "Caller is authenticated in `SeedPool`: `authority` must be the launchpad's",
+        "market PDA (PDA([LAUNCHPAD_MARKET_SEED, token_mint], LAUNCHPAD_PROGRAM_ID))",
+        "AND sign — only the launchpad `migrate` CPI can satisfy both. The `creator`",
+        "arg is therefore supplied solely by the launchpad (from its on-chain",
+        "`market.creator`), never by an arbitrary caller, so it is trusted here by",
+        "construction rather than re-derived (the DEX cannot read the launchpad's",
+        "Market account without a circular crate dependency)."
+      ],
+      "discriminator": [
+        111,
+        214,
+        148,
+        46,
+        108,
+        2,
+        217,
+        18
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "pool_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "authority",
+          "docs": [
+            "The migrator — MUST be the launchpad's market PDA for this mint, signing",
+            "via CPI seeds. Constraining it to PDA([LAUNCHPAD_MARKET_SEED, token_mint],",
+            "LAUNCHPAD_PROGRAM_ID) means ONLY the launchpad `migrate` CPI can seed a",
+            "pool: a program can only sign for its own PDAs, and no unprivileged signer",
+            "can forge a signature for this off-curve address. Closes the",
+            "permissionless-seed exploit (creator hijack + graduation brick).",
+            "",
+            "⚠️ THIS DOCBLOCK WAS ORPHANED ONTO `pool_quote` FOR THREE COMMITS.",
+            "The quote accounts were inserted directly beneath it, so the security",
+            "rationale for a PDA-constrained SIGNER sat above an UncheckedAccount read",
+            "for existence — and the field it actually describes had no comment at",
+            "all. That is its own hazard: the next reader looking for why `authority`",
+            "is safe found a paragraph about a different account."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program",
+          "docs": [
+            "REQUIRED, not Option<>: `associated_token::token_program` on `pool_token`",
+            "above needs a field to point at, and a constraint cannot reference an",
+            "`Option<>`. Safe only because `authority` is PDA-constrained to the",
+            "launchpad's market, so the `migrate` CPI is the single possible caller."
+          ]
+        },
+        {
+          "name": "pool_quote",
+          "docs": [
+            "deserialized. Empty => SOL-denominated pool. REQUIRED so the quote path",
+            "cannot be skipped by omitting an account."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_quote_vault",
+          "docs": [
+            "The quote vault, required when `pool_quote` exists. Seeds-bound, so it",
+            "is this pool's vault or the instruction fails."
+          ],
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "sol_amount",
+          "type": "u64"
+        },
+        {
+          "name": "token_amount",
+          "type": "u64"
+        },
+        {
+          "name": "creator",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_pool_tier",
+      "docs": [
+        "Flip a pool's fee tier (STANDARD ↔ LARGE). Authority-gated; the Sigma",
+        "keeper calls this when the off-chain indexer's USD market cap crosses the",
+        "$15M boundary (the chain can't read USD). Idempotent. `pool.fee_bps` is",
+        "updated to the tier total for off-chain display only — the swap fee math",
+        "derives EVERY bps from `large_cap`, so there is no dual-source drift.",
+        "",
+        "SECURITY (trusted-oracle boundary — by design, cannot be removed",
+        "on-chain): tier is a trusted off-chain input because the chain cannot read",
+        "USD market cap. The blast radius is bounded: the arg is a `bool`, so every",
+        "bps comes from the fixed `constants.rs` split — a wrong/stale/compromised",
+        "flip can only mischarge between the two LEGITIMATE tier totals (125 ↔ 30",
+        "bps), never an arbitrary fee (the `MAX_FEE_BPS` check below holds for both)",
+        "and never trader/LP principal. The control is therefore the authority key",
+        "itself.",
+        "",
+        "⚠️ THE CONTROL THIS NAMES DOES NOT EXIST. It said the key \"MUST be the",
+        "Squads multisig\". There is no multisig: the authority is a plain keypair",
+        "that is also the upgrade authority, and multisig is deferred by founder",
+        "decision (docs/custom-pairs.md §5.7e-f). So the bound stated above — that",
+        "a compromised flip can only mischarge between two legitimate tiers — is",
+        "the ONLY control on this boundary today. It is a real bound and it still",
+        "holds; it is simply not backed by the key custody this comment claimed.",
+        "",
+        "Every change emits `PoolTierChanged` so the keeper can be",
+        "reconciled against the indexer off-chain. An on-chain rate-limit is",
+        "deliberately NOT added — it would risk delaying a legitimate correction",
+        "when market cap oscillates around the boundary."
+      ],
+      "discriminator": [
+        239,
+        23,
+        53,
+        208,
+        107,
+        131,
+        16,
+        175
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "large_cap",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "swap",
+      "docs": [
+        "Constant-product swap WITH on-chain fee distribution.",
+        "",
+        "`sol_to_token`: true = pay SOL, get token (BUY); false = pay token, get",
+        "SOL (SELL). The fee is ALWAYS denominated in SOL and charged as an",
+        "explicit skim of `total_bps` on the SOL leg — the curve itself runs",
+        "fee-free (`math::swap_out(.., 0)`). This keeps BUY and SELL symmetric (no",
+        "fee-base arbitrage) and lets LPs keep EXACTLY `lp_bps` either way: the",
+        "retained `lp_fee` stays in `sol_reserves`, so the invariant",
+        "`k = sol_reserves * token_reserves` strictly grows by it each trade.",
+        "",
+        "The total splits into creator / referral / house(Sigma) / lp per the",
+        "pool's tier (`large_cap` → `fee_split`). creator/referral/house are",
+        "transferred OUT in SOL; lp stays in the pool. Folds: an un-seeded pool",
+        "(`creator == default`) routes the creator share to the House; an absent",
+        "or unpayable team wallet routes the referral share back to the",
+        "CREATOR, whose leg it was carved from — so an unreferred trade pays the",
+        "creator their FULL leg and House exactly its own constant. `lp` absorbs",
+        "the rounding remainder so reserve deltas exactly equal the lamports",
+        "moved.",
+        "",
+        "WHO THE REFERRAL LEG IS PAID TO (spec §1.6 D8): on a market Sigma",
+        "launched — one that HAS a creator — it is the team wallet the launchpad",
+        "recorded at creation and nothing else; the `referrer` account slot is",
+        "not read there. A Tier 2 permissionless pool keeps its per-trade",
+        "referrer. The rule and its security argument live in",
+        "`resolve_referral`.",
+        "",
+        "THE PER-LAUNCH SPLIT (docs/fee-split-pivot-2026-10-11.md §6.4): a",
+        "launch created through `create_launch_split` recorded, once, how its",
+        "creator leg divides — TEAM / DEV / HOLDERS, whole bps of 50. When that",
+        "record ([\"split\", mint], launchpad-owned) rides in the remaining",
+        "accounts of a creator-bearing pool, the GROSS creator leg for this tier",
+        "(`creator + referral` bps — 50 standard, 5 large) is carved by that",
+        "ratio: team → the recorded team wallet, paid directly or the trade is",
+        "refused (`TeamWalletMissing`; the `resolve_referral` fold never applies",
+        "and the caller's nominee is ignored); holders → the Gold vault, or",
+        "WAIVED inside the hour (buy: not charged; sell: added to the payout —",
+        "team and dev are paid in the hour); dev → `creator`, with the rent fold",
+        "applied to it as to the creator leg today and to the team cut as to the",
+        "referral leg. House and LP are the full fee's, untouched. `SwapEvent`",
+        "reports dev as `creator_fee` and team as `referral_fee`; `SplitPaid`",
+        "follows it with all three. No record → the legacy path, byte for byte."
+      ],
+      "discriminator": [
+        248,
+        198,
+        158,
+        145,
+        225,
+        117,
+        135,
+        200
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "pool_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "user_token",
+          "writable": true
+        },
+        {
+          "name": "treasury",
+          "docs": [
+            "treasury, so it cannot be redirected by the trader."
+          ],
+          "writable": true
+        },
+        {
+          "name": "creator",
+          "docs": [
+            "`pool.creator`; required only for launchpad-seeded (creator-bearing)",
+            "pools — omit it for permissionless pools (creator share folds to House)."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "referrer",
+          "docs": [
+            "",
+            "⚠️ READ ONLY AS A PLACE TO FIND AN ACCOUNT, NOT AS A CHOICE OF WALLET",
+            "(spec §1.6 D8). On a market Sigma launched (`pool.creator != default`)",
+            "the honoured wallet is the one the launchpad's `LaunchReferral` PDA",
+            "records, passed in the REMAINING accounts; this slot is accepted only",
+            "when its key already equals that wallet, and is otherwise ignored",
+            "entirely — the share then folds to the creator, whose leg it came from.",
+            "A Tier 2 permissionless pool (no creator) still takes its per-trade",
+            "referrer here, where omitting it or self-referring folds the share.",
+            "The slot is kept so clients that already fill it correctly need no",
+            "change, and because it is on the wire of a DEPLOYED instruction and",
+            "cannot be removed.",
+            "",
+            "On a SPLIT pool (pivot §6.4) the same slot carries the TEAM WALLET the",
+            "launch's `LaunchSplit` names — accepted only when its key equals that",
+            "wallet, else the remaining accounts are searched for it, and if it is",
+            "nowhere the trade is refused (`TeamWalletMissing`) rather than folded.",
+            "`referrer_quote` is then the team wallet's quote account.",
+            "",
+            "── 2026-11-01 (review): on a SOL pool Sigma seeded the account this slot",
+            "(or the remaining accounts) must carry is the honoured wallet's",
+            "[\"fee_vault\", wallet] PDA under THIS program, not the wallet; a split",
+            "pool without it is refused with `FeeVaultMissing`, a legacy referral",
+            "folds to the creator. The creator's own [\"fee_vault\", creator] rides in",
+            "the remaining accounts. Quote pools need no wallet account at all."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "pool_quote",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_quote_vault",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  113,
+                  117,
+                  111,
+                  116,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "token_mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "quote_mint",
+          "optional": true
+        },
+        {
+          "name": "user_quote",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "treasury_quote",
+          "docs": [
+            "⚠️ `token::authority` IS THE WHOLE POINT OF PASSING THESE. The fee",
+            "recipients are WALLETS (treasury is pinned by `address = config.treasury`),",
+            "so on a quote pool each fee needs a token account owned by that wallet.",
+            "Verifying the authority is what stops a caller redirecting a fee leg to",
+            "an account they control while still passing the right wallet."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "creator_quote",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "referrer_quote",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "quote_token_program",
+          "optional": true
+        }
+      ],
+      "args": [
+        {
+          "name": "amount_in",
+          "type": "u64"
+        },
+        {
+          "name": "min_out",
+          "type": "u64"
+        },
+        {
+          "name": "sol_to_token",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "update_config",
+      "discriminator": [
+        29,
+        158,
+        252,
+        191,
+        10,
+        83,
+        219,
+        99
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "default_fee_bps",
+          "type": {
+            "option": "u16"
+          }
+        },
+        {
+          "name": "paused",
+          "type": {
+            "option": "bool"
+          }
+        },
+        {
+          "name": "treasury",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Config",
+      "discriminator": [
+        155,
+        12,
+        170,
+        224,
+        30,
+        250,
+        204,
+        130
+      ]
+    },
+    {
+      "name": "Pool",
+      "discriminator": [
+        241,
+        154,
+        109,
+        4,
+        17,
+        177,
+        109,
+        188
+      ]
+    },
+    {
+      "name": "PoolQuote",
+      "discriminator": [
+        216,
+        246,
+        97,
+        88,
+        84,
+        90,
+        118,
+        97
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "FeeVaultClaimed",
+      "discriminator": [
+        121,
+        79,
+        238,
+        60,
+        192,
+        62,
+        96,
+        205
+      ]
+    },
+    {
+      "name": "FeeVaultCredited",
+      "discriminator": [
+        253,
+        139,
+        128,
+        98,
+        214,
+        3,
+        185,
+        140
+      ]
+    },
+    {
+      "name": "LiquidityChanged",
+      "discriminator": [
+        132,
+        132,
+        193,
+        214,
+        12,
+        99,
+        40,
+        28
+      ]
+    },
+    {
+      "name": "PoolCreated",
+      "discriminator": [
+        202,
+        44,
+        41,
+        88,
+        104,
+        220,
+        157,
+        82
+      ]
+    },
+    {
+      "name": "PoolTierChanged",
+      "discriminator": [
+        115,
+        233,
+        175,
+        13,
+        110,
+        7,
+        159,
+        71
+      ]
+    },
+    {
+      "name": "SplitPaid",
+      "discriminator": [
+        223,
+        17,
+        5,
+        250,
+        228,
+        37,
+        72,
+        80
+      ]
+    },
+    {
+      "name": "SwapEvent",
+      "discriminator": [
+        64,
+        198,
+        205,
+        232,
+        38,
+        8,
+        113,
+        226
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Paused",
+      "msg": "Program is paused"
+    },
+    {
+      "code": 6001,
+      "name": "FeeTooHigh",
+      "msg": "Fee bps exceed the safety cap"
+    },
+    {
+      "code": 6002,
+      "name": "Unauthorized",
+      "msg": "Unauthorized"
+    },
+    {
+      "code": 6003,
+      "name": "PoolExists",
+      "msg": "Pool already initialized"
+    },
+    {
+      "code": 6004,
+      "name": "EmptyPool",
+      "msg": "Empty pool / zero reserves"
+    },
+    {
+      "code": 6005,
+      "name": "PoolNotEmpty",
+      "msg": "Pool already has reserves/liquidity — cannot seed a non-empty pool"
+    },
+    {
+      "code": 6006,
+      "name": "NotGraduated",
+      "msg": "Pool has not graduated — liquidity can only be added post-graduation"
+    },
+    {
+      "code": 6007,
+      "name": "MintAuthorityNotRevoked",
+      "msg": "Token mint still has a mint authority — supply is not fixed"
+    },
+    {
+      "code": 6008,
+      "name": "FreezeAuthoritySet",
+      "msg": "Token mint has a freeze authority — the pool vault could be frozen"
+    },
+    {
+      "code": 6009,
+      "name": "ZeroAmount",
+      "msg": "Amount must be greater than zero"
+    },
+    {
+      "code": 6010,
+      "name": "ZeroOutput",
+      "msg": "Swap would produce zero output"
+    },
+    {
+      "code": 6011,
+      "name": "SlippageExceeded",
+      "msg": "Slippage: output below the minimum requested"
+    },
+    {
+      "code": 6012,
+      "name": "ExcessTokenInput",
+      "msg": "Slippage: token input above the max provided"
+    },
+    {
+      "code": 6013,
+      "name": "InsufficientLiquidity",
+      "msg": "Insufficient liquidity"
+    },
+    {
+      "code": 6014,
+      "name": "InsufficientLp",
+      "msg": "Insufficient LP balance"
+    },
+    {
+      "code": 6015,
+      "name": "WrongTokenAccounts",
+      "msg": "Wrong token accounts / mint"
+    },
+    {
+      "code": 6016,
+      "name": "TreasuryNotSet",
+      "msg": "Treasury must be set (non-default) before fees can be charged"
+    },
+    {
+      "code": 6017,
+      "name": "BadCreatorAccount",
+      "msg": "Creator fee account missing or does not match the pool creator"
+    },
+    {
+      "code": 6018,
+      "name": "BelowRentExempt",
+      "msg": "Debit would drop the pool below rent-exemption"
+    },
+    {
+      "code": 6019,
+      "name": "MathOverflow",
+      "msg": "Math overflow"
+    },
+    {
+      "code": 6020,
+      "name": "MintHasTransferFee",
+      "msg": "mint carries a Token-2022 transfer fee: a fee-on-transfer token makes the pool's stored reserves disagree with the vault's real balance on every trade"
+    },
+    {
+      "code": 6021,
+      "name": "MintHasTransferHook",
+      "msg": "mint carries a Token-2022 transfer hook: a hook can be installed or changed later and would make every swap revert"
+    },
+    {
+      "code": 6022,
+      "name": "QuoteVaultMissing",
+      "msg": "this pool is quote-denominated: pass its pool_quote_vault"
+    },
+    {
+      "code": 6023,
+      "name": "BadReferrerAccount",
+      "msg": "referrer quote account is not owned by the referrer"
+    },
+    {
+      "code": 6024,
+      "name": "GoldAccountsMissing",
+      "msg": "this pool's mint is Gold: pass its gold config and gold vault (the hook's accounts) with the swap"
+    },
+    {
+      "code": 6025,
+      "name": "GoldQuotePoolUnsupported",
+      "msg": "a Gold pool is SOL-denominated in this release: a quote-denominated Gold pool is not supported"
+    },
+    {
+      "code": 6026,
+      "name": "TeamWalletMissing",
+      "msg": "this launch pays a team cut: pass the team wallet's system-owned, writable account (remaining accounts or the referrer slot) with the swap"
+    },
+    {
+      "code": 6027,
+      "name": "SplitConfigMismatch",
+      "msg": "an account posing as this launch's ['split', mint] record does not derive from its stored bump: pass the real record or none"
+    },
+    {
+      "code": 6028,
+      "name": "SplitMissing",
+      "msg": "this pool's mint is a split launch: pass its ['split', mint] record with the swap — omitting it would route the creator leg around the locked split"
+    },
+    {
+      "code": 6029,
+      "name": "QuoteMintHasAuthority",
+      "msg": "quote mint has an issuer power over holders (mint/freeze authority, permanent delegate, non-transferable or default-frozen accounts)"
+    },
+    {
+      "code": 6030,
+      "name": "FeeVaultMissing",
+      "msg": "pass the recipient's ['fee_vault', recipient] PDA (this program) writable in the remaining accounts"
+    },
+    {
+      "code": 6031,
+      "name": "FeeVaultEmpty",
+      "msg": "nothing above the rent-exempt floor to claim from this fee vault"
+    },
+    {
+      "code": 6032,
+      "name": "FeeVaultTopUpExceedsProceeds",
+      "msg": "this sell's proceeds cannot cover the one-time rent top-up of a fresh fee vault"
+    },
+    {
+      "code": 6033,
+      "name": "PoolTokenAccountTampered",
+      "msg": "a pre-existing pool token account is not a clean vault for this pool (mint, owner, program, delegate or close authority)"
+    }
+  ],
+  "types": [
+    {
+      "name": "Config",
+      "docs": [
+        "Global singleton — PDA [\"config\"].",
+        "",
+        "⚠️ NOT A MULTISIG TODAY — FUTURE WORK, NOT A CURRENT CONTROL. This said",
+        "\"Authority is a Squads multisig\". It is not: the recorded authority is a",
+        "plain System-Program-owned keypair that is also the BPF upgrade authority.",
+        "Multisig is deferred by founder decision; see docs/custom-pairs.md §5.7e-f."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "docs": [
+              "SOL recipient of the House (Sigma platform) share of every swap fee.",
+              "MUST be set (non-default) at `initialize_config` — otherwise house",
+              "fees would be sent to the all-zeros System Program and lost."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "default_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "pool_count",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeeVaultClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "recipient",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeeVaultCredited",
+      "docs": [
+        "A creator / team / referral cut credited to its [\"fee_vault\", recipient]",
+        "PDA under THIS program instead of to the wallet. `role`: 0 creator (dev),",
+        "1 team (split pool), 2 referral (legacy recorded LaunchReferral wallet).",
+        "`rent_top_up` is the one-time amount added so the vault ends rent-exempt",
+        "(paid by the buyer on a buy, out of the seller's proceeds on a sell)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "recipient",
+            "type": "pubkey"
+          },
+          {
+            "name": "role",
+            "type": "u8"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "rent_top_up",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LiquidityChanged",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "provider",
+            "type": "pubkey"
+          },
+          {
+            "name": "is_add",
+            "docs": [
+              "true = add, false = remove."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "sol_amount",
+            "type": "u64"
+          },
+          {
+            "name": "token_amount",
+            "type": "u64"
+          },
+          {
+            "name": "lp_amount",
+            "type": "u64"
+          },
+          {
+            "name": "lp_supply",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Pool",
+      "docs": [
+        "A SOL/token constant-product pool — PDA [\"pool\", token_mint]. SOL reserves",
+        "are lamports on the Pool PDA; token reserves live in the pool token account."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "token_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "lp_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "sol_reserves",
+            "docs": [
+              "Lamports tracked as the SOL side (mirrors the Pool PDA lamports above",
+              "rent). The trading + LP math reads/writes these STORED reserves, never the",
+              "raw account balances — so SOL sent directly to the Pool PDA, or tokens",
+              "sent directly to the vault, OUTSIDE the program's instructions are surplus",
+              "that is intentionally IGNORED. This is exactly what neutralizes the",
+              "first-deposit donation / LP-share-inflation attack. Such post-graduation",
+              "donations are not withdrawable (no sweep instruction, by design);",
+              "pre-graduation balances are folded into the reserves by `seed_pool`."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "token_reserves",
+            "type": "u64"
+          },
+          {
+            "name": "lp_supply",
+            "type": "u64"
+          },
+          {
+            "name": "fee_bps",
+            "docs": [
+              "Display/mirror of the tier total (125 standard / 30 large). The swap fee",
+              "math derives ALL bps from `large_cap` + constants, not from this field —",
+              "it is kept only so off-chain readers see the current total. Set by",
+              "`init_pool` (default) and `set_pool_tier`."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "graduated",
+            "docs": [
+              "True once seeded by the launchpad graduation (liquidity locked)."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "Token creator — SOL recipient of the creator share of swap fees. Recorded",
+              "during the launchpad `migrate → seed_pool` CPI from `market.creator`.",
+              "`Pubkey::default()` for permissionless (externally `init_pool`'d) pools",
+              "that never graduated through the launchpad; their creator share folds to",
+              "the House (implements \"creator share on our tokens only\")."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "large_cap",
+            "docs": [
+              "Fee tier. false = STANDARD ($69K–$15M, 125 bps); true = LARGE ($15M+,",
+              "30 bps). Flipped by `set_pool_tier` (authority/keeper) off the indexer's",
+              "USD market cap — the chain can't read USD directly."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "auth_bump",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "token_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "lp_mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolQuote",
+      "docs": [
+        "A pool's quote asset — PDA [\"pool_quote\", token_mint]. ABSENT MEANS SOL.",
+        "",
+        "On a pool that has one, `Pool.sol_reserves` counts QUOTE BASE UNITS rather",
+        "than lamports, and the quote itself sits in the vault below instead of as",
+        "lamports on the Pool PDA. A u64 is a u64; only the unit changes, and this",
+        "account names it. `Pool` keeps all 126 of its bytes and every existing pool",
+        "keeps decoding."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "token_mint",
+            "docs": [
+              "The pool this belongs to. Redundant with the seed, kept so a decoded",
+              "account is self-describing — same rule as BigRedState and QuoteConfig."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "quote_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "quote_decimals",
+            "docs": [
+              "Read from the mint at init and STORED. A decimals value re-read per",
+              "trade from a passed account is a decimals value the caller chooses."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "quote_token_program",
+            "docs": [
+              "spl-token or token-2022, pinned by the pool rather than by whoever",
+              "builds the transaction."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "vault_bump",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolTierChanged",
+      "docs": [
+        "Emitted when the authority/keeper flips a pool's fee tier."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "large_cap",
+            "type": "bool"
+          },
+          {
+            "name": "fee_bps",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SplitPaid",
+      "docs": [
+        "Emitted after `SwapEvent` on every swap of a pool whose launch recorded a",
+        "`LaunchSplit`: the three cuts of the creator leg as they were actually",
+        "paid on THIS trade, so the indexer can count team / dev / holders per",
+        "launch from the log stream without re-deriving the ratio.",
+        "",
+        "`team` and `dev` are post-fold (a cut whose recipient would have been left",
+        "sub-rent went to House and shows in `SwapEvent.house_fee`, exactly as the",
+        "referral and creator legs do today), and they equal `SwapEvent.referral_fee`",
+        "and `creator_fee` respectively. `holders` is what reached the Gold vault;",
+        "`waived` is what the Golden Hour handed back to the trader instead —",
+        "`holders + waived` is the holders cut the ratio carved. Team and dev are",
+        "paid in the hour; only the holders cut is waived."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "trader",
+            "type": "pubkey"
+          },
+          {
+            "name": "team",
+            "docs": [
+              "In the pool's quote denomination — lamports on a SOL pool, base units",
+              "of the pair asset on a quote pool (where `holders` and `waived` are",
+              "always 0: the launchpad refuses a holders cut on a pair market)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "dev",
+            "type": "u64"
+          },
+          {
+            "name": "holders",
+            "type": "u64"
+          },
+          {
+            "name": "waived",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SwapEvent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "trader",
+            "type": "pubkey"
+          },
+          {
+            "name": "sol_to_token",
+            "docs": [
+              "true = SOL→token, false = token→SOL."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "amount_in",
+            "type": "u64"
+          },
+          {
+            "name": "amount_out",
+            "type": "u64"
+          },
+          {
+            "name": "sol_reserves",
+            "type": "u64"
+          },
+          {
+            "name": "token_reserves",
+            "type": "u64"
+          },
+          {
+            "name": "creator_fee",
+            "type": "u64"
+          },
+          {
+            "name": "referral_fee",
+            "type": "u64"
+          },
+          {
+            "name": "house_fee",
+            "type": "u64"
+          },
+          {
+            "name": "lp_fee",
+            "type": "u64"
+          }
+        ]
+      }
+    }
+  ]
+}

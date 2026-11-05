@@ -243,29 +243,47 @@ const CASES: Case[] = [
   // accounts, the ten args and `marketing_mode: u8` (91 bytes, exact under
   // 2c). The farmed modes stay on v1 (the two cases above); 2f pins which
   // discriminator each mode sends.
+  // t35u: the program-created hooked mint (one-transaction create + ATA + buy).
+  { ix: "create_launch_split_v3", idl: lpIdl, via: "buildCreateLaunchSplitV3Instruction (team 10 / dev 20 / holders 20, hour 9, farmed marketing 20% over 7 d — mint signs, no rent)",
+    build: () => lp.buildCreateLaunchSplitV3Instruction({ ...SPLIT_ARGS, hourUtc: 9, teamWallet: TEAM_WALLET, teamBps: 10, devBps: 20, holdersBps: 20, marketingBps: 2000, marketingWindowSeconds: 7 * 86_400 }) },
+  { ix: "create_launch_split_v3", idl: lpIdl, via: "buildCreateLaunchSplitV3Instruction (dev 50, marketing 10% founder-curated)",
+    build: () => lp.buildCreateLaunchSplitV3Instruction({ ...SPLIT_ARGS, hourUtc: 255, teamWallet: null, teamBps: 0, devBps: 50, holdersBps: 0, marketingBps: 1000, marketingWindowSeconds: 21 * 86_400, marketingMode: "CURATED" }) },
   { ix: "create_launch_split_v2", idl: lpIdl, via: "buildCreateLaunchSplitInstruction (marketing 10% founder-curated — v2 wire, 91 B)",
     build: () => lp.buildCreateLaunchSplitInstruction({ ...SPLIT_ARGS, hourUtc: 255, teamWallet: null, teamBps: 0, devBps: 50, holdersBps: 0, marketingBps: 1000, marketingWindowSeconds: 21 * 86_400, marketingMode: "CURATED" }) },
-  { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: false)",
+  // Review 2026-11-01: every SOL buy/sell appends the creator's
+  // ["fee_vault", creator] PDA, writable, LAST — one fixed remaining account.
+  { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: false)", remaining: 1,
     build: () => lp.buildBuyInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, solIn: 1n, minTokensOut: 0n, proof: [] }) },
-  { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: true)",
+  { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (bigRedEnabled: true)", remaining: 1,
     build: () => lp.buildBuyInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, solIn: 1n, minTokensOut: 0n, proof: [], bigRedEnabled: true }) },
-  { ix: "sell", idl: lpIdl, via: "buildSellInstruction (bigRedEnabled: false)",
+  { ix: "sell", idl: lpIdl, via: "buildSellInstruction (bigRedEnabled: false)", remaining: 1,
     build: () => lp.buildSellInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, tokensIn: 1n, minSolOut: 0n }) },
-  { ix: "sell", idl: lpIdl, via: "buildSellInstruction (bigRedEnabled: true)",
+  { ix: "sell", idl: lpIdl, via: "buildSellInstruction (bigRedEnabled: true)", remaining: 1,
     build: () => lp.buildSellInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, tokensIn: 1n, minSolOut: 0n, bigRedEnabled: true }) },
   // The split (§6.3) rides REMAINING accounts: the record, the team destination
   // when the team has a share, and the Gold config + vault — 3 or 4 trailing,
   // never a named slot (Rule 2: buy/sell are deployed). 2f pins WHICH.
-  { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (split: dev 50 — the record and the Gold pair as remaining)", remaining: 3,
+  { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (split: dev 50 — the record, the Gold pair and the creator's fee vault as remaining)", remaining: 4,
     build: () => lp.buildBuyInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, solIn: 1n, minTokensOut: 0n, proof: [], split: SPLIT_DEV }) },
-  { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (split: team 10 / dev 20 / holders 20 — the record, the team wallet and the Gold pair as remaining)", remaining: 4,
+  { ix: "buy", idl: lpIdl, via: "buildBuyInstruction (split: team 10 / dev 20 / holders 20 — the record, the team's fee vault, the Gold pair and the creator's fee vault as remaining)", remaining: 5,
     build: () => lp.buildBuyInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, solIn: 1n, minTokensOut: 0n, proof: [], split: SPLIT_TEAM }) },
-  { ix: "sell", idl: lpIdl, via: "buildSellInstruction (split: dev 50)", remaining: 3,
+  { ix: "sell", idl: lpIdl, via: "buildSellInstruction (split: dev 50)", remaining: 4,
     build: () => lp.buildSellInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, tokensIn: 1n, minSolOut: 0n, split: SPLIT_DEV }) },
-  { ix: "sell", idl: lpIdl, via: "buildSellInstruction (split: team 10 / dev 20 / holders 20)", remaining: 4,
+  { ix: "sell", idl: lpIdl, via: "buildSellInstruction (split: team 10 / dev 20 / holders 20)", remaining: 5,
     build: () => lp.buildSellInstruction({ mint: MINT, user: USER, userToken: TOKEN, treasury: TREASURY, creator: CREATOR, tokensIn: 1n, minSolOut: 0n, split: SPLIT_TEAM }) },
   { ix: "claim_presale", idl: lpIdl, via: "buildClaimPresaleInstruction",
     build: () => lp.buildClaimPresaleInstruction({ mint: MINT, user: USER, userToken: TOKEN }) },
+  // Review 2026-11-01: the fee-vault drain (both venues — the DEX's
+  // ClaimFeeVault struct is identical, its vault derived under the DEX id) and
+  // the failed-presale exits. No args: 8 bytes, the discriminator only.
+  { ix: "claim_fee_vault", idl: lpIdl, via: "buildClaimFeeVaultInstruction (launchpad vault)",
+    build: () => lp.buildClaimFeeVaultInstruction({ recipient: CREATOR }) },
+  { ix: "claim_fee_vault", idl: dexIdl, via: "buildClaimFeeVaultInstruction (programId: the DEX — its own vault)",
+    build: () => lp.buildClaimFeeVaultInstruction({ recipient: CREATOR, programId: new PublicKey(dexIdl.address) }) },
+  { ix: "refund_presale", idl: lpIdl, via: "buildRefundPresaleInstruction",
+    build: () => lp.buildRefundPresaleInstruction({ mint: MINT, user: USER }) },
+  { ix: "close_contribution", idl: lpIdl, via: "buildCloseContributionInstruction",
+    build: () => lp.buildCloseContributionInstruction({ mint: MINT, user: USER }) },
   /* ── set_launch_referral (spec §1.6) ──────────────────────────────────────
    * The launch referral's ONLY new instruction, and the only new wire format in
    * the pass: buy/sell/buy_v2/sell_v2 gained no named slot, because the two
@@ -321,7 +339,8 @@ CASES.push(
     build: () => lp.buildTopUpBigRedInstruction({ mint: MINT, payer: USER, amount: 1n }) },
   { ix: "top_up_big_red", idl: lpIdl, via: "buildTopUpBigRedInstruction (QUOTE market)",
     build: () => lp.buildTopUpBigRedInstruction({ mint: MINT, payer: USER, amount: 1n, quote: BR_QUOTE }) },
-  { ix: "execute_big_red", idl: lpIdl, via: "buildExecuteBigRedInstruction (SOL market)",
+  // Review 2026-11-01: a SOL fire appends the creator's DEX fee vault.
+  { ix: "execute_big_red", idl: lpIdl, via: "buildExecuteBigRedInstruction (SOL market, + the creator's DEX fee vault as remaining)", remaining: 1,
     build: () => lp.buildExecuteBigRedInstruction({ mint: MINT, creator: CREATOR, cranker: USER, dexTreasury: TREASURY, tokenProgram: BR_TOKEN_PROGRAM }) },
   { ix: "execute_big_red", idl: lpIdl, via: "buildExecuteBigRedInstruction (QUOTE market)",
     build: () => lp.buildExecuteBigRedInstruction({ mint: MINT, creator: CREATOR, cranker: USER, dexTreasury: TREASURY, tokenProgram: BR_TOKEN_PROGRAM, quote: BR_QUOTE }) },
@@ -922,20 +941,25 @@ console.log("\n── 2f. The split (pivot §6.3): the create carries the ['spli
       ["buy (team 10)", lp.buildBuyInstruction({ ...base, solIn: 1n, minTokensOut: 0n, proof: [], split: SPLIT_TEAM }), declaredBuy, true],
       ["sell (team 10)", lp.buildSellInstruction({ ...base, tokensIn: 1n, minSolOut: 0n, split: SPLIT_TEAM }), declaredSell, true],
     ];
+    // Review 2026-11-01: the team destination is ["fee_vault", team] under the
+    // launchpad id, and the creator's ["fee_vault", creator] closes the tail.
+    const teamVault: PublicKey = lp.deriveFeeVault(TEAM_WALLET)[0];
+    const creatorVault: PublicKey = lp.deriveFeeVault(CREATOR)[0];
     for (const [label, trade, declared, team] of trades) {
       const tail = trade.keys.slice(declared);
-      const want = team ? 4 : 3;
-      const rec0 = tail[0], dest = team ? tail[1] : null, cfg = tail[team ? 2 : 1], vault = tail[team ? 3 : 2];
+      const want = team ? 5 : 4;
+      const rec0 = tail[0], dest = team ? tail[1] : null, cfg = tail[team ? 2 : 1], vault = tail[team ? 3 : 2], cv = tail[team ? 4 : 3];
       check(tail.length === want && !!rec0 && rec0.pubkey.equals(SPLIT_PDA) && !rec0.isWritable && !rec0.isSigner
-        && (!team || (!!dest && dest.pubkey.equals(TEAM_WALLET) && dest.isWritable && !dest.isSigner))
+        && (!team || (!!dest && dest.pubkey.equals(teamVault) && dest.isWritable && !dest.isSigner))
         && !!cfg && cfg.pubkey.equals(goldPda.goldConfigPda(MINT)) && cfg.isWritable
-        && !!vault && vault.pubkey.equals(goldPda.goldVaultPda(MINT)) && vault.isWritable,
-        `${label}: exactly ${want} trailing remaining accounts — the ["split", mint] record (read-only)${team ? ", the TEAM WALLET (writable)" : ""}, then the Gold config and vault (writable)`,
+        && !!vault && vault.pubkey.equals(goldPda.goldVaultPda(MINT)) && vault.isWritable
+        && !!cv && cv.pubkey.equals(creatorVault) && cv.isWritable && !cv.isSigner,
+        `${label}: exactly ${want} trailing remaining accounts — the ["split", mint] record (read-only)${team ? ", the TEAM's FEE VAULT (writable)" : ""}, the Gold config and vault (writable), then the creator's fee vault (writable)`,
         `tail=${tail.map((k) => `${k.pubkey.toBase58().slice(0, 6)}…${k.isWritable ? "w" : "-"}`).join(" ")}`);
     }
     const buyOff: TransactionInstruction = lp.buildBuyInstruction({ ...base, solIn: 1n, minTokensOut: 0n, proof: [] });
-    check(buyOff.keys.length === declaredBuy,
-      "buy with no split read → exactly the declared accounts (a legacy plain mint; a HOOKED mint traded without its record is refused on chain with SplitMissing, never routed around)");
+    check(buyOff.keys.length === declaredBuy + 1 && buyOff.keys[declaredBuy]!.pubkey.equals(creatorVault) && buyOff.keys[declaredBuy]!.isWritable,
+      "buy with no split read → the declared accounts plus the creator's fee vault (a legacy plain mint; a HOOKED mint traded without its record is refused on chain with SplitMissing, never routed around)");
     const keysQ: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] = lp.launchSplitKeys(MINT, SPLIT_TEAM, { quoteMint: K(30), quoteTokenProgram: BR_TOKEN_PROGRAM });
     check(keysQ.length === 4 && keysQ[1]!.pubkey.equals(getAssociatedTokenAddressSync(K(30), TEAM_WALLET, true, BR_TOKEN_PROGRAM)) && keysQ[1]!.isWritable,
       "launchSplitKeys(mint, split, quote): on a pair market the team destination is the team wallet's QUOTE ATA — creator fees accrue in the paired asset");

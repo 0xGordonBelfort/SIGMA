@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// E3: an on-chain launch delay. `tradingStartsAt` is stamped at creation and every
@@ -39,7 +40,7 @@ contract TradingStartsAtTest is Test {
 
     function setUp() public {
         curve = new SigmaBondingCurve(
-            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 100, false, address(0), address(0)
+            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 100, false, address(0), address(new SigmaPoolFactory())
         );
         vm.deal(CREATOR, 100 ether);
         vm.deal(BUYER, 100 ether);
@@ -58,7 +59,7 @@ contract TradingStartsAtTest is Test {
         address token = _launch(DELAY);
         vm.prank(BUYER);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
     }
 
     /// "Every swap", so the sell side is gated too. A gate on buy alone would leave
@@ -67,7 +68,7 @@ contract TradingStartsAtTest is Test {
         address token = _launch(DELAY);
         vm.prank(BUYER);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.sell(token, 1, 0, address(0));
+        curve.sell(token, 1, 0, address(0), type(uint256).max);
     }
 
     // ── 2. the boundary, inclusive ────────────────────────────────────────────
@@ -77,7 +78,7 @@ contract TradingStartsAtTest is Test {
         vm.warp(opensAt);
         assertEq(vm.getBlockTimestamp(), opensAt, "the warp did not land where expected");
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
         assertGt(IERC20(token).balanceOf(BUYER), 0, "the buy at exactly the open did not execute");
     }
 
@@ -89,7 +90,7 @@ contract TradingStartsAtTest is Test {
         vm.warp(uint64(vm.getBlockTimestamp()) + DELAY - 1);
         vm.prank(BUYER);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
     }
 
     // ── 3. after ──────────────────────────────────────────────────────────────
@@ -97,31 +98,55 @@ contract TradingStartsAtTest is Test {
         address token = _launch(DELAY);
         vm.warp(uint64(vm.getBlockTimestamp()) + DELAY + 500);
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
         assertGt(IERC20(token).balanceOf(BUYER), 0);
     }
 
-    // ── 4. E1 does not get to bypass the gate ─────────────────────────────────
-    /// launchAndBuySplit's creator exemption is from the snipe TAX, not from the clock.
-    /// A creator buying in the creation block of a delayed launch is buying before
-    /// the market is open, and that must fail like anyone else's buy — otherwise the
-    /// delay is advisory for exactly the party who set it.
-    ///
-    /// And because launchAndBuySplit is one call, the revert undoes the launch too, which
-    /// is asserted rather than assumed: an orphaned market would have spent its name.
-    function test_LaunchAndBuyRespectsTheGate() public {
+    // ── 4. launch-and-buy on a DELAYED launch (review 2026-11-04, parity item 4) ──
+    /// The creator's opening buy is minted IN the create call, at the opening
+    /// price, even though trading opens later: create and buy are one call, so
+    /// nothing can be ordered between them. (It used to revert TradingNotOpen,
+    /// which forced the creator into a second transaction at the open.) The
+    /// delay still binds EVERYONE ELSE's buys and the creator's own sells.
+    function test_LaunchAndBuyOnDelayedLaunchMintsCreatorAtCreate() public {
         uint256 before = curve.launchCount();
         vm.prank(CREATOR);
+        address token =
+            curve.launchAndBuySplit{value: BUY}("A", "A", DELAY, 255, address(0), 0, 70, 0, 0, 0, 1, type(uint256).max);
+        assertEq(curve.launchCount(), before + 1);
+        uint256 held = IERC20(token).balanceOf(CREATOR);
+        assertGt(held, 0, "the creator's position was not minted at create");
+        // Untaxed, at the opening price: identical to the same buy on a fresh
+        // zero-delay market with the window over.
+        vm.prank(CREATOR);
+        address ref = curve.launchAndBuySplit{value: BUY}("R", "R", 0, 255, address(0), 0, 70, 0, 0, 0, 1, type(uint256).max);
+        assertEq(held, IERC20(ref).balanceOf(CREATOR), "creator paid more than the trade fee");
+        // Others are still gated until the open...
+        vm.prank(BUYER);
         vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
-        curve.launchAndBuySplit{value: BUY}("A", "A", DELAY, 255, address(0), 0, 70, 0, 0, 0, 0);
-        assertEq(curve.launchCount(), before, "the launch survived a gate-blocked buy");
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
+        // ...and so is the creator's exit.
+        vm.startPrank(CREATOR);
+        IERC20(token).approve(address(curve), held);
+        vm.expectRevert(SigmaBondingCurve.TradingNotOpen.selector);
+        curve.sell(token, held, 1, address(0), type(uint256).max);
+        vm.stopPrank();
+    }
+
+    /// A revert inside the creator's buy still undoes the delayed launch.
+    function test_LaunchAndBuyOnDelayedLaunchRevertUndoesCreate() public {
+        uint256 before = curve.launchCount();
+        vm.prank(CREATOR);
+        vm.expectRevert(SigmaBondingCurve.SlippageExceeded.selector);
+        curve.launchAndBuySplit{value: BUY}("A", "A", DELAY, 255, address(0), 0, 70, 0, 0, 0, type(uint256).max, type(uint256).max);
+        assertEq(curve.launchCount(), before, "the launch survived a reverted buy");
     }
 
     /// The same call with no delay still works, so the gate is what blocks it above
     /// and not launchAndBuy being broken.
     function test_LaunchAndBuyWithZeroDelayStillWorks() public {
         vm.prank(CREATOR);
-        address token = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 0);
+        address token = curve.launchAndBuySplit{value: BUY}("A", "A", 0, 255, address(0), 0, 70, 0, 0, 0, 1, type(uint256).max);
         assertGt(IERC20(token).balanceOf(CREATOR), 0);
     }
 
@@ -134,13 +159,13 @@ contract TradingStartsAtTest is Test {
         uint64 opensAt = uint64(vm.getBlockTimestamp()) + DELAY;
         vm.warp(opensAt); // elapsed-since-open == 0, so the opening rate applies
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
         uint256 taxed = IERC20(token).balanceOf(BUYER);
 
         // The same spend on the same market once the window has passed.
         vm.warp(uint64(vm.getBlockTimestamp()) + 10);
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
         uint256 untaxedDelta = IERC20(token).balanceOf(BUYER) - taxed;
 
         assertGt(taxed, 0, "fixture: the taxed buy must have executed");
@@ -157,7 +182,7 @@ contract TradingStartsAtTest is Test {
         address token = _launch(0);
         // Immediately tradable, and the snipe tax applies from this instant.
         vm.prank(BUYER);
-        curve.buy{value: BUY}(token, 0, address(0));
+        curve.buy{value: BUY}(token, 1, address(0), type(uint256).max);
         assertGt(IERC20(token).balanceOf(BUYER), 0, "a zero-delay market must be tradable at once");
     }
 

@@ -1,0 +1,1537 @@
+{
+  "address": "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma",
+  "metadata": {
+    "name": "bounty_escrow",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma Bag Work — per-bounty escrow: poster funds SOL/SPL, approved workers redeem shares"
+  },
+  "instructions": [
+    {
+      "name": "approve_claim",
+      "docs": [
+        "Approve ONE claimer, consuming a winner slot and minting the",
+        "ClaimTicket that `redeem` will pay against. One ticket per claimer per",
+        "bounty — the PDA seed makes double-approval impossible.",
+        "",
+        "Trust boundary: BEFORE `refund_after` only the POSTER can approve.",
+        "AFTER it the config authority may arbitrate too (a worker whose",
+        "poster vanished can still be paid) — but by then the poster has had",
+        "the whole bounty lifetime to approve or permissionlessly-refundable",
+        "funds are already reclaimable, so the authority can never front-run",
+        "a live poster's slots. The authority can also never ticket itself."
+      ],
+      "discriminator": [
+        74,
+        228,
+        211,
+        63,
+        140,
+        255,
+        69,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "bounty",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  117,
+                  110,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty.bounty_id",
+                "account": "Bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "claimer",
+          "docs": [
+            "The winner being approved. Recorded on the ticket — redeem can only",
+            "ever pay this account (or its ATA)."
+          ]
+        },
+        {
+          "name": "ticket",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  108,
+                  97,
+                  105,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty"
+              },
+              {
+                "kind": "account",
+                "path": "claimer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "approver",
+          "docs": [
+            "Poster or config.authority — enforced in the handler."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_bounty",
+      "docs": [
+        "Reclaim what's left once the bounty is terminal (Released or",
+        "Refunded): SPL dust (amount % winners) sweeps to the poster's token",
+        "account and the vault closes; the Bounty account itself closes, which",
+        "returns its rent plus any SOL dust to the poster automatically.",
+        "Signed by the poster, or by the config authority as janitor for",
+        "vanished posters — everything still lands on the poster regardless."
+      ],
+      "discriminator": [
+        90,
+        33,
+        205,
+        110,
+        210,
+        22,
+        247,
+        49
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "bounty",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  117,
+                  110,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty.bounty_id",
+                "account": "Bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "caller",
+          "docs": [
+            "Poster or config.authority — enforced in the handler."
+          ],
+          "signer": true
+        },
+        {
+          "name": "poster",
+          "docs": [
+            "Receives everything (rent + any dust) regardless of who signs."
+          ],
+          "writable": true
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "poster_token",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "create_bounty",
+      "docs": [
+        "Poster funds a bounty — atomically. The reward mint is expressed by",
+        "ACCOUNTS, not ix data: no `mint` account → native SOL onto the Bounty",
+        "PDA; `mint` present → SPL transfer into the [\"vault\", bounty] token",
+        "account owned by the Bounty PDA.",
+        "",
+        "`winners` fixes the slot count; each winner's share is",
+        "floor(amount / winners), snapshotted here. `refund_after` (unix time,",
+        "0 = disabled) is when `refund` turns permissionless."
+      ],
+      "discriminator": [
+        122,
+        90,
+        14,
+        143,
+        8,
+        125,
+        200,
+        2
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "bounty",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  117,
+                  110,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "bounty_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "poster",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint",
+          "optional": true
+        },
+        {
+          "name": "poster_token",
+          "docs": [
+            "Poster's token account for `mint` — the deposit source."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "bounty_id",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "winners",
+          "type": "u16"
+        },
+        {
+          "name": "refund_after",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "initialize_config",
+      "docs": [
+        "One-time: create the global Config. `authority` is intended to be a",
+        "multisig — ⚠️ multisig is deferred future work, not a current control (docs/custom-pairs.md §5.7e-f); today it is a",
+        "plain keypair that is also the upgrade authority. It can pause new",
+        "bounties and, ONLY after a bounty's refund",
+        "deadline, arbitrate approvals/revokes — it has no path that moves",
+        "funds anywhere but a ticketed claimer or a poster. Callable only by",
+        "the program's upgrade authority, so the config slot can't be",
+        "front-run on a fresh deploy."
+      ],
+      "discriminator": [
+        208,
+        127,
+        21,
+        1,
+        194,
+        190,
+        196,
+        70
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "program",
+          "docs": [
+            "Anti-front-run: only the program's upgrade authority can claim the",
+            "config singleton on a fresh deploy."
+          ],
+          "address": "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
+        },
+        {
+          "name": "program_data"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "authority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "redeem",
+      "docs": [
+        "PERMISSIONLESS settle of one approved ticket — any signer may crank it",
+        "(normally the claimer themselves), but the share can only ever land on",
+        "the ticket's recorded claimer: SOL to their wallet, SPL to their ATA",
+        "(created here if they've never held the reward coin — the tx signer",
+        "pays that one-time rent). The ticket closes on success (rent back to",
+        "the poster), so it can never pay twice."
+      ],
+      "discriminator": [
+        184,
+        12,
+        86,
+        149,
+        70,
+        196,
+        97,
+        225
+      ],
+      "accounts": [
+        {
+          "name": "bounty",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  117,
+                  110,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty.bounty_id",
+                "account": "Bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "ticket",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  108,
+                  97,
+                  105,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty"
+              },
+              {
+                "kind": "account",
+                "path": "ticket.claimer",
+                "account": "ClaimTicket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "poster",
+          "docs": [
+            "Receives the ticket's rent back on close."
+          ],
+          "writable": true
+        },
+        {
+          "name": "claimer",
+          "docs": [
+            "The approved winner — SOL lands here directly; for SPL rewards this is",
+            "the ATA authority."
+          ],
+          "writable": true
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Anyone may crank; pays the claimer's one-time ATA rent when needed."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint",
+          "optional": true
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "claimer_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "claimer"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "associated_token_program",
+          "optional": true,
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "refund",
+      "docs": [
+        "Return everything still in custody to the poster and mark Refunded.",
+        "Allowed while Funded with no approved-but-unpaid tickets outstanding",
+        "(`approved == paid`) — so no worker who earned a share can be stiffed.",
+        "Signed by the poster, or by ANYONE once `refund_after` has passed",
+        "(the funds still go to the poster either way)."
+      ],
+      "discriminator": [
+        2,
+        96,
+        183,
+        251,
+        63,
+        208,
+        46,
+        46
+      ],
+      "accounts": [
+        {
+          "name": "bounty",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  117,
+                  110,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty.bounty_id",
+                "account": "Bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "caller",
+          "docs": [
+            "Poster anytime; anyone once `refund_after` passes — handler-enforced."
+          ],
+          "signer": true
+        },
+        {
+          "name": "poster",
+          "docs": [
+            "The ONLY destination refunds can pay."
+          ],
+          "writable": true
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "poster_token",
+          "docs": [
+            "Poster's token account for the reward mint — mint/owner checked in the",
+            "handler."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "revoke_claim",
+      "docs": [
+        "Un-approve a stuck or mistaken ticket (e.g. a claimer address whose",
+        "ATA can never init, or a fat-fingered wallet) so the slot — and",
+        "eventually `refund` — unblocks. Poster or authority (authority again",
+        "only after `refund_after`), and NEVER before the claimer has had a",
+        "full 7-day grace window to redeem, so a real winner can't be stiffed",
+        "by a quick approve→revoke. The ticket's rent returns to the poster."
+      ],
+      "discriminator": [
+        182,
+        1,
+        142,
+        33,
+        207,
+        153,
+        37,
+        132
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "bounty",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  117,
+                  110,
+                  116,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty.bounty_id",
+                "account": "Bounty"
+              }
+            ]
+          }
+        },
+        {
+          "name": "ticket",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  108,
+                  97,
+                  105,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "bounty"
+              },
+              {
+                "kind": "account",
+                "path": "ticket.claimer",
+                "account": "ClaimTicket"
+              }
+            ]
+          }
+        },
+        {
+          "name": "poster",
+          "docs": [
+            "Receives the ticket's rent back on close."
+          ],
+          "writable": true
+        },
+        {
+          "name": "caller",
+          "docs": [
+            "Poster or config.authority (post-deadline) — enforced in the handler."
+          ],
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "set_authority",
+      "docs": [
+        "Authority-only handover (e.g. rotating to a multisig — see the note on",
+        "`initialize_config`; that rotation has not happened)."
+      ],
+      "discriminator": [
+        133,
+        250,
+        37,
+        21,
+        110,
+        163,
+        26,
+        121
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "new_authority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_paused",
+      "docs": [
+        "Authority-only. Pausing blocks NEW bounties only — approvals, redeems",
+        "and refunds always stay live so funds can never be trapped."
+      ],
+      "discriminator": [
+        91,
+        60,
+        125,
+        192,
+        176,
+        225,
+        166,
+        218
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "paused",
+          "type": "bool"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Bounty",
+      "discriminator": [
+        237,
+        16,
+        105,
+        198,
+        19,
+        69,
+        242,
+        234
+      ]
+    },
+    {
+      "name": "ClaimTicket",
+      "discriminator": [
+        239,
+        28,
+        188,
+        14,
+        190,
+        134,
+        159,
+        174
+      ]
+    },
+    {
+      "name": "Config",
+      "discriminator": [
+        155,
+        12,
+        170,
+        224,
+        30,
+        250,
+        204,
+        130
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "BountyClosed",
+      "discriminator": [
+        93,
+        75,
+        96,
+        53,
+        212,
+        127,
+        82,
+        120
+      ]
+    },
+    {
+      "name": "BountyCreated",
+      "discriminator": [
+        68,
+        252,
+        247,
+        196,
+        154,
+        247,
+        130,
+        49
+      ]
+    },
+    {
+      "name": "BountyRefunded",
+      "discriminator": [
+        158,
+        18,
+        109,
+        41,
+        239,
+        13,
+        79,
+        43
+      ]
+    },
+    {
+      "name": "ClaimApproved",
+      "discriminator": [
+        145,
+        132,
+        254,
+        121,
+        138,
+        95,
+        135,
+        51
+      ]
+    },
+    {
+      "name": "ClaimRevoked",
+      "discriminator": [
+        167,
+        87,
+        234,
+        156,
+        201,
+        249,
+        211,
+        85
+      ]
+    },
+    {
+      "name": "ShareRedeemed",
+      "discriminator": [
+        52,
+        217,
+        106,
+        133,
+        90,
+        88,
+        214,
+        146
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Paused",
+      "msg": "Program is paused for new bounties"
+    },
+    {
+      "code": 6001,
+      "name": "InvalidBountyId",
+      "msg": "Bounty id must be 1..=32 bytes"
+    },
+    {
+      "code": 6002,
+      "name": "InvalidAmount",
+      "msg": "Amount must be greater than zero"
+    },
+    {
+      "code": 6003,
+      "name": "InvalidWinners",
+      "msg": "Winners must be between 1 and 50"
+    },
+    {
+      "code": 6004,
+      "name": "ShareTooSmall",
+      "msg": "Each winner's share rounds to zero base units"
+    },
+    {
+      "code": 6005,
+      "name": "InvalidDeadline",
+      "msg": "Refund deadline must be in the future and at most one year out"
+    },
+    {
+      "code": 6006,
+      "name": "AuthorityTooEarly",
+      "msg": "The authority can only arbitrate after the refund deadline"
+    },
+    {
+      "code": 6007,
+      "name": "RevokeTooSoon",
+      "msg": "A ticket can only be revoked after the 7-day redeem grace period"
+    },
+    {
+      "code": 6008,
+      "name": "WrongState",
+      "msg": "Bounty is not in the required state"
+    },
+    {
+      "code": 6009,
+      "name": "SlotsFull",
+      "msg": "All winner slots are already approved"
+    },
+    {
+      "code": 6010,
+      "name": "Unauthorized",
+      "msg": "Only the poster (or the config authority) may do this"
+    },
+    {
+      "code": 6011,
+      "name": "SelfAward",
+      "msg": "The poster cannot be approved as a claimer of their own bounty"
+    },
+    {
+      "code": 6012,
+      "name": "UnpaidApprovals",
+      "msg": "Approved-but-unpaid claims are outstanding — settle or wait"
+    },
+    {
+      "code": 6013,
+      "name": "RefundLocked",
+      "msg": "Refund is poster-only until the on-chain deadline passes"
+    },
+    {
+      "code": 6014,
+      "name": "WrongTokenAccounts",
+      "msg": "Token accounts do not match this bounty's reward mint"
+    },
+    {
+      "code": 6015,
+      "name": "WrongCurrencyAccounts",
+      "msg": "The SOL and SPL account sets were mixed for this bounty"
+    },
+    {
+      "code": 6016,
+      "name": "MathOverflow",
+      "msg": "Math overflow"
+    }
+  ],
+  "types": [
+    {
+      "name": "Bounty",
+      "docs": [
+        "One bounty's escrow — PDA [\"bounty\", bounty_id]. For native-SOL rewards",
+        "the pool lives as lamports ON this account (above `rent_reserve`); for SPL",
+        "rewards it lives in the [\"vault\", bounty] token account this PDA controls."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "poster",
+            "docs": [
+              "Funder — the only account refunds can ever pay."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "docs": [
+              "None = native SOL; Some = the SPL reward mint (USDC or a meme coin)."
+            ],
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "amount",
+            "docs": [
+              "Full pool in base units, moved in at creation."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "share",
+            "docs": [
+              "Per-winner share, floor(amount / winners), snapshotted at creation —",
+              "matches the app's claim-row snapshot. Dust (amount % winners) stays",
+              "in custody and returns to the poster via refund/close."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "winners",
+            "docs": [
+              "Winner slots (1..=50), fixed at creation."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "approved",
+            "docs": [
+              "Slots consumed by `approve_claim` (each mints one ClaimTicket)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "paid",
+            "docs": [
+              "Shares paid out by `redeem`. `paid == winners` → Released."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "state",
+            "type": {
+              "defined": {
+                "name": "BountyState"
+              }
+            }
+          },
+          {
+            "name": "refund_after",
+            "docs": [
+              "The bounty's on-chain trust boundary (unix time, REQUIRED — at most a",
+              "year out). Before it: only the poster controls approvals/refund.",
+              "After it: `refund` turns permissionless (funds still go only to the",
+              "poster) and the config authority may arbitrate approvals for workers",
+              "whose poster vanished."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "rent_reserve",
+            "docs": [
+              "SOL floor this account can never be debited below (its own rent)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "bounty_id",
+            "docs": [
+              "The app's bounty id (cuid) — also the PDA seed; stored for indexers."
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BountyClosed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bounty",
+            "type": "pubkey"
+          },
+          {
+            "name": "poster",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BountyCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bounty",
+            "type": "pubkey"
+          },
+          {
+            "name": "poster",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "share",
+            "type": "u64"
+          },
+          {
+            "name": "winners",
+            "type": "u16"
+          },
+          {
+            "name": "refund_after",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BountyRefunded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bounty",
+            "type": "pubkey"
+          },
+          {
+            "name": "poster",
+            "type": "pubkey"
+          },
+          {
+            "name": "returned",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BountyState",
+      "docs": [
+        "Escrow lifecycle. Mirrors the app's BountyEscrowStatus: the DB's UNFUNDED",
+        "stage has no on-chain counterpart — a Bounty account existing IS the proof",
+        "of funding (the deposit happens inside `create_bounty`, atomically)."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Funded"
+          },
+          {
+            "name": "Released"
+          },
+          {
+            "name": "Refunded"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ClaimApproved",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bounty",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimer",
+            "type": "pubkey"
+          },
+          {
+            "name": "share",
+            "type": "u64"
+          },
+          {
+            "name": "approved",
+            "type": "u16"
+          },
+          {
+            "name": "winners",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ClaimRevoked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bounty",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimer",
+            "type": "pubkey"
+          },
+          {
+            "name": "approved",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ClaimTicket",
+      "docs": [
+        "An approved winner slot — PDA [\"claim\", bounty, claimer]. Created only by",
+        "the poster (or config authority) via `approve_claim`; its existence IS the",
+        "on-chain approval, and `redeem` can pay ONLY its recorded claimer. Closed",
+        "on redeem (rent back to the poster), so a ticket can never pay twice."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bounty",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimer",
+            "type": "pubkey"
+          },
+          {
+            "name": "share",
+            "docs": [
+              "Share pinned at approval time (== bounty.share)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "approved_at",
+            "docs": [
+              "When the approval happened — `revoke_claim` is locked until",
+              "`approved_at + REVOKE_GRACE_SECS`, so a real winner always has a full",
+              "week to redeem before anyone can un-approve them."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "docs": [
+        "Global singleton — PDA [\"config\"]. ⚠️ The authority is NOT a multisig — that",
+        "is deferred future work, not a current control (docs/custom-pairs.md §5.7e-f).",
+        "It can",
+        "pause NEW bounties and act as an approval backstop; it has NO path that",
+        "moves funds anywhere except a ticketed claimer or the bounty's own poster."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ShareRedeemed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bounty",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimer",
+            "type": "pubkey"
+          },
+          {
+            "name": "share",
+            "type": "u64"
+          },
+          {
+            "name": "paid",
+            "type": "u16"
+          },
+          {
+            "name": "winners",
+            "type": "u16"
+          },
+          {
+            "name": "released",
+            "type": "bool"
+          }
+        ]
+      }
+    }
+  ]
+}

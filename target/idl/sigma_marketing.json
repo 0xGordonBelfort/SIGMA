@@ -1,0 +1,1830 @@
+{
+  "address": "Aj6URzsSQHM5HtYfQBSBphPHs1SD4UphTgJzKdFEa7mQ",
+  "metadata": {
+    "name": "sigma_marketing",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma marketing allocation — a share of a coin's supply minted into a campaign vault at launch, claimable at once against a merkle snapshot of X engagement, with a paper-hands tax on early sells enforced by the sigma-paperhands transfer hook"
+  },
+  "instructions": [
+    {
+      "name": "claim",
+      "docs": [
+        "Claimant proves (wallet, points) against the current root and takes",
+        "their whole entitlement, less what they already took. Repeatable; a",
+        "re-snapshot that grew a share pays the delta, one that shrank it pays",
+        "nothing more. `Insolvent` is the belt to the math's braces: even if a",
+        "re-snapshot moved everyone's share after they claimed at the old one,",
+        "this claim can never pull the book past `reserved` or the vault below",
+        "zero.",
+        "",
+        "The bookkeeping is written before the CPIs: the hook's `enroll` needs",
+        "the wallet's NEW cumulative total (it is the base of the free 20%), and",
+        "the payout must be committed before the transfer that realises it.",
+        "Remaining accounts are the hook's, resolved by the client from the",
+        "mint's validation account; the source owner here is the Allocation",
+        "PDA, which has no row, so the hook passes the payout untouched."
+      ],
+      "discriminator": [
+        62,
+        198,
+        214,
+        193,
+        213,
+        159,
+        108,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "allocation",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allocation.mint",
+                "account": "Allocation"
+              }
+            ]
+          }
+        },
+        {
+          "name": "claim",
+          "docs": [
+            "Running tally for this wallet — created on its first claim (it pays",
+            "the rent), reused on every later one."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  108,
+                  97,
+                  105,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allocation"
+              },
+              {
+                "kind": "account",
+                "path": "claimant"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  105,
+                  110,
+                  103,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allocation.mint",
+                "account": "Allocation"
+              }
+            ]
+          }
+        },
+        {
+          "name": "claimant",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "claimant_token",
+          "docs": [
+            "Destination — the claimant's ATA, created here if they have never held",
+            "the coin (they pay that one-time rent themselves)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "claimant"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "row",
+          "docs": [
+            "empty on a first claim, created by the `enroll` CPI with the claimant",
+            "paying; the hook program checks everything about it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              },
+              {
+                "kind": "account",
+                "path": "claimant"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                117,
+                8,
+                236,
+                194,
+                81,
+                206,
+                55,
+                113,
+                62,
+                133,
+                208,
+                31,
+                59,
+                181,
+                78,
+                135,
+                113,
+                200,
+                94,
+                209,
+                83,
+                219,
+                159,
+                48,
+                170,
+                209,
+                236,
+                5,
+                147,
+                13,
+                19
+              ]
+            }
+          }
+        },
+        {
+          "name": "paperhands_program",
+          "address": "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "points",
+          "type": "u64"
+        },
+        {
+          "name": "proof",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "init_allocation",
+      "docs": [
+        "The venue opens a coin's allocation. CPI-ONLY: `market` is the",
+        "launchpad's PDA for this mint and must sign, which only",
+        "`create_launch_marketing` can arrange — so `founder` is exactly the",
+        "creator the launchpad recorded, with no allowlist to drift. `reserved`",
+        "is what the launchpad is about to mint into the vault (it computes the",
+        "figure from TOTAL_SUPPLY; the vault is not checked here because it is",
+        "still empty when this returns).",
+        "",
+        "The mint must already carry the sigma-paperhands hook and nothing",
+        "else: the hook is what makes the paper-hands tax enforceable at all,",
+        "and a mutable hook authority or a second extension would put unknown",
+        "code or a transfer fee on the value path."
+      ],
+      "discriminator": [
+        12,
+        17,
+        70,
+        158,
+        204,
+        214,
+        223,
+        188
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "docs": [
+            "The launchpad's Market PDA for this mint, signing through the",
+            "`create_launch_marketing` CPI: only the venue introduces a launch here."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "creator",
+          "docs": [
+            "The launch creator — pays every rent here and becomes `founder`."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "allocation",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "Custody for the whole allocation. Authority = the Allocation PDA, so",
+            "only `claim` and `sweep` can ever sign tokens out of it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  105,
+                  110,
+                  103,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "extra_account_meta_list",
+          "docs": [
+            "created by the CPI below."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  116,
+                  114,
+                  97,
+                  45,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                117,
+                8,
+                236,
+                194,
+                81,
+                206,
+                55,
+                113,
+                62,
+                133,
+                208,
+                31,
+                59,
+                181,
+                78,
+                135,
+                113,
+                200,
+                94,
+                209,
+                83,
+                219,
+                159,
+                48,
+                170,
+                209,
+                236,
+                5,
+                147,
+                13,
+                19
+              ]
+            }
+          }
+        },
+        {
+          "name": "paperhands_program",
+          "address": "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "allocation_bps",
+          "type": "u16"
+        },
+        {
+          "name": "reserved",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "initialize_config",
+      "docs": [
+        "One-time: create the global Config. Callable only by the program's",
+        "upgrade authority, so the config slot can't be front-run on a fresh",
+        "deploy. `authority` is the snapshot publisher (the poll's keeper key)."
+      ],
+      "discriminator": [
+        208,
+        127,
+        21,
+        1,
+        194,
+        190,
+        196,
+        70
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "program",
+          "docs": [
+            "Anti-front-run: only the program's upgrade authority can claim the",
+            "config singleton on a fresh deploy."
+          ],
+          "address": "Aj6URzsSQHM5HtYfQBSBphPHs1SD4UphTgJzKdFEa7mQ"
+        },
+        {
+          "name": "program_data"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "authority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "pay_paper_hands_tax",
+      "docs": [
+        "A claimant prepays the paper-hands tax on `excess` — the amount its",
+        "next outflow would push past the free 20% of its claim in the live",
+        "window. The hook cannot take the tax itself (a hook can refuse and",
+        "record, never move tokens), so this program moves 33% of the excess to",
+        "the founder and, FIRST, has the hook record the allowance: the grant",
+        "re-anchors the window so this very tax transfer — which is itself an",
+        "outflow the hook measures — and the sell that follows both land inside",
+        "it and are covered by it (spec §2.1's worked row).",
+        "",
+        "Only a wallet with a Claim can owe this; a wallet that never claimed",
+        "has no row and is never measured, so paying would only enrich the",
+        "founder for nothing. The founder itself can never hold a Claim",
+        "(`claim` refuses it), so it reads as `NotAClaimant` here like any",
+        "stranger — there is no tax-to-self case left to special-case, and the",
+        "tax is always a real transfer to someone else."
+      ],
+      "discriminator": [
+        118,
+        174,
+        146,
+        174,
+        129,
+        11,
+        9,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "allocation",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allocation.mint",
+                "account": "Allocation"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "claim",
+          "docs": [
+            "that never claimed reads as `NotAClaimant`; owner, discriminator and",
+            "fields are verified in the handler."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  108,
+                  97,
+                  105,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allocation"
+              },
+              {
+                "kind": "account",
+                "path": "payer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "The claimant paying its own tax — and the one-time rent of the",
+            "founder's ATA if the founder has never held the coin."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "payer_token",
+          "writable": true
+        },
+        {
+          "name": "founder",
+          "docs": [
+            "The ONLY destination the tax can pay."
+          ]
+        },
+        {
+          "name": "founder_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "founder"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "row",
+          "docs": [
+            "`grant_excess` CPI requires it to exist (`RowMissing`) and writes it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              },
+              {
+                "kind": "account",
+                "path": "payer"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                117,
+                8,
+                236,
+                194,
+                81,
+                206,
+                55,
+                113,
+                62,
+                133,
+                208,
+                31,
+                59,
+                181,
+                78,
+                135,
+                113,
+                200,
+                94,
+                209,
+                83,
+                219,
+                159,
+                48,
+                170,
+                209,
+                236,
+                5,
+                147,
+                13,
+                19
+              ]
+            }
+          }
+        },
+        {
+          "name": "paperhands_program",
+          "address": "NJYbRMyadkjMGdns2kpKqub7eUdkT3xw3Jc74uT7Fi2"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "excess",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "publish_snapshot",
+      "docs": [
+        "Authority publishes (or replaces) the leaderboard snapshot. Allowed",
+        "only while the claim window is open: after `claim_end` the threshold",
+        "verdict is final and a new root would let the authority re-cut a",
+        "settled pie. The threshold latches — once met, a later thinner",
+        "snapshot cannot un-meet it and turn every claim off."
+      ],
+      "discriminator": [
+        120,
+        47,
+        50,
+        157,
+        45,
+        40,
+        236,
+        199
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "allocation",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allocation.mint",
+                "account": "Allocation"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "total_points",
+          "type": "u64"
+        },
+        {
+          "name": "participant_count",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "set_authority",
+      "docs": [
+        "Authority-only handover (e.g. rotating the keeper key)."
+      ],
+      "discriminator": [
+        133,
+        250,
+        37,
+        21,
+        110,
+        163,
+        26,
+        121
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "new_authority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_paused",
+      "docs": [
+        "Authority-only. Pausing blocks NEW allocations only — a paused program",
+        "makes `create_launch_marketing` fail at its CPI, which the create form",
+        "surfaces; claims, sweeps and tax payments stay live so tokens can never",
+        "be trapped."
+      ],
+      "discriminator": [
+        91,
+        60,
+        125,
+        192,
+        176,
+        225,
+        166,
+        218
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "paused",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "sweep",
+      "docs": [
+        "Return whatever is left to the founder and close the book. PERMISSIONLESS",
+        "— the destination is pinned to the founder's ATA, so any cranker may fire",
+        "it. Allowed at `claim_end` when the threshold was never met (no claims",
+        "were ever possible), or 7 days after it when it was (every claimant has",
+        "had a week to take their share). The transfer is hooked like every",
+        "other move of the mint; the vault's owner has no row, so it passes."
+      ],
+      "discriminator": [
+        40,
+        23,
+        234,
+        175,
+        14,
+        61,
+        154,
+        177
+      ],
+      "accounts": [
+        {
+          "name": "allocation",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allocation.mint",
+                "account": "Allocation"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  105,
+                  110,
+                  103,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allocation.mint",
+                "account": "Allocation"
+              }
+            ]
+          }
+        },
+        {
+          "name": "founder",
+          "docs": [
+            "The ONLY destination sweeps can pay. Present as an account because the",
+            "ATA program needs the wallet itself to create `founder_token`."
+          ]
+        },
+        {
+          "name": "founder_token",
+          "docs": [
+            "Founder's ATA for `mint`, created by the cranker if it does not exist",
+            "yet — a founder who sold everything must still be payable."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "founder"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller",
+          "docs": [
+            "Anyone; pays the founder's one-time ATA rent when needed."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Allocation",
+      "discriminator": [
+        147,
+        154,
+        3,
+        177,
+        155,
+        25,
+        131,
+        176
+      ]
+    },
+    {
+      "name": "Claim",
+      "discriminator": [
+        155,
+        70,
+        22,
+        176,
+        123,
+        215,
+        246,
+        102
+      ]
+    },
+    {
+      "name": "Config",
+      "discriminator": [
+        155,
+        12,
+        170,
+        224,
+        30,
+        250,
+        204,
+        130
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "AllocationCreated",
+      "discriminator": [
+        57,
+        113,
+        27,
+        84,
+        148,
+        136,
+        12,
+        34
+      ]
+    },
+    {
+      "name": "Claimed",
+      "discriminator": [
+        217,
+        192,
+        123,
+        72,
+        108,
+        150,
+        248,
+        33
+      ]
+    },
+    {
+      "name": "PaperHandsTaxPaid",
+      "discriminator": [
+        212,
+        131,
+        213,
+        137,
+        195,
+        136,
+        181,
+        93
+      ]
+    },
+    {
+      "name": "SnapshotPublished",
+      "discriminator": [
+        155,
+        203,
+        17,
+        165,
+        216,
+        224,
+        11,
+        239
+      ]
+    },
+    {
+      "name": "Swept",
+      "discriminator": [
+        254,
+        138,
+        9,
+        198,
+        192,
+        61,
+        165,
+        135
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Paused",
+      "msg": "Program is paused for new allocations"
+    },
+    {
+      "code": 6001,
+      "name": "Unauthorized",
+      "msg": "Only the config authority may do this"
+    },
+    {
+      "code": 6002,
+      "name": "AllocationTooLarge",
+      "msg": "Allocation exceeds 20% of the curve supply"
+    },
+    {
+      "code": 6003,
+      "name": "ZeroAllocation",
+      "msg": "Allocation rounds to zero base units"
+    },
+    {
+      "code": 6004,
+      "name": "MintNotHooked",
+      "msg": "The mint must be Token-2022 carrying exactly one extension: the sigma-paperhands transfer hook with no authority"
+    },
+    {
+      "code": 6005,
+      "name": "SnapshotClosed",
+      "msg": "Snapshots cannot be published after the claim window closes"
+    },
+    {
+      "code": 6006,
+      "name": "InvalidSnapshot",
+      "msg": "Snapshot root, total points and participant count must all be non-zero"
+    },
+    {
+      "code": 6007,
+      "name": "NoSnapshot",
+      "msg": "No snapshot has been published yet"
+    },
+    {
+      "code": 6008,
+      "name": "ThresholdNotMet",
+      "msg": "The participant threshold has not been met"
+    },
+    {
+      "code": 6009,
+      "name": "ClaimWindowClosed",
+      "msg": "The claim window has closed"
+    },
+    {
+      "code": 6010,
+      "name": "InvalidProof",
+      "msg": "Merkle proof does not match the published snapshot"
+    },
+    {
+      "code": 6011,
+      "name": "InvalidPoints",
+      "msg": "Points must be non-zero and at most the snapshot total"
+    },
+    {
+      "code": 6012,
+      "name": "NothingToClaim",
+      "msg": "Nothing to claim beyond what was already claimed"
+    },
+    {
+      "code": 6013,
+      "name": "Insolvent",
+      "msg": "Payout would exceed the allocation or what the vault holds"
+    },
+    {
+      "code": 6014,
+      "name": "AlreadySwept",
+      "msg": "The allocation has already been swept"
+    },
+    {
+      "code": 6015,
+      "name": "SweepNotYetAllowed",
+      "msg": "The sweep conditions are not met yet"
+    },
+    {
+      "code": 6016,
+      "name": "NotAClaimant",
+      "msg": "Only a wallet that has claimed from this allocation can owe the paper-hands tax"
+    },
+    {
+      "code": 6017,
+      "name": "NothingDue",
+      "msg": "No paper-hands tax is due: the tax period has ended or the excess is zero"
+    },
+    {
+      "code": 6018,
+      "name": "MathOverflow",
+      "msg": "Math overflow"
+    },
+    {
+      "code": 6019,
+      "name": "FounderCannotClaim",
+      "msg": "The founder cannot claim from its own campaign vault; the unclaimed share returns to it at sweep"
+    },
+    {
+      "code": 6020,
+      "name": "SnapshotNotMonotonic",
+      "msg": "A replacement snapshot cannot shrink total_points or participant_count"
+    }
+  ],
+  "types": [
+    {
+      "name": "Allocation",
+      "docs": [
+        "One coin's marketing allocation — PDA [\"allocation\", mint]. Opened by the",
+        "launchpad's `create_launch_marketing` through `init_allocation`, which",
+        "then mints `reserved` into the [\"marketing_vault\", mint] token account",
+        "this PDA controls. Immutable after creation except the snapshot fields",
+        "(written by the authority) and the claim/sweep counters (written by the",
+        "program).",
+        "",
+        "FIELD ORDER IS THE WIRE. Two readers decode this by byte offset and never",
+        "through this crate: the app client (`src/lib/marketing/onchain/encode.ts`)",
+        "and the sigma-paperhands hook, which pins `mint` at 8 and `launch_at` at",
+        "82 (its constants.rs). Append only; never reorder."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "founder",
+            "docs": [
+              "The launch creator — the only account `sweep` and the paper-hands tax",
+              "can pay."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "allocation_bps",
+            "docs": [
+              "Locked at creation."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "TOTAL_SUPPLY × bps / 10_000, base units — minted into the vault by the",
+              "launchpad right after `init_allocation` returns. Every share and cap",
+              "is a fraction of this."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "launch_at",
+            "docs": [
+              "Creation clock; every window below is measured from here."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "claim_end",
+            "docs": [
+              "launch_at + CLAIM_WINDOW_SECONDS: the threshold must be met by then."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "tax_end",
+            "docs": [
+              "launch_at + TAX_PERIOD_SECONDS: the hook stops measuring after this."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "wallet_cap_bps",
+            "docs": [
+              "Per-wallet cap as a share of `reserved`."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "threshold_wallets",
+            "type": "u16"
+          },
+          {
+            "name": "threshold_met",
+            "docs": [
+              "Latched true by a qualifying snapshot, never cleared — a later, smaller",
+              "snapshot cannot retroactively turn claims off."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "snapshot_root",
+            "docs": [
+              "Zero until the first publish."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "total_points",
+            "type": "u64"
+          },
+          {
+            "name": "participant_count",
+            "type": "u32"
+          },
+          {
+            "name": "snapshot_version",
+            "type": "u32"
+          },
+          {
+            "name": "snapshot_at",
+            "type": "i64"
+          },
+          {
+            "name": "total_claimed",
+            "type": "u64"
+          },
+          {
+            "name": "claimant_count",
+            "docs": [
+              "Unique wallets that have claimed ≥ 1 base unit."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "swept",
+            "type": "bool"
+          },
+          {
+            "name": "vault_bump",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "AllocationCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "founder",
+            "type": "pubkey"
+          },
+          {
+            "name": "allocation_bps",
+            "type": "u16"
+          },
+          {
+            "name": "reserved",
+            "type": "u64"
+          },
+          {
+            "name": "launch_at",
+            "type": "i64"
+          },
+          {
+            "name": "claim_end",
+            "type": "i64"
+          },
+          {
+            "name": "tax_end",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Claim",
+      "docs": [
+        "One wallet's running claim tally — PDA [\"claim\", allocation, claimant].",
+        "`claim` pays only the delta between the wallet's current entitlement and",
+        "this, so a re-snapshot that raised a share settles itself on the next",
+        "claim and one that lowered it pays nothing more. Its existence is also",
+        "what lets a wallet owe the paper-hands tax."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "allocation",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimant",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimed",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Claimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimant",
+            "type": "pubkey"
+          },
+          {
+            "name": "points",
+            "type": "u64"
+          },
+          {
+            "name": "payout",
+            "type": "u64"
+          },
+          {
+            "name": "total_claimed",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "docs": [
+        "Global singleton — PDA [\"config\"]. The authority publishes snapshots and",
+        "can pause NEW allocations; it has no path that moves tokens anywhere but",
+        "a proven claimant or the allocation's own founder."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PaperHandsTaxPaid",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "excess",
+            "type": "u64"
+          },
+          {
+            "name": "tax",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SnapshotPublished",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "version",
+            "type": "u32"
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "total_points",
+            "type": "u64"
+          },
+          {
+            "name": "participant_count",
+            "type": "u32"
+          },
+          {
+            "name": "threshold_met",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Swept",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "founder",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "threshold_met",
+            "type": "bool"
+          }
+        ]
+      }
+    }
+  ]
+}

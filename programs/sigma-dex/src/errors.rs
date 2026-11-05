@@ -65,4 +65,17 @@ pub enum DexError {
     // 6028.
     #[msg("this pool's mint is a split launch: pass its ['split', mint] record with the swap — omitting it would route the creator leg around the locked split")]
     SplitMissing,
+    // ── Review M-2 (2026-11-01) — APPENDED. ──
+    #[msg("quote mint has an issuer power over holders (mint/freeze authority, permanent delegate, non-transferable or default-frozen accounts)")]
+    QuoteMintHasAuthority,
+    // ── Recipient fee vaults (review 2026-11-01) — APPENDED. 6030.. ──
+    #[msg("pass the recipient's ['fee_vault', recipient] PDA (this program) writable in the remaining accounts")]
+    FeeVaultMissing,
+    #[msg("nothing above the rent-exempt floor to claim from this fee vault")]
+    FeeVaultEmpty,
+    #[msg("this sell's proceeds cannot cover the one-time rent top-up of a fresh fee vault")]
+    FeeVaultTopUpExceedsProceeds,
+    // ── init_pool idempotency (review 2026-11-01) — APPENDED. ──
+    #[msg("a pre-existing pool token account is not a clean vault for this pool (mint, owner, program, delegate or close authority)")]
+    PoolTokenAccountTampered,
 }

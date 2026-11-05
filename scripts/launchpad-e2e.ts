@@ -207,7 +207,7 @@ async function main() {
     await provider.sendAndConfirm(tx, [buyer]);
   }
   await launchpad.methods
-    .buy(new anchor.BN(sol(87)), new anchor.BN(0), [])
+    .buy(new anchor.BN(sol(87)), new anchor.BN(1), [])
     .accounts({
       config: lpConfig,
       market,
@@ -242,6 +242,9 @@ async function main() {
       mint,
       bigRedVault: null,
     } as any)
+    // Review 2026-11-01: the creator leg is credited to ["fee_vault", creator]
+    // (launchpad id), never the wallet — FeeVaultMissing (6103) without it.
+    .remainingAccounts([{ pubkey: PublicKey.findProgramAddressSync([Buffer.from("fee_vault"), creator.publicKey.toBuffer()], LAUNCHPAD_ID)[0], isSigner: false, isWritable: true }])
     .signers([buyer])
     .rpc();
   m = await lpAccounts.market.fetch(market);
@@ -314,6 +317,9 @@ async function main() {
     // Rent payer for the PoolQuote pair on a quote market. Unused here.
     payer: payer.publicKey,
     systemProgram: SystemProgram.programId,
+    // Migrate::treasury, APPENDED LAST (review 2026-11-01): the migration-fee
+    // recipient, pinned to config.platform_treasury.
+    treasury: payer.publicKey,
     } as any)
     .rpc();
   const p: any = await dexAccounts.pool.fetch(pool);
@@ -365,6 +371,17 @@ async function main() {
     [Buffer.from("pool_quote"), mint.toBuffer()],
     DEX_ID
   );
+  // Review 2026-11-01: on a Sigma pool the DEX credits the creator leg to
+  // ["fee_vault", creator] under the DEX id (FeeVaultMissing, DEX 6030, when a
+  // SOL swap owes it without the vault). Rides on every swap below.
+  // ⚠️ The creator-fee balance checks below still read the creator WALLET;
+  // since the review they must read this vault (net of the one-time rent
+  // top-up on its first credit). Not rewritten here — see app-program-sync.md.
+  const creatorDexVaultMeta = {
+    pubkey: PublicKey.findProgramAddressSync([Buffer.from("fee_vault"), creator.publicKey.toBuffer()], DEX_ID)[0],
+    isSigner: false,
+    isWritable: true,
+  };
   // Creator == payer (the launch creator). Buy/sell fees land here.
   const swapAccounts = (userTok: PublicKey, refOverride?: PublicKey) => ({
     config: dexConfig,
@@ -396,6 +413,7 @@ async function main() {
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
     .accountsPartial(swapAccounts(swapperToken) as any)
+    .remainingAccounts([creatorDexVaultMeta])
     .signers([swapper])
     .rpc();
   const pAfterBuy: any = await dexAccounts.pool.fetch(pool);
@@ -423,6 +441,7 @@ async function main() {
   await dex.methods
     .swap(new anchor.BN(sellAmt), new anchor.BN(0), false)
     .accountsPartial(swapAccounts(swapperToken) as any)
+    .remainingAccounts([creatorDexVaultMeta])
     .signers([swapper])
     .rpc();
   ok("SELL house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(outGross, STD.house),
@@ -449,6 +468,7 @@ async function main() {
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
     .accountsPartial(swapAccounts(swapperToken, freshReferrer.publicKey) as any)
+    .remainingAccounts([creatorDexVaultMeta])
     .signers([swapper])
     .rpc();
   ok("swap with unfunded referrer SUCCEEDED (no rent failure)", true);
@@ -474,6 +494,7 @@ async function main() {
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
     .accountsPartial(swapAccounts(swapperToken, swapper.publicKey) as any)
+    .remainingAccounts([creatorDexVaultMeta])
     .signers([swapper])
     .rpc();
   ok("swap with self-referral SUCCEEDED", true);
@@ -503,6 +524,7 @@ async function main() {
   await dex.methods
     .swap(new anchor.BN(buyAmt), new anchor.BN(0), true)
     .accountsPartial(swapAccounts(swapperToken) as any)
+    .remainingAccounts([creatorDexVaultMeta])
     .signers([swapper])
     .rpc();
   ok("LARGE house fee → treasury", (await balOf(treasury.publicKey)) - tBef === feeOf(buyAmt, LARGE.house),

@@ -97,6 +97,7 @@ import {
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
+import { feeVaultPda, pushFeeVaults } from "./lib/fee-vaults";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -513,7 +514,7 @@ async function curveBuy(buyer: Keypair, mint: PublicKey, lamportsIn: number, o: 
   const { creator: mktCreator } = await lpAccount.market.fetch(market);
   const { platformTreasury } = await lpAccount.config.fetch(lpConfigPda);
   const ix: TransactionInstruction = await launchpad.methods
-    .buy(new BN(lamportsIn), new BN(0), [])
+    .buy(new BN(lamportsIn), new BN(1), [])
     .accountsPartial({
       config: lpConfigPda,
       market,
@@ -534,6 +535,8 @@ async function curveBuy(buyer: Keypair, mint: PublicKey, lamportsIn: number, o: 
     .instruction();
   if (o.hook !== false) await withGoldHook(ix, mint, lpVaultTokenPda(mint), userToken, lpVaultAuthPda(mint));
   if (o.split !== false) ix.keys.push(splitKey(mint));
+  // Review 2026-11-01: the dev leg's ["fee_vault", creator] (launchpad id).
+  pushFeeVaults(ix, LAUNCHPAD_ID, mktCreator);
   const { fee, logs } = await send([ix], [buyer]);
   return { userToken, fee, logs };
 }
@@ -562,6 +565,7 @@ async function curveSell(seller: Keypair, mint: PublicKey, tokens: bigint, o: Tr
     .instruction();
   if (o.hook !== false) await withGoldHook(ix, mint, userToken, lpVaultTokenPda(mint), seller.publicKey);
   if (o.split !== false) ix.keys.push(splitKey(mint));
+  pushFeeVaults(ix, LAUNCHPAD_ID, mktCreator);
   return send([ix], [seller]);
 }
 
@@ -1210,6 +1214,8 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
         else await withGoldHook(ix, mint, userToken, poolToken, user.publicKey);
       }
       if (o.split !== false) ix.keys.push(splitKey(mint));
+      // Review 2026-11-01: the creator's ["fee_vault", creator] under the DEX id.
+      pushFeeVaults(ix, DEX_ID, poolCreator);
       return send([ix], [user]);
     }
     /** `math::swap_out`: out = out_res × in / (in_res + in), floored. */
@@ -1298,6 +1304,9 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
           quoteTokenProgram: null,
           payer: wallet.publicKey,
           systemProgram: SystemProgram.programId,
+          // Migrate::treasury, APPENDED LAST (review 2026-11-01): the
+          // migration-fee recipient, pinned to config.platform_treasury.
+          treasury: (await lpAccount.config.fetch(lpConfigPda)).platformTreasury,
         })
         .instruction();
       await withGoldHook(ix, mint, lpVaultTokenPda(mint), poolToken, lpVaultAuthPda(mint));

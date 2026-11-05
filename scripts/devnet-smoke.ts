@@ -91,6 +91,14 @@ function idlOf(file: string): any {
 const launchpadIdl = idlOf("sigma_launchpad.json");
 const dexIdl = idlOf("sigma_dex.json");
 const LAUNCHPAD_ID = new PublicKey(launchpadIdl.address);
+/** ["fee_vault", recipient] under the launchpad id (review 2026-11-01): the
+ *  creator leg is credited there, never to the wallet, and a trade that owes
+ *  it without the vault is refused (FeeVaultMissing, 6103). */
+const lpFeeVaultMeta = (recipient: PublicKey) => ({
+  pubkey: PublicKey.findProgramAddressSync([Buffer.from("fee_vault"), recipient.toBuffer()], LAUNCHPAD_ID)[0],
+  isSigner: false,
+  isWritable: true,
+});
 
 /** ["quote", mint] — the market's QuoteConfig sibling.
  *
@@ -225,7 +233,7 @@ async function main() {
    *  FAILURE rather than a skip, and a hoisted literal is exactly that. */
   const sniperBuy = (lamports: number) =>
     launchpad.methods
-      .buy(new anchor.BN(lamports), new anchor.BN(0), [])
+      .buy(new anchor.BN(lamports), new anchor.BN(1), [])
       .accounts({
         config: lpConfig,
         market,
@@ -242,6 +250,7 @@ async function main() {
         mint,
         bigRedVault: null,
       } as any)
+      .remainingAccounts([lpFeeVaultMeta(payer.publicKey)])
       .signers([sniper])
       .rpc();
 
@@ -327,7 +336,7 @@ async function main() {
   const protoPre = Number(m.protocolFeeReserve);
   const lpPre3 = Number(m.lpFeeReserve);
   await launchpad.methods
-    .buy(new anchor.BN(sol(0.5)), new anchor.BN(0), [])
+    .buy(new anchor.BN(sol(0.5)), new anchor.BN(1), [])
     .accounts({
       config: lpConfig,
       market,
@@ -353,6 +362,7 @@ async function main() {
       mint,
       bigRedVault: null,
     } as any)
+    .remainingAccounts([lpFeeVaultMeta(payer.publicKey)])
     .signers([buyer])
     .rpc();
   m = await lpAccounts.market.fetch(market);
@@ -434,6 +444,7 @@ async function main() {
       mint,
       bigRedVault: null,
     } as any)
+    .remainingAccounts([lpFeeVaultMeta(payer.publicKey)])
     .signers([buyer])
     .rpc();
   m = await lpAccounts.market.fetch(market);

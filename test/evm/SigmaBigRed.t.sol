@@ -122,7 +122,8 @@ contract SigmaBigRedTest is Test {
     // holders from the leg, the dev taking the remainder.
 
     function _fee(uint256 amount) internal view returns (uint256) {
-        return (amount * curve.TRADE_FEE_BPS()) / curve.BPS_DENOMINATOR();
+        // Rounded UP, as the curve's feeCut does since review fix EVM-10.
+        return curve.feeCut(amount, curve.TRADE_FEE_BPS());
     }
 
     /// The whole creator leg, 70 bps of the fee — what the vault takes on an
@@ -154,11 +155,10 @@ contract SigmaBigRedTest is Test {
     /// and roll a block so the pre-block depth is populated.
     function _seed(address token, SigmaBigRed vault) internal returns (SigmaPool pool) {
         vm.prank(BUYER);
-        curve.buy{value: 10 ether}(token, 0, address(0)); // clamps to the curve's remaining supply
+        curve.buy{value: 10 ether}(token, 1, address(0), type(uint256).max); // clamps to the curve's remaining supply
         curve.graduate(token);
-        pool = new SigmaPool(address(curve), token, CREATOR, TREASURY);
         vm.prank(AUTHORITY);
-        curve.migrate(token, address(pool));
+        pool = SigmaPool(payable(curve.migrate(token)));
         vm.prank(CREATOR);
         vault.setPool(address(pool));
         vm.roll(block.number + 1);
@@ -215,7 +215,7 @@ contract SigmaBigRedTest is Test {
 
     function test_CreateRefusesWhenFactoryUnset() public {
         SigmaBondingCurve bare = new SigmaBondingCurve(
-            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(0)
+            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(new SigmaPoolFactory())
         );
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
@@ -238,7 +238,7 @@ contract SigmaBigRedTest is Test {
         // mobile type (uint64) and 1.3e20 overflows it before the division.
         uint256 spend = 1 ether;
         vm.prank(BUYER);
-        curve.buy{value: spend}(token, 0, address(0));
+        curve.buy{value: spend}(token, 1, address(0), type(uint256).max);
         uint256 fee = _fee(spend);
         uint256 leg = _wholeLeg(fee);
         assertEq(curve.claimable(address(vault)), leg, "the vault holds the creator leg");
@@ -261,7 +261,7 @@ contract SigmaBigRedTest is Test {
         assertEq(pool.creatorLegRecipient(), address(vault), "migrate handed the pool the vault");
 
         vm.prank(STRANGER);
-        pool.swapQuoteForToken{value: 1 ether}(0, address(0));
+        pool.swapQuoteForToken{value: 1 ether}(0, address(0), type(uint256).max);
         uint256 owed = pool.claimable(address(vault));
         assertGt(owed, 0);
         uint256 before = address(vault).balance;
@@ -299,7 +299,7 @@ contract SigmaBigRedTest is Test {
 
         uint256 spend = 1 ether; // typed, not a bare literal — see the twin above
         vm.prank(BUYER);
-        curve.buy{value: spend}(token, 0, address(0));
+        curve.buy{value: spend}(token, 1, address(0), type(uint256).max);
         uint256 fee = _fee(spend);
 
         assertEq(
@@ -348,9 +348,9 @@ contract SigmaBigRedTest is Test {
 
         uint256 spend = 1 ether;
         vm.prank(BUYER);
-        curve.buy{value: spend}(referred, 0, address(0));
+        curve.buy{value: spend}(referred, 1, address(0), type(uint256).max);
         vm.prank(BUYER);
-        curve.buy{value: spend}(control, 0, address(0));
+        curve.buy{value: spend}(control, 1, address(0), type(uint256).max);
 
         assertGt(_protoReserve(referred), 0, "fixture: the buys actually accrued");
         assertEq(
@@ -380,7 +380,7 @@ contract SigmaBigRedTest is Test {
         (address token, SigmaBigRed vault) = _launchWithTeam(CREATOR, 5000);
 
         vm.prank(BUYER);
-        curve.buy{value: 1 ether}(token, 0, address(0));
+        curve.buy{value: 1 ether}(token, 1, address(0), type(uint256).max);
         uint256 vaultBefore = curve.claimable(address(vault));
         uint256 partnerBefore = curve.claimable(PARTNER);
 
@@ -395,7 +395,7 @@ contract SigmaBigRedTest is Test {
         vm.prank(BUYER);
         IERC20(token).approve(address(curve), half);
         vm.prank(BUYER);
-        curve.sell(token, half, 0, address(0));
+        curve.sell(token, half, 0, address(0), type(uint256).max);
 
         assertEq(
             curve.claimable(address(vault)) - vaultBefore,
@@ -662,12 +662,12 @@ contract SigmaBigRedTest is Test {
 
         // A JIT provider stacks the pool in the firing block.
         vm.prank(BUYER);
-        pool.swapQuoteForToken{value: 2 ether}(0, address(0));
+        pool.swapQuoteForToken{value: 2 ether}(0, address(0), type(uint256).max);
         uint256 tokens = IERC20(token).balanceOf(BUYER);
         vm.prank(BUYER);
         IERC20(token).approve(address(pool), tokens);
         vm.prank(BUYER);
-        pool.addLiquidity{value: 50 ether}(tokens, 0);
+        pool.addLiquidity{value: 50 ether}(tokens, 0, type(uint256).max);
         assertGt(pool.reserveQuote(), capBefore * 100, "fixture: spot depth was inflated");
 
         uint256 capAfter = _cap(pool);
@@ -704,7 +704,7 @@ contract SigmaBigRedTest is Test {
         vm.expectRevert(SigmaBigRed.NotCreator.selector);
         vault.withdrawQuote(quote);
         vm.expectRevert(SigmaBigRed.NotCreator.selector);
-        vault.removeLiquidityToCreator(shares, 0, 0);
+        vault.removeLiquidityToCreator(shares, 0, 0, type(uint256).max);
         vm.stopPrank();
 
         // Creator: all three, ungated on any threshold.
@@ -713,7 +713,7 @@ contract SigmaBigRedTest is Test {
         vm.startPrank(CREATOR);
         vault.withdrawTokens(tokens);
         vault.withdrawQuote(quote);
-        vault.removeLiquidityToCreator(shares, 0, 0);
+        vault.removeLiquidityToCreator(shares, 0, 0, type(uint256).max);
         vm.stopPrank();
         assertEq(IERC20(token).balanceOf(address(vault)), 0, "every token left");
         assertEq(address(vault).balance, 0, "every wei left");
@@ -728,7 +728,7 @@ contract SigmaBigRedTest is Test {
         vm.expectRevert(SigmaBigRed.NothingToClaim.selector);
         vault.withdrawQuote(0);
         vm.expectRevert(SigmaBigRed.NothingToClaim.selector);
-        vault.removeLiquidityToCreator(0, 0, 0);
+        vault.removeLiquidityToCreator(0, 0, 0, type(uint256).max);
         vm.stopPrank();
     }
 
@@ -742,11 +742,51 @@ contract SigmaBigRedTest is Test {
 
     /* ── 8. views ────────────────────────────────────────────────────────── */
 
+    /// EVM-9 (review 2026-11-01): the auto trigger reads the pool's TWAP and
+    /// an anonymous auto-firing refuses a spot pumped above it in the same
+    /// block. At ea096293 both read spot, so a sandwich could trip the trigger
+    /// and set the floor at its own price.
+    function test_AutoFire_RefusesASpotPumpedAboveTheTwap() public {
+        (address token, SigmaBigRed vault) = _launch(5000, 1);
+        SigmaPool pool = _seed(token, vault);
+        vault.pull();
+        vm.warp(vm.getBlockTimestamp() + 31 minutes);
+        uint256 capBefore = vault.marketCapQuote();
+
+        vm.prank(STRANGER);
+        pool.swapQuoteForToken{value: 1 ether}(0, address(0), type(uint256).max);
+        assertEq(vault.marketCapQuote(), capBefore, "the trigger ignores the same-second pump");
+        assertGt(vault.spotMarketCapQuote(), (capBefore * 102) / 100, "fixture: spot is >2% above the TWAP");
+
+        vm.prank(STRANGER);
+        vm.expectRevert(SigmaBigRed.PriceOffTwap.selector);
+        vault.fire(true, 0);
+        assertFalse(vault.autoFired(), "the latch stays armed");
+
+        // Held for a window, the new price IS the market: the firing proceeds.
+        vm.warp(vm.getBlockTimestamp() + 31 minutes);
+        vm.roll(block.number + 1);
+        vm.prank(STRANGER);
+        vault.fire(true, 0);
+        assertTrue(vault.autoFired());
+    }
+
+    /// EVM-5: the creator's LP exit carries a deadline.
+    function test_RemoveLiquidityToCreator_Deadline() public {
+        (, SigmaBigRed vault) = _launch(5000, 0);
+        vm.prank(CREATOR);
+        vm.expectRevert(SigmaBigRed.Expired.selector);
+        vault.removeLiquidityToCreator(1, 0, 0, vm.getBlockTimestamp() - 1);
+    }
+
     function test_MarketCapQuote() public {
         (address token, SigmaBigRed vault) = _launch(5000, 0);
         assertEq(vault.marketCapQuote(), 0, "no pool, no price");
         SigmaPool pool = _seed(token, vault);
-        uint256 expected = (pool.reserveQuote() * IERC20(token).totalSupply()) / pool.reserveToken();
-        assertEq(vault.marketCapQuote(), expected);
+        uint256 spot = (pool.reserveQuote() * IERC20(token).totalSupply()) / pool.reserveToken();
+        assertEq(vault.spotMarketCapQuote(), spot, "spot cap, for display");
+        // EVM-9: the trigger reads the TWAP; at the seed second it is the seed price.
+        assertEq(vault.marketCapQuote(), (pool.twapPrice() * IERC20(token).totalSupply()) / 1e18);
+        assertApproxEqRel(vault.marketCapQuote(), spot, 1e9, "TWAP and spot agree at the seed, to price-scale rounding");
     }
 }

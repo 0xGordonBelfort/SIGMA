@@ -18,14 +18,17 @@ interface ISigmaPoolFull {
     /// excludes liquidity that has not yet survived LIQUIDITY_MATURITY_BLOCKS.
     function reserveQuoteForSizeBound() external view returns (uint256);
     function reserveToken() external view returns (uint256);
-    function swapQuoteForToken(uint256 minTokensOut, address referrer)
+    /// Time-weighted price, wei per token base unit x 1e18 (SigmaPool.twapPrice).
+    function twapPrice() external view returns (uint256);
+    function SWAP_FEE_BPS() external view returns (uint16);
+    function swapQuoteForToken(uint256 minTokensOut, address referrer, uint256 deadline)
         external
         payable
         returns (uint256);
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256, uint256);
-    function addLiquidity(uint256 tokensIn, uint256 minShares) external payable returns (uint256);
+    function addLiquidity(uint256 tokensIn, uint256 minShares, uint256 deadline) external payable returns (uint256);
     function quoteAddLiquidity(uint256 quoteIn, uint256 tokensIn) external view returns (uint256);
-    function removeLiquidity(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut)
+    function removeLiquidity(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut, uint256 deadline)
         external
         returns (uint256, uint256);
     function shares(address who) external view returns (uint256);
@@ -106,6 +109,8 @@ contract SigmaBigRed {
     ///         buyback split rounded the buy leg to zero, or the legs
     ///         deployed nothing at execution.
     error FireTooSmall();
+    error Expired();
+    error PriceOffTwap();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
 
@@ -125,6 +130,9 @@ contract SigmaBigRed {
     /// @notice Auto-firings are allowed a fixed slippage floor against the
     ///         pool's quote at execution. The caller does NOT choose it.
     uint16 public constant AUTO_MAX_SLIPPAGE_BPS = 100; // 1.00%
+    /// How far above its 30-minute TWAP the pool's spot may sit for a
+    /// permissionless AUTO firing to proceed (EVM-9). 2.00%.
+    uint16 public constant AUTO_TWAP_BAND_BPS = 200;
 
     /// @notice An AUTO firing must be able to spend at least this share of pool
     ///         depth, or the one-shot latch does not arm.
@@ -269,7 +277,20 @@ contract SigmaBigRed {
     ///         live. Post-graduation that is the pool's real reserves.
     /// @dev    Returns 0 when no pool is set, which makes `canAutoFire` false —
     ///         fail closed rather than firing against a price nobody quoted.
+    ///
+    /// ⚠️ TIME-AVERAGED, NOT SPOT (review 2026-11-01). This is the AUTO
+    /// trigger, which anyone may pull; at spot, one swap in the same block
+    /// pushed the cap over `autoTriggerMarketCap` and burned the one-shot
+    /// latch at a price of the caller's choosing.
     function marketCapQuote() public view returns (uint256) {
+        if (pool == address(0)) return 0;
+        ISigmaPoolFull p = ISigmaPoolFull(pool);
+        if (!p.seeded()) return 0;
+        return (p.twapPrice() * IERC20(token).totalSupply()) / 1e18;
+    }
+
+    /// @notice The SPOT market cap, for display only. Never a trigger.
+    function spotMarketCapQuote() external view returns (uint256) {
         if (pool == address(0)) return 0;
         ISigmaPoolFull p = ISigmaPoolFull(pool);
         if (!p.seeded()) return 0;
@@ -353,13 +374,29 @@ contract SigmaBigRed {
     }
 
     /// @dev The pool's own quote for `quoteIn`, less a fixed band. NOT a
-    ///      sandwich defence — the quote reads the same reserves the swap will
-    ///      execute against, so it cannot see a front-run that already moved
-    ///      them. Its job is narrower: stop a fill at an arbitrary price. The
-    ///      anti-sandwich control is the SIZE clamp, MAX_FIRE_BPS_OF_DEPTH.
+    ///      sandwich defence on its own — the quote reads the same reserves
+    ///      the swap will execute against. Its job is narrower: stop a fill at
+    ///      an arbitrary price. The anti-manipulation controls are the SIZE
+    ///      clamp (MAX_FIRE_BPS_OF_DEPTH) and, on the permissionless AUTO path,
+    ///      `_requireSpotNearTwap` (review 2026-11-01, EVM-9).
     function _derivedFloor(address p, uint256 quoteIn) private view returns (uint256) {
         (uint256 expected,) = ISigmaPoolFull(p).quoteSwapQuoteForToken(quoteIn);
         return (expected * (BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS)) / BPS_DENOMINATOR;
+    }
+
+    /// @dev EVM-9 (review 2026-11-01). The spot floor above moves with a
+    ///      front-run, so an anonymous auto-firing must first prove the pool is
+    ///      trading near its 30-minute TWAP: spot more than AUTO_TWAP_BAND_BPS
+    ///      above the average reverts (the latch stays armed — it is set in the
+    ///      same call, so the revert undoes it). Checked ONCE, before LEG A:
+    ///      LEG A's own move is the vault's, not an attacker's, and LEG B's
+    ///      floor is quoted after it exactly as before.
+    function _requireSpotNearTwap(address p) private view {
+        uint256 twap = ISigmaPoolFull(p).twapPrice();
+        uint256 rt = ISigmaPoolFull(p).reserveToken();
+        if (twap == 0 || rt == 0) revert NoPool();
+        uint256 spot = (ISigmaPoolFull(p).reserveQuote() * 1e18) / rt;
+        if (spot * BPS_DENOMINATOR > twap * (BPS_DENOMINATOR + AUTO_TWAP_BAND_BPS)) revert PriceOffTwap();
     }
 
     function _swap(address p, uint256 quoteIn, uint256 floor_) private returns (uint256 out) {
@@ -412,7 +449,7 @@ contract SigmaBigRed {
         // or Gold token, and the same discipline SigmaPool.swapTokenForQuote
         // and SigmaBondingCurve.sell apply to their own inflows.
         uint256 held = IERC20(token).balanceOf(address(this));
-        out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_, address(0));
+        out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_, address(0), block.timestamp);
         // The floor is checked against the POOL's figure, deliberately: the
         // floor is this vault's statement about the price it will accept, and a
         // token's own tax on the delivery is not the pool moving the price.
@@ -450,6 +487,7 @@ contract SigmaBigRed {
             // as TargetNotReached and hide the cause this guard exists to name.
             if (!_autoFillIsReal(budget, minAutoFire)) revert FireTooSmall();
             if (!canAutoFire()) revert TargetNotReached();
+            _requireSpotNearTwap(p);
             autoFired = true;
         } else if (msg.sender != creator) {
             // NOT PORTED, ON PURPOSE: the Rust also carries
@@ -518,7 +556,7 @@ contract SigmaBigRed {
                 uint256 minShares =
                     (expectedShares * (BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS)) / BPS_DENOMINATOR;
                 if (minShares == 0) minShares = 1;
-                ISigmaPoolFull(p).addLiquidity{value: lpQuote}(lpTokens, minShares);
+                ISigmaPoolFull(p).addLiquidity{value: lpQuote}(lpTokens, minShares, block.timestamp);
                 IERC20(token).approve(p, 0);
             }
         }
@@ -577,15 +615,18 @@ contract SigmaBigRed {
     /// @param minTokensOut to the pool. Creator-only, so the creator chooses
     ///        them — unlike the AUTO fire path, where an anonymous caller
     ///        must not be trusted with a floor and it is derived instead.
-    function removeLiquidityToCreator(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut)
-        external
-        nonReentrant
-        onlyCreator
-    {
+    /// @param deadline NEW (review 2026-11-01): the call reverts after it.
+    function removeLiquidityToCreator(
+        uint256 shareAmount,
+        uint256 minQuoteOut,
+        uint256 minTokensOut,
+        uint256 deadline
+    ) external nonReentrant onlyCreator {
+        if (block.timestamp > deadline) revert Expired();
         address p = pool;
         if (p == address(0)) revert NoPool();
         if (shareAmount == 0) revert NothingToClaim();
-        (uint256 quoteOut, uint256 tokensOut) = ISigmaPoolFull(p).removeLiquidity(shareAmount, minQuoteOut, minTokensOut);
+        (uint256 quoteOut, uint256 tokensOut) = ISigmaPoolFull(p).removeLiquidity(shareAmount, minQuoteOut, minTokensOut, block.timestamp);
         if (tokensOut > 0 && !IERC20(token).transfer(creator, tokensOut)) revert TransferFailed();
         if (quoteOut > 0) {
             (bool ok,) = payable(creator).call{value: quoteOut}("");

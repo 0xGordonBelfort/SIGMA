@@ -176,6 +176,7 @@ import {
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
+import { feeVaultPda, pushFeeVaults } from "./lib/fee-vaults";
 import { readFileSync } from "fs";
 import { join } from "path";
 
@@ -900,11 +901,13 @@ async function buy(wallet: Keypair, lamports: bigint) {
         quoteTokenProgram: null,
       })
       .instruction();
+    // Review 2026-11-01: the creator leg lands in ["fee_vault", creator] (DEX id).
+    pushFeeVaults(ix, dex.programId, CREATOR.publicKey);
     await withHook(ix, ata(mint, pool), userToken, pool);
   } else {
     const market = marketPda(mint);
     ix = await (launchpad.methods as any)
-      .buy(new BN(lamports.toString()), new BN(0), [])
+      .buy(new BN(lamports.toString()), new BN(1), [])
       .accountsPartial({
         config: lpConfig(),
         market,
@@ -921,6 +924,8 @@ async function buy(wallet: Keypair, lamports: bigint) {
         mint,
       })
       .instruction();
+    // Review 2026-11-01: the creator leg lands in ["fee_vault", creator] (launchpad id).
+    pushFeeVaults(ix, launchpad.programId, CREATOR.publicKey);
     await withHook(ix, vaultTokenPda(mint), userToken, vaultAuthPda(mint));
   }
   await send([ix], [wallet], graduated ? "pool_buy" : "curve_buy");
@@ -956,6 +961,7 @@ async function sell(wallet: Keypair, tokens: bigint) {
         quoteTokenProgram: null,
       })
       .instruction();
+    pushFeeVaults(ix, dex.programId, CREATOR.publicKey);
     await withHook(ix, userToken, ata(mint, pool), wallet.publicKey);
   } else {
     ix = await (launchpad.methods as any)
@@ -973,6 +979,7 @@ async function sell(wallet: Keypair, tokens: bigint) {
         mint,
       })
       .instruction();
+    pushFeeVaults(ix, launchpad.programId, CREATOR.publicKey);
     await withHook(ix, userToken, vaultTokenPda(mint), wallet.publicKey);
   }
   await send([ix], [wallet], graduated ? "pool_sell" : "curve_sell");
@@ -1399,6 +1406,9 @@ async function graduateVenue() {
       quoteTokenProgram: null,
       payer: provider.wallet.publicKey,
       systemProgram: SystemProgram.programId,
+      // Migrate::treasury, APPENDED LAST (review 2026-11-01): the migration-fee
+      // recipient, pinned to config.platform_treasury.
+      treasury,
     })
     .instruction();
   // ⚠️ NO NAMED BAGWORK SLOTS ON `migrate`, BY DESIGN.

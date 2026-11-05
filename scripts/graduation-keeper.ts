@@ -412,6 +412,15 @@ async function main() {
       skipped++;
       continue;
     }
+    // Review 2026-11-01: `graduate` now also requires a SOLD-OUT curve
+    // (real_token_reserves == 0, CurveNotSoldOut 6109). A market over the SOL
+    // threshold with tokens left is refused on chain, so skip it here rather
+    // than spend a transaction fee on a known revert.
+    if (!isGraduated && BigInt((m.realTokenReserves ?? 0).toString()) > 0n) {
+      console.log(`  · ${short}: not eligible (curve not sold out: ${m.realTokenReserves.toString()} raw tokens left)`);
+      skipped++;
+      continue;
+    }
 
     // ── WHICH TOKEN PROGRAM, AND IS THERE A HOOK? Read from the mint, here,
     // before anything is sent. `graduate` moves no tokens and would land on a
@@ -578,6 +587,9 @@ async function main() {
           // existence on a quote market. Unused on the SOL path.
           payer: payer.publicKey,
           systemProgram: SystemProgram.programId,
+          // Migrate::treasury, APPENDED LAST (review 2026-11-01): the
+          // migration-fee recipient, pinned to config.platform_treasury.
+          treasury: platformTreasury,
         } as any)
         .instruction();
       if (hookProgram) {

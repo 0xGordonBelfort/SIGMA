@@ -134,9 +134,16 @@ async function main() {
   await provider.sendAndConfirm(
     new Transaction().add(createAssociatedTokenAccountInstruction(payer.publicKey, buyerToken, payer.publicKey, mint)), []
   );
+  // The creator's ["fee_vault", creator] PDA (review 2026-11-01): the
+  // launchpad credits the creator leg there, never to the wallet, and refuses
+  // a trade that owes it without the vault (FeeVaultMissing, 6103).
+  const [creatorFeeVault] = PublicKey.findProgramAddressSync(
+    [Buffer.from("fee_vault"), payer.publicKey.toBuffer()], LAUNCHPAD_ID
+  );
+  const feeVaultRemaining = [{ pubkey: creatorFeeVault, isSigner: false, isWritable: true }];
   const buy = async (amtSol: number) => {
     await launchpad.methods
-      .buy(new anchor.BN(sol(amtSol)), new anchor.BN(0), [])
+      .buy(new anchor.BN(sol(amtSol)), new anchor.BN(1), [])
       .accounts({
         config: lpConfig, market, vaultToken, vault: vaultAuth, user: payer.publicKey, userToken: buyerToken,
         treasury: TREASURY, creator: payer.publicKey, contribution, tokenProgram: TOKEN_PROGRAM_ID, systemProgram: SystemProgram.programId,
@@ -151,6 +158,7 @@ async function main() {
         mint,
         bigRedVault: null,
       } as any)
+      .remainingAccounts(feeVaultRemaining)
       .rpc();
     console.log(`  ✓ buy ${amtSol} SOL`);
   };
@@ -169,6 +177,7 @@ async function main() {
       mint,
       bigRedVault: null,
     } as any)
+    .remainingAccounts(feeVaultRemaining)
     .rpc();
   console.log("  ✓ sell 20%");
 

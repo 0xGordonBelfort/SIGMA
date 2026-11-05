@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaLaunchToken} from "../../contracts/evm/SigmaLaunchToken.sol";
 import {SigmaGoldFactory} from "../../contracts/evm/SigmaGoldFactory.sol";
@@ -91,7 +92,7 @@ contract FeeSplitTest is Test {
             100, // graduationFeeBps_, within MAX_FEE_BPS (500)
             false, // snipeTaxToLp_: snipe tax accrues to treasury claimable
             address(bigRedFactory),
-            address(0) // poolFactory_: never read, nothing here graduates
+            address(new SigmaPoolFactory()) // poolFactory_: required non-zero; nothing here graduates
         );
         vm.prank(AUTHORITY);
         curve.setGoldFactory(address(goldFactory));
@@ -129,7 +130,7 @@ contract FeeSplitTest is Test {
 
     function _buy(address token, uint256 amount, address word) internal {
         vm.prank(TRADER);
-        curve.buy{value: amount}(token, 0, word);
+        curve.buy{value: amount}(token, 1, word, type(uint256).max);
     }
 
     /// Sell HALF, so sell()'s clamp to realQuoteReserves stays out of the
@@ -142,7 +143,7 @@ contract FeeSplitTest is Test {
         vm.prank(TRADER);
         IERC20(token).approve(address(curve), half);
         vm.prank(TRADER);
-        curve.sell(token, half, 0, address(0));
+        curve.sell(token, half, 0, address(0), type(uint256).max);
     }
 
     /// A LIVE, SEEDED POOL whose token has NO record on the curve, so the
@@ -196,7 +197,8 @@ contract FeeSplitTest is Test {
     // "to the wei" is the whole claim of this suite.
 
     function _fee(uint256 amount) internal view returns (uint256) {
-        return (amount * curve.TRADE_FEE_BPS()) / curve.BPS_DENOMINATOR();
+        // Rounded UP, as the curve's feeCut does since review fix EVM-10.
+        return curve.feeCut(amount, curve.TRADE_FEE_BPS());
     }
 
     /// The whole creator leg, 70 bps of the fee.
@@ -302,7 +304,7 @@ contract FeeSplitTest is Test {
         uint256 unit = poolFee / live.SWAP_FEE_BPS();
         uint256 reserveBefore = live.reserveQuote();
         vm.prank(TRADER);
-        live.swapQuoteForToken{value: POOL_SPEND}(0, address(0));
+        live.swapQuoteForToken{value: POOL_SPEND}(0, address(0), type(uint256).max);
         assertEq(
             live.claimable(CREATOR),
             unit * live.CREATOR_FEE_BPS(),
@@ -629,7 +631,7 @@ contract FeeSplitTest is Test {
     /// A holders share needs the Gold factory; nothing else does.
     function test_gold_factory_required_only_for_a_holders_share() public {
         SigmaBondingCurve bare = new SigmaBondingCurve(
-            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(0)
+            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(new SigmaPoolFactory())
         );
         vm.startPrank(CREATOR);
         bare.createLaunchSplit("P", "P", 0, NO_HOUR, TEAM, 35, 35, 0, 0, 0);

@@ -1,18 +1,20 @@
 /**
- * Deploy a SigmaPool for one graduated Robinhood token, then migrate into it.
+ * Migrate one graduated token's raise into a fresh SigmaPool.
  *
  * ── DRY RUN BY DEFAULT. `--execute` IS REQUIRED. ──
  *
  *   npx tsx scripts/evm/deploy-pool.ts --token 0x… --creator 0x…
  *   npx tsx scripts/evm/deploy-pool.ts --token 0x… --creator 0x… --execute
+ *   npx tsx scripts/evm/deploy-pool.ts --chain base --token 0x… --creator 0x…   (see chainTargets.ts)
  *
- * ── ORDER MATTERS AND IS NOT INTERCHANGEABLE ──
- * The pool must EXIST before `migrate` runs, because migrate transfers the LP
- * tokens and the raise to it and then calls `seed()`, which reads the balances
- * that just arrived. Deploying the pool after migrating would strand the whole
- * raise at an address with no code — which is why the launchpad also rejects a
- * destination with no codesize. This script does the two steps in the only
- * order that works, and stops if the first fails.
+ * ── ONE CALL SINCE THE 2026-11-01 REVIEW (EVM-1 / EVM-6) ──
+ * This used to deploy a pool from the operator's key and then call
+ * `migrate(token, pool)`, which trusted whatever address the authority
+ * passed: a compromised or mistaken key could seed the raise into a contract
+ * of its own. `migrate(token)` now deploys the pool THROUGH the curve's
+ * immutable poolFactory — exactly as the permissionless `migrateStalled` does
+ * — seeds it, and returns its address. Nothing to deploy here, nothing to
+ * pass, and no half-done state (deployed but unseeded) to recover from.
  *
  * The pool is per-token, so this runs once per graduation. It is an operator
  * action rather than a keeper today: making it automatic means giving a hot key
@@ -21,12 +23,11 @@
  */
 
 import { createPublicClient, createWalletClient, http, formatEther } from "viem";
-import { attestedArtifact } from "./attestedArtifact";
 import { privateKeyToAccount } from "viem/accounts";
 import fs from "node:fs";
 import path from "node:path";
 
-import { robinhoodChain } from "../../src/lib/wallets/robinhoodChain";
+import { selectDeployTarget } from "./chainTargets";
 import { FEE_TIERS, feeLabel } from "../../src/lib/launchpad/fees";
 
 /* ── EVERY RATE THIS SCRIPT PRINTS COMES FROM THE MASTER MODEL ──
@@ -49,6 +50,9 @@ function arg(name: string): string | undefined {
   return i === -1 ? undefined : process.argv[i + 1];
 }
 const EXECUTE = process.argv.includes("--execute");
+// Robinhood by default (`--testnet` for 46630); `--chain <key>` per chainTargets.ts.
+// The name is kept from the Robinhood-only days: it is the SELECTED chain.
+const { target: DEPLOY_TARGET, chain: robinhoodChain } = selectDeployTarget();
 function die(msg: string): never {
   console.error(`\n✗ ${msg}\n`);
   process.exit(1);
@@ -59,11 +63,8 @@ const MIGRATE_ABI = [
     type: "function",
     name: "migrate",
     stateMutability: "nonpayable",
-    inputs: [
-      { name: "token", type: "address" },
-      { name: "pool", type: "address" },
-    ],
-    outputs: [],
+    inputs: [{ name: "token", type: "address" }],
+    outputs: [{ name: "pool", type: "address" }],
   },
 ] as const;
 
@@ -89,13 +90,10 @@ async function main() {
     die("NEXT_PUBLIC_PLATFORM_TREASURY_EVM must be a 0x address.");
   }
 
-  // ATTESTED, not merely present on disk. See scripts/evm/attestedArtifact.ts:
-  // a deploy is irreversible and had the weakest artifact guarantee in the
-  // repo — a bare existsSync, while every harness refuses a stale or swapped
-  // one. This compiles from source and refuses on any drift.
-  const artifact = await attestedArtifact("SigmaPool");
+  // No artifact: the pool's bytecode is the poolFactory's, fixed when the
+  // factory was deployed (and attested then, by deploy-pool-factory.ts).
 
-  console.log("\n── Sigma pool · EVM deploy + migrate ────────────────────────");
+  console.log("\n── Sigma pool · EVM migrate (factory-deployed pool) ─────────");
   console.log(`  chain              ${robinhoodChain.name} (${robinhoodChain.id})`);
   console.log(`  token              ${token}`);
   console.log(`  launchpad          ${launchpad}`);
@@ -126,7 +124,7 @@ async function main() {
   console.log(`  LP rewards         swap fee only; no protocol-margin subsidy exists`);
 
   if (!EXECUTE) {
-    console.log("\n  DRY RUN — nothing was sent. Re-run with --execute to deploy and migrate.\n");
+    console.log("\n  DRY RUN — nothing was sent. Re-run with --execute to migrate.\n");
     return;
   }
 
@@ -138,45 +136,41 @@ async function main() {
 
   const balance = await publicClient.getBalance({ address: account.address });
   console.log(`\n  deployer           ${account.address}`);
-  console.log(`  balance            ${formatEther(balance)} ETH`);
-  if (balance === 0n) die("Deployer has no ETH on this chain.");
+  console.log(`  balance            ${formatEther(balance)} ${DEPLOY_TARGET.nativeSymbol}`);
+  if (balance === 0n) die(`Deployer has no ${DEPLOY_TARGET.nativeSymbol} on this chain.`);
 
-  console.log("\n  [1/2] deploying pool…");
-  const deployHash = await walletClient.deployContract({
-    abi: artifact.abi,
-    bytecode: artifact.bytecode as `0x${string}`,
-    args: [launchpad as `0x${string}`, token as `0x${string}`, creator as `0x${string}`, treasury as `0x${string}`],
-  });
-  const deployRcpt = await publicClient.waitForTransactionReceipt({ hash: deployHash });
-  if (deployRcpt.status !== "success" || !deployRcpt.contractAddress) {
-    die(`Pool deploy reverted. ${robinhoodChain.blockExplorers?.default.url}/tx/${deployHash}`);
-  }
-  const pool = deployRcpt.contractAddress;
-  console.log(`  pool               ${pool}`);
-
-  console.log("\n  [2/2] migrating the raise into it…");
-  const migrateHash = await walletClient.writeContract({
+  // Simulate first: it surfaces a revert (not graduated, already migrated,
+  // not the authority) before anything is signed, and returns the address the
+  // factory will deploy to. The authority must be this key — if authority has
+  // moved to a Safe, propose this same call there instead.
+  console.log("\n  migrating the raise into a factory-deployed pool…");
+  const sim = await publicClient.simulateContract({
+    account,
     address: launchpad as `0x${string}`,
     abi: MIGRATE_ABI,
     functionName: "migrate",
-    args: [token as `0x${string}`, pool],
+    args: [token as `0x${string}`],
   });
+  const migrateHash = await walletClient.writeContract(sim.request);
   const migRcpt = await publicClient.waitForTransactionReceipt({ hash: migrateHash });
   if (migRcpt.status !== "success") {
-    // The pool exists but holds nothing. Say so plainly — re-running this
-    // script would deploy a SECOND pool, which is not what anyone wants.
-    die(
-      `Migrate reverted. The pool at ${pool} is deployed but UNSEEDED. ` +
-        `Do not re-run this script — call migrate(${token}, ${pool}) directly once the cause is fixed. ` +
-        `${robinhoodChain.blockExplorers?.default.url}/tx/${migrateHash}`
-    );
+    // One transaction: a revert leaves nothing behind, so a re-run is safe.
+    die(`Migrate reverted. Nothing was deployed. ${robinhoodChain.blockExplorers?.default.url}/tx/${migrateHash}`);
   }
+  const pool = sim.result;
+  const poolCode = await publicClient.getCode({ address: pool });
+  if (!poolCode || poolCode === "0x") {
+    die(`Migrate succeeded but ${pool} (the simulated address) has no code — read Market.pool on the curve to find the pool.`);
+  }
+  console.log(`  pool               ${pool}`);
 
   // Record it, or the indexer cannot price this market after graduation: the
   // curve's virtual reserves freeze at graduation and the pool is the only live
   // price source. Without the row the indexer reports GRADUATED_POOL_UNKNOWN
   // and skips, which is correct but leaves the token unpriced.
-  try {
+  if (DEPLOY_TARGET.key !== "robinhood" && DEPLOY_TARGET.key !== "robinhood-testnet") {
+    console.warn(`  ⚠️  ${DEPLOY_TARGET.name} has no TokenLaunch chain in the app yet — not recording. Pool: ${pool.toLowerCase()}`);
+  } else try {
     const { prisma } = await import("../../src/lib/prisma");
     const updated = await prisma.tokenLaunch.updateMany({
       where: { chain: "robinhood", contractAddress: token.toLowerCase() },

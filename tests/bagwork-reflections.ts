@@ -112,6 +112,7 @@ import {
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
+import { feeVaultPda, pushFeeVaults } from "./lib/fee-vaults";
 import { readFileSync } from "fs";
 import { join } from "path";
 
@@ -416,7 +417,7 @@ async function buy(wallet: Keypair, lamports: bigint) {
   const userToken = ata(mint, wallet.publicKey);
   const market = marketPda(mint);
   const ix = await (launchpad.methods as any)
-    .buy(new BN(lamports.toString()), new BN(0), [])
+    .buy(new BN(lamports.toString()), new BN(1), [])
     .accountsPartial({
       config: lpConfig(),
       market,
@@ -433,6 +434,8 @@ async function buy(wallet: Keypair, lamports: bigint) {
       mint,
     })
     .instruction();
+  // Review 2026-11-01: the creator leg lands in ["fee_vault", creator] (launchpad id).
+  pushFeeVaults(ix, launchpad.programId, CREATOR.publicKey);
   await withHook(ix, vaultTokenPda(mint), userToken, vaultAuthPda(mint));
   await send([ix], [wallet]);
 }

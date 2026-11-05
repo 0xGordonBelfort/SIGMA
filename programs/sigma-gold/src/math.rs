@@ -451,3 +451,61 @@ mod tests {
         assert_eq!(c.acc_per_share, u128::MAX);
     }
 }
+
+/* ── t35u: the creator's atomic first buy, as holder tracking sees it ──────
+ *
+ * In the one-transaction launch the first buy moves tokens curve vault →
+ * creator's fresh ATA in the same transaction as the create. Its source owner
+ * is the vault-authority PDA (never enrolled, never claimed → no Gold row, no
+ * paper-hands row) and its destination owner the creator, who cannot be
+ * enrolled yet (the mint did not exist before this transaction). The hook
+ * therefore passes it with the books untouched, and the creator's later
+ * `enroll` snapshots the ATA balance as their tracked balance — the fair
+ * share starts there, exactly as for any buyer who enrols after buying.
+ */
+#[cfg(test)]
+mod atomic_first_buy {
+    use super::*;
+    use anchor_lang::prelude::Pubkey;
+
+    fn config() -> GoldConfig {
+        GoldConfig {
+            mint: Pubkey::new_unique(),
+            creator: Pubkey::new_unique(),
+            hour_utc: 9,
+            quote_mint: Pubkey::default(),
+            acc_per_share: 0,
+            eligible_supply: 0,
+            total_reflected: 0,
+            accounted: 0,
+            holders: 0,
+            bump: 255,
+            vault_bump: 254,
+        }
+    }
+
+    #[test]
+    fn untracked_vault_to_not_yet_enrolled_creator_moves_no_books() {
+        let mut c = config();
+        apply_transfer(&mut c, None, None, 34_000_000_000_000);
+        assert_eq!((c.acc_per_share, c.eligible_supply, c.accounted, c.holders), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn the_creator_enrolled_after_the_buy_earns_only_income_after_enrolment() {
+        let mut c = config();
+        apply_transfer(&mut c, None, None, 34_000_000_000_000);
+        // Income before anyone is eligible waits (sync with nobody eligible).
+        sync(&mut c, 1_000_000);
+        // `enroll` (lib.rs): tracked = ATA balance, eligible supply grows.
+        c.eligible_supply += 34_000_000_000_000;
+        c.holders += 1;
+        let mut h = HolderState { wallet: Pubkey::new_unique(), tracked_balance: 34_000_000_000_000, acc_paid: c.acc_per_share, pending: 0, bump: 255 };
+        checkpoint(&c, &mut h);
+        assert_eq!(h.pending, 0, "nothing accrues for the time before enrolment");
+        // A later buyer's trade fee lands: the creator, sole holder, earns it.
+        sync(&mut c, 1_000_000 + 500_000);
+        checkpoint(&c, &mut h);
+        assert!(h.pending > 0);
+    }
+}

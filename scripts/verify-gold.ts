@@ -296,8 +296,10 @@ async function main(): Promise<void> {
       (dexIdl.errors ?? []).filter((e) => e.code >= 6024).map((e) => `${e.code} ${e.name}`),
       // The fee-split pivot's three (2026-10-11) follow the two Gold ones — the
       // roster stays exact so the NEXT append has to be written here too.
-      ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 TeamWalletMissing", "6027 SplitConfigMismatch", "6028 SplitMissing"],
-      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), and the split's three after them"
+      ["6024 GoldAccountsMissing", "6025 GoldQuotePoolUnsupported", "6026 TeamWalletMissing", "6027 SplitConfigMismatch", "6028 SplitMissing",
+        // Review 2026-11-01's five, appended after SplitMissing.
+        "6029 QuoteMintHasAuthority", "6030 FeeVaultMissing", "6031 FeeVaultEmpty", "6032 FeeVaultTopUpExceedsProceeds", "6033 PoolTokenAccountTampered"],
+      "DEX Gold errors are APPENDED after 6023 (BadReferrerAccount), the split's three after them, then the 2026-11-01 review's five"
     );
     check(dexIdl.instructions.find((i) => i.name === "swap")!.accounts.length === 19, "swap keeps its 19 named accounts: the gold config and vault ride in remaining accounts, no slot moved");
   }
@@ -621,8 +623,13 @@ async function main(): Promise<void> {
       ["readLaunchReferral(connection, mint),", "readLaunchSplit(connection, mint),", "referralWallet,", "split,"]],
     ["useSigmaDex.swap", dex, "const swap = useCallback(", "const addLiquidity = useCallback(",
       ["readLaunchReferral(connection, mint),", "readLaunchSplit(connection, mint),",
-        "const referrer = split ? (split.teamBps > 0 ? split.teamWallet : null) : (team ?? nominee);",
-        "const extra = split ? launchSplitKeys(mint, split) : launchReferralKeys(mint, team);"]],
+        // Review 2026-11-01: the team / partner leg is paid into the recipient's
+        // ["fee_vault", wallet] PDA under the DEX id, and the creator leg into
+        // the creator's — the wallets themselves are refused (FeeVaultMissing).
+        "? (split.teamBps > 0 ? dexVault(split.teamWallet) : null)",
+        "? (team ? dexVault(team) : null)",
+        "if (creator) extra.push(feeVaultMeta(creator, DEX_PROGRAM_ID));",
+        "const extra = split ? launchSplitKeys(mint, split, undefined, DEX_PROGRAM_ID) : launchReferralKeys(mint, team, undefined, DEX_PROGRAM_ID);"]],
   ];
   for (const [label, src, from, to, calls] of splitPaths) {
     const body = between(src, from, to);
@@ -636,7 +643,11 @@ async function main(): Promise<void> {
   check(lsk.includes("const keys: AccountMeta[] = [META(deriveLaunchSplit(mint)[0], false)];"),
     'launchSplitKeys: the ["split", mint] record first, read-only, unsigned');
   check(lsk.includes("if (split.teamBps > 0) {") && lsk.includes("keys.push(META(destination, true));"),
-    "…the team destination (the wallet, or its quote ATA on a pair market), WRITABLE, only when the team has a share — TeamWalletMissing is the program's answer to its absence");
+    "…the team destination (its fee vault, or its quote ATA on a pair market), WRITABLE, only when the team has a share — FeeVaultMissing is the program's answer to its absence");
+  check(lsk.includes(": deriveFeeVault(split.teamWallet, feeVaultProgramId)[0];"),
+    '…on a SOL market that destination is ["fee_vault", team] under the VENUE\'s id (launchpad for buy/sell, DEX for a swap) — review 2026-11-01');
+  check(!!programsTs && programsTs.split("      feeVaultMeta(args.creator),\n").length === 3,
+    "programs.ts: buildBuyInstruction and buildSellInstruction append the creator's [\"fee_vault\", creator] PDA, writable — review 2026-11-01");
   check(lsk.includes("if (isGoldProgramConfigured()) {") && lsk.includes("keys.push(META(goldConfigPda(mint), true), META(goldVaultPda(mint), true));"),
     "…then the Gold config and vault, both WRITABLE (the venue credits the holders' leg and the hook syncs in the same tx)");
   check(!!programsTs && programsTs.includes("META(deriveLaunchSplit(args.mint)[0], false)]"),

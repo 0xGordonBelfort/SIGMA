@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {BagworkSpec} from "./BagworkSpec.t.sol";
 import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
 import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
@@ -66,7 +67,7 @@ contract SigmaBagworkSpecTest is BagworkSpec {
             0, // graduationFeeBps
             false, // snipeTaxToLp
             address(0), // bigRedFactory: no vault in these specs
-            address(0) // poolFactory: graduation goes through migrate()
+            address(new SigmaPoolFactory()) // poolFactory: graduation goes through migrate()
         );
         _assertCurveMirror();
         factory = new SigmaBagworkFactory();
@@ -91,9 +92,9 @@ contract SigmaBagworkSpecTest is BagworkSpec {
         vm.deal(wallet, wallet.balance + quoteIn);
         vm.prank(wallet);
         if (_graduated()) {
-            pool.swapQuoteForToken{value: quoteIn}(0, address(0));
+            pool.swapQuoteForToken{value: quoteIn}(0, address(0), type(uint256).max);
         } else {
-            curve.buy{value: quoteIn}(address(token), 0, address(0));
+            curve.buy{value: quoteIn}(address(token), 1, address(0), type(uint256).max);
         }
     }
 
@@ -189,12 +190,22 @@ contract SigmaBagworkSpecTest is BagworkSpec {
             if (mid == lo) break;
             uint256 snap = vm.snapshotState();
             _buy(wallet, mid);
+            _settleTwap();
             uint256 worth = _holdingsWei(wallet);
             vm.revertToState(snap);
             if (worth < targetWei) lo = mid;
             else hi = mid;
         }
         _buy(wallet, hi);
+        _settleTwap();
+    }
+
+    /// EVM-4 (review 2026-11-01): the wall values a bag at the venue's
+    /// 30-minute TWAP, so a buy's own price move reaches the valuation only
+    /// once it has held. The binding lets it hold, so "worth" is the settled
+    /// figure the spec means. 30 minutes is far inside the 24h window.
+    function _settleTwap() internal {
+        vm.warp(vm.getBlockTimestamp() + 30 minutes + 1);
     }
 
     function _holdingsWei(address wallet) internal view override returns (uint256) {
@@ -212,6 +223,9 @@ contract SigmaBagworkSpecTest is BagworkSpec {
             _sell(WHALE, _pct(_balance(WHALE), HARD_WALL_BPS));
         }
         require(_spotPriceE18() <= target, "binding: the whale could not move the price far enough");
+        // EVM-4: the wall values bags at the venue's 30-minute TWAP, not spot.
+        // The price has to HOLD for a window before the valuation follows it.
+        _settleTwap();
     }
 
     function _sell(address wallet, uint256 tokens) internal override {
@@ -219,12 +233,12 @@ contract SigmaBagworkSpecTest is BagworkSpec {
             vm.prank(wallet);
             token.approve(address(pool), tokens);
             vm.prank(wallet);
-            pool.swapTokenForQuote(tokens, 0, address(0));
+            pool.swapTokenForQuote(tokens, 0, address(0), type(uint256).max);
         } else {
             vm.prank(wallet);
             token.approve(address(curve), tokens);
             vm.prank(wallet);
-            curve.sell(address(token), tokens, 0, address(0));
+            curve.sell(address(token), tokens, 0, address(0), type(uint256).max);
         }
     }
 
@@ -280,7 +294,6 @@ contract SigmaBagworkSpecTest is BagworkSpec {
 
     function _graduate() internal override {
         require(!_graduated(), "binding: already graduated");
-        pool = new SigmaPool(address(curve), address(token), CREATOR, TREASURY);
 
         // Cross the threshold as the venue: see the contract docblock. The
         // probe returns the refund a huge send would get back; sending exactly
@@ -288,11 +301,25 @@ contract SigmaBagworkSpecTest is BagworkSpec {
         (,,, uint256 refund) = curve.quoteBuy(address(token), CROSSING_PROBE);
         uint256 crossing = CROSSING_PROBE - refund;
         vm.deal(address(curve), address(curve).balance + crossing);
+        // ⚠️ THE VENUE BUYING FROM ITSELF CAN NAME NO FLOOR (review 2026-11-04).
+        // The curve's tokens move curve -> curve, so the buyer's balance delta
+        // the floor is measured on is 0, and a zero floor now reverts
+        // MinTokensOutZero (Solana 6114 parity). This device is test-only — no
+        // production path has the curve call its own buy() — so the floor read
+        // is satisfied by mocking ONLY the two balanceOf(curve) reads _buy makes
+        // (before/after), then cleared. Nothing the specs measure reads them.
+        {
+            bytes[] memory reads = new bytes[](2);
+            reads[0] = abi.encode(uint256(0));
+            reads[1] = abi.encode(uint256(1));
+            vm.mockCalls(address(token), abi.encodeWithSignature("balanceOf(address)", address(curve)), reads);
+        }
         vm.prank(address(curve));
-        curve.buy{value: crossing}(address(token), 0, address(0));
+        curve.buy{value: crossing}(address(token), 1, address(0), type(uint256).max);
+        vm.clearMockedCalls();
 
         curve.graduate(address(token));
-        curve.migrate(address(token), address(pool));
+        pool = SigmaPool(payable(curve.migrate(address(token))));
         require(pool.seeded(), "binding: the pool did not take the seed");
     }
 

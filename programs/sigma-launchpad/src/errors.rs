@@ -284,4 +284,31 @@ pub enum LaunchpadError {
     MarketingNotCurated,
     #[msg("a claim landed after the founder read the claims: total_claimed no longer equals expected_total_claimed — re-read the claims, re-check the slices and publish again")]
     MarketingCuratedClaimsMoved,
+    // ── 2026-11-01 security-review fix wave (H-1, H-2, M-2, L-3, L-4, L-5).
+    // APPEND ONLY below `MarketingCuratedClaimsMoved` — error codes are positional. ──
+    #[msg("the recipient's fee vault [\"fee_vault\", recipient] must ride in the remaining accounts, writable")]
+    FeeVaultMissing,
+    #[msg("nothing above the fee vault's rent floor to claim")]
+    FeeVaultEmpty,
+    #[msg("presale duration out of bounds (PRESALE_MIN_DURATION_SECONDS..=PRESALE_MAX_DURATION_SECONDS)")]
+    PresaleDurationInvalid,
+    #[msg("the presale deadline has passed: no further contributions")]
+    PresaleDeadlinePassed,
+    #[msg("refunds open only after the presale deadline, and only if the target was not reached")]
+    PresaleNotRefundable,
+    #[msg("this contribution record still backs an unclaimed presale allocation and cannot be closed")]
+    ContributionNotClosable,
+    #[msg("the curve has not sold out: graduation requires real_token_reserves == 0")]
+    CurveNotSoldOut,
+    #[msg("the quote mint has a live mint or freeze authority, or a permanent-delegate / frozen-by-default / non-transferable extension")]
+    QuoteMintHasAuthority,
+    #[msg("the sale is worth zero lamports after rounding")]
+    SellWorthNothing,
+    #[msg("the proceeds do not cover the one-time rent top-up of a recipient fee vault")]
+    FeeVaultTopUpExceedsProceeds,
+    #[msg("the graduated liquidity cannot cover the migration fee")]
+    MigrationFeeExceedsLiquidity,
+    /// 6114. Appended — never renumber the codes above it.
+    #[msg("min_tokens_out must be greater than zero: a zero floor lets a bad fill settle silently")]
+    MinTokensOutZero,
 }

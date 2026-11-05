@@ -1,0 +1,1611 @@
+{
+  "address": "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz",
+  "metadata": {
+    "name": "sigma_gold",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma Gold — the ONE Token-2022 transfer hook on every Sigma launch mint: the HOLDERS SHARE of the creator's fee leg reflects to enrolled holders pro-rata by tracked balance, for one UTC hour a day that share is not charged at all, and the paper-hands rule (20% of a marketing-allocation claim free per rolling day for 7 days, 33% prepaid tax on the excess) is enforced on every outflow (docs/TOKEN_CONTRACTS_SPEC.md §3; docs/fee-split-pivot-2026-10-11.md §6.3)"
+  },
+  "instructions": [
+    {
+      "name": "claim",
+      "docs": [
+        "Pay what the wallet has earned, out of the vault, signed by the",
+        "vault's seeds. `accounted` falls with the vault so the next `sync`",
+        "sees no phantom income."
+      ],
+      "discriminator": [
+        62,
+        198,
+        214,
+        193,
+        213,
+        159,
+        108,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "wallet",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "holder"
+          ]
+        },
+        {
+          "name": "holder",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "enroll",
+      "docs": [
+        "A wallet opts in. Its tracked balance starts at its ATA balance and",
+        "its index at the current accumulator — after a `sync`, so income that",
+        "landed while OTHER holders were eligible folds to them first and is",
+        "not shared with a wallet that was not there for it. Income that",
+        "landed while NOBODY was eligible is different: `sync` cannot fold it",
+        "(math.rs — it waits), so it is still unaccounted after this call and",
+        "folds, in full, to this wallet alone on the next touch if it is the",
+        "first to hold a balance (spec §3; pinned in math.rs and tests/gold.ts).",
+        "The wallet pays its own row's rent."
+      ],
+      "discriminator": [
+        58,
+        12,
+        36,
+        3,
+        142,
+        28,
+        1,
+        43
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "wallet",
+          "docs": [
+            "The wallet enrolling itself — pays its row and is the only identity",
+            "that can be enrolled by this signature, so nobody opens a row on",
+            "someone else."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "holder_token",
+          "docs": [
+            "The wallet's ATA of the mint — the balance tracking starts from.",
+            "Optional: a wallet that holds nothing yet has no ATA and enrolls at 0."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "holder",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "enroll_allocation",
+      "docs": [
+        "Record a marketing-allocation claimant. The launchpad's",
+        "`claim_marketing` CPIs this after each payout with the wallet's",
+        "CUMULATIVE claimed total, the market PDA signing and the claimant's",
+        "own signature carrying through as `payer`. A first claim creates the",
+        "row and stamps `first_claim_at` — the tax period runs 7 days from here",
+        "(O11); a re-claim only raises `claimed` — the live window's tallies",
+        "are the wallet's own history and stay."
+      ],
+      "discriminator": [
+        77,
+        10,
+        109,
+        75,
+        88,
+        208,
+        76,
+        177
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "docs": [
+            "The launchpad's Market PDA for this mint, signing through the",
+            "`claim_marketing` CPI: only the venue records a claimant here."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Pays the row's rent on its first creation — today the claimant itself,",
+            "whose signature carries through the CPI chain. Who pays is the",
+            "launchpad's call per trade, NOT a rule of this program: the payer is",
+            "not bound to `wallet` so a sponsored row stays possible without a",
+            "redeploy (CLAUDE.md: gas policy is a business decision, never a",
+            "contract constant)."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "wallet",
+          "docs": [
+            "row's seed and its `wallet` field. The market signature is what",
+            "authorises naming it."
+          ]
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "row",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "claimed_total",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "execute",
+      "docs": [
+        "THE HOOK. Token-2022 invokes this after moving the tokens, with the",
+        "accounts the validation list names. Two halves, in this order:",
+        "",
+        "1. Gold's holder tracking, exactly as deployed: fold any new income,",
+        "then checkpoint whichever of the two owners is enrolled and move the",
+        "tracked balance. Never refuses, never creates: a missing or foreign",
+        "row is an untracked owner.",
+        "2. The paper-hands rule, when the SOURCE owner has a row (extra 9,",
+        "non-empty and ours): pass if the wallet's 7-day period is over or",
+        "this is a self-move into an `ImmutableOwner` account; otherwise",
+        "account for the outflow and REFUSE with `PaperHandsTaxDue` when the",
+        "window's excess is not prepaid. A refusal fails the transfer, so",
+        "half 1's writes are rolled back with it."
+      ],
+      "discriminator": [
+        105,
+        37,
+        101,
+        197,
+        75,
+        251,
+        102,
+        26
+      ],
+      "accounts": [
+        {
+          "name": "source_token"
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "destination_token"
+        },
+        {
+          "name": "owner"
+        },
+        {
+          "name": "extra_account_meta_list",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  116,
+                  114,
+                  97,
+                  45,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "docs": [
+            "[\"gold\", mint] (extra 5) — exists for every hooked mint, written by",
+            "`initialize` before a single unit was minted."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "[\"gold_vault\", mint] (extra 6) — read for its balance."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "source_holder",
+          "docs": [
+            "Token-2022 from the validation list; empty when never enrolled."
+          ],
+          "writable": true
+        },
+        {
+          "name": "destination_holder",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "grant_excess",
+      "docs": [
+        "Buy allowance. The launchpad's `pay_paper_hands_tax` CPIs this FIRST,",
+        "then moves the tax out of the payer's account (three ways by the",
+        "launch's split), so the tax transfer and the sell it covers both land",
+        "inside the window this grant anchors. The row must exist: a wallet",
+        "that never claimed has nothing to buy allowance against (`BadRow`)."
+      ],
+      "discriminator": [
+        90,
+        73,
+        134,
+        8,
+        134,
+        203,
+        182,
+        164
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "docs": [
+            "The launchpad's Market PDA for this mint, signing through the",
+            "`pay_paper_hands_tax` CPI."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "wallet",
+          "docs": [
+            "`row` below and must match the row's `wallet` field."
+          ]
+        },
+        {
+          "name": "row",
+          "docs": [
+            "UNCHECKED so a missing row reads as the named `BadRow` rather than",
+            "Anchor's generic not-initialised; ownership, discriminator, mint and",
+            "wallet are verified in the handler."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "excess",
+          "type": "u64"
+        },
+        {
+          "name": "tax",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "initialize",
+      "docs": [
+        "Told by the launchpad at creation: `create_launch_gold` (deployed) and",
+        "`create_launch_split` (the pivot's one create) CPI this with the market",
+        "PDA signing, before the supply is minted. Writes the GoldConfig, funds",
+        "the vault's rent floor from the creator, and writes the hook's",
+        "COMPOSITE validation account — what Token-2022 appends to every",
+        "transfer of the mint. The mint must already carry THIS program as its",
+        "hook with the authority burned: a repointable hook would let someone",
+        "else's code take over the value path after launch.",
+        "",
+        "`hour_utc` is 0..=23, or `NO_HOUR_UTC` (255) for a launch whose split",
+        "gives holders nothing (pivot O4); 24..=254 is `BadHour`. The wire",
+        "(accounts and the one `u8`) is the deployed one, unchanged."
+      ],
+      "discriminator": [
+        175,
+        175,
+        109,
+        31,
+        13,
+        152,
+        155,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "docs": [
+            "The launchpad's Market PDA for this mint, signing through the",
+            "`create_launch_gold` CPI: only the venue opens a Gold market here."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "The launch creator, whose signature carries through the CPI chain:",
+            "pays the config, the vault's rent floor and the validation account,",
+            "and becomes `GoldConfig.creator`."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "The reflection vault — system-owned, dataless. See the module header."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "extra_account_meta_list",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  116,
+                  114,
+                  97,
+                  45,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "hour_utc",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "set_gold_hour",
+      "docs": [
+        "The creator moves the hour. Any time, any number of times: the window",
+        "is read live by every trade, so the change is effective on the next",
+        "one."
+      ],
+      "discriminator": [
+        217,
+        67,
+        3,
+        227,
+        60,
+        221,
+        240,
+        58
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "hour_utc",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "sync",
+      "docs": [
+        "Permissionless: fold the vault's unaccounted income into the index.",
+        "The hook, `enroll` and `claim` all do this on their way through; this",
+        "is for a reader who wants `total_reflected` current with no trade."
+      ],
+      "discriminator": [
+        4,
+        219,
+        40,
+        164,
+        21,
+        157,
+        189,
+        88
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "config.mint",
+                "account": "GoldConfig"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "GoldConfig",
+      "discriminator": [
+        133,
+        168,
+        47,
+        77,
+        130,
+        154,
+        152,
+        41
+      ]
+    },
+    {
+      "name": "HolderState",
+      "discriminator": [
+        222,
+        82,
+        176,
+        75,
+        3,
+        75,
+        155,
+        184
+      ]
+    },
+    {
+      "name": "PaperHandsRow",
+      "discriminator": [
+        140,
+        56,
+        121,
+        173,
+        249,
+        65,
+        151,
+        235
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "ExcessGranted",
+      "discriminator": [
+        183,
+        19,
+        220,
+        212,
+        58,
+        70,
+        231,
+        30
+      ]
+    },
+    {
+      "name": "GoldClaimed",
+      "discriminator": [
+        88,
+        5,
+        30,
+        194,
+        121,
+        239,
+        127,
+        128
+      ]
+    },
+    {
+      "name": "GoldEnrolled",
+      "discriminator": [
+        94,
+        228,
+        194,
+        179,
+        166,
+        95,
+        144,
+        147
+      ]
+    },
+    {
+      "name": "GoldHourSet",
+      "discriminator": [
+        173,
+        32,
+        180,
+        169,
+        218,
+        183,
+        176,
+        18
+      ]
+    },
+    {
+      "name": "GoldSynced",
+      "discriminator": [
+        16,
+        88,
+        219,
+        6,
+        103,
+        212,
+        143,
+        245
+      ]
+    },
+    {
+      "name": "RowEnrolled",
+      "discriminator": [
+        184,
+        174,
+        37,
+        54,
+        35,
+        142,
+        233,
+        244
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Unauthorized",
+      "msg": "only the launch creator may change the Gold hour"
+    },
+    {
+      "code": 6001,
+      "name": "NotTransferring",
+      "msg": "execute may only run inside a Token-2022 transfer of this mint"
+    },
+    {
+      "code": 6002,
+      "name": "BadHour",
+      "msg": "hour_utc must be 0..=23 (initialize also accepts 255 = no hour)"
+    },
+    {
+      "code": 6003,
+      "name": "MintNotHooked",
+      "msg": "the mint does not carry the sigma-gold transfer hook with its authority burned"
+    },
+    {
+      "code": 6004,
+      "name": "AlreadyEnrolled",
+      "msg": "this wallet is already enrolled"
+    },
+    {
+      "code": 6005,
+      "name": "NothingToClaim",
+      "msg": "nothing to claim"
+    },
+    {
+      "code": 6006,
+      "name": "MathOverflow",
+      "msg": "math overflow"
+    },
+    {
+      "code": 6007,
+      "name": "PaperHandsTaxDue",
+      "msg": "paper-hands tax due: this outflow exceeds the free 20% of your claim in the last 24 h; pay the tax through Sigma first"
+    },
+    {
+      "code": 6008,
+      "name": "BadRow",
+      "msg": "the paper-hands row is missing, or is not this wallet's row for this mint"
+    },
+    {
+      "code": 6009,
+      "name": "BadAmount",
+      "msg": "amount must be greater than zero, and a claim total may not shrink"
+    }
+  ],
+  "types": [
+    {
+      "name": "ExcessGranted",
+      "docs": [
+        "`grant_excess`: allowance for `excess` (plus the `tax` that follows it out",
+        "through the hook) was bought into the wallet's live window."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "excess",
+            "type": "u64"
+          },
+          {
+            "name": "tax",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GoldClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GoldConfig",
+      "docs": [
+        "PDA [\"gold\", mint]. One per Gold market, written by the launchpad's CPI at",
+        "creation. Field order is load-bearing: the DEX (no crate dependency) and",
+        "the app client read `mint`, `hour_utc`, `bump` and `vault_bump` by OFFSET",
+        "— scripts/verify-gold.ts pins those offsets against the IDL this struct",
+        "builds to."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "The launch creator — the only signer of `set_gold_hour`."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "hour_utc",
+            "docs": [
+              "The one UTC hour (0–23) in which the creator leg is not charged."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "quote_mint",
+            "docs": [
+              "The zero key = the market's fee currency is lamports and the vault is",
+              "the [\"gold_vault\", mint] system PDA. A real mint here is RESERVED for",
+              "quote markets, which this cut refuses at the launchpad (spec §3: SOL",
+              "markets fully, quote markets a clear refusal); kept in the layout so",
+              "admitting them later is an append of behaviour, not of bytes.",
+              "",
+              "A `Pubkey` with a sentinel, NOT the spec's `Option<Pubkey>`, on",
+              "purpose: borsh encodes `None` as ONE byte and `Some` as 33, so an",
+              "Option here would shift every field after it by 32 bytes depending on",
+              "its value — and the DEX and the app client read this account BY OFFSET",
+              "(no crate dependency). A fixed-width field is what makes those offsets",
+              "a fact rather than a case analysis."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "acc_per_share",
+            "docs": [
+              "Lamports earned per tracked base unit, × 2^64 (ACC_PRECISION)."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "eligible_supply",
+            "docs": [
+              "Σ tracked_balance over enrolled holders — the accumulator's divisor."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "total_reflected",
+            "docs": [
+              "Every lamport ever folded into the index — \"total reflected so far\"."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "accounted",
+            "docs": [
+              "Lamports of the vault's balance above its rent floor that have been",
+              "folded into the index and not yet claimed: `available − accounted` is",
+              "exactly the income `sync` has not seen. Claims debit it with the vault."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "holders",
+            "docs": [
+              "Enrolled wallets."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GoldEnrolled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "tracked_balance",
+            "type": "u64"
+          },
+          {
+            "name": "eligible_supply",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GoldHourSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "hour_utc",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GoldSynced",
+      "docs": [
+        "Emitted by `sync` when it folds income — the on-chain record of each",
+        "reflection, in the market's fee currency."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "delta",
+            "type": "u64"
+          },
+          {
+            "name": "eligible_supply",
+            "type": "u64"
+          },
+          {
+            "name": "total_reflected",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HolderState",
+      "docs": [
+        "PDA [\"holder\", mint, wallet]. Created by `enroll` (the wallet pays its own",
+        "rent); never created by the hook. The mint is bound by the seeds, not a",
+        "field — the hook only ever reaches a row through the address Token-2022",
+        "resolved from [\"holder\", mint, <token account owner>]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "tracked_balance",
+            "docs": [
+              "The balance this program has SEEN move: the ATA balance at enrollment,",
+              "then ± every hooked transfer. Token-2022 runs the hook on transfers",
+              "only, never on burn, so a holder that burns after enrolling keeps a",
+              "tracked balance it no longer holds — and keeps earning on it, since",
+              "with nothing left it never transfers again. That drift is the OTHER",
+              "enrolled holders' loss, not the burner's: `eligible_supply` overstates",
+              "real holdings, so every later `sync` grows the index by less for",
+              "everyone else. Tolerated because nobody is paid to cause it — burning",
+              "is strictly dominated by holding (keep the tokens AND the share) or",
+              "selling (hooked, so tracked falls). A permissionless reconcile that",
+              "clamps tracked DOWN to the live ATA balance would close it; that is a",
+              "product call, not something spec §3 asks for. Mint-to would be the",
+              "mirror case (tracked low, the minter under-paid — its own loss) but",
+              "the launchpad revokes the mint authority at launch, so it cannot happen."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "acc_paid",
+            "docs": [
+              "The index at the last checkpoint; `tracked × (acc − acc_paid) / 2^64`",
+              "is what has accrued since."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "pending",
+            "docs": [
+              "Folded, unclaimed lamports."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PaperHandsRow",
+      "docs": [
+        "PDA [\"ph\", mint, wallet] — the paper-hands row (fee-split pivot §6.3,",
+        "ported from sigma-paperhands). Created by `enroll_allocation` (the",
+        "launchpad's `claim_marketing` CPI; the claimant pays) on the wallet's first",
+        "claim from the launch's marketing allocation; never created by the hook.",
+        "Absent ⇒ the wallet never claimed ⇒ never measured: the hook passes every",
+        "outflow from a wallet with no row, which is how regular curve and AMM",
+        "buyers stay untouched without a venue check.",
+        "",
+        "APPENDED after `HolderState`; `GoldConfig` (151 B) and `HolderState`",
+        "(73 B) are unchanged — the DEX and the app client read them by offset.",
+        "Discriminator `sha256(\"account:PaperHandsRow\")[..8]` =",
+        "`[140, 56, 121, 173, 249, 65, 151, 235]` — the same bytes the retired",
+        "sigma-paperhands program used, since the struct name is the same; the",
+        "test below pins it."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimed",
+            "docs": [
+              "Cumulative allocation claimed — the base the free 20% is taken of.",
+              "Only ever grows (`enroll_allocation` on a re-claim raises it)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "first_claim_at",
+            "docs": [
+              "When the row was created = the wallet's first claim. The tax period is",
+              "`TAX_PERIOD_SECONDS` from here (O11), not from launch: a late claimant",
+              "is measured for its own 7 days."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "last_outflow_at",
+            "docs": [
+              "The rolling clock: 0 = no window yet. Re-anchored by every outflow and",
+              "by every grant, so a 24 h quiet spell resets the window."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "window_outflow",
+            "docs": [
+              "Outflow inside the live window, tax payments included — the tax leaves",
+              "the wallet through the same hook, so it is counted and prepaid for."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "prepaid_excess",
+            "docs": [
+              "Allowance bought in the live window: Σ(excess + tax) over its grants."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RowEnrolled",
+      "docs": [
+        "`enroll_allocation`: a marketing-allocation claimant's row was created or",
+        "its cumulative `claimed` raised."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimed",
+            "type": "u64"
+          }
+        ]
+      }
+    }
+  ]
+}
