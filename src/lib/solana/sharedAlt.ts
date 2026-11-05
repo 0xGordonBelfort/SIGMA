@@ -20,6 +20,7 @@ import {
   ComputeBudgetProgram,
   PublicKey,
   SystemProgram,
+  SYSVAR_RECENT_BLOCKHASHES_PUBKEY,
   SYSVAR_RENT_PUBKEY,
   type Connection,
 } from "@solana/web3.js";
@@ -63,6 +64,11 @@ export function sharedAltAddresses(treasury: PublicKey): PublicKey[] {
     ASSOCIATED_TOKEN_PROGRAM_ID,
     SystemProgram.programId,
     SYSVAR_RENT_PUBKEY,
+    // The HELD launch (a delayed launch with a creator buy, signed ahead and
+    // sent at the open) is a durable-nonce transaction: AdvanceNonceAccount
+    // names this sysvar. Loaded from the table it costs 1 byte; static, 32 —
+    // which the held worst case cannot afford (verify-launch-tx-budget §4).
+    SYSVAR_RECENT_BLOCKHASHES_PUBKEY,
     ComputeBudgetProgram.programId,
     SIGMA_PROGRAM_ID,
     ...JITO_TIP_ACCOUNTS.map((a) => new PublicKey(a)),
@@ -91,6 +97,13 @@ export function sharedAltRequired(treasury: PublicKey): PublicKey[] {
     SystemProgram.programId,
     ...JITO_TIP_ACCOUNTS.map((a) => new PublicKey(a)),
   ];
+}
+
+/** What a HELD launch (durable nonce) additionally loads from the table: the
+ *  RecentBlockhashes sysvar its AdvanceNonceAccount names. A table missing it
+ *  cannot carry the worst held launch (+31 bytes against a 1-byte cushion). */
+export function sharedAltRequiredForHeldLaunch(treasury: PublicKey): PublicKey[] {
+  return [...sharedAltRequired(treasury), SYSVAR_RECENT_BLOCKHASHES_PUBKEY];
 }
 
 export type SharedAltLoad =

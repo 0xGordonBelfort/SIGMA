@@ -57,6 +57,21 @@ export function executionBudgetInstructions(
   return ixs;
 }
 
+/** A HELD launch — a delayed launch with a creator buy (DELAY_WITH_FIRST_BUY,
+ *  option e) — is signed at scheduling and sent at the open, hours later, so
+ *  it cannot use a recent blockhash (≈150 blocks): it is a durable-nonce
+ *  transaction. The runtime requires AdvanceNonceAccount as instruction 0,
+ *  BEFORE the compute-budget prefix: `[advance, ...prefix, ...launch]`. Its
+ *  create must carry delaySeconds 0 (a create with a delay refuses the buy in
+ *  its own transaction, TradingNotOpen). Not wired into the app yet; the
+ *  byte-budget gate measures this exact shape (§4). */
+export function withDurableNonce(
+  instructions: TransactionInstruction[],
+  nonce: { account: PublicKey; authority: PublicKey }
+): TransactionInstruction[] {
+  return [SystemProgram.nonceAdvance({ noncePubkey: nonce.account, authorizedPubkey: nonce.authority }), ...instructions];
+}
+
 export interface AtomicLaunchInput {
   /** The v3 create, exactly as `buildCreateLaunchSplitV3Instruction` takes it. */
   create: CreateLaunchSplitInstructionArgs;

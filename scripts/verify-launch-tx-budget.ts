@@ -18,6 +18,20 @@
 //                  a timer, FIRST_BUY_ON_PAIR_MARKET on a pair market)
 //   lookup table   none (legacy) · full table · the required subset only
 //
+// §4 adds the HELD launch (a delayed launch with a creator buy, option e:
+// signed at scheduling, sent at the open). It cannot use a recent blockhash,
+// so it is a DURABLE-NONCE transaction — AdvanceNonceAccount first, naming a
+// per-creator nonce account (static: never in a shared table) and the
+// RecentBlockhashes sysvar (in the table) — over every first-buy shape, with
+// and without a tip. Its cushion is pinned separately; it is the thin one.
+// Runtime rules this models (agave get_durable_nonce / system_processor):
+// AdvanceNonceAccount must be instruction 0 (data 4u32 LE) or the tx is read
+// as a plain blockhash tx (BlockhashNotFound); the nonce account must be a
+// STATIC key (SIMD-0242, active on mainnet-beta and devnet), as must the
+// System program (invoked) and the authority (a signer); only the sysvar may
+// be loaded from a table, and it may not be omitted. Not verified here: that
+// the lookup-table program accepts the sysvar address on extend.
+//
 // each over fresh random mints / creators / team wallets / treasuries (sizes
 // must not depend on the keys). Then it prices the accounts that would break
 // the guarantee if they were ever added to the first buy — the referral pair,
@@ -42,6 +56,12 @@ const PACKET = 1232;
 const PINNED_WORST_V0 = 1188;
 /** The worst reachable shape without the table (legacy): same combination. */
 const PINNED_WORST_LEGACY = 1307;
+/** The worst HELD launch (durable nonce), v0 with the table: the same team +
+ *  marketing + first buy + tip shape plus AdvanceNonceAccount. ONE byte of
+ *  cushion: any added account breaks it. */
+const PINNED_WORST_HELD_V0 = 1231;
+/** The worst HELD launch without a Jito tip — 19 bytes of cushion. */
+const PINNED_WORST_HELD_NO_TIP_V0 = 1213;
 const SAMPLES = Number(process.env.BUDGET_SAMPLES ?? 25);
 
 let failures = 0;
@@ -266,6 +286,70 @@ async function main() {
     const size = mutated(f);
     console.log(`  ${pad(name, 42)} ${size} B  ${size <= PACKET ? `fits (${PACKET - size} left)` : `BREAKS by ${size - PACKET}`}`);
   }
+
+  // ── 4. The HELD launch: durable nonce (DELAY_WITH_FIRST_BUY, option e) ──
+  // [AdvanceNonceAccount, price, (tip), limit, create(delay 0), ATA, buy].
+  // AdvanceNonceAccount must be instruction 0; the nonce account is
+  // per-creator (static), the RecentBlockhashes sysvar comes from the table.
+  const { SYSVAR_RECENT_BLOCKHASHES_PUBKEY } = await import("@solana/web3.js");
+  ok(
+    A.sharedAltAddresses(Keypair.generate().publicKey).some((a: PublicKey) => a.equals(SYSVAR_RECENT_BLOCKHASHES_PUBKEY)),
+    "the shared table holds the RecentBlockhashes sysvar (a held launch loads it)"
+  );
+  interface HeldRow { shape: Shape; v0: number; v0HeldRequired: number; v0NoSysvar: number; legacy: number }
+  const held: HeldRow[] = [];
+  for (const shape of shapes.filter((x) => x.buy && x.mode === "fair" && (x.tip === -1 || x.tip === 0))) {
+    if (!rows.some((r) => r.shape === shape)) continue; // refused by the input rule
+    const sizes = new Set<string>();
+    let row: HeldRow | null = null;
+    for (let i = 0; i < SAMPLES; i++) {
+      const keys = freshKeys();
+      const ixs = L.withDurableNonce(build(shape, keys), { account: Keypair.generate().publicKey, authority: keys.creator });
+      ok(ixs[0].programId.equals(new PublicKey("11111111111111111111111111111111")) && ixs[0].data.readUInt32LE(0) === 4, `${label(shape)}: AdvanceNonceAccount is instruction 0`);
+      const r: HeldRow = {
+        shape,
+        v0: measure(ixs, keys.creator, [table(A.sharedAltAddresses(keys.treasury))]),
+        v0HeldRequired: measure(ixs, keys.creator, [table(A.sharedAltRequiredForHeldLaunch(keys.treasury))]),
+        v0NoSysvar: measure(ixs, keys.creator, [table(A.sharedAltRequired(keys.treasury))]),
+        legacy: measure(ixs, keys.creator, null),
+      };
+      sizes.add(`${r.v0}/${r.v0HeldRequired}/${r.v0NoSysvar}/${r.legacy}`);
+      row = r;
+    }
+    ok(sizes.size === 1, `held ${label(shape)}: size depends on the keys (${[...sizes].join(", ")})`);
+    held.push(row!);
+  }
+  for (const h of held) {
+    ok(h.v0 <= PACKET, `held ${label(h.shape)}: v0 ${h.v0} > ${PACKET} — the held launch cannot land`);
+    ok(h.v0HeldRequired === h.v0, `held ${label(h.shape)}: the held-required table subset (${h.v0HeldRequired}) must size like the full table (${h.v0})`);
+  }
+  const worstHeld = held.reduce((a, b) => (b.v0 > a.v0 ? b : a));
+  const worstHeldNoTip = held.filter((h) => h.shape.tip < 0).reduce((a, b) => (b.v0 > a.v0 ? b : a));
+  ok(worstHeld.v0 === PINNED_WORST_HELD_V0, `worst held v0 moved: ${worstHeld.v0} (pinned ${PINNED_WORST_HELD_V0}) at ${label(worstHeld.shape)}`);
+  ok(worstHeldNoTip.v0 === PINNED_WORST_HELD_NO_TIP_V0, `worst held v0 without a tip moved: ${worstHeldNoTip.v0} (pinned ${PINNED_WORST_HELD_NO_TIP_V0})`);
+  // One more account on the worst held launch — the margin in practice.
+  const hk = freshKeys();
+  const heldPlusOne = (() => {
+    const ixs = L.withDurableNonce(build(worstHeld.shape, hk), { account: Keypair.generate().publicKey, authority: hk.creator });
+    ixs[ixs.length - 1].keys.push({ pubkey: Keypair.generate().publicKey, isSigner: false, isWritable: true });
+    return measure(ixs, hk.creator, [table(A.sharedAltAddresses(hk.treasury))]);
+  })();
+
+  console.log(`\nheld launch (durable nonce, delay 0 create sent at the open) — ${held.length} first-buy shapes × ${SAMPLES} key sets:`);
+  console.log(pad("shape", 52), pad("v0", 6), pad("cushion", 8), pad("no sysvar in table", 20), "legacy");
+  for (const h of held.filter((x) => x.shape.holders)) {
+    console.log(
+      pad(`mkt=${h.shape.marketing} team=${+h.shape.team} tip=${h.shape.tip < 0 ? "no" : "yes"}`, 52),
+      pad(String(h.v0), 6),
+      pad(String(PACKET - h.v0), 8),
+      pad(`${h.v0NoSysvar}${h.v0NoSysvar > PACKET ? " BREAKS" : ""}`, 20),
+      `${h.legacy}${h.legacy > PACKET ? "*" : ""}`
+    );
+  }
+  console.log(`worst held: ${worstHeld.v0} B (${PACKET - worstHeld.v0} B cushion) with a tip; ${worstHeldNoTip.v0} B (${PACKET - worstHeldNoTip.v0} B) without`);
+  console.log(`worst held + one more account: ${heldPlusOne} B — ${heldPlusOne <= PACKET ? "fits" : `BREAKS by ${heldPlusOne - PACKET}`}`);
+  console.log(`held shapes over ${PACKET} if the table lacks RecentBlockhashes: ${held.filter((h) => h.v0NoSysvar > PACKET).length}/${held.length}`);
+
   console.log(`\nverify-launch-tx-budget: ${checks - failures}/${checks} checks passed`);
   if (failures > 0) process.exit(1);
 }
