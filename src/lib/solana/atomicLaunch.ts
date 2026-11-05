@@ -61,7 +61,9 @@ export function executionBudgetInstructions(
  *  BEFORE the compute-budget prefix: `[advance, ...prefix, ...launch]`. Its
  *  create must carry delaySeconds 0 (a create with a delay refuses the buy in
  *  its own transaction, TradingNotOpen). Not wired into the app yet; the
- *  byte-budget gate measures this exact shape (§4). */
+ *  byte-budget gate measures this exact shape (§4). Its caller must load the
+ *  table with `loadSharedAlt(..., { heldLaunch: true })` so a table missing
+ *  the RecentBlockhashes sysvar is refused, not silently accepted. */
 export function withDurableNonce(
   instructions: TransactionInstruction[],
   nonce: { account: PublicKey; authority: PublicKey }
