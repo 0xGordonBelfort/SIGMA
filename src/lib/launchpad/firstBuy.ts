@@ -98,11 +98,32 @@ export function firstBuyCurveMaxLamports(cfg: FirstBuyConfig): bigint | null {
   return maxUsefulSolIn(freshCurve(cfg), cfg.tradeFeeBps);
 }
 
-/** Lamports to keep back for the create: estimated rent + base fees + the
- *  priority-fee budget of the transactions that will be signed. */
-export function createReserveLamports(priorityFeeSol: number, txCount: number): bigint {
-  const pf = Number.isFinite(priorityFeeSol) && priorityFeeSol > 0 ? priorityFeeSol : 0;
-  return CREATE_RENT_ESTIMATE_LAMPORTS + BigInt(Math.ceil(pf * 1e9)) * BigInt(Math.max(1, txCount));
+/** Solana's base fee per signature, lamports. */
+export const LAMPORTS_PER_SIGNATURE = 5_000n;
+/** Signatures on the atomic launch: the creator and the mint keypair. */
+export const ATOMIC_LAUNCH_SIGNATURES = 2;
+
+/** What ONE transaction costs to send, beyond rent: the priority fee the
+ *  network charges (compute-unit price × the requested LIMIT, in
+ *  µLamports, rounded up), the Jito tip when the plan carries one, and the
+ *  base fee per signature. Pass the plan the transaction will be sent with
+ *  (resolveSniperPlan with the same limit) so this is the number signed. */
+export function executionFeeLamports(
+  plan: { computeUnitPriceMicroLamports: number; tipLamports: number },
+  computeUnits: number,
+  signatures: number = ATOMIC_LAUNCH_SIGNATURES
+): bigint {
+  const price = BigInt(Math.max(0, Math.ceil(plan.computeUnitPriceMicroLamports)));
+  const priority = (price * BigInt(Math.max(0, computeUnits)) + 999_999n) / 1_000_000n;
+  return priority + BigInt(Math.max(0, Math.ceil(plan.tipLamports))) + LAMPORTS_PER_SIGNATURE * BigInt(Math.max(1, signatures));
+}
+
+/** Lamports to keep back for the create: estimated rent plus what the ONE
+ *  launch transaction costs to send (executionFeeLamports). Since t35u the
+ *  create and the first buy are a single transaction, so this is one fee,
+ *  not two. */
+export function createReserveLamports(executionLamports: bigint): bigint {
+  return CREATE_RENT_ESTIMATE_LAMPORTS + (executionLamports > 0n ? executionLamports : 0n);
 }
 
 /** The refusal for an entered amount, or null when it can be sent. */

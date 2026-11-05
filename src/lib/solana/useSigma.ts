@@ -39,7 +39,6 @@ import {
   Connection,
   Keypair,
   PublicKey,
-  SystemProgram,
   Transaction,
   TransactionInstruction,
   TransactionMessage,
@@ -47,7 +46,6 @@ import {
   LAMPORTS_PER_SOL,
 } from "@solana/web3.js";
 import {
-  TOKEN_2022_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
@@ -76,10 +74,7 @@ import {
   buildSetLaunchReferralInstruction,
   readLaunchReferral,
   // ── The fee split (pivot §6.2) ──
-  buildCreateLaunchSplitV3Instruction,
-  deriveLaunchSplit,
   readLaunchSplit,
-  type LaunchSplitSnapshot,
   appendBigRedSplitKeys,
   // ── The marketing bolt-on (pivot §6.2) and its pre-launch modes (2026-10-17) ──
   buildClaimMarketingV2Instruction,
@@ -120,7 +115,12 @@ import {
 } from "./programs";
 import { deriveDexLpMint, deriveDexPool } from "./dexPrograms";
 import { loadSharedAlt } from "./sharedAlt";
-import { PACKET_DATA_SIZE_BYTES, wireSize } from "./txSize";
+import {
+  MARKETING_LAUNCH_COMPUTE_UNITS,
+  buildAtomicLaunchInstructions,
+  executionBudgetInstructions,
+} from "./atomicLaunch";
+import { PACKET_DATA_SIZE_BYTES, requestedComputeUnitLimit, wireSize } from "./txSize";
 import {
   NO_GOLD_HOUR,
   validateLaunchSplit,
@@ -774,18 +774,9 @@ export interface CreateSplitLaunchArgs {
   pairMarket?: boolean;
 }
 
-/** Compute units for the hooked launch transaction. The default budget is
- *  200k per instruction, and create_launch_split runs two programs
- *  (launchpad → sigma-gold), inits up to seven accounts and mints twice,
- *  which does not fit. Set explicitly so the launch does not fail on compute
- *  after the wallet prompt; the priority fee scales with this limit, so it is
- *  the smallest round figure the whole transaction fits under with margin.
- *  The marketing claim (a Gold CPI plus a hooked transfer) shares it. */
-const MARKETING_LAUNCH_COMPUTE_UNITS = 600_000;
-/** t35u: the atomic create + ATA + hooked first buy in ONE transaction — the
- *  create ceiling plus the program-side mint init, the ATA and a hooked buy
- *  (estimate; no validator here to measure). Under the 1.4M per-tx cap. */
-const ATOMIC_CREATE_BUY_COMPUTE_UNITS = 900_000;
+// The launch's compute-unit limits (create-only / marketing claim, and the
+// atomic create + ATA + first buy) live in ./atomicLaunch beside the
+// instruction list they size.
 
 /** Compute units for a Big Red fire: two DEX swaps, an add_liquidity and up to
  *  five token transfers in one instruction, each hooked on a paper-hands mint.
@@ -1078,23 +1069,20 @@ export function useSigma(): UseSigmaApi {
       // `execution` lets the calling surface pin the fee / MEV preference for
       // this one trade (the live room's bolt passes the ⚡ panel's values);
       // undefined keeps the global-store behaviour byte-for-byte.
-      const plan = resolveSniperPlan(getActivePreset(), execution);
-      const budgetIxs = [
-        ComputeBudgetProgram.setComputeUnitPrice({
-          microLamports: plan.computeUnitPriceMicroLamports,
-        }),
-      ];
-      // Sniper: attach a Jito tip transfer so the bundle is prioritized by the
-      // block engine. (No tip on a standard trade.)
-      if (plan.tipLamports > 0) {
-        budgetIxs.push(
-          SystemProgram.transfer({
-            fromPubkey: new PublicKey(payerAddress),
-            toPubkey: new PublicKey(pickJitoTipAccount()),
-            lamports: plan.tipLamports,
-          })
-        );
-      }
+      // Spread the SOL budget over the limit this transaction actually
+      // requests (price × limit is what the network charges): the atomic
+      // launch asks for 900k, and pricing it against the 200k assumption made
+      // a launch pay 4.5× the budget. No explicit limit ⇒ the 200k
+      // assumption, exactly as before.
+      const plan = resolveSniperPlan(getActivePreset(), execution, requestedComputeUnitLimit(instructions));
+      // The compute-unit price, then — Sniper / MEV — a Jito tip transfer so
+      // the bundle is prioritized by the block engine (no tip on a standard
+      // trade). Built in ./atomicLaunch so the byte-budget gate measures it.
+      const budgetIxs = executionBudgetInstructions(
+        new PublicKey(payerAddress),
+        plan,
+        () => new PublicKey(pickJitoTipAccount())
+      );
       tx.add(...budgetIxs, ...instructions);
 
       // The packet limit, checked before anything is signed: a transaction
@@ -1612,29 +1600,8 @@ export function useSigma(): UseSigmaApi {
       // sent as a version-0 transaction against the shared SIGMA lookup table.
       // The create and the creator's opening buy land in the same block or
       // not at all: there is no second transaction for a sniper to beat.
-      const createIx = buildCreateLaunchSplitV3Instruction({
-        mint,
-        creator,
-        mode,
-        whitelistRoot: whitelistRoot ?? ZERO_WHITELIST_ROOT,
-        delaySeconds,
-        hourUtc: args.split.holdersBps > 0 ? args.hourUtc : NO_GOLD_HOUR,
-        teamWallet,
-        teamBps: args.split.teamBps,
-        devBps: args.split.devBps,
-        holdersBps: args.split.holdersBps,
-        marketingBps: marketing ? marketing.bps : 0,
-        marketingWindowSeconds: marketing ? marketing.windowSeconds : 0,
-        marketingMode: marketing ? marketing.mode : undefined,
-        pairMarket: !!args.pairMarket,
-      });
       const treasury = await requireTreasury(connection);
-      const instructions: TransactionInstruction[] = [
-        ComputeBudgetProgram.setComputeUnitLimit({
-          units: lamports > 0n ? ATOMIC_CREATE_BUY_COMPUTE_UNITS : MARKETING_LAUNCH_COMPUTE_UNITS,
-        }),
-        createIx,
-      ];
+      let firstBuy: { lamports: bigint; minTokensOut: bigint } | null = null;
       if (lamports > 0n) {
         // The fill is fully determined by Config (fresh curve, elapsed 0,
         // creator → no snipe fee), so min_tokens_out is computed locally —
@@ -1650,35 +1617,31 @@ export function useSigma(): UseSigmaApi {
         if (!cfg) {
           throw new TxError({ message: "Launchpad config not found on this cluster.", code: "CONFIG_NOT_FOUND" });
         }
-        const userToken = getAssociatedTokenAddressSync(mint, creator, false, TOKEN_2022_PROGRAM_ID);
-        const split: LaunchSplitSnapshot = {
+        firstBuy = { lamports, minTokensOut: atomicFirstBuyMinOut(cfg, lamports) };
+      }
+      // ComputeBudget limit · create_launch_split_v3 · [ATA idempotent · buy]
+      // — the one builder the byte-budget gate measures
+      // (scripts/verify-launch-tx-budget.ts).
+      const instructions = buildAtomicLaunchInstructions({
+        create: {
           mint,
-          teamWallet: teamWallet ?? PublicKey.default,
+          creator,
+          mode,
+          whitelistRoot: whitelistRoot ?? ZERO_WHITELIST_ROOT,
+          delaySeconds,
+          hourUtc: args.split.holdersBps > 0 ? args.hourUtc : NO_GOLD_HOUR,
+          teamWallet,
           teamBps: args.split.teamBps,
           devBps: args.split.devBps,
           holdersBps: args.split.holdersBps,
-          bump: deriveLaunchSplit(mint)[1],
-        };
-        const buyIx = buildBuyInstruction({
-          mint,
-          user: creator,
-          userToken,
-          treasury,
-          creator,
-          solIn: lamports,
-          minTokensOut: atomicFirstBuyMinOut(cfg, lamports),
-          proof: [],
-          tokenProgram: TOKEN_2022_PROGRAM_ID,
-          split,
-        });
-        // vault_token → the creator's ATA: source owner the vault authority
-        // PDA (no paper-hands row, never enrolled), destination the creator.
-        appendGoldHookAccounts(buyIx, mint, deriveSigmaVaultAuthority(mint)[0], creator);
-        instructions.push(
-          createAssociatedTokenAccountIdempotentInstruction(creator, userToken, creator, mint, TOKEN_2022_PROGRAM_ID),
-          buyIx
-        );
-      }
+          marketingBps: marketing ? marketing.bps : 0,
+          marketingWindowSeconds: marketing ? marketing.windowSeconds : 0,
+          marketingMode: marketing ? marketing.mode : undefined,
+          pairMarket: !!args.pairMarket,
+        },
+        treasury,
+        firstBuy,
+      });
 
       // The shared lookup table. Without it: a LEGACY transaction when that
       // still fits (create-only always does; some small first-buy variants

@@ -174,6 +174,9 @@ import {
 import { LaunchPreview } from "./LaunchPreview";
 import { FirstBuyModal } from "./FirstBuyModal";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { resolveSniperPlan } from "@/lib/launchpad/sniperMode";
+import { executionFeeLamports } from "@/lib/launchpad/firstBuy";
+import { ATOMIC_CREATE_BUY_COMPUTE_UNITS } from "@/lib/solana/atomicLaunch";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   MarketingAllocationConfig,
@@ -4149,7 +4152,10 @@ export function LaunchCreateInline({
           void handleSubmit(undefined, sol);
         }}
         loadContext={sigma.readFirstBuyContext}
-        priorityFeeSol={getActivePreset().priorityFeeSol}
+        launchFeeLamports={executionFeeLamports(
+          resolveSniperPlan(getActivePreset(), undefined, ATOMIC_CREATE_BUY_COMPUTE_UNITS),
+          ATOMIC_CREATE_BUY_COMPUTE_UNITS
+        )}
         marketingBps={marketingOn ? marketingBps : 0}
         solUsd={createSolUsd}
         ticker={ticker.toUpperCase()}

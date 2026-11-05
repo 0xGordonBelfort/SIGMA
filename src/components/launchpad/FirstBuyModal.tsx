@@ -44,8 +44,10 @@ export interface FirstBuyModalProps {
   onConfirm: (firstBuySol: number) => void;
   /** Reads the on-chain Config and the wallet's SOL balance (useSigma). */
   loadContext: () => Promise<{ config: FirstBuyConfig | null; balanceLamports: bigint | null }>;
-  /** The active preset's priority-fee budget per transaction, SOL. */
-  priorityFeeSol: number;
+  /** What the ONE launch transaction costs to send — priority fee (price ×
+   *  the 900k limit), Jito tip, signature fees — from the plan it will be
+   *  sent with (firstBuy.executionFeeLamports). Kept back with the rent. */
+  launchFeeLamports: bigint;
   /** Pre-launch marketing bps (extra supply minted at create), 0 if off. */
   marketingBps?: number;
   /** Live SOL/USD, or null when the oracle is down. */
@@ -63,7 +65,7 @@ export function FirstBuyModal({
   onSkip,
   onConfirm,
   loadContext,
-  priorityFeeSol,
+  launchFeeLamports,
   marketingBps = 0,
   solUsd = null,
   ticker,
@@ -148,7 +150,7 @@ export function FirstBuyModal({
   }, [open]);
 
   const lamports = useMemo(() => parseSolToLamports(amount), [amount]);
-  const reserve = useMemo(() => createReserveLamports(priorityFeeSol, 2), [priorityFeeSol]);
+  const reserve = useMemo(() => createReserveLamports(launchFeeLamports), [launchFeeLamports]);
   const preview = useMemo(
     () => (ctx?.config && lamports && lamports > 0n ? previewFirstBuy(ctx.config, lamports, marketingBps) : null),
     [ctx, lamports, marketingBps]

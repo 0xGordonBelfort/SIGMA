@@ -21,6 +21,7 @@ import {
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { getComputeUnitPriceMicroLamports } from "@/lib/priorityFee";
+import { requestedComputeUnitLimit } from "@/lib/solana/txSize";
 import { MarketingProgramNotConfiguredError, isMarketingProgramConfigured } from "@/lib/marketing/pda";
 
 /* ── Errors ──────────────────────────────────────────────────────────── */
@@ -139,7 +140,10 @@ export async function sendMarketingTx(
   });
   tx.add(
     ComputeBudgetProgram.setComputeUnitPrice({
-      microLamports: getComputeUnitPriceMicroLamports(),
+      // Spread over the limit the instructions request (the claim asks for
+      // 600k): the network charges price × limit, so pricing against the
+      // 200k assumption paid 3× the budget. No limit ⇒ 200k, unchanged.
+      microLamports: getComputeUnitPriceMicroLamports(undefined, requestedComputeUnitLimit(instructions)),
     }),
     ...instructions
   );

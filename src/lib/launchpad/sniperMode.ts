@@ -69,17 +69,20 @@ export function pickJitoTipAccount(seed = Date.now()): string {
   return JITO_TIP_ACCOUNTS[Math.abs(seed) % JITO_TIP_ACCOUNTS.length];
 }
 
-/** SOL → compute-unit price (µLamports/CU), via the shared assumed CU budget. */
-function solToMicroLamportsPerCu(sol: number): number {
-  return Math.round((Math.max(0, sol) * MICROLAMPORTS_PER_SOL) / ASSUMED_COMPUTE_UNITS);
+/** SOL → compute-unit price (µLamports/CU), spread over the transaction's
+ *  compute-unit LIMIT (the network charges price × limit). Defaults to the
+ *  shared assumed 200k budget. */
+function solToMicroLamportsPerCu(sol: number, computeUnits: number = ASSUMED_COMPUTE_UNITS): number {
+  const cu = computeUnits > 0 ? computeUnits : ASSUMED_COMPUTE_UNITS;
+  return Math.round((Math.max(0, sol) * MICROLAMPORTS_PER_SOL) / cu);
 }
 
 /** A per-trade SOL priority-fee budget as a compute-unit price. Floors at 1
  *  µLamport/CU — the same floor getComputeUnitPriceMicroLamports() applies —
  *  so a budget of 0 means "pay the network minimum", never "fall back to a
  *  tier price the user didn't ask for". */
-export function priorityFeeSolToMicroLamportsPerCu(sol: number): number {
-  return Math.max(1, solToMicroLamportsPerCu(sol));
+export function priorityFeeSolToMicroLamportsPerCu(sol: number, computeUnits: number = ASSUMED_COMPUTE_UNITS): number {
+  return Math.max(1, solToMicroLamportsPerCu(sol, computeUnits));
 }
 
 /* ── Per-trade execution overrides ────────────────────────────────────
@@ -110,13 +113,18 @@ export interface TradeExecutionOverrides {
  *  specific trade; omitted, both fall back to the global stores as before. */
 export function resolveSniperPlan(
   preset: TradePreset = getActivePreset(),
-  overrides: TradeExecutionOverrides = {}
+  overrides: TradeExecutionOverrides = {},
+  /** The compute-unit LIMIT the transaction will request (its
+   *  setComputeUnitLimit). Every SOL budget below is spread over it, so the
+   *  priority fee paid (price × limit) is the budget the user set — not
+   *  limit / 200k times it. Omitted ⇒ the assumed 200k, unchanged. */
+  computeUnits: number = ASSUMED_COMPUTE_UNITS
 ): SniperExecutionPlan {
   // The caller's per-trade budget wins over the global priorityFee store.
   const baseComputeUnitPrice =
     overrides.priorityFeeSol !== undefined
-      ? priorityFeeSolToMicroLamportsPerCu(overrides.priorityFeeSol)
-      : getComputeUnitPriceMicroLamports();
+      ? priorityFeeSolToMicroLamportsPerCu(overrides.priorityFeeSol, computeUnits)
+      : getComputeUnitPriceMicroLamports(undefined, computeUnits);
   if (!preset.sniper) {
     // MEV protection (⚡ dropdown) — a SEPARATE intent from sniping.
     //
@@ -161,7 +169,7 @@ export function resolveSniperPlan(
   // Aggressive: take the fee budget (the caller's, else the preset's),
   // multiply, and floor it.
   const feeBudgetSol = overrides.priorityFeeSol ?? preset.priorityFeeSol;
-  const fromPreset = solToMicroLamportsPerCu(feeBudgetSol) * SNIPER_FEE_MULTIPLIER;
+  const fromPreset = solToMicroLamportsPerCu(feeBudgetSol, computeUnits) * SNIPER_FEE_MULTIPLIER;
   const computeUnitPriceMicroLamports = Math.max(
     SNIPER_MIN_MICROLAMPORTS,
     fromPreset || 0

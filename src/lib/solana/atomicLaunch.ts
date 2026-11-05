@@ -1,0 +1,115 @@
+// The ATOMIC launch's instruction list (t35u), as a pure function.
+//
+// ISOMORPHIC (`@solana/web3.js` + `@solana/spl-token` only, no React, no RPC).
+//
+// `useSigma.createSplitLaunch` sends exactly what `buildAtomicLaunchInstructions`
+// returns, prefixed by `executionBudgetInstructions` (which `sendInstructions`
+// adds to every transaction). Both live here so the byte-budget gate
+// (scripts/verify-launch-tx-budget.ts) measures the SAME instructions the app
+// signs, not a hand-copied replica that could drift. The create and the
+// creator's first buy share one transaction or the launch is refused: there is
+// no second transaction for a sniper to beat, so the 1,232-byte packet limit is
+// a product guarantee here, not a detail.
+
+import { ComputeBudgetProgram, PublicKey, SystemProgram, type TransactionInstruction } from "@solana/web3.js";
+import {
+  TOKEN_2022_PROGRAM_ID,
+  createAssociatedTokenAccountIdempotentInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
+import {
+  buildBuyInstruction,
+  buildCreateLaunchSplitV3Instruction,
+  deriveLaunchSplit,
+  deriveSigmaVaultAuthority,
+  type CreateLaunchSplitInstructionArgs,
+  type LaunchSplitSnapshot,
+} from "./programs";
+import { appendGoldHookAccounts } from "@/lib/gold/hookAccounts";
+
+/** Compute units for the create-only hooked launch (and the marketing claim,
+ *  which shares the figure). */
+export const MARKETING_LAUNCH_COMPUTE_UNITS = 600_000;
+/** Compute units for the atomic create + ATA + hooked first buy. The priority
+ *  fee is charged on this LIMIT (price × limit), not on what is used — the
+ *  first-buy modal reserves against it (lib/launchpad/firstBuy.ts). */
+export const ATOMIC_CREATE_BUY_COMPUTE_UNITS = 900_000;
+
+/** The compute-unit limit a launch requests: the atomic figure with a first
+ *  buy, the create-only figure without. */
+export function atomicLaunchComputeUnits(withFirstBuy: boolean): number {
+  return withFirstBuy ? ATOMIC_CREATE_BUY_COMPUTE_UNITS : MARKETING_LAUNCH_COMPUTE_UNITS;
+}
+
+/** What `sendInstructions` puts in front of every transaction: the
+ *  compute-unit price, then a Jito tip transfer when the plan carries one. */
+export function executionBudgetInstructions(
+  payer: PublicKey,
+  plan: { computeUnitPriceMicroLamports: number; tipLamports: number },
+  tipAccount: () => PublicKey
+): TransactionInstruction[] {
+  const ixs: TransactionInstruction[] = [
+    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: plan.computeUnitPriceMicroLamports }),
+  ];
+  if (plan.tipLamports > 0) {
+    ixs.push(SystemProgram.transfer({ fromPubkey: payer, toPubkey: tipAccount(), lamports: plan.tipLamports }));
+  }
+  return ixs;
+}
+
+export interface AtomicLaunchInput {
+  /** The v3 create, exactly as `buildCreateLaunchSplitV3Instruction` takes it. */
+  create: CreateLaunchSplitInstructionArgs;
+  /** Config.platform_treasury, read on chain. */
+  treasury: PublicKey;
+  /** The creator's opening buy in the SAME transaction, or null for none.
+   *  `minTokensOut` must be > 0 (MinTokensOutZero). */
+  firstBuy: { lamports: bigint; minTokensOut: bigint } | null;
+}
+
+/** ComputeBudget limit · create_launch_split_v3 · [ATA idempotent · buy]. */
+export function buildAtomicLaunchInstructions(input: AtomicLaunchInput): TransactionInstruction[] {
+  const { create, treasury, firstBuy } = input;
+  const withBuy = firstBuy !== null && firstBuy.lamports > 0n;
+  const instructions: TransactionInstruction[] = [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: atomicLaunchComputeUnits(withBuy) }),
+    buildCreateLaunchSplitV3Instruction(create),
+  ];
+  if (!withBuy) return instructions;
+  const { mint, creator } = create;
+  const userToken = getAssociatedTokenAddressSync(mint, creator, false, TOKEN_2022_PROGRAM_ID);
+  const split: LaunchSplitSnapshot = {
+    mint,
+    teamWallet: create.teamWallet ?? PublicKey.default,
+    teamBps: create.teamBps,
+    devBps: create.devBps,
+    holdersBps: create.holdersBps,
+    bump: deriveLaunchSplit(mint)[1],
+  };
+  // No referral and no Big Red vault: neither can be required at the first
+  // buy. `buy` reads a referral only on a split-less market (every v3 launch
+  // has a split), and every create leaves Big Red disabled. Against the
+  // 44-byte worst case the referral pair would break the guarantee (+66 B);
+  // the Big Red vault alone would fit with 12 bytes left
+  // (scripts/verify-launch-tx-budget.ts).
+  const buyIx = buildBuyInstruction({
+    mint,
+    user: creator,
+    userToken,
+    treasury,
+    creator,
+    solIn: firstBuy.lamports,
+    minTokensOut: firstBuy.minTokensOut,
+    proof: [],
+    tokenProgram: TOKEN_2022_PROGRAM_ID,
+    split,
+  });
+  // vault_token → the creator's ATA: source owner the vault authority PDA (no
+  // paper-hands row, never enrolled), destination the creator.
+  appendGoldHookAccounts(buyIx, mint, deriveSigmaVaultAuthority(mint)[0], creator);
+  instructions.push(
+    createAssociatedTokenAccountIdempotentInstruction(creator, userToken, creator, mint, TOKEN_2022_PROGRAM_ID),
+    buyIx
+  );
+  return instructions;
+}

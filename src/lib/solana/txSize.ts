@@ -6,6 +6,7 @@
 // so callers can report the number instead of web3's RangeError.
 import {
   type AddressLookupTableAccount,
+  ComputeBudgetProgram,
   type PublicKey,
   Transaction,
   TransactionMessage,
@@ -44,4 +45,16 @@ export function wireSize(
     lookups += 32 + shortvecLen(l.writableIndexes.length) + l.writableIndexes.length + shortvecLen(l.readonlyIndexes.length) + l.readonlyIndexes.length;
   }
   return shortvecLen(n) + 64 * n + 1 + 3 + shortvecLen(k) + 32 * k + 32 + shortvecLen(m.compiledInstructions.length) + ix + lookups;
+}
+
+/** The compute-unit LIMIT `instructions` request through ComputeBudget
+ *  `SetComputeUnitLimit` (tag 2, u32 LE), or undefined when none is set. The
+ *  priority fee is price × this limit, so the price is derived from it. */
+export function requestedComputeUnitLimit(instructions: TransactionInstruction[]): number | undefined {
+  for (const ix of instructions) {
+    if (ix.programId.equals(ComputeBudgetProgram.programId) && ix.data.length >= 5 && ix.data[0] === 2) {
+      return ix.data.readUInt32LE(1);
+    }
+  }
+  return undefined;
 }
