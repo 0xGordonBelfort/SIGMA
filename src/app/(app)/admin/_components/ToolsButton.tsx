@@ -9,7 +9,9 @@ import { useState } from "react";
 import { Wrench } from "lucide-react";
 import { ToolsDrawer } from "./ToolsDrawer";
 
-export function ToolsButton() {
+/** `showGrindAddresses` is decided on the SERVER (canViewGrindAddresses) and
+ *  only adds the Grind Addresses section; /api/admin/grind-pool enforces it. */
+export function ToolsButton({ showGrindAddresses = false }: { showGrindAddresses?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -21,7 +23,7 @@ export function ToolsButton() {
         <Wrench size={12} />
         Tools
       </button>
-      <ToolsDrawer open={open} onClose={() => setOpen(false)} />
+      <ToolsDrawer open={open} onClose={() => setOpen(false)} showGrindAddresses={showGrindAddresses} />
     </>
   );
 }
