@@ -5,16 +5,12 @@
 # shape fits Solana's 1,232-byte packet. verify-launch-tx-budget pins the worst
 # cases — the atomic launch AND the held launch (durable nonce, delayed launch
 # with a creator buy) — and fails on any change that moves them. The rest are
-# the fee, first-buy, Gold and marketing invariants plus the type check and the
-# program crates' host tests. No chain, no RPC, no secrets.
+# the fee, first-buy, Gold and marketing invariants plus the type check, the
+# program crates' host tests, and the client-ordinals gate. No chain, no RPC,
+# no secrets, no keypairs.
 #
-# NOT here: verify-client-ordinals. It reads the diamonds program's IDL, which
-# lives in a separate Anchor workspace whose target/ is gitignored, and it
-# hard-fails without it by design. Run it locally after
-# `cd src/lib/diamonds/onchain/program && anchor build`.
-#
-# To make this block merges, mark the two jobs as REQUIRED status checks in
-# the branch protection for main (Settings → Branches).
+# Both jobs are REQUIRED status checks on main's branch protection
+# (ts-gates, program-tests): a PR cannot merge on dex-droplet-gate alone.
 name: launchpad-gates
 
 on:
@@ -45,17 +41,60 @@ jobs:
         run: npm run verify:marketing
       - name: Sigma Filters
         run: npm run verify:sigma-filters
+      # The whole app does not type-check inside Node's default ~2 GB heap.
       - name: type check (app)
         run: npx tsc --noEmit -p tsconfig.json --incremental false
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
       - name: type check (anchor tests)
         run: npm run test:anchor:types
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
 
   program-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      ANCHOR_VERSION: 0.31.1
+      # Both Anchor.toml files pin [toolchain] solana_version = "4.0.0"; anchor
+      # refuses to run until that release is the active one.
+      AGAVE_VERSION: 4.0.0
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            src/lib/diamonds/onchain/program -> target
       - name: cargo test (launchpad, DEX, Gold)
         run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold
+
+      # verify-client-ordinals checks every client builder against the IDLs.
+      # The root programs' IDLs are committed under target/idl; the diamonds
+      # program is a SEPARATE Anchor workspace whose target/ is gitignored, so
+      # its IDL is generated here from source (`anchor idl build` = a host
+      # cargo test with the idl-build feature; no SBF build, no deploy, no
+      # keypair). Locally this reproduces the hand-built IDL byte for byte.
+      - name: install Agave ${{ env.AGAVE_VERSION }} and Anchor ${{ env.ANCHOR_VERSION }}
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v${AGAVE_VERSION}/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/.local/bin"
+          curl -sSfL -o "$HOME/.local/bin/anchor" \
+            "https://github.com/solana-foundation/anchor/releases/download/v${ANCHOR_VERSION}/anchor-${ANCHOR_VERSION}-x86_64-unknown-linux-gnu"
+          chmod +x "$HOME/.local/bin/anchor"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: build the diamonds IDL
+        working-directory: src/lib/diamonds/onchain/program
+        run: |
+          anchor --version
+          mkdir -p target/idl
+          anchor idl build -p diamonds_settlement -o target/idl/diamonds_settlement.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: client ordinals
+        run: npm run verify:client-ordinals
