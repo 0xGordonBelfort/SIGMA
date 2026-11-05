@@ -1,0 +1,61 @@
+# The launchpad's offline gates, on every pull request and every push to main.
+#
+# The atomic launch puts the create and the creator's first buy in ONE
+# transaction so there is no sniper gap; that only holds while every reachable
+# shape fits Solana's 1,232-byte packet. verify-launch-tx-budget pins the worst
+# cases — the atomic launch AND the held launch (durable nonce, delayed launch
+# with a creator buy) — and fails on any change that moves them. The rest are
+# the fee, first-buy, Gold and marketing invariants plus the type check and the
+# program crates' host tests. No chain, no RPC, no secrets.
+#
+# NOT here: verify-client-ordinals. It reads the diamonds program's IDL, which
+# lives in a separate Anchor workspace whose target/ is gitignored, and it
+# hard-fails without it by design. Run it locally after
+# `cd src/lib/diamonds/onchain/program && anchor build`.
+#
+# To make this block merges, mark the two jobs as REQUIRED status checks in
+# the branch protection for main (Settings → Branches).
+name: launchpad-gates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  ts-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: byte budget (atomic + held / durable-nonce launch)
+        run: npm run verify:launch-tx-budget
+      - name: first buy and priority-fee math
+        run: npm run verify:first-buy
+      - name: fee invariants
+        run: npm run verify:fees
+      - name: Gold
+        run: npm run verify:gold
+      - name: marketing
+        run: npm run verify:marketing
+      - name: Sigma Filters
+        run: npm run verify:sigma-filters
+      - name: type check (app)
+        run: npx tsc --noEmit -p tsconfig.json --incremental false
+      - name: type check (anchor tests)
+        run: npm run test:anchor:types
+
+  program-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test (launchpad, DEX, Gold)
+        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold
