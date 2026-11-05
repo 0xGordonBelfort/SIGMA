@@ -140,6 +140,15 @@ export type SolanaSignArgs = {
    * locked the funds. Naming the signer removes the guess.
    */
   address: string;
+  /**
+   * The Solana cluster the transaction is for. Omitted = Privy's default,
+   * "solana:mainnet". Privy's confirmation screen reads the chain through
+   * this cluster's RPC (PRIVY_CONFIG.solana.rpcs) — fees, balances and, for a
+   * v0 message, the address lookup tables. A devnet v0 transaction signed as
+   * mainnet cannot be approved: its lookup table does not exist on mainnet, the
+   * screen's prepare step throws and Approve stays disabled.
+   */
+  chain?: "solana:mainnet" | "solana:devnet" | "solana:testnet";
 };
 
 /** Arguments for the EVM smart-wallet bridge below. */
