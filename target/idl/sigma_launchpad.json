@@ -127,6 +127,15 @@
         },
         {
           "name": "user_token",
+          "docs": [
+            "first buy can name an ATA that does not exist yet: the handler creates",
+            "it (idempotent) through `associated_token_program` right before the",
+            "tokens move, and the ATA program refuses any address that is not",
+            "ATA(user, mint, token_program) or an existing account that is not that",
+            "ATA. A PresaleFixed contribution returns before that point and never",
+            "touches it. Saves the client's separate create-ATA instruction (≈40",
+            "bytes) in the atomic create + buy."
+          ],
           "writable": true
         },
         {
@@ -329,6 +338,15 @@
               }
             ]
           }
+        },
+        {
+          "name": "associated_token_program",
+          "docs": [
+            "The ATA program, for the idempotent create of `user_token` in the",
+            "handler. Appended after `quote_config`, the last slot: no existing",
+            "ordinal moves."
+          ],
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
         }
       ],
       "args": [

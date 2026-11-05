@@ -773,7 +773,7 @@ export interface CreateSplitLaunchArgs {
 }
 
 // The launch's compute-unit limits (create-only / marketing claim, and the
-// atomic create + ATA + first buy) live in ./atomicLaunch beside the
+// atomic create + first buy) live in ./atomicLaunch beside the
 // instruction list they size.
 
 /** Compute units for a Big Red fire: two DEX swaps, an add_liquidity and up to
@@ -842,7 +842,7 @@ export interface UseSigmaApi {
    *  locked; the team wallet when the team has a share; the Golden Hour when
    *  holders do; the marketing allocation (minted into its vault in the same
    *  transaction) when asked. The first buy rides the SAME transaction (t35u:
-   *  create + ATA + buy, v0 against the shared lookup table), so `firstBuy`
+   *  create + buy, v0 against the shared lookup table), so `firstBuy`
    *  carries the create's signature. Refuses before the prompt with the pure rule's codes (SPLIT_SUM,
    *  SPLIT_TEAM_WALLET_REQUIRED, SPLIT_HOUR, SPLIT_HOLDERS_ON_PAIR,
    *  SPLIT_PRESALE_FIXED, MARKETING_BPS, MARKETING_WINDOW) and
@@ -1481,10 +1481,10 @@ export function useSigma(): UseSigmaApi {
 
   /** THE create since the fee-split pivot (docs/fee-split-pivot-2026-10-11.md
    *  §6.2, §6.7). Since t35u it is ONE transaction including the creator's
-   *  first buy, the pump.fun create_v2 + ATA + buy shape:
+   *  first buy, pump.fun's create_v2 + ATA + buy with the ATA folded into buy:
    *
    *    ComputeBudget · create_launch_split_v3   ← program creates the hooked mint; mint signs
-   *    · createAssociatedTokenAccountIdempotent(creator, Token-2022) · buy
+   *    · buy                                    ← program creates the creator's ATA (idempotent)
    *
    *  sent as a version-0 transaction against the shared SIGMA lookup table
    *  (lib/solana/sharedAlt.ts). With the Gold hook kept, the client-side mint
@@ -1579,7 +1579,7 @@ export function useSigma(): UseSigmaApi {
       // ── ONE TRANSACTION (t35u, pump.fun's create_v2 + ATA + buy shape) ──
       //   ComputeBudget limit (+ price, + Sniper tip — added by sendInstructions)
       //   create_launch_split_v3   ← the PROGRAM creates the hooked mint; mint signs
-      //   [ATA idempotent (Token-2022) + buy, when there is a first buy]
+      //   [buy, when there is a first buy — it creates the creator's ATA itself]
       // sent as a version-0 transaction against the shared SIGMA lookup table.
       // The create and the creator's opening buy land in the same block or
       // not at all: there is no second transaction for a sniper to beat.
@@ -1602,7 +1602,7 @@ export function useSigma(): UseSigmaApi {
         }
         firstBuy = { lamports, minTokensOut: atomicFirstBuyMinOut(cfg, lamports) };
       }
-      // ComputeBudget limit · create_launch_split_v3 · [ATA idempotent · buy]
+      // ComputeBudget limit · create_launch_split_v3 · [buy]
       // — the one builder the byte-budget gate measures
       // (scripts/verify-launch-tx-budget.ts).
       const instructions = buildAtomicLaunchInstructions({

@@ -813,7 +813,8 @@ function bigRedVaultKeys(
 export function buildBuyInstruction(args: {
   mint: PublicKey;
   user: PublicKey;
-  /** User's token ATA for `mint` — create idempotently beforehand. */
+  /** User's token ATA for `mint`. `buy` creates it idempotently on chain
+   *  before the tokens move, so no separate create-ATA instruction is needed. */
   userToken: PublicKey;
   treasury: PublicKey;
   /** The launch creator, which MUST equal `Market.creator` — the program pins
@@ -884,6 +885,12 @@ export function buildBuyInstruction(args: {
       // or not an account exists there, and omitting it is precisely the
       // bypass the gate exists to prevent.
       { pubkey: deriveSigmaQuoteConfig(args.mint)[0], isSigner: false, isWritable: false },
+      // ── ATA PROGRAM, APPENDED LAST (named) ────────────────────────────────
+      // REQUIRED on chain: `buy` creates `user_token` (the buyer's ATA)
+      // idempotently right before the tokens move, so a first buy needs no
+      // separate create-ATA instruction. Read-only; loaded from the shared
+      // lookup table on a v0 send. After quote_config: no ordinal moves.
+      { pubkey: ASSOCIATED_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
       // ── THE LAUNCH REFERRAL, AS REMAINING ACCOUNTS (spec §1.6) ───────────
       // Two entries or none; the program finds them by content, not position,
       // so they sit after every named slot and before whatever a hooked mint

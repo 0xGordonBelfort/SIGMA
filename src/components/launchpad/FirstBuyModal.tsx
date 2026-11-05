@@ -6,7 +6,7 @@
 //
 //   • Buy & Create → the amount goes to the create call as `firstBuySol`
 //     (createSplitLaunch sends it IN the create's transaction — t35u: create
-//     + ATA + buy, one v0 tx against the shared lookup table, all or nothing).
+//     + buy, one v0 tx against the shared lookup table, all or nothing).
 //   • Skip         → firstBuySol 0, exactly today's flow.
 //   • Esc / ✕ / scrim → CANCEL: back to the form, nothing created.
 //

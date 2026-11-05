@@ -11,7 +11,7 @@
 //   marketing      none · OPEN · WHITELIST · CURATED   (accounts 11/12 present or None)
 //   team share     none · a team wallet (+ its fee-vault PDA in buy)
 //   holders share  > 0 (a Golden Hour) · 0 (NO_GOLD_HOUR)
-//   first buy      none · present (ATA + buy + 7 Gold hook accounts)
+//   first buy      none · present (buy, which creates the ATA by CPI, + 7 Gold hook accounts)
 //   execution      no tip · Jito tip (Sniper / MEV), each of the 8 tip accounts
 //   create mode    fair · presale fixed · presale whitelist (create-only: the
 //                  first buy is refused on a presale, DELAY_WITH_FIRST_BUY on
@@ -52,16 +52,19 @@ import { AddressLookupTableAccount, Keypair, PublicKey, type TransactionInstruct
 
 const PACKET = 1232;
 /** The worst reachable shape, v0 with the shared table: team + marketing +
- *  first buy + Jito tip. 44 bytes of cushion. Moving this is a decision. */
-const PINNED_WORST_V0 = 1188;
+ *  first buy + Jito tip. 84 bytes of cushion (44 before `buy` created the
+ *  ATA itself, which dropped the client's create-ATA instruction: −40 B).
+ *  Moving this is a decision. */
+const PINNED_WORST_V0 = 1148;
 /** The worst reachable shape without the table (legacy): same combination. */
-const PINNED_WORST_LEGACY = 1307;
+const PINNED_WORST_LEGACY = 1298;
 /** The worst HELD launch (durable nonce), v0 with the table: the same team +
- *  marketing + first buy + tip shape plus AdvanceNonceAccount. ONE byte of
- *  cushion: any added account breaks it. */
-const PINNED_WORST_HELD_V0 = 1231;
-/** The worst HELD launch without a Jito tip — 19 bytes of cushion. */
-const PINNED_WORST_HELD_NO_TIP_V0 = 1213;
+ *  marketing + first buy + tip shape plus AdvanceNonceAccount. 41 bytes of
+ *  cushion (1 before the ATA moved into `buy`): one more account fits, two
+ *  do not. */
+const PINNED_WORST_HELD_V0 = 1191;
+/** The worst HELD launch without a Jito tip — 59 bytes of cushion. */
+const PINNED_WORST_HELD_NO_TIP_V0 = 1173;
 const SAMPLES = Number(process.env.BUDGET_SAMPLES ?? 25);
 
 let failures = 0;

@@ -67,7 +67,7 @@ export function sharedAltAddresses(treasury: PublicKey): PublicKey[] {
     // The HELD launch (a delayed launch with a creator buy, signed ahead and
     // sent at the open) is a durable-nonce transaction: AdvanceNonceAccount
     // names this sysvar. Loaded from the table it costs 1 byte; static, 32 —
-    // which the held worst case cannot afford (verify-launch-tx-budget §4).
+    // most of the held worst case's 41-byte cushion (verify-launch-tx-budget §4).
     SYSVAR_RECENT_BLOCKHASHES_PUBKEY,
     ComputeBudgetProgram.programId,
     SIGMA_PROGRAM_ID,
@@ -82,18 +82,20 @@ export function sharedAltAddresses(treasury: PublicKey): PublicKey[] {
   });
 }
 
-/** The addresses the atomic create + ATA + buy actually LOADS from the table
- *  (measured, hook-kept, all 8 variants — sigma-review/hookkept/which.ts):
- *  writable config + treasury (+ the Jito tip account on a Sniper launch),
- *  read-only gold program + Token-2022 (+ System when no tip is sent, since
- *  it is then an account, not an invoked program). Missing any of them costs
- *  31 bytes each against a 44-byte worst-case margin, so all are required. */
+/** The addresses the atomic create + buy actually LOADS from the table
+ *  (verify-launch-tx-budget's required-subset check): writable config +
+ *  treasury (+ the Jito tip account on a Sniper launch), read-only gold
+ *  program + Token-2022 + the ATA program (an account of `buy`, which creates
+ *  the creator's ATA by CPI — no longer an invoked program) (+ System when no
+ *  tip is sent, since it is then an account, not an invoked program). Missing
+ *  any of them costs 31 bytes against the cushion, so all are required. */
 export function sharedAltRequired(treasury: PublicKey): PublicKey[] {
   return [
     deriveSigmaConfig()[0],
     treasury,
     goldProgramId(),
     TOKEN_2022_PROGRAM_ID,
+    ASSOCIATED_TOKEN_PROGRAM_ID,
     SystemProgram.programId,
     ...JITO_TIP_ACCOUNTS.map((a) => new PublicKey(a)),
   ];
@@ -101,7 +103,7 @@ export function sharedAltRequired(treasury: PublicKey): PublicKey[] {
 
 /** What a HELD launch (durable nonce) additionally loads from the table: the
  *  RecentBlockhashes sysvar its AdvanceNonceAccount names. A table missing it
- *  cannot carry the worst held launch (+31 bytes against a 1-byte cushion). */
+ *  costs the held launch 31 bytes of its 41-byte worst-case cushion. */
 export function sharedAltRequiredForHeldLaunch(treasury: PublicKey): PublicKey[] {
   return [...sharedAltRequired(treasury), SYSVAR_RECENT_BLOCKHASHES_PUBKEY];
 }

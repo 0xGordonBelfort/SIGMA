@@ -12,11 +12,7 @@
 // a product guarantee here, not a detail.
 
 import { ComputeBudgetProgram, PublicKey, SystemProgram, type TransactionInstruction } from "@solana/web3.js";
-import {
-  TOKEN_2022_PROGRAM_ID,
-  createAssociatedTokenAccountIdempotentInstruction,
-  getAssociatedTokenAddressSync,
-} from "@solana/spl-token";
+import { TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   buildBuyInstruction,
   buildCreateLaunchSplitV3Instruction,
@@ -30,7 +26,8 @@ import { appendGoldHookAccounts } from "@/lib/gold/hookAccounts";
 /** Compute units for the create-only hooked launch (and the marketing claim,
  *  which shares the figure). */
 export const MARKETING_LAUNCH_COMPUTE_UNITS = 600_000;
-/** Compute units for the atomic create + ATA + hooked first buy. The priority
+/** Compute units for the atomic create + hooked first buy (the buy creates
+ *  the creator's ATA by CPI). The priority
  *  fee is charged on this LIMIT (price × limit), not on what is used — the
  *  first-buy modal reserves against it (lib/launchpad/firstBuy.ts). */
 export const ATOMIC_CREATE_BUY_COMPUTE_UNITS = 900_000;
@@ -82,7 +79,9 @@ export interface AtomicLaunchInput {
   firstBuy: { lamports: bigint; minTokensOut: bigint } | null;
 }
 
-/** ComputeBudget limit · create_launch_split_v3 · [ATA idempotent · buy]. */
+/** ComputeBudget limit · create_launch_split_v3 · [buy]. The buy creates the
+ *  creator's ATA itself (idempotent, inside the program), so there is no
+ *  separate create-ATA instruction. */
 export function buildAtomicLaunchInstructions(input: AtomicLaunchInput): TransactionInstruction[] {
   const { create, treasury, firstBuy } = input;
   const withBuy = firstBuy !== null && firstBuy.lamports > 0n;
@@ -104,8 +103,8 @@ export function buildAtomicLaunchInstructions(input: AtomicLaunchInput): Transac
   // No referral and no Big Red vault: neither can be required at the first
   // buy. `buy` reads a referral only on a split-less market (every v3 launch
   // has a split), and every create leaves Big Red disabled. Against the
-  // 44-byte worst case the referral pair would break the guarantee (+66 B);
-  // the Big Red vault alone would fit with 12 bytes left
+  // 84-byte worst case the referral pair would fit with 18 bytes left, the
+  // Big Red vault with 52, both together not at all (−14)
   // (scripts/verify-launch-tx-budget.ts).
   const buyIx = buildBuyInstruction({
     mint,
@@ -122,9 +121,6 @@ export function buildAtomicLaunchInstructions(input: AtomicLaunchInput): Transac
   // vault_token → the creator's ATA: source owner the vault authority PDA (no
   // paper-hands row, never enrolled), destination the creator.
   appendGoldHookAccounts(buyIx, mint, deriveSigmaVaultAuthority(mint)[0], creator);
-  instructions.push(
-    createAssociatedTokenAccountIdempotentInstruction(creator, userToken, creator, mint, TOKEN_2022_PROGRAM_ID),
-    buyIx
-  );
+  instructions.push(buyIx);
   return instructions;
 }

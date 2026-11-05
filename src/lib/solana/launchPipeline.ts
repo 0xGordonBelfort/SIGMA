@@ -220,7 +220,7 @@ export interface LaunchPipelineResult {
   imageUrl: string | null;
   bannerUrl: string | null;
   /** When `firstBuySol > 0`: the creator's first buy, which since t35u rides
-   *  the SAME transaction as the create (create_launch_split_v3 + ATA + buy),
+   *  the SAME transaction as the create (create_launch_split_v3 + buy),
    *  so it carries the create's signature. It has no failure arm — a failed
    *  buy reverts the launch, which throws like any failed create. */
   firstBuy?: { signature: string };
@@ -538,7 +538,7 @@ export async function runFairLaunchPipeline(
     // with the hour pinned, and the marketing allocation minted into its
     // vault when asked. Kind, root and timer map as the legacy creators did;
     // since t35u the first buy rides the SAME transaction (create_launch_
-    // split_v3 + ATA + buy, v0 with the shared lookup table), so it lands
+    // split_v3 + buy, v0 with the shared lookup table), so it lands
     // with the create or the whole launch fails; `result.firstBuy` carries
     // the shared signature. Every argument was validated above.
     result = await sigma.createSplitLaunch(mintKeypair, {

@@ -2603,6 +2603,21 @@ pub mod sigma_launchpad {
             // above and accrues in protocol_fee_reserve until graduation.
         }
 
+        // The buyer's ATA, created here when it does not exist yet (a no-op
+        // when it does) — the client no longer sends its own create-ATA
+        // instruction ahead of the creator's atomic first buy.
+        anchor_spl::associated_token::create_idempotent(CpiContext::new(
+            ctx.accounts.associated_token_program.to_account_info(),
+            anchor_spl::associated_token::Create {
+                payer: ctx.accounts.user.to_account_info(),
+                associated_token: ctx.accounts.user_token.to_account_info(),
+                authority: ctx.accounts.user.to_account_info(),
+                mint: ctx.accounts.mint.to_account_info(),
+                system_program: ctx.accounts.system_program.to_account_info(),
+                token_program: ctx.accounts.token_program.to_account_info(),
+            },
+        ))?;
+
         // Tokens out: vault_token → user, signed by the vault PDA.
         let mint_key = ctx.accounts.market.mint;
         let vault_seeds: &[&[u8]] = &[VAULT_SEED, mint_key.as_ref(), b"auth", &[ctx.accounts.market.vault_bump]];
@@ -6145,8 +6160,16 @@ pub struct Buy<'info> {
     pub vault: UncheckedAccount<'info>,
     #[account(mut)]
     pub user: Signer<'info>,
+    /// CHECK: the buyer's ASSOCIATED token account for `mint`. Unchecked so a
+    /// first buy can name an ATA that does not exist yet: the handler creates
+    /// it (idempotent) through `associated_token_program` right before the
+    /// tokens move, and the ATA program refuses any address that is not
+    /// ATA(user, mint, token_program) or an existing account that is not that
+    /// ATA. A PresaleFixed contribution returns before that point and never
+    /// touches it. Saves the client's separate create-ATA instruction (≈40
+    /// bytes) in the atomic create + buy.
     #[account(mut)]
-    pub user_token: InterfaceAccount<'info, TokenAccount>,
+    pub user_token: UncheckedAccount<'info>,
     /// CHECK: fee recipient = config.platform_treasury. Enforced by the
     /// `address =` constraint on the next line, not in the handler.
     #[account(mut, address = config.platform_treasury)]
@@ -6232,6 +6255,11 @@ pub struct Buy<'info> {
     /// ordinal moves.
     #[account(seeds = [QUOTE_SEED, market.mint.as_ref()], bump)]
     pub quote_config: UncheckedAccount<'info>,
+    // ── APPENDED, AND REQUIRED. ──────────────────────────────────────────
+    /// The ATA program, for the idempotent create of `user_token` in the
+    /// handler. Appended after `quote_config`, the last slot: no existing
+    /// ordinal moves.
+    pub associated_token_program: Program<'info, AssociatedToken>,
 }
 
 #[derive(Accounts)]
