@@ -3369,7 +3369,16 @@ pub mod sigma_launchpad {
             // 0.015 SOL, above the rent-exempt minimum of an empty account, so
             // this credit can never trip the rent-state rule; `debit_market`
             // keeps the Market PDA itself rent-exempt.
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury.to_account_info(), MIGRATION_FEE_LAMPORTS)?;
+            //
+            // ⚠️ DEBITED AFTER seed_pool, NOT HERE (2026-11-06). A direct
+            // lamport move whose two sides straddle a CPI unbalances the
+            // caller: seed_pool is passed the market (its authority) but not
+            // the treasury, so at that CPI the runtime would see the market's
+            // debit synced and the treasury's credit not —
+            // UnbalancedInstruction ("sum of account balances before and after
+            // instruction do not match"), and no SOL market could migrate
+            // (tests/full-cycle.ts STAGE 4). The amount is decided here; the
+            // lamports move at the end, after the last CPI.
         }
         emit!(MigrationFeePaid {
             mint: mint_key,
@@ -3563,6 +3572,11 @@ pub mod sigma_launchpad {
             lp_tokens,
             creator,
         )?;
+
+        // 4. The SOL market's migration fee — moved after every CPI (see 0.).
+        if !is_quote_market {
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury.to_account_info(), MIGRATION_FEE_LAMPORTS)?;
+        }
 
         let m = &mut ctx.accounts.market;
         m.migrated = true;
