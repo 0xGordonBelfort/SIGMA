@@ -1,20 +1,21 @@
 {
-  "recordedAt": "2026-10-18T17:30:17.359Z",
-  "deployedCommit": "0468e7e3dbb9b0b9d8336defe397d506e0d8281a",
+  "recordedAt": "2026-11-06T04:17:20.630Z",
   "programs": {
     "sigma_launchpad": {
       "so": {
-        "bytes": 1504344,
-        "sha256": "a58ffae066dd7892e31242fe4592388507f0eb4505abfedc54843a1730168cfe"
+        "bytes": 1804128,
+        "sha256": "c51ce9ddeeed487ed1faf894bf418c021396eff26eb01556dc24a6574ea3d74e"
       },
       "idl": {
-        "bytes": 299466,
-        "sha256": "08102430742609aee80b6d58ddfa783c9af3fa87e15f97dff0d1673a11df7c3a"
+        "bytes": 327040,
+        "sha256": "3cd986699045ff9edac6f662a20f7c753d3e8ccbf7b69655614657f7b8ba2c23"
       },
       "baselineIdl": {
-        "bytes": 299466,
-        "sha256": "08102430742609aee80b6d58ddfa783c9af3fa87e15f97dff0d1673a11df7c3a"
-      }
+        "bytes": 327040,
+        "sha256": "3cd986699045ff9edac6f662a20f7c753d3e8ccbf7b69655614657f7b8ba2c23"
+      },
+      "deployedCommit": "c397fcb631d5d138428ec2682d46c0f592b2bb8a",
+      "recordedAt": "2026-11-06T04:17:20.630Z"
     },
     "sigma_dex": {
       "so": {
@@ -28,7 +29,9 @@
       "baselineIdl": {
         "bytes": 64658,
         "sha256": "1747e6ffef3380f941102967958dce380368268319432acc24c5ba14f073fe4a"
-      }
+      },
+      "deployedCommit": "0468e7e3dbb9b0b9d8336defe397d506e0d8281a",
+      "recordedAt": "2026-10-18T17:30:17.359Z"
     },
     "sigma_gold": {
       "so": {
@@ -42,7 +45,9 @@
       "baselineIdl": {
         "bytes": 40794,
         "sha256": "db660b951f2298226a206da0d91c56d6e3672b4514771005b09b7d84f47681f8"
-      }
+      },
+      "deployedCommit": "0468e7e3dbb9b0b9d8336defe397d506e0d8281a",
+      "recordedAt": "2026-10-18T17:30:17.359Z"
     },
     "sigma_nft_royalty": {
       "so": {
@@ -56,7 +61,9 @@
       "baselineIdl": {
         "bytes": 8357,
         "sha256": "36a2ff051ec810a99e31f690917459489ed96e9b2b00845dbfc5b2b80957d4fb"
-      }
+      },
+      "deployedCommit": "0468e7e3dbb9b0b9d8336defe397d506e0d8281a",
+      "recordedAt": "2026-10-18T17:30:17.359Z"
     }
   }
 }
