@@ -1,10 +1,10 @@
 {
-  "recordedAt": "2026-11-06T04:17:20.630Z",
+  "recordedAt": "2026-11-06T06:36:51.784Z",
   "programs": {
     "sigma_launchpad": {
       "so": {
-        "bytes": 1804128,
-        "sha256": "c51ce9ddeeed487ed1faf894bf418c021396eff26eb01556dc24a6574ea3d74e"
+        "bytes": 1811064,
+        "sha256": "0ddce2af47d845464a0bd9a289b8f1b02bb885b0d856430aa6a5154b4b7bd576"
       },
       "idl": {
         "bytes": 327040,
@@ -14,8 +14,8 @@
         "bytes": 327040,
         "sha256": "3cd986699045ff9edac6f662a20f7c753d3e8ccbf7b69655614657f7b8ba2c23"
       },
-      "deployedCommit": "c397fcb631d5d138428ec2682d46c0f592b2bb8a",
-      "recordedAt": "2026-11-06T04:17:20.630Z"
+      "deployedCommit": "db12bb06a39d656abbf9113c34bb1f3fa891e97f",
+      "recordedAt": "2026-11-06T06:36:51.784Z"
     },
     "sigma_dex": {
       "so": {

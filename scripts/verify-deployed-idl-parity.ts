@@ -108,8 +108,15 @@ const DEPLOYED_COMMIT = "0468e7e3dbb9b0b9d8336defe397d506e0d8281a";
  *  the DEX and Gold would be claimed current when they are not. So each program
  *  names the commit whose source it is actually running. Move an entry with
  *  that program's redeploy, then `--record=<program>`. */
+/** Launchpad moved again 2026-11-06 (later the same day): the build committed
+ *  at db12bb06 — the bundled creator first buy on a delayed v3 create
+ *  (3a497823) and the migrate fix that debits the migration fee after
+ *  seed_pool (no SOL market could migrate on c397fcb6) — deployed on the
+ *  founder's go after a 10_240 B extend (the loader's minimum), its .so
+ *  (sha256 0ddce2af…, 1_811_064 B) dumped back from the chain and matched byte
+ *  for byte. DEX, Gold and NFT royalty unchanged. */
 const DEPLOYED: Record<string, string> = {
-  sigma_launchpad: "c397fcb631d5d138428ec2682d46c0f592b2bb8a",
+  sigma_launchpad: "db12bb06a39d656abbf9113c34bb1f3fa891e97f",
   sigma_dex: DEPLOYED_COMMIT,
   sigma_gold: DEPLOYED_COMMIT,
   sigma_nft_royalty: DEPLOYED_COMMIT,
@@ -136,7 +143,10 @@ const PROGRAMDATA: Record<string, number> = {
   // the launchpad's upgrade authority) for the v3 build, whose .so is
   // 1_804_128 B — so it sits at ZERO headroom again: the next build that grows
   // needs another extend first.
-  sigma_launchpad: 1_804_128,
+  // Raised again 2026-11-06 via `solana program extend … 10240` (the loader
+  // refuses smaller extends) for the db12bb06 build, 1_811_064 B: 3_304 B of
+  // headroom.
+  sigma_launchpad: 1_814_368,
   sigma_dex: 759_344,
   // Raised 2026-10-06 via `solana program extend … 131072`, up from 363_144 —
   // which was its .so size exactly. 363_504 B live leaves 130_712 B headroom.
