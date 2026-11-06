@@ -52,12 +52,17 @@ import { AddressLookupTableAccount, Keypair, PublicKey, type TransactionInstruct
 
 const PACKET = 1232;
 /** The worst reachable shape, v0 with the shared table: team + marketing +
- *  first buy + Jito tip. 84 bytes of cushion (44 before `buy` created the
- *  ATA itself, which dropped the client's create-ATA instruction: −40 B).
+ *  first buy + Jito tip + a LAUNCH TIMER. 51 bytes of cushion. Since
+ *  2026-11-06 a delayed launch may carry the creator's first buy (the program
+ *  admits the buy bundled immediately after the create), and that buy carries
+ *  the Instructions sysvar so the program can see the create: +33 B (a static
+ *  32-byte key and its index) over the undelayed worst, 1,148 B / 84 B
+ *  cushion. Adding the sysvar to the shared table would cut it to +2 B.
  *  Moving this is a decision. */
-const PINNED_WORST_V0 = 1148;
-/** The worst reachable shape without the table (legacy): same combination. */
-const PINNED_WORST_LEGACY = 1298;
+const PINNED_WORST_V0 = 1181;
+/** The worst reachable shape without the table (legacy): same combination
+ *  (1,298 B undelayed). */
+const PINNED_WORST_LEGACY = 1331;
 /** The worst HELD launch (durable nonce), v0 with the table: the same team +
  *  marketing + first buy + tip shape plus AdvanceNonceAccount. 41 bytes of
  *  cushion (1 before the ATA moved into `buy`): one more account fits, two
@@ -107,10 +112,14 @@ async function main() {
     holders: boolean;
     buy: boolean;
     tip: number; // -1 = none, else index into the 8 tip accounts
+    /** A launch timer (delaySeconds > 0). With a first buy the buy carries the
+     *  Instructions sysvar so the program can see the bundled create
+     *  (is_bundled_creator_first_buy, founder 2026-11-06). */
+    delayed: boolean;
     mode: Mode;
   }
   const label = (s: Shape) =>
-    `mode=${s.mode} mkt=${s.marketing} team=${+s.team} holders=${+s.holders} buy=${+s.buy} tip=${s.tip < 0 ? "-" : s.tip}`;
+    `mode=${s.mode} mkt=${s.marketing} team=${+s.team} holders=${+s.holders} buy=${+s.buy} tip=${s.tip < 0 ? "-" : s.tip}${s.delayed ? " delayed" : ""}`;
 
   /** Build exactly what createSplitLaunch + sendInstructions put on the wire. */
   function build(s: Shape, keys: { mint: PublicKey; creator: PublicKey; team: PublicKey; treasury: PublicKey }) {
@@ -127,7 +136,7 @@ async function main() {
             ? P.LAUNCH_MODE_PRESALE_FIXED
             : P.LAUNCH_MODE_PRESALE_WHITELIST,
       whitelistRoot: s.mode === "presaleWhitelist" ? new Uint8Array(32).fill(7) : P.ZERO_WHITELIST_ROOT,
-      delaySeconds: 0,
+      delaySeconds: s.delayed ? 3_600 : 0,
       hourUtc: s.holders ? 14 : SPLIT.NO_GOLD_HOUR,
       teamWallet: s.team ? keys.team : null,
       teamBps,
@@ -172,10 +181,11 @@ async function main() {
       for (const team of [false, true])
         for (const holders of [false, true])
           for (const buy of [false, true])
-            for (let tip = -1; tip < tipAccounts.length; tip++) {
-              if (buy && mode !== "fair") continue; // first buy is fair-launch only
-              shapes.push({ mode, marketing, team, holders, buy, tip });
-            }
+            for (const delayed of [false, true])
+              for (let tip = -1; tip < tipAccounts.length; tip++) {
+                if (buy && mode !== "fair") continue; // first buy is fair-launch only
+                shapes.push({ mode, marketing, team, holders, buy, tip, delayed });
+              }
 
   interface Row {
     shape: Shape;
@@ -301,7 +311,8 @@ async function main() {
   );
   interface HeldRow { shape: Shape; v0: number; v0HeldRequired: number; v0NoSysvar: number; legacy: number }
   const held: HeldRow[] = [];
-  for (const shape of shapes.filter((x) => x.buy && x.mode === "fair" && (x.tip === -1 || x.tip === 0))) {
+  // Held launches send a delay-0 create at the open, so only undelayed shapes.
+  for (const shape of shapes.filter((x) => x.buy && !x.delayed && x.mode === "fair" && (x.tip === -1 || x.tip === 0))) {
     if (!rows.some((r) => r.shape === shape)) continue; // refused by the input rule
     const sizes = new Set<string>();
     let row: HeldRow | null = null;

@@ -439,6 +439,44 @@ fn find_launch_referral<'a, 'info>(
 /// one — and on a split market with a team share, the trade is REFUSED without
 /// the team wallet (`find_team_destination`): the split is locked, and a lock a
 /// third-party client could route around would not be one.
+/// The ONE buy the open gate admits before `Market.trading_starts_at`: the
+/// creator's atomic first buy, bundled with the delayed create.
+///
+/// True only when ALL of these hold:
+///   · the buyer is the market's creator;
+///   · the Instructions sysvar is among the remaining accounts (the client adds
+///     it only for this shape — every other buy carries nothing new);
+///   · THIS buy is a top-level instruction of this program (not reached by CPI
+///     from some other program's instruction);
+///   · the instruction IMMEDIATELY BEFORE it is this program's
+///     `create_launch_split_v3`, and that create names this market's mint
+///     (account 2 of its list: config, market, mint, …).
+/// Anything else — a separate transaction, another instruction in between, a
+/// different mint, a different signer — is the plain TradingNotOpen path.
+fn is_bundled_creator_first_buy(user: &Pubkey, creator: &Pubkey, mint: &Pubkey, remaining: &[AccountInfo]) -> Result<bool> {
+    use anchor_lang::solana_program::sysvar::instructions::{load_current_index_checked, load_instruction_at_checked, ID as IX_SYSVAR};
+    use anchor_lang::Discriminator;
+    if user != creator {
+        return Ok(false);
+    }
+    let Some(ix_sysvar) = remaining.iter().find(|a| a.key == &IX_SYSVAR) else {
+        return Ok(false);
+    };
+    let current = load_current_index_checked(ix_sysvar)? as usize;
+    if current == 0 {
+        return Ok(false);
+    }
+    let this_ix = load_instruction_at_checked(current, ix_sysvar)?;
+    if this_ix.program_id != crate::ID || this_ix.data.get(..8) != Some(instruction::Buy::DISCRIMINATOR) {
+        return Ok(false);
+    }
+    let prev = load_instruction_at_checked(current - 1, ix_sysvar)?;
+    if prev.program_id != crate::ID || prev.data.get(..8) != Some(instruction::CreateLaunchSplitV3::DISCRIMINATOR) {
+        return Ok(false);
+    }
+    Ok(prev.accounts.get(2).map(|a| a.pubkey == *mint).unwrap_or(false))
+}
+
 fn find_launch_split(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<Option<LaunchSplit>> {
     for ai in remaining {
         if ai.owner != &crate::ID || ai.data_is_empty() {
@@ -2223,11 +2261,23 @@ pub mod sigma_launchpad {
             // leaves the pre-open window one-directional, which is not a closed
             // market. Placed with the other lifecycle guards so a closed market and
             // a graduated one are refused at the same point.
+            //
+            // ONE EXCEPTION, by transaction SHAPE (founder 2026-11-06): the
+            // creator's buy that is the instruction IMMEDIATELY AFTER this
+            // market's create_launch_split_v3 in the SAME transaction — the
+            // atomic first buy. Any buy in a separate transaction before the
+            // open, the creator's included, is still TradingNotOpen: nothing
+            // trades, charts or shows until the delay expires.
             let now = Clock::get()?.unix_timestamp;
-            require!(now >= m.trading_starts_at, LaunchpadError::TradingNotOpen);
-            // Non-negative BECAUSE of the require above; `snipe_fee_bps` clamps
-            // anyway rather than trusting a caller-visible invariant.
-            now.checked_sub(m.trading_starts_at).ok_or(LaunchpadError::MathOverflow)?
+            if now < m.trading_starts_at {
+                require!(
+                    is_bundled_creator_first_buy(&ctx.accounts.user.key(), &m.creator, &m.mint, ctx.remaining_accounts)?,
+                    LaunchpadError::TradingNotOpen
+                );
+            }
+            // Clamped at 0: the bundled creator buy runs BEFORE the open, and
+            // the snipe fee is measured from it (the creator pays none anyway).
+            now.saturating_sub(m.trading_starts_at).max(0)
         };
         require!(sol_in >= MIN_BUY_LAMPORTS, LaunchpadError::TradeTooSmall);
 

@@ -11,7 +11,7 @@
 // no second transaction for a sniper to beat, so the 1,232-byte packet limit is
 // a product guarantee here, not a detail.
 
-import { ComputeBudgetProgram, PublicKey, SystemProgram, type TransactionInstruction } from "@solana/web3.js";
+import { ComputeBudgetProgram, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, type TransactionInstruction } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   buildBuyInstruction,
@@ -64,13 +64,16 @@ export function executionBudgetInstructions(
   return ixs;
 }
 
-/** A HELD launch — a delayed launch with a creator buy (DELAY_WITH_FIRST_BUY,
- *  option e) — is signed at scheduling and sent at the open, hours later, so
- *  it cannot use a recent blockhash (≈150 blocks): it is a durable-nonce
- *  transaction. The runtime requires AdvanceNonceAccount as instruction 0,
- *  BEFORE the compute-budget prefix: `[advance, ...prefix, ...launch]`. Its
- *  create must carry delaySeconds 0 (a create with a delay refuses the buy in
- *  its own transaction, TradingNotOpen). Not wired into the app yet; the
+/** A HELD launch — option e, a launch whose create is SENT at a later time —
+ *  is signed at scheduling and sent hours later, so it cannot use a recent
+ *  blockhash (≈150 blocks): it is a durable-nonce transaction. The runtime
+ *  requires AdvanceNonceAccount as instruction 0, BEFORE the compute-budget
+ *  prefix: `[advance, ...prefix, ...launch]`. Since 2026-11-06 a delayed
+ *  launch WITH a creator buy no longer needs this: the program admits the
+ *  creator's buy bundled immediately after a delayed create (see
+ *  buildAtomicLaunchInstructions), so the market is created now and opens at
+ *  the timer. Holding remains for "create nothing until the moment" launches.
+ *  Not wired into the app yet; the
  *  byte-budget gate measures this exact shape (§4). Its caller must load the
  *  table with `loadSharedAlt(..., { heldLaunch: true })` so a table missing
  *  the RecentBlockhashes sysvar is refused, not silently accepted. */
@@ -93,7 +96,15 @@ export interface AtomicLaunchInput {
 
 /** ComputeBudget limit · create_launch_split_v3 · [buy]. The buy creates the
  *  creator's ATA itself (idempotent, inside the program), so there is no
- *  separate create-ATA instruction. */
+ *  separate create-ATA instruction.
+ *
+ *  DELAYED LAUNCH WITH A FIRST BUY (founder 2026-11-06): allowed. The buy is
+ *  the instruction immediately after the create, signed by the creator, and
+ *  the program admits exactly that shape before the open
+ *  (is_bundled_creator_first_buy). It needs the Instructions sysvar to see the
+ *  create, so the sysvar rides as the buy's LAST remaining account — only when
+ *  the create carries a delay; every other buy is byte-identical to before.
+ *  Nothing may be placed between the create and the buy. */
 export function buildAtomicLaunchInstructions(input: AtomicLaunchInput): TransactionInstruction[] {
   const { create, treasury, firstBuy } = input;
   const withBuy = firstBuy !== null && firstBuy.lamports > 0n;
@@ -133,6 +144,9 @@ export function buildAtomicLaunchInstructions(input: AtomicLaunchInput): Transac
   // vault_token → the creator's ATA: source owner the vault authority PDA (no
   // paper-hands row, never enrolled), destination the creator.
   appendGoldHookAccounts(buyIx, mint, deriveSigmaVaultAuthority(mint)[0], creator);
+  if (create.delaySeconds > 0) {
+    buyIx.keys.push({ pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false });
+  }
   instructions.push(buyIx);
   return instructions;
 }

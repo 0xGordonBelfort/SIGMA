@@ -1302,12 +1302,9 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
-        // ⚠️ THE CLOCK GATE, AND IT BINDS launchAndBuySplit TOO. E1 exempts the creator
-        // from the snipe TAX, never from the open — a creator buying in the creation
-        // block of a delayed launch is buying into a closed market, and the delay
-        // would be advisory for exactly the party who set it. One gate, no special
-        // case: test_LaunchAndBuyRespectsTheGate asserts the whole call reverts, which
-        // atomically undoes the launch as well.
+        // ⚠️ THE CLOCK GATE, WITH ONE EXCEPTION BY CALL SHAPE (founder 2026-11-06,
+        // docs/pre-mainnet-decisions-2026-11-06.md item 6; Solana's twin is
+        // lib.rs `is_bundled_creator_first_buy`). Before the open, nothing trades.
         // `atCreate` is true ONLY inside launchAndBuySplit / launchAndBuyBagwork,
         // i.e. in the very call that created this market, for its creator
         // (parity item 4). The creator's opening position is minted there, at
@@ -1323,8 +1320,9 @@ contract SigmaBondingCurve {
         // must not be discounted by the trade fee that follows it.
         // Anchored to the OPEN, not to creation. See Market.tradingStartsAt: with the
         // old createdAt anchor, any delay >= SNIPE_TAX_WINDOW meant trading opened
-        // after the tax had already decayed to zero. The gate above guarantees
-        // block.timestamp >= tradingStartsAt here, so this cannot underflow.
+        // after the tax had already decayed to zero. Only the creator can reach
+        // here before the open (atCreate), and `_taxBpsFor` returns 0 for the
+        // creator before it reads the clock, so nothing here subtracts past it.
         // ⚠️ THE CREATOR IS EXEMPT ON EVERY BUY IN THE WINDOW (parity item 1),
         // not only inside launch-and-buy: plain buy(), a delayed open, a
         // Bagwork launch. Mirrors Solana curve.rs `snipe_fee_bps_for`.

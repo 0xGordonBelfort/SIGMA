@@ -2270,12 +2270,13 @@ export function LaunchCreateInline({
 
     // ── THE FIRST-BUY QUESTION, LAST, BEFORE ANYTHING IS SIGNED ──
     // Asked only where a first buy can land: a fair launch (a presale has no
-    // curve to buy), no launch timer (the market is closed until it ends —
-    // DELAY_WITH_FIRST_BUY), and a SOL-paired market (a pair market's buy is
-    // buy_v2 in the pair asset — FIRST_BUY_ON_PAIR_MARKET). Everywhere else
-    // the launch goes ahead with 0, exactly as before. Cancel returns here
-    // with nothing created; Skip and Buy & Create re-enter with the answer.
-    const firstBuyEligible = !isPresale && !(launchTimerHours > 0) && !pairMarket;
+    // curve to buy) and a SOL-paired market (a pair market's buy is buy_v2 in
+    // the pair asset — FIRST_BUY_ON_PAIR_MARKET). A launch timer no longer
+    // excludes it (founder 2026-11-06): the creator's buy bundled with the
+    // create is the one buy the program admits before the open. Everywhere
+    // else the launch goes ahead with 0, exactly as before. Cancel returns
+    // here with nothing created; Skip and Buy & Create re-enter with the answer.
+    const firstBuyEligible = !isPresale && !pairMarket;
     if (firstBuyChoice === undefined && firstBuyEligible) {
       setFirstBuyOpen(true);
       return;
@@ -3385,7 +3386,9 @@ export function LaunchCreateInline({
                 <p className="text-[11px] text-ink-500 leading-snug">
                   Trading stays closed until the timer ends — enforced
                   on-chain: every buy and sell is refused before then,
-                  including ones sent directly to the program.
+                  including ones sent directly to the program. The only
+                  exception is your own first buy, made in the same
+                  transaction as the launch.
                 </p>
               </div>
             </Collapsible>

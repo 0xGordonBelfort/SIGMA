@@ -1323,14 +1323,13 @@ export function useSigma(): UseSigmaApi {
       const lamports = BigInt(Math.round(firstBuySol * LAMPORTS_PER_SOL));
       // ⚠️ REFUSED BEFORE IT IS SIGNED, NOT AFTER IT REVERTS.
       // `buy` gates on `Clock >= market.trading_starts_at` (lib.rs), and that
-      // gate binds the creator like everyone else — a delay that the creator
-      // could buy through would be advisory for exactly the party who set it.
-      // The first buy sits in the SAME transaction as create_launch, so the
-      // gate takes the launch down with it and the creator is told their coin
-      // failed rather than that their two choices contradict. Both chains make
-      // the same call: the creator is exempt from the snipe FEE (EVM
-      // launchAndBuy; Solana curve::snipe_fee_bps_for since review 2026-11-01)
-      // and never from the OPEN.
+      // gate binds the creator like everyone else on THIS legacy path: its
+      // create is create_launch, not create_launch_split_v3, and the program's
+      // one pre-open exception (the creator's buy bundled immediately after a
+      // v3 create — is_bundled_creator_first_buy) does not apply to it. The
+      // first buy shares create_launch's transaction, so the gate would take
+      // the launch down with it; refusing here tells the creator why. The
+      // split launch (createSplitLaunch) allows the combination.
       if (delaySeconds > 0 && lamports > 0n) {
         throw new TxError({
           message:
@@ -1494,9 +1493,10 @@ export function useSigma(): UseSigmaApi {
    *  transaction is ever sent: without the table a launch goes legacy when
    *  it fits and is refused (ATOMIC_NEEDS_SHARED_ALT) when it does not. The
    *  input rule (validateLaunchSplit) runs here AND in the builder, so a
-   *  refusal lands before the prompt with a sentence. A launch timer with a
-   *  first buy stays refused (DELAY_WITH_FIRST_BUY): the program refuses any
-   *  buy before the open, and that rule is unchanged here. */
+   *  refusal lands before the prompt with a sentence. A launch timer WITH a
+   *  first buy is allowed (founder 2026-11-06): the program admits the
+   *  creator's buy bundled immediately after the delayed create, and refuses
+   *  every other buy until the open (buildAtomicLaunchInstructions). */
   const createSplitLaunch = useCallback(
     async (mintKeypair: Keypair, args: CreateSplitLaunchArgs): Promise<SigmaTxResult> => {
       requireConfigured();
@@ -1516,14 +1516,11 @@ export function useSigma(): UseSigmaApi {
       const mint = mintKeypair.publicKey;
       const delaySeconds = args.delaySeconds ?? 0;
       const lamports = BigInt(Math.round((args.firstBuySol ?? 0) * LAMPORTS_PER_SOL));
-      if (delaySeconds > 0 && lamports > 0n) {
-        throw new TxError({
-          message:
-            "A launch timer and a first buy cannot be combined: the market is closed " +
-            "until the timer ends, so the first buy would be refused. Set one or the other.",
-          code: "DELAY_WITH_FIRST_BUY",
-        });
-      }
+      // A delay with a first buy is NOT refused here any more: the bundled
+      // creator buy is the one buy the program admits before the open. Only
+      // the legacy create path (createLaunch, above) still refuses it — that
+      // create is not create_launch_split_v3, so the program has no exception
+      // for it.
       // Refused BEFORE the create is signed, because the buy shares the
       // create's transaction and a refused buy reverts the whole launch:
       // below MIN_BUY_LAMPORTS the program answers
