@@ -56,6 +56,28 @@ All three are public values; none is a secret. The browser and the server must s
 
 **One database, two networks — handled (2026-10-17).** Beta and production share `TokenLaunch`, so a Robinhood row now says which network its addresses live on: the additive column `evmChainId` (`prisma/sql/2026-10-17-evm-chain-id.sql`, applied by hand with the founder's approval of the exact statement; nothing dropped) is stamped by the record route from the registry's active network, and every reader that can return a Robinhood row keeps only rows of its own network through `src/lib/launchpad/evmNetwork.ts` — 21 list readers carry the mixed filter, 5 were proven Solana-only and say so. `scripts/verify-robinhood-network.ts` §4 pins the stamp and scans every `tokenLaunch.findMany` under `src/`, so a new reader cannot slip. A direct link to a testnet mint on production still resolves its detail page (lookups by mint are not filtered); it cannot trade there, since production has no curve.
 
+### 1c. Testnet redeploy from main 6b0457ce, and the cycles that proved it (2026-11-06)
+
+Founder items 1–3 of the pre-mainnet list (docs/pre-mainnet-decisions-2026-11-06.md). The 1a rehearsal curve (`0xf884…2ee1`, build 95cd1af1) never launched a token and predates the fee-split, Gold and parity work now on main, so the whole sequence was rerun from a checkout of origin/main `6b0457ce` (artifacts compiled and attested there; `verify-attestation` green). The ETH/USD reference for the minimum buy was again 2,440; graduation is 4.2 ETH native.
+
+**Fork rehearsal (item 1).** An Anvil fork of the testnet (chain 46630, forked at block ~149.39M) with Anvil's own funded accounts: the same four deploy scripts with `ROBINHOOD_TESTNET_RPC_URL` pointed at the fork, then launch (`launchAndBuySplit`, 10/30/30 with a team wallet, creator buy 0.01 ETH) → buy 0.5 ETH → sell half → six 1-ETH buys to sellout (real reserves 4.20026 ETH, 0 tokens) → `graduate` (lpQuote 6.14379 ETH = raised + the LP fee reserve, which holds the snipe tax; grad fee 0 bps). Graduation is proven there, not on the testnet, because it needs ~4.2 ETH.
+
+Seen on the fork: a sellout buy sent with exactly the node's gas estimate ran out of gas inside the Gold token's transfer (its `sync`/reflection path is timestamp-dependent, so an estimate taken a block earlier can be short). With a 1.5× margin every step passed. **The EVM buy/sell client (item 5) must send with a gas margin**, as wallets do.
+
+**Testnet (items 2–3)**, deployer = authority = treasury `0x84A5549d5456625Ff9B1281BC39C48423bf630D4`, about 0.00011 ETH for the four deploys plus `setGoldFactory`. The three factories' runtime bytecode is byte-identical to main's artifacts; the curve's matches in length (22,580 B) and differs only in its immutables.
+
+| contract | testnet address | tx |
+|---|---|---|
+| SigmaPoolFactory | `0xb4d08a34cf649a5c6dc18cc80f446e218ad33304` | `0xa6eaab6e84946fcc826065e3971153d41c306d43cf0f3fbfb1da8b0eee73d00a` |
+| SigmaBigRedFactory | `0x599ea10fcda19e3d3f1495f6c4f4ff85dcc3e2fa` | `0xa31f5d933c19ad54ebfc37be78f441d3493b226f02a22834b2b6a2f60ea3e2a3` |
+| SigmaGoldFactory | `0x675aba2ba33276f25b312e4958a606a2bbf2d515` | `0x4b9c864068aa12447094dafaaa95ef1515ae983b6d51c1ee523dd28ab1218f54` |
+| SigmaBondingCurve | `0x8a6286c6a1eea7564f38287537b940cfd5a786d7` | `0xd05b4102ffe9ed832605e88a6a88bb9f5fdabcbf38d45470071d6f25fb8bf79f` |
+| setGoldFactory (one-shot) | bound to the Gold factory above | `0x79fedb267e3d322f4d74a85d3e3761eb67de97585ed2d0e7d8f6f6ede3f1b1de` |
+
+Launch → buy → sell on that curve (no graduation on the testnet, by decision): `launchAndBuySplit` 0/35/35 with a 0.001 ETH creator buy, token `0x5Ac7f8109f56d3C0CB0aD132e7b4032E6166bC9E` (block 149392255, tx `0xd8abfd0a…00edd5`); buy 0.002 ETH (block 149392269, tx `0x63827240…3d6d`); sell half (block 149392300, tx `0xa9558844…f60a`), 0.000975 ETH back net. All three succeeded.
+
+The 1b table still names the 1a curve. Moving `.env.local` and the Vercel Preview/Development `NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM` to `0x8a6286c6a1eea7564f38287537b940cfd5a786d7` is a separate, founder-approved step.
+
 ## 2. What is still dark after step 5
 
 - Nothing on the EVM side is wired to the marketing bolt-on (it reaches the EVM through the 404 contract, by design — pivot §6.6).
