@@ -2890,10 +2890,10 @@ model TokenLaunch {
   presaleEndsAt  DateTime?
   // Optional launch timer (founder vision 2026-08-27): trading opens at
   // this instant, at most 24h after creation. Chosen by the creator in
-  // the composer; null = opens immediately. APP-LAYER policy exactly like
-  // the whitelist gate — the program has no time logic, so swap surfaces
-  // + the pre-buy check API refuse before this instant and honest copy
-  // says direct on-chain buys aren't blocked.
+  // the composer; null = opens immediately. Enforced ON-CHAIN: the create
+  // carries delay_seconds and every buy/sell refuses with TradingNotOpen
+  // before Market.trading_starts_at (this column mirrors it for display).
+  // The swap surfaces and the pre-buy check API refuse before it too.
   launchOpensAt  DateTime?
   // Auto-finalization timestamp. Null until graduation.
   graduatedAt    DateTime?

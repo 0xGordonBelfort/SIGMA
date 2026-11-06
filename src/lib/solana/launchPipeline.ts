@@ -159,9 +159,9 @@ export interface LaunchPipelineInput {
    *  launch's 6 decimals) as a decimal STRING — JSON can't carry BigInt.
    *  Undefined = open to any holder (schema default 0). */
   communityMinHoldRaw?: string;
-  /** Launch timer in hours (0–24). >0 → the server stamps launchOpensAt
-   *  and Sigma surfaces refuse buys until it passes (app-layer policy —
-   *  the program has no time logic). 0/undefined = opens immediately. */
+  /** Launch timer in hours (0–24). >0 → the create carries delay_seconds and
+   *  the program enforces it — every buy, sell, buy_v2 and sell_v2 refuses with TradingNotOpen before Market.trading_starts_at (programs/sigma-launchpad/src/lib.rs); the server also stamps launchOpensAt for the surfaces'
+   *  countdown. 0/undefined = opens immediately. */
   launchTimerHours?: number;
 }
 

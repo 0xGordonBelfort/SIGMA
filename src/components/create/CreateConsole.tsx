@@ -1843,11 +1843,11 @@ type HandleState = {
    LAUNCH TIMER — EVERY FLOW
    ══════════════════════════════════════════════════════════════════════ */
 
-/** Hours until Sigma surfaces allow buys.
+/** Hours until trading opens.
  *
- *  ⚠️ APP-LAYER POLICY, NOT A PROGRAM RULE — the Terminal composer's own note:
- *  "the program has no time logic". It is a surface gate, and saying so keeps
- *  anyone from reading it as an on-chain lock.
+ *  ON-CHAIN, not a surface gate (corrected 2026-11-06 — this used to say
+ *  "app-layer policy, the program has no time logic", which stopped being true
+ *  when the open gate landed): the create carries delay_seconds and the program enforces it — every buy, sell, buy_v2 and sell_v2 refuses with TradingNotOpen before Market.trading_starts_at (programs/sigma-launchpad/src/lib.rs).
  *
  *  1–24 hours, default 24 (founder 2026-10-13: "every launch gets a timer
  *  regardless of whether the marketing mechanic is on"). That differs from the

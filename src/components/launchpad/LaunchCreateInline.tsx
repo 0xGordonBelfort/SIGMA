@@ -1238,8 +1238,9 @@ export function LaunchCreateInline({
   const [communityMinHold, setCommunityMinHold] = useState("");
 
   // ── Launch timer (collapsible) ───────────────────────────────
-  // Hours until Sigma surfaces allow buys (0 = trading opens
-  // immediately). App-layer policy — the program has no time logic.
+  // Hours until trading opens (0 = immediately). Enforced ON-CHAIN: the
+  // create sends delay_seconds and the program refuses every buy and sell
+  // before Market.trading_starts_at (TradingNotOpen).
   const [timerOpen, setTimerOpen] = useState(false);
   const [launchTimerHours, setLaunchTimerHours] = useState(0);
   /** The Create button's first-buy question (FirstBuyModal). Open = waiting
@@ -3382,9 +3383,9 @@ export function LaunchCreateInline({
                   </select>
                 </FieldGroup>
                 <p className="text-[11px] text-ink-500 leading-snug">
-                  Sigma won&apos;t allow buys until the timer ends. This is
-                  app-layer policy — buys sent directly on-chain aren&apos;t
-                  blocked.
+                  Trading stays closed until the timer ends — enforced
+                  on-chain: every buy and sell is refused before then,
+                  including ones sent directly to the program.
                 </p>
               </div>
             </Collapsible>

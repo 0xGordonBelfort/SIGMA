@@ -67,10 +67,10 @@ export interface LaunchCardData {
    *  as an ISO string. null = fair launch, or a presale row from before
    *  the policy — readers show NO clock rather than inventing one. */
   presaleEndsAt: string | null;
-  /** Creator-set launch timer: the ISO instant Sigma surfaces allow buys
-   *  from, or null = trading opened immediately. APP-LAYER policy (the
-   *  program has no time logic — see TokenLaunch.launchOpensAt); the
-   *  pre-buy gate /api/launchpad/whitelist/check refuses before it, and
+  /** Creator-set launch timer: the ISO instant trading opens, or null =
+   *  trading opened immediately. Enforced ON-CHAIN (every swap refuses before
+   *  Market.trading_starts_at — see TokenLaunch.launchOpensAt); the
+   *  pre-buy gate /api/launchpad/whitelist/check also refuses before it, and
    *  cards can render an "Opens in …" countdown from this field. Optional
    *  (not `| null` alone) so legacy adapters that build this shape by
    *  hand — fixture/community quoters, not real rows — stay valid;

@@ -199,9 +199,8 @@ interface MetadataPostBody {
   /** The token gate's explicit off (§3.2: "a true ungated state"). false =
    *  No gate; true = Any holder / Minimum hold. Absent = true. */
   gated?: boolean;
-  /** Launch timer in hours (0–24). >0 stamps launchOpensAt = now + h;
-   *  Sigma surfaces refuse buys before that instant (app-layer policy —
-   *  the program has no time logic; see TokenLaunch.launchOpensAt). */
+  /** Launch timer in hours (0–24). >0 stamps launchOpensAt = now + h for the
+   *  surfaces' countdown. The lock itself is on-chain: the program enforces it — every buy, sell, buy_v2 and sell_v2 refuses with TradingNotOpen before Market.trading_starts_at (programs/sigma-launchpad/src/lib.rs). */
   launchTimerHours?: number;
   /** `Market.trading_starts_at` in unix SECONDS, as the program stamped it.
    *  Preferred over `launchTimerHours` whenever present — see the mirror note
