@@ -1156,10 +1156,20 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
   // `raised + lp` — true by arithmetic regardless of what either program does,
   // so a third term added to the real seed would have passed. Assert against
   // the actual graduate() bodies instead.
-  const rustGraduate = stripComments(
+  const rustLib = stripComments(
     fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/lib.rs"), "utf8"),
     ".rs"
   );
+  // ⚠️ SCOPED TO graduate(). This used to be the whole of lib.rs, so `migrate`'s
+  // own, unrelated `let lp_sol = pool_sol;` (a separate function and a separate
+  // binding) counted as a second binding of graduate's lp_sol and failed the
+  // "bound once" check on a correct tree. The body runs from `pub fn graduate(`
+  // to the next instruction handler; if either marker moves the slice is empty
+  // and both checks below fail loudly rather than passing on nothing.
+  const graduateStart = rustLib.indexOf("pub fn graduate(");
+  const graduateEnd = graduateStart < 0 ? -1 : rustLib.indexOf("\n    pub fn ", graduateStart + 1);
+  const rustGraduate = graduateStart < 0 || graduateEnd < 0 ? "" : rustLib.slice(graduateStart, graduateEnd);
+  ok(rustGraduate.length > 0, "Rust: graduate() body located for the lp_sol checks", "pub fn graduate( or the next handler not found");
   // ⚠️ "AND NOTHING ELSE" NEEDS THE WHOLE STATEMENT. The positive check here
   // allowed 120 characters between `.checked_sub(grad_fee)` and
   // `.checked_add(accrued_lp)` — 57 more than the real gap — and the negative
