@@ -74,7 +74,8 @@ export function pickJitoTipAccount(seed = Date.now()): string {
  *  shared assumed 200k budget. */
 function solToMicroLamportsPerCu(sol: number, computeUnits: number = ASSUMED_COMPUTE_UNITS): number {
   const cu = computeUnits > 0 ? computeUnits : ASSUMED_COMPUTE_UNITS;
-  return Math.round((Math.max(0, sol) * MICROLAMPORTS_PER_SOL) / cu);
+  // Floored: the per-trade budget is a ceiling (see priorityFee.ts exactFee).
+  return Math.floor((Math.max(0, sol) * MICROLAMPORTS_PER_SOL) / cu);
 }
 
 /** A per-trade SOL priority-fee budget as a compute-unit price. Floors at 1

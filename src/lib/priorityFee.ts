@@ -82,15 +82,20 @@ export function setPriorityFee(cfg: PriorityFeeConfig): void {
 export function getComputeUnitPriceMicroLamports(
   cfg: PriorityFeeConfig = current,
   /** The compute-unit LIMIT the transaction requests. The network charges
-   *  price × limit, so the SOL budget is spread over the real limit — a 900k
-   *  launch priced against the 200k assumption paid 4.5× the budget. Omitted
+   *  price × limit, so the SOL budget is spread over the real limit — the
+   *  900k atomic launch priced against the 200k assumption paid 4.5× the
+   *  budget (the limit is 450k since 2026-11-06; same rule). Omitted
    *  ⇒ the assumed 200k, byte-for-byte the previous price. */
   computeUnits: number = ASSUMED_COMPUTE_UNITS
 ): number {
   const cu = computeUnits > 0 ? computeUnits : ASSUMED_COMPUTE_UNITS;
   if (cfg.mode === "exactFee") {
     const total = Math.max(0, cfg.exactFeeSol) * MICROLAMPORTS_PER_SOL;
-    return Math.max(1, Math.round(total / cu));
+    // FLOORED, like maxCap below: the budget is a ceiling. Math.round could
+    // put price × limit up to 0.5 µL × limit over it, which the network then
+    // rounds up to a whole lamport — a 0.003 SOL budget at the 450k atomic
+    // limit charged 3,000,001 lamports (verify-first-buy caught it).
+    return Math.max(1, Math.floor(total / cu));
   }
   // maxCap: the level's base price, capped so total never exceeds maxCapSol.
   // A cap of 0 means "spend nothing on priority fee" — it must floor at the

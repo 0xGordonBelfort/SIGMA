@@ -1069,8 +1069,8 @@ export function useSigma(): UseSigmaApi {
       // undefined keeps the global-store behaviour byte-for-byte.
       // Spread the SOL budget over the limit this transaction actually
       // requests (price × limit is what the network charges): the atomic
-      // launch asks for 900k, and pricing it against the 200k assumption made
-      // a launch pay 4.5× the budget. No explicit limit ⇒ the 200k
+      // launch asks for 450k (900k before 2026-11-06), and pricing it against
+      // the 200k assumption made a 900k launch pay 4.5× the budget. No explicit limit ⇒ the 200k
       // assumption, exactly as before.
       const plan = resolveSniperPlan(getActivePreset(), execution, requestedComputeUnitLimit(instructions));
       // The compute-unit price, then — Sniper / MEV — a Jito tip transfer so

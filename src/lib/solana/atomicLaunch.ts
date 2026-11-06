@@ -29,8 +29,18 @@ export const MARKETING_LAUNCH_COMPUTE_UNITS = 600_000;
 /** Compute units for the atomic create + hooked first buy (the buy creates
  *  the creator's ATA by CPI). The priority
  *  fee is charged on this LIMIT (price × limit), not on what is used — the
- *  first-buy modal reserves against it (lib/launchpad/firstBuy.ts). */
-export const ATOMIC_CREATE_BUY_COMPUTE_UNITS = 900_000;
+ *  first-buy modal reserves against it (lib/launchpad/firstBuy.ts).
+ *
+ *  450_000 since 2026-11-06, down from 900_000. Measured on devnet against the
+ *  deployed v3 build (read-only simulateTransaction, shared table): the real
+ *  atomic launch used 235_421 CU; the worst simulated shape — team 20 / holders
+ *  10, marketing at 20% over 21 days, a Jito tip — 297_371 CU. 450k is ~1.5×
+ *  that. Applies to EVERY atomic launch with a first buy, whatever the trade
+ *  preset (presets set price and tip, not this). A smaller limit never raises
+ *  the cost: exactFee spreads the same SOL over it (a higher price per CU,
+ *  which is what leaders rank by), and the tier / maxCap modes charge
+ *  price × limit, so they pay half what 900k cost. */
+export const ATOMIC_CREATE_BUY_COMPUTE_UNITS = 450_000;
 
 /** The compute-unit limit a launch requests: the atomic figure with a first
  *  buy, the create-only figure without. */
