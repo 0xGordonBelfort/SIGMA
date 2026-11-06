@@ -25,6 +25,8 @@ import {SigmaBigRed} from "./SigmaBigRed.sol";
 contract SigmaBigRedFactory {
     event VaultCreated(address indexed vault, address indexed creator, address indexed token);
 
+    /// @notice A native-ETH vault (the shared curve's call, and a native
+    ///         SigmaMarket's). Unchanged selector.
     function create(
         address creator,
         address token,
@@ -32,7 +34,22 @@ contract SigmaBigRedFactory {
         uint16 buybackBps,
         uint256 autoTriggerMarketCap
     ) external returns (address vault) {
-        vault = address(new SigmaBigRed(creator, token, curve, buybackBps, autoTriggerMarketCap));
+        vault = address(new SigmaBigRed(creator, token, curve, buybackBps, autoTriggerMarketCap, address(0)));
+        emit VaultCreated(vault, creator, token);
+    }
+
+    /// @notice A vault whose fee stream, budget and buyback are in the ERC-20
+    ///         `quote` (an ERC-20 SigmaMarket's). `autoTriggerMarketCap` is in
+    ///         that quote's units.
+    function createWithQuote(
+        address creator,
+        address token,
+        address curve,
+        uint16 buybackBps,
+        uint256 autoTriggerMarketCap,
+        address quote
+    ) external returns (address vault) {
+        vault = address(new SigmaBigRed(creator, token, curve, buybackBps, autoTriggerMarketCap, quote));
         emit VaultCreated(vault, creator, token);
     }
 }

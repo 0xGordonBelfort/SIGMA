@@ -10,6 +10,16 @@
 // resulting balances. If the Solidity splits the fee differently from what
 // fees.ts advertises, this fails.
 //
+// ── THE VENUE IS PER TOKEN (2026-11-06) ──
+// This drove the shared SigmaBondingCurve, which held every market. It now
+// drives what replaced it: SigmaLaunchFactory (same 8 constructor args, same
+// create entry points, setGoldFactory, graduationQuote), ONE SigmaMarket per
+// token (buy / graduate / migrateStalled / claimable / markets / splits, same
+// selectors, resolved with factory.marketOf(token) after every create), and
+// SigmaMarketLens(factory) for quoteBuy. `claimable` and the ETH a market
+// holds are PER MARKET, so every balance and claim below is read on the
+// market the trade ran against — never summed across a shared contract.
+//
 // It deliberately does NOT need a network, a funded key, or an RPC. Those are
 // the parts that are blocked on an operator, and pretending otherwise is the
 // thing this file exists to avoid. What it cannot attest to: that a deploy to
@@ -97,6 +107,9 @@ const SEL = {
   balanceOf: sel("balanceOf(address)"),
   reserveQuote: sel("reserveQuote()"),
   quoteBuy: sel("quoteBuy(address,uint256)"),
+  // The factory's registry: token -> its SigmaMarket.
+  marketOf: sel("marketOf(address)"),
+  isMarket: sel("isMarket(address)"),
 };
 
 /** ABI-encode createLaunchSplit(string,string,uint32,uint8,address,uint16,uint16,
@@ -123,6 +136,9 @@ const ERR = {
   [sel("SplitHourInvalid()")]: "SplitHourInvalid",
   [sel("BigRedNothingToRedirect()")]: "BigRedNothingToRedirect",
   [sel("NotAuthority()")]: "NotAuthority",
+  [sel("TradingNotOpen()")]: "TradingNotOpen",
+  [sel("NotGraduatable()")]: "NotGraduatable",
+  [sel("NotStalled()")]: "NotStalled",
 };
 
 const revertName = (r) => {
@@ -210,9 +226,10 @@ async function main() {
   await fund(BUYER, 10n ** 24n); // 1,000,000 ETH — enough to buy out the curve
   await fund(TREASURY, 0n);
 
-  const curveArt = artifact("SigmaBondingCurve");
+  const factoryArt = artifact("SigmaLaunchFactory");
+  const lensArt = artifact("SigmaMarketLens");
 
-  // The pool factory has to exist BEFORE the curve, because the curve stores it
+  // The pool factory has to exist BEFORE the launch factory, because it stores it
   // as an immutable. It is what makes `migrateStalled` — the permissionless
   // exit for lpReservedQuote — possible without accepting a pool address from
   // the caller.
@@ -250,11 +267,12 @@ async function main() {
     encAddr("0x0000000000000000000000000000000000000000") + // no Big Red factory
     encAddr(poolFactory); // pool factory — see migrateStalled
 
-  console.log("\n── Deploying SigmaBondingCurve into a local EVM ──");
+  // The SAME eight constructor arguments the shared curve took, in its order.
+  console.log("\n── Deploying SigmaLaunchFactory + SigmaMarketLens into a local EVM ──");
   const deploy = await vm.evm.runCall({
     caller: DEPLOYER,
     to: undefined,
-    data: hexToBytes(curveArt.bytecode + ctorArgs),
+    data: hexToBytes(factoryArt.bytecode + ctorArgs),
     gasLimit: 30_000_000n,
     value: 0n,
   });
@@ -262,8 +280,20 @@ async function main() {
     console.error("deploy failed:", deploy.execResult.exceptionError);
     process.exit(1);
   }
-  const curve = deploy.createdAddress;
-  check(!!curve, `deployed at ${curve?.toString()}`);
+  const factory = deploy.createdAddress;
+  check(!!factory, `factory deployed at ${factory?.toString()}`);
+  const lensDeploy = await vm.evm.runCall({
+    caller: DEPLOYER,
+    to: undefined,
+    data: hexToBytes(lensArt.bytecode + encAddr(factory.toString())),
+    gasLimit: 30_000_000n,
+    value: 0n,
+  });
+  if (lensDeploy.execResult.exceptionError) {
+    console.error("lens deploy failed:", lensDeploy.execResult.exceptionError);
+    process.exit(1);
+  }
+  const lens = lensDeploy.createdAddress;
 
   // A block whose timestamp we control. Without this every call sits at t=0 and
   // the snipe tax is stuck at 99%, so the graduation path could never be
@@ -298,10 +328,26 @@ async function main() {
     return r;
   };
 
+  // A create goes to the FACTORY and returns the token; the market that trades
+  // it is resolved from the factory's registry, the one trust root for "is
+  // this a Sigma market". A token the registry does not know resolves to
+  // address(0), which every caller below refuses rather than trading against.
+  const marketOf = async (tk, timestamp = 0) => {
+    const r = await call(DEPLOYER, factory, SEL.marketOf + encAddr(tk), 0n, timestamp);
+    const a = "0x" + bytesToHex(r.execResult.returnValue ?? new Uint8Array()).slice(-40);
+    return /^0x0{40}$/.test(a) || a.length !== 42 ? null : Address.fromString(a);
+  };
+  const createOn = async (dataHex, timestamp = 0) => {
+    const r = await call(DEPLOYER, factory, dataHex, 0n, timestamp);
+    if (r.execResult.exceptionError) return { r, token: null, market: null };
+    const tk = "0x" + bytesToHex(r.execResult.returnValue).slice(-40);
+    return { r, token: tk, market: await marketOf(tk, timestamp) };
+  };
+
   console.log("\n── Creating a launch (all-dev split, no Big Red) ──");
   const created = await call(
     DEPLOYER,
-    curve,
+    factory,
     // No Big Red: the factory is address(0) in this harness, and asking for a
     // vault would (correctly) revert. The all-dev split: the creator keeps the
     // whole leg, which is what this first section measures.
@@ -313,6 +359,15 @@ async function main() {
   }
   const token = "0x" + bytesToHex(created.execResult.returnValue).slice(-40);
   check(/^0x[0-9a-f]{40}$/.test(token), `token deployed at ${token}`);
+  const market = await marketOf(token);
+  if (!market) {
+    console.error("factory.marketOf(token) is address(0) right after the create");
+    process.exit(1);
+  }
+  check(
+    toBig((await call(DEPLOYER, factory, SEL.isMarket + encAddr(market.toString()))).execResult.returnValue) === 1n,
+    `and the factory registers its own market at ${market.toString()}`
+  );
 
   // The snipe tax decays over 3 SECONDS of block time. The VM's block timestamp
   // does not advance between runCall()s, so every buy here lands in the t=0
@@ -321,11 +376,13 @@ async function main() {
   // below rather than pretended away.
   console.log("\n── Buying, and measuring where the fee actually went ──");
   const BUY = 10n ** 18n; // 1 ETH
-  const bought = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, BUY);
+  const bought = await call(BUYER, market, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, BUY);
   check(!bought.execResult.exceptionError, `buy of 1 ETH succeeded${bought.execResult.exceptionError ? ` (${bought.execResult.exceptionError})` : ""}`);
 
-  const readClaimable = async (who) => {
-    const r = await call(DEPLOYER, curve, SEL.claimable + encAddr(who));
+  // PER MARKET: a claim accrued on one market lives on that market's contract
+  // only, so the market is named on every read.
+  const readClaimable = async (who, mkt = market) => {
+    const r = await call(DEPLOYER, mkt, SEL.claimable + encAddr(who));
     return toBig(r.execResult.returnValue);
   };
 
@@ -386,7 +443,7 @@ async function main() {
   // return can be sliced by field index: lpFeeReserve is 7, protocolFeeReserve
   // is 8.
   const readMarketField = async (idx) => {
-    const r = await call(DEPLOYER, curve, SEL.markets + encAddr(token), 0n, 100);
+    const r = await call(DEPLOYER, market, SEL.markets + encAddr(token), 0n, 100);
     const hex = bytesToHex(r.execResult.returnValue).slice(2);
     return BigInt("0x" + hex.slice(idx * 64, (idx + 1) * 64));
   };
@@ -425,12 +482,21 @@ async function main() {
   );
 
   console.log("\n── Solvency: the contract holds everything it owes ──");
-  const acct = await vm.stateManager.getAccount(curve);
+  const acct = await vm.stateManager.getAccount(market);
   const held = acct?.balance ?? 0n;
   check(
     held === BUY,
-    `contract holds every wei sent to it (${held} of ${BUY})`,
+    `the market holds every wei sent to it (${held} of ${BUY})`,
     `a shortfall here means ETH left without a transfer we accounted for`
+  );
+  // The shared curve held everything in one place; the factory must not have
+  // become a second, unaccounted place. Every wei the buy sent is on the
+  // market (above) and none of it on the factory or the lens.
+  const factoryHeld = (await vm.stateManager.getAccount(factory))?.balance ?? 0n;
+  const lensHeld = (await vm.stateManager.getAccount(lens))?.balance ?? 0n;
+  check(
+    factoryHeld === 0n && lensHeld === 0n,
+    `and neither the factory nor the lens holds any of it (${factoryHeld} / ${lensHeld} wei)`
   );
   check(
     held >= creatorOwed + treasuryOwed + expectedLp,
@@ -438,11 +504,13 @@ async function main() {
   );
 
   console.log("\n── Driving the curve to GRADUATION (snipe window left behind) ──");
-  const readUint = async (dataHex) => {
-    const r = await call(DEPLOYER, curve, dataHex, 0n, 100);
+  const readUint = async (to, dataHex) => {
+    const r = await call(DEPLOYER, to, dataHex, 0n, 100);
     return toBig(r.execResult.returnValue);
   };
-  const gradTarget = await readUint(SEL.graduationQuote);
+  // The graduation point is the factory's (every native market it creates
+  // shares it); the market sells out at exactly that raise.
+  const gradTarget = await readUint(factory, SEL.graduationQuote);
   check(
     gradTarget === (initVirtualQuote * 85n) / 30n,
     `graduationQuote is initVirtualQuote * 85/30 (${gradTarget} wei)`
@@ -469,7 +537,7 @@ async function main() {
   let protocolAtGraduation = 0n;
   let treasuryBeforeGraduation = 0n;
   for (let i = 0; i < 40; i++) {
-    const r = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, GRAD_BUY, 100);
+    const r = await call(BUYER, market, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, GRAD_BUY, 100);
     if (r.execResult.exceptionError) break;
     buys += 1;
     const beforeRaised = await readMarketField(4); // realQuoteReserves
@@ -480,7 +548,7 @@ async function main() {
     // nonzero fraction of it passed.
     const beforeProtocol = await readMarketField(8); // protocolFeeReserve
     const treasuryBeforeGrad = await readClaimable(TREASURY.toString());
-    const grad = await call(DEPLOYER, curve, SEL.graduate + encAddr(token), 0n, 100);
+    const grad = await call(DEPLOYER, market, SEL.graduate + encAddr(token), 0n, 100);
     if (!grad.execResult.exceptionError) {
       graduated = true;
       raisedAtGraduation = beforeRaised;
@@ -533,7 +601,7 @@ async function main() {
   // Whether it graduated on this buy or the previous one, the invariant that
   // matters is the same: once graduated, the curve is finalized and refuses
   // further trades.
-  const afterGrad = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, 10n ** 18n, 100);
+  const afterGrad = await call(BUYER, market, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, 10n ** 18n, 100);
   // ⚠️ THE REASON, NOT MERELY "it reverted". The message names NotActive and the
   // check tested only that SOMETHING threw — and by this point the curve is also
   // out of tokens, so deleting the `graduated || finalized` guard from buy()
@@ -545,7 +613,7 @@ async function main() {
     `got ${revertName(afterGrad) ?? "it succeeded"}`
   );
 
-  const finalCurveBal = (await vm.stateManager.getAccount(curve))?.balance ?? 0n;
+  const finalCurveBal = (await vm.stateManager.getAccount(market))?.balance ?? 0n;
   const finalCreator = await readClaimable(DEPLOYER.toString());
   const finalTreasury = await readClaimable(TREASURY.toString());
   // ⚠️ `>=` AGAINST A BALANCE THAT DWARFS THE CLAIMS IS NOT A SOLVENCY TEST.
@@ -558,7 +626,7 @@ async function main() {
   //  realTokenReserves, lpReservedTokens, lpFeeReserve, protocolFeeReserve,
   //  lpReservedQuote, …).
   const marketWord = async (i) => {
-    const r = await call(DEPLOYER, curve, SEL.markets + encAddr(token), 0n, 100);
+    const r = await call(DEPLOYER, market, SEL.markets + encAddr(token), 0n, 100);
     const hex = bytesToHex(r.execResult.returnValue).replace(/^0x/, "");
     return BigInt(`0x${hex.slice(i * 64, (i + 1) * 64) || "0"}`);
   };
@@ -861,7 +929,7 @@ async function main() {
     evmPool.match(/function _launchSplit\(\)[\s\S]*?\{([\s\S]*?)\n    \}/)?.[1] ?? "";
   check(
     /launchpad\.staticcall\(abi\.encodeWithSignature\("splits\(address\)", token\)\)/.test(launchSplitBody),
-    "the split is read from the LAUNCHPAD by staticcall of splits(address) — the curve's record, never a swapper's word"
+    "the split is read from the LAUNCHPAD by staticcall of splits(address) — the market's own record, never a swapper's word"
   );
   check(
     /if \(!ok \|\| ret\.length < 160\) return \(address\(0\), 0, 0\);/.test(launchSplitBody) &&
@@ -923,13 +991,13 @@ async function main() {
     });
     check(!goldDeploy.execResult.exceptionError, "a Gold factory deploys");
     const goldFactory = goldDeploy.createdAddress.toString();
-    const bound = await call(DEPLOYER, curve, SEL.setGoldFactory + encAddr(goldFactory), 0n, 100);
-    check(!bound.execResult.exceptionError, "and the authority binds it to the curve (setGoldFactory)", revertName(bound));
+    const bound = await call(DEPLOYER, factory, SEL.setGoldFactory + encAddr(goldFactory), 0n, 100);
+    check(!bound.execResult.exceptionError, "and the authority binds it to the launch factory (setGoldFactory)", revertName(bound));
 
     const FAR_HOUR = (Math.floor(100 / 3600) + 12) % 24; // an hour the t=100 buy is NOT in
     const split = await call(
       DEPLOYER,
-      curve,
+      factory,
       encodeCreateLaunchSplit("Split", "SPLT", {
         hourUtc: FAR_HOUR,
         teamWallet: TEAM.toString(),
@@ -942,9 +1010,18 @@ async function main() {
     );
     check(!split.execResult.exceptionError, "a 10 / 20 / 40 launch is created", revertName(split));
     const splitToken = "0x" + bytesToHex(split.execResult.returnValue).slice(-40);
+    const splitMarket = await marketOf(splitToken, 100);
+    check(
+      !!splitMarket && splitMarket.toString() !== market.toString(),
+      `and it trades on its OWN market, not the first one's (${splitMarket?.toString()})`
+    );
+    if (!splitMarket) {
+      console.error("factory.marketOf(splitToken) is address(0)");
+      process.exit(1);
+    }
 
     // The record, read back through the getter the client and the pool use.
-    const rec = await call(DEPLOYER, curve, SEL.splits + encAddr(splitToken), 0n, 100);
+    const rec = await call(DEPLOYER, splitMarket, SEL.splits + encAddr(splitToken), 0n, 100);
     const recWords = bytesToHex(rec.execResult.returnValue).slice(2).match(/.{64}/g) ?? [];
     check(
       recWords.length === 5 &&
@@ -960,23 +1037,33 @@ async function main() {
     // t = 200: a hundred seconds after THIS market's open, so the snipe tax is
     // 0 — created and traded in the same second, the 99% opening tax would eat
     // every figure below by a factor of a hundred.
-    const creatorBefore = await readClaimable(DEPLOYER.toString());
-    const b = await call(BUYER, curve, SEL.buy + encAddr(splitToken) + encUint(1) + NO_REFERRER + NO_DEADLINE, BUY, 200);
+    const creatorBefore = await readClaimable(DEPLOYER.toString(), splitMarket);
+    const firstMarketCreatorBefore = await readClaimable(DEPLOYER.toString());
+    const b = await call(BUYER, splitMarket, SEL.buy + encAddr(splitToken) + encUint(1) + NO_REFERRER + NO_DEADLINE, BUY, 200);
     check(!b.execResult.exceptionError, "a 1 ETH buy past the snipe window succeeds", revertName(b));
     const splitFee = (BUY * 130n) / 10000n; // no tax at t=200
     const leg = (splitFee * 70n) / 130n;
     const expTeam = (leg * 10n) / 70n;
     const expHolders = (leg * 40n) / 70n;
     const expDev = leg - expTeam - expHolders;
-    const teamOwed = await readClaimable(TEAM.toString());
-    const holdersOwed = await readClaimable(splitToken);
-    const devOwed = (await readClaimable(DEPLOYER.toString())) - creatorBefore;
+    const teamOwed = await readClaimable(TEAM.toString(), splitMarket);
+    const holdersOwed = await readClaimable(splitToken, splitMarket);
+    const devOwed = (await readClaimable(DEPLOYER.toString(), splitMarket)) - creatorBefore;
     check(teamOwed === expTeam, `the team wallet is credited 10 of the 70 — leg × 10 / 70 (${teamOwed} wei)`, `expected ${expTeam}`);
     check(holdersOwed === expHolders, `the Gold token is credited 40 of the 70 — leg × 40 / 70 (${holdersOwed} wei)`, `expected ${expHolders}`);
     check(devOwed === expDev, `the creator is credited the dev remainder, 20 of the 70 (${devOwed} wei)`, `expected ${expDev}`);
     check(teamOwed + holdersOwed + devOwed === leg, "and the three shares reconstitute the leg to the wei");
+    // claimable is PER MARKET: the shares above are on the split market's
+    // ledger, and the first market's ledger did not move by a wei. (On the
+    // shared curve both ledgers were one mapping, so this was not expressible.)
+    check(
+      (await readClaimable(TEAM.toString())) === 0n &&
+        (await readClaimable(splitToken)) === 0n &&
+        (await readClaimable(DEPLOYER.toString())) === firstMarketCreatorBefore,
+      "and every share is credited on the split market alone — the first market's ledger is untouched"
+    );
     const readMarketFieldOf = async (tk, idx) => {
-      const r = await call(DEPLOYER, curve, SEL.markets + encAddr(tk), 0n, 200);
+      const r = await call(DEPLOYER, splitMarket, SEL.markets + encAddr(tk), 0n, 200);
       const hex = bytesToHex(r.execResult.returnValue).slice(2);
       return BigInt("0x" + hex.slice(idx * 64, (idx + 1) * 64));
     };
@@ -1000,12 +1087,12 @@ async function main() {
   // the SAME fill, wildly different sends: the net cost must match.
   {
     const clampedNet = async (label, send) => {
-      const c = await call(DEPLOYER, curve, encodeCreateLaunch(label, label, 0, 0), 0n, 0);
-      const tk = `0x${bytesToHex(c.execResult.returnValue).slice(-40)}`;
+      const { token: tk, market: mk } = await createOn(encodeCreateLaunch(label, label, 0, 0), 0);
+      if (!mk) return { net: 0n, err: `create/marketOf failed for ${label}`, token: tk ?? ZERO_ADDRESS };
       const before = (await vm.stateManager.getAccount(BUYER)).balance;
       // t=2: snipeTaxBps(2) = 2475. Both sends exhaust the 4.2 ETH curve, so
       // both fills are the entire CURVE_TOKENS allocation.
-      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(1) + NO_REFERRER + NO_DEADLINE, send, 2);
+      const r = await call(BUYER, mk, SEL.buy + encAddr(tk) + encUint(1) + NO_REFERRER + NO_DEADLINE, send, 2);
       const after = (await vm.stateManager.getAccount(BUYER)).balance;
       return { net: before - after, err: r.execResult.exceptionError, token: tk };
     };
@@ -1019,12 +1106,16 @@ async function main() {
     // BY EXECUTION: the same clamped, snipe-taxed send is quoted and then made,
     // and the four terms are compared against the measured balance delta.
     {
-      const c = await call(DEPLOYER, curve, encodeCreateLaunch("QuoteQ", "QQ", 0, 0), 0n, 0);
-      const tk = `0x${bytesToHex(c.execResult.returnValue).slice(-40)}`;
+      const { token: tk, market: mk } = await createOn(encodeCreateLaunch("QuoteQ", "QQ", 0, 0), 0);
+      check(!!mk, "the quote market is created and registered", tk);
       const SEND = 50n * 10n ** 18n;
+      // The quote runs on the LENS — deployed once, resolving the token through
+      // the factory's registry — and the trade on the market. Two contracts
+      // now, so agreement between them is a real claim, not one contract
+      // agreeing with itself.
       const q = await call(
         BUYER,
-        curve,
+        lens,
         SEL.quoteBuy + encAddr(tk) + encUint(SEND),
         0n,
         2
@@ -1035,7 +1126,7 @@ async function main() {
       const [qTokens, qFee, qTax, qRefund] = [w(0), w(1), w(2), w(3)];
 
       const before = (await vm.stateManager.getAccount(BUYER)).balance;
-      const r = await call(BUYER, curve, SEL.buy + encAddr(tk) + encUint(1) + NO_REFERRER + NO_DEADLINE, SEND, 2);
+      const r = await call(BUYER, mk ?? Address.zero(), SEL.buy + encAddr(tk) + encUint(1) + NO_REFERRER + NO_DEADLINE, SEND, 2);
       const after = (await vm.stateManager.getAccount(BUYER)).balance;
       check(!r.execResult.exceptionError, "and the same buy executes");
       const actualNet = before - after;
@@ -1122,14 +1213,20 @@ async function main() {
   // GRADUATED market's raise when the operator's key is gone, and a market that
   // never reached the threshold has no raise to release.
   {
-    const second = await call(DEPLOYER, curve, encodeCreateLaunch("Never", "NEVR", 0, 0), 0n, 0);
-    const token2 = "0x" + bytesToHex(second.execResult.returnValue).slice(-40);
-    check(/^0x[0-9a-f]{40}$/.test(token2), "a second market exists and never graduated");
-    const WAY_LATER = 100 + 400 * 24 * 60 * 60; // long past STALL_PERIOD
-    const r = await call(BUYER, curve, SEL.migrateStalled + encAddr(token2), 0n, WAY_LATER);
+    const { token: token2, market: market2 } = await createOn(encodeCreateLaunch("Never", "NEVR", 0, 0), 0);
     check(
-      !!r.execResult.exceptionError,
-      "migrateStalled REFUSES it even 400 days on — it cannot bypass graduation"
+      /^0x[0-9a-f]{40}$/.test(token2 ?? "") && !!market2,
+      "a second market exists and never graduated"
+    );
+    const WAY_LATER = 100 + 400 * 24 * 60 * 60; // long past STALL_PERIOD
+    const r = await call(BUYER, market2 ?? Address.zero(), SEL.migrateStalled + encAddr(token2 ?? ZERO_ADDRESS), 0n, WAY_LATER);
+    // NotGraduatable, named: on the per-token venue a call to the wrong
+    // contract would also revert (UnknownMarket, or no code at all), so "it
+    // reverted" no longer says the graduation guard is what refused it.
+    check(
+      revertName(r) === "NotGraduatable",
+      "migrateStalled REFUSES it even 400 days on — it cannot bypass graduation",
+      `got ${revertName(r) ?? "it succeeded"}`
     );
   }
 
@@ -1141,24 +1238,25 @@ async function main() {
   // permissionless migrate that ACCEPTED an address would be worse than none.
   if (graduated) {
     console.log("\n── The permissionless migrate fallback ──");
-    const early = await call(BUYER, curve, SEL.migrateStalled + encAddr(token), 0n, 200);
+    const early = await call(BUYER, market, SEL.migrateStalled + encAddr(token), 0n, 200);
     check(
-      !!early.execResult.exceptionError,
-      "migrateStalled REFUSES a market that just graduated — it cannot race the operator"
+      revertName(early) === "NotStalled",
+      "migrateStalled REFUSES a market that just graduated — it cannot race the operator",
+      `got ${revertName(early) ?? "it succeeded"}`
     );
 
     const LATER = 100 + 91 * 24 * 60 * 60; // past STALL_PERIOD (90 days)
     // Read the released figure BEFORE migrate zeroes it — that is the number
     // the pool must end up holding, to the wei.
     const lpReservedQuoteAtMigrate = await readMarketField(9);
-    const late = await call(BUYER, curve, SEL.migrateStalled + encAddr(token), 0n, LATER);
+    const late = await call(BUYER, market, SEL.migrateStalled + encAddr(token), 0n, LATER);
     check(
       !late.execResult.exceptionError,
       "and after the window ANYONE can run it — BUYER here, not the authority",
       `${late.execResult.exceptionError}`
     );
 
-    const mig = await call(DEPLOYER, curve, SEL.markets + encAddr(token), 0n, LATER);
+    const mig = await call(DEPLOYER, market, SEL.markets + encAddr(token), 0n, LATER);
     const words = bytesToHex(mig.execResult.returnValue).slice(2).match(/.{64}/g) ?? [];
     check(BigInt(`0x${words[14] ?? "0"}`) === 1n, "and the market is marked migrated");
 

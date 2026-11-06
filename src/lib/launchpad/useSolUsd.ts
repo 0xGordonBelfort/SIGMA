@@ -91,6 +91,26 @@ export function readNativeUsdSync(chain: FeeChain): number | null {
   return c.price;
 }
 
+/** How old a rate may be when it is converted into a value that can never be
+ *  changed (Big Red's EVM trigger): two refresh windows. */
+export const IMMUTABLE_RATE_MAX_AGE_MS = 2 * REFRESH_MS;
+
+/** readNativeUsdSync for a conversion that becomes IMMUTABLE on chain: null
+ *  unless the cached rate was fetched within `maxAgeMs`. The display hook keeps
+ *  the last good price through an outage ("stale beats null"), which is right
+ *  for a label and wrong for a constructor argument — an hour-old rate signed
+ *  into a trigger with no setter is wrong forever. Kicks a refresh either way. */
+export function readFreshNativeUsdSync(
+  chain: FeeChain,
+  maxAgeMs: number = IMMUTABLE_RATE_MAX_AGE_MS
+): number | null {
+  const c = CACHES[chain];
+  if (c.price === null || Date.now() - c.fetchedAt >= REFRESH_MS) {
+    void refresh(chain);
+  }
+  return c.price !== null && Date.now() - c.fetchedAt < maxAgeMs ? c.price : null;
+}
+
 /** Solana's rate, synchronously. See readNativeUsdSync. */
 export function readSolUsdSync(): number | null {
   return readNativeUsdSync("solana");

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Test} from "forge-std/Test.sol";
-import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {MarketTestBase} from "./MarketTestBase.sol";
+import {SigmaLaunchFactory} from "../../contracts/evm/SigmaLaunchFactory.sol";
+import {SigmaMarket} from "../../contracts/evm/SigmaMarket.sol";
+import {SigmaMarketLens} from "../../contracts/evm/SigmaMarketLens.sol";
 import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBigRedFactory} from "../../contracts/evm/SigmaBigRedFactory.sol";
@@ -38,8 +40,16 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///
 /// ⚠️ LIVES OUTSIDE contracts/evm ON PURPOSE — scripts/evm/compile.mjs walks
 /// that tree exhaustively and cannot resolve forge-std. See FeeSplit.t.sol.
-contract ReferralSurvivesGraduationTest is Test {
-    SigmaBondingCurve internal curve;
+///
+/// ── THE PER-TOKEN VENUE ──
+/// Ported from the shared SigmaBondingCurve: creates go through
+/// SigmaLaunchFactory (`launchpad`), the curve half of every market is that
+/// token's own SigmaMarket (`_m(token)`), and the pool reads `splits(token)`
+/// from THAT market by staticcall after migrate — the market is the pool's
+/// launchpad. Curve-side balances are per market.
+contract ReferralSurvivesGraduationTest is MarketTestBase {
+    SigmaLaunchFactory internal launchpad;
+    SigmaMarketLens internal lens;
     SigmaBigRedFactory internal bigRedFactory;
     SigmaGoldFactory internal goldFactory;
 
@@ -69,7 +79,7 @@ contract ReferralSurvivesGraduationTest is Test {
         farHour = uint8((uint256(nowHour) + 12) % 24);
         bigRedFactory = new SigmaBigRedFactory();
         goldFactory = new SigmaGoldFactory();
-        curve = new SigmaBondingCurve(
+        launchpad = _newFactory(
             AUTHORITY,
             TREASURY,
             INIT_VQ,
@@ -80,7 +90,8 @@ contract ReferralSurvivesGraduationTest is Test {
             address(new SigmaPoolFactory()) // poolFactory_: the pool is deployed by hand and migrated by the authority
         );
         vm.prank(AUTHORITY);
-        curve.setGoldFactory(address(goldFactory));
+        launchpad.setGoldFactory(address(goldFactory));
+        lens = _lens(launchpad);
         vm.deal(CREATOR, 100 ether);
         vm.deal(TRADER, 100 ether);
     }
@@ -92,7 +103,8 @@ contract ReferralSurvivesGraduationTest is Test {
         returns (address token)
     {
         vm.prank(CREATOR);
-        token = curve.createLaunchSplit("Survives", "SURV", 0, hour, team, t, d, h, buyback, 0);
+        token = launchpad.createLaunchSplit("Survives", "SURV", 0, hour, team, t, d, h, buyback, 0);
+        marketFor[token] = _mkt(launchpad, token);
         vm.warp(vm.getBlockTimestamp() + 10);
     }
 
@@ -101,15 +113,26 @@ contract ReferralSurvivesGraduationTest is Test {
     /// refunds the rest, then the authority migrates.
     function _graduate(address token) internal returns (SigmaPool pool) {
         vm.prank(TRADER);
-        curve.buy{value: 10 ether}(token, 1, address(0), type(uint256).max);
-        curve.graduate(token);
+        _m(token).buy{value: 10 ether}(token, 1, address(0), type(uint256).max);
+        _m(token).graduate(token);
         vm.prank(AUTHORITY);
-        pool = SigmaPool(payable(curve.migrate(token)));
+        pool = SigmaPool(payable(_m(token).migrate(token)));
         vm.roll(block.number + 1);
     }
 
+    /// Each launch's market, recorded at create so `_m` makes no external
+    /// call: a `vm.prank` placed before `_m(token).buy(...)` must reach the
+    /// trade, not a `marketOf` lookup.
+    mapping(address => SigmaMarket) internal marketFor;
+
+    /// The token's own market (registered by the factory at create).
+    function _m(address token) internal view returns (SigmaMarket m) {
+        m = marketFor[token];
+        if (address(m) == address(0)) m = _mkt(launchpad, token);
+    }
+
     function _vaultOf(address token) internal view returns (address vault) {
-        ( , , , , , , , , , , , vault, , , , , , ) = curve.markets(token);
+        vault = _view(_m(token)).bigRed;
     }
 
     /// The pool's legs from the POOL's own constants, cut as the pool cuts them:
@@ -136,7 +159,7 @@ contract ReferralSurvivesGraduationTest is Test {
     }
 
     function _curveShare(uint256 fee, uint16 bps) internal view returns (uint256) {
-        return (((fee * curve.CREATOR_FEE_BPS()) / curve.TRADE_FEE_BPS()) * bps) / curve.CREATOR_FEE_BPS();
+        return (((fee * launchpad.CREATOR_FEE_BPS()) / launchpad.TRADE_FEE_BPS()) * bps) / launchpad.CREATOR_FEE_BPS();
     }
 
     /* ── 1. THE FOUNDER'S SPEC ───────────────────────────────────────────── */
@@ -148,15 +171,15 @@ contract ReferralSurvivesGraduationTest is Test {
         address token = _launch(TEAM, 10, 20, 40, farHour, 0);
 
         // ── ON THE CURVE ──
-        (, uint256 curveFee,,) = curve.quoteBuy(token, SPEND);
+        (, uint256 curveFee,,) = lens.quoteBuy(token, SPEND);
         assertGt(curveFee, 0, "fixture: the curve charges a fee");
         vm.prank(TRADER);
         // The third argument is the curve's retired per-trade referrer. An
         // ATTACKER here proves the curve half of the rule in the same breath.
-        curve.buy{value: SPEND}(token, 1, ATTACKER, type(uint256).max);
-        assertEq(curve.claimable(TEAM), _curveShare(curveFee, 10), "curve: the team wallet took its 10");
-        assertEq(curve.claimable(token), _curveShare(curveFee, 40), "curve: the holders took their 40");
-        assertEq(curve.claimable(ATTACKER), 0, "curve: and the trader's pick took nothing");
+        _m(token).buy{value: SPEND}(token, 1, ATTACKER, type(uint256).max);
+        assertEq(_m(token).claimable(TEAM), _curveShare(curveFee, 10), "curve: the team wallet took its 10");
+        assertEq(_m(token).claimable(token), _curveShare(curveFee, 40), "curve: the holders took their 40");
+        assertEq(_m(token).claimable(ATTACKER), 0, "curve: and the trader's pick took nothing");
 
         // ── ACROSS THE HANDOVER ──
         SigmaPool pool = _graduate(token);
@@ -165,14 +188,15 @@ contract ReferralSurvivesGraduationTest is Test {
         assertEq(uint256(pTeamBps), 10, "and its share");
         assertEq(uint256(pHoldersBps), 40, "and the holders' share");
         assertEq(pool.launchTeamWallet(), TEAM);
-        (address cTeam, , , , ) = curve.splits(token);
+        (address cTeam, , , , ) = _m(token).splits(token);
         assertEq(pTeam, cTeam, "the SAME record the curve pays from: one slot, two venues");
         assertEq(pool.goldToken(), token, "the pool knows the holders' recipient");
         assertEq(pool.creatorLegRecipient(), CREATOR, "and the dev recipient is the creator, not the token");
+        assertEq(pool.launchpad(), address(_m(token)), "the pool's launchpad is the token's own market");
 
         // Snapshot AFTER the handover, so the pool assertions below measure
         // only what the pool did. (The graduating buy was a curve trade too.)
-        uint256 curveTeamAtHandover = curve.claimable(TEAM);
+        uint256 curveTeamAtHandover = _m(token).claimable(TEAM);
 
         // ── ON THE POOL ──
         uint256 poolFee = _poolFee(pool, SPEND);
@@ -198,7 +222,7 @@ contract ReferralSurvivesGraduationTest is Test {
         );
         assertEq(pool.claimable(ATTACKER), 0, "POOL: the referrer the swapper supplied is paid nothing");
         assertEq(pool.claimable(TREASURY), _poolHouse(pool, poolFee), "POOL: Sigma takes its own 40");
-        assertEq(curve.claimable(TEAM), curveTeamAtHandover, "the curve's accrual is untouched by the pool's");
+        assertEq(_m(token).claimable(TEAM), curveTeamAtHandover, "the curve's accrual is untouched by the pool's");
         assertGe(address(pool).balance, pool.reserveQuote() + pool.totalClaimable(), "pool solvent");
     }
 
@@ -327,9 +351,9 @@ contract ReferralSurvivesGraduationTest is Test {
         // The whole bonding phase ran inside the hour: the holders accrued
         // NOTHING on the curve, the team wallet and the creator accrued their
         // shares of every curve trade, the graduating buy included.
-        assertEq(curve.claimable(token), 0, "curve: no holders accrual inside the hour");
-        assertGt(curve.claimable(TEAM), 0, "curve: the team wallet was paid inside the hour");
-        assertGt(curve.claimable(CREATOR), 0, "curve: and so was the dev");
+        assertEq(_m(token).claimable(token), 0, "curve: no holders accrual inside the hour");
+        assertGt(_m(token).claimable(TEAM), 0, "curve: the team wallet was paid inside the hour");
+        assertGt(_m(token).claimable(CREATOR), 0, "curve: and so was the dev");
 
         uint256 poolFee = _poolFee(pool, SPEND);
         uint256 waived = _poolShare(pool, poolFee, 40);
@@ -372,9 +396,13 @@ contract ReferralSurvivesGraduationTest is Test {
         assertEq(teamB, address(0));
         assertEq(uint256(teamBpsB) + holdersB, 0);
         // The curve's record is the pool's record, field for field.
-        (address cTeam, uint16 cTeamBps, , uint16 cHolders, ) = curve.splits(a);
+        (address cTeam, uint16 cTeamBps, , uint16 cHolders, ) = _m(a).splits(a);
         assertEq(teamA, cTeam);
         assertEq(uint256(teamBpsA), uint256(cTeamBps));
         assertEq(uint256(holdersA), uint256(cHolders));
+        // And each market answers for its own token only: B's market cannot
+        // be asked for A's record.
+        vm.expectRevert(SigmaMarket.UnknownMarket.selector);
+        _m(b).splits(a);
     }
 }

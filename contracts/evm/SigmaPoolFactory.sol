@@ -38,13 +38,28 @@ import {SigmaPool} from "./SigmaPool.sol";
 contract SigmaPoolFactory {
     event PoolCreated(address indexed pool, address indexed token, address indexed launchpad);
 
+    /// @notice A native-ETH pool (the shared curve's call, and a native
+    ///         SigmaMarket's). Unchanged selector.
     function create(
         address launchpad,
         address token,
         address creator,
         address treasury
     ) external returns (address pool) {
-        pool = address(new SigmaPool(launchpad, token, creator, treasury));
+        pool = address(new SigmaPool(launchpad, token, creator, treasury, address(0)));
+        emit PoolCreated(pool, token, launchpad);
+    }
+
+    /// @notice A pool quoted in the ERC-20 `quote` (an ERC-20 SigmaMarket's
+    ///         migration). `quote == address(0)` is the native pool.
+    function createWithQuote(
+        address launchpad,
+        address token,
+        address creator,
+        address treasury,
+        address quote
+    ) external returns (address pool) {
+        pool = address(new SigmaPool(launchpad, token, creator, treasury, quote));
         emit PoolCreated(pool, token, launchpad);
     }
 }

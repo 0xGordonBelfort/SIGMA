@@ -2,6 +2,8 @@
 pragma solidity 0.8.26;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {SigmaQuoteTransfer} from "./SigmaQuoteTransfer.sol";
 
 interface ISigmaCurve {
     function claimable(address who) external view returns (uint256);
@@ -18,15 +20,23 @@ interface ISigmaPoolFull {
     /// excludes liquidity that has not yet survived LIQUIDITY_MATURITY_BLOCKS.
     function reserveQuoteForSizeBound() external view returns (uint256);
     function reserveToken() external view returns (uint256);
-    /// Time-weighted price, wei per token base unit x 1e18 (SigmaPool.twapPrice).
+    /// Time-weighted price, quote units per token base unit × the pool's
+    /// priceScale (wei × 1e18 on ETH) — SigmaPool.twapPrice.
     function twapPrice() external view returns (uint256);
     function SWAP_FEE_BPS() external view returns (uint16);
     function swapQuoteForToken(uint256 minTokensOut, address referrer, uint256 deadline)
         external
         payable
         returns (uint256);
+    function swapExactQuoteForToken(uint256 quoteIn, uint256 minTokensOut, uint256 deadline)
+        external
+        returns (uint256);
     function quoteSwapQuoteForToken(uint256 quoteIn) external view returns (uint256, uint256);
     function addLiquidity(uint256 tokensIn, uint256 minShares, uint256 deadline) external payable returns (uint256);
+    function addLiquidityWithQuote(uint256 quoteIn, uint256 tokensIn, uint256 minShares, uint256 deadline)
+        external
+        returns (uint256);
+    function quote() external view returns (address);
     function quoteAddLiquidity(uint256 quoteIn, uint256 tokensIn) external view returns (uint256);
     function removeLiquidity(uint256 shareAmount, uint256 minQuoteOut, uint256 minTokensOut, uint256 deadline)
         external
@@ -79,7 +89,25 @@ interface ISigmaPoolFull {
 /// Nothing here is gated on a market cap that a launch might never reach. That
 /// is the lpFeeReserve lesson applied up front: a bucket whose only exit is a
 /// threshold most launches never cross is a permanent loss.
+///
+/// ============================================================================
+/// ANY QUOTE ASSET (Stage 4, 2026-11-06)
+/// ============================================================================
+/// `quote` is address(0) for native ETH, or the ERC-20 a SigmaMarket launched
+/// against — Big Red must work on every pool, stock-paired ones included
+/// (CLAUDE.md). The fee stream arrives in the quote (the market's and pool's
+/// `claim` pay it), the budget is this vault's QUOTE balance, LEG A buys with
+/// `swapExactQuoteForToken` and LEG B adds with `addLiquidityWithQuote` (each
+/// approved for exactly its amount and the approval cleared after), and the
+/// creator exits are paid in the quote. Every bound — the 0.5% depth clamp,
+/// the AUTO floor, the 1% slippage band, the 2% TWAP band — is a RATIO in the
+/// quote's own units and is unchanged. The market-cap trigger divides by
+/// `priceScale` (1e18 × 10^(18 − decimals), exactly 1e18 on ETH), the scale
+/// the pool's TWAP is reported in, so `autoTriggerMarketCap` is in quote units.
+/// setPool also requires the pool's quote to be this vault's.
 contract SigmaBigRed {
+    using SafeERC20 for IERC20;
+
     error NotCreator();
     error ZeroAddress();
     error BadSplit();
@@ -111,6 +139,10 @@ contract SigmaBigRed {
     error FireTooSmall();
     error Expired();
     error PriceOffTwap();
+    /// @notice setPool: the pool trades a different quote than this vault holds.
+    error WrongPoolQuote();
+    /// @notice ETH sent to an ERC-20 vault, or a quote that is not 0..18 decimals.
+    error QuoteMismatch();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
 
@@ -170,9 +202,13 @@ contract SigmaBigRed {
     /// @notice Share of each firing spent on an outright buyback; the remainder
     ///         seeds liquidity. Immutable — see the header.
     uint16 public immutable buybackBps;
-    /// @notice Auto-fire threshold, as a market cap in wei of quote.
-    ///         0 disables auto-firing; manual firing always works.
+    /// @notice Auto-fire threshold, as a market cap in the quote's smallest
+    ///         unit (wei on ETH). 0 disables auto-firing; manual firing always works.
     uint256 public immutable autoTriggerMarketCap;
+    /// @notice address(0) = native ETH; otherwise the ERC-20 quote.
+    address public immutable quote;
+    /// @notice The scale the pool's TWAP is in: 1e18 × 10^(18 − decimals).
+    uint256 public immutable priceScale;
 
     /// @notice Set once the AMM exists. Before that, firing is impossible —
     ///         there is nothing to buy from, since the curve is the liquidity.
@@ -218,7 +254,8 @@ contract SigmaBigRed {
         address token_,
         address curve_,
         uint16 buybackBps_,
-        uint256 autoTriggerMarketCap_
+        uint256 autoTriggerMarketCap_,
+        address quote_
     ) {
         if (creator_ == address(0) || curve_ == address(0)) revert ZeroAddress();
         if (buybackBps_ > BPS_DENOMINATOR) revert BadSplit();
@@ -227,6 +264,15 @@ contract SigmaBigRed {
         curve = curve_;
         buybackBps = buybackBps_;
         autoTriggerMarketCap = autoTriggerMarketCap_;
+        quote = quote_;
+        uint256 dec = 18;
+        if (quote_ != address(0)) {
+            (bool ok, bytes memory ret) = quote_.staticcall(abi.encodeWithSignature("decimals()"));
+            if (!ok || ret.length < 32) revert QuoteMismatch();
+            dec = abi.decode(ret, (uint256));
+            if (dec > 18) revert QuoteMismatch();
+        }
+        priceScale = 1e18 * 10 ** (18 - dec);
     }
 
     /// @notice Point this vault at the token's AMM. Callable once, by the
@@ -258,6 +304,9 @@ contract SigmaBigRed {
         // seed() is launchpad-only and one-shot, so a SEEDED pool for this token
         // can only be the one migrate() chose. That single read pins it.
         if (!ISigmaPoolFull(pool_).seeded()) revert PoolNotSeeded();
+        // The pool must trade the quote this vault holds, or every firing
+        // would spend an asset the pool does not take.
+        if (ISigmaPoolFull(pool_).quote() != quote) revert WrongPoolQuote();
         pool = pool_;
         emit PoolSet(pool_);
     }
@@ -286,7 +335,7 @@ contract SigmaBigRed {
         if (pool == address(0)) return 0;
         ISigmaPoolFull p = ISigmaPoolFull(pool);
         if (!p.seeded()) return 0;
-        return (p.twapPrice() * IERC20(token).totalSupply()) / 1e18;
+        return (p.twapPrice() * IERC20(token).totalSupply()) / priceScale;
     }
 
     /// @notice The SPOT market cap, for display only. Never a trigger.
@@ -339,7 +388,7 @@ contract SigmaBigRed {
         // already safe.
         uint256 depth = ISigmaPoolFull(p).reserveQuoteForSizeBound();
         uint256 depthCap = (depth * MAX_FIRE_BPS_OF_DEPTH) / BPS_DENOMINATOR;
-        budget = address(this).balance;
+        budget = _quoteBalance();
         // A zero depthCap (no pool depth yet) clamps the budget to zero, which
         // fails every test below. Fail closed rather than firing into nothing.
         if (budget > depthCap) budget = depthCap;
@@ -395,7 +444,7 @@ contract SigmaBigRed {
         uint256 twap = ISigmaPoolFull(p).twapPrice();
         uint256 rt = ISigmaPoolFull(p).reserveToken();
         if (twap == 0 || rt == 0) revert NoPool();
-        uint256 spot = (ISigmaPoolFull(p).reserveQuote() * 1e18) / rt;
+        uint256 spot = (ISigmaPoolFull(p).reserveQuote() * priceScale) / rt;
         if (spot * BPS_DENOMINATOR > twap * (BPS_DENOMINATOR + AUTO_TWAP_BAND_BPS)) revert PriceOffTwap();
     }
 
@@ -449,7 +498,15 @@ contract SigmaBigRed {
         // or Gold token, and the same discipline SigmaPool.swapTokenForQuote
         // and SigmaBondingCurve.sell apply to their own inflows.
         uint256 held = IERC20(token).balanceOf(address(this));
-        out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_, address(0), block.timestamp);
+        if (quote == address(0)) {
+            out = ISigmaPoolFull(p).swapQuoteForToken{value: quoteIn}(floor_, address(0), block.timestamp);
+        } else {
+            // Approved for exactly this leg, cleared after: the pool pulls
+            // exactly `quoteIn` (measured) or reverts.
+            IERC20(quote).forceApprove(p, quoteIn);
+            out = ISigmaPoolFull(p).swapExactQuoteForToken(quoteIn, floor_, block.timestamp);
+            IERC20(quote).forceApprove(p, 0);
+        }
         // The floor is checked against the POOL's figure, deliberately: the
         // floor is this vault's statement about the price it will accept, and a
         // token's own tax on the delivery is not the pool moving the price.
@@ -509,7 +566,7 @@ contract SigmaBigRed {
         // MEASURE WHAT LEAVES; do not add up what was offered. Every leg below
         // either refunds an unmatched remainder or is skipped, so the balance
         // delta across the whole firing is the only honest figure for "spent".
-        uint256 balanceBefore = address(this).balance;
+        uint256 balanceBefore = _quoteBalance();
 
         // ── LEG A: the buyback. Its tokens are the CREATOR'S HOLDING. ──
         // An AUTO caller does not choose the slippage floor; handing an
@@ -556,7 +613,13 @@ contract SigmaBigRed {
                 uint256 minShares =
                     (expectedShares * (BPS_DENOMINATOR - AUTO_MAX_SLIPPAGE_BPS)) / BPS_DENOMINATOR;
                 if (minShares == 0) minShares = 1;
-                ISigmaPoolFull(p).addLiquidity{value: lpQuote}(lpTokens, minShares, block.timestamp);
+                if (quote == address(0)) {
+                    ISigmaPoolFull(p).addLiquidity{value: lpQuote}(lpTokens, minShares, block.timestamp);
+                } else {
+                    IERC20(quote).forceApprove(p, lpQuote);
+                    ISigmaPoolFull(p).addLiquidityWithQuote(lpQuote, lpTokens, minShares, block.timestamp);
+                    IERC20(quote).forceApprove(p, 0);
+                }
                 IERC20(token).approve(p, 0);
             }
         }
@@ -571,7 +634,7 @@ contract SigmaBigRed {
         // revert rolls the latch back with everything else. Anchor writes its
         // latch after the CPIs for the same reason, expressed the other way
         // round; both chains latch only on a firing that moved money.
-        uint256 spent = balanceBefore - address(this).balance;
+        uint256 spent = balanceBefore - _quoteBalance();
         if (spent == 0) revert FireTooSmall();
 
         totalFired += spent;
@@ -591,9 +654,8 @@ contract SigmaBigRed {
     }
 
     function withdrawQuote(uint256 amount) external nonReentrant onlyCreator {
-        if (amount == 0 || amount > address(this).balance) revert NothingToClaim();
-        (bool ok,) = payable(creator).call{value: amount}("");
-        if (!ok) revert TransferFailed();
+        if (amount == 0 || amount > _quoteBalance()) revert NothingToClaim();
+        SigmaQuoteTransfer.push(quote, creator, amount);
         emit WithdrawnQuote(amount);
     }
 
@@ -628,10 +690,7 @@ contract SigmaBigRed {
         if (shareAmount == 0) revert NothingToClaim();
         (uint256 quoteOut, uint256 tokensOut) = ISigmaPoolFull(p).removeLiquidity(shareAmount, minQuoteOut, minTokensOut, block.timestamp);
         if (tokensOut > 0 && !IERC20(token).transfer(creator, tokensOut)) revert TransferFailed();
-        if (quoteOut > 0) {
-            (bool ok,) = payable(creator).call{value: quoteOut}("");
-            if (!ok) revert TransferFailed();
-        }
+        if (quoteOut > 0) SigmaQuoteTransfer.push(quote, creator, quoteOut);
         emit LiquidityRedeemed(shareAmount, quoteOut, tokensOut);
     }
 
@@ -648,5 +707,13 @@ contract SigmaBigRed {
         ISigmaCurve(pool).claim();
     }
 
-    receive() external payable {}
+    /// @dev This vault's quote balance — its budget, and what `fire` measures.
+    function _quoteBalance() private view returns (uint256) {
+        return quote == address(0) ? address(this).balance : IERC20(quote).balanceOf(address(this));
+    }
+
+    receive() external payable {
+        // An ERC-20 vault has no ETH leg: ETH sent here would have no exit.
+        if (quote != address(0)) revert QuoteMismatch();
+    }
 }

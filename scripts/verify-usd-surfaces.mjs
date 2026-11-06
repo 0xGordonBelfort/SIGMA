@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { resolveSolLibAliases } from "./lib/sol-libs.mjs";
 
 import { stripComments } from "./lib/strip-comments.mjs";
 
@@ -2177,7 +2178,9 @@ console.log("\n── 8d. Every stated fee figure reconciles with the contracts'
   };
   const VENUES = {};
   for (const [key, s] of Object.entries(FEE_SOURCES)) {
-    const src = read(s.file);
+    // The EVM venues alias the library's literals (`X = SigmaFeeSplit.X`);
+    // resolved so the declaration this parser anchors on is the library's.
+    const src = s.lang === "sol" ? resolveSolLibAliases(read(s.file)) : read(s.file);
     const raw = {};
     for (const [role, name] of Object.entries(s.names)) raw[role] = declaredConst(src, s.lang, name, s.file);
     // A venue with no slice constant (both EVM contracts since the pivot) has

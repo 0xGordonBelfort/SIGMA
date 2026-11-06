@@ -32,16 +32,23 @@ contract SigmaLaunchToken is ERC20 {
     ///         cannot mint, pause, blacklist or move anyone's balance.
     address public immutable creator;
 
+    /// @param launchpad_ The venue that holds the curve supply. An ARGUMENT
+    ///        since the per-token split: a SigmaMarket has the token deployed by
+    ///        SigmaLaunchTokenFactory (so the token's creation code does not
+    ///        ride in every market's), and the venue is the factory's caller,
+    ///        not this constructor's. The shared curve passes address(this).
     constructor(
         string memory name_,
         string memory symbol_,
         uint256 totalSupply_,
-        address creator_
+        address creator_,
+        address launchpad_
     ) ERC20(name_, symbol_) {
-        launchpad = msg.sender;
+        // A zero launchpad is refused by _mint itself (ERC20InvalidReceiver).
+        launchpad = launchpad_;
         creator = creator_;
         // Entire supply to the launchpad, which is the curve's vault. There is
         // no other mint anywhere in this contract.
-        _mint(msg.sender, totalSupply_);
+        _mint(launchpad_, totalSupply_);
     }
 }

@@ -82,7 +82,7 @@ contract PoolUnreferredSplitTest is Test {
         LAUNCHPAD = new LaunchpadStub();
         // Supply is minted to msg.sender, i.e. this test, standing in for the
         // launchpad's vault.
-        token = new SigmaLaunchToken("Pool Split", "PSPLT", SEED_TOKENS, CREATOR);
+        token = new SigmaLaunchToken("Pool Split", "PSPLT", SEED_TOKENS, CREATOR, address(this));
         pool = _seedPool(address(token));
     }
 
@@ -91,7 +91,7 @@ contract PoolUnreferredSplitTest is Test {
     /// reads its arguments, not its balance (see seed()), so both halves are
     /// needed. One block on, so the pre-block depth snapshot is populated.
     function _seedPool(address tok) internal returns (SigmaPool p) {
-        p = new SigmaPool(address(LAUNCHPAD), tok, CREATOR, TREASURY);
+        p = new SigmaPool(address(LAUNCHPAD), tok, CREATOR, TREASURY, address(0));
         SigmaLaunchToken(tok).transfer(address(p), SEED_TOKENS);
         vm.deal(address(p), SEED_QUOTE);
         vm.prank(address(LAUNCHPAD));
@@ -115,9 +115,9 @@ contract PoolUnreferredSplitTest is Test {
 
     /// A fresh token and a pool that was told it is Gold BEFORE seed().
     function _seedPoolWithGold() internal returns (SigmaPool p) {
-        token = new SigmaLaunchToken("Pool Split", "PSPLT", SEED_TOKENS, CREATOR);
+        token = new SigmaLaunchToken("Pool Split", "PSPLT", SEED_TOKENS, CREATOR, address(this));
         address tok = address(token);
-        p = new SigmaPool(address(LAUNCHPAD), tok, CREATOR, TREASURY);
+        p = new SigmaPool(address(LAUNCHPAD), tok, CREATOR, TREASURY, address(0));
         vm.prank(address(LAUNCHPAD));
         p.setGoldToken(tok);
         SigmaLaunchToken(tok).transfer(address(p), SEED_TOKENS);
@@ -372,8 +372,8 @@ contract PoolUnreferredSplitTest is Test {
     /// contract, which has no such function — reads as the zero record. No
     /// swap can revert on the read.
     function test_FailClosed_LaunchpadThatDoesNotAnswer_IsAllDev() public {
-        SigmaLaunchToken tok2 = new SigmaLaunchToken("Deaf", "DEAF", SEED_TOKENS, CREATOR);
-        SigmaPool deaf = new SigmaPool(address(this), address(tok2), CREATOR, TREASURY);
+        SigmaLaunchToken tok2 = new SigmaLaunchToken("Deaf", "DEAF", SEED_TOKENS, CREATOR, address(this));
+        SigmaPool deaf = new SigmaPool(address(this), address(tok2), CREATOR, TREASURY, address(0));
         tok2.transfer(address(deaf), SEED_TOKENS);
         vm.deal(address(deaf), SEED_QUOTE);
         deaf.seed(SEED_QUOTE, SEED_TOKENS, CREATOR); // we ARE the launchpad here
@@ -399,7 +399,7 @@ contract PoolUnreferredSplitTest is Test {
         // introduce the pool as a venue exactly as the curve would.
         SigmaGoldToken gold = new SigmaGoldToken("Gold", "GLD", SEED_TOKENS, CREATOR, nowHour, address(this));
         assertTrue(gold.isGoldHour(), "fixture: inside the hour");
-        SigmaPool gp = new SigmaPool(address(LAUNCHPAD), address(gold), CREATOR, TREASURY);
+        SigmaPool gp = new SigmaPool(address(LAUNCHPAD), address(gold), CREATOR, TREASURY, address(0));
         vm.prank(address(LAUNCHPAD));
         gp.setGoldToken(address(gold));
         gold.setPool(address(gp));
@@ -486,8 +486,13 @@ contract PoolUnreferredSplitTest is Test {
 /// `_goldWaived`) — so a stub with a differently spelled getter would return
 /// empty returndata, the pool would fail closed to all-dev, and every split
 /// assertion above would pass for the wrong reason. A PUBLIC MAPPING OF THE
-/// SAME STRUCT is the same declaration SigmaBondingCurve uses, so solc
-/// generates the identical selector and ABI encoding (five words).
+/// SAME STRUCT is the declaration the shared SigmaBondingCurve used, so solc
+/// generates the identical selector and ABI encoding (five words). On the
+/// per-token venue a pool's launchpad is its SigmaMarket, whose `splits(address)`
+/// is an explicit view returning the same five words (address, uint16, uint16,
+/// uint16, uint8) — same selector, same encoding — and which REVERTS for any
+/// token but its own, which the pool reads as the zero record exactly as it
+/// reads empty returndata.
 contract LaunchpadStub {
     struct LaunchSplit {
         address teamWallet;

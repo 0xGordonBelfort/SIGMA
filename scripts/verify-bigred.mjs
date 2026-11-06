@@ -39,6 +39,39 @@ const check = (ok, msg, detail) => {
 const bigRed = strip(read("contracts/evm/SigmaBigRed.sol"));
 const curve = strip(read("contracts/evm/SigmaBondingCurve.sol"));
 const pool = strip(read("contracts/evm/SigmaPool.sol"));
+// ⚠️ STAGE 4 (2026-11-06): THE BUY AND ADD BODIES MOVED. SigmaPool became
+// quote-generic: `swapQuoteForToken` (ETH) and `swapExactQuoteForToken`
+// (ERC-20) both delegate to `_swapQuoteIn`, and `addLiquidity` /
+// `addLiquidityWithQuote` to `_addLiquidity`, so the body every check below
+// pins is the PRIVATE one. `bodyOf` maps a public name to the body that
+// executes; section C0 proves every public twin is a pure delegation (a quote
+// check and the call, nothing else), so no entry point can route around a
+// pinned body.
+const POOL_EXEC = { swapQuoteForToken: "_swapQuoteIn", addLiquidity: "_addLiquidity" };
+const bodyOf = (src, fn) =>
+  src.match(new RegExp(`function ${POOL_EXEC[fn] ?? fn}\\([\\s\\S]*?\\n    \\}`))?.[0] ?? "";
+{
+  const DELEGATES = [
+    ["swapQuoteForToken", /^\s*if \(quote != address\(0\)\) revert QuoteMismatch\(\);\s*out = _swapQuoteIn\(msg\.value, minTokensOut, deadline\);\s*$/],
+    ["swapExactQuoteForToken", /^\s*if \(quote == address\(0\)\) revert QuoteMismatch\(\);\s*out = _swapQuoteIn\(quoteIn, minTokensOut, deadline\);\s*$/],
+    ["addLiquidity", /^\s*if \(quote != address\(0\)\) revert QuoteMismatch\(\);\s*minted = _addLiquidity\(msg\.value, tokensIn, minShares, deadline\);\s*$/],
+    ["addLiquidityWithQuote", /^\s*if \(quote == address\(0\)\) revert QuoteMismatch\(\);\s*minted = _addLiquidity\(quoteIn, tokensIn, minShares, deadline\);\s*$/],
+  ];
+  console.log("\n── C0. The pool's quote twins are pure delegations to the pinned bodies ──");
+  for (const [fn, shape] of DELEGATES) {
+    const inner = pool.match(new RegExp(`function ${fn}\\([^{]*\\{([\\s\\S]*?)\\n    \\}`))?.[1] ?? "";
+    check(inner.length > 0 && shape.test(inner), `${fn} is a quote check plus the shared body, nothing else`);
+    // The shared bodies take no lock of their own: each twin must hold it, or
+    // an ERC-777-style quote's pull hook re-enters mid-body.
+    check(
+      new RegExp(`function ${fn}\\([^)]*\\)[^{]*\\bnonReentrant\\b[^{]*\\{`).test(pool),
+      `  and ${fn} holds the pool's reentrancy lock`
+    );
+  }
+  for (const fn of ["_swapQuoteIn", "_addLiquidity"]) {
+    check(new RegExp(`function ${fn}\\([^)]*\\)\\s*private`).test(pool), `${fn} is private: only the twins reach it`);
+  }
+}
 const form = strip(read("src/components/launchpad/LaunchCreateInline.tsx"));
 
 console.log("\n── C1. The split comes from Big Red's OWN field ──");
@@ -137,6 +170,73 @@ check(
   "and the bounds the guard names are DECLARED as the 20–80 slider (2_000 / 8_000)"
 );
 
+console.log("\n── C1b. The EVM trigger is signed in the MARKET'S quote units ──");
+// `autoTriggerMarketCap` is immutable and the vault compares it against
+// marketCapQuote() in quote BASE units — wei on native ETH, 1e-6 on a 6-decimal
+// stable. The same USD target is 1e12 apart between the two, and a trigger
+// computed for one quote and signed into a market in another never arms or arms
+// at the thinnest depth there will ever be. Each check binds one link of the
+// chain: the conversion, the screen's use of it, and the signer's refusal.
+const triggerTs = strip(read("src/lib/evm/bigRedTrigger.ts"));
+const evmLaunchTs = strip(read("src/lib/evm/useEvmLaunch.ts"));
+check(
+  /BigInt\(targetMcapUsd\)\s*\*\s*10n\s*\*\*\s*BigInt\(quote\.decimals\)\s*\*\s*BigInt\(MICROS\)\)\s*\/\s*usdMicros/.test(triggerTs),
+  "the conversion scales by the QUOTE'S OWN decimals and divides by the quote's own USD price"
+);
+check(
+  /if \(quote\.usdFeed === "assumed-dollar"\) return 1;/.test(triggerTs) &&
+    /return quoteUsd != null && Number\.isFinite\(quoteUsd\) && quoteUsd > 0 \? quoteUsd : null;/.test(triggerTs),
+  "only a dollar-pegged quote skips the rate; any other quote with no live rate gets none (fail closed)"
+);
+check(
+  /if \(raw === 0n\)\s*\{\s*return \{ ok: false/.test(triggerTs),
+  "a target that rounds to 0 is REFUSED — 0 on chain means Manual"
+);
+check(
+  /return \{ ok: true, trigger: \{ quoteKey: quote\.key, raw \} \};/.test(triggerTs),
+  "the result carries the quote key it was computed for"
+);
+check(
+  /const evmMarketQuote: QuoteAsset \| null = isRobinhood \? quoteAssetByKey\(quoteAssetKey\) : null;/.test(form) &&
+    /evmBigRedTriggerRaw\(\{\s*quote: evmMarketQuote,\s*targetMcapUsd: bigRedTargetNum,\s*quoteUsd: evmQuoteUsdPrice\(\s*evmMarketQuote,\s*evmMarketQuote\.class === "native" \? readFreshNativeUsdSync\("robinhood"\) : null\s*\),?\s*\}\)/.test(form),
+  "the SIGNED conversion uses the MARKET'S quote and a FRESH Robinhood (ETH/USD) rate read at submit"
+);
+// The display hook keeps its last good price through an oracle outage. That is
+// right for a label and wrong for a constructor argument with no setter.
+const usdHookTs = strip(read("src/lib/launchpad/useSolUsd.ts"));
+check(
+  /export const IMMUTABLE_RATE_MAX_AGE_MS = 2 \* REFRESH_MS;/.test(usdHookTs) &&
+    /return c\.price !== null && Date\.now\(\) - c\.fetchedAt < maxAgeMs \? c\.price : null;/.test(usdHookTs),
+  "and that read returns NULL for a rate older than two refresh windows — a stale rate is refused, not signed"
+);
+check(
+  /const \{ price: createEthUsd \} = useNativeUsd\("robinhood"\);/.test(form) &&
+    /evmQuoteUsdPrice\(evmMarketQuote, evmMarketQuote\.class === "native" \? createEthUsd : null\)/.test(form),
+  "the preview reads the ROBINHOOD (ETH/USD) rate too, never the SOL one"
+);
+check(
+  /autoTrigger: bigRedButton && bigRedMode === "TARGET_MCAP" \? bigRedTrigger : null,/.test(form) &&
+    /quoteKey: quoteAssetKey,/.test(form) &&
+    !/autoTriggerMcapWei/.test(form + evmLaunchTs),
+  "the screen sends that trigger with the market's quote key — no wei-named or hardcoded trigger left"
+);
+check(
+  /if \(!t\.ok\)\s*\{\s*setError\([\s\S]{0,120}\);\s*return;\s*\}/.test(form),
+  "a target that cannot be converted is REFUSED at submit, not signed as Manual"
+);
+check(
+  /if \(bigRed\.autoTrigger && bigRed\.autoTrigger\.quoteKey !== a\.quoteKey\)\s*\{\s*throw new EvmLaunchError\(/.test(evmLaunchTs) &&
+    /if \(a\.quoteKey !== NATIVE_QUOTE_KEY\)\s*\{\s*throw new EvmLaunchError\(/.test(evmLaunchTs) &&
+    // The refusal is only as good as what "native" means: pin the key itself.
+    /const NATIVE_QUOTE_KEY = "robinhood:native";/.test(evmLaunchTs),
+  "the signer refuses a trigger in another quote's units, and a non-native quote on the native-only curve"
+);
+check(
+  /const autoTriggerRaw = bigRed\.buybackBps > 0 && bigRed\.autoTrigger \? bigRed\.autoTrigger\.raw : 0n;/.test(evmLaunchTs) &&
+    /bigRed\.buybackBps,\s*autoTriggerRaw,\s*\]/.test(evmLaunchTs),
+  "and what it encodes as autoTriggerMarketCap IS that checked trigger"
+);
+
 console.log("\n── C2. The safety rails that were dropped once ──");
 // Bare `/MAX_FIRE_BPS_OF_DEPTH/` could not fail while C2b's check pins the
 // literal declaration `... = MAX_FIRE_BPS_OF_DEPTH / 10;`, which CONTAINS it —
@@ -192,7 +292,7 @@ check(
   );
   // Tranche laundering: a second add must not inherit the first tranche's depth
   // as its "pre-add" figure.
-  const addBody = poolSrc4.match(/function addLiquidity\([\s\S]*?\n    \}/)?.[0] ?? "";
+  const addBody = bodyOf(poolSrc4, "addLiquidity");
   check(
     /_preAddReserveQuote < preAdd\s*\)\s*\{\s*preAdd = _preAddReserveQuote;/.test(addBody),
     "  and a split add keeps the OLDER, lower pre-add figure — tranches cannot launder it"
@@ -241,7 +341,8 @@ check(
   // A bare count passed with the call moved below the reserve write in one
   // function and doubled in another. Each named entrypoint must OPEN with it.
   for (const fn of ["seed", "swapQuoteForToken", "swapTokenForQuote", "addLiquidity", "removeLiquidity"]) {
-    const body = poolSrc2.match(new RegExp(`function ${fn}\\([^{]*\\{([\\s\\S]*?)\\n    \\}`))?.[1] ?? "";
+    const target = POOL_EXEC[fn] ?? fn;
+    const body = poolSrc2.match(new RegExp(`function ${target}\\([^{]*\\{([\\s\\S]*?)\\n    \\}`))?.[1] ?? "";
     check(
       /^\s*_touch\(\);/.test(body),
       `and ${fn} snapshots pre-block depth as its FIRST statement, before any write`
@@ -289,6 +390,11 @@ check(
 // are TWO destructures (canAutoFire's and fire's), 550 stripped chars apart. A
 // shorter comment in fire() would have started matching canAutoFire's sizing,
 // so the check went vacuous exactly when fire() stopped sizing first.
+// Hoisted: the approval check under C2 reads the `_swap` body before the
+// `swapBody` constant below is declared.
+function swapBodyForApprovals() {
+  return bigRed.match(/function _swap\(address p, uint256 quoteIn, uint256 floor_\) private returns \(uint256 out\) \{[\s\S]*?\n    \}/)?.[0] ?? "";
+}
 const fireBody =
   bigRed.match(/function fire\(bool auto_, uint256 minTokensOut\) external nonReentrant \{[\s\S]*?\n    \}/)?.[0] ?? "";
 check(fireBody.length > 0, "fire() was found, to scope the checks below to its own body");
@@ -332,9 +438,27 @@ check(
   /uint256 expectedShares = ISigmaPoolFull\(p\)\.quoteAddLiquidity\(lpQuote, lpTokens\);/.test(fireBody) &&
     // The pool's deadline (EVM-5, 2026-11-01) is `block.timestamp` from a
     // contract caller: the vault's own call executes now or not at all.
-    /addLiquidity\{value: lpQuote\}\(lpTokens, minShares, block\.timestamp\)/.test(fireBody),
-  "the LP add carries a DERIVED minShares, not the literal 1"
+    /addLiquidity\{value: lpQuote\}\(lpTokens, minShares, block\.timestamp\)/.test(fireBody) &&
+    // Stage 4: the ERC-20 twin carries the SAME floor, and there is exactly
+    // one add of each shape — so a stock-paired vault cannot lose the floor
+    // while the ETH call keeps this check green.
+    /addLiquidityWithQuote\(lpQuote, lpTokens, minShares, block\.timestamp\)/.test(fireBody) &&
+    [...bigRed.matchAll(/\.addLiquidity(WithQuote)?[\s{(]/g)].length === 2,
+  "the LP add carries a DERIVED minShares, not the literal 1 — on ETH and on an ERC-20 quote"
 );
+// Stage 4: every ERC-20 approval the vault grants the pool is cleared after
+// the call it was granted for. An exact pull already drives an allowance to 0,
+// so execution cannot see a missing clear; the source can.
+{
+  const grants = [...bigRed.matchAll(/IERC20\(quote\)\.forceApprove\(p, (?!0\))[^;]*;/g)].length;
+  const clears = [...bigRed.matchAll(/IERC20\(quote\)\.forceApprove\(p, 0\);/g)].length;
+  check(
+    grants === 2 && clears === 2 &&
+      /forceApprove\(p, quoteIn\);\s*out = ISigmaPoolFull\(p\)\.swapExactQuoteForToken\(quoteIn, floor_, block\.timestamp\);\s*IERC20\(quote\)\.forceApprove\(p, 0\);/.test(swapBodyForApprovals()) &&
+      /forceApprove\(p, lpQuote\);\s*ISigmaPoolFull\(p\)\.addLiquidityWithQuote\(lpQuote, lpTokens, minShares, block\.timestamp\);\s*IERC20\(quote\)\.forceApprove\(p, 0\);/.test(fireBody),
+    `each ERC-20 quote approval to the pool is exact and cleared right after its call (${grants} grants, ${clears} clears)`
+  );
+}
 // ⚠️ AND THE DERIVATION ITSELF, PLUS THE POOL'S ENFORCEMENT. The pair above
 // only proves a variable spelled minShares is passed and that expectedShares is
 // assigned somewhere — `uint256 minShares = 1;` between them passed both, and 1
@@ -355,7 +479,9 @@ check(
   );
 }
 check(
-  /uint256 spent = balanceBefore - address\(this\)\.balance;/.test(fireBody),
+  // Stage 4: the vault's QUOTE balance (address(this).balance on ETH).
+  /uint256 spent = balanceBefore - _quoteBalance\(\);/.test(fireBody) &&
+    /function _quoteBalance\(\) private view returns \(uint256\) \{\s*return quote == address\(0\) \? address\(this\)\.balance : IERC20\(quote\)\.balanceOf\(address\(this\)\);/.test(bigRed),
   "and `spent` is the measured balance delta, not a sum of amounts offered"
 );
 // ⚠️ AND THE DELTA MUST SPAN THE WHOLE FIRING. The subtraction was pinned; the
@@ -365,7 +491,7 @@ check(
 // skipped, spent evaluates to 0, and `if (spent == 0) revert FireTooSmall();`
 // bricks every firing for that split. The emit underflows before that.
 check(
-  /uint256 toLiquidity = budget - toBuy;\s*uint256 balanceBefore = address\(this\)\.balance;/.test(
+  /uint256 toLiquidity = budget - toBuy;\s*uint256 balanceBefore = _quoteBalance\(\);/.test(
     fireBody
   ),
   "and balanceBefore is read BEFORE leg A, so the delta spans the whole firing"
@@ -375,7 +501,7 @@ check(
   // the mint that executes.
   const poolSrc = strip(read("contracts/evm/SigmaPool.sol"));
   check(
-    /minted = quoteAddLiquidity\(msg\.value, tokensIn\);/.test(poolSrc),
+    /minted = quoteAddLiquidity\(quoteIn, tokensIn\);/.test(bodyOf(poolSrc, "addLiquidity")),
     "addLiquidity itself mints via quoteAddLiquidity — one rule, two callers"
   );
 }
@@ -538,19 +664,28 @@ check(
 // body-scoped regex lets a SECOND call site be added elsewhere while the
 // original keeps matching and the claim quietly stops being true. So count
 // them rather than trusting the scope.
+// Stage 4: TWO shapes — the ETH swap and the ERC-20 twin — inside the one
+// `_swap` body, each exactly once; both counted, both held to `floor_`.
 const poolSwapCalls = [
   ...bigRed.matchAll(/swapQuoteForToken\{value: [^}]*\}\(([\s\S]*?)\);/g),
 ].map((m) => m[1].trim());
+const poolSwapCallsQuote = [
+  // `.name(` — a CALL; the interface declaration has no receiver.
+  ...bigRed.matchAll(/\.swapExactQuoteForToken\(([\s\S]*?)\);/g),
+].map((m) => m[1].trim());
 check(
-  poolSwapCalls.length === 1,
-  `Big Red swaps against the pool from exactly ONE call site (found ${poolSwapCalls.length})`,
-  poolSwapCalls.join("  |  ")
+  poolSwapCalls.length === 1 && poolSwapCallsQuote.length === 1 &&
+    swapBody.includes("swapQuoteForToken{value:") && swapBody.includes("swapExactQuoteForToken("),
+  `Big Red swaps against the pool from exactly ONE call site per quote shape, both in _swap (found ${poolSwapCalls.length} ETH, ${poolSwapCallsQuote.length} ERC-20)`,
+  [...poolSwapCalls, ...poolSwapCallsQuote].join("  |  ")
 );
 check(
   poolSwapCalls.length === 1 &&
     /^floor_,\s*address\(0\),\s*block\.timestamp$/.test(poolSwapCalls[0]) &&
+    poolSwapCallsQuote.length === 1 &&
+    /^quoteIn,\s*floor_,\s*block\.timestamp$/.test(poolSwapCallsQuote[0]) &&
     /if \(out < floor_\) revert SlippageExceeded\(\);/.test(swapBody),
-  "and every swap passes that floor to the pool with NO referrer AND re-checks the fill"
+  "and every swap passes that floor to the pool (ETH: with NO referrer) AND re-checks the fill"
 );
 check(
   /_swap\(p, toBuy, auto_ \? _derivedFloor\(p, toBuy\) : minTokensOut\)/.test(fireBody),
@@ -570,7 +705,8 @@ console.log("\n── C3. Every asset the vault holds has an exit ──");
 //
 // So: the body must exist, must move value, and must carry NO threshold gate.
 const EXIT_MOVES = {
-  withdrawQuote: /payable\(creator\)\.call\{value: amount\}\(""\)/,
+  // Stage 4: in the vault's quote — ETH by call, an ERC-20 by transfer.
+  withdrawQuote: /SigmaQuoteTransfer\.push\(quote, creator, amount\)/,
   withdrawTokens: /IERC20\(token\)\.transfer\(creator, amount\)/,
   removeLiquidityToCreator: /removeLiquidity\(/,
   claimFromPool: /claim\(\)|claimTokens\(\)/,
@@ -720,8 +856,7 @@ console.log("\n── C3b. Every asset the POOL holds has an exit too ──");
   // Check (1) by requiring the gate on each entrypoint, because a future
   // entrypoint without one silently re-opens it.
   for (const fn of ["swapQuoteForToken", "swapTokenForQuote", "addLiquidity"]) {
-    const body =
-      poolSrc.match(new RegExp(`function ${fn}\\([\\s\\S]*?\\n    \\}`))?.[0] ?? "";
+    const body = bodyOf(poolSrc, fn);
     check(
       /if \(!seeded\) revert NotSeeded\(\);/.test(body),
       `${fn}() cannot run before seed(), so it cannot credit before it either`
@@ -855,8 +990,7 @@ console.log("\n── C4b. Neither side of the pool accepts a zero-output trade 
   // minQuoteOut = 0 the default. programs/sigma-dex guards `out_gross > 0`.
   const sellBody =
     poolSrc5.match(/function swapTokenForQuote\([\s\S]*?\n    \}/)?.[0] ?? "";
-  const buyBody =
-    poolSrc5.match(/function swapQuoteForToken\([\s\S]*?\n    \}/)?.[0] ?? "";
+  const buyBody = bodyOf(poolSrc5, "swapQuoteForToken");
   check(sellBody.length > 0 && buyBody.length > 0, "both swap functions were found");
   check(
     /if \(out == 0\) revert ZeroAmount\(\);/.test(buyBody),
@@ -969,15 +1103,16 @@ check(
 // between the declaration and the use would defeat all three at once. Anchored
 // explicitly: nothing may touch `quote`/`tokens` between the two.
 check(
-  /uint256 quote = expectedQuote;[\s\S]{0,400}?reserveQuote = quote;/.test(pool) &&
-    !/\bquote =(?! expectedQuote)/.test(
-      pool.slice(pool.indexOf("uint256 quote = expectedQuote;"), pool.indexOf("reserveQuote = quote;"))
+  // Stage 4: the local is `seedQuote` (`quote` is now the pool's quote asset).
+  /uint256 seedQuote = expectedQuote;[\s\S]{0,400}?reserveQuote = seedQuote;/.test(pool) &&
+    !/\bseedQuote =(?! expectedQuote)/.test(
+      pool.slice(pool.indexOf("uint256 seedQuote = expectedQuote;"), pool.indexOf("reserveQuote = seedQuote;"))
     ),
   "the ETH reserve reaches the assignment unmodified from the argument"
 );
 check(
-  /reserveQuote = quote;[\s\S]{0,80}?reserveToken = tokens;/.test(pool) &&
-    /uint256 quote = expectedQuote;/.test(pool) &&
+  /reserveQuote = seedQuote;[\s\S]{0,80}?reserveToken = tokens;/.test(pool) &&
+    /uint256 seedQuote = expectedQuote;/.test(pool) &&
     // The TOKEN side too. Checking only the quote side left the other half of
     // the donation vector — a token transfer moves the opening ratio just as an
     // ETH one does, in the opposite direction.

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Test, console2} from "forge-std/Test.sol";
-import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {console2} from "forge-std/Test.sol";
+import {MarketTestBase} from "./MarketTestBase.sol";
+import {SigmaLaunchFactory} from "../../contracts/evm/SigmaLaunchFactory.sol";
+import {SigmaMarket} from "../../contracts/evm/SigmaMarket.sol";
+import {SigmaMarketLens} from "../../contracts/evm/SigmaMarketLens.sol";
 import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
@@ -10,7 +13,8 @@ import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
 import {SigmaLaunchToken} from "../../contracts/evm/SigmaLaunchToken.sol";
 
 /// The gas report's source: the same operation on a plain SigmaLaunchToken and
-/// on a SigmaBagworkToken, measured as the gas the CALLER pays for the whole
+/// on a SigmaBagworkToken (each on its own SigmaMarket from one
+/// SigmaLaunchFactory), measured as the gas the CALLER pays for the whole
 /// venue call. Run with `forge test --match-contract SigmaBagworkGasTest -vv`.
 /// Every Bagwork path is O(1): nothing here loops over holders, and the only
 /// external reads are the pool's reserves on an outflow that reaches the wall.
@@ -24,7 +28,7 @@ import {SigmaLaunchToken} from "../../contracts/evm/SigmaLaunchToken.sol";
 /// every walled outflow on every EVM Bagwork launch is 17,545 gas (7.7%)
 /// cheaper. The non-walled lines moved by about 38 gas, which is the smaller
 /// contract paying off, not a behaviour change.
-contract SigmaBagworkGasTest is Test {
+contract SigmaBagworkGasTest is MarketTestBase {
     uint256 internal constant BPS = 10_000;
     address internal constant TREASURY = address(0x7EEA);
     address internal constant CREATOR = address(0xC0FFEE);
@@ -32,37 +36,41 @@ contract SigmaBagworkGasTest is Test {
     address internal constant B = address(0xB2);
     address internal constant C = address(0xC3);
 
-    SigmaBondingCurve internal curve;
+    SigmaLaunchFactory internal launchpad;
+    SigmaMarketLens internal lens;
     SigmaBagworkToken internal bag;
     SigmaLaunchToken internal plain;
     SigmaPool internal bagPool;
     SigmaPool internal plainPool;
 
     function setUp() public {
-        curve = new SigmaBondingCurve(address(this), TREASURY, 30 ether, 1 wei, 0, false, address(0), address(new SigmaPoolFactory()));
+        launchpad = _newFactory(address(this), TREASURY, 30 ether, 1 wei, 0, false, address(0), address(new SigmaPoolFactory()));
+        lens = _lens(launchpad);
         SigmaBagworkFactory factory = new SigmaBagworkFactory();
-        curve.setBagworkConfig(address(factory));
+        launchpad.setBagworkConfig(address(factory));
         vm.prank(CREATOR);
-        bag = SigmaBagworkToken(curve.createBagworkLaunch("Bagwork", "BAG", 0, 0, 300, 0));
+        bag = SigmaBagworkToken(launchpad.createBagworkLaunch("Bagwork", "BAG", 0, 0, 300, 0));
         vm.prank(CREATOR);
-        plain = SigmaLaunchToken(curve.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0));
+        plain = SigmaLaunchToken(launchpad.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0));
         vm.warp(vm.getBlockTimestamp() + 3);
     }
 
     function _buy(address t, address w, uint256 q) internal returns (uint256 gas) {
+        SigmaMarket m = _mkt(launchpad, t);
         vm.deal(w, w.balance + q);
         vm.prank(w);
         gas = gasleft();
-        curve.buy{value: q}(t, 1, address(0), type(uint256).max);
+        m.buy{value: q}(t, 1, address(0), type(uint256).max);
         gas -= gasleft();
     }
 
     function _sell(address t, address w, uint256 amt) internal returns (uint256 gas) {
+        SigmaMarket m = _mkt(launchpad, t);
         vm.prank(w);
-        SigmaLaunchToken(t).approve(address(curve), amt);
+        SigmaLaunchToken(t).approve(address(m), amt);
         vm.prank(w);
         gas = gasleft();
-        curve.sell(t, amt, 0, address(0), type(uint256).max);
+        m.sell(t, amt, 0, address(0), type(uint256).max);
         gas -= gasleft();
     }
 
@@ -74,27 +82,28 @@ contract SigmaBagworkGasTest is Test {
     }
 
     function _graduateInto(address t) internal returns (SigmaPool p) {
-        (,,, uint256 refund) = curve.quoteBuy(t, 1_000 ether);
+        SigmaMarket market = _mkt(launchpad, t); // this token's venue
+        (,,, uint256 refund) = lens.quoteBuy(t, 1_000 ether);
         uint256 crossing = 1_000 ether - refund;
-        vm.deal(address(curve), address(curve).balance + crossing);
+        vm.deal(address(market), address(market).balance + crossing);
         // ⚠️ THE VENUE BUYING FROM ITSELF CAN NAME NO FLOOR (review 2026-11-04).
-        // The curve's tokens move curve -> curve, so the buyer's balance delta
+        // The market's tokens move market -> market, so the buyer's balance delta
         // the floor is measured on is 0, and a zero floor now reverts
         // MinTokensOutZero (Solana 6114 parity). This device is test-only — no
-        // production path has the curve call its own buy() — so the floor read
-        // is satisfied by mocking ONLY the two balanceOf(curve) reads _buy makes
+        // production path has the market call its own buy() — so the floor read
+        // is satisfied by mocking ONLY the two balanceOf(market) reads _buy makes
         // (before/after), then cleared. Nothing the specs measure reads them.
         {
             bytes[] memory reads = new bytes[](2);
             reads[0] = abi.encode(uint256(0));
             reads[1] = abi.encode(uint256(1));
-            vm.mockCalls(t, abi.encodeWithSignature("balanceOf(address)", address(curve)), reads);
+            vm.mockCalls(t, abi.encodeWithSignature("balanceOf(address)", address(market)), reads);
         }
-        vm.prank(address(curve));
-        curve.buy{value: crossing}(t, 1, address(0), type(uint256).max);
+        vm.prank(address(market));
+        market.buy{value: crossing}(t, 1, address(0), type(uint256).max);
         vm.clearMockedCalls();
-        curve.graduate(t);
-        p = SigmaPool(payable(curve.migrate(t)));
+        market.graduate(t);
+        p = SigmaPool(payable(market.migrate(t)));
     }
 
     function test_gasReport() public {

@@ -29,6 +29,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { readSolResolved } from "./lib/sol-libs.mjs";
 import { CHAINS } from "../src/lib/marketTokens/dexscreener";
 import {
   bondingTierFor,
@@ -70,6 +71,13 @@ const ROOT = join(__dirname, "..");
 // quoting a different number is lying about the price").
 const LAUNCHPAD_RS = join(ROOT, "programs/sigma-launchpad/src/constants.rs");
 const CURVE_SOL = join(ROOT, "contracts/evm/SigmaBondingCurve.sol");
+// The EVM fee arithmetic's ONE source since the per-token split (stage 1): the
+// legs, the split cuts, the Golden Hour waiver and the split rules live in
+// this inlined library, and every venue calls it. Body checks read the
+// formula HERE and the venue's CALL there (scripts/lib/sol-libs.mjs resolves
+// the venues' constant aliases to this file's literals).
+const FEE_LIB_SOL = join(ROOT, "contracts/evm/SigmaFeeSplit.sol");
+const solFn = (src: string, name: string) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n    \\}`))?.[0] ?? "";
 const DEX_RS = join(ROOT, "programs/sigma-dex/src/constants.rs");
 
 let failures = 0;
@@ -94,7 +102,9 @@ function rustConst(file: string, name: string): number | null {
 
 /** The same, for `uint16 public constant NAME = 123;` in Solidity. */
 function solConst(file: string, name: string): number | null {
-  const src = stripComments(readFileSync(file, "utf8"), ".sol");
+  // Library aliases resolved first (scripts/lib/sol-libs.mjs): the venues
+  // declare `X = SigmaFeeSplit.X`, and the literal lives in the library.
+  const src = stripComments(readSolResolved(file), ".sol");
   const m = src.match(new RegExp(`uint16 public constant ${name}\\s*=\\s*(\\d+)`));
   return m ? Number(m[1]) : null;
 }
@@ -882,23 +892,36 @@ function main() {
     // property on this chain, which is why the single write is pinned.
     {
       const curveSrc = stripComments(readFileSync(CURVE_SOL, "utf8"), ".sol");
-      const remainder = curveSrc.match(/treasuryCut\s*=\s*fee\s*-\s*creatorLeg\s*-\s*lpCut\s*;/g) ?? [];
+      const feeLibSrc = stripComments(readFileSync(FEE_LIB_SOL, "utf8"), ".sol");
+      // The remainder is SigmaFeeSplit.legs; the curve must take its legs
+      // from there and write treasuryCut nowhere itself.
+      const LEGS_CALL = "(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut) = SigmaFeeSplit.legs(fee);";
+      check(
+        curveSrc.split(LEGS_CALL).length === 2 && !/fee \* (?:CREATOR|LP|TREASURY)_FEE_BPS/.test(solFn(curveSrc, "_routeFee")),
+        "BY SOURCE: SigmaBondingCurve._routeFee takes its three legs from SigmaFeeSplit.legs(fee) — once — and re-derives none locally"
+      );
+      const remainder = feeLibSrc.match(/treasuryCut\s*=\s*fee\s*-\s*creatorLeg\s*-\s*lpCut\s*;/g) ?? [];
       check(
         remainder.length === 1,
-        `BY SOURCE: SigmaBondingCurve takes the treasury as the remainder after the creator LEG + lp (${remainder.length} site) — before the leg is divided`
+        `BY SOURCE: SigmaFeeSplit.legs takes the treasury as the remainder after the creator LEG + lp (${remainder.length} site) — before the leg is divided`
       );
       // ⚠️ COMPOUND ASSIGNMENTS COUNT. This matched `treasuryCut =` only, so a
       // `treasuryCut -= x;` would have passed it while the sentence it prints
       // was false. Widened to every assignment operator; the count stays ONE.
       // The split (2026-10-11) divides the CREATOR leg and never touches this
       // remainder, which is exactly what the single write proves.
-      const anyTreasuryWrite = curveSrc.match(/\btreasuryCut\b\s*[-+*/]?=(?!=)/g) ?? [];
+      const anyTreasuryWrite = [
+        ...(feeLibSrc.match(/\btreasuryCut\b\s*[-+*/]?=(?!=)/g) ?? []),
+        ...(curveSrc.replace(LEGS_CALL, "").match(/\btreasuryCut\b\s*[-+*/]?=(?!=)/g) ?? []),
+      ];
       check(
         anyTreasuryWrite.length === 1,
         `  └ and that remainder is the ONLY write to treasuryCut (${anyTreasuryWrite.length}, compound assignments included) — nothing re-cuts Sigma's leg afterwards, no share of the split included`
       );
       check(
-        /devCut\s*=\s*creatorLeg\s*-\s*teamCut\s*-\s*holdersCut\s*;/.test(curveSrc) && !/referralCut/.test(curveSrc),
+        /devCut\s*=\s*creatorLeg\s*-\s*teamCut\s*-\s*holdersCut\s*;/.test(solFn(feeLibSrc, "cuts")) &&
+          /SigmaFeeSplit\.cuts\(creatorLeg, s\.teamBps, s\.holdersBps\)/.test(curveSrc) &&
+          !/referralCut/.test(curveSrc + feeLibSrc),
         "  └ and the leg is divided INSIDE itself — the dev share is the leg less team and holders — with no referral term left anywhere in the contract"
       );
     }
@@ -1696,6 +1719,7 @@ function main() {
     // and the legs sum in THREE terms. §2b and §3b pin the figures; this pins
     // the division.
     const curveSol = stripComments(readFileSync(CURVE_SOL, "utf8"), ".sol");
+    const feeLibSol = stripComments(readFileSync(FEE_LIB_SOL, "utf8"), ".sol");
     const poolSol = stripComments(readFileSync(join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8"), ".sol");
     check(
       solConst(CURVE_SOL, "CREATOR_FEE_BPS") === 70 && solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null,
@@ -1704,12 +1728,15 @@ function main() {
     check(
       /mapping\(address => LaunchSplit\) public splits;/.test(curveSol) &&
         /function createLaunchSplit\(/.test(curveSol) &&
-        /if \(uint256\(s\.teamBps\) \+ s\.devBps \+ s\.holdersBps != CREATOR_FEE_BPS\) revert SplitSumMismatch\(\);/.test(curveSol),
-      "and records the split per token (splits[token]) from createLaunchSplit, refusing a sum that is not the leg (SplitSumMismatch)"
+        /SigmaFeeSplit\.checkSplit\(\s*s\.teamWallet, s\.teamBps, s\.devBps, s\.holdersBps, s\.hourUtc, msg\.sender, bigRedBuybackBps\s*\)/.test(curveSol) &&
+        /if \(uint256\(teamBps\) \+ devBps \+ holdersBps != CREATOR_FEE_BPS\) revert SplitSumMismatch\(\);/.test(solFn(feeLibSol, "checkSplit")),
+      "and records the split per token (splits[token]) from createLaunchSplit, refusing a sum that is not the leg (SplitSumMismatch, in SigmaFeeSplit.checkSplit)"
     );
     check(
-      /uint256 creatorLeg = \(fee \* CREATOR_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 lpCut = \(fee \* LP_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 treasuryCut = fee - creatorLeg - lpCut;/.test(curveSol) &&
-        /uint256 teamCut = _shareOfLeg\(creatorLeg, s\.teamBps\);\s*uint256 holdersCut = _shareOfLeg\(creatorLeg, s\.holdersBps\);\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(curveSol) &&
+      /uint256 creatorLeg = \(fee \* CREATOR_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 lpCut = \(fee \* LP_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 treasuryCut = fee - creatorLeg - lpCut;/.test(solFn(feeLibSol, "legs")) &&
+        /uint256 teamCut = shareOfLeg\(creatorLeg, teamBps\);\s*uint256 holdersCut = shareOfLeg\(creatorLeg, holdersBps\);\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(solFn(feeLibSol, "cuts")) &&
+        /\(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut\) = SigmaFeeSplit\.legs\(fee\);/.test(curveSol) &&
+        /SigmaFeeSplit\.cuts\(creatorLeg, s\.teamBps, s\.holdersBps\)/.test(curveSol) &&
         /claimable\[s\.teamWallet\] \+= teamCut;/.test(curveSol) &&
         /claimable\[m\.token\] \+= holdersCut;/.test(curveSol) &&
         /claimable\[m\.bigRed == address\(0\) \? m\.creator : m\.bigRed\] \+= devCut;/.test(curveSol) &&
@@ -1717,9 +1744,46 @@ function main() {
       "and _routeFee divides the leg by the same floor-floor-remainder rule — team to the locked wallet, holders to the Gold token, the dev to the creator or the Big Red vault (O3) — with Sigma's treasury the remainder of the FEE, untouched by any share"
     );
     check(
-      /function _shareOfLeg\(uint256 creatorLeg, uint16 share\)[\s\S]{0,200}?\(creatorLeg \* share\) \/ CREATOR_FEE_BPS/.test(curveSol),
-      "and _shareOfLeg is `leg × share / CREATOR_FEE_BPS` — the ratio, with the chain's own leg as the denominator"
+      /function shareOfLeg\(uint256 creatorLeg, uint16 share\)[\s\S]{0,200}?\(creatorLeg \* share\) \/ CREATOR_FEE_BPS/.test(feeLibSol),
+      "and SigmaFeeSplit.shareOfLeg is `leg × share / CREATOR_FEE_BPS` — the ratio, with the chain's own leg as the denominator"
     );
+    // ── The per-token SigmaMarket (one per launch, created by
+    // SigmaLaunchFactory): the SAME library division, credited from the
+    // market's IMMUTABLE split — no storage record and no argument can reach
+    // a destination. The factory publishes the constants as library aliases.
+    {
+      const marketSol = stripComments(readFileSync(join(ROOT, "contracts/evm/SigmaMarket.sol"), "utf8"), ".sol");
+      const factorySol = join(ROOT, "contracts/evm/SigmaLaunchFactory.sol");
+      const mRoute = solFn(marketSol, "_routeFee");
+      check(
+        solConst(factorySol, "TRADE_FEE_BPS") === 130 &&
+          solConst(factorySol, "CREATOR_FEE_BPS") === 70 &&
+          solConst(factorySol, "LP_FEE_BPS") === 20 &&
+          solConst(factorySol, "TREASURY_FEE_BPS") === 40 &&
+          solConst(factorySol, "REFERRAL_FEE_BPS") === null &&
+          !/REFERRAL_FEE_BPS|referralCut/.test(marketSol),
+        "SigmaLaunchFactory publishes 130 = 70 + 20 + 40 from SigmaFeeSplit, and neither it nor SigmaMarket names a referral constant"
+      );
+      check(
+        mRoute.includes("(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut) = SigmaFeeSplit.legs(fee);") &&
+          /SigmaFeeSplit\.cuts\(creatorLeg, _teamBps, _holdersBps\)/.test(mRoute) &&
+          !/fee \* (?:CREATOR|LP|TREASURY)_FEE_BPS/.test(mRoute) &&
+          /claimable\[_teamWallet\] \+= teamCut;/.test(mRoute) &&
+          /claimable\[token\] \+= holdersCut;/.test(mRoute) &&
+          /claimable\[bigRed == address\(0\) \? creator : bigRed\] \+= devCut;/.test(mRoute) &&
+          /protocolFeeReserve \+= treasuryCut;/.test(mRoute) &&
+          !/\btreasuryCut\b\s*[-+*/]?=(?!=)/.test(mRoute.replace("(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut) = SigmaFeeSplit.legs(fee);", "")),
+        "SigmaMarket._routeFee takes its legs from SigmaFeeSplit.legs and divides the leg with SigmaFeeSplit.cuts over its IMMUTABLE split — team to the locked wallet, holders to the token, dev to the creator or Big Red — and never re-cuts Sigma's remainder"
+      );
+      check(
+        /address private immutable _teamWallet;/.test(marketSol) &&
+          /uint16 private immutable _teamBps;/.test(marketSol) &&
+          /uint16 private immutable _holdersBps;/.test(marketSol) &&
+          /SigmaFeeSplit\.checkSplit\(/.test(solFn(marketSol, "constructor") || marketSol.slice(marketSol.indexOf("constructor(Init memory p)"))) &&
+          /return SigmaFeeSplit\.holdersCutOf\(fee, _holdersBps\);/.test(marketSol),
+        "and its split is IMMUTABLE (locked forever, no setter), checked by SigmaFeeSplit.checkSplit at construction, and its Golden Hour waives the holders cut only"
+      );
+    }
     check(
       solConst(join(ROOT, "contracts/evm/SigmaPool.sol"), "CREATOR_FEE_BPS") === 70 &&
         solConst(join(ROOT, "contracts/evm/SigmaPool.sol"), "REFERRAL_FEE_BPS") === null &&

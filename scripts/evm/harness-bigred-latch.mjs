@@ -41,6 +41,8 @@ const check = (ok, msg, detail) => {
 const pad32 = (h) => h.replace(/^0x/, "").padStart(64, "0");
 const encUint = (v) => pad32(BigInt(v).toString(16));
 const encAddr = (a) => pad32(a.replace(/^0x/, "").toLowerCase());
+/// Stage 4: SigmaPool and SigmaBigRed take a trailing quote; address(0) = native ETH.
+const NATIVE_QUOTE = "0x" + "00".repeat(20);
 const sel = (sig) => bytesToHex(keccak256(utf8ToBytes(sig))).slice(0, 10);
 
 // Every trade below passes a zero referrer word, and the word is RETIRED AND
@@ -75,6 +77,10 @@ const SEL = {
     "createLaunchSplit(string,string,uint32,uint8,address,uint16,uint16,uint16,uint16,uint256)"
   ),
   markets: sel("markets(address)"),
+  // The per-token venue: the factory registers each launch's SigmaMarket, and
+  // every trade, graduation, migration and markets() read goes to THAT market.
+  marketOf: sel("marketOf(address)"),
+  vaultCurve: sel("curve()"),
   buy: sel("buy(address,uint256,address,uint256)"),
   graduate: sel("graduate(address)"),
   migrate: sel("migrate(address)"),
@@ -258,8 +264,14 @@ async function main() {
   // against this one a single buy overshoots graduation and the run stops
   // exercising the path it is meant to measure.
   const GRAD_BUY = 10n ** 18n / 2n; // 0.5 ETH
-  const curve = await deploy(
-    artifact("SigmaBondingCurve"),
+  // ⚠️ THE PER-TOKEN VENUE. SigmaLaunchFactory takes SigmaBondingCurve's eight
+  // constructor arguments in the same order and owns the creates and the admin;
+  // each launch gets its OWN SigmaMarket (resolved with marketOf(token) below),
+  // which is what buys, graduates, migrates, seeds the pool and — the part this
+  // file cares about — is the `curve` Big Red's vault and the `launchpad` the
+  // pool are bound to. `market` below is where every `curve` used to be.
+  const launchFactory = await deploy(
+    artifact("SigmaLaunchFactory"),
     encAddr(CREATOR.toString()) +
       encAddr(TREASURY.toString()) +
       encUint(initVirtualQuote) +
@@ -269,7 +281,7 @@ async function main() {
       encAddr(factory.toString()) +
       encAddr(poolFactory.toString())
   );
-  check(!!curve, `curve at ${curve}`);
+  check(!!launchFactory, `launch factory at ${launchFactory}`);
 
   // buyback 50/50, auto trigger 1 wei of market cap — met the moment a pool has
   // any reserves, so the TRIGGER is never what this harness is measuring.
@@ -277,25 +289,37 @@ async function main() {
   // the snipe tax decays over the first 3 seconds; creating and buying in the
   // same second leaves the tax at 99%, so 400 ETH of buys puts 4 ETH on the
   // curve and graduation never arrives. The buys below run at t=100.
-  const created = await call(CREATOR, curve, encodeCreateLaunch("BigRed", "BRED", 5000, 1), 0n, 0);
+  const created = await call(CREATOR, launchFactory, encodeCreateLaunch("BigRed", "BRED", 5000, 1), 0n, 0);
   if (created.execResult.exceptionError) {
     console.error("createLaunchSplit reverted:", revertName(created));
     process.exit(1);
   }
   const token = "0x" + bytesToHex(created.execResult.returnValue).slice(-40);
-  const mkt = await call(CREATOR, curve, SEL.markets + encAddr(token));
+  const marketAddr = "0x" + pad32(
+    bytesToHex((await call(CREATOR, launchFactory, SEL.marketOf + encAddr(token))).execResult.returnValue ?? new Uint8Array())
+  ).slice(-40);
+  check(BigInt(marketAddr) !== 0n, `the factory registered the token's market at ${marketAddr}`);
+  const market = Address.fromString(marketAddr);
+  const mkt = await call(CREATOR, market, SEL.markets + encAddr(token));
   const words = bytesToHex(mkt.execResult.returnValue).slice(2).match(/.{64}/g);
   const vaultAddr = "0x" + words[11].slice(-40); // Market.bigRed
   check(/^0x[0-9a-f]{40}$/.test(vaultAddr) && BigInt(vaultAddr) !== 0n, `Big Red vault at ${vaultAddr}`);
   const vault = Address.fromString(vaultAddr);
+  // The vault's venue is the MARKET, not the factory: its sweep, its buyback
+  // swaps and setPool's launchpad() guard all key on this address.
+  check(
+    ("0x" + bytesToHex((await call(CREATOR, vault, SEL.vaultCurve)).execResult.returnValue).slice(-40)).toLowerCase() ===
+      marketAddr.toLowerCase(),
+    "and the vault's curve() is that market"
+  );
 
   console.log("\n── Driving it to graduation and seeding the pool ──");
-  const gradTarget = await readUint(curve, SEL.graduationQuote);
+  const gradTarget = await readUint(launchFactory, SEL.graduationQuote);
   let graduated = false;
   for (let i = 0; i < 40 && !graduated; i += 1) {
-    const b = await call(BUYER, curve, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, GRAD_BUY);
+    const b = await call(BUYER, market, SEL.buy + encAddr(token) + encUint(1) + NO_REFERRER + NO_DEADLINE, GRAD_BUY);
     if (b.execResult.exceptionError) { console.log("   buy", i, "reverted:", revertName(b)); break; }
-    const g = await call(CREATOR, curve, SEL.graduate + encAddr(token));
+    const g = await call(CREATOR, market, SEL.graduate + encAddr(token));
     // NotGraduatable on the early rounds is expected — the loop is what gets
     // the curve to the threshold. Only a failed BUY is a setup problem.
     if (!g.execResult.exceptionError) graduated = true;
@@ -304,7 +328,7 @@ async function main() {
 
   // ⚠️ EVERY WAY VALUE CAN REACH THE POOL BEFORE seed() RUNS.
   // Since the 2026-11-01 review (EVM-1/6) migrate(token) DEPLOYS the pool
-  // through the curve's poolFactory and seeds it in the same call, so the old
+  // through the poolFactory (now from the per-token market) and seeds it in the same call, so the old
   // deployed-but-unseeded window — where skim() could credit a donation that
   // seed() then credited again — no longer exists. What remains is value sent
   // to the pool's address BEFORE it has code: the factory deploys with plain
@@ -340,7 +364,8 @@ async function main() {
     "and every pre-deployment token transfer — while the address still has NO code"
   );
 
-  const migrated = await call(CREATOR, curve, SEL.migrate + encAddr(token));
+  // On the market; CREATOR is the factory's authority, which migrate reads live.
+  const migrated = await call(CREATOR, market, SEL.migrate + encAddr(token));
   check(!migrated.execResult.exceptionError, `pool seeded at ${pool}`, revertName(migrated));
   check(
     !migrated.execResult.exceptionError &&
@@ -354,10 +379,11 @@ async function main() {
   // it forever with no override.
   const decoy = await deploy(
     artifact("SigmaPool"),
-    encAddr(curve.toString()) +
+    encAddr(market.toString()) +
       encAddr(token) +
       encAddr(CREATOR.toString()) +
-      encAddr(TREASURY.toString())
+      encAddr(TREASURY.toString()) +
+      encAddr(NATIVE_QUOTE) // Stage 4: the pool's quote; address(0) = ETH
   );
   check(
     !(await readBool(decoy, SEL.seeded)),
@@ -373,7 +399,7 @@ async function main() {
   // ⚠️ AND THE TWO IDENTITY GUARDS, WHICH THE DECOY ABOVE CANNOT REACH.
   // That decoy is built with the SAME launchpad and the SAME token as the real
   // pool — deliberately, since it tests the `seeded()` rail — so
-  // `token() != token` and `launchpad() != curve` are both FALSE for it and
+  // `token() != token` and `launchpad() != curve` (the market) are both FALSE for it and
   // neither can ever fire. Deleting both lines from SigmaBigRed left every
   // check in this section green. Two more decoys, to drive those two guards.
   //
@@ -388,10 +414,11 @@ async function main() {
     const OTHER = Address.fromString("0x" + "cd".repeat(20));
     const wrongToken = await deploy(
       artifact("SigmaPool"),
-      encAddr(curve.toString()) +
+      encAddr(market.toString()) +
         encAddr(OTHER.toString()) +
         encAddr(CREATOR.toString()) +
-        encAddr(TREASURY.toString())
+        encAddr(TREASURY.toString()) +
+        encAddr(NATIVE_QUOTE)
     );
     const setWrongToken = await call(CREATOR, vault, SEL.setPool + encAddr(wrongToken.toString()));
     check(
@@ -405,7 +432,8 @@ async function main() {
       encAddr(OTHER.toString()) +
         encAddr(token) +
         encAddr(CREATOR.toString()) +
-        encAddr(TREASURY.toString())
+        encAddr(TREASURY.toString()) +
+        encAddr(NATIVE_QUOTE)
     );
     const setWrongPad = await call(CREATOR, vault, SEL.setPool + encAddr(wrongPad.toString()));
     check(
@@ -1018,7 +1046,7 @@ async function main() {
     const freshVault = async () => {
       const v = await deploy(
         artifact("SigmaBigRed"),
-        encAddr(CREATOR.toString()) + encAddr(token) + encAddr(curve.toString()) + encUint(5000) + encUint(1)
+        encAddr(CREATOR.toString()) + encAddr(token) + encAddr(market.toString()) + encUint(5000) + encUint(1) + encAddr(NATIVE_QUOTE)
       );
       const set = await call(CREATOR, v, SEL.setPool + encAddr(pool.toString()));
       check(!set.execResult.exceptionError, "  a fresh vault is pointed at the live pool", revertName(set));

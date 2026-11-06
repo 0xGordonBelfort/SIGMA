@@ -177,7 +177,9 @@ import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { resolveSniperPlan } from "@/lib/launchpad/sniperMode";
 import { executionFeeLamports } from "@/lib/launchpad/firstBuy";
 import { ATOMIC_CREATE_BUY_COMPUTE_UNITS } from "@/lib/solana/atomicLaunch";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { readFreshNativeUsdSync, useNativeUsd, useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { quoteAssetByKey, type QuoteAsset } from "@/lib/launchpad/quoteAssets";
+import { evmBigRedTriggerRaw, evmQuoteUsdPrice, type EvmBigRedTrigger } from "@/lib/evm/bigRedTrigger";
 import {
   MarketingAllocationConfig,
   marketingWindowLabel,
@@ -592,6 +594,9 @@ export function LaunchCreateInline({
   // the live rate (the program charges SOL); withheld when the rate is
   // down — never a hardcoded conversion.
   const { price: createSolUsd } = useSolUsd();
+  // Robinhood's native rate — what converts a USD Big Red target into wei on
+  // a native-ETH market. Never the SOL rate (useNativeUsd's warning).
+  const { price: createEthUsd } = useNativeUsd("robinhood");
   const gradTargetUsd =
     createSolUsd != null
       ? `$${Math.round(PRESALE_GRADUATION_SOL * createSolUsd).toLocaleString()}`
@@ -766,6 +771,12 @@ export function LaunchCreateInline({
    *  unless a supported pair is picked, and on Robinhood always (the curve
    *  takes no quote parameter). */
   const nativeQuoteKey = isRobinhood ? "robinhood:native" : "solana:sol";
+  /** The Robinhood market's quote asset — the units Big Red's trigger is
+   *  signed in (wei on native ETH, the token's base units otherwise) — and
+   *  the live rate for it. Null off Robinhood. */
+  const evmMarketQuote: QuoteAsset | null = isRobinhood ? quoteAssetByKey(quoteAssetKey) : null;
+  const evmMarketQuoteUsd: number | null =
+    evmMarketQuote == null ? null : evmQuoteUsdPrice(evmMarketQuote, evmMarketQuote.class === "native" ? createEthUsd : null);
   /** Why the pair moved without the creator touching it — shown in step 4. */
   const [pairNotice, setPairNotice] = useState<string | null>(null);
   // A chain switch re-prices the market in the new chain's coin: a Solana
@@ -798,13 +809,10 @@ export function LaunchCreateInline({
     "MANUAL"
   );
   // Robinhood's vault is deployed inside the create transaction with every
-  // setting `immutable`, and the USD target has no ETH conversion on this
-  // screen — so the mode is Manual on that chain. Folded here so the picker
-  // never shows an armed target the chain will not honour; handleSubmit keeps
-  // the refusal as the fail-closed twin rather than silently downgrading.
-  useEffect(() => {
-    if (isRobinhood && bigRedMode === "TARGET_MCAP") setBigRedMode("MANUAL");
-  }, [isRobinhood, bigRedMode]);
+  // setting `immutable`, the auto-trigger included. A target is converted into
+  // the market's quote units when the launch is signed (handleSubmit,
+  // evmBigRedTriggerRaw) and refused there when no live rate exists for the
+  // quote — never signed as a silent Manual.
   const [bigRedTargetMcap, setBigRedTargetMcap] = useState("");
   /** Big Red's own buyback/liquidity split, in PERCENT.
    *
@@ -1901,7 +1909,7 @@ export function LaunchCreateInline({
    * `sigma.ready` are about the Solana program id and a connected Solana
    * wallet, and a Robinhood launch needs neither.
    */
-  async function submitRobinhood() {
+  async function submitRobinhood(bigRedTrigger: EvmBigRedTrigger | null, bigRedTargetUsd: number | null) {
     setSubmitting(true);
     setError(null);
     setSuccess(null);
@@ -1958,9 +1966,12 @@ export function LaunchCreateInline({
         holdersBps: split.holdersBps,
         bigRed: {
           buybackBps: bigRedButton ? bigRedBuybackBps : 0,
-          // Manual only on this chain — see the refusal in handleSubmit.
-          autoTriggerMcapWei: 0n,
+          // In the MARKET'S quote units (wei on native ETH), worked out in
+          // handleSubmit by evmBigRedTriggerRaw; null in Manual mode. The hook
+          // refuses a trigger whose quote is not this market's.
+          autoTrigger: bigRedButton && bigRedMode === "TARGET_MCAP" ? bigRedTrigger : null,
         },
+        quoteKey: quoteAssetKey,
       });
 
       setEvmStep("Recording your launch…");
@@ -2017,19 +2028,18 @@ export function LaunchCreateInline({
           goldHourUtc: split.holdersBps > 0 ? goldHourUtc : undefined,
           // Big Red: armed at creation, the curve deployed the vault.
           bigRedButton,
-          // Manual only on this chain (refused above), so there is never a
-          // USD target to record here.
+          // The USD target the creator typed; the chain holds its conversion
+          // into the market's quote units at the rate of the signing moment.
           bigRedMode: bigRedButton ? bigRedMode : undefined,
-          bigRedTargetMcapUsd: undefined,
+          bigRedTargetMcapUsd:
+            bigRedButton && bigRedMode === "TARGET_MCAP" && bigRedTargetUsd != null ? bigRedTargetUsd : undefined,
           bigRedBuybackBps: bigRedButton ? bigRedBuybackBps : undefined,
           // Refused above, so always false — sent so the body shape is the
           // same one the route reads for every chain.
           tokenizedAgent: agentEnabled,
-          // The EVM curve takes no quote parameter: every Robinhood market is
-          // priced in the chain's native coin by construction (its reserves
-          // are msg.value), so the registry key is the native one. The
-          // Pairing step's Solana selection does not apply to this chain.
-          quoteAssetKey: "robinhood:native",
+          // The market's quote — the same key the trigger was converted for
+          // and the hook checked (native ETH on the shared curve).
+          quoteAssetKey,
           // The team wallet (`referralWallet` on the wire, F5). The route
           // re-runs the badge check before it persists this, exactly as the
           // Solana metadata route does — one rule, one implementation, both
@@ -2228,13 +2238,7 @@ export function LaunchCreateInline({
       const unsupported: string[] = [];
       if (isPresale) unsupported.push("presale mode");
       // Big Red IS supported on Robinhood — the curve deploys the vault in the
-      // same transaction. Only the auto-trigger is not: its threshold is a
-      // market cap in ETH wei, and converting a USD target needs an ETH/USD
-      // rate this screen does not have. Refusing beats inventing a conversion,
-      // which is the fail-closed rule applied to a config value.
-      if (bigRedButton && bigRedMode === "TARGET_MCAP") {
-        unsupported.push("Big Red auto-trigger (use Manual on Robinhood)");
-      }
+      // same transaction, auto-trigger included (converted below).
       if (agentEnabled) unsupported.push("Tokenized Agent");
       if (degen) unsupported.push("Degen Mode");
       if (unsupported.length > 0) {
@@ -2244,7 +2248,37 @@ export function LaunchCreateInline({
         );
         return;
       }
-      await submitRobinhood();
+      // ── BIG RED'S TRIGGER, IN THE MARKET'S QUOTE UNITS ──
+      // The vault's `autoTriggerMarketCap` is immutable and compared against
+      // the pool's TWAP market cap in quote base units: wei on native ETH, the
+      // token's own base units on an ERC-20 quote. Converted once, here, at
+      // the live rate; with no rate there is no honest conversion and the
+      // launch is refused rather than signed as manual.
+      // ⚠️ THE RATE IS READ FRESH HERE, NOT FROM THE DISPLAY HOOK. The hook
+      // keeps its last good price through an oracle outage; a rate that old
+      // signed into an immutable trigger is wrong forever, so a native quote
+      // is converted only at a rate fetched within IMMUTABLE_RATE_MAX_AGE_MS.
+      let bigRedTrigger: EvmBigRedTrigger | null = null;
+      if (bigRedButton && bigRedMode === "TARGET_MCAP") {
+        if (!evmMarketQuote) {
+          setError(`Unknown quote asset "${quoteAssetKey}". Pick a pair to continue.`);
+          return;
+        }
+        const t = evmBigRedTriggerRaw({
+          quote: evmMarketQuote,
+          targetMcapUsd: bigRedTargetNum,
+          quoteUsd: evmQuoteUsdPrice(
+            evmMarketQuote,
+            evmMarketQuote.class === "native" ? readFreshNativeUsdSync("robinhood") : null
+          ),
+        });
+        if (!t.ok) {
+          setError(`${t.reason} Try again shortly, or switch Big Red to Manual trigger.`);
+          return;
+        }
+        bigRedTrigger = t.trigger;
+      }
+      await submitRobinhood(bigRedTrigger, bigRedTrigger ? bigRedTargetNum : null);
       return;
     }
     if (!sigma.configured) {
@@ -3025,6 +3059,8 @@ export function LaunchCreateInline({
                       accent={A}
                       isRobinhood={isRobinhood}
                       solUsd={createSolUsd}
+                      evmQuote={evmMarketQuote}
+                      evmQuoteUsd={evmMarketQuoteUsd}
                       marketingBps={marketingOn ? marketingBps : 0}
                     />
                     <BigRedSplitControl
@@ -5555,6 +5591,8 @@ function BigRedConfig({
   accent,
   isRobinhood,
   solUsd,
+  evmQuote,
+  evmQuoteUsd,
   marketingBps,
 }: {
   mode: "TARGET_MCAP" | "MANUAL";
@@ -5562,9 +5600,13 @@ function BigRedConfig({
   targetMcap: string;
   setTargetMcap: (v: string) => void;
   accent: Accent;
-  /** Robinhood: Manual only — the auto-trigger needs a USD→wei conversion
-   *  this screen refuses to invent (see handleSubmit). */
+  /** Robinhood: the target is the fully diluted cap itself, signed in the
+   *  market's quote units (wei on native ETH) — see evmBigRedTriggerRaw. */
   isRobinhood: boolean;
+  /** Robinhood: the market's quote asset and its live USD price (1 for a
+   *  dollar-pegged quote; null when there is no rate, which disables Target). */
+  evmQuote: QuoteAsset | null;
+  evmQuoteUsd: number | null;
   /** Solana: the target is a USD market cap, converted when the launch is
    *  signed to the program's `target_sol` — pool RESERVES, through the
    *  graduation geometry (bigRedTargetLamportsForMcap). The live rate is the
@@ -5576,31 +5618,45 @@ function BigRedConfig({
    *  the pipeline will. */
   marketingBps: number;
 }) {
-  const solUsdAvailable = solUsd != null;
+  // On Robinhood the rate that matters is the MARKET'S quote's, not SOL's.
+  const solUsdAvailable = isRobinhood ? evmQuote != null && evmQuoteUsd != null : solUsd != null;
   // The same conversion the pipeline signs with, on the same inputs, so the
   // figure the creator reads here IS the one configure_big_red will carry —
   // priced in USD at today's rate, as every amount on this form is (the
   // display convention verify-usd-surfaces holds the create form to).
   const targetNum = parseInt(targetMcap, 10);
   const previewDepthUsd =
-    solUsd != null && Number.isFinite(targetNum) && targetNum > 0
+    !isRobinhood && solUsd != null && Number.isFinite(targetNum) && targetNum > 0
       ? bigRedTargetDepthUsd({ mcapUsd: targetNum, solUsd, marketingAllocationBps: marketingBps })
+      : null;
+  // Robinhood: the same conversion handleSubmit signs, on the same inputs, so
+  // the figure shown IS the one the vault is constructed with.
+  const evmPreview =
+    isRobinhood && evmQuote != null && Number.isFinite(targetNum) && targetNum > 0
+      ? evmBigRedTriggerRaw({ quote: evmQuote, targetMcapUsd: targetNum, quoteUsd: evmQuoteUsd })
+      : null;
+  const evmPreviewText =
+    evmPreview && evmPreview.ok && evmQuote
+      ? `Arms once the fully diluted, time-weighted market cap reaches $${targetNum.toLocaleString()} — stored on chain in ${evmQuote.symbol} at today's rate and fixed at creation, so it tracks ${evmQuote.symbol}'s price from then on.`
       : null;
   const options: {
     value: "TARGET_MCAP" | "MANUAL";
     label: string;
     desc: string;
-    /** Robinhood: the vault's trigger is fixed at creation and the USD target
-     *  has no ETH conversion here, so the option is disabled rather than
-     *  selectable-then-refused (audit 2026-10-17 §5, §10.4). */
+    /** Robinhood: the vault's trigger is fixed at creation, so with no live
+     *  rate for the market's quote the option is disabled rather than
+     *  selectable-then-refused (audit 2026-10-17 §5, §10.4). With a rate it
+     *  is converted into the quote's units at submit (evmBigRedTriggerRaw). */
     disabled?: boolean;
   }[] = [
     {
       value: "TARGET_MCAP",
       label: "Target market cap",
-      disabled: isRobinhood,
+      disabled: isRobinhood && !solUsdAvailable,
       desc: isRobinhood
-        ? "Not on Robinhood — the vault's trigger is fixed at creation and the USD target has no ETH conversion here. Manual only."
+        ? solUsdAvailable
+          ? `Arms once when the time-weighted market cap first reaches your target, converted to ${evmQuote?.symbol ?? "the market's quote"} when you sign and fixed at creation. Once armed, anyone can fire it — you can from your dashboard.`
+          : `Live ${evmQuote?.symbol ?? "quote"}/USD rate unavailable right now — the target can't be converted until it returns. Manual still works.`
         : solUsdAvailable
           ? "Auto-fires once when the pool first reaches the depth your cap means at graduation-depth liquidity — about your cap, not to the dollar."
           : "Live SOL/USD rate unavailable right now — the target can't be converted until it returns.",
@@ -5692,7 +5748,14 @@ function BigRedConfig({
               reserves their cap works out to — the exact figure that will be
               signed — rather than a restated cap. */}
           <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
-            {previewDepthUsd !== null
+            {isRobinhood
+              ? (evmPreviewText ??
+                (evmPreview && !evmPreview.ok
+                  ? evmPreview.reason
+                  : solUsdAvailable
+                    ? "Type a cap to see what the vault stores."
+                    : `Needs the live ${evmQuote?.symbol ?? "quote"}/USD rate to convert the target.`))
+              : previewDepthUsd !== null
               ? `Stored on chain as the pool depth a $${targetNum.toLocaleString()} cap (fully diluted) means at graduation-depth liquidity — about $${Math.round(previewDepthUsd).toLocaleString()} on the pool's paired side at today's rate.`
               : solUsdAvailable
                 ? "Type a cap to see the pool depth it is stored as."
