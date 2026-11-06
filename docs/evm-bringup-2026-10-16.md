@@ -48,8 +48,9 @@ The `robinhood` slug in the chain registry is network-selectable: `NEXT_PUBLIC_R
 
 | environment | `NEXT_PUBLIC_ROBINHOOD_NETWORK` | `ROBINHOOD_RPC_URL` | `NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM` |
 |---|---|---|---|
-| local (`.env.local`, git-ignored) | `testnet` | `https://rpc.testnet.chain.robinhood.com/rpc` | `0xf8845aa03e4fc0cbcd95ea739e0b094a2b8e2ee1` (the rehearsal's curve) |
-| beta — Vercel **Preview** and **Development** targets | `testnet` | same | same |
+| local (`.env.local`, git-ignored) | `testnet` | `https://rpc.testnet.chain.robinhood.com/rpc` | `0x8a6286c6a1eea7564f38287537b940cfd5a786d7` (the §1c curve, since 2026-11-06; was the 1a rehearsal's `0xf884…2ee1`) |
+| beta — Vercel **Preview**, branch `feat/marketing-allocation` ONLY (as found 2026-11-06) | `testnet` (same branch scope) | set (sensitive) | `0x8a6286c6a1eea7564f38287537b940cfd5a786d7` (updated 2026-11-06) |
+| beta — Vercel Preview, every other branch · Development | unset (mainnet) | Preview: set (sensitive) · Development: unset | unset — these targets never carried the testnet trio; adding it is a founder decision (see §1c) |
 | production — Vercel **Production** target | unset (mainnet) | unset (mainnet default) | unset until a mainnet curve exists |
 
 All three are public values; none is a secret. The browser and the server must see the same `NEXT_PUBLIC_ROBINHOOD_NETWORK`, which Vercel guarantees per target.
@@ -76,7 +77,7 @@ Seen on the fork: a sellout buy sent with exactly the node's gas estimate ran ou
 
 Launch → buy → sell on that curve (no graduation on the testnet, by decision): `launchAndBuySplit` 0/35/35 with a 0.001 ETH creator buy, token `0x5Ac7f8109f56d3C0CB0aD132e7b4032E6166bC9E` (block 149392255, tx `0xd8abfd0a…00edd5`); buy 0.002 ETH (block 149392269, tx `0x63827240…3d6d`); sell half (block 149392300, tx `0xa9558844…f60a`), 0.000975 ETH back net. All three succeeded.
 
-The 1b table still names the 1a curve. Moving `.env.local` and the Vercel Preview/Development `NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM` to `0x8a6286c6a1eea7564f38287537b940cfd5a786d7` is a separate, founder-approved step.
+Repointed 2026-11-06 on the founder's go: `.env.local` and the one Vercel entry that named the old curve (Preview, scoped to branch `feat/marketing-allocation`) now carry `0x8a6286c6a1eea7564f38287537b940cfd5a786d7`. The 1b table had described that entry as covering all Preview and Development; it never did. Setting only the curve on the other targets would be wrong on its own — without `NEXT_PUBLIC_ROBINHOOD_NETWORK=testnet` beside it the registry stays on mainnet 4663, where a testnet address has no code and the Robinhood path closes with `LAUNCHPAD_NOT_DEPLOYED`.
 
 ## 2. What is still dark after step 5
 
