@@ -237,6 +237,66 @@ check(
   "and what it encodes as autoTriggerMarketCap IS that checked trigger"
 );
 
+console.log("\n── C1c. The EVM keeper: auto-only, sized by the contract, never wasteful ──");
+// scripts/evm/bigred-keeper.ts + src/lib/evm/bigRedKeeper.ts. Each check names
+// a defect that was real on the fork or in review before it was fixed.
+const keeperLib = strip(read("src/lib/evm/bigRedKeeper.ts"));
+const keeperCli = strip(read("scripts/evm/bigred-keeper.ts"));
+check(
+  /sendWithMargin\(client, wallet, p\.vault, "fire", \[true, 0n\]\)/.test(keeperLib) && !/"fire", \[false/.test(keeperLib + keeperCli),
+  "the keeper only ever sends fire(true, 0) — the AUTO path; manual firing stays the creator's"
+);
+check(
+  /await client\.estimateContractGas\(call\)/.test(keeperLib) && !/client\.estimateGas\(/.test(keeperLib),
+  "gas is estimated with estimateContractGas (estimateGas priced an EMPTY call and every fire ran out of gas)"
+);
+check(
+  /await client\.simulateContract\(call\)/.test(keeperLib),
+  "every send is simulated first, so a refusal costs nothing"
+);
+check(
+  /if \(await at<boolean>\(vault, KEEPER_VAULT_ABI, "canAutoFire"\)\) return \{ \.\.\.read, status: "READY" \};/.test(keeperLib),
+  "READY is the vault's OWN canAutoFire() — the keeper never decides a firing is due by itself"
+);
+check(
+  /if \(depth === 0n\) return \{ \.\.\.read, status: "NO_PRIOR_BLOCK_DEPTH" \};/.test(keeperLib),
+  "a vault with no prior-block depth (its pool's seed block) is skipped, not tried"
+);
+check(
+  /if \(budgetSwept === 0n \|\| budgetSwept < floor \|\| \(budgetSwept \* BigInt\(buybackBps\)\) \/ BPS === 0n\)/.test(keeperLib),
+  "no sweep is paid for when even the swept budget cannot clear the contract's auto floor"
+);
+check(
+  /if \(budgetSwept > budgetNow\) return \{ \.\.\.read, status: "NEEDS_SWEEP" \};/.test(keeperLib) &&
+    keeperLib.indexOf('status: "NEEDS_SWEEP"') < keeperLib.indexOf('status: "READY" }'),
+  "the one-shot is never spent on a smaller balance than a sweep would give (sweep is decided BEFORE ready)"
+);
+check(
+  /opts\.onFound\(v\);\s*\}\s*from = to \+ 1n;\s*cursors\.set\(s\.address, from\);/.test(keeperLib),
+  "discovery hands each vault on BEFORE its cursor moves past it"
+);
+check(
+  /fs\.statSync\(raw\)\.isFile\(\)/.test(keeperCli) && !/readFileSync\(raw, "utf8"\)\.trim\(\)\) as Hex/.test(keeperCli) &&
+    !/BIGRED_EVM_KEEPER_PRIVATE_KEY[^\n]*\$\{raw\}/.test(keeperCli),
+  "the hot key never reaches an error message (a non-path value is not handed to readFileSync)"
+);
+check(
+  !/EVM_DEPLOYER_PRIVATE_KEY\s*\?\?|process\.env\.EVM_DEPLOYER_PRIVATE_KEY/.test(keeperCli),
+  "and there is no fallback to the deployer's key"
+);
+check(
+  /if \(process\.env\.BIGRED_EVM_KEEPER_ENABLED !== "1"\)/.test(keeperCli) && /--interval without --execute/.test(keeperCli),
+  "the sidecar loop is opt-in and refuses to run as a dry-run that looks alive"
+);
+check(
+  /const wait = strike\(vault\);/.test(keeperCli) && /swept, then:[^\n]*backing off \$\{strike\(vault\)\}/.test(keeperCli),
+  "a failed send, and a sweep that did not lead to a fire, back the vault off instead of retrying every pass"
+);
+check(
+  /instanceof WaitForTransactionReceiptTimeoutError/.test(keeperCli) && /still pending — not re-sending/.test(keeperCli),
+  "a receipt timeout is tracked as in-flight, never re-sent and never counted as a failure"
+);
+
 console.log("\n── C2. The safety rails that were dropped once ──");
 // Bare `/MAX_FIRE_BPS_OF_DEPTH/` could not fail while C2b's check pins the
 // literal declaration `... = MAX_FIRE_BPS_OF_DEPTH / 10;`, which CONTAINS it —

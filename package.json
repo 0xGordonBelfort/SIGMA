@@ -29,6 +29,7 @@
     "end-streams": "tsx scripts/end-stale-streams.ts",
     "graduate:keeper": "tsx scripts/graduation-keeper.ts",
     "bigred:keeper": "tsx scripts/bigred-keeper.ts",
+    "bigred:keeper:evm": "tsx scripts/evm/bigred-keeper.ts",
     "indexer": "tsx scripts/sigma-indexer.ts",
     "sidecars": "bash scripts/ops/run-sidecars.sh",
     "sidecars:install": "bash scripts/ops/install-launchd.sh",
