@@ -1444,6 +1444,12 @@ function main() {
     // and nowhere else, comments included; and `ContractPick`, the type every
     // state, payload and wire field of the pick is built from, has no member
     // for it. The other four surfaces keep the bare ban unchanged.
+    //
+    // RE-PINNED 2026-11-06, BY DESIGN (docs/zero-capital-launch-2026-11-06.md
+    // §5.4 / §8.1): Zero Capital is a THIRD SELECTABLE card ("Zero Capital"),
+    // so ContractPick grows to "bigred" | "gold" | "zerocap" — three pickable
+    // plus the one listed. Bagwork's shape does not move: still exactly ONE
+    // non-selectable entry, still named nowhere else, still no type member.
     const COMPOSER = "src/components/launchpad/LaunchCreateInline.tsx";
     const NO_BAGWORK_SURFACE = [
       "src/lib/solana/launchPipeline.ts",
@@ -1491,8 +1497,8 @@ function main() {
       );
       const pickType = stripComments(composerSrc, ".tsx").match(/type ContractPick = ([^;]+);/);
       check(
-        pickType !== null && pickType[1].replace(/\s+/g, " ").trim() === '"bigred" | "gold"',
-        "§4d ContractPick is exactly \"bigred\" | \"gold\" — the pick's type has no member for Bagwork, so no state or payload can carry it",
+        pickType !== null && pickType[1].replace(/\s+/g, " ").trim() === '"bigred" | "gold" | "zerocap"',
+        "§4d ContractPick is exactly \"bigred\" | \"gold\" | \"zerocap\" (Zero Capital appended 2026-11-06) — the pick's type has no member for Bagwork, so no state or payload can carry it",
         pickType ? `ContractPick = ${pickType[1].trim()}` : "type ContractPick not found in the composer"
       );
     }
@@ -1600,12 +1606,19 @@ function main() {
       "PresaleNotRefundable", "ContributionNotClosable", "CurveNotSoldOut", "QuoteMintHasAuthority",
       "SellWorthNothing", "FeeVaultTopUpExceedsProceeds", "MigrationFeeExceedsLiquidity", "MinTokensOutZero",
     ];
+    // 6115 — Zero Capital's one (founder, 2026-11-06; docs/zero-capital-launch-
+    // 2026-11-06.md §8.1): ZeroCapAccountsMissing, raised by create_launch_zerocap
+    // when the sigma_zerocap config account has no data (initialize_config never
+    // ran on that cluster). MOVED BY DESIGN on 2026-11-06 — one more append after
+    // MinTokensOutZero (6114), never a renumbering; §B of
+    // verify-deployed-idl-parity proves the deployed tail still leads.
+    const ZEROCAP_ERRORS = ["ZeroCapAccountsMissing"];
     const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
     const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
       tailAt === 61 &&
-        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS]),
-      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114) — in §6.5's and the 2026-10-17 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115) — in §6.5's, the 2026-10-17, the 2026-11-01 review's and the 2026-11-06 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
       `appended: ${lpTail.join(", ")}`
     );
     // ── The launchpad's INSTRUCTION roster, exact (as verify-gold pins gold's) ──
@@ -1618,13 +1631,17 @@ function main() {
     // pins that nothing else slipped in. Read from the built IDL — run
     // `anchor build` first. Moved deliberately on 2026-10-17 by the five
     // pre-launch appends (create_launch_split_v2, set_marketing_mode,
-    // set_marketing_member, claim_marketing_v2, publish_curated_snapshot).
+    // set_marketing_member, claim_marketing_v2, publish_curated_snapshot), and
+    // again on 2026-11-06 by Zero Capital's ONE append (create_launch_zerocap —
+    // docs/zero-capital-launch-2026-11-06.md §8.1: v2's eleven args, v2's
+    // accounts plus the four zerocap slots, sharing the create body through
+    // the crate-level SplitCreateParts seam so no second door opened).
     {
       const idlPath = join(ROOT, "target/idl/sigma_launchpad.json");
       const LAUNCHPAD_INSTRUCTIONS = [
         "buy", "buy_v2", "claim_marketing", "claim_marketing_v2", "claim_presale", "claim_reflections",
         "configure_big_red", "create_launch", "create_launch_bagwork", "create_launch_gold", "create_launch_marketing",
-        "create_launch_split", "create_launch_split_v2", "execute_big_red", "graduate", "init_big_red_state",
+        "create_launch_split", "create_launch_split_v2", "create_launch_zerocap", "execute_big_red", "graduate", "init_big_red_state",
         "init_quote_config", "initialize_config", "migrate", "pay_paper_hands_tax", "publish_curated_snapshot",
         "publish_marketing_snapshot", "reclaim_big_red", "sell", "sell_v2", "set_launch_referral",
         "set_marketing_authority", "set_marketing_member", "set_marketing_mode", "settle_marketing",
@@ -1645,8 +1662,14 @@ function main() {
           ? "target/idl/sigma_launchpad.json is missing — run `anchor build`"
           : `extra: ${lpIdlIx.filter((n) => !LAUNCHPAD_INSTRUCTIONS.includes(n)).join(", ") || "none"}; missing: ${LAUNCHPAD_INSTRUCTIONS.filter((n) => !lpIdlIx.includes(n)).join(", ") || "none"}`
       );
+      // The body took a lifetime on 2026-11-06 (`fn create_launch_split_impl<'info>(`)
+      // so v1, v2 and create_launch_zerocap can hand it borrowed account parts
+      // (SplitCreateParts) instead of a Context — the regex admits the generic
+      // so the pin keeps measuring PLACEMENT (crate-level, before the mod),
+      // which is the thing that stops it becoming a door.
+      const implAt = lpLib.search(/\nfn create_launch_split_impl(<'info>)?\(/);
       check(
-        /\nfn create_launch_split_impl\(/.test(lpLib) && lpLib.indexOf("fn create_launch_split_impl(") < lpLib.indexOf("pub mod sigma_launchpad"),
+        implAt >= 0 && implAt < lpLib.indexOf("pub mod sigma_launchpad"),
         "the shared create body (fn create_launch_split_impl) is crate-level, declared before `pub mod sigma_launchpad` — not a third create door"
       );
     }
@@ -1948,11 +1971,15 @@ function main() {
       "and the EVM record route does the same — no `cashback`, the sum validated"
     );
 
-    // ── The badge vocabulary is `split | bigRed`, and the Split copy is built from the row ──
+    // ── The badge vocabulary is `split | bigRed | zeroCap`, and the Split copy is built from the row ──
+    // MOVED BY DESIGN 2026-11-06 (docs/zero-capital-launch-2026-11-06.md §5.4):
+    // Zero Capital's grant is a SUPPLY fact the Split glyph would hide, so it is
+    // a third kind — tiebreak bigRed > zeroCap > split, the split still reported
+    // beside it. Nothing else is a kind; Cashback and Gold stay retired.
     const badgesSrc = stripComments(readFileSync(join(ROOT, "src/lib/launchpad/badges.ts"), "utf8"));
     check(
-      /export type TokenContractBadge = "split" \| "bigRed";/.test(badgesSrc),
-      "TokenContractBadge is `split | bigRed` (T4) — one glyph for every split launch, Big Red when armed, nothing else is a kind"
+      /export type TokenContractBadge = "split" \| "bigRed" \| "zeroCap";/.test(badgesSrc),
+      "TokenContractBadge is `split | bigRed | zeroCap` (T4 + Zero Capital 2026-11-06) — one glyph for every split launch, Big Red when armed, Zero Capital when the row carries its grant, nothing else is a kind"
     );
     const splitRow = resolveTokenBadges({ teamBps: 10, devBps: 20, holdersBps: 20, chain: "solana" });
     check(

@@ -88,7 +88,8 @@ import {
   type CreatorSubsState,
 } from "@/app/(app)/settings/CreatorSubsCard";
 import type { DashboardTab } from "./DashboardTabs";
-import { CONTRACT_READ_BACK_LABEL, contractReadBack } from "@/lib/dashboard/readBack";
+import { CONTRACT_READ_BACK_LABEL, bigRedNotOffered, contractReadBack } from "@/lib/dashboard/readBack";
+import { ZeroCapGrantCard } from "@/components/dashboard/ZeroCapGrantCard";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ── Local formatters ──────────────────────────────────────────────── */
@@ -770,6 +771,12 @@ function BigRedCard({
           This launch is Gold Standard — its holders share is its contract — so Big Red isn&rsquo;t offered on it.
         </p>
       ) : null}
+      {readBack === "zeroCap" ? (
+        <p className="max-w-xl text-[13px] leading-relaxed text-ink-400">
+          This launch is Zero Capital — the creator grant is its contract — so Big Red isn&rsquo;t offered on it,
+          as the create card said. Your grant is under My launches.
+        </p>
+      ) : null}
 
       {!eligible ? (
         <EmptyState
@@ -782,7 +789,8 @@ function BigRedCard({
       ) : isSolana ? (
         <SolanaBigRedCard
           launch={launch}
-          goldStandard={readBack === "goldStandard"}
+          goldStandard={bigRedNotOffered(readBack)}
+          notOfferedLabel={CONTRACT_READ_BACK_LABEL[readBack]}
           usd={usd}
           read={read}
           loading={loading}
@@ -869,6 +877,9 @@ function SolanaBigRedCard(props: {
    *  top-up of a pot that would never fire). Disable / Reclaim stay for a row
    *  the chain already carries Big Red on. */
   goldStandard: boolean;
+  /** The contract's label for the withheld-control titles ("Gold Standard",
+   *  "Zero Capital") — the read-back decides which contracts withhold. */
+  notOfferedLabel: string;
   usd: ReturnType<typeof useUsdDisplay>;
   read: BigRedReadPayload | null;
   loading: boolean;
@@ -1119,7 +1130,7 @@ function SolanaBigRedCard(props: {
           icon={<Flame size={15} />}
           label={busy === "fire" ? "Firing…" : autoArmed && canAuto ? "Fire (auto trigger met)" : "Fire now"}
           disabled={busy !== null || notOffered || !(canAuto || canManual)}
-          title={notOffered ? "Big Red isn't offered on a Gold Standard launch" : fireTitle}
+          title={notOffered ? `Big Red isn't offered on a ${props.notOfferedLabel} launch` : fireTitle}
           onClick={props.onFire}
         />
         <div className="inline-flex items-stretch overflow-hidden rounded-xl ring-1 ring-inset ring-white/5">
@@ -1141,7 +1152,7 @@ function SolanaBigRedCard(props: {
             disabled={busy !== null || notOffered || !walletAddress || topUpAmount === null}
             title={
               notOffered
-                ? "Big Red isn't offered on a Gold Standard launch"
+                ? `Big Red isn't offered on a ${props.notOfferedLabel} launch`
                 : !walletAddress
                 ? "Connect your Sigma wallet"
                 : topUpAmount === null
@@ -1909,7 +1920,19 @@ export function TokensPanel({
         }
       />
       {data.launches.length > 0 ? (
-        <LaunchesTable launches={data.launches} onManage={onManage} showFeatures />
+        <>
+          <LaunchesTable launches={data.launches} onManage={onManage} showFeatures />
+          {/* Zero Capital: the composer's card says "claim it from your
+              dashboard when it unlocks" — THIS is where. One card per launch
+              that carries a grant, reading the grant row and the market off
+              chain so the button states Locked / Claimable / Claimed before
+              any prompt. */}
+          {data.launches
+            .filter((l) => Boolean(l.features.zeroCapGrant))
+            .map((l) => (
+              <ZeroCapGrantCard key={l.mint} launch={l} preview={data.demo} />
+            ))}
+        </>
       ) : (
         <EmptyState
           icon={<Coins size={22} />}

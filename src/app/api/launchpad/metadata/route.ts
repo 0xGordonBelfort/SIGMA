@@ -36,6 +36,11 @@
 //     the form and the pipeline ran, re-run here before the row is written;
 //     bigRedBuybackBps 2000..8000 step 100; quoteAssetKey must be a Solana
 //     row of the quote-asset registry.
+//   • ZERO CAPITAL (docs/zero-capital-launch-2026-11-06.md §8.1): `zeroCapGrant`,
+//     when present, must be the program's one constant in base units
+//     (src/lib/zerocap/constants.ts GRANT_BASE_UNITS) — the grant size is not an argument on chain,
+//     so a record claiming any other figure is a lie about the mint. The split
+//     rule is the same one (free sliders, F1); nothing else is added.
 //
 // We allow the same user to retry a failed launch with the same
 // mint by upserting on the mint — but only when the existing row
@@ -54,6 +59,10 @@ import {
   generateAgentDepositAddress,
 } from "@/lib/launchpad/agent";
 import type { TokenLaunchKind } from "@prisma/client";
+import { GRANT_BASE_UNITS as ZERO_CAP_GRANT_BASE_UNITS } from "@/lib/zerocap/constants";
+import { decodeZeroCapGrantAccount, isZerocapProgramConfigured, zerocapGrantPda } from "@/lib/zerocap/pda";
+import { getConnection } from "@/lib/solanaConfig";
+import { PublicKey } from "@solana/web3.js";
 import { registerMarketingCampaign } from "@/lib/marketing/campaigns";
 // The launch referral's badge rule, from the endpoint that is its public face
 // (spec §1.6, D9). ONE implementation: the form's live check and this write
@@ -148,6 +157,14 @@ interface MetadataPostBody {
    *  Required when holdersBps > 0 — it is a create_launch_split argument —
    *  and must be ABSENT when holdersBps == 0 (the chain holds NO_GOLD_HOUR). */
   goldHourUtc?: number;
+  /** ── ZERO CAPITAL (docs/zero-capital-launch-2026-11-06.md §8.1) ──
+   *  Present iff the pick was Zero Capital (`create_launch_zerocap`): the
+   *  grant `record_grant` recorded, in BASE UNITS as a decimal string (3e13
+   *  exceeds a safe JSON number). The chain fixes it — `GRANT_BPS` 300 of the
+   *  curve supply, 30_000_000 × 10^6 — so the only accepted value is that
+   *  constant; absent = a standard split launch. Solana only (the EVM record
+   *  route knows nothing of it). */
+  zeroCapGrant?: string;
   pairUsdc?: boolean;
   /** ARMED at creation: configure_big_red was sent as the second
    *  transaction. Needs devBps > 0 (O3: Big Red redirects the dev share). */
@@ -665,6 +682,93 @@ export async function POST(req: Request) {
   // holds NO_GOLD_HOUR otherwise, and the column stays null for it).
   const goldHourUtc: number | null = goldOn ? hourUtc : null;
 
+  // ── ZERO CAPITAL (spec §8.1), the one extra fact a Zero Capital row carries ──
+  // The grant size is a PROGRAM constant, not a create argument, so this route
+  // does not validate a range — it accepts exactly the figure the chain minted
+  // or nothing. A client that sends a different number is not describing a
+  // launch the launchpad can produce, and a row recording it would make every
+  // card print a supply the mint does not have. Digits only, compared as a
+  // string: the value is a BigInt on the row and 3e13 is past Number's safe
+  // range, so no numeric parse happens anywhere on this path. This route is
+  // Solana-only by construction (the mint ends in "sigma", the split is
+  // validated against the Solana leg, the EVM record route is separate), which
+  // is the spec's "Solana only for v1" — there is no chain field to check.
+  let zeroCapGrant: bigint | null = null;
+  if (body.zeroCapGrant != null) {
+    const g = body.zeroCapGrant;
+    if (typeof g !== "string" || !/^\d{1,20}$/.test(g)) {
+      return NextResponse.json(
+        {
+          error: "ZERO_CAP_GRANT_SHAPE",
+          message: "zeroCapGrant must be the grant in base units as a string of digits, or absent.",
+        },
+        { status: 400 }
+      );
+    }
+    if (g !== ZERO_CAP_GRANT_BASE_UNITS.toString()) {
+      return NextResponse.json(
+        {
+          error: "ZERO_CAP_GRANT_MISMATCH",
+          message: `zeroCapGrant must equal the program's constant, ${ZERO_CAP_GRANT_BASE_UNITS.toString()} base units (30,927,835 tokens — 3% of curve + grant, one constant whatever the marketing slider says) — the grant size is fixed on chain, not chosen.`,
+        },
+        { status: 400 }
+      );
+    }
+    // Big Red is Gold's sibling pick, never Zero Capital's: the composer
+    // cannot produce both and the pipeline refuses the pair before any
+    // prompt (launchPipeline.ts), so a payload carrying both is hand-built.
+    if (bigRedOn) {
+      return NextResponse.json(
+        {
+          error: "ZERO_CAP_WITH_BIG_RED",
+          message: "Zero Capital and Big Red don't combine — a launch records one contract.",
+        },
+        { status: 400 }
+      );
+    }
+    // ── THE CHAIN, NOT THE CLIENT'S WORD ──
+    // Shape and equality to the constant say the figure is the one the
+    // program would mint; they do not say this mint's create minted it. A
+    // creator who ran the ordinary Gold Standard create (1e9 supply, no
+    // grant) could POST the constant and every card would wear the Gift
+    // glyph over a 1.03B supply and a locked grant that do not exist — and
+    // the indexer only ever SETS the column from ZeroCapGranted, never
+    // clears it. So the row records the grant only when ["zerocap", mint]
+    // exists under the configured program and decodes to this mint with the
+    // constant's amount: the account `record_grant` creates inside the
+    // create, confirmed before the pipeline POSTs here. An RPC outage is not
+    // a plain launch either: the column is left null and the indexer stamps
+    // it from the event (the same lenient path verifyCreateLaunch takes).
+    if (!isZerocapProgramConfigured()) {
+      return NextResponse.json(
+        {
+          error: "ZERO_CAP_NOT_CONFIGURED",
+          message: "The sigma-zerocap program is not configured on this cluster, so no launch here can carry a grant.",
+        },
+        { status: 400 }
+      );
+    }
+    let grantOnChain: "present" | "absent" | "rpc_error" = "rpc_error";
+    try {
+      const info = await getConnection().getAccountInfo(zerocapGrantPda(new PublicKey(body.mint)), "confirmed");
+      const decoded = info ? decodeZeroCapGrantAccount(info.data) : null;
+      grantOnChain =
+        decoded && decoded.mint.toBase58() === body.mint && decoded.amount === ZERO_CAP_GRANT_BASE_UNITS ? "present" : "absent";
+    } catch (err) {
+      console.warn("[launchpad/metadata] zerocap grant read failed (RPC):", err instanceof Error ? err.message : err);
+    }
+    if (grantOnChain === "absent") {
+      return NextResponse.json(
+        {
+          error: "ZERO_CAP_GRANT_UNVERIFIED",
+          message: "The chain holds no Zero Capital grant for this mint — the launch is recorded without one.",
+        },
+        { status: 400 }
+      );
+    }
+    zeroCapGrant = grantOnChain === "present" ? ZERO_CAP_GRANT_BASE_UNITS : null;
+  }
+
   // Big Red's split: validated when Big Red is on AND the client sent one;
   // absent stays null (a bundle that predates the slider), never a silent
   // 5000. Off → null regardless of what was sent.
@@ -1053,6 +1157,10 @@ export async function POST(req: Request) {
           holdersBps: split.holdersBps,
           gold: goldOn,
           goldHourUtc,
+          // Zero Capital's grant (spec §8.1), validated above against the
+          // program's constant; null for every standard launch. The indexer
+          // writes the same column from ZeroCapGranted, idempotently.
+          zeroCapGrant,
           pairUsdc: !!body.pairUsdc,
           bigRedButton: bigRedOn,
           bigRedMode,
@@ -1109,6 +1217,11 @@ export async function POST(req: Request) {
           holdersBps: split.holdersBps,
           gold: goldOn,
           goldHourUtc,
+          // A PENDING retry follows the latest accepted pick, like the split:
+          // a resave without the field clears it (the row can only move while
+          // PENDING, and the chain's grant — if one exists — is re-stamped by
+          // the indexer from ZeroCapGranted either way).
+          zeroCapGrant,
           pairUsdc: !!body.pairUsdc,
           bigRedButton: bigRedOn,
           bigRedMode,
@@ -1349,6 +1462,11 @@ function serializeLaunch(
     teamBps: row.teamBps,
     devBps: row.devBps,
     holdersBps: row.holdersBps,
+    // Zero Capital (spec §8.1): the grant in base units as a STRING (BigInt
+    // does not survive JSON), null on a standard launch; the claim stamp.
+    // Public: ["zerocap", mint] is readable on chain by anyone.
+    zeroCapGrant: row.zeroCapGrant != null ? row.zeroCapGrant.toString() : null,
+    zeroCapClaimedAt: row.zeroCapClaimedAt,
     // The token-side contract fields (spec §5). Public because every one is
     // the token's identity or is readable on chain anyway: `gold` and the hour
     // are what the Gold hook enforces for every trader, the split is

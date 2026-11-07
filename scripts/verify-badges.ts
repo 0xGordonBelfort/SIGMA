@@ -142,9 +142,14 @@ console.log("\n── 1. resolveTokenBadges — every combination that matters �
     { teamBps: 0, devBps: 0, holdersBps: 50 },
   ];
   let combos = 0;
-  for (const split of SPLIT_STATES) for (const gold of [false, true]) for (const bigRed of [false, true]) for (const goldenHour of [false, true]) {
-    const input: TokenBadgeInput = { ...(split ?? {}), gold, bigRed, goldenHour, chain: "solana" };
-    const expect = bigRed ? "bigRed" : split || gold || goldenHour ? "split" : null;
+  // The grant axis joined 2026-11-06 (Zero Capital, docs/zero-capital-launch-
+  // 2026-11-06.md §5.4): a row carrying its grant (3% of final supply) is `zeroCap` unless Big
+  // Red is armed (bigRed > zeroCap > split — Big Red redirects money per trade
+  // and stays flagship; the grant is a supply fact). The split is reported
+  // beside it either way, so expectSplit does not change with the grant.
+  for (const split of SPLIT_STATES) for (const gold of [false, true]) for (const bigRed of [false, true]) for (const goldenHour of [false, true]) for (const zeroCapGrant of [null, "30927835051546"]) {
+    const input: TokenBadgeInput = { ...(split ?? {}), gold, bigRed, goldenHour, zeroCapGrant, chain: "solana" };
+    const expect = bigRed ? "bigRed" : zeroCapGrant ? "zeroCap" : split || gold || goldenHour ? "split" : null;
     const expectSplit = split ?? (gold || goldenHour ? legacyGoldSplitFor("solana") : null);
     const got = resolveTokenBadges(input);
     if (got.contract !== expect || JSON.stringify(got.split) !== JSON.stringify(expectSplit)) {
@@ -152,7 +157,7 @@ console.log("\n── 1. resolveTokenBadges — every combination that matters �
     }
     combos++;
   }
-  check(combos === 40, `all ${combos} split/legacy/bigRed combinations follow the rule`);
+  check(combos === 80, `all ${combos} split/legacy/bigRed/zeroCap combinations follow the rule`);
   // badgeChainFrom: the only non-Solana answer is Robinhood.
   check(badgeChainFrom("robinhood") === "robinhood" && badgeChainFrom("solana") === "solana", "badgeChainFrom maps the two Sigma chains");
   check(badgeChainFrom(undefined) === "solana" && badgeChainFrom(null) === "solana", "and a fixture with no chain is a Solana row");
@@ -163,7 +168,10 @@ console.log("\n── 2. One glyph per badge, and copy that never says \"on top\
 {
   check(CONTRACT_GLYPHS.split.icon.displayName === "Split" && CONTRACT_GLYPHS.split.tone === "gold", `Split is lucide Split, amber (${CONTRACT_GLYPHS.split.icon.displayName}, ${CONTRACT_GLYPHS.split.tone})`);
   check(CONTRACT_GLYPHS.bigRed.icon.displayName === "Target" && CONTRACT_GLYPHS.bigRed.tone === "rose", "Big Red is Target, rose");
-  check(Object.keys(CONTRACT_GLYPHS).sort().join(",") === "bigRed,split", `the contract glyph set is exactly split + bigRed (${Object.keys(CONTRACT_GLYPHS).join(", ")}) — Cashback's HandCoins and Gold's Coins left with their kinds`);
+  // Zero Capital joined 2026-11-06 as the third kind: lucide Gift, emerald —
+  // the grant is a supply fact, not a fee rule, so it is neither amber nor rose.
+  check(CONTRACT_GLYPHS.zeroCap.icon.displayName === "Gift" && CONTRACT_GLYPHS.zeroCap.tone === "green", `Zero Capital is Gift, green (${CONTRACT_GLYPHS.zeroCap.icon.displayName}, ${CONTRACT_GLYPHS.zeroCap.tone})`);
+  check(Object.keys(CONTRACT_GLYPHS).sort().join(",") === "bigRed,split,zeroCap", `the contract glyph set is exactly split + bigRed + zeroCap (${Object.keys(CONTRACT_GLYPHS).join(", ")}) — Cashback's HandCoins and Gold's Coins left with their kinds`);
   check(MARKETING_GLYPH.icon.displayName === "Megaphone" && MARKETING_GLYPH.tone === "blue", "Marketing is Megaphone, blue");
   // The split glyph keeps "Split", not "Gold Standard" (docs/pre-launch-
   // marketing-2026-10-17.md §3.1 read-back, checked 2026-10-17): the resolver's
@@ -223,7 +231,9 @@ console.log("\n── 2. One glyph per badge, and copy that never says \"on top\
   const badgesSrc = stripComments(read("src/lib/launchpad/badges.ts"));
   check(!/\b\d+(\.\d+)?%/.test(badgesSrc.replace(/20\/80 to 80\/20/g, "")), "badges.ts types no percentage of its own (every rate is a fees.ts label)");
   check(!/airdrop/i.test(Object.values(BADGE_INFO).join(" ")), "and the word \"airdrop\" appears in no badge copy (the marketing card carries the founder's airdrop copy; the badge popover does not)");
-  check(/export type TokenContractBadge = "split" \| "bigRed";/.test(badgesSrc) && !/cashback/i.test(badgesSrc), "and the vocabulary is `split | bigRed` with the retired kind not named anywhere in the module");
+  // Moved 2026-11-06 by design: `zeroCap` is the third member (Zero Capital's
+  // grant), the retired Cashback kind still named nowhere.
+  check(/export type TokenContractBadge = "split" \| "bigRed" \| "zeroCap";/.test(badgesSrc) && !/cashback/i.test(badgesSrc), "and the vocabulary is `split | bigRed | zeroCap` with the retired kind not named anywhere in the module");
 }
 
 /* ── 3. Static: the data path ──────────────────────────────────────────── */

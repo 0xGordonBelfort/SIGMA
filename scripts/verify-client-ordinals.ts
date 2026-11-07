@@ -37,7 +37,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { Keypair, PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
 // Section 6 pins this against the built IDL. Imported, never restated — the
@@ -95,6 +95,8 @@ type Idl = {
   address: string;
   instructions: { name: string; discriminator?: number[]; accounts: IdlAccount[]; args?: IdlArg[] }[];
   types?: IdlTypeDef[];
+  /** Anchor 0.30's account roster: the name and sha256("account:<Name>")[..8]. */
+  accounts?: { name: string; discriminator?: number[] }[];
 };
 
 function loadIdl(file: string): Idl | null {
@@ -116,6 +118,13 @@ const MINT = K(2), USER = K(3), TREASURY = K(4), CREATOR = K(5), TOKEN = K(6);
 // split, and a three-way one with a team wallet — the two shapes launchSplitKeys
 // turns into different tails (2f asserts the content of each).
 const TEAM_WALLET = K(14);
+// A wallet that can SIGN: K(n) fills 32 bytes with one value, which is not a
+// point on the curve, and getAssociatedTokenAddressSync refuses an off-curve
+// owner (TokenOwnerOffCurveError) unless told the owner is a PDA. The Zero
+// Capital claim's creator is a signer by construction — a PDA creator could
+// never claim — so its builder rightly does NOT pass allowOwnerOffCurve, and
+// the case needs a real (deterministic) keypair's public key.
+const SIGNING_CREATOR = Keypair.fromSeed(new Uint8Array(32).fill(5)).publicKey;
 const SPLIT_DEV = { mint: MINT, teamWallet: PublicKey.default, teamBps: 0, devBps: 50, holdersBps: 0, bump: 255 };
 const SPLIT_TEAM = { mint: MINT, teamWallet: TEAM_WALLET, teamBps: 10, devBps: 20, holdersBps: 20, bump: 255 };
 const SPLIT_ARGS = { mint: MINT, creator: CREATOR, mode: 0, whitelistRoot: new Uint8Array(32), delaySeconds: 0 };
@@ -202,9 +211,26 @@ if (!goldIdl) {
 }
 process.env.NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID = goldIdl.address;
 
+/* ── sigma-zerocap (Zero Capital's grant program, 2026-11-06) ────────────────
+ * docs/zero-capital-launch-2026-11-06.md §8.1. The client builds ONE
+ * instruction OF it (claim) and the launchpad's create_launch_zerocap builds
+ * AGAINST it (its config / grant / vault PDAs and its id ride as the four
+ * appended slots). src/lib/zerocap/pda.ts reads the id from env and refuses
+ * with ZEROCAP_NOT_CONFIGURED when unset, so the builders below would throw
+ * before a key list existed — point the env at the IDL's own address, as for
+ * Gold above. */
+const zcIdl = loadIdl("sigma_zerocap.json");
+check(!!zcIdl, "target/idl/sigma_zerocap.json is present");
+if (!zcIdl) {
+  console.log("\n  Cannot measure the Zero Capital builders without the zerocap IDL. HARD FAIL, not a skip.\n");
+  process.exit(1);
+}
+process.env.NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID = zcIdl.address;
+
 /* eslint-disable @typescript-eslint/no-var-requires */
 const lp = require("../src/lib/solana/programs");
 const goldPda = require("../src/lib/gold/pda");
+const zcPda = require("../src/lib/zerocap/pda");
 const dex = require("../src/lib/solana/dexPrograms");
 const esc = require("../src/lib/escrow/programs");
 const bag = require("../src/lib/bagwork/escrow");
@@ -504,6 +530,29 @@ const MORE: Case[] = [
     build: () => lp.buildSettleMarketingInstruction({ mint: MINT }) },
   { ix: "pay_paper_hands_tax", idl: lpIdl, via: "buildPayPaperHandsTaxInstruction",
     build: () => lp.buildPayPaperHandsTaxInstruction({ mint: MINT, payer: USER, founder: CREATOR, teamWallet: null, excess: 1n }) },
+  /* ── Zero Capital (2026-11-06, docs/zero-capital-launch-2026-11-06.md §8.1) ──
+   * create_launch_zerocap is v2's eleven args (91 B, EXACT by 2c) over v2's 17
+   * accounts plus FOUR appended: zerocap_config (read), zerocap_grant (w),
+   * zerocap_vault (w), zerocap_program, then quote_lock (w) — 22 named slots. Both optional
+   * marketing branches get a case, as the split create does; 2g pins the
+   * CONTENT of the four appended slots. The grant's claim is an instruction OF
+   * sigma_zerocap: nine named slots, 8 data bytes (no args). Its Gold hook
+   * extras are NOT in the builder — appendZerocapClaimHookAccounts adds them,
+   * the claim_marketing_v2 precedent — so the bare prefix is what is measured. */
+  { ix: "create_launch_zerocap", idl: lpIdl, via: "buildCreateLaunchZerocapInstruction (team 10 / dev 20 / holders 20, hour 9, no marketing — both optional slots None)",
+    build: () => lp.buildCreateLaunchZerocapInstruction({ ...SPLIT_ARGS, hourUtc: 9, teamWallet: TEAM_WALLET, teamBps: 10, devBps: 20, holdersBps: 20, marketingBps: 0, marketingWindowSeconds: 0 }) },
+  { ix: "create_launch_zerocap", idl: lpIdl, via: "buildCreateLaunchZerocapInstruction (dev 50, marketing 5% over 7 d — the allocation and its vault in the optional slots)",
+    build: () => lp.buildCreateLaunchZerocapInstruction({ ...SPLIT_ARGS, hourUtc: 255, teamWallet: null, teamBps: 0, devBps: 50, holdersBps: 0, marketingBps: 500, marketingWindowSeconds: 7 * 86_400 }) },
+  { ix: "claim", idl: zcIdl, via: "buildZerocapClaimInstruction",
+    build: () => lp.buildZerocapClaimInstruction({ mint: MINT, creator: SIGNING_CREATOR }) },
+  // The sustained-FDV hold (founder change 2, 2026-11-06): arm and challenge
+  // share the program's `Arm` struct — caller (signer, NOT writable) · grant
+  // (w) · mint · market — four slots, no args. The app sends arm; the indexer's
+  // crank sends challenge; both wires are measured here so neither can drift.
+  { ix: "arm", idl: zcIdl, via: "buildZerocapArmInstruction",
+    build: () => lp.buildZerocapArmInstruction({ caller: SIGNING_CREATOR, mint: MINT }) },
+  { ix: "challenge", idl: zcIdl, via: "buildZerocapChallengeInstruction",
+    build: () => lp.buildZerocapChallengeInstruction({ caller: SIGNING_CREATOR, mint: MINT }) },
 ];
 CASES.push(...MORE);
 
@@ -1126,6 +1175,118 @@ console.log("\n── 2c. Every builder emits the ARG BYTES its instruction decl
     `expected at least the 6 sigma-launchpad/dex cases that existed when this was written`);
   check(exactCases >= 1, `  └ and ${exactCases} of them are EXACT, not lower bounds`,
     `every case is variable-length, so nothing here can catch an arg being ADDED`);
+}
+
+console.log("\n── 2h. Zero Capital (2026-11-06 §8.1 + the hold): the create's five appended slots are THIS mint's zerocap PDAs, the zerocap program and the quote lock; the claim's hook extras ride separately; arm/challenge are four slots; the row layouts match the IDL ──");
+{
+  // The 2f lesson applied to the newest create. Section 2 sees 22 slots with
+  // the right flags; it cannot see that slot 18 is THIS mint's ["zerocap",
+  // mint] grant row rather than a stranger's (a seeds violation on chain,
+  // after the prompt), or that the create still sends v2's wire under its own
+  // discriminator — a client that sent the split discriminator with four
+  // extra keys would be a plain Gold launch with no grant and no error.
+  try {
+    const spec = lpIdl.instructions.find((i) => i.name === "create_launch_zerocap")!;
+    const v2Spec = lpIdl.instructions.find((i) => i.name === "create_launch_split_v2")!;
+    const idx = (n: string) => spec.accounts.findIndex((a) => a.name === n);
+    const args = { ...SPLIT_ARGS, hourUtc: 9, teamWallet: TEAM_WALLET, teamBps: 10, devBps: 20, holdersBps: 20, marketingBps: 0, marketingWindowSeconds: 0 };
+    const ix: TransactionInstruction = lp.buildCreateLaunchZerocapInstruction(args);
+    // The split builder emits the v2 wire only for a curated allocation, so the
+    // byte comparison is made on a curated pair with the SAME inputs.
+    const curated = { ...args, marketingBps: 1000, marketingWindowSeconds: 7 * 86_400, marketingMode: "CURATED" };
+    const zcCurated: TransactionInstruction = lp.buildCreateLaunchZerocapInstruction(curated);
+    const v2: TransactionInstruction = lp.buildCreateLaunchSplitInstruction(curated);
+    check(Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(spec.discriminator ?? [])) && ix.data.length === 91,
+      "create_launch_zerocap sends its OWN discriminator over v2's 91-byte wire (marketing_mode byte always present)",
+      `disc=${Array.from(ix.data.subarray(0, 8))} len=${ix.data.length}`);
+    check(!Buffer.from(ix.data.subarray(0, 8)).equals(Buffer.from(v2Spec.discriminator ?? [])) && v2.data.length === 91 && zcCurated.data.subarray(8).equals(v2.data.subarray(8)),
+      "  └ and the 83 arg bytes after the discriminator are byte-identical to create_launch_split_v2's for the same inputs — the eleven args in v2's order",
+      `zerocap=${Buffer.from(zcCurated.data.subarray(8)).toString("hex").slice(0, 40)}… v2=${Buffer.from(v2.data.subarray(8)).toString("hex").slice(0, 40)}…`);
+    // 22 since the review fix of 2026-11-06 (§8 F2b): slot 21 is the native-SOL
+    // quote lock the launchpad `init`s, so init_quote_config can never
+    // re-denominate a Zero Capital market's reserves away from lamports.
+    check(ix.keys.length === 22, `  └ 22 slots: the split create's 17, four zerocap slots appended (17–20), then the quote lock (21)`, `got ${ix.keys.length}`);
+    // The first 17 are the split create's own — same keys, same flags — except
+    // the two optional marketing slots, which this case leaves None.
+    const splitBare: TransactionInstruction = lp.buildCreateLaunchSplitInstruction(args);
+    check(ix.keys.slice(0, 17).every((k, i) => k.pubkey.equals(splitBare.keys[i]!.pubkey) && k.isWritable === splitBare.keys[i]!.isWritable && k.isSigner === splitBare.keys[i]!.isSigner),
+      "  └ slots 0–16 equal the split create's for the same inputs — keys and flags");
+    const cfg = ix.keys[idx("zerocap_config")]!, grant = ix.keys[idx("zerocap_grant")]!, vault = ix.keys[idx("zerocap_vault")]!, prog = ix.keys[idx("zerocap_program")]!;
+    check(idx("zerocap_config") === 17 && cfg.pubkey.equals(zcPda.zerocapConfigPda()) && !cfg.isWritable && !cfg.isSigner,
+      "  └ slot 17 zerocap_config is the ['zerocap_config'] PDA, read-only",
+      `slot=${cfg?.pubkey.toBase58().slice(0, 8)}… want ${zcPda.zerocapConfigPda().toBase58().slice(0, 8)}… writable=${cfg?.isWritable}`);
+    check(idx("zerocap_grant") === 18 && grant.pubkey.equals(zcPda.zerocapGrantPda(MINT)) && grant.isWritable && !grant.isSigner,
+      "  └ slot 18 zerocap_grant is THIS mint's ['zerocap', mint] row — writable (record_grant inits it), unsigned");
+    check(idx("zerocap_vault") === 19 && vault.pubkey.equals(zcPda.zerocapVaultPda(MINT)) && vault.isWritable && !vault.isSigner,
+      "  └ slot 19 zerocap_vault is THIS mint's ['zerocap_vault', mint] — writable (inited by the CPI, then minted into)");
+    check(idx("zerocap_program") === 20 && prog.pubkey.equals(zcPda.zerocapProgramId()) && prog.pubkey.toBase58() === zcIdl.address && !prog.isWritable,
+      "  └ slot 20 zerocap_program is sigma_zerocap's id (the IDL's address), read-only");
+    const qlock = ix.keys[idx("quote_lock")]!;
+    check(idx("quote_lock") === 21 && qlock.pubkey.equals(lp.deriveZerocapQuoteLock(MINT)) && qlock.isWritable && !qlock.isSigner,
+      "  └ slot 21 quote_lock is THIS mint's ['quote_vault', mint] under the launchpad — writable (the create inits the NativeQuoteLock), unsigned",
+      `slot=${qlock?.pubkey.toBase58().slice(0, 8)}… want ${lp.deriveZerocapQuoteLock(MINT).toBase58().slice(0, 8)}… writable=${qlock?.isWritable}`);
+    // The claim: nine named slots, then SEVEN hook extras appended by
+    // appendZerocapClaimHookAccounts — the Gold hook's resolution for a
+    // vault→creator transfer (source owner = grant PDA, destination = creator).
+    const claim: TransactionInstruction = lp.buildZerocapClaimInstruction({ mint: MINT, creator: SIGNING_CREATOR });
+    const before = claim.keys.length;
+    lp.appendZerocapClaimHookAccounts(claim, MINT, SIGNING_CREATOR);
+    check(before === 9 && claim.keys.length === 16,
+      `  └ the claim builder emits 9 named slots and appendZerocapClaimHookAccounts adds the Gold hook's 7 (${before} → ${claim.keys.length})`);
+    check(claim.keys[0]!.pubkey.equals(SIGNING_CREATOR) && claim.keys[0]!.isSigner && claim.keys[1]!.pubkey.equals(zcPda.zerocapGrantPda(MINT)) && claim.keys[3]!.pubkey.equals(zcPda.zerocapVaultPda(MINT)) && claim.programId.toBase58() === zcIdl.address,
+      "  └ claim: creator signs, slot 1 is the grant row, slot 3 its vault, and the instruction is addressed to sigma_zerocap");
+    // The hold's two instructions (founder change 2): section 2 sees four
+    // slots with the right flags; it cannot see that slot 1 is THIS mint's
+    // grant row and slot 3 THIS mint's launchpad Market, or that the caller is
+    // a signer the program never debits (not writable — a writable caller
+    // would be a wire the program did not declare, and a stale pin here would
+    // pass a builder that silently started sending one).
+    for (const [name, ix] of [
+      ["arm", lp.buildZerocapArmInstruction({ caller: SIGNING_CREATOR, mint: MINT })],
+      ["challenge", lp.buildZerocapChallengeInstruction({ caller: SIGNING_CREATOR, mint: MINT })],
+    ] as [string, TransactionInstruction][]) {
+      const k = ix.keys;
+      check(k.length === 4 && k[0]!.pubkey.equals(SIGNING_CREATOR) && k[0]!.isSigner && !k[0]!.isWritable,
+        `  └ ${name}: four slots; slot 0 caller signs and is NOT writable (pays nothing but the fee)`);
+      check(k[1]!.pubkey.equals(zcPda.zerocapGrantPda(MINT)) && k[1]!.isWritable && !k[1]!.isSigner,
+        `  └ ${name}: slot 1 is THIS mint's ['zerocap', mint] row — writable (armed_at moves), unsigned`);
+      check(k[2]!.pubkey.equals(MINT) && !k[2]!.isWritable && k[3]!.pubkey.equals(lp.deriveSigmaMarket(MINT)[0]) && !k[3]!.isWritable,
+        `  └ ${name}: slot 2 is the mint (read, supply) and slot 3 THIS mint's launchpad Market (read by offset)`);
+      check(ix.data.length === 8 && ix.programId.toBase58() === zcIdl.address,
+        `  └ ${name}: a bare discriminator, addressed to sigma_zerocap`);
+    }
+    // The grant and config LAYOUTS the client decodes (src/lib/zerocap/pda.ts)
+    // against the IDL's own struct types — derived, not pasted, so an
+    // appended field the client has not learned fails here, not on a card.
+    // 59 / 132 since founder change 2 (window, band, armed_at, armed_fdv
+    // appended after the bumps; both accounts undeployed, so the sizes moved).
+    const scalar: Record<string, number> = { pubkey: 32, u64: 8, i64: 8, u32: 4, u16: 2, u8: 1, bool: 1 };
+    const layoutOf = (typeName: string): { size: number; offsets: Record<string, number> } | null => {
+      const t = zcIdl.types?.find((x) => x.name === typeName);
+      if (!t || t.type.kind !== "struct") return null;
+      let at = 8;
+      const offsets: Record<string, number> = {};
+      for (const f of t.type.fields ?? []) {
+        const w = typeof f.type === "string" ? scalar[f.type] : undefined;
+        if (w === undefined) return null;
+        offsets[f.name.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = at;
+        at += w;
+      }
+      return { size: at, offsets };
+    };
+    const grantLayout = layoutOf("ZeroCapGrant"), cfgLayout = layoutOf("ZeroCapConfig");
+    check(!!grantLayout && grantLayout.size === 132 && zcPda.ZEROCAP_GRANT_ACCOUNT_SIZE === 132 && JSON.stringify(grantLayout.offsets) === JSON.stringify(zcPda.ZEROCAP_GRANT_OFFSETS),
+      "  └ ZeroCapGrant is 132 bytes and the client's twelve offsets equal the IDL's field order (… bump 104, vault_bump 105, unlock_window_seconds 106, challenge_band_bps 114, armed_at 116, armed_fdv_lamports 124)",
+      `idl=${JSON.stringify(grantLayout)} client=${zcPda.ZEROCAP_GRANT_ACCOUNT_SIZE}/${JSON.stringify(zcPda.ZEROCAP_GRANT_OFFSETS)}`);
+    check(!!cfgLayout && cfgLayout.size === 59 && zcPda.ZEROCAP_CONFIG_ACCOUNT_SIZE === 59 && JSON.stringify(cfgLayout.offsets) === JSON.stringify(zcPda.ZEROCAP_CONFIG_OFFSETS),
+      "  └ ZeroCapConfig is 59 bytes and the client's five offsets equal the IDL's field order (authority 8, unlock 40, bump 48, unlock_window_seconds 49, challenge_band_bps 57)",
+      `idl=${JSON.stringify(cfgLayout)} client=${zcPda.ZEROCAP_CONFIG_ACCOUNT_SIZE}/${JSON.stringify(zcPda.ZEROCAP_CONFIG_OFFSETS)}`);
+    const discOf = (n: string) => zcIdl.accounts?.find((a) => a.name === n)?.discriminator ?? [];
+    check(Buffer.from(discOf("ZeroCapGrant")).equals(Buffer.from(zcPda.ZEROCAP_GRANT_ACCOUNT_DISCRIMINATOR)) && Buffer.from(discOf("ZeroCapConfig")).equals(Buffer.from(zcPda.ZEROCAP_CONFIG_ACCOUNT_DISCRIMINATOR)),
+      "  └ the two account discriminators the client pins are the IDL's");
+  } catch (e) {
+    check(false, "2h ran without throwing", String((e as Error).stack ?? e));
+  }
 }
 
 console.log("\n── 3. The comparison is not vacuous ──");

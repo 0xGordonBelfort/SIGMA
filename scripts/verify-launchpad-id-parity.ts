@@ -151,6 +151,14 @@ const BUILD_COUPLED: { file: string; what: string; re: RegExp; why: string }[] =
       "wallet, and the launch cannot be re-initialized.",
   },
   {
+    file: "programs/sigma-zerocap/src/constants.rs",
+    what: "sigma-zerocap LAUNCHPAD_PROGRAM_ID (compiled cross-pin)",
+    re: new RegExp(`pub const LAUNCHPAD_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`),
+    why:
+      "`record_grant` admits only the Market PDA signing under this id, and `claim` reads the Market by " +
+      "offset under it — stale, every create_launch_zerocap fails its CPI with a seeds violation",
+  },
+  {
     file: "Anchor.toml",
     what: "[programs.localnet] sigma_launchpad",
     re: new RegExp(`^sigma_launchpad = "(${B58})"`, "m"),

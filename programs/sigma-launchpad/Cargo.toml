@@ -44,3 +44,10 @@ sigma-gold = { path = "../sigma-gold", features = ["cpi"] }
 # also here for its seeds and `Program<SigmaBagwork>` type; the launchpad never
 # invokes the hook itself — Token-2022 does that.
 sigma-bagwork = { path = "../sigma-bagwork", features = ["cpi"] }
+# Zero Capital: `create_launch_zerocap` CPIs `record_grant` (the market PDA
+# signs) BEFORE the supply is minted, because that CPI creates the vault the
+# launchpad then mints the grant into; the grant's size comes from this crate's
+# `GRANT_BPS` / `math::grant_amount` so the launchpad never carries a second
+# copy of the figure. The crate is also here for its seeds and the
+# `Program<SigmaZerocap>` type; the unlock and the claim live over there.
+sigma-zerocap = { path = "../sigma-zerocap", features = ["cpi"] }

@@ -135,11 +135,26 @@ import {
   MARKETING_WINDOW_DEFAULT_SECONDS,
   MARKETING_WINDOW_MAX_SECONDS,
   validateLaunchSplit,
+  type LaunchContractPick,
   type LaunchSplitInput,
   type MarketingInput,
   type MarketingMode,
   type MarketingSlice,
 } from "@/lib/solana/launchSplit";
+// Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
+// the card's line, the supply line and the unlock are read from constants,
+// never typed here, so the composer states the grant the chain mints —
+// exactly 3% of curve + grant — and nothing else. Dependency-free, like
+// launchSplit (no web3.js).
+import {
+  CURVE_SHARE_OF_FINAL_PCT,
+  GRANT_TOKENS_DISPLAY,
+  UNLOCK_MCAP_USD,
+  ZEROCAP_CARD_LINE,
+  ZEROCAP_NO_OPENING_BUY_COPY,
+  ZEROCAP_SUPPLY_LINE,
+  isZerocapProgramConfiguredRaw,
+} from "@/lib/zerocap/constants";
 // The ONE hashtag normaliser (the registry, the scorer and the availability
 // check agree on what a tag is only because all three use this).
 import { displayHashtag, HASHTAG_MAX_LENGTH, inspectHashtag } from "@/lib/marketing/hashtag";
@@ -375,14 +390,24 @@ type HandlePick = {
 
 /* ── THE ONE-OF CONTRACT PICK (docs/pre-launch-marketing-2026-10-17.md §3.1) ──
  * The founder, 2026-10-17: "step one is picking exactly one contract …
- * Mutually exclusive, no combining." The three names are the /create
- * console's (CreateConsole's CONTRACTS). Only two are PICKABLE: the third has
- * no fee split on chain yet (audit 2026-10-17 high #4) and is shown, never
- * selectable, from ONE entry below — its name appears nowhere else in this
- * file (comments included), no state, payload, wire or route names it, and
- * verify-fee-invariants §4d pins exactly that shape. Named contractPick / setContractPick, never a "destination"
+ * Mutually exclusive, no combining." Three are PICKABLE — Big Red, Gold
+ * Standard and, since 2026-11-06, Zero Capital (docs/zero-capital-launch-
+ * 2026-11-06.md §5.4: the Gold Standard create plus the creator's 3%-of-final-
+ * supply grant, Solana only). The fourth has no fee split on chain yet (audit 2026-10-17
+ * high #4) and is shown, never selectable, from ONE entry below — its name
+ * appears nowhere else in this file (comments included), no state, payload,
+ * wire or route names it, and verify-fee-invariants §4d pins exactly that
+ * shape. Named contractPick / setContractPick, never a "destination"
  * (verify-indexer §5e: the creator leg is DIVIDED, not routed). */
-export type ContractPick = "bigred" | "gold";
+export type ContractPick = "bigred" | "gold" | "zerocap";
+// The pipeline routes on launchSplit's LaunchContractPick; the two unions must
+// be the same vocabulary, and this fails to compile the day they drift.
+const _contractPickParity: [ContractPick] extends [LaunchContractPick]
+  ? [LaunchContractPick] extends [ContractPick]
+    ? true
+    : never
+  : never = true;
+void _contractPickParity;
 type ContractOption =
   | { pick: ContractPick; name: string; line: string; selectable: true }
   | { key: string; name: string; line: string; selectable: false };
@@ -399,9 +424,20 @@ const CONTRACT_OPTIONS: readonly ContractOption[] = [
     line: "A share of every trade is reflected to your holders through Gold, waived one Golden Hour a day.",
     selectable: true,
   },
+  // Zero Capital — the line is built from src/lib/zerocap/constants.ts so the
+  // figures it states (30,927,835 tokens, "3% of supply", $10K) are the chain's.
+  { pick: "zerocap", name: "Zero Capital", line: ZEROCAP_CARD_LINE, selectable: true },
   { key: "bagwork", name: "Bagwork", line: "Coming soon — its fee split isn't live yet.", selectable: false },
 ];
-const CONTRACT_NAME: Record<ContractPick, string> = { bigred: "Big Red", gold: "Gold Standard" };
+const CONTRACT_NAME: Record<ContractPick, string> = { bigred: "Big Red", gold: "Gold Standard", zerocap: "Zero Capital" };
+/** Why Zero Capital cannot be picked here, when that is a chain fact: it is
+ *  Solana-only for v1 (docs/zero-capital-launch-2026-11-06.md F4 — the EVM
+ *  variant waits for its own signing path), and on Solana it needs the
+ *  sigma-zerocap program deployed to this cluster ("unset means the kind is
+ *  unavailable", as for every program id). Never silently mapped to Gold. */
+const ZEROCAP_SOLANA_ONLY_COPY = "Solana only for now.";
+const ZEROCAP_NOT_DEPLOYED_COPY =
+  "Zero Capital isn't deployed on this cluster yet (NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID is unset).";
 /** Step 1's sentence when the chain offers no pickable contract (both
  *  Robinhood factories unbound — docs/evm-bringup-2026-10-16.md: "unset means
  *  that launch kind is unavailable"). Create stays disabled with it. */
@@ -728,6 +764,14 @@ export function LaunchCreateInline({
   const robinhoodCaps = isRobinhood ? chainOption?.capabilities ?? null : null;
   const goldUnavailable = isRobinhood && robinhoodCaps?.gold === false;
   const bigRedUnavailable = isRobinhood && robinhoodCaps?.bigRed === false;
+  /** Zero Capital's reason for being greyed, or null when pickable: Solana
+   *  only, and only with the program configured for this cluster. Read once
+   *  per render (the env is build-time; the chain is state). */
+  const zerocapUnavailable: string | null = isRobinhood
+    ? ZEROCAP_SOLANA_ONLY_COPY
+    : isZerocapProgramConfiguredRaw()
+      ? null
+      : ZEROCAP_NOT_DEPLOYED_COPY;
   useEffect(() => {
     if (!goldUnavailable) return;
     setSplit((s) =>
@@ -1141,9 +1185,10 @@ export function LaunchCreateInline({
    *  factory bound (the capability read); on a fixed presale neither applies. */
   const bigRedSelectable = isCurveToken && !bigRedUnavailable;
   const goldSelectable = isCurveToken && !goldUnavailable;
+  const zerocapSelectable = isCurveToken && zerocapUnavailable === null;
   /** Nothing on this chain can be picked — Create stays disabled, and step 1
    *  says so in one sentence (NO_CONTRACT_ON_ROBINHOOD). */
-  const noContractSelectable = isCurveToken && !bigRedSelectable && !goldSelectable;
+  const noContractSelectable = isCurveToken && !bigRedSelectable && !goldSelectable && !zerocapSelectable;
   /** Big Red, ARMED or not — DERIVED from the pick (§3.1: the pick is the
    *  arming; the switch that used to sit on the Big Red card is gone). Armed,
    *  the DEV share is redirected into the buyback vault (O3), which the
@@ -1173,13 +1218,21 @@ export function LaunchCreateInline({
     } else if (contractPick === "gold" && goldUnavailable) {
       setContractPick(null);
       setPickNotice(`Your Gold Standard pick was cleared. ${CURVE_CAPABILITY_COPY.goldUnavailable}`);
+    } else if (contractPick === "zerocap" && zerocapUnavailable !== null) {
+      // A Solana draft switched to Robinhood: the pick goes, with the reason,
+      // rather than being mapped to Gold behind the creator's back.
+      setContractPick(null);
+      setPickNotice(`Your Zero Capital pick was cleared. ${zerocapUnavailable}`);
     }
-  }, [contractPick, isCurveToken, bigRedUnavailable, goldUnavailable]);
+  }, [contractPick, isCurveToken, bigRedUnavailable, goldUnavailable, zerocapUnavailable]);
   // THE PICK CONSTRAINS THE SPLIT, on the state itself — the same shape as
   // the capability fold above, so the wire reads the split literally:
   //   Big Red → holders 0 (folded into the dev share, which Big Red redirects);
   //   Gold Standard → a holders share, seeded floor((leg − team) / 2) when it
   //   is 0, the dev the remainder, so the sum still holds.
+  //   Zero Capital → NOTHING (F1: three free sliders summing to the leg; the
+  //   creator may zero any of them, and the hour follows holders > 0 as on
+  //   every split). So no branch for it here, on purpose.
   // Re-run when the leg changes: a chain switch re-derives the default split
   // (holders 0) in the effect declared above, and Gold must be seeded again.
   useEffect(() => {
@@ -1508,7 +1561,18 @@ export function LaunchCreateInline({
       : noContractSelectable
         ? { code: "CONTRACT_UNAVAILABLE", message: NO_CONTRACT_ON_ROBINHOOD }
         : contractPick === null
-          ? { code: "CONTRACT_REQUIRED", message: "Pick a contract in step 1 — Big Red or Gold Standard." }
+          ? {
+              code: "CONTRACT_REQUIRED",
+              message: zerocapSelectable
+                ? "Pick a contract in step 1 — Big Red, Gold Standard or Zero Capital."
+                : "Pick a contract in step 1 — Big Red or Gold Standard.",
+            }
+          : contractPick === "zerocap"
+            ? // Free sliders (F1): the split rule alone decides; only the
+              // chain fact can refuse the pick.
+              zerocapUnavailable !== null
+              ? { code: "CONTRACT_UNAVAILABLE", message: zerocapUnavailable }
+              : null
           : contractPick === "bigred"
             ? !bigRedButton
               ? { code: "CONTRACT_UNAVAILABLE", message: CURVE_CAPABILITY_COPY.bigRedUnavailable }
@@ -2461,6 +2525,10 @@ export function LaunchCreateInline({
           // the curated slices after the metadata write.
           marketing,
           bigRed: bigRedConfig,
+          // The step-1 pick, for ROUTING only: "zerocap" sends
+          // create_launch_zerocap (no opening buy — the pipeline forces 0);
+          // the others send the split create, Big Red by `bigRed` above.
+          contractPick: isCurveToken && contractPick !== null ? contractPick : undefined,
           whitelist: whitelistConfig,
           agent: agentConfig,
           // The community controls (§3.2): the chat (default on) and the gate.
@@ -2856,7 +2924,7 @@ export function LaunchCreateInline({
                 <div
                   role="radiogroup"
                   aria-label="Contract"
-                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
                 >
                   {CONTRACT_OPTIONS.map((opt) => {
                     if (!opt.selectable) {
@@ -2874,21 +2942,26 @@ export function LaunchCreateInline({
                       );
                     }
                     const pick = opt.pick;
+                    // The chain fact that greys a card, with its reason: a
+                    // Robinhood factory unbound, or Zero Capital off this chain
+                    // / off this cluster (greyed, never mapped to Gold).
                     const unavailable =
                       pick === "bigred"
                         ? bigRedUnavailable
                           ? CURVE_CAPABILITY_COPY.bigRedUnavailable
                           : null
-                        : goldUnavailable
-                          ? CURVE_CAPABILITY_COPY.goldUnavailable
-                          : null;
+                        : pick === "gold"
+                          ? goldUnavailable
+                            ? CURVE_CAPABILITY_COPY.goldUnavailable
+                            : null
+                          : zerocapUnavailable;
                     return (
                       <ContractOptionCard
                         key={pick}
                         name={opt.name}
                         line={opt.line}
-                        icon={pick === "bigred" ? <Target size={18} /> : <Crown size={18} />}
-                        tone={pick === "bigred" ? "rose" : "gold"}
+                        icon={pick === "bigred" ? <Target size={18} /> : pick === "gold" ? <Crown size={18} /> : <Coins size={18} />}
+                        tone={pick === "bigred" ? "rose" : pick === "gold" ? "gold" : "emerald"}
                         selected={contractPick === pick}
                         disabled={unavailable !== null}
                         reason={unavailable}
@@ -2949,7 +3022,10 @@ export function LaunchCreateInline({
                   holdersLockReason={
                     contractPick === "bigred"
                       ? "Big Red keeps holders at 0 — it redirects your dev share, and Gold Standard is the contract that pays holders."
-                      : goldUnavailable
+                      : // Gold and Zero Capital alike: the holders slider is
+                        // free; only a Robinhood curve without its Gold
+                        // factory locks it (Zero Capital is never on Robinhood).
+                        goldUnavailable
                         ? CURVE_CAPABILITY_COPY.goldUnavailable
                         : null
                   }
@@ -2985,7 +3061,7 @@ export function LaunchCreateInline({
                 {/* ── GOLD STANDARD: THE GOLDEN HOUR (O4). The hour waives the
                     HOLDERS share only: team and dev are paid in it. Shown while
                     holders have a share, which Gold Standard requires. */}
-                {contractPick === "gold" && split.holdersBps > 0 && (
+                {(contractPick === "gold" || contractPick === "zerocap") && split.holdersBps > 0 && (
                   <div className="rounded-2xl border border-amber-400/30 bg-ink-900/40 px-4 py-3.5">
                     <div className="flex items-center gap-2">
                       <span className="text-amber-300">
@@ -3014,6 +3090,52 @@ export function LaunchCreateInline({
                     Gold Standard and Big Red don&apos;t combine: this coin won&apos;t be offered
                     Big Red later.
                   </p>
+                )}
+
+                {/* ── ZERO CAPITAL (docs/zero-capital-launch-2026-11-06.md §5.4,
+                    §8, founder changes 2 and 3). The Gold Standard create plus
+                    one mint-to: exactly 3% of curve + grant on top of the
+                    curve's billion (one constant; a marketing bucket dilutes
+                    both), minted into a sigma-zerocap vault for the
+                    creator and claimable once the curve's FDV has HELD the
+                    unlock stamped at create for the stamped window (≈ $10K;
+                    the chain's figure is lamports from the zerocap config).
+                    The sliders above are FREE (F1): any of team / dev /
+                    holders may be zero, and the hour is asked only while
+                    holders > 0. There is no opening-buy input on this
+                    card because there is no opening buy: the creator puts no
+                    SOL in. Big Red's sub-config is never shown here. */}
+                {contractPick === "zerocap" && (
+                  <div className="rounded-2xl border border-emerald-400/30 bg-ink-900/40 px-4 py-3.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-emerald-300">
+                        <Coins size={16} />
+                      </span>
+                      <span className="text-[12.5px] font-bold text-ink-100">Zero Capital</span>
+                      <span className="ml-auto inline-flex items-center rounded-full border border-ink-700 bg-ink-800/80 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-ink-400">
+                        Solana
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-snug text-ink-400">{ZEROCAP_SUPPLY_LINE}</p>
+                    <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
+                      Your {GRANT_TOKENS_DISPLAY} tokens sit in a Zero Capital vault from
+                      the moment of launch and unlock once the coin&apos;s market cap has held about $
+                      {UNLOCK_MCAP_USD.toLocaleString("en-US")} for a window — a launch opens near $3K, so the grant
+                      is frozen first. Arm the hold and claim it from your dashboard&apos;s My launches tab
+                      (the card there reads the lock and the chain&apos;s clock off chain); a sell below the
+                      challenge level inside the window resets the hold; no paper-hands tax applies to it. Curve pricing, graduation and the fee split are exactly
+                      Gold Standard&apos;s — curve holders own {CURVE_SHARE_OF_FINAL_PCT.toFixed(1)}% of
+                      the final supply instead of all of it (before any marketing bucket, which dilutes
+                      the curve and the grant alike).
+                    </p>
+                    <p className="mt-2 text-[11px] font-semibold leading-snug text-ink-300">
+                      {ZEROCAP_NO_OPENING_BUY_COPY}
+                    </p>
+                    <p className="mt-1.5 text-[11px] leading-snug text-ink-500">
+                      Zero Capital and Big Red don&apos;t combine: this coin won&apos;t be offered Big Red
+                      later.
+                    </p>
+                  </div>
                 )}
 
                 {/* ── BIG RED — the pick IS the arming (§3.1); there is no
@@ -4732,7 +4854,7 @@ function ContractOptionCard({
   name: string;
   line: string;
   icon: React.ReactNode;
-  tone: "rose" | "gold" | "ink";
+  tone: "rose" | "gold" | "emerald" | "ink";
   selected: boolean;
   disabled?: boolean;
   /** Why this option cannot be picked here, when it is a chain fact. */
@@ -4746,7 +4868,9 @@ function ContractOptionCard({
       ? "bg-rose-500/15 border-rose-400/45 text-rose-300"
       : tone === "gold"
         ? "bg-amber-500/15 border-amber-400/50 text-amber-300"
-        : "bg-ink-800 border-ink-700 text-ink-300";
+        : tone === "emerald"
+          ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-300"
+          : "bg-ink-800 border-ink-700 text-ink-300";
   return (
     <button
       type="button"

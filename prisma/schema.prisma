@@ -3026,6 +3026,44 @@ model TokenLaunch {
   devBps     Int?
   holdersBps Int?
 
+  // ── Zero Capital (docs/zero-capital-launch-2026-11-06.md §8.1) — HAND-APPLIED
+  // SQL ONLY: prisma/sql/2026-11-06-zero-capital.sql, UNAPPLIED (hard rule 3,
+  // docs/TOKEN_CONTRACTS_SPEC.md §0). A Zero Capital launch IS a split launch
+  // (it routes by the same LaunchSplit, trades at the same 1.30%) plus one
+  // fact: `create_launch_zerocap` minted a creator grant on top of the curve's
+  // billion, into a vault `sigma_zerocap` holds until the curve's FDV has held
+  // the unlock stamped on the grant for the stamped window (founder change 2,
+  // 2026-11-06: arm / challenge / claim). Three columns, all nullable, so every
+  // existing row reads "not a Zero Capital launch" and nothing is rewritten.
+  //
+  // ⚠️ DEPLOY ORDER. The generated client names these columns in EVERY
+  // TokenLaunch read that uses `include` or no projection (the terminal
+  // board, /api/launchpad/live, /newest, /[mint], the creator hub's select)
+  // — not only the metadata route's INSERT. Deploy this tree before the SQL
+  // and Postgres answers `column "zeroCapGrant" does not exist` to all of
+  // them, for every launch, Zero Capital or not. Apply the SQL first.
+  //
+  /// The grant in BASE UNITS (6 decimals), as `record_grant` recorded it —
+  /// 30927835051546 (30,927,835.051546 tokens), the program's one constant:
+  /// exactly 3% of the FINAL supply (`sigma_zerocap::GRANT_BPS` 300 of
+  /// final = curve × 300 / 9_700, floored; founder change 3). Null = not a Zero
+  /// Capital launch; the badge resolver wears the Zero Capital glyph only for a
+  /// non-null value. Written by the metadata route from the pipeline's claim
+  /// and by the indexer from the `ZeroCapGranted` event — the same figure, so
+  /// the two writers can never disagree (there is nothing to choose). BigInt
+  /// because 3e13 exceeds Int; never used in arithmetic here.
+  zeroCapGrant     BigInt?
+  /// When the creator's `claim` moved the vault to their ATA — stamped by the
+  /// indexer from `ZeroCapClaimed`. Null while the grant sits in the vault
+  /// (locked or simply unclaimed); the chain's `ZeroCapGrant.claimed_at` is
+  /// the authority, this column mirrors it for the cards.
+  zeroCapClaimedAt DateTime?
+  /// When the grant's hold was last armed (`ZeroCapArmed`, the chain's
+  /// `armed_at`); NULL when not armed, and set back to NULL by
+  /// `ZeroCapChallenged`. A mirror for the cards and the crank's sweep —
+  /// the chain's `ZeroCapGrant.armed_at` is the authority (founder change 2).
+  zeroCapArmedAt   DateTime?
+
   // ── Big Red config (only meaningful when bigRedButton = true) ──
   // How the fee-funded buyback fires:
   //   TARGET_MCAP — auto-fires once the coin first hits
@@ -3393,7 +3431,9 @@ model TokenTrade {
   /// account), so it now self-heals. circulatingRaw is STILL a pure increment
   /// with no reconciler — real_token_reserves is not on the event — so a
   /// collision there still leaves marketCapUsd permanently understated with
-  /// nothing to repair it.
+  /// nothing to repair it. (One non-trade writer since 2026-11-06: a Zero
+  /// Capital claim adds the grant, exactly once, beside zeroCapClaimedAt —
+  /// the grant never crossed a TradeEvent, yet it is sold through one.)
   ///
   /// The sibling DexSwap leg already solved exactly this with
   /// @@unique([txSig, eventIndex]); this brings the curve leg into line.
