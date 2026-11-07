@@ -753,6 +753,15 @@ const CONTRACT_META: Record<
     desc: BADGE_INFO.bigRed,
     cls: "bg-rose-500/15 text-rose-300 ring-rose-400/40",
   },
+  // Zero Capital (2026-11-06): the creator's 3%-of-final-supply grant is a SUPPLY fact the
+  // Split glyph would hide, so it gets its own tile; the render site still
+  // calls badgeInfoFor so the popover prints the row's split beside the grant.
+  zeroCap: {
+    icon: CONTRACT_GLYPHS.zeroCap.icon,
+    title: CONTRACT_GLYPHS.zeroCap.label,
+    desc: BADGE_INFO.zeroCap,
+    cls: "bg-emerald-500/15 text-emerald-300 ring-emerald-400/40",
+  },
 };
 
 

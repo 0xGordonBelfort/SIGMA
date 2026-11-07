@@ -53,6 +53,10 @@ import {
   getMintLen,
 } from "@solana/spl-token";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+// Zero Capital's "is the program here?" gate and its refusal copy — the
+// create names the program and derives three PDAs under it.
+import { isZerocapProgramConfigured } from "@/lib/zerocap/pda";
+import { ZEROCAP_NOT_CONFIGURED_CODE, ZEROCAP_NOT_CONFIGURED_MESSAGE } from "@/lib/zerocap/constants";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import {
   pickJitoTipAccount,
@@ -77,6 +81,11 @@ import {
   readLaunchReferral,
   // ── The fee split (pivot §6.2) ──
   buildCreateLaunchSplitInstruction,
+  // ── Zero Capital (docs/zero-capital-launch-2026-11-06.md §8.1) ──
+  buildCreateLaunchZerocapInstruction,
+  buildZerocapArmInstruction,
+  buildZerocapClaimInstruction,
+  appendZerocapClaimHookAccounts,
   deriveLaunchSplit,
   launchSplitKeys,
   readLaunchSplit,
@@ -763,6 +772,18 @@ export interface CreateSplitLaunchArgs {
  *  The marketing claim (a Gold CPI plus a hooked transfer) shares it. */
 const MARKETING_LAUNCH_COMPUTE_UNITS = 600_000;
 
+/** Compute units for a Zero Capital launch: the split create's work plus one
+ *  more CPI (sigma_zerocap::record_grant), two more account inits (the grant
+ *  row and its Token-2022 vault) and one more mint_to.
+ *  MEASURED 2026-11-06 on localnet (tests/zerocap.ts, ZEROCAP_CREATE_CU —
+ *  the launchpad's own "consumed N of" line, CPIs included): 132,813 and
+ *  153,813 units on two runs of the same build, both with NO marketing
+ *  bucket. The marketing branch (init_allocation + its vault + one more
+ *  mint_to) was not in those runs, so this is not the smallest round figure
+ *  over the measurement but the next one up — the priority fee scales with
+ *  the limit, which is why it is not simply the marketing create's 600k. */
+const ZEROCAP_LAUNCH_COMPUTE_UNITS = 300_000;
+
 /** Compute units for a Big Red fire: two DEX swaps, an add_liquidity and up to
  *  five token transfers in one instruction, each hooked on a paper-hands mint.
  *  tests/big-red.ts fires under 400k and the hooked suite under 800k; the
@@ -835,6 +856,37 @@ export interface UseSigmaApi {
    *  SPLIT_PRESALE_FIXED, MARKETING_BPS, MARKETING_WINDOW) and
    *  GOLD_NOT_DEPLOYED when the Gold program id is unconfigured. */
   createSplitLaunch: (mint: Keypair, args: CreateSplitLaunchArgs) => Promise<SigmaTxResult>;
+
+  /** The Zero Capital create (docs/zero-capital-launch-2026-11-06.md §8) —
+   *  `create_launch_zerocap`: the split create's transaction with the
+   *  launchpad instruction swapped and four accounts added (the zerocap
+   *  config, the grant row, its vault, the program). The program mints
+   *  exactly 3% of curve + grant (30,927,835.05… tokens, one constant) on top of the
+   *  curve's billion into a sigma-zerocap vault for the creator, who claims
+   *  them once the curve's FDV has held the unlock stamped into the grant for
+   *  the stamped window. NO opening buy, ever — `firstBuySol` is
+   *  ignored and `firstBuy` is never present (the grant is the creator's
+   *  stake; "no SOL up front" is the product). Same arguments and the same
+   *  pre-prompt refusals as createSplitLaunch, plus ZEROCAP_NOT_CONFIGURED
+   *  when the program id is unset on this cluster. */
+  createZerocapLaunch: (mint: Keypair, args: CreateSplitLaunchArgs) => Promise<SigmaTxResult>;
+  /** `sigma_zerocap::arm()` — the connected wallet (anyone; the creator in
+   *  practice) starts the grant's hold while the curve's FDV is at or above
+   *  the stamped unlock. Pays only the fee. `challenge()` is the crank's
+   *  (scripts/sigma-indexer.ts), never the app's. Refused by the program
+   *  with Locked / AlreadyArmed / AlreadyClaimed / MarketNotActive; the card
+   *  offers the button only when the chain would accept. */
+  armZerocap: (mint: PublicKey) => Promise<SigmaTxResult>;
+  /** `sigma_zerocap::claim()` — the connected wallet, as the grant's creator,
+   *  moves the whole vault to its ATA once the grant is liquid (the curve's
+   *  FDV ≥ the stamped unlock now and the stamped window has elapsed since
+   *  an un-challenged arm, or the market has graduated). Hooked: the Gold
+   *  composite extras ride as remaining accounts, the marketing claim's
+   *  shape. Refused by the program with Locked / NotArmed / WindowNotElapsed
+   *  / AlreadyClaimed / NotCreator; the dashboard's Zero Capital card reads
+   *  the grant, the market and the chain's clock first so the button states
+   *  which before the prompt. */
+  claimZerocap: (mint: PublicKey) => Promise<SigmaTxResult>;
 
   /** Buy on a live market (presale contribution OR fair-launch buy
    *  — same instruction, the program disambiguates on launch_mode).
@@ -1418,8 +1470,15 @@ export function useSigma(): UseSigmaApi {
    *  split keys appended, so the creator's own opening buy routes exactly as
    *  every later trade does. The input rule (validateLaunchSplit) runs here
    *  AND in the builder, so a refusal lands before the prompt with a sentence. */
-  const createSplitLaunch = useCallback(
-    async (mintKeypair: Keypair, args: CreateSplitLaunchArgs): Promise<SigmaTxResult> => {
+  /** What both hooked creates share, up to and excluding the launchpad
+   *  instruction: the Gold gate, the creator, the launch mode, the parsed
+   *  team wallet, the marketing input as sent, the ONE input rule, and the
+   *  three mint instructions (createAccount with the TransferHook's space,
+   *  the hook pointed at sigma-gold with authority None, initializeMint2 with
+   *  the market PDA as authority). Factored so create_launch_zerocap's
+   *  transaction is the split create's by construction, not by copy. */
+  const prepareHookedLaunch = useCallback(
+    async (mintKeypair: Keypair, args: CreateSplitLaunchArgs) => {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       // The Gold program id is an account of the launch instruction and the
@@ -1436,15 +1495,6 @@ export function useSigma(): UseSigmaApi {
       const creator = new PublicKey(wallet.address);
       const mint = mintKeypair.publicKey;
       const delaySeconds = args.delaySeconds ?? 0;
-      const lamports = BigInt(Math.round((args.firstBuySol ?? 0) * LAMPORTS_PER_SOL));
-      if (delaySeconds > 0 && lamports > 0n) {
-        throw new TxError({
-          message:
-            "A launch timer and a first buy cannot be combined: the market is closed " +
-            "until the timer ends, so the first buy would be refused. Set one or the other.",
-          code: "DELAY_WITH_FIRST_BUY",
-        });
-      }
       const whitelistRoot = args.whitelistRoot ?? null;
       const mode =
         args.kind === "FAIR_LAUNCH"
@@ -1489,12 +1539,7 @@ export function useSigma(): UseSigmaApi {
           code: "RPC_FAILED",
         });
       }
-      const instructions: TransactionInstruction[] = [
-        // The create CPIs sigma_gold::initialize, writes the split, and with
-        // marketing on inits two more accounts and mints twice — past the
-        // 200k default; the shared ceiling keeps the priority-fee maths in
-        // one place.
-        ComputeBudgetProgram.setComputeUnitLimit({ units: MARKETING_LAUNCH_COMPUTE_UNITS }),
+      const mintInstructions: TransactionInstruction[] = [
         SystemProgram.createAccount({
           fromPubkey: creator,
           newAccountPubkey: mint,
@@ -1505,26 +1550,54 @@ export function useSigma(): UseSigmaApi {
         // Authority None (PublicKey.default): nobody can ever repoint the hook.
         createInitializeTransferHookInstruction(mint, PublicKey.default, goldProgramId(), TOKEN_2022_PROGRAM_ID),
         createInitializeMint2Instruction(mint, LAUNCH_TOKEN_DECIMALS, market, null, TOKEN_2022_PROGRAM_ID),
-        buildCreateLaunchSplitInstruction({
-          mint,
-          creator,
-          mode,
-          whitelistRoot: whitelistRoot ?? ZERO_WHITELIST_ROOT,
-          delaySeconds,
-          hourUtc: args.split.holdersBps > 0 ? args.hourUtc : NO_GOLD_HOUR,
-          teamWallet,
-          teamBps: args.split.teamBps,
-          devBps: args.split.devBps,
-          holdersBps: args.split.holdersBps,
-          marketingBps: marketing ? marketing.bps : 0,
-          marketingWindowSeconds: marketing ? marketing.windowSeconds : 0,
-          // Founder-curated → create_launch_split_v2 (marketing_mode 1); the
-          // farmed modes keep v1's deployed wire.
-          marketingMode: marketing ? marketing.mode : undefined,
-          pairMarket: !!args.pairMarket,
-        }),
       ];
-      const signature = await sendInstructions(instructions, wallet.address, [mintKeypair]);
+      // The builder's arguments, shared by both creates (one input type).
+      const builderArgs = {
+        mint,
+        creator,
+        mode,
+        whitelistRoot: whitelistRoot ?? ZERO_WHITELIST_ROOT,
+        delaySeconds,
+        hourUtc: args.split.holdersBps > 0 ? args.hourUtc : NO_GOLD_HOUR,
+        teamWallet,
+        teamBps: args.split.teamBps,
+        devBps: args.split.devBps,
+        holdersBps: args.split.holdersBps,
+        marketingBps: marketing ? marketing.bps : 0,
+        marketingWindowSeconds: marketing ? marketing.windowSeconds : 0,
+        // Founder-curated → create_launch_split_v2 (marketing_mode 1); the
+        // farmed modes keep v1's deployed wire. (Zero Capital is always the
+        // v2 shape and reads the same field.)
+        marketingMode: marketing ? marketing.mode : undefined,
+        pairMarket: !!args.pairMarket,
+      };
+      return { creator, mint, delaySeconds, teamWallet, mintInstructions, builderArgs };
+    },
+    [wallet.address, connection]
+  );
+
+  const createSplitLaunch = useCallback(
+    async (mintKeypair: Keypair, args: CreateSplitLaunchArgs): Promise<SigmaTxResult> => {
+      const lamports = BigInt(Math.round((args.firstBuySol ?? 0) * LAMPORTS_PER_SOL));
+      if ((args.delaySeconds ?? 0) > 0 && lamports > 0n) {
+        throw new TxError({
+          message:
+            "A launch timer and a first buy cannot be combined: the market is closed " +
+            "until the timer ends, so the first buy would be refused. Set one or the other.",
+          code: "DELAY_WITH_FIRST_BUY",
+        });
+      }
+      const { creator, mint, teamWallet, mintInstructions, builderArgs } = await prepareHookedLaunch(mintKeypair, args);
+      const instructions: TransactionInstruction[] = [
+        // The create CPIs sigma_gold::initialize, writes the split, and with
+        // marketing on inits two more accounts and mints twice — past the
+        // 200k default; the shared ceiling keeps the priority-fee maths in
+        // one place.
+        ComputeBudgetProgram.setComputeUnitLimit({ units: MARKETING_LAUNCH_COMPUTE_UNITS }),
+        ...mintInstructions,
+        buildCreateLaunchSplitInstruction(builderArgs),
+      ];
+      const signature = await sendInstructions(instructions, wallet.address!, [mintKeypair]);
       const tradingStartsAt = await readTradingStartsAt(connection, mint);
 
       // The first buy is a second transaction (packet size — see the docblock).
@@ -1565,7 +1638,7 @@ export function useSigma(): UseSigmaApi {
           // PDA (no row), destination owner the creator. The config and vault
           // launchSplitKeys named are merged, never doubled.
           appendGoldHookAccounts(buyIx, mint, deriveSigmaVaultAuthority(mint)[0], creator);
-          firstBuy = { signature: await sendInstructions([...setupIxs, buyIx], wallet.address, []) };
+          firstBuy = { signature: await sendInstructions([...setupIxs, buyIx], wallet.address!, []) };
         } catch (e) {
           const code =
             e instanceof TxError
@@ -1583,7 +1656,83 @@ export function useSigma(): UseSigmaApi {
         ...(firstBuy ? { firstBuy } : {}),
       };
     },
-    [wallet.address, sendInstructions, ensureUserTokenAccount, connection]
+    [wallet.address, sendInstructions, ensureUserTokenAccount, connection, prepareHookedLaunch]
+  );
+
+  /** The Zero Capital create — docs/zero-capital-launch-2026-11-06.md §5.1 as
+   *  finalized by §8: ONE transaction, the mint keypair partial-signing —
+   *  compute budget · createAccount(mint) · initializeTransferHook(sigma-gold,
+   *  authority None) · initializeMint2(market PDA as authority) ·
+   *  create_launch_zerocap(the eleven split arguments) with the four Zero
+   *  Capital accounts appended.
+   *
+   *  ⚠️ NO FIRST BUY, BY DESIGN. `args.firstBuySol` is ignored and the
+   *  pipeline forces it to 0: the product is "no SOL up front — the creator
+   *  is paid in tokens", so there is nothing to append and no second
+   *  transaction. (Not a packet-size dodge like the split create's: even if
+   *  a buy fit, this create would not carry one.) The result therefore never
+   *  carries `firstBuy`. */
+  const createZerocapLaunch = useCallback(
+    async (mintKeypair: Keypair, args: CreateSplitLaunchArgs): Promise<SigmaTxResult> => {
+      // Refused BEFORE the Gold gate and the rent read: on a cluster without
+      // the program the card is greyed, so reaching this is a stale page or a
+      // hand-built call, and the sentence names the env key either way.
+      if (!isZerocapProgramConfigured()) {
+        throw new TxError({ message: ZEROCAP_NOT_CONFIGURED_MESSAGE, code: ZEROCAP_NOT_CONFIGURED_CODE });
+      }
+      const { mint, mintInstructions, builderArgs } = await prepareHookedLaunch(mintKeypair, args);
+      const instructions: TransactionInstruction[] = [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: ZEROCAP_LAUNCH_COMPUTE_UNITS }),
+        ...mintInstructions,
+        buildCreateLaunchZerocapInstruction(builderArgs),
+      ];
+      const signature = await sendInstructions(instructions, wallet.address!, [mintKeypair]);
+      const tradingStartsAt = await readTradingStartsAt(connection, mint);
+      return { signature, mint: mint.toBase58(), tradingStartsAt };
+    },
+    [wallet.address, sendInstructions, connection, prepareHookedLaunch]
+  );
+
+  /** The hold's arm — see UseSigmaApi.armZerocap. Four read-mostly accounts
+   *  and no CPI: the default compute budget is plenty, so no limit is set. */
+  const armZerocap = useCallback(
+    async (mint: PublicKey): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      if (!isZerocapProgramConfigured()) {
+        throw new TxError({ message: ZEROCAP_NOT_CONFIGURED_MESSAGE, code: ZEROCAP_NOT_CONFIGURED_CODE });
+      }
+      const caller = new PublicKey(wallet.address);
+      const signature = await sendInstructions([buildZerocapArmInstruction({ caller, mint })], wallet.address);
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions]
+  );
+
+  /** The grant's claim — see UseSigmaApi.claimZerocap. The compute figure is
+   *  the marketing claim's: one hooked transfer_checked plus an ATA init. */
+  const claimZerocap = useCallback(
+    async (mint: PublicKey): Promise<SigmaTxResult> => {
+      requireConfigured();
+      if (!wallet.address) throw new NoWalletError();
+      if (!isZerocapProgramConfigured()) {
+        throw new TxError({ message: ZEROCAP_NOT_CONFIGURED_MESSAGE, code: ZEROCAP_NOT_CONFIGURED_CODE });
+      }
+      const creator = new PublicKey(wallet.address);
+      const mintInfo = await readMintInfoOrLegacy(connection, mint);
+      requireKnownHook(mintInfo, mint);
+      const ix = buildZerocapClaimInstruction({ mint, creator });
+      // vault → creator ATA: source owner the GRANT PDA (no holder row, no
+      // paper-hands row — the hook tolerates both absent), destination the
+      // creator.
+      appendZerocapClaimHookAccounts(ix, mint, creator);
+      const signature = await sendInstructions(
+        [ComputeBudgetProgram.setComputeUnitLimit({ units: MARKETING_LAUNCH_COMPUTE_UNITS }), ix],
+        wallet.address
+      );
+      return { signature, mint: mint.toBase58() };
+    },
+    [wallet.address, sendInstructions, connection]
   );
 
   const buy = useCallback(
@@ -2629,6 +2778,9 @@ export function useSigma(): UseSigmaApi {
     createPumpMax,
     createFairLaunch,
     createSplitLaunch,
+    createZerocapLaunch,
+    armZerocap,
+    claimZerocap,
     buy,
     sell,
     claimPresale,

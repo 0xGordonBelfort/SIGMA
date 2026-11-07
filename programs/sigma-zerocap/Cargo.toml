@@ -1,0 +1,26 @@
+[package]
+name = "sigma-zerocap"
+version = "0.1.0"
+description = "Sigma Zero Capital — the creator's 3%-of-final-supply grant on a Zero Capital launch: the launchpad's create CPIs `record_grant` (market PDA signing) to open the grant row and the vault it then mints 30,927,835.05… tokens into; the creator `claim`s the vault once the curve's FDV has held the unlock the grant was stamped with for its window (docs/zero-capital-launch-2026-11-06.md §8)"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "sigma_zerocap"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+# `init-if-needed` for the claim's destination ATA: the creator may never have
+# touched the mint before claiming (the grant never sat in their wallet), so the
+# claim creates the ATA when it is absent and reuses it when it is not.
+anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+# The vault and the ATA are Token-2022 accounts of a hooked mint; anchor-spl's
+# token_interface is what lets `claim` forward the hook's extras on the payout.
+anchor-spl = "0.31.1"

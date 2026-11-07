@@ -111,6 +111,19 @@ export function isPairMarket(quoteAssetKey: string | undefined | null): boolean 
   return a ? a.class !== "native" : true;
 }
 
+/* ── The step-1 contract pick ────────────────────────────────────────── */
+
+/** The composer's step-1 pick, as the Solana pipeline routes on it
+ *  (docs/pre-launch-marketing-2026-10-17.md §3.1; docs/zero-capital-launch-
+ *  2026-11-06.md §5.4). Three picks are creatable: Big Red (the dev share's
+ *  redirect — `bigRed` present), Gold Standard (the holders share through
+ *  Gold — the plain split create) and Zero Capital (the split create plus the
+ *  creator's 3%-of-final-supply grant — `create_launch_zerocap`, Solana only). Spelled here,
+ *  dependency-free, so the pipeline's routing and the composer's radio are
+ *  the same vocabulary; the composer's own `ContractPick` must equal this
+ *  union (it asserts so at compile time). */
+export type LaunchContractPick = "bigred" | "gold" | "zerocap";
+
 /* ── The split itself ────────────────────────────────────────────────── */
 
 export interface LaunchSplitInput {

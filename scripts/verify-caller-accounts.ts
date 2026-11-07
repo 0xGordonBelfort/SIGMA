@@ -104,6 +104,13 @@ const IDL_NAMES = [
   // against gold's and bagwork's and found no `split` at all — 13 reds that were
   // the gate's blind spot, not missing accounts.
   "sigma_nft_royalty",
+  // Zero Capital's grant program (2026-11-06, docs/zero-capital-launch-2026-11-06.md
+  // §8.1). Its `initialize_config` and `claim` share names with the launchpad,
+  // marketing and gold, so without it here tests/zerocap.ts was judged against
+  // the wrong IDLs and its three zerocap-only names (set_unlock, record_grant,
+  // create_launch_zerocap's sibling calls) read as "no IDL defines" — 5 reds
+  // that were the gate's blind spot, not missing accounts.
+  "sigma_zerocap",
 ];
 
 let failures = 0;

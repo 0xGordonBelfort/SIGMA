@@ -2289,6 +2289,9 @@ function FeeBreakdown({
 export const FEATURE_INFO: Record<string, string> = {
   Split: BADGE_INFO.split,
   "Big Red": BADGE_INFO.bigRed,
+  // Keyed by the glyph's label for the same reason as Marketing below: the
+  // bare-glyph popover falls back to the label alone when no sentence is here.
+  [CONTRACT_GLYPHS.zeroCap.label]: BADGE_INFO.zeroCap,
   // Keyed by the glyph's own label, never a literal: the founder's
   // 2026-10-17 retitle ("Pre-launch marketing") moved the label, and a literal
   // key would have left the popover with no sentence (verify-badges §6).

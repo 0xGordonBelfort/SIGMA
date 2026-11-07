@@ -284,4 +284,13 @@ pub enum LaunchpadError {
     MarketingNotCurated,
     #[msg("a claim landed after the founder read the claims: total_claimed no longer equals expected_total_claimed — re-read the claims, re-check the slices and publish again")]
     MarketingCuratedClaimsMoved,
+    // ── 6103 — Zero Capital (founder, 2026-11-06; docs/zero-capital-launch-
+    // 2026-11-06.md §8.1), appended after MarketingCuratedClaimsMoved. The
+    // grant's own refusals (Locked, AlreadyClaimed, BadUnlock…) are
+    // sigma_zerocap's; this is the launchpad's one word for a Zero Capital
+    // create whose zerocap accounts are not usable — on the wire by address
+    // (Anchor checked the seeds) but with no config behind them.
+    // APPEND ONLY below `ZeroCapAccountsMissing`. ──
+    #[msg("a Zero Capital launch needs the zerocap config, grant and vault accounts on the wire")]
+    ZeroCapAccountsMissing,
 }

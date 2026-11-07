@@ -28,6 +28,23 @@
 //                (O3), and it is still the flagship, so it wins the slot over
 //                `split` as a display tiebreak; the row's split is still
 //                reported beside it in `TokenBadges.split`.
+//   • `zeroCap` — a ZERO CAPITAL launch (docs/zero-capital-launch-2026-11-06.md
+//                §8.1, 2026-11-06): the row carries `zeroCapGrant`, the
+//                creator grant `create_launch_zerocap` minted into the
+//                `sigma_zerocap` vault on top of the curve's billion — exactly
+//                3% of curve + grant, 30,927,835.05… tokens (one constant; a
+//                marketing bucket dilutes both).
+//                It is STILL a split launch — same LaunchSplit, same routing,
+//                same 1.30% — so the split is reported beside it exactly as it
+//                is for Big Red, and a fee surface divides the leg the same
+//                way. The glyph says the one thing the split glyph cannot: the
+//                supply is 1.03B, not 1B, and the creator holds a locked 3%
+//                of it. Tiebreak: bigRed > zeroCap > split — Big Red stays the
+//                flagship and redirects money on every trade, which a trader
+//                must see first; the grant is a one-time supply fact, which
+//                matters more than the generic Split glyph because the split
+//                is still printed in the popover while the supply would
+//                otherwise be invisible.
 //   • null     — a LEGACY row with neither: created before the pivot, no Gold,
 //                no Big Red. Its creator keeps the leg and nothing is promised,
 //                so it wears NO contract glyph (the dashboard's honest "Plain"
@@ -49,12 +66,20 @@
 import {
   Bot,
   CandlestickChart,
+  Gift,
   Megaphone,
   Split,
   Target,
   type LucideIcon,
 } from "lucide-react";
 import { isEquityQuote } from "@/lib/launchpad/quoteClass";
+import {
+  CURVE_SUPPLY_TOKENS,
+  FINAL_SUPPLY_B_DISPLAY,
+  GRANT_SHARE_COPY,
+  GRANT_SHARE_OF_FINAL_PCT,
+  GRANT_TOKENS_DISPLAY,
+} from "@/lib/zerocap/constants";
 import {
   TRADE_FEE_LABEL,
   bondingTierFor,
@@ -70,9 +95,10 @@ import {
  *  chain the app can price. Mirrors `FeeChain` (fees.ts) on purpose. */
 export type BadgeChain = "solana" | "robinhood";
 
-/** The contract badge after the pivot (T4): the Split glyph, or Big Red when
- *  armed. Nothing else is a kind any more. */
-export type TokenContractBadge = "split" | "bigRed";
+/** The contract badge after the pivot (T4): the Split glyph, Big Red when
+ *  armed, or Zero Capital when the row carries a grant (2026-11-06). Nothing
+ *  else is a kind. */
+export type TokenContractBadge = "split" | "bigRed" | "zeroCap";
 
 /** What a surface knows about a launch. Every flag is optional so the SAME
  *  input type serves a full `LaunchCardData.features` spread, a Terminal
@@ -98,6 +124,11 @@ export interface TokenBadgeInput {
   /** A MarketingCampaign relation is attached (Solana only by design). */
   marketing?: boolean;
   tokenizedAgent?: boolean;
+  /** ZERO CAPITAL: the grant in base units off `TokenLaunch.zeroCapGrant` — a
+   *  bigint from a Prisma row, a decimal string once it has crossed JSON
+   *  (serializeForCard), null/absent for every standard launch. Any non-null
+   *  value is the flag; the figure itself is printed by the popover. */
+  zeroCapGrant?: bigint | string | null;
   /** Registry key of the paired asset (quoteAssets.ts), e.g. "solana:strcx".
    *  null/undefined = the chain's native coin. */
   quoteAssetKey?: string | null;
@@ -143,20 +174,48 @@ export function legacyGoldSplitFor(chain: BadgeChain): LaunchSplitBps {
   return { teamBps: 0, devBps: 0, holdersBps: creatorLegBpsFor(chain) };
 }
 
+/** The Zero Capital grant a row carries, as a bigint, or null — for the
+ *  resolver's flag and the popover's figure. Accepts the bigint a Prisma row
+ *  holds and the digit string it becomes on the wire; anything else (an empty
+ *  string, a non-digit, undefined) is "no grant", because a surface must
+ *  never wear the glyph on a value it cannot print. */
+export function zeroCapGrantFromFeatures(
+  f: Pick<TokenBadgeInput, "zeroCapGrant"> | null | undefined
+): bigint | null {
+  const v = f?.zeroCapGrant;
+  if (typeof v === "bigint") return v > 0n ? v : null;
+  if (typeof v === "string" && /^\d+$/.test(v)) {
+    const b = BigInt(v);
+    return b > 0n ? b : null;
+  }
+  return null;
+}
+
 /**
- * The rule: `bigRed` if armed, else `split` if the row carries a split OR is
- * a legacy Gold row (read as 0 / 0 / leg), else null (a legacy plain row — no
- * contract glyph). Big Red wins the slot as a DISPLAY tiebreak: it is the
- * flagship, it redirects the dev share and the row's split is still reported
- * in `split` beside it. There is no fallthrough to a kind: a legacy row that
- * names nothing is reported as none, because any glyph would promise a
- * redirect, a reflection or a buyback the chain never pays for it.
+ * The rule: `bigRed` if armed, else `zeroCap` if the row carries a grant,
+ * else `split` if the row carries a split OR is a legacy Gold row (read as
+ * 0 / 0 / leg), else null (a legacy plain row — no contract glyph). Big Red
+ * wins the slot as a DISPLAY tiebreak: it is the flagship, it redirects the
+ * dev share and the row's split is still reported in `split` beside it. Zero
+ * Capital outranks the plain Split glyph for the same reason Big Red does —
+ * the split is still reported beside it, so nothing is hidden, while the
+ * 1.03B supply and the creator's locked grant would be invisible under a
+ * Split glyph. There is no fallthrough to a kind: a legacy row that names
+ * nothing is reported as none, because any glyph would promise a redirect, a
+ * reflection or a buyback the chain never pays for it.
  */
 export function resolveTokenBadges(input: TokenBadgeInput): TokenBadges {
   const split =
     splitFromFeatures(input) ??
     (input.gold || input.goldenHour ? legacyGoldSplitFor(input.chain) : null);
-  const contract: TokenContractBadge | null = input.bigRed ? "bigRed" : split ? "split" : null;
+  const zeroCap = zeroCapGrantFromFeatures(input) !== null;
+  const contract: TokenContractBadge | null = input.bigRed
+    ? "bigRed"
+    : zeroCap
+      ? "zeroCap"
+      : split
+        ? "split"
+        : null;
   return {
     contract,
     split,
@@ -230,6 +289,16 @@ export const CONTRACT_GLYPHS: Record<TokenContractBadge, BadgeGlyph> = {
     tone: "rose",
     cls: "text-rose-300",
     glow: "rgba(248,113,113,0.55)",
+  },
+  // Zero Capital — `Gift` (the creator is paid in tokens, not SOL), emerald so
+  // it reads as neither the amber Split nor the rose Big Red. `green` is the
+  // tone union's closest name; the Agent glyph shares the tone, not the icon.
+  zeroCap: {
+    icon: Gift,
+    label: "Zero Capital",
+    tone: "green",
+    cls: "text-emerald-300",
+    glow: "rgba(52,211,153,0.55)",
   },
 };
 
@@ -322,6 +391,17 @@ export const BADGE_INFO: Record<
   split: `The creator fee is divided at creation between the team wallet, the dev and holders — three whole-bps shares, locked, no setter. Holders are paid through Gold; one hour a day their share is waived and the trader keeps it. The ${TRADE_FEE_LABEL} total never rises.`,
   bigRed:
     "The dev share of the creator fee funds a buyback pot: a buyback leg buys on the chart, then a liquidity leg thickens the pool, split 20/80 to 80/20 as the creator set it. Fires at a target market cap or by hand from the dashboard; the team and holders shares are paid as usual.",
+  // Zero Capital (spec §8.1, F2; founder changes 2 and 3 of 2026-11-06).
+  // Every figure is built from src/lib/zerocap/constants.ts — the grant is
+  // exactly three percent of curve + grant (of the final supply only with no
+  // marketing bucket; the badge is per launch kind, not per slider, so it
+  // says what the constant is), never the superseded flat figure nor its
+  // share — so this module types no number of its own (the badges gate
+  // forbids a literal percentage here; the share is derived). The unlock is
+  // a program fact
+  // stamped on the grant, not a creator choice, so no dollar figure appears;
+  // "held", not "reaches": the level must survive the stamped window.
+  zeroCap: `The creator paid no SOL: ${GRANT_TOKENS_DISPLAY} tokens (${GRANT_SHARE_COPY} — exactly ${GRANT_SHARE_OF_FINAL_PCT.toFixed(0)}% of the curve's ${CURVE_SUPPLY_TOKENS / 1e9}B plus the grant; a marketing bucket dilutes both) were minted into a locked vault at creation — ${FINAL_SUPPLY_B_DISPLAY} in all with no bucket. The creator can claim them once the curve's market cap has held the unlock stamped on the grant for its window, or after graduation. The creator fee is split as on every launch; the ${TRADE_FEE_LABEL} total never rises.`,
   // Pre-launch marketing (retitled 2026-10-17). Mode-neutral on purpose: an
   // Open or Whitelist campaign pays the wallets that earned by posting, a
   // Founder-curated one pays the creator's fixed slices — and both settle
@@ -356,6 +436,10 @@ export function badgeInfoFor(
   split?: LaunchSplitBps | null
 ): string {
   if (badge === "split" && split) return splitBadgeInfo(chain, split);
+  // Zero Capital is a split launch wearing a different glyph, so its popover
+  // prints the row's split beside the grant — a trader reading the Gift must
+  // still see where the creator leg goes.
+  if (badge === "zeroCap" && split) return `${BADGE_INFO.zeroCap} ${splitBadgeInfo(chain, split)}`;
   return BADGE_INFO[badge];
 }
 

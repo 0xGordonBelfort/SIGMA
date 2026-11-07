@@ -1,0 +1,54 @@
+-- 2026-11-06-zero-capital.sql — the Zero Capital launch's record on the row
+-- (docs/zero-capital-launch-2026-11-06.md §5.4 "Record and read-back", §8.1).
+--
+-- ⚠️ NOT APPLIED. Hand-written, applied only on the founder's go (hard rule 3,
+-- docs/TOKEN_CONTRACTS_SPEC.md §0: no `prisma db push`, no `migrate`, no seed
+-- — `db push` reads this database's hand-written partial indexes and CHECKs
+-- as drift and proposes to DROP them). Nothing in this build ran it.
+--
+--   npx prisma db execute --file ./prisma/sql/2026-11-06-zero-capital.sql --schema ./prisma/schema.prisma
+--   npx prisma generate
+--
+-- WHAT IT IS FOR: a Zero Capital launch is a split launch (same LaunchSplit,
+-- same 1.30% total, same sliders) with one extra fact — `create_launch_zerocap`
+-- minted a creator grant of exactly 3% of the FINAL supply (30,927,835.05…
+-- tokens; founder change 3) into a vault the `sigma_zerocap` program holds
+-- until the curve's FDV has held the unlock stamped on the grant for the
+-- stamped window (founder change 2: arm / challenge / claim). Three nullable
+-- columns on "TokenLaunch":
+--   zeroCapGrant      the grant in BASE UNITS (30927835051546, the program's
+--                     constant); NULL = not a Zero Capital launch. Written by
+--                     /api/launchpad/metadata (the pipeline's claim, checked
+--                     against the constant) and by the indexer from the
+--                     ZeroCapGranted event — the same figure either way.
+--   zeroCapClaimedAt  when the creator's `claim` moved the vault to their ATA
+--                     (indexer, from ZeroCapClaimed); NULL until then.
+--   zeroCapArmedAt    when the hold was last armed (indexer, from ZeroCapArmed;
+--                     set back to NULL by ZeroCapChallenged); NULL = not armed.
+--                     A mirror of the chain's `armed_at` for the cards and the
+--                     challenge crank's sweep.
+--
+-- ⚠️ BLAST RADIUS — EVERY TokenLaunch READ, NOT ONLY THE INSERT. The Prisma
+-- client is generated from the schema that carries these two fields, and a
+-- `findMany` / `findUnique` with `include` (or no projection) SELECTs every
+-- scalar column of the model. So until this file is applied Postgres answers
+-- `column "zeroCapGrant" does not exist` to: /api/terminal/board (the
+-- terminal board, 500 QUERY_FAILED), /api/launchpad/live (500),
+-- /api/launchpad/[mint] (every token page, 500), /api/launchpad/newest
+-- (200 with an EMPTY feed), the creator hub's loadCreatorHub (/dashboard and
+-- /portfolio — its select names the columns), and the metadata route's
+-- INSERT (every new launch fails to record). All of it for EVERY launch,
+-- Zero Capital or not. Only the explicit-select readers (aggregateSweep)
+-- survive. This file is therefore a HARD PRE-STEP of the deploy: apply it,
+-- then `prisma generate`, then deploy the tree (the same order the fee-split
+-- columns needed, prisma/sql/2026-10-11-fee-split.sql).
+--
+-- ADDITIVE ONLY: three NULLABLE columns on an existing table, no default (a
+-- metadata-only change in Postgres — no table rewrite), no index, no ALTER of
+-- an existing column, no DROP/TRUNCATE/DELETE/UPDATE. Every existing row reads
+-- NULL. Idempotent: IF NOT EXISTS. Types follow Prisma's generator (BigInt →
+-- BIGINT, like virtualSolLamports; DateTime → TIMESTAMP(3)).
+
+ALTER TABLE "TokenLaunch" ADD COLUMN IF NOT EXISTS "zeroCapGrant"     BIGINT;
+ALTER TABLE "TokenLaunch" ADD COLUMN IF NOT EXISTS "zeroCapClaimedAt" TIMESTAMP(3);
+ALTER TABLE "TokenLaunch" ADD COLUMN IF NOT EXISTS "zeroCapArmedAt"   TIMESTAMP(3);

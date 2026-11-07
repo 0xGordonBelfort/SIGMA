@@ -17,6 +17,14 @@
 //         - MarketCreated   { mint, creator, launch_type }
 //         - TradeEvent      { mint, trader, side, sol_in, tokens_out, ... }
 //         - Graduated       { mint, total_sol }
+//      and, from the sigma_zerocap program (Zero Capital, 2026-11-06):
+//         - ZeroCapGranted    { mint, creator, amount, unlock_fdv_lamports,
+//                               unlock_window_seconds, challenge_band_bps }
+//         - ZeroCapClaimed    { mint, creator, amount }
+//         - ZeroCapArmed      { mint, fdv_lamports, armed_at }
+//         - ZeroCapChallenged { mint, fdv_lamports, challenge_level_lamports }
+//      and RUNS THE CHALLENGE CRANK for the grant's sustained-FDV hold
+//      (ZEROCAP_CRANK_KEYPAIR; see the zerocap section).
 //   3. Each event → a Prisma write inside a transaction so partial
 //      indexer crashes don't leave the DB in a half-state.
 //   4. Periodic full-sweep — every 5 minutes the worker scans the
@@ -49,7 +57,8 @@
 // account decoder in src/lib/solana/marketDecode.ts, but for events
 // instead of accounts.
 
-import { Connection, PublicKey } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, Transaction, TransactionInstruction, sendAndConfirmTransaction } from "@solana/web3.js";
+import { TOKEN_2022_PROGRAM_ID, getMint } from "@solana/spl-token";
 import { PrismaClient } from "@prisma/client";
 import bs58 from "bs58";
 import * as fs from "node:fs";
@@ -69,6 +78,12 @@ import {
 // for a launch mint, which is how we map SwapEvent.pool back to a mint.
 import { DEX_PROGRAM_ID, deriveDexPool } from "../src/lib/solana/dexPrograms";
 import { decodeMarketAccount } from "../src/lib/solana/marketDecode";
+import {
+  ZEROCAP_GRANT_SEED,
+  decodeZeroCapGrantAccount,
+  zerocapChallengeLevel,
+  zerocapFdvLamports,
+} from "../src/lib/zerocap/pda";
 import { runAggregateSweep } from "../src/lib/launchpad/aggregateSweep";
 import { runJanitor } from "../src/lib/launchpad/janitor";
 import { presaleDeadlineFrom } from "../src/lib/pump-max";
@@ -98,9 +113,195 @@ const connection = new Connection(RPC_URL, {
   wsEndpoint: WS_URL,
 });
 
+/* ── sigma_zerocap (Zero Capital) ───────────────────────────────
+ *
+ * docs/zero-capital-launch-2026-11-06.md §8.1. `create_launch_zerocap` CPIs
+ * `sigma_zerocap::record_grant`, which emits ZeroCapGranted INSIDE the create
+ * transaction — the same transaction whose MarketCreated the launchpad
+ * subscription already delivers — so the grant is decoded from those logs
+ * with the same invoke-stack attribution (programDataLinesFor, keyed on the
+ * ZEROCAP program id, because `emit!` runs in the emitter's own frame). The
+ * creator's later `claim` is a transaction to sigma_zerocap alone (the
+ * launchpad's `market` is an account it READS, not a program it invokes), so
+ * the launchpad subscription never sees it: a third onLogs leg on the zerocap
+ * id delivers ZeroCapClaimed.
+ *
+ * Program id from the environment, like the DEX's: SIGMA_ZEROCAP_PROGRAM_ID
+ * server-side, else the client's NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID. Unset
+ * or unparseable → the zerocap leg is OFF, logged once, launchpad indexing
+ * continues: the program may simply not be deployed on this cluster yet, and
+ * subscribing to PublicKey.default would index the System Program. */
+function parseZeroCapProgramId(): PublicKey | null {
+  const raw =
+    process.env.SIGMA_ZEROCAP_PROGRAM_ID ?? process.env.NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID;
+  if (!raw || !raw.trim()) return null;
+  try {
+    const k = new PublicKey(raw.trim());
+    return k.equals(PublicKey.default) ? null : k;
+  } catch {
+    return null;
+  }
+}
+const ZEROCAP_PROGRAM_ID: PublicKey | null = parseZeroCapProgramId();
+
+/* ── The challenge crank (founder change 2, 2026-11-06) ──
+ *
+ * The grant's unlock is a sustained-FDV hold: anyone `arm`s it once the curve
+ * sits at the unlock, and `claim` opens only after the stamped window has
+ * elapsed with no `challenge` in between. A challenge succeeds when the
+ * curve's FDV is below the challenge level (the unlock less the grant's
+ * band) — and NOTHING ON CHAIN FIRES IT. The lock is exactly as honest as
+ * the challenger: with nobody challenging, the rule degrades to two spot
+ * reads a window apart. This process already sees every launchpad Buy/Sell,
+ * so it is the challenger: on each trade on a Zero Capital mint it re-reads
+ * the grant, the Market and the mint's supply from chain, computes the FDV
+ * and the level exactly as math.rs does, and sends `challenge()` when the
+ * curve is below it. A periodic sweep over armed grants (the row's
+ * zeroCapArmedAt mirror) catches a dip the subscription missed.
+ *
+ * Keyed by ZEROCAP_CRANK_KEYPAIR (a JSON array, a base58 secret or a path to
+ * a keypair json — bigred-keeper's loader shape). The instruction pays
+ * nothing but the fee, so the key is a DEDICATED, FUNDED hot key; there is no
+ * fallback to a personal wallet, for the keeper's reason. Unset → the crank
+ * is OFF, logged once (the zerocap leg's own gate pattern), and the
+ * degradation above is the deployment's. A refused challenge (NotBelowUnlock
+ * — the price recovered before the tx landed; NotArmed — a claim or another
+ * challenger got there first) writes nothing on chain and is logged, not
+ * retried: the next trade or sweep re-reads. */
+function loadCrankKeypair(): Keypair | null {
+  const raw = process.env.ZEROCAP_CRANK_KEYPAIR?.trim();
+  if (!raw) return null;
+  try {
+    if (raw.startsWith("[")) return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(raw)));
+    if (fs.existsSync(raw)) return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(raw, "utf8"))));
+    return Keypair.fromSecretKey(bs58.decode(raw));
+  } catch (e) {
+    console.error("[indexer] ZEROCAP_CRANK_KEYPAIR is set but unreadable — the challenge crank is OFF:", e);
+    return null;
+  }
+}
+const ZEROCAP_CRANK: Keypair | null = ZEROCAP_PROGRAM_ID ? loadCrankKeypair() : null;
+const ZEROCAP_CRANK_SWEEP_MS = Math.max(10, Number(process.env.ZEROCAP_CRANK_SWEEP_SECONDS ?? 60) || 60) * 1_000;
+let zeroCapCrankOffLogged = false;
+function zeroCapCrankOffOnce(): void {
+  if (zeroCapCrankOffLogged) return;
+  zeroCapCrankOffLogged = true;
+  console.warn(
+    "[indexer] ZEROCAP_CRANK_KEYPAIR is unset — the Zero Capital challenge crank is OFF. Armed holds will not be reset on a dip; the sustained-FDV rule degrades to two spot reads a window apart. Set a dedicated funded keypair in production."
+  );
+}
+/** sha256("global:challenge")[..8] — pinned by sigma_zerocap's unit test as
+ *  [16, 107, 14, 39, 244, 150, 81, 187]. */
+const IX_ZEROCAP_CHALLENGE = instructionDiscriminator("challenge");
+
+/** The challenge instruction, built HERE rather than through
+ *  src/lib/solana/programs.ts's buildZerocapChallengeInstruction: that module
+ *  fixes its program id at import from NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID,
+ *  while this leg honours SIGMA_ZEROCAP_PROGRAM_ID first (parseZeroCapProgramId)
+ *  — the two may legitimately differ on a box that indexes one cluster and
+ *  serves another. Same four slots in the program's order (caller signer, not
+ *  writable · grant writable · mint · market); verify-client-ordinals §2h
+ *  measures the app's builder against the IDL and this mirrors it. */
+function zerocapChallengeIx(programId: PublicKey, caller: PublicKey, mint: PublicKey): TransactionInstruction {
+  const [grant] = PublicKey.findProgramAddressSync([ZEROCAP_GRANT_SEED, mint.toBuffer()], programId);
+  const [market] = PublicKey.findProgramAddressSync([Buffer.from("market"), mint.toBuffer()], SIGMA_PROGRAM_ID);
+  return new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: caller, isSigner: true, isWritable: false },
+      { pubkey: grant, isSigner: false, isWritable: true },
+      { pubkey: mint, isSigner: false, isWritable: false },
+      { pubkey: market, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(IX_ZEROCAP_CHALLENGE),
+  });
+}
+
+/** One challenge attempt for one mint: read the grant, the Market and the
+ *  mint from chain (the DB mirror is a hint, never the authority), and send
+ *  `challenge` only when the chain would accept it — armed, unclaimed, Active,
+ *  FDV below the level. Returns what it did, for the log. */
+async function maybeChallengeZeroCap(mintRaw: string, why: string): Promise<"sent" | "skipped" | "failed"> {
+  if (!ZEROCAP_PROGRAM_ID || !ZEROCAP_CRANK) return "skipped";
+  let mint: PublicKey;
+  try {
+    mint = new PublicKey(mintRaw);
+  } catch {
+    return "skipped";
+  }
+  const [grantPda] = PublicKey.findProgramAddressSync([ZEROCAP_GRANT_SEED, mint.toBuffer()], ZEROCAP_PROGRAM_ID);
+  const [marketPda] = PublicKey.findProgramAddressSync([Buffer.from("market"), mint.toBuffer()], SIGMA_PROGRAM_ID);
+  const [grantInfo, marketInfo, mintInfo] = await Promise.all([
+    connection.getAccountInfo(grantPda, "confirmed"),
+    connection.getAccountInfo(marketPda, "confirmed"),
+    getMint(connection, mint, "confirmed", TOKEN_2022_PROGRAM_ID).catch(() => null),
+  ]);
+  const grant = grantInfo ? decodeZeroCapGrantAccount(grantInfo.data) : null;
+  const market = marketInfo ? decodeMarketAccount(marketInfo.data) : null;
+  if (!grant || !market || !mintInfo) return "skipped";
+  if (grant.claimedAt !== 0n || grant.armedAt === 0n || market.status !== "active") return "skipped";
+  const fdv = zerocapFdvLamports(mintInfo.supply, market.virtualSol, market.virtualToken);
+  if (fdv === null) return "skipped";
+  const level = zerocapChallengeLevel(grant.unlockFdvLamports, grant.challengeBandBps);
+  if (fdv >= level) return "skipped";
+  try {
+    const sig = await sendAndConfirmTransaction(
+      connection,
+      new Transaction().add(zerocapChallengeIx(ZEROCAP_PROGRAM_ID, ZEROCAP_CRANK.publicKey, mint)),
+      [ZEROCAP_CRANK],
+      { commitment: "confirmed" }
+    );
+    console.log(`[indexer] zerocap challenge SENT mint=${mintRaw} fdv=${fdv} level=${level} (${why}) sig=${sig}`);
+    return "sent";
+  } catch (e) {
+    // A race the chain settles — the price recovered, or a holder's own
+    // challenge landed first — is a named refusal that wrote nothing.
+    console.warn(`[indexer] zerocap challenge for mint=${mintRaw} refused or failed (${why}):`, e instanceof Error ? e.message : e);
+    return "failed";
+  }
+}
+
+/** The sweep: every armed, unclaimed grant the rows know of, re-read from
+ *  chain. The row's zeroCapArmedAt is only the candidate list — a mint the
+ *  Armed event never reached is still picked up by the per-trade path. */
+async function sweepZeroCapHolds(): Promise<void> {
+  if (!ZEROCAP_CRANK) return;
+  const armed = await prisma.tokenLaunch.findMany({
+    where: { zeroCapGrant: { not: null }, zeroCapArmedAt: { not: null }, zeroCapClaimedAt: null },
+    select: { mint: true },
+  });
+  for (const { mint } of armed) {
+    try {
+      await maybeChallengeZeroCap(mint, "sweep");
+    } catch (e) {
+      console.error(`[indexer] zerocap sweep for mint=${mint} failed:`, e);
+    }
+  }
+}
+
+/** The log line that opens a top-level launchpad instruction — what tells the
+ *  zerocap leg a transaction is the launchpad leg's to process. */
+const LAUNCHPAD_TOP_LEVEL_INVOKE = `Program ${SIGMA_PROGRAM_ID.toBase58()} invoke [1]`;
+let zeroCapUnsetLogged = false;
+function zeroCapDisabledOnce(): void {
+  if (zeroCapUnsetLogged) return;
+  zeroCapUnsetLogged = true;
+  console.warn(
+    "[indexer] SIGMA_ZEROCAP_PROGRAM_ID / NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID is unset or invalid — Zero Capital grant/claim decoding disabled; launchpad indexing continues."
+  );
+}
+
 /* ── Event discriminators (cached once) ──────────────────────── */
 
 const EVENT_MARKET_CREATED = eventDiscriminator("MarketCreated");
+// sigma_zerocap events — same sha256("event:<Name>")[0..8] scheme, third
+// program. Pinned by programs/sigma-zerocap's unit tests as
+// [100,150,250,119,42,193,88,215], [162,187,11,82,88,51,48,32],
+// [130,72,254,209,248,185,200,250] and [15,15,207,47,52,139,243,122].
+const EVENT_ZEROCAP_GRANTED = eventDiscriminator("ZeroCapGranted");
+const EVENT_ZEROCAP_CLAIMED = eventDiscriminator("ZeroCapClaimed");
+const EVENT_ZEROCAP_ARMED = eventDiscriminator("ZeroCapArmed");
+const EVENT_ZEROCAP_CHALLENGED = eventDiscriminator("ZeroCapChallenged");
 const EVENT_TRADE = eventDiscriminator("TradeEvent");
 const EVENT_GRADUATED = eventDiscriminator("Graduated");
 // sigma-dex event — same sha256("event:<Name>")[0..8] scheme, different program.
@@ -288,6 +489,203 @@ export function parseEventsFromLogs(logs: string[]): DecodedEvent[] {
     }
   }
   return out;
+}
+
+/* ── Zero Capital event decode ───────────────────────────────── */
+
+interface ZeroCapGrantedEvent {
+  kind: "zerocap_granted";
+  mint: string;
+  creator: string;
+  /** Base units — 30_927_835_051_546 (exactly 3% of curve + grant; one
+   *  constant, a marketing bucket does not move it) for every launch while
+   *  GRANT_BPS is 300. */
+  amount: bigint;
+  unlockFdvLamports: bigint;
+  /** The hold rule the grant was stamped with (founder change 2). */
+  unlockWindowSeconds: bigint;
+  challengeBandBps: number;
+}
+
+interface ZeroCapClaimedEvent {
+  kind: "zerocap_claimed";
+  mint: string;
+  creator: string;
+  amount: bigint;
+}
+
+interface ZeroCapArmedEvent {
+  kind: "zerocap_armed";
+  mint: string;
+  fdvLamports: bigint;
+  armedAt: bigint;
+}
+
+interface ZeroCapChallengedEvent {
+  kind: "zerocap_challenged";
+  mint: string;
+  fdvLamports: bigint;
+  challengeLevelLamports: bigint;
+}
+
+type ZeroCapEvent = ZeroCapGrantedEvent | ZeroCapClaimedEvent | ZeroCapArmedEvent | ZeroCapChallengedEvent;
+
+/** Layouts mirror programs/sigma-zerocap/src/events.rs field order. Short
+ *  buffers return null ("not our event"), as decodeEvent does. */
+function decodeZeroCapEvent(buf: Buffer): ZeroCapEvent | null {
+  if (eqDisc(buf, EVENT_ZEROCAP_GRANTED)) {
+    // mint(32) + creator(32) + amount(8) + unlock_fdv_lamports(8) +
+    // unlock_window_seconds(8) + challenge_band_bps(2) = 90 after disc. The
+    // last two were APPENDED with the hold rule; the program is undeployed,
+    // so no shorter payload exists on any cluster.
+    if (buf.length < 8 + 90) return null;
+    return {
+      kind: "zerocap_granted",
+      mint: readPubkey(buf, 8),
+      creator: readPubkey(buf, 40),
+      amount: readU64LE(buf, 72),
+      unlockFdvLamports: readU64LE(buf, 80),
+      unlockWindowSeconds: buf.readBigInt64LE(88),
+      challengeBandBps: buf.readUInt16LE(96),
+    };
+  }
+  if (eqDisc(buf, EVENT_ZEROCAP_ARMED)) {
+    // mint(32) + fdv_lamports(8) + armed_at(8) = 48 after disc
+    if (buf.length < 8 + 48) return null;
+    return { kind: "zerocap_armed", mint: readPubkey(buf, 8), fdvLamports: readU64LE(buf, 40), armedAt: buf.readBigInt64LE(48) };
+  }
+  if (eqDisc(buf, EVENT_ZEROCAP_CHALLENGED)) {
+    // mint(32) + fdv_lamports(8) + challenge_level_lamports(8) = 48 after disc
+    if (buf.length < 8 + 48) return null;
+    return { kind: "zerocap_challenged", mint: readPubkey(buf, 8), fdvLamports: readU64LE(buf, 40), challengeLevelLamports: readU64LE(buf, 48) };
+  }
+  if (eqDisc(buf, EVENT_ZEROCAP_CLAIMED)) {
+    // mint(32) + creator(32) + amount(8) = 72 after disc
+    if (buf.length < 8 + 72) return null;
+    return {
+      kind: "zerocap_claimed",
+      mint: readPubkey(buf, 8),
+      creator: readPubkey(buf, 40),
+      amount: readU64LE(buf, 72),
+    };
+  }
+  return null;
+}
+
+/** The zerocap events in a transaction's logs, attributed to the ZEROCAP
+ *  program's own frames — a launchpad create carries them as CPI output; a
+ *  claim carries them top-level. Empty when the leg is off. */
+export function parseZeroCapEventsFromLogs(logs: string[]): ZeroCapEvent[] {
+  if (!ZEROCAP_PROGRAM_ID) return [];
+  const out: ZeroCapEvent[] = [];
+  for (const b64 of programDataLinesFor(logs, ZEROCAP_PROGRAM_ID.toBase58())) {
+    try {
+      const ev = decodeZeroCapEvent(Buffer.from(b64, "base64"));
+      if (ev) out.push(ev);
+    } catch {
+      // Malformed base64 or short buffer — skip, as parseEventsFromLogs does.
+    }
+  }
+  return out;
+}
+
+/** Write a grant or a claim to the row. updateMany, not update, for the
+ *  reason handleGraduated gives: a missing row must not wedge the cursor.
+ *  IDEMPOTENT by construction — both writes set a column to the value the
+ *  chain states (the grant figure; the claim instant from the block time the
+ *  caller resolved, or now), so a re-seen event rewrites the same fact. The
+ *  metadata route writes `zeroCapGrant` too, from the pipeline's claim
+ *  checked against the same constant; the figures cannot differ, so there is
+ *  no ordering between the two writers to get wrong. */
+async function handleZeroCapEvent(ev: ZeroCapEvent, txHash: string): Promise<void> {
+  if (ev.kind === "zerocap_granted") {
+    console.log(
+      `[indexer] ZeroCapGranted mint=${ev.mint} creator=${ev.creator} amount=${ev.amount} unlock=${ev.unlockFdvLamports} window=${ev.unlockWindowSeconds}s band=${ev.challengeBandBps}bps sig=${txHash}`
+    );
+    const n = await prisma.tokenLaunch.updateMany({
+      where: { mint: ev.mint },
+      data: { zeroCapGrant: ev.amount },
+    });
+    if (n.count === 0) {
+      // The create transaction's MarketCreated is handled in the same
+      // processTx pass BEFORE this event (the launchpad frame logs first and
+      // handleMarketCreated upserts the row), and the zerocap leg skips every
+      // transaction the launchpad was invoked in, so this handler sees a
+      // grant exactly once, after the upsert. A miss here therefore means the
+      // launchpad decode itself failed — loud, not wedging, like Graduated.
+      console.error(
+        `[indexer] ZeroCapGranted for mint=${ev.mint} (sig=${txHash}) matched NO TokenLaunch row; the grant is NOT recorded for this mint. Re-run this signature once the row exists.`
+      );
+    }
+    return;
+  }
+  if (ev.kind === "zerocap_armed" || ev.kind === "zerocap_challenged") {
+    // The hold's mirror: Armed stamps the chain's armed_at (the event carries
+    // it, so a replay rewrites the same instant), Challenged clears it. Both
+    // are absolute facts, so a re-seen event is idempotent by construction.
+    // Never gated on zeroCapClaimedAt: claim leaves armed_at as it was, and
+    // the sweep filters claimed rows itself.
+    const armedAt = ev.kind === "zerocap_armed" ? new Date(Number(ev.armedAt) * 1000) : null;
+    console.log(
+      ev.kind === "zerocap_armed"
+        ? `[indexer] ZeroCapArmed mint=${ev.mint} fdv=${ev.fdvLamports} armedAt=${ev.armedAt} sig=${txHash}`
+        : `[indexer] ZeroCapChallenged mint=${ev.mint} fdv=${ev.fdvLamports} level=${ev.challengeLevelLamports} sig=${txHash}`
+    );
+    const n = await prisma.tokenLaunch.updateMany({ where: { mint: ev.mint }, data: { zeroCapArmedAt: armedAt } });
+    if (n.count === 0) {
+      console.error(`[indexer] ${ev.kind} for mint=${ev.mint} (sig=${txHash}) matched NO TokenLaunch row; the hold is NOT mirrored for this mint.`);
+    }
+    return;
+  }
+  console.log(`[indexer] ZeroCapClaimed mint=${ev.mint} creator=${ev.creator} amount=${ev.amount} sig=${txHash}`);
+  // `claimed_at` on the chain's grant row is the authority; the column mirrors
+  // it. Stamped only once (NULL → now) so a replayed claim never moves it —
+  // the chain refuses a second claim anyway (AlreadyClaimed).
+  //
+  // circulatingRaw moves HERE, in the same guarded write. It is a running sum
+  // of TradeEvent deltas (handleTrade), and the grant never passed through a
+  // trade: the mint-to filled the sigma_zerocap vault and the claim's hooked
+  // transfer emits no TradeEvent. Yet selling the grant into the curve is the
+  // designed path, and each such sell DECREMENTS tokens the sum never added —
+  // marketCapUsd (aggregateSweep: circulatingRaw × price) then understates by
+  // up to the grant, and once circulatingRaw goes negative the sweep's
+  // `marketCap >= 0` gate freezes the figure. The claim is the moment the
+  // grant becomes tokens in a wallet, so it is the moment they circulate; the
+  // `zeroCapClaimedAt: null` filter makes the increment exactly-once for the
+  // same reason the stamp is.
+  const n = await prisma.tokenLaunch.updateMany({
+    where: { mint: ev.mint, zeroCapClaimedAt: null },
+    data: { zeroCapClaimedAt: new Date(), circulatingRaw: { increment: ev.amount } },
+  });
+  if (n.count === 0) {
+    const exists = await prisma.tokenLaunch.count({ where: { mint: ev.mint } });
+    if (exists === 0) {
+      console.error(
+        `[indexer] ZeroCapClaimed for mint=${ev.mint} (sig=${txHash}) matched NO TokenLaunch row; the claim is NOT recorded for this mint.`
+      );
+    }
+    // else: already stamped — a replay, nothing to do.
+  }
+}
+
+/** Decode and write every zerocap event in a transaction. Called from the
+ *  launchpad's processTx (the create carries ZeroCapGranted as CPI output)
+ *  and from the zerocap leg's own subscription (claims only — that leg skips
+ *  transactions the launchpad was invoked in). Returns whether a
+ *  handler failed, so processTx can hold its cursor exactly as it does for
+ *  launchpad events. */
+async function processZeroCapEvents(signature: string, logs: string[]): Promise<boolean> {
+  const events = parseZeroCapEventsFromLogs(logs);
+  let failed = false;
+  for (const ev of events) {
+    try {
+      await handleZeroCapEvent(ev, signature);
+    } catch (e) {
+      console.error(`[indexer] handler failed for ${ev.kind}:`, e);
+      failed = true;
+    }
+  }
+  return failed;
 }
 
 /* ── DB writers (one per event kind) ─────────────────────────── */
@@ -1090,6 +1488,9 @@ let lastProcessedDexSlot = readSlotCache(DEX_SLOT_CACHE_PATH);
 
 async function processTx(signature: string, slot: number, logs: string[]) {
   const events = parseEventsFromLogs(logs);
+  // Zero Capital's grant rides the create transaction as CPI output, so a
+  // launchpad transaction with no launchpad events of its own still has
+  // nothing of ours to read — the early return stands.
   if (events.length === 0) return;
   let handlerFailed = false;
   // Indexed, because handleTrade needs the event's position within the
@@ -1109,6 +1510,28 @@ async function processTx(signature: string, slot: number, logs: string[]) {
       // Keep processing other events from this tx — partial success
       // beats a full retry that would re-emit successful writes.
       handlerFailed = true;
+    }
+  }
+  // AFTER the launchpad events: handleMarketCreated has upserted the row the
+  // grant is written to. Same cursor rule — a failed grant write holds the
+  // slot so the replay can land it (idempotent, see handleZeroCapEvent).
+  if (await processZeroCapEvents(signature, logs)) handlerFailed = true;
+
+  // THE CHALLENGE CRANK, off every trade on a Zero Capital mint: the price
+  // just moved, so re-read the hold from chain and challenge a dip. Outside
+  // the cursor rule — a challenge is a chain action the next trade or the
+  // sweep re-attempts, not a write this slot must land — so it never holds
+  // the slot, and it is awaited so the signer is used one tx at a time.
+  if (ZEROCAP_CRANK) {
+    const traded = new Set(events.filter((e) => e.kind === "trade").map((e) => e.mint));
+    for (const mint of traded) {
+      const row = await prisma.tokenLaunch.findUnique({ where: { mint }, select: { zeroCapGrant: true } });
+      if (row?.zeroCapGrant == null) continue;
+      try {
+        await maybeChallengeZeroCap(mint, `trade ${signature.slice(0, 8)}…`);
+      } catch (e) {
+        console.error(`[indexer] zerocap crank for mint=${mint} failed:`, e);
+      }
     }
   }
 
@@ -1305,6 +1728,59 @@ async function main() {
       "confirmed"
     );
     console.log(`[indexer] subscribed dex onLogs subId=${dexSubId}`);
+  }
+
+  // ── sigma_zerocap leg (Zero Capital claims) ──
+  // `onLogs(program)` is a subscription BY MENTION, so this leg receives the
+  // create transaction too — `create_launch_zerocap` names sigma_zerocap as
+  // the program it CPIs, so the id is among the create's account keys. The
+  // grant on that transaction is the LAUNCHPAD leg's to write: processTx
+  // upserts the row from MarketCreated first and only then writes the grant,
+  // while this leg has no row to write into yet (the metadata POST lands
+  // after the create confirms), so handling the create here raced the
+  // upsert and logged a false "grant NOT recorded" once per launch. This
+  // leg therefore SKIPS any transaction the launchpad program was invoked
+  // in (its top-level `invoke [1]` line) and handles only what the
+  // launchpad leg can never see: claims, which are transactions to
+  // sigma_zerocap alone. Warn-only when unset, like the DEX leg. NO
+  // persisted cursor and NO catch-up for this leg (deliberate, stated): a
+  // claim missed during an outage leaves `zeroCapClaimedAt` NULL for a grant
+  // the chain says is claimed — a stale "locked" readout on one creator's
+  // card, never a wrong figure — and the chain's `ZeroCapGrant.claimed_at`
+  // is the authority any surface can re-read. A cursor here would be a third
+  // slot file to keep honest for an event that fires once per launch.
+  if (!ZEROCAP_PROGRAM_ID) {
+    zeroCapDisabledOnce();
+  } else {
+    const zeroCapSubId = connection.onLogs(
+      ZEROCAP_PROGRAM_ID,
+      async (logInfo) => {
+        const { signature, err } = logInfo;
+        if (err) return; // tx failed on-chain
+        // The launchpad leg owns this transaction (see the comment above).
+        if (logInfo.logs.some((l) => l.startsWith(LAUNCHPAD_TOP_LEVEL_INVOKE))) return;
+        try {
+          await processZeroCapEvents(signature, logInfo.logs);
+        } catch (e) {
+          console.error(`[indexer] processZeroCapEvents ${signature} failed:`, e);
+        }
+      },
+      "confirmed"
+    );
+    console.log(
+      `[indexer] subscribed zerocap onLogs subId=${zeroCapSubId} program=${ZEROCAP_PROGRAM_ID.toBase58()} (claims, arms and challenges; the create's grant rides the launchpad leg)`
+    );
+    // The challenge crank's sweep. The per-trade path (processTx) is the
+    // primary challenger; this catches a dip whose trade the subscription
+    // dropped, so an armed hold is never left to ride a missed websocket.
+    if (!ZEROCAP_CRANK) {
+      zeroCapCrankOffOnce();
+    } else {
+      console.log(
+        `[indexer] zerocap challenge crank ON signer=${ZEROCAP_CRANK.publicKey.toBase58()} sweep every ${ZEROCAP_CRANK_SWEEP_MS / 1000}s`
+      );
+      setInterval(() => void sweepZeroCapHolds(), ZEROCAP_CRANK_SWEEP_MS);
+    }
   }
 
   // Periodic full sweep — every 5 minutes:

@@ -189,6 +189,10 @@ export interface TerminalApiToken {
      *  board route's include). */
     marketing: boolean;
     pairUsdc: boolean;
+    /** Zero Capital: the creator grant in base units as a decimal string
+     *  (`TokenLaunch.zeroCapGrant`); absent on every other launch. The
+     *  resolver wears the Zero Capital glyph for any present value. */
+    zeroCapGrant?: string;
   };
   /** Gold's one UTC hour (0–23) in which the creator leg is not charged.
    *  null = not a Gold launch. */
