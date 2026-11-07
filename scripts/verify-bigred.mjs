@@ -791,6 +791,75 @@ for (const [fn, what] of [
     `  and is not gated on a threshold the launch may never reach`
   );
 }
+// ── THE DASHBOARD'S ABI MUST BE THE CONTRACT'S ──────────────────────────────
+// Found 2026-11-06 in the pre-mainnet audit: review 2026-11-01 appended a
+// `deadline` to removeLiquidityToCreator and the hook kept encoding the
+// 3-argument selector, which no longer exists on the vault — "Redeem LP" would
+// have reverted on every vault deployed from that tree, and no check here or in
+// forge looked at the hook. So: for every creator exit the dashboard encodes,
+// the hook's ABI entry must list exactly the contract's parameters, in order,
+// and the encoder must pass that many arguments. Compared by name and count
+// against the Solidity signature, not against a copy of it.
+{
+  const hook = strip(read("src/lib/evm/useEvmBigRed.ts"), "src/lib/evm/useEvmBigRed.ts");
+  const solParams = (fn) => {
+    const m = bigRed.match(new RegExp(`function ${fn}\\(([^)]*)\\)`));
+    if (!m) return null;
+    return m[1]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => s.split(/\s+/).pop());
+  };
+  const hookInputs = (fn) => {
+    const m = hook.match(new RegExp(`name: "${fn}",[\\s\\S]*?inputs: \\[([\\s\\S]*?)\\]`));
+    if (!m) return null;
+    return [...m[1].matchAll(/name: "([a-zA-Z0-9_]+)"/g)].map((x) => x[1]);
+  };
+  const encodedArgCount = (fn) => {
+    const at = hook.search(new RegExp(`functionName: "${fn}",\\s*args: \\[`));
+    if (at < 0) return null;
+    // Walk the bracket from `args: [` to its own `]` — a regex up to the next
+    // `],` ran past a one-line `args: [x] }` into a later entry. Count
+    // top-level commas only: the deadline argument is a call with its own.
+    const open = hook.indexOf("[", hook.indexOf("args:", at));
+    // Split into segments at depth-1 commas and count the NON-EMPTY ones, so a
+    // trailing comma after the last argument is not a fifth argument.
+    let depth = 0;
+    const segments = [""];
+    for (let i = open; i < hook.length; i++) {
+      const ch = hook[i];
+      if (ch === "(" || ch === "[") {
+        depth++;
+        if (depth > 1) segments[segments.length - 1] += ch;
+      } else if (ch === ")" || ch === "]") {
+        depth--;
+        if (depth === 0) break;
+        segments[segments.length - 1] += ch;
+      } else if (ch === "," && depth === 1) segments.push("");
+      else segments[segments.length - 1] += ch;
+    }
+    return segments.filter((s) => s.trim().length > 0).length;
+  };
+  for (const fn of ["fire", "pull", "setPool", "withdrawQuote", "withdrawTokens", "removeLiquidityToCreator"]) {
+    const sol = solParams(fn);
+    const abi = hookInputs(fn);
+    check(sol !== null && abi !== null, `the dashboard hook declares ${fn} and the vault has it`);
+    check(
+      sol !== null && abi !== null && sol.join(",") === abi.join(","),
+      `  and the hook's ABI for ${fn} is the contract's parameter list, in order`,
+      sol && abi ? `contract (${sol.join(", ")}) vs hook (${abi.join(", ")})` : undefined
+    );
+    const n = encodedArgCount(fn);
+    if (n !== null) {
+      check(
+        sol !== null && n === sol.length,
+        `  and the hook encodes ${fn} with ${sol?.length ?? "?"} argument(s)`,
+        `encoder passes ${n}`
+      );
+    }
+  }
+}
 check(
   /if \(pool != address\(0\)\) revert AlreadySet\(\);/.test(bigRed),
   "setPool is one-shot and says so with the right error"

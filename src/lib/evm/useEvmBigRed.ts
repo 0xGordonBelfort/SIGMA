@@ -133,10 +133,19 @@ const BIG_RED_ABI = [
       { name: "shareAmount", type: "uint256" },
       { name: "minQuoteOut", type: "uint256" },
       { name: "minTokensOut", type: "uint256" },
+      // Review 2026-11-01: the contract takes a deadline and reverts Expired
+      // past it (SigmaBigRed.sol removeLiquidityToCreator). The 3-argument
+      // selector this ABI used to encode no longer exists on the vault.
+      { name: "deadline", type: "uint256" },
     ],
     outputs: [],
   },
 ] as const;
+
+/** How long a creator's LP redeem stays valid once signed: long enough for a
+ *  wallet prompt and a slow block, short enough that a tx dug out of a mempool
+ *  a day later cannot redeem at a stale floor. */
+export const REMOVE_LIQUIDITY_DEADLINE_SECONDS = 20 * 60;
 
 /** Big Red's auto-path refusals, matched by 4-byte selector — computed from
  *  the error's own signature, never typed by hand. */
@@ -373,7 +382,12 @@ export function useEvmBigRed() {
         encodeFunctionData({
           abi: BIG_RED_ABI,
           functionName: "removeLiquidityToCreator",
-          args: [shareAmount, minQuoteOut, minTokensOut],
+          args: [
+            shareAmount,
+            minQuoteOut,
+            minTokensOut,
+            BigInt(Math.floor(Date.now() / 1000) + REMOVE_LIQUIDITY_DEADLINE_SECONDS),
+          ],
         }),
         0n
       ),
