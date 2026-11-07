@@ -35,16 +35,32 @@
  *     split launch (`create_launch_gold` is retired), so a hooked mint whose
  *     split is not on the wire is REFUSED (`SplitMissing`, 6092); the ONLY
  *     legacy path is a plain `create_launch` mint;
- *   · the team wallet's system account, WRITABLE, whenever team_bps > 0 —
- *     keyed on the SHARE, so even a trade whose team cut floors to 0 must show
- *     it — absent or read-only the trade is REFUSED (`TeamWalletMissing`, 6065).
- * `buy_v2` / `sell_v2`: the same, with a quote-mint token account OWNED BY the
- * team wallet in place of its system account. `configure_big_red` and
- * `init_quote_config`: the mint AND ["split", mint] (both — with the mint
- * alone the probe sees a Gold mint and the legacy refusal fires). DEX `swap`:
- * the hook's accounts + ["split", mint] + the team wallet's system account
- * (writable; or in the NAMED `referrer` slot) — `TeamWalletMissing` is 6026
- * there and the split's omission is `SplitMissing` 6028.
+ *   · the team's FEE VAULT — ["fee_vault", team] under the launchpad id,
+ *     WRITABLE — whenever team_bps > 0 — keyed on the SHARE, so even a trade
+ *     whose team cut floors to 0 must show it — absent or read-only the trade
+ *     is REFUSED (`FeeVaultMissing`, 6103). The team WALLET is never credited
+ *     (security review 2026-11-01, H-1): the cut waits in the vault for
+ *     `claim_fee_vault`;
+ *   · the dev's fee vault — ["fee_vault", Market.creator] — whenever a dev
+ *     cut is owed and Big Red is off (same refusal); the creator's wallet is
+ *     never credited either. The FIRST credit of a fresh vault is topped up
+ *     to the rent-exempt floor (M-1): a buyer pays it on top of sol_in, a
+ *     seller out of their proceeds (`vault_rent_top_up`), and after that the
+ *     vault keeps its floor across every claim.
+ * `buy_v2` / `sell_v2`: the same split and hook accounts, with a quote-mint
+ * token account OWNED BY the team wallet as the team's destination (a pair
+ * market pays in the pair asset, no vault; `TeamWalletMissing` 6065 stays the
+ * refusal there). `configure_big_red` and `init_quote_config`: the mint AND
+ * ["split", mint] (both — with the mint alone the probe sees a Gold mint and
+ * the legacy refusal fires); `init_quote_config` also refuses a quote mint
+ * with a live mint or freeze authority (`QuoteMintHasAuthority`). DEX `swap`:
+ * the hook's accounts + ["split", mint] + the team's fee vault under the DEX
+ * id (writable, in the remaining accounts or in the NAMED `referrer` slot)
+ * + the creator's DEX fee vault — `FeeVaultMissing` is 6030 there and the
+ * split's omission is `SplitMissing` 6028.
+ * Rounding (review L-1/L-2): the curve's fee is CEILED and its payout
+ * floored, `min_tokens_out` must be ≥ 1 (`MinTokensOutZero`), and a dust sell
+ * worth 0 lamports is refused (`SellWorthNothing`).
  *
  * Run alone:  LOCALNET_PORT=18899 SKIP_BUILD=1 bash scripts/test-localnet.sh tests/fee-split.ts
  * Uses the gold.ts shape: IDLs from target/idl, never anchor.workspace; the
@@ -81,6 +97,8 @@ import {
   getMint,
   getMintLen,
   mintTo,
+  setAuthority,
+  AuthorityType,
 } from "@solana/spl-token";
 import { assert } from "chai";
 import * as fs from "fs";
@@ -209,6 +227,15 @@ async function settledHour(): Promise<number> {
 }
 const big = (v: BN | number | bigint) => BigInt(v.toString());
 const lamportsOf = async (addr: PublicKey) => BigInt(await connection.getBalance(addr, "confirmed"));
+/** The rent-exempt floor of a 0-byte account — what a fresh fee vault's FIRST
+ *  credit is topped up to (review 2026-11-01, M-1). */
+const rentFloor = async () => BigInt(await connection.getMinimumBalanceForRentExemption(0));
+/** `vault_rent_top_up`: what a credit of `amount` into a vault holding `before`
+ *  must add so it ends rent-exempt — non-zero only on a fresh vault's first
+ *  small credits; `claim_fee_vault` always leaves the floor. */
+const topUpOf = (floor: bigint, before: bigint, amount: bigint) => (amount > 0n && floor > before + amount ? floor - before - amount : 0n);
+/** A recipient's ["fee_vault", recipient] — the launchpad's by default, the DEX's for a swap. */
+const vaultOf = (recipient: PublicKey, programId: PublicKey = LAUNCHPAD_ID) => feeVaultPda(recipient, programId);
 const exists = async (addr: PublicKey) => (await connection.getAccountInfo(addr, "confirmed")) !== null;
 /** Claim a program singleton only if nobody has — and "nobody" is judged at
  *  PROCESSED, not at this file's `confirmed`. In a FULL run tests/big-red.ts's
@@ -305,7 +332,10 @@ async function expectFail(p: Promise<unknown>, needle: string, why = "") {
 }
 
 /* ── fee math, mirrored from split_trade_fee / curve::fee_cut / split_cuts ── */
-const feeOf = (amount: bigint) => (amount * BigInt(TRADE_FEE_BPS)) / BigInt(BPS);
+/** curve::fee_cut — CEILED since the 2026-11-01 review (L-2): no non-zero trade
+ *  is fee-free. On the 10 SOL fixture it divides exactly; on a sell, whose gross
+ *  is read off the market's reserve counter, this rounding decides the lamport. */
+const feeOf = (amount: bigint) => (amount * BigInt(TRADE_FEE_BPS) + BigInt(BPS) - 1n) / BigInt(BPS);
 function legsOf(fee: bigint) {
   const leg = (bps: number) => (fee * BigInt(bps)) / BigInt(TRADE_FEE_BPS);
   const creator = leg(CREATOR_FEE_BPS);
@@ -621,14 +651,16 @@ describe("fee-split — create_launch_split and the 10/20/20 money path on the c
     assert.ok(info!.owner.equals(LAUNCHPAD_ID));
     // Immutable: the only instructions that know the word are the creates.
     const splitIxs = (launchpadIdl.instructions as { name: string }[]).map((i) => i.name).filter((n) => n.includes("split"));
-    // Two CREATE doors and nothing else (pre-launch marketing build,
-    // 2026-10-17): create_launch_split_v2 is create_launch_split plus the
-    // founder-curated marketing mode, appended so the deployed v1 wire never
-    // moves. Neither can touch an existing ['split', mint] — init only — so the
-    // lock still holds: no setter, no admin path.
+    // Three CREATE doors and nothing else: create_launch_split_v2 is
+    // create_launch_split plus the founder-curated marketing mode (pre-launch
+    // marketing build, 2026-10-17); create_launch_split_v3 is the same create
+    // on a mint the program initialises itself, for the hook-kept atomic
+    // create-and-buy. Each was APPENDED so the deployed wire never moves, and
+    // none can touch an existing ['split', mint] — init only — so the lock
+    // still holds: no setter, no admin path.
     assert.deepEqual(
       splitIxs,
-      ["create_launch_split", "create_launch_split_v2"],
+      ["create_launch_split", "create_launch_split_v2", "create_launch_split_v3"],
       "no setter, no admin path — the lock is the product"
     );
     const g = await goldAccount.goldConfig.fetch(goldConfigPda(mint), "confirmed");
@@ -650,10 +682,15 @@ describe("fee-split — create_launch_split and the 10/20/20 money path on the c
     assert.lengthOf(named(evs, "MarketingAllocated", "marketingAllocated"), 0, "no marketing on this launch");
   });
 
-  it("a BUY of 10 SOL: team 10,000,000 · holders 20,000,000 to the gold vault · dev 20,000,000 to the creator · Sigma 60,000,000 and LP 20,000,000 held · TradeEvent and SplitPaid agree", async () => {
+  it("a BUY of 10 SOL: team 10,000,000 into the team's fee vault · holders 20,000,000 to the gold vault · dev 20,000,000 into the creator's fee vault (each vault plus its one-time rent top-up, paid by the buyer — review 2026-11-01) · neither wallet moves · Sigma 60,000,000 and LP 20,000,000 held · TradeEvent and SplitPaid agree", async () => {
     const { mint, creator, team, buyer } = f;
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey);
+    const creatorVault = vaultOf(creator.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const teamWallet0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const buyer0 = await lamportsOf(buyer.publicKey);
     const contribution0 = await lamportsOf(contributionPda(marketPda(mint), buyer.publicKey));
@@ -668,9 +705,15 @@ describe("fee-split — create_launch_split and the 10/20/20 money path on the c
     assert.equal(fee.toString(), "130000000");
     assert.equal(legs.creator.toString(), "50000000");
     assert.deepEqual([cuts.team, cuts.holders, cuts.dev].map(String), ["10000000", "20000000", "20000000"]);
-    assert.equal(((await lamportsOf(team.publicKey)) - team0).toString(), "10000000", "the team wallet's 0.10%");
+    // A fresh vault's first credit is topped up to the rent floor out of the
+    // buyer's pocket (vault_rent_top_up); a cut already past the floor needs none.
+    const teamTop = topUpOf(floor, team0, cuts.team);
+    const creatorTop = topUpOf(floor, creator0, cuts.dev);
+    assert.equal((await lamportsOf(teamVault)) - team0, 10_000_000n + teamTop, "the team's 0.10%, into its ['fee_vault', team] (plus the first credit's rent floor)");
     assert.equal(((await lamportsOf(goldVaultPda(mint))) - vault0).toString(), "20000000", "the holders' 0.20%, into the Gold vault");
-    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), "20000000", "the dev's 0.20%");
+    assert.equal((await lamportsOf(creatorVault)) - creator0, 20_000_000n + creatorTop, "the dev's 0.20%, into Market.creator's ['fee_vault', creator] (plus the first credit's rent floor)");
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0, "the team WALLET is not credited: the cut waits in the vault for claim_fee_vault (review H-1)");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "nor is the creator's");
     const r1 = await reserves(mint);
     assert.equal((r1.protocol - r0.protocol).toString(), "60000000", "Sigma's 0.60%, untouched by the split");
     assert.equal(legs.treasury, (fee * BigInt(TREASURY_FEE_BPS)) / BigInt(TRADE_FEE_BPS), "and it is the constant, not a remainder that happens to match");
@@ -678,20 +721,25 @@ describe("fee-split — create_launch_split and the 10/20/20 money path on the c
     assert.equal((r1.realSol - r0.realSol).toString(), (SOL_IN - fee).toString(), "the curve received sol_in minus the whole 1.30%");
     const contributionRent = (await lamportsOf(contributionPda(marketPda(mint), buyer.publicKey))) - contribution0;
     assert.isTrue(contributionRent > 0n, "the first buy created the Contribution row");
-    assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)), SOL_IN + txFee + contributionRent, "the buyer paid sol_in in full: nothing is waived outside the hour");
-    assert.equal(tradeEventOf(logs).solAmount, SOL_IN, "TradeEvent.sol_amount is what was actually taken");
+    assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)), SOL_IN + txFee + contributionRent + teamTop + creatorTop, "the buyer paid sol_in in full plus the vaults' one-time rent top-ups: nothing is waived outside the hour");
+    assert.equal(tradeEventOf(logs).solAmount, SOL_IN, "TradeEvent.sol_amount is what the curve and the fee took — a rent top-up is neither");
     const sp = splitPaidOf(logs);
     assert.isTrue(sp.isBuy);
     assert.equal(sp.trader.toBase58(), buyer.publicKey.toBase58());
     assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived].map(String), ["10000000", "20000000", "20000000", "0"], "SplitPaid carries the three cuts and nothing waived");
   });
 
-  it("a SELL mirrors it from the market: team / vault / creator each receive their ratio of the exit leg; the seller receives gross − fee", async () => {
+  it("a SELL mirrors it from the market: team vault / gold vault / creator vault each receive their ratio of the exit leg (the fee CEILED — review L-2); the seller receives gross − fee, less any one-time vault rent top-up; the wallets do not move", async () => {
     const { mint, creator, team, buyer } = f;
     const held = await tokenBal(ataOf(mint, buyer.publicKey));
     assert.isTrue(held > 0n, "the trader must hold tokens to sell");
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey);
+    const creatorVault = vaultOf(creator.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const teamWallet0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const seller0 = await lamportsOf(buyer.publicKey);
     const r0 = await reserves(mint);
@@ -705,30 +753,41 @@ describe("fee-split — create_launch_split and the 10/20/20 money path on the c
     const fee = feeOf(gross);
     const legs = legsOf(fee);
     const cuts = cutsOf(legs.creator, TEN_TWENTY_TWENTY);
-    assert.equal((await lamportsOf(team.publicKey)) - team0, cuts.team, "team: 10/50 of the exit leg, from the market");
+    // On a sell a vault's one-time rent top-up comes out of the SELLER's
+    // proceeds (credit_vault_from_market); both vaults were funded by the buy
+    // above, so these are 0 here — computed, not assumed.
+    const teamTop = topUpOf(floor, team0, cuts.team);
+    const creatorTop = topUpOf(floor, creator0, cuts.dev);
+    assert.equal((await lamportsOf(teamVault)) - team0, cuts.team + teamTop, "team: 10/50 of the exit leg, from the market into its vault");
     assert.equal((await lamportsOf(goldVaultPda(mint))) - vault0, cuts.holders, "holders: 20/50 of the exit leg");
-    assert.equal((await lamportsOf(creator.publicKey)) - creator0, cuts.dev, "dev: the remainder");
-    assert.equal((await lamportsOf(buyer.publicKey)) - seller0 + txFee, gross - fee, "gross − the whole fee, to the lamport");
+    assert.equal((await lamportsOf(creatorVault)) - creator0, cuts.dev + creatorTop, "dev: the remainder, into the creator's vault");
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0, "the team wallet did not move");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "nor the creator's");
+    assert.equal((await lamportsOf(buyer.publicKey)) - seller0 + txFee, gross - fee - teamTop - creatorTop, "gross − the whole (ceiled) fee, to the lamport");
     assert.equal((r1.protocol - r0.protocol).toString(), legs.treasury.toString(), "Sigma's leg on the exit, untouched");
     assert.equal((r1.lp - r0.lp).toString(), legs.lp.toString(), "the LP leg on the exit, untouched");
-    assert.equal(tradeEventOf(logs).solAmount, gross - fee, "TradeEvent.sol_amount is what the seller received");
+    assert.equal(tradeEventOf(logs).solAmount, gross - fee - teamTop - creatorTop, "TradeEvent.sol_amount is what the seller received");
     const sp = splitPaidOf(logs);
     assert.isFalse(sp.isBuy);
     assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [cuts.team, cuts.dev, cuts.holders, 0n]);
   });
 
-  it("O2: a team share makes the team wallet REQUIRED — absent → TeamWalletMissing, read-only → TeamWalletMissing; nothing moved", async () => {
+  it("O2: a team share makes the team's FEE VAULT required — absent → FeeVaultMissing (6103), read-only → FeeVaultMissing (review 2026-11-01: the wallet's own account is never asked for); nothing moved", async () => {
     const { mint, creator, team, buyer } = f;
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(vaultOf(creator.publicKey));
+    const team0 = await lamportsOf(vaultOf(team.publicKey));
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const buyer0 = await lamportsOf(buyer.publicKey);
-    await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint)] }), "TeamWalletMissing", "the split without the team wallet");
+    await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint)] }), "FeeVaultMissing", "the split without the team's vault");
+    await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint)] }), "6103");
     await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint), teamKey(team.publicKey, false)] }), "FeeVaultMissing", "a read-only team fee vault");
+    // The team WALLET on the wire, writable, is not the vault: the vault is
+    // found BY KEY, so the pre-review account satisfies nothing.
+    await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint), { pubkey: team.publicKey, isSigner: false, isWritable: true }] }), "FeeVaultMissing", "the wallet itself is not its vault");
     const held = await tokenBal(ataOf(mint, buyer.publicKey));
-    await expectFail(sell(buyer, mint, held / 4n, { remaining: [splitKey(mint)] }), "TeamWalletMissing", "the sell refuses the same way");
-    assert.equal(await lamportsOf(creator.publicKey), creator0);
-    assert.equal(await lamportsOf(team.publicKey), team0);
+    await expectFail(sell(buyer, mint, held / 4n, { remaining: [splitKey(mint)] }), "FeeVaultMissing", "the sell refuses the same way");
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creator0);
+    assert.equal(await lamportsOf(vaultOf(team.publicKey)), team0);
     assert.equal(await lamportsOf(goldVaultPda(mint)), vault0);
     assert.equal(await lamportsOf(buyer.publicKey), buyer0, "a refusal moves nothing (preflight caught it)");
   });
@@ -741,48 +800,52 @@ describe("fee-split — create_launch_split and the 10/20/20 money path on the c
     // skipped as "not this" — which lands in the OMISSION rule below.
     const { mint, creator, team, buyer } = f;
     const other = await splitMarket();
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(vaultOf(creator.publicKey));
+    const team0 = await lamportsOf(vaultOf(team.publicKey));
     const vault0 = await lamportsOf(goldVaultPda(mint));
     await expectFail(buy(buyer, mint, SOL_IN, { remaining: [splitKey(other.mint), teamKey(team.publicKey)] }), "SplitMissing", "a stranger's split is not this market's");
     assert.equal(await lamportsOf(goldVaultPda(mint)), vault0, "nothing reached the holders");
-    assert.equal(await lamportsOf(team.publicKey), team0, "nor the team");
-    assert.equal(await lamportsOf(creator.publicKey), creator0, "nor the creator");
+    assert.equal(await lamportsOf(vaultOf(team.publicKey)), team0, "nor the team's vault");
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creator0, "nor the creator's");
   });
 
   it("OMITTING ['split', mint] on a Gold-hooked mint is REFUSED SplitMissing (6092), buy and sell — the split cannot be routed around (O2); the only legacy path is a plain `create_launch` mint", async () => {
     const { mint, creator, team, buyer } = f;
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(vaultOf(creator.publicKey));
+    const team0 = await lamportsOf(vaultOf(team.publicKey));
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const buyer0 = await lamportsOf(buyer.publicKey);
     await expectFail(buy(buyer, mint, SOL_IN), "SplitMissing", "hook accounts only"); // the Gold config and vault ARE on the wire: the hook needs them
     await expectFail(buy(buyer, mint, SOL_IN), "6092");
     const held = await tokenBal(ataOf(mint, buyer.publicKey));
-    await expectFail(sell(buyer, mint, held / 4n, { remaining: [teamKey(team.publicKey)] }), "SplitMissing", "the team wallet without the split is not a split trade either");
+    await expectFail(sell(buyer, mint, held / 4n, { remaining: [teamKey(team.publicKey)] }), "SplitMissing", "the team's vault without the split is not a split trade either");
     assert.equal(await lamportsOf(goldVaultPda(mint)), vault0, "a refusal moves nothing");
-    assert.equal(await lamportsOf(team.publicKey), team0);
-    assert.equal(await lamportsOf(creator.publicKey), creator0);
+    assert.equal(await lamportsOf(vaultOf(team.publicKey)), team0);
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creator0);
     assert.equal(await lamportsOf(buyer.publicKey), buyer0);
   });
 
-  it("the team wallet is keyed on the SHARE, not the lamport figure: a sell too small to carry a team lamport still needs the team wallet (TeamWalletMissing); with it, the trade passes and SplitPaid.team is 0", async () => {
-    // A sell whose gross is a few hundred lamports: fee 3..12, creator slice
-    // 1..4, team = slice × 10 / 50 = 0. Sized off the curve's own reserves so
-    // the gross lands in that band whatever the market has traded.
+  it("the team's vault is keyed on the SHARE, not the lamport figure: a sell too small to carry a team lamport still needs the team's fee vault (FeeVaultMissing); with it, the trade passes and SplitPaid.team is 0", async () => {
+    // A sell whose gross is a few hundred lamports: fee (CEILED) 4..12,
+    // creator slice 1..4, team = slice × 10 / 50 = 0 — up to a 923-lamport
+    // gross, where the ceiled fee first reaches 13 and the slice 5. Sized off
+    // the curve's own reserves so the gross lands in that band whatever the
+    // market has traded. Well above SellWorthNothing's 0-lamport floor.
     const { mint, team, buyer } = f;
     const m = await lpAccount.market.fetch(marketPda(mint), "confirmed");
     const tokens = (600n * big(m.virtualToken)) / big(m.virtualSol); // ≈ a 600-lamport gross
     assert.isTrue(tokens > 0n && tokens < (await tokenBal(ataOf(mint, buyer.publicKey))));
-    await expectFail(sell(buyer, mint, tokens, { remaining: [splitKey(mint)] }), "TeamWalletMissing", "team_bps > 0 — whatever this trade's cut floors to");
+    await expectFail(sell(buyer, mint, tokens, { remaining: [splitKey(mint)] }), "FeeVaultMissing", "team_bps > 0 — whatever this trade's cut floors to");
     const r0 = await reserves(mint);
-    const team0 = await lamportsOf(team.publicKey);
+    const team0 = await lamportsOf(vaultOf(team.publicKey));
+    const teamWallet0 = await lamportsOf(team.publicKey);
     const { logs } = await sell(buyer, mint, tokens, { remaining: fullRemaining(mint, team.publicKey) });
     const gross = r0.realSol - (await reserves(mint)).realSol;
     const cuts = cutsOf(legsOf(feeOf(gross)).creator, TEN_TWENTY_TWENTY);
-    assert.isTrue(gross >= 231n && gross < 1_000n, `fixture: a gross in the 231..999-lamport band, got ${gross}`);
+    assert.isTrue(gross >= 231n && gross < 924n, `fixture: a gross in the 231..923-lamport band, got ${gross}`);
     assert.equal(cuts.team, 0n, "fixture: the team cut floors to 0");
-    assert.equal(await lamportsOf(team.publicKey), team0, "the team wallet received nothing — and was required anyway");
+    assert.equal(await lamportsOf(vaultOf(team.publicKey)), team0, "the team's vault received nothing — and was required anyway");
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0);
     assert.equal(splitPaidOf(logs).team, 0n);
   });
 });
@@ -843,7 +906,7 @@ describe("fee-split — zero sliders (O8): each destination may take nothing, or
     await fund(buyer.publicKey, 60);
   });
 
-  it("0/50/0 (dev only), hour 255: no team wallet on the wire, the creator takes the whole leg, the vault is unused, SplitPaid says so", async () => {
+  it("0/50/0 (dev only), hour 255: no team vault on the wire, the creator's fee vault takes the whole leg (plus its first-credit rent top-up), the gold vault is unused, SplitPaid says so", async () => {
     const creator = Keypair.generate();
     await fund(creator.publicKey, 5);
     const { mint } = await createLaunchSplit(creator, { team: 0, dev: 50, holders: 0, hourUtc: NO_GOLD_HOUR });
@@ -851,10 +914,14 @@ describe("fee-split — zero sliders (O8): each destination may take nothing, or
     assert.isTrue((await fetchSplit(mint)).teamWallet.equals(PublicKey.default), "no team: the default key is stored");
     await ensureAta(buyer, mint);
     await waitPastSnipeWindow(mint);
-    const creator0 = await lamportsOf(creator.publicKey);
+    const floor = await rentFloor();
+    const creatorVault = vaultOf(creator.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const { logs } = await buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint)] });
-    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), "50000000", "the dev takes all 50");
+    assert.equal((await lamportsOf(creatorVault)) - creator0, 50_000_000n + topUpOf(floor, creator0, 50_000_000n), "the dev takes all 50, into the creator's vault");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "the creator's wallet is not credited");
     assert.equal(await lamportsOf(goldVaultPda(mint)), vault0, "the mint is hooked, the route is unused");
     const sp = splitPaidOf(logs);
     assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived].map(String), ["0", "50000000", "0", "0"]);
@@ -867,26 +934,34 @@ describe("fee-split — zero sliders (O8): each destination may take nothing, or
     await ensureAta(buyer, mint);
     await waitPastSnipeWindow(mint);
     const creator0 = await lamportsOf(creator.publicKey);
+    const creatorVault0 = await lamportsOf(vaultOf(creator.publicKey));
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const { logs } = await buy(buyer, mint, SOL_IN, { remaining: [splitKey(mint)] });
     assert.equal(((await lamportsOf(goldVaultPda(mint))) - vault0).toString(), "50000000");
     assert.equal(await lamportsOf(creator.publicKey), creator0);
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creatorVault0, "a 0 dev cut credits the creator's vault with nothing — and needs no top-up");
     const sp = splitPaidOf(logs);
     assert.deepEqual([sp.team, sp.dev, sp.holders].map(String), ["0", "0", "50000000"]);
   });
 
-  it("50/0/0 (team only), hour 255: all 50 to the team wallet, the creator nothing", async () => {
+  it("50/0/0 (team only), hour 255: all 50 to the team's fee vault (plus its first-credit rent top-up), the creator nothing, the team wallet untouched", async () => {
     const creator = Keypair.generate();
     const team = Keypair.generate();
     await Promise.all([fund(creator.publicKey, 5), fund(team.publicKey, 1)]);
     const { mint } = await createLaunchSplit(creator, { team: 50, dev: 0, holders: 0, teamWallet: team.publicKey, hourUtc: NO_GOLD_HOUR });
     await ensureAta(buyer, mint);
     await waitPastSnipeWindow(mint);
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey);
     const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const creatorVault0 = await lamportsOf(vaultOf(creator.publicKey));
+    const teamWallet0 = await lamportsOf(team.publicKey);
+    const team0 = await lamportsOf(teamVault);
     const { logs } = await buy(buyer, mint, SOL_IN, { remaining: fullRemaining(mint, team.publicKey) });
-    assert.equal(((await lamportsOf(team.publicKey)) - team0).toString(), "50000000");
+    assert.equal((await lamportsOf(teamVault)) - team0, 50_000_000n + topUpOf(floor, team0, 50_000_000n), "all 50, into the team's vault");
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0, "the team wallet is not credited");
     assert.equal(await lamportsOf(creator.publicKey), creator0);
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creatorVault0);
     const sp = splitPaidOf(logs);
     assert.deepEqual([sp.team, sp.dev, sp.holders].map(String), ["50000000", "0", "0"]);
   });
@@ -903,20 +978,25 @@ describe("fee-split — the Golden Hour waives the HOLDERS share only (O4): team
     assert.equal(hourOf(await chainNow()), f.args.hourUtc, "the market's hour is the clock's hour");
   });
 
-  it("a BUY inside the hour: the buyer is debited 10 SOL − 20,000,000; team 10,000,000 and dev 20,000,000 are paid; the vault is untouched; TradeEvent nets the waiver, SplitPaid reports it", async () => {
+  it("a BUY inside the hour: the buyer is debited 10 SOL − 20,000,000 (plus the two vaults' one-time rent top-ups); team 10,000,000 and dev 20,000,000 are paid into their fee vaults; the gold vault is untouched; TradeEvent nets the waiver, SplitPaid reports it", async () => {
     const { mint, creator, team, buyer } = f;
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey);
+    const creatorVault = vaultOf(creator.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const buyer0 = await lamportsOf(buyer.publicKey);
     const contribution0 = await lamportsOf(contributionPda(marketPda(mint), buyer.publicKey));
     const r0 = await reserves(mint);
     const { fee: txFee, logs } = await buy(buyer, mint, SOL_IN, { remaining: fullRemaining(mint, team.publicKey) });
     const contributionRent = (await lamportsOf(contributionPda(marketPda(mint), buyer.publicKey))) - contribution0;
-    assert.equal(((await lamportsOf(team.publicKey)) - team0).toString(), "10000000", "the partner's cut is locked — paid in the hour too");
-    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), "20000000", "and so is the dev's");
+    const teamTop = topUpOf(floor, team0, 10_000_000n);
+    const creatorTop = topUpOf(floor, creator0, 20_000_000n);
+    assert.equal((await lamportsOf(teamVault)) - team0, 10_000_000n + teamTop, "the partner's cut is locked — paid in the hour too, into its vault");
+    assert.equal((await lamportsOf(creatorVault)) - creator0, 20_000_000n + creatorTop, "and so is the dev's");
     assert.equal(await lamportsOf(goldVaultPda(mint)), vault0, "Gold waives what Gold receives: the vault saw nothing");
-    assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)), SOL_IN - 20_000_000n + txFee + contributionRent, "the buyer kept the holders' 0.20% — 1.10%, not 1.30%");
+    assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)), SOL_IN - 20_000_000n + txFee + contributionRent + teamTop + creatorTop, "the buyer kept the holders' 0.20% — 1.10%, not 1.30% — and paid the vaults' rent floors");
     const r1 = await reserves(mint);
     assert.equal((r1.protocol - r0.protocol).toString(), "60000000", "Sigma's leg is charged in the hour too");
     assert.equal((r1.lp - r0.lp).toString(), "20000000");
@@ -925,11 +1005,14 @@ describe("fee-split — the Golden Hour waives the HOLDERS share only (O4): team
     assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived].map(String), ["10000000", "20000000", "0", "20000000"]);
   });
 
-  it("a SELL inside the hour returns the holders' cut to the seller with the proceeds; team and dev still paid; the vault untouched", async () => {
+  it("a SELL inside the hour returns the holders' cut to the seller with the proceeds (the fee CEILED); team and dev still paid, into their vaults; the gold vault untouched", async () => {
     const { mint, creator, team, buyer } = f;
     const held = await tokenBal(ataOf(mint, buyer.publicKey));
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey);
+    const creatorVault = vaultOf(creator.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const seller0 = await lamportsOf(buyer.publicKey);
     const r0 = await reserves(mint);
@@ -938,11 +1021,13 @@ describe("fee-split — the Golden Hour waives the HOLDERS share only (O4): team
     const fee = feeOf(gross);
     const cuts = cutsOf(legsOf(fee).creator, TEN_TWENTY_TWENTY);
     assert.isTrue(cuts.holders > 0n, "fixture: a non-zero holders cut to waive");
-    assert.equal((await lamportsOf(buyer.publicKey)) - seller0 + txFee, gross - fee + cuts.holders, "gross − fee + the waived holders cut");
-    assert.equal((await lamportsOf(team.publicKey)) - team0, cuts.team);
-    assert.equal((await lamportsOf(creator.publicKey)) - creator0, cuts.dev);
+    const teamTop = topUpOf(floor, team0, cuts.team);
+    const creatorTop = topUpOf(floor, creator0, cuts.dev);
+    assert.equal((await lamportsOf(buyer.publicKey)) - seller0 + txFee, gross - fee + cuts.holders - teamTop - creatorTop, "gross − fee + the waived holders cut (− any vault rent top-up)");
+    assert.equal((await lamportsOf(teamVault)) - team0, cuts.team + teamTop);
+    assert.equal((await lamportsOf(creatorVault)) - creator0, cuts.dev + creatorTop);
     assert.equal(await lamportsOf(goldVaultPda(mint)), vault0);
-    assert.equal(tradeEventOf(logs).solAmount, gross - fee + cuts.holders, "TradeEvent.sol_amount is what the seller received, the waiver included");
+    assert.equal(tradeEventOf(logs).solAmount, gross - fee + cuts.holders - teamTop - creatorTop, "TradeEvent.sol_amount is what the seller received, the waiver included");
     const sp = splitPaidOf(logs);
     assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [cuts.team, cuts.dev, 0n, cuts.holders]);
   });
@@ -953,8 +1038,13 @@ describe("fee-split — the Golden Hour waives the HOLDERS share only (O4): team
     assert.equal((await goldAccount.goldConfig.fetch(goldConfigPda(mint), "confirmed")).hourUtc, FAR_HOUR);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const buyer0 = await lamportsOf(buyer.publicKey);
+    const floor = await rentFloor();
+    const team0 = await lamportsOf(vaultOf(team.publicKey));
+    const creator0 = await lamportsOf(vaultOf(creator.publicKey));
     const { fee: txFee, logs } = await buy(buyer, mint, SOL_IN, { remaining: fullRemaining(mint, team.publicKey) });
     assert.equal(((await lamportsOf(goldVaultPda(mint))) - vault0).toString(), "20000000");
+    // Both vaults were credited by the buys above, so no top-up is due now.
+    assert.equal(topUpOf(floor, team0, 10_000_000n) + topUpOf(floor, creator0, 20_000_000n), 0n, "fixture: the vaults already sit above the rent floor");
     assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)), SOL_IN + txFee, "the full 1.30%");
     assert.equal(splitPaidOf(logs).waived, 0n);
   });
@@ -971,13 +1061,17 @@ describe("fee-split — configure_big_red redirects the DEV share only (O3)", ()
     assert.isTrue((await lpAccount.bigRedState.fetch(bigRedStatePda(mint), "confirmed")).enabled, "armed");
     // The vault was topped up to rent by the configure — read it AFTER.
     const br0 = await lamportsOf(bigRedVaultPda(mint));
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey);
     const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const creatorVault0 = await lamportsOf(vaultOf(creator.publicKey));
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const { logs } = await buy(buyer, mint, SOL_IN, { remaining: fullRemaining(mint, team.publicKey) });
     assert.equal(((await lamportsOf(bigRedVaultPda(mint))) - br0).toString(), "20000000", "Big Red's pot accrues at dev_bps / 50 of the old rate — the dev's 20");
     assert.equal(await lamportsOf(creator.publicKey), creator0, "the creator's wallet did not move: the dev share was redirected");
-    assert.equal(((await lamportsOf(team.publicKey)) - team0).toString(), "10000000", "the team's is the partner's by contract");
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creatorVault0, "nor the creator's fee vault: Big Red's vault took the dev cut instead");
+    assert.equal((await lamportsOf(teamVault)) - team0, 10_000_000n + topUpOf(floor, team0, 10_000_000n), "the team's is the partner's by contract — into its vault, this market's first credit");
     assert.equal(((await lamportsOf(goldVaultPda(mint))) - vault0).toString(), "20000000", "the holders' is Gold's");
     const sp = splitPaidOf(logs);
     assert.deepEqual([sp.team, sp.dev, sp.holders].map(String), ["10000000", "20000000", "20000000"], "SplitPaid.dev is the dev cut whoever receives it");
@@ -1075,6 +1169,10 @@ describe("fee-split — a pair market (O6): no holders share, the team paid in t
     teamQuote = await quoteAta(team.publicKey);
     await ensureAta(trader, mint);
     await mintTo(connection, wallet, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX);
+    // Review 2026-11-01 (reject_hazardous_quote_mint): a pair asset whose
+    // issuer can still mint or freeze is refused (QuoteMintHasAuthority), so
+    // the fixture's supply is minted first and the authority burned after.
+    await setAuthority(connection, wallet, quoteMint, wallet.publicKey, AuthorityType.MintTokens, null, [], TX);
   });
 
   it("init_quote_config admits a 10/40/0 split (the split passed); a 10/20/20 split → SplitHoldersOnQuoteMarket; the mint alone → the legacy GoldQuoteMarketUnsupported", async () => {
@@ -1127,7 +1225,7 @@ describe("fee-split — a pair market (O6): no holders share, the team paid in t
 });
 
 describe("fee-split — LEGACY: a market created by create_launch + set_launch_referral is byte-for-byte the pre-pivot path", () => {
-  it("a referred BUY on a plain SPL market pays the fixed partner 10,000,000 and the creator 40,000,000; Sigma 60 and LP 20; no SplitPaid", async () => {
+  it("a referred BUY on a plain SPL market pays the fixed partner 10,000,000 and the creator 40,000,000 — into their fee vaults (review 2026-11-01); Sigma 60 and LP 20; no SplitPaid", async () => {
     const creator = Keypair.generate();
     const partner = Keypair.generate();
     const buyer = Keypair.generate();
@@ -1137,12 +1235,21 @@ describe("fee-split — LEGACY: a market created by create_launch + set_launch_r
     await ensureAta(buyer, mint, TOKEN_PROGRAM_ID);
     await waitPastSnipeWindow(mint);
     assert.isFalse(await exists(splitPda(mint)), "fixture: no split was ever written for a legacy launch");
-    const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const floor = await rentFloor();
+    const creatorVault = vaultOf(creator.publicKey);
+    const partnerVault = vaultOf(partner.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const partnerWallet0 = await lamportsOf(partner.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const partner0 = await lamportsOf(partnerVault);
     const r0 = await reserves(mint);
     const { logs } = await buy(buyer, mint, SOL_IN, { tokenProgram: TOKEN_PROGRAM_ID, remaining: referralRemaining(mint, partner.publicKey) });
-    assert.equal(((await lamportsOf(partner.publicKey)) - partner0).toString(), "10000000", "the fixed 10 bps");
-    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), "40000000", "the creator's 40");
+    // Review 2026-11-01: the legacy legs go to fee vaults too — the figures are
+    // the pre-pivot ones, the destinations are the vaults.
+    assert.equal((await lamportsOf(partnerVault)) - partner0, 10_000_000n + topUpOf(floor, partner0, 10_000_000n), "the fixed 10 bps, into the partner's vault");
+    assert.equal((await lamportsOf(creatorVault)) - creator0, 40_000_000n + topUpOf(floor, creator0, 40_000_000n), "the creator's 40, into the creator's vault");
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0, "the partner's wallet is not credited");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "nor the creator's");
     const r1 = await reserves(mint);
     assert.equal((r1.protocol - r0.protocol).toString(), "60000000");
     assert.equal((r1.lp - r0.lp).toString(), "20000000");
@@ -1277,6 +1384,7 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
   const ctx = (referrer: PublicKey | null = null): DexCtx => ({ mint: f.mint, pool, creator: f.creator.publicKey, referrer });
   const ammSwap = (user: Keypair, amountIn: bigint, solToToken: boolean, remaining: Meta[] = [], referrer: PublicKey | null = null) =>
     ammSwapOn(ctx(referrer), user, amountIn, solToToken, remaining);
+  /** What a SWAP appends: the split + the team's vault under the DEX id. */
   const splitAndTeam = (): Meta[] => fullRemaining(f.mint, f.team.publicKey, DEX_ID);
 
   before(async () => {
@@ -1286,8 +1394,9 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     await ensureAta(graduator, f.mint);
     await ensureAta(trader, f.mint);
     // Carry the curve to its threshold with the full remaining accounts on
-    // every step — team, holders and dev are paid each time.
-    for (let i = 0; i < GRADUATION_STEPS; i++) await buy(graduator, f.mint, GRADUATION_BUY_LAMPORTS, { remaining: splitAndTeam() });
+    // every step — team, holders and dev are paid each time. The CURVE's team
+    // vault is the launchpad's; the DEX's own (splitAndTeam) is for the swaps.
+    for (let i = 0; i < GRADUATION_STEPS; i++) await buy(graduator, f.mint, GRADUATION_BUY_LAMPORTS, { remaining: fullRemaining(f.mint, f.team.publicKey) });
     pool = await graduateAndMigrate(graduator, f.mint);
     const p = await dexAccount.pool.fetch(pool, "confirmed");
     assert.isTrue(p.graduated, "fixture: the pool was seeded by the launchpad");
@@ -1295,11 +1404,16 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     assert.isTrue(await exists(splitPda(f.mint)), "fixture: ['split', mint] outlives the curve");
   });
 
-  it("an AMM BUY of 1 SOL with the split, the team wallet and the hook's accounts: team 1,000,000 · holders 2,000,000 · dev 2,000,000 · house 6,000,000 · lp 2,000,000; SwapEvent.creator_fee = dev, referral_fee = team; SplitPaid", async () => {
+  it("an AMM BUY of 1 SOL with the split, the team's DEX fee vault and the hook's accounts: team 1,000,000 · holders 2,000,000 · dev 2,000,000 (team and dev into their DEX fee vaults, plus any first-credit rent top-up) · house 6,000,000 · lp 2,000,000; SwapEvent.creator_fee = dev, referral_fee = team; SplitPaid", async () => {
     const { mint, creator, team } = f;
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey, DEX_ID);
+    const creatorVault = vaultOf(creator.publicKey, DEX_ID);
     const trader0 = await lamportsOf(trader.publicKey);
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const teamWallet0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const house0 = await lamportsOf(dexTreasury);
     const p0 = await dexAccount.pool.fetch(pool, "confirmed");
@@ -1307,11 +1421,15 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     const gross = dexGrossLegOf(AMM_SWAP_LAMPORTS);
     const cuts = dexCutsOf(gross, TEN_TWENTY_TWENTY);
     assert.equal(gross.toString(), "5000000", "fixture: the gross creator leg of a 1 SOL swap");
-    assert.equal(((await lamportsOf(team.publicKey)) - team0).toString(), "1000000");
+    const teamTop = topUpOf(floor, team0, cuts.team);
+    const creatorTop = topUpOf(floor, creator0, cuts.dev);
+    assert.equal((await lamportsOf(teamVault)) - team0, 1_000_000n + teamTop, "the team's cut, into ['fee_vault', team] under the DEX id");
     assert.equal(((await lamportsOf(goldVaultPda(mint))) - vault0).toString(), "2000000");
-    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), "2000000");
+    assert.equal((await lamportsOf(creatorVault)) - creator0, 2_000_000n + creatorTop, "the dev's cut, into the creator's DEX fee vault");
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0, "the team wallet is not credited (DEX review H-2)");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "nor the creator's");
     assert.equal(((await lamportsOf(dexTreasury)) - house0).toString(), "6000000", "House's 60, untouched by the split");
-    assert.equal(trader0 - (await lamportsOf(trader.publicKey)), AMM_SWAP_LAMPORTS + txFee, "the buyer paid amount_in in full outside the hour");
+    assert.equal(trader0 - (await lamportsOf(trader.publicKey)), AMM_SWAP_LAMPORTS + txFee + teamTop + creatorTop, "the buyer paid amount_in in full outside the hour, plus the vaults' one-time rent top-ups");
     const p1 = await dexAccount.pool.fetch(pool, "confirmed");
     assert.equal((big(p1.solReserves) - big(p0.solReserves)).toString(), (AMM_SWAP_LAMPORTS - gross - dexBps(AMM_SWAP_LAMPORTS, STD_HOUSE_FEE_BPS)).toString(), "the pool kept principal + LP, exactly as on a plain pool");
     const ev = swapEventOf(logs);
@@ -1328,17 +1446,18 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     assert.equal(ev.amountIn - ev.creatorFee - ev.referralFee - ev.houseFee - ev.lpFee - sp.holders, AMM_SWAP_LAMPORTS - dexBps(AMM_SWAP_LAMPORTS, DEFAULT_DEX_FEE_BPS));
   });
 
-  it("the app's shape: the team wallet in the NAMED referrer slot, the split in the remaining accounts — the same figures", async () => {
+  it("the app's shape: the team's DEX fee vault in the NAMED referrer slot, the split in the remaining accounts — the same figures", async () => {
     const { mint, team } = f;
-    const team0 = await lamportsOf(team.publicKey);
+    const teamVault = vaultOf(team.publicKey, DEX_ID);
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
-    const { logs } = await ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)], feeVaultPda(team.publicKey, DEX_ID));
-    assert.equal(((await lamportsOf(team.publicKey)) - team0).toString(), "1000000", "paid through the named slot");
+    const { logs } = await ammSwap(trader, AMM_SWAP_LAMPORTS, true, [splitKey(mint)], teamVault);
+    assert.equal(((await lamportsOf(teamVault)) - team0).toString(), "1000000", "paid through the named slot — the vault is already above its floor, so no top-up");
     assert.equal(((await lamportsOf(goldVaultPda(mint))) - vault0).toString(), "2000000");
     assert.equal(swapEventOf(logs).referralFee.toString(), "1000000");
   });
 
-  it("the team wallet omitted → TeamWalletMissing (6026): a split pool never folds the team's cut, and a stranger in the referrer slot is not the team", async () => {
+  it("the team's vault omitted → FeeVaultMissing (6030): a split pool never folds the team's cut, and a stranger in the referrer slot is not the team's vault", async () => {
     const { mint } = f;
     // Review 2026-11-01: the team leg needs ["fee_vault", team] (DEX id) —
     // FeeVaultMissing (6030), no longer TeamWalletMissing (6026).
@@ -1349,16 +1468,16 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
 
   it("the split PDA omitted on a Gold-hooked pool → SplitMissing (6028), buy and sell: the DEX follows the launchpad's rule — the only legacy pools are plain-mint pools", async () => {
     const { mint, creator, team } = f;
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(vaultOf(creator.publicKey, DEX_ID));
+    const team0 = await lamportsOf(vaultOf(team.publicKey, DEX_ID));
     const vault0 = await lamportsOf(goldVaultPda(mint));
-    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [teamKey(team.publicKey, true, DEX_ID)]), "SplitMissing", "the team wallet present, the split not");
+    await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, [teamKey(team.publicKey, true, DEX_ID)]), "SplitMissing", "the team's vault present, the split not");
     await expectFail(ammSwap(trader, AMM_SWAP_LAMPORTS, true, []), "6028", "hook accounts only");
     const held = await tokenBal(ataOf(mint, trader.publicKey));
     await expectFail(ammSwap(trader, held / 4n, false, []), "SplitMissing", "the sell likewise");
     assert.equal(await lamportsOf(goldVaultPda(mint)), vault0, "a refusal moves nothing");
-    assert.equal(await lamportsOf(creator.publicKey), creator0);
-    assert.equal(await lamportsOf(team.publicKey), team0);
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey, DEX_ID)), creator0);
+    assert.equal(await lamportsOf(vaultOf(team.publicKey, DEX_ID)), team0);
   });
 
   describe("inside the hour on the AMM — the holders' cut is waived, team and dev still paid", () => {
@@ -1371,15 +1490,19 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
 
     it("an AMM BUY: the buyer is debited amount_in − 2,000,000; team 1,000,000 and dev 2,000,000 paid; the vault untouched; SwapEvent.amount_in nets the waiver; SplitPaid.waived = 2,000,000", async () => {
       const { mint, creator, team } = f;
+      const floor = await rentFloor();
+      const teamVault = vaultOf(team.publicKey, DEX_ID);
+      const creatorVault = vaultOf(creator.publicKey, DEX_ID);
       const trader0 = await lamportsOf(trader.publicKey);
-      const creator0 = await lamportsOf(creator.publicKey);
-      const team0 = await lamportsOf(team.publicKey);
+      const creator0 = await lamportsOf(creatorVault);
+      const team0 = await lamportsOf(teamVault);
       const vault0 = await lamportsOf(goldVaultPda(mint));
       const p0 = await dexAccount.pool.fetch(pool, "confirmed");
       const { fee: txFee, logs } = await ammSwap(trader, AMM_SWAP_LAMPORTS, true, splitAndTeam());
-      assert.equal(trader0 - (await lamportsOf(trader.publicKey)), AMM_SWAP_LAMPORTS - 2_000_000n + txFee, "the holders' 20 bps never left the buyer");
-      assert.equal(((await lamportsOf(team.publicKey)) - team0).toString(), "1000000");
-      assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), "2000000");
+      const tops = topUpOf(floor, team0, 1_000_000n) + topUpOf(floor, creator0, 2_000_000n);
+      assert.equal(trader0 - (await lamportsOf(trader.publicKey)), AMM_SWAP_LAMPORTS - 2_000_000n + txFee + tops, "the holders' 20 bps never left the buyer");
+      assert.equal(((await lamportsOf(teamVault)) - team0 - topUpOf(floor, team0, 1_000_000n)).toString(), "1000000");
+      assert.equal(((await lamportsOf(creatorVault)) - creator0 - topUpOf(floor, creator0, 2_000_000n)).toString(), "2000000");
       assert.equal(await lamportsOf(goldVaultPda(mint)), vault0);
       const ev = swapEventOf(logs);
       assert.equal(ev.amountIn, AMM_SWAP_LAMPORTS - 2_000_000n, "SwapEvent.amount_in is what the buyer MOVED");
@@ -1394,30 +1517,40 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     it("an AMM SELL: the seller receives trader_net + the waived holders cut (= SwapEvent.amount_out); team and dev paid; the vault untouched", async () => {
       const { mint, creator, team } = f;
       const tokens = (await tokenBal(ataOf(mint, trader.publicKey))) / 2n;
+      const floor = await rentFloor();
+      const teamVault = vaultOf(team.publicKey, DEX_ID);
+      const creatorVault = vaultOf(creator.publicKey, DEX_ID);
       const seller0 = await lamportsOf(trader.publicKey);
-      const creator0 = await lamportsOf(creator.publicKey);
-      const team0 = await lamportsOf(team.publicKey);
+      const creator0 = await lamportsOf(creatorVault);
+      const team0 = await lamportsOf(teamVault);
       const vault0 = await lamportsOf(goldVaultPda(mint));
       const { fee: txFee, logs } = await ammSwap(trader, tokens, false, splitAndTeam());
       const ev = swapEventOf(logs);
       const sp = dexSplitPaidOf(logs);
       assert.isTrue(sp.waived > 0n, "fixture: a non-zero holders cut was waived");
       assert.equal(sp.holders, 0n);
+      // amount_out is the seller's payout AFTER any vault top-up the legs took
+      // out of the proceeds, so the seller's delta is the event's figure either way.
       assert.equal((await lamportsOf(trader.publicKey)) - seller0 + txFee, ev.amountOut, "the seller received exactly SwapEvent.amount_out, the waiver included");
-      assert.equal((await lamportsOf(team.publicKey)) - team0, sp.team);
-      assert.equal((await lamportsOf(creator.publicKey)) - creator0, sp.dev);
+      assert.equal((await lamportsOf(teamVault)) - team0, sp.team + topUpOf(floor, team0, sp.team));
+      assert.equal((await lamportsOf(creatorVault)) - creator0, sp.dev + topUpOf(floor, creator0, sp.dev));
       assert.equal(await lamportsOf(goldVaultPda(mint)), vault0);
       const gross = sp.team + sp.dev + sp.waived;
       assert.deepEqual([sp.team, sp.waived], [(gross * 10n) / BigInt(SPLIT_LEG_BPS), (gross * 20n) / BigInt(SPLIT_LEG_BPS)], "the cuts are the ratios of the gross");
     });
   });
 
-  it("an AMM SELL outside the hour mirrors the buy: team / vault / creator receive the ratios of the exit's gross leg; SwapEvent and SplitPaid agree", async () => {
+  it("an AMM SELL outside the hour mirrors the buy: team vault / gold vault / creator vault receive the ratios of the exit's gross leg; SwapEvent and SplitPaid agree", async () => {
     const { mint, creator, team } = f;
     const tokens = (await tokenBal(ataOf(mint, trader.publicKey))) / 2n;
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey, DEX_ID);
+    const creatorVault = vaultOf(creator.publicKey, DEX_ID);
     const seller0 = await lamportsOf(trader.publicKey);
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const teamWallet0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const house0 = await lamportsOf(dexTreasury);
     const p0 = await dexAccount.pool.fetch(pool, "confirmed");
@@ -1426,9 +1559,13 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     const ev = swapEventOf(logs);
     const sp = dexSplitPaidOf(logs);
     assert.equal(sp.waived, 0n);
-    assert.equal((await lamportsOf(team.publicKey)) - team0, sp.team);
+    const teamTop = topUpOf(floor, team0, sp.team);
+    const creatorTop = topUpOf(floor, creator0, sp.dev);
+    assert.equal((await lamportsOf(teamVault)) - team0, sp.team + teamTop);
     assert.equal((await lamportsOf(goldVaultPda(mint))) - vault0, sp.holders);
-    assert.equal((await lamportsOf(creator.publicKey)) - creator0, sp.dev);
+    assert.equal((await lamportsOf(creatorVault)) - creator0, sp.dev + creatorTop);
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0, "the wallets never move on a swap");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0);
     assert.equal(ev.referralFee, sp.team);
     assert.equal(ev.creatorFee, sp.dev);
     assert.equal((await lamportsOf(trader.publicKey)) - seller0 + txFee, ev.amountOut, "the seller received SwapEvent.amount_out");
@@ -1438,8 +1575,9 @@ describe("fee-split — after graduation the DEX divides the same gross 50-bps l
     assert.deepEqual([sp.team, sp.holders, sp.dev], [cuts.team, cuts.holders, cuts.dev], "10 / 20 / 20 of the gross, dust to the dev");
     const houseFee = (await lamportsOf(dexTreasury)) - house0;
     assert.equal(houseFee, ev.houseFee);
-    // Conservation: what left the pool = seller + team + dev + holders + house; the LP leg stayed.
+    // Conservation: what left the pool = seller + team + dev + holders + house
+    // (+ any vault rent top-up, which the seller's amount_out already gave up); the LP leg stayed.
     const left = big(p0.solReserves) - big(p1.solReserves);
-    assert.equal(left, ev.amountOut + sp.team + sp.dev + sp.holders + houseFee, "sol leaving the pool = seller + the three cuts + house");
+    assert.equal(left, ev.amountOut + sp.team + sp.dev + sp.holders + houseFee + teamTop + creatorTop, "sol leaving the pool = seller + the three cuts + house (+ top-ups)");
   });
 });
