@@ -291,7 +291,11 @@ export function CommunitiesView({
      once: baselines read `grindProjects ?? []` while the tab had moved on to
      the DEMO_MODE cohort, which made every pre-launch heart a silent no-op
      (useCardEngagement.onHeart opens `const base = baseline(id); if (!base)
-     return;` — no count, no animation, no error). */
+     return;` — no count, no animation, no error).
+     ⚠️ UNFILTERED, ON PURPOSE. Sigma Filters narrows what the tab SHOWS
+     (PreLaunchTab filters `projects` itself, doc §6.3); the baselines must
+     still register every project, or a card the viewer's filters hide and
+     later bring back would come back with a dead heart. */
   const preLaunchProjects = useMemo(
     () => grindProjects ?? demoGrindProjects(demo),
     [grindProjects, demo]
@@ -846,7 +850,10 @@ export function CommunitiesView({
             /* The real campaigns (lib/grind/preLaunch.ts, via the page), else
                the host fixture (/preview) or the DEMO_MODE cohort (beta) —
                never a mix. The preview chip follows the rows' own `sample`
-               mark (PreLaunchTab), so it shows on fixtures only. */
+               mark (PreLaunchTab), so it shows on fixtures only. Passed
+               WHOLE: the tab owns its Sigma Filters pair and narrows the
+               list itself, so the Filter button and the switch mount on this
+               page tab only — never on Communities or Frats. */
             projects={preLaunchProjects}
             /* The card is THIS component's own CommunityGridCard, fed a real
                CommunityCardVM — not a lookalike rebuilt inside the tab.

@@ -11,12 +11,18 @@ import { DEX_VIEWS, type DexChain, type DexView } from "@/components/launchpad/d
 import { normalizeHandle } from "@/lib/launchpad/whitelist";
 import { isValidHandleFormat } from "@/lib/reserved-handles";
 import {
+  CONTRACT_PARAMS,
   FIELD_BY_KEY,
   RANGE_FIELDS,
+  SELECTABLE_CONTRACT_KEYS,
   TOGGLE_FIELDS,
   isChainScope,
+  isContractKey,
   isProtocolKey,
   isQuoteKey,
+  type ContractKey,
+  type ContractParamKey,
+  type ContractRangeKey,
   type FieldKey,
   type ProtocolKey,
   type QuoteKey,
@@ -28,20 +34,39 @@ import {
 import { AGE_UNITS, parseBound, type AgeUnit } from "./parse";
 
 export type { AgeUnit } from "./parse";
-export type { ProtocolKey, QuoteKey } from "./fields";
+export type { ContractKey, ContractParamKey, ContractRangeKey, ProtocolKey, QuoteKey } from "./fields";
+export { CONTRACT_KEYS, CONTRACT_LABEL } from "./fields";
 
-/* ── types (doc §3.2, binding) ────────────────────────────────────────── */
+/* ── types (doc §3.2, binding; Stage 1b additions doc §6) ─────────────── */
 
-export type TabKey = "newPairs" | "finalStretch" | "migrated";
-export const TAB_KEYS: TabKey[] = ["newPairs", "finalStretch", "migrated"];
+/** The column tabs: each has its own FilterSet. Pre-Launch's reader is the
+ *  Communities Pre-launch list (doc §6.3). */
+export type TabKey = "newPairs" | "finalStretch" | "migrated" | "preLaunch";
+export const TAB_KEYS: TabKey[] = ["newPairs", "finalStretch", "migrated", "preLaunch"];
 export const TAB_LABEL: Record<TabKey, string> = {
   newPairs: "New Pairs",
   finalStretch: "Final Stretch",
   migrated: "Migrated",
+  preLaunch: "Pre-Launch",
 };
 
-/** The two boards that read the store (doc §3.1). */
-export type Surface = "dex" | "terminal";
+/** The modal's Sigma Contracts tab. NOT a column (doc §6.2): it has no
+ *  FilterSet; its controls are `FilterConfig.contracts`, applied on top of
+ *  every surface's own column set. */
+export const CONTRACTS_TAB = "contracts";
+export type ContractsTab = typeof CONTRACTS_TAB;
+
+/** Every filter tab of the strip — the four columns and Sigma Contracts —
+ *  in the strip's order (doc §6.1): New Pairs · Final Stretch · Migrated ·
+ *  Sigma Contracts · Pre-Launch. Display follows, pinned right, and is not a
+ *  filter tab. */
+export type FilterTab = TabKey | ContractsTab;
+export const FILTER_TABS: readonly FilterTab[] = ["newPairs", "finalStretch", "migrated", CONTRACTS_TAB, "preLaunch"];
+export const FILTER_TAB_LABEL: Record<FilterTab, string> = { ...TAB_LABEL, [CONTRACTS_TAB]: "Sigma Contracts" };
+
+/** The surfaces that read the store: the two token boards (doc §3.1) and the
+ *  Communities Pre-launch list (doc §6.3). */
+export type Surface = "dex" | "terminal" | "communities";
 
 /** Raw text, parsed by parseAbbrev ("1.5m", "500k"); "" = unset. */
 export type Bound = string;
@@ -99,12 +124,39 @@ export type FilterSet = {
     hideReusedX: { on: boolean; above: Bound };
     xRenames: Range;
   };
+  /** The campaign's own figures (doc §6.3). Every set carries the group so
+   *  the shape stays one type; only the Pre-launch list covers it, so it is
+   *  "Not used on this tab" everywhere but Pre-Launch. */
+  prelaunch: {
+    countdown: AgeRange; // time LEFT in the airdrop window
+    allocation: Range; // %
+    walletsRequired: Range;
+    walletsQualified: Range;
+    farming: Range; // participants
+    points: Range; // totalPoints
+    openOnly: boolean; // ↔ whitelistOnly
+    whitelistOnly: boolean;
+    thresholdMet: boolean;
+  };
+};
+
+/** The Sigma Contracts set (doc §6.2): ONE per preset slot, cross-cutting.
+ *  `pick` is an inclusion set like Protocols ("all" filters nothing; a
+ *  narrower pick fails a row whose contract is not picked, no contract
+ *  included) — except that it never collapses to "all": every selectable
+ *  chip picked still hides the no-contract rows. Each contract's own
+ *  controls apply ONLY to rows of that contract. */
+export type ContractsConfig = {
+  pick: ContractKey[] | "all";
+  bigRed: { buyback: Range }; // % of the pot to the buyback leg
+  gold: { holders: Range; goldenHour: boolean }; // holders share, % of the trade
 };
 
 /** One preset slot; what export / import / share carry. */
 export type FilterConfig = {
   scope: ChainScope;
   sets: Record<TabKey, FilterSet>;
+  contracts: ContractsConfig;
 };
 
 export type DexDensity = "comfortable" | "compact";
@@ -133,11 +185,20 @@ export const FILTER_LIMITS = {
 } as const;
 
 export const DEFAULT_AGE_UNIT: AgeUnit = "m";
+/** The Countdown row's default unit: airdrop windows run 24 h to 21 d, so a
+ *  bare "6" means six hours, not six minutes. */
+export const COUNTDOWN_DEFAULT_UNIT: AgeUnit = "h";
 
 /* ── defaults ─────────────────────────────────────────────────────────── */
 
 const emptyRange = (): Range => ({ min: "", max: "" });
 const emptyAge = (): AgeRange => ({ min: "", max: "", minUnit: DEFAULT_AGE_UNIT, maxUnit: DEFAULT_AGE_UNIT });
+const emptyCountdown = (): AgeRange => ({
+  min: "",
+  max: "",
+  minUnit: COUNTDOWN_DEFAULT_UNIT,
+  maxUnit: COUNTDOWN_DEFAULT_UNIT,
+});
 
 /** A set that filters nothing — what Reset gives a tab. */
 export function emptySet(): FilterSet {
@@ -185,11 +246,31 @@ export function emptySet(): FilterSet {
       hideReusedX: { on: false, above: "" },
       xRenames: emptyRange(),
     },
+    prelaunch: {
+      countdown: emptyCountdown(),
+      allocation: emptyRange(),
+      walletsRequired: emptyRange(),
+      walletsQualified: emptyRange(),
+      farming: emptyRange(),
+      points: emptyRange(),
+      openOnly: false,
+      whitelistOnly: false,
+      thresholdMet: false,
+    },
   };
 }
 
+/** A Sigma Contracts set that filters nothing — what Reset gives that tab. */
+export function emptyContracts(): ContractsConfig {
+  return { pick: "all", bigRed: { buyback: emptyRange() }, gold: { holders: emptyRange(), goldenHour: false } };
+}
+
 export function emptyConfig(): FilterConfig {
-  return { scope: "all", sets: { newPairs: emptySet(), finalStretch: emptySet(), migrated: emptySet() } };
+  return {
+    scope: "all",
+    sets: { newPairs: emptySet(), finalStretch: emptySet(), migrated: emptySet(), preLaunch: emptySet() },
+    contracts: emptyContracts(),
+  };
 }
 
 /**
@@ -211,7 +292,9 @@ export function emptyConfig(): FilterConfig {
  * Migrated, and so does the Terminal's Graduated column, which gains the floor.
  * Graduation needs 85 SOL / 4.2 ETH raised, so every INDEXED graduated token
  * clears $3K; one whose cap is still unknown hides until indexed. New Pairs and
- * Final Stretch stay unfloored — many fresh launches have no cap yet.
+ * Final Stretch stay unfloored — many fresh launches have no cap yet — and so
+ * do Pre-Launch and the Sigma Contracts set (doc §6.4): a pre-launch card's
+ * cap is often still unpriced, and a floor there would empty the list.
  */
 export const BASELINE_MCAP_MIN: Bound = "3K";
 
@@ -237,6 +320,9 @@ export function cloneConfig(c: FilterConfig): FilterConfig {
 }
 export function cloneSet(s: FilterSet): FilterSet {
   return JSON.parse(JSON.stringify(s)) as FilterSet;
+}
+export function cloneContracts(c: ContractsConfig): ContractsConfig {
+  return JSON.parse(JSON.stringify(c)) as ContractsConfig;
 }
 
 export function activeConfig(state: SigmaFiltersState): FilterConfig {
@@ -276,7 +362,9 @@ export function carryOver(oldPayload: unknown): SigmaFiltersState {
   migrated.metrics.volume24h = { min: bound(old.volMin), max: bound(old.volMax) };
   migrated.metrics.liquidity = { min: bound(old.liqMin), max: bound(old.liqMax) };
   if (old.sigmaOnly === true) migrated.protocols = ["sigma"];
-  state.slots[0] = { scope: "all", sets: { newPairs: emptySet(), finalStretch: emptySet(), migrated } };
+  const slot = emptyConfig();
+  slot.sets.migrated = migrated;
+  state.slots[0] = slot;
   state.display.view = DEX_VIEWS.some((v) => v.key === old.view) ? (old.view as DexView) : null;
   state.enabled = true;
   return state;
@@ -374,12 +462,16 @@ const zBound = z
   .transform((v) => String(v).trim().slice(0, FILTER_LIMITS.boundLength))
   .catch("");
 const zRange = z.object({ min: zBound, max: zBound }).catch(() => emptyRange());
-const zAgeUnit = z
-  .unknown()
-  .transform((v): AgeUnit => ((AGE_UNITS as readonly unknown[]).includes(v) ? (v as AgeUnit) : DEFAULT_AGE_UNIT));
+const zUnit = (fallback: AgeUnit) =>
+  z.unknown().transform((v): AgeUnit => ((AGE_UNITS as readonly unknown[]).includes(v) ? (v as AgeUnit) : fallback));
+const zAgeUnit = zUnit(DEFAULT_AGE_UNIT);
 const zAge = z
   .object({ min: zBound, max: zBound, minUnit: zAgeUnit, maxUnit: zAgeUnit })
   .catch(() => emptyAge());
+const zCountdownUnit = zUnit(COUNTDOWN_DEFAULT_UNIT);
+const zCountdown = z
+  .object({ min: zBound, max: zBound, minUnit: zCountdownUnit, maxUnit: zCountdownUnit })
+  .catch(() => emptyCountdown());
 const zFlag = z.boolean().catch(false);
 const zList = z.array(z.unknown()).catch([]);
 
@@ -436,15 +528,51 @@ const zSet = z
         xRenames: zRange,
       })
       .catch(() => emptySet().socials),
+    // A set stored before Stage 1b has no group: it reads as empty.
+    prelaunch: z
+      .object({
+        countdown: zCountdown,
+        allocation: zRange,
+        walletsRequired: zRange,
+        walletsQualified: zRange,
+        farming: zRange,
+        points: zRange,
+        openOnly: zFlag,
+        whitelistOnly: zFlag,
+        thresholdMet: zFlag,
+      })
+      .catch(() => emptySet().prelaunch),
   })
   .catch(() => emptySet());
 
+/** A stored contract pick, cleaned — and NEVER collapsed to "all". Unlike a
+ *  venue, "no contract" is a real row state with no chip of its own, so a
+ *  pick holding every selectable chip (Big Red + Gold Standard) is still a
+ *  narrower pick: it hides plain launches and external pairs. The modal
+ *  draws it apart from "all" (Bagwork unpressed, 2/3). */
+function cleanContractPick(v: unknown): ContractKey[] | "all" {
+  return v === "all" ? "all" : cleanChips(v, isContractKey);
+}
+
+const zContracts = z
+  .object({
+    pick: z.unknown().transform(cleanContractPick),
+    bigRed: z.object({ buyback: zRange }).catch(() => emptyContracts().bigRed),
+    gold: z.object({ holders: zRange, goldenHour: zFlag }).catch(() => emptyContracts().gold),
+  })
+  .catch(() => emptyContracts());
+
+// ⚠️ ADDITIVE UNDER v: 1 (doc §6.4). A payload stored, exported or shared
+// before Stage 1b has no `sets.preLaunch` and no `contracts`: each member's
+// own catch fills it EMPTY, so an old slot filters exactly as it did, and
+// nothing stored is rewritten until the next Apply.
 const zConfig = z
   .object({
     scope: z.unknown().transform((v): ChainScope => (isChainScope(v) ? v : "all")),
     sets: z
-      .object({ newPairs: zSet, finalStretch: zSet, migrated: zSet })
+      .object({ newPairs: zSet, finalStretch: zSet, migrated: zSet, preLaunch: zSet })
       .catch(() => emptyConfig().sets),
+    contracts: zContracts,
   })
   .catch(() => emptyConfig());
 
@@ -458,6 +586,12 @@ export function normalizeSet(input: unknown): FilterSet {
  *  fresh object, so it doubles as a defensive deep copy. */
 export function normalizeConfig(input: unknown): FilterConfig {
   const out: FilterConfig = zConfig.parse(input);
+  return out;
+}
+
+/** Any value → a well-formed Sigma Contracts set (missing parts empty). */
+export function normalizeContracts(input: unknown): ContractsConfig {
+  const out: ContractsConfig = zContracts.parse(input);
   return out;
 }
 
@@ -641,32 +775,43 @@ export function getRange(set: FilterSet, key: RangeFieldKey): Range | AgeRange {
     case "socials.following": return set.socials.following;
     case "socials.xReuses": return set.socials.xReuses;
     case "socials.xRenames": return set.socials.xRenames;
+    case "prelaunch.countdown": return set.prelaunch.countdown;
+    case "prelaunch.allocation": return set.prelaunch.allocation;
+    case "prelaunch.walletsRequired": return set.prelaunch.walletsRequired;
+    case "prelaunch.walletsQualified": return set.prelaunch.walletsQualified;
+    case "prelaunch.farming": return set.prelaunch.farming;
+    case "prelaunch.points": return set.prelaunch.points;
   }
 }
 
-/** A copy of `set` with one range field patched (min, max, or an Age unit). */
+/** A copy of `set` with one range field patched (min, max, or an Age /
+ *  Countdown unit). */
 export function withRange(set: FilterSet, key: RangeFieldKey, patch: Partial<AgeRange>): FilterSet {
   const next = cloneSet(set);
-  const [group, name] = key.split(".") as ["audit" | "metrics" | "socials", string];
+  const [group, name] = key.split(".") as ["audit" | "metrics" | "socials" | "prelaunch", string];
   const bucket = next[group] as unknown as Record<string, Range>;
   bucket[name] = { ...bucket[name], ...patch };
   return next;
 }
 
+/** A toggle's group and its name inside it ("prelaunch.openOnly" → the
+ *  prelaunch group's `openOnly`). */
+function toggleSlot(key: ToggleFieldKey): { group: "audit" | "socials" | "prelaunch"; name: string } {
+  const dot = key.indexOf(".");
+  return { group: key.slice(0, dot) as "audit" | "socials" | "prelaunch", name: key.slice(dot + 1) };
+}
+
 export function getToggle(set: FilterSet, key: ToggleFieldKey): boolean {
-  if (key === "audit.hideDevSold") return set.audit.hideDevSold;
-  const name = key.slice("socials.".length) as Exclude<
-    keyof FilterSet["socials"],
-    "twitterHandles" | "sigmaHandles" | "followers" | "following" | "xReuses" | "hideReusedX" | "xRenames"
-  >;
-  return set.socials[name];
+  const { group, name } = toggleSlot(key);
+  return (set[group] as unknown as Record<string, boolean>)[name] === true;
 }
 
 /** Turning a toggle ON deselects the toggles it contradicts (doc §3.3
  *  semantics 5): Twitter ↔ No X link; X profile only ↔ No X link; Only X ↔
  *  Website, Telegram and TikTok. Only X ↔ No X link is added here too — it
  *  is the same contradiction (Only X needs an X link), and leaving both on
- *  would silently match nothing. */
+ *  would silently match nothing. Open only ↔ Whitelist only (doc §6.3): a
+ *  campaign has one mode. */
 const EXCLUSIVE: Partial<Record<ToggleFieldKey, ToggleFieldKey[]>> = {
   "socials.twitter": ["socials.noX"],
   "socials.xProfileOnly": ["socials.noX"],
@@ -675,14 +820,16 @@ const EXCLUSIVE: Partial<Record<ToggleFieldKey, ToggleFieldKey[]>> = {
   "socials.website": ["socials.onlyX"],
   "socials.telegram": ["socials.onlyX"],
   "socials.tiktok": ["socials.onlyX"],
+  "prelaunch.openOnly": ["prelaunch.whitelistOnly"],
+  "prelaunch.whitelistOnly": ["prelaunch.openOnly"],
 };
 
 /** A copy of `set` with one toggle set, its contradictions cleared. */
 export function withToggle(set: FilterSet, key: ToggleFieldKey, on: boolean): FilterSet {
   const next = cloneSet(set);
   const write = (k: ToggleFieldKey, v: boolean) => {
-    if (k === "audit.hideDevSold") next.audit.hideDevSold = v;
-    else (next.socials as unknown as Record<string, boolean>)[k.slice("socials.".length)] = v;
+    const { group, name } = toggleSlot(k);
+    (next[group] as unknown as Record<string, boolean>)[name] = v;
   };
   write(key, on);
   if (on) for (const other of EXCLUSIVE[key] ?? []) write(other, false);
@@ -696,6 +843,51 @@ export function toggleChip<K extends string>(sel: K[] | "all", key: K, universe:
   const current = sel === "all" ? [...universe] : sel;
   const next = current.includes(key) ? current.filter((k) => k !== key) : [...current, key];
   return universe.every((k) => next.includes(k)) ? "all" : universe.filter((k) => next.includes(k));
+}
+
+/* ── reading and editing the Sigma Contracts set (doc §6.2) ───────────── */
+
+/** Typed access to a contract's range control. */
+export function getContractRange(c: ContractsConfig, key: ContractRangeKey): Range {
+  return key === "bigRed.buyback" ? c.bigRed.buyback : c.gold.holders;
+}
+
+/** A copy of `c` with one contract range patched. */
+export function withContractRange(c: ContractsConfig, key: ContractRangeKey, patch: Partial<Range>): ContractsConfig {
+  const next = cloneContracts(c);
+  if (key === "bigRed.buyback") next.bigRed.buyback = { ...next.bigRed.buyback, ...patch };
+  else next.gold.holders = { ...next.gold.holders, ...patch };
+  return next;
+}
+
+/** A copy of `c` with Gold Standard's "Golden Hour set" toggle set. */
+export function withGoldenHour(c: ContractsConfig, on: boolean): ContractsConfig {
+  const next = cloneContracts(c);
+  next.gold.goldenHour = on;
+  return next;
+}
+
+/** Toggle one contract chip. The universe is the SELECTABLE chips (Big Red,
+ *  Gold Standard), so Bagwork — "No data yet" — never enters a pick from the
+ *  modal. Unlike toggleChip, picking every selectable chip does NOT collapse
+ *  to "all": Big Red + Gold Standard is "launches with a Sigma contract",
+ *  which hides the no-contract rows "all" keeps. Only Select All gives "all". */
+export function toggleContract(c: ContractsConfig, key: ContractKey): ContractsConfig {
+  const next = cloneContracts(c);
+  if (!SELECTABLE_CONTRACT_KEYS.includes(key)) return next;
+  const current = c.pick === "all" ? [...SELECTABLE_CONTRACT_KEYS] : c.pick;
+  const toggled = current.includes(key) ? current.filter((k) => k !== key) : [...current, key];
+  // Registry order, so equal picks serialize identically (sameConfig); a
+  // stored Bagwork, drawn unpressed, leaves with the first edit.
+  next.pick = SELECTABLE_CONTRACT_KEYS.filter((k) => toggled.includes(k));
+  return next;
+}
+
+/** Select All: the pick back to "all" (filters nothing) — the only way to it. */
+export function withAllContracts(c: ContractsConfig): ContractsConfig {
+  const next = cloneContracts(c);
+  next.pick = "all";
+  return next;
 }
 
 /* ── counting constraints (tab badges, section badges, the Filter dot) ── */
@@ -728,9 +920,36 @@ export function countActive(set: FilterSet): number {
 /** Per section tab, plus the keyword row. Quote Tokens count under
  *  Protocols — they share that tab, as in Axiom. */
 export function countActiveBySection(set: FilterSet): Record<SectionTab | "keywords", number> {
-  const counts: Record<SectionTab | "keywords", number> = { keywords: 0, protocols: 0, audit: 0, metrics: 0, socials: 0 };
+  const counts: Record<SectionTab | "keywords", number> = {
+    keywords: 0,
+    protocols: 0,
+    audit: 0,
+    metrics: 0,
+    socials: 0,
+    prelaunch: 0,
+  };
   for (const key of activeConstraints(set)) counts[sectionTabOf(FIELD_BY_KEY[key].section) ?? "keywords"]++;
   return counts;
+}
+
+/** A Sigma Contracts constraint: the chip pick, or one contract's control. */
+export type ContractConstraint = "pick" | ContractParamKey;
+
+/** Every Sigma Contracts control with a constraint set — the tab's badge
+ *  count. As for a set, a bound counts only when it parses. */
+export function activeContractConstraints(c: ContractsConfig): ContractConstraint[] {
+  const out: ContractConstraint[] = [];
+  if (c.pick !== "all") out.push("pick");
+  for (const p of CONTRACT_PARAMS) {
+    if (p.kind === "range" ? rangeIsSet(getContractRange(c, p.key as ContractRangeKey), p.unit) : c.gold.goldenHour) {
+      out.push(p.key);
+    }
+  }
+  return out;
+}
+
+export function countActiveContracts(c: ContractsConfig): number {
+  return activeContractConstraints(c).length;
 }
 
 /** True when the two configs would filter identically — the modal's "draft

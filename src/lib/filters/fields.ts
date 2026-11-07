@@ -16,13 +16,17 @@
 // `x.com/<handle>` link (lib/terminal/source.ts:297, 374). Moving a field to
 // Stage 2 is a one-line edit HERE, once its data is served — not before.
 //
+// Stage 1b (doc §6) adds a third surface, Communities → Pre-launch, so every
+// cell is now (DEX, Terminal, Pre-launch list), and the Sigma Contracts
+// controls — a cross-cutting set, not a column — carry the same cells.
+//
 // Isomorphic: no React, no storage. Types from the model are imported as
 // types only, so this file has no runtime cycle with model.ts.
 
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { TerminalBucket } from "@/components/launchpad/terminalData";
 import type { BoundUnit } from "./parse";
-import type { ChainScope, Surface, TabKey } from "./model";
+import type { ChainScope, FilterTab, Surface, TabKey } from "./model";
 
 /* ── coverage ─────────────────────────────────────────────────────────── */
 
@@ -32,24 +36,56 @@ import type { ChainScope, Surface, TabKey } from "./model";
 export type Coverage = "all" | "sigma-rows" | "none";
 export type SurfaceCoverage = Record<Surface, Coverage>;
 
-const cov = (dex: Coverage, terminal: Coverage): SurfaceCoverage => ({ dex, terminal });
-/** Real on both boards today. */
-const BOTH = cov("all", "all");
-/** No real source on either board in Stage 1 → disabled, "No data yet". */
-const NONE = cov("none", "none");
+/** Every surface that reads the store, in the order coverage tags name them. */
+export const SURFACES: readonly Surface[] = ["dex", "terminal", "communities"];
 
-/** Which boards read each column tab's set (doc §3.3 "Tab routing"). The DEX
- *  board lists pools already trading, so it reads Migrated only; each Terminal
- *  column reads its own tab. A field is enabled on a tab only when one of
- *  THESE readers covers it. */
+/** A surface's name in coverage tags and captions. */
+export const SURFACE_LABEL: Record<Surface, string> = {
+  dex: "DEX",
+  terminal: "Terminal",
+  communities: "Pre-launch",
+};
+
+const cov = (dex: Coverage, terminal: Coverage, communities: Coverage): SurfaceCoverage => ({
+  dex,
+  terminal,
+  communities,
+});
+/** Real on both token boards today; the Pre-launch list does not carry it. */
+const BOTH = cov("all", "all", "none");
+/** Real on every surface, the Pre-launch list included. */
+const EVERY = cov("all", "all", "all");
+/** No real source on any surface in Stage 1 → disabled, "No data yet". */
+const NONE = cov("none", "none", "none");
+/** Only the Pre-launch list carries it (the campaign's own figures). */
+const PRELAUNCH = cov("none", "none", "all");
+
+/** Which surfaces read each column tab's set (doc §3.3 "Tab routing", §6.3).
+ *  The DEX board lists pools already trading, so it reads Migrated only; each
+ *  Terminal column reads its own tab; the Communities Pre-launch list reads
+ *  Pre-Launch alone. A field is enabled on a tab only when one of THESE
+ *  readers covers it. */
 export const TAB_READERS: Record<TabKey, Surface[]> = {
   newPairs: ["terminal"],
   finalStretch: ["terminal"],
   migrated: ["dex", "terminal"],
+  preLaunch: ["communities"],
 };
 
 /** The tab whose set filters the DEX board's rows — every row, always. */
 export const DEX_BOARD_TAB: TabKey = "migrated";
+
+/** The tab whose set filters the Communities Pre-launch list (doc §6.3). */
+export const COMMUNITIES_TAB: TabKey = "preLaunch";
+
+/** The tab a surface's Filter button opens on and reports when it names
+ *  none: the DEX → Migrated, the Terminal → New Pairs (each column passes its
+ *  own), Communities → Pre-Launch. */
+export const DEFAULT_TAB_FOR_SURFACE: Record<Surface, TabKey> = {
+  dex: DEX_BOARD_TAB,
+  terminal: "newPairs",
+  communities: COMMUNITIES_TAB,
+};
 
 /** The tab whose set filters each Terminal column: New → New Pairs, Rising
  *  (bucket "mid") → Final Stretch, Graduated → Migrated. */
@@ -149,16 +185,17 @@ export type ProtocolDef = {
  *
  *  ⚠️ Venue chips are DEX-only. Every Terminal row is a Sigma launch, so the
  *  Terminal can answer "is this a Pump token?" only with "no" — it covers the
- *  Sigma chip alone. Venue data is P on the DEX: the deepest pool's dexId
- *  only, null on a database missing the 2026-10-23 SQL (doc §2.3).
+ *  Sigma chip alone, and so does the Pre-launch list, where every row is a
+ *  Sigma launch too (doc §6.3). Venue data is P on the DEX: the deepest
+ *  pool's dexId only, null on a database missing the 2026-10-23 SQL (doc §2.3).
  *
  *  ⚠️ Bonk stays "none" with NO dexIds: Raydium LaunchLab is a shared engine,
  *  so `launchlab` → Bonk is unverified (doc §2.3, Stage 2 verifies it). Until
  *  then a launchlab pool reads as Other DEX, which is true. Mayhem through Soar
  *  have no source at all. */
 export const PROTOCOLS: readonly ProtocolDef[] = [
-  { key: "sigma", label: "Sigma", color: "#22c55e", surfaces: BOTH },
-  { key: "pump", label: "Pump", dexIds: ["pumpfun", "pumpswap"], color: "#73b192", surfaces: cov("all", "none") },
+  { key: "sigma", label: "Sigma", color: "#22c55e", surfaces: EVERY },
+  { key: "pump", label: "Pump", dexIds: ["pumpfun", "pumpswap"], color: "#73b192", surfaces: cov("all", "none", "none") },
   { key: "mayhem", label: "Mayhem", color: "#b26f7d", surfaces: NONE },
   { key: "bags", label: "Bags", color: "#507e30", surfaces: NONE },
   { key: "bonk", label: "Bonk", color: "#b8894f", surfaces: NONE },
@@ -169,13 +206,13 @@ export const PROTOCOLS: readonly ProtocolDef[] = [
   { key: "liquid", label: "Liquid", color: "#9bd2d5", surfaces: NONE },
   { key: "surge", label: "Surge", color: "#67ac80", surfaces: NONE },
   { key: "soar", label: "Soar", color: "#659bc0", surfaces: NONE },
-  { key: "moonshot", label: "Moonshot", dexIds: ["moonshot"], color: "#cf92d0", surfaces: cov("all", "none") },
-  { key: "fourmeme", label: "Four.meme", dexIds: ["fourmeme"], more: true, color: "#eab308", surfaces: cov("all", "none") },
-  { key: "meteoradbc", label: "Meteora DBC", dexIds: ["meteoradbc"], more: true, color: "#fb7185", surfaces: cov("all", "none") },
+  { key: "moonshot", label: "Moonshot", dexIds: ["moonshot"], color: "#cf92d0", surfaces: cov("all", "none", "none") },
+  { key: "fourmeme", label: "Four.meme", dexIds: ["fourmeme"], more: true, color: "#eab308", surfaces: cov("all", "none", "none") },
+  { key: "meteoradbc", label: "Meteora DBC", dexIds: ["meteoradbc"], more: true, color: "#fb7185", surfaces: cov("all", "none", "none") },
   // Any reported venue no chip above claims (and not Sigma's own pools).
-  { key: "otherDex", label: "Other DEX", more: true, color: "#8b938b", surfaces: cov("all", "none") },
+  { key: "otherDex", label: "Other DEX", more: true, color: "#8b938b", surfaces: cov("all", "none", "none") },
   // No venue reported (null dexId). Passes only when this chip is selected.
-  { key: "unknownVenue", label: "Unknown venue", more: true, color: "#5b625b", surfaces: cov("all", "none") },
+  { key: "unknownVenue", label: "Unknown venue", more: true, color: "#5b625b", surfaces: cov("all", "none", "none") },
 ];
 
 export const PROTOCOL_KEYS: readonly ProtocolKey[] = PROTOCOLS.map((p) => p.key);
@@ -218,11 +255,12 @@ export type QuoteDef = { key: QuoteKey; label: string; surfaces: SurfaceCoverage
  *  stay covered on both: the Terminal EVALUATES them — a row's quote is real
  *  data — but 0 rows carry them today (non-native pairs are off, and STRCx,
  *  the only equity quote, is refused by the quote interlock, quoteAssets.ts
- *  TRANSPORT_SUPPORT), so they just select nothing there yet. */
+ *  TRANSPORT_SUPPORT), so they just select nothing there yet. The Pre-launch
+ *  list's cards carry no pool quote at all, so no chip is covered there. */
 export const QUOTES: readonly QuoteDef[] = [
   { key: "sol", label: "SOL", surfaces: BOTH },
   { key: "usdc", label: "USDC", surfaces: BOTH },
-  { key: "usdt", label: "USDT", surfaces: cov("all", "none") },
+  { key: "usdt", label: "USDT", surfaces: cov("all", "none", "none") },
   { key: "stock", label: "STOCK", surfaces: BOTH },
   { key: "other", label: "OTHER", surfaces: BOTH },
 ];
@@ -259,7 +297,13 @@ export type RangeFieldKey =
   | "socials.followers"
   | "socials.following"
   | "socials.xReuses"
-  | "socials.xRenames";
+  | "socials.xRenames"
+  | "prelaunch.countdown"
+  | "prelaunch.allocation"
+  | "prelaunch.walletsRequired"
+  | "prelaunch.walletsQualified"
+  | "prelaunch.farming"
+  | "prelaunch.points";
 
 export type ToggleFieldKey =
   | "audit.hideDevSold"
@@ -272,7 +316,10 @@ export type ToggleFieldKey =
   | "socials.onlyLive"
   | "socials.xProfileOnly"
   | "socials.noX"
-  | "socials.onlyX";
+  | "socials.onlyX"
+  | "prelaunch.openOnly"
+  | "prelaunch.whitelistOnly"
+  | "prelaunch.thresholdMet";
 
 export type ListFieldKey =
   | "keywords.include"
@@ -285,8 +332,9 @@ export type ChipFieldKey = "protocols" | "quotes";
 export type FieldKey = RangeFieldKey | ToggleFieldKey | ListFieldKey | ChipFieldKey | "socials.hideReusedX";
 
 /** Where a field renders. "quotes" is its own group but sits under the
- *  Protocols section tab, as in Axiom. */
-export type FieldSection = "keywords" | "protocols" | "quotes" | "audit" | "metrics" | "socials";
+ *  Protocols section tab, as in Axiom. "prelaunch" is shown on the Pre-Launch
+ *  tab only (doc §6.3). */
+export type FieldSection = "keywords" | "protocols" | "quotes" | "audit" | "metrics" | "socials" | "prelaunch";
 
 /** How a field is entered:
  *  • range       — Min / Max inputs (RangeRow);
@@ -315,27 +363,31 @@ export type FieldDef = {
 const DEFS: { [K in FieldKey]: Omit<FieldDef, "key"> } = {
   // Keywords — above the section tabs (Axiom's position, doc §5 Q9).
   // Haystack: DEX ticker, name, address, creator; Terminal ticker, name,
-  // creator — today's top-bar and column searches (doc §3.3 semantics 6).
-  "keywords.include": { label: "Search Keywords", name: "Search Keywords", section: "keywords", kind: "list", unit: null, surfaces: BOTH, cap: 20 },
-  "keywords.exclude": { label: "Exclude Keywords", name: "Exclude Keywords", section: "keywords", kind: "list", unit: null, surfaces: BOTH, cap: 20 },
+  // creator — today's top-bar and column searches (doc §3.3 semantics 6);
+  // Pre-launch ticker, name, #hashtag (doc §6.3).
+  "keywords.include": { label: "Search Keywords", name: "Search Keywords", section: "keywords", kind: "list", unit: null, surfaces: EVERY, cap: 20 },
+  "keywords.exclude": { label: "Exclude Keywords", name: "Exclude Keywords", section: "keywords", kind: "list", unit: null, surfaces: EVERY, cap: 20 },
 
-  // Protocols — group coverage is the union of its chips' (PROTOCOLS).
-  protocols: { label: "Protocols", name: "Protocols", section: "protocols", kind: "chips", unit: null, surfaces: BOTH },
+  // Protocols — group coverage is the union of its chips' (PROTOCOLS). Every
+  // Pre-launch row is a Sigma launch, so the list evaluates the group as the
+  // Terminal does. Its cards carry no pool quote: Quote Tokens is not covered.
+  protocols: { label: "Protocols", name: "Protocols", section: "protocols", kind: "chips", unit: null, surfaces: EVERY },
   quotes: { label: "Quote Tokens", name: "Quote Tokens", section: "quotes", kind: "chips", unit: null, surfaces: BOTH },
 
   // Audit. Recent Visitors, Top 10, Snipers, Insiders and Bundle are MOCK on
   // the Terminal (route hardcodes 0) and absent on the DEX: none/none.
   "audit.recentVisitors": { label: "Recent Visitors", name: "Recent Visitors", section: "audit", kind: "range", unit: null, surfaces: NONE },
   // DEX: pairCreatedAt (null for old pairs). Terminal: liveAt ?? createdAt.
-  "audit.age": { label: "Age", name: "Age", section: "audit", kind: "range", unit: "age", surfaces: BOTH },
+  // Pre-launch: the card's ageDays (whole days since the community opened).
+  "audit.age": { label: "Age", name: "Age", section: "audit", kind: "range", unit: "age", surfaces: EVERY },
   "audit.top10Pct": { label: "Top 10 Holders %", name: "Top 10 Holders", section: "audit", kind: "range", unit: "%", surfaces: NONE },
   "audit.devPct": { label: "Dev Holding %", name: "Dev Holding", section: "audit", kind: "range", unit: "%", surfaces: NONE },
   "audit.snipersPct": { label: "Snipers %", name: "Snipers", section: "audit", kind: "range", unit: "%", surfaces: NONE },
   "audit.insidersPct": { label: "Insiders %", name: "Insiders", section: "audit", kind: "range", unit: "%", surfaces: NONE },
   "audit.bundlePct": { label: "Bundle %", name: "Bundle", section: "audit", kind: "range", unit: "%", surfaces: NONE },
-  // Terminal: holderCount (real). DEX: /live serves it but the join drops it
-  // and the row hardcodes null — Stage 2.
-  "audit.holders": { label: "Holders", name: "Holders", section: "audit", kind: "range", unit: null, surfaces: cov("none", "all") },
+  // Terminal: holderCount (real). Pre-launch: card.holderCount. DEX: /live
+  // serves it but the join drops it and the row hardcodes null — Stage 2.
+  "audit.holders": { label: "Holders", name: "Holders", section: "audit", kind: "range", unit: null, surfaces: cov("none", "all", "all") },
   // Terminal carry-over; off until Stage 2 computes soldAgoMinutes (the route
   // serves null today, so the old checkbox did nothing on live data).
   "audit.hideDevSold": { label: "Hide dev-sold", name: "Hide dev-sold", section: "audit", kind: "toggle", unit: null, surfaces: NONE },
@@ -344,19 +396,20 @@ const DEFS: { [K in FieldKey]: Omit<FieldDef, "key"> } = {
   // DEX only: the Terminal serves curve reserves only as a %, and graduated
   // pool reserves are not mirrored — so on New Pairs / Final Stretch it reads
   // "Not used on this tab".
-  "metrics.liquidity": { label: "Liquidity ($)", name: "Liquidity", section: "metrics", kind: "range", unit: "$", surfaces: cov("all", "none") },
+  "metrics.liquidity": { label: "Liquidity ($)", name: "Liquidity", section: "metrics", kind: "range", unit: "$", surfaces: cov("all", "none", "none") },
   // Labelled 24h: the board's time range is a display control, and the
   // filter always read 24h (doc §2.4 item 3).
   "metrics.volume24h": { label: "Volume 24h ($)", name: "Volume 24h", section: "metrics", kind: "range", unit: "$", surfaces: BOTH },
-  "metrics.mcap": { label: "Market Cap ($)", name: "Market Cap", section: "metrics", kind: "range", unit: "$", surfaces: BOTH },
+  // Pre-launch: card.marketCapUsd (null until the indexer prices it).
+  "metrics.mcap": { label: "Market Cap ($)", name: "Market Cap", section: "metrics", kind: "range", unit: "$", surfaces: EVERY },
   // Terminal: bondingCurvePct (real, null when unindexed). DEX: Sigma rows
   // only and only on /newest — Stage 2.
-  "metrics.curvePct": { label: "B. Curve %", name: "B. Curve", section: "metrics", kind: "range", unit: "%", surfaces: cov("none", "all") },
+  "metrics.curvePct": { label: "B. Curve %", name: "B. Curve", section: "metrics", kind: "range", unit: "%", surfaces: cov("none", "all", "none") },
   // USD, not SOL: Sigma's display is USD. A whole-life figure needs Stage 3.
   "metrics.feesPaid": { label: "Global Fees Paid ($)", name: "Global Fees Paid", section: "metrics", kind: "range", unit: "$", surfaces: NONE },
   // DEX: txnsByWindow["24h"]. Terminal: only a LIFETIME curve count — not a
   // 24h figure, so not used until Stage 2 serves one.
-  "metrics.txns24h": { label: "Txns 24h", name: "Txns 24h", section: "metrics", kind: "range", unit: null, surfaces: cov("all", "none") },
+  "metrics.txns24h": { label: "Txns 24h", name: "Txns 24h", section: "metrics", kind: "range", unit: null, surfaces: cov("all", "none", "none") },
   "metrics.buys24h": { label: "Num Buys 24h", name: "Num Buys 24h", section: "metrics", kind: "range", unit: null, surfaces: NONE },
   "metrics.sells24h": { label: "Num Sells 24h", name: "Num Sells 24h", section: "metrics", kind: "range", unit: null, surfaces: NONE },
 
@@ -377,9 +430,11 @@ const DEFS: { [K in FieldKey]: Omit<FieldDef, "key"> } = {
   "socials.onlyX": { label: "Only X, no other links", name: "Only X, no other links", section: "socials", kind: "toggle", unit: null, surfaces: NONE },
   "socials.twitterHandles": { label: "Include Twitter Handles (up to 10)", name: "Include Twitter Handles", section: "socials", kind: "list", unit: null, surfaces: NONE, cap: 10 },
   // The founder's insert. Terminal: creator.handle, with the route's two
-  // fallbacks (the wallet, "unknown") dropped by the adapter. DEX: /live
-  // serves only the creator's wallet — Stage 2 adds the username.
-  "socials.sigmaHandles": { label: "Sigma Handles", name: "Sigma Handles", section: "socials", kind: "list", unit: null, surfaces: cov("none", "all"), cap: 10 },
+  // fallbacks (the wallet, "unknown") dropped by the adapter. Pre-launch: the
+  // card's creator handle only when it is a real Sigma user (isReal) — never
+  // the truncated wallet it falls back to. DEX: /live serves only the
+  // creator's wallet — Stage 2 adds the username.
+  "socials.sigmaHandles": { label: "Sigma Handles", name: "Sigma Handles", section: "socials", kind: "list", unit: null, surfaces: cov("none", "all", "all"), cap: 10 },
   // creator.followers on the Terminal is the SIGMA follower count, not X's —
   // so these have no source at all until X enrichment (Stage 3).
   "socials.followers": { label: "Twitter Followers", name: "Twitter Followers", section: "socials", kind: "range", unit: null, surfaces: NONE },
@@ -387,6 +442,28 @@ const DEFS: { [K in FieldKey]: Omit<FieldDef, "key"> } = {
   "socials.xReuses": { label: "X Reuses", name: "X Reuses", section: "socials", kind: "range", unit: null, surfaces: NONE },
   "socials.hideReusedX": { label: "Hide reused X", name: "Hide reused X", section: "socials", kind: "toggle-number", unit: null, surfaces: NONE },
   "socials.xRenames": { label: "X Renames", name: "X Renames", section: "socials", kind: "range", unit: null, surfaces: NONE },
+
+  // Pre-Launch (doc §6.3) — the campaign's own figures, carried by the
+  // Communities Pre-launch rows (GrindProjectVM) and nothing else. The section
+  // shows on the Pre-Launch tab only, first.
+  // Time LEFT in the airdrop window: the live closesAt, else hoursLeft —
+  // re-evaluated against the clock the list passes in.
+  "prelaunch.countdown": { label: "Countdown", name: "Countdown", section: "prelaunch", kind: "range", unit: "age", surfaces: PRELAUNCH },
+  // allocationPct: whole percent of supply, 1–20.
+  "prelaunch.allocation": { label: "Airdrop Allocation %", name: "Airdrop Allocation", section: "prelaunch", kind: "range", unit: "%", surfaces: PRELAUNCH },
+  "prelaunch.walletsRequired": { label: "Wallets Required", name: "Wallets Required", section: "prelaunch", kind: "range", unit: null, surfaces: PRELAUNCH },
+  // A would-be count ("would qualify at the next snapshot", types.ts) — never
+  // the met signal; Threshold met below is.
+  "prelaunch.walletsQualified": { label: "Wallets Qualified", name: "Wallets Qualified", section: "prelaunch", kind: "range", unit: null, surfaces: PRELAUNCH },
+  // participants: everyone scored on the hashtag (the rail's "{n} farming").
+  "prelaunch.farming": { label: "Farming", name: "Farming", section: "prelaunch", kind: "range", unit: null, surfaces: PRELAUNCH },
+  // totalPoints: the combined board total the Top Pre-launches rail ranks on.
+  "prelaunch.points": { label: "Points", name: "Points", section: "prelaunch", kind: "range", unit: null, surfaces: PRELAUNCH },
+  // The campaign's mode — Open ↔ Whitelist deselect each other (withToggle).
+  "prelaunch.openOnly": { label: "Open only", name: "Open only", section: "prelaunch", kind: "toggle", unit: null, surfaces: PRELAUNCH },
+  "prelaunch.whitelistOnly": { label: "Whitelist only", name: "Whitelist only", section: "prelaunch", kind: "toggle", unit: null, surfaces: PRELAUNCH },
+  // The chain-latched threshold (thresholdMet), never walletsQualified.
+  "prelaunch.thresholdMet": { label: "Threshold met", name: "Threshold met", section: "prelaunch", kind: "toggle", unit: null, surfaces: PRELAUNCH },
 };
 
 export const FIELD_REGISTRY: readonly FieldDef[] = (Object.keys(DEFS) as FieldKey[]).map((key) => ({
@@ -410,14 +487,23 @@ export function fieldsInSection(section: FieldSection): FieldDef[] {
   return FIELD_REGISTRY.filter((f) => f.section === section);
 }
 
-/** The modal's section tabs (doc §3.4). Keywords sit above them. */
-export type SectionTab = "protocols" | "audit" | "metrics" | "socials";
+/** The modal's section tabs (doc §3.4). Keywords sit above them. Pre-Launch
+ *  is shown on the Pre-Launch tab only, and first there (sectionTabsFor). */
+export type SectionTab = "protocols" | "audit" | "metrics" | "socials" | "prelaunch";
 export const SECTION_TABS: readonly { key: SectionTab; label: string }[] = [
   { key: "protocols", label: "Protocols" },
   { key: "audit", label: "Audit" },
   { key: "metrics", label: "$ Metrics" },
   { key: "socials", label: "Socials" },
+  { key: "prelaunch", label: "Pre-Launch" },
 ];
+/** The section tabs a column tab shows, in order (doc §6.3): Pre-Launch
+ *  first on the Pre-Launch tab, and nowhere else. */
+export function sectionTabsFor(tab: TabKey): readonly { key: SectionTab; label: string }[] {
+  const general = SECTION_TABS.filter((s) => s.key !== "prelaunch");
+  if (tab !== COMMUNITIES_TAB) return general;
+  return [...SECTION_TABS.filter((s) => s.key === "prelaunch"), ...general];
+}
 /** The section tab a field's group is shown under (null: above the tabs). */
 export function sectionTabOf(section: FieldSection): SectionTab | null {
   if (section === "keywords") return null;
@@ -439,24 +525,30 @@ export type TabCoverage = {
   tags: string[];
 };
 
+/** A field's (or chip's) coverage as read by `readers`: disabled with "No
+ *  data yet" when no surface has it anywhere, "Not used on this tab" when
+ *  none of these readers has it, else enabled with one tag naming the
+ *  readers that apply it — "DEX · Terminal", "DEX: Sigma launches ·
+ *  Terminal", "DEX only", "DEX: Sigma launches", "Terminal only",
+ *  "Pre-launch only". */
+function coverageFor(surfaces: SurfaceCoverage, readers: readonly Surface[]): TabCoverage {
+  const anywhere = SURFACES.some((s) => surfaces[s] !== "none");
+  if (!anywhere) return { enabled: false, reason: "no-data", tags: [] };
+  const applying = readers.filter((s) => surfaces[s] !== "none");
+  if (applying.length === 0) return { enabled: false, reason: "not-on-tab", tags: [] };
+  // Every Terminal and Pre-launch row is a Sigma launch, so "sigma-rows"
+  // reads the same as "all" there; only the DEX lists external pairs.
+  const sigmaRowsDex = applying.includes("dex") && surfaces.dex === "sigma-rows";
+  const parts = applying.map((s) => (s === "dex" && sigmaRowsDex ? "DEX: Sigma launches" : SURFACE_LABEL[s]));
+  const tag = parts.length > 1 ? parts.join(" · ") : sigmaRowsDex ? parts[0] : `${parts[0]} only`;
+  return { enabled: true, reason: null, tags: [tag] };
+}
+
 /** A field's (or chip's) effective coverage on a tab: the coverage of the
  *  boards that READ that tab. On New Pairs only the Terminal reads, so Market
  *  Cap reads "Terminal only" there even though the DEX covers it too. */
 export function tabCoverage(surfaces: SurfaceCoverage, tab: TabKey): TabCoverage {
-  const anywhere = surfaces.dex !== "none" || surfaces.terminal !== "none";
-  if (!anywhere) return { enabled: false, reason: "no-data", tags: [] };
-  const readers = TAB_READERS[tab].filter((s) => surfaces[s] !== "none");
-  if (readers.length === 0) return { enabled: false, reason: "not-on-tab", tags: [] };
-  const dex = readers.includes("dex") ? surfaces.dex : "none";
-  const terminal = readers.includes("terminal");
-  // Every Terminal row is a Sigma launch, so a Terminal "sigma-rows" reads
-  // the same as "all" there.
-  const dexTag = dex === "sigma-rows" ? "DEX: Sigma launches" : "DEX";
-  let tag: string;
-  if (dex !== "none" && terminal) tag = `${dexTag} · Terminal`;
-  else if (dex !== "none") tag = dex === "sigma-rows" ? dexTag : "DEX only";
-  else tag = "Terminal only";
-  return { enabled: true, reason: null, tags: [tag] };
+  return coverageFor(surfaces, TAB_READERS[tab]);
 }
 
 export function coverageOnTab(fieldKey: FieldKey, tab: TabKey): TabCoverage {
@@ -469,20 +561,143 @@ export function quoteCoverageOnTab(key: QuoteKey, tab: TabKey): TabCoverage {
   return tabCoverage(QUOTE_BY_KEY[key].surfaces, tab);
 }
 
+/* ── Sigma Contracts (doc §6.2) ───────────────────────────────────────── */
+//
+// NOT A COLUMN. One set of controls per preset slot (FilterConfig.contracts),
+// applied on EVERY surface whose rows carry contract facts, on top of that
+// surface's own column set. Its readers are therefore every surface, and a
+// control is enabled when any of them covers it — there is no "Not used on
+// this tab" here; the tab names the boards it reaches instead.
+//
+// A row's contract is read through the ONE badge resolver every surface
+// already uses (resolveTokenBadges, lib/launchpad/badges.ts; predicate.ts
+// contractFromBadges): Big Red when armed; else Gold Standard when the
+// resolved split's holders share is above 0 (the product rule at creation,
+// legacy Gold's 0 / 0 / leg included); else no contract. Bagwork is shown at
+// creation as "Coming soon" and is not selectable, so no launch carries it:
+// its chip is "No data yet" on every surface.
+
+export type ContractKey = "bigRed" | "goldStandard" | "bagwork";
+
+export type ContractDef = { key: ContractKey; label: string; surfaces: SurfaceCoverage };
+
+/** The chip group, in the founder's order. DEX: only the Sigma rows' joined
+ *  launch facts (features.contract / features.split) carry a contract — an
+ *  external pair is "no contract" and fails a narrower pick. Terminal: every
+ *  entry's `features`. The Pre-launch list's cards carry no contract facts. */
+export const CONTRACTS: readonly ContractDef[] = [
+  { key: "bigRed", label: "Big Red", surfaces: cov("sigma-rows", "all", "none") },
+  { key: "goldStandard", label: "Gold Standard", surfaces: cov("sigma-rows", "all", "none") },
+  { key: "bagwork", label: "Bagwork", surfaces: NONE },
+];
+
+export const CONTRACT_KEYS: readonly ContractKey[] = CONTRACTS.map((c) => c.key);
+export const CONTRACT_BY_KEY = Object.fromEntries(CONTRACTS.map((c) => [c.key, c])) as Record<
+  ContractKey,
+  ContractDef
+>;
+export const CONTRACT_LABEL = Object.fromEntries(CONTRACTS.map((c) => [c.key, c.label])) as Record<
+  ContractKey,
+  string
+>;
+export function isContractKey(v: unknown): v is ContractKey {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(CONTRACT_BY_KEY, v);
+}
+
+/** Each contract's own controls. They apply ONLY to rows of their contract —
+ *  a Gold min never hides a Big Red row — and an unknown value fails its own
+ *  set bound. Coverage follows the real row shapes:
+ *   • Big Red buyback share: `bigRedBuybackBps` (2000–8000 bps of the pot) is
+ *     on the Terminal entry (mapped from the board route); DEX rows' launch
+ *     facts never carry it.
+ *   • Gold holders share: the RESOLVED split's holdersBps ÷ 100 (percent of
+ *     the trade) — on the DEX's Sigma rows (features.split) and the Terminal.
+ *   • Golden Hour set: `goldHourUtc` (0–23; the chain's 255 = no hour) is on
+ *     the Terminal entry only. */
+export type ContractParamKey = "bigRed.buyback" | "gold.holders" | "gold.goldenHour";
+export type ContractRangeKey = Exclude<ContractParamKey, "gold.goldenHour">;
+
+export type ContractParamDef = {
+  key: ContractParamKey;
+  /** The contract whose rows it constrains. */
+  contract: ContractKey;
+  label: string;
+  name: string;
+  kind: "range" | "toggle";
+  unit: BoundUnit;
+  surfaces: SurfaceCoverage;
+};
+
+export const CONTRACT_PARAMS: readonly ContractParamDef[] = [
+  { key: "bigRed.buyback", contract: "bigRed", label: "Buyback share %", name: "Buyback share", kind: "range", unit: "%", surfaces: cov("none", "all", "none") },
+  { key: "gold.holders", contract: "goldStandard", label: "Holders share %", name: "Holders share", kind: "range", unit: "%", surfaces: cov("sigma-rows", "all", "none") },
+  { key: "gold.goldenHour", contract: "goldStandard", label: "Golden Hour set", name: "Golden Hour", kind: "toggle", unit: null, surfaces: cov("none", "all", "none") },
+];
+export const CONTRACT_PARAM_BY_KEY = Object.fromEntries(CONTRACT_PARAMS.map((p) => [p.key, p])) as Record<
+  ContractParamKey,
+  ContractParamDef
+>;
+
+/** The id a Sigma Contracts control is found, highlighted and reported by
+ *  (Find a filter, the Apply gate): `contracts.pick` for the chip group,
+ *  `contracts.<ContractKey>` for one chip, `contracts.<ContractParamKey>`. */
+export type ContractFieldId = `contracts.${"pick" | ContractKey | ContractParamKey}`;
+
+/** A chip's coverage on the Sigma Contracts tab: every surface reads it. */
+export function contractCoverage(key: ContractKey): TabCoverage {
+  return coverageFor(CONTRACT_BY_KEY[key].surfaces, SURFACES);
+}
+/** A contract control's coverage on the Sigma Contracts tab. */
+export function contractParamCoverage(param: ContractParamKey): TabCoverage {
+  return coverageFor(CONTRACT_PARAM_BY_KEY[param].surfaces, SURFACES);
+}
+
+/** The chips a trader can pick (covered somewhere) — the universe the chip
+ *  group toggles over, so Bagwork never enters a pick from the modal. */
+export const SELECTABLE_CONTRACT_KEYS: readonly ContractKey[] = CONTRACT_KEYS.filter(
+  (k) => contractCoverage(k).enabled
+);
+
+/** Does `surface` evaluate the chip group? A surface covering any chip
+ *  evaluates the whole pick, because it knows each row's contract — the same
+ *  rule the Protocols group follows. */
+export function contractPickCovered(surface: Surface): boolean {
+  return CONTRACTS.some((c) => c.surfaces[surface] !== "none");
+}
+
+/** The surfaces the Sigma Contracts set reaches (any control covered) — what
+ *  the tab names. The Communities Pre-launch list is not among them, so the
+ *  set is skipped there (doc §6.2). */
+export const CONTRACTS_READERS: readonly Surface[] = SURFACES.filter(
+  (s) => contractPickCovered(s) || CONTRACT_PARAMS.some((p) => p.surfaces[s] !== "none")
+);
+
 /** "Find a filter" (header search): fields and chips whose label matches, in
- *  display order, with the section tab to switch to. */
-export function findFilters(query: string): { key: string; label: string; tab: SectionTab | null }[] {
+ *  display order, with the section tab to switch to — and, for a control
+ *  that lives on one strip tab only (the Pre-Launch section, the Sigma
+ *  Contracts controls), the strip tab to switch to first. */
+export function findFilters(
+  query: string
+): { key: string; label: string; tab: SectionTab | null; modalTab?: FilterTab }[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
-  const out: { key: string; label: string; tab: SectionTab | null }[] = [];
+  const out: { key: string; label: string; tab: SectionTab | null; modalTab?: FilterTab }[] = [];
   for (const f of FIELD_REGISTRY) {
-    if (f.label.toLowerCase().includes(q)) out.push({ key: f.key, label: f.label, tab: sectionTabOf(f.section) });
+    if (!f.label.toLowerCase().includes(q)) continue;
+    const tab = sectionTabOf(f.section);
+    out.push(tab === "prelaunch" ? { key: f.key, label: f.label, tab, modalTab: COMMUNITIES_TAB } : { key: f.key, label: f.label, tab });
   }
   for (const p of PROTOCOLS) {
     if (p.label.toLowerCase().includes(q)) out.push({ key: `protocols.${p.key}`, label: p.label, tab: "protocols" });
   }
   for (const c of QUOTES) {
     if (c.label.toLowerCase().includes(q)) out.push({ key: `quotes.${c.key}`, label: c.label, tab: "protocols" });
+  }
+  for (const c of CONTRACTS) {
+    if (c.label.toLowerCase().includes(q)) out.push({ key: `contracts.${c.key}`, label: c.label, tab: null, modalTab: "contracts" });
+  }
+  for (const p of CONTRACT_PARAMS) {
+    if (p.label.toLowerCase().includes(q)) out.push({ key: `contracts.${p.key}`, label: p.label, tab: null, modalTab: "contracts" });
   }
   return out;
 }

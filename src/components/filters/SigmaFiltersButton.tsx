@@ -1,18 +1,24 @@
 "use client";
 
-// SigmaFiltersButton — the control pair every token board mounts beside its
-// rows (docs/sigma-filters-design-2026-11-04.md §3.1): [Filter][switch].
+// SigmaFiltersButton — the control pair every filtered surface mounts beside
+// its rows (docs/sigma-filters-design-2026-11-04.md §3.1, §6.3): [Filter][switch].
+// The surfaces: the DEX board, each Terminal column, and the Communities
+// Pre-launch list.
 //
-//  • FILTER opens the one Sigma Filters modal on this board's tab (the DEX →
-//    Migrated; each Terminal column → its own tab). A green dot sits on its
-//    icon while the set this board reads has any constraint, the $3K
-//    baseline included — SOLID while filters are on, HOLLOW while off. When
-//    some of those constraints are fields this board cannot evaluate, the
-//    tooltip says "N filters not applied here".
+//  • FILTER opens the one Sigma Filters modal on this surface's column tab
+//    (the DEX → Migrated; each Terminal column → its own tab; the Pre-launch
+//    list → Pre-Launch). A green dot sits on its icon while the filters this
+//    surface uses have any constraint — its tab's set (the $3K baseline
+//    included) PLUS the slot's Sigma Contracts set, so a contracts pick
+//    lights the DEX and Terminal dots too — SOLID while filters are on,
+//    HOLLOW while off. When some of those constraints are ones this surface
+//    cannot evaluate (Holders on the DEX; every contract constraint on the
+//    Pre-launch list), the tooltip says "N filters not applied here".
 //  • THE SWITCH, immediately to its right, is the store's single master flag
 //    (founder accepted doc §5 Q1): flipping it anywhere flips it everywhere —
-//    the three Terminal switches and the DEX's move together. Off suspends
-//    every filter set and keeps every setting; Display settings stay in force.
+//    the three Terminal switches, the DEX's and the Pre-launch list's move
+//    together. Off suspends every filter set and keeps every setting; Display
+//    settings stay in force.
 //
 // It returns a FRAGMENT of two siblings so each board's existing cluster keeps
 // its own layout (the DEX far-left cluster is pinned by the CI gate
@@ -30,7 +36,7 @@ import { useEffect, useId, useRef, type ReactElement, type ReactNode } from "rea
 import { SlidersHorizontal } from "lucide-react";
 import { DEX_VIEWS } from "@/components/launchpad/dexScreenerData";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
-import { DEX_BOARD_TAB } from "@/lib/filters/fields";
+import { DEFAULT_TAB_FOR_SURFACE } from "@/lib/filters/fields";
 import { filterButtonStatus } from "@/lib/filters/predicate";
 import {
   SHARE_HASH_KEY,
@@ -123,11 +129,12 @@ export function SigmaFiltersButton({
   disabledTitle,
 }: {
   surface: Surface;
-  /** The column tab this button opens on and reports. Default: the DEX →
-   *  Migrated (it lists pools already trading); the Terminal → New Pairs. */
+  /** The column tab this button opens on and reports. Default
+   *  (DEFAULT_TAB_FOR_SURFACE): the DEX → Migrated (it lists pools already
+   *  trading); the Terminal → New Pairs; Communities → Pre-Launch. */
   tab?: TabKey;
-  /** "nav": the DEX far-left cluster (h-10). "toolbar": a Terminal column
-   *  toolbar (h-7 tool chips). */
+  /** "nav": an h-10 control row (the DEX far-left cluster, the Communities
+   *  header). "toolbar": a Terminal column toolbar (h-7 tool chips). */
   size?: "nav" | "toolbar";
   /** True on a tab the filters do not apply to (the DEX's NFTs). Disables
    *  both the Filter button and the switch. */
@@ -141,7 +148,7 @@ export function SigmaFiltersButton({
   const modal = useSigmaFiltersModal();
   const openerId = useId();
   const btnRef = useRef<HTMLButtonElement>(null);
-  const resolvedTab: TabKey = tab ?? (surface === "dex" ? DEX_BOARD_TAB : "newPairs");
+  const resolvedTab: TabKey = tab ?? DEFAULT_TAB_FOR_SURFACE[surface];
   const { enabled, count, skipped } = filterButtonStatus(state, surface, resolvedTab);
   const isOpener = modal !== null && modal.openerId === openerId;
   const nav = size === "nav";
@@ -240,6 +247,7 @@ export function SigmaFiltersButton({
           aria-label={statusText === "Sigma Filters" ? "Filter" : `Filter — ${statusText}`}
           title={statusText}
           data-testid="sigma-filters-button"
+          data-surface={surface}
           className={cn(
             "inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-bold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100",
             (isOpener || (lit && enabled)) && !disabled
@@ -270,6 +278,7 @@ export function SigmaFiltersButton({
           aria-label={statusText === "Sigma Filters" ? "Filters" : `Filters — ${statusText}`}
           title={statusText}
           data-testid="sigma-filters-button"
+          data-surface={surface}
           className={cn(
             // TerminalBoard ToolButton's look (TerminalBoard.tsx:627-636).
             "inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition-all duration-150 ease-out active:scale-95 disabled:cursor-not-allowed disabled:opacity-40",

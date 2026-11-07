@@ -29,11 +29,21 @@
 // -preview route (where it is never mounted). The hexes are what the theme
 // paints — #0e100e, #151815, #232723 — so it sits flush with its ink-*
 // neighbours on the real page and looks the same where it gets reviewed.
+//
+// SIGMA FILTERS (docs/sigma-filters-design-2026-11-04.md §6.3). This list is
+// the `communities` surface: the modal's Pre-Launch tab narrows it, through
+// the same [Filter][switch] pair and the same one store every token board
+// reads. Nothing is fetched for the filter — it narrows the rows the page
+// already loaded, and the switch suspends it without losing a setting.
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Hash, Search } from "lucide-react";
+import { Hash, Search, SlidersHorizontal } from "lucide-react";
 import { CommunityArt } from "@/components/communities/CommunityArt";
+import { SigmaFiltersButton } from "@/components/filters/SigmaFiltersButton";
+import { COMMUNITIES_TAB } from "@/lib/filters/fields";
+import { filterCommunitiesPreLaunch } from "@/lib/filters/predicate";
+import { activeConstraints, activeSet, useSigmaFilters } from "@/lib/filters/sigmaFilters";
 import {
   MC_GLOW,
   RAIL_HEADER_CLASS,
@@ -50,6 +60,11 @@ import {
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { cn } from "@/lib/utils";
 import { CONNECT_X_TO_BE_COUNTED, GrindXConnect, WHITELIST_ONLY_APPROVED } from "./GrindXConnect";
+
+/** How often the list re-reads the clock while a Countdown bound is in
+ *  force. The cards' own countdown is whole hours, so half a minute keeps a
+ *  "closes within 2h" filter in step with them at no visible lag. */
+const COUNTDOWN_TICK_MS = 30_000;
 
 export function PreLaunchTab({
   projects,
@@ -70,49 +85,132 @@ export function PreLaunchTab({
      so the fixture's own `sample` mark decides, and a real row can never
      wear the chip. */
   const sample = projects.some((p) => p.sample === true);
-  if (projects.length === 0) {
-    // The honest empty state this file's own grammar calls for: name what is
-    // missing rather than implying nobody is grinding.
-    return (
-      <div className="mt-5 flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#232723] bg-[#0e100e]/40 py-16 text-center">
-        <Hash size={30} className="text-[#6f776f]" />
-        <p className="max-w-sm text-sm text-[#8d968d]">
-          No pre-launch marketing running yet. Tokens that switch on pre-launch
-          marketing appear here while their window is open, with their
-          leaderboard.
-        </p>
-      </div>
-    );
-  }
+
+  /* THE LIST'S ONE SET IS THE PRE-LAUNCH TAB'S (doc §6.3): every project
+     follows `sets.preLaunch`. The Sigma Contracts set is skipped here — these
+     rows carry no contract facts — and the Filter button's tooltip says so.
+     With the switch off this returns `projects` itself. */
+  const sf = useSigmaFilters();
+  /* THE CLOCK RUNS ONLY WHILE IT CAN CHANGE THE ANSWER. Countdown is the one
+     field measured against `now` (the age is the card's whole days), so the
+     tab ticks while a Countdown bound is in force and the switch is on, and
+     not otherwise — a grid of cards re-rendered every 30s for a filter
+     nobody set is pure cost. Turning the bound on re-reads the clock at
+     once; unmounting the tab (another page tab, another route) clears it. */
+  const countdownLive =
+    sf.enabled && activeConstraints(activeSet(sf, COMMUNITIES_TAB)).includes("prelaunch.countdown");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!countdownLive) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), COUNTDOWN_TICK_MS);
+    return () => window.clearInterval(id);
+  }, [countdownLive]);
+  const shown = useMemo(() => filterCommunitiesPreLaunch(projects, sf, now), [projects, sf, now]);
+  const filtersHid = shown.length < projects.length;
+  const noun = (n: number) => (n === 1 ? "pre-launch" : "pre-launches");
 
   return (
-    /* ⚠️ THE OUTER TRACKS MATCH THE COMMUNITIES BAND EXACTLY, and the grid
-       itself is the SHARED constant — not a copy of it (founder 2026-10-16:
-       the two tabs showed different card sizes, four smaller on Communities
-       and three larger here). Three things differed and all three moved the
-       card width: the rail was minmax(320px,380px) against Communities'
-       fixed 320px, the gap was 4 against 5/8, and the grid stopped at 3
-       columns. Copying the strings would have fixed it until the next time
-       one side was retuned; importing the constant is what actually keeps
-       them in tandem. */
-    <div className="mt-5 grid items-start gap-5 min-[1080px]:grid-cols-[minmax(0,1fr)_320px] min-[1080px]:gap-8">
-      <div className={CARD_GRID_HOST_CLASS}>
-      <div className={CARD_GRID_CLASS}>
-        {projects.map((p) => renderCard(p))}
+    <>
+      {/* ── Head + controls — the Communities tab's own two rows (ALL
+             COMMUNITIES, then its control row), so switching page tabs
+             keeps the same eyelines. [Filter][switch] takes the leading
+             seat of the control row, where the gate pill sits on the other
+             tab and where the DEX pins the same pair: far left. The nav size
+             (h-10) is the one that lines up with this page's 42px controls;
+             the toolbar size is the Terminal column's. ── */}
+      <div className="mb-3.5 mt-5 flex items-center gap-2.5">
+        <span className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-[#c9d1c9]">
+          ALL PRE-LAUNCHES
+        </span>
+        {projects.length > 0 && (
+          // "3 of 7" while the filters hide some: the count never pretends
+          // the hidden ones are not running.
+          <span className="text-xs font-bold tabular-nums text-[#6f776f]">
+            {filtersHid ? `${shown.length} of ${projects.length}` : shown.length} {noun(projects.length)}
+          </span>
+        )}
       </div>
+      {/* min-h 44px: the Communities control row's measured height (its gate
+          pill, 34px + p-1 + border), so the grid starts on the same line on
+          both page tabs rather than 4px higher here. */}
+      <div className="mb-4 flex min-h-[44px] flex-wrap items-center gap-3">
+        {/* The DEX far-left cluster's own spacing (h-10, gap-1.5). The
+            button returns a fragment — [Filter][switch] — so this wrapper
+            is what keeps the pair together. */}
+        <div className="inline-flex h-10 items-center gap-1.5">
+          <SigmaFiltersButton surface="communities" tab={COMMUNITIES_TAB} size="nav" />
+        </div>
       </div>
 
-      <aside aria-label="Pre-launch rail" className="flex min-w-0 flex-col gap-4">
-        {/* ONE RAIL ONLY (founder 2026-10-16). "Top Pre-launches" takes the
-            seat Top Communities holds on the other tab, using the SAME chrome
-            constants rather than a copy. The per-project grind board used to
-            stack beneath it; it moved into the DOCK, where clicking a card
-            now opens that pre-launch's room with its own leaderboard docked
-            — so the rail ranks projects and the dock ranks people, instead of
-            two boards competing for the same column. */}
-        <TopPreLaunchesPanel projects={projects} sample={sample} />
-      </aside>
-    </div>
+      {projects.length === 0 ? (
+        // The honest empty state this file's own grammar calls for: name what
+        // is missing rather than implying nobody is grinding.
+        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#232723] bg-[#0e100e]/40 py-16 text-center">
+          <Hash size={30} className="text-[#6f776f]" />
+          <p className="max-w-sm text-sm text-[#8d968d]">
+            No pre-launch marketing running yet. Tokens that switch on pre-launch
+            marketing appear here while their window is open, with their
+            leaderboard.
+          </p>
+        </div>
+      ) : shown.length === 0 ? (
+        /* A DIFFERENT EMPTY, SAID DIFFERENTLY. Campaigns ARE running; the
+           viewer's Sigma Filters hid every one. The DEX's wording, and text
+           only as on the DEX: both remedies sit just above — Filter opens
+           the modal, the switch beside it suspends every filter without
+           losing them. A button here that flipped the switch would flip it
+           on every board at once, which an empty state should not do. */
+        <div
+          data-testid="prelaunch-filtered-empty"
+          className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-[#232723] bg-[#0e100e]/40 py-16 text-center"
+        >
+          <SlidersHorizontal size={30} className="text-[#6f776f]" />
+          <p className="max-w-sm text-sm text-[#8d968d]">
+            {projects.length === 1
+              ? "The one pre-launch running is hidden by your Sigma Filters"
+              : `All ${projects.length} pre-launches running are hidden by your Sigma Filters`}{" "}
+            — widen them, or switch them off beside Filter.
+          </p>
+        </div>
+      ) : (
+        /* ⚠️ THE OUTER TRACKS MATCH THE COMMUNITIES BAND EXACTLY, and the grid
+           itself is the SHARED constant — not a copy of it (founder 2026-10-16:
+           the two tabs showed different card sizes, four smaller on Communities
+           and three larger here). Three things differed and all three moved the
+           card width: the rail was minmax(320px,380px) against Communities'
+           fixed 320px, the gap was 4 against 5/8, and the grid stopped at 3
+           columns. Copying the strings would have fixed it until the next time
+           one side was retuned; importing the constant is what actually keeps
+           them in tandem. */
+        <div className="grid items-start gap-5 min-[1080px]:grid-cols-[minmax(0,1fr)_320px] min-[1080px]:gap-8">
+          <div className={CARD_GRID_HOST_CLASS}>
+          <div className={CARD_GRID_CLASS}>
+            {shown.map((p) => renderCard(p))}
+          </div>
+          </div>
+
+          <aside aria-label="Pre-launch rail" className="flex min-w-0 flex-col gap-4">
+            {/* ONE RAIL ONLY (founder 2026-10-16). "Top Pre-launches" takes the
+                seat Top Communities holds on the other tab, using the SAME chrome
+                constants rather than a copy. The per-project grind board used to
+                stack beneath it; it moved into the DOCK, where clicking a card
+                now opens that pre-launch's room with its own leaderboard docked
+                — so the rail ranks projects and the dock ranks people, instead of
+                two boards competing for the same column. */}
+            {/* THE RAIL RANKS WHAT THE GRID SHOWS (Sigma Filters, doc §6.3).
+                Top Communities ignores that tab's search because a search is a
+                lookup; Sigma Filters is the viewer's standing definition of
+                which pre-launches they want to see, the same set that hides a
+                row on every board. A rail that still ranked a project the grid
+                had just hidden would hand it straight back one column over —
+                so it ranks the shown set, numbered 1…n within it, and the
+                head's "3 of 7" says the rest exist. */}
+            <TopPreLaunchesPanel projects={shown} sample={sample} />
+          </aside>
+        </div>
+      )}
+    </>
   );
 }
 

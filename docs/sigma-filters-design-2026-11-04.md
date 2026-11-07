@@ -668,3 +668,53 @@ Wells paint no fill (one-tone rule). No alpha ink classes such as `bg-ink-950/70
     - *Dex Paid:* keep it, disabled, until the vendor's paid-profile flag is stored. *Alternative:* back it with Sigma's own boosts (`/api/dex/boosts`, keyed by ticker), relabelled "Boosted".
 11. **The Terminal's "Pro holders only".** *Recommendation:* retire it. Today it empties every live column. Bring it back only when a real pro-holder count exists.
 12. **The layout toggle's nav slot.** *Recommendation:* give its footprint to the switch and move density into Display. That keeps the CI gate untouched. *Alternative:* keep both in the nav and re-cut `verify-dex-droplet` deliberately.
+
+## 6. Stage 1b: the Sigma Contracts and Pre-Launch tabs (founder 2026-11-04)
+
+> "Two new tabs added to the Sigma Filters modal column strip, alongside New Pairs, Final Stretch, and Migrated. One — Sigma Contracts tab: contains Big Red, Gold Standard, and Bagwork as its own set of filter controls inside that tab. Two — Pre-Launch tab: shows only tokens that are pre-launch on Sigma with a live countdown timer, not yet trading. The column tabs still scroll independently with Display fixed at the right on mobile."
+>
+> On where Pre-Launch reads from: "there is already a pre launch tab under communities. this feature is in the modal to act as another filter."
+
+### 6.1 The strip
+New Pairs · Final Stretch · Migrated · **Sigma Contracts** · **Pre-Launch**, then Display pinned right. Only the column tabs scroll (below `md`); Display stays outside the scroller and is never stranded offscreen (§3.4 tab row). Reset resets whichever tab is open.
+- At `md` and up the plate is 720px at every width, so the five tabs fit beside Display and Reset **with all five counted**: 12.5px labels, `px-2`, a 14px count badge, `gap-0.5` between tabs (measured at 1440×900: 552px of 574). `verify-sigma-filters` sums it from the classes.
+- The selected tab is kept clear of the edge fade whenever it or the strip resizes (a first count badge widens it), not only when the tab changes. Scrolling never re-runs it, so a swipe is not fought.
+
+### 6.2 Sigma Contracts: a cross-cutting set
+- **Not a column.** It is one set of controls per preset slot, `FilterConfig.contracts`, applied on **every surface whose rows carry contract facts**, on top of that surface's own column set. Like every filter it belongs to the draft, applies on Apply, and is suspended by the master switch.
+- **A row's contract** is read through the one badge resolver every surface already uses (`resolveTokenBadges`, `src/lib/launchpad/badges.ts`):
+  - **Big Red:** `contract === "bigRed"`.
+  - **Gold Standard:** not Big Red, and the resolved split's holders share is above 0. This is the product rule at creation ("Gold Standard: holders > 0"), and it includes a legacy Gold row read as 0 / 0 / leg.
+  - **Bagwork:** never. It is shown at creation as "Coming soon" and is not selectable, so no launch carries it. Its chip is disabled with **"No data yet"** (the founder's grey-out rule).
+  - **Anything else:** "no contract". That covers an external pair, a legacy plain launch, and a split with no holders share and no Big Red.
+- **Controls:**
+  - A **chip group**, Big Red · Gold Standard · Bagwork, with Select All. `"all"` filters nothing. A narrower pick passes only rows whose contract is picked, so a no-contract row fails, the same as an unpicked venue chip.
+  - The pick **never collapses to `"all"`**, unlike Protocols: "no contract" is a real row state with no chip of its own, so Big Red + Gold Standard is a narrower pick ("launches with a Sigma contract") that hides plain launches and external pairs. Only Select All gives `"all"`; the modal draws the two apart (Bagwork lit only for `"all"`, the badge counting lit chips, 2/3 vs 3/3). A stored, imported or shared pick is kept as written.
+  - **Each contract's own controls apply only to rows of that contract.** A Gold min never hides a Big Red row.
+    - Big Red: Buyback share % min–max, where the row carries `bigRedBuybackBps`.
+    - Gold Standard: Holders share % (bps of the trade ÷ 100) min–max, plus a Golden Hour set toggle, where the row carries `goldHourUtc`.
+  - Unknown is not zero: an unknown parameter fails its own set bound.
+  - Any control whose data no surface carries is disabled with "No data yet".
+- **Coverage:** DEX (the Sigma rows' launch facts) and Terminal (`features`). The Communities Pre-launch list carries no contract facts, so the set is **skipped** there, and the tab says which boards it reaches.
+
+### 6.3 Pre-Launch: the set for Communities → Pre-launch
+- **A column tab like the others**, a full `FilterSet` under `sets.preLaunch`. Its reader is the **existing Pre-launch tab under Communities** (`/communities?tab=prelaunch`, `PreLaunchTab`, rows `GrindProjectVM`). That list already shows only pre-launch Sigma tokens, each with its live countdown (`closesAt`, else `hoursLeft`), so the tab's set narrows that list and builds no new one.
+- **New surface `communities`.** `TAB_READERS.preLaunch = ["communities"]`. Every field gains a coverage cell for it. The Pre-launch list gets the same **Filter button and on/off switch** as every other surface (the switch is the one shared flag).
+- **Fields the list covers:**
+  - Search and Exclude Keywords (name, ticker, hashtag).
+  - Sigma Handles (the creator's handle when it is a real Sigma user).
+  - Market Cap (`card.marketCapUsd`), Holders (`card.holderCount`), Age (`card.ageDays`). The card floors its age to whole days, so Age reads as the bucket [N, N+1) days: a min passes when the bucket's top is above it, a max when its floor is at or below it. A row created today never fails a 10-minute minimum.
+  - The Sigma protocol chip. Every row is a Sigma launch.
+  - Chain scope (`card.chain`, absent means Solana).
+  - No Quote Tokens chip is covered (the list carries no pool quote), so that group's Unselect All is disabled here: a chip group's narrowing bulk action is off on any tab where none of its chips is covered.
+- **A Pre-Launch section** appears in the section row only on this tab, first:
+  - Countdown (time left, age units), from the live `closesAt`, re-evaluated as the clock runs.
+  - Airdrop allocation %, Wallets required, Wallets qualified, Farming (participants), Points.
+  - Open only ↔ Whitelist only (mutually exclusive), and Threshold met.
+- Every other field reads "Not used on this tab".
+- **Open with the founder:** "not yet trading". The list is the airdrop window (`closesAt` = claim_end), and a real row's token trades within a day of creation (`src/lib/grind/types.ts`), so the modal's caption describes the window still counting down and does not claim the token is not trading.
+
+### 6.4 State, compatibility, gates
+- **State:** additive under `v: 1`. `normalizeConfig` fills `contracts` (all, empty) and `sets.preLaunch` (empty) for stored, imported or shared payloads that predate them. Nothing stored is migrated or rewritten until the next Apply. The $3K baseline stays Migrated-only.
+- **No API change, no migration.** The Pre-launch rows are the ones the Communities page already loads, and the contract facts are the ones the DEX and Terminal rows already carry.
+- **Gates:** `verify-sigma-filters` re-pins the tab strip and adds executed checks for the contract resolver mapping, the per-contract parameter scope, Bagwork's "No data yet", the Pre-launch adapter, the Communities wiring and the strip's mobile structure. `verify-dex-droplet` passes unchanged.

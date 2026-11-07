@@ -1,7 +1,8 @@
 "use client";
 
-// Sigma Filters — the ONE store both token boards read
-// (docs/sigma-filters-design-2026-11-04.md §3.2).
+// Sigma Filters — the ONE store every filtered surface reads: both token
+// boards and the Communities Pre-launch list
+// (docs/sigma-filters-design-2026-11-04.md §3.2, §6).
 //
 // The DEX board and the Terminal never mount at the same time
 // (LaunchpadPageLayout:1658-1712), so "same state on both" cannot be React
@@ -21,6 +22,7 @@
 
 import { useSyncExternalStore } from "react";
 import {
+  CONTRACTS_TAB,
   baselineConfig,
   baselineState,
   carryOver,
@@ -42,18 +44,26 @@ import {
 export {
   TAB_KEYS,
   TAB_LABEL,
+  CONTRACTS_TAB,
+  FILTER_TABS,
+  FILTER_TAB_LABEL,
+  CONTRACT_KEYS,
+  CONTRACT_LABEL,
   SLOT_INDEXES,
   FILTER_LIMITS,
   DEFAULT_AGE_UNIT,
+  COUNTDOWN_DEFAULT_UNIT,
   BASELINE_MCAP_MIN,
   EXPORT_KIND,
   SHARE_HASH_KEY,
   emptySet,
+  emptyContracts,
   emptyConfig,
   baselineConfig,
   baselineState,
   cloneConfig,
   cloneSet,
+  cloneContracts,
   activeConfig,
   activeSet,
   carryOver,
@@ -62,6 +72,7 @@ export {
   parseSigmaHandleInput,
   normalizeSet,
   normalizeConfig,
+  normalizeContracts,
   normalizeState,
   normalizeDisplay,
   exportFile,
@@ -76,13 +87,22 @@ export {
   getToggle,
   withToggle,
   toggleChip,
+  getContractRange,
+  withContractRange,
+  withGoldenHour,
+  toggleContract,
+  withAllContracts,
   activeConstraints,
   countActive,
   countActiveBySection,
+  activeContractConstraints,
+  countActiveContracts,
   sameConfig,
 } from "./model";
 export type {
   TabKey,
+  ContractsTab,
+  FilterTab,
   Surface,
   Bound,
   Range,
@@ -92,6 +112,8 @@ export type {
   SigmaHandleMode,
   SigmaHandleChip,
   FilterSet,
+  ContractsConfig,
+  ContractConstraint,
   FilterConfig,
   DexDensity,
   DisplayState,
@@ -100,6 +122,9 @@ export type {
   ParseResult,
   ProtocolKey,
   QuoteKey,
+  ContractKey,
+  ContractParamKey,
+  ContractRangeKey,
 } from "./model";
 
 /** THE store key. One key, read by both boards. */
@@ -343,8 +368,14 @@ export function copyIntoSlot(slot: SlotIndex, config: FilterConfig): void {
 /* ── the modal (one, app-wide) ────────────────────────────────────────── */
 
 export type SigmaFiltersModalRequest = {
-  /** The column tab to open on (DEX → "migrated"). */
+  /** The OPENER'S COLUMN TAB — the set its surface reads (DEX → "migrated",
+   *  a Terminal column → its own, Communities → "preLaunch"). The modal opens
+   *  on it, and comes back to it from the Sigma Contracts and Display tabs,
+   *  which have no column of their own. */
   tab: TabKey;
+  /** Open on the Sigma Contracts tab instead of `tab` (doc §6.2). `tab`
+   *  still names the opener's column. Absent → open on `tab`. */
+  startOn?: typeof CONTRACTS_TAB;
   surface: Surface;
   /** The opening Filter button's DOM id — focus returns there on close. */
   openerId: string;
@@ -362,9 +393,10 @@ function emitModal() {
 /** Open the modal. Only one is open app-wide; a second open replaces the
  *  first request. */
 export function openSigmaFilters(req: SigmaFiltersModalRequest): void {
-  modal = req.sharedConfig
-    ? { tab: req.tab, surface: req.surface, openerId: req.openerId, sharedConfig: cloneConfig(req.sharedConfig) }
-    : { tab: req.tab, surface: req.surface, openerId: req.openerId };
+  const next: SigmaFiltersModalRequest = { tab: req.tab, surface: req.surface, openerId: req.openerId };
+  if (req.startOn === CONTRACTS_TAB) next.startOn = CONTRACTS_TAB;
+  if (req.sharedConfig) next.sharedConfig = cloneConfig(req.sharedConfig);
+  modal = next;
   emitModal();
 }
 

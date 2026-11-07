@@ -12,9 +12,13 @@
 // above max", unreadable text says "Enter a number", and either blocks Apply
 // (rangeError). A disabled field (no data, or no reader on this tab) shows
 // why and accepts no input.
+//
+// `field` is any range control's shape, not only a registry FieldDef: the
+// Sigma Contracts controls (Buyback share %, Holders share %) render through
+// the same row, keyed by their `contracts.*` id (doc §6.2).
 
 import { useId } from "react";
-import type { FieldDef, RangeFieldKey, TabCoverage } from "@/lib/filters/fields";
+import type { FieldDef, TabCoverage } from "@/lib/filters/fields";
 import type { AgeUnit } from "@/lib/filters/parse";
 import { rangeError } from "@/lib/filters/predicate";
 import type { AgeRange, Range } from "@/lib/filters/sigmaFilters";
@@ -30,7 +34,9 @@ export function RangeRow({
   onChange,
   highlighted = false,
 }: {
-  field: FieldDef & { key: RangeFieldKey };
+  /** The label, the aria name ("Liquidity minimum"), the unit, and the key
+   *  Find a filter and the Apply gate spot it by. */
+  field: Pick<FieldDef, "label" | "name" | "unit"> & { key: string };
   value: Range | AgeRange;
   coverage: TabCoverage;
   onChange: (patch: Partial<AgeRange>) => void;

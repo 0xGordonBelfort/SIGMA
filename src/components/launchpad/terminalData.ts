@@ -119,6 +119,16 @@ export interface TerminalEntry {
      *  nothing and those surfaces rank empty rather than guessing. */
     nftPegged?: boolean;
   };
+  /** Gold's one UTC hour (0–23) in which the holders share is waived — the
+   *  board route's `goldHourUtc`, verbatim (src/lib/terminal/source.ts).
+   *  null = not recorded / no hour. Optional: only the live board mapper
+   *  carries it; the Sigma Filters' Golden Hour toggle reads it. */
+  goldHourUtc?: number | null;
+  /** Big Red's buyback share of the pot in bps (2000–8000) as recorded at
+   *  launch — the board route's `bigRedBuybackBps`, verbatim. null = Big Red
+   *  off or never recorded (never read as 50%). Optional, as above; the Sigma
+   *  Filters' Buyback share control reads it. */
+  bigRedBuybackBps?: number | null;
   /** Creator's X/Twitter URL when known (for the social dropdown). */
   twitterUrl?: string;
   /** Whether the token has an associated coin community at all. When false,

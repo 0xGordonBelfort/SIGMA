@@ -4,9 +4,16 @@
 // (docs/sigma-filters-design-2026-11-04.md §3.4-§3.9; founder build order
 // 2026-11-04: "centered modal, gradient blur behind, warm charcoal and green").
 // Axiom's Pulse Filters layout, restyled: header (find, title, chain scope,
-// presets 1/2/3, import, export, share, close), column tabs New Pairs / Final
-// Stretch / Migrated + Display, the keyword row, the four section tabs, and
-// one right-aligned green Apply pill.
+// presets 1/2/3, import, export, share, close), the tab strip New Pairs /
+// Final Stretch / Migrated / Sigma Contracts / Pre-Launch + Display, the
+// keyword row, the section tabs, and one right-aligned green Apply pill.
+//
+// STAGE 1b (doc §6, founder 2026-11-04). Sigma Contracts is NOT a column: it
+// edits the slot's one cross-cutting `contracts` set (Big Red · Gold Standard
+// · Bagwork and each contract's own controls), so it has no keyword row and
+// no section tabs. Pre-Launch IS a column — its reader is the Communities
+// Pre-launch list — and only there the section row leads with its own
+// Pre-Launch section, which the tab opens on.
 //
 // IT EDITS A DRAFT. The draft is a deep copy of the active slot (or of a
 // shared link's config) taken at open; nothing reaches the boards until Apply
@@ -29,14 +36,19 @@ import { createPortal } from "react-dom";
 import {
   BadgeDollarSign,
   Ban,
+  Briefcase,
   Check,
   ChevronDown,
+  CircleCheck,
   CircleDashed,
   CircleDollarSign,
+  Crown,
   Download,
   Globe,
   LayoutList,
   Link2Off,
+  ListChecks,
+  LockOpen,
   Music2,
   Radio,
   RotateCcw,
@@ -55,30 +67,48 @@ import { DEX_VIEWS } from "@/components/launchpad/dexScreenerData";
 import { usePeopleSearch } from "@/components/messages/usePeoplePicker";
 import {
   CHAIN_SCOPES,
+  COMMUNITIES_TAB,
+  CONTRACTS,
+  CONTRACTS_READERS,
+  CONTRACT_PARAM_BY_KEY,
   FIELD_BY_KEY,
+  NO_DATA_LABEL,
   PROTOCOLS,
   PROTOCOL_BY_KEY,
   PROTOCOL_KEYS,
   QUOTES,
-  SECTION_TABS,
+  SELECTABLE_CONTRACT_KEYS,
+  SURFACES,
+  contractCoverage,
+  contractParamCoverage,
   coverageOnTab,
   fieldsInSection,
   findFilters,
   protocolCoverageOnTab,
   quoteCoverageOnTab,
   quoteLabel,
+  sectionTabOf,
+  sectionTabsFor,
+  type ContractKey,
+  type ContractRangeKey,
   type FieldDef,
+  type FieldSection,
   type ProtocolKey,
   type RangeFieldKey,
   type SectionTab,
+  type TabCoverage,
   type ToggleFieldKey,
 } from "@/lib/filters/fields";
 import { firstInvalidField } from "@/lib/filters/predicate";
+import { CONTRACT_GLYPHS } from "@/lib/launchpad/badges";
 import {
+  CONTRACTS_TAB,
+  CONTRACT_KEYS,
+  CONTRACT_LABEL,
   FILTER_LIMITS,
+  FILTER_TABS,
+  FILTER_TAB_LABEL,
   SLOT_INDEXES,
-  TAB_KEYS,
-  TAB_LABEL,
   activeConfig,
   applyConfig,
   baselineConfig,
@@ -87,9 +117,12 @@ import {
   copyIntoSlot,
   countActive,
   countActiveBySection,
+  countActiveContracts,
+  emptyContracts,
   emptySet,
   exportFile,
   exportFileName,
+  getContractRange,
   getRange,
   getSigmaFilters,
   getToggle,
@@ -102,15 +135,24 @@ import {
   setDisplay,
   shareUrl,
   toggleChip,
+  toggleContract,
   useSigmaFilters,
+  withAllContracts,
+  withContractRange,
+  withGoldenHour,
   withRange,
   withToggle,
+  type AgeRange,
   type ChainScope,
+  type ContractsConfig,
   type FilterConfig,
   type FilterSet,
+  type FilterTab,
+  type Range,
   type SigmaFiltersModalRequest,
   type SigmaHandleMode,
   type SlotIndex,
+  type Surface,
   type TabKey,
 } from "@/lib/filters/sigmaFilters";
 import { WELL } from "@/lib/ui/surface";
@@ -128,7 +170,11 @@ import { FieldLabel, SectionHeader, reasonText } from "./primitives/SectionHeade
 import { COUNT_BADGE, FOCUS_RING, GROUP_ACTION, ICON_BTN, INPUT, MICRO_TAG } from "./primitives/styles";
 import { VIEW_ICON } from "./viewIcons";
 
-type ModalTab = TabKey | "display";
+/** A strip tab: the four columns, Sigma Contracts, and Display. */
+type ModalTab = FilterTab | "display";
+
+/** A column tab — one with a FilterSet, a keyword row and section tabs. */
+const isColumnTab = (t: ModalTab): t is TabKey => t !== "display" && t !== CONTRACTS_TAB;
 
 /** Socials toggles in the founder's order, in Axiom's three rows (4 / 3 / 3). */
 const SOCIAL_ROWS: readonly (readonly ToggleFieldKey[])[] = [
@@ -137,7 +183,8 @@ const SOCIAL_ROWS: readonly (readonly ToggleFieldKey[])[] = [
   ["socials.xProfileOnly", "socials.noX", "socials.onlyX"],
 ];
 
-const SOCIAL_ICON: Partial<Record<ToggleFieldKey, ReactNode>> = {
+/** Each toggle chip's glyph: the socials, then the Pre-Launch toggles. */
+const TOGGLE_ICON: Partial<Record<ToggleFieldKey, ReactNode>> = {
   "socials.dexPaid": <BadgeDollarSign size={13} />,
   "socials.twitter": <XLogo size={12} />,
   "socials.website": <Globe size={13} />,
@@ -148,9 +195,12 @@ const SOCIAL_ICON: Partial<Record<ToggleFieldKey, ReactNode>> = {
   "socials.xProfileOnly": <XLogo size={12} />,
   "socials.noX": <Ban size={13} />,
   "socials.onlyX": <Link2Off size={13} />,
+  "prelaunch.openOnly": <LockOpen size={13} />,
+  "prelaunch.whitelistOnly": <ListChecks size={13} />,
+  "prelaunch.thresholdMet": <CircleCheck size={13} />,
 };
 
-const rangeKeysIn = (section: "audit" | "metrics") =>
+const rangeKeysIn = (section: FieldSection) =>
   fieldsInSection(section)
     .filter((f): f is FieldDef & { key: RangeFieldKey } => f.kind === "range")
     .map((f) => f.key);
@@ -158,13 +208,66 @@ const AUDIT_RANGES = rangeKeysIn("audit");
 const METRIC_RANGES = rangeKeysIn("metrics");
 const X_RANGES: readonly RangeFieldKey[] = ["socials.followers", "socials.following", "socials.xReuses"];
 
+/** The Pre-Launch section (doc §6.3): Countdown first, then the campaign's
+ *  figures, in registry order; then Open only · Whitelist only · Threshold met. */
+const PRELAUNCH_RANGES = rangeKeysIn("prelaunch");
+const PRELAUNCH_TOGGLES = fieldsInSection("prelaunch")
+  .filter((f): f is FieldDef & { key: ToggleFieldKey } => f.kind === "toggle")
+  .map((f) => f.key);
+
 const MAIN_PROTOCOLS = PROTOCOLS.filter((p) => !p.more).map((p) => p.key);
 const MORE_PROTOCOLS = PROTOCOLS.filter((p) => p.more).map((p) => p.key);
+
+/** Each contract chip's glyph — the creation picker's (LaunchCreateInline
+ *  CONTRACT_OPTIONS), so a trader filters by the mark the creator picked:
+ *  Big Red's rose Target IS the board badge (CONTRACT_GLYPHS.bigRed); Gold
+ *  Standard's amber Crown; Bagwork's muted Briefcase. No new art. */
+const BIG_RED_GLYPH = CONTRACT_GLYPHS.bigRed;
+const CONTRACT_ICON: Record<ContractKey, ReactNode> = {
+  bigRed: <BIG_RED_GLYPH.icon size={13} aria-hidden className={BIG_RED_GLYPH.cls} />,
+  goldStandard: <Crown size={13} aria-hidden className="text-amber-300" />,
+  bagwork: <Briefcase size={13} aria-hidden className="text-[#8b938b]" />,
+};
+
+/** The surfaces as the Sigma Contracts tab's explanatory line names them. */
+const SURFACE_PROSE: Record<Surface, string> = {
+  dex: "the DEX board",
+  terminal: "the Terminal",
+  communities: "the Pre-launch list",
+};
+const proseList = (names: string[]) =>
+  names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+/** "the DEX board and the Terminal" — the boards the set reaches (doc §6.2). */
+const CONTRACTS_REACH = proseList(CONTRACTS_READERS.map((s) => SURFACE_PROSE[s]));
+/** "the Pre-launch list" — the surfaces that skip it (no contract facts). */
+const CONTRACTS_SKIP = proseList(SURFACES.filter((s) => !CONTRACTS_READERS.includes(s)).map((s) => SURFACE_PROSE[s]));
+
+/** A RangeRow's patch as a plain Range patch (contract ranges carry no unit). */
+const rangePatch = (p: Partial<AgeRange>): Partial<Range> => ({
+  ...(p.min !== undefined && { min: p.min }),
+  ...(p.max !== undefined && { max: p.max }),
+});
 
 /** Bigger than any real export by far; refused before it is read. */
 const MAX_IMPORT_BYTES = 1_000_000;
 
+/** The tab strip's edge fade, px — and the margin a selected tab is kept clear of it. */
+const STRIP_FADE = 16;
+
+/** A strip tab at md+. The plate is 720px wide at every md+ width, so the
+ *  five filter tabs get ~572px beside Display and Reset, and must fit it
+ *  with ALL FIVE counted (doc §6.1: the strip scrolls only below md).
+ *  Measured at 1440×900: 13px labels, px-2.5, gap-1 and the stock badge
+ *  needed 613px; 12.5px, px-2, a gap-1 badge gap, gap-0.5 between tabs and
+ *  a 14px badge need ~552. Below md the strip scrolls and keeps its sizes. */
+const STRIP_TAB_MD = "md:gap-1 md:px-2 md:text-[12.5px]";
+/** The strip tab's count badge at md+: 14px, not the section badge's 16. */
+const STRIP_BADGE_MD = "md:min-w-[14px] md:px-[3px] md:text-[9.5px]";
+
 function sameSet(a: FilterSet, b: FilterSet): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+function sameContracts(a: ContractsConfig, b: ContractsConfig): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -183,12 +286,20 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
   const shared = request.sharedConfig !== undefined;
 
   /* ── navigation ── */
-  const [tab, setTab] = useState<ModalTab>(request.tab);
+  // `request.tab` is always the opener's column; `startOn` may open the
+  // modal on Sigma Contracts instead, and Sigma Contracts and Display both
+  // fall back to the last column for the set they leave alone.
+  const [tab, setTab] = useState<ModalTab>(request.startOn ?? request.tab);
   const [lastColumnTab, setLastColumnTab] = useState<TabKey>(request.tab);
-  const [section, setSection] = useState<SectionTab>("protocols");
+  // The Pre-Launch tab opens on its own section (doc §6.3).
+  const [section, setSection] = useState<SectionTab>(request.tab === COMMUNITIES_TAB ? "prelaunch" : "protocols");
   const [showMore, setShowMore] = useState(false);
-  const columnTab: TabKey = tab === "display" ? lastColumnTab : tab;
+  const columnTab: TabKey = isColumnTab(tab) ? tab : lastColumnTab;
   const set = draft.sets[columnTab];
+  const sectionTabs = sectionTabsFor(columnTab);
+  // A section this column does not show (Pre-Launch, after a jump) falls back
+  // to the column's first.
+  const activeSection: SectionTab = sectionTabs.some((s) => s.key === section) ? section : sectionTabs[0].key;
 
   /* ── overlays ── */
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -251,6 +362,13 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
     setDraft(next);
   };
   const latestSet = () => draftRef.current.sets[columnTab];
+  /** The Sigma Contracts set — the slot's one, whatever column is open. */
+  const updateContracts = (fn: (c: ContractsConfig) => ContractsConfig) => {
+    const d = draftRef.current;
+    const next = { ...d, contracts: fn(d.contracts) };
+    draftRef.current = next;
+    setDraft(next);
+  };
 
   // Each ChipInput keeps its own half-typed text (and a refused paste's
   // leftover, with its error). It is keyed to the set it edits, so a
@@ -309,8 +427,10 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
     return () => window.clearTimeout(t);
   }, [spot, findOpen]);
 
-  const jumpTo = (key: string, sectionTab: SectionTab | null, targetTab?: TabKey) => {
-    selectTab(targetTab ?? (tab === "display" ? lastColumnTab : tab));
+  // `targetTab`: the strip tab the control lives on (a Pre-Launch field, a
+  // Sigma Contracts control, the tab blocking Apply); else the open column.
+  const jumpTo = (key: string, sectionTab: SectionTab | null, targetTab?: FilterTab) => {
+    selectTab(targetTab ?? columnTab);
     if (sectionTab) setSection(sectionTab);
     if (key.startsWith("protocols.")) {
       const p = key.slice("protocols.".length);
@@ -340,26 +460,78 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
     setFindQuery(q);
     setFindIndex(0);
     const first = findFilters(q)[0];
-    if (first) jumpTo(first.key, first.tab);
+    if (first) jumpTo(first.key, first.tab, first.modalTab);
     else setSpot(null);
   };
   const stepFind = (dir: 1 | -1) => {
     if (findMatches.length === 0) return;
     const i = (findIndex + dir + findMatches.length) % findMatches.length;
     setFindIndex(i);
-    jumpTo(findMatches[i].key, findMatches[i].tab);
+    const m = findMatches[i];
+    jumpTo(m.key, m.tab, m.modalTab);
   };
 
   /* ── tabs ── */
   const selectTab = (t: ModalTab) => {
     setTab(t);
-    if (t !== "display") setLastColumnTab(t);
+    if (!isColumnTab(t) || t === tab) return;
+    setLastColumnTab(t);
+    // Pre-Launch opens on its own section, which no other column shows.
+    if (t === COMMUNITIES_TAB) setSection("prelaunch");
+    else if (section === "prelaunch") setSection("protocols");
   };
-  // The tab row scrolls on a phone when every column tab carries a count;
-  // keep the selected one in view (opening on Migrated included).
+
+  // The five filter tabs scroll on a phone (doc §6.1); Display sits outside
+  // the scroller, pinned right. Keep the selected tab in view — clear of the
+  // edge fade — by scrolling THE STRIP only (scrollIntoView would also move
+  // the plate, which is overflow-hidden but still scrollable). Not only on a
+  // tab change: the open tab widens when its first filter adds a count badge,
+  // and the strip narrows on resize, so the clamp re-runs whenever either
+  // one's size changes. Never on scroll, so a swipe is not fought.
+  const stripRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    document.getElementById(`${uid}-tab-${tab}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const strip = stripRef.current;
+    const el = document.getElementById(`${uid}-tab-${tab}`);
+    if (!strip || !el || !strip.contains(el)) return;
+    const keepInView = () => {
+      const s = strip.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      if (r.left < s.left + STRIP_FADE) strip.scrollLeft -= s.left + STRIP_FADE - r.left;
+      else if (r.right > s.right - STRIP_FADE) strip.scrollLeft += r.right - (s.right - STRIP_FADE);
+    };
+    keepInView();
+    const ro = new ResizeObserver(keepInView);
+    ro.observe(el);
+    ro.observe(strip);
+    return () => ro.disconnect();
   }, [tab, uid]);
+  // Fade an edge only while there is more strip beyond it, so a cut-off tab
+  // reads as "scroll for more" and an unclipped strip is not faded at all.
+  // Re-measured after every render (a count badge widens a tab) and on
+  // scroll and resize.
+  const [stripEdges, setStripEdges] = useState({ left: false, right: false });
+  const measureStrip = () => {
+    const el = stripRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setStripEdges((p) => (p.left === left && p.right === right ? p : { left, right }));
+  };
+  const measureStripRef = useRef(measureStrip);
+  measureStripRef.current = measureStrip;
+  useEffect(() => measureStripRef.current());
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const on = () => measureStripRef.current();
+    el.addEventListener("scroll", on, { passive: true });
+    const ro = new ResizeObserver(on);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener("scroll", on);
+      ro.disconnect();
+    };
+  }, []);
 
   /* ── presets ── */
   const loadSlot = (i: SlotIndex) => {
@@ -457,8 +629,9 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
   /* ── apply ── */
   const goToInvalid = () => {
     if (!invalid) return;
-    const sectionTab = invalid.section === "keywords" ? null : invalid.section === "quotes" ? "protocols" : invalid.section;
-    jumpTo(invalid.key, sectionTab, invalid.tab);
+    // A Sigma Contracts control has no section row: its tab is the page.
+    if (invalid.tab === CONTRACTS_TAB) jumpTo(invalid.key, null, CONTRACTS_TAB);
+    else jumpTo(invalid.key, sectionTabOf(invalid.section), invalid.tab);
   };
   const apply = () => {
     if (invalid) {
@@ -524,7 +697,7 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
   const rangeRow = (key: RangeFieldKey) => (
     <RangeRow
       key={key}
-      field={FIELD_BY_KEY[key] as FieldDef & { key: RangeFieldKey }}
+      field={FIELD_BY_KEY[key]}
       value={getRange(set, key)}
       coverage={coverageOnTab(key, columnTab)}
       onChange={(patch) => updateSet((s) => withRange(s, key, patch))}
@@ -541,7 +714,7 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
         block
         centered
         label={f.label}
-        icon={SOCIAL_ICON[key]}
+        icon={TOGGLE_ICON[key]}
         pressed={getToggle(set, key)}
         onToggle={() => updateSet((s) => withToggle(s, key, !getToggle(s, key)))}
         disabled={!cov.enabled}
@@ -552,6 +725,44 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
       />
     );
   };
+
+  /** One labelled on/off row: its label (the Find / Apply-gate spot), this
+   *  tab's coverage tag or why it is disabled, and the switch — Hide
+   *  dev-sold, Golden Hour set. */
+  const switchRow = (o: {
+    filterKey: string;
+    label: string;
+    name: string;
+    cov: TabCoverage;
+    checked: boolean;
+    onChange: (on: boolean) => void;
+    whyId: string;
+  }) => (
+    <div className="flex items-center justify-between gap-3 rounded-lg px-1 py-1.5">
+      <span className="min-w-0">
+        <span
+          data-filter-key={o.filterKey}
+          className={cn(
+            "rounded px-0.5 text-[12px] font-semibold",
+            o.cov.enabled ? "text-[#c9d1c9]" : "text-[#8b938b]",
+            hi(o.filterKey) && "bg-green-500/15 text-green-200 ring-2 ring-green-400/50"
+          )}
+        >
+          {o.label}
+        </span>
+        <span id={o.whyId} className={cn(MICRO_TAG, "ml-2")}>
+          {reasonText(o.cov) ?? o.cov.tags.join(" · ")}
+        </span>
+      </span>
+      <FilterSwitch
+        checked={o.checked}
+        onChange={o.onChange}
+        ariaLabel={o.name}
+        describedBy={o.whyId}
+        disabled={!o.cov.enabled}
+      />
+    </div>
+  );
 
   /* ── keyword row ── */
   const keywordField = (which: "include" | "exclude") => {
@@ -670,6 +881,13 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
   const sigmaOnly = set.protocols !== "all" && set.protocols.length === 1 && set.protocols[0] === "sigma";
   const quotesNone = set.quotes !== "all" && set.quotes.length === 0;
   const nativeScope: ChainScope = draft.scope === "all" ? "solana" : draft.scope;
+  // A chip group's NARROWING bulk action (Unselect All, Sigma only) is off on
+  // a tab where none of its chips is covered — Quote Tokens on Pre-Launch,
+  // whose list has no pool quote: it would set a constraint no reader of the
+  // tab can apply. Select All only clears, so it stays.
+  const noChipCovered = (covs: TabCoverage[]) => covs.every((c) => !c.enabled);
+  const protocolsUncovered = noChipCovered(PROTOCOL_KEYS.map((k) => protocolCoverageOnTab(k, columnTab)));
+  const quotesUncovered = noChipCovered(QUOTES.map((q) => quoteCoverageOnTab(q.key, columnTab)));
 
   const protocolsSection = (
     <div className="space-y-4">
@@ -684,7 +902,7 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
             <button
               type="button"
               className={GROUP_ACTION}
-              disabled={sigmaOnly}
+              disabled={sigmaOnly || protocolsUncovered}
               onClick={() => updateSet((s) => ({ ...s, protocols: ["sigma"] }))}
             >
               Sigma only
@@ -722,7 +940,12 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
               Select All
             </button>
           ) : (
-            <button type="button" className={GROUP_ACTION} onClick={() => updateSet((s) => ({ ...s, quotes: [] }))}>
+            <button
+              type="button"
+              className={GROUP_ACTION}
+              disabled={quotesUncovered}
+              onClick={() => updateSet((s) => ({ ...s, quotes: [] }))}
+            >
               Unselect All
             </button>
           )
@@ -764,36 +987,35 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
     </div>
   );
 
-  const devSoldCov = coverageOnTab("audit.hideDevSold", columnTab);
   const auditSection = (
     <div className={cn(WELL, "p-3")}>
       <div className="grid gap-x-4 gap-y-3 md:grid-cols-2">{AUDIT_RANGES.map(rangeRow)}</div>
       {/* Carried over from the Terminal's checkbox (doc §3.10). Off until
           Stage 2 computes soldAgoMinutes — today it did nothing on live data. */}
-      <div className="mt-3 flex items-center justify-between gap-3 rounded-lg px-1 py-1.5">
-        <span className="min-w-0">
-          <span
-            data-filter-key="audit.hideDevSold"
-            className={cn(
-              "rounded px-0.5 text-[12px] font-semibold",
-              devSoldCov.enabled ? "text-[#c9d1c9]" : "text-[#8b938b]",
-              hi("audit.hideDevSold") && "bg-green-500/15 text-green-200 ring-2 ring-green-400/50"
-            )}
-          >
-            {FIELD_BY_KEY["audit.hideDevSold"].label}
-          </span>
-          <span id={`${uid}-devsold-why`} className={cn(MICRO_TAG, "ml-2")}>
-            {reasonText(devSoldCov) ?? devSoldCov.tags.join(" · ")}
-          </span>
-        </span>
-        <FilterSwitch
-          checked={set.audit.hideDevSold}
-          onChange={(on) => updateSet((s) => withToggle(s, "audit.hideDevSold", on))}
-          ariaLabel={FIELD_BY_KEY["audit.hideDevSold"].name}
-          describedBy={`${uid}-devsold-why`}
-          disabled={!devSoldCov.enabled}
-        />
+      <div className="mt-3">
+        {switchRow({
+          filterKey: "audit.hideDevSold",
+          label: FIELD_BY_KEY["audit.hideDevSold"].label,
+          name: FIELD_BY_KEY["audit.hideDevSold"].name,
+          cov: coverageOnTab("audit.hideDevSold", columnTab),
+          checked: set.audit.hideDevSold,
+          onChange: (on) => updateSet((s) => withToggle(s, "audit.hideDevSold", on)),
+          whyId: `${uid}-devsold-why`,
+        })}
       </div>
+    </div>
+  );
+
+  /* ── Pre-Launch section (doc §6.3): only on the Pre-Launch tab, first ── */
+  const prelaunchSection = (
+    <div data-testid="sigma-filters-prelaunch" className="space-y-4">
+      <div className={cn(WELL, "p-3")}>
+        {/* Countdown is time LEFT in the airdrop window, re-evaluated as the
+            list's clock runs; it defaults to hours. */}
+        <div className="grid gap-x-4 gap-y-3 md:grid-cols-2">{PRELAUNCH_RANGES.map(rangeRow)}</div>
+      </div>
+      {/* Open only ↔ Whitelist only switch each other off (withToggle). */}
+      <div className={cn(WELL, "grid grid-cols-2 gap-2 p-3 md:grid-cols-3")}>{PRELAUNCH_TOGGLES.map(toggleChipFor)}</div>
     </div>
   );
 
@@ -998,6 +1220,124 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
     </div>
   );
 
+  /* ── Sigma Contracts tab (doc §6.2): the slot's one cross-cutting set ── */
+  const contracts = draft.contracts;
+  // Only "all" (Select All) lights Bagwork: a pick never collapses to "all",
+  // so Big Red + Gold Standard reads 2/3 with Bagwork dark — "launches with a
+  // Sigma contract" — and stays apart from "all" on sight.
+  const contractPicked = (k: ContractKey) =>
+    contracts.pick === "all" || (SELECTABLE_CONTRACT_KEYS.includes(k) && contracts.pick.includes(k));
+  const contractsSelected = CONTRACT_KEYS.filter(contractPicked).length;
+
+  const contractRangeRow = (key: ContractRangeKey) => {
+    const p = CONTRACT_PARAM_BY_KEY[key];
+    const id = `contracts.${key}`;
+    return (
+      <RangeRow
+        field={{ key: id, label: p.label, name: p.name, unit: p.unit }}
+        value={getContractRange(contracts, key)}
+        coverage={contractParamCoverage(key)}
+        onChange={(patch) => updateContracts((c) => withContractRange(c, key, rangePatch(patch)))}
+        highlighted={hi(id)}
+      />
+    );
+  };
+
+  const contractChip = (k: ContractKey) => {
+    const cov = contractCoverage(k);
+    return (
+      <FilterChip
+        key={k}
+        label={CONTRACT_LABEL[k]}
+        icon={CONTRACT_ICON[k]}
+        pressed={contractPicked(k)}
+        onToggle={() => updateContracts((c) => toggleContract(c, k))}
+        disabled={!cov.enabled}
+        reason={reasonText(cov)}
+        title={cov.enabled ? cov.tags.join(" · ") : undefined}
+        filterKey={`contracts.${k}`}
+        highlighted={hi(`contracts.${k}`)}
+      />
+    );
+  };
+
+  /** Each contract's own controls, which narrow only that contract's rows. */
+  const contractControls = (k: ContractKey): ReactNode => {
+    switch (k) {
+      case "bigRed":
+        return contractRangeRow("bigRed.buyback");
+      case "goldStandard": {
+        const gh = CONTRACT_PARAM_BY_KEY["gold.goldenHour"];
+        return (
+          <div className="space-y-3">
+            {contractRangeRow("gold.holders")}
+            {switchRow({
+              filterKey: `contracts.${gh.key}`,
+              label: gh.label,
+              name: gh.name,
+              cov: contractParamCoverage(gh.key),
+              checked: contracts.gold.goldenHour,
+              onChange: (on) => updateContracts((c) => withGoldenHour(c, on)),
+              whyId: `${uid}-goldhour-why`,
+            })}
+          </div>
+        );
+      }
+      case "bagwork":
+        // Shown at creation as "Coming soon" and not selectable, so no
+        // launch carries it — no control to offer (doc §6.2).
+        return <p className="px-1 text-[12px] text-[#8b938b]">Coming soon — no launch can carry it yet.</p>;
+    }
+  };
+
+  const contractsSection = (
+    <div data-testid="sigma-filters-contracts" className="space-y-4">
+      <p className="text-[11.5px] leading-snug text-[#8b938b]">
+        Applies to Sigma launches on {CONTRACTS_REACH}, on top of each board&apos;s own tab. Any pick short of Select
+        All hides rows with no contract (Big Red and Gold Standard together: only launches with a Sigma contract),
+        and each contract&apos;s controls narrow only that contract&apos;s launches.
+        {CONTRACTS_SKIP && ` ${CONTRACTS_SKIP.charAt(0).toUpperCase()}${CONTRACTS_SKIP.slice(1)} carries no contract facts, so it skips this tab.`}
+      </p>
+
+      <ChipGrid
+        label="Contracts"
+        badge={`${contractsSelected}/${CONTRACT_KEYS.length}`}
+        filterKey="contracts.pick"
+        highlighted={hi("contracts.pick")}
+        actions={
+          <button
+            type="button"
+            className={GROUP_ACTION}
+            disabled={contracts.pick === "all"}
+            onClick={() => updateContracts(withAllContracts)}
+          >
+            Select All
+          </button>
+        }
+      >
+        {CONTRACTS.map((c) => contractChip(c.key))}
+      </ChipGrid>
+
+      {CONTRACTS.map((c) => (
+        <section key={c.key} aria-label={c.label}>
+          <SectionHeader
+            label={c.label}
+            actions={
+              !contractCoverage(c.key).enabled ? (
+                <span className={MICRO_TAG}>{NO_DATA_LABEL}</span>
+              ) : !contractPicked(c.key) ? (
+                // Its rows already fail the pick, so these narrow nothing
+                // until it is picked again — kept, not cleared.
+                <span className={MICRO_TAG}>Not picked above</span>
+              ) : undefined
+            }
+          />
+          <div className={cn(WELL, "p-3")}>{contractControls(c.key)}</div>
+        </section>
+      ))}
+    </div>
+  );
+
   /* ── Display tab (live, outside the draft) ── */
   const display = state.display;
   const displaySection = (
@@ -1060,21 +1400,28 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
 
   const sectionCounts = countActiveBySection(set);
   const sectionBody =
-    section === "protocols"
-      ? protocolsSection
-      : section === "audit"
-        ? auditSection
-        : section === "metrics"
-          ? metricsSection
-          : socialsSection;
+    activeSection === "prelaunch"
+      ? prelaunchSection
+      : activeSection === "protocols"
+        ? protocolsSection
+        : activeSection === "audit"
+          ? auditSection
+          : activeSection === "metrics"
+            ? metricsSection
+            : socialsSection;
 
-  const setIsEmpty = sameSet(set, emptySet());
+  // Reset clears whichever tab is open (doc §6.1): a column's set, or the
+  // Sigma Contracts set. Hidden on Display.
+  const resetIsNoop =
+    tab === CONTRACTS_TAB ? sameContracts(contracts, emptyContracts()) : sameSet(set, emptySet());
+  const resetLabel = FILTER_TAB_LABEL[tab === CONTRACTS_TAB ? CONTRACTS_TAB : columnTab];
   const scopeName = chainScopeName(draft.scope);
-  const tabOrder: readonly ModalTab[] = [...TAB_KEYS, "display"];
+  const tabOrder: readonly ModalTab[] = [...FILTER_TABS, "display"];
   const tabDomId = (t: ModalTab) => `${uid}-tab-${t}`;
   const renderTab = (t: ModalTab) => {
     const selected = tab === t;
-    const count = t === "display" ? 0 : countActive(draft.sets[t]);
+    // A column counts its set; Sigma Contracts counts its own constraints.
+    const count = t === "display" ? 0 : t === CONTRACTS_TAB ? countActiveContracts(contracts) : countActive(draft.sets[t]);
     return (
       <button
         key={t}
@@ -1087,8 +1434,10 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
         onClick={() => selectTab(t)}
         onKeyDown={(e) => tabKeyNav(e, tabOrder, tab, selectTab, tabDomId)}
         title={t === "display" ? "Display" : undefined}
+        data-testid={`sigma-filters-tab-${t}`}
         className={cn(
-          "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] font-bold transition md:px-3 md:text-[13px]",
+          "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-bold transition",
+          STRIP_TAB_MD,
           FOCUS_RING,
           t === "display" && "ml-auto",
           selected ? "bg-green-500 text-black" : "text-[#8b938b] hover:bg-[#1e221e] hover:text-white"
@@ -1100,18 +1449,44 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
             <span className="max-md:sr-only">Display</span>
           </>
         ) : (
-          TAB_LABEL[t]
+          FILTER_TAB_LABEL[t]
         )}
         {count > 0 && (
-          <span aria-label={`${count} active`} className={cn(COUNT_BADGE, selected && "bg-black/20 text-black")}>
+          <span aria-label={`${count} active`} className={cn(COUNT_BADGE, STRIP_BADGE_MD, selected && "bg-black/20 text-black")}>
             {count}
           </span>
         )}
       </button>
     );
   };
+  const stripMask =
+    stripEdges.left || stripEdges.right
+      ? `linear-gradient(to right, ${stripEdges.left ? "transparent" : "#000"}, #000 ${STRIP_FADE}px, #000 calc(100% - ${STRIP_FADE}px), ${stripEdges.right ? "transparent" : "#000"})`
+      : undefined;
   const sectionDomId = (s: SectionTab) => `${uid}-sec-${s}`;
-  const invalidText = invalid ? `${TAB_LABEL[invalid.tab]} · ${invalid.label}: ${invalid.message}` : null;
+  const invalidText = invalid
+    ? invalid.label === FILTER_TAB_LABEL[invalid.tab]
+      ? `${invalid.label}: ${invalid.message}`
+      : `${FILTER_TAB_LABEL[invalid.tab]} · ${invalid.label}: ${invalid.message}`
+    : null;
+
+  // One line under the strip, saying what the open tab reaches when that is
+  // not obvious: Pre-Launch is read by the Communities list alone; the DEX
+  // board follows Migrated; the Pre-launch list follows Pre-Launch. Sigma
+  // Contracts says it in its own body. The Pre-Launch line describes the list
+  // as it is — its countdown is the airdrop window (closesAt = claim_end),
+  // and a real row's token trades within a day of creation (grind/types.ts),
+  // so it does NOT say "not yet trading" (doc §6.3, open with the founder).
+  const stripCaption =
+    tab === CONTRACTS_TAB
+      ? null
+      : tab === COMMUNITIES_TAB
+        ? "Pre-Launch narrows the Pre-launch list under Communities: Sigma tokens whose pre-launch airdrop window is still counting down."
+        : request.surface === "dex"
+          ? "The DEX board lists pools already trading, so it follows Migrated."
+          : request.surface === "communities"
+            ? "The Pre-launch list under Communities follows Pre-Launch."
+            : null;
 
   if (typeof document === "undefined") return null;
 
@@ -1429,24 +1804,29 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
               </p>
             )}
 
-            {/* ── Column tabs + Display, then Reset ── */}
+            {/* ── The tab strip: five filter tabs + Display, then Reset ── */}
             <div className="flex shrink-0 items-center gap-2 px-4 pt-1 md:px-5">
-              {/* Below md the four tabs and Reset share ~303px, so the tabs
+              {/* Below md the strip and Reset share ~303px, so the tabs
                   tighten and Display shows as its icon (its name stays the
-                  accessible name). Only the three column tabs scroll, as a
-                  last resort when each carries a count, and the selected one
-                  is scrolled into view; Display sits outside that scroller,
-                  so it can never be stranded offscreen. */}
+                  accessible name). The five filter tabs — New Pairs, Final
+                  Stretch, Migrated, Sigma Contracts, Pre-Launch — scroll on
+                  their own, with an edge fade where more lies beyond, and
+                  the selected one is scrolled into view; Display sits
+                  outside that scroller, so it can never be stranded
+                  offscreen (founder 2026-11-04, doc §6.1). At md+ all five
+                  fit, counted, with no scroll (STRIP_TAB_MD). */}
               <div
                 role="tablist"
                 aria-label="Filter sets"
-                className="flex min-w-0 flex-1 items-center gap-0.5 md:gap-1"
+                className="flex min-w-0 flex-1 items-center gap-0.5"
               >
                 <div
-                  className="no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto md:gap-1"
-                  style={{ scrollbarWidth: "none" }}
+                  ref={stripRef}
+                  data-testid="sigma-filters-tab-scroller"
+                  className="no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto"
+                  style={{ scrollbarWidth: "none", maskImage: stripMask, WebkitMaskImage: stripMask }}
                 >
-                  {TAB_KEYS.map(renderTab)}
+                  {FILTER_TABS.map(renderTab)}
                 </div>
                 {renderTab("display")}
               </div>
@@ -1455,21 +1835,22 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
                   type="button"
                   className={ICON_BTN}
                   aria-label="Reset this tab"
-                  title={`Reset ${TAB_LABEL[columnTab]}: clears every filter on this tab, applied on Apply`}
-                  disabled={setIsEmpty}
+                  title={`Reset ${resetLabel}: clears every filter on this tab, applied on Apply`}
+                  disabled={resetIsNoop}
                   onClick={() => {
-                    updateSet(() => emptySet());
-                    freshInputs();
+                    if (tab === CONTRACTS_TAB) updateContracts(() => emptyContracts());
+                    else {
+                      updateSet(() => emptySet());
+                      freshInputs();
+                    }
                   }}
                 >
                   <RotateCcw size={15} aria-hidden />
                 </button>
               )}
             </div>
-            {request.surface === "dex" && (
-              <p className="shrink-0 px-4 pt-1.5 text-[11px] text-[#8b938b] md:px-5">
-                The DEX board lists pools already trading, so it follows Migrated.
-              </p>
+            {stripCaption && (
+              <p className="shrink-0 px-4 pt-1.5 text-[11px] text-[#8b938b] md:px-5">{stripCaption}</p>
             )}
 
             {/* ── Body: the only part that scrolls ── */}
@@ -1481,6 +1862,9 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
             >
               {tab === "display" ? (
                 displaySection
+              ) : tab === CONTRACTS_TAB ? (
+                // Not a column: no keyword row, no section tabs (doc §6.2).
+                contractsSection
               ) : (
                 <>
                   {/* Keyword row — Axiom's position, above the section tabs
@@ -1490,14 +1874,16 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
                     {keywordField("exclude")}
                   </div>
 
+                  {/* This column's sections: Protocols · Audit · $ Metrics ·
+                      Socials, led by Pre-Launch on the Pre-Launch tab only. */}
                   <div
                     role="tablist"
                     aria-label="Sections"
                     className="no-scrollbar sticky -top-3 z-[1] -mx-1 mt-3 flex items-center gap-1 overflow-x-auto bg-[#151815] px-1 py-2"
                     style={{ scrollbarWidth: "none" }}
                   >
-                    {SECTION_TABS.map((s) => {
-                      const selected = section === s.key;
+                    {sectionTabs.map((s) => {
+                      const selected = activeSection === s.key;
                       const n = sectionCounts[s.key];
                       return (
                         <button
@@ -1512,8 +1898,8 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
                           onKeyDown={(e) =>
                             tabKeyNav(
                               e,
-                              SECTION_TABS.map((x) => x.key),
-                              section,
+                              sectionTabs.map((x) => x.key),
+                              activeSection,
                               setSection,
                               sectionDomId
                             )
@@ -1535,7 +1921,7 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
                     })}
                   </div>
 
-                  <div id={sectionPanelId} role="tabpanel" aria-labelledby={sectionDomId(section)} className="pt-1">
+                  <div id={sectionPanelId} role="tabpanel" aria-labelledby={sectionDomId(activeSection)} className="pt-1">
                     {sectionBody}
                   </div>
                 </>

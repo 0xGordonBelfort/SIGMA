@@ -371,6 +371,12 @@ export function mapApiTokenToEntry(
     // the same data path as every other surface (spec §6.1); null stays null —
     // a row that predates the column displays as the chain's native coin.
     features: { ...api.features, quoteAssetKey: api.quoteAssetKey ?? null },
+    // Already on the wire (the board route serializes both beside
+    // `features`); carried verbatim so the Sigma Filters' contract controls
+    // (Big Red's buyback share, Gold's hour) read the row's own record. null
+    // stays null — "not recorded", which a filter treats as unknown.
+    goldHourUtc: api.goldHourUtc ?? null,
+    bigRedBuybackBps: api.bigRedBuybackBps ?? null,
     twitterUrl: terminalLinks.twitter(api.creator.handle, api.creator.twitterUrl),
   };
 }
