@@ -2903,13 +2903,16 @@ function ContractStep({
         </div>
       ) : null}
 
-      {/* ── The liquidity pair — on every door that launches a market ──
+      {/* ── The liquidity pair — on the coin flow from the start ──
           What the coin is priced and traded against: the chain's own coin,
           a stock, a crypto or a stable. Every listed pair is shown and only
           what the chain admits today can be picked; the grey rows say why in
-          the registry's own words. Not for Bagwork, which cannot launch from
+          the registry's own words. Shown BEFORE a contract is picked too
+          (founder 2026-11-08: it was invisible on /create until a card was
+          clicked); the pick applies to Gold Standard, Big Red and Zero
+          Capital alike. Hidden only for Bagwork, which cannot launch from
           here (BAGWORK_NOT_WIRED). */}
-      {splitLaunch ? (
+      {picked !== "bagwork" ? (
         <div className="mt-3">
           <PairPicker
             value={quoteAssetKey}
