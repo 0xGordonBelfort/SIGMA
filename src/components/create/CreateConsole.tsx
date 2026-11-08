@@ -268,6 +268,7 @@ export function CreateConsole({
     x: "",
     website: "",
     tiktok: "",
+    instagram: "",
   });
   const [handleState, setHandleState] = useState<HandleState>({
     kind: "idle",
@@ -2171,28 +2172,14 @@ function AccountSetup({
           (founder 2026-10-13). Do not "restore" it from the other composer.
 
           X maps to `twitterUrl` and the site to `websiteUrl` — both real
-          columns on TokenLaunch. TikTok has NO column anywhere in the schema,
-          so it is collected but has nowhere to land yet; the socials row only
-          holds three links and the third is Telegram's. */}
+          columns on TokenLaunch. TikTok and Instagram have NO column anywhere
+          in the schema, so they are collected but have nowhere to land yet.
+
+          ORDER (founder 2026-11-08): Website, X, TikTok, Instagram — four
+          handles, no Telegram and no Discord. */}
       <div className="mt-3.5 border-t border-[#232723] pt-3">
         <FieldLabel>Socials</FieldLabel>
-        <div className="grid gap-3.5 sm:grid-cols-3">
-          <Field label="X" htmlFor="create-x">
-            <div className="relative">
-              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
-                @
-              </span>
-              <input
-                id="create-x"
-                value={socials.x}
-                onChange={(e) =>
-                  setSocials({ ...socials, x: e.target.value.replace(/^@+/, "") })
-                }
-                placeholder="yourproject"
-                className={cn(INPUT, "pl-7")}
-              />
-            </div>
-          </Field>
+        <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Website" htmlFor="create-site">
             <input
               id="create-site"
@@ -2204,32 +2191,38 @@ function AccountSetup({
               className={INPUT}
             />
           </Field>
-          <Field label="TikTok" htmlFor="create-tiktok">
-            <div className="relative">
-              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
-                @
-              </span>
-              <input
-                id="create-tiktok"
-                value={socials.tiktok}
-                onChange={(e) =>
-                  setSocials({
-                    ...socials,
-                    tiktok: e.target.value.replace(/^@+/, ""),
-                  })
-                }
-                placeholder="yourproject"
-                className={cn(INPUT, "pl-7")}
-              />
-            </div>
-          </Field>
+          {(
+            [
+              ["x", "X", "create-x"],
+              ["tiktok", "TikTok", "create-tiktok"],
+              ["instagram", "Instagram", "create-instagram"],
+            ] as const
+          ).map(([key, label, id]) => (
+            <Field key={key} label={label} htmlFor={id}>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
+                  @
+                </span>
+                <input
+                  id={id}
+                  value={socials[key]}
+                  // A typed leading @ is stripped rather than rejected.
+                  onChange={(e) =>
+                    setSocials({ ...socials, [key]: e.target.value.replace(/^@+/, "") })
+                  }
+                  placeholder="yourproject"
+                  className={cn(INPUT, "pl-7")}
+                />
+              </div>
+            </Field>
+          ))}
         </div>
       </div>
     </div>
   );
 }
 
-type Socials = { x: string; website: string; tiktok: string };
+type Socials = { x: string; website: string; tiktok: string; instagram: string };
 
 type HandleState = {
   kind: "idle" | "checking" | "ok" | "bad";
