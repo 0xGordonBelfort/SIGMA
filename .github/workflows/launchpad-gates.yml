@@ -71,6 +71,16 @@ jobs:
           workspaces: |
             . -> target
             src/lib/diamonds/onchain/program -> target
+      # target/idl/*.json and target/deploy/*.so are COMMITTED (force-added over
+      # .gitignore's `target/` since 452ce498) and the client-ordinals gate
+      # below reads the IDLs. When rust-cache's key is only a partial match —
+      # any Cargo.lock change, e.g. a new program crate — it pre-cleans every
+      # entry of target/ it does not recognise as cargo's, which deletes those
+      # committed files (PR #38: "target/idl/sigma_launchpad.json is present"
+      # FAILED on the first run after sigma-zerocap joined the workspace). Put
+      # the tracked files back; cargo never writes to either directory.
+      - name: restore the committed target/idl and target/deploy
+        run: git checkout -- target/idl target/deploy
       - name: cargo test (launchpad, DEX, Gold)
         run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold
 
