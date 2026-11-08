@@ -2343,15 +2343,12 @@ const CONTRACTS: {
   name: string;
   line: string;
 }[] = [
+  // Left to right as the founder ordered them (2026-11-08): Gold Standard,
+  // Zero Capital, Bagwork, Big Red.
   {
     id: "gold",
     name: "Gold Standard",
     line: "Holder rewards — split your fee leg across dev, team and holders, waived one Golden Hour a day.",
-  },
-  {
-    id: "bigred",
-    name: "Big Red",
-    line: "Your dev share is redirected into a buyback that fires at a target you set.",
   },
   // Zero Capital — the line is built from src/lib/zerocap/constants.ts so the
   // figures it states (30,927,835 tokens, "3% of supply", $10K) are the chain's.
@@ -2360,6 +2357,11 @@ const CONTRACTS: {
     id: "bagwork",
     name: "Bagwork",
     line: "A reflection tax on every movement, plus a throttle on the way out.",
+  },
+  {
+    id: "bigred",
+    name: "Big Red",
+    line: "Your dev share is redirected into a buyback that fires at a target you set.",
   },
 ];
 
