@@ -65,6 +65,7 @@ use sigma_marketing::program::SigmaMarketing;
 use sigma_paperhands::program::SigmaPaperhands;
 use sigma_gold::program::SigmaGold;
 use sigma_bagwork::program::SigmaBagwork;
+use sigma_zerocap::program::SigmaZerocap;
 
 
 
@@ -439,6 +440,44 @@ fn find_launch_referral<'a, 'info>(
 /// one — and on a split market with a team share, the trade is REFUSED without
 /// the team wallet (`find_team_destination`): the split is locked, and a lock a
 /// third-party client could route around would not be one.
+/// The ONE buy the open gate admits before `Market.trading_starts_at`: the
+/// creator's atomic first buy, bundled with the delayed create.
+///
+/// True only when ALL of these hold:
+///   · the buyer is the market's creator;
+///   · the Instructions sysvar is among the remaining accounts (the client adds
+///     it only for this shape — every other buy carries nothing new);
+///   · THIS buy is a top-level instruction of this program (not reached by CPI
+///     from some other program's instruction);
+///   · the instruction IMMEDIATELY BEFORE it is this program's
+///     `create_launch_split_v3`, and that create names this market's mint
+///     (account 2 of its list: config, market, mint, …).
+/// Anything else — a separate transaction, another instruction in between, a
+/// different mint, a different signer — is the plain TradingNotOpen path.
+fn is_bundled_creator_first_buy(user: &Pubkey, creator: &Pubkey, mint: &Pubkey, remaining: &[AccountInfo]) -> Result<bool> {
+    use anchor_lang::solana_program::sysvar::instructions::{load_current_index_checked, load_instruction_at_checked, ID as IX_SYSVAR};
+    use anchor_lang::Discriminator;
+    if user != creator {
+        return Ok(false);
+    }
+    let Some(ix_sysvar) = remaining.iter().find(|a| a.key == &IX_SYSVAR) else {
+        return Ok(false);
+    };
+    let current = load_current_index_checked(ix_sysvar)? as usize;
+    if current == 0 {
+        return Ok(false);
+    }
+    let this_ix = load_instruction_at_checked(current, ix_sysvar)?;
+    if this_ix.program_id != crate::ID || this_ix.data.get(..8) != Some(instruction::Buy::DISCRIMINATOR) {
+        return Ok(false);
+    }
+    let prev = load_instruction_at_checked(current - 1, ix_sysvar)?;
+    if prev.program_id != crate::ID || prev.data.get(..8) != Some(instruction::CreateLaunchSplitV3::DISCRIMINATOR) {
+        return Ok(false);
+    }
+    Ok(prev.accounts.get(2).map(|a| a.pubkey == *mint).unwrap_or(false))
+}
+
 fn find_launch_split(market_mint: &Pubkey, remaining: &[AccountInfo]) -> Result<Option<LaunchSplit>> {
     for ai in remaining {
         if ai.owner != &crate::ID || ai.data_is_empty() {
@@ -879,6 +918,32 @@ fn open_market(
     Ok(())
 }
 
+/// The Zero Capital bolt-on's accounts, handed to the shared create body as
+/// `Some(...)` by `create_launch_zerocap` and `None` by `create_launch_split`
+/// / `_v2` / `_v3` — the same Option-shaped seam the marketing bucket uses, so
+/// the deployed doors keep their exact behaviour and wire. Plain AccountInfos,
+/// because the grant and the vault do not exist yet when the body starts (the
+/// `record_grant` CPI creates them) and `config` is sigma_zerocap's account,
+/// which this program only forwards (docs/zero-capital-launch-2026-11-06.md §8.1).
+pub(crate) struct ZerocapGrantAccounts<'info> {
+    pub config: AccountInfo<'info>,
+    pub grant: AccountInfo<'info>,
+    pub vault: AccountInfo<'info>,
+    pub zerocap_program: AccountInfo<'info>,
+}
+
+impl<'info> CreateLaunchZerocap<'info> {
+    /// The four Zero Capital accounts as the body wants them.
+    pub(crate) fn grant_accounts(&self) -> ZerocapGrantAccounts<'info> {
+        ZerocapGrantAccounts {
+            config: self.zerocap_config.to_account_info(),
+            grant: self.zerocap_grant.to_account_info(),
+            vault: self.zerocap_vault.to_account_info(),
+            zerocap_program: self.zerocap_program.to_account_info(),
+        }
+    }
+}
+
 /// The ONE create body behind `create_launch_split` (v1, farmed) and
 /// `create_launch_split_v2` (any mode) — moved here VERBATIM from the v1
 /// handler on 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md §3.3) so the
@@ -898,11 +963,16 @@ fn open_market(
 /// three doors expand the identical body and cannot drift. Moved here verbatim
 /// from `create_launch_split_impl` (2026-10-17); only `ctx`/argument names are
 /// macro parameters.
+/// 2026-11-06: a 13th parameter, `$grant: Option<ZerocapGrantAccounts>` —
+/// `None` from the three split doors (every statement runs exactly as before),
+/// `Some` from `create_launch_zerocap`: steps 2b and 4b below record and mint
+/// the creator's 3%-of-final-supply grant (docs/zero-capital-launch-2026-11-06.md §8).
 macro_rules! create_launch_split_body {
-    ($ctx:ident, $mode:ident, $whitelist_root:ident, $delay_seconds:ident, $hour_utc:ident, $team_wallet:ident, $team_bps:ident, $dev_bps:ident, $holders_bps:ident, $marketing_bps:ident, $marketing_window_seconds:ident, $curated:ident) => {{
+    ($ctx:ident, $mode:ident, $whitelist_root:ident, $delay_seconds:ident, $hour_utc:ident, $team_wallet:ident, $team_bps:ident, $dev_bps:ident, $holders_bps:ident, $marketing_bps:ident, $marketing_window_seconds:ident, $curated:ident, $grant:expr) => {{
     // Rebound to their plain names so the body reads exactly as the fn it
     // was (and as verify-fee-invariants pins it).
     let (ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated) = ($ctx, $mode, $whitelist_root, $delay_seconds, $hour_utc, $team_wallet, $team_bps, $dev_bps, $holders_bps, $marketing_bps, $marketing_window_seconds, $curated);
+    let grant: Option<ZerocapGrantAccounts> = $grant;
     require!(!ctx.accounts.config.paused, LaunchpadError::Paused);
     require!(
         (delay_seconds as i64) <= MAX_LAUNCH_DELAY_SECONDS,
@@ -1012,6 +1082,47 @@ macro_rules! create_launch_split_body {
         s.bump = ctx.bumps.launch_split;
     }
 
+    // 2b. Zero Capital: tell sigma_zerocap about the grant BEFORE any supply
+    //     exists. `record_grant` creates the grant row AND the vault the
+    //     grant is minted into (step 4b), so it has to run first — the same
+    //     ordering the marketing bucket needs between its ledger and its
+    //     mint-to. It also checks the mint's authority is still this market,
+    //     which is only true between "mint is fresh" and the revoke. The
+    //     amount is computed HERE from the zerocap program's constant rather
+    //     than taken as an argument: a figure on the wire is a figure a
+    //     hand-built create can mis-send, and the launchpad has no second
+    //     copy of it to drift from — `grant_amount` is the one source.
+    let grant_amount: u64 = match &grant {
+        Some(g) => {
+            // Present by address — Anchor checked the seeds — but a config no
+            // one initialized on this cluster is not there as an account;
+            // refusing here names the fix instead of a bare
+            // AccountNotInitialized three frames down.
+            require!(!g.config.data_is_empty(), LaunchpadError::ZeroCapAccountsMissing);
+            let amount = sigma_zerocap::math::grant_amount(TOTAL_SUPPLY)
+                .ok_or(LaunchpadError::MathOverflow)?;
+            sigma_zerocap::cpi::record_grant(
+                CpiContext::new_with_signer(
+                    g.zerocap_program.clone(),
+                    sigma_zerocap::cpi::accounts::RecordGrant {
+                        market: ctx.accounts.market.to_account_info(),
+                        payer: ctx.accounts.creator.to_account_info(),
+                        mint: ctx.accounts.mint.to_account_info(),
+                        config: g.config.clone(),
+                        grant: g.grant.clone(),
+                        vault: g.vault.clone(),
+                        token_program: ctx.accounts.token_program.to_account_info(),
+                        system_program: ctx.accounts.system_program.to_account_info(),
+                    },
+                    &[market_seeds],
+                ),
+                amount,
+            )?;
+            amount
+        }
+        None => 0,
+    };
+
     // 3. The curve's supply, exactly as `create_launch` mints it. Mint-to
     //    is not a transfer, so the hook does not run.
     token_interface::mint_to(
@@ -1060,6 +1171,27 @@ macro_rules! create_launch_split_body {
                 &[market_seeds],
             ),
             marketing_reserved,
+        )?;
+    }
+
+    // 4b. Zero Capital: the grant, minted on top of the curve supply (and the
+    //     marketing bucket, if any) into the vault `record_grant` just
+    //     created — the market PDA is the mint authority for one more step.
+    //     Mint-to is not a transfer, so the Gold hook does not run; the vault
+    //     is the grant PDA's, so nothing moves it until `claim` says the
+    //     curve's FDV has crossed the stamped unlock.
+    if let Some(g) = &grant {
+        token_interface::mint_to(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                MintTo {
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: g.vault.clone(),
+                    authority: ctx.accounts.market.to_account_info(),
+                },
+                &[market_seeds],
+            ),
+            grant_amount,
         )?;
     }
 
@@ -1131,7 +1263,7 @@ fn create_launch_split_impl(
     marketing_window_seconds: u32,
     curated: bool,
 ) -> Result<()> {
-    create_launch_split_body!(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated)
+    create_launch_split_body!(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated, None)
 }
 
 /// `create_launch_split_v3`'s body: the same create, on a mint the program
@@ -1154,7 +1286,41 @@ fn create_launch_split_v3_impl(
     marketing_window_seconds: u32,
     curated: bool,
 ) -> Result<()> {
-    create_launch_split_body!(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated)
+    create_launch_split_body!(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated, None)
+}
+
+
+/// `create_launch_zerocap`'s body: the v2 create (client-initialized hooked
+/// mint, same accounts plus the four Zero Capital slots and the native-SOL
+/// quote lock) with the grant recorded and minted — steps 2b / 4b of the
+/// shared body. Crate-level, outside the program mod, for the same reason as
+/// the others (docs/zero-capital-launch-2026-11-06.md §8.1).
+#[allow(clippy::too_many_arguments)]
+fn create_launch_zerocap_impl(
+    mut ctx: Context<CreateLaunchZerocap>,
+    mode: LaunchMode,
+    whitelist_root: [u8; 32],
+    delay_seconds: u32,
+    hour_utc: u8,
+    team_wallet: Pubkey,
+    team_bps: u16,
+    dev_bps: u16,
+    holders_bps: u16,
+    marketing_bps: u16,
+    marketing_window_seconds: u32,
+    curated: bool,
+) -> Result<()> {
+    // The native-SOL quote lock was created by the `init` on `quote_lock`
+    // before this handler ran (see the slot's docblock); make it
+    // self-describing, as the Bagwork create does.
+    {
+        let mint_key = ctx.accounts.mint.key();
+        let lock = &mut ctx.accounts.quote_lock;
+        lock.mint = mint_key;
+        lock.bump = ctx.bumps.quote_lock;
+    }
+    let grant = ctx.accounts.grant_accounts();
+    create_launch_split_body!(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, curated, Some(grant))
 }
 
 #[program]
@@ -1730,6 +1896,66 @@ pub mod sigma_launchpad {
         create_launch_split_impl(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, marketing::curated_from_mode(marketing_mode)?)
     }
 
+    /* ── Zero Capital (founder, 2026-11-06; docs/zero-capital-launch-2026-11-06.md
+       §8.1) — APPENDED after create_launch_split_v2's roster. ──────────────── */
+
+    /// `create_launch_split_v2` plus the creator's grant: the same eleven
+    /// arguments in the same order and the same accounts, then sigma_zerocap's
+    /// config, the grant row, the grant vault and the program. The body is v2's
+    /// body with two steps inside it — `record_grant` CPI'd right after the
+    /// split is written (the market PDA signs; it creates the grant row and the
+    /// vault and stamps the unlock), and the grant minted into that vault after
+    /// the curve supply, before the mint authority is revoked. The mint's final
+    /// supply is the curve's 1e9, the grant on top — sized so that
+    /// grant / (curve + grant) is exactly 3%, so with no marketing bucket
+    /// curve holders own exactly 97.0% of the ≈1.031e9 — and any marketing
+    /// bucket, which dilutes the curve and the grant alike (the grant does not
+    /// move with that slider; `zerocap_grant_share_tests` pins the share at
+    /// each end of it).
+    ///
+    /// A NEW instruction rather than a flag on v2 for the reason v2 was not a
+    /// flag on v1: v2 is deployed wire, and Anchor's dispatch ignores trailing
+    /// bytes, so a grant request sent to the old program would silently become
+    /// a plain split launch. With its own door, a client that ships before the
+    /// redeploy fails loudly (InstructionFallbackNotFound, nothing written).
+    ///
+    /// The grant's size is not an argument: it is sigma_zerocap's `GRANT_BPS`
+    /// (300 bps of curve + grant: 30,927,835.05… tokens, 1e15 × 300 / 9_700
+    /// floored — founder change 3, "exactly 3%, not 30 million flat"; the
+    /// founder named the figure, so it is one constant and does not scale
+    /// with a marketing bucket), computed by its
+    /// `math::grant_amount` — one constant, overruled in one place, never
+    /// mis-sent by a hand-built create. The unlock (the FDV in lamports at
+    /// which `claim` opens, ≈ $10K) is likewise not an argument: there is no
+    /// SOL/USD rate on chain, so it sits on sigma_zerocap's authority-tuned
+    /// `ZeroCapConfig` and `record_grant` stamps the value into the grant,
+    /// which a later retune never moves. `initialize_config` must have run on
+    /// the cluster first; otherwise `ZeroCapAccountsMissing`.
+    ///
+    /// The fee split is Gold's — 130 bps, 60 Sigma / 20 LP / 50 creator leg
+    /// across the three free sliders — and trades route by the split record:
+    /// a Zero Capital market IS a split market on every other path — except
+    /// one: like a Bagwork market it carries the native-SOL quote lock, so
+    /// `init_quote_config` can never re-denominate it (the `quote_lock` slot
+    /// says why: the grant's unlock is a lamport figure).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_launch_zerocap(
+        ctx: Context<CreateLaunchZerocap>,
+        mode: LaunchMode,
+        whitelist_root: [u8; 32],
+        delay_seconds: u32,
+        hour_utc: u8,
+        team_wallet: Pubkey,
+        team_bps: u16,
+        dev_bps: u16,
+        holders_bps: u16,
+        marketing_bps: u16,
+        marketing_window_seconds: u32,
+        marketing_mode: u8,
+    ) -> Result<()> {
+        create_launch_zerocap_impl(ctx, mode, whitelist_root, delay_seconds, hour_utc, team_wallet, team_bps, dev_bps, holders_bps, marketing_bps, marketing_window_seconds, marketing::curated_from_mode(marketing_mode)?)
+    }
+
     /// `create_launch_split_v2` with the MINT CREATED HERE (t35u, the
     /// pump.fun `create_v2` shape): the program `init`s the Token-2022 mint
     /// with the sigma_gold hook (authority None) and the market PDA as mint
@@ -2223,11 +2449,23 @@ pub mod sigma_launchpad {
             // leaves the pre-open window one-directional, which is not a closed
             // market. Placed with the other lifecycle guards so a closed market and
             // a graduated one are refused at the same point.
+            //
+            // ONE EXCEPTION, by transaction SHAPE (founder 2026-11-06): the
+            // creator's buy that is the instruction IMMEDIATELY AFTER this
+            // market's create_launch_split_v3 in the SAME transaction — the
+            // atomic first buy. Any buy in a separate transaction before the
+            // open, the creator's included, is still TradingNotOpen: nothing
+            // trades, charts or shows until the delay expires.
             let now = Clock::get()?.unix_timestamp;
-            require!(now >= m.trading_starts_at, LaunchpadError::TradingNotOpen);
-            // Non-negative BECAUSE of the require above; `snipe_fee_bps` clamps
-            // anyway rather than trusting a caller-visible invariant.
-            now.checked_sub(m.trading_starts_at).ok_or(LaunchpadError::MathOverflow)?
+            if now < m.trading_starts_at {
+                require!(
+                    is_bundled_creator_first_buy(&ctx.accounts.user.key(), &m.creator, &m.mint, ctx.remaining_accounts)?,
+                    LaunchpadError::TradingNotOpen
+                );
+            }
+            // Clamped at 0: the bundled creator buy runs BEFORE the open, and
+            // the snipe fee is measured from it (the creator pays none anyway).
+            now.saturating_sub(m.trading_starts_at).max(0)
         };
         require!(sol_in >= MIN_BUY_LAMPORTS, LaunchpadError::TradeTooSmall);
 
@@ -3319,7 +3557,16 @@ pub mod sigma_launchpad {
             // 0.015 SOL, above the rent-exempt minimum of an empty account, so
             // this credit can never trip the rent-state rule; `debit_market`
             // keeps the Market PDA itself rent-exempt.
-            debit_market(&ctx.accounts.market, &ctx.accounts.treasury.to_account_info(), MIGRATION_FEE_LAMPORTS)?;
+            //
+            // ⚠️ DEBITED AFTER seed_pool, NOT HERE (2026-11-06). A direct
+            // lamport move whose two sides straddle a CPI unbalances the
+            // caller: seed_pool is passed the market (its authority) but not
+            // the treasury, so at that CPI the runtime would see the market's
+            // debit synced and the treasury's credit not —
+            // UnbalancedInstruction ("sum of account balances before and after
+            // instruction do not match"), and no SOL market could migrate
+            // (tests/full-cycle.ts STAGE 4). The amount is decided here; the
+            // lamports move at the end, after the last CPI.
         }
         emit!(MigrationFeePaid {
             mint: mint_key,
@@ -3513,6 +3760,11 @@ pub mod sigma_launchpad {
             lp_tokens,
             creator,
         )?;
+
+        // 4. The SOL market's migration fee — moved after every CPI (see 0.).
+        if !is_quote_market {
+            debit_market(&ctx.accounts.market, &ctx.accounts.treasury.to_account_info(), MIGRATION_FEE_LAMPORTS)?;
+        }
 
         let m = &mut ctx.accounts.market;
         m.migrated = true;
@@ -4888,6 +5140,8 @@ pub mod sigma_launchpad {
     ///     (SystemError::AccountAlreadyInUse, 0x0)
     /// ```
     ///
+    /// (fenced as `text` because rustdoc reads an indented block as a Rust
+    /// doctest and `cargo test` compiled this log line as code and failed)
     /// during `try_accounts`, BEFORE the handler body runs. There is no
     /// `LaunchpadError` for it and there deliberately cannot be: the refusal is
     /// the runtime account model rather than a branch in this program, which is
@@ -5961,6 +6215,176 @@ pub struct CreateLaunchSplitV3<'info> {
     // less in the atomic create + ATA + buy transaction.
 }
 
+/* ── Zero Capital accounts (docs/zero-capital-launch-2026-11-06.md §8.1) — APPENDED ── */
+
+/// `create_launch_zerocap` — the `CreateLaunchSplit` list VERBATIM (same
+/// order, same constraints, so the doors share one body through
+/// `create_launch_split_body!`), then the four Zero Capital accounts. Flat rather than a
+/// nested `CreateLaunchSplit` field so the IDL shows the same account names a
+/// split create has, plus four, and the client's instruction builder is the
+/// split builder plus four keys. Typed accounts Boxed for the same 4 KB-frame
+/// reason; boxing changes nothing on the wire.
+#[derive(Accounts)]
+pub struct CreateLaunchZerocap<'info> {
+    #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [MARKET_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub market: Box<Account<'info, Market>>,
+    /// The Token-2022 mint the client initialized in this transaction with the
+    /// composite (sigma_gold) hook; authority = the market PDA, revoked in the
+    /// handler after the mint. Not `init`: Anchor cannot express the extension.
+    #[account(mut)]
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(
+        init,
+        payer = creator,
+        seeds = [VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = vault,
+        token::token_program = token_program,
+    )]
+    pub vault_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: Vault PDA — token-account authority + signer seed only (no data).
+    #[account(seeds = [VAULT_SEED, mint.key().as_ref(), b"auth"], bump)]
+    pub vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// Big Red config + latch, created for every launch — see CreateLaunch.
+    /// Armed later only when the split gives the dev a share (O3).
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + BigRedState::INIT_SPACE,
+        seeds = [BIG_RED_STATE_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub big_red_state: Box<Account<'info, BigRedState>>,
+    /// CHECK: ["gold", mint] on sigma_gold — created by the CPI.
+    #[account(
+        mut,
+        seeds = [GOLD_CONFIG_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_config: UncheckedAccount<'info>,
+    /// CHECK: ["gold_vault", mint] on sigma_gold — the holders' vault, a
+    /// system-owned PDA the CPI makes rent-exempt.
+    #[account(
+        mut,
+        seeds = [GOLD_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub gold_vault: UncheckedAccount<'info>,
+    /// CHECK: ["extra-account-metas", mint] on sigma_gold — the composite
+    /// hook's validation account, created by the CPI.
+    #[account(
+        mut,
+        seeds = [sigma_gold::constants::EXTRA_ACCOUNT_METAS_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_gold::ID,
+    )]
+    pub extra_account_meta_list: UncheckedAccount<'info>,
+    /// The locked division of the creator leg.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + LaunchSplit::INIT_SPACE,
+        seeds = [SPLIT_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub launch_split: Box<Account<'info, LaunchSplit>>,
+    /// The marketing ledger — present exactly when `marketing_bps > 0`.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + marketing::MarketingAllocation::INIT_SPACE,
+        seeds = [MARKETING_ALLOCATION_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub marketing_allocation: Option<Box<Account<'info, marketing::MarketingAllocation>>>,
+    /// The airdrop bucket — authority = the MARKET PDA, which signs every
+    /// claim transfer and the settle burn. Present exactly when the ledger is.
+    #[account(
+        init,
+        payer = creator,
+        seeds = [MARKETING_VAULT_SEED, mint.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = market,
+        token::token_program = token_program,
+    )]
+    pub marketing_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub gold_program: Program<'info, SigmaGold>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+    /// CHECK: ["zerocap_config"] on sigma_zerocap — Sigma's authority-tuned
+    /// unlock, read by the `record_grant` CPI and stamped into the grant. Must
+    /// already exist (`initialize_config`); refused `ZeroCapAccountsMissing`
+    /// when it does not.
+    #[account(
+        seeds = [sigma_zerocap::constants::CONFIG_SEED],
+        bump,
+        seeds::program = sigma_zerocap::ID,
+    )]
+    pub zerocap_config: UncheckedAccount<'info>,
+    /// CHECK: ["zerocap", mint] on sigma_zerocap — the grant row, created by
+    /// the CPI (mint, creator, amount, the stamped unlock, timestamps).
+    #[account(
+        mut,
+        seeds = [sigma_zerocap::constants::GRANT_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_zerocap::ID,
+    )]
+    pub zerocap_grant: UncheckedAccount<'info>,
+    /// CHECK: ["zerocap_vault", mint] on sigma_zerocap — the Token-2022
+    /// account the CPI creates with the grant PDA as authority and this
+    /// handler then mints the grant into. Only `claim` can sign it out.
+    #[account(
+        mut,
+        seeds = [sigma_zerocap::constants::VAULT_SEED, mint.key().as_ref()],
+        bump,
+        seeds::program = sigma_zerocap::ID,
+    )]
+    pub zerocap_vault: UncheckedAccount<'info>,
+    pub zerocap_program: Program<'info, SigmaZerocap>,
+    /// THE NATIVE-SOL QUOTE LOCK, as `create_launch_bagwork` carries it — a
+    /// squat on ["quote_vault", mint], the address `InitQuoteConfig.quote_vault`
+    /// is `init` on, so `init_quote_config` fails in the system program's
+    /// `allocate` for the rest of this market's life (`NativeQuoteLock`'s
+    /// docblock in state.rs has the mechanism; the Bagwork slot's docblock has
+    /// why it is this seed and not ["quote", mint]).
+    ///
+    /// WHY A ZERO CAPITAL LAUNCH NEEDS IT. sigma_zerocap's `claim` reads
+    /// `virtual_sol` as LAMPORTS and compares the FDV it computes against an
+    /// unlock stamped in lamports. `init_quote_config` is creator-gated and
+    /// admits a split market whose `holders_bps` is 0 — a split the free
+    /// sliders (F1) allow — after which `virtual_sol` counts a 9-decimal
+    /// quote asset's base units instead. A quote worth a fraction of SOL (or
+    /// one the creator minted) then carries the "FDV" past the unlock at a
+    /// market cap of cents, and the F2 freeze is void. The spec is SOL-only
+    /// for v1, so the denomination is locked at create rather than policed
+    /// at claim: the refusal is the runtime account model, which no caller
+    /// can skip and no omitted account can soften. APPENDED after the four
+    /// zerocap slots so the IDL's list only grows.
+    #[account(
+        init,
+        payer = creator,
+        space = 8 + NativeQuoteLock::INIT_SPACE,
+        seeds = [QUOTE_VAULT_SEED, mint.key().as_ref()],
+        bump
+    )]
+    pub quote_lock: Box<Account<'info, NativeQuoteLock>>,
+}
+
 /* ── Bagwork accounts (BAGWORK_CONTRACT_SPEC.md) — APPENDED ───────────────── */
 
 #[derive(Accounts)]
@@ -7013,6 +7437,42 @@ pub struct ReclaimBigRed<'info> {
 /// cheaply prove is that no trade size anywhere makes the treasury's cut depend
 /// on whether a partner exists — that is a sweep over every fee, and it belongs
 /// here.
+#[cfg(test)]
+mod zerocap_grant_share_tests {
+    use super::*;
+
+    /// The mint's supply after `create_launch_zerocap`, as `create_launch_split_impl`
+    /// mints it: the curve's billion, the grant `grant_amount(TOTAL_SUPPLY)`,
+    /// and the marketing bucket `reserved_for(bps)` when the slider is on.
+    fn final_supply(marketing_bps: u16) -> (u128, u128) {
+        let grant = sigma_zerocap::math::grant_amount(TOTAL_SUPPLY).unwrap() as u128;
+        let bucket = if marketing_bps > 0 { marketing::reserved_for(marketing_bps).unwrap() as u128 } else { 0 };
+        (grant, TOTAL_SUPPLY as u128 + grant + bucket)
+    }
+
+    /// THE RULE, PINNED AT BOTH ENDS OF THE SLIDER: the grant is ONE constant
+    /// (the founder named 30,927,835 tokens — change 3), exactly 3% of
+    /// curve + grant, and it does NOT scale with the marketing bucket — a
+    /// bucket dilutes the curve and the grant alike. Every surface that says
+    /// "3% of supply" means this: 3% of the curve plus the grant, which is
+    /// 3% of the final supply only with the bucket off. A future change that
+    /// made the grant follow the slider, or one that made the copy promise 3%
+    /// of a marketing-on final supply, fails here rather than drifting.
+    #[test]
+    fn the_grant_is_three_percent_of_curve_plus_grant_at_every_slider_position() {
+        for (bps, share_e9) in [(0u16, 2_999_999_999u128), (500, 2_861_230_329), (2_000, 2_512_562_814)] {
+            let (grant, supply) = final_supply(bps);
+            assert_eq!(grant, 30_927_835_051_546, "marketing {bps} bps: the grant moved");
+            // grant / final supply, in billionths of a percent, floored.
+            assert_eq!(grant * 100_000_000_000 / supply, share_e9, "marketing {bps} bps: the share");
+            // Of curve + grant the share is 3% at every slider position.
+            assert_eq!(grant * 100_000_000_000 / (TOTAL_SUPPLY as u128 + grant), 2_999_999_999, "marketing {bps} bps");
+        }
+        assert_eq!(final_supply(0).1, 1_030_927_835_051_546);
+        assert_eq!(final_supply(MARKETING_MAX_BPS).1, 1_230_927_835_051_546);
+    }
+}
+
 #[cfg(test)]
 mod fee_split_tests {
     use super::*;

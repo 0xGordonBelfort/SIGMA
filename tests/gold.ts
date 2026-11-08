@@ -336,7 +336,10 @@ const splitKey = (mint: PublicKey): Meta => ({ pubkey: splitPda(mint), isSigner:
 const mintKey = (mint: PublicKey): Meta => ({ pubkey: mint, isSigner: false, isWritable: false });
 
 /* ── fee math, mirrored from split_trade_fee / curve::fee_cut / split_cuts ── */
-const feeOf = (base: bigint) => (base * BigInt(TRADE_FEE_BPS)) / BigInt(BPS_DENOMINATOR);
+/** curve::fee_cut — CEILED since the 2026-11-01 review (L-2): no non-zero trade is
+ *  fee-free. A sell's gross is read off the market's own reserve counter below,
+ *  so this is the one rounding that decides the seller's lamport. */
+const feeOf = (base: bigint) => (base * BigInt(TRADE_FEE_BPS) + BigInt(BPS_DENOMINATOR) - 1n) / BigInt(BPS_DENOMINATOR);
 const creatorLegOf = (fee: bigint) => (fee * BigInt(CREATOR_FEE_BPS)) / BigInt(TRADE_FEE_BPS);
 type Split = { team: number; dev: number; holders: number };
 /** The holders-only launch: the whole creator leg to the vault, nobody else a share. */

@@ -9,8 +9,10 @@
 # program crates' host tests, and the client-ordinals gate. No chain, no RPC,
 # no secrets, no keypairs.
 #
-# Both jobs are REQUIRED status checks on main's branch protection
-# (ts-gates, program-tests): a PR cannot merge on dex-droplet-gate alone.
+# ts-gates and program-tests are REQUIRED status checks on main's branch
+# protection: a PR cannot merge on dex-droplet-gate alone. evm-gates (the
+# Robinhood / EVM side) runs on every PR too; add it to the required checks to
+# make it block merges.
 name: launchpad-gates
 
 on:
@@ -69,6 +71,16 @@ jobs:
           workspaces: |
             . -> target
             src/lib/diamonds/onchain/program -> target
+      # target/idl/*.json and target/deploy/*.so are COMMITTED (force-added over
+      # .gitignore's `target/` since 452ce498) and the client-ordinals gate
+      # below reads the IDLs. When rust-cache's key is only a partial match —
+      # any Cargo.lock change, e.g. a new program crate — it pre-cleans every
+      # entry of target/ it does not recognise as cargo's, which deletes those
+      # committed files (PR #38: "target/idl/sigma_launchpad.json is present"
+      # FAILED on the first run after sigma-zerocap joined the workspace). Put
+      # the tracked files back; cargo never writes to either directory.
+      - name: restore the committed target/idl and target/deploy
+        run: git checkout -- target/idl target/deploy
       - name: cargo test (launchpad, DEX, Gold)
         run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold
 
@@ -100,3 +112,39 @@ jobs:
       - run: npm ci
       - name: client ordinals
         run: npm run verify:client-ordinals
+
+  # The EVM (Robinhood) side: the Foundry suite (the only execution coverage of
+  # the referral-paid and split paths), the two in-process VM harnesses, the
+  # Solana<->EVM curve parity gate and the Robinhood network-filter gate. No
+  # chain, no RPC, no deployer key.
+  evm-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # forge-std is a plain clone in lib/ (gitignored, deliberately not a
+      # submodule — foundry.toml). Pinned to the commit the suite passes on.
+      FORGE_STD_COMMIT: 3e577a156f3ef021749e37be48a9804702a80b6e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.3
+      - name: forge-std (pinned, into lib/)
+        run: |
+          git clone --quiet https://github.com/foundry-rs/forge-std lib/forge-std
+          git -C lib/forge-std checkout --quiet "$FORGE_STD_COMMIT"
+      - name: forge test suite
+        run: npm run test:evm
+      - name: fee-split harness (in-process EVM)
+        run: npm run harness:evm
+      - name: Big Red latch harness
+        run: npm run harness:bigred
+      - name: Solana <-> EVM curve parity
+        run: npm run verify:curve-parity
+      - name: Robinhood network filter
+        run: npm run verify:robinhood-network

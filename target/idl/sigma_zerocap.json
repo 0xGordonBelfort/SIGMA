@@ -1,0 +1,1469 @@
+{
+  "address": "4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2",
+  "metadata": {
+    "name": "sigma_zerocap",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Sigma Zero Capital — the creator's 3%-of-final-supply grant on a Zero Capital launch: the launchpad's create CPIs `record_grant` (market PDA signing) to open the grant row and the vault it then mints 30,927,835.05… tokens into; the creator `claim`s the vault once the curve's FDV has held the unlock the grant was stamped with for its window (docs/zero-capital-launch-2026-11-06.md §8)"
+  },
+  "instructions": [
+    {
+      "name": "arm",
+      "docs": [
+        "Start the hold: anyone may, while the curve's FDV is at or above the",
+        "unlock and the market is still Active. Permissionless and unpaid so a",
+        "stranger's arm costs the creator nothing — `claim` re-reads the price",
+        "anyway, so a clock started on a pump the creator did not choose only",
+        "ever helps them. Named `caller` so the crank is attributable",
+        "(`sweep_stalled_lp_reserve`'s shape). A refused arm writes nothing."
+      ],
+      "discriminator": [
+        230,
+        51,
+        249,
+        116,
+        166,
+        65,
+        21,
+        70
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Anyone; a signer so the arm or challenge is attributable on chain."
+          ],
+          "signer": true
+        },
+        {
+          "name": "grant",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "grant"
+          ]
+        },
+        {
+          "name": "market",
+          "docs": [
+            "read by the pinned offsets after a length check."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "challenge",
+      "docs": [
+        "Reset the hold: anyone may, while the curve's FDV is below the",
+        "challenge level (the unlock less the grant's band) and the market is",
+        "still Active. This is the crank's instruction — it runs off every",
+        "launchpad Buy/Sell on an armed mint — but a holder who just sold can",
+        "send it in the same transaction. A refused challenge writes nothing",
+        "(a named error, no burnt state), so the crank can fire on every dip",
+        "it sees without reading the grant first."
+      ],
+      "discriminator": [
+        16,
+        107,
+        14,
+        39,
+        244,
+        150,
+        81,
+        187
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "docs": [
+            "Anyone; a signer so the arm or challenge is attributable on chain."
+          ],
+          "signer": true
+        },
+        {
+          "name": "grant",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "grant"
+          ]
+        },
+        {
+          "name": "market",
+          "docs": [
+            "read by the pinned offsets after a length check."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim",
+      "docs": [
+        "The creator takes the grant, once, when it is liquid: the curve's FDV",
+        "(mint.supply × virtual_sol / virtual_token) is at or above the stamped",
+        "unlock NOW and the stamped window has elapsed since an un-challenged",
+        "`arm` — or the market is no longer Active. The level at claim is the",
+        "full unlock; the band only softens `challenge`. Moves the vault's",
+        "WHOLE balance to the creator's ATA with a hooked transfer_checked",
+        "signed by the grant PDA; the hook's extras ride in `remaining_accounts`.",
+        "`armed_at` is left as it was: the record of the hold that paid out."
+      ],
+      "discriminator": [
+        62,
+        198,
+        214,
+        193,
+        213,
+        159,
+        108,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "creator",
+          "docs": [
+            "The grant's creator — the only wallet that may claim, and the only",
+            "authority the destination ATA may have (the associated-token",
+            "constraints below), so no account the creator does not own can",
+            "receive the grant."
+          ],
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "grant"
+          ]
+        },
+        {
+          "name": "grant",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "grant"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_token",
+          "docs": [
+            "The destination. `init_if_needed`: the grant never sat in the",
+            "creator's wallet, so there may be no ATA yet; the creator pays it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "creator"
+              },
+              {
+                "kind": "account",
+                "path": "token_program"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "market",
+          "docs": [
+            "both constrained, and the body reads `virtual_sol`, `virtual_token`",
+            "and `status` by the pinned offsets after a length check. No crate",
+            "dependency in this direction (module header)."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "associated_token_program",
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "initialize_config",
+      "docs": [
+        "Sigma's authority opens the config with the first unlock threshold.",
+        "Once: the PDA is a singleton and `init` refuses a second. Only the",
+        "program's upgrade authority may be that first caller (see",
+        "`InitializeConfig.program_data`)."
+      ],
+      "discriminator": [
+        208,
+        127,
+        21,
+        1,
+        194,
+        190,
+        196,
+        70
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "program_data",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  55,
+                  190,
+                  54,
+                  55,
+                  173,
+                  23,
+                  2,
+                  206,
+                  202,
+                  43,
+                  15,
+                  141,
+                  137,
+                  130,
+                  41,
+                  59,
+                  72,
+                  34,
+                  107,
+                  29,
+                  26,
+                  129,
+                  227,
+                  143,
+                  11,
+                  28,
+                  217,
+                  75,
+                  193,
+                  240,
+                  101,
+                  171
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                2,
+                168,
+                246,
+                145,
+                78,
+                136,
+                161,
+                176,
+                226,
+                16,
+                21,
+                62,
+                247,
+                99,
+                174,
+                43,
+                0,
+                194,
+                185,
+                61,
+                22,
+                193,
+                36,
+                210,
+                192,
+                83,
+                122,
+                16,
+                4,
+                128,
+                0,
+                0
+              ]
+            }
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "unlock_fdv_lamports",
+          "type": "u64"
+        },
+        {
+          "name": "unlock_window_seconds",
+          "type": "i64"
+        },
+        {
+          "name": "challenge_band_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "record_grant",
+      "docs": [
+        "Told by the launchpad at creation (`create_launch_zerocap`), the market",
+        "PDA signing, BEFORE the grant is minted: creates the grant row and the",
+        "vault, stamps the unlock, the window and the band, and records",
+        "`amount` — the figure the launchpad mints into the vault in the same",
+        "instruction. The creator pays both accounts' rent through the CPI",
+        "chain, as for Gold's config."
+      ],
+      "discriminator": [
+        225,
+        227,
+        173,
+        141,
+        46,
+        63,
+        94,
+        181
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "docs": [
+            "The launchpad's Market PDA for this mint, signing through the",
+            "`create_launch_zerocap` CPI: only the venue records a grant here."
+          ],
+          "signer": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                5,
+                119,
+                17,
+                106,
+                174,
+                219,
+                248,
+                51,
+                238,
+                234,
+                6,
+                246,
+                231,
+                91,
+                6,
+                3,
+                1,
+                56,
+                90,
+                79,
+                135,
+                20,
+                219,
+                81,
+                184,
+                97,
+                185,
+                131,
+                218,
+                23,
+                34,
+                141
+              ]
+            }
+          }
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "The launch creator, whose signature carries through the CPI chain:",
+            "pays the grant row and the vault, and becomes `ZeroCapGrant.creator`."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint",
+          "docs": [
+            "Still under the market's authority at this point of the create."
+          ]
+        },
+        {
+          "name": "config",
+          "docs": [
+            "Read for the unlock to stamp."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "grant",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "docs": [
+            "The vault the launchpad mints the grant into, right after this CPI",
+            "returns. Authority = the grant PDA: only `claim` can sign it out."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "docs": [
+            "Token-2022: every launch mint is one (the Gold hook is an extension)."
+          ],
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "set_authority",
+      "docs": [
+        "Hand the config to another key — the launchpad's `update_config` shape.",
+        "The authority signs; the new key is not required to sign, so the",
+        "authority can be moved to a multisig or a cold key that never signs a",
+        "localnet transaction. A wrong key here is recoverable only by that key,",
+        "so the caller sends the key it has already verified."
+      ],
+      "discriminator": [
+        133,
+        250,
+        37,
+        21,
+        110,
+        163,
+        26,
+        121
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "new_authority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_unlock",
+      "docs": [
+        "Retune the rule — the threshold as SOL moves, the window and the band",
+        "as the founder dials them. Affects grants recorded from now on only —",
+        "every existing grant keeps the values it was stamped with."
+      ],
+      "discriminator": [
+        50,
+        141,
+        163,
+        171,
+        192,
+        3,
+        222,
+        122
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "unlock_fdv_lamports",
+          "type": "u64"
+        },
+        {
+          "name": "unlock_window_seconds",
+          "type": "i64"
+        },
+        {
+          "name": "challenge_band_bps",
+          "type": "u16"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "ZeroCapConfig",
+      "discriminator": [
+        114,
+        13,
+        242,
+        146,
+        187,
+        68,
+        163,
+        17
+      ]
+    },
+    {
+      "name": "ZeroCapGrant",
+      "discriminator": [
+        187,
+        216,
+        221,
+        56,
+        97,
+        3,
+        61,
+        162
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "ZeroCapArmed",
+      "discriminator": [
+        130,
+        72,
+        254,
+        209,
+        248,
+        185,
+        200,
+        250
+      ]
+    },
+    {
+      "name": "ZeroCapAuthoritySet",
+      "discriminator": [
+        158,
+        219,
+        54,
+        203,
+        59,
+        67,
+        36,
+        94
+      ]
+    },
+    {
+      "name": "ZeroCapChallenged",
+      "discriminator": [
+        15,
+        15,
+        207,
+        47,
+        52,
+        139,
+        243,
+        122
+      ]
+    },
+    {
+      "name": "ZeroCapClaimed",
+      "discriminator": [
+        162,
+        187,
+        11,
+        82,
+        88,
+        51,
+        48,
+        32
+      ]
+    },
+    {
+      "name": "ZeroCapGranted",
+      "discriminator": [
+        100,
+        150,
+        250,
+        119,
+        42,
+        193,
+        88,
+        215
+      ]
+    },
+    {
+      "name": "ZeroCapUnlockSet",
+      "discriminator": [
+        202,
+        224,
+        68,
+        34,
+        147,
+        168,
+        135,
+        115
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Unauthorized",
+      "msg": "only the config authority may change the unlock threshold"
+    },
+    {
+      "code": 6001,
+      "name": "BadUnlock",
+      "msg": "unlock_fdv_lamports must be greater than zero"
+    },
+    {
+      "code": 6002,
+      "name": "BadAmount",
+      "msg": "the grant amount must be greater than zero"
+    },
+    {
+      "code": 6003,
+      "name": "MintAuthorityNotMarket",
+      "msg": "the mint authority must be the launchpad's market PDA — the grant is minted by the create that records it"
+    },
+    {
+      "code": 6004,
+      "name": "NotCreator",
+      "msg": "only the grant's creator may claim it"
+    },
+    {
+      "code": 6005,
+      "name": "Locked",
+      "msg": "the grant is locked: the curve's FDV is below the unlock stamped at creation and the market has not graduated"
+    },
+    {
+      "code": 6006,
+      "name": "AlreadyClaimed",
+      "msg": "this grant was already claimed"
+    },
+    {
+      "code": 6007,
+      "name": "BadMarket",
+      "msg": "the market account is not the launchpad's Market for this mint, or is too short to read"
+    },
+    {
+      "code": 6008,
+      "name": "NothingToClaim",
+      "msg": "the vault holds nothing to claim"
+    },
+    {
+      "code": 6009,
+      "name": "MathOverflow",
+      "msg": "math overflow"
+    },
+    {
+      "code": 6010,
+      "name": "BadWindow",
+      "msg": "unlock_window_seconds must be within [MIN_UNLOCK_WINDOW_SECONDS, MAX_UNLOCK_WINDOW_SECONDS]"
+    },
+    {
+      "code": 6011,
+      "name": "BadBand",
+      "msg": "challenge_band_bps must not exceed MAX_CHALLENGE_BAND_BPS"
+    },
+    {
+      "code": 6012,
+      "name": "MarketNotActive",
+      "msg": "the market is no longer Active: nothing to arm or challenge — the grant is liquid, claim it"
+    },
+    {
+      "code": 6013,
+      "name": "AlreadyArmed",
+      "msg": "the grant is already armed; the window is running"
+    },
+    {
+      "code": 6014,
+      "name": "NotArmed",
+      "msg": "the grant is not armed: arm it while the curve's FDV is at or above the unlock, then hold the level for the window"
+    },
+    {
+      "code": 6015,
+      "name": "WindowNotElapsed",
+      "msg": "the unlock window has not elapsed since the grant was armed"
+    },
+    {
+      "code": 6016,
+      "name": "NotBelowUnlock",
+      "msg": "the curve's FDV is not below the challenge level, so the hold stands"
+    }
+  ],
+  "types": [
+    {
+      "name": "ZeroCapArmed",
+      "docs": [
+        "`arm`: the hold started at `armed_at` with the curve at `fdv_lamports`",
+        "(≥ the unlock). The crank watches for this to start challenging."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "fdv_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "armed_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ZeroCapAuthoritySet",
+      "docs": [
+        "`set_authority`: the key that may retune the unlock from now on."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ZeroCapChallenged",
+      "docs": [
+        "`challenge`: the curve fell to `fdv_lamports`, below",
+        "`challenge_level_lamports`; the hold is reset and must be re-armed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "fdv_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "challenge_level_lamports",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ZeroCapClaimed",
+      "docs": [
+        "`claim`: the vault's whole balance moved to the creator's ATA."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ZeroCapConfig",
+      "docs": [
+        "PDA [\"zerocap_config\"]. The unlock threshold, in lamports of FDV, kept at",
+        "about $10K by Sigma's authority as SOL moves (F3), and the sustained-FDV",
+        "rule beside it (F2c). There is no SOL/USD rate on chain, and a",
+        "creator-supplied threshold would let a hand-built create stamp a",
+        "1-lamport unlock — so the numbers are program facts tuned by the same",
+        "authority-shaped key the launchpad's `Config` has. `record_grant` COPIES",
+        "all three into the grant, so retuning never moves an existing launch.",
+        "New fields are APPENDED after `bump` so every client offset stays true."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "unlock_fdv_lamports",
+            "docs": [
+              "FDV = mint.supply × virtual_sol / virtual_token, in lamports. > 0."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "unlock_window_seconds",
+            "docs": [
+              "How long an armed hold must survive before `claim` opens. Within",
+              "[MIN_UNLOCK_WINDOW_SECONDS, MAX_UNLOCK_WINDOW_SECONDS]."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "challenge_band_bps",
+            "docs": [
+              "How far below the unlock the FDV may dip inside the window before a",
+              "`challenge` resets the hold. ≤ MAX_CHALLENGE_BAND_BPS; 0 = strict."
+            ],
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ZeroCapGrant",
+      "docs": [
+        "PDA [\"zerocap\", mint]. One per Zero Capital launch, written by the",
+        "launchpad's CPI at creation. Field order is wire: the indexer and the app",
+        "read this account and the launchpad's IDL names it, so fields are APPENDED",
+        "only — the rule fields sit after the bumps for that reason."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "The wallet the grant is for (= Market.creator) — the only signer of",
+              "`claim`, and the only authority the claim's destination ATA may have."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "docs": [
+              "Base units minted into the vault — 3% of the final supply,",
+              "30_927_835_051_546 for the launchpad's 1e15 curve supply."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "unlock_fdv_lamports",
+            "docs": [
+              "The threshold stamped from `ZeroCapConfig` at creation."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "granted_at",
+            "type": "i64"
+          },
+          {
+            "name": "claimed_at",
+            "docs": [
+              "0 = unclaimed. Set once by `claim`; a second claim is `AlreadyClaimed`."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_bump",
+            "type": "u8"
+          },
+          {
+            "name": "unlock_window_seconds",
+            "docs": [
+              "Stamped from the config at `record_grant`, like the unlock: a retune",
+              "never moves a running hold."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "challenge_band_bps",
+            "docs": [
+              "Stamped from the config at `record_grant`."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "armed_at",
+            "docs": [
+              "0 = not armed. Set by `arm`, zeroed by `challenge`, never touched by",
+              "`claim` — a claimed grant keeps its last arm for the record."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "armed_fdv_lamports",
+            "docs": [
+              "The FDV the arm that set `armed_at` read; 0 when unarmed. The card and",
+              "the event show the figure that satisfied the level."
+            ],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ZeroCapGranted",
+      "docs": [
+        "`record_grant`: the grant row and vault exist; the launchpad mints `amount`",
+        "into the vault in the same instruction. Carries the whole rule the grant",
+        "was stamped with, so the indexer never has to read the config as it stood",
+        "then. The window and band are APPENDED: an older decoder still reads the",
+        "first four fields at the same bytes."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "unlock_fdv_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "unlock_window_seconds",
+            "type": "i64"
+          },
+          {
+            "name": "challenge_band_bps",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ZeroCapUnlockSet",
+      "docs": [
+        "`initialize_config` and `set_unlock`: the rule new grants will be stamped",
+        "with. Existing grants keep theirs. Window and band APPENDED."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "unlock_fdv_lamports",
+            "type": "u64"
+          },
+          {
+            "name": "unlock_window_seconds",
+            "type": "i64"
+          },
+          {
+            "name": "challenge_band_bps",
+            "type": "u16"
+          }
+        ]
+      }
+    }
+  ]
+}

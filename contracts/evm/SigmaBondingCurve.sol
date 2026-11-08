@@ -3,90 +3,18 @@ pragma solidity 0.8.26;
 
 import {SigmaLaunchToken} from "./SigmaLaunchToken.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-
-/// The graduation target. Only `seed()` is needed here; the pool is deployed
-/// and owned separately, and the launchpad deliberately knows nothing else
-/// about it.
-/// Deploys Big Red vaults. Kept behind an interface so the vault's creation
-/// bytecode is NOT embedded here — inlining `new SigmaBigRed(...)` took this
-/// contract from 10.86 KB to 16.38 KB, and the curve is the thing every trade
-/// touches.
-interface ISigmaBigRedFactory {
-    function create(
-        address creator,
-        address token,
-        address curve,
-        uint16 buybackBps,
-        uint256 autoTriggerMarketCap
-    ) external returns (address);
-}
-
-interface ISigmaPoolFactory {
-    function create(address launchpad, address token, address creator, address treasury)
-        external
-        returns (address);
-}
-
-interface ISigmaPool {
-    function seed(uint256 expectedQuote, uint256 expectedTokens, address creatorLegRecipient) external;
-    function setTreasury(address treasury) external;
-    /// Read back to PROVE the seed took. See the note in migrate().
-    function seeded() external view returns (bool);
-    /// Gold only (a launch with a holders share): tells the pool which token
-    /// its holders share is credited to and whose hour waives it.
-    /// Launchpad-only, pre-seed, one-shot.
-    function setGoldToken(address token) external;
-}
-
-/// Deploys Gold tokens — the ERC-20 that reflects the creator leg to its own
-/// holders. Behind an interface for the same reason the Big Red factory is:
-/// an OpenZeppelin ERC-20 plus an accumulator is creation bytecode that must
-/// not ride inside the contract every trade touches.
-interface ISigmaGoldFactory {
-    function create(
-        string calldata name_,
-        string calldata symbol_,
-        uint256 totalSupply_,
-        address creator,
-        uint8 hourUtc
-    ) external returns (address);
-}
-
-/// What the curve needs from a Gold token it created: the hour rule on every
-/// trade, the pool introduction at graduation, and the Big Red vault's
-/// introduction at creation (the vault is a counterparty that cannot claim
-/// reflections, so its bought tokens must never enter eligibility). Nothing
-/// else — the token's accumulator is its own business.
-interface ISigmaGoldLaunch {
-    function isGoldHour() external view returns (bool);
-    function setPool(address pool_) external;
-    function setBigRed(address bigRed_) external;
-}
-
-/// Deploys Bagwork launch tokens (BAGWORK_CONTRACT_SPEC.md). Behind an
-/// interface for the same reason the Big Red and Gold factories are: the
-/// token's creation bytecode must not ride inside the contract every trade
-/// touches.
-interface ISigmaBagworkFactory {
-    function create(
-        string calldata name,
-        string calldata symbol,
-        uint256 totalSupply,
-        address creator,
-        uint16 taxBps
-    ) external returns (address);
-}
-
-/// The two one-shot introductions a Bagwork token takes from its venue (spec
-/// §4.5, reading A9): the venue's reserves and its buyback vault are
-/// counterparties, not holders, and the token has to be told which they are.
-interface ISigmaBagworkToken {
-    function setPool(address pool) external;
-    function setBigRed(address bigRed) external;
-    /// The token's own transfer tax, 0-300 bps. Read so a buy's slippage
-    /// floor and the quote views can speak in what the buyer RECEIVES.
-    function taxBps() external view returns (uint16);
-}
+import {
+    ISigmaBigRedFactory,
+    ISigmaPoolFactory,
+    ISigmaPool,
+    ISigmaGoldFactory,
+    ISigmaGoldLaunch,
+    ISigmaBagworkFactory,
+    ISigmaBagworkToken
+} from "./SigmaLaunchInterfaces.sol";
+import {SigmaFeeSplit} from "./SigmaFeeSplit.sol";
+import {SigmaCurveMath} from "./SigmaCurveMath.sol";
+import {SigmaQuoteTransfer} from "./SigmaQuoteTransfer.sol";
 
 /// @title SigmaBondingCurve
 /// @notice The EVM twin of `programs/sigma-launchpad` (Solana). One contract
@@ -288,8 +216,8 @@ contract SigmaBondingCurve {
     error NotPendingAuthority();
 
     // ── Fee constants (bps). These are READ by the fee math below. ──────────
-    uint16 public constant BPS_DENOMINATOR = 10_000;
-    uint16 public constant TRADE_FEE_BPS = 130; // 1.30% total
+    uint16 public constant BPS_DENOMINATOR = SigmaFeeSplit.BPS_DENOMINATOR;
+    uint16 public constant TRADE_FEE_BPS = SigmaFeeSplit.TRADE_FEE_BPS; // 1.30% total
     /// @notice THE GROSS CREATOR LEG — and the denominator of every split
     ///         share: `team + dev + holders == CREATOR_FEE_BPS` at creation,
     ///         `cut = leg × share / CREATOR_FEE_BPS` on every trade.
@@ -304,15 +232,15 @@ contract SigmaBondingCurve {
     ///         `splits[token]` — and moved all four pins to the three-term
     ///         130 = 70 + 20 + 40 in the same change. Nothing was deployed on
     ///         the 60 + 10 spelling.
-    uint16 public constant CREATOR_FEE_BPS = 70; // 0.70% -> the creator leg, in ETH, divided by the split
-    uint16 public constant LP_FEE_BPS = 20; // 0.20% -> LP reserve
-    uint16 public constant TREASURY_FEE_BPS = 40; // 0.40% -> Sigma treasury
+    uint16 public constant CREATOR_FEE_BPS = SigmaFeeSplit.CREATOR_FEE_BPS; // 0.70% -> the creator leg, in ETH, divided by the split
+    uint16 public constant LP_FEE_BPS = SigmaFeeSplit.LP_FEE_BPS; // 0.20% -> LP reserve
+    uint16 public constant TREASURY_FEE_BPS = SigmaFeeSplit.TREASURY_FEE_BPS; // 0.40% -> Sigma treasury
     /// @notice `hourUtc` sentinel for "this launch has no Golden Hour":
     ///         REQUIRED when `holdersBps == 0` and refused when it is not, so
     ///         a split record never carries an hour nothing reads. Mirrors
     ///         constants.rs NO_GOLD_HOUR; SigmaGoldToken.isGoldHourAt never
     ///         fires for it.
-    uint8 public constant NO_GOLD_HOUR = 255;
+    uint8 public constant NO_GOLD_HOUR = SigmaFeeSplit.NO_GOLD_HOUR;
     /// @notice Safety ceiling on the configurable graduation fee. Mirrors
     ///         constants.rs:47 MAX_FEE_BPS.
     uint16 public constant MAX_FEE_BPS = 500;
@@ -348,16 +276,16 @@ contract SigmaBondingCurve {
     uint256 public constant PRICE_SCALE = 1e18;
 
     // ── Curve constants, token side (mirrors constants.rs at 1e18) ──────────
-    uint256 public constant TOTAL_SUPPLY = 1_000_000_000e18; // 1e9 * 1e18
-    uint256 public constant INIT_VIRTUAL_TOKEN = 1_073_000_000e18; // 1.073e9
-    uint256 public constant CURVE_TOKENS = 793_100_000e18; // 7.931e8
-    uint256 public constant LP_RESERVED_TOKENS = TOTAL_SUPPLY - CURVE_TOKENS; // 206.9e6
+    uint256 public constant TOTAL_SUPPLY = SigmaCurveMath.TOTAL_SUPPLY;
+    uint256 public constant INIT_VIRTUAL_TOKEN = SigmaCurveMath.INIT_VIRTUAL_TOKEN;
+    uint256 public constant CURVE_TOKENS = SigmaCurveMath.CURVE_TOKENS;
+    uint256 public constant LP_RESERVED_TOKENS = SigmaCurveMath.LP_RESERVED_TOKENS; // 206.9e6
 
     /// @notice Graduation as a ratio of the virtual quote reserve: 85/30,
     ///         identical to GRADUATION_SOL_THRESHOLD / INIT_VIRTUAL_SOL
     ///         (constants.rs:26 / :17).
-    uint256 public constant GRADUATION_NUM = 85;
-    uint256 public constant GRADUATION_DEN = 30;
+    uint256 public constant GRADUATION_NUM = SigmaCurveMath.GRADUATION_NUM;
+    uint256 public constant GRADUATION_DEN = SigmaCurveMath.GRADUATION_DEN;
 
     // ── Snipe tax (Pons-style), EVM only ────────────────────────────────────
     /// @notice Opening rate, 99%. Decays by half each whole second and is hard
@@ -373,9 +301,9 @@ contract SigmaBondingCurve {
     /// is the behaviour every launch had before this existed.
     uint32 public constant MAX_LAUNCH_DELAY = 24 hours;
 
-    uint16 public constant SNIPE_TAX_OPENING_BPS = 9_900;
-    uint32 public constant SNIPE_TAX_WINDOW = 3 seconds;
-    uint32 public constant SNIPE_TAX_HALF_LIFE = 1 seconds;
+    uint16 public constant SNIPE_TAX_OPENING_BPS = SigmaCurveMath.SNIPE_TAX_OPENING_BPS;
+    uint32 public constant SNIPE_TAX_WINDOW = SigmaCurveMath.SNIPE_TAX_WINDOW;
+    uint32 public constant SNIPE_TAX_HALF_LIFE = SigmaCurveMath.SNIPE_TAX_HALF_LIFE;
 
     /// @notice After this long without graduating, a market's accrued LP
     ///         reserve can be swept to the treasury by anyone.
@@ -434,7 +362,7 @@ contract SigmaBondingCurve {
     /// slot time gives every tier exactly one block, and `_openMarket` rounds
     /// the open up to a step multiple so the open is always a block boundary.
     ///
-    /// Derived from block.chainid at construction (`_snipeStepFor`), not a
+    /// Derived from block.chainid at construction (`SigmaCurveMath.snipeStepFor`), not a
     /// constructor argument and not a setter: immutable, not admin-tunable, and
     /// the eight positional constructor arguments every harness encodes stay
     /// unchanged. scripts/evm/chainTargets.ts carries the same figure per chain
@@ -784,7 +712,7 @@ contract SigmaBondingCurve {
         minBuyQuote = minBuyQuote_;
         graduationFeeBps = graduationFeeBps_;
         snipeTaxToLp = snipeTaxToLp_;
-        snipeTaxStep = _snipeStepFor(block.chainid);
+        snipeTaxStep = SigmaCurveMath.snipeStepFor(block.chainid);
         bigRedFactory = bigRedFactory_;
         poolFactory = poolFactory_;
     }
@@ -799,68 +727,46 @@ contract SigmaBondingCurve {
     // still the exact smallest input under a ceiled forward, and with fees
     // rounded UP, ceil(net * 1e4 / (1e4 - bps)) is the exact smallest gross.
 
+    // The arithmetic lives in SigmaFeeSplit / SigmaCurveMath, shared with
+    // every per-token SigmaMarket; these public wrappers keep this contract's
+    // ABI (and every harness that calls them) exactly as it was.
+
     /// @dev `ceil(amount * bps / 10_000)` — fees round UP, so no trade of any
     ///      size is fee-free (a 76-wei sell used to pay 0). Rates unchanged.
     function feeCut(uint256 amount, uint16 bps) public pure returns (uint256) {
-        return (amount * bps + BPS_DENOMINATOR - 1) / BPS_DENOMINATOR;
+        return SigmaFeeSplit.feeCut(amount, bps);
     }
 
     /// @dev out = vt - ceil(k / (vs + dQuote)).
     function buyTokensOut(uint256 vs, uint256 vt, uint256 quoteForCurve) public pure returns (uint256) {
-        uint256 k = vs * vt;
-        uint256 newVs = vs + quoteForCurve;
-        uint256 newVt = (k + newVs - 1) / newVs; // ceilDiv: the curve keeps the dust
-        return vt - newVt;
+        return SigmaCurveMath.buyTokensOut(vs, vt, quoteForCurve);
     }
 
     /// @dev Smallest quote that buys AT LEAST `tokensOut`. Rounds UP so it can
     ///      only ever over-deliver. Mirrors curve.rs:58-78.
     function quoteInForTokens(uint256 vs, uint256 vt, uint256 tokensOut) public pure returns (uint256) {
-        uint256 targetVt = vt - tokensOut;
-        if (targetVt == 0) revert MathError();
-        uint256 k = vs * vt;
-        uint256 newVs = (k + targetVt - 1) / targetVt; // ceilDiv
-        return newVs - vs;
+        return SigmaCurveMath.quoteInForTokens(vs, vt, tokensOut);
     }
 
     /// @dev Smallest fee-inclusive amount whose net is at least `net`. Buys are
     ///      quoted GROSS — the user names a total and the fee comes out of it —
     ///      so a clamped fill must shrink the fee too. Mirrors curve.rs:85-98.
     function grossUp(uint256 net, uint16 bps) public pure returns (uint256) {
-        uint256 denom = BPS_DENOMINATOR - bps;
-        if (denom == 0) revert MathError();
-        return (net * BPS_DENOMINATOR + denom - 1) / denom; // ceilDiv
+        return SigmaCurveMath.grossUp(net, bps);
     }
 
     /// @dev out = vs - ceil(k / (vt + dTok)).
     function sellQuoteOut(uint256 vs, uint256 vt, uint256 tokensIn) public pure returns (uint256) {
-        uint256 k = vs * vt;
-        uint256 newVt = vt + tokensIn;
-        uint256 newVs = (k + newVt - 1) / newVt; // ceilDiv: the curve keeps the dust
-        return vs - newVs;
+        return SigmaCurveMath.sellQuoteOut(vs, vt, tokensIn);
     }
 
     /// @notice Snipe tax in bps for a buy `elapsed` seconds after the OPEN
     ///         (`Market.tradingStartsAt`). 99%, halving each tier, hard zero
     ///         from the window on. A tier is `SNIPE_TAX_HALF_LIFE * snipeTaxStep`
     ///         seconds: 1 s on fast chains (the Solana schedule), one 12 s slot
-    ///         on Ethereum, one 2 s block on Base.
+    ///         on Ethereum, one 2 s block on Base (SigmaCurveMath.snipeStepFor).
     function snipeTaxBps(uint64 elapsed) public view returns (uint16) {
-        uint256 step = snipeTaxStep;
-        if (elapsed >= SNIPE_TAX_WINDOW * step) return 0;
-        uint256 halvings = elapsed / (SNIPE_TAX_HALF_LIFE * step);
-        return uint16(uint256(SNIPE_TAX_OPENING_BPS) >> halvings);
-    }
-
-    /// @dev Seconds per snipe-tax tier for a chain id. Ethereum mainnet and its
-    ///      testnets: 12 (one slot). Base and Base Sepolia: 2 (one block).
-    ///      Everything else — BSC (~0.45 s), Robinhood/Orbit (~0.25 s), local
-    ///      devnets — 1, which is exactly Solana's schedule. Mirrored by
-    ///      scripts/evm/chainTargets.ts `snipeTaxStepSeconds`.
-    function _snipeStepFor(uint256 chainId) private pure returns (uint32) {
-        if (chainId == 1 || chainId == 11155111 || chainId == 17000 || chainId == 560048) return 12;
-        if (chainId == 8453 || chainId == 84532) return 2;
-        return 1;
+        return SigmaCurveMath.snipeTaxBps(elapsed, snipeTaxStep);
     }
 
     /// @dev The snipe-tax rate THIS buyer pays now: zero for the market's
@@ -1032,12 +938,11 @@ contract SigmaBondingCurve {
     ) internal returns (address token) {
         if (paused) revert Paused();
         if (delaySeconds > MAX_LAUNCH_DELAY) revert DelayTooLong();
-        // uint256 arithmetic so three uint16s cannot wrap past the check.
-        if (uint256(s.teamBps) + s.devBps + s.holdersBps != CREATOR_FEE_BPS) revert SplitSumMismatch();
-        if ((s.teamBps > 0) != (s.teamWallet != address(0))) revert SplitTeamWalletRequired();
-        if (s.teamWallet == msg.sender) revert SelfReferral();
-        if (s.holdersBps > 0 ? s.hourUtc > 23 : s.hourUtc != NO_GOLD_HOUR) revert SplitHourInvalid();
-        if (bigRedBuybackBps > 0 && s.devBps == 0) revert BigRedNothingToRedirect();
+        // The five split rules, in their order, from the one copy every venue
+        // uses (SigmaFeeSplit.checkSplit). Same errors, same selectors.
+        SigmaFeeSplit.checkSplit(
+            s.teamWallet, s.teamBps, s.devBps, s.holdersBps, s.hourUtc, msg.sender, bigRedBuybackBps
+        );
 
         if (s.holdersBps > 0) {
             // Refuse rather than create a plain market the creator did not ask
@@ -1052,7 +957,7 @@ contract SigmaBondingCurve {
             // fails the launch, not the first buyer.
             if (IERC20(token).balanceOf(address(this)) != TOTAL_SUPPLY) revert TransferFailed();
         } else {
-            token = address(new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender));
+            token = address(new SigmaLaunchToken(name_, symbol_, TOTAL_SUPPLY, msg.sender, address(this)));
         }
 
         Market storage m = _openMarket(token, delaySeconds);
@@ -1302,12 +1207,9 @@ contract SigmaBondingCurve {
         Market storage m = markets[token];
         if (m.token == address(0)) revert UnknownMarket();
         if (m.graduated || m.finalized) revert NotActive();
-        // ⚠️ THE CLOCK GATE, AND IT BINDS launchAndBuySplit TOO. E1 exempts the creator
-        // from the snipe TAX, never from the open — a creator buying in the creation
-        // block of a delayed launch is buying into a closed market, and the delay
-        // would be advisory for exactly the party who set it. One gate, no special
-        // case: test_LaunchAndBuyRespectsTheGate asserts the whole call reverts, which
-        // atomically undoes the launch as well.
+        // ⚠️ THE CLOCK GATE, WITH ONE EXCEPTION BY CALL SHAPE (founder 2026-11-06,
+        // docs/pre-mainnet-decisions-2026-11-06.md item 6; Solana's twin is
+        // lib.rs `is_bundled_creator_first_buy`). Before the open, nothing trades.
         // `atCreate` is true ONLY inside launchAndBuySplit / launchAndBuyBagwork,
         // i.e. in the very call that created this market, for its creator
         // (parity item 4). The creator's opening position is minted there, at
@@ -1323,58 +1225,30 @@ contract SigmaBondingCurve {
         // must not be discounted by the trade fee that follows it.
         // Anchored to the OPEN, not to creation. See Market.tradingStartsAt: with the
         // old createdAt anchor, any delay >= SNIPE_TAX_WINDOW meant trading opened
-        // after the tax had already decayed to zero. The gate above guarantees
-        // block.timestamp >= tradingStartsAt here, so this cannot underflow.
+        // after the tax had already decayed to zero. Only the creator can reach
+        // here before the open (atCreate), and `_taxBpsFor` returns 0 for the
+        // creator before it reads the clock, so nothing here subtracts past it.
         // ⚠️ THE CREATOR IS EXEMPT ON EVERY BUY IN THE WINDOW (parity item 1),
         // not only inside launch-and-buy: plain buy(), a delayed open, a
         // Bagwork launch. Mirrors Solana curve.rs `snipe_fee_bps_for`.
-        uint16 taxBps = _taxBpsFor(m, msg.sender);
-        uint256 snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
-        uint256 afterTax = quoteIn - snipeTax;
-
-        uint256 fee = feeCut(afterTax, TRADE_FEE_BPS);
-        uint256 quoteForCurve = afterTax - fee;
-        uint256 tokensOut = buyTokensOut(m.virtualQuote, m.virtualToken, quoteForCurve);
-
-        // A CLAMPED FILL MUST COST A CLAMPED PRICE. Without this, the buy that
+        //
+        // A CLAMPED FILL MUST COST A CLAMPED PRICE, AND THE SNIPE TAX MUST
+        // FOLLOW THE CHARGE, NOT THE SEND. Without the first, the buy that
         // exhausts the curve is charged in full for a partial fill and the
-        // excess is swept into the LP the buyer owns no share of — deterministic
-        // on the graduating buy of every launch. Invert the curve for the
-        // clamped amount and charge only that; refund the rest.
-        uint256 refund = 0;
-        if (tokensOut > m.realTokenReserves) {
-            tokensOut = m.realTokenReserves;
-            uint256 needed = quoteInForTokens(m.virtualQuote, m.virtualToken, tokensOut);
-            uint256 charged = grossUp(needed, TRADE_FEE_BPS);
-            if (charged > afterTax) charged = afterTax;
-            fee = feeCut(charged, TRADE_FEE_BPS);
-            quoteForCurve = charged - fee;
-            // ⚠️ THE SNIPE TAX MUST FOLLOW THE CHARGE, NOT THE SEND.
-            // `fee` is re-cut from `charged` two lines up; `snipeTax` was left
-            // on the FULL amount in, and the refund only returned the after-tax
-            // remainder — so the tax on the refunded wei was kept. The buyer was
-            // taxed on money the contract handed straight back, and with the
-            // deploy default (snipeTaxToLp = true) it went to m.lpFeeReserve:
-            // the same "LP the buyer owns no share of" the comment above says
-            // this refund exists to prevent.
-            //
-            // It is unbounded in the buyer's own amount in and deterministic on
-            // the graduating buy, the largest of every launch. At the 4.2 ETH
-            // Robinhood scale, 2s after creation (2475 bps): a 50 ETH send that
-            // fills exactly as a 5.66 ETH send does cost 16.63 ETH instead of
-            // 5.66 — 10.97 ETH of tax on refunded money.
-            //
-            // Re-derive the gross that corresponds to what was actually spent.
-            // grossUp is the exact ceiling inverse of feeCut, so
-            // executedGross - charged is the tax on the executed amount alone.
-            uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
-            if (executedGross > quoteIn) executedGross = quoteIn;
-            snipeTax = executedGross - charged;
-            // Conservation, and it is worth stating because the four terms must
-            // still sum to what the buyer sent:
-            //   quoteForCurve + fee + snipeTax + refund == quoteIn
-            refund = quoteIn - executedGross;
-        }
+        // excess is swept into an LP the buyer owns no share of. Without the
+        // second, the tax on refunded wei was kept: at the 4.2 ETH scale, 2 s
+        // in (2475 bps), a 50 ETH send that fills exactly as 5.66 ETH does cost
+        // 16.63 ETH instead of 5.66. Both live in SigmaCurveMath.priceBuy, the
+        // one pricing the trade and its quote share:
+        //   quoteForCurve + fee + snipeTax + refund == quoteIn
+        SigmaCurveMath.BuyFill memory f = SigmaCurveMath.priceBuy(
+            m.virtualQuote, m.virtualToken, m.realTokenReserves, quoteIn, _taxBpsFor(m, msg.sender)
+        );
+        uint256 tokensOut = f.tokensOut;
+        uint256 fee = f.fee;
+        uint256 snipeTax = f.snipeTax;
+        uint256 quoteForCurve = f.quoteForCurve;
+        uint256 refund = f.refund;
         if (tokensOut == 0) revert InsufficientCurveTokens();
         // Solana's order (curve.rs `check_buy_floor`): nothing delivered →
         // InsufficientCurveTokens, then a zero floor → MinTokensOutZero, then the
@@ -1994,43 +1868,16 @@ contract SigmaBondingCurve {
         // which is precisely when a UI most wants to show one. Quoting elapsed 0
         // returns the opening rate, which is what a buyer would actually pay at the
         // open, so the preview stays honest rather than optimistic.
-        uint16 taxBps = _taxBpsFor(m, buyer);
-        snipeTax = taxBps == 0 ? 0 : feeCut(quoteIn, taxBps);
-        uint256 afterTax = quoteIn - snipeTax;
-        fee = feeCut(afterTax, TRADE_FEE_BPS);
-        tokensOut = buyTokensOut(m.virtualQuote, m.virtualToken, afterTax - fee);
-        // Mirror buy()'s clamped re-pricing, or the quoted fee is wrong by an
-        // order of magnitude on precisely the fill that gets clamped — the
-        // graduating buy of every market. Clamping tokensOut alone (as this did)
-        // reported the fee for a trade that will not happen.
-        if (tokensOut > m.realTokenReserves) {
-            tokensOut = m.realTokenReserves;
-            uint256 needed = quoteInForTokens(m.virtualQuote, m.virtualToken, tokensOut);
-            uint256 charged = grossUp(needed, TRADE_FEE_BPS);
-            if (charged > afterTax) charged = afterTax;
-            fee = feeCut(charged, TRADE_FEE_BPS);
-            // ⚠️ AND THE SNIPE TAX, RE-DERIVED ON THE EXECUTED AMOUNT — the half
-            // of buy()'s clamp fix that this mirror did not carry.
-            //
-            // The fee re-cut above was ported and the tax re-derivation was not,
-            // so this quoted `snipeTax` as a slice of the FULL send while buy()
-            // charges it only on what was actually spent, and `refund` counted
-            // back only the fee half. Measured in @ethereumjs/vm at the
-            // Robinhood scale, 2s after creation (2475 bps), a 50 ETH send on a
-            // clamped fill: this returned snipeTax 12.375 ETH / refund 33.369
-            // ETH — a net cost of 16.630 — while buy() takes 1.400 ETH and
-            // refunds 44.345, a net cost of 5.655. The pre-trade surface
-            // overstated what the buyer pays by 10.975 ETH, on the graduating
-            // buy of every market.
-            //
-            // Identical arithmetic to buy() (function at :497; the old citation :455-535 began 42 lines before it and ended before the block it claims to mirror), deliberately — the whole
-            // point of a quote is that it agrees with the transaction.
-            uint256 executedGross = taxBps == 0 ? charged : grossUp(charged, taxBps);
-            if (executedGross > quoteIn) executedGross = quoteIn;
-            snipeTax = executedGross - charged;
-            // quoteForCurve + fee + snipeTax + refund == quoteIn
-            refund = quoteIn - executedGross;
-        }
+        // The SAME pricing as _buy (SigmaCurveMath.priceBuy) — the clamped
+        // re-pricing and the snipe tax re-derived on the executed amount
+        // included — so the quote agrees with the transaction to the wei.
+        SigmaCurveMath.BuyFill memory f = SigmaCurveMath.priceBuy(
+            m.virtualQuote, m.virtualToken, m.realTokenReserves, quoteIn, _taxBpsFor(m, buyer)
+        );
+        tokensOut = f.tokensOut;
+        fee = f.fee;
+        snipeTax = f.snipeTax;
+        refund = f.refund;
         // Gold, inside the hour: the quote shows what _buy will do — the
         // holders share comes back as refund, and the fee the buyer keeps
         // paying is the rest. Applied AFTER the clamp so it is cut from the fee
@@ -2127,7 +1974,7 @@ contract SigmaBondingCurve {
     ///      the trader's discount is `holdersBps` of the leg — 0 when the
     ///      launch has no holders share. The same two-step floor as _routeFee
     ///      (`leg = fee × 70 / 130`, then `leg × holdersBps / 70` through
-    ///      _shareOfLeg), so the refund equals the cut to the wei and the
+    ///      SigmaFeeSplit.holdersCutOf), so the refund equals the cut to the wei and the
     ///      treasury remainder inside the hour is exactly what it is outside.
     ///
     ///      The hour is read from the token so the curve and the pool apply
@@ -2136,15 +1983,7 @@ contract SigmaBondingCurve {
         uint16 holdersBps = splits[token].holdersBps;
         if (holdersBps == 0 || fee == 0) return 0;
         if (!ISigmaGoldLaunch(token).isGoldHour()) return 0;
-        return _shareOfLeg((fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS, holdersBps);
-    }
-
-    /// @dev `share` bps of a creator leg already cut from the fee — the ONE
-    ///      formula every split cut is computed by, here and in SigmaPool, so
-    ///      a share can never be a different number on two venues or in two
-    ///      readers of this file.
-    function _shareOfLeg(uint256 creatorLeg, uint16 share) private pure returns (uint256) {
-        return (creatorLeg * share) / CREATOR_FEE_BPS;
+        return SigmaFeeSplit.holdersCutOf(fee, holdersBps);
     }
 
     /// @dev Splits the trade fee into its legs and credits them. The creator
@@ -2164,9 +2003,7 @@ contract SigmaBondingCurve {
             // the creator leg and lp are computed, treasury takes the
             // remainder. Sigma's 40 is a function of the fee alone — nothing
             // below this line can move it (spec §0.1).
-            uint256 creatorLeg = (fee * CREATOR_FEE_BPS) / TRADE_FEE_BPS;
-            uint256 lpCut = (fee * LP_FEE_BPS) / TRADE_FEE_BPS;
-            uint256 treasuryCut = fee - creatorLeg - lpCut;
+            (uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut) = SigmaFeeSplit.legs(fee);
             // THE SPLIT, READ FROM STORAGE, never from a caller's argument, so
             // no trade can redirect any part of the leg to a wallet the creator
             // did not choose — the defect the retired per-trade `referrer` had
@@ -2174,9 +2011,8 @@ contract SigmaBondingCurve {
             // the dev share is the remainder, so the three sum to the leg to
             // the wei and the dust lands with the creator.
             LaunchSplit storage s = splits[m.token];
-            uint256 teamCut = _shareOfLeg(creatorLeg, s.teamBps);
-            uint256 holdersCut = _shareOfLeg(creatorLeg, s.holdersBps);
-            uint256 devCut = creatorLeg - teamCut - holdersCut;
+            (uint256 teamCut, uint256 holdersCut, uint256 devCut) =
+                SigmaFeeSplit.cuts(creatorLeg, s.teamBps, s.holdersBps);
             // ONLY the creator leg is paid during bonding, and all three of its
             // shares are paid LIVE — a partner on a launch that never graduates
             // would otherwise never be paid at all, and most launches never
@@ -2218,7 +2054,6 @@ contract SigmaBondingCurve {
         }
     }
     function _send(address to, uint256 amount) private {
-        (bool ok,) = payable(to).call{value: amount}("");
-        if (!ok) revert TransferFailed();
+        SigmaQuoteTransfer.sendNative(to, amount);
     }
 }

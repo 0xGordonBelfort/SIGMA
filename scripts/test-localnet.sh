@@ -198,7 +198,10 @@ fi
 # ~/.sigma-keys/, Anchor.toml and declare_id! carry its id, and the build writes
 # its IDL. Before that its suite skipped on the missing IDL; without it here the
 # suite would run against a validator that never loaded the program.
-PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty)
+# sigma_zerocap joined 2026-11-06 (Zero Capital): the launchpad's
+# create_launch_zerocap CPIs it, so a validator without it fails inside the
+# create with "program does not exist" rather than in zerocap.ts's own specs.
+PROGRAM_NAMES=(sigma_launchpad sigma_dex bounty_escrow prediction_escrow sigma_marketing sigma_paperhands sigma_gold sigma_bagwork sigma_nft_royalty sigma_zerocap)
 PROGRAMS=()
 for NAME in "${PROGRAM_NAMES[@]}"; do
   IDL="target/idl/${NAME}.json"

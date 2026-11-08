@@ -151,6 +151,14 @@ const BUILD_COUPLED: { file: string; what: string; re: RegExp; why: string }[] =
       "wallet, and the launch cannot be re-initialized.",
   },
   {
+    file: "programs/sigma-zerocap/src/constants.rs",
+    what: "sigma-zerocap LAUNCHPAD_PROGRAM_ID (compiled cross-pin)",
+    re: new RegExp(`pub const LAUNCHPAD_PROGRAM_ID: Pubkey\\s*=\\s*pubkey!\\("(${B58})"\\)`),
+    why:
+      "`record_grant` admits only the Market PDA signing under this id, and `claim` reads the Market by " +
+      "offset under it — stale, every create_launch_zerocap fails its CPI with a seeds violation",
+  },
+  {
     file: "Anchor.toml",
     what: "[programs.localnet] sigma_launchpad",
     re: new RegExp(`^sigma_launchpad = "(${B58})"`, "m"),
@@ -217,8 +225,11 @@ for (const s of IDL_DERIVED) {
 /** LIVE-COUPLED exemptions. Each names a file that legitimately carries a prior
  *  launchpad id because it addresses what is DEPLOYED, not what is BUILT. */
 const LIVE_COUPLED: Record<string, string> = {
-  "scripts/verify-deployed-programs.sh":
-    "inventory of ids to dump and hash ON CHAIN. v1 IS deployed; the script's job is to report what lives there.",
+  // scripts/verify-deployed-programs.sh was exempted here while its inventory
+  // still named the v1 launchpad id. Its id list was rewritten to the ids that
+  // are live now (none of them a prior launchpad id), so the entry matched
+  // nothing and §D2 failed on it — exactly the rot §D2 exists to catch. Removed;
+  // the sweep covers that file like any other now.
   "scripts/backfill-bigred-state.ts":
     "ops backfill over EXISTING markets, which belong to v1. v2 has zero markets, so pointing this at declare_id would make it a no-op.",
   "scripts/ops/run-sidecars.sh":

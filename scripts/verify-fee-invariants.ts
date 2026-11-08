@@ -29,6 +29,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";
+import { readSolResolved } from "./lib/sol-libs.mjs";
 import { CHAINS } from "../src/lib/marketTokens/dexscreener";
 import {
   bondingTierFor,
@@ -70,6 +71,13 @@ const ROOT = join(__dirname, "..");
 // quoting a different number is lying about the price").
 const LAUNCHPAD_RS = join(ROOT, "programs/sigma-launchpad/src/constants.rs");
 const CURVE_SOL = join(ROOT, "contracts/evm/SigmaBondingCurve.sol");
+// The EVM fee arithmetic's ONE source since the per-token split (stage 1): the
+// legs, the split cuts, the Golden Hour waiver and the split rules live in
+// this inlined library, and every venue calls it. Body checks read the
+// formula HERE and the venue's CALL there (scripts/lib/sol-libs.mjs resolves
+// the venues' constant aliases to this file's literals).
+const FEE_LIB_SOL = join(ROOT, "contracts/evm/SigmaFeeSplit.sol");
+const solFn = (src: string, name: string) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n    \\}`))?.[0] ?? "";
 const DEX_RS = join(ROOT, "programs/sigma-dex/src/constants.rs");
 
 let failures = 0;
@@ -94,7 +102,9 @@ function rustConst(file: string, name: string): number | null {
 
 /** The same, for `uint16 public constant NAME = 123;` in Solidity. */
 function solConst(file: string, name: string): number | null {
-  const src = stripComments(readFileSync(file, "utf8"), ".sol");
+  // Library aliases resolved first (scripts/lib/sol-libs.mjs): the venues
+  // declare `X = SigmaFeeSplit.X`, and the literal lives in the library.
+  const src = stripComments(readSolResolved(file), ".sol");
   const m = src.match(new RegExp(`uint16 public constant ${name}\\s*=\\s*(\\d+)`));
   return m ? Number(m[1]) : null;
 }
@@ -882,23 +892,36 @@ function main() {
     // property on this chain, which is why the single write is pinned.
     {
       const curveSrc = stripComments(readFileSync(CURVE_SOL, "utf8"), ".sol");
-      const remainder = curveSrc.match(/treasuryCut\s*=\s*fee\s*-\s*creatorLeg\s*-\s*lpCut\s*;/g) ?? [];
+      const feeLibSrc = stripComments(readFileSync(FEE_LIB_SOL, "utf8"), ".sol");
+      // The remainder is SigmaFeeSplit.legs; the curve must take its legs
+      // from there and write treasuryCut nowhere itself.
+      const LEGS_CALL = "(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut) = SigmaFeeSplit.legs(fee);";
+      check(
+        curveSrc.split(LEGS_CALL).length === 2 && !/fee \* (?:CREATOR|LP|TREASURY)_FEE_BPS/.test(solFn(curveSrc, "_routeFee")),
+        "BY SOURCE: SigmaBondingCurve._routeFee takes its three legs from SigmaFeeSplit.legs(fee) — once — and re-derives none locally"
+      );
+      const remainder = feeLibSrc.match(/treasuryCut\s*=\s*fee\s*-\s*creatorLeg\s*-\s*lpCut\s*;/g) ?? [];
       check(
         remainder.length === 1,
-        `BY SOURCE: SigmaBondingCurve takes the treasury as the remainder after the creator LEG + lp (${remainder.length} site) — before the leg is divided`
+        `BY SOURCE: SigmaFeeSplit.legs takes the treasury as the remainder after the creator LEG + lp (${remainder.length} site) — before the leg is divided`
       );
       // ⚠️ COMPOUND ASSIGNMENTS COUNT. This matched `treasuryCut =` only, so a
       // `treasuryCut -= x;` would have passed it while the sentence it prints
       // was false. Widened to every assignment operator; the count stays ONE.
       // The split (2026-10-11) divides the CREATOR leg and never touches this
       // remainder, which is exactly what the single write proves.
-      const anyTreasuryWrite = curveSrc.match(/\btreasuryCut\b\s*[-+*/]?=(?!=)/g) ?? [];
+      const anyTreasuryWrite = [
+        ...(feeLibSrc.match(/\btreasuryCut\b\s*[-+*/]?=(?!=)/g) ?? []),
+        ...(curveSrc.replace(LEGS_CALL, "").match(/\btreasuryCut\b\s*[-+*/]?=(?!=)/g) ?? []),
+      ];
       check(
         anyTreasuryWrite.length === 1,
         `  └ and that remainder is the ONLY write to treasuryCut (${anyTreasuryWrite.length}, compound assignments included) — nothing re-cuts Sigma's leg afterwards, no share of the split included`
       );
       check(
-        /devCut\s*=\s*creatorLeg\s*-\s*teamCut\s*-\s*holdersCut\s*;/.test(curveSrc) && !/referralCut/.test(curveSrc),
+        /devCut\s*=\s*creatorLeg\s*-\s*teamCut\s*-\s*holdersCut\s*;/.test(solFn(feeLibSrc, "cuts")) &&
+          /SigmaFeeSplit\.cuts\(creatorLeg, s\.teamBps, s\.holdersBps\)/.test(curveSrc) &&
+          !/referralCut/.test(curveSrc + feeLibSrc),
         "  └ and the leg is divided INSIDE itself — the dev share is the leg less team and holders — with no referral term left anywhere in the contract"
       );
     }
@@ -1421,6 +1444,12 @@ function main() {
     // and nowhere else, comments included; and `ContractPick`, the type every
     // state, payload and wire field of the pick is built from, has no member
     // for it. The other four surfaces keep the bare ban unchanged.
+    //
+    // RE-PINNED 2026-11-06, BY DESIGN (docs/zero-capital-launch-2026-11-06.md
+    // §5.4 / §8.1): Zero Capital is a THIRD SELECTABLE card ("Zero Capital"),
+    // so ContractPick grows to "bigred" | "gold" | "zerocap" — three pickable
+    // plus the one listed. Bagwork's shape does not move: still exactly ONE
+    // non-selectable entry, still named nowhere else, still no type member.
     const COMPOSER = "src/components/launchpad/LaunchCreateInline.tsx";
     const NO_BAGWORK_SURFACE = [
       "src/lib/solana/launchPipeline.ts",
@@ -1468,16 +1497,34 @@ function main() {
       );
       const pickType = stripComments(composerSrc, ".tsx").match(/type ContractPick = ([^;]+);/);
       check(
-        pickType !== null && pickType[1].replace(/\s+/g, " ").trim() === '"bigred" | "gold"',
-        "§4d ContractPick is exactly \"bigred\" | \"gold\" — the pick's type has no member for Bagwork, so no state or payload can carry it",
+        pickType !== null && pickType[1].replace(/\s+/g, " ").trim() === '"bigred" | "gold" | "zerocap"',
+        "§4d ContractPick is exactly \"bigred\" | \"gold\" | \"zerocap\" (Zero Capital appended 2026-11-06) — the pick's type has no member for Bagwork, so no state or payload can carry it",
         pickType ? `ContractPick = ${pickType[1].trim()}` : "type ContractPick not found in the composer"
       );
     }
+    // RE-PINNED 2026-11-07, BY DESIGN (founder: "remove every coming-soon
+    // badge from those four doors so all are selectable"). The /create
+    // console's Bagwork door OPENS now — its `built: false` flag and the
+    // "Coming" badge are gone — but the console signs its Solana launches
+    // through runFairLaunchPipeline, whose `contractPick` is the pipeline's
+    // LaunchContractPick (no Bagwork member), so the console must refuse a
+    // picked Bagwork at the submit row with ONE named sentence and never hand
+    // it to the pipeline. The pin moves to exactly that shape: the door
+    // exists, the refusal sentence exists, and `submitState` routes the pick
+    // to it. The four NO_BAGWORK_SURFACE files and the composer's shape above
+    // are unchanged.
     const consoleSrc = readFileSync(join(ROOT, "src/components/create/CreateConsole.tsx"), "utf8");
     check(
-      /id: "bagwork",\s*name: "Bagwork",\s*line: "[^"]*",\s*built: false,/.test(consoleSrc),
-      "§4d the /create console's Bagwork chip stays `built: false`",
-      "the console's CONTRACTS entry for bagwork is missing or no longer `built: false`"
+      /id: "bagwork",\s*name: "Bagwork",\s*line: "[^"]*",\s*\}/.test(consoleSrc),
+      "§4d the /create console lists a Bagwork door (no `built` flag, no badge — founder 2026-11-07)",
+      "the console's CONTRACTS entry for bagwork is missing or has grown fields"
+    );
+    check(
+      /const BAGWORK_NOT_WIRED =\s*"Bagwork's create path isn't wired yet — its fee split isn't on chain, so nothing can sign a Bagwork launch today\. Pick another contract\.";/.test(consoleSrc) &&
+        /contract === "bagwork"\s*\?\s*\{ enabled: false, reason: BAGWORK_NOT_WIRED \}/.test(consoleSrc) &&
+        /if \(!solanaCoin \|\| contract === null \|\| contract === "bagwork"\) return;/.test(consoleSrc),
+      "§4d the console refuses a picked Bagwork at the submit row (BAGWORK_NOT_WIRED) and submitCoin returns before the pipeline sees it",
+      "the console's Bagwork refusal (BAGWORK_NOT_WIRED in submitState and the submitCoin guard) is missing or reworded"
     );
 
     // ── Solana launchpad: the record, the ratio, the team wallet, the four sites ──
@@ -1577,12 +1624,19 @@ function main() {
       "PresaleNotRefundable", "ContributionNotClosable", "CurveNotSoldOut", "QuoteMintHasAuthority",
       "SellWorthNothing", "FeeVaultTopUpExceedsProceeds", "MigrationFeeExceedsLiquidity", "MinTokensOutZero",
     ];
+    // 6115 — Zero Capital's one (founder, 2026-11-06; docs/zero-capital-launch-
+    // 2026-11-06.md §8.1): ZeroCapAccountsMissing, raised by create_launch_zerocap
+    // when the sigma_zerocap config account has no data (initialize_config never
+    // ran on that cluster). MOVED BY DESIGN on 2026-11-06 — one more append after
+    // MinTokensOutZero (6114), never a renumbering; §B of
+    // verify-deployed-idl-parity proves the deployed tail still leads.
+    const ZEROCAP_ERRORS = ["ZeroCapAccountsMissing"];
     const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
     const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
       tailAt === 61 &&
-        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS]),
-      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114) — in §6.5's and the 2026-10-17 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115) — in §6.5's, the 2026-10-17, the 2026-11-01 review's and the 2026-11-06 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
       `appended: ${lpTail.join(", ")}`
     );
     // ── The launchpad's INSTRUCTION roster, exact (as verify-gold pins gold's) ──
@@ -1595,13 +1649,17 @@ function main() {
     // pins that nothing else slipped in. Read from the built IDL — run
     // `anchor build` first. Moved deliberately on 2026-10-17 by the five
     // pre-launch appends (create_launch_split_v2, set_marketing_mode,
-    // set_marketing_member, claim_marketing_v2, publish_curated_snapshot).
+    // set_marketing_member, claim_marketing_v2, publish_curated_snapshot), and
+    // again on 2026-11-06 by Zero Capital's ONE append (create_launch_zerocap —
+    // docs/zero-capital-launch-2026-11-06.md §8.1: v2's eleven args, v2's
+    // accounts plus the four zerocap slots, sharing the create body through
+    // the crate-level SplitCreateParts seam so no second door opened).
     {
       const idlPath = join(ROOT, "target/idl/sigma_launchpad.json");
       const LAUNCHPAD_INSTRUCTIONS = [
         "buy", "buy_v2", "claim_marketing", "claim_marketing_v2", "claim_presale", "claim_reflections",
         "configure_big_red", "create_launch", "create_launch_bagwork", "create_launch_gold", "create_launch_marketing",
-        "create_launch_split", "create_launch_split_v2", "execute_big_red", "graduate", "init_big_red_state",
+        "create_launch_split", "create_launch_split_v2", "create_launch_zerocap", "execute_big_red", "graduate", "init_big_red_state",
         "init_quote_config", "initialize_config", "migrate", "pay_paper_hands_tax", "publish_curated_snapshot",
         "publish_marketing_snapshot", "reclaim_big_red", "sell", "sell_v2", "set_launch_referral",
         "set_marketing_authority", "set_marketing_member", "set_marketing_mode", "settle_marketing",
@@ -1622,8 +1680,14 @@ function main() {
           ? "target/idl/sigma_launchpad.json is missing — run `anchor build`"
           : `extra: ${lpIdlIx.filter((n) => !LAUNCHPAD_INSTRUCTIONS.includes(n)).join(", ") || "none"}; missing: ${LAUNCHPAD_INSTRUCTIONS.filter((n) => !lpIdlIx.includes(n)).join(", ") || "none"}`
       );
+      // The body took a lifetime on 2026-11-06 (`fn create_launch_split_impl<'info>(`)
+      // so v1, v2 and create_launch_zerocap can hand it borrowed account parts
+      // (SplitCreateParts) instead of a Context — the regex admits the generic
+      // so the pin keeps measuring PLACEMENT (crate-level, before the mod),
+      // which is the thing that stops it becoming a door.
+      const implAt = lpLib.search(/\nfn create_launch_split_impl(<'info>)?\(/);
       check(
-        /\nfn create_launch_split_impl\(/.test(lpLib) && lpLib.indexOf("fn create_launch_split_impl(") < lpLib.indexOf("pub mod sigma_launchpad"),
+        implAt >= 0 && implAt < lpLib.indexOf("pub mod sigma_launchpad"),
         "the shared create body (fn create_launch_split_impl) is crate-level, declared before `pub mod sigma_launchpad` — not a third create door"
       );
     }
@@ -1696,6 +1760,7 @@ function main() {
     // and the legs sum in THREE terms. §2b and §3b pin the figures; this pins
     // the division.
     const curveSol = stripComments(readFileSync(CURVE_SOL, "utf8"), ".sol");
+    const feeLibSol = stripComments(readFileSync(FEE_LIB_SOL, "utf8"), ".sol");
     const poolSol = stripComments(readFileSync(join(ROOT, "contracts/evm/SigmaPool.sol"), "utf8"), ".sol");
     check(
       solConst(CURVE_SOL, "CREATOR_FEE_BPS") === 70 && solConst(CURVE_SOL, "REFERRAL_FEE_BPS") === null,
@@ -1704,12 +1769,15 @@ function main() {
     check(
       /mapping\(address => LaunchSplit\) public splits;/.test(curveSol) &&
         /function createLaunchSplit\(/.test(curveSol) &&
-        /if \(uint256\(s\.teamBps\) \+ s\.devBps \+ s\.holdersBps != CREATOR_FEE_BPS\) revert SplitSumMismatch\(\);/.test(curveSol),
-      "and records the split per token (splits[token]) from createLaunchSplit, refusing a sum that is not the leg (SplitSumMismatch)"
+        /SigmaFeeSplit\.checkSplit\(\s*s\.teamWallet, s\.teamBps, s\.devBps, s\.holdersBps, s\.hourUtc, msg\.sender, bigRedBuybackBps\s*\)/.test(curveSol) &&
+        /if \(uint256\(teamBps\) \+ devBps \+ holdersBps != CREATOR_FEE_BPS\) revert SplitSumMismatch\(\);/.test(solFn(feeLibSol, "checkSplit")),
+      "and records the split per token (splits[token]) from createLaunchSplit, refusing a sum that is not the leg (SplitSumMismatch, in SigmaFeeSplit.checkSplit)"
     );
     check(
-      /uint256 creatorLeg = \(fee \* CREATOR_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 lpCut = \(fee \* LP_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 treasuryCut = fee - creatorLeg - lpCut;/.test(curveSol) &&
-        /uint256 teamCut = _shareOfLeg\(creatorLeg, s\.teamBps\);\s*uint256 holdersCut = _shareOfLeg\(creatorLeg, s\.holdersBps\);\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(curveSol) &&
+      /uint256 creatorLeg = \(fee \* CREATOR_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 lpCut = \(fee \* LP_FEE_BPS\) \/ TRADE_FEE_BPS;\s*uint256 treasuryCut = fee - creatorLeg - lpCut;/.test(solFn(feeLibSol, "legs")) &&
+        /uint256 teamCut = shareOfLeg\(creatorLeg, teamBps\);\s*uint256 holdersCut = shareOfLeg\(creatorLeg, holdersBps\);\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(solFn(feeLibSol, "cuts")) &&
+        /\(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut\) = SigmaFeeSplit\.legs\(fee\);/.test(curveSol) &&
+        /SigmaFeeSplit\.cuts\(creatorLeg, s\.teamBps, s\.holdersBps\)/.test(curveSol) &&
         /claimable\[s\.teamWallet\] \+= teamCut;/.test(curveSol) &&
         /claimable\[m\.token\] \+= holdersCut;/.test(curveSol) &&
         /claimable\[m\.bigRed == address\(0\) \? m\.creator : m\.bigRed\] \+= devCut;/.test(curveSol) &&
@@ -1717,9 +1785,46 @@ function main() {
       "and _routeFee divides the leg by the same floor-floor-remainder rule — team to the locked wallet, holders to the Gold token, the dev to the creator or the Big Red vault (O3) — with Sigma's treasury the remainder of the FEE, untouched by any share"
     );
     check(
-      /function _shareOfLeg\(uint256 creatorLeg, uint16 share\)[\s\S]{0,200}?\(creatorLeg \* share\) \/ CREATOR_FEE_BPS/.test(curveSol),
-      "and _shareOfLeg is `leg × share / CREATOR_FEE_BPS` — the ratio, with the chain's own leg as the denominator"
+      /function shareOfLeg\(uint256 creatorLeg, uint16 share\)[\s\S]{0,200}?\(creatorLeg \* share\) \/ CREATOR_FEE_BPS/.test(feeLibSol),
+      "and SigmaFeeSplit.shareOfLeg is `leg × share / CREATOR_FEE_BPS` — the ratio, with the chain's own leg as the denominator"
     );
+    // ── The per-token SigmaMarket (one per launch, created by
+    // SigmaLaunchFactory): the SAME library division, credited from the
+    // market's IMMUTABLE split — no storage record and no argument can reach
+    // a destination. The factory publishes the constants as library aliases.
+    {
+      const marketSol = stripComments(readFileSync(join(ROOT, "contracts/evm/SigmaMarket.sol"), "utf8"), ".sol");
+      const factorySol = join(ROOT, "contracts/evm/SigmaLaunchFactory.sol");
+      const mRoute = solFn(marketSol, "_routeFee");
+      check(
+        solConst(factorySol, "TRADE_FEE_BPS") === 130 &&
+          solConst(factorySol, "CREATOR_FEE_BPS") === 70 &&
+          solConst(factorySol, "LP_FEE_BPS") === 20 &&
+          solConst(factorySol, "TREASURY_FEE_BPS") === 40 &&
+          solConst(factorySol, "REFERRAL_FEE_BPS") === null &&
+          !/REFERRAL_FEE_BPS|referralCut/.test(marketSol),
+        "SigmaLaunchFactory publishes 130 = 70 + 20 + 40 from SigmaFeeSplit, and neither it nor SigmaMarket names a referral constant"
+      );
+      check(
+        mRoute.includes("(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut) = SigmaFeeSplit.legs(fee);") &&
+          /SigmaFeeSplit\.cuts\(creatorLeg, _teamBps, _holdersBps\)/.test(mRoute) &&
+          !/fee \* (?:CREATOR|LP|TREASURY)_FEE_BPS/.test(mRoute) &&
+          /claimable\[_teamWallet\] \+= teamCut;/.test(mRoute) &&
+          /claimable\[token\] \+= holdersCut;/.test(mRoute) &&
+          /claimable\[bigRed == address\(0\) \? creator : bigRed\] \+= devCut;/.test(mRoute) &&
+          /protocolFeeReserve \+= treasuryCut;/.test(mRoute) &&
+          !/\btreasuryCut\b\s*[-+*/]?=(?!=)/.test(mRoute.replace("(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut) = SigmaFeeSplit.legs(fee);", "")),
+        "SigmaMarket._routeFee takes its legs from SigmaFeeSplit.legs and divides the leg with SigmaFeeSplit.cuts over its IMMUTABLE split — team to the locked wallet, holders to the token, dev to the creator or Big Red — and never re-cuts Sigma's remainder"
+      );
+      check(
+        /address private immutable _teamWallet;/.test(marketSol) &&
+          /uint16 private immutable _teamBps;/.test(marketSol) &&
+          /uint16 private immutable _holdersBps;/.test(marketSol) &&
+          /SigmaFeeSplit\.checkSplit\(/.test(solFn(marketSol, "constructor") || marketSol.slice(marketSol.indexOf("constructor(Init memory p)"))) &&
+          /return SigmaFeeSplit\.holdersCutOf\(fee, _holdersBps\);/.test(marketSol),
+        "and its split is IMMUTABLE (locked forever, no setter), checked by SigmaFeeSplit.checkSplit at construction, and its Golden Hour waives the holders cut only"
+      );
+    }
     check(
       solConst(join(ROOT, "contracts/evm/SigmaPool.sol"), "CREATOR_FEE_BPS") === 70 &&
         solConst(join(ROOT, "contracts/evm/SigmaPool.sol"), "REFERRAL_FEE_BPS") === null &&
@@ -1884,11 +1989,15 @@ function main() {
       "and the EVM record route does the same — no `cashback`, the sum validated"
     );
 
-    // ── The badge vocabulary is `split | bigRed`, and the Split copy is built from the row ──
+    // ── The badge vocabulary is `split | bigRed | zeroCap`, and the Split copy is built from the row ──
+    // MOVED BY DESIGN 2026-11-06 (docs/zero-capital-launch-2026-11-06.md §5.4):
+    // Zero Capital's grant is a SUPPLY fact the Split glyph would hide, so it is
+    // a third kind — tiebreak bigRed > zeroCap > split, the split still reported
+    // beside it. Nothing else is a kind; Cashback and Gold stay retired.
     const badgesSrc = stripComments(readFileSync(join(ROOT, "src/lib/launchpad/badges.ts"), "utf8"));
     check(
-      /export type TokenContractBadge = "split" \| "bigRed";/.test(badgesSrc),
-      "TokenContractBadge is `split | bigRed` (T4) — one glyph for every split launch, Big Red when armed, nothing else is a kind"
+      /export type TokenContractBadge = "split" \| "bigRed" \| "zeroCap";/.test(badgesSrc),
+      "TokenContractBadge is `split | bigRed | zeroCap` (T4 + Zero Capital 2026-11-06) — one glyph for every split launch, Big Red when armed, Zero Capital when the row carries its grant, nothing else is a kind"
     );
     const splitRow = resolveTokenBadges({ teamBps: 10, devBps: 20, holdersBps: 20, chain: "solana" });
     check(

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# mainnet-deploy.sh — first mainnet deploy of the five whitelisted Sigma programs.
+# mainnet-deploy.sh — first mainnet deploy of the whitelisted Sigma programs (six, sigma_gold included).
 #
 # ┌──────────────────────────────────────────────────────────────────────────┐
 # │ THIS SPENDS REAL MONEY AND CANNOT BE UNDONE. It defaults to a DRY RUN.   │
@@ -92,6 +92,7 @@ LIVE=0; [ "${CONFIRM:-}" = "DEPLOY-MAINNET" ] && LIVE=1
 WHITELIST=(
  "sigma_launchpad|programs/sigma-launchpad|target/deploy/sigma_launchpad.so|programs/sigma-launchpad/src/lib.rs|NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma"
  "sigma_dex|programs/sigma-dex|target/deploy/sigma_dex.so|programs/sigma-dex/src/lib.rs|dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma"
+ "sigma_gold|programs/sigma-gold|target/deploy/sigma_gold.so|programs/sigma-gold/src/lib.rs|9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz"
  "bounty_escrow|programs/bounty-escrow|target/deploy/bounty_escrow.so|programs/bounty-escrow/src/lib.rs|j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma"
  "prediction_escrow|programs/prediction-escrow|target/deploy/prediction_escrow.so|programs/prediction-escrow/src/lib.rs|j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"
  "diamonds_settlement|src/lib/diamonds/onchain/program/programs/diamonds-settlement|src/lib/diamonds/onchain/program/target/deploy/diamonds_settlement.so|src/lib/diamonds/onchain/program/programs/diamonds-settlement/src/lib.rs|7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J"
@@ -136,8 +137,10 @@ step "3 · required funding (1x — see note)"
 # BUFFER, not from --max-len. Proven on chain — every devnet programdata is
 # exactly .so + 45 bytes. So 2x headroom is never actually purchased, and
 # gating on it demanded ~2x the capital the run can ever spend. Verified 1x
-# total for these five: 10.4281 SOL (equal, to the lamport, to the rent already
-# sitting in the five live devnet programdata accounts).
+# total for the original five: 10.4281 SOL (equal, to the lamport, to the rent
+# then sitting in the five devnet programdata accounts). Historical: the gate
+# below computes the live figure from the .so sizes — 19.8682 SOL for the six
+# (sigma_gold added, launchpad 1,804,128 B) as of 2026-11-06.
 # --max-len has been removed from step 9 so the gate and the spend agree by
 # construction. Upgrade headroom is added afterwards with `solana program extend`.
 #
@@ -300,6 +303,27 @@ LP_NEW=$([ "$LIVE" = "1" ] && solana-keygen pubkey "$KEYS_DIR/sigma_launchpad-ma
 [ -n "$LP_OLD" ] || die "sigma-dex LAUNCHPAD_PROGRAM_ID pin not found"
 run sed -i '' "s|$LP_OLD|$LP_NEW|g" "$REPO/programs/sigma-dex/src/constants.rs"
 say "   CROSS-PIN: sigma-dex constants.rs LAUNCHPAD_PROGRAM_ID → $LP_NEW"
+# ── sigma_gold's three cross-pins (Gold is REQUIRED: every v3 mint's transfer
+# hook names it, so a launchpad without it cannot create a hooked market) ──
+#   · sigma-gold LAUNCHPAD_PROGRAM_ID — only the launchpad's market PDA may open
+#     a Gold market; a stale pin fails every create's CPI on seeds.
+#   · sigma-launchpad GOLD_PROGRAM_ID — compile-time asserted == sigma_gold::ID,
+#     so a miss fails `anchor build` rather than shipping.
+#   · sigma-dex GOLD_PROGRAM_ID — the DEX's hook recognition and Gold routing.
+# Read out of the files, never restated, for the reason given above.
+GOLD_LP_OLD="$(grep -oE 'pubkey!\("[1-9A-HJ-NP-Za-km-z]{32,44}"\)' "$REPO/programs/sigma-gold/src/constants.rs" | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1 || true)"
+[ -n "$GOLD_LP_OLD" ] || die "sigma-gold LAUNCHPAD_PROGRAM_ID pin not found"
+[ "$GOLD_LP_OLD" = "$LP_OLD" ] || die "sigma-gold's launchpad pin ($GOLD_LP_OLD) differs from sigma-dex's ($LP_OLD) — fix the drift on devnet first"
+run sed -i '' "s|$GOLD_LP_OLD|$LP_NEW|g" "$REPO/programs/sigma-gold/src/constants.rs"
+say "   CROSS-PIN: sigma-gold constants.rs LAUNCHPAD_PROGRAM_ID → $LP_NEW"
+GOLD_OLD="$(grep -A1 'pub const GOLD_PROGRAM_ID' "$REPO/programs/sigma-launchpad/src/constants.rs" | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1 || true)"
+GOLD_NEW=$([ "$LIVE" = "1" ] && solana-keygen pubkey "$KEYS_DIR/sigma_gold-mainnet.json" || echo "<mainnet-id>")
+[ -n "$GOLD_OLD" ] || die "sigma-launchpad GOLD_PROGRAM_ID pin not found"
+grep -q "pub const GOLD_PROGRAM_ID: Pubkey = pubkey!(\"$GOLD_OLD\")" "$REPO/programs/sigma-dex/src/constants.rs" \
+  || die "sigma-dex GOLD_PROGRAM_ID does not equal the launchpad's ($GOLD_OLD) — fix the drift on devnet first"
+run sed -i '' "s|$GOLD_OLD|$GOLD_NEW|g" "$REPO/programs/sigma-launchpad/src/constants.rs"
+run sed -i '' "s|$GOLD_OLD|$GOLD_NEW|g" "$REPO/programs/sigma-dex/src/constants.rs"
+say "   CROSS-PIN: sigma-launchpad + sigma-dex constants.rs GOLD_PROGRAM_ID → $GOLD_NEW"
 
 step "6b · Anchor.toml [programs.mainnet]"
 # Anchor tooling and the localnet test suite read program ids from Anchor.toml
@@ -353,7 +377,7 @@ run bash -c "cd '$DIAMONDS_WS' && anchor build"
 say "   ⚠ anchor build clobbers target/idl/sigma_dex.json with the test-only twin's IDL."
 say "     Regenerate: anchor idl build -p sigma_dex"
 
-step "8 · verify declare_id == keypair for all five, BEFORE any deploy"
+step "8 · verify declare_id == keypair for every whitelisted program, BEFORE any deploy"
 if [ "$LIVE" = "1" ]; then
   for e in "${WHITELIST[@]}"; do
     IFS='|' read -r NAME DIR SO IDFILE OLDID <<<"$e"
@@ -363,6 +387,11 @@ if [ "$LIVE" = "1" ]; then
   done
   grep -q "$LP_NEW" "$REPO/programs/sigma-dex/src/constants.rs" || die "dex pin does not match the mainnet launchpad id"
   say "   ✓ dex LAUNCHPAD_PROGRAM_ID == launchpad mainnet id"
+  grep -q "$LP_NEW" "$REPO/programs/sigma-gold/src/constants.rs" || die "gold's launchpad pin does not match the mainnet launchpad id"
+  say "   ✓ gold LAUNCHPAD_PROGRAM_ID == launchpad mainnet id"
+  grep -q "$GOLD_NEW" "$REPO/programs/sigma-launchpad/src/constants.rs" || die "launchpad GOLD_PROGRAM_ID does not match the mainnet gold id"
+  grep -q "$GOLD_NEW" "$REPO/programs/sigma-dex/src/constants.rs" || die "dex GOLD_PROGRAM_ID does not match the mainnet gold id"
+  say "   ✓ launchpad + dex GOLD_PROGRAM_ID == gold mainnet id"
 else
   say "   [dry-run] skipped"
 fi
@@ -404,13 +433,13 @@ for e in "${WHITELIST[@]}"; do
   fi
 done
 
-step "10 · initialize_config on all five"
+step "10 · initialize_config on the five that have one (sigma_gold has no global config)"
 run node "$REPO/scripts/mainnet-init-configs.mjs"
 
 step "11 · repoint the verifier at mainnet and prove the bytecode"
 # The verifier's PROGRAMS array ships with DEVNET ids, so running it against
-# mainnet unchanged reports five NOT DEPLOYEDs that mean nothing. Rewrite the
-# array to the ids just deployed, then require all five to match.
+# mainnet unchanged reports NOT DEPLOYEDs that mean nothing. Rewrite the
+# array to the ids just deployed, then require every whitelisted one to match.
 VERIFIER="$REPO/scripts/verify-deployed-programs.sh"
 if [ "$LIVE" = "1" ]; then
   [ -f "$VERIFIER" ] || die "verifier not found at $VERIFIER"
@@ -435,15 +464,16 @@ if [ "$LIVE" = "1" ]; then
   sed 's/^/     /' "$VOUT"
   MATCHES=$(grep -c '✓ MATCHES' "$VOUT" || true)
   say ""
-  # Five whitelisted programs, five ✓ MATCHES. The verifier no longer emits a
-  # sixth "bigred / NOT DEPLOYED" line — that crate and its id are gone.
-  [ "${MATCHES:-0}" -ge 5 ] || die "verifier reported ${MATCHES:-0} '✓ MATCHES', expected 5.
+  # One ✓ MATCHES per whitelisted program (sigma_gold included). Counted from
+  # the WHITELIST, not a literal, so adding a program cannot leave this short.
+  WANT_MATCHES=${#WHITELIST[@]}
+  [ "${MATCHES:-0}" -ge "$WANT_MATCHES" ] || die "verifier reported ${MATCHES:-0} '✓ MATCHES', expected $WANT_MATCHES.
   Live mainnet bytecode does NOT match the local builds. Do NOT cut Vercel over.
   Full output: $VOUT"
-  say "   ✓ all five match local builds"
+  say "   ✓ all $WANT_MATCHES match local builds"
 else
-  say "   [dry-run] would repoint PROGRAMS to the five mainnet ids, run the"
-  say "   verifier against $RPC, and require 5 '✓ MATCHES' before continuing."
+  say "   [dry-run] would repoint PROGRAMS to the ${#WHITELIST[@]} mainnet ids, run the"
+  say "   verifier against $RPC, and require ${#WHITELIST[@]} '✓ MATCHES' before continuing."
 fi
 
 step "12 · HOLD"

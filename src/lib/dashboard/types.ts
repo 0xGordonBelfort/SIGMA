@@ -41,6 +41,17 @@ export interface LaunchFeatures {
   /** A MarketingCampaign row is attached to the launch. Optional for the same
    *  fixture reason; the server fill always sets it. */
   marketing?: boolean;
+  /** Zero Capital (docs/zero-capital-launch-2026-11-06.md §8): the creator
+   *  grant in BASE UNITS as a decimal string (`TokenLaunch.zeroCapGrant`,
+   *  3e13 is past Number's safe range), or null for every other launch.
+   *  Optional for the fixture reason; the server fill always sets it. The
+   *  read-back (lib/dashboard/readBack.ts) names the contract "Zero Capital"
+   *  for any present value and withholds Big Red arming, as the composer
+   *  promised; the Zero Capital card reads the grant's live state off chain. */
+  zeroCapGrant?: string | null;
+  /** When the indexer saw the grant claimed (ISO); null while it sits in the
+   *  vault. The chain's `ZeroCapGrant.claimed_at` is the authority. */
+  zeroCapClaimedAt?: string | null;
 }
 
 /* ── Pre-launch marketing (the Managed lists box's Pre-launch tab) ─────────

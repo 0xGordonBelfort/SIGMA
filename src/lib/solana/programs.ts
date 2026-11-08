@@ -64,6 +64,22 @@ import {
   MEMBER_STATUS_CLEARED,
   MEMBER_STATUS_REMOVED,
 } from "@/lib/marketing/constants";
+// ── Zero Capital (docs/zero-capital-launch-2026-11-06.md §8.1) ──
+// The create names the sigma-zerocap program and its three PDAs; the claim is
+// an instruction OF that program. zerocap/pda.ts imports only programIds and
+// its own constants, so this is not a module cycle.
+import {
+  ZerocapProgramNotConfiguredError,
+  isZerocapProgramConfigured,
+  zerocapConfigPda,
+  zerocapGrantPda,
+  zerocapProgramId,
+  zerocapVaultPda,
+} from "@/lib/zerocap/pda";
+// The composite hook's extras for the claim's vault → creator transfer, the
+// same derivation the marketing claim appends (same cycle shape as the
+// appendHookAccounts import above: nothing is read at module load).
+import { goldHookAccountMetas } from "@/lib/gold/hookAccounts";
 
 /* ── Program IDs ─────────────────────────────────────────────── */
 //
@@ -1561,6 +1577,36 @@ export interface CreateLaunchSplitInstructionArgs {
  *  holders share on a pair market, a fixed raise with something to reflect,
  *  a marketing figure outside the slider or the window — before a signature. */
 export function buildCreateLaunchSplitInstruction(args: CreateLaunchSplitInstructionArgs): TransactionInstruction {
+  const { keys, argBytes, curated } = prepareCreateLaunchSplit(args);
+  return new TransactionInstruction({
+    programId: SIGMA_PROGRAM_ID,
+    keys,
+    data: Buffer.from(
+      concatBytes(
+        curated ? IX_CREATE_LAUNCH_SPLIT_V2_DISCRIMINATOR : IX_CREATE_LAUNCH_SPLIT_DISCRIMINATOR,
+        argBytes,
+        // v2 only: the mode byte (1 = founder-curated). Never sent on v1 — an
+        // extra byte there would be ignored by Anchor's dispatch and the
+        // allocation silently farmed.
+        curated ? encodeU8(MARKETING_MODE_CURATED) : new Uint8Array(0)
+      )
+    ),
+  });
+}
+
+/** The split create's shared preparation — the input rule, the Gold gate,
+ *  the seventeen CreateLaunchSplit accounts in IDL order and the ten
+ *  arguments' 82 bytes (everything after the discriminator, before the v2
+ *  mode byte). Factored out so create_launch_zerocap, which is "the split
+ *  create plus four accounts", builds from the SAME list and the SAME bytes
+ *  rather than a copy that could drift; the v1/v2 builder above is unchanged
+ *  on the wire (verify-client-ordinals pins it by content). */
+function prepareCreateLaunchSplit(args: CreateLaunchSplitInstructionArgs): {
+  keys: AccountMeta[];
+  argBytes: Uint8Array;
+  curated: boolean;
+  marketing: { bps: number; windowSeconds: number } | null;
+} {
   if (args.whitelistRoot.length !== 32) {
     throw new Error(`whitelist_root must be 32 bytes, got ${args.whitelistRoot.length}`);
   }
@@ -1603,51 +1649,150 @@ export function buildCreateLaunchSplitInstruction(args: CreateLaunchSplitInstruc
   const [vaultToken] = deriveSigmaVault(args.mint);
   const [vault] = deriveSigmaVaultAuthority(args.mint);
   const teamWallet = args.teamWallet ?? PublicKey.default;
+  const keys: AccountMeta[] = [
+    // 0-6: the create_launch prefix, one difference — the mint does not sign.
+    { pubkey: config, isSigner: false, isWritable: true },
+    { pubkey: market, isSigner: false, isWritable: true },
+    { pubkey: args.mint, isSigner: false, isWritable: true },
+    { pubkey: vaultToken, isSigner: false, isWritable: true },
+    { pubkey: vault, isSigner: false, isWritable: false },
+    { pubkey: args.creator, isSigner: true, isWritable: true },
+    { pubkey: deriveBigRedState(args.mint)[0], isSigner: false, isWritable: true },
+    // 7-9: the Gold program's PDAs, derived under ITS id — all created by
+    // the initialize CPI (rent from `creator`), so all writable.
+    { pubkey: goldConfigPda(args.mint), isSigner: false, isWritable: true },
+    { pubkey: goldVaultPda(args.mint), isSigner: false, isWritable: true },
+    { pubkey: goldExtraAccountMetasPda(args.mint), isSigner: false, isWritable: true },
+    // 10: the split record, `init` here and never written again.
+    { pubkey: deriveLaunchSplit(args.mint)[0], isSigner: false, isWritable: true },
+    // 11-12: the marketing allocation and its vault — Anchor Optionals.
+    marketing ? META(deriveMarketingAllocation(args.mint)[0], true) : META(SIGMA_PROGRAM_ID, false),
+    marketing ? META(deriveMarketingVault(args.mint)[0], true) : META(SIGMA_PROGRAM_ID, false),
+    // 13: the program the handler CPIs, pinned by address on chain.
+    { pubkey: goldProgramId(), isSigner: false, isWritable: false },
+    // 14-16: Token-2022 (the only program a hooked mint can live under).
+    { pubkey: TOKEN_2022_PROGRAM_ID, isSigner: false, isWritable: false },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
+  ];
+  const argBytes = concatBytes(
+    encodeU8(args.mode),
+    args.whitelistRoot,
+    encodeU32(args.delaySeconds),
+    encodeU8(args.hourUtc),
+    teamWallet.toBytes(),
+    encodeU16(args.teamBps),
+    encodeU16(args.devBps),
+    encodeU16(args.holdersBps),
+    encodeU16(marketing ? marketing.bps : 0),
+    encodeU32(marketing ? marketing.windowSeconds : 0)
+  );
+  return { keys, argBytes, curated, marketing };
+}
+
+/* ── Zero Capital — create_launch_zerocap and the grant's claim ──────────────
+ *
+ * docs/zero-capital-launch-2026-11-06.md §8 "FINALIZED", §8.1. A Zero Capital
+ * launch is the Gold Standard create plus one extra mint-to: on top of the
+ * curve's billion the launchpad mints exactly 3% of the FINAL supply —
+ * 30,927,835.05… tokens (founder change 3) — into a vault owned by
+ * sigma-zerocap, and the creator claims it once the curve's FDV has HELD the
+ * unlock stamped into the grant for the stamped window (≈ $10K; the chain's
+ * figure is lamports from ZeroCapConfig; founder change 2: an `arm` starts
+ * the window, a `challenge` resets it on a dip). No SOL up front, no opening
+ * buy: the creator is paid in tokens. Curve math, fee split, hook and DEX
+ * admission are untouched — a Zero Capital market IS a split market.
+ *
+ * ON THE WIRE the create is create_launch_split_v2's seventeen accounts and
+ * eleven arguments — ALWAYS the v2 shape, marketing_mode included (0 farmed /
+ * 1 curated), because the new instruction has one wire, not two — then four
+ * appended accounts: zerocap_config (read), zerocap_grant (writable, created
+ * by the record_grant CPI), zerocap_vault (writable, created by the same CPI),
+ * zerocap_program, and a fifth — the native-SOL quote lock at ["quote_vault",
+ * mint] (writable, `init` by the launchpad), which keeps the market
+ * lamport-denominated for life. The grant size is NOT an argument: it is the
+ * program's constant, so there is nothing to tune and nothing to mis-send.
+ *
+ * The claim is sigma_zerocap::claim(): the creator signs, the program reads
+ * the launchpad's Market by offset, and the vault → creator transfer is a
+ * hooked transfer_checked whose extras ride as REMAINING accounts — the Gold
+ * composite list for (source owner = the grant PDA, destination owner = the
+ * creator), exactly the derivation the marketing claim appends.
+ */
+
+/** sha256("global:create_launch_zerocap")[..8]. Computed here rather than
+ *  pasted: the instruction is not in a deployed IDL yet, and
+ *  verify-client-ordinals compares the builder's bytes against the IDL once
+ *  the program append lands. */
+const IX_CREATE_LAUNCH_ZEROCAP_DISCRIMINATOR = instructionDiscriminator("create_launch_zerocap");
+/** sha256("global:claim")[..8] on sigma_zerocap — [62, 198, 214, 193, 213, 159, 108, 210]. */
+const IX_ZEROCAP_CLAIM_DISCRIMINATOR = instructionDiscriminator("claim");
+/** sha256("global:arm")[..8] on sigma_zerocap — [230, 51, 249, 116, 166, 65, 21, 70],
+ *  pinned by the program's unit test alongside the event discriminators. */
+const IX_ZEROCAP_ARM_DISCRIMINATOR = instructionDiscriminator("arm");
+/** sha256("global:challenge")[..8] on sigma_zerocap — [16, 107, 14, 39, 244, 150, 81, 187]. */
+const IX_ZEROCAP_CHALLENGE_DISCRIMINATOR = instructionDiscriminator("challenge");
+
+/** create_launch_zerocap: CreateLaunchSplit's 17 + the four Zero Capital
+ *  slots + the native-SOL quote lock (slot 21, see the builder). */
+export const CREATE_LAUNCH_ZEROCAP_ACCOUNT_COUNT = CREATE_LAUNCH_SPLIT_ACCOUNT_COUNT + 5;
+
+/** ["quote_vault", mint] on the launchpad — the address `init_quote_config`
+ *  must `init` its quote vault at. `create_launch_zerocap` (like the Bagwork
+ *  create) creates a `NativeQuoteLock` there, so the instruction can never
+ *  re-denominate a Zero Capital market: the grant's unlock is a LAMPORT
+ *  figure, and a quote-denominated `virtual_sol` would be compared against
+ *  it in another asset's units. */
+export function deriveZerocapQuoteLock(mint: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync([Buffer.from("quote_vault"), mint.toBuffer()], SIGMA_PROGRAM_ID)[0];
+}
+/** Always the v2 data shape: 91 bytes. */
+export const CREATE_LAUNCH_ZEROCAP_DATA_BYTES = CREATE_LAUNCH_SPLIT_V2_DATA_BYTES;
+
+/** sigma_launchpad::create_launch_zerocap(<the eleven args of
+ *  create_launch_split_v2>) — the SAME arguments as the split builder (one
+ *  input type, one input rule), the SAME seventeen accounts in the SAME order,
+ *  then zerocap_config · zerocap_grant · zerocap_vault · zerocap_program ·
+ *  quote_lock.
+ *
+ *  ⚠️ THE MINT IS NOT A SIGNER, as for the split create: the client creates it
+ *  three instructions earlier in the same transaction with exactly the
+ *  sigma-gold TransferHook and `market` as its mint authority
+ *  (useSigma.createZerocapLaunch). The program runs the split create's checks
+ *  and body, and between the LaunchSplit write and the curve mint CPIs
+ *  sigma_zerocap::record_grant (market PDA signing, creator paying), which
+ *  creates the grant row and the vault; it then mints the grant into that
+ *  vault before revoking the mint authority. Supply after: 1.03e9 tokens
+ *  (plus any marketing allocation), fixed forever.
+ *
+ *  Refuses here, before any signature, what the split builder refuses, plus
+ *  ZEROCAP_NOT_CONFIGURED when the program id is unset — a sentinel would
+ *  hand Anchor the System Program as `Program<SigmaZerocap>`. */
+export function buildCreateLaunchZerocapInstruction(args: CreateLaunchSplitInstructionArgs): TransactionInstruction {
+  if (!isZerocapProgramConfigured()) throw new ZerocapProgramNotConfiguredError();
+  const { keys, argBytes, curated } = prepareCreateLaunchSplit(args);
   return new TransactionInstruction({
     programId: SIGMA_PROGRAM_ID,
     keys: [
-      // 0-6: the create_launch prefix, one difference — the mint does not sign.
-      { pubkey: config, isSigner: false, isWritable: true },
-      { pubkey: market, isSigner: false, isWritable: true },
-      { pubkey: args.mint, isSigner: false, isWritable: true },
-      { pubkey: vaultToken, isSigner: false, isWritable: true },
-      { pubkey: vault, isSigner: false, isWritable: false },
-      { pubkey: args.creator, isSigner: true, isWritable: true },
-      { pubkey: deriveBigRedState(args.mint)[0], isSigner: false, isWritable: true },
-      // 7-9: the Gold program's PDAs, derived under ITS id — all created by
-      // the initialize CPI (rent from `creator`), so all writable.
-      { pubkey: goldConfigPda(args.mint), isSigner: false, isWritable: true },
-      { pubkey: goldVaultPda(args.mint), isSigner: false, isWritable: true },
-      { pubkey: goldExtraAccountMetasPda(args.mint), isSigner: false, isWritable: true },
-      // 10: the split record, `init` here and never written again.
-      { pubkey: deriveLaunchSplit(args.mint)[0], isSigner: false, isWritable: true },
-      // 11-12: the marketing allocation and its vault — Anchor Optionals.
-      marketing ? META(deriveMarketingAllocation(args.mint)[0], true) : META(SIGMA_PROGRAM_ID, false),
-      marketing ? META(deriveMarketingVault(args.mint)[0], true) : META(SIGMA_PROGRAM_ID, false),
-      // 13: the program the handler CPIs, pinned by address on chain.
-      { pubkey: goldProgramId(), isSigner: false, isWritable: false },
-      // 14-16: Token-2022 (the only program a hooked mint can live under).
-      { pubkey: TOKEN_2022_PROGRAM_ID, isSigner: false, isWritable: false },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
+      ...keys,
+      // 17: the unlock threshold the CPI stamps into the grant — read only.
+      META(zerocapConfigPda(), false),
+      // 18-19: created by the record_grant CPI (rent from `creator`), then
+      // the vault is minted into — both writable.
+      META(zerocapGrantPda(args.mint), true),
+      META(zerocapVaultPda(args.mint), true),
+      // 20: the program the handler CPIs, pinned by address on chain.
+      META(zerocapProgramId(), false),
+      // 21: the native-SOL quote lock, `init` by the launchpad (rent from
+      // `creator`) — writable. Squats the address init_quote_config needs.
+      META(deriveZerocapQuoteLock(args.mint), true),
     ],
     data: Buffer.from(
       concatBytes(
-        curated ? IX_CREATE_LAUNCH_SPLIT_V2_DISCRIMINATOR : IX_CREATE_LAUNCH_SPLIT_DISCRIMINATOR,
-        encodeU8(args.mode),
-        args.whitelistRoot,
-        encodeU32(args.delaySeconds),
-        encodeU8(args.hourUtc),
-        teamWallet.toBytes(),
-        encodeU16(args.teamBps),
-        encodeU16(args.devBps),
-        encodeU16(args.holdersBps),
-        encodeU16(marketing ? marketing.bps : 0),
-        encodeU32(marketing ? marketing.windowSeconds : 0),
-        // v2 only: the mode byte (1 = founder-curated). Never sent on v1 — an
-        // extra byte there would be ignored by Anchor's dispatch and the
-        // allocation silently farmed.
-        curated ? encodeU8(MARKETING_MODE_CURATED) : new Uint8Array(0)
+        IX_CREATE_LAUNCH_ZEROCAP_DISCRIMINATOR,
+        argBytes,
+        // The eleventh argument, always present: the v2 mode byte.
+        encodeU8(curated ? MARKETING_MODE_CURATED : MARKETING_MODE_FARMED)
       )
     ),
   });
@@ -1685,6 +1830,108 @@ export function buildCreateLaunchSplitV3Instruction(args: CreateLaunchSplitInstr
     throw new Error(`create_launch_split_v3: expected ${CREATE_LAUNCH_SPLIT_V3_DATA_BYTES} data bytes, built ${data.length}`);
   }
   return new TransactionInstruction({ programId: SIGMA_PROGRAM_ID, keys, data });
+}
+
+/** The hold's two permissionless instructions share one account list (the
+ *  program's `Arm` struct): caller (signer, NOT writable — it pays nothing
+ *  but the fee, and is named only so the arm or challenge is attributable)
+ *  · grant (writable) · mint (read, for its supply) · market (the launchpad's,
+ *  read by offset). Four slots, no args. */
+function zerocapHoldKeys(caller: PublicKey, mint: PublicKey) {
+  return [
+    { pubkey: caller, isSigner: true, isWritable: false },
+    META(zerocapGrantPda(mint), true),
+    META(mint, false),
+    META(deriveSigmaMarket(mint)[0], false),
+  ];
+}
+
+/** sigma_zerocap::arm() — start the hold (founder change 2). Anyone may
+ *  send it while the curve's FDV is at or above the grant's unlock and the
+ *  market is Active; the program stamps `armed_at` from its Clock and the FDV
+ *  it read. Refused with Locked (FDV below the unlock), AlreadyArmed,
+ *  AlreadyClaimed or MarketNotActive — the card reads the grant and the
+ *  market first and only offers the button when the chain would accept. */
+export function buildZerocapArmInstruction(args: { caller: PublicKey; mint: PublicKey }): TransactionInstruction {
+  if (!isZerocapProgramConfigured()) throw new ZerocapProgramNotConfiguredError();
+  return new TransactionInstruction({
+    programId: zerocapProgramId(),
+    keys: zerocapHoldKeys(args.caller, args.mint),
+    data: Buffer.from(IX_ZEROCAP_ARM_DISCRIMINATOR),
+  });
+}
+
+/** sigma_zerocap::challenge() — reset an armed hold whose curve has fallen
+ *  below the challenge level (the unlock less the grant's band). The crank's
+ *  instruction (scripts/sigma-indexer.ts fires it off every launchpad trade
+ *  on an armed mint); the app never sends it, but the builder lives beside
+ *  the arm so the two wires are measured by the same gate. Refused with
+ *  NotBelowUnlock, NotArmed, AlreadyClaimed or MarketNotActive, and a refusal
+ *  writes nothing. */
+export function buildZerocapChallengeInstruction(args: { caller: PublicKey; mint: PublicKey }): TransactionInstruction {
+  if (!isZerocapProgramConfigured()) throw new ZerocapProgramNotConfiguredError();
+  return new TransactionInstruction({
+    programId: zerocapProgramId(),
+    keys: zerocapHoldKeys(args.caller, args.mint),
+    data: Buffer.from(IX_ZEROCAP_CHALLENGE_DISCRIMINATOR),
+  });
+}
+
+/** sigma_zerocap::claim() — the creator takes the grant once it is liquid
+ *  (the market's FDV ≥ the stamped unlock NOW and the window has elapsed
+ *  since an un-challenged arm, or the market has graduated).
+ *  Nine NAMED accounts in the program's order — creator (signer, payer of the
+ *  ATA when it does not exist yet) · grant · mint · vault · creator_token ·
+ *  market (the launchpad's, read by offset) · token_program (Token-2022) ·
+ *  associated_token_program · system_program — and a bare discriminator.
+ *
+ *  ⚠️ HOOKED: the vault → creator_token transfer runs the composite Gold hook,
+ *  so the caller MUST append `appendZerocapClaimHookAccounts` before sending
+ *  (the marketing claim's shape: the builder emits the named list the IDL
+ *  pins, the client layer appends the REMAINING accounts). Refused by the
+ *  program with Locked / NotArmed / WindowNotElapsed / AlreadyClaimed /
+ *  NotCreator; nothing here pre-empts
+ *  those, because the dashboard reads the grant and the market first and
+ *  shows the state. */
+export function buildZerocapClaimInstruction(args: { mint: PublicKey; creator: PublicKey }): TransactionInstruction {
+  if (!isZerocapProgramConfigured()) throw new ZerocapProgramNotConfiguredError();
+  const creatorToken = getAssociatedTokenAddressSync(args.mint, args.creator, false, TOKEN_2022_PROGRAM_ID);
+  return new TransactionInstruction({
+    programId: zerocapProgramId(),
+    keys: [
+      { pubkey: args.creator, isSigner: true, isWritable: true },
+      META(zerocapGrantPda(args.mint), true),
+      META(args.mint, false),
+      META(zerocapVaultPda(args.mint), true),
+      META(creatorToken, true),
+      META(deriveSigmaMarket(args.mint)[0], false),
+      META(TOKEN_2022_PROGRAM_ID, false),
+      META(ASSOCIATED_TOKEN_PROGRAM_ID, false),
+      META(SystemProgram.programId, false),
+    ],
+    data: Buffer.from(IX_ZEROCAP_CLAIM_DISCRIMINATOR),
+  });
+}
+
+/** The claim's REMAINING accounts: the composite hook's seven metas for the
+ *  vault → creator_token transfer — source owner = the GRANT PDA (it has no
+ *  holder row and no paper-hands row; the hook tolerates both absent, so the
+ *  grant moves untracked and untaxed — the founder's call), destination owner
+ *  = the creator. The same derivation the marketing claim appends
+ *  (goldHookAccountMetas), so the on-chain resolver finds every account by
+ *  key whatever order Token-2022 expects. Appends in place and returns `ix`. */
+export function appendZerocapClaimHookAccounts(
+  ix: TransactionInstruction,
+  mint: PublicKey,
+  creator: PublicKey
+): TransactionInstruction {
+  if (!isGoldProgramConfigured()) throw new GoldProgramNotConfiguredError();
+  for (const meta of goldHookAccountMetas(mint, zerocapGrantPda(mint), creator)) {
+    const existing = ix.keys.find((k) => k.pubkey.equals(meta.pubkey));
+    if (existing) existing.isWritable = existing.isWritable || meta.isWritable;
+    else ix.keys.push(meta);
+  }
+  return ix;
 }
 
 /* ── The marketing bolt-on, on the launchpad (pivot §6.2; Stream M) ─────────
@@ -2893,6 +3140,31 @@ export function decodeBigRedStateAccount(data: Buffer | Uint8Array): BigRedState
     autoFired: bytes[51] === 1,
     bump: bytes[52]!,
   };
+}
+
+/** Whether the creator has Big Red ON for this market — the one fact a trade
+ *  needs before it is built. `buildBuyInstruction` / `buildSellInstruction`
+ *  encode the optional `big_red_vault` slot from `bigRedEnabled`
+ *  (bigRedVaultKeys): None when false, and the program then REFUSES every
+ *  trade on an enabled market with BigRedVaultMissing (lib.rs, the split
+ *  path and the sell path alike). The trade paths in useSigma used to omit
+ *  the flag entirely, so no Big Red market could be bought or sold from the
+ *  app at all (found on devnet 2026-11-07, mint GgwAgQzp…).
+ *
+ *  Read FRESH on every trade, never cached: `configure_big_red` can flip
+ *  `enabled` at any time, unlike the split record. An unreadable or
+ *  undecodable state reads as false — the program then fails the trade
+ *  cleanly (BigRedVaultMissing) rather than this client guessing a vault. */
+export async function readBigRedEnabled(connection: Connection, mint: PublicKey): Promise<boolean> {
+  try {
+    const [state] = deriveBigRedState(mint);
+    const account = await connection.getAccountInfo(state, "confirmed");
+    if (!account || !account.owner.equals(SIGMA_PROGRAM_ID)) return false;
+    const decoded = decodeBigRedStateAccount(account.data);
+    return decoded !== null && decoded.mint === mint.toBase58() && decoded.enabled;
+  } catch {
+    return false;
+  }
 }
 
 /** Decode of the `QuoteConfig` sibling PDA (8 + 100 bytes): mint, quote_mint,

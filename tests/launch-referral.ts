@@ -34,6 +34,26 @@
  * append two keys. That is also what makes the "unset market" spec meaningful:
  * the ABSENCE of the two keys is the no-partner case, on the same bytecode.
  *
+ * ── WHERE THE LEGS LAND (security review 2026-11-01, H-1 / M-1) ─────────────
+ * No SOL fee leg is credited to a WALLET any more. On the curve the partner's
+ * 10 bps goes to ["fee_vault", partner] and the creator's 40 (or 50) to
+ * ["fee_vault", creator], both system-owned PDAs under the LAUNCHPAD id, found
+ * BY KEY in the remaining accounts and drained with `claim_fee_vault`; on the
+ * AMM the same two legs go to ["fee_vault", recipient] under the DEX id. The
+ * FIRST credit of a fresh vault is topped up to the 0-byte rent-exempt floor
+ * (`vault_rent_top_up`): a buyer pays it on top of sol_in, a seller out of
+ * their proceeds (`TradeEvent.sol_amount` nets it). Every figure below is
+ * therefore asserted against the VAULT — cut plus the computed one-time top-up
+ * — and every wallet is asserted NOT to move. A referred curve trade whose
+ * partner vault is absent, read-only or someone else's is `FeeVaultMissing`
+ * (6103; the DEX's is 6030, but its legacy partner leg FOLDS to the creator
+ * instead — `resolve_referral`). The pair-asset path is untouched: a quote
+ * market pays in the pair asset through token accounts, no vault, and its
+ * quote mint must have NO live mint or freeze authority (`QuoteMintHasAuthority`,
+ * 6110 — `reject_hazardous_quote_mint`), so the fixtures mint the supply first
+ * and burn the authority after. The curve's fee is CEILED (`curve::fee_cut`,
+ * review L-2) — `feeOf` below mirrors that.
+ *
  * ── WHY A LOCALNET SUITE AND NOT MORE RUST UNITS ────────────────────────────
  * `cargo test -p sigma-launchpad --lib` already sweeps `split_trade_fee` over
  * every fee 0..20,000 and proves the ARITHMETIC. It cannot prove that the
@@ -79,6 +99,8 @@ import {
   createMint,
   createAccount,
   mintTo,
+  setAuthority,
+  AuthorityType,
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
@@ -157,6 +179,15 @@ const TX = { commitment: "confirmed" as const, preflightCommitment: "confirmed" 
 const sol = (n: number) => new BN(n * LAMPORTS_PER_SOL);
 const big = (v: BN | number | bigint) => BigInt(v.toString());
 const lamportsOf = async (addr: PublicKey) => BigInt(await connection.getBalance(addr, "confirmed"));
+/** The rent-exempt floor of a 0-byte account — what a fresh fee vault's FIRST
+ *  credit is topped up to (review 2026-11-01, M-1). */
+const rentFloor = async () => BigInt(await connection.getMinimumBalanceForRentExemption(0));
+/** `vault_rent_top_up`: what a credit of `amount` into a vault holding `before`
+ *  must add so it ends rent-exempt — non-zero only on a fresh vault's first
+ *  small credits; `claim_fee_vault` always leaves the floor. */
+const topUpOf = (floor: bigint, before: bigint, amount: bigint) => (amount > 0n && floor > before + amount ? floor - before - amount : 0n);
+/** A recipient's ["fee_vault", recipient] — the launchpad's by default, the DEX's for a swap. */
+const vaultOf = (recipient: PublicKey, programId: PublicKey = launchpad.programId) => feeVaultPda(recipient, programId);
 const exists = async (addr: PublicKey) => (await connection.getAccountInfo(addr, "confirmed")) !== null;
 const ataOf = (mint: PublicKey, owner: PublicKey) => getAssociatedTokenAddressSync(mint, owner, true);
 
@@ -180,7 +211,11 @@ async function tokenBal(addr: PublicKey, programId = TOKEN_PROGRAM_ID): Promise<
  *  rent-exempt minimum is refused by the RUNTIME (InsufficientFundsForRent),
  *  not by this program — so an unfunded partner would make a referred trade
  *  fail for a reason that has nothing to do with the referral, and an
- *  `expectFail` spec would read as proof of a gate that is not there. */
+ *  `expectFail` spec would read as proof of a gate that is not there.
+ *  Since the 2026-11-01 review the legs land in fee VAULTS (topped up to rent
+ *  on first credit), so the wallet's balance no longer decides payability —
+ *  but a funded wallet with a KNOWN balance is what lets the specs assert it
+ *  did not move by a lamport. */
 async function fund(pk: PublicKey, amountSol: number) {
   const sig = await connection.requestAirdrop(pk, amountSol * LAMPORTS_PER_SOL);
   await connection.confirmTransaction(sig, "confirmed");
@@ -254,8 +289,11 @@ function legsOf(fee: bigint) {
   const lp = leg(LP_FEE_BPS);
   return { creator, referral, lp, treasury: fee - creator - lp };
 }
-/** The trade fee itself: floor(amount * 130 / 10_000) — `curve::fee_cut`. */
-const feeOf = (amount: bigint) => (amount * BigInt(TRADE_FEE_BPS)) / BigInt(BPS);
+/** The trade fee itself: ceil(amount * 130 / 10_000) — `curve::fee_cut`, CEILED
+ *  since the 2026-11-01 review (L-2): no non-zero trade is fee-free. On the
+ *  10 SOL and 0.1-unit fixtures it divides exactly; on a sell, whose gross is
+ *  read off the market's reserve counter, this rounding decides the lamport. */
+const feeOf = (amount: bigint) => (amount * BigInt(TRADE_FEE_BPS) + BigInt(BPS) - 1n) / BigInt(BPS);
 
 // ── flow helpers ────────────────────────────────────────────────────────────
 
@@ -347,9 +385,15 @@ async function buy(
   const userToken = await createAssociatedTokenAccountIdempotent(
     connection, buyer, mint, buyer.publicKey, TX
   );
+  await (await buildBuy(buyer, mint, solIn, userToken, opts.remaining ?? [])).signers([buyer]).rpc(TX);
+  return userToken;
+}
+
+/** The `buy` call, built but not sent; `buy` and `buyMeasured` both send it. */
+async function buildBuy(buyer: Keypair, mint: PublicKey, solIn: BN, userToken: PublicKey, remaining: any[]) {
   const market = marketPda(mint);
   const { creator } = await lpAccount.market.fetch(market, "confirmed");
-  let b = launchpad.methods
+  const b = launchpad.methods
     .buy(solIn, new BN(1), [])
     .accountsPartial({
       config: lpConfig,
@@ -369,9 +413,47 @@ async function buy(
       quoteConfig: quoteConfigPda(mint),
     });
   // The creator's ["fee_vault", creator] rides on every trade (review 2026-11-01).
-  b = b.remainingAccounts([...(opts.remaining ?? []), feeVaultMeta(creator, launchpad.programId)]);
-  await b.signers([buyer]).rpc(TX);
-  return userToken;
+  return b.remainingAccounts([...remaining, feeVaultMeta(creator, launchpad.programId)]);
+}
+
+/** `buy`, with what the BUYER paid measured exactly: the buy transaction's
+ *  own fee (read back off the ledger, so a lamport assertion on the buyer is
+ *  exact rather than "about 5,000") and whatever the separate ATA-creation
+ *  step cost them (its rent plus its own signature fee; a few thousand lamports
+ *  of fee alone when the ATA already existed). A buyer's FIRST buy also funds
+ *  the `contribution` PDA — the caller measures that one, as fee-split.ts does. */
+async function buyMeasured(
+  buyer: Keypair,
+  mint: PublicKey,
+  solIn: BN,
+  opts: { remaining?: any[] } = {}
+) {
+  const b0 = await lamportsOf(buyer.publicKey);
+  const userToken = await createAssociatedTokenAccountIdempotent(
+    connection, buyer, mint, buyer.publicKey, TX
+  );
+  const ataRent = b0 - (await lamportsOf(buyer.publicKey));
+  const sig = await (await buildBuy(buyer, mint, solIn, userToken, opts.remaining ?? [])).signers([buyer]).rpc(TX);
+  const { fee, logs } = await feePaidBy(sig, buyer.publicKey);
+  return { userToken, txFee: fee, ataRent, logs };
+}
+
+/** The transaction fee THIS account paid: `meta.fee` when it is the fee payer
+ *  (account 0), 0 otherwise. ⚠️ `.rpc()` makes the PROVIDER wallet the fee
+ *  payer even when the trader is the only `.signers([..])` entry, so a trader's
+ *  lamport delta carries no fee at all — adding `meta.fee` to it over-states
+ *  the charge by two signatures (measured: 10,000 lamports, on the buy and on
+ *  the sell). Read off the ledger rather than assumed either way. */
+async function feePaidBy(sig: string, who: PublicKey): Promise<{ fee: bigint; logs: string[] }> {
+  for (let i = 0; i < 12; i++) {
+    const t = await connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    if (t?.meta) {
+      const payer = t.transaction.message.getAccountKeys().get(0);
+      return { fee: payer && payer.equals(who) ? BigInt(t.meta.fee) : 0n, logs: t.meta.logMessages ?? [] };
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error("the transaction's fee never became readable");
 }
 
 async function sell(
@@ -400,6 +482,14 @@ async function sell(
     });
   b = b.remainingAccounts([...(opts.remaining ?? []), feeVaultMeta(creator, launchpad.programId)]);
   return b.signers([seller]).rpc(TX);
+}
+
+/** `sell`, with the fee the SELLER paid read back (see `feePaidBy`) so their
+ *  proceeds can be asserted to the lamport. */
+async function sellMeasured(seller: Keypair, mint: PublicKey, tokensIn: bigint, opts: { remaining?: any[] } = {}) {
+  const sig = await sell(seller, mint, tokensIn, opts);
+  const { fee, logs } = await feePaidBy(sig, seller.publicKey);
+  return { txFee: fee, logs };
 }
 
 /** Everything a market's fee accounting exposes after a trade. The treasury and
@@ -465,7 +555,7 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     assert.equal(ev!.data.mint.toBase58(), mint.toBase58());
   });
 
-  it("a referred BUY pays the partner 0.10% and the creator 0.40% — the published figures, to the lamport", async () => {
+  it("a referred BUY pays the partner 0.10% and the creator 0.40% — the published figures, to the lamport, into their ['fee_vault', recipient] PDAs (plus each fresh vault's one-time rent top-up, paid by the buyer — review 2026-11-01); neither wallet moves", async () => {
     const creator = Keypair.generate();
     const partner = Keypair.generate();
     const buyer = Keypair.generate();
@@ -476,22 +566,43 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     await waitPastSnipeWindow(mint);
 
     const SOL_IN = sol(10);
-    const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const floor = await rentFloor();
+    const creatorVault = vaultOf(creator.publicKey);
+    const partnerVault = vaultOf(partner.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const partnerWallet0 = await lamportsOf(partner.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const partner0 = await lamportsOf(partnerVault);
+    const buyer0 = await lamportsOf(buyer.publicKey);
+    const contribution0 = await lamportsOf(contributionPda(marketPda(mint), buyer.publicKey));
     const r0 = await reserves(mint);
 
-    await buy(buyer, mint, SOL_IN, { remaining: referralRemaining(mint, partner.publicKey) });
+    const { txFee, ataRent } = await buyMeasured(buyer, mint, SOL_IN, { remaining: referralRemaining(mint, partner.publicKey) });
 
-    const paidCreator = (await lamportsOf(creator.publicKey)) - creator0;
-    const paidPartner = (await lamportsOf(partner.publicKey)) - partner0;
+    // A fresh vault's first credit is topped up to the rent floor out of the
+    // buyer's pocket (vault_rent_top_up); a cut already past the floor needs
+    // none — computed, never assumed, so the published figure stays exact.
+    const creatorTop = topUpOf(floor, creator0, 40_000_000n);
+    const partnerTop = topUpOf(floor, partner0, 10_000_000n);
+    const paidCreator = (await lamportsOf(creatorVault)) - creator0 - creatorTop;
+    const paidPartner = (await lamportsOf(partnerVault)) - partner0 - partnerTop;
     const r1 = await reserves(mint);
 
     // ⚠️ LITERAL LAMPORTS, NOT A FORMULA. 10 SOL at 1.30% is a 130,000,000
     // lamport fee that divides exactly by every leg, so §1.6's prose figures
     // are expressible with no rounding — which makes this the one spec that
     // can anchor `legsOf` to the SPEC rather than to the implementation.
-    assert.equal(paidPartner.toString(), "10000000", "the partner's 0.10% of a 10 SOL trade");
-    assert.equal(paidCreator.toString(), "40000000", "the creator's remaining 0.40%");
+    assert.equal(paidPartner.toString(), "10000000", "the partner's 0.10% of a 10 SOL trade, into ['fee_vault', partner]");
+    assert.equal(paidCreator.toString(), "40000000", "the creator's remaining 0.40%, into ['fee_vault', creator]");
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0, "the partner's WALLET is not credited: the slice waits in the vault for claim_fee_vault (review H-1)");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "nor is the creator's");
+    const contributionRent = (await lamportsOf(contributionPda(marketPda(mint), buyer.publicKey))) - contribution0;
+    assert.isTrue(contributionRent > 0n, "the first buy created the Contribution row");
+    assert.equal(
+      buyer0 - (await lamportsOf(buyer.publicKey)),
+      big(SOL_IN) + txFee + ataRent + contributionRent + creatorTop + partnerTop,
+      "the buyer paid sol_in in full plus the two vaults' one-time rent top-ups (and their own ATA and Contribution rent) — nothing else"
+    );
     assert.equal((r1.protocol - r0.protocol).toString(), "60000000", "Sigma's 0.60%, untouched by the referral");
     assert.equal((r1.lp - r0.lp).toString(), "20000000", "the liquidity leg's 0.20%");
     assert.equal(
@@ -507,7 +618,7 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     assert.equal(paidCreator.toString(), (legs.creator - legs.referral).toString());
   });
 
-  it("an UNSET market pays the creator the whole 0.50% and no partner is paid", async () => {
+  it("an UNSET market pays the creator's fee vault the whole 0.50% and no partner is paid — not a wallet, not a vault", async () => {
     const creator = Keypair.generate();
     const partner = Keypair.generate(); // named nowhere; exists only to be measured
     const buyer = Keypair.generate();
@@ -517,19 +628,26 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     assert.isFalse(await exists(referralPda(mint)), "no ['referral', mint] account: this launch named nobody");
     await waitPastSnipeWindow(mint);
 
-    const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const floor = await rentFloor();
+    const creatorVault = vaultOf(creator.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const partnerWallet0 = await lamportsOf(partner.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const partner0 = await lamportsOf(vaultOf(partner.publicKey));
     const r0 = await reserves(mint);
 
-    // No remaining accounts at all — the call a client that predates §1.6 makes.
+    // No referral accounts at all — the call a client that predates §1.6 makes
+    // (the creator's own vault rides on every trade since the review).
     await buy(buyer, mint, sol(10), {});
 
     assert.equal(
-      ((await lamportsOf(creator.publicKey)) - creator0).toString(),
+      ((await lamportsOf(creatorVault)) - creator0 - topUpOf(floor, creator0, 50_000_000n)).toString(),
       "50000000",
-      "with nobody named the creator keeps the whole 0.50%"
+      "with nobody named the creator's vault takes the whole 0.50%"
     );
-    assert.equal((await lamportsOf(partner.publicKey)) - partner0, 0n, "and the wallet nobody named receives nothing");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "the creator's wallet is not credited");
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0, "and the wallet nobody named receives nothing");
+    assert.equal(await lamportsOf(vaultOf(partner.publicKey)), partner0, "nor does its vault");
     const r1 = await reserves(mint);
     assert.equal((r1.protocol - r0.protocol).toString(), "60000000", "Sigma's 0.60% is the same figure as on a referred market");
     assert.equal((r1.lp - r0.lp).toString(), "20000000");
@@ -559,9 +677,19 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     // computed 50/10/20/60 of a tidy figure" spec cannot see.
     const AMOUNT = new BN(3_333_333_333);
 
+    // Review 2026-11-01: the legs are read off the recipients' fee VAULTS,
+    // net of each fresh vault's one-time rent top-up (computed from the
+    // balance before and the leg the mirror says is owed — every leg here is
+    // far above the ~0.0009 SOL floor, so each top-up is 0, but it is derived,
+    // not assumed). The wallets are read too, to be shown unmoved.
+    const floor = await rentFloor();
+    const fee = feeOf(big(AMOUNT));
+    const legs = legsOf(fee);
     const snap = async (mint: PublicKey, creator: PublicKey) => ({
-      creator: await lamportsOf(creator),
-      partner: await lamportsOf(partner.publicKey),
+      creator: await lamportsOf(vaultOf(creator)),
+      partner: await lamportsOf(vaultOf(partner.publicKey)),
+      creatorWallet: await lamportsOf(creator),
+      partnerWallet: await lamportsOf(partner.publicKey),
       ...(await reserves(mint)),
     });
 
@@ -580,10 +708,14 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
 
     // The 10 bps went SIDEWAYS: what the referred creator gave up is exactly
     // what the partner received, and the unreferred creator's leg is the sum.
-    const referredCreator = a1.creator - a0.creator;
-    const referredPartner = a1.partner - a0.partner;
-    const soloCreator = b1.creator - b0.creator;
-    assert.equal((b1.partner - b0.partner).toString(), "0", "the unreferred trade paid the partner nothing");
+    const referredCreator = a1.creator - a0.creator - topUpOf(floor, a0.creator, legs.creator - legs.referral);
+    const referredPartner = a1.partner - a0.partner - topUpOf(floor, a0.partner, legs.referral);
+    const soloCreator = b1.creator - b0.creator - topUpOf(floor, b0.creator, legs.creator);
+    assert.equal((b1.partner - b0.partner).toString(), "0", "the unreferred trade paid the partner's vault nothing");
+    assert.equal(a1.creatorWallet, a0.creatorWallet, "no wallet moved on either market (review H-1)");
+    assert.equal(b1.creatorWallet, b0.creatorWallet);
+    assert.equal(a1.partnerWallet, a0.partnerWallet);
+    assert.equal(b1.partnerWallet, b0.partnerWallet);
     assert.equal(
       (referredCreator + referredPartner).toString(),
       soloCreator.toString(),
@@ -593,7 +725,6 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
 
     // And the trader paid the same 1.30% either way: every leg sums to the fee
     // on both markets, so nothing was added to the trade and nothing dropped.
-    const fee = feeOf(big(AMOUNT));
     assert.equal((referredCreator + referredPartner + (a1.lp - a0.lp) + referredTreasury).toString(), fee.toString());
     assert.equal((soloCreator + (b1.lp - b0.lp) + soloTreasury).toString(), fee.toString());
   });
@@ -621,10 +752,15 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     const got = r1.protocol - r0.protocol;
     assert.isTrue(got >= flat, `the treasury must never receive LESS than its own ${TREASURY_FEE_BPS} bps (${got} < ${flat})`);
     assert.isTrue(got - flat <= 2n, `and never more than the two lamports three floors can strand (${got} vs ${flat})`);
-    assert.equal(got.toString(), "20000001", "measured: 20,000,000 plus the one lamport this fee strands");
+    // Review 2026-11-01 (L-2, curve.rs `fee_cut`): the fee is CEILED, so this
+    // trade's fee is 43,333,334 (it was 43,333,333), and the three floors of
+    // THAT figure strand two lamports, not one: 43,333,334 − 16,666,666 −
+    // 6,666,666 = 20,000,002 against a flat 60/130 of 20,000,000.
+    assert.equal(fee.toString(), "43333334", "fixture: the ceiled fee on 3,333,333,333");
+    assert.equal(got.toString(), "20000002", "measured: 20,000,000 plus the two lamports this (ceiled) fee strands");
   });
 
-  it("a referred SELL pays the partner 0.10% of the exit fee and the creator 0.40%", async () => {
+  it("a referred SELL pays the partner 0.10% of the exit fee and the creator 0.40% — from the curve into their fee vaults (the fee CEILED — review L-2); the seller receives gross − fee less any one-time vault top-up; the wallets do not move", async () => {
     const creator = Keypair.generate();
     const partner = Keypair.generate();
     const trader = Keypair.generate();
@@ -638,14 +774,18 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     const held = await tokenBal(userToken);
     assert.isTrue(held > 0n, "the trader must hold tokens to sell");
 
-    const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const floor = await rentFloor();
+    const creatorVault = vaultOf(creator.publicKey);
+    const partnerVault = vaultOf(partner.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const partnerWallet0 = await lamportsOf(partner.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const partner0 = await lamportsOf(partnerVault);
+    const seller0 = await lamportsOf(trader.publicKey);
     const r0 = await reserves(mint);
 
-    await sell(trader, mint, held / 2n, { remaining: referralRemaining(mint, partner.publicKey) });
+    const { txFee } = await sellMeasured(trader, mint, held / 2n, { remaining: referralRemaining(mint, partner.publicKey) });
 
-    const paidCreator = (await lamportsOf(creator.publicKey)) - creator0;
-    const paidPartner = (await lamportsOf(partner.publicKey)) - partner0;
     const r1 = await reserves(mint);
 
     // ⚠️ THE GROSS COMES FROM THE PROGRAM'S OWN COUNTER, NOT FROM A SECOND
@@ -656,11 +796,22 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     // of truth about the hardest arithmetic in the file.
     const gross = r0.realSol - r1.realSol;
     assert.isTrue(gross > 0n, "the sell must have consumed reserves");
-    const legs = legsOf(feeOf(gross));
+    const fee = feeOf(gross);
+    const legs = legsOf(fee);
     assert.isTrue(legs.referral > 0n, "the trade must be large enough for a non-zero 10 bps slice");
 
-    assert.equal(paidPartner.toString(), legs.referral.toString(), "the partner's 0.10% of the exit fee, to the lamport");
-    assert.equal(paidCreator.toString(), (legs.creator - legs.referral).toString(), "the creator's remaining 0.40%");
+    // On a sell a fresh vault's one-time rent top-up comes out of the SELLER's
+    // proceeds (credit_vault_from_market); both vaults were funded by the buy
+    // above, so these are 0 here — computed, not assumed.
+    const creatorTop = topUpOf(floor, creator0, legs.creator - legs.referral);
+    const partnerTop = topUpOf(floor, partner0, legs.referral);
+    const paidCreator = (await lamportsOf(creatorVault)) - creator0 - creatorTop;
+    const paidPartner = (await lamportsOf(partnerVault)) - partner0 - partnerTop;
+    assert.equal(paidPartner.toString(), legs.referral.toString(), "the partner's 0.10% of the exit fee, to the lamport, into the partner's vault");
+    assert.equal(paidCreator.toString(), (legs.creator - legs.referral).toString(), "the creator's remaining 0.40%, into the creator's vault");
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0, "the partner's wallet did not move");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "nor the creator's");
+    assert.equal((await lamportsOf(trader.publicKey)) - seller0 + txFee, gross - fee - creatorTop - partnerTop, "the seller received gross − the whole (ceiled) fee, less any vault top-up, to the lamport");
     assert.equal((r1.protocol - r0.protocol).toString(), legs.treasury.toString(), "Sigma's leg on the exit, untouched");
     assert.equal((r1.lp - r0.lp).toString(), legs.lp.toString());
     assert.equal(
@@ -670,7 +821,7 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     );
   });
 
-  it("an unset market's SELL pays the creator the whole 0.50%", async () => {
+  it("an unset market's SELL pays the creator's fee vault the whole 0.50%; no wallet moves", async () => {
     const creator = Keypair.generate();
     const partner = Keypair.generate();
     const trader = Keypair.generate();
@@ -681,15 +832,21 @@ describe("launch referral — the creator's 0.10%, on a SOL market", () => {
     const userToken = await buy(trader, mint, sol(10), {});
     const held = await tokenBal(userToken);
 
-    const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const floor = await rentFloor();
+    const creatorVault = vaultOf(creator.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const partnerWallet0 = await lamportsOf(partner.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const partner0 = await lamportsOf(vaultOf(partner.publicKey));
     const r0 = await reserves(mint);
     await sell(trader, mint, held / 2n, {});
     const r1 = await reserves(mint);
 
     const legs = legsOf(feeOf(r0.realSol - r1.realSol));
-    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), legs.creator.toString());
-    assert.equal((await lamportsOf(partner.publicKey)) - partner0, 0n);
+    assert.equal(((await lamportsOf(creatorVault)) - creator0 - topUpOf(floor, creator0, legs.creator)).toString(), legs.creator.toString(), "the whole leg, into the creator's vault");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0);
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0);
+    assert.equal(await lamportsOf(vaultOf(partner.publicKey)), partner0);
     assert.equal((r1.protocol - r0.protocol).toString(), legs.treasury.toString());
   });
 });
@@ -764,7 +921,11 @@ describe("launch referral — refusals", () => {
     // Omitting BOTH keys is the unreferred call and is allowed (§1.6: absent
     // means the creator receives the full leg). Passing the config and NOT the
     // destination is a caller asking to be told the launch is referred and then
-    // paying nobody, which is refused.
+    // paying nobody, which is refused. Review 2026-11-01: the destination is
+    // the partner's ["fee_vault", partner], so the refusal is `FeeVaultMissing`
+    // (6103) — `find_fee_vault`, reached from `find_launch_referral`'s SOL arm.
+    const creatorVault0 = await lamportsOf(vaultOf(creator.publicKey));
+    const partnerVault0 = await lamportsOf(vaultOf(partner.publicKey));
     await expectFail(
       buy(buyer, mint, sol(1), {
         remaining: [{ pubkey: referralPda(mint), isSigner: false, isWritable: false }],
@@ -772,6 +933,25 @@ describe("launch referral — refusals", () => {
       "FeeVaultMissing",
       "the ['referral', mint] config was passed without the partner's fee vault"
     );
+    await expectFail(
+      buy(buyer, mint, sol(1), { remaining: [{ pubkey: referralPda(mint), isSigner: false, isWritable: false }] }),
+      "6103"
+    );
+    // The partner's WALLET on the wire, writable, is not the vault: the vault
+    // is found BY KEY, so the pre-review account satisfies nothing.
+    await expectFail(
+      buy(buyer, mint, sol(1), {
+        remaining: [
+          { pubkey: referralPda(mint), isSigner: false, isWritable: false },
+          { pubkey: partner.publicKey, isSigner: false, isWritable: true },
+        ],
+      }),
+      "FeeVaultMissing",
+      "the wallet itself is not its vault"
+    );
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creatorVault0, "a refusal moves nothing");
+    assert.equal(await lamportsOf(vaultOf(partner.publicKey)), partnerVault0);
+    assert.equal(await lamportsOf(partner.publicKey), BigInt(1 * LAMPORTS_PER_SOL));
   });
 
   it("refuses a destination that is not the stored wallet", async () => {
@@ -786,14 +966,18 @@ describe("launch referral — refusals", () => {
     await setLaunchReferral(creator, mint, partner.publicKey);
     await waitPastSnipeWindow(mint);
 
-    // The destination is matched against LaunchReferral.wallet by KEY, so the
-    // slice cannot be redirected by a trader who would rather pay themselves.
+    // The destination is derived from LaunchReferral.wallet — ["fee_vault",
+    // wallet] — and matched by KEY, so the slice cannot be redirected by a
+    // trader who would rather pay themselves: a stranger's vault is simply not
+    // the partner's, and the partner's is not on the wire (FeeVaultMissing).
+    const impostorVault0 = await lamportsOf(vaultOf(impostor.publicKey));
     await expectFail(
       buy(buyer, mint, sol(1), { remaining: referralRemaining(mint, impostor.publicKey) }),
       "FeeVaultMissing",
-      "the passed wallet is not the one the launch named"
+      "the passed vault is not the one derived from the wallet the launch named"
     );
     assert.equal(await lamportsOf(impostor.publicKey), BigInt(1 * LAMPORTS_PER_SOL), "and the impostor was paid nothing");
+    assert.equal(await lamportsOf(vaultOf(impostor.publicKey)), impostorVault0, "nor was the impostor's vault");
   });
 
   it("a read-only destination is refused rather than failing inside the transfer", async () => {
@@ -827,11 +1011,20 @@ describe("launch referral — refusals", () => {
 describe("launch referral — a quote market pays the partner in the pair asset", () => {
   /** A pair market: a plain SPL mint standing in for a tokenised stock, named
    *  as the market's quote asset before any trade (init_quote_config refuses a
-   *  market that has already taken SOL — QuoteConfigTooLate). */
-  async function createQuoteLaunch(creator: Keypair) {
+   *  market that has already taken SOL — QuoteConfigTooLate).
+   *
+   *  Review 2026-11-01 (`reject_hazardous_quote_mint`): a pair asset whose
+   *  issuer can still mint or freeze is refused (QuoteMintHasAuthority, 6110),
+   *  so the mint is created with NO freeze authority, the trader's supply is
+   *  minted FIRST, and the mint authority is burned before `init_quote_config`
+   *  ever sees it. The trader's quote ATA is returned, already funded. */
+  async function createQuoteLaunch(creator: Keypair, trader: PublicKey) {
     const quoteMint = await createMint(
       connection, (wallet as any).payer, wallet.publicKey, null, QUOTE_DECIMALS, undefined, TX
     );
+    const traderQuote = await quoteAta(quoteMint, trader);
+    await mintTo(connection, (wallet as any).payer, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX);
+    await setAuthority(connection, (wallet as any).payer, quoteMint, wallet.publicKey, AuthorityType.MintTokens, null, [], TX);
     const mint = await createLaunch(creator);
     await launchpad.methods
       .initQuoteConfig()
@@ -848,13 +1041,42 @@ describe("launch referral — a quote market pays the partner in the pair asset"
       })
       .signers([creator])
       .rpc(TX);
-    return { mint, quoteMint };
+    return { mint, quoteMint, traderQuote };
   }
 
   const quoteAta = async (quoteMint: PublicKey, owner: PublicKey) =>
     createAssociatedTokenAccountIdempotent(
       connection, (wallet as any).payer, quoteMint, owner, TX
     );
+
+  it("init_quote_config REFUSES a quote mint whose mint authority is still live — QuoteMintHasAuthority (6110, review 2026-11-01): the pair asset's issuer must not be able to dilute the vault", async () => {
+    const creator = Keypair.generate();
+    await fund(creator.publicKey, 20);
+    const liveMint = await createMint(
+      connection, (wallet as any).payer, wallet.publicKey, null, QUOTE_DECIMALS, undefined, TX
+    );
+    const mint = await createLaunch(creator);
+    await expectFail(
+      launchpad.methods
+        .initQuoteConfig()
+        .accountsPartial({
+          market: marketPda(mint),
+          quoteMint: liveMint,
+          quoteConfig: quoteConfigPda(mint),
+          quoteVault: quoteVaultPda(mint),
+          bigRedQuoteVault: bigRedQuoteVaultPda(mint),
+          bigRedVault: bigRedVaultPda(mint),
+          creator: creator.publicKey,
+          quoteTokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([creator])
+        .rpc(TX),
+      "QuoteMintHasAuthority",
+      "a live mint authority on the quote side"
+    );
+    assert.isFalse(await exists(quoteConfigPda(mint)), "and no quote config was written");
+  });
 
   /** On a pair market the destination is a token account of the MARKET'S quote
    *  mint whose AUTHORITY is the stored wallet — checked by mint + authority,
@@ -894,17 +1116,13 @@ describe("launch referral — a quote market pays the partner in the pair asset"
     const trader = Keypair.generate();
     await Promise.all([fund(creator.publicKey, 20), fund(partner.publicKey, 1), fund(trader.publicKey, 20)]);
 
-    const { mint, quoteMint } = await createQuoteLaunch(creator);
+    const { mint, quoteMint, traderQuote } = await createQuoteLaunch(creator, trader.publicKey);
     await setLaunchReferral(creator, mint, partner.publicKey);
 
-    const traderQuote = await quoteAta(quoteMint, trader.publicKey);
     const creatorQuote = await quoteAta(quoteMint, creator.publicKey);
     const partnerQuote = await quoteAta(quoteMint, partner.publicKey);
     await createAssociatedTokenAccountIdempotent(
       connection, (wallet as any).payer, mint, trader.publicKey, TX
-    );
-    await mintTo(
-      connection, (wallet as any).payer, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX
     );
     await waitPastSnipeWindow(mint);
 
@@ -963,13 +1181,11 @@ describe("launch referral — a quote market pays the partner in the pair asset"
     const trader = Keypair.generate();
     await Promise.all([fund(creator.publicKey, 20), fund(trader.publicKey, 20)]);
 
-    const { mint, quoteMint } = await createQuoteLaunch(creator);
-    const traderQuote = await quoteAta(quoteMint, trader.publicKey);
+    const { mint, quoteMint, traderQuote } = await createQuoteLaunch(creator, trader.publicKey);
     const creatorQuote = await quoteAta(quoteMint, creator.publicKey);
     await createAssociatedTokenAccountIdempotent(
       connection, (wallet as any).payer, mint, trader.publicKey, TX
     );
-    await mintTo(connection, (wallet as any).payer, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX);
     await waitPastSnipeWindow(mint);
 
     const QUOTE_IN = 100_000_000n;
@@ -997,15 +1213,13 @@ describe("launch referral — a quote market pays the partner in the pair asset"
     const trader = Keypair.generate();
     await Promise.all([fund(creator.publicKey, 20), fund(trader.publicKey, 20)]);
 
-    const { mint, quoteMint } = await createQuoteLaunch(creator);
+    const { mint, quoteMint, traderQuote } = await createQuoteLaunch(creator, trader.publicKey);
     await setLaunchReferral(creator, mint, partner.publicKey);
-    const traderQuote = await quoteAta(quoteMint, trader.publicKey);
     const creatorQuote = await quoteAta(quoteMint, creator.publicKey);
     const impostorQuote = await quoteAta(quoteMint, impostor.publicKey);
     await createAssociatedTokenAccountIdempotent(
       connection, (wallet as any).payer, mint, trader.publicKey, TX
     );
-    await mintTo(connection, (wallet as any).payer, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX);
     await waitPastSnipeWindow(mint);
 
     // The authority is what is checked, not the address: a token account of the
@@ -1163,10 +1377,11 @@ describe("launch referral — a split market: the team wallet beside the holders
   /** A buy on a split market. The hook's own validation list supplies
    *  gold_config and gold_vault among the rows spl-token resolves, so the
    *  launchpad finds Gold in exactly the slice this file then appends
-   *  ["split", mint] (read-only) and the team wallet's own system account
-   *  (WRITABLE — keyed on team_bps > 0, O2) to — in that order, deliberately:
-   *  if the split had to come first, or the hook's resolver tripped over it,
-   *  this is the spec that would fail. `extra` rides after both. */
+   *  ["split", mint] (read-only), the team's ["fee_vault", team] (WRITABLE —
+   *  keyed on team_bps > 0, O2; review 2026-11-01: the vault, never the wallet)
+   *  and the creator's vault to — in that order, deliberately: if the split had
+   *  to come first, or the hook's resolver tripped over it, this is the spec
+   *  that would fail. `extra` rides after all three. */
   async function splitBuy(
     buyer: Keypair,
     mint: PublicKey,
@@ -1219,7 +1434,7 @@ describe("launch referral — a split market: the team wallet beside the holders
     return { userToken, txFee: fee };
   }
 
-  it("OUTSIDE the hour: the team wallet is paid 10/50 of the creator leg and the GOLD VAULT 40/50 — the creator nothing; the legacy 10,000,000 / 40,000,000, recomputed from the ratio", async () => {
+  it("OUTSIDE the hour: the team's FEE VAULT is paid 10/50 of the creator leg and the GOLD VAULT 40/50 — the creator nothing, no wallet moves; the legacy 10,000,000 / 40,000,000, recomputed from the ratio", async () => {
     const creator = Keypair.generate();
     const team = Keypair.generate();
     const buyer = Keypair.generate();
@@ -1235,13 +1450,20 @@ describe("launch referral — a split market: the team wallet beside the holders
     // on every launch mode — which is 3,535,680 lamports of rent that is not a
     // fee and not refundable. Measured on the first run as a 3,570,480 lamport
     // excess that looked exactly like an over-charge. The second buy creates
-    // nothing, so its delta is the trade and the tx fee alone.
+    // nothing, so its delta is the trade and the tx fee alone. Since the
+    // 2026-11-01 review it ALSO gives the team's fresh fee vault its first
+    // credit (100,000 lamports, topped up to the rent floor out of the buyer's
+    // pocket), so the measured buy below owes no top-up — computed, not assumed.
     await splitBuy(buyer, mint, sol(0.1), { team: team.publicKey });
 
     const SOL_IN = sol(10);
+    const floor = await rentFloor();
     const vault = goldVaultPda(mint);
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const teamVault = vaultOf(team.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const teamWallet0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(vaultOf(creator.publicKey));
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(vault);
     const buyer0 = await lamportsOf(buyer.publicKey);
     const r0 = await reserves(mint);
@@ -1254,21 +1476,24 @@ describe("launch referral — a split market: the team wallet beside the holders
     const legs = legsOf(feeOf(big(SOL_IN)));
     const cuts = cutsOf(legs.creator);
     assert.deepEqual([cuts.team, cuts.holders, cuts.dev].map(String), ["10000000", "40000000", "0"], "fixture: 10/50 and 40/50 of the 50,000,000 leg — the pre-pivot figures");
-    assert.equal((await lamportsOf(team.publicKey)) - team0, cuts.team, "the team's 10/50 of the creator leg");
+    const teamTop = topUpOf(floor, team0, cuts.team);
+    assert.equal((await lamportsOf(teamVault)) - team0, cuts.team + teamTop, "the team's 10/50 of the creator leg, into ['fee_vault', team]");
     assert.equal((await lamportsOf(vault)) - vault0, cuts.holders, "the holders' 40/50, into the Gold vault");
-    assert.equal((await lamportsOf(creator.publicKey)) - creator0, 0n, "a dev share of 0: the creator is paid nothing, team or not");
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creator0, "a dev share of 0: the creator's vault is credited nothing, team or not");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "the creator's wallet did not move");
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0, "nor the team's: the cut waits in the vault for claim_fee_vault (review H-1)");
     const r1 = await reserves(mint);
     assert.equal((r1.protocol - r0.protocol).toString(), "60000000", "Sigma's 0.60%, same figure as every other market");
     assert.equal((r1.lp - r0.lp).toString(), "20000000");
     // And the trader paid the whole 1.30%: outside the hour nothing is waived.
     assert.equal(
       (buyer0 - (await lamportsOf(buyer.publicKey)) - txFee).toString(),
-      big(SOL_IN).toString(),
-      "outside the hour the buyer is charged the full amount they offered"
+      (big(SOL_IN) + teamTop).toString(),
+      "outside the hour the buyer is charged the full amount they offered (plus any one-time vault rent top-up)"
     );
   });
 
-  it("INSIDE the hour: the TEAM IS PAID its 10/50 — O4 waives the HOLDERS share only; the vault and the creator receive nothing; the buyer keeps the 40/50", async () => {
+  it("INSIDE the hour: the TEAM'S VAULT IS PAID its 10/50 — O4 waives the HOLDERS share only; the gold vault and the creator receive nothing; the buyer keeps the 40/50; no wallet moves", async () => {
     const creator = Keypair.generate();
     const team = Keypair.generate();
     const buyer = Keypair.generate();
@@ -1282,9 +1507,13 @@ describe("launch referral — a split market: the team wallet beside the holders
     await splitBuy(buyer, mint, sol(0.1), { team: team.publicKey });
 
     const SOL_IN = sol(10);
+    const floor = await rentFloor();
     const vault = goldVaultPda(mint);
-    const creator0 = await lamportsOf(creator.publicKey);
-    const team0 = await lamportsOf(team.publicKey);
+    const teamVault = vaultOf(team.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const teamWallet0 = await lamportsOf(team.publicKey);
+    const creator0 = await lamportsOf(vaultOf(creator.publicKey));
+    const team0 = await lamportsOf(teamVault);
     const vault0 = await lamportsOf(vault);
     const buyer0 = await lamportsOf(buyer.publicKey);
     const r0 = await reserves(mint);
@@ -1293,17 +1522,20 @@ describe("launch referral — a split market: the team wallet beside the holders
 
     const cuts = cutsOf(legsOf(feeOf(big(SOL_IN))).creator);
     assert.isTrue(cuts.team > 0n && cuts.holders > 0n, "fixture: both a team cut to pay and a holders cut to waive");
-    assert.equal((await lamportsOf(team.publicKey)) - team0, cuts.team, "⚠️ THE TEAM IS PAID INSIDE THE HOUR — its share is the partner's by contract, not Gold's to waive");
+    const teamTop = topUpOf(floor, team0, cuts.team);
+    assert.equal((await lamportsOf(teamVault)) - team0, cuts.team + teamTop, "⚠️ THE TEAM IS PAID INSIDE THE HOUR — into its vault; its share is the partner's by contract, not Gold's to waive");
     assert.equal((await lamportsOf(vault)) - vault0, 0n, "the holders are not paid: their share is what the hour waives");
-    assert.equal((await lamportsOf(creator.publicKey)) - creator0, 0n, "and the creator has no dev share");
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creator0, "and the creator has no dev share");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "the creator's wallet did not move");
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0, "nor the team's");
 
     // The holders' cut was never CHARGED, not charged and then burnt: the buyer
     // keeps it. 1.30% − 0.40% = 0.90% on this ratio — the published 0.80% of
     // the legacy Gold hour was the whole leg, which only a 0/0/50 split waives.
     assert.equal(
       (buyer0 - (await lamportsOf(buyer.publicKey)) - txFee).toString(),
-      (big(SOL_IN) - cuts.holders).toString(),
-      "the buyer paid 1.30% minus the HOLDERS' cut — the team's 10/50 stays charged"
+      (big(SOL_IN) - cuts.holders + teamTop).toString(),
+      "the buyer paid 1.30% minus the HOLDERS' cut — the team's 10/50 stays charged (plus any one-time vault rent top-up)"
     );
 
     // ⚠️ AND THE OTHER TWO LEGS ARE UNCHANGED. Without this the spec above is
@@ -1313,7 +1545,7 @@ describe("launch referral — a split market: the team wallet beside the holders
     assert.equal((r1.lp - r0.lp).toString(), "20000000", "and so is the liquidity leg's 0.20%");
   });
 
-  it("['referral', mint] is NOT consulted on a split market: set_launch_referral names a second wallet, a buy carrying that pair beside the split still pays the recorded TEAM wallet 10/50 and the named wallet nothing", async () => {
+  it("['referral', mint] is NOT consulted on a split market: set_launch_referral names a second wallet, a buy carrying that pair (config + the nominee's fee vault) beside the split still pays the recorded TEAM's vault 10/50 and the named wallet nothing — not its wallet, not its vault", async () => {
     const creator = Keypair.generate();
     const team = Keypair.generate();
     const nominee = Keypair.generate(); // named by set_launch_referral, never paid
@@ -1329,17 +1561,24 @@ describe("launch referral — a split market: the team wallet beside the holders
     await splitBuy(buyer, mint, sol(0.1), { team: team.publicKey, extra: referralRemaining(mint, nominee.publicKey) });
 
     const SOL_IN = sol(10);
-    const team0 = await lamportsOf(team.publicKey);
+    const floor = await rentFloor();
+    const teamVault = vaultOf(team.publicKey);
+    const team0 = await lamportsOf(teamVault);
+    const teamWallet0 = await lamportsOf(team.publicKey);
     const nominee0 = await lamportsOf(nominee.publicKey);
+    const nomineeVault0 = await lamportsOf(vaultOf(nominee.publicKey));
     const vault0 = await lamportsOf(goldVaultPda(mint));
     const buyer0 = await lamportsOf(buyer.publicKey);
     const { txFee } = await splitBuy(buyer, mint, SOL_IN, { team: team.publicKey, extra: referralRemaining(mint, nominee.publicKey) });
 
     const cuts = cutsOf(legsOf(feeOf(big(SOL_IN))).creator);
-    assert.equal((await lamportsOf(team.publicKey)) - team0, cuts.team, "the split's team wallet, at the split's rate");
+    const teamTop = topUpOf(floor, team0, cuts.team);
+    assert.equal((await lamportsOf(teamVault)) - team0, cuts.team + teamTop, "the split's team vault, at the split's rate");
+    assert.equal(await lamportsOf(team.publicKey), teamWallet0, "the team wallet itself did not move");
     assert.equal((await lamportsOf(nominee.publicKey)) - nominee0, 0n, "the referral's wallet received nothing: the row is dead on a split market");
+    assert.equal(await lamportsOf(vaultOf(nominee.publicKey)), nomineeVault0, "and its fee vault — on the wire, writable — received nothing either");
     assert.equal((await lamportsOf(goldVaultPda(mint))) - vault0, cuts.holders, "the holders' 40/50, undisturbed by the extra pair in the slice");
-    assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)) - txFee, big(SOL_IN), "and the trader paid the same 1.30%: nothing was charged twice");
+    assert.equal(buyer0 - (await lamportsOf(buyer.publicKey)) - txFee, big(SOL_IN) + teamTop, "and the trader paid the same 1.30%: nothing was charged twice");
   });
 });
 
@@ -1370,7 +1609,7 @@ describe("launch referral — Big Red and a partner on one market", () => {
   const BUYBACK_BPS = 7_000; // local — any non-zero config; the buyback itself fires post-graduation
   const NO_AUTO = new BN(0); // target_sol 0 = the AUTO trigger is off, so bonding is undisturbed
 
-  it("a referred BUY splits the creator leg 10 to the partner and 40 to the BIG RED VAULT — and Sigma's 60 is the same figure as on a Big Red market with no partner", async () => {
+  it("a referred BUY splits the creator leg 10 to the partner's FEE VAULT and 40 to the BIG RED VAULT — the creator's wallet AND fee vault untouched — and Sigma's 60 is the same figure as on a Big Red market with no partner", async () => {
     const [cA, cB] = [Keypair.generate(), Keypair.generate()];
     const partner = Keypair.generate();
     const buyer = Keypair.generate();
@@ -1399,9 +1638,14 @@ describe("launch referral — Big Red and a partner on one market", () => {
     // the system-owned vault rent-exempt out of the CREATOR'S pocket — a
     // balance read before that call would see the rent land and report
     // 40,000,000 + 890,880 as the creator leg.
+    const floor = await rentFloor();
+    const partnerVault = vaultOf(partner.publicKey);
     const creatorA0 = await lamportsOf(cA.publicKey);
     const creatorB0 = await lamportsOf(cB.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const creatorVaultA0 = await lamportsOf(vaultOf(cA.publicKey));
+    const creatorVaultB0 = await lamportsOf(vaultOf(cB.publicKey));
+    const partnerWallet0 = await lamportsOf(partner.publicKey);
+    const partner0 = await lamportsOf(partnerVault);
     const vaultA0 = await lamportsOf(vaultA);
     const vaultB0 = await lamportsOf(vaultB);
     const a0 = await reserves(referredMint);
@@ -1410,25 +1654,32 @@ describe("launch referral — Big Red and a partner on one market", () => {
     await buy(buyer, referredMint, SOL_IN, { remaining: referralRemaining(referredMint, partner.publicKey) });
     await buy(buyer, soloMint, SOL_IN, {});
 
-    const paidPartner = (await lamportsOf(partner.publicKey)) - partner0;
+    // Review 2026-11-01: the partner's slice lands in ["fee_vault", partner],
+    // net of the fresh vault's one-time rent top-up (0 here — 10,000,000 clears
+    // the floor — but derived, not assumed). Big Red's vault is a program PDA
+    // rent-funded at enable, so its figure needs no such adjustment.
+    const paidPartner = (await lamportsOf(partnerVault)) - partner0 - topUpOf(floor, partner0, 10_000_000n);
     const toVaultA = (await lamportsOf(vaultA)) - vaultA0;
     const toVaultB = (await lamportsOf(vaultB)) - vaultB0;
     const a1 = await reserves(referredMint);
     const b1 = await reserves(soloMint);
 
     // ── the creator leg, split ──
-    assert.equal(paidPartner.toString(), "10000000", "the partner's 0.10%, carved out of the creator's 0.50% first");
+    assert.equal(paidPartner.toString(), "10000000", "the partner's 0.10%, carved out of the creator's 0.50% first, into the partner's vault");
     assert.equal(toVaultA.toString(), "40000000", "and the Big Red vault receives the REMAINING 0.40%, not the whole leg");
     assert.equal(
       (paidPartner + toVaultA).toString(),
       "50000000",
       "partner + vault is the creator leg itself — the redirect applies to what the slice left behind"
     );
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0, "the partner's wallet is not credited (review H-1)");
     assert.equal((await lamportsOf(cA.publicKey)) - creatorA0, 0n, "a Big Red creator's wallet is paid nothing, partner or not");
+    assert.equal(await lamportsOf(vaultOf(cA.publicKey)), creatorVaultA0, "nor is their fee vault: Big Red took the dev leg instead");
 
     // ── the control: Big Red, no partner ──
     assert.equal(toVaultB.toString(), "50000000", "with nobody named the vault receives the whole 0.50%");
     assert.equal((await lamportsOf(cB.publicKey)) - creatorB0, 0n);
+    assert.equal(await lamportsOf(vaultOf(cB.publicKey)), creatorVaultB0);
 
     // ── ⚠️ THE PAIRING §1.6 IS ABOUT, asserted and not inferred ──
     const sigmaA = a1.protocol - a0.protocol;
@@ -1447,7 +1698,7 @@ describe("launch referral — Big Red and a partner on one market", () => {
     assert.equal((toVaultB + lpB + sigmaB).toString(), fee.toString(), "and so are the unreferred market's three");
   });
 
-  it("a referred SELL splits the same way: the partner is paid 0.10% and the vault the remaining 0.40%", async () => {
+  it("a referred SELL splits the same way: the partner's fee vault is paid 0.10% and the Big Red vault the remaining 0.40%; the wallets do not move", async () => {
     const creator = Keypair.generate();
     const partner = Keypair.generate();
     const trader = Keypair.generate();
@@ -1468,26 +1719,38 @@ describe("launch referral — Big Red and a partner on one market", () => {
     // different payer on the same split, which is why the sell is specified
     // separately rather than assumed from the buy.
     const vault = bigRedVaultPda(mint);
+    const floor = await rentFloor();
+    const partnerVault = vaultOf(partner.publicKey);
     const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    const creatorVault0 = await lamportsOf(vaultOf(creator.publicKey));
+    const partnerWallet0 = await lamportsOf(partner.publicKey);
+    const partner0 = await lamportsOf(partnerVault);
     const vault0 = await lamportsOf(vault);
+    const seller0 = await lamportsOf(trader.publicKey);
     const r0 = await reserves(mint);
 
-    await sell(trader, mint, held / 2n, { remaining: referralRemaining(mint, partner.publicKey) });
+    const { txFee } = await sellMeasured(trader, mint, held / 2n, { remaining: referralRemaining(mint, partner.publicKey) });
 
     const r1 = await reserves(mint);
     // The gross is the program's own counter — see the note on the §1 sell.
     const gross = r0.realSol - r1.realSol;
     assert.isTrue(gross > 0n, "the sell must have consumed reserves");
-    const legs = legsOf(feeOf(gross));
+    const fee = feeOf(gross);
+    const legs = legsOf(fee);
     assert.isTrue(legs.referral > 0n, "the exit must be large enough for a non-zero 10 bps slice");
 
-    const paidPartner = (await lamportsOf(partner.publicKey)) - partner0;
+    // The partner's vault was funded by the buy above, so no top-up is owed
+    // here (computed); Big Red's vault is rent-funded at enable.
+    const partnerTop = topUpOf(floor, partner0, legs.referral);
+    const paidPartner = (await lamportsOf(partnerVault)) - partner0 - partnerTop;
     const toVault = (await lamportsOf(vault)) - vault0;
-    assert.equal(paidPartner.toString(), legs.referral.toString(), "the partner's 0.10% of the exit fee, to the lamport");
+    assert.equal(paidPartner.toString(), legs.referral.toString(), "the partner's 0.10% of the exit fee, to the lamport, into the partner's vault");
     assert.equal(toVault.toString(), (legs.creator - legs.referral).toString(), "the vault's remaining 0.40%");
     assert.equal((paidPartner + toVault).toString(), legs.creator.toString(), "and together they are the creator leg");
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0, "the partner's wallet did not move");
     assert.equal((await lamportsOf(creator.publicKey)) - creator0, 0n, "the creator's wallet is still paid nothing");
+    assert.equal(await lamportsOf(vaultOf(creator.publicKey)), creatorVault0, "and neither is their fee vault");
+    assert.equal((await lamportsOf(trader.publicKey)) - seller0 + txFee, gross - fee - partnerTop, "the seller received gross − the whole (ceiled) fee, less any vault top-up");
     assert.equal((r1.protocol - r0.protocol).toString(), legs.treasury.toString(), "Sigma's leg on a Big Red exit, untouched");
     assert.equal((r1.lp - r0.lp).toString(), legs.lp.toString());
   });
@@ -1508,27 +1771,40 @@ describe("launch referral — Big Red and a partner on one market", () => {
     await setLaunchReferral(creator, mint, partner.publicKey);
     await waitPastSnipeWindow(mint);
 
-    // ── Big Red OFF: the remainder goes to the creator's wallet ──
-    const creator0 = await lamportsOf(creator.publicKey);
-    const partner0 = await lamportsOf(partner.publicKey);
+    // ── Big Red OFF: the remainder goes to the creator's FEE VAULT (review
+    // 2026-11-01 — never the wallet), the slice to the partner's ──
+    const floor = await rentFloor();
+    const creatorVault = vaultOf(creator.publicKey);
+    const partnerVault = vaultOf(partner.publicKey);
+    const creatorWallet0 = await lamportsOf(creator.publicKey);
+    const partnerWallet0 = await lamportsOf(partner.publicKey);
+    const creator0 = await lamportsOf(creatorVault);
+    const partner0 = await lamportsOf(partnerVault);
     await buy(buyer, mint, sol(10), { remaining: referralRemaining(mint, partner.publicKey) });
-    assert.equal(((await lamportsOf(creator.publicKey)) - creator0).toString(), "40000000", "off: the creator's own 0.40%");
-    assert.equal(((await lamportsOf(partner.publicKey)) - partner0).toString(), "10000000", "and the partner's 0.10%");
+    assert.equal(((await lamportsOf(creatorVault)) - creator0 - topUpOf(floor, creator0, 40_000_000n)).toString(), "40000000", "off: the creator's own 0.40%, into the creator's vault");
+    assert.equal(((await lamportsOf(partnerVault)) - partner0 - topUpOf(floor, partner0, 10_000_000n)).toString(), "10000000", "and the partner's 0.10%, into the partner's");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet0, "the creator's wallet is not credited");
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0, "nor the partner's");
 
     // ── now ON, same market, same partner, same trade size ──
     await configureBigRed(creator, mint, true, BUYBACK_BPS, NO_AUTO);
     const vault = bigRedVaultPda(mint);
-    const creator1 = await lamportsOf(creator.publicKey);
-    const partner1 = await lamportsOf(partner.publicKey);
+    // configure_big_red is paid by the creator (rent + fee), so the wallet is
+    // re-read AFTER it; the vaults were funded by the buy above (no top-up).
+    const creatorWallet1 = await lamportsOf(creator.publicKey);
+    const creator1 = await lamportsOf(creatorVault);
+    const partner1 = await lamportsOf(partnerVault);
     const vault1 = await lamportsOf(vault);
     const r1 = await reserves(mint);
 
     await buy(buyer, mint, sol(10), { remaining: referralRemaining(mint, partner.publicKey) });
 
     const r2 = await reserves(mint);
-    assert.equal(((await lamportsOf(partner.publicKey)) - partner1).toString(), "10000000", "the partner's slice is unchanged by the redirect");
-    assert.equal(((await lamportsOf(vault)) - vault1).toString(), "40000000", "and the 0.40% now goes to the vault instead");
-    assert.equal((await lamportsOf(creator.publicKey)) - creator1, 0n, "the creator's wallet stops being paid");
+    assert.equal(((await lamportsOf(partnerVault)) - partner1).toString(), "10000000", "the partner's slice is unchanged by the redirect");
+    assert.equal(((await lamportsOf(vault)) - vault1).toString(), "40000000", "and the 0.40% now goes to the Big Red vault instead");
+    assert.equal(await lamportsOf(creatorVault), creator1, "the creator's fee vault stops being paid");
+    assert.equal(await lamportsOf(creator.publicKey), creatorWallet1, "and the wallet never was");
+    assert.equal(await lamportsOf(partner.publicKey), partnerWallet0);
     assert.equal((r2.protocol - r1.protocol).toString(), "60000000", "Sigma's 0.60% is the same on both sides of the flip");
     assert.equal((r2.lp - r1.lp).toString(), "20000000");
   });
@@ -1572,11 +1848,21 @@ describe("launch referral — the quote market's Token-2022 path", () => {
    *  the stored reserve disagree with the vault on every transfer), so a hooked
    *  or fee-bearing quote mint is a market that cannot be created rather than a
    *  referral case. 9 decimals because QUOTE_DECIMALS_SUPPORTED is the only
-   *  scale the program's two lamport literals can express. */
-  async function createQuote22Launch(creator: Keypair) {
+   *  scale the program's two lamport literals can express.
+   *
+   *  Review 2026-11-01: the same guard refuses a live mint or freeze authority
+   *  (QuoteMintHasAuthority), on this token program too — so the trader's
+   *  supply is minted first and the Token-2022 mint authority burned before
+   *  `init_quote_config`. The trader's funded quote ATA is returned. */
+  async function createQuote22Launch(creator: Keypair, trader: PublicKey) {
     const quoteMint = await createMint(
       connection, (wallet as any).payer, wallet.publicKey, null, QUOTE_DECIMALS, undefined, TX, T22
     );
+    const traderQuote = await ata22(quoteMint, trader);
+    await mintTo(
+      connection, (wallet as any).payer, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX, T22
+    );
+    await setAuthority(connection, (wallet as any).payer, quoteMint, wallet.publicKey, AuthorityType.MintTokens, null, [], TX, T22);
     const mint = await createLaunch(creator);
     await launchpad.methods
       .initQuoteConfig()
@@ -1598,7 +1884,7 @@ describe("launch referral — the quote market's Token-2022 path", () => {
     const qc = await lpAccount.quoteConfig.fetch(quoteConfigPda(mint), "confirmed");
     assert.equal(qc.quoteTokenProgram.toBase58(), T22.toBase58(), "the market's quote token program must be Token-2022");
     assert.equal(qc.quoteDecimals, QUOTE_DECIMALS);
-    return { mint, quoteMint };
+    return { mint, quoteMint, traderQuote };
   }
 
   const ata22 = async (quoteMint: PublicKey, owner: PublicKey) =>
@@ -1651,10 +1937,9 @@ describe("launch referral — the quote market's Token-2022 path", () => {
     const trader = Keypair.generate();
     await Promise.all([fund(creator.publicKey, 20), fund(partner.publicKey, 1), fund(trader.publicKey, 20)]);
 
-    const { mint, quoteMint } = await createQuote22Launch(creator);
+    const { mint, quoteMint, traderQuote } = await createQuote22Launch(creator, trader.publicKey);
     await setLaunchReferral(creator, mint, partner.publicKey);
 
-    const traderQuote = await ata22(quoteMint, trader.publicKey);
     const creatorQuote = await ata22(quoteMint, creator.publicKey);
     const partnerQuote = await loose22(quoteMint, partner.publicKey);
     assert.notEqual(
@@ -1664,9 +1949,6 @@ describe("launch referral — the quote market's Token-2022 path", () => {
     );
     await createAssociatedTokenAccountIdempotent(
       connection, (wallet as any).payer, mint, trader.publicKey, TX
-    );
-    await mintTo(
-      connection, (wallet as any).payer, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX, T22
     );
     await waitPastSnipeWindow(mint);
 
@@ -1736,14 +2018,10 @@ describe("launch referral — the quote market's Token-2022 path", () => {
     const trader = Keypair.generate();
     await Promise.all([fund(creator.publicKey, 20), fund(trader.publicKey, 20)]);
 
-    const { mint, quoteMint } = await createQuote22Launch(creator);
-    const traderQuote = await ata22(quoteMint, trader.publicKey);
+    const { mint, quoteMint, traderQuote } = await createQuote22Launch(creator, trader.publicKey);
     const creatorQuote = await ata22(quoteMint, creator.publicKey);
     await createAssociatedTokenAccountIdempotent(
       connection, (wallet as any).payer, mint, trader.publicKey, TX
-    );
-    await mintTo(
-      connection, (wallet as any).payer, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX, T22
     );
     await waitPastSnipeWindow(mint);
 
@@ -1774,16 +2052,12 @@ describe("launch referral — the quote market's Token-2022 path", () => {
     const trader = Keypair.generate();
     await Promise.all([fund(creator.publicKey, 20), fund(trader.publicKey, 20)]);
 
-    const { mint, quoteMint } = await createQuote22Launch(creator);
+    const { mint, quoteMint, traderQuote } = await createQuote22Launch(creator, trader.publicKey);
     await setLaunchReferral(creator, mint, partner.publicKey);
-    const traderQuote = await ata22(quoteMint, trader.publicKey);
     const creatorQuote = await ata22(quoteMint, creator.publicKey);
     const impostorQuote = await ata22(quoteMint, impostor.publicKey);
     await createAssociatedTokenAccountIdempotent(
       connection, (wallet as any).payer, mint, trader.publicKey, TX
-    );
-    await mintTo(
-      connection, (wallet as any).payer, quoteMint, traderQuote, wallet.publicKey, 10_000_000_000, [], TX, T22
     );
     await waitPastSnipeWindow(mint);
 
@@ -1843,7 +2117,19 @@ describe("launch referral — the quote market's Token-2022 path", () => {
  * the fold destinations. It cannot prove that `seed_pool` carried the creator
  * across migration, that the launchpad's PDA is still found and still decodes
  * from the DEX's by-offset reader against the REAL account the launchpad wrote,
- * or that the lamports landed in the partner's wallet. Those need a validator.
+ * or that the lamports landed in the partner's DEX fee vault. Those need a
+ * validator.
+ *
+ * ── WHERE THE AMM'S LEGS LAND (review 2026-11-01, DEX H-2) ──────────────────
+ * The DEX credits ["fee_vault", recipient] under ITS OWN program id — the
+ * partner's for the 10 bps, the creator's for the rest — never a wallet, with
+ * the same one-time rent top-up on a fresh vault's first credit. One thing the
+ * AMM does NOT share with the curve: a referred pool whose partner VAULT is not
+ * on the wire FOLDS the slice to the creator (`resolve_referral` →
+ * `find_dex_fee_vault` → None → nobody), where the curve REFUSES
+ * (`FeeVaultMissing`). The DEX's `FeeVaultMissing` (6030) is for the creator's
+ * own vault, required whenever a non-zero creator cut is owed. The last spec
+ * below pins the fold.
  * ══════════════════════════════════════════════════════════════════════════ */
 describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
   // ── constants mirrored from programs/sigma-dex/src/constants.rs ───────────
@@ -2021,7 +2307,12 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     return { logs: tx?.meta?.logMessages ?? [] };
   }
 
-  /** Every lamport figure one AMM buy moves, measured as DELTAS.
+  /** Every lamport figure one AMM buy moves, measured as DELTAS — the creator's
+   *  and the partner's as their DEX FEE VAULTS (review 2026-11-01), net of the
+   *  one-time rent top-up a fresh vault's first credit carries (computed from
+   *  the balance before and the leg the model says is owed — `creatorOwed` /
+   *  `partnerOwed` — so the figure compared is the CUT, exactly). The wallets
+   *  are read too, as deltas, to be asserted 0.
    *
    *  ⚠️ THE TRADER'S OWN BALANCE IS DELIBERATELY NOT MEASURED. It moves by the
    *  trade AND by the transaction fee, and mixing the two is how a 5,000-lamport
@@ -2032,21 +2323,32 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     mint: PublicKey,
     creator: PublicKey,
     partner: PublicKey,
-    o: { referrer?: PublicKey | null; remaining?: any[] } = {}
+    o: { referrer?: PublicKey | null; remaining?: any[]; creatorOwed?: bigint; partnerOwed?: bigint } = {}
   ) {
     const pool = poolPda(mint);
+    const floor = await rentFloor();
+    const creatorVault = vaultOf(creator, dex.programId);
+    const partnerVault = vaultOf(partner, dex.programId);
     const snap = async () => ({
-      creator: await lamportsOf(creator),
-      partner: await lamportsOf(partner),
+      creator: await lamportsOf(creatorVault),
+      partner: await lamportsOf(partnerVault),
+      creatorWallet: await lamportsOf(creator),
+      partnerWallet: await lamportsOf(partner),
       house: await lamportsOf(dexTreasury),
       reserves: big((await dexAccount.pool.fetch(pool, "confirmed")).solReserves),
     });
     const a = await snap();
     const { logs } = await ammBuy(trader, mint, AMM_IN, o);
     const b = await snap();
+    const creatorTop = topUpOf(floor, a.creator, o.creatorOwed ?? 0n);
+    const partnerTop = topUpOf(floor, a.partner, o.partnerOwed ?? 0n);
     return {
-      creator: b.creator - a.creator,
-      partner: b.partner - a.partner,
+      creator: b.creator - a.creator - creatorTop,
+      partner: b.partner - a.partner - partnerTop,
+      creatorWallet: b.creatorWallet - a.creatorWallet,
+      partnerWallet: b.partnerWallet - a.partnerWallet,
+      creatorTop,
+      partnerTop,
       house: b.house - a.house,
       reserves: b.reserves - a.reserves,
       event: swapEventOf(logs),
@@ -2064,8 +2366,8 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
    *  the residual allowed: before the fix, this wallet was paid the 10 bps. */
   const attacker = Keypair.generate();
   let mint: PublicKey;
-  /** The partner's lamports after the curve buy — the proof the curve paid
-   *  them, and the baseline the post-graduation readings are deltas from. */
+  /** What the curve credited the partner's LAUNCHPAD fee vault — the proof the
+   *  curve paid them, and the half the post-graduation readings continue. */
   let curvePaid: bigint;
 
   before(async () => {
@@ -2085,9 +2387,11 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     await fund(creator.publicKey, 5);
     await fund(buyer.publicKey, 400);
     await fund(trader.publicKey, 20);
-    // Both recipients funded well above the rent floor, so their legs are
-    // genuinely payable and a sub-rent fold to House cannot be mistaken for
-    // the model (see `fund`'s own note, and `fold_sub_rent_fees`).
+    // Both wallets funded to a KNOWN balance so "not one lamport reached it"
+    // is a figure, not an inference. (Payability no longer depends on it: the
+    // legs go to fee vaults, topped up to rent on first credit — the sub-rent
+    // fold to House, `fold_sub_rent_fees`, now applies only to a Tier 2 pool's
+    // per-trade referrer, which this Sigma-launched pool never has.)
     await fund(partner.publicKey, 1);
     await fund(attacker.publicKey, 1);
 
@@ -2096,14 +2400,18 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     await waitPastSnipeWindow(mint);
   });
 
-  it("the CURVE pays the recorded team wallet 0.10% — the half this spec starts from", async () => {
-    const before = await lamportsOf(partner.publicKey);
+  it("the CURVE pays the recorded team wallet's LAUNCHPAD fee vault 0.10% — the half this spec starts from; the wallet itself does not move", async () => {
+    const floor = await rentFloor();
+    const partnerVault = vaultOf(partner.publicKey);
+    const wallet0 = await lamportsOf(partner.publicKey);
+    const before = await lamportsOf(partnerVault);
     const solIn = sol(10);
     await buy(buyer, mint, solIn, { remaining: referralRemaining(mint, partner.publicKey) });
-    curvePaid = (await lamportsOf(partner.publicKey)) - before;
     const legs = legsOf(feeOf(big(solIn)));
-    assert.equal(curvePaid, legs.referral, "the launchpad paid the partner the 0.10% slice of the creator's leg");
+    curvePaid = (await lamportsOf(partnerVault)) - before - topUpOf(floor, before, legs.referral);
+    assert.equal(curvePaid, legs.referral, "the launchpad paid the partner's vault the 0.10% slice of the creator's leg");
     assert.isTrue(curvePaid > 0n, "a zero reading would make every 'SAME wallet' claim below vacuous");
+    assert.equal(await lamportsOf(partner.publicKey), wallet0, "the wallet is not credited: the slice waits in ['fee_vault', partner] under the LAUNCHPAD id");
   });
 
   it("graduate → init_pool → migrate: the pool records the creator, and the ['referral', mint] account OUTLIVES the curve", async () => {
@@ -2128,18 +2436,22 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     assert.isTrue(await exists(referralPda(mint)), "['referral', mint] survived graduation");
   });
 
-  it("THE FOUNDER'S SPEC: the SAME wallet is paid 0.10% on the AMM after graduation", async () => {
+  it("THE FOUNDER'S SPEC: the SAME wallet is paid 0.10% on the AMM after graduation — into its DEX fee vault ['fee_vault', partner] under the DEX id (review 2026-11-01); the wallet itself does not move", async () => {
     const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
       remaining: referralRemaining(mint, partner.publicKey, dex.programId),
+      creatorOwed: bpsOfIn(STD_CREATOR_FEE_BPS),
+      partnerOwed: bpsOfIn(STD_REFERRAL_FEE_BPS),
     });
     assert.equal(
       m.partner, bpsOfIn(STD_REFERRAL_FEE_BPS),
-      `the team wallet was paid ${m.partner} on the AMM where its slice is ${bpsOfIn(STD_REFERRAL_FEE_BPS)}. ` +
+      `the team wallet's DEX vault was paid ${m.partner} on the AMM where its slice is ${bpsOfIn(STD_REFERRAL_FEE_BPS)}. ` +
         "This is the same keypair set_launch_referral recorded at creation and the curve paid above — " +
         "the delegation survived graduation or it did not."
     );
+    assert.equal(m.partnerWallet, 0n, "the partner's WALLET is not credited on the AMM either (DEX review H-2)");
+    assert.equal(m.creatorWallet, 0n, "nor the creator's");
     assert.equal(m.event.referralFee, bpsOfIn(STD_REFERRAL_FEE_BPS), "SwapEvent.referral_fee reports it");
-    assert.equal(m.creator, bpsOfIn(STD_CREATOR_FEE_BPS), "the delegating creator nets 0.40%");
+    assert.equal(m.creator, bpsOfIn(STD_CREATOR_FEE_BPS), "the delegating creator nets 0.40%, into the creator's DEX fee vault");
     // The identity the model rests on, measured from three independent readings.
     assert.equal(
       m.creator + m.partner, bpsOfIn(CREATOR_LEG_BPS),
@@ -2161,39 +2473,76 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     // creator's 10 bps on every post-graduation trade. The slot is no longer
     // read on a market that has a creator.
     const atk0 = await lamportsOf(attacker.publicKey);
+    const atkVault0 = await lamportsOf(vaultOf(attacker.publicKey, dex.programId));
     const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
       referrer: attacker.publicKey,
       remaining: referralRemaining(mint, partner.publicKey, dex.programId),
+      creatorOwed: bpsOfIn(STD_CREATOR_FEE_BPS),
+      partnerOwed: bpsOfIn(STD_REFERRAL_FEE_BPS),
     });
     assert.equal(
       await lamportsOf(attacker.publicKey), atk0,
       "the caller's nominee was paid NOTHING — not one lamport reached the wallet the trader named"
     );
+    assert.equal(await lamportsOf(vaultOf(attacker.publicKey, dex.programId)), atkVault0, "nor the nominee's own fee vault");
     assert.equal(
       m.partner, bpsOfIn(STD_REFERRAL_FEE_BPS),
-      "and the ORIGINAL team wallet was paid its 0.10% anyway: the AMM honours the wallet " +
+      "and the ORIGINAL team wallet's vault was paid its 0.10% anyway: the AMM honours the wallet " +
         "LaunchReferral records, not the wallet the caller nominates"
     );
+    assert.equal(m.partnerWallet, 0n, "the partner's wallet itself untouched");
     assert.equal(m.creator, bpsOfIn(STD_CREATOR_FEE_BPS), "the creator still nets 0.40%");
     assert.equal(m.house, bpsOfIn(STD_HOUSE_FEE_BPS), "and Sigma still exactly 0.60%");
   });
 
-  it("a nominee passed with NO ['referral', mint] account pays the CREATOR, never the caller", async () => {
+  it("the nominee's own DEX fee vault in the `referrer` slot is not the team's either: the slot may CARRY the recorded wallet's vault, never CHOOSE one — the partner's vault is paid, the nominee's untouched", async () => {
+    // `resolve_referral` reads the slot as one of two places the RECORDED
+    // wallet's ["fee_vault", team] may ride (`find_dex_fee_vault`'s `.filter`
+    // on the key). A different vault there fails that one test and the
+    // remaining accounts are searched for the right key instead.
+    const atkVault = vaultOf(attacker.publicKey, dex.programId);
+    const atkVault0 = await lamportsOf(atkVault);
+    const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      referrer: atkVault,
+      remaining: referralRemaining(mint, partner.publicKey, dex.programId),
+      creatorOwed: bpsOfIn(STD_CREATOR_FEE_BPS),
+      partnerOwed: bpsOfIn(STD_REFERRAL_FEE_BPS),
+    });
+    assert.equal(await lamportsOf(atkVault), atkVault0, "a stranger's vault in the slot is not paid");
+    assert.equal(m.partner, bpsOfIn(STD_REFERRAL_FEE_BPS), "the recorded wallet's vault, found in the remaining accounts, is");
+    assert.equal(m.creator, bpsOfIn(STD_CREATOR_FEE_BPS));
+  });
+
+  it("the app's shape: the recorded wallet's DEX vault in the NAMED `referrer` slot, ['referral', mint] in the remaining accounts — the same figures", async () => {
+    const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      referrer: vaultOf(partner.publicKey, dex.programId),
+      remaining: [{ pubkey: referralPda(mint), isSigner: false, isWritable: false }],
+      creatorOwed: bpsOfIn(STD_CREATOR_FEE_BPS),
+      partnerOwed: bpsOfIn(STD_REFERRAL_FEE_BPS),
+    });
+    assert.equal(m.partner, bpsOfIn(STD_REFERRAL_FEE_BPS), "paid through the named slot");
+    assert.equal(m.partnerWallet, 0n);
+    assert.equal(m.creator, bpsOfIn(STD_CREATOR_FEE_BPS));
+    assert.equal(m.event.referralFee, bpsOfIn(STD_REFERRAL_FEE_BPS));
+  });
+
+  it("a nominee passed with NO ['referral', mint] account pays the CREATOR's vault, never the caller", async () => {
     // The other half of the same claim, and the reason omission is not an
     // attack. A caller CAN force the no-referrer branch by withholding the PDA
     // — the account's existence is the entire flag, so there is no proof of
     // absence to demand. What that buys them is nothing: the 10 bps goes to the
     // CREATOR, the leg it was carved from, and the trader pays the same 1.30%.
     const atk0 = await lamportsOf(attacker.publicKey);
-    const p0 = await lamportsOf(partner.publicKey);
     const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
       referrer: attacker.publicKey,
+      creatorOwed: bpsOfIn(CREATOR_LEG_BPS),
     });
     assert.equal(await lamportsOf(attacker.publicKey), atk0, "the nominee gained nothing");
-    assert.equal(await lamportsOf(partner.publicKey), p0, "the partner was not paid on this trade");
+    assert.equal(m.partner, 0n, "the partner's vault was not paid on this trade");
+    assert.equal(m.partnerWallet, 0n, "nor their wallet");
     assert.equal(
       m.creator, bpsOfIn(CREATOR_LEG_BPS),
-      "the 10 bps went to the CREATOR — their FULL 0.50% leg. Withholding the account is a " +
+      "the 10 bps went to the CREATOR's vault — their FULL 0.50% leg. Withholding the account is a " +
         "creator-versus-partner question, not a discount and not a theft."
     );
     assert.equal(m.event.referralFee, 0n, "nobody was paid a referral slice");
@@ -2225,5 +2574,52 @@ describe("launch referral — the team wallet SURVIVES GRADUATION", () => {
     assert.equal(referred.reserves, withheld.reserves, "nor can withholding the config");
     assert.equal(referred.event.lpFee, withheld.event.lpFee, "the LP leg is the 0.20% constant in every state");
     assert.equal(referred.house, withheld.house, "and so is Sigma's 0.60%");
+  });
+
+  it("HALF-PRESENT ON THE AMM FOLDS, WHERE THE CURVE REFUSES: ['referral', mint] without the partner's DEX vault pays the creator's vault the whole 0.50% (resolve_referral → find_dex_fee_vault → None → nobody); the partner's launchpad vault is not the DEX's", async () => {
+    // On the curve the same half-present call is `FeeVaultMissing` (§2). The
+    // DEX keeps the pre-review fold for the LEGACY partner leg: omission pays
+    // the creator MORE and the caller nothing, so it cannot pay the caller.
+    // The DEX's `FeeVaultMissing` (6030) is reserved for the CREATOR's vault,
+    // required whenever a non-zero creator cut is owed — pinned second.
+    const configOnly = [{ pubkey: referralPda(mint), isSigner: false, isWritable: false }];
+    const m = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      remaining: configOnly,
+      creatorOwed: bpsOfIn(CREATOR_LEG_BPS),
+    });
+    assert.equal(m.partner, 0n, "the partner's DEX vault received nothing");
+    assert.equal(m.partnerWallet, 0n, "nor their wallet");
+    assert.equal(m.creator, bpsOfIn(CREATOR_LEG_BPS), "the slice folded into the creator's leg — all 0.50% into the creator's DEX vault");
+    assert.equal(m.event.referralFee, 0n, "SwapEvent.referral_fee says nobody was paid a slice");
+    assert.equal(m.house, bpsOfIn(STD_HOUSE_FEE_BPS), "Sigma untouched by the fold");
+    // The partner's LAUNCHPAD vault — the one the curve paid — on the wire is
+    // not the DEX's vault: a different program id derives a different key, so
+    // this is the same fold, not a payment through the wrong venue's PDA.
+    const lpVault0 = await lamportsOf(vaultOf(partner.publicKey));
+    const m2 = await measureAmmBuy(trader, mint, creator.publicKey, partner.publicKey, {
+      remaining: referralRemaining(mint, partner.publicKey), // the LAUNCHPAD id's vault
+      creatorOwed: bpsOfIn(CREATOR_LEG_BPS),
+    });
+    assert.equal(await lamportsOf(vaultOf(partner.publicKey)), lpVault0, "the launchpad-id vault is not credited by the DEX");
+    assert.equal(m2.partner, 0n);
+    assert.equal(m2.creator, bpsOfIn(CREATOR_LEG_BPS), "folded again");
+    // And the CREATOR's DEX vault is REQUIRED (FeeVaultMissing, 6030): the
+    // only remaining account below is the partner's, so the creator cut has
+    // nowhere to go and the swap is refused rather than folded.
+    const pool = poolPda(mint);
+    const userToken = ataOf(mint, trader.publicKey);
+    const p = await dexAccount.pool.fetch(pool, "confirmed");
+    const bare = () => dex.methods
+      .swap(new BN(AMM_IN.toString()), new BN(0), true)
+      .accountsPartial({
+        config: dexConfig, pool, tokenMint: mint, poolToken: ataOf(mint, pool), user: trader.publicKey, userToken,
+        treasury: dexTreasury, creator: p.creator, referrer: null, tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId, poolQuote: poolQuotePda(mint), poolQuoteVault: null, quoteMint: null,
+        userQuote: null, treasuryQuote: null, creatorQuote: null, referrerQuote: null, quoteTokenProgram: null,
+      })
+      .remainingAccounts(referralRemaining(mint, partner.publicKey, dex.programId))
+      .signers([trader]);
+    await expectFail(bare().rpc(TX), "FeeVaultMissing", "the creator's DEX fee vault is not on the wire");
+    await expectFail(bare().rpc(TX), "6030");
   });
 });

@@ -46,6 +46,47 @@ import { cn } from "@/lib/utils";
 import { FEE_TIERS, BPS_DENOMINATOR } from "@/lib/launchpad/fees";
 import { PAPER_HANDS_TAX_DISCLOSURE } from "@/lib/marketing/client/disclosure";
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
+// ── THE SOLANA COIN PATH (2026-11-07) ──────────────────────────────────────
+// The console used to send coins to the Terminal composer; it now signs the
+// Solana launch itself through the SAME pipeline that composer runs
+// (runFairLaunchPipeline → useSigma.createSplitLaunch / createZerocapLaunch),
+// so the two surfaces cannot drift on what a launch is. Nothing here builds
+// an instruction; the pipeline validates with the one split rule
+// (validateLaunchSplit) and routes on `contractPick`.
+import { useSigma } from "@/lib/solana/useSigma";
+import {
+  BIG_RED_BUYBACK_BPS_MAX,
+  BIG_RED_BUYBACK_BPS_MIN,
+  describeStep,
+  PipelineError,
+  runFairLaunchPipeline,
+  type LaunchPipelineStep,
+} from "@/lib/solana/launchPipeline";
+import {
+  NO_GOLD_HOUR,
+  validateLaunchSplit,
+  type LaunchContractPick,
+  type LaunchSplitInput,
+  type MarketingInput,
+} from "@/lib/solana/launchSplit";
+import { goldHourTradeFeeLabelFor, tradeFeeLabelFor } from "@/lib/launchpad/fees";
+import { GoldHourPicker, defaultGoldHourUtc } from "@/components/launchpad/GoldHourPicker";
+import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+// Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
+// read from constants so this door states the grant the chain mints and
+// nothing else. Dependency-free (no web3.js).
+import {
+  CURVE_SUPPLY_BASE_UNITS,
+  GRANT_BASE_UNITS,
+  GRANT_SHARE_COPY,
+  GRANT_TOKENS_DISPLAY,
+  UNLOCK_MCAP_USD,
+  ZEROCAP_CARD_LINE,
+  ZEROCAP_HOLD_COPY,
+  ZEROCAP_NO_OPENING_BUY_COPY,
+  ZEROCAP_SUPPLY_LINE,
+  isZerocapProgramConfiguredRaw,
+} from "@/lib/zerocap/constants";
 
 /* ══════════════════════════════════════════════════════════════════════
    TABS AND CHAINS
@@ -185,6 +226,25 @@ export function CreateConsole({
   // Every launch gets one. 24h is the default (founder 2026-10-13).
   const [launchHours, setLaunchHours] = useState(24);
   const [split, setSplit] = useState({ dev: 0, team: 0, holders: 0 });
+  // ── The Solana coin path's own inputs (the Terminal composer's, basic) ──
+  // The team wallet (pivot F5) — required the moment the team slider is above
+  // 0, checked live by the ONE badge rule the metadata route re-runs (D9).
+  const [teamWallet, setTeamWallet] = useState("");
+  const [teamCheck, setTeamCheck] = useState<TeamWalletCheck | null>(null);
+  // The Golden Hour (UTC 0–23) in which the HOLDERS share is waived (O4);
+  // consulted only while holders > 0, NO_GOLD_HOUR is sent otherwise.
+  const [goldHourUtc, setGoldHourUtc] = useState<number>(() => defaultGoldHourUtc());
+  // Big Red's arming config (spec §1.3): Manual, or a USD market cap the
+  // pipeline converts to pool reserves at the live rate; buyback 20–80.
+  const [bigRed, setBigRed] = useState<BigRedDraft>({ mode: "MANUAL", targetMcap: "", buybackBps: 5000 });
+  // The optional opening buy, bundled into the create (t35u); "" = none.
+  const [firstBuySol, setFirstBuySol] = useState("");
+  const [launchStep, setLaunchStep] = useState<LaunchPipelineStep | null>(null);
+  const sigma = useSigma();
+  // Warms the shared SOL/USD cache a Big Red TARGET_MCAP conversion reads
+  // synchronously at submit (bigRedTargetLamportsForMcap); the value itself
+  // is not shown here.
+  useSolUsd();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -321,7 +381,71 @@ export function CreateConsole({
     setChain(null);
     setContract(null);
     setSplit({ dev: 0, team: 0, holders: 0 });
+    setError(null);
   }
+
+  /* A coin's split opens on the shape a legacy market pays — the whole leg
+     to the dev, nothing to the team or holders — the one that needs no wallet
+     and no hour. Re-derived when the chain changes because the leg does
+     (50 → 70), so a split dragged on one chain never carries an invalid sum
+     onto the other. The contract pick then CONSTRAINS it (ContractStep). */
+  useEffect(() => {
+    if (!chain || chain === "ETHEREUM" || (kind !== "coins" && kind !== "presale")) return;
+    setSplit({ dev: creatorLegBps(chain), team: 0, holders: 0 });
+    setContract(null);
+  }, [chain, kind]);
+
+  /* The team wallet's live verdict — GET /api/launchpad/referral/check is the
+     ONE implementation of the badge rule (D9), the same function the metadata
+     route calls before persisting, so what this shows is what the server will
+     do. Debounced; a transport failure is its own state, never a refusal. */
+  useEffect(() => {
+    const wallet = teamWallet.trim();
+    if (!wallet || split.team === 0) {
+      setTeamCheck(null);
+      return;
+    }
+    let alive = true;
+    setTeamCheck({ wallet, status: "checking" });
+    const timer = setTimeout(() => {
+      fetch(`/api/launchpad/referral/check?wallet=${encodeURIComponent(wallet)}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+      })
+        .then(async (r) => {
+          const body = (await r.json().catch(() => null)) as {
+            ok?: boolean;
+            username?: string;
+            message?: string;
+          } | null;
+          if (!alive) return;
+          if (!r.ok || !body) {
+            setTeamCheck({
+              wallet,
+              status: "error",
+              message:
+                body?.message ??
+                (r.status === 401
+                  ? "Sign in to check a team wallet."
+                  : "Couldn't check that wallet. Try again in a moment."),
+            });
+            return;
+          }
+          setTeamCheck(
+            body.ok
+              ? { wallet, status: "ok", message: body.username ? `@${body.username}` : "Eligible." }
+              : { wallet, status: "refused", message: body.message ?? "That wallet can't take the team share." }
+          );
+        })
+        .catch(() => {
+          if (alive) setTeamCheck({ wallet, status: "error", message: "Couldn't check that wallet. Try again in a moment." });
+        });
+    }, 350);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [teamWallet, split.team]);
 
   const available = CHAIN_AVAILABILITY[kind];
   const locked = chain === null;
@@ -336,6 +460,32 @@ export function CreateConsole({
      chip under Coins. */
   const noteApplies = kind !== "coins";
 
+  /* The Solana coin path is live from this page (2026-11-07). */
+  const solanaCoin = kind === "coins" && chain === "SOLANA";
+  // The metadata route's own limits (src/app/api/launchpad/metadata/route.ts):
+  // name 2..32, ticker /^[A-Z0-9]{3,6}$/, description ≤ 400. Checked here so
+  // the button does not light over a row the route will refuse.
+  const coinFieldsOk =
+    !solanaCoin ||
+    (name.trim().length >= 2 &&
+      name.trim().length <= 32 &&
+      COIN_TICKER_REGEX.test(symbol.trim()) &&
+      description.trim().length <= COIN_DESCRIPTION_MAX);
+  const splitBalanced =
+    !solanaCoin || split.dev + split.team + split.holders === creatorLegBps("SOLANA");
+  const teamWalletOk = !solanaCoin || split.team === 0 || teamCheck?.status === "ok";
+  const marketingOk = !solanaCoin || !marketingOn || hashtag.trim().length > 0;
+  const firstBuyOk =
+    !solanaCoin ||
+    contract === "zerocap" ||
+    firstBuySol.trim() === "" ||
+    (Number.isFinite(Number(firstBuySol)) && Number(firstBuySol) >= 0);
+  const bigRedOk =
+    !solanaCoin ||
+    contract !== "bigred" ||
+    bigRed.mode === "MANUAL" ||
+    (Number.isFinite(Number(bigRed.targetMcap)) && Number(bigRed.targetMcap) > 0);
+
   const fieldsReady =
     name.trim().length > 0 &&
     symbol.trim().length > 0 &&
@@ -343,33 +493,49 @@ export function CreateConsole({
     // The banner is a REQUIRED second slot, not a nicety: this is the
     // creator's page as much as the token's.
     !!bannerUrl &&
-    handleState.kind === "ok";
+    handleState.kind === "ok" &&
+    coinFieldsOk &&
+    splitBalanced &&
+    teamWalletOk &&
+    marketingOk &&
+    firstBuyOk &&
+    bigRedOk;
 
   /* ⚠️ WHAT EACH TAB CAN ACTUALLY CREATE TODAY, AND WHY.
-     This console is a surface; it did not grow a backend. Only ONE of the
-     three products has a create path that works from here:
 
-       NFTs    → POST /api/collections. Real, and the same endpoint the
-                 three-step modal this replaced posted to.
-       Coins   → NO server route exists, and that is correct rather than
-                 missing: a launch is a WALLET-SIGNED on-chain pipeline
-                 (runFairLaunchPipeline, in the Terminal composer). Posting a
-                 coin from here would mean reimplementing a money path, which
-                 a design pass must not do.
-       Hybrids → the 404 contract is specified, not deployed, and the peg has
-                 no data model. Nothing to post to.
+       NFTs         → POST /api/collections. Real, and the same endpoint the
+                      three-step modal this replaced posted to.
+       Coins/Solana → runFairLaunchPipeline, signed by the connected Sigma
+                      wallet — the SAME wallet-signed pipeline the Terminal
+                      composer runs (2026-11-07). Gold Standard, Big Red and
+                      Zero Capital launch from here; Bagwork's door opens but
+                      its create path has no builder (BAGWORK_NOT_WIRED).
+       Coins/Robinhood, Pre-sale → still the Terminal composer (its EVM hook
+                      and presale fields are not mirrored here yet).
+       Hybrids      → the 404 contract is specified, not deployed, and the peg
+                      has no data model. Nothing to post to.
 
      A button that looks live over a product that cannot be created is the
-     worst thing this page could ship, so the two that cannot say so in place
-     — next to the button, not buried in a panel. */
+     worst thing this page could ship, so every path that cannot says so in
+     place — next to the button, not buried in a panel. */
   const submitState: { enabled: boolean; reason?: string; href?: string } =
     kind === "nfts"
       ? { enabled: true }
+      : solanaCoin
+        ? contract === null
+          ? { enabled: false, reason: "Pick a contract." }
+          : contract === "bagwork"
+            ? { enabled: false, reason: BAGWORK_NOT_WIRED }
+            : contract === "zerocap" && !isZerocapProgramConfiguredRaw()
+              ? { enabled: false, reason: ZEROCAP_NOT_DEPLOYED_HERE }
+              : { enabled: true }
       : kind === "coins" || kind === "presale"
         ? {
             enabled: false,
             reason:
-              "Launching signs on-chain with your connected wallet — that step still runs in the Terminal composer.",
+              kind === "presale"
+                ? "A pre-sale signs on-chain with your connected wallet — that step still runs in the Terminal composer."
+                : "A Robinhood launch signs with the EVM hook — that step still runs in the Terminal composer.",
             href:
               kind === "presale"
                 ? "/launchpad?create=presale"
@@ -441,6 +607,113 @@ export function CreateConsole({
       setError("Couldn't reach the server.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** THE SOLANA COIN PATH — the Terminal composer's submit, basic.
+   *
+   *  One dispatch (runFairLaunchPipeline): the split rule runs here first so
+   *  the refusal is the chain's, then the pipeline claims a grinded mint,
+   *  signs create_launch_split_v3 (+ the bundled buy) or create_launch_zerocap
+   *  by `contractPick`, arms Big Red in a second transaction when picked, and
+   *  writes the metadata row. The graphics were uploaded as they were dropped
+   *  (ImageDropzone → /api/upload/*), so they ride as URLs. On success the
+   *  page goes to the coin's community page — the same place the Terminal
+   *  links a launch to. Bagwork never reaches this function (submitState). */
+  async function submitCoin() {
+    if (!solanaCoin || contract === null || contract === "bagwork") return;
+    setError(null);
+    if (!sigma.ready) {
+      try {
+        await sigma.connect();
+      } catch (err) {
+        setError(err instanceof Error ? `Wallet connect failed: ${err.message}` : "Wallet connect failed.");
+      }
+      return;
+    }
+    const splitInput: LaunchSplitInput = { teamBps: split.team, devBps: split.dev, holdersBps: split.holders };
+    const team = split.team > 0 ? teamWallet.trim() : null;
+    const hourUtc = split.holders > 0 ? goldHourUtc : NO_GOLD_HOUR;
+    const win = MARKETING_WINDOWS[mktWindow] ?? MARKETING_WINDOWS[2];
+    // Open mode: anyone tagging the grind hashtag farms the allocation. The
+    // Whitelist and Founder-curated modes stay the Terminal composer's.
+    const marketing: MarketingInput | null = marketingOn
+      ? { bps: mktPct * 100, windowSeconds: win.hours * 3600, mode: "OPEN", hashtag: hashtag.trim(), slices: null }
+      : null;
+    const refusal = validateLaunchSplit({
+      chain: "solana",
+      split: splitInput,
+      teamWallet: team,
+      creatorWallet: sigma.walletAddress,
+      hourUtc,
+      pairMarket: false,
+      presaleFixed: false,
+      marketing,
+    });
+    if (refusal) {
+      setError(refusal.message);
+      return;
+    }
+    // The contract pick, for ROUTING: the pipeline sends create_launch_zerocap
+    // for "zerocap" (and forces the opening buy to 0 — the grant is the
+    // stake), the split create otherwise; Big Red is `bigRed`'s presence.
+    const contractPick: LaunchContractPick = contract;
+    const bigRedConfig =
+      contract === "bigred"
+        ? {
+            mode: bigRed.mode,
+            targetMcapUsd: bigRed.mode === "TARGET_MCAP" ? Number(bigRed.targetMcap) : null,
+            buybackBps: bigRed.buybackBps,
+          }
+        : undefined;
+    const buy = contract === "zerocap" || firstBuySol.trim() === "" ? 0 : Number(firstBuySol);
+
+    setBusy(true);
+    setLaunchStep(null);
+    try {
+      const result = await runFairLaunchPipeline(
+        {
+          name: name.trim(),
+          ticker: symbol.trim().toUpperCase(),
+          tagline: taglineFrom(description, name),
+          description: description.trim(),
+          image: null,
+          banner: null,
+          imageUrl: artUrl,
+          bannerUrl,
+          socials: {
+            twitter: socialUrl("x", socials.x),
+            website: socialUrl("web", socials.website),
+          },
+          firstBuySol: buy,
+          kind: "FAIR_LAUNCH",
+          degenMode: false,
+          features: { tokenizedAgent: false, pairUsdc: false, whitelistBondingCurve: false },
+          split: splitInput,
+          teamWallet: team,
+          hourUtc,
+          marketing,
+          bigRed: bigRedConfig,
+          contractPick,
+          chatEnabled: true,
+          gated: false,
+          launchTimerHours: launchHours,
+          quoteAssetKey: "solana:sol",
+        },
+        sigma,
+        setLaunchStep
+      );
+      window.location.href = `/c/${result.mint}`;
+    } catch (e) {
+      setError(
+        e instanceof PipelineError
+          ? `${e.message}${e.signature ? ` (tx ${e.signature})` : ""}`
+          : e instanceof Error
+            ? e.message
+            : "The launch failed."
+      );
+      setBusy(false);
+      setLaunchStep(null);
     }
   }
 
@@ -592,6 +865,7 @@ export function CreateConsole({
             e.preventDefault();
             if (!canSubmit) return;
             if (kind === "nfts") void submitCollection();
+            else if (solanaCoin) void submitCoin();
           }}
         >
         <fieldset
@@ -704,7 +978,9 @@ export function CreateConsole({
                 id="create-desc"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                maxLength={2000}
+                // The launchpad's metadata row holds 400 characters; a
+                // collection's description is not so bounded.
+                maxLength={kind === "coins" || kind === "presale" ? COIN_DESCRIPTION_MAX : 2000}
                 rows={3}
                 placeholder="What is it, and why should anyone hold it?"
                 className={cn(INPUT, "resize-y leading-snug")}
@@ -754,6 +1030,16 @@ export function CreateConsole({
                 setPicked={setContract}
                 split={split}
                 setSplit={setSplit}
+                teamWallet={teamWallet}
+                setTeamWallet={setTeamWallet}
+                teamCheck={teamCheck}
+                goldHourUtc={goldHourUtc}
+                setGoldHourUtc={setGoldHourUtc}
+                bigRed={bigRed}
+                setBigRed={setBigRed}
+                firstBuySol={firstBuySol}
+                setFirstBuySol={setFirstBuySol}
+                marketingBps={marketingOn ? mktPct * 100 : 0}
               />
               <MarketingBoltOn
                 on={marketingOn}
@@ -842,7 +1128,7 @@ export function CreateConsole({
               )}
             >
               {busy ? <Loader2 size={15} className="animate-spin" /> : null}
-              {submitLabel}
+              {busy && launchStep ? describeStep(launchStep) : submitLabel}
             </button>
             {/* Why the button is off, in priority order: a product that
                 cannot be created at all outranks a field that is not filled
@@ -865,8 +1151,19 @@ export function CreateConsole({
               </span>
             ) : !locked && !fieldsReady ? (
               <span className="text-[11.5px] text-[#6f776f]">
-                Name, {kind === "coins" ? "ticker" : "symbol"}, both graphics and
-                an available @handle are required.
+                {solanaCoin && !coinFieldsOk
+                  ? "Name 2–32 characters, ticker 3–6 letters or digits, description up to 400 characters."
+                  : solanaCoin && !splitBalanced
+                    ? "The three fee sliders must add up to your whole leg."
+                    : solanaCoin && !teamWalletOk
+                      ? "A team share needs an eligible team wallet."
+                      : solanaCoin && !marketingOk
+                        ? "Pre-launch marketing needs the grind hashtag above."
+                        : solanaCoin && !bigRedOk
+                          ? "Enter Big Red's target market cap, or switch it to Manual."
+                          : solanaCoin && !firstBuyOk
+                            ? "The opening buy must be a SOL amount, or left empty."
+                            : `Name, ${kind === "coins" ? "ticker" : "symbol"}, both graphics and an available @handle are required.`}
               </span>
             ) : null}
           </div>
@@ -1843,11 +2140,11 @@ type HandleState = {
    LAUNCH TIMER — EVERY FLOW
    ══════════════════════════════════════════════════════════════════════ */
 
-/** Hours until Sigma surfaces allow buys.
+/** Hours until trading opens.
  *
- *  ⚠️ APP-LAYER POLICY, NOT A PROGRAM RULE — the Terminal composer's own note:
- *  "the program has no time logic". It is a surface gate, and saying so keeps
- *  anyone from reading it as an on-chain lock.
+ *  ON-CHAIN, not a surface gate (corrected 2026-11-06 — this used to say
+ *  "app-layer policy, the program has no time logic", which stopped being true
+ *  when the open gate landed): the create carries delay_seconds and the program enforces it — every buy, sell, buy_v2 and sell_v2 refuses with TradingNotOpen before Market.trading_starts_at (programs/sigma-launchpad/src/lib.rs).
  *
  *  1–24 hours, default 24 (founder 2026-10-13: "every launch gets a timer
  *  regardless of whether the marketing mechanic is on"). That differs from the
@@ -1890,50 +2187,123 @@ function LaunchTimer({
    THE CONTRACT STEP — COINS
    ══════════════════════════════════════════════════════════════════════ */
 
-/** The three launch contracts, on BOTH chains (founder 2026-10-13).
+/** The launch contracts, on BOTH chains (founder 2026-10-13), as ONE-OF doors
+ *  (founder 2026-10-17: "picking exactly one contract … no combining"), with
+ *  Zero Capital appended 2026-11-06 and every "Coming" badge removed
+ *  2026-11-07 (founder: "remove every coming-soon badge … so all are
+ *  selectable").
  *
- *  ⚠️ WHAT IS ACTUALLY IN THIS TREE, because the three are not at the same
- *  stage and the console must not imply they are:
- *    • Big Red   — BUILT. `configure_big_red(buyback_bps, target_sol)` in
- *                  programs/sigma-launchpad/src/lib.rs, buyback_bps <= 10_000.
- *    • Gold      — IN FLIGHT on feat/marketing-allocation and NOT on this
- *                  branch. The three-slider split is the fee-split pivot of
- *                  2026-10-11; `create_launch_gold` is retired there in favour
- *                  of a split path still being built.
- *    • Bagwork   — the CONTRACT (not the bounty board) is specced on
- *                  claude/bagwork-spec and is not in programs/ here.
- *  Nothing below claims otherwise; each card states its own mechanic and the
- *  ones that cannot be configured yet say so. */
-type ContractId = "gold" | "bigred" | "bagwork";
+ *  ⚠️ WHAT IS ACTUALLY WIRED, because the doors are not all at the same stage
+ *  and the console must not imply they are:
+ *    • Gold Standard — LIVE. create_launch_split with holders > 0; the three
+ *                      sliders divide the creator leg (pivot §6.7).
+ *    • Big Red       — LIVE. The same create with holders 0, then
+ *                      configure_big_red(buyback_bps, target_sol) (spec §1.3).
+ *    • Zero Capital  — LIVE on Solana wherever NEXT_PUBLIC_SIGMA_ZEROCAP_
+ *                      PROGRAM_ID is set: create_launch_zerocap, the split
+ *                      create plus the creator's grant (docs/zero-capital-
+ *                      launch-2026-11-06.md §8). Solana only for v1 (F4).
+ *    • Bagwork       — SELECTABLE, NOT WIRED. programs/sigma-bagwork and the
+ *                      launchpad's create_launch_bagwork exist, but that
+ *                      instruction writes no LaunchSplit (audit 2026-10-17
+ *                      high #4), and no client builder, pipeline branch or
+ *                      write route names it (verify-fee-invariants §4d). The
+ *                      door opens; the submit row says why it cannot launch
+ *                      (BAGWORK_NOT_WIRED), and that string is the gate's pin.
+ *  Pre-launch marketing is a BOLT-ON on the first three, never a door. */
+type ContractId = "gold" | "bigred" | "zerocap" | "bagwork";
 
 const CONTRACTS: {
   id: ContractId;
   name: string;
   line: string;
-  built: boolean;
 }[] = [
   {
     id: "gold",
     name: "Gold Standard",
-    line: "Holder rewards — split your fee leg across dev, team and holders.",
-    built: false,
+    line: "Holder rewards — split your fee leg across dev, team and holders, waived one Golden Hour a day.",
   },
   {
     id: "bigred",
     name: "Big Red",
-    line: "A buyback that fires at a target, funded from your fee stream.",
-    built: true,
+    line: "Your dev share is redirected into a buyback that fires at a target you set.",
   },
+  // Zero Capital — the line is built from src/lib/zerocap/constants.ts so the
+  // figures it states (30,927,835 tokens, "3% of supply", $10K) are the chain's.
+  { id: "zerocap", name: "Zero Capital", line: ZEROCAP_CARD_LINE },
   {
     id: "bagwork",
     name: "Bagwork",
     line: "A reflection tax on every movement, plus a throttle on the way out.",
-    built: false,
   },
 ];
 
-/** The creator's leg, in bps, for the chain in play — what the Gold sliders
- *  must sum to. 50 on Solana, 70 on EVM (the fee-split pivot's F3: "three
+/** Why a picked Bagwork cannot launch from here — shown at the submit row
+ *  and inside the door. verify-fee-invariants §4d pins this sentence: the
+ *  console may OPEN the door, but nothing may sign a Bagwork launch until
+ *  create_launch_bagwork writes its split. */
+const BAGWORK_NOT_WIRED =
+  "Bagwork's create path isn't wired yet — its fee split isn't on chain, so nothing can sign a Bagwork launch today. Pick another contract.";
+/** Zero Capital's two reasons for being greyed, when they are chain facts
+ *  (docs/zero-capital-launch-2026-11-06.md F4: Solana only for v1; "unset
+ *  means the kind is unavailable", as for every program id). */
+const ZEROCAP_SOLANA_ONLY = "Zero Capital launches on Solana only for now.";
+const ZEROCAP_NOT_DEPLOYED_HERE =
+  "Zero Capital isn't deployed on this cluster yet (NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID is unset).";
+
+/** The metadata route's limits for a coin row (src/app/api/launchpad/metadata/
+ *  route.ts) — mirrored so the button never lights over a row it will refuse. */
+const COIN_TICKER_REGEX = /^[A-Z0-9]{3,6}$/;
+const COIN_DESCRIPTION_MAX = 400;
+
+type TeamWalletCheck = {
+  wallet: string;
+  status: "checking" | "ok" | "refused" | "error";
+  message?: string;
+};
+
+type BigRedDraft = {
+  mode: "TARGET_MCAP" | "MANUAL";
+  /** USD market cap as typed; converted by the pipeline at the live rate. */
+  targetMcap: string;
+  /** 2000–8000 (spec §1.3, D5). */
+  buybackBps: number;
+};
+
+/** The route wants a tagline of at least four characters and this console
+ *  has no tagline field: the description's first line, cut to 80, else the
+ *  name on Sigma. */
+function taglineFrom(description: string, name: string): string {
+  const first = description.trim().split(/\n/)[0]?.trim() ?? "";
+  const cut = first.length > 80 ? `${first.slice(0, 77).trimEnd()}…` : first;
+  return cut.length >= 4 ? cut : `${name.trim()} on Sigma`;
+}
+
+/** The account fields take a bare handle / domain (their placeholders); the
+ *  metadata route validates URLs. */
+function socialUrl(kind: "x" | "web", v: string): string | undefined {
+  const t = v.trim();
+  if (!t) return undefined;
+  if (/^https?:\/\//i.test(t)) return t;
+  return kind === "x" ? `https://x.com/${t.replace(/^@/, "")}` : `https://${t}`;
+}
+
+/** The grant's share of the FINAL supply, in percent to two decimals, for a
+ *  marketing bucket of `marketingBps`: grant / (curve × (1 + m/10 000) +
+ *  grant), rounded to the nearest hundredth — "3.00" with no bucket (the
+ *  grant is exactly 3% of curve + grant), "2.51" at the slider's 20% end
+ *  (the grant does not move with the bucket, so the bucket dilutes it). The
+ *  same arithmetic the dashboard's ZeroCapGrantCard runs off mint.supply,
+ *  computed here from the constants because the mint does not exist yet.
+ *  BigInt throughout; a Number would only pretend at these magnitudes. */
+function zerocapShareOfSupplyPct(marketingBps: number): string {
+  const supply = (CURVE_SUPPLY_BASE_UNITS * BigInt(10_000 + marketingBps)) / 10_000n + GRANT_BASE_UNITS;
+  const hundredths = (GRANT_BASE_UNITS * 10_000n + supply / 2n) / supply;
+  return `${hundredths / 100n}.${(hundredths % 100n).toString().padStart(2, "0")}`;
+}
+
+/** The creator's leg, in bps, for the chain in play — what the sliders must
+ *  sum to. 50 on Solana, 70 on EVM (the fee-split pivot's F3: "three
  *  sliders, whole bps only; the sum must equal the leg"). */
 function creatorLegBps(chain: Chain): number {
   return chain === "ROBINHOOD" ? 70 : 50;
@@ -1973,6 +2343,16 @@ function ContractStep({
   setPicked,
   split,
   setSplit,
+  teamWallet,
+  setTeamWallet,
+  teamCheck,
+  goldHourUtc,
+  setGoldHourUtc,
+  bigRed,
+  setBigRed,
+  firstBuySol,
+  setFirstBuySol,
+  marketingBps,
 }: {
   kind: CreateKind;
   chain: Chain;
@@ -1980,38 +2360,77 @@ function ContractStep({
   setPicked: (v: ContractId) => void;
   split: { dev: number; team: number; holders: number };
   setSplit: (v: { dev: number; team: number; holders: number }) => void;
+  teamWallet: string;
+  setTeamWallet: (v: string) => void;
+  teamCheck: TeamWalletCheck | null;
+  goldHourUtc: number;
+  setGoldHourUtc: (v: number) => void;
+  bigRed: BigRedDraft;
+  setBigRed: (v: BigRedDraft) => void;
+  firstBuySol: string;
+  setFirstBuySol: (v: string) => void;
+  /** The marketing bolt-on's bps (0 when off) — Zero Capital's share of the
+   *  final supply moves with it. */
+  marketingBps: number;
 }) {
   const leg = creatorLegBps(chain);
   const steps = leg / SPLIT_STEP_BPS;
   const used = (split.dev + split.team + split.holders) / SPLIT_STEP_BPS;
   const balanced = used === steps;
+  const feeChain = chain === "ROBINHOOD" ? "robinhood" : "solana";
+  const splitBps = { teamBps: split.team, devBps: split.dev, holdersBps: split.holders };
+
+  /** Why a door is greyed, or null when it opens. Only Zero Capital has chain
+   *  facts behind it; Bagwork OPENS (founder 2026-11-07) and its refusal sits
+   *  at the submit row instead. */
+  function unavailable(id: ContractId): string | null {
+    if (id !== "zerocap") return null;
+    if (chain === "ROBINHOOD") return ZEROCAP_SOLANA_ONLY;
+    return isZerocapProgramConfiguredRaw() ? null : ZEROCAP_NOT_DEPLOYED_HERE;
+  }
+
+  /** The pick CONSTRAINS the split, it never routes it (pivot §6.7): Big Red
+   *  redirects the DEV share and needs holders at 0 (O3), so the holders
+   *  share folds into the dev; Gold reflects to holders and needs them above
+   *  0, so one step moves there from the dev if none was. Zero Capital's
+   *  sliders are free; Bagwork has no split to constrain. */
+  function pick(id: ContractId) {
+    setPicked(id);
+    if (id === "bigred" && split.holders > 0) {
+      setSplit({ dev: split.dev + split.holders, team: split.team, holders: 0 });
+    } else if (id === "gold" && split.holders === 0 && split.dev >= SPLIT_STEP_BPS) {
+      setSplit({ dev: split.dev - SPLIT_STEP_BPS, team: split.team, holders: SPLIT_STEP_BPS });
+    }
+  }
+
+  const splitLaunch = picked === "gold" || picked === "bigred" || picked === "zerocap";
 
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <FieldLabel>Contract</FieldLabel>
-      <div className="grid gap-2 sm:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         {contractsFor(kind).map((c) => {
           const on = picked === c.id;
+          const why = unavailable(c.id);
           return (
             <button
               key={c.id}
               type="button"
-              onClick={() => setPicked(c.id)}
+              disabled={why !== null}
+              title={why ?? undefined}
+              onClick={() => pick(c.id)}
               aria-pressed={on}
               className={cn(
-                // ⚠️ flex flex-col IS LOAD-BEARING, NOT TIDINESS. A <button>
-                // CENTRES its content vertically by default. The grid stretches
-                // all three cards to the tallest, and Big Red is the only one
-                // without a "Coming" badge — so its shorter content block was
-                // centred in a full-height card and its title sat 12px below
-                // the other two (measured: 23px from the card top against
-                // 11px). flex-col makes the content stack from the top, so the
-                // titles share an eye line whatever each card happens to hold.
+                // flex-col stacks each card's content from the top so the
+                // titles share an eye line whatever each card happens to hold
+                // (a <button> centres its content vertically by default).
                 "flex flex-col rounded-xl border p-2.5 text-left transition-colors",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-                on
-                  ? "border-[#2b302b] bg-[#1e221e]"
-                  : "border-[#232723] bg-[#151815] hover:border-[#2b302b]"
+                why !== null
+                  ? "cursor-not-allowed border-[#232723] bg-[#151815] opacity-50"
+                  : on
+                    ? "border-[#2b302b] bg-[#1e221e]"
+                    : "border-[#232723] bg-[#151815] hover:border-[#2b302b]"
               )}
             >
               <div className="flex items-center gap-1.5">
@@ -2029,18 +2448,16 @@ function ContractStep({
               <p className="mt-1 text-[11px] leading-snug text-[#8a938a]">
                 {c.line}
               </p>
-              {!c.built ? (
-                <span className="mt-1.5 self-start rounded-full border border-amber-400/40 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-amber-300">
-                  Coming
-                </span>
+              {why ? (
+                <p className="mt-1.5 text-[10.5px] leading-snug text-[#6f776f]">{why}</p>
               ) : null}
             </button>
           );
         })}
       </div>
 
-      {/* ── Gold's three sliders ── */}
-      {picked === "gold" ? (
+      {/* ── The split — every split launch divides its leg (pivot §6.7) ── */}
+      {splitLaunch ? (
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
@@ -2061,51 +2478,238 @@ function ContractStep({
               ["team", "Team wallet"],
               ["holders", "Holders"],
             ] as const
-          ).map(([k, label]) => (
-            <div key={k} className="mb-2 last:mb-0">
-              <div className="mb-1 flex items-baseline justify-between gap-2">
-                <span className="text-[12px] text-[#c7cec7]">{label}</span>
-                <span className="text-[12px] font-bold tabular-nums text-white">
-                  {(split[k] / 100).toFixed(2)}%
-                </span>
+          ).map(([k, label]) => {
+            // Big Red: holders stay 0 (O3). Gold: the pick put a step there
+            // and the sum rule keeps it honest; the slider itself stays free.
+            const frozen = k === "holders" && picked === "bigred";
+            return (
+              <div key={k} className="mb-2 last:mb-0">
+                <div className="mb-1 flex items-baseline justify-between gap-2">
+                  <span className="text-[12px] text-[#c7cec7]">
+                    {label}
+                    {frozen ? (
+                      <span className="ml-1.5 text-[11px] text-[#6f776f]">Big Red redirects the dev share — holders stay at 0</span>
+                    ) : null}
+                  </span>
+                  <span className="text-[12px] font-bold tabular-nums text-white">
+                    {(split[k] / 100).toFixed(2)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={leg}
+                  // The grid IS the control: a range that can only land on
+                  // multiples of 10 bps cannot express 1.2 steps.
+                  step={SPLIT_STEP_BPS}
+                  value={split[k]}
+                  disabled={frozen}
+                  onChange={(e) =>
+                    setSplit({ ...split, [k]: Number(e.target.value) })
+                  }
+                  className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400 disabled:cursor-not-allowed disabled:opacity-40"
+                />
               </div>
-              <input
-                type="range"
-                min={0}
-                max={leg}
-                // The grid IS the control: a range that can only land on
-                // multiples of 10 bps cannot express 1.2 steps.
-                step={SPLIT_STEP_BPS}
-                value={split[k]}
-                onChange={(e) =>
-                  setSplit({ ...split, [k]: Number(e.target.value) })
-                }
-                className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
-              />
-            </div>
-          ))}
+            );
+          })}
           <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
             The three must add up to your whole leg — {steps} steps of 0.10%.
             Locked at creation; there is no setter afterwards.
+            {picked === "gold" && split.holders === 0 ? " Gold Standard needs a holders share above 0." : ""}
+          </p>
+
+          {/* The team wallet — required with a team share (F5), checked by
+              the one badge rule the server re-runs (D9). */}
+          {split.team > 0 ? (
+            <div className="mt-3 border-t border-[#232723] pt-2.5">
+              <Field label="Team wallet" htmlFor="create-team-wallet">
+                <input
+                  id="create-team-wallet"
+                  value={teamWallet}
+                  onChange={(e) => setTeamWallet(e.target.value.trim())}
+                  placeholder="Solana address — not your own"
+                  spellCheck={false}
+                  className={cn(INPUT, "font-mono text-[12.5px]")}
+                />
+              </Field>
+              <p
+                className={cn(
+                  "mt-1 text-[11px] leading-snug",
+                  teamCheck?.status === "ok"
+                    ? "text-green-400"
+                    : teamCheck?.status === "refused"
+                      ? "text-rose-300"
+                      : "text-[#6f776f]"
+                )}
+              >
+                {teamCheck === null
+                  ? `Paid ${(split.team / 100).toFixed(2)}% of every trade. The wallet must pass Sigma's badge rule.`
+                  : teamCheck.status === "checking"
+                    ? "Checking…"
+                    : teamCheck.message ?? ""}
+              </p>
+            </div>
+          ) : null}
+
+          {/* The Golden Hour — only with a holders share (O4). */}
+          {split.holders > 0 ? (
+            <div className="mt-3 border-t border-[#232723] pt-2.5">
+              <GoldHourPicker
+                value={goldHourUtc}
+                onChange={setGoldHourUtc}
+                traderFeeInHourLabel={goldHourTradeFeeLabelFor(feeChain, splitBps)}
+                totalFeeLabel={tradeFeeLabelFor(feeChain)}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* ── Big Red: its arming config (spec §1.3) ── */}
+      {picked === "bigred" ? (
+        <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          <p className="text-[11.5px] leading-snug text-[#6f776f]">
+            Big Red routes your dev share into a buyback that fires at a target
+            you set. On chain it is a buyback share plus that target; it must
+            work on every pool, including stock-paired ones. Armed in a second
+            transaction right after the launch.
+          </p>
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {(
+              [
+                ["MANUAL", "Manual trigger"],
+                ["TARGET_MCAP", "Fires at a market cap"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={bigRed.mode === mode}
+                onClick={() => setBigRed({ ...bigRed, mode })}
+                className={cn(
+                  "rounded-lg border px-2.5 py-1.5 text-[12px] font-bold transition-colors",
+                  bigRed.mode === mode
+                    ? "border-[#2b302b] bg-[#1e221e] text-white"
+                    : "border-[#232723] bg-[#151815] text-[#8a938a] hover:text-white"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {bigRed.mode === "TARGET_MCAP" ? (
+            <div className="mt-2.5">
+              <Field label="Target market cap (USD)" htmlFor="create-bigred-target">
+                <input
+                  id="create-bigred-target"
+                  inputMode="decimal"
+                  value={bigRed.targetMcap}
+                  onChange={(e) => setBigRed({ ...bigRed, targetMcap: e.target.value.replace(/[^0-9.]/g, "") })}
+                  placeholder="250000"
+                  className={INPUT}
+                />
+              </Field>
+              <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
+                Converted to pool reserves at the live SOL rate when you sign; refused if the rate is down.
+              </p>
+            </div>
+          ) : null}
+          <div className="mt-3 border-t border-[#232723] pt-2.5">
+            <div className="mb-1 flex items-baseline justify-between gap-2">
+              <span className="text-[12px] text-[#c7cec7]">Buyback share</span>
+              <span className="text-[12px] font-bold tabular-nums text-white">
+                {bigRed.buybackBps / 100}% buyback · {100 - bigRed.buybackBps / 100}% liquidity
+              </span>
+            </div>
+            <input
+              type="range"
+              min={BIG_RED_BUYBACK_BPS_MIN}
+              max={BIG_RED_BUYBACK_BPS_MAX}
+              step={100}
+              value={bigRed.buybackBps}
+              onChange={(e) => setBigRed({ ...bigRed, buybackBps: Number(e.target.value) })}
+              aria-label="Big Red buyback share"
+              className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {/* ── Zero Capital: the grant, stated from the constants ── */}
+      {picked === "zerocap" ? (
+        <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+              Your grant
+            </span>
+            <span className="text-[12.5px] font-bold tabular-nums text-white">
+              {GRANT_TOKENS_DISPLAY} tokens · {GRANT_SHARE_COPY}
+            </span>
+          </div>
+          <dl className="mt-2 grid gap-1.5">
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-[12px] text-[#c7cec7]">
+                Share of final supply
+                <span className="ml-1.5 text-[11px] text-[#6f776f]">
+                  {marketingBps > 0 ? `with your ${marketingBps / 100}% marketing bucket` : "no marketing bucket"}
+                </span>
+              </dt>
+              <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
+                {zerocapShareOfSupplyPct(marketingBps)}%
+              </dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-[12px] text-[#c7cec7]">Unlocks at</dt>
+              <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
+                ≈ ${(UNLOCK_MCAP_USD / 1000).toFixed(0)}K market cap, held
+              </dd>
+            </div>
+          </dl>
+          <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
+            {marketingBps > 0
+              ? `The marketing bucket mints ${marketingBps / 100}% more on top of the curve's billion; the grant doesn't move, so it is ${zerocapShareOfSupplyPct(marketingBps)}% of what exists.`
+              : ZEROCAP_SUPPLY_LINE}
+          </p>
+          <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">{ZEROCAP_HOLD_COPY}</p>
+          <p className="mt-2 border-t border-[#232723] pt-2 text-[11px] leading-snug text-[#6f776f]">
+            {ZEROCAP_NO_OPENING_BUY_COPY} The fee split is the one above — the three sliders are yours to set.
           </p>
         </div>
       ) : null}
 
-      {/* ── Big Red / Bagwork: their real mechanics, not a generic blurb ── */}
-      {picked === "bigred" ? (
-        <p className="mt-3 text-[11.5px] leading-snug text-[#6f776f]">
-          Big Red routes your fee stream into a buyback that fires at a target
-          you set. On chain it is a buyback share plus that target; it must work
-          on every pool, including stock-paired ones.
-        </p>
+      {/* ── The opening buy — bundled into the create (t35u); not for Zero Capital ── */}
+      {picked === "gold" || picked === "bigred" ? (
+        <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          <Field label="Opening buy (SOL, optional)" htmlFor="create-first-buy">
+            <input
+              id="create-first-buy"
+              inputMode="decimal"
+              value={firstBuySol}
+              onChange={(e) => setFirstBuySol(e.target.value.replace(/[^0-9.]/g, ""))}
+              placeholder="0"
+              className={INPUT}
+            />
+          </Field>
+          <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
+            Your first buy rides in the same transaction as the create — it pays the normal trade fee and lands before anyone else can trade. Leave empty to skip.
+          </p>
+        </div>
       ) : null}
+
+      {/* ── Bagwork: its real mechanic, and why it cannot launch from here ── */}
       {picked === "bagwork" ? (
-        <p className="mt-3 text-[11.5px] leading-snug text-[#6f776f]">
-          Bagwork taxes every movement and throttles every movement out — the
-          rules follow the wallet rather than the pool, so they bind on the
-          curve and the AMM alike. Set the tax to zero and reflections stop; the
-          throttle stays on.
-        </p>
+        <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          <p className="text-[11.5px] leading-snug text-[#6f776f]">
+            Bagwork taxes every movement and throttles every movement out — the
+            rules follow the wallet rather than the pool, so they bind on the
+            curve and the AMM alike. Set the tax to zero and reflections stop; the
+            throttle stays on.
+          </p>
+          <p className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-snug text-amber-200/90">
+            <AlertTriangle size={12} className="mt-px shrink-0 text-amber-400" />
+            {BAGWORK_NOT_WIRED}
+          </p>
+        </div>
       ) : null}
     </div>
   );
@@ -2193,11 +2797,11 @@ function HybridFields() {
  *      window triggers 33% on the EXCESS, paid back to the creator through the
  *      launch-time split.
  *
- *  ⚠️ STILL BEING BUILT. The marketing program is not on this branch and
- *  `create_launch_marketing` is retired in favour of the split path in flight,
- *  so the card carries a Coming marker. The controls are live so the shape can
- *  be reviewed; nothing here is submitted, because the coin path has no server
- *  route at all (see submitState). */
+ *  LIVE on the Solana coin path (2026-11-07): the bolt-on rides the split
+ *  create as `marketing: MarketingInput` in Open mode — anyone tagging the
+ *  grind hashtag farms it (submitCoin). The Whitelist and Founder-curated
+ *  modes, and the Robinhood / pre-sale paths, stay the Terminal composer's.
+ *  The "Coming" marker is gone with the founder's 2026-11-07 instruction. */
 const MARKETING_TOGGLE_COPY =
   "Add a marketing allocation. A token vault unlocks as you hit your wallet threshold — if you don't reach it in your chosen window, the allocation burns automatically.";
 
@@ -2242,12 +2846,7 @@ function MarketingBoltOn({
 
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <FieldLabel>Pre-launch marketing</FieldLabel>
-        <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
-          Coming
-        </span>
-      </div>
+      <FieldLabel>Pre-launch marketing</FieldLabel>
 
       <button
         type="button"
@@ -2357,8 +2956,8 @@ function MarketingBoltOn({
               no authorisation button on the profile page, no poller and no
               leaderboard. It is described here because a creator choosing an
               allocation needs to know what their holders will have to do to
-              earn it — and it sits under the Coming marker with the rest of
-              the mechanic rather than implying any of it is live. */}
+              earn it — and the scoring block below still carries its own
+              Coming marker, so nothing here implies the X pipeline is live. */}
           <div className="mt-3 border-t border-[#232723] pt-2.5">
             <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
               How holders qualify

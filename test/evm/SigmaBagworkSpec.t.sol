@@ -2,15 +2,18 @@
 pragma solidity ^0.8.26;
 
 import {BagworkSpec} from "./BagworkSpec.t.sol";
-import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {SigmaLaunchFactory} from "../../contracts/evm/SigmaLaunchFactory.sol";
+import {SigmaMarket} from "../../contracts/evm/SigmaMarket.sol";
+import {SigmaMarketLens} from "../../contracts/evm/SigmaMarketLens.sol";
 import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
 import {SigmaBagworkToken} from "../../contracts/evm/SigmaBagworkToken.sol";
 
 /// The binding of BagworkSpec.t.sol to the real thing: SigmaBagworkToken,
-/// created through SigmaBondingCurve.createBagworkLaunch and graduated into a
-/// SigmaPool through the curve's own migrate. Every one of the thirty-eight
+/// created through SigmaLaunchFactory.createBagworkLaunch onto its own
+/// SigmaMarket (the token's venue: it reads that market's `twapPrice`) and
+/// graduated into a SigmaPool through the market's own migrate. Every one of the thirty-eight
 /// specs runs against these contracts; nothing here re-implements a rule.
 ///
 /// ── FIXTURES ARE FIXTURES ──
@@ -49,7 +52,10 @@ contract SigmaBagworkSpecTest is BagworkSpec {
     address internal constant TREASURY = address(0x7EEA);
     address internal constant WHALE = address(0x3A1E);
 
-    SigmaBondingCurve internal curve;
+    SigmaLaunchFactory internal launchpad;
+    SigmaMarketLens internal lens;
+    /// The token's own market: the venue before graduation.
+    SigmaMarket internal curve;
     SigmaBagworkFactory internal factory;
     SigmaBagworkToken internal token;
     SigmaPool internal pool;
@@ -59,7 +65,7 @@ contract SigmaBagworkSpecTest is BagworkSpec {
     /* ── The binding ─────────────────────────────────────────────────────── */
 
     function _deploy(uint16 taxBps) internal override {
-        curve = new SigmaBondingCurve(
+        launchpad = new SigmaLaunchFactory(
             address(this), // authority: this test migrates and configures
             TREASURY,
             INIT_VQ + _exactnessOffset(),
@@ -69,15 +75,18 @@ contract SigmaBagworkSpecTest is BagworkSpec {
             address(0), // bigRedFactory: no vault in these specs
             address(new SigmaPoolFactory()) // poolFactory: graduation goes through migrate()
         );
+        lens = new SigmaMarketLens(address(launchpad));
         _assertCurveMirror();
         factory = new SigmaBagworkFactory();
-        curve.setBagworkConfig(address(factory));
+        launchpad.setBagworkConfig(address(factory));
 
         pool = SigmaPool(payable(address(0)));
         whaleSeeded = false;
 
         vm.prank(CREATOR);
-        token = SigmaBagworkToken(curve.createBagworkLaunch("Bagwork", "BAG", 0, 0, taxBps, 0));
+        token = SigmaBagworkToken(launchpad.createBagworkLaunch("Bagwork", "BAG", 0, 0, taxBps, 0));
+        curve = SigmaMarket(launchpad.marketOf(address(token)));
+        require(address(curve) != address(0), "binding: no market registered for the launch");
 
         // Past the 3-second snipe window, or the 99% opening tax is what every
         // spec would be measuring.
@@ -107,7 +116,7 @@ contract SigmaBagworkSpecTest is BagworkSpec {
     /// nudged instead of the spend: the curve's initial virtual quote is
     /// INIT_VQ plus the smallest offset, in wei, for which ALICE's base at the
     /// 300 bps rate lands on such a residue. Pure arithmetic on the curve's own
-    /// formulas (SigmaBondingCurve.buy, snipe tax zero after _deploy's warp),
+    /// formulas (SigmaMarket.buy, snipe tax zero after _deploy's warp),
     /// identical at every tax rate — so I4 and I6, which compare the same
     /// spend across rates, see the same venue every time. Measured before
     /// this existed: at INIT_VQ exactly, ALICE's base ended in a digit ≥ 5 and
@@ -116,8 +125,8 @@ contract SigmaBagworkSpecTest is BagworkSpec {
     /// ⚠️ THE TWO CURVE FIGURES BELOW ARE A MIRROR, AND `_assertCurveMirror`
     /// IS WHAT MAKES IT ONE. They are plain literals because this has to run
     /// BEFORE the curve exists — its value is a constructor argument — and
-    /// because `SigmaBondingCurve.TRADE_FEE_BPS` is not reachable as a type
-    /// member: the curve declares its fee constants `public`, so they are
+    /// because `SigmaLaunchFactory.TRADE_FEE_BPS` is not reachable as a type
+    /// member: the factory declares its fee constants `public`, so they are
     /// readable only through an instance getter, which a `pure` function
     /// computing a constructor argument cannot have. Naming the constant in a
     /// trailing comment is NOT reading it, and the venue's fee schedule has
@@ -128,7 +137,7 @@ contract SigmaBagworkSpecTest is BagworkSpec {
     /// so a wrong one still returns a number and every spec still passes while
     /// ALICE's base is no longer bps-exact and I10/I17 fail by one wei for a
     /// reason that names nothing. So `_deploy` asserts the mirror against the
-    /// live curve on every deployment: if either figure moves, this file goes
+    /// live factory on every deployment: if either figure moves, this file goes
     /// red at the mirror, not three specs later at an off-by-one.
     uint256 internal constant MIRROR_INIT_VIRTUAL_TOKEN = 1_073_000_000e18;
     uint256 internal constant MIRROR_TRADE_FEE_BPS = 130;
@@ -159,12 +168,12 @@ contract SigmaBagworkSpecTest is BagworkSpec {
     /// and only the fee-split pivot's retirement of REFERRAL_FEE_BPS as a
     /// constant made this line move — by dropping a term, not a number.
     function _assertCurveMirror() internal view {
-        assertEq(curve.INIT_VIRTUAL_TOKEN(), MIRROR_INIT_VIRTUAL_TOKEN, "mirror: INIT_VIRTUAL_TOKEN moved");
-        assertEq(uint256(curve.TRADE_FEE_BPS()), MIRROR_TRADE_FEE_BPS, "mirror: TRADE_FEE_BPS moved");
+        assertEq(launchpad.INIT_VIRTUAL_TOKEN(), MIRROR_INIT_VIRTUAL_TOKEN, "mirror: INIT_VIRTUAL_TOKEN moved");
+        assertEq(uint256(launchpad.TRADE_FEE_BPS()), MIRROR_TRADE_FEE_BPS, "mirror: TRADE_FEE_BPS moved");
         assertEq(
-            uint256(curve.CREATOR_FEE_BPS()) + uint256(curve.LP_FEE_BPS())
-                + uint256(curve.TREASURY_FEE_BPS()),
-            uint256(curve.TRADE_FEE_BPS()),
+            uint256(launchpad.CREATOR_FEE_BPS()) + uint256(launchpad.LP_FEE_BPS())
+                + uint256(launchpad.TREASURY_FEE_BPS()),
+            uint256(launchpad.TRADE_FEE_BPS()),
             "mirror: the fee legs no longer sum to the trade fee"
         );
     }
@@ -298,7 +307,7 @@ contract SigmaBagworkSpecTest is BagworkSpec {
         // Cross the threshold as the venue: see the contract docblock. The
         // probe returns the refund a huge send would get back; sending exactly
         // the executed amount means no refund and no reverting _send.
-        (,,, uint256 refund) = curve.quoteBuy(address(token), CROSSING_PROBE);
+        (,,, uint256 refund) = lens.quoteBuy(address(token), CROSSING_PROBE);
         uint256 crossing = CROSSING_PROBE - refund;
         vm.deal(address(curve), address(curve).balance + crossing);
         // ⚠️ THE VENUE BUYING FROM ITSELF CAN NAME NO FLOOR (review 2026-11-04).

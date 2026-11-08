@@ -29,7 +29,7 @@ import { getDashboardDemo } from "@/lib/dashboard/demo";
 import type { CreatorLaunchVM, DashboardData, LaunchPhase } from "@/lib/dashboard/types";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
-import { splitColumn } from "@/lib/launchpad/serialize";
+import { splitColumn, zeroCapGrantColumn } from "@/lib/launchpad/serialize";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 /** Deterministic avatar tint from the mint, so a launch keeps a stable colour. */
@@ -90,6 +90,14 @@ function loadLaunches(userId: string) {
       teamBps: true,
       devBps: true,
       holdersBps: true,
+      // Zero Capital (prisma/sql/2026-11-06-zero-capital.sql). Selected for
+      // the dashboard's Zero Capital card and so the read-back can withhold
+      // Big Red arming on a launch whose composer card said it never combines.
+      // ⚠️ Same deploy-order rule as the split columns: the SQL file is a
+      // hard pre-step of the deploy — and it already is for the terminal
+      // board and every token page, which `include` these columns.
+      zeroCapGrant: true,
+      zeroCapClaimedAt: true,
       // Its PRESENCE is the pre-launch marketing glyph, and its facts head the
       // dashboard's Pre-launch sub-section (founder 2026-10-17; docs/pre-
       // launch-marketing-2026-10-17.md §3.6).
@@ -167,6 +175,9 @@ function mapLaunch(row: LaunchRow): CreatorLaunchVM {
       bigRed: row.bigRedButton,
       gold: row.gold,
       marketing: row.marketingCampaign != null,
+      // null, not undefined: the server fill KNOWS; undefined is the fixtures'.
+      zeroCapGrant: zeroCapGrantColumn(row) ?? null,
+      zeroCapClaimedAt: row.zeroCapClaimedAt ? row.zeroCapClaimedAt.toISOString() : null,
     },
     bigRed: {
       enabled: row.bigRedButton,

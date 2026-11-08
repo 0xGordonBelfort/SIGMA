@@ -8,6 +8,7 @@
 // pair by "chain:address" (or a bare address, deepest pool).
 import { prisma } from "@/lib/prisma";
 import { splitMint } from "@/lib/communities/externalCommunity";
+import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export interface ThesisToken {
   mint: string;
@@ -24,8 +25,11 @@ export async function resolveThesisTokens(mints: string[]): Promise<Map<string, 
   const out = new Map<string, ThesisToken>();
   const unique = [...new Set(mints)];
   if (unique.length === 0) return out;
+  // Network-filtered like every other launch reader (verify-robinhood-network):
+  // a Robinhood launch from the OTHER EVM network (testnet vs mainnet) must not
+  // resolve as this deployment's Sigma launch. Solana rows always pass.
   const launches = await prisma.tokenLaunch.findMany({
-    where: { mint: { in: unique } },
+    where: { mint: { in: unique }, OR: [...ROBINHOOD_NETWORK_FILTER.OR] },
     select: { mint: true, ticker: true, name: true, imageUrl: true },
   });
   for (const l of launches) {

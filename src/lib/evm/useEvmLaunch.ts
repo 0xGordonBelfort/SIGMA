@@ -18,6 +18,7 @@ import {
 import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 import { NO_GOLD_HOUR, validateLaunchSplit } from "@/lib/solana/launchSplit";
 import { CURVE_CAPABILITY_COPY, readCurveCapabilities, type CurveCapabilities } from "@/lib/evm/curveCapabilities";
+import type { EvmBigRedTrigger } from "@/lib/evm/bigRedTrigger";
 
 /**
  * Create a bonding-curve launch on Robinhood Chain (4663).
@@ -178,10 +179,20 @@ export interface EvmSplitLaunchArgs {
   /** Big Red: the curve DEPLOYS the vault in the same transaction when
    *  buybackBps > 0 (refused when devBps == 0: BigRedNothingToRedirect — the
    *  vault redirects the DEV share only). Both zero = no Big Red. */
-  bigRed?: { buybackBps: number; autoTriggerMcapWei: bigint };
+  bigRed?: {
+    buybackBps: number;
+    /** The auto-fire market cap in the MARKET'S quote base units (wei on
+     *  native ETH), from `evmBigRedTriggerRaw`; null = manual only. */
+    autoTrigger: EvmBigRedTrigger | null;
+  };
+  /** The market's quote, as a `quoteAssets.ts` key. The trigger must be
+   *  denominated in this quote or the launch is refused before signing. */
+  quoteKey: string;
 }
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
+/** The registry key of the quote `createLaunchSplit` prices every market in. */
+const NATIVE_QUOTE_KEY = "robinhood:native";
 
 export function useEvmLaunch() {
   const { sendEvmEoaTransaction, linkedWallets } = usePrivySnapshot();
@@ -336,7 +347,26 @@ export function useEvmLaunch() {
         marketing: null,
       });
       if (refusal) throw new EvmLaunchError(refusal.code, refusal.message);
-      const bigRed = a.bigRed ?? { buybackBps: 0, autoTriggerMcapWei: 0n };
+      const bigRed = a.bigRed ?? { buybackBps: 0, autoTrigger: null };
+      // ── THE TRIGGER'S UNITS MUST BE THE MARKET'S ──
+      // `autoTriggerMarketCap` is immutable and compared in the market's quote
+      // base units. This create signs `createLaunchSplit`, whose markets are
+      // priced in native ETH, so the quote must be the native one and the
+      // trigger must have been computed for it. A trigger in another quote's
+      // units (a 6-decimal stable's, say) would be 1e12 off here, forever.
+      if (a.quoteKey !== NATIVE_QUOTE_KEY) {
+        throw new EvmLaunchError(
+          "QUOTE_UNSUPPORTED_ON_CURVE",
+          "This Robinhood launch path prices every market in ETH; launching against another quote isn't wired in yet. Nothing was sent."
+        );
+      }
+      if (bigRed.autoTrigger && bigRed.autoTrigger.quoteKey !== a.quoteKey) {
+        throw new EvmLaunchError(
+          "BIG_RED_TRIGGER_WRONG_QUOTE",
+          "Big Red's trigger was worked out in a different asset than this market trades in. Nothing was sent."
+        );
+      }
+      const autoTriggerRaw = bigRed.buybackBps > 0 && bigRed.autoTrigger ? bigRed.autoTrigger.raw : 0n;
       if (bigRed.buybackBps > 0 && a.devBps === 0) {
         throw new EvmLaunchError(
           "BIG_RED_NOTHING_TO_REDIRECT",
@@ -377,7 +407,7 @@ export function useEvmLaunch() {
           a.devBps,
           a.holdersBps,
           bigRed.buybackBps,
-          bigRed.autoTriggerMcapWei,
+          autoTriggerRaw,
         ],
       });
       return sendCreate(data, a.delaySeconds);

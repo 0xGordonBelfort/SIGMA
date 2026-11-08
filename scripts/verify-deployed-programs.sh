@@ -98,11 +98,18 @@ sha() { # sha256 of stdin → hex
 # allowed near a real cluster: a wrong path did not error, it targeted the live
 # DEX. The merge removed its reason to exist; `scripts/mainnet-deploy.sh` still
 # names it in FORBIDDEN, which is now a guard against RECREATING it.
+# ⚠️ THESE MUST EQUAL scripts/mainnet-deploy.sh's WHITELIST ids (its step 11
+# rewrites this list by those ids and halts if one is missing). They were the
+# pre-vanity ids (Fzxqunrgot…, 3bEepHPc…, 5a18DpSi…, 4vfxMzoT…) after the
+# programs had moved to the mined "…Sigma" ids, so step 11 could never repoint
+# them and the deploy stalled after the programs were already live. sigma_gold
+# is listed because every v3 mint's transfer hook calls it.
 PROGRAMS=(
-  "FzxqunrgotJxH1dwi61Kxnv6eg89ZARyM1TYjiVa52dE|launchpad (Big Red merged in)|sigma_launchpad.so"
-  "3bEepHPctbuJzytTwpj9HMdzNKcLrxTLneQ9BWfH2aMg|sigma_dex|sigma_dex.so"
-  "5a18DpSiLiHcKUUQYmhau8uGrjLNukeg9dAemK5b7Gtz|prediction_escrow|prediction_escrow.so"
-  "4vfxMzoTuaADDZB7yzVVNWh9ZdF5EJB1QNWJS4itD4BD|bounty_escrow|bounty_escrow.so"
+  "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma|launchpad (Big Red merged in)|sigma_launchpad.so"
+  "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma|sigma_dex|sigma_dex.so"
+  "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz|sigma_gold (transfer hook on every v3 mint)|sigma_gold.so"
+  "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma|prediction_escrow|prediction_escrow.so"
+  "j52Cv4TV9CYrimRSts4t85zZ79Ba1d4YHZUZkvSigma|bounty_escrow|bounty_escrow.so"
   "7A5wqw7CV9frYKP6C9BY3xDKjJ33qv5w49TE4yT18o9J|diamonds_settlement|src/lib/diamonds/onchain/program/target/deploy/diamonds_settlement.so"
 )
 
@@ -179,7 +186,7 @@ done
 cat <<'NOTE'
 Next:
   • Any id showing NOT DEPLOYED  → deploy that program from HEAD.
-  • Fzxqunrgot… MATCHES sigma_launchpad.so        → the live launchpad is HEAD.
+  • NLLtPSqZ… MATCHES sigma_launchpad.so          → the live launchpad is HEAD.
     Since Phase C that single build CONTAINS Big Red, so this no longer tells you
     whether Big Red is live — one binary is now both answers. To check that, read
     the IDL (`configure_big_red` / `execute_big_red` present?) or probe for a
@@ -187,7 +194,10 @@ Next:
   • Any "MATCHES NONE"            → live code is stale vs HEAD (possibly a
     pre-audit, or pre-Phase-C-merge, build). Redeploy from HEAD and re-run this.
   • Check the Authority line is the upgrade key you control before any upgrade.
-    Post-migration that is 2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp; the old
+    On devnet (read 2026-11-06): the launchpad's is 78YMDpTzUHzR6XkmEM63Dj58vnJCk5bBguU1Zt29LjJo
+    (sigma-launchpad-keeper.json), the DEX's ECPSLxWhgkyZrWW9fCnwM1vTtQRYt7Z4w1kKEDJgRCVX
+    (sigma-dex-keeper.json), sigma_gold's the deploy wallet
+    2hBKiR6RxwH7vXhMpWS6Ln1NT4HTVGUdqjCY35n7G8Jp (docs/ops-secrets.md). The old
     authority HmvhvxnusrwAuFUu3CDL2cZfbFedsVWC8v5Y3ta8prbp is LOST, and anything
     still showing it can never be upgraded again.
 NOTE

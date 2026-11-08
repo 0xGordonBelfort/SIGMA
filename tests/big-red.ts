@@ -32,6 +32,25 @@
  * `scripts/test-localnet.sh` uses `--upgradeable-program <id> <so> <authority>`
  * instead and asserts the authority actually landed before running anything.
  *
+ * ── SECURITY REVIEW 2026-11-01, AS THIS FILE SEES IT ────────────────────────
+ * Ported alongside tests/fee-split.ts (272a99fb). What moved:
+ *   · the creator's (dev's) fee leg is credited to the system-owned PDA
+ *     ["fee_vault", creator] — under the LAUNCHPAD id on the curve, the DEX id
+ *     on a swap — never to the wallet (H-1). Every buy / sell / swap here
+ *     carries that vault in its remaining accounts or is refused
+ *     FeeVaultMissing (launchpad 6103, DEX 6030). With Big Red ENABLED the dev
+ *     cut goes to the Big Red pot instead, as before. A fresh vault's FIRST
+ *     credit is topped up to the rent floor (M-1, `vault_rent_top_up`) — a
+ *     buyer pays it on top of sol_in, a seller out of their proceeds.
+ *   · the curve fee is CEILED (`curve::fee_cut`, L-2), `buy` needs
+ *     min_tokens_out >= 1 (MinTokensOutZero), a sell worth 0 lamports is
+ *     refused (SellWorthNothing).
+ *   · `init_quote_config` refuses a quote mint with a live mint or freeze
+ *     authority (M-2, `reject_hazardous_quote_mint`, QuoteMintHasAuthority) —
+ *     the quote fixtures burn the authority after minting (`createQuoteMint`).
+ *   · `Buy` carries `associated_token_program` as its 16th account: the handler
+ *     creates `user_token` idempotently (the atomic create + buy).
+ *
  * ── WHAT RUNNING THIS SUITE FOR THE FIRST TIME FOUND ────────────────────────
  * Until 2026-09-21 mocha, chai and ts-mocha were not installed in this checkout
  * at all, so these tests had never once executed. Four defects were sitting in
@@ -69,6 +88,8 @@ import {
   LAMPORTS_PER_SOL,
   ComputeBudgetProgram,
   SYSVAR_RENT_PUBKEY,
+  Transaction,
+  sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import {
   TOKEN_PROGRAM_ID,
@@ -76,12 +97,16 @@ import {
   getAssociatedTokenAddressSync,
   getAccount,
   createAssociatedTokenAccountIdempotent,
+  createAssociatedTokenAccountIdempotentInstruction,
   createMint,
   mintTo,
+  transfer,
+  setAuthority,
+  AuthorityType,
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
-import { feeVaultMeta } from "./lib/fee-vaults";
+import { feeVaultMeta, feeVaultPda } from "./lib/fee-vaults";
 
 // Run the firing suites only when sigma_dex is deployed alongside (see header).
 const RUN_FIRING = process.env.BIGRED_FIRING === "1";
@@ -126,8 +151,12 @@ const MIN_MANUAL_REFIRE = 100_000_000; // 0.1 SOL — mirrors MIN_BIGRED_MANUAL_
 
 // Shared actors.
 const keeper = LAUNCHPAD_CONFIG_AUTHORITY; // == launchpad config.authority (keeper path) — the ONE key every suite shares (tests/lib/launchpad-authority.ts)
-const treasury = Keypair.generate().publicKey;
-const dexTreasury = Keypair.generate().publicKey;
+// Both are address-pinned to the LIVE config in the root hook below: this file
+// claims a singleton only when nobody has, and follows whoever did otherwise
+// (the same guard tests/gold.ts, fee-split.ts, launch-referral.ts and
+// bagwork.ts use so the files can share one validator in any order).
+let treasury = Keypair.generate().publicKey;
+let dexTreasury = Keypair.generate().publicKey;
 
 // ── PDA helpers ─────────────────────────────────────────────────────────────
 const seed = (s: string) => Buffer.from(s);
@@ -176,6 +205,45 @@ async function tokenBal(ata: PublicKey): Promise<bigint> {
 
 const ataOf = (mint: PublicKey, owner: PublicKey, allowOffCurve = false) =>
   getAssociatedTokenAddressSync(mint, owner, allowOffCurve);
+
+// ── review 2026-11-01 helpers (the tests/fee-split.ts shape) ─────────────────
+/** The rent-exempt floor of a 0-byte account — what a fresh fee vault's FIRST
+ *  credit is topped up to (review 2026-11-01, M-1; lib.rs `vault_rent_top_up`). */
+const rentFloor = async () => BigInt(await connection.getMinimumBalanceForRentExemption(0));
+/** `vault_rent_top_up`: what a credit of `amount` into a vault holding `before`
+ *  must add so it ends rent-exempt — non-zero only on a fresh vault's first
+ *  small credits; `claim_fee_vault` always leaves the floor. */
+const topUpOf = (floor: bigint, before: bigint, amount: bigint) =>
+  amount > 0n && floor > before + amount ? floor - before - amount : 0n;
+/** A recipient's ["fee_vault", recipient] — the launchpad's by default, the
+ *  DEX's for a swap (lib.rs `fee_vault_address` / sigma-dex `dex_fee_vault_address`). */
+const vaultOf = (recipient: PublicKey, programId: PublicKey = launchpad.programId) =>
+  feeVaultPda(recipient, programId);
+/** curve::fee_cut — CEILED since the 2026-11-01 review (L-2): no non-zero
+ *  trade is fee-free. Exact on every 10-SOL figure in this file. */
+const feeOf = (amount: bigint) => (amount * BigInt(TRADE_FEE_BPS) + BigInt(BPS) - 1n) / BigInt(BPS);
+
+/** A pair asset `init_quote_config` will ADMIT. Review 2026-11-01 (M-2):
+ *  `reject_hazardous_quote_mint` (lib.rs ~5407) refuses a quote mint whose
+ *  issuer can still mint or freeze — QuoteMintHasAuthority (6110) — so the
+ *  fixture mints its whole supply to the provider wallet's ATA first and then
+ *  burns the mint authority (it never had a freeze authority). `fundQuote`
+ *  hands the asset out of that faucet from then on. */
+async function createQuoteMint(decimals = 9, supply = 1_000_000_000_000_000n): Promise<PublicKey> {
+  const payer = (provider.wallet as any).payer as Keypair;
+  const quoteMint = await createMint(connection, payer, payer.publicKey, null, decimals);
+  const faucet = await createAssociatedTokenAccountIdempotent(connection, payer, quoteMint, payer.publicKey);
+  await mintTo(connection, payer, quoteMint, faucet, payer.publicKey, supply);
+  await setAuthority(connection, payer, quoteMint, payer.publicKey, AuthorityType.MintTokens, null);
+  return quoteMint;
+}
+
+/** Hand `amount` raw units of a `createQuoteMint` asset to `dest` — a transfer
+ *  out of the provider wallet's faucet ATA, since the mint authority is gone. */
+async function fundQuote(quoteMint: PublicKey, dest: PublicKey, amount: number | bigint) {
+  const payer = (provider.wallet as any).payer as Keypair;
+  return transfer(connection, payer, ataOf(quoteMint, payer.publicKey), dest, payer.publicKey, amount);
+}
 
 // ── flow helpers ────────────────────────────────────────────────────────────
 
@@ -448,25 +516,49 @@ before(async () => {
   await airdrop(provider.wallet.publicKey, 100);
   await airdrop(keeper.publicKey, 5);
 
-  // Singletons — safe to run once on a fresh validator.
-  await launchpad.methods
-    .initializeConfig(keeper.publicKey, treasury, TRADE_FEE_BPS, 0)
-    .accountsPartial({
-      config: lpConfig(),
-      payer: provider.wallet.publicKey,
-      systemProgram: SystemProgram.programId,
-    })
-    .rpc();
+  // Singletons — claimed only when nobody has. Mocha runs every file's root
+  // hooks before any test, so in a multi-file run whichever file is listed
+  // first owns them; an unconditional `initializeConfig` here fails the whole
+  // run with "account already in use" (combined run, 2026-11-07).
+  if (!(await exists(lpConfig()))) {
+    await launchpad.methods
+      .initializeConfig(keeper.publicKey, treasury, TRADE_FEE_BPS, 0)
+      .accountsPartial({
+        config: lpConfig(),
+        payer: provider.wallet.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+  }
 
-  await dex.methods
-    .initializeConfig(keeper.publicKey, dexTreasury, 125)
-    .accountsPartial({
-      config: dexConfig(),
-      payer: provider.wallet.publicKey,
-      systemProgram: SystemProgram.programId,
-    })
-    .rpc();
+  if (!(await exists(dexConfig()))) {
+    await dex.methods
+      .initializeConfig(keeper.publicKey, dexTreasury, 125)
+      .accountsPartial({
+        config: dexConfig(),
+        payer: provider.wallet.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .rpc();
+  }
+
+  // FOLLOW WHOEVER OWNS THE SINGLETONS. Every house figure below is a delta on
+  // these addresses, and `keeper` (tests/lib/launchpad-authority.ts) is the one
+  // authority key every suite shares, so the keeper-only paths still sign.
+  const lpCfg = await lpAccount.config.fetch(lpConfig());
+  assert.equal(lpCfg.tradeFeeBps, TRADE_FEE_BPS, "the live launchpad fee must be the 130 bps this file's numbers assume");
+  assert.isTrue(
+    new PublicKey(lpCfg.authority).equals(keeper.publicKey),
+    "the live launchpad authority must be the shared keeper key (tests/lib/launchpad-authority.ts)"
+  );
+  treasury = new PublicKey(lpCfg.platformTreasury);
+  const dexCfg = await dexAccount.config.fetch(dexConfig());
+  dexTreasury = new PublicKey(dexCfg.treasury);
 });
+
+async function exists(addr: PublicKey) {
+  return (await connection.getAccountInfo(addr, "confirmed")) !== null;
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // WAVE 1 — accrual / config / reclaim (launchpad only, no DEX involved)
@@ -585,7 +677,7 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
   // REJECTED. Inverting the assertion rather than deleting the test is the
   // point — it is the only thing that proves the window actually closed, rather
   // than that nobody happens to be sending the old shape any more.
-  it("STAGE 2: a pre-upgrade client that omits the mint is now REJECTED", async () => {
+  it("STAGE 2: a pre-upgrade client that omits the mint is now REJECTED — the current client sends 16 accounts (associated_token_program appended for the handler's idempotent user_token create)", async () => {
     const creator = Keypair.generate();
     await airdrop(creator.publicKey, 20);
     const mint = await createLaunch(creator);
@@ -615,9 +707,13 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
       })
       .instruction();
 
-    // 15 since the quote_config gate was appended: ... token_program,
-    // system_program, mint, quote_config.
-    assert.equal(ix.keys.length, 15, "the current client sends 15 accounts");
+    // 16 since `associated_token_program` was appended (lib.rs `Buy`, the slot
+    // after `quote_config`): the handler now creates `user_token` idempotently
+    // through it, so a first buy needs no separate create-ATA instruction.
+    // ... token_program, system_program, mint, quote_config,
+    // associated_token_program. Both appends landed AFTER the last slot of the
+    // day, so no pre-existing ordinal moved. (Was 15 before that append.)
+    assert.equal(ix.keys.length, 16, "the current client sends 16 accounts");
 
     // 3005 = AccountNotEnoughKeys. Asserting the CODE, not just that it threw:
     // any bug that made buy fail for an unrelated reason would otherwise pass
@@ -654,7 +750,10 @@ describe("Big Red V2 — accrual, config & reclaim", () => {
     // quote-denominated curve. A caller who simply stops sending the last
     // account would walk straight past it — so Anchor rejecting the short
     // account list is not incidental, it is the reason the slot can be
-    // REQUIRED rather than Option<>. Proven here, not assumed.
+    // REQUIRED rather than Option<>. Proven here, not assumed. The 15-case is
+    // the newest append: a client built before `associated_token_program`
+    // rode along is refused the same way, not served a legacy path.
+    await truncatedMustFail(15, "the associated_token_program slot is missing");
     await truncatedMustFail(14, "the quote_config gate is missing");
     await truncatedMustFail(13, "the mint account is missing");
   });
@@ -987,13 +1086,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
     await airdrop(buyer.publicKey, 20);
 
     // The pair asset — a plain SPL mint standing in for a tokenised stock.
-    const quoteMint = await createMint(
-      connection,
-      (provider.wallet as any).payer,
-      provider.wallet.publicKey,
-      null,
-      QUOTE_DECIMALS
-    );
+    const quoteMint = await createQuoteMint(QUOTE_DECIMALS);
 
     const mint = await createLaunch(creator);
 
@@ -1029,10 +1122,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
     const buyerToken = await createAssociatedTokenAccountIdempotent(
       connection, (provider.wallet as any).payer, mint, buyer.publicKey
     );
-    await mintTo(
-      connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
-      provider.wallet.publicKey, 1_000_000_000
-    );
+    await fundQuote(quoteMint, buyerQuote, 1_000_000_000);
 
     const QUOTE_IN = 100_000_000; // 0.1 units at 9dp — the RAW value is what the fee maths uses
     const brVault = bigRedQuoteVaultPda(mint);
@@ -1105,9 +1195,7 @@ describe("Phase I — quote markets: the creator fee accrues in the PAIR ASSET",
   it("buy_v2 refuses a quote mint that is not the market's", async () => {
     const creator = Keypair.generate();
     await airdrop(creator.publicKey, 20);
-    const quoteMint = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QUOTE_DECIMALS
-    );
+    const quoteMint = await createQuoteMint(QUOTE_DECIMALS);
     const mint = await createLaunch(creator);
     await launchpad.methods
       .initQuoteConfig()
@@ -1243,9 +1331,7 @@ describe("Phase I — a quote market REFUSES the v1 lamport path", () => {
   const QDEC = 9; // 9dp: the only scale init_quote_config admits (QUOTE_DECIMALS_SUPPORTED)
 
   async function quoteMkt(creator: Keypair) {
-    const quoteMint = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
-    );
+    const quoteMint = await createQuoteMint(QDEC);
     const mint = await createLaunch(creator);
     await launchpad.methods
       .initQuoteConfig()
@@ -1398,9 +1484,7 @@ describe("Phase I — init_quote_config refuses a launch mode with no buy path",
   it("a PresaleFixed launch cannot be given a quote asset", async () => {
     const creator = Keypair.generate();
     await airdrop(creator.publicKey, 20);
-    const quoteMint = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
-    );
+    const quoteMint = await createQuoteMint(QDEC);
 
     // A PresaleFixed launch — the mode whose only buy path is the v1 lamport one.
     const mintKp = Keypair.generate();
@@ -1648,9 +1732,7 @@ describe("Phase I — a top-up funds the pot the fire actually spends", () => {
     const creator = Keypair.generate();
     await airdrop(creator.publicKey, 20);
 
-    const quoteMint = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
-    );
+    const quoteMint = await createQuoteMint(QDEC);
     const mint = await createLaunch(creator);
     await launchpad.methods
       .initQuoteConfig()
@@ -1668,8 +1750,7 @@ describe("Phase I — a top-up funds the pot the fire actually spends", () => {
     // The topper holds the pair asset, which is what a refuel must cost.
     const topperQuote = await createAssociatedTokenAccountIdempotent(
       connection, (provider.wallet as any).payer, quoteMint, creator.publicKey);
-    await mintTo(connection, (provider.wallet as any).payer, quoteMint, topperQuote,
-      provider.wallet.publicKey, 10_000_000);
+    await fundQuote(quoteMint, topperQuote, 10_000_000);
 
     const TOP_UP = 4_000_000n; // 0.004 tokens at 9dp — raw, which is what the pot counts
     const potBefore = await tokenBal(bigRedQuoteVaultPda(mint));
@@ -1744,9 +1825,7 @@ describe("Phase I — the creator can reclaim their QUOTE pot", () => {
     await airdrop(creator.publicKey, 20);
     await airdrop(buyer.publicKey, 20);
 
-    const quoteMint = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
-    );
+    const quoteMint = await createQuoteMint(QDEC);
     const mint = await createLaunch(creator);
     await launchpad.methods
       .initQuoteConfig()
@@ -1770,8 +1849,7 @@ describe("Phase I — the creator can reclaim their QUOTE pot", () => {
       connection, (provider.wallet as any).payer, quoteMint, creator.publicKey);
     const buyerToken = await createAssociatedTokenAccountIdempotent(
       connection, (provider.wallet as any).payer, mint, buyer.publicKey);
-    await mintTo(connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
-      provider.wallet.publicKey, 50_000_000_000);
+    await fundQuote(quoteMint, buyerQuote, 50_000_000_000);
 
     await launchpad.methods
       .buyV2(new BN(10_000_000_000), new BN(1))
@@ -2111,9 +2189,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
 
   /** A launch whose pair asset is a 9-decimal SPL token, not SOL. */
   async function quoteMarket(creator: Keypair) {
-    const quoteMint = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, QDEC
-    );
+    const quoteMint = await createQuoteMint(QDEC);
     const mint = await createLaunch(creator);
     await launchpad.methods
       .initQuoteConfig()
@@ -2164,9 +2240,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     const creator = Keypair.generate();
     await airdrop(creator.publicKey, 20);
     // 6 decimals: USDC's, and what every other quote spec in this file used.
-    const sixDp = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, 6
-    );
+    const sixDp = await createQuoteMint(6);
     const mint = await createLaunch(creator);
     let threw: unknown = null;
     try {
@@ -2215,9 +2289,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
   it("and ACCEPTS a 9-decimal pair asset, where the lamport constants are exact", async () => {
     const creator = Keypair.generate();
     await airdrop(creator.publicKey, 20);
-    const nineDp = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, 9
-    );
+    const nineDp = await createQuoteMint(9);
     const mint = await createLaunch(creator);
     await launchpad.methods
       .initQuoteConfig()
@@ -2266,10 +2338,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     const buyerToken = await createAssociatedTokenAccountIdempotent(
       connection, (provider.wallet as any).payer, mint, buyer.publicKey
     );
-    await mintTo(
-      connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
-      provider.wallet.publicKey, 1_000_000_000
-    );
+    await fundQuote(quoteMint, buyerQuote, 1_000_000_000);
     // ⚠️ BOTH CALL SITES BELOW TAKE AN INLINE LITERAL, NOT A SHARED `accounts`
     // VARIABLE, AND THAT IS NOT STYLE. scripts/verify-caller-accounts.ts treats a
     // site it cannot parse as a FAILURE rather than a skip — "a call site this gate
@@ -2453,8 +2522,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
     // The curve axis is the config's INIT_VIRTUAL_SOL either way — a quote
     // market counts BASE UNITS on the same numbers, so graduation is 85e9 of
     // them. Mint comfortably past that.
-    await mintTo(connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
-      provider.wallet.publicKey, 300_000_000_000);
+    await fundQuote(quoteMint, buyerQuote, 300_000_000_000);
 
     // Accrue across the curve, in the same 10e9 steps the SOL helper uses.
     const cfg = await lpAccount.config.fetch(lpConfig());
@@ -2647,8 +2715,7 @@ describe("Phase I — runtime: a quote market graduates into a QUOTE pool", () =
       connection, (provider.wallet as any).payer, quoteMint, buyer.publicKey);
     const traderToken = await createAssociatedTokenAccountIdempotent(
       connection, (provider.wallet as any).payer, mint, buyer.publicKey);
-    await mintTo(connection, (provider.wallet as any).payer, quoteMint, traderQuote,
-      provider.wallet.publicKey, 20_000_000_000);
+    await fundQuote(quoteMint, traderQuote, 20_000_000_000);
     const dexTreasuryQuote = await createAssociatedTokenAccountIdempotent(
       connection, (provider.wallet as any).payer, quoteMint, dexTreasury);
 
@@ -2990,7 +3057,13 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
       // one snapshot is the defect — not which level.
       marketLamports: BigInt(await connection.getBalance(market)),
       buyerLamports: BigInt(await connection.getBalance(buyer)),
+      // Review 2026-11-01 (H-1): the creator's leg is credited to the
+      // system-owned ["fee_vault", creator] PDA under the launchpad id, never
+      // to the wallet — the wallet is snapshotted so `charges` can prove it
+      // did NOT move, the vault so the leg can be read where it lands.
       creatorLamports: BigInt(await connection.getBalance(creator)),
+      creatorVault: BigInt(await connection.getBalance(vaultOf(creator))),
+      rentFloor: await rentFloor(),
       // ⚠️ RENT, NOT A FEE, AND IT HAS TO BE NAMED RATHER THAN TOLERATED.
       // `buy` carries `contribution` as init_if_needed (lib.rs Buy, ordinal 8),
       // so a buyer's FIRST purchase on a market also funds an 82-byte PDA out of
@@ -3017,7 +3090,15 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
     const dCurve = after.curve - before.curve; // sol_for_curve
     const dLp = after.lp - before.lp; // lp_cut + snipe_fee
     const dTreas = after.treas - before.treas; // referral + treasury legs
-    const creatorPaid = after.creatorLamports - before.creatorLamports;
+    // Review 2026-11-01 (H-1): the leg lands in the creator's FEE VAULT, and
+    // the wallet must not move at all.
+    assert.equal(
+      after.creatorLamports,
+      before.creatorLamports,
+      "the creator's WALLET moved on a buy — the leg belongs in ['fee_vault', creator] " +
+        "(lib.rs credit_vault_from_user), waiting for claim_fee_vault"
+    );
+    const creatorPaid = after.creatorVault - before.creatorVault;
     // ⚠️ THE FLOOR THAT CAUGHT THIS HELPER LYING. The creator's leg moves on
     // every fee-bearing buy, so a zero here is a STALE SNAPSHOT, not a free
     // trade — and a stale snapshot makes `fee` zero, `lpCut` zero with it, and
@@ -3029,6 +3110,19 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
       "STALE SNAPSHOT: the creator's fee leg did not move on a buy, so every number " +
         "derived from it is zero and `snipe` collapses to the LP leg — a false PASS, " +
         "not a false fail. Read balances only after the tx is confirmed."
+    );
+    // ⚠️ AND THE CREDIT MUST BE THE LEG ALONE. A fresh vault's first credit is
+    // topped up to the rent floor out of the buyer's pocket (M-1,
+    // `vault_rent_top_up`), and a top-up lands the vault at EXACTLY the floor —
+    // so a vault that ends above it took no top-up and `creatorPaid` is the
+    // leg to the lamport. One that ends AT the floor is ambiguous (leg + an
+    // unknown top-up), and deriving `fee` from it would be guessing. Every
+    // buy in this describe pays a leg >= 1e6 against a floor of 890,880, so
+    // this is a fixture check, not a tolerance.
+    assert.isTrue(
+      after.creatorVault > after.rentFloor,
+      `the creator's vault ended AT the rent floor (${after.creatorVault}), so its credit ` +
+        "is leg + top-up and the fee cannot be recovered from it — size the buy up"
     );
     const fee = (creatorPaid * 130n) / 50n;
     const lpCut = (fee * 20n) / 130n;
@@ -3306,9 +3400,7 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
     const buyer = Keypair.generate();
     await airdrop(creator.publicKey, 20);
     await airdrop(buyer.publicKey, 20);
-    const quoteMint = await createMint(
-      connection, (provider.wallet as any).payer, provider.wallet.publicKey, null, 9
-    );
+    const quoteMint = await createQuoteMint(9);
     const mint = await createLaunch(creator, 12);
     await launchpad.methods
       .initQuoteConfig()
@@ -3334,10 +3426,7 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
     const buyerToken = await createAssociatedTokenAccountIdempotent(
       connection, (provider.wallet as any).payer, mint, buyer.publicKey
     );
-    await mintTo(
-      connection, (provider.wallet as any).payer, quoteMint, buyerQuote,
-      provider.wallet.publicKey, 20_000_000_000
-    );
+    await fundQuote(quoteMint, buyerQuote, 20_000_000_000);
     await waitForOpen(mint);
 
     const m0 = await lpAccount.market.fetch(marketPda(mint));
@@ -3431,7 +3520,8 @@ describe("S1+S3 — the open gate and the snipe fee, anchored together", () => {
 // ── WHY THIS SPEC AND NOT ANOTHER RUST UNIT ────────────────────────────────
 // `cargo test -p sigma-dex --lib` now pins the arithmetic by absolute value in
 // every tier and referrer state. It cannot prove the LAMPORTS went where the
-// arithmetic says: that the creator's wallet grew by 50 bps, that the DEX
+// arithmetic says: that the creator's DEX fee vault grew by 50 bps (review
+// 2026-11-01: the wallet itself never moves), that the DEX
 // treasury grew by exactly 60 and not 70, and that the two figures are the
 // same whether or not a team wallet rode along. Those need a validator, a real
 // graduated pool and a real transaction, which is this block.
@@ -3563,15 +3653,34 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
     referrer: PublicKey | null
   ) {
     const pool = poolPda(mint);
+    // Review 2026-11-01 (DEX H-2): the creator's leg is credited to
+    // ["fee_vault", creator] under the DEX id, never to the wallet. `creator`
+    // below is the VAULT's delta; the wallet is asserted not to move.
+    const creatorVault = vaultOf(creator, dex.programId);
     const before = {
-      creator: await lamportsOf(creator),
+      creator: await lamportsOf(creatorVault),
+      creatorWallet: await lamportsOf(creator),
       house: await lamportsOf(dexTreasury),
       referrer: referrer ? await lamportsOf(referrer) : 0n,
       reserves: big((await dexAccount.pool.fetch(pool)).solReserves),
     };
     const logs = await ammBuy(trader, mint, creator, amountIn, referrer);
+    assert.equal(
+      await lamportsOf(creator),
+      before.creatorWallet,
+      "the creator's WALLET moved on a swap — the leg belongs in their DEX fee vault, " +
+        "waiting for claim_fee_vault"
+    );
+    // A fresh vault's first credit is topped up to the rent floor (M-1), and a
+    // top-up lands it at EXACTLY the floor — so a vault above the floor took
+    // none and its delta is the leg to the lamport. 1 SOL pays 5,000,000 against
+    // a floor of 890,880, so this is a fixture check, not a tolerance.
+    assert.isTrue(
+      (await lamportsOf(creatorVault)) > BigInt(await connection.getMinimumBalanceForRentExemption(0)),
+      "the creator's DEX vault ended AT the rent floor: its credit is leg + top-up and cannot be read as the leg"
+    );
     return {
-      creator: (await lamportsOf(creator)) - before.creator,
+      creator: (await lamportsOf(creatorVault)) - before.creator,
       house: (await lamportsOf(dexTreasury)) - before.house,
       referrer: referrer ? (await lamportsOf(referrer)) - before.referrer : 0n,
       reserves: big((await dexAccount.pool.fetch(pool)).solReserves) - before.reserves,
@@ -3620,8 +3729,9 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
     withNominee = await measureBuy(trader, mint, creator, AMOUNT_IN, nominee);
   });
 
-  it("THE FOUNDER'S SPEC: an UNREFERRED swap pays creator 0.50%, LP 0.20%, Sigma 0.60% — to the lamport", async () => {
-    // Creator 50 bps, in their own wallet. This is the assertion the defect
+  it("THE FOUNDER'S SPEC: an UNREFERRED swap pays creator 0.50% (into their DEX fee vault — review 2026-11-01), LP 0.20%, Sigma 0.60% — to the lamport", async () => {
+    // Creator 50 bps, into ["fee_vault", creator] under the DEX id (the wallet
+    // is asserted unmoved in `measureBuy`). This is the assertion the defect
     // failed: it paid 40 and gave the other 10 to Sigma.
     assert.equal(
       unreferred.creator,
@@ -3830,5 +3940,178 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
     );
     const after = await dexAccount.pool.fetch(pool);
     assert.equal(big(after.solReserves), 0n, "and the pool is still empty afterwards");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// CLIENT PATH — the APP'S OWN builders on a Big Red market (regression,
+// 2026-11-07). Every suite above drives the program through Anchor's generated
+// client and passes `bigRedVault` by hand, so none of them could see what the
+// web app actually sent. What it sent was wrong: src/lib/solana/useSigma.ts
+// built every buy and sell WITHOUT `bigRedEnabled`, so programs.ts
+// `bigRedVaultKeys` encoded the optional vault slot as Anchor None, and the
+// program refused every trade on an enabled market with BigRedVaultMissing
+// (6028) — reproduced on devnet against mint GgwAgQzp…. The fix reads
+// BigRedState before each trade (`readBigRedEnabled`) and passes the flag.
+// These specs pin the whole client path: the read, the key on the wire, and
+// the trade landing — not merely that the builders accept the flag.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("CLIENT PATH — src/lib/solana/programs.ts builders on a Big Red market", () => {
+  // The app's module reads its program ids from NEXT_PUBLIC_* at import time
+  // (a missing id resolves to the System Program sentinel and every builder
+  // would target that), so the env is pinned to THIS validator's ids first and
+  // the module is imported afterwards. Same pattern as scripts/verify-client-ordinals.ts.
+  //
+  // Imported through a NON-LITERAL specifier on purpose: tsconfig.test.json is
+  // the loose CommonJS config for these suites (no `@/` alias, no DOM lib,
+  // strict off) and a literal import would pull the whole app module graph
+  // into its type-check and fail on the app's own strict-mode narrowing. The
+  // runner (tsx/cjs) resolves the alias from the root tsconfig at runtime, so
+  // only the typing is hand-declared here — the four names this suite uses.
+  // (eslint: a bare require is deliberate here, see the before hook.)
+  type AppClient = {
+    SIGMA_PROGRAM_ID: PublicKey;
+    readBigRedEnabled: (connection: anchor.web3.Connection, mint: PublicKey) => Promise<boolean>;
+    buildBuyInstruction: (args: Record<string, unknown>) => anchor.web3.TransactionInstruction;
+    buildSellInstruction: (args: Record<string, unknown>) => anchor.web3.TransactionInstruction;
+  };
+  const APP_CLIENT_MODULE = "../src/lib/solana/programs";
+  let app: AppClient;
+  const creator = Keypair.generate();
+  const buyer = Keypair.generate();
+  let mintOn: PublicKey; // Big Red configured ON
+  let mintOff: PublicKey; // never configured — the control
+
+  before(async () => {
+    process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID = launchpad.programId.toBase58();
+    process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID = dex.programId.toBase58();
+    process.env.NEXT_PUBLIC_PLATFORM_TREASURY = treasury.toBase58();
+    process.env.NEXT_PUBLIC_PREDICTION_ADMIN = provider.wallet.publicKey.toBase58();
+    // `require`, not `import()`: the runner is tsx/cjs, and a dynamic import()
+    // of a non-literal path is handed to Node's own ESM resolver, which does
+    // not know .ts files (ERR_MODULE_NOT_FOUND). require goes through tsx.
+    app = require(APP_CLIENT_MODULE) as AppClient;
+    assert.isTrue(
+      app.SIGMA_PROGRAM_ID.equals(launchpad.programId),
+      "the app client must target the validator's launchpad id, or every assertion below is about the wrong program"
+    );
+    await airdrop(creator.publicKey, 5);
+    await airdrop(buyer.publicKey, 10);
+    mintOn = await createLaunch(creator);
+    await configureBigRed(creator, mintOn, true, 5_000, new BN(0));
+    mintOff = await createLaunch(creator);
+  });
+
+  /** Build exactly what useSigma.buy builds once it knows the flag. */
+  async function appBuy(mint: PublicKey, solIn: bigint, bigRedEnabled: boolean) {
+    const userToken = getAssociatedTokenAddressSync(mint, buyer.publicKey);
+    const { creator: marketCreator } = await lpAccount.market.fetch(marketPda(mint));
+    return {
+      userToken,
+      ix: app.buildBuyInstruction({
+        mint,
+        user: buyer.publicKey,
+        userToken,
+        treasury,
+        creator: marketCreator,
+        solIn,
+        minTokensOut: 1n,
+        proof: [],
+        tokenProgram: TOKEN_PROGRAM_ID,
+        referralWallet: null,
+        split: null,
+        bigRedEnabled,
+      }),
+    };
+  }
+  async function appSell(mint: PublicKey, tokensIn: bigint, bigRedEnabled: boolean) {
+    const userToken = getAssociatedTokenAddressSync(mint, buyer.publicKey);
+    const { creator: marketCreator } = await lpAccount.market.fetch(marketPda(mint));
+    return app.buildSellInstruction({
+      mint,
+      user: buyer.publicKey,
+      userToken,
+      treasury,
+      creator: marketCreator,
+      tokensIn,
+      minSolOut: 0n,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      referralWallet: null,
+      split: null,
+      bigRedEnabled,
+    });
+  }
+  const hasKey = (ix: { keys: { pubkey: PublicKey; isWritable: boolean }[] }, key: PublicKey) =>
+    ix.keys.find((k) => k.pubkey.equals(key));
+  const send = (ixs: anchor.web3.TransactionInstruction[]) =>
+    sendAndConfirmTransaction(connection, new Transaction().add(...ixs), [buyer], { commitment: "confirmed" });
+
+  it("readBigRedEnabled: TRUE on the configured market, FALSE on the control and on a mint with no state", async () => {
+    assert.isTrue(await app.readBigRedEnabled(connection, mintOn), "configured ON must read true");
+    assert.isFalse(await app.readBigRedEnabled(connection, mintOff), "never configured must read false");
+    assert.isFalse(await app.readBigRedEnabled(connection, Keypair.generate().publicKey), "no state account at all must read false, not throw");
+  });
+
+  it("BUY: the app's builder puts the Big Red VAULT on the wire when the read says enabled — and the trade lands, accruing the dev share", async () => {
+    const vault = bigRedVaultPda(mintOn);
+    const enabled = await app.readBigRedEnabled(connection, mintOn);
+    const { ix, userToken } = await appBuy(mintOn, 1_000_000_000n, enabled);
+    const slot = hasKey(ix, vault);
+    assert.isOk(slot, "the ['bigred', mint] vault pubkey must appear in the buy's account keys");
+    assert.isTrue(slot!.isWritable, "and it must be writable — the dev share is transferred into it");
+    assert.isOk(hasKey(ix, bigRedStatePda(mintOn)), "big_red_state rides alongside (it is never optional)");
+    // PAST THE SNIPE WINDOW, like the file's first accrual spec: the buyer is
+    // not the creator, and inside SNIPE_FEE_WINDOW_SECONDS (3) S1 taxes the
+    // gross BEFORE the trade fee, so the literal below would not hold.
+    await new Promise((r) => setTimeout(r, 4200));
+    const before = await connection.getBalance(vault);
+    const setup = createAssociatedTokenAccountIdempotentInstruction(buyer.publicKey, userToken, buyer.publicKey, mintOn);
+    await send([setup, ix]);
+    const after = await connection.getBalance(vault);
+    // 1 SOL buy: fee = ceil(1e9 × 130 / 10_000) = 13_000_000; the creator leg
+    // is 50 of those 130 bps. This is a v1 `create_launch` market with no
+    // LaunchSplit, so the LEGACY branch redirects the whole creator cut to the
+    // vault: floor(13_000_000 × 50 / 130) = 5_000_000.
+    assert.equal(after - before, 5_000_000, "the creator cut landed in the vault — the trade went through the Big Red path");
+  });
+
+  it("SELL: the same vault key is on the wire and the sell lands", async () => {
+    const vault = bigRedVaultPda(mintOn);
+    const userToken = getAssociatedTokenAddressSync(mintOn, buyer.publicKey);
+    const held = (await getAccount(connection, userToken)).amount;
+    assert.isTrue(held > 0n, "the buy above left tokens to sell");
+    const ix = await appSell(mintOn, held / 2n, await app.readBigRedEnabled(connection, mintOn));
+    const slot = hasKey(ix, vault);
+    assert.isOk(slot, "the vault pubkey must appear in the sell's account keys");
+    assert.isTrue(slot!.isWritable, "writable, as on the buy");
+    const before = await connection.getBalance(vault);
+    await send([ix]);
+    assert.isTrue((await connection.getBalance(vault)) > before, "the sell's dev share accrued into the vault too");
+  });
+
+  it("THE REGRESSION: the same buy built WITHOUT the flag carries no vault and the program refuses it — BigRedVaultMissing (6028)", async () => {
+    const vault = bigRedVaultPda(mintOn);
+    const { ix } = await appBuy(mintOn, 100_000_000n, false);
+    assert.isNotOk(hasKey(ix, vault), "with bigRedEnabled false the vault slot is the program id placeholder (Anchor None)");
+    assert.isOk(hasKey(ix, launchpad.programId), "…which is what useSigma used to send on every trade");
+    let logs = "";
+    try {
+      await send([ix]);
+      assert.fail("a vault-less buy on an enabled market must not land");
+    } catch (e: unknown) {
+      logs = JSON.stringify((e as { logs?: string[] }).logs ?? (e as Error).message);
+    }
+    assert.include(logs, "BigRedVaultMissing", `the program names the refusal; got: ${logs.slice(0, 300)}`);
+  });
+
+  it("CONTROL: a market with Big Red OFF reads false, carries no vault, and trades", async () => {
+    const vault = bigRedVaultPda(mintOff);
+    const enabled = await app.readBigRedEnabled(connection, mintOff);
+    assert.isFalse(enabled);
+    const { ix, userToken } = await appBuy(mintOff, 100_000_000n, enabled);
+    assert.isNotOk(hasKey(ix, vault), "no vault on an OFF market");
+    const setup = createAssociatedTokenAccountIdempotentInstruction(buyer.publicKey, userToken, buyer.publicKey, mintOff);
+    await send([setup, ix]);
+    assert.isTrue((await getAccount(connection, userToken)).amount > 0n, "the OFF-market buy landed through the same builder");
   });
 });

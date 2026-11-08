@@ -42,6 +42,7 @@ import { fileURLToPath } from "node:url";
 // the Rust it reads would have deleted the rest of that line — and the deletion
 // would have made the negative check below PASS.
 import { stripComments } from "../lib/strip-comments.mjs";
+import { readSolResolved } from "../lib/sol-libs.mjs";
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -73,7 +74,21 @@ const BPS = 10_000n;
 const RUST_CONSTS_PATH = path.join(ROOT_DIR, "programs/sigma-launchpad/src/constants.rs");
 const CURVE_SOL_PATH = path.join(ROOT_DIR, "contracts/evm/SigmaBondingCurve.sol");
 const rustConstsSrc = stripComments(fs.readFileSync(RUST_CONSTS_PATH, "utf8"), ".rs");
-const solidityCurveSrc = stripComments(fs.readFileSync(CURVE_SOL_PATH, "utf8"), ".sol");
+// Library aliases (`= SigmaFeeSplit.X;`) resolved to the literal the library
+// declares — the one number the bytecode is compiled from (scripts/lib/sol-libs.mjs).
+const solidityCurveSrc = stripComments(readSolResolved(CURVE_SOL_PATH), ".sol");
+// ⚠️ THE ARITHMETIC LIVES IN THE LIBRARIES NOW (per-token split, stage 1). The
+// fee legs, the split cuts and the Golden Hour waiver are SigmaFeeSplit; the
+// snipe schedule, the chain step and the clamped-fill pricing are
+// SigmaCurveMath. Each body check below reads the library for the formula AND
+// the venue for the call that uses it — a venue that re-derived a leg locally
+// instead would fail the call check, and a library that changed the formula
+// would fail the body check.
+const FEE_LIB_PATH = path.join(ROOT_DIR, "contracts/evm/SigmaFeeSplit.sol");
+const CURVE_MATH_PATH = path.join(ROOT_DIR, "contracts/evm/SigmaCurveMath.sol");
+const feeLibSrc = stripComments(fs.readFileSync(FEE_LIB_PATH, "utf8"), ".sol");
+const curveMathSrc = stripComments(fs.readFileSync(CURVE_MATH_PATH, "utf8"), ".sol");
+const libFn = (src, name) => src.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n    \\}`))?.[0] ?? "";
 // fees.ts is read RAW on purpose: §6c and §8 both assert things about its
 // COMMENT prose (the vocabulary block), which stripping would delete. One
 // binding, so the two sections cannot end up reading different files.
@@ -443,15 +458,18 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division; the split
   // remainder as dead code while the legs stopped summing.
   // ⚠️ AND A COMPOUND ASSIGNMENT IS A REASSIGNMENT. The `=`-only pattern let a
   // `-=` through; widened to every assignment operator.
+  const legsFn = libFn(feeLibSrc, "legs");
+  const LEGS_CALL = "(uint256 creatorLeg, uint256 lpCut, uint256 treasuryCut) = SigmaFeeSplit.legs(fee);";
   ok(
     !/treasuryCut\s*[-+*/]?=(?!\s*fee - creatorLeg - lpCut)/.test(
-      routeFee.replace("uint256 treasuryCut = fee - creatorLeg - lpCut;", "")
+      routeFee.replace(LEGS_CALL, "") + legsFn.replace("uint256 treasuryCut = fee - creatorLeg - lpCut;", "")
     ),
-    "and treasuryCut is never reassigned after the remainder is taken — compound assignments included"
+    "and treasuryCut is never reassigned after the remainder is taken — compound assignments included (venue and SigmaFeeSplit.legs)"
   );
   ok(
-    /uint256 treasuryCut = fee - creatorLeg - lpCut;/.test(routeFee),
-    "the LAST leg is the REMAINDER of the fee, so integer division cannot strand a wei"
+    /uint256 treasuryCut = fee - creatorLeg - lpCut;/.test(legsFn) && routeFee.includes(LEGS_CALL) &&
+      !/fee \* (?:CREATOR|LP|TREASURY)_FEE_BPS/.test(routeFee),
+    "the LAST leg is the REMAINDER of the fee (SigmaFeeSplit.legs), so integer division cannot strand a wei — and _routeFee takes its legs from there, re-deriving none"
   );
   ok(
     !/treasuryCut = \(fee \* TREASURY_FEE_BPS\)/.test(routeFee),
@@ -472,16 +490,16 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division; the split
   // dev). The order is load-bearing: the treasury remainder above is taken
   // from the fee BEFORE any share is cut, so no share can reach it.
   ok(
-    /uint256 teamCut = _shareOfLeg\(creatorLeg, s\.teamBps\);\s*uint256 holdersCut = _shareOfLeg\(creatorLeg, s\.holdersBps\);\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(
-      routeFee
-    ),
-    "team and holders are floored shares OF THE LEG and the dev share is the leg's remainder"
+    /uint256 teamCut = shareOfLeg\(creatorLeg, teamBps\);\s*uint256 holdersCut = shareOfLeg\(creatorLeg, holdersBps\);\s*uint256 devCut = creatorLeg - teamCut - holdersCut;/.test(
+      libFn(feeLibSrc, "cuts")
+    ) && /\(uint256 teamCut, uint256 holdersCut, uint256 devCut\) =\s*SigmaFeeSplit\.cuts\(creatorLeg, s\.teamBps, s\.holdersBps\);/.test(routeFee),
+    "team and holders are floored shares OF THE LEG and the dev share is the leg's remainder (SigmaFeeSplit.cuts, called with the STORED split)"
   );
   ok(
-    /function _shareOfLeg\(uint256 creatorLeg, uint16 share\) private pure returns \(uint256\) \{\s*return \(creatorLeg \* share\) \/ CREATOR_FEE_BPS;\s*\}/.test(
-      stripComments(evmCurveSrc)
+    /function shareOfLeg\(uint256 creatorLeg, uint16 share\) internal pure returns \(uint256\) \{\s*return \(creatorLeg \* share\) \/ CREATOR_FEE_BPS;\s*\}/.test(
+      feeLibSrc
     ),
-    "and a share is leg × bps / CREATOR_FEE_BPS — one formula, read by _routeFee and _goldWaived alike"
+    "and a share is leg × bps / CREATOR_FEE_BPS — one formula (SigmaFeeSplit.shareOfLeg), read by cuts and holdersCutOf alike"
   );
   // The three destinations, by name. A team credit to anything but the split's
   // wallet, a holders credit to anything but the token, a dev credit to
@@ -509,7 +527,8 @@ console.log("\n5. FEE ROUTING — no wei stranded by integer division; the split
     stripComments(evmCurveSrc).match(/function _goldWaived\([\s\S]*?\n    \}/)?.[0] ?? "";
   ok(
     /uint16 holdersBps = splits\[token\]\.holdersBps;/.test(goldWaived) &&
-      /return _shareOfLeg\(\(fee \* CREATOR_FEE_BPS\) \/ TRADE_FEE_BPS, holdersBps\);/.test(goldWaived),
+      /return SigmaFeeSplit\.holdersCutOf\(fee, holdersBps\);/.test(goldWaived) &&
+      /return shareOfLeg\(\(fee \* CREATOR_FEE_BPS\) \/ TRADE_FEE_BPS, holdersBps\);/.test(libFn(feeLibSrc, "holdersCutOf")),
     "and _goldWaived is the holders share of the leg by the same two floors — the whole-leg waiver is retired"
   );
   ok(
@@ -597,11 +616,14 @@ const snipeFn =
 // `snipeTaxStep` (12 on Ethereum, 2 on Base, 1 elsewhere — the Solana
 // schedule). The model below is the step-1 case; the per-chain step is pinned
 // against chainTargets.ts in §6d and executed by test/evm/ParityFixes.t.sol.
+// The schedule is SigmaCurveMath.snipeTaxBps(elapsed, step); the venue's
+// public view passes its own immutable step.
+const snipeLibFn = libFn(curveMathSrc, "snipeTaxBps");
 ok(
-  /uint256 step = snipeTaxStep;/.test(snipeFn) &&
-    /if \(elapsed >= SNIPE_TAX_WINDOW \* step\) return 0;/.test(snipeFn) &&
-    /uint256 halvings = elapsed \/ \(SNIPE_TAX_HALF_LIFE \* step\);/.test(snipeFn) &&
-    /SNIPE_TAX_OPENING_BPS\) >> halvings\)/.test(snipeFn),
+  /return SigmaCurveMath\.snipeTaxBps\(elapsed, snipeTaxStep\);/.test(snipeFn) &&
+    /if \(elapsed >= SNIPE_TAX_WINDOW \* step\) return 0;/.test(snipeLibFn) &&
+    /uint256 halvings = elapsed \/ \(SNIPE_TAX_HALF_LIFE \* step\);/.test(snipeLibFn) &&
+    /SNIPE_TAX_OPENING_BPS\) >> halvings\)/.test(snipeLibFn),
   "and snipeTaxBps computes OPENING >> (elapsed / (HALF_LIFE x step)), zero from WINDOW x step on"
 );
 const snipeTaxBps = (elapsed) =>
@@ -689,20 +711,55 @@ console.log("\n5b. SNIPE TAX — levied on what was executed, not what was sent"
     !/function (?:buy|sell)\([^)]*address referrer[^)]*\)/.test(evmCurveSrc),
     "and neither signature NAMES it — the retired per-trade referrer is not re-advertised"
   );
+  // The clamp is SigmaCurveMath.priceBuy, shared by _buy and _quoteBuy; _buy
+  // must price through it, with the buyer's own tax rate.
+  const priceBuyFn = libFn(curveMathSrc, "priceBuy");
   ok(
-    /uint256 executedGross = taxBps == 0 \? charged : grossUp\(charged, taxBps\);/.test(buyBody),
+    /SigmaCurveMath\.priceBuy\(\s*m\.virtualQuote, m\.virtualToken, m\.realTokenReserves, quoteIn, _taxBpsFor\(m, msg\.sender\)\s*\)/.test(buyBody),
+    "_buy prices through SigmaCurveMath.priceBuy with the BUYER's tax rate — the one pricing the quote shares"
+  );
+  ok(
+    /uint256 executedGross = taxBps == 0 \? charged : grossUp\(charged, taxBps\);/.test(priceBuyFn),
     "the clamp re-derives the executed GROSS from the charge"
   );
   ok(
-    /snipeTax = executedGross - charged;/.test(buyBody),
+    /f\.snipeTax = executedGross - charged;/.test(priceBuyFn),
     "and the tax is the difference, so refunded wei carry none"
   );
   ok(
     // `quoteIn` is the parameter `msg.value` became when the body was extracted so
     // launchAndBuy could reuse it. Same quantity, same assertion: the refund is the
     // untaxed remainder of what the buyer sent, not of the post-tax figure.
-    /refund = quoteIn - executedGross;/.test(buyBody) && !/refund = afterTax - charged;/.test(buyBody),
+    /f\.refund = quoteIn - executedGross;/.test(priceBuyFn) && !/refund = afterTax - charged;/.test(priceBuyFn),
     "and the refund returns the untaxed remainder of the amount in, not of afterTax"
+  );
+}
+
+console.log("\n6e. THE PER-TOKEN SigmaMarket — the same curve, from the same libraries");
+{
+  // The market must price, tax and step through the SAME library functions
+  // the shared curve does (test/evm/SigmaMarket.t.sol runs both side by side
+  // and requires identical state, wei for wei). Pinned by source here so a
+  // local re-implementation in the market — the drift this split exists to
+  // prevent — fails even before the suite runs.
+  const marketSrc = stripComments(fs.readFileSync(path.join(ROOT_DIR, "contracts/evm/SigmaMarket.sol"), "utf8"), ".sol");
+  const mBuy = marketSrc.match(/function _buy\([\s\S]*?\n    \}/)?.[0] ?? "";
+  ok(
+    /SigmaCurveMath\.priceBuy\(\s*virtualQuote, virtualToken, realTokenReserves, quoteIn, snipeTaxBpsFor\(buyer\)\s*\)/.test(mBuy),
+    "SigmaMarket._buy prices through SigmaCurveMath.priceBuy with the BUYER's rate (creator exempt via snipeTaxBpsFor)"
+  );
+  ok(
+    /SigmaCurveMath\.snipeTaxBps\(nowTs < tradingStartsAt \? 0 : nowTs - tradingStartsAt, snipeTaxStep\)/.test(marketSrc) &&
+      /uint32 step = SigmaCurveMath\.snipeStepFor\(block\.chainid\);/.test(marketSrc),
+    "and its snipe tax and chain step are SigmaCurveMath's, anchored to the open"
+  );
+  ok(
+    /SigmaCurveMath\.sellQuoteOut\(virtualQuote, virtualToken, received\)/.test(marketSrc) &&
+      /virtualToken = SigmaCurveMath\.INIT_VIRTUAL_TOKEN;/.test(marketSrc) &&
+      /realTokenReserves = SigmaCurveMath\.CURVE_TOKENS;/.test(marketSrc) &&
+      !/\d[\d_]{3,}e18/.test(marketSrc) && // a token literal (1_073_000_000e18), not PRICE_SCALE 1e18
+      !/function (?:buyTokensOut|sellQuoteOut|quoteInForTokens|grossUp|feeCut)\(/.test(marketSrc),
+    "and its sell, opening reserves and token constants come from SigmaCurveMath — no curve literal and no copy of the math in the market"
   );
 }
 
@@ -816,11 +873,13 @@ console.log("\n7. HAND-WRITTEN CLIENT ABIs MATCH THE CONTRACT'S SIGNATURES");
   );
 }
 
-console.log("\n6d. SNIPE-TAX STEP — contract _snipeStepFor vs chainTargets.ts (review 2026-11-04, E1)");
+console.log("\n6d. SNIPE-TAX STEP — SigmaCurveMath.snipeStepFor vs chainTargets.ts (review 2026-11-04, E1)");
 {
   const sol = stripComments(evmCurveSrc, ".sol");
-  const fn = sol.match(/function _snipeStepFor\([\s\S]*?\n    \}/)?.[0] ?? "";
-  ok(fn.length > 0, "_snipeStepFor() was found");
+  // SigmaCurveMath.snipeStepFor since the library extraction; the venue must
+  // derive its immutable step from it.
+  const fn = libFn(curveMathSrc, "snipeStepFor");
+  ok(fn.length > 0 && /snipeTaxStep = SigmaCurveMath\.snipeStepFor\(block\.chainid\);/.test(sol), "SigmaCurveMath.snipeStepFor() was found, and the venue's step is derived from it");
   const stepOf = (id) => {
     for (const m of fn.matchAll(/if \(([^)]*)\) return (\d+);/g)) {
       const ids = [...m[1].matchAll(/chainId == (\d+)/g)].map((x) => Number(x[1]));
@@ -1156,10 +1215,20 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
   // `raised + lp` — true by arithmetic regardless of what either program does,
   // so a third term added to the real seed would have passed. Assert against
   // the actual graduate() bodies instead.
-  const rustGraduate = stripComments(
+  const rustLib = stripComments(
     fs.readFileSync(path.join(ROOT_DIR, "programs/sigma-launchpad/src/lib.rs"), "utf8"),
     ".rs"
   );
+  // ⚠️ SCOPED TO graduate(). This used to be the whole of lib.rs, so `migrate`'s
+  // own, unrelated `let lp_sol = pool_sol;` (a separate function and a separate
+  // binding) counted as a second binding of graduate's lp_sol and failed the
+  // "bound once" check on a correct tree. The body runs from `pub fn graduate(`
+  // to the next instruction handler; if either marker moves the slice is empty
+  // and both checks below fail loudly rather than passing on nothing.
+  const graduateStart = rustLib.indexOf("pub fn graduate(");
+  const graduateEnd = graduateStart < 0 ? -1 : rustLib.indexOf("\n    pub fn ", graduateStart + 1);
+  const rustGraduate = graduateStart < 0 || graduateEnd < 0 ? "" : rustLib.slice(graduateStart, graduateEnd);
+  ok(rustGraduate.length > 0, "Rust: graduate() body located for the lp_sol checks", "pub fn graduate( or the next handler not found");
   // ⚠️ "AND NOTHING ELSE" NEEDS THE WHOLE STATEMENT. The positive check here
   // allowed 120 characters between `.checked_sub(grad_fee)` and
   // `.checked_add(accrued_lp)` — 57 more than the real gap — and the negative
@@ -1220,7 +1289,9 @@ console.log("\n7. SEED EQUIVALENCE — no external seed, same composition both c
     ".sol"
   );
   ok(
-    /uint256 quote = expectedQuote;/.test(poolSrc) && /uint256 tokens = expectedTokens;/.test(poolSrc),
+    // Stage 4: the local is `seedQuote` (`quote` is now the pool's quote asset).
+    /uint256 seedQuote = expectedQuote;/.test(poolSrc) && /reserveQuote = seedQuote;/.test(poolSrc) &&
+      /uint256 tokens = expectedTokens;/.test(poolSrc),
     "Solidity: the pool's seed reserves come from the launchpad's arguments"
   );
   ok(

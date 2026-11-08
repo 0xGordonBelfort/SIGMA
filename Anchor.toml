@@ -88,6 +88,20 @@ sigma_bagwork = "6ujwEeTEEXZndMzsQiahcoDm35Gv7CXyAtEs8YuRANTm"
 # and ~/Desktop/sigma-keypairs-private/ beside the others. Deployed to devnet
 # 2026-10-18 (upgrade authority: the deploy wallet); not on mainnet.
 sigma_nft_royalty = "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V"
+# sigma_zerocap — the Zero Capital launch's grant program (docs/zero-capital-
+# launch-2026-11-06.md §8.1): the launchpad's create_launch_zerocap CPIs its
+# `record_grant` and mints the creator's grant (exactly 3% of curve + grant,
+# 30_927_835_051_546 base units — one constant) into the vault it creates. MUST
+# EQUAL `declare_id!` in programs/sigma-zerocap/src/lib.rs; its
+# LAUNCHPAD_PROGRAM_ID cross-pin is gated by scripts/verify-launchpad-id-parity.ts
+# like gold's. Keypair generated 2026-11-06 and kept in ~/.sigma-keys/ and
+# ~/Desktop/sigma-keypairs-private/ beside the others (the repo's rule, as for
+# nft_royalty above — target/deploy/*.so are force-tracked since 452ce498 but
+# `cargo clean` still empties the directory, so a copy there alone is a copy
+# that can vanish before the first deploy).
+# NOT deployed anywhere yet, so the id is still free to change until the first
+# devnet deploy — after that, moving it orphans the program.
+sigma_zerocap = "4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2"
 
 [programs.devnet]
 prediction_escrow = "j5SSaPBrTtA7CCpAhCqYpVUBFL31AddBb1TE44Sigma"

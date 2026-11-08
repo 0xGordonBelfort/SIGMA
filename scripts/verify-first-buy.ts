@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import * as fb from "../src/lib/launchpad/firstBuy";
 import * as pf from "../src/lib/priorityFee";
 import * as sm from "../src/lib/launchpad/sniperMode";
+import { ATOMIC_CREATE_BUY_COMPUTE_UNITS } from "../src/lib/solana/atomicLaunch";
 
 const cfg = {
   initVirtualSol: 30_000_000_000n,
@@ -40,24 +41,27 @@ ok(fb.parseSolToLamports("1.0000000001") === null && fb.parseSolToLamports("abc"
 ok(Math.round(fb.lamportsToSol(1_485_588_309n) * 1e9) === 1_485_588_309, "round trip through the callers' Math.round");
 
 // ── The priority fee is the budget, not limit/200k times it ──
-// A 0.003 SOL budget on the 900k-CU atomic launch: the price is spread over
-// the real limit, so price × limit is the budget (the old 200k assumption
-// charged 4.5×, 0.0135 SOL, while the modal reserved 2 × 0.003).
-const ATOMIC_CU = 900_000;
+// A 0.003 SOL budget on the atomic launch: the price is spread over the real
+// limit, so price × limit is the budget (the old 200k assumption charged
+// limit/200k times it). The limit is READ from atomicLaunch.ts, never restated:
+// 450k since 2026-11-06 (measured worst 297,371 CU), 900k before.
+const ATOMIC_CU = ATOMIC_CREATE_BUY_COMPUTE_UNITS;
+ok(ATOMIC_CU === 450_000, `the atomic launch requests 450k CU (got ${ATOMIC_CU})`);
 const exactCfg = { level: "turbo" as const, mode: "exactFee" as const, maxCapSol: 0.01, exactFeeSol: 0.003 };
 const capCfg = { level: "ultra" as const, mode: "maxCap" as const, maxCapSol: 0.003, exactFeeSol: 0 };
 const exactPrice = pf.getComputeUnitPriceMicroLamports(exactCfg, ATOMIC_CU);
 const capPrice = pf.getComputeUnitPriceMicroLamports(capCfg, ATOMIC_CU);
 const exactFee = fb.executionFeeLamports({ computeUnitPriceMicroLamports: exactPrice, tipLamports: 0 }, ATOMIC_CU, 1) - 5_000n;
 const capFee = fb.executionFeeLamports({ computeUnitPriceMicroLamports: capPrice, tipLamports: 0 }, ATOMIC_CU, 1) - 5_000n;
-ok(exactFee === 3_000_000n, `exactFee 0.003 SOL at 900k CU pays 0.003 SOL (got ${exactFee})`);
+ok(exactFee === 3_000_000n, `exactFee 0.003 SOL at ${ATOMIC_CU} CU pays 0.003 SOL (got ${exactFee})`);
 // maxCap: the tier's price, capped so price × limit never passes the cap.
-// Ultra's 1,000,000 µL/CU × 900k = 0.0009 SOL is under a 0.003 cap, so it is
-// charged as is; a 0.0005 cap binds and is honored exactly.
-ok(capFee === 900_000n, `maxCap: ultra's tier price under a 0.003 cap at 900k CU (got ${capFee})`);
-const tightPrice = pf.getComputeUnitPriceMicroLamports({ ...capCfg, maxCapSol: 0.0005 }, ATOMIC_CU);
+// Ultra's 1,000,000 µL/CU × 450k = 0.00045 SOL is under a 0.003 cap, so it is
+// charged as is (it was 0.0009 at 900k — the limit is what that mode pays
+// for); a 0.0003 cap binds and is honored exactly.
+ok(capFee === 450_000n, `maxCap: ultra's tier price under a 0.003 cap at ${ATOMIC_CU} CU (got ${capFee})`);
+const tightPrice = pf.getComputeUnitPriceMicroLamports({ ...capCfg, maxCapSol: 0.0003 }, ATOMIC_CU);
 const tightFee = fb.executionFeeLamports({ computeUnitPriceMicroLamports: tightPrice, tipLamports: 0 }, ATOMIC_CU, 1) - 5_000n;
-ok(tightFee <= 500_000n && tightFee >= 499_000n, `maxCap 0.0005 SOL at 900k CU stays within the cap (got ${tightFee})`);
+ok(tightFee <= 300_000n && tightFee >= 299_000n, `maxCap 0.0003 SOL at ${ATOMIC_CU} CU stays within the cap (got ${tightFee})`);
 const oldPrice = pf.getComputeUnitPriceMicroLamports({ ...capCfg, maxCapSol: 0.0005 });
 ok(BigInt(oldPrice) * 900_000n / 1_000_000n === 900_000n, "the old 200k pricing charged 0.0009 SOL against a 0.0005 cap at 900k (the bug)");
 ok(pf.getComputeUnitPriceMicroLamports(exactCfg) === 15_000_000, "no limit given ⇒ the 200k assumption, unchanged");
@@ -66,7 +70,7 @@ ok(sm.priorityFeeSolToMicroLamportsPerCu(0.003) === 15_000_000, "per-trade overr
 ok(sm.priorityFeeSolToMicroLamportsPerCu(0, ATOMIC_CU) === 1, "a 0 budget floors at 1 µLamport/CU");
 
 // ── One transaction's cost: priority (ceil) + tip + 5,000 per signature ──
-ok(fb.executionFeeLamports({ computeUnitPriceMicroLamports: 1, tipLamports: 0 }, ATOMIC_CU) === 1n + 10_000n, "1 µL × 900k rounds up to 1 lamport, + 2 signatures");
+ok(fb.executionFeeLamports({ computeUnitPriceMicroLamports: 1, tipLamports: 0 }, ATOMIC_CU) === 1n + 10_000n, `1 µL × ${ATOMIC_CU} rounds up to 1 lamport, + 2 signatures`);
 ok(fb.executionFeeLamports({ computeUnitPriceMicroLamports: exactPrice, tipLamports: 1_000_000 }, ATOMIC_CU) === 3_000_000n + 1_000_000n + 10_000n, "tip and both signatures counted");
 
 const launchFee = fb.executionFeeLamports({ computeUnitPriceMicroLamports: exactPrice, tipLamports: 0 }, ATOMIC_CU);

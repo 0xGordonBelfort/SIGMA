@@ -1471,6 +1471,7 @@ dependencies = [
  "sigma-gold",
  "sigma-marketing",
  "sigma-paperhands",
+ "sigma-zerocap",
 ]
 
 [[package]]
@@ -1497,6 +1498,14 @@ dependencies = [
  "anchor-spl",
  "spl-tlv-account-resolution",
  "spl-transfer-hook-interface",
+]
+
+[[package]]
+name = "sigma-zerocap"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
 ]
 
 [[package]]

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Test} from "forge-std/Test.sol";
-import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {MarketTestBase} from "./MarketTestBase.sol";
+import {SigmaLaunchFactory} from "../../contracts/evm/SigmaLaunchFactory.sol";
+import {SigmaMarket} from "../../contracts/evm/SigmaMarket.sol";
+import {SigmaMarketLens} from "../../contracts/evm/SigmaMarketLens.sol";
+import {SigmaFeeSplit} from "../../contracts/evm/SigmaFeeSplit.sol";
 import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaGoldFactory} from "../../contracts/evm/SigmaGoldFactory.sol";
 import {SigmaGoldToken} from "../../contracts/evm/SigmaGoldToken.sol";
@@ -36,6 +39,12 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// from the contract's own constant (ONE floor now — the leg is one constant,
 /// not 60 + 10), and a share is `leg × bps / 70` as `_routeFee` cuts it.
 ///
+/// ⚠️ THE VENUE IS THE TOKEN'S OWN MARKET (per-token split, 2026-11-06). Runs
+/// against SigmaLaunchFactory + one SigmaMarket per token + SigmaMarketLens.
+/// The market is the Gold token's `launchpad`: the supply sits there, the
+/// bonding-phase holders share accrues in the MARKET's `claimable[token]`, and
+/// the market alone introduces the pool. "The curve" below means that market.
+///
 /// ⚠️ USE vm.getBlockTimestamp(), NEVER block.timestamp, IN A TEST THAT WARPS.
 /// This repo builds with via_ir and the IR pipeline hoists `block.timestamp` out of
 /// a sequence of reads, so every warp after the first appears to land on the same
@@ -45,8 +54,9 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// second and derives "the hour we are in" and "an hour we are not in" from it, so
 /// the inside/outside branches are pinned by construction and cannot drift if the
 /// warp target changes.
-contract SigmaGoldTest is Test {
-    SigmaBondingCurve internal curve;
+contract SigmaGoldTest is MarketTestBase {
+    SigmaLaunchFactory internal factory;
+    SigmaMarketLens internal lens;
     SigmaGoldFactory internal goldFactory;
 
     address internal constant AUTHORITY = address(0xA11CE);
@@ -75,7 +85,7 @@ contract SigmaGoldTest is Test {
         farHour = uint8((uint256(nowHour) + 12) % 24);
 
         goldFactory = new SigmaGoldFactory();
-        curve = new SigmaBondingCurve(
+        factory = _newFactory(
             AUTHORITY,
             TREASURY,
             INIT_VQ,
@@ -85,8 +95,9 @@ contract SigmaGoldTest is Test {
             address(0), // bigRedFactory_: Gold and Big Red are one-of, and this suite never asks for a vault
             address(new SigmaPoolFactory()) // poolFactory_: migrate() now always deploys through the factory
         );
+        lens = _lens(factory);
         vm.prank(AUTHORITY);
-        curve.setGoldFactory(address(goldFactory));
+        factory.setGoldFactory(address(goldFactory));
 
         vm.deal(CREATOR, 100 ether);
         vm.deal(ALICE, 100 ether);
@@ -101,7 +112,7 @@ contract SigmaGoldTest is Test {
     /// `nowHour` stays "now".
     function _gold(uint8 hour) internal returns (address token) {
         vm.prank(CREATOR);
-        token = curve.createLaunchSplit("Gold", "GLD", 0, hour, address(0), 0, 0, 70, 0, 0);
+        token = factory.createLaunchSplit("Gold", "GLD", 0, hour, address(0), 0, 0, 70, 0, 0);
         vm.warp(vm.getBlockTimestamp() + 10);
     }
 
@@ -109,25 +120,32 @@ contract SigmaGoldTest is Test {
     /// the leg and the holders 60.
     function _goldWithTeam(uint8 hour) internal returns (address token) {
         vm.prank(CREATOR);
-        token = curve.createLaunchSplit("Gold", "GLD", 0, hour, REFERRER, 10, 0, 60, 0, 0);
+        token = factory.createLaunchSplit("Gold", "GLD", 0, hour, REFERRER, 10, 0, 60, 0, 0);
         vm.warp(vm.getBlockTimestamp() + 10);
     }
 
     /// The all-dev plain market: 0 / 70 / 0, no hour.
     function _plain() internal returns (address token) {
         vm.prank(CREATOR);
-        token = curve.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
+        token = factory.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
         vm.warp(vm.getBlockTimestamp() + 10);
     }
 
     /// `holdersBps` of a market's split — the Gold bit, as a number.
     function _holdersBps(address token) internal view returns (uint16 h) {
-        ( , , , h, ) = curve.splits(token);
+        ( , , , h, ) = _m(token).splits(token);
+    }
+
+    /// The token's own market — its launchpad, its curve, the venue whose
+    /// `claimable[token]` the Gold token pulls its bonding-phase share from.
+    function _m(address token) internal view returns (SigmaMarket) {
+        return _mkt(factory, token);
     }
 
     function _buy(address who, address token, uint256 amount, address referrer) internal {
+        SigmaMarket m = _m(token); // read BEFORE the prank: a call in between would consume it
         vm.prank(who);
-        curve.buy{value: amount}(token, 1, referrer, type(uint256).max);
+        m.buy{value: amount}(token, 1, referrer, type(uint256).max);
     }
 
     function _sellAll(address who, address token, address referrer) internal returns (uint256 sold) {
@@ -142,28 +160,29 @@ contract SigmaGoldTest is Test {
     /// on the last wei, not a Gold one. Selling half keeps the clamp out of
     /// the comparison so what is measured is the routing.
     function _sell(address who, address token, uint256 amount, address referrer) internal {
+        SigmaMarket m = _m(token);
         vm.prank(who);
-        IERC20(token).approve(address(curve), amount);
+        IERC20(token).approve(address(m), amount);
         vm.prank(who);
-        curve.sell(token, amount, 0, referrer, type(uint256).max);
+        m.sell(token, amount, 0, referrer, type(uint256).max);
     }
 
-    /// The legs exactly as SigmaBondingCurve cuts them, from the contract's own
+    /// The legs exactly as SigmaMarket cuts them (SigmaFeeSplit), from the contract's own
     /// constants so a constant change fails here rather than being re-derived.
     function _fee(uint256 amount) internal view returns (uint256) {
         // Rounded UP, as the curve's feeCut does since review fix EVM-10.
-        return curve.feeCut(amount, curve.TRADE_FEE_BPS());
+        return _feeCut(amount, factory.TRADE_FEE_BPS());
     }
 
     /// The WHOLE creator leg — 70 bps of the fee, the 0.7 of spec §0.1. ONE
     /// floor: the leg is a single constant now, not 60 + a 10 bps slice.
     function _creatorLegGross(uint256 fee) internal view returns (uint256) {
-        return (fee * curve.CREATOR_FEE_BPS()) / curve.TRADE_FEE_BPS();
+        return (fee * factory.CREATOR_FEE_BPS()) / factory.TRADE_FEE_BPS();
     }
 
     /// `bps` of the leg — a team or holders share, as `_routeFee` cuts it.
     function _share(uint256 fee, uint16 bps) internal view returns (uint256) {
-        return (_creatorLegGross(fee) * bps) / curve.CREATOR_FEE_BPS();
+        return (_creatorLegGross(fee) * bps) / factory.CREATOR_FEE_BPS();
     }
 
     /// What the hour waives on the 0 / 0 / 70 fixture: the holders share, which
@@ -191,7 +210,7 @@ contract SigmaGoldTest is Test {
     }
 
     function _lpLeg(uint256 fee) internal view returns (uint256) {
-        return (fee * curve.LP_FEE_BPS()) / curve.TRADE_FEE_BPS();
+        return (fee * factory.LP_FEE_BPS()) / factory.TRADE_FEE_BPS();
     }
 
     /// `markets` is public, so this reads its 18-element getter tuple. Exact
@@ -211,7 +230,7 @@ contract SigmaGoldTest is Test {
         )
     {
         ( , , virtualQuote, virtualToken, realQuote, realTokens, , lpRes, protoRes, , , bigRed, , , , , , ) =
-            curve.markets(token);
+            _m(token).markets(token);
     }
 
     /// Drive a Gold market to graduation and migrate it into a hand-deployed
@@ -221,30 +240,30 @@ contract SigmaGoldTest is Test {
         // One large buy clamps to the remaining curve supply and refunds the
         // rest, exactly as the graduating buy of every launch does.
         _buy(BOB, token, 10 ether, address(0));
-        curve.graduate(token);
+        SigmaMarket m = _m(token);
+        m.graduate(token);
         vm.prank(AUTHORITY);
-        pool = SigmaPool(payable(curve.migrate(token)));
+        pool = SigmaPool(payable(m.migrate(token)));
         vm.roll(block.number + 1);
     }
 
     /* ── 1. configuration ─────────────────────────────────────────────────── */
 
     function test_SetGoldFactory_AuthorityOnlyAndOneShot() public {
-        SigmaBondingCurve fresh = new SigmaBondingCurve(
-            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(new SigmaPoolFactory())
-        );
+        SigmaLaunchFactory fresh =
+            _newFactory(AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(new SigmaPoolFactory()));
         vm.prank(STRANGER);
-        vm.expectRevert(SigmaBondingCurve.NotAuthority.selector);
+        vm.expectRevert(SigmaLaunchFactory.NotAuthority.selector);
         fresh.setGoldFactory(address(goldFactory));
 
         vm.prank(AUTHORITY);
-        vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
+        vm.expectRevert(SigmaLaunchFactory.ZeroAddress.selector);
         fresh.setGoldFactory(address(0));
 
         // An EOA passes every shape check and would make every Gold launch
         // revert, permanently — refused on the code probe.
         vm.prank(AUTHORITY);
-        vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
+        vm.expectRevert(SigmaLaunchFactory.ZeroAddress.selector);
         fresh.setGoldFactory(STRANGER);
 
         vm.prank(AUTHORITY);
@@ -253,16 +272,17 @@ contract SigmaGoldTest is Test {
 
         // One shot: the immutable-style property the field's comment promises.
         vm.prank(AUTHORITY);
-        vm.expectRevert(SigmaBondingCurve.AlreadySet.selector);
+        vm.expectRevert(SigmaLaunchFactory.AlreadySet.selector);
         fresh.setGoldFactory(address(goldFactory));
     }
 
     function test_CreateGoldLaunch_RefusedWithoutFactory() public {
-        SigmaBondingCurve fresh = new SigmaBondingCurve(
-            AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(new SigmaPoolFactory())
-        );
+        SigmaLaunchFactory fresh =
+            _newFactory(AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(new SigmaPoolFactory()));
+        // The market's constructor refuses a Gold kind with no Gold factory
+        // snapshotted; the revert bubbles through the deployer and the factory.
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
+        vm.expectRevert(SigmaMarket.ZeroAddress.selector);
         fresh.createLaunchSplit("G", "G", 0, 1, address(0), 0, 0, 70, 0, 0);
         assertEq(fresh.launchCount(), 0, "a refused Gold launch must not leave a plain market behind");
     }
@@ -272,11 +292,11 @@ contract SigmaGoldTest is Test {
     /// with `createGoldLaunch`; the token still has its own for setGoldHour).
     function test_CreateGoldLaunch_RefusesBadHour() public {
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.SplitHourInvalid.selector);
-        curve.createLaunchSplit("G", "G", 0, 24, address(0), 0, 0, 70, 0, 0);
+        vm.expectRevert(SigmaFeeSplit.SplitHourInvalid.selector);
+        factory.createLaunchSplit("G", "G", 0, 24, address(0), 0, 0, 70, 0, 0);
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.SplitHourInvalid.selector);
-        curve.createLaunchSplit("G", "G", 0, 255, address(0), 0, 0, 70, 0, 0);
+        vm.expectRevert(SigmaFeeSplit.SplitHourInvalid.selector);
+        factory.createLaunchSplit("G", "G", 0, 255, address(0), 0, 0, 70, 0, 0);
     }
 
     /// The Gold market is the SAME market as a plain one — curve shape, supply
@@ -284,9 +304,9 @@ contract SigmaGoldTest is Test {
     /// no Big Red vault.
     function test_CreateGoldLaunch_SameMarketShapeAsPlain() public {
         vm.prank(CREATOR);
-        address plain = curve.createLaunchSplit("P", "P", 0, 255, address(0), 0, 70, 0, 0, 0);
+        address plain = factory.createLaunchSplit("P", "P", 0, 255, address(0), 0, 70, 0, 0, 0);
         vm.prank(CREATOR);
-        address gold = curve.createLaunchSplit("G", "G", 0, farHour, address(0), 0, 0, 70, 0, 0);
+        address gold = factory.createLaunchSplit("G", "G", 0, farHour, address(0), 0, 0, 70, 0, 0);
 
         (uint256 vq1, uint256 vt1, uint256 rq1, uint256 rt1, , , address br1) = _market(plain);
         (uint256 vq2, uint256 vt2, uint256 rq2, uint256 rt2, , , address br2) = _market(gold);
@@ -299,19 +319,20 @@ contract SigmaGoldTest is Test {
 
         assertEq(uint256(_holdersBps(gold)), 70, "the Gold bit is the holders share");
         assertEq(uint256(_holdersBps(plain)), 0);
-        assertEq(IERC20(gold).balanceOf(address(curve)), curve.TOTAL_SUPPLY(), "whole supply on the curve");
+        address goldMarket = address(_m(gold));
+        assertEq(IERC20(gold).balanceOf(goldMarket), factory.TOTAL_SUPPLY(), "whole supply on the curve");
 
         SigmaGoldToken t = SigmaGoldToken(payable(gold));
-        assertEq(t.launchpad(), address(curve), "the venue is the factory's caller");
+        assertEq(t.launchpad(), goldMarket, "the venue is the factory's caller - the token's own market");
         assertEq(t.creator(), CREATOR);
         assertEq(uint256(t.goldHourUtc()), uint256(farHour));
         assertEq(t.eligibleSupply(), 0, "the curve's inventory is not a holding");
-        assertTrue(t.isVenue(address(curve)));
+        assertTrue(t.isVenue(goldMarket));
     }
 
     function test_LaunchAndBuyGold_CreatesBuysAndIsUntaxed() public {
         vm.prank(CREATOR);
-        address atomic = curve.launchAndBuySplit{value: 0.1 ether}(
+        address atomic = factory.launchAndBuySplit{value: 0.1 ether}(
             "A", "A", 0, farHour, address(0), 0, 0, 70, 0, 0, 1, type(uint256).max
         );
         assertEq(uint256(_holdersBps(atomic)), 70);
@@ -340,8 +361,8 @@ contract SigmaGoldTest is Test {
         _buy(ALICE, token, SPEND, address(0));
 
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(token), _creatorLegGross(fee), "the token holds the whole creator leg");
-        assertEq(curve.claimable(CREATOR), 0, "the creator is not paid on a Gold market");
+        assertEq(_m(token).claimable(token), _creatorLegGross(fee), "the token holds the whole creator leg");
+        assertEq(_m(token).claimable(CREATOR), 0, "the creator is not paid on a Gold market");
         (, , uint256 realQuote, , uint256 lpRes, uint256 protoRes,) = _market(token);
         assertEq(lpRes, _lpLeg(fee), "lp leg unchanged");
         assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury takes its own 40, nothing folded");
@@ -362,7 +383,7 @@ contract SigmaGoldTest is Test {
         uint256 waived = _hourLeg(fee);
 
         // The quote says what the trade will do, before it does it.
-        (uint256 qTokens, uint256 qFee, uint256 qTax, uint256 qRefund) = curve.quoteBuy(token, SPEND);
+        (uint256 qTokens, uint256 qFee, uint256 qTax, uint256 qRefund) = lens.quoteBuy(token, SPEND);
         assertEq(qFee, fee - waived, "quoteBuy: the fee the buyer keeps paying");
         assertEq(qRefund, waived, "quoteBuy: the waived leg comes back");
         assertEq(qTax, 0);
@@ -378,8 +399,8 @@ contract SigmaGoldTest is Test {
             IERC20(control).balanceOf(BOB),
             "the fill inside the hour equals the fill outside it - the curve saw the same money"
         );
-        assertEq(curve.claimable(token), 0, "holders receive nothing in the hour");
-        assertEq(curve.claimable(CREATOR), 0, "and neither does the creator");
+        assertEq(_m(token).claimable(token), 0, "holders receive nothing in the hour");
+        assertEq(_m(token).claimable(CREATOR), 0, "and neither does the creator");
         (, , uint256 realQuote, , uint256 lpRes, uint256 protoRes,) = _market(token);
         assertEq(lpRes, _lpLeg(fee), "lp leg cut from the FULL fee");
         assertEq(protoRes, fee - waived - _lpLeg(fee), "treasury cut from the FULL fee");
@@ -400,7 +421,7 @@ contract SigmaGoldTest is Test {
         _buy(ALICE, token, SPEND, address(0));
         uint256 half = IERC20(token).balanceOf(ALICE) / 2;
 
-        (uint256 qOut, uint256 qFee) = curve.quoteSell(token, half);
+        (uint256 qOut, uint256 qFee) = lens.quoteSell(token, half);
         uint256 before = ALICE.balance;
         _sell(ALICE, token, half, address(0));
 
@@ -410,21 +431,21 @@ contract SigmaGoldTest is Test {
         uint256 fullFee = _fee(gross);
         assertEq(qFee, fullFee - _hourLeg(fullFee), "the fee kept is the full fee less the waived leg");
         assertGt(_hourLeg(fullFee), 0, "fixture: there was a leg to waive");
-        assertEq(curve.claimable(token), 0, "nothing accrued to holders inside the hour");
+        assertEq(_m(token).claimable(token), 0, "nothing accrued to holders inside the hour");
     }
 
     function test_OutsideHour_SellRoutesTheLegToToken() public {
         address token = _gold(farHour);
         _buy(ALICE, token, SPEND, address(0));
-        uint256 accruedOnBuy = curve.claimable(token);
+        uint256 accruedOnBuy = _m(token).claimable(token);
         uint256 half = IERC20(token).balanceOf(ALICE) / 2;
-        (uint256 qOut, uint256 qFee) = curve.quoteSell(token, half);
+        (uint256 qOut, uint256 qFee) = lens.quoteSell(token, half);
 
         uint256 before = ALICE.balance;
         _sell(ALICE, token, half, address(0));
         assertEq(ALICE.balance - before, qOut, "seller paid the quoted net");
         assertEq(
-            curve.claimable(token) - accruedOnBuy,
+            _m(token).claimable(token) - accruedOnBuy,
             _creatorLegGross(qFee),
             "the sell's whole creator leg joined the pot"
         );
@@ -444,10 +465,10 @@ contract SigmaGoldTest is Test {
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, address(0));
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(REFERRER), _share(fee, 10), "the team wallet IS paid in the hour");
+        assertEq(_m(token).claimable(REFERRER), _share(fee, 10), "the team wallet IS paid in the hour");
         assertEq(before - ALICE.balance, SPEND - _share(fee, 60), "the buyer got the holders' 60 back");
-        assertEq(curve.claimable(token), 0, "the holders get nothing in the hour");
-        assertEq(curve.claimable(CREATOR), 0, "no dev share on this split");
+        assertEq(_m(token).claimable(token), 0, "the holders get nothing in the hour");
+        assertEq(_m(token).claimable(CREATOR), 0, "no dev share on this split");
         (, , , , uint256 lpRes, uint256 protoRes,) = _market(token);
         assertEq(lpRes, _lpLeg(fee));
         assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury: its own 40");
@@ -462,10 +483,10 @@ contract SigmaGoldTest is Test {
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, address(0));
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(REFERRER), _share(fee, 10), "team wallet paid its 10 of 70");
-        assertEq(curve.claimable(token), _share(fee, 60), "the holders get their 60 of 70");
+        assertEq(_m(token).claimable(REFERRER), _share(fee, 10), "team wallet paid its 10 of 70");
+        assertEq(_m(token).claimable(token), _share(fee, 60), "the holders get their 60 of 70");
         assertEq(
-            curve.claimable(token) + curve.claimable(REFERRER),
+            _m(token).claimable(token) + _m(token).claimable(REFERRER),
             _creatorLegGross(fee),
             "the two together are the same 70 a 0/0/70 market reflects whole"
         );
@@ -480,18 +501,18 @@ contract SigmaGoldTest is Test {
     /// else — not a rebate, and nothing kept by anyone on a 0/0/70 market.
     function test_SelfReferralInsideHour_SameSeventyAsAnyone_NothingKept() public {
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.SelfReferral.selector);
-        curve.createLaunchSplit("G", "G", 0, nowHour, CREATOR, 10, 0, 60, 0, 0);
-        assertEq(curve.launchCount(), 0, "the refusal left no market behind");
+        vm.expectRevert(SigmaFeeSplit.SelfReferral.selector);
+        factory.createLaunchSplit("G", "G", 0, nowHour, CREATOR, 10, 0, 60, 0, 0);
+        assertEq(factory.launchCount(), 0, "the refusal left no market behind");
 
         address token = _gold(nowHour);
         uint256 before = ALICE.balance;
         _buy(ALICE, token, SPEND, ALICE);
         uint256 fee = _fee(SPEND);
         assertEq(before - ALICE.balance, SPEND - _hourLeg(fee), "the dodge pays the trader nothing extra");
-        assertEq(curve.claimable(ALICE), 0, "a trader cannot referral-rebate themselves");
-        assertEq(curve.claimable(token), 0, "nothing for the holders in the hour");
-        assertEq(curve.claimable(CREATOR), 0);
+        assertEq(_m(token).claimable(ALICE), 0, "a trader cannot referral-rebate themselves");
+        assertEq(_m(token).claimable(token), 0, "nothing for the holders in the hour");
+        assertEq(_m(token).claimable(CREATOR), 0);
     }
 
     /// And outside the hour the whole leg reflects to the holders on a 0/0/70
@@ -501,8 +522,8 @@ contract SigmaGoldTest is Test {
         address token = _gold(farHour);
         _buy(ALICE, token, SPEND, ALICE);
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(token), _creatorLegGross(fee), "the whole 70");
-        assertEq(curve.claimable(ALICE), 0);
+        assertEq(_m(token).claimable(token), _creatorLegGross(fee), "the whole 70");
+        assertEq(_m(token).claimable(ALICE), 0);
         (, , , , , uint256 protoRes,) = _market(token);
         assertEq(protoRes, fee - _creatorLegGross(fee) - _lpLeg(fee), "treasury took none of it");
     }
@@ -511,7 +532,7 @@ contract SigmaGoldTest is Test {
     /// quote, no refund — whatever hour it is.
     function test_PlainMarket_UnaffectedByTheHour() public {
         address token = _plain();
-        (, uint256 qFee, , uint256 qRefund) = curve.quoteBuy(token, SPEND);
+        (, uint256 qFee, , uint256 qRefund) = lens.quoteBuy(token, SPEND);
         uint256 fee = _fee(SPEND);
         assertEq(qFee, fee);
         assertEq(qRefund, 0);
@@ -520,7 +541,7 @@ contract SigmaGoldTest is Test {
         assertEq(before - ALICE.balance, SPEND);
         // All-dev, so the creator takes the whole 70 — the control for the
         // Gold cases above, and the same figure FeeSplit.t.sol pins.
-        assertEq(curve.claimable(CREATOR), _creatorLegGross(fee), "the creator is paid on a plain market");
+        assertEq(_m(token).claimable(CREATOR), _creatorLegGross(fee), "the creator is paid on a plain market");
     }
 
     /* ── 3. the hour itself ───────────────────────────────────────────────── */
@@ -557,7 +578,7 @@ contract SigmaGoldTest is Test {
 
         // Outside the hour: the leg accrues.
         _buy(ALICE, token, SPEND, address(0));
-        uint256 accrued = curve.claimable(token);
+        uint256 accrued = _m(token).claimable(token);
         assertEq(accrued, _creatorLegGross(_fee(SPEND)), "the whole leg accrues outside the hour");
 
         // Move the hour onto now: the very next buy is waived.
@@ -568,7 +589,7 @@ contract SigmaGoldTest is Test {
         uint256 before = BOB.balance;
         _buy(BOB, token, SPEND, address(0));
         assertEq(before - BOB.balance, SPEND - _hourLeg(_fee(SPEND)));
-        assertEq(curve.claimable(token), accrued, "nothing new accrued inside the hour");
+        assertEq(_m(token).claimable(token), accrued, "nothing new accrued inside the hour");
     }
 
     /* ── 4. the accumulator ───────────────────────────────────────────────── */
@@ -588,12 +609,12 @@ contract SigmaGoldTest is Test {
         // EVM-7: both legs were recognised at the transfers that carried them —
         // as IOUs at the venue — so pulling converts them to ETH and changes
         // nothing about who earned what.
-        uint256 legs = curve.claimable(token);
+        uint256 legs = _m(token).claimable(token);
         assertEq(t.unpulled(), legs, "unpulled() reports what the venue holds");
         assertEq(t.accounted(), legs, "the legs are already known to the ledger");
         uint256 acc1 = t.accPerShare();
         t.pull();
-        assertEq(curve.claimable(token), 0);
+        assertEq(_m(token).claimable(token), 0);
         assertEq(address(token).balance, legs, "the pot received the whole leg");
         assertEq(t.unpulled(), 0);
         assertEq(t.accPerShare(), acc1, "pulling an IOU distributes nothing new");
@@ -659,14 +680,14 @@ contract SigmaGoldTest is Test {
         address token = _gold(farHour);
         SigmaGoldToken t = SigmaGoldToken(payable(token));
         _buy(ALICE, token, 1 ether, address(0));
-        uint256 first = curve.claimable(token);
+        uint256 first = _m(token).claimable(token);
         t.pull();
         uint256 aliceAfterFirst = t.claimable(ALICE);
         assertEq(aliceAfterFirst, t.totalReflected(), "the sole holder gets the whole distribution");
 
         // Bob's own entry leg is earned while Alice is the only holder.
         _buy(BOB, token, 1 ether, address(0));
-        uint256 second = curve.claimable(token);
+        uint256 second = _m(token).claimable(token);
         assertGt(second, 0);
         uint256 acc2 = t.accPerShare();
         uint256 balA = IERC20(token).balanceOf(ALICE);
@@ -685,7 +706,7 @@ contract SigmaGoldTest is Test {
         (uint256 accPaidB,) = t.holderOf(BOB);
         assertEq(accPaidB, acc2, "the late buyer was stamped at the index his entry left behind");
         _buy(STRANGER, token, 0.5 ether, address(0));
-        uint256 third = curve.claimable(token);
+        uint256 third = _m(token).claimable(token);
         uint256 inc = t.accPerShare() - acc2;
         assertGt(inc, 0);
         assertEq(t.claimable(BOB), Math.mulDiv(balB, inc, ACC_SCALE), "Bob shares the later leg by balance");
@@ -720,7 +741,7 @@ contract SigmaGoldTest is Test {
         uint256 und = t.undistributed();
         uint256 accBefore = t.accPerShare();
         _buy(STRANGER, token, 1 ether, address(0));
-        uint256 pot = curve.claimable(token);
+        uint256 pot = _m(token).claimable(token);
         t.pull();
         uint256 inc = t.accPerShare() - accBefore;
         assertEq(inc, Math.mulDiv(pot + und, ACC_SCALE, eligible), "the leg spread over the holders of the moment");
@@ -747,7 +768,7 @@ contract SigmaGoldTest is Test {
         _buy(ALICE, token, 1 ether, address(0));
         _sellAll(ALICE, token, address(0));
         assertEq(t.eligibleSupply(), 0, "nobody holds");
-        assertGt(curve.claimable(token), 0, "fixture: the buy and the sell both routed a leg");
+        assertGt(_m(token).claimable(token), 0, "fixture: the buy and the sell both routed a leg");
 
         // The sell's leg was earned after Alice left: nobody to give it to.
         uint256 acc0 = t.accPerShare();
@@ -760,7 +781,7 @@ contract SigmaGoldTest is Test {
 
         _buy(BOB, token, 1 ether, address(0));
         assertEq(t.claimable(BOB), 0, "nothing distributed yet - the wait ends at the next sync");
-        uint256 second = curve.claimable(token);
+        uint256 second = _m(token).claimable(token);
         t.pull();
         assertEq(
             t.totalReflected() + t.undistributed(),
@@ -777,7 +798,7 @@ contract SigmaGoldTest is Test {
         SigmaGoldToken t = SigmaGoldToken(payable(token));
         _buy(ALICE, token, 1 ether, address(0));
         uint256 leg = t.accounted();
-        assertEq(leg, curve.claimable(token), "the buy's leg is known as an IOU (EVM-7)");
+        assertEq(leg, _m(token).claimable(token), "the buy's leg is known as an IOU (EVM-7)");
         vm.deal(token, address(token).balance + 1 ether); // the balance moves, receive() never ran
         assertEq(t.accounted(), leg, "the ledger does not yet know");
         vm.prank(STRANGER);
@@ -821,12 +842,12 @@ contract SigmaGoldTest is Test {
         address token = _gold(farHour);
         SigmaGoldToken t = SigmaGoldToken(payable(token));
         _buy(ALICE, token, 1 ether, address(0));
-        uint256 pot = curve.claimable(token);
+        uint256 pot = _m(token).claimable(token);
         assertEq(t.claimable(ALICE), 0, "nothing distributed yet");
         uint256 before = ALICE.balance;
         vm.prank(ALICE);
         uint256 paid = t.claim();
-        assertEq(curve.claimable(token), 0, "claim() pulled the venue");
+        assertEq(_m(token).claimable(token), 0, "claim() pulled the venue");
         assertEq(paid, t.totalReflected());
         assertEq(ALICE.balance - before, paid);
         assertLe(paid, pot);
@@ -837,12 +858,13 @@ contract SigmaGoldTest is Test {
     function test_SetPool_LaunchpadOnlyAndOneShot() public {
         address token = _gold(farHour);
         SigmaGoldToken t = SigmaGoldToken(payable(token));
+        address market = address(_m(token));
 
         vm.prank(STRANGER);
         vm.expectRevert(SigmaGoldToken.NotLaunchpad.selector);
         t.setPool(STRANGER);
 
-        vm.prank(address(curve));
+        vm.prank(market);
         vm.expectRevert(SigmaGoldToken.ZeroAddress.selector);
         t.setPool(address(0));
 
@@ -850,7 +872,7 @@ contract SigmaGoldTest is Test {
         assertEq(t.pool(), address(pool), "the curve introduced the pool at migrate");
         assertTrue(t.isVenue(address(pool)));
 
-        vm.prank(address(curve));
+        vm.prank(market);
         vm.expectRevert(SigmaGoldToken.AlreadySet.selector);
         t.setPool(address(pool));
     }
@@ -872,9 +894,9 @@ contract SigmaGoldTest is Test {
             IERC20(token).balanceOf(ALICE) + IERC20(token).balanceOf(BOB),
             "only the two holders are eligible - not the curve, not the pool"
         );
-        assertEq(t.claimable(address(curve)), 0);
+        assertEq(t.claimable(address(_m(token))), 0);
         assertEq(t.claimable(address(pool)), 0);
-        assertEq(IERC20(token).balanceOf(address(curve)), 0, "the curve emptied at graduation");
+        assertEq(IERC20(token).balanceOf(address(_m(token))), 0, "the curve emptied at graduation");
     }
 
     /// Tokens sent to the pool's address BEFORE migration (it is deployed first
@@ -887,8 +909,8 @@ contract SigmaGoldTest is Test {
         t.pull();
         // migrate() deploys through the factory now; pre-fund the address it
         // will deploy to (plain CREATE from the factory).
-        address factory = curve.poolFactory();
-        SigmaPool pool = SigmaPool(payable(vm.computeCreateAddress(factory, vm.getNonce(factory))));
+        address poolFactory = factory.poolFactory();
+        SigmaPool pool = SigmaPool(payable(vm.computeCreateAddress(poolFactory, vm.getNonce(poolFactory))));
         uint256 parked = IERC20(token).balanceOf(ALICE) / 4;
         vm.prank(ALICE);
         IERC20(token).transfer(address(pool), parked);
@@ -900,14 +922,15 @@ contract SigmaGoldTest is Test {
         assertGt(t.claimable(address(pool)), 0, "fixture: the parked balance accrued before introduction");
 
         _buy(BOB, token, 10 ether, address(0));
-        curve.graduate(token);
+        SigmaMarket m = _m(token);
+        m.graduate(token);
         // Read after the graduating buy: its leg was spread at its own transfer
         // (EVM-7), parked balance included.
         uint256 poolAccrued = t.claimable(address(pool));
         uint256 undistributedBefore = t.undistributed();
         uint256 totalBefore = t.totalReflected();
         vm.prank(AUTHORITY);
-        assertEq(curve.migrate(token), address(pool), "fixture: predicted factory address");
+        assertEq(m.migrate(token), address(pool), "fixture: predicted factory address");
 
         assertTrue(t.isVenue(address(pool)));
         assertEq(t.claimable(address(pool)), 0, "a venue is owed nothing");
@@ -966,18 +989,19 @@ contract SigmaGoldTest is Test {
 
     function test_Pool_SetGoldToken_Guards() public {
         address token = _gold(farHour);
-        SigmaPool pool = new SigmaPool(address(curve), token, CREATOR, TREASURY);
+        address market = address(_m(token));
+        SigmaPool pool = new SigmaPool(market, token, CREATOR, TREASURY, address(0));
         vm.prank(STRANGER);
         vm.expectRevert(SigmaPool.NotLaunchpad.selector);
         pool.setGoldToken(token);
 
-        vm.prank(address(curve));
+        vm.prank(market);
         vm.expectRevert(SigmaPool.WrongToken.selector);
         pool.setGoldToken(STRANGER);
 
-        vm.prank(address(curve));
+        vm.prank(market);
         pool.setGoldToken(token);
-        vm.prank(address(curve));
+        vm.prank(market);
         vm.expectRevert(SigmaPool.AlreadySet.selector);
         pool.setGoldToken(token);
 
@@ -986,7 +1010,9 @@ contract SigmaGoldTest is Test {
         // call inside the argument list would consume both.
         SigmaPool seededPool = _graduate(_plain());
         address seededToken = seededPool.token();
-        vm.prank(address(curve));
+        address seededLaunchpad = address(_m(seededToken)); // the plain market that seeded it
+        assertEq(seededPool.launchpad(), seededLaunchpad, "fixture: the pool's launchpad is its market");
+        vm.prank(seededLaunchpad);
         vm.expectRevert(SigmaPool.AlreadySeeded.selector);
         seededPool.setGoldToken(seededToken);
     }
@@ -1040,7 +1066,7 @@ contract SigmaGoldTest is Test {
         // The whole bonding phase ran inside the hour, so NOTHING accrued — the
         // graduating buy included. There is nothing to pull, and that is the
         // point.
-        assertEq(curve.claimable(token), 0, "a Gold market traded only inside its hour owes its holders nothing");
+        assertEq(_m(token).claimable(token), 0, "a Gold market traded only inside its hour owes its holders nothing");
         assertEq(t.unpulled(), 0);
 
         // ── buy ──
@@ -1225,7 +1251,7 @@ contract SigmaGoldTest is Test {
         vm.prank(STRANGER);
         pool.swapQuoteForToken{value: SPEND}(0, address(0), type(uint256).max);
 
-        uint256 onCurve = curve.claimable(token);
+        uint256 onCurve = _m(token).claimable(token);
         uint256 onPool = pool.claimable(token);
         assertGt(onCurve, 0, "fixture: bonding accrued");
         assertGt(onPool, 0, "fixture: the AMM accrued");
@@ -1233,7 +1259,7 @@ contract SigmaGoldTest is Test {
 
         vm.prank(ALICE);
         t.claim();
-        assertEq(curve.claimable(token), 0, "the curve was swept");
+        assertEq(_m(token).claimable(token), 0, "the curve was swept");
         assertEq(pool.claimable(token), 0, "and so was the pool");
         assertEq(t.unpulled(), 0);
         assertEq(t.totalReflected() + t.undistributed(), onCurve + onPool);
@@ -1245,11 +1271,11 @@ contract SigmaGoldTest is Test {
     /// split divides; the retired REFERRAL_FEE_BPS is not a constant on either
     /// contract, and the compile fails if it comes back here by name.
     function test_FeeConstantsUntouched() public view {
-        assertEq(uint256(curve.TRADE_FEE_BPS()), 130);
-        assertEq(uint256(curve.CREATOR_FEE_BPS()), 70);
-        assertEq(uint256(curve.LP_FEE_BPS()), 20);
-        assertEq(uint256(curve.TREASURY_FEE_BPS()), 40);
-        assertEq(uint256(curve.NO_GOLD_HOUR()), 255);
+        assertEq(uint256(factory.TRADE_FEE_BPS()), 130);
+        assertEq(uint256(factory.CREATOR_FEE_BPS()), 70);
+        assertEq(uint256(factory.LP_FEE_BPS()), 20);
+        assertEq(uint256(factory.TREASURY_FEE_BPS()), 40);
+        assertEq(uint256(factory.NO_GOLD_HOUR()), 255);
     }
 
     /* ── 8. gas ───────────────────────────────────────────────────────────── */
@@ -1260,12 +1286,12 @@ contract SigmaGoldTest is Test {
     function test_Gas_CreateGoldVsPlain() public {
         vm.prank(CREATOR);
         uint256 g0 = gasleft();
-        curve.createLaunchSplit("P", "P", 0, 255, address(0), 0, 70, 0, 0, 0);
+        factory.createLaunchSplit("P", "P", 0, 255, address(0), 0, 70, 0, 0, 0);
         uint256 plain = g0 - gasleft();
 
         vm.prank(CREATOR);
         g0 = gasleft();
-        curve.createLaunchSplit("G", "G", 0, farHour, address(0), 0, 0, 70, 0, 0);
+        factory.createLaunchSplit("G", "G", 0, farHour, address(0), 0, 0, 70, 0, 0);
         uint256 gold = g0 - gasleft();
 
         emit log_named_uint("createLaunchSplit (plain, 0/70/0) gas", plain);

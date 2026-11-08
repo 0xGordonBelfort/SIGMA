@@ -187,8 +187,10 @@ pub fn snipe_fee_bps(elapsed: i64) -> u16 {
 ///
 /// Mirrors EVM's creator exemption (`launchAndBuySplit` → `_buy(.., false)`).
 /// Applies to EVERY creator-signed buy inside the window, not just the first,
-/// so a dust buy by a bot cannot strip it. The open gate is untouched: a
-/// delayed launch still refuses the creator until `trading_starts_at`.
+/// so a dust buy by a bot cannot strip it. The open gate is separate: before
+/// `trading_starts_at` the only buy admitted is the creator's, bundled
+/// immediately after a v3 create in the same transaction
+/// (lib.rs `is_bundled_creator_first_buy`); every other buy is TradingNotOpen.
 pub fn snipe_fee_bps_for(elapsed: i64, buyer_is_creator: bool) -> u16 {
     if buyer_is_creator {
         0

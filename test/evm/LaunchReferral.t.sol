@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Test, Vm} from "forge-std/Test.sol";
-import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {Vm} from "forge-std/Test.sol";
+import {MarketTestBase} from "./MarketTestBase.sol";
+import {SigmaLaunchFactory} from "../../contracts/evm/SigmaLaunchFactory.sol";
+import {SigmaMarket} from "../../contracts/evm/SigmaMarket.sol";
+import {SigmaMarketLens} from "../../contracts/evm/SigmaMarketLens.sol";
+import {SigmaFeeSplit} from "../../contracts/evm/SigmaFeeSplit.sol";
 import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaBigRedFactory} from "../../contracts/evm/SigmaBigRedFactory.sol";
 import {SigmaGoldFactory} from "../../contracts/evm/SigmaGoldFactory.sol";
@@ -46,8 +50,17 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// ⚠️ THESE LIVE OUTSIDE contracts/evm ON PURPOSE — scripts/evm/compile.mjs
 /// walks that directory exhaustively and cannot resolve forge-std. See the same
 /// note on FeeSplit.t.sol.
-contract LaunchSplitTest is Test {
-    SigmaBondingCurve internal curve;
+///
+/// ── THE PER-TOKEN VENUE ──
+/// Ported from the shared SigmaBondingCurve to SigmaLaunchFactory + one
+/// SigmaMarket per token + SigmaMarketLens. `claimable` is PER MARKET: every
+/// balance below is read on the market of the token whose trade accrued it,
+/// so a split market and its all-dev control are compared across two
+/// contracts (which is also why CONTROL_CREATOR is still a separate address —
+/// the comparison stays meaningful if the balances were ever pooled again).
+contract LaunchSplitTest is MarketTestBase {
+    SigmaLaunchFactory internal factory;
+    SigmaMarketLens internal lens;
     SigmaBigRedFactory internal bigRedFactory;
     SigmaGoldFactory internal goldFactory;
 
@@ -79,7 +92,7 @@ contract LaunchSplitTest is Test {
 
         bigRedFactory = new SigmaBigRedFactory();
         goldFactory = new SigmaGoldFactory();
-        curve = new SigmaBondingCurve(
+        factory = _newFactory(
             AUTHORITY,
             TREASURY,
             INIT_VQ,
@@ -89,8 +102,9 @@ contract LaunchSplitTest is Test {
             address(bigRedFactory),
             address(new SigmaPoolFactory()) // poolFactory_: no migration in this suite
         );
+        lens = _lens(factory);
         vm.prank(AUTHORITY);
-        curve.setGoldFactory(address(goldFactory));
+        factory.setGoldFactory(address(goldFactory));
 
         vm.deal(TRADER, 100 ether);
         vm.deal(CREATOR, 100 ether);
@@ -112,7 +126,7 @@ contract LaunchSplitTest is Test {
         uint16 buybackBps
     ) internal returns (address token) {
         vm.prank(creator);
-        token = curve.createLaunchSplit(
+        token = factory.createLaunchSplit(
             "Test", "TST", 0, hour, team, teamBps, devBps, holdersBps, buybackBps, 0
         );
         vm.warp(vm.getBlockTimestamp() + 10);
@@ -124,39 +138,43 @@ contract LaunchSplitTest is Test {
     }
 
     function _buy(address token, uint256 amount) internal {
+        // Resolved BEFORE the prank: `_m` makes an external call (marketOf),
+        // which would otherwise consume it.
+        SigmaMarket m = _m(token);
         vm.prank(TRADER);
         // The third argument is the retired per-trade referrer, ignored by the
-        // curve. address(0) is what every current caller passes.
-        curve.buy{value: amount}(token, 1, address(0), type(uint256).max);
+        // market. address(0) is what every current caller passes.
+        m.buy{value: amount}(token, 1, address(0), type(uint256).max);
     }
 
     function _sellHalf(address token) internal returns (uint256 feeCharged) {
+        SigmaMarket m = _m(token); // before any prank: _m makes an external call
         uint256 half = IERC20(token).balanceOf(TRADER) / 2;
         // From the contract's own view rather than re-derived here: sellQuoteOut
         // inverts the curve, and an expectation written in this file would be a
         // second implementation of it. Half, not all, so sell()'s clamp to
         // realQuoteReserves stays out of the comparison.
-        ( , feeCharged) = curve.quoteSell(token, half);
+        ( , feeCharged) = lens.quoteSell(token, half);
         vm.prank(TRADER);
-        IERC20(token).approve(address(curve), half);
+        IERC20(token).approve(address(m), half);
         vm.prank(TRADER);
-        curve.sell(token, half, 0, address(0), type(uint256).max);
+        m.sell(token, half, 0, address(0), type(uint256).max);
     }
 
     function _fee(uint256 amount) internal view returns (uint256) {
         // Rounded UP, as the curve's feeCut does since review fix EVM-10.
-        return curve.feeCut(amount, curve.TRADE_FEE_BPS());
+        return _feeCut(amount, factory.TRADE_FEE_BPS());
     }
 
     /// The legs as the contract cuts them, from its own constants so a constant
     /// change fails here rather than being silently re-derived. The absolute
     /// pins live in FeeSplit.t.sol's anchor and nowhere else.
     function _leg(uint256 fee) internal view returns (uint256) {
-        return (fee * curve.CREATOR_FEE_BPS()) / curve.TRADE_FEE_BPS();
+        return (fee * factory.CREATOR_FEE_BPS()) / factory.TRADE_FEE_BPS();
     }
 
     function _share(uint256 fee, uint16 bps) internal view returns (uint256) {
-        return (_leg(fee) * bps) / curve.CREATOR_FEE_BPS();
+        return (_leg(fee) * bps) / factory.CREATOR_FEE_BPS();
     }
 
     function _dev(uint256 fee, uint16 teamBps, uint16 holdersBps) internal view returns (uint256) {
@@ -164,7 +182,7 @@ contract LaunchSplitTest is Test {
     }
 
     function _lp(uint256 fee) internal view returns (uint256) {
-        return (fee * curve.LP_FEE_BPS()) / curve.TRADE_FEE_BPS();
+        return (fee * factory.LP_FEE_BPS()) / factory.TRADE_FEE_BPS();
     }
 
     /// SIGMA'S OWN LEG, as the REMAINDER `_routeFee` actually books rather than
@@ -175,11 +193,21 @@ contract LaunchSplitTest is Test {
     }
 
     function _protoReserve(address token) internal view returns (uint256 protoRes) {
-        ( , , , , , , , , protoRes, , , , , , , , , ) = curve.markets(token);
+        ( , , , , , , , , protoRes, , , , , , , , , ) = _m(token).markets(token);
     }
 
     function _vaultOf(address token) internal view returns (address vault) {
-        ( , , , , , , , , , , , vault, , , , , , ) = curve.markets(token);
+        ( , , , , , , , , , , , vault, , , , , , ) = _m(token).markets(token);
+    }
+
+    /// The market a token trades on (fails the test if none is registered).
+    function _m(address token) internal view returns (SigmaMarket) {
+        return _mkt(factory, token);
+    }
+
+    /// `who`'s balance on `token`'s market — claimable is per market.
+    function _cl(address token, address who) internal view returns (uint256) {
+        return _m(token).claimable(who);
     }
 
     /* ── 1. the record: written once, in the create, with no setter ──────── */
@@ -187,7 +215,7 @@ contract LaunchSplitTest is Test {
     function test_SplitIsWrittenInTheCreate_AndEmitted() public {
         vm.recordLogs();
         address token = _launch(CREATOR, TEAM, 10, 20, 40, farHour, 0);
-        (address wallet, uint16 t, uint16 d, uint16 h, uint8 hour) = curve.splits(token);
+        (address wallet, uint16 t, uint16 d, uint16 h, uint8 hour) = _m(token).splits(token);
         assertEq(wallet, TEAM, "the team wallet is on the market from the first block");
         assertEq(uint256(t), 10);
         assertEq(uint256(d), 20);
@@ -214,8 +242,8 @@ contract LaunchSplitTest is Test {
         address token = _launch(CREATOR, TEAM, 10, 60, 0, NO_HOUR, 0);
         _buy(token, MIN_BUY * 1_000_000);
         uint256 fee = _fee(MIN_BUY * 1_000_000);
-        assertGt(curve.claimable(TEAM), 0, "paid on the first trade");
-        assertEq(curve.claimable(TEAM), _share(fee, 10), "and exactly its share of it");
+        assertGt(_cl(token, TEAM), 0, "paid on the first trade");
+        assertEq(_cl(token, TEAM), _share(fee, 10), "and exactly its share of it");
     }
 
     /* ── 2. the money, to the wei ────────────────────────────────────────── */
@@ -225,28 +253,28 @@ contract LaunchSplitTest is Test {
         _buy(token, SPEND);
 
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(TEAM), _share(fee, 10), "the team wallet's 10 of 70");
-        assertEq(curve.claimable(token), _share(fee, 40), "the holders' 40 of 70, to the token");
-        assertEq(curve.claimable(CREATOR), _dev(fee, 10, 40), "the dev's 20 of 70, the remainder");
+        assertEq(_cl(token, TEAM), _share(fee, 10), "the team wallet's 10 of 70");
+        assertEq(_cl(token, token), _share(fee, 40), "the holders' 40 of 70, to the token");
+        assertEq(_cl(token, CREATOR), _dev(fee, 10, 40), "the dev's 20 of 70, the remainder");
         assertEq(_protoReserve(token), _sigmaLeg(fee), "Sigma's own 40");
         // Paid LIVE, not held to graduation — most launches never graduate, and
         // a partner on one that does not would otherwise never be paid at all.
-        assertGt(curve.claimable(TEAM), 0, "the share is claimable now, not at graduation");
+        assertGt(_cl(token, TEAM), 0, "the share is claimable now, not at graduation");
     }
 
     function test_Sell_PaysEachShareToo() public {
         address token = _launch(CREATOR, TEAM, 10, 20, 40, farHour, 0);
         _buy(token, SPEND);
 
-        uint256 teamBefore = curve.claimable(TEAM);
-        uint256 tokenBefore = curve.claimable(token);
-        uint256 creatorBefore = curve.claimable(CREATOR);
+        uint256 teamBefore = _cl(token, TEAM);
+        uint256 tokenBefore = _cl(token, token);
+        uint256 creatorBefore = _cl(token, CREATOR);
         uint256 sellFee = _sellHalf(token);
         assertGt(sellFee, 0, "fixture: the sell charged a fee");
 
-        assertEq(curve.claimable(TEAM) - teamBefore, _share(sellFee, 10), "the sell paid the team");
-        assertEq(curve.claimable(token) - tokenBefore, _share(sellFee, 40), "and the holders");
-        assertEq(curve.claimable(CREATOR) - creatorBefore, _dev(sellFee, 10, 40), "and the dev");
+        assertEq(_cl(token, TEAM) - teamBefore, _share(sellFee, 10), "the sell paid the team");
+        assertEq(_cl(token, token) - tokenBefore, _share(sellFee, 40), "and the holders");
+        assertEq(_cl(token, CREATOR) - creatorBefore, _dev(sellFee, 10, 40), "and the dev");
     }
 
     /// An ALL-DEV market pays its creator the whole 70 bps leg. Nothing is
@@ -256,10 +284,10 @@ contract LaunchSplitTest is Test {
         _buy(token, SPEND);
 
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(CREATOR), _leg(fee), "the creator takes all 70");
-        assertEq(curve.claimable(address(0)), 0, "nothing credited to the zero address");
-        assertEq(curve.claimable(TEAM), 0, "a wallet nobody named is paid nothing");
-        assertEq(curve.claimable(token), 0, "a token with no holders share is paid nothing");
+        assertEq(_cl(token, CREATOR), _leg(fee), "the creator takes all 70");
+        assertEq(_cl(token, address(0)), 0, "nothing credited to the zero address");
+        assertEq(_cl(token, TEAM), 0, "a wallet nobody named is paid nothing");
+        assertEq(_cl(token, token), 0, "a token with no holders share is paid nothing");
         assertEq(_protoReserve(token), _sigmaLeg(fee), "Sigma's own 40");
     }
 
@@ -278,18 +306,18 @@ contract LaunchSplitTest is Test {
         // PROPERTY 2 on the same fixture: the leg is conserved. Team + holders
         // + dev on the split market equals the 70 the control's creator took.
         assertEq(
-            curve.claimable(CREATOR) + curve.claimable(TEAM) + curve.claimable(split),
-            curve.claimable(CONTROL_CREATOR),
+            _cl(split, CREATOR) + _cl(split, TEAM) + _cl(split, split),
+            _cl(control, CONTROL_CREATOR),
             "team + holders + dev == the undivided creator leg"
         );
-        assertGt(curve.claimable(TEAM), 0, "fixture: the partner was paid");
+        assertGt(_cl(split, TEAM), 0, "fixture: the partner was paid");
 
         _sellHalf(split);
         _sellHalf(control);
         assertEq(_protoReserve(split), _protoReserve(control), "Sigma, after the sells");
         assertEq(
-            curve.claimable(CREATOR) + curve.claimable(TEAM) + curve.claimable(split),
-            curve.claimable(CONTROL_CREATOR),
+            _cl(split, CREATOR) + _cl(split, TEAM) + _cl(split, split),
+            _cl(control, CONTROL_CREATOR),
             "and the leg is still conserved across both trades"
         );
     }
@@ -321,36 +349,38 @@ contract LaunchSplitTest is Test {
     /// an address the creator never chose.
     function test_RetiredArgumentCannotRedirectAShare() public {
         address token = _launch(CREATOR, TEAM, 10, 60, 0, NO_HOUR, 0);
+        SigmaMarket m = _m(token);
 
         vm.prank(TRADER);
-        curve.buy{value: SPEND}(token, 1, STRANGER, type(uint256).max);
+        m.buy{value: SPEND}(token, 1, STRANGER, type(uint256).max);
 
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(TEAM), _share(fee, 10), "the named team wallet was paid");
-        assertEq(curve.claimable(STRANGER), 0, "the passed address was not");
+        assertEq(_cl(token, TEAM), _share(fee, 10), "the named team wallet was paid");
+        assertEq(_cl(token, STRANGER), 0, "the passed address was not");
 
-        uint256 teamBefore = curve.claimable(TEAM);
+        uint256 teamBefore = _cl(token, TEAM);
         uint256 half = IERC20(token).balanceOf(TRADER) / 2;
-        ( , uint256 sellFee) = curve.quoteSell(token, half);
+        ( , uint256 sellFee) = lens.quoteSell(token, half);
         vm.prank(TRADER);
-        IERC20(token).approve(address(curve), half);
+        IERC20(token).approve(address(m), half);
         vm.prank(TRADER);
-        curve.sell(token, half, 0, STRANGER, type(uint256).max);
+        m.sell(token, half, 0, STRANGER, type(uint256).max);
 
-        assertEq(curve.claimable(TEAM) - teamBefore, _share(sellFee, 10), "sell the same");
-        assertEq(curve.claimable(STRANGER), 0, "still nothing");
+        assertEq(_cl(token, TEAM) - teamBefore, _share(sellFee, 10), "sell the same");
+        assertEq(_cl(token, STRANGER), 0, "still nothing");
     }
 
     /// The old self-referral dodge: a trader passing their own address does
     /// nothing at all.
     function test_SelfReferralByATraderIsInert() public {
         address token = _allDev(CREATOR);
+        SigmaMarket m = _m(token);
         vm.prank(TRADER);
-        curve.buy{value: SPEND}(token, 1, TRADER, type(uint256).max);
+        m.buy{value: SPEND}(token, 1, TRADER, type(uint256).max);
 
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(TRADER), 0, "a trader cannot rebate themselves");
-        assertEq(curve.claimable(CREATOR), _leg(fee), "the creator kept the whole leg");
+        assertEq(_cl(token, TRADER), 0, "a trader cannot rebate themselves");
+        assertEq(_cl(token, CREATOR), _leg(fee), "the creator kept the whole leg");
     }
 
     /* ── 4. Big Red takes the DEV share only (O3) ────────────────────────── */
@@ -366,11 +396,11 @@ contract LaunchSplitTest is Test {
 
         _buy(token, SPEND);
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(vault), _dev(fee, 10, 0), "the vault takes the dev share");
-        assertEq(curve.claimable(TEAM), _share(fee, 10), "the team wallet takes its share");
-        assertEq(curve.claimable(CREATOR), 0, "the creator is not paid directly");
+        assertEq(_cl(token, vault), _dev(fee, 10, 0), "the vault takes the dev share");
+        assertEq(_cl(token, TEAM), _share(fee, 10), "the team wallet takes its share");
+        assertEq(_cl(token, CREATOR), 0, "the creator is not paid directly");
         assertEq(_protoReserve(token), _sigmaLeg(fee), "Sigma's own 40");
-        assertEq(curve.claimable(vault) + curve.claimable(TEAM), _leg(fee), "vault + team == the leg");
+        assertEq(_cl(token, vault) + _cl(token, TEAM), _leg(fee), "vault + team == the leg");
     }
 
     /// And beside a holders share too: 10 / 20 / 40 with a vault — the vault
@@ -387,10 +417,10 @@ contract LaunchSplitTest is Test {
 
         _buy(token, SPEND);
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(vault), _dev(fee, 10, 40), "the vault takes only the dev 20");
-        assertEq(curve.claimable(token), _share(fee, 40), "the holders keep their 40");
-        assertEq(curve.claimable(TEAM), _share(fee, 10), "the team keeps its 10");
-        assertEq(curve.claimable(CREATOR), 0);
+        assertEq(_cl(token, vault), _dev(fee, 10, 40), "the vault takes only the dev 20");
+        assertEq(_cl(token, token), _share(fee, 40), "the holders keep their 40");
+        assertEq(_cl(token, TEAM), _share(fee, 10), "the team keeps its 10");
+        assertEq(_cl(token, CREATOR), 0);
         assertEq(_protoReserve(token), _sigmaLeg(fee), "Sigma's own 40");
     }
 
@@ -398,9 +428,9 @@ contract LaunchSplitTest is Test {
     /// create refuses it rather than attach an inert vault.
     function test_BigRed_RefusedWhenTheDevShareIsZero() public {
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.BigRedNothingToRedirect.selector);
-        curve.createLaunchSplit("X", "X", 0, farHour, TEAM, 30, 0, 40, 5000, 0);
-        assertEq(curve.launchCount(), 0, "nothing was created");
+        vm.expectRevert(SigmaFeeSplit.BigRedNothingToRedirect.selector);
+        factory.createLaunchSplit("X", "X", 0, farHour, TEAM, 30, 0, 40, 5000, 0);
+        assertEq(factory.launchCount(), 0, "nothing was created");
     }
 
     /* ── 5. the Golden Hour waives the HOLDERS share only (O4) ───────────── */
@@ -420,7 +450,7 @@ contract LaunchSplitTest is Test {
         uint256 fee = _fee(SPEND);
         uint256 waived = _share(fee, 40);
         // The quote says what the trade will do, before it does it.
-        (, uint256 qFee, , uint256 qRefund) = curve.quoteBuy(token, SPEND);
+        (, uint256 qFee, , uint256 qRefund) = lens.quoteBuy(token, SPEND);
         assertEq(qFee, fee - waived, "quoteBuy: the fee the buyer keeps paying");
         assertEq(qRefund, waived, "quoteBuy: the holders share comes back");
 
@@ -428,9 +458,9 @@ contract LaunchSplitTest is Test {
         _buy(token, SPEND);
 
         assertEq(before - TRADER.balance, SPEND - waived, "the holders' 40 of 70 came back");
-        assertEq(curve.claimable(token), 0, "the holders get nothing in the hour");
-        assertEq(curve.claimable(TEAM), _share(fee, 10), "the team wallet IS paid in the hour");
-        assertEq(curve.claimable(CREATOR), _dev(fee, 10, 40), "and so is the dev");
+        assertEq(_cl(token, token), 0, "the holders get nothing in the hour");
+        assertEq(_cl(token, TEAM), _share(fee, 10), "the team wallet IS paid in the hour");
+        assertEq(_cl(token, CREATOR), _dev(fee, 10, 40), "and so is the dev");
         assertEq(_protoReserve(token), _sigmaLeg(fee), "Sigma's own 40, as outside the hour");
     }
 
@@ -453,8 +483,8 @@ contract LaunchSplitTest is Test {
         // No holders share, no hour: the create refuses one, and nothing is ever
         // waived on such a market.
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.SplitHourInvalid.selector);
-        curve.createLaunchSplit("N", "N", 0, nowHour, TEAM, 35, 35, 0, 0, 0);
+        vm.expectRevert(SigmaFeeSplit.SplitHourInvalid.selector);
+        factory.createLaunchSplit("N", "N", 0, nowHour, TEAM, 35, 35, 0, 0, 0);
         address none = _launch(CREATOR, TEAM, 35, 35, 0, NO_HOUR, 0);
         before = TRADER.balance;
         _buy(none, SPEND);
@@ -468,24 +498,25 @@ contract LaunchSplitTest is Test {
     /// the net quote; the team wallet and the dev are still credited.
     function test_Hour_SellPaysTheSellerTheHoldersShareOnly() public {
         address token = _launch(CREATOR, TEAM, 10, 20, 40, nowHour, 0);
+        SigmaMarket m = _m(token);
         _buy(token, SPEND);
-        uint256 teamBefore = curve.claimable(TEAM);
-        uint256 creatorBefore = curve.claimable(CREATOR);
+        uint256 teamBefore = _cl(token, TEAM);
+        uint256 creatorBefore = _cl(token, CREATOR);
 
         uint256 half = IERC20(token).balanceOf(TRADER) / 2;
-        (uint256 qOut, uint256 qFee) = curve.quoteSell(token, half);
+        (uint256 qOut, uint256 qFee) = lens.quoteSell(token, half);
         uint256 before = TRADER.balance;
         vm.prank(TRADER);
-        IERC20(token).approve(address(curve), half);
+        IERC20(token).approve(address(m), half);
         vm.prank(TRADER);
-        curve.sell(token, half, 0, address(0), type(uint256).max);
+        m.sell(token, half, 0, address(0), type(uint256).max);
 
         assertEq(TRADER.balance - before, qOut, "the seller receives exactly what quoteSell promised");
         uint256 fullFee = _fee(qOut + qFee);
         assertEq(qFee, fullFee - _share(fullFee, 40), "the fee kept is the full fee less the holders share");
-        assertEq(curve.claimable(token), 0, "nothing accrued to the holders inside the hour");
-        assertEq(curve.claimable(TEAM) - teamBefore, _share(fullFee, 10), "the team was paid on the sell");
-        assertEq(curve.claimable(CREATOR) - creatorBefore, _dev(fullFee, 10, 40), "and the dev");
+        assertEq(_cl(token, token), 0, "nothing accrued to the holders inside the hour");
+        assertEq(_cl(token, TEAM) - teamBefore, _share(fullFee, 10), "the team was paid on the sell");
+        assertEq(_cl(token, CREATOR) - creatorBefore, _dev(fullFee, 10, 40), "and the dev");
     }
 
     /* ── 6. launchAndBuySplit ────────────────────────────────────────────── */
@@ -497,16 +528,16 @@ contract LaunchSplitTest is Test {
     function test_LaunchAndBuySplit_PaysBySplitFromTheOpeningBuy() public {
         vm.warp(vm.getBlockTimestamp() + 10);
         vm.prank(CREATOR);
-        address token = curve.launchAndBuySplit{value: SPEND}(
+        address token = factory.launchAndBuySplit{value: SPEND}(
             "LB", "LB", 0, farHour, TEAM, 10, 20, 40, 0, 0, 1, type(uint256).max
         );
 
         uint256 fee = _fee(SPEND);
-        assertEq(curve.claimable(TEAM), _share(fee, 10), "the team wallet was paid on the opening buy");
-        assertEq(curve.claimable(token), _share(fee, 40), "and the holders");
-        assertEq(curve.claimable(CREATOR), _dev(fee, 10, 40), "the creator took only the dev share");
+        assertEq(_cl(token, TEAM), _share(fee, 10), "the team wallet was paid on the opening buy");
+        assertEq(_cl(token, token), _share(fee, 40), "and the holders");
+        assertEq(_cl(token, CREATOR), _dev(fee, 10, 40), "the creator took only the dev share");
         assertGt(IERC20(token).balanceOf(CREATOR), 0, "and holds the position");
-        (address wallet, , , , ) = curve.splits(token);
+        (address wallet, , , , ) = _m(token).splits(token);
         assertEq(wallet, TEAM, "the record is the one the buy paid by");
     }
 
@@ -514,9 +545,9 @@ contract LaunchSplitTest is Test {
     /// launch before any buy.
     function test_LaunchAndBuySplit_RefusesABadSplit() public {
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.SplitSumMismatch.selector);
-        curve.launchAndBuySplit{value: SPEND}("LB", "LB", 0, farHour, TEAM, 10, 20, 50, 0, 0, 1, type(uint256).max);
-        assertEq(curve.launchCount(), 0);
+        vm.expectRevert(SigmaFeeSplit.SplitSumMismatch.selector);
+        factory.launchAndBuySplit{value: SPEND}("LB", "LB", 0, farHour, TEAM, 10, 20, 50, 0, 0, 1, type(uint256).max);
+        assertEq(factory.launchCount(), 0);
     }
 
     /* ── 7. claims ───────────────────────────────────────────────────────── */
@@ -524,13 +555,14 @@ contract LaunchSplitTest is Test {
     /// The team wallet's balance is theirs to pull, like any other.
     function test_TeamWalletCanClaim() public {
         address token = _launch(CREATOR, TEAM, 10, 60, 0, NO_HOUR, 0);
+        SigmaMarket m = _m(token);
         _buy(token, SPEND);
 
-        uint256 owed = curve.claimable(TEAM);
+        uint256 owed = _cl(token, TEAM);
         assertGt(owed, 0, "fixture: something is owed");
         vm.prank(TEAM);
-        curve.claim();
+        m.claim();
         assertEq(TEAM.balance, owed, "paid out to the wei");
-        assertEq(curve.claimable(TEAM), 0, "and the balance is cleared");
+        assertEq(_cl(token, TEAM), 0, "and the balance is cleared");
     }
 }

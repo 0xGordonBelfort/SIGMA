@@ -135,11 +135,26 @@ import {
   MARKETING_WINDOW_DEFAULT_SECONDS,
   MARKETING_WINDOW_MAX_SECONDS,
   validateLaunchSplit,
+  type LaunchContractPick,
   type LaunchSplitInput,
   type MarketingInput,
   type MarketingMode,
   type MarketingSlice,
 } from "@/lib/solana/launchSplit";
+// Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
+// the card's line, the supply line and the unlock are read from constants,
+// never typed here, so the composer states the grant the chain mints —
+// exactly 3% of curve + grant — and nothing else. Dependency-free, like
+// launchSplit (no web3.js).
+import {
+  CURVE_SHARE_OF_FINAL_PCT,
+  GRANT_TOKENS_DISPLAY,
+  UNLOCK_MCAP_USD,
+  ZEROCAP_CARD_LINE,
+  ZEROCAP_NO_OPENING_BUY_COPY,
+  ZEROCAP_SUPPLY_LINE,
+  isZerocapProgramConfiguredRaw,
+} from "@/lib/zerocap/constants";
 // The ONE hashtag normaliser (the registry, the scorer and the availability
 // check agree on what a tag is only because all three use this).
 import { displayHashtag, HASHTAG_MAX_LENGTH, inspectHashtag } from "@/lib/marketing/hashtag";
@@ -177,7 +192,9 @@ import { getActivePreset } from "@/lib/launchpad/tradePresets";
 import { resolveSniperPlan } from "@/lib/launchpad/sniperMode";
 import { executionFeeLamports } from "@/lib/launchpad/firstBuy";
 import { ATOMIC_CREATE_BUY_COMPUTE_UNITS } from "@/lib/solana/atomicLaunch";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { readFreshNativeUsdSync, useNativeUsd, useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { quoteAssetByKey, type QuoteAsset } from "@/lib/launchpad/quoteAssets";
+import { evmBigRedTriggerRaw, evmQuoteUsdPrice, type EvmBigRedTrigger } from "@/lib/evm/bigRedTrigger";
 import {
   MarketingAllocationConfig,
   marketingWindowLabel,
@@ -373,14 +390,24 @@ type HandlePick = {
 
 /* ── THE ONE-OF CONTRACT PICK (docs/pre-launch-marketing-2026-10-17.md §3.1) ──
  * The founder, 2026-10-17: "step one is picking exactly one contract …
- * Mutually exclusive, no combining." The three names are the /create
- * console's (CreateConsole's CONTRACTS). Only two are PICKABLE: the third has
- * no fee split on chain yet (audit 2026-10-17 high #4) and is shown, never
- * selectable, from ONE entry below — its name appears nowhere else in this
- * file (comments included), no state, payload, wire or route names it, and
- * verify-fee-invariants §4d pins exactly that shape. Named contractPick / setContractPick, never a "destination"
+ * Mutually exclusive, no combining." Three are PICKABLE — Big Red, Gold
+ * Standard and, since 2026-11-06, Zero Capital (docs/zero-capital-launch-
+ * 2026-11-06.md §5.4: the Gold Standard create plus the creator's 3%-of-final-
+ * supply grant, Solana only). The fourth has no fee split on chain yet (audit 2026-10-17
+ * high #4) and is shown, never selectable, from ONE entry below — its name
+ * appears nowhere else in this file (comments included), no state, payload,
+ * wire or route names it, and verify-fee-invariants §4d pins exactly that
+ * shape. Named contractPick / setContractPick, never a "destination"
  * (verify-indexer §5e: the creator leg is DIVIDED, not routed). */
-export type ContractPick = "bigred" | "gold";
+export type ContractPick = "bigred" | "gold" | "zerocap";
+// The pipeline routes on launchSplit's LaunchContractPick; the two unions must
+// be the same vocabulary, and this fails to compile the day they drift.
+const _contractPickParity: [ContractPick] extends [LaunchContractPick]
+  ? [LaunchContractPick] extends [ContractPick]
+    ? true
+    : never
+  : never = true;
+void _contractPickParity;
 type ContractOption =
   | { pick: ContractPick; name: string; line: string; selectable: true }
   | { key: string; name: string; line: string; selectable: false };
@@ -397,9 +424,20 @@ const CONTRACT_OPTIONS: readonly ContractOption[] = [
     line: "A share of every trade is reflected to your holders through Gold, waived one Golden Hour a day.",
     selectable: true,
   },
+  // Zero Capital — the line is built from src/lib/zerocap/constants.ts so the
+  // figures it states (30,927,835 tokens, "3% of supply", $10K) are the chain's.
+  { pick: "zerocap", name: "Zero Capital", line: ZEROCAP_CARD_LINE, selectable: true },
   { key: "bagwork", name: "Bagwork", line: "Coming soon — its fee split isn't live yet.", selectable: false },
 ];
-const CONTRACT_NAME: Record<ContractPick, string> = { bigred: "Big Red", gold: "Gold Standard" };
+const CONTRACT_NAME: Record<ContractPick, string> = { bigred: "Big Red", gold: "Gold Standard", zerocap: "Zero Capital" };
+/** Why Zero Capital cannot be picked here, when that is a chain fact: it is
+ *  Solana-only for v1 (docs/zero-capital-launch-2026-11-06.md F4 — the EVM
+ *  variant waits for its own signing path), and on Solana it needs the
+ *  sigma-zerocap program deployed to this cluster ("unset means the kind is
+ *  unavailable", as for every program id). Never silently mapped to Gold. */
+const ZEROCAP_SOLANA_ONLY_COPY = "Solana only for now.";
+const ZEROCAP_NOT_DEPLOYED_COPY =
+  "Zero Capital isn't deployed on this cluster yet (NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID is unset).";
 /** Step 1's sentence when the chain offers no pickable contract (both
  *  Robinhood factories unbound — docs/evm-bringup-2026-10-16.md: "unset means
  *  that launch kind is unavailable"). Create stays disabled with it. */
@@ -592,6 +630,9 @@ export function LaunchCreateInline({
   // the live rate (the program charges SOL); withheld when the rate is
   // down — never a hardcoded conversion.
   const { price: createSolUsd } = useSolUsd();
+  // Robinhood's native rate — what converts a USD Big Red target into wei on
+  // a native-ETH market. Never the SOL rate (useNativeUsd's warning).
+  const { price: createEthUsd } = useNativeUsd("robinhood");
   const gradTargetUsd =
     createSolUsd != null
       ? `$${Math.round(PRESALE_GRADUATION_SOL * createSolUsd).toLocaleString()}`
@@ -723,6 +764,14 @@ export function LaunchCreateInline({
   const robinhoodCaps = isRobinhood ? chainOption?.capabilities ?? null : null;
   const goldUnavailable = isRobinhood && robinhoodCaps?.gold === false;
   const bigRedUnavailable = isRobinhood && robinhoodCaps?.bigRed === false;
+  /** Zero Capital's reason for being greyed, or null when pickable: Solana
+   *  only, and only with the program configured for this cluster. Read once
+   *  per render (the env is build-time; the chain is state). */
+  const zerocapUnavailable: string | null = isRobinhood
+    ? ZEROCAP_SOLANA_ONLY_COPY
+    : isZerocapProgramConfiguredRaw()
+      ? null
+      : ZEROCAP_NOT_DEPLOYED_COPY;
   useEffect(() => {
     if (!goldUnavailable) return;
     setSplit((s) =>
@@ -766,6 +815,12 @@ export function LaunchCreateInline({
    *  unless a supported pair is picked, and on Robinhood always (the curve
    *  takes no quote parameter). */
   const nativeQuoteKey = isRobinhood ? "robinhood:native" : "solana:sol";
+  /** The Robinhood market's quote asset — the units Big Red's trigger is
+   *  signed in (wei on native ETH, the token's base units otherwise) — and
+   *  the live rate for it. Null off Robinhood. */
+  const evmMarketQuote: QuoteAsset | null = isRobinhood ? quoteAssetByKey(quoteAssetKey) : null;
+  const evmMarketQuoteUsd: number | null =
+    evmMarketQuote == null ? null : evmQuoteUsdPrice(evmMarketQuote, evmMarketQuote.class === "native" ? createEthUsd : null);
   /** Why the pair moved without the creator touching it — shown in step 4. */
   const [pairNotice, setPairNotice] = useState<string | null>(null);
   // A chain switch re-prices the market in the new chain's coin: a Solana
@@ -798,13 +853,10 @@ export function LaunchCreateInline({
     "MANUAL"
   );
   // Robinhood's vault is deployed inside the create transaction with every
-  // setting `immutable`, and the USD target has no ETH conversion on this
-  // screen — so the mode is Manual on that chain. Folded here so the picker
-  // never shows an armed target the chain will not honour; handleSubmit keeps
-  // the refusal as the fail-closed twin rather than silently downgrading.
-  useEffect(() => {
-    if (isRobinhood && bigRedMode === "TARGET_MCAP") setBigRedMode("MANUAL");
-  }, [isRobinhood, bigRedMode]);
+  // setting `immutable`, the auto-trigger included. A target is converted into
+  // the market's quote units when the launch is signed (handleSubmit,
+  // evmBigRedTriggerRaw) and refused there when no live rate exists for the
+  // quote — never signed as a silent Manual.
   const [bigRedTargetMcap, setBigRedTargetMcap] = useState("");
   /** Big Red's own buyback/liquidity split, in PERCENT.
    *
@@ -1133,9 +1185,10 @@ export function LaunchCreateInline({
    *  factory bound (the capability read); on a fixed presale neither applies. */
   const bigRedSelectable = isCurveToken && !bigRedUnavailable;
   const goldSelectable = isCurveToken && !goldUnavailable;
+  const zerocapSelectable = isCurveToken && zerocapUnavailable === null;
   /** Nothing on this chain can be picked — Create stays disabled, and step 1
    *  says so in one sentence (NO_CONTRACT_ON_ROBINHOOD). */
-  const noContractSelectable = isCurveToken && !bigRedSelectable && !goldSelectable;
+  const noContractSelectable = isCurveToken && !bigRedSelectable && !goldSelectable && !zerocapSelectable;
   /** Big Red, ARMED or not — DERIVED from the pick (§3.1: the pick is the
    *  arming; the switch that used to sit on the Big Red card is gone). Armed,
    *  the DEV share is redirected into the buyback vault (O3), which the
@@ -1165,13 +1218,21 @@ export function LaunchCreateInline({
     } else if (contractPick === "gold" && goldUnavailable) {
       setContractPick(null);
       setPickNotice(`Your Gold Standard pick was cleared. ${CURVE_CAPABILITY_COPY.goldUnavailable}`);
+    } else if (contractPick === "zerocap" && zerocapUnavailable !== null) {
+      // A Solana draft switched to Robinhood: the pick goes, with the reason,
+      // rather than being mapped to Gold behind the creator's back.
+      setContractPick(null);
+      setPickNotice(`Your Zero Capital pick was cleared. ${zerocapUnavailable}`);
     }
-  }, [contractPick, isCurveToken, bigRedUnavailable, goldUnavailable]);
+  }, [contractPick, isCurveToken, bigRedUnavailable, goldUnavailable, zerocapUnavailable]);
   // THE PICK CONSTRAINS THE SPLIT, on the state itself — the same shape as
   // the capability fold above, so the wire reads the split literally:
   //   Big Red → holders 0 (folded into the dev share, which Big Red redirects);
   //   Gold Standard → a holders share, seeded floor((leg − team) / 2) when it
   //   is 0, the dev the remainder, so the sum still holds.
+  //   Zero Capital → NOTHING (F1: three free sliders summing to the leg; the
+  //   creator may zero any of them, and the hour follows holders > 0 as on
+  //   every split). So no branch for it here, on purpose.
   // Re-run when the leg changes: a chain switch re-derives the default split
   // (holders 0) in the effect declared above, and Gold must be seeded again.
   useEffect(() => {
@@ -1238,8 +1299,9 @@ export function LaunchCreateInline({
   const [communityMinHold, setCommunityMinHold] = useState("");
 
   // ── Launch timer (collapsible) ───────────────────────────────
-  // Hours until Sigma surfaces allow buys (0 = trading opens
-  // immediately). App-layer policy — the program has no time logic.
+  // Hours until trading opens (0 = immediately). Enforced ON-CHAIN: the
+  // create sends delay_seconds and the program refuses every buy and sell
+  // before Market.trading_starts_at (TradingNotOpen).
   const [timerOpen, setTimerOpen] = useState(false);
   const [launchTimerHours, setLaunchTimerHours] = useState(0);
   /** The Create button's first-buy question (FirstBuyModal). Open = waiting
@@ -1499,7 +1561,18 @@ export function LaunchCreateInline({
       : noContractSelectable
         ? { code: "CONTRACT_UNAVAILABLE", message: NO_CONTRACT_ON_ROBINHOOD }
         : contractPick === null
-          ? { code: "CONTRACT_REQUIRED", message: "Pick a contract in step 1 — Big Red or Gold Standard." }
+          ? {
+              code: "CONTRACT_REQUIRED",
+              message: zerocapSelectable
+                ? "Pick a contract in step 1 — Big Red, Gold Standard or Zero Capital."
+                : "Pick a contract in step 1 — Big Red or Gold Standard.",
+            }
+          : contractPick === "zerocap"
+            ? // Free sliders (F1): the split rule alone decides; only the
+              // chain fact can refuse the pick.
+              zerocapUnavailable !== null
+              ? { code: "CONTRACT_UNAVAILABLE", message: zerocapUnavailable }
+              : null
           : contractPick === "bigred"
             ? !bigRedButton
               ? { code: "CONTRACT_UNAVAILABLE", message: CURVE_CAPABILITY_COPY.bigRedUnavailable }
@@ -1900,7 +1973,7 @@ export function LaunchCreateInline({
    * `sigma.ready` are about the Solana program id and a connected Solana
    * wallet, and a Robinhood launch needs neither.
    */
-  async function submitRobinhood() {
+  async function submitRobinhood(bigRedTrigger: EvmBigRedTrigger | null, bigRedTargetUsd: number | null) {
     setSubmitting(true);
     setError(null);
     setSuccess(null);
@@ -1957,9 +2030,12 @@ export function LaunchCreateInline({
         holdersBps: split.holdersBps,
         bigRed: {
           buybackBps: bigRedButton ? bigRedBuybackBps : 0,
-          // Manual only on this chain — see the refusal in handleSubmit.
-          autoTriggerMcapWei: 0n,
+          // In the MARKET'S quote units (wei on native ETH), worked out in
+          // handleSubmit by evmBigRedTriggerRaw; null in Manual mode. The hook
+          // refuses a trigger whose quote is not this market's.
+          autoTrigger: bigRedButton && bigRedMode === "TARGET_MCAP" ? bigRedTrigger : null,
         },
+        quoteKey: quoteAssetKey,
       });
 
       setEvmStep("Recording your launch…");
@@ -2016,19 +2092,18 @@ export function LaunchCreateInline({
           goldHourUtc: split.holdersBps > 0 ? goldHourUtc : undefined,
           // Big Red: armed at creation, the curve deployed the vault.
           bigRedButton,
-          // Manual only on this chain (refused above), so there is never a
-          // USD target to record here.
+          // The USD target the creator typed; the chain holds its conversion
+          // into the market's quote units at the rate of the signing moment.
           bigRedMode: bigRedButton ? bigRedMode : undefined,
-          bigRedTargetMcapUsd: undefined,
+          bigRedTargetMcapUsd:
+            bigRedButton && bigRedMode === "TARGET_MCAP" && bigRedTargetUsd != null ? bigRedTargetUsd : undefined,
           bigRedBuybackBps: bigRedButton ? bigRedBuybackBps : undefined,
           // Refused above, so always false — sent so the body shape is the
           // same one the route reads for every chain.
           tokenizedAgent: agentEnabled,
-          // The EVM curve takes no quote parameter: every Robinhood market is
-          // priced in the chain's native coin by construction (its reserves
-          // are msg.value), so the registry key is the native one. The
-          // Pairing step's Solana selection does not apply to this chain.
-          quoteAssetKey: "robinhood:native",
+          // The market's quote — the same key the trigger was converted for
+          // and the hook checked (native ETH on the shared curve).
+          quoteAssetKey,
           // The team wallet (`referralWallet` on the wire, F5). The route
           // re-runs the badge check before it persists this, exactly as the
           // Solana metadata route does — one rule, one implementation, both
@@ -2227,13 +2302,7 @@ export function LaunchCreateInline({
       const unsupported: string[] = [];
       if (isPresale) unsupported.push("presale mode");
       // Big Red IS supported on Robinhood — the curve deploys the vault in the
-      // same transaction. Only the auto-trigger is not: its threshold is a
-      // market cap in ETH wei, and converting a USD target needs an ETH/USD
-      // rate this screen does not have. Refusing beats inventing a conversion,
-      // which is the fail-closed rule applied to a config value.
-      if (bigRedButton && bigRedMode === "TARGET_MCAP") {
-        unsupported.push("Big Red auto-trigger (use Manual on Robinhood)");
-      }
+      // same transaction, auto-trigger included (converted below).
       if (agentEnabled) unsupported.push("Tokenized Agent");
       if (degen) unsupported.push("Degen Mode");
       if (unsupported.length > 0) {
@@ -2243,7 +2312,37 @@ export function LaunchCreateInline({
         );
         return;
       }
-      await submitRobinhood();
+      // ── BIG RED'S TRIGGER, IN THE MARKET'S QUOTE UNITS ──
+      // The vault's `autoTriggerMarketCap` is immutable and compared against
+      // the pool's TWAP market cap in quote base units: wei on native ETH, the
+      // token's own base units on an ERC-20 quote. Converted once, here, at
+      // the live rate; with no rate there is no honest conversion and the
+      // launch is refused rather than signed as manual.
+      // ⚠️ THE RATE IS READ FRESH HERE, NOT FROM THE DISPLAY HOOK. The hook
+      // keeps its last good price through an oracle outage; a rate that old
+      // signed into an immutable trigger is wrong forever, so a native quote
+      // is converted only at a rate fetched within IMMUTABLE_RATE_MAX_AGE_MS.
+      let bigRedTrigger: EvmBigRedTrigger | null = null;
+      if (bigRedButton && bigRedMode === "TARGET_MCAP") {
+        if (!evmMarketQuote) {
+          setError(`Unknown quote asset "${quoteAssetKey}". Pick a pair to continue.`);
+          return;
+        }
+        const t = evmBigRedTriggerRaw({
+          quote: evmMarketQuote,
+          targetMcapUsd: bigRedTargetNum,
+          quoteUsd: evmQuoteUsdPrice(
+            evmMarketQuote,
+            evmMarketQuote.class === "native" ? readFreshNativeUsdSync("robinhood") : null
+          ),
+        });
+        if (!t.ok) {
+          setError(`${t.reason} Try again shortly, or switch Big Red to Manual trigger.`);
+          return;
+        }
+        bigRedTrigger = t.trigger;
+      }
+      await submitRobinhood(bigRedTrigger, bigRedTrigger ? bigRedTargetNum : null);
       return;
     }
     if (!sigma.configured) {
@@ -2269,12 +2368,13 @@ export function LaunchCreateInline({
 
     // ── THE FIRST-BUY QUESTION, LAST, BEFORE ANYTHING IS SIGNED ──
     // Asked only where a first buy can land: a fair launch (a presale has no
-    // curve to buy), no launch timer (the market is closed until it ends —
-    // DELAY_WITH_FIRST_BUY), and a SOL-paired market (a pair market's buy is
-    // buy_v2 in the pair asset — FIRST_BUY_ON_PAIR_MARKET). Everywhere else
-    // the launch goes ahead with 0, exactly as before. Cancel returns here
-    // with nothing created; Skip and Buy & Create re-enter with the answer.
-    const firstBuyEligible = !isPresale && !(launchTimerHours > 0) && !pairMarket;
+    // curve to buy) and a SOL-paired market (a pair market's buy is buy_v2 in
+    // the pair asset — FIRST_BUY_ON_PAIR_MARKET). A launch timer no longer
+    // excludes it (founder 2026-11-06): the creator's buy bundled with the
+    // create is the one buy the program admits before the open. Everywhere
+    // else the launch goes ahead with 0, exactly as before. Cancel returns
+    // here with nothing created; Skip and Buy & Create re-enter with the answer.
+    const firstBuyEligible = !isPresale && !pairMarket;
     if (firstBuyChoice === undefined && firstBuyEligible) {
       setFirstBuyOpen(true);
       return;
@@ -2425,6 +2525,10 @@ export function LaunchCreateInline({
           // the curated slices after the metadata write.
           marketing,
           bigRed: bigRedConfig,
+          // The step-1 pick, for ROUTING only: "zerocap" sends
+          // create_launch_zerocap (no opening buy — the pipeline forces 0);
+          // the others send the split create, Big Red by `bigRed` above.
+          contractPick: isCurveToken && contractPick !== null ? contractPick : undefined,
           whitelist: whitelistConfig,
           agent: agentConfig,
           // The community controls (§3.2): the chat (default on) and the gate.
@@ -2820,7 +2924,7 @@ export function LaunchCreateInline({
                 <div
                   role="radiogroup"
                   aria-label="Contract"
-                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
                 >
                   {CONTRACT_OPTIONS.map((opt) => {
                     if (!opt.selectable) {
@@ -2838,21 +2942,26 @@ export function LaunchCreateInline({
                       );
                     }
                     const pick = opt.pick;
+                    // The chain fact that greys a card, with its reason: a
+                    // Robinhood factory unbound, or Zero Capital off this chain
+                    // / off this cluster (greyed, never mapped to Gold).
                     const unavailable =
                       pick === "bigred"
                         ? bigRedUnavailable
                           ? CURVE_CAPABILITY_COPY.bigRedUnavailable
                           : null
-                        : goldUnavailable
-                          ? CURVE_CAPABILITY_COPY.goldUnavailable
-                          : null;
+                        : pick === "gold"
+                          ? goldUnavailable
+                            ? CURVE_CAPABILITY_COPY.goldUnavailable
+                            : null
+                          : zerocapUnavailable;
                     return (
                       <ContractOptionCard
                         key={pick}
                         name={opt.name}
                         line={opt.line}
-                        icon={pick === "bigred" ? <Target size={18} /> : <Crown size={18} />}
-                        tone={pick === "bigred" ? "rose" : "gold"}
+                        icon={pick === "bigred" ? <Target size={18} /> : pick === "gold" ? <Crown size={18} /> : <Coins size={18} />}
+                        tone={pick === "bigred" ? "rose" : pick === "gold" ? "gold" : "emerald"}
                         selected={contractPick === pick}
                         disabled={unavailable !== null}
                         reason={unavailable}
@@ -2913,7 +3022,10 @@ export function LaunchCreateInline({
                   holdersLockReason={
                     contractPick === "bigred"
                       ? "Big Red keeps holders at 0 — it redirects your dev share, and Gold Standard is the contract that pays holders."
-                      : goldUnavailable
+                      : // Gold and Zero Capital alike: the holders slider is
+                        // free; only a Robinhood curve without its Gold
+                        // factory locks it (Zero Capital is never on Robinhood).
+                        goldUnavailable
                         ? CURVE_CAPABILITY_COPY.goldUnavailable
                         : null
                   }
@@ -2949,7 +3061,7 @@ export function LaunchCreateInline({
                 {/* ── GOLD STANDARD: THE GOLDEN HOUR (O4). The hour waives the
                     HOLDERS share only: team and dev are paid in it. Shown while
                     holders have a share, which Gold Standard requires. */}
-                {contractPick === "gold" && split.holdersBps > 0 && (
+                {(contractPick === "gold" || contractPick === "zerocap") && split.holdersBps > 0 && (
                   <div className="rounded-2xl border border-amber-400/30 bg-ink-900/40 px-4 py-3.5">
                     <div className="flex items-center gap-2">
                       <span className="text-amber-300">
@@ -2978,6 +3090,52 @@ export function LaunchCreateInline({
                     Gold Standard and Big Red don&apos;t combine: this coin won&apos;t be offered
                     Big Red later.
                   </p>
+                )}
+
+                {/* ── ZERO CAPITAL (docs/zero-capital-launch-2026-11-06.md §5.4,
+                    §8, founder changes 2 and 3). The Gold Standard create plus
+                    one mint-to: exactly 3% of curve + grant on top of the
+                    curve's billion (one constant; a marketing bucket dilutes
+                    both), minted into a sigma-zerocap vault for the
+                    creator and claimable once the curve's FDV has HELD the
+                    unlock stamped at create for the stamped window (≈ $10K;
+                    the chain's figure is lamports from the zerocap config).
+                    The sliders above are FREE (F1): any of team / dev /
+                    holders may be zero, and the hour is asked only while
+                    holders > 0. There is no opening-buy input on this
+                    card because there is no opening buy: the creator puts no
+                    SOL in. Big Red's sub-config is never shown here. */}
+                {contractPick === "zerocap" && (
+                  <div className="rounded-2xl border border-emerald-400/30 bg-ink-900/40 px-4 py-3.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-emerald-300">
+                        <Coins size={16} />
+                      </span>
+                      <span className="text-[12.5px] font-bold text-ink-100">Zero Capital</span>
+                      <span className="ml-auto inline-flex items-center rounded-full border border-ink-700 bg-ink-800/80 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-ink-400">
+                        Solana
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-snug text-ink-400">{ZEROCAP_SUPPLY_LINE}</p>
+                    <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
+                      Your {GRANT_TOKENS_DISPLAY} tokens sit in a Zero Capital vault from
+                      the moment of launch and unlock once the coin&apos;s market cap has held about $
+                      {UNLOCK_MCAP_USD.toLocaleString("en-US")} for a window — a launch opens near $3K, so the grant
+                      is frozen first. Arm the hold and claim it from your dashboard&apos;s My launches tab
+                      (the card there reads the lock and the chain&apos;s clock off chain); a sell below the
+                      challenge level inside the window resets the hold; no paper-hands tax applies to it. Curve pricing, graduation and the fee split are exactly
+                      Gold Standard&apos;s — curve holders own {CURVE_SHARE_OF_FINAL_PCT.toFixed(1)}% of
+                      the final supply instead of all of it (before any marketing bucket, which dilutes
+                      the curve and the grant alike).
+                    </p>
+                    <p className="mt-2 text-[11px] font-semibold leading-snug text-ink-300">
+                      {ZEROCAP_NO_OPENING_BUY_COPY}
+                    </p>
+                    <p className="mt-1.5 text-[11px] leading-snug text-ink-500">
+                      Zero Capital and Big Red don&apos;t combine: this coin won&apos;t be offered Big Red
+                      later.
+                    </p>
+                  </div>
                 )}
 
                 {/* ── BIG RED — the pick IS the arming (§3.1); there is no
@@ -3023,6 +3181,8 @@ export function LaunchCreateInline({
                       accent={A}
                       isRobinhood={isRobinhood}
                       solUsd={createSolUsd}
+                      evmQuote={evmMarketQuote}
+                      evmQuoteUsd={evmMarketQuoteUsd}
                       marketingBps={marketingOn ? marketingBps : 0}
                     />
                     <BigRedSplitControl
@@ -3382,9 +3542,11 @@ export function LaunchCreateInline({
                   </select>
                 </FieldGroup>
                 <p className="text-[11px] text-ink-500 leading-snug">
-                  Sigma won&apos;t allow buys until the timer ends. This is
-                  app-layer policy — buys sent directly on-chain aren&apos;t
-                  blocked.
+                  Trading stays closed until the timer ends — enforced
+                  on-chain: every buy and sell is refused before then,
+                  including ones sent directly to the program. The only
+                  exception is your own first buy, made in the same
+                  transaction as the launch.
                 </p>
               </div>
             </Collapsible>
@@ -4692,7 +4854,7 @@ function ContractOptionCard({
   name: string;
   line: string;
   icon: React.ReactNode;
-  tone: "rose" | "gold" | "ink";
+  tone: "rose" | "gold" | "emerald" | "ink";
   selected: boolean;
   disabled?: boolean;
   /** Why this option cannot be picked here, when it is a chain fact. */
@@ -4706,7 +4868,9 @@ function ContractOptionCard({
       ? "bg-rose-500/15 border-rose-400/45 text-rose-300"
       : tone === "gold"
         ? "bg-amber-500/15 border-amber-400/50 text-amber-300"
-        : "bg-ink-800 border-ink-700 text-ink-300";
+        : tone === "emerald"
+          ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-300"
+          : "bg-ink-800 border-ink-700 text-ink-300";
   return (
     <button
       type="button"
@@ -5551,6 +5715,8 @@ function BigRedConfig({
   accent,
   isRobinhood,
   solUsd,
+  evmQuote,
+  evmQuoteUsd,
   marketingBps,
 }: {
   mode: "TARGET_MCAP" | "MANUAL";
@@ -5558,9 +5724,13 @@ function BigRedConfig({
   targetMcap: string;
   setTargetMcap: (v: string) => void;
   accent: Accent;
-  /** Robinhood: Manual only — the auto-trigger needs a USD→wei conversion
-   *  this screen refuses to invent (see handleSubmit). */
+  /** Robinhood: the target is the fully diluted cap itself, signed in the
+   *  market's quote units (wei on native ETH) — see evmBigRedTriggerRaw. */
   isRobinhood: boolean;
+  /** Robinhood: the market's quote asset and its live USD price (1 for a
+   *  dollar-pegged quote; null when there is no rate, which disables Target). */
+  evmQuote: QuoteAsset | null;
+  evmQuoteUsd: number | null;
   /** Solana: the target is a USD market cap, converted when the launch is
    *  signed to the program's `target_sol` — pool RESERVES, through the
    *  graduation geometry (bigRedTargetLamportsForMcap). The live rate is the
@@ -5572,31 +5742,45 @@ function BigRedConfig({
    *  the pipeline will. */
   marketingBps: number;
 }) {
-  const solUsdAvailable = solUsd != null;
+  // On Robinhood the rate that matters is the MARKET'S quote's, not SOL's.
+  const solUsdAvailable = isRobinhood ? evmQuote != null && evmQuoteUsd != null : solUsd != null;
   // The same conversion the pipeline signs with, on the same inputs, so the
   // figure the creator reads here IS the one configure_big_red will carry —
   // priced in USD at today's rate, as every amount on this form is (the
   // display convention verify-usd-surfaces holds the create form to).
   const targetNum = parseInt(targetMcap, 10);
   const previewDepthUsd =
-    solUsd != null && Number.isFinite(targetNum) && targetNum > 0
+    !isRobinhood && solUsd != null && Number.isFinite(targetNum) && targetNum > 0
       ? bigRedTargetDepthUsd({ mcapUsd: targetNum, solUsd, marketingAllocationBps: marketingBps })
+      : null;
+  // Robinhood: the same conversion handleSubmit signs, on the same inputs, so
+  // the figure shown IS the one the vault is constructed with.
+  const evmPreview =
+    isRobinhood && evmQuote != null && Number.isFinite(targetNum) && targetNum > 0
+      ? evmBigRedTriggerRaw({ quote: evmQuote, targetMcapUsd: targetNum, quoteUsd: evmQuoteUsd })
+      : null;
+  const evmPreviewText =
+    evmPreview && evmPreview.ok && evmQuote
+      ? `Arms once the fully diluted, time-weighted market cap reaches $${targetNum.toLocaleString()} — stored on chain in ${evmQuote.symbol} at today's rate and fixed at creation, so it tracks ${evmQuote.symbol}'s price from then on.`
       : null;
   const options: {
     value: "TARGET_MCAP" | "MANUAL";
     label: string;
     desc: string;
-    /** Robinhood: the vault's trigger is fixed at creation and the USD target
-     *  has no ETH conversion here, so the option is disabled rather than
-     *  selectable-then-refused (audit 2026-10-17 §5, §10.4). */
+    /** Robinhood: the vault's trigger is fixed at creation, so with no live
+     *  rate for the market's quote the option is disabled rather than
+     *  selectable-then-refused (audit 2026-10-17 §5, §10.4). With a rate it
+     *  is converted into the quote's units at submit (evmBigRedTriggerRaw). */
     disabled?: boolean;
   }[] = [
     {
       value: "TARGET_MCAP",
       label: "Target market cap",
-      disabled: isRobinhood,
+      disabled: isRobinhood && !solUsdAvailable,
       desc: isRobinhood
-        ? "Not on Robinhood — the vault's trigger is fixed at creation and the USD target has no ETH conversion here. Manual only."
+        ? solUsdAvailable
+          ? `Arms once when the time-weighted market cap first reaches your target, converted to ${evmQuote?.symbol ?? "the market's quote"} when you sign and fixed at creation. Once armed, anyone can fire it — you can from your dashboard.`
+          : `Live ${evmQuote?.symbol ?? "quote"}/USD rate unavailable right now — the target can't be converted until it returns. Manual still works.`
         : solUsdAvailable
           ? "Auto-fires once when the pool first reaches the depth your cap means at graduation-depth liquidity — about your cap, not to the dollar."
           : "Live SOL/USD rate unavailable right now — the target can't be converted until it returns.",
@@ -5688,7 +5872,14 @@ function BigRedConfig({
               reserves their cap works out to — the exact figure that will be
               signed — rather than a restated cap. */}
           <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
-            {previewDepthUsd !== null
+            {isRobinhood
+              ? (evmPreviewText ??
+                (evmPreview && !evmPreview.ok
+                  ? evmPreview.reason
+                  : solUsdAvailable
+                    ? "Type a cap to see what the vault stores."
+                    : `Needs the live ${evmQuote?.symbol ?? "quote"}/USD rate to convert the target.`))
+              : previewDepthUsd !== null
               ? `Stored on chain as the pool depth a $${targetNum.toLocaleString()} cap (fully diluted) means at graduation-depth liquidity — about $${Math.round(previewDepthUsd).toLocaleString()} on the pool's paired side at today's rate.`
               : solUsdAvailable
                 ? "Type a cap to see the pool depth it is stored as."

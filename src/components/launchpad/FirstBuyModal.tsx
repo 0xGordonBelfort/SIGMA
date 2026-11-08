@@ -45,7 +45,7 @@ export interface FirstBuyModalProps {
   /** Reads the on-chain Config and the wallet's SOL balance (useSigma). */
   loadContext: () => Promise<{ config: FirstBuyConfig | null; balanceLamports: bigint | null }>;
   /** What the ONE launch transaction costs to send — priority fee (price ×
-   *  the 900k limit), Jito tip, signature fees — from the plan it will be
+   *  the atomic launch's limit), Jito tip, signature fees — from the plan it will be
    *  sent with (firstBuy.executionFeeLamports). Kept back with the rent. */
   launchFeeLamports: bigint;
   /** Pre-launch marketing bps (extra supply minted at create), 0 if off. */

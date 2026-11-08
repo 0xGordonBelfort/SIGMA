@@ -162,7 +162,16 @@ export const BPS_DENOMINATOR = 10_000;
 
 /* ── Market-cap thresholds (USD) ─────────────────────────────────────── */
 
-/** Approx market cap at which a bonding-curve token graduates to the DEX. */
+/** Approx market cap at which a bonding-curve token graduates to the DEX.
+ *
+ *  ⚠️ A TYPED APPROXIMATION OVER THE STANDARD 1B SUPPLY. The figure is the
+ *  curve's graduation price × the launchpad's `TOTAL_SUPPLY` (1e9 tokens) at a
+ *  SOL/USD rate of the day it was written; nothing here reads the mint. A ZERO
+ *  CAPITAL launch (docs/zero-capital-launch-2026-11-06.md §3) mints 1.03e9 —
+ *  the same price at every point, 3% more tokens — so its FDV at graduation is
+ *  1.03× this (~$71K at the same rate). Unchanged on purpose: this constant is
+ *  copy and a DEX-tier threshold for standard launches, and a FDV surface that
+ *  wants the exact figure must read `mint.supply`, never a constant. */
 export const GRADUATION_MARKET_CAP_USD = 69_000;
 /** Market cap at/above which a graduated token moves from the standard DEX
  *  tier to the large-cap DEX tier. */

@@ -41,11 +41,20 @@ import {
   NO_GOLD_HOUR,
   isPairMarket,
   validateLaunchSplit,
+  type LaunchContractPick,
   type LaunchSplitInput,
   type MarketingInput,
   type MarketingMode,
   type MarketingSlice,
 } from "./launchSplit";
+// Zero Capital (docs/zero-capital-launch-2026-11-06.md §8): the grant figure
+// the record route persists, and the "is the program here?" gate.
+import {
+  GRANT_BASE_UNITS,
+  ZEROCAP_NOT_CONFIGURED_CODE,
+  ZEROCAP_NOT_CONFIGURED_MESSAGE,
+  isZerocapProgramConfiguredRaw,
+} from "@/lib/zerocap/constants";
 import { normalizeHashtag } from "@/lib/marketing/hashtag";
 // The after-create curated publish's guard lives with the curated plan
 // (isomorphic, so verify-marketing executes it without React).
@@ -88,6 +97,14 @@ export interface LaunchPipelineInput {
    *  Image, GIF, or short MP4. Uploaded via the same media route as the
    *  image; null when the creator didn't add one. */
   banner: File | null;
+  /** ALREADY-UPLOADED media, for a surface that uploaded as the creator
+   *  dropped the file (the /create console's ImageDropzone posts to
+   *  /api/upload/*, the same S3 bucket /api/launchpad/upload writes to).
+   *  Read only when the matching File above is null; a File always wins.
+   *  Still images only — the dropzone accepts nothing else, so the metadata
+   *  row is stamped "image". */
+  imageUrl?: string | null;
+  bannerUrl?: string | null;
   socials: {
     twitter?: string;
     telegram?: string;
@@ -141,6 +158,12 @@ export interface LaunchPipelineInput {
    *  Sent to configure_big_red right after the launch and persisted so the
    *  dashboard and the keeper can read it back. Needs split.devBps > 0 (O3). */
   bigRed?: BigRedConfig;
+  /** The step-1 contract pick, for ROUTING: "zerocap" sends
+   *  create_launch_zerocap (useSigma.createZerocapLaunch — the split create
+   *  plus the creator's 3%-of-final-supply grant, no opening buy); anything else, or
+   *  undefined (a fixed presale has no pick), sends the split create. Big Red
+   *  stays `bigRed`'s presence — the two are never both set. */
+  contractPick?: LaunchContractPick;
   /** The Pairing step's selection — a `quoteAssets.ts` registry key,
    *  persisted so the stock badge has data (spec §5, D6). The create
    *  instruction takes no quote mint today, so this is a record of the
@@ -159,9 +182,9 @@ export interface LaunchPipelineInput {
    *  launch's 6 decimals) as a decimal STRING — JSON can't carry BigInt.
    *  Undefined = open to any holder (schema default 0). */
   communityMinHoldRaw?: string;
-  /** Launch timer in hours (0–24). >0 → the server stamps launchOpensAt
-   *  and Sigma surfaces refuse buys until it passes (app-layer policy —
-   *  the program has no time logic). 0/undefined = opens immediately. */
+  /** Launch timer in hours (0–24). >0 → the create carries delay_seconds and
+   *  the program enforces it — every buy, sell, buy_v2 and sell_v2 refuses with TradingNotOpen before Market.trading_starts_at (programs/sigma-launchpad/src/lib.rs); the server also stamps launchOpensAt for the surfaces'
+   *  countdown. 0/undefined = opens immediately. */
   launchTimerHours?: number;
 }
 
@@ -333,6 +356,23 @@ export async function runFairLaunchPipeline(
     }
   }
 
+  // ── Zero Capital: refuse what the hook would refuse, BEFORE a mint is claimed ──
+  // The card is greyed on a cluster without the program, so reaching this is
+  // a stale page or a hand-built call; and Big Red is Gold's sibling pick,
+  // never Zero Capital's — the composer cannot produce both, so a payload
+  // carrying both is not the composer's.
+  const zerocap = input.contractPick === "zerocap";
+  if (zerocap && !isZerocapProgramConfiguredRaw()) {
+    throw new PipelineError({ step: "claiming-mint", code: ZEROCAP_NOT_CONFIGURED_CODE, message: ZEROCAP_NOT_CONFIGURED_MESSAGE });
+  }
+  if (zerocap && input.bigRed) {
+    throw new PipelineError({
+      step: "claiming-mint",
+      code: "CONTRACT_UNAVAILABLE",
+      message: "Zero Capital and Big Red don't combine — pick one contract.",
+    });
+  }
+
   // ── Big Red: the second transaction's arguments, resolved up front ──
   // configure_big_red(enabled, buyback_bps, target_sol) is sent right after
   // the launch confirms (spec §1.3). Its inputs are validated HERE, before a
@@ -463,6 +503,10 @@ export async function runFairLaunchPipeline(
     const up = await uploadMedia(input.image, "uploading-image");
     imageUrl = up.url;
     imageMediaType = up.mediaType;
+  } else if (input.imageUrl) {
+    // Uploaded before the pipeline ran (the /create console) — nothing to send.
+    imageUrl = input.imageUrl;
+    imageMediaType = "image";
   }
   let bannerUrl: string | null = null;
   let bannerMediaType: LaunchMediaType | null = null;
@@ -471,6 +515,9 @@ export async function runFairLaunchPipeline(
     const up = await uploadMedia(input.banner, "uploading-banner");
     bannerUrl = up.url;
     bannerMediaType = up.mediaType;
+  } else if (input.bannerUrl) {
+    bannerUrl = input.bannerUrl;
+    bannerMediaType = "image";
   }
 
   // ── Step 3: sign + send on-chain create ───────────────────
@@ -541,17 +588,29 @@ export async function runFairLaunchPipeline(
     // split_v3 + buy, v0 with the shared lookup table), so it lands
     // with the create or the whole launch fails; `result.firstBuy` carries
     // the shared signature. Every argument was validated above.
-    result = await sigma.createSplitLaunch(mintKeypair, {
+    //
+    // ── OR THE ZERO CAPITAL CREATE (docs/zero-capital-launch-2026-11-06.md §8) ──
+    // The same transaction with create_launch_zerocap in the launchpad slot
+    // and the four Zero Capital accounts appended; the program mints the
+    // 3%-of-final-supply grant into a sigma-zerocap vault for the creator. The opening buy is
+    // FORCED to 0 here, whatever the form carried: "no SOL up front" is the
+    // product, and the hook ignores the field anyway.
+    const createArgs = {
       kind: input.kind,
       whitelistRoot: input.kind === "PUMP_MAX" ? whitelistRoot : null,
       delaySeconds,
-      firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
       split,
       teamWallet,
       hourUtc,
       marketing,
       pairMarket,
-    });
+    };
+    result = zerocap
+      ? await sigma.createZerocapLaunch(mintKeypair, { ...createArgs, firstBuySol: 0 })
+      : await sigma.createSplitLaunch(mintKeypair, {
+          ...createArgs,
+          firstBuySol: input.kind === "FAIR_LAUNCH" ? input.firstBuySol : 0,
+        });
   } catch (e) {
     if (e instanceof TxError) {
       throw new PipelineError({
@@ -726,6 +785,10 @@ export async function runFairLaunchPipeline(
       createTxSig: result.signature,
       whitelistWallets,
       whitelistRoot: whitelistRoot ? toHex(whitelistRoot) : null,
+      // Zero Capital: the grant the program minted, in base units as a
+      // decimal string (JSON cannot carry BigInt); undefined on every other
+      // launch. The route persists it as TokenLaunch.zeroCapGrant.
+      zeroCapGrant: zerocap ? GRANT_BASE_UNITS.toString() : undefined,
     });
   }
   // A surviving failure is deliberately NOT rethrown: the coin is on chain and
@@ -1028,6 +1091,9 @@ interface MetadataPayload {
    *  Omitted when the read-back failed, which the route must treat as unknown
    *  rather than re-derive from `launchTimerHours`. */
   tradingStartsAt?: number;
+  /** Zero Capital only: the grant in base units as a decimal string
+   *  ("30927835051546"). Undefined = not a Zero Capital launch. */
+  zeroCapGrant?: string;
 }
 
 /** The EXACT wire shape POST /api/launchpad/metadata reads.
@@ -1103,6 +1169,9 @@ interface MetadataWire {
   createTxSig: string | undefined;
   whitelistWallets: { handle: string; wallet: string }[] | undefined;
   whitelistRoot: string | undefined;
+  /** Zero Capital's grant, base units as a decimal string; undefined on every
+   *  other launch (the route reads it as "not a Zero Capital launch"). */
+  zeroCapGrant: string | undefined;
 }
 
 /** Resolves to the route's `marketing` verdict on success (null when the 200
@@ -1177,6 +1246,7 @@ async function postMetadata(payload: MetadataPayload): Promise<MarketingRegistra
     createTxSig: payload.createTxSig,
     whitelistWallets: payload.whitelistWallets,
     whitelistRoot: payload.whitelistRoot ?? undefined,
+    zeroCapGrant: payload.zeroCapGrant,
   };
 
   let res: Response;

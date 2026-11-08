@@ -158,6 +158,7 @@ import {
   ExtensionType,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  AuthorityType,
   addExtraAccountMetasForExecute,
   calculateEpochFee,
   createAssociatedTokenAccountIdempotent,
@@ -173,6 +174,7 @@ import {
   getMintLen,
   getTransferFeeConfig,
   harvestWithheldTokensToMint,
+  setAuthority,
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
@@ -755,11 +757,27 @@ async function createLaunchBagworkOnExistingMarket(m: PublicKey, taxBps: number)
  * create. A refusal does not need it — but the PLAIN-market spec, which must
  * genuinely succeed, does, and both go through this helper so the two attempts
  * differ in nothing but the launch they name.
+ *
+ * Review M-2 2026-11-01: `init_quote_config` runs `reject_hazardous_quote_mint`
+ * after the scale gate, and a quote mint that keeps a live mint OR freeze
+ * authority is refused there (QuoteMintHasAuthority, 6110) unless
+ * constants.rs opts in (QUOTE_ALLOW_MINT_AUTHORITY / QUOTE_ALLOW_FREEZE_AUTHORITY,
+ * both off) or the mint is in QUOTE_TRUSTED_ISSUER_MINTS. So the asset is built
+ * the way a launchpad-plausible pair asset now has to be: no freeze authority
+ * at creation, and the mint authority burned straight after — nothing here
+ * ever mints the asset, so there is no `mintTo` to sequence before the burn.
+ * Legacy SPL throughout, so there are no extensions for the second half of
+ * that check to object to.
  */
 async function freshQuoteAsset(quoteDecimals: number, creator: PublicKey = CREATOR.publicKey): Promise<PublicKey> {
+  const payer = (provider.wallet as any).payer as Keypair;
   const quoteMint = await createMint(
-    connection, (provider.wallet as any).payer, provider.wallet.publicKey, null,
+    connection, payer, provider.wallet.publicKey, null,
     quoteDecimals, undefined, { commitment: "confirmed" }, TOKEN_PROGRAM_ID
+  );
+  await setAuthority(
+    connection, payer, quoteMint, payer, AuthorityType.MintTokens, null,
+    [], { commitment: "confirmed" }, TOKEN_PROGRAM_ID
   );
   await createAssociatedTokenAccountIdempotent(
     connection, (provider.wallet as any).payer, quoteMint, creator,

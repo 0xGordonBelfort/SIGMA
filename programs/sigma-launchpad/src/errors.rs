@@ -311,4 +311,13 @@ pub enum LaunchpadError {
     /// 6114. Appended — never renumber the codes above it.
     #[msg("min_tokens_out must be greater than zero: a zero floor lets a bad fill settle silently")]
     MinTokensOutZero,
+    // ── 6115 — Zero Capital (founder, 2026-11-06; docs/zero-capital-launch-
+    // 2026-11-06.md §8.1), appended after MinTokensOutZero (6114). The
+    // grant's own refusals (Locked, AlreadyClaimed, BadUnlock…) are
+    // sigma_zerocap's; this is the launchpad's one word for a Zero Capital
+    // create whose zerocap accounts are not usable — on the wire by address
+    // (Anchor checked the seeds) but with no config behind them.
+    // APPEND ONLY below `ZeroCapAccountsMissing`. ──
+    #[msg("a Zero Capital launch needs the zerocap config, grant and vault accounts on the wire")]
+    ZeroCapAccountsMissing,
 }

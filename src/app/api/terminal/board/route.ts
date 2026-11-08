@@ -17,7 +17,7 @@ import type { TerminalBucket } from "@/components/launchpad/terminalData";
 import type { Prisma } from "@prisma/client";
 import { bondingProgressPct } from "@/lib/launchpad/bondingProgress";
 import { toFeeChain } from "@/lib/launchpad/fees";
-import { splitColumn } from "@/lib/launchpad/serialize";
+import { splitColumn, zeroCapGrantColumn } from "@/lib/launchpad/serialize";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 
 export const dynamic = "force-dynamic";
@@ -200,6 +200,12 @@ function serializeBoardToken(
       // Relation presence, loaded by BOARD_INCLUDE above.
       marketing: row.marketingCampaign != null,
       pairUsdc: row.pairUsdc,
+      // Zero Capital's grant (base units as a string; absent = not one).
+      // Without it the resolver reads a Zero Capital row's three split
+      // columns as a plain Split launch and the board — the busiest surface —
+      // hides the 1.03B supply the glyph exists to state. Structural read,
+      // like the split columns, so this compiles against an older client.
+      ...(zeroCapGrantColumn(row) !== undefined ? { zeroCapGrant: zeroCapGrantColumn(row) } : {}),
     },
     // Nullable, and null is "not recorded" on every one — the panel that used
     // to print a 50% split for a null has to say so instead.

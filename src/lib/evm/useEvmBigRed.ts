@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import { createPublicClient, encodeFunctionData, http, zeroAddress } from "viem";
+import { createPublicClient, encodeFunctionData, http, toFunctionSelector, zeroAddress } from "viem";
 
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { evmSponsorshipEnabled } from "@/lib/gas/policy";
@@ -102,6 +102,16 @@ const BIG_RED_ABI = [
   },
   { type: "function", name: "pull", stateMutability: "nonpayable", inputs: [], outputs: [] },
   {
+    // Creator-only, once: points the vault at the pool migrate() seeded. No
+    // contract calls it, so until the creator does, the vault cannot fire —
+    // manually or automatically, and the keeper skips it as NO_POOL.
+    type: "function",
+    name: "setPool",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "pool_", type: "address" }],
+    outputs: [],
+  },
+  {
     type: "function",
     name: "withdrawQuote",
     stateMutability: "nonpayable",
@@ -123,17 +133,45 @@ const BIG_RED_ABI = [
       { name: "shareAmount", type: "uint256" },
       { name: "minQuoteOut", type: "uint256" },
       { name: "minTokensOut", type: "uint256" },
+      // Review 2026-11-01: the contract takes a deadline and reverts Expired
+      // past it (SigmaBigRed.sol removeLiquidityToCreator). The 3-argument
+      // selector this ABI used to encode no longer exists on the vault.
+      { name: "deadline", type: "uint256" },
     ],
     outputs: [],
   },
 ] as const;
 
+/** How long a creator's LP redeem stays valid once signed: long enough for a
+ *  wallet prompt and a slow block, short enough that a tx dug out of a mempool
+ *  a day later cannot redeem at a stale floor. */
+export const REMOVE_LIQUIDITY_DEADLINE_SECONDS = 20 * 60;
+
+/** Big Red's auto-path refusals, matched by 4-byte selector — computed from
+ *  the error's own signature, never typed by hand. */
+const BIG_RED_REVERT_REASONS: ReadonlyArray<readonly [string, string, string]> = (
+  [
+    [
+      "PriceOffTwap()",
+      "PRICE_OFF_TWAP",
+      "The price is more than 2% above its 30-minute average, so the automatic fire waits for it to settle. The keeper retries on its own. Nothing was sent.",
+    ],
+    ["AutoAlreadyFired()", "AUTO_ALREADY_FIRED", "The automatic trigger has already fired — it is one-shot. Nothing was sent."],
+    ["TargetNotReached()", "TARGET_NOT_REACHED", "The time-averaged market cap is below the trigger right now. Nothing was sent."],
+    ["FireTooSmall()", "FIRE_TOO_SMALL", "The vault's firing would be under the automatic floor — pull accrued fees first. Nothing was sent."],
+  ] as const
+).map(([sig, code, text]) => [toFunctionSelector(sig), code, text] as const);
+
 export interface EvmBigRedView {
   vault: `0x${string}`;
   creator: `0x${string}`;
   token: `0x${string}`;
-  /** null until setPool ran (graduation). */
+  /** null until the CREATOR ran setPool — nothing runs it at graduation. */
   pool: `0x${string}` | null;
+  /** The pool migrate() seeded, from the curve's `markets(token).pool`; null
+   *  before migration. When this is set and `pool` is not, the creator must
+   *  connect it (setPool) before the vault can fire. */
+  marketPool: `0x${string}` | null;
   /** Immutable on this chain — set at createLaunch. */
   buybackBps: number;
   /** Market cap in quote wei; 0n = manual only. */
@@ -221,6 +259,7 @@ export function useEvmBigRed() {
             creator,
             token,
             pool: pool.toLowerCase() === zeroAddress ? null : pool,
+            marketPool: m[14] && m[16].toLowerCase() !== zeroAddress ? m[16] : null,
             buybackBps: Number(buybackBps),
             autoTriggerMarketCapWei: autoTriggerMarketCap,
             autoFired,
@@ -280,12 +319,38 @@ export function useEvmBigRed() {
    *  canAutoFire; the manual path is the creator's and takes their floor
    *  (0 by default — the size clamp, not the floor, is the anti-sandwich). */
   const fire = useCallback(
-    (vault: `0x${string}`, opts: { auto?: boolean; minTokensOut?: bigint } = {}) =>
-      send(
-        vault,
-        encodeFunctionData({ abi: BIG_RED_ABI, functionName: "fire", args: [opts.auto ?? false, opts.minTokensOut ?? 0n] }),
-        0n
-      ),
+    async (vault: `0x${string}`, opts: { auto?: boolean; minTokensOut?: bigint } = {}) => {
+      const data = encodeFunctionData({
+        abi: BIG_RED_ABI,
+        functionName: "fire",
+        args: [opts.auto ?? false, opts.minTokensOut ?? 0n],
+      });
+      // SIMULATE THE AUTO PATH FIRST. canAutoFire() checks the TWAP cap; fire(true)
+      // ALSO requires spot within 2% of the 30-minute TWAP (PriceOffTwap). Right
+      // after a pump crosses the trigger the first is true and the second is not,
+      // which is exactly when this button lights up — so say why instead of
+      // signing a transaction that reverts as "Nothing moved".
+      if (opts.auto && walletAddress) {
+        try {
+          await publicClient.call({ account: walletAddress, to: vault, data });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          const reason = BIG_RED_REVERT_REASONS.find(([sel]) => msg.includes(sel));
+          throw new EvmBigRedError(
+            reason ? reason[1] : "AUTO_FIRE_REFUSED",
+            reason ? reason[2] : "The vault would refuse the automatic fire right now. Nothing was sent."
+          );
+        }
+      }
+      return send(vault, data, 0n);
+    },
+    [send, publicClient, walletAddress]
+  );
+
+  /** setPool(pool) — creator-only, one-shot; the pool must be the seeded one. */
+  const setPool = useCallback(
+    (vault: `0x${string}`, pool: `0x${string}`) =>
+      send(vault, encodeFunctionData({ abi: BIG_RED_ABI, functionName: "setPool", args: [pool] }), 0n),
     [send]
   );
 
@@ -317,7 +382,12 @@ export function useEvmBigRed() {
         encodeFunctionData({
           abi: BIG_RED_ABI,
           functionName: "removeLiquidityToCreator",
-          args: [shareAmount, minQuoteOut, minTokensOut],
+          args: [
+            shareAmount,
+            minQuoteOut,
+            minTokensOut,
+            BigInt(Math.floor(Date.now() / 1000) + REMOVE_LIQUIDITY_DEADLINE_SECONDS),
+          ],
         }),
         0n
       ),
@@ -331,6 +401,7 @@ export function useEvmBigRed() {
     walletAddress,
     read,
     fire,
+    setPool,
     topUp,
     pull,
     withdrawQuote,

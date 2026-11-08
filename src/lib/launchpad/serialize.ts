@@ -67,10 +67,10 @@ export interface LaunchCardData {
    *  as an ISO string. null = fair launch, or a presale row from before
    *  the policy — readers show NO clock rather than inventing one. */
   presaleEndsAt: string | null;
-  /** Creator-set launch timer: the ISO instant Sigma surfaces allow buys
-   *  from, or null = trading opened immediately. APP-LAYER policy (the
-   *  program has no time logic — see TokenLaunch.launchOpensAt); the
-   *  pre-buy gate /api/launchpad/whitelist/check refuses before it, and
+  /** Creator-set launch timer: the ISO instant trading opens, or null =
+   *  trading opened immediately. Enforced ON-CHAIN (every swap refuses before
+   *  Market.trading_starts_at — see TokenLaunch.launchOpensAt); the
+   *  pre-buy gate /api/launchpad/whitelist/check also refuses before it, and
    *  cards can render an "Opens in …" countdown from this field. Optional
    *  (not `| null` alone) so legacy adapters that build this shape by
    *  hand — fixture/community quoters, not real rows — stay valid;
@@ -114,6 +114,11 @@ export interface LaunchCardData {
    *  limitation; /api/launchpad/[mint] (the cold deep link and every
    *  communities ticket) includes it. */
   chatEnabled?: boolean;
+  /** Zero Capital: when the creator's `claim` moved the grant out of the
+   *  vault, ISO; null while it sits there. Optional so hand-built adapters
+   *  stay valid; absent and null read the same (not claimed / not a Zero
+   *  Capital launch — `features.zeroCapGrant` says which). */
+  zeroCapClaimedAt?: string | null;
 }
 
 /** The raw contract flags a card carries. Shape shared with the badge
@@ -138,6 +143,12 @@ export interface LaunchCardFeatures {
   /** A MarketingCampaign row is attached to this launch. ⚠️ Only REAL when
    *  the caller's Prisma read included the relation — see CardLaunchRow. */
   marketing: boolean;
+  /** ZERO CAPITAL (docs/zero-capital-launch-2026-11-06.md §8.1): the creator
+   *  grant in BASE UNITS as a decimal string (3e13 is past Number's safe range
+   *  and a BigInt does not survive JSON). Absent on every standard launch and
+   *  on a row/client from before the column (prisma/sql/2026-11-06-zero-
+   *  capital.sql). Any present value is the resolver's `zeroCap` flag. */
+  zeroCapGrant?: string;
 }
 
 /** The rails a listed token can live on: the two Sigma curves (what
@@ -267,7 +278,12 @@ export function serializeForCard(row: CardLaunchRow): LaunchCardData {
       // campaign) both read false here — see CardLaunchRow for why that is a
       // documented limitation rather than a claim.
       marketing: row.marketingCampaign != null,
+      // Structural like the split columns: the client and the live database
+      // learn the column from the hand-applied SQL, and a row from before it
+      // is a standard launch, which is what an absent key says.
+      ...(zeroCapGrantColumn(row) !== undefined ? { zeroCapGrant: zeroCapGrantColumn(row) } : {}),
     },
+    zeroCapClaimedAt: zeroCapClaimedAtColumn(row),
     quoteAssetKey: row.quoteAssetKey,
     // Pass-through, nullable. A null split is "not recorded", and the panel
     // that used to print 50 for it now has to say so.
@@ -289,6 +305,21 @@ export function splitColumn(
 ): number | undefined {
   const v = (row as Record<string, unknown>)[key];
   return typeof v === "number" ? v : undefined;
+}
+
+/** `TokenLaunch.zeroCapGrant` off a row as a decimal string, or undefined for
+ *  NULL / a client from before the column — both "not a Zero Capital launch".
+ *  Structural for the same reason as splitColumn. */
+export function zeroCapGrantColumn(row: object): string | undefined {
+  const v = (row as Record<string, unknown>)["zeroCapGrant"];
+  return typeof v === "bigint" && v > 0n ? v.toString() : undefined;
+}
+
+/** `TokenLaunch.zeroCapClaimedAt` as ISO, or null (unclaimed / not Zero
+ *  Capital / a client from before the column). */
+function zeroCapClaimedAtColumn(row: object): string | null {
+  const v = (row as Record<string, unknown>)["zeroCapClaimedAt"];
+  return v instanceof Date ? v.toISOString() : null;
 }
 
 /** Narrow a stored media-type string to the renderer union, or undefined

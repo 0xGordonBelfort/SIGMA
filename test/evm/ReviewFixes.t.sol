@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {MarketTestBase} from "./MarketTestBase.sol";
+import {SigmaLaunchFactory} from "../../contracts/evm/SigmaLaunchFactory.sol";
+import {SigmaMarket} from "../../contracts/evm/SigmaMarket.sol";
+import {SigmaMarketLens} from "../../contracts/evm/SigmaMarketLens.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
@@ -15,8 +17,13 @@ import {SigmaGoldToken} from "../../contracts/evm/SigmaGoldToken.sol";
 /// The first eight are the review's proof-of-concept tests, inverted: each one
 /// demonstrated the defect at ea096293 and now pins the fix. The rest cover the
 /// new surfaces (timelock, two-step authority, deadlines, claimTo, TWAP).
-contract ReviewFixesTest is Test {
-    SigmaBondingCurve internal curve;
+///
+/// Ported from the shared SigmaBondingCurve to the per-token venue: creates,
+/// admin and the timelock on SigmaLaunchFactory; trading, claims, graduation
+/// and migration on each token's SigmaMarket (`m(t)`); quotes on the lens.
+contract ReviewFixesTest is MarketTestBase {
+    SigmaLaunchFactory internal factory;
+    SigmaMarketLens internal lens;
     SigmaPoolFactory internal poolFactory;
 
     address internal constant TREASURY = address(0x7EEA);
@@ -34,11 +41,10 @@ contract ReviewFixesTest is Test {
     function setUp() public {
         vm.warp(1_800_000_000);
         poolFactory = new SigmaPoolFactory();
-        curve = new SigmaBondingCurve(
-            address(this), TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(poolFactory)
-        );
-        curve.setBagworkConfig(address(new SigmaBagworkFactory()));
-        curve.setGoldFactory(address(new SigmaGoldFactory()));
+        factory = _newFactory(address(this), TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(poolFactory));
+        factory.setBagworkConfig(address(new SigmaBagworkFactory()));
+        factory.setGoldFactory(address(new SigmaGoldFactory()));
+        lens = _lens(factory);
         vm.deal(ALICE, 1000 ether);
         vm.deal(BOB, 1000 ether);
         vm.deal(CAROL, 1000 ether);
@@ -52,67 +58,83 @@ contract ReviewFixesTest is Test {
 
     function _plain() internal returns (address t) {
         vm.prank(CREATOR);
-        t = curve.createLaunchSplit("P", "P", 0, 255, address(0), 0, 70, 0, 0, 0);
+        t = _reg(factory.createLaunchSplit("P", "P", 0, 255, address(0), 0, 70, 0, 0, 0));
         vm.warp(vm.getBlockTimestamp() + 10);
     }
 
     function _bagwork(uint16 taxBps) internal returns (address t) {
         vm.prank(CREATOR);
-        t = curve.createBagworkLaunch("B", "B", 0, 0, taxBps, 0);
+        t = _reg(factory.createBagworkLaunch("B", "B", 0, 0, taxBps, 0));
         vm.warp(vm.getBlockTimestamp() + 10);
     }
 
-    function _mkt(address t)
+    /// token -> its market, cached at create so `m(t)` is a plain storage read
+    /// (an external `marketOf` call would consume a pending vm.prank /
+    /// vm.expectRevert meant for the trade itself).
+    mapping(address => SigmaMarket) internal _markets;
+
+    function _reg(address t) internal returns (address) {
+        _markets[t] = _mkt(factory, t);
+        return t;
+    }
+
+    /// The token's market (the venue that holds its curve, fees and claims).
+    function m(address t) internal view returns (SigmaMarket mk) {
+        mk = _markets[t];
+        require(address(mk) != address(0), "test: market not registered");
+    }
+
+    function _state(address t)
         internal
         view
         returns (uint256 vq, uint256 vt, uint256 rq, uint256 rt, uint256 protoRes, uint64 last)
     {
-        (,, vq, vt, rq, rt,,, protoRes,,,,,,, last,,) = curve.markets(t);
+        (,, vq, vt, rq, rt,,, protoRes,,,,,,, last,,) = m(t).markets(t);
     }
 
     function _buy(address who, address t, uint256 amount) internal {
         vm.prank(who);
-        curve.buy{value: amount}(t, 1, address(0), MAX);
+        m(t).buy{value: amount}(t, 1, address(0), MAX);
     }
 
     function _sell(address who, address t, uint256 amount) internal {
         vm.startPrank(who);
-        IERC20(t).approve(address(curve), amount);
-        curve.sell(t, amount, 0, address(0), MAX);
+        IERC20(t).approve(address(m(t)), amount);
+        m(t).sell(t, amount, 0, address(0), MAX);
         vm.stopPrank();
     }
 
     /// Sell out the curve (a buy clamps to the remaining supply and refunds).
     function _sellOut(address t) internal {
         _buy(BOB, t, 50 ether);
-        (,,, uint256 rt,,) = _mkt(t);
+        (,,, uint256 rt,,) = _state(t);
         assertEq(rt, 0, "fixture: sold out");
     }
 
     function _graduateAndMigrate(address t) internal returns (SigmaPool pool) {
         _sellOut(t);
-        curve.graduate(t);
-        pool = SigmaPool(payable(curve.migrate(t)));
+        m(t).graduate(t);
+        pool = SigmaPool(payable(m(t).migrate(t)));
     }
 
     function _schedule(bytes memory data) internal returns (bytes32 id) {
-        id = curve.scheduleAdmin(data);
+        id = factory.scheduleAdmin(data);
     }
 
     /* ══ PoC #13 → EVM-14: post-tax slippage, net quotes ═══════════════════ */
 
     function test_PoC13_BagworkBuy_SlippageIsPostTax_QuoteIsNet() public {
         address t = _bagwork(300);
-        (uint256 quoted,,,) = curve.quoteBuy(t, 1 ether);
+        (uint256 quoted,,,) = lens.quoteBuy(t, 1 ether);
         uint256 snap = vm.snapshotState();
 
         vm.prank(ALICE);
-        vm.expectRevert(SigmaBondingCurve.SlippageExceeded.selector);
-        curve.buy{value: 1 ether}(t, quoted + 1, address(0), MAX);
+        vm.expectRevert(SigmaMarket.SlippageExceeded.selector);
+        m(t).buy{value: 1 ether}(t, quoted + 1, address(0), MAX);
 
         vm.revertToState(snap);
         vm.prank(ALICE);
-        curve.buy{value: 1 ether}(t, quoted, address(0), MAX);
+        m(t).buy{value: 1 ether}(t, quoted, address(0), MAX);
         assertEq(IERC20(t).balanceOf(ALICE), quoted, "quoteBuy is what lands in the wallet, net of the 3% tax");
     }
 
@@ -138,13 +160,13 @@ contract ReviewFixesTest is Test {
     function test_PoC06_TinySell_PaysAFeeOrIsRefused() public {
         address t = _plain();
         _buy(ALICE, t, 1 ether);
-        (uint256 vq, uint256 vt,,,,) = _mkt(t);
+        (uint256 vq, uint256 vt,,,,) = _state(t);
         uint256 tokensIn = (70 * vt) / vq; // ~70 wei gross
-        (uint256 out, uint256 fee) = curve.quoteSell(t, tokensIn);
+        (uint256 out, uint256 fee) = lens.quoteSell(t, tokensIn);
         assertGt(fee, 0, "a fee rounds UP: a 70-wei sell pays at least 1 wei");
         assertLt(out, 70);
-        assertEq(curve.feeCut(1, 130), 1, "feeCut ceils");
-        assertEq(curve.feeCut(10_000, 130), 130, "and is exact on round amounts");
+        assertEq(_feeCut(1, 130), 1, "feeCut ceils");
+        assertEq(_feeCut(10_000, 130), 130, "and is exact on round amounts");
     }
 
     /* ══ PoC #07 → EVM-11: dust sells do not reset the stall clock ═════════ */
@@ -152,25 +174,25 @@ contract ReviewFixesTest is Test {
     function test_PoC07_DustSell_DoesNotBlockTheSweep() public {
         address t = _plain();
         _buy(ALICE, t, 1 ether);
-        (,,,,, uint64 lastBuy) = _mkt(t);
+        (,,,,, uint64 lastBuy) = _state(t);
         vm.warp(vm.getBlockTimestamp() + 89 days);
 
         // A sell worth less than minBuyQuote: allowed, but not "activity".
-        (uint256 vq, uint256 vt,,,,) = _mkt(t);
+        (uint256 vq, uint256 vt,,,,) = _state(t);
         uint256 dust = ((MIN_BUY / 2) * vt) / vq;
         _sell(ALICE, t, dust);
-        (,,,,, uint64 last) = _mkt(t);
+        (,,,,, uint64 last) = _state(t);
         assertEq(last, lastBuy, "a dust sell left the clock alone");
 
         // A 1-base-unit sell grosses zero quote: refused outright.
         vm.startPrank(ALICE);
-        IERC20(t).approve(address(curve), 1);
-        vm.expectRevert(SigmaBondingCurve.TradeTooSmall.selector);
-        curve.sell(t, 1, 0, address(0), MAX);
+        IERC20(t).approve(address(m(t)), 1);
+        vm.expectRevert(SigmaMarket.TradeTooSmall.selector);
+        m(t).sell(t, 1, 0, address(0), MAX);
         vm.stopPrank();
 
         vm.warp(vm.getBlockTimestamp() + 2 days);
-        curve.sweepStalledReserve(t); // would revert NotStalled at ea096293
+        m(t).sweepStalledReserve(t); // would revert NotStalled at ea096293
     }
 
     function test_RealSell_StillResetsTheStallClock() public {
@@ -178,11 +200,11 @@ contract ReviewFixesTest is Test {
         _buy(ALICE, t, 1 ether);
         vm.warp(vm.getBlockTimestamp() + 89 days);
         _sell(ALICE, t, IERC20(t).balanceOf(ALICE) / 2);
-        (,,,,, uint64 last) = _mkt(t);
+        (,,,,, uint64 last) = _state(t);
         assertEq(last, vm.getBlockTimestamp(), "a sell of at least minBuyQuote is activity");
         vm.warp(vm.getBlockTimestamp() + 2 days);
-        vm.expectRevert(SigmaBondingCurve.NotStalled.selector);
-        curve.sweepStalledReserve(t);
+        vm.expectRevert(SigmaMarket.NotStalled.selector);
+        m(t).sweepStalledReserve(t);
     }
 
     /* ══ PoC #05 → EVM-10: curve rounding never shrinks k ══════════════════ */
@@ -190,14 +212,14 @@ contract ReviewFixesTest is Test {
     function test_PoC05_RoundingNeverFavoursTheTrader() public {
         address t = _plain();
         vm.startPrank(ALICE);
-        IERC20(t).approve(address(curve), MAX);
+        IERC20(t).approve(address(m(t)), MAX);
         for (uint256 i = 1; i <= 50; i++) {
-            (uint256 vq0, uint256 vt0,,,,) = _mkt(t);
-            curve.buy{value: 0.0137 ether + i * 7919}(t, 1, address(0), MAX);
-            (uint256 vq1, uint256 vt1,,,,) = _mkt(t);
+            (uint256 vq0, uint256 vt0,,,,) = _state(t);
+            m(t).buy{value: 0.0137 ether + i * 7919}(t, 1, address(0), MAX);
+            (uint256 vq1, uint256 vt1,,,,) = _state(t);
             assertGe(vq1 * vt1, vq0 * vt0, "a buy never shrinks k");
-            curve.sell(t, 1e18 + i * 104729, 0, address(0), MAX);
-            (uint256 vq2, uint256 vt2,,,,) = _mkt(t);
+            m(t).sell(t, 1e18 + i * 104729, 0, address(0), MAX);
+            (uint256 vq2, uint256 vt2,,,,) = _state(t);
             assertGe(vq2 * vt2, vq1 * vt1, "a sell never shrinks k");
         }
         vm.stopPrank();
@@ -208,16 +230,16 @@ contract ReviewFixesTest is Test {
     function test_PoC08_GraduationRequiresSellout_NothingStranded() public {
         address t = _plain();
         // Past the old quote threshold but not sold out.
-        _buy(ALICE, t, (curve.graduationQuote() * 99) / 100);
-        (,,, uint256 rt,,) = _mkt(t);
+        _buy(ALICE, t, (factory.graduationQuote() * 99) / 100);
+        (,,, uint256 rt,,) = _state(t);
         assertGt(rt, 0, "fixture: tokens left on the curve");
-        vm.expectRevert(SigmaBondingCurve.NotGraduatable.selector);
-        curve.graduate(t);
+        vm.expectRevert(SigmaMarket.NotGraduatable.selector);
+        m(t).graduate(t);
 
         _sellOut(t);
-        curve.graduate(t);
-        SigmaPool pool = SigmaPool(payable(curve.migrate(t)));
-        assertEq(IERC20(t).balanceOf(address(curve)), 0, "no curve tokens stranded after migrate");
+        m(t).graduate(t);
+        SigmaPool pool = SigmaPool(payable(m(t).migrate(t)));
+        assertEq(IERC20(t).balanceOf(address(m(t))), 0, "no curve tokens stranded after migrate");
         assertTrue(pool.seeded());
     }
 
@@ -225,9 +247,9 @@ contract ReviewFixesTest is Test {
         address t = _plain();
         _sellOut(t);
         vm.startPrank(BOB);
-        IERC20(t).approve(address(curve), 1e18);
-        vm.expectRevert(SigmaBondingCurve.NotActive.selector);
-        curve.sell(t, 1e18, 0, address(0), MAX);
+        IERC20(t).approve(address(m(t)), 1e18);
+        vm.expectRevert(SigmaMarket.NotActive.selector);
+        m(t).sell(t, 1e18, 0, address(0), MAX);
         vm.stopPrank();
     }
 
@@ -236,23 +258,23 @@ contract ReviewFixesTest is Test {
     function test_PoCGold_LateBuyerCannotCaptureThePot() public {
         uint8 farHour = uint8(((vm.getBlockTimestamp() / 1 hours) + 12) % 24);
         vm.prank(CREATOR);
-        address t = curve.createLaunchSplit("G", "G", 0, farHour, address(0), 0, 0, 70, 0, 0);
+        address t = _reg(factory.createLaunchSplit("G", "G", 0, farHour, address(0), 0, 0, 70, 0, 0));
         vm.warp(vm.getBlockTimestamp() + 10);
         SigmaGoldToken g = SigmaGoldToken(payable(t));
 
         _buy(ALICE, t, 0.2 ether);
         vm.startPrank(ALICE);
-        IERC20(t).approve(address(curve), MAX);
+        IERC20(t).approve(address(m(t)), MAX);
         for (uint256 i; i < 10; i++) {
-            curve.buy{value: 0.1 ether}(t, 1, address(0), MAX);
-            curve.sell(t, IERC20(t).balanceOf(ALICE) / 3, 0, address(0), MAX);
+            m(t).buy{value: 0.1 ether}(t, 1, address(0), MAX);
+            m(t).sell(t, IERC20(t).balanceOf(ALICE) / 3, 0, address(0), MAX);
         }
         vm.stopPrank();
-        uint256 unpulled = curve.claimable(t);
+        uint256 unpulled = m(t).claimable(t);
         assertGt(unpulled, 0, "fixture: a pot sits unpulled at the venue");
 
         vm.prank(BOB);
-        curve.buy{value: 0.5 ether}(t, 1, address(0), MAX);
+        m(t).buy{value: 0.5 ether}(t, 1, address(0), MAX);
         g.pull();
         assertEq(g.claimable(BOB), 0, "Bob captured none of the pot earned before he held");
         vm.prank(BOB);
@@ -266,156 +288,169 @@ contract ReviewFixesTest is Test {
     function test_Migrate_DeploysThroughTheFactory() public {
         address t = _plain();
         _sellOut(t);
-        curve.graduate(t);
+        m(t).graduate(t);
         address expected = vm.computeCreateAddress(address(poolFactory), vm.getNonce(address(poolFactory)));
-        address p = curve.migrate(t);
+        address p = m(t).migrate(t);
         assertEq(p, expected, "the pool is the factory's fresh deployment");
-        assertEq(SigmaPool(payable(p)).launchpad(), address(curve));
+        assertEq(SigmaPool(payable(p)).launchpad(), address(m(t)));
         assertEq(SigmaPool(payable(p)).token(), t);
         assertTrue(SigmaPool(payable(p)).seeded());
-        (,,,,,,,,,,,,,,,, address recorded,) = curve.markets(t);
+        (,,,,,,,,,,,,,,,, address recorded,) = m(t).markets(t);
         assertEq(recorded, p, "the market records the factory pool");
     }
 
     function test_Migrate_OnlyAuthority_AndOnlyOnce() public {
         address t = _plain();
         _sellOut(t);
-        curve.graduate(t);
+        m(t).graduate(t);
         vm.prank(STRANGER);
-        vm.expectRevert(SigmaBondingCurve.NotAuthority.selector);
-        curve.migrate(t);
-        curve.migrate(t);
+        vm.expectRevert(SigmaMarket.NotAuthority.selector);
+        m(t).migrate(t);
+        m(t).migrate(t);
         vm.expectRevert();
-        curve.migrate(t);
+        m(t).migrate(t);
+    }
+
+    /// External, so each `expectRevert` applies to a CALL. On this toolchain
+    /// an expected revert on a bare `new` ends the test frame as a pass, so a
+    /// second `new` case after it never ran (2026-11-06: the 0xDEAD case here
+    /// had not executed since it was written).
+    function deployFactoryWithPoolFactory(address pf) external returns (SigmaLaunchFactory) {
+        return new SigmaLaunchFactory(address(this), TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), pf);
     }
 
     function test_Constructor_RequiresAPoolFactory() public {
-        vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
-        new SigmaBondingCurve(address(this), TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(0));
-        vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
-        new SigmaBondingCurve(address(this), TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(0xDEAD));
+        vm.expectRevert(SigmaLaunchFactory.ZeroAddress.selector);
+        this.deployFactoryWithPoolFactory(address(0));
+        // a pool factory with no code is refused too
+        vm.expectRevert(SigmaLaunchFactory.ZeroAddress.selector);
+        this.deployFactoryWithPoolFactory(address(0xDEAD));
+        // and a real one is accepted (the control: the two reverts are the guard)
+        assertEq(this.deployFactoryWithPoolFactory(address(poolFactory)).poolFactory(), address(poolFactory));
     }
 
     /* ══ EVM-1: timelock and two-step authority ════════════════════════════ */
 
     function test_Timelock_SetConfig_QueueDelayExecute() public {
-        vm.expectRevert(SigmaBondingCurve.NotTimelock.selector);
-        curve.setConfig(TREASURY, 100);
+        vm.expectRevert(SigmaLaunchFactory.NotTimelock.selector);
+        factory.setConfig(TREASURY, 100);
 
-        bytes memory data = abi.encodeCall(SigmaBondingCurve.setConfig, (address(0x7EEB), 100));
+        bytes memory data = abi.encodeCall(SigmaLaunchFactory.setConfig, (address(0x7EEB), 100));
         bytes32 id = _schedule(data);
-        assertEq(curve.timelockEta(id), vm.getBlockTimestamp() + curve.TIMELOCK_DELAY());
+        assertEq(factory.timelockEta(id), vm.getBlockTimestamp() + factory.TIMELOCK_DELAY());
 
-        vm.expectRevert(SigmaBondingCurve.TimelockNotReady.selector);
-        curve.executeAdmin(data);
+        vm.expectRevert(SigmaLaunchFactory.TimelockNotReady.selector);
+        factory.executeAdmin(data);
 
         vm.warp(vm.getBlockTimestamp() + 48 hours);
         vm.prank(STRANGER);
-        vm.expectRevert(SigmaBondingCurve.NotAuthority.selector);
-        curve.executeAdmin(data);
+        vm.expectRevert(SigmaLaunchFactory.NotAuthority.selector);
+        factory.executeAdmin(data);
 
-        curve.executeAdmin(data);
-        assertEq(curve.treasury(), address(0x7EEB));
-        assertEq(curve.graduationFeeBps(), 100);
-        assertEq(curve.timelockEta(id), 0, "one execution per queue");
-        vm.expectRevert(SigmaBondingCurve.TimelockNotQueued.selector);
-        curve.executeAdmin(data);
+        factory.executeAdmin(data);
+        assertEq(factory.treasury(), address(0x7EEB));
+        assertEq(factory.graduationFeeBps(), 100);
+        assertEq(factory.timelockEta(id), 0, "one execution per queue");
+        vm.expectRevert(SigmaLaunchFactory.TimelockNotQueued.selector);
+        factory.executeAdmin(data);
     }
 
     function test_Timelock_GracePeriodAndCancel() public {
-        bytes memory data = abi.encodeCall(SigmaBondingCurve.setConfig, (TREASURY, 50));
+        bytes memory data = abi.encodeCall(SigmaLaunchFactory.setConfig, (TREASURY, 50));
         bytes32 id = _schedule(data);
         vm.warp(vm.getBlockTimestamp() + 48 hours + 14 days + 1);
-        vm.expectRevert(SigmaBondingCurve.TimelockExpired.selector);
-        curve.executeAdmin(data);
+        vm.expectRevert(SigmaLaunchFactory.TimelockExpired.selector);
+        factory.executeAdmin(data);
 
         id = _schedule(data);
-        curve.cancelAdmin(id);
+        factory.cancelAdmin(id);
         vm.warp(vm.getBlockTimestamp() + 48 hours);
-        vm.expectRevert(SigmaBondingCurve.TimelockNotQueued.selector);
-        curve.executeAdmin(data);
+        vm.expectRevert(SigmaLaunchFactory.TimelockNotQueued.selector);
+        factory.executeAdmin(data);
     }
 
     function test_Timelock_OnlyAllowlistedSelectors_AndBubblesReverts() public {
-        vm.expectRevert(SigmaBondingCurve.TimelockOpNotAllowed.selector);
-        _schedule(abi.encodeCall(SigmaBondingCurve.setPaused, (true)));
-        vm.expectRevert(SigmaBondingCurve.TimelockOpNotAllowed.selector);
-        _schedule(abi.encodeCall(SigmaBondingCurve.claim, ()));
+        vm.expectRevert(SigmaLaunchFactory.TimelockOpNotAllowed.selector);
+        _schedule(abi.encodeCall(SigmaLaunchFactory.setPaused, (true)));
+        vm.expectRevert(SigmaLaunchFactory.TimelockOpNotAllowed.selector);
+        // `claim()` is no longer a factory function; its selector is still not allowlisted.
+        _schedule(abi.encodeWithSignature("claim()"));
         vm.prank(STRANGER);
-        vm.expectRevert(SigmaBondingCurve.NotAuthority.selector);
-        curve.scheduleAdmin(abi.encodeCall(SigmaBondingCurve.setConfig, (TREASURY, 0)));
+        vm.expectRevert(SigmaLaunchFactory.NotAuthority.selector);
+        factory.scheduleAdmin(abi.encodeCall(SigmaLaunchFactory.setConfig, (TREASURY, 0)));
 
         // EVM-2: the cap is enforced at execution, and the inner revert surfaces.
-        bytes memory data = abi.encodeCall(SigmaBondingCurve.setConfig, (TREASURY, 101));
+        bytes memory data = abi.encodeCall(SigmaLaunchFactory.setConfig, (TREASURY, 101));
         _schedule(data);
         vm.warp(vm.getBlockTimestamp() + 48 hours);
-        vm.expectRevert(SigmaBondingCurve.FeeTooHigh.selector);
-        curve.executeAdmin(data);
+        vm.expectRevert(SigmaLaunchFactory.FeeTooHigh.selector);
+        factory.executeAdmin(data);
     }
 
     function test_TwoStepAuthority() public {
-        vm.expectRevert(SigmaBondingCurve.NotTimelock.selector);
-        curve.transferAuthority(NEW_AUTH);
+        vm.expectRevert(SigmaLaunchFactory.NotTimelock.selector);
+        factory.transferAuthority(NEW_AUTH);
 
-        bytes memory data = abi.encodeCall(SigmaBondingCurve.transferAuthority, (NEW_AUTH));
+        bytes memory data = abi.encodeCall(SigmaLaunchFactory.transferAuthority, (NEW_AUTH));
         _schedule(data);
         vm.warp(vm.getBlockTimestamp() + 48 hours);
-        curve.executeAdmin(data);
-        assertEq(curve.pendingAuthority(), NEW_AUTH);
-        assertEq(curve.authority(), address(this), "nothing moves until the new key accepts");
+        factory.executeAdmin(data);
+        assertEq(factory.pendingAuthority(), NEW_AUTH);
+        assertEq(factory.authority(), address(this), "nothing moves until the new key accepts");
 
         vm.prank(STRANGER);
-        vm.expectRevert(SigmaBondingCurve.NotPendingAuthority.selector);
-        curve.acceptAuthority();
+        vm.expectRevert(SigmaLaunchFactory.NotPendingAuthority.selector);
+        factory.acceptAuthority();
 
         vm.prank(NEW_AUTH);
-        curve.acceptAuthority();
-        assertEq(curve.authority(), NEW_AUTH);
-        assertEq(curve.pendingAuthority(), address(0));
-        vm.expectRevert(SigmaBondingCurve.NotAuthority.selector);
-        curve.setPaused(true);
+        factory.acceptAuthority();
+        assertEq(factory.authority(), NEW_AUTH);
+        assertEq(factory.pendingAuthority(), address(0));
+        vm.expectRevert(SigmaLaunchFactory.NotAuthority.selector);
+        factory.setPaused(true);
     }
 
     function test_BagworkConfig_RepointNeedsTheTimelock() public {
         address next = address(new SigmaBagworkFactory());
-        vm.expectRevert(SigmaBondingCurve.NotTimelock.selector);
-        curve.setBagworkConfig(next);
-        bytes memory data = abi.encodeCall(SigmaBondingCurve.setBagworkConfig, (next));
+        vm.expectRevert(SigmaLaunchFactory.NotTimelock.selector);
+        factory.setBagworkConfig(next);
+        bytes memory data = abi.encodeCall(SigmaLaunchFactory.setBagworkConfig, (next));
         _schedule(data);
         vm.warp(vm.getBlockTimestamp() + 48 hours);
-        curve.executeAdmin(data);
-        assertEq(curve.bagworkFactory(), next);
+        factory.executeAdmin(data);
+        assertEq(factory.bagworkFactory(), next);
     }
 
     /* ══ EVM-2: graduation fee capped and snapshotted per market ═══════════ */
 
     function test_GraduationFee_CappedInConstructor() public {
-        assertEq(curve.MAX_GRADUATION_FEE_BPS(), 100);
-        vm.expectRevert(SigmaBondingCurve.FeeTooHigh.selector);
-        new SigmaBondingCurve(address(this), TREASURY, INIT_VQ, MIN_BUY, 101, false, address(0), address(poolFactory));
+        assertEq(factory.MAX_GRADUATION_FEE_BPS(), 100);
+        vm.expectRevert(SigmaLaunchFactory.FeeTooHigh.selector);
+        new SigmaLaunchFactory(address(this), TREASURY, INIT_VQ, MIN_BUY, 101, false, address(0), address(poolFactory));
     }
 
     function test_GraduationFee_SnapshottedAtLaunch() public {
         address early = _plain(); // opened at 0 bps
-        bytes memory data = abi.encodeCall(SigmaBondingCurve.setConfig, (TREASURY, 100));
+        bytes memory data = abi.encodeCall(SigmaLaunchFactory.setConfig, (TREASURY, 100));
         _schedule(data);
         vm.warp(vm.getBlockTimestamp() + 48 hours);
-        curve.executeAdmin(data);
+        factory.executeAdmin(data);
         address late = _plain(); // opened at 100 bps
-        assertEq(curve.marketGraduationFeeBps(early), 0);
-        assertEq(curve.marketGraduationFeeBps(late), 100);
+        assertEq(m(early).graduationFeeBps(), 0);
+        assertEq(m(late).graduationFeeBps(), 100);
 
         _sellOut(early);
-        (,, , , uint256 proto,) = _mkt(early);
-        uint256 before = curve.claimable(TREASURY);
-        curve.graduate(early);
-        assertEq(curve.claimable(TREASURY) - before, proto, "the early market pays the fee it launched under: none");
+        (,, , , uint256 proto,) = _state(early);
+        // claimable is per market: the treasury's credit from `early` sits on early's market.
+        uint256 before = m(early).claimable(TREASURY);
+        m(early).graduate(early);
+        assertEq(m(early).claimable(TREASURY) - before, proto, "the early market pays the fee it launched under: none");
 
         _sellOut(late);
-        (,, uint256 rq,, uint256 proto2,) = _mkt(late);
-        before = curve.claimable(TREASURY);
-        curve.graduate(late);
-        assertEq(curve.claimable(TREASURY) - before, proto2 + curve.feeCut(rq, 100));
+        (,, uint256 rq,, uint256 proto2,) = _state(late);
+        before = m(late).claimable(TREASURY);
+        m(late).graduate(late);
+        assertEq(m(late).claimable(TREASURY) - before, proto2 + _feeCut(rq, 100));
     }
 
     /* ══ EVM-3: pause stops creates and buys, never exits ══════════════════ */
@@ -423,18 +458,18 @@ contract ReviewFixesTest is Test {
     function test_Pause_BlocksBuys_NotSellsOrClaims() public {
         address t = _plain();
         _buy(ALICE, t, 1 ether);
-        curve.setPaused(true);
+        factory.setPaused(true);
 
         vm.prank(ALICE);
-        vm.expectRevert(SigmaBondingCurve.Paused.selector);
-        curve.buy{value: 1 ether}(t, 1, address(0), MAX);
+        vm.expectRevert(SigmaMarket.Paused.selector);
+        m(t).buy{value: 1 ether}(t, 1, address(0), MAX);
 
         uint256 before = ALICE.balance;
         _sell(ALICE, t, IERC20(t).balanceOf(ALICE));
         assertGt(ALICE.balance, before, "a sell goes through while paused");
 
         vm.prank(CREATOR);
-        curve.claim();
+        m(t).claim();
     }
 
     /* ══ EVM-5: deadlines ══════════════════════════════════════════════════ */
@@ -443,23 +478,23 @@ contract ReviewFixesTest is Test {
         address t = _plain();
         uint256 past = vm.getBlockTimestamp() - 1;
         vm.prank(ALICE);
-        vm.expectRevert(SigmaBondingCurve.Expired.selector);
-        curve.buy{value: 1 ether}(t, 1, address(0), past);
+        vm.expectRevert(SigmaMarket.Expired.selector);
+        m(t).buy{value: 1 ether}(t, 1, address(0), past);
 
         _buy(ALICE, t, 1 ether);
         vm.startPrank(ALICE);
-        IERC20(t).approve(address(curve), 1e18);
-        vm.expectRevert(SigmaBondingCurve.Expired.selector);
-        curve.sell(t, 1e18, 0, address(0), past);
+        IERC20(t).approve(address(m(t)), 1e18);
+        vm.expectRevert(SigmaMarket.Expired.selector);
+        m(t).sell(t, 1e18, 0, address(0), past);
         vm.stopPrank();
 
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.Expired.selector);
-        curve.launchAndBuySplit{value: 0.1 ether}("L", "L", 0, 255, address(0), 0, 70, 0, 0, 0, 1, past);
+        vm.expectRevert(SigmaLaunchFactory.Expired.selector);
+        factory.launchAndBuySplit{value: 0.1 ether}("L", "L", 0, 255, address(0), 0, 70, 0, 0, 0, 1, past);
 
         // At the deadline second itself, still valid.
         vm.prank(ALICE);
-        curve.buy{value: 0.1 ether}(t, 1, address(0), vm.getBlockTimestamp());
+        m(t).buy{value: 0.1 ether}(t, 1, address(0), vm.getBlockTimestamp());
     }
 
     function test_Deadline_PoolSwapsAndLiquidity() public {
@@ -510,16 +545,16 @@ contract ReviewFixesTest is Test {
     function test_ClaimTo_Curve() public {
         address t = _plain();
         _buy(ALICE, t, 1 ether);
-        uint256 owed = curve.claimable(CREATOR);
+        uint256 owed = m(t).claimable(CREATOR);
         assertGt(owed, 0);
         uint256 before = CAROL.balance;
         vm.prank(CREATOR);
-        curve.claimTo(payable(CAROL));
+        m(t).claimTo(payable(CAROL));
         assertEq(CAROL.balance - before, owed);
-        assertEq(curve.claimable(CREATOR), 0);
+        assertEq(m(t).claimable(CREATOR), 0);
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
-        curve.claimTo(payable(address(0)));
+        vm.expectRevert(SigmaLaunchFactory.ZeroAddress.selector);
+        m(t).claimTo(payable(address(0)));
     }
 
     function test_ClaimTo_Pool() public {
@@ -542,11 +577,11 @@ contract ReviewFixesTest is Test {
         address t = _plain();
         _buy(ALICE, t, 1 ether);
         vm.warp(vm.getBlockTimestamp() + 31 minutes);
-        uint256 twap0 = curve.twapPrice(t);
+        uint256 twap0 = m(t).twapPrice(t);
         _buy(BOB, t, 3 ether); // a pump in this second
-        assertEq(curve.twapPrice(t), twap0, "a price moved this second has zero weight");
+        assertEq(m(t).twapPrice(t), twap0, "a price moved this second has zero weight");
         vm.warp(vm.getBlockTimestamp() + 31 minutes);
-        assertGt(curve.twapPrice(t), twap0, "and counts once it has held");
+        assertGt(m(t).twapPrice(t), twap0, "and counts once it has held");
     }
 
     function test_BagworkWall_SameBlockDumpDoesNotLiftIt() public {
@@ -573,16 +608,16 @@ contract ReviewFixesTest is Test {
 
         // Bob dumps his window's 20% in Alice's block.
         _sell(BOB, t, (IERC20(t).balanceOf(BOB) * 2_000) / 10_000);
-        (uint256 vq, uint256 vt,,,,) = _mkt(t);
+        (uint256 vq, uint256 vt,,,,) = _state(t);
         uint256 bag = IERC20(t).balanceOf(ALICE);
         assertLt((bag * vq) / vt, b.FLOOR_ETH(), "fixture: at SPOT Alice would read under the floor");
         assertEq(b.holdingsWei(ALICE), worth, "the valuation ignores the same-block dump");
 
         uint256 out = (bag * 2_500) / 10_000;
         vm.startPrank(ALICE);
-        IERC20(t).approve(address(curve), out);
+        IERC20(t).approve(address(m(t)), out);
         vm.expectPartialRevert(SigmaBagworkToken.HardWall.selector);
-        curve.sell(t, out, 0, address(0), MAX);
+        m(t).sell(t, out, 0, address(0), MAX);
         vm.stopPrank();
 
         // Held for a window, the lower price is real and the wall lifts.

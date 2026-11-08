@@ -107,6 +107,26 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// here and 50/20/60 there, on purpose. Total and LP share are what a trader
 /// and an LP actually compare, and those match across the two chains.
 ///
+/// ============================================================================
+/// ANY QUOTE ASSET (Stage 4, 2026-11-06)
+/// ============================================================================
+/// `quote` is address(0) for native ETH — every pool the shared curve deploys,
+/// and every native SigmaMarket's — or the approved ERC-20 a SigmaMarket was
+/// launched against (a stock token, a stablecoin). One code path: the swap,
+/// liquidity, claim and skim bodies take an AMOUNT instead of reading
+/// msg.value, and the only branch is in `_pullQuote` / `_pushQuote` /
+/// `_quoteBalance`. The ETH entry points keep their selectors and refuse an
+/// ERC-20 pool; `swapExactQuoteForToken` and `addLiquidityWithQuote` are the
+/// ERC-20 twins and refuse a native pool. An ERC-20 pull is MEASURED and must
+/// deliver exactly what was asked (a fee-on-transfer quote reverts). Prices are
+/// quote units per token base unit × `priceScale` = 1e18 × 10^(18 − decimals),
+/// exactly 1e18 on ETH, so a 6-decimal quote's TWAP is not truncated and a
+/// quote-generic SigmaBigRed reads the same scale.
+///
+/// The ERC-20 calls are inlined rather than imported from SigmaQuoteTransfer:
+/// scripts/evm/verify-attestation.mjs §5 compiles a shadow copy of this file
+/// from contracts/evm/mocks, where a relative import does not resolve.
+///
 /// ⚠️ NO SNIPE TAX HERE. The Pons-style decaying tax is a BONDING-phase
 /// mechanism and lives in SigmaBondingCurve. Applying it to pool swaps would
 /// tax ordinary trading forever, which is not what it is for.
@@ -127,6 +147,15 @@ contract SigmaPool {
     error WrongToken();
     /// @notice A swap or liquidity call landed after its caller's deadline.
     error Expired();
+    /// @notice The call's quote does not match this pool's: an ETH entry point
+    ///         on an ERC-20 pool, an ERC-20 one on a native pool, or ETH sent
+    ///         to an ERC-20 pool.
+    error QuoteMismatch();
+    /// @notice An ERC-20 quote delivered a different amount than was moved
+    ///         (fee-on-transfer, or a hook that moved balance).
+    error QuoteDeliveryMismatch();
+    /// @notice The quote does not answer decimals() with a value in 0..18.
+    error QuoteInvalid();
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
     uint16 public constant SWAP_FEE_BPS = 130; // 1.30% total
@@ -135,8 +164,14 @@ contract SigmaPool {
     uint16 public constant HOUSE_FEE_BPS = 40; // 0.40% — Sigma's leg, whole
     /// @notice Averaging window of `twapPrice` (one to two windows of history).
     uint32 public constant TWAP_PERIOD = 30 minutes;
-    /// @notice Every price this pool reports is wei per token base unit x 1e18.
+    /// @notice The price scale at 18 quote decimals. This pool's own scale is
+    ///         `priceScale`; on ETH they are equal.
     uint256 public constant PRICE_SCALE = 1e18;
+    /// @notice address(0) = native ETH; otherwise the ERC-20 quote.
+    address public immutable quote;
+    /// @notice Every price this pool reports is quote units per token base
+    ///         unit × priceScale (= wei × 1e18 on ETH): 1e18 × 10^(18 − decimals).
+    uint256 public immutable priceScale;
 
     /// @notice The bonding curve that seeds this pool. Only it may call `seed`.
     address public immutable launchpad;
@@ -352,7 +387,7 @@ contract SigmaPool {
         _lock = 1;
     }
 
-    constructor(address launchpad_, address token_, address creator_, address treasury_) {
+    constructor(address launchpad_, address token_, address creator_, address treasury_, address quote_) {
         // THREE terms: 70 + 20 + 40. It was four while the referral was its own
         // 10 bps constant; the fee-split pivot made the partner's share a ratio
         // of the 70 recorded per launch, so there is no fourth leg to sum.
@@ -375,6 +410,15 @@ contract SigmaPool {
         token = token_;
         creator = creator_;
         treasury = treasury_;
+        quote = quote_;
+        uint256 dec = 18;
+        if (quote_ != address(0)) {
+            (bool ok, bytes memory ret) = quote_.staticcall(abi.encodeWithSignature("decimals()"));
+            if (!ok || ret.length < 32) revert QuoteInvalid();
+            dec = abi.decode(ret, (uint256));
+            if (dec > 18) revert QuoteInvalid();
+        }
+        priceScale = PRICE_SCALE * 10 ** (18 - dec);
     }
 
     /// @notice Receive the graduation seed. One-shot, launchpad-only.
@@ -417,7 +461,7 @@ contract SigmaPool {
         // spelling.
         creatorLegRecipient = creatorLegRecipient_;
         if (expectedQuote == 0 || expectedTokens == 0) revert ZeroAmount();
-        uint256 quoteBal = address(this).balance;
+        uint256 quoteBal = _quoteBalance();
         uint256 tokenBal = IERC20(token).balanceOf(address(this));
         // ⚠️ WHAT IS ALREADY OWED IS NOT PART OF THE SEED, AND NOT SURPLUS.
         // skim() is permissionless and has no `seeded` gate — deliberately, so a
@@ -440,7 +484,7 @@ contract SigmaPool {
             revert ZeroAmount();
         }
 
-        uint256 quote = expectedQuote;
+        uint256 seedQuote = expectedQuote;
         uint256 tokens = expectedTokens;
         // Anything above the seed was donated before we were called. It is NOT
         // counted into the reserves — that is the whole point — but it is not
@@ -458,7 +502,7 @@ contract SigmaPool {
             totalClaimable += excessQuote;
         }
 
-        reserveQuote = quote;
+        reserveQuote = seedQuote;
         reserveToken = tokens;
         // Geometric mean, the standard initial-share formula.
         //
@@ -473,15 +517,15 @@ contract SigmaPool {
         // This is the pump.fun shape the seed rule names: the launch's own
         // liquidity is permanently locked, and no party — creator, authority,
         // or protocol — can withdraw it.
-        uint256 minted = _sqrt(quote * tokens);
+        uint256 minted = _sqrt(seedQuote * tokens);
         lockedShares = minted;
         totalShares = minted;
         seeded = true;
         // TWAP origin: the graduation price, observed at seed.
-        _seedPrice = (quote * PRICE_SCALE) / tokens;
+        _seedPrice = (seedQuote * priceScale) / tokens;
         _cumulativeUpdatedAt = uint64(block.timestamp);
         _newerAt = uint64(block.timestamp);
-        emit Seeded(quote, tokens, minted);
+        emit Seeded(seedQuote, tokens, minted);
     }
 
     /* ── Swaps ─────────────────────────────────────────────────────────── */
@@ -512,15 +556,34 @@ contract SigmaPool {
         nonReentrant
         returns (uint256 out)
     {
+        if (quote != address(0)) revert QuoteMismatch();
+        out = _swapQuoteIn(msg.value, minTokensOut, deadline);
+    }
+
+    /// @notice Buy tokens with exactly `quoteIn` of this pool's ERC-20 quote
+    ///         (approve the pool first). The same body as the ETH buy.
+    function swapExactQuoteForToken(uint256 quoteIn, uint256 minTokensOut, uint256 deadline)
+        external
+        nonReentrant
+        returns (uint256 out)
+    {
+        if (quote == address(0)) revert QuoteMismatch();
+        out = _swapQuoteIn(quoteIn, minTokensOut, deadline);
+    }
+
+    /// @dev The buy body, for either quote. `quoteIn` is msg.value on ETH and
+    ///      the measured pull on an ERC-20, taken before any reserve moves.
+    function _swapQuoteIn(uint256 quoteIn, uint256 minTokensOut, uint256 deadline) private returns (uint256 out) {
         _touch();
         _twapAccumulate();
         if (block.timestamp > deadline) revert Expired();
         if (!seeded) revert NotSeeded();
-        if (msg.value == 0) revert ZeroAmount();
+        if (quoteIn == 0) revert ZeroAmount();
+        _pullQuote(msg.sender, quoteIn);
 
         // Rounded UP (review #6): no swap of any size is fee-free.
-        uint256 fee = _feeUp(msg.value);
-        uint256 inAfterFee = msg.value - fee;
+        uint256 fee = _feeUp(quoteIn);
+        uint256 inAfterFee = quoteIn - fee;
         // x*y=k on real reserves. The LP leg is added to the reserve below, so
         // k grows and every share is worth more — that is how an LP is paid,
         // rather than by a transfer to them.
@@ -543,10 +606,10 @@ contract SigmaPool {
         if (!IERC20(token).transfer(msg.sender, out)) revert TransferFailed();
         uint256 delivered = IERC20(token).balanceOf(msg.sender) - held;
         if (delivered < minTokensOut) revert SlippageExceeded();
-        if (waived > 0) _send(msg.sender, waived);
+        if (waived > 0) _pushQuote(msg.sender, waived);
         // amountIn and fee are what the buyer was CHARGED, net of a waived
         // leg, so amountIn − fee is still exactly what reached the reserve.
-        emit Swap(msg.sender, true, msg.value - waived, out, fee - waived);
+        emit Swap(msg.sender, true, quoteIn - waived, out, fee - waived);
         out = delivered;
     }
 
@@ -635,7 +698,7 @@ contract SigmaPool {
         reserveQuote = reserveQuote - gross + lpCut;
 
         out += waived;
-        _send(msg.sender, out);
+        _pushQuote(msg.sender, out);
         // `received`, not `tokensIn`: what the pool absorbed, so amountIn /
         // amountOut is the price it actually traded at. Equal for a plain
         // token, and the Solana venue's SwapEvent keeps the same discipline.
@@ -679,13 +742,36 @@ contract SigmaPool {
         nonReentrant
         returns (uint256 minted)
     {
+        if (quote != address(0)) revert QuoteMismatch();
+        minted = _addLiquidity(msg.value, tokensIn, minShares, deadline);
+    }
+
+    /// @notice `addLiquidity` on an ERC-20 pool: offers up to `quoteIn` (approve
+    ///         the pool first); only the matching amount is pulled, so there is
+    ///         no refund leg.
+    function addLiquidityWithQuote(uint256 quoteIn, uint256 tokensIn, uint256 minShares, uint256 deadline)
+        external
+        nonReentrant
+        returns (uint256 minted)
+    {
+        if (quote == address(0)) revert QuoteMismatch();
+        minted = _addLiquidity(quoteIn, tokensIn, minShares, deadline);
+    }
+
+    /// @dev The add body, for either quote. `quoteIn` is what was OFFERED: on
+    ///      ETH it arrived as msg.value and the excess is refunded; on an
+    ///      ERC-20 exactly `quoteUsed` is pulled, after the amounts are final.
+    function _addLiquidity(uint256 quoteIn, uint256 tokensIn, uint256 minShares, uint256 deadline)
+        private
+        returns (uint256 minted)
+    {
         _touch();
         _twapAccumulate();
         if (block.timestamp > deadline) revert Expired();
         if (!seeded) revert NotSeeded();
-        if (tokensIn == 0 || msg.value == 0) revert ZeroAmount();
+        if (tokensIn == 0 || quoteIn == 0) revert ZeroAmount();
 
-        minted = quoteAddLiquidity(msg.value, tokensIn);
+        minted = quoteAddLiquidity(quoteIn, tokensIn);
         if (minted == 0) revert ZeroAmount();
         if (minted < minShares) revert SlippageExceeded();
 
@@ -703,7 +789,7 @@ contract SigmaPool {
             // `minShares`, because a taxed deposit buys fewer shares than the
             // quote implied and the provider's bound is where they say how many
             // fewer is acceptable. A plain token never enters this branch.
-            minted = quoteAddLiquidity(msg.value, received);
+            minted = quoteAddLiquidity(quoteIn, received);
             if (minted == 0) revert ZeroAmount();
             if (minted < minShares) revert SlippageExceeded();
             quoteUsed = _mulDivUp(minted, reserveQuote, totalShares);
@@ -752,12 +838,16 @@ contract SigmaPool {
             _chainAddedBy[msg.sender] += quoteUsed;
         }
 
+        // ERC-20: pull exactly the matching side, measured, before the
+        // reserves are credited. ETH: it is already here (msg.value).
+        if (quote != address(0)) _pullQuote(msg.sender, quoteUsed);
+
         shares[msg.sender] += minted;
         totalShares += minted;
         reserveQuote += quoteUsed;
         reserveToken += tokensUsed;
 
-        if (msg.value > quoteUsed) _send(msg.sender, msg.value - quoteUsed);
+        if (quote == address(0) && quoteIn > quoteUsed) _pushQuote(msg.sender, quoteIn - quoteUsed);
         emit LiquidityAdded(msg.sender, quoteUsed, tokensUsed, minted);
     }
 
@@ -807,7 +897,7 @@ contract SigmaPool {
         reserveToken -= tokensOut;
 
         if (!IERC20(token).transfer(msg.sender, tokensOut)) revert TransferFailed();
-        _send(msg.sender, quoteOut);
+        _pushQuote(msg.sender, quoteOut);
         emit LiquidityRemoved(msg.sender, quoteOut, tokensOut, shareAmount);
     }
 
@@ -843,7 +933,7 @@ contract SigmaPool {
         if (amount == 0) revert NothingToClaim();
         claimable[msg.sender] = 0;
         totalClaimable -= amount;
-        _send(msg.sender, amount);
+        _pushQuote(msg.sender, amount);
         emit Claimed(msg.sender, amount);
     }
 
@@ -855,7 +945,7 @@ contract SigmaPool {
         if (amount == 0) revert NothingToClaim();
         claimable[msg.sender] = 0;
         totalClaimable -= amount;
-        _send(to, amount);
+        _pushQuote(to, amount);
         emit Claimed(msg.sender, amount);
     }
 
@@ -908,7 +998,7 @@ contract SigmaPool {
         // `totalClaimable` is what makes this subtraction honest: the ETH here
         // is the reserve PLUS everyone's unclaimed fees, and without the second
         // term "surplus" would include other people's money.
-        uint256 quoteHeld = address(this).balance;
+        uint256 quoteHeld = _quoteBalance();
         uint256 quoteOwed = reserveQuote + totalClaimable;
         uint256 surplusQuote = quoteHeld > quoteOwed ? quoteHeld - quoteOwed : 0;
 
@@ -963,7 +1053,8 @@ contract SigmaPool {
         return depth;
     }
 
-    /// @notice Time-weighted average price: wei per token base unit x 1e18,
+    /// @notice Time-weighted average price: quote units per token base unit ×
+    ///         `priceScale` (wei × 1e18 on ETH),
     ///         over the last one to two TWAP_PERIODs (or since seed). A price
     ///         set inside the current second carries zero weight.
     ///
@@ -1202,7 +1293,7 @@ contract SigmaPool {
     }
 
     function _spotPriceX18() private view returns (uint256) {
-        return (reserveQuote * PRICE_SCALE) / reserveToken;
+        return (reserveQuote * priceScale) / reserveToken;
     }
 
     /// @dev Fold the price that held since the last update into the
@@ -1247,6 +1338,35 @@ contract SigmaPool {
         if (!ok) revert TransferFailed();
     }
 
+    /// @dev Pay `amount` of the quote: ETH by `_send`, an ERC-20 by transfer
+    ///      (a missing return value is accepted, a `false` one reverts).
+    function _pushQuote(address to, uint256 amount) private {
+        if (quote == address(0)) return _send(to, amount);
+        _erc20Call(abi.encodeWithSelector(IERC20.transfer.selector, to, amount));
+    }
+
+    /// @dev ERC-20 only (a no-op on ETH, which arrived as msg.value): pull
+    ///      exactly `amount` from `from`, MEASURED on this pool's own balance
+    ///      around a transfer it makes itself — so a donation already here is
+    ///      never compared against, and a short delivery reverts.
+    function _pullQuote(address from, uint256 amount) private {
+        if (quote == address(0)) return;
+        uint256 before = IERC20(quote).balanceOf(address(this));
+        _erc20Call(abi.encodeWithSelector(IERC20.transferFrom.selector, from, address(this), amount));
+        if (IERC20(quote).balanceOf(address(this)) - before != amount) revert QuoteDeliveryMismatch();
+    }
+
+    function _erc20Call(bytes memory data) private {
+        (bool ok, bytes memory ret) = quote.call(data);
+        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert TransferFailed();
+    }
+
+    /// @dev What this pool holds of its quote. Reserves and claims are tracked
+    ///      internally; this is only ever a floor (seed) or a surplus (skim).
+    function _quoteBalance() private view returns (uint256) {
+        return quote == address(0) ? address(this).balance : IERC20(quote).balanceOf(address(this));
+    }
+
     function _sqrt(uint256 y) private pure returns (uint256 z) {
         if (y > 3) {
             z = y;
@@ -1266,5 +1386,8 @@ contract SigmaPool {
     ///      "Not credited" used to mean "stranded forever", which is a different
     ///      thing and a worse one; skim() gives it an exit without giving it
     ///      influence over the price.
-    receive() external payable {}
+    receive() external payable {
+        // An ERC-20 pool has no ETH leg: ETH sent here would have no exit.
+        if (quote != address(0)) revert QuoteMismatch();
+    }
 }

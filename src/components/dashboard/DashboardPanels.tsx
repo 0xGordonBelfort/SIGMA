@@ -88,7 +88,8 @@ import {
   type CreatorSubsState,
 } from "@/app/(app)/settings/CreatorSubsCard";
 import type { DashboardTab } from "./DashboardTabs";
-import { CONTRACT_READ_BACK_LABEL, contractReadBack } from "@/lib/dashboard/readBack";
+import { CONTRACT_READ_BACK_LABEL, bigRedNotOffered, contractReadBack } from "@/lib/dashboard/readBack";
+import { ZeroCapGrantCard } from "@/components/dashboard/ZeroCapGrantCard";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 
 /* ── Local formatters ──────────────────────────────────────────────── */
@@ -443,7 +444,7 @@ function TokenSelector({
  * for at launch; the chain's value is what fires. They agree unless a
  * configure was sent from outside the app, and the chain wins. */
 
-type BigRedBusy = null | "fire" | "topup" | "reclaim" | "configure" | "pull" | "redeem" | "withdraw";
+type BigRedBusy = null | "fire" | "topup" | "reclaim" | "configure" | "pull" | "redeem" | "withdraw" | "setpool";
 
 function lamportsToSol(raw: string): number {
   return Number(BigInt(raw)) / 1e9;
@@ -770,6 +771,12 @@ function BigRedCard({
           This launch is Gold Standard — its holders share is its contract — so Big Red isn&rsquo;t offered on it.
         </p>
       ) : null}
+      {readBack === "zeroCap" ? (
+        <p className="max-w-xl text-[13px] leading-relaxed text-ink-400">
+          This launch is Zero Capital — the creator grant is its contract — so Big Red isn&rsquo;t offered on it,
+          as the create card said. Your grant is under My launches.
+        </p>
+      ) : null}
 
       {!eligible ? (
         <EmptyState
@@ -782,7 +789,8 @@ function BigRedCard({
       ) : isSolana ? (
         <SolanaBigRedCard
           launch={launch}
-          goldStandard={readBack === "goldStandard"}
+          goldStandard={bigRedNotOffered(readBack)}
+          notOfferedLabel={CONTRACT_READ_BACK_LABEL[readBack]}
           usd={usd}
           read={read}
           loading={loading}
@@ -817,7 +825,18 @@ function BigRedCard({
           walletAddress={evm.walletAddress}
           topUpInput={topUpInput}
           setTopUpInput={setTopUpInput}
-          onFire={(vault) => act("fire", () => evm.fire(vault), "Fired — the vault bought back and seeded liquidity")}
+          onFire={(vault, auto) =>
+            // AUTO when the vault says its trigger is met: permissionless, and it
+            // closes the one-shot latch — the keeper's own call, from here as the
+            // fallback. Otherwise MANUAL, which is creator-only and leaves the
+            // latch alone.
+            act(
+              "fire",
+              () => evm.fire(vault, { auto }),
+              auto ? "Fired the armed trigger — the vault bought back and seeded liquidity" : "Fired — the vault bought back and seeded liquidity"
+            )
+          }
+          onSetPool={(vault, pool) => act("setpool", () => evm.setPool(vault, pool), "Pool connected — the vault can fire")}
           onTopUp={(vault, wei) => act("topup", () => evm.topUp(vault, wei), "Vault topped up")}
           onPull={(vault) => act("pull", () => evm.pull(vault), "Accrued dev share pulled into the vault")}
           onWithdraw={(vault, wei) => act("withdraw", () => evm.withdrawQuote(vault, wei), "Pot withdrawn to your wallet")}
@@ -869,6 +888,9 @@ function SolanaBigRedCard(props: {
    *  top-up of a pot that would never fire). Disable / Reclaim stay for a row
    *  the chain already carries Big Red on. */
   goldStandard: boolean;
+  /** The contract's label for the withheld-control titles ("Gold Standard",
+   *  "Zero Capital") — the read-back decides which contracts withhold. */
+  notOfferedLabel: string;
   usd: ReturnType<typeof useUsdDisplay>;
   read: BigRedReadPayload | null;
   loading: boolean;
@@ -1119,7 +1141,7 @@ function SolanaBigRedCard(props: {
           icon={<Flame size={15} />}
           label={busy === "fire" ? "Firing…" : autoArmed && canAuto ? "Fire (auto trigger met)" : "Fire now"}
           disabled={busy !== null || notOffered || !(canAuto || canManual)}
-          title={notOffered ? "Big Red isn't offered on a Gold Standard launch" : fireTitle}
+          title={notOffered ? `Big Red isn't offered on a ${props.notOfferedLabel} launch` : fireTitle}
           onClick={props.onFire}
         />
         <div className="inline-flex items-stretch overflow-hidden rounded-xl ring-1 ring-inset ring-white/5">
@@ -1141,7 +1163,7 @@ function SolanaBigRedCard(props: {
             disabled={busy !== null || notOffered || !walletAddress || topUpAmount === null}
             title={
               notOffered
-                ? "Big Red isn't offered on a Gold Standard launch"
+                ? `Big Red isn't offered on a ${props.notOfferedLabel} launch`
                 : !walletAddress
                 ? "Connect your Sigma wallet"
                 : topUpAmount === null
@@ -1226,7 +1248,8 @@ function RobinhoodBigRedCard(props: {
   walletAddress: string | null;
   topUpInput: string;
   setTopUpInput: (v: string) => void;
-  onFire: (vault: `0x${string}`) => void;
+  onFire: (vault: `0x${string}`, auto: boolean) => void;
+  onSetPool: (vault: `0x${string}`, pool: `0x${string}`) => void;
   onTopUp: (vault: `0x${string}`, wei: bigint) => void;
   onPull: (vault: `0x${string}`) => void;
   onWithdraw: (vault: `0x${string}`, wei: bigint) => void;
@@ -1261,14 +1284,20 @@ function RobinhoodBigRedCard(props: {
   const fireTitle = !walletAddress
     ? "Connect your Sigma wallet"
     : !v.pool
-      ? "No pool yet — the vault fires against the AMM after graduation"
-      : v.canAutoFire
-        ? "The automatic trigger is met — anyone may fire"
-        : !isCreator
-          ? "Only the token's creator can fire manually"
-          : v.balanceWei === 0n
-            ? "The vault holds nothing to fire — pull accrued fees or top it up"
-            : "fire(manual) — buys back and seeds liquidity at the vault's split";
+      ? v.marketPool
+        ? "Connect the pool first — the vault cannot fire until its creator points it at the pool"
+        : "No pool yet — the vault fires against the AMM after graduation"
+      : !isCreator
+        ? "Only the token's creator can fire manually"
+        : v.balanceWei === 0n
+          ? "The vault holds nothing to fire — pull accrued fees or top it up"
+          : "fire(manual) — buys back and seeds liquidity at the vault's split; the one-shot automatic trigger stays armed";
+  // The keeper's own call, from here as the fallback: permissionless, closes the
+  // one-shot. Its OWN button, so the creator keeps manual firing whatever the
+  // trigger says — one button deciding for them took the manual path away.
+  const autoTitle = !walletAddress
+    ? "Connect your Sigma wallet"
+    : "fire(auto) — the trigger is met: anyone may send it, and it closes the one-shot. The keeper normally sends it; this is the fallback.";
 
   return (
     <div className={cn(CARD, "p-5")}>
@@ -1287,21 +1316,64 @@ function RobinhoodBigRedCard(props: {
       <div className="mt-5 grid gap-3 sm:grid-cols-3">
         <Stat
           label="Auto-fire trigger"
-          value={v.autoTriggerMarketCapWei > 0n ? `${(Number(v.autoTriggerMarketCapWei) / 1e18).toFixed(2)} ETH market cap` : "Manual only"}
-          sub={v.autoTriggerMarketCapWei > 0n ? (v.autoFired ? "Fired — one-shot, latched" : v.canAutoFire ? "Reached — anyone may fire" : "Armed") : undefined}
+          value={v.autoTriggerMarketCapWei > 0n ? `${usd.compact(Number(v.autoTriggerMarketCapWei) / 1e18)} market cap` : "Manual only"}
+          sub={
+            v.autoTriggerMarketCapWei > 0n
+              ? `${fmtNative(Number(v.autoTriggerMarketCapWei) / 1e18, "ETH")} on chain · ` +
+                (v.autoFired
+                ? "Fired — one-shot, latched"
+                : v.canAutoFire
+                  ? "Reached — the keeper fires it; anyone may"
+                  : !v.pool
+                    ? "Waits for the pool to be connected"
+                    : "Armed")
+              : undefined
+          }
         />
         <Stat label="Vault balance" value={usd.compact(potEth)} sub={`${fmtNative(potEth, "ETH")} · ${v.claimableWei > 0n ? `${fmtNative(Number(v.claimableWei) / 1e18, "ETH")} accrued, not yet pulled` : "all accrued fees pulled"}`} />
-        <Stat label="Pool" value={v.pool ? "Set" : "Not yet"} sub={v.pool ? `${v.firings} firing(s) · LP shares ${v.poolShares.toString()}` : "setPool runs at graduation"} />
+        <Stat
+          label="Pool"
+          value={v.pool ? "Connected" : v.marketPool ? "Not connected" : "Not yet"}
+          sub={
+            v.pool
+              ? `${v.firings} firing(s) · LP shares ${v.poolShares.toString()}`
+              : v.marketPool
+                ? "Graduated — connect the pool so the vault can fire"
+                : "The pool exists after graduation"
+          }
+        />
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <ActionButton
           primary
           icon={<Flame size={15} />}
           label={busy === "fire" ? "Firing…" : "Fire now"}
-          disabled={busy !== null || !walletAddress || !v.pool || !(v.canAutoFire || (isCreator && v.balanceWei > 0n))}
+          disabled={busy !== null || !walletAddress || !v.pool || !isCreator || v.balanceWei === 0n}
           title={fireTitle}
-          onClick={() => props.onFire(v.vault)}
+          onClick={() => props.onFire(v.vault, false)}
         />
+        {v.canAutoFire ? (
+          <ActionButton
+            icon={<Flame size={15} />}
+            label={busy === "fire" ? "Firing…" : "Fire auto trigger"}
+            disabled={busy !== null || !walletAddress}
+            title={autoTitle}
+            onClick={() => props.onFire(v.vault, true)}
+          />
+        ) : null}
+        {!v.pool && v.marketPool ? (
+          <ActionButton
+            icon={<Droplets size={15} />}
+            label={busy === "setpool" ? "Connecting…" : "Connect pool"}
+            disabled={busy !== null || !isCreator}
+            title={
+              !isCreator
+                ? "Only the token's creator can connect the vault to its pool"
+                : "setPool — one-shot: points the vault at the pool graduation seeded, so it can fire"
+            }
+            onClick={() => props.onSetPool(v.vault, v.marketPool!)}
+          />
+        ) : null}
         <div className="inline-flex items-stretch overflow-hidden rounded-xl ring-1 ring-inset ring-white/5">
           <input
             type="number"
@@ -1909,7 +1981,19 @@ export function TokensPanel({
         }
       />
       {data.launches.length > 0 ? (
-        <LaunchesTable launches={data.launches} onManage={onManage} showFeatures />
+        <>
+          <LaunchesTable launches={data.launches} onManage={onManage} showFeatures />
+          {/* Zero Capital: the composer's card says "claim it from your
+              dashboard when it unlocks" — THIS is where. One card per launch
+              that carries a grant, reading the grant row and the market off
+              chain so the button states Locked / Claimable / Claimed before
+              any prompt. */}
+          {data.launches
+            .filter((l) => Boolean(l.features.zeroCapGrant))
+            .map((l) => (
+              <ZeroCapGrantCard key={l.mint} launch={l} preview={data.demo} />
+            ))}
+        </>
       ) : (
         <EmptyState
           icon={<Coins size={22} />}

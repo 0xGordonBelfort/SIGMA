@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Test} from "forge-std/Test.sol";
-import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {MarketTestBase} from "./MarketTestBase.sol";
+import {SigmaLaunchFactory} from "../../contracts/evm/SigmaLaunchFactory.sol";
+import {SigmaMarket} from "../../contracts/evm/SigmaMarket.sol";
+import {SigmaMarketLens} from "../../contracts/evm/SigmaMarketLens.sol";
 import {SigmaPoolFactory} from "../../contracts/evm/SigmaPoolFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
 import {SigmaBagworkFactory} from "../../contracts/evm/SigmaBagworkFactory.sol";
@@ -18,9 +20,11 @@ import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 /// way a wrong build would break it.
 ///
 /// Fixtures are the binding's (see SigmaBagworkSpec.t.sol) — the Solana 30/85
-/// curve shape in ETH units. No dollar-stable pool: the floor is
+/// curve shape in ETH units, on the per-token venue: SigmaLaunchFactory
+/// creates the launch and its own SigmaMarket is the token's venue (`curve`
+/// below is that market, re-read on every _launch). No dollar-stable pool: the floor is
 /// `SigmaBagworkToken.FLOOR_ETH`, a compiled native-asset constant.
-contract SigmaBagworkFalsificationTest is Test {
+contract SigmaBagworkFalsificationTest is MarketTestBase {
     uint256 internal constant BPS = 10_000;
     uint256 internal constant WINDOW = 24 hours;
     uint256 internal constant INIT_VQ = 30 ether;
@@ -29,7 +33,10 @@ contract SigmaBagworkFalsificationTest is Test {
     address internal constant AUTHORITY_TREASURY = address(0x7EEA);
     address internal constant CREATOR = address(0xC0FFEE);
 
-    SigmaBondingCurve internal curve;
+    SigmaLaunchFactory internal launchpad;
+    SigmaMarketLens internal lens;
+    /// The current launch's own market (set by _launch).
+    SigmaMarket internal curve;
     SigmaBagworkFactory internal factory;
     SigmaBagworkToken internal token;
     SigmaPool internal pool;
@@ -37,11 +44,12 @@ contract SigmaBagworkFalsificationTest is Test {
     address[] internal actors;
 
     function setUp() public {
-        curve = new SigmaBondingCurve(
+        launchpad = _newFactory(
             address(this), AUTHORITY_TREASURY, INIT_VQ, 1 wei, 0, false, address(0), address(new SigmaPoolFactory())
         );
+        lens = _lens(launchpad);
         factory = new SigmaBagworkFactory();
-        curve.setBagworkConfig(address(factory));
+        launchpad.setBagworkConfig(address(factory));
         for (uint160 i = 1; i <= 4; i++) {
             actors.push(address(uint160(0xA0000) + i));
         }
@@ -49,7 +57,8 @@ contract SigmaBagworkFalsificationTest is Test {
 
     function _launch(uint16 taxBps) internal {
         vm.prank(CREATOR);
-        token = SigmaBagworkToken(curve.createBagworkLaunch("Bagwork", "BAG", 0, 0, taxBps, 0));
+        token = SigmaBagworkToken(launchpad.createBagworkLaunch("Bagwork", "BAG", 0, 0, taxBps, 0));
+        curve = _mkt(launchpad, address(token));
         vm.warp(vm.getBlockTimestamp() + 3);
         pool = SigmaPool(payable(address(0)));
     }
@@ -71,7 +80,7 @@ contract SigmaBagworkFalsificationTest is Test {
     }
 
     function _graduate() internal {
-        (,,, uint256 refund) = curve.quoteBuy(address(token), 1_000 ether);
+        (,,, uint256 refund) = lens.quoteBuy(address(token), 1_000 ether);
         uint256 crossing = 1_000 ether - refund;
         vm.deal(address(curve), address(curve).balance + crossing);
         // ⚠️ THE VENUE BUYING FROM ITSELF CAN NAME NO FLOOR (review 2026-11-04).
@@ -433,22 +442,23 @@ contract SigmaBagworkFalsificationTest is Test {
 
     function test_plainLaunch_hasNoBagworkBehaviour() public {
         vm.prank(CREATOR);
-        address plain = curve.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
+        address plain = launchpad.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
+        SigmaMarket plainMarket = _mkt(launchpad, plain); // the plain launch's own venue
         vm.warp(vm.getBlockTimestamp() + 3);
-        assertFalse(curve.isBagwork(plain));
+        assertFalse(plainMarket.isBagwork(plain));
         address a = actors[0];
         vm.deal(a, 1 ether);
         vm.prank(a);
-        curve.buy{value: 1 ether}(plain, 1, address(0), type(uint256).max);
+        plainMarket.buy{value: 1 ether}(plain, 1, address(0), type(uint256).max);
         uint256 bal = SigmaBagworkToken(plain).balanceOf(a);
         // 100% out, by transfer then by sale, with no wall, no tax, no line.
         vm.prank(a);
         SigmaBagworkToken(plain).transfer(actors[1], bal / 2);
         assertEq(SigmaBagworkToken(plain).balanceOf(actors[1]), bal / 2, "a plain token carves no tax");
         vm.prank(a);
-        SigmaBagworkToken(plain).approve(address(curve), bal - bal / 2);
+        SigmaBagworkToken(plain).approve(address(plainMarket), bal - bal / 2);
         vm.prank(a);
-        curve.sell(plain, bal - bal / 2, 0, address(0), type(uint256).max);
+        plainMarket.sell(plain, bal - bal / 2, 0, address(0), type(uint256).max);
         assertEq(SigmaBagworkToken(plain).balanceOf(a), 0, "and has no wall");
     }
 
@@ -534,7 +544,7 @@ contract SigmaBagworkFalsificationTest is Test {
     ///
     /// The first half of this test is that attack landing on the former
     /// arithmetic. The second half is why it is now unreachable: there is no
-    /// venue input to the valuation at all — the getter is gone from the curve,
+    /// venue input to the valuation at all — the getter is gone from the venue,
     /// and the live figure is exactly `mulDiv(balance, ownQuote, ownToken)` on
     /// the launch's OWN pool, asserted to the wei.
     function test_retiredDesign_aHostileStablePoolMovedEveryWall_theConstantCannot() public {
@@ -551,9 +561,15 @@ contract SigmaBagworkFalsificationTest is Test {
         assertLt(underHostile, 1_000e6, "and one re-point of a venue address lifted its wall");
         assertGt(honest / underHostile, 100_000, "by five orders of magnitude, on a bag nobody touched");
 
-        // Why that is now unreachable. 1: the venue no longer exposes the read.
-        (bool found,) = address(curve).staticcall(abi.encodeWithSignature("quoteUsdPool()"));
+        // Why that is now unreachable. 1: the venue no longer exposes the read —
+        // neither the launch factory (which holds the admin setters) nor a
+        // launch's own market (the token's venue).
+        (bool found,) = address(launchpad).staticcall(abi.encodeWithSignature("quoteUsdPool()"));
         assertFalse(found, "the venue must expose NO pool the floor reads: that surface is retired");
+        vm.prank(CREATOR);
+        address someLaunch = launchpad.createBagworkLaunch("Bagwork", "BAG", 0, 0, 300, 0);
+        (found,) = address(_mkt(launchpad, someLaunch)).staticcall(abi.encodeWithSignature("quoteUsdPool()"));
+        assertFalse(found, "nor may a launch's own market: that surface is retired");
 
         // 2: the live valuation is the launch's own spot and nothing else —
         // pinned as an exact equality, so any second input would break it.

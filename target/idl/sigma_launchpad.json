@@ -5363,6 +5363,823 @@
       ]
     },
     {
+      "name": "create_launch_zerocap",
+      "docs": [
+        "`create_launch_split_v2` plus the creator's grant: the same eleven",
+        "arguments in the same order and the same accounts, then sigma_zerocap's",
+        "config, the grant row, the grant vault and the program. The body is v2's",
+        "body with two steps inside it — `record_grant` CPI'd right after the",
+        "split is written (the market PDA signs; it creates the grant row and the",
+        "vault and stamps the unlock), and the grant minted into that vault after",
+        "the curve supply, before the mint authority is revoked. The mint's final",
+        "supply is the curve's 1e9, the grant on top — sized so that",
+        "grant / (curve + grant) is exactly 3%, so with no marketing bucket",
+        "curve holders own exactly 97.0% of the ≈1.031e9 — and any marketing",
+        "bucket, which dilutes the curve and the grant alike (the grant does not",
+        "move with that slider; `zerocap_grant_share_tests` pins the share at",
+        "each end of it).",
+        "",
+        "A NEW instruction rather than a flag on v2 for the reason v2 was not a",
+        "flag on v1: v2 is deployed wire, and Anchor's dispatch ignores trailing",
+        "bytes, so a grant request sent to the old program would silently become",
+        "a plain split launch. With its own door, a client that ships before the",
+        "redeploy fails loudly (InstructionFallbackNotFound, nothing written).",
+        "",
+        "The grant's size is not an argument: it is sigma_zerocap's `GRANT_BPS`",
+        "(300 bps of curve + grant: 30,927,835.05… tokens, 1e15 × 300 / 9_700",
+        "floored — founder change 3, \"exactly 3%, not 30 million flat\"; the",
+        "founder named the figure, so it is one constant and does not scale",
+        "with a marketing bucket), computed by its",
+        "`math::grant_amount` — one constant, overruled in one place, never",
+        "mis-sent by a hand-built create. The unlock (the FDV in lamports at",
+        "which `claim` opens, ≈ $10K) is likewise not an argument: there is no",
+        "SOL/USD rate on chain, so it sits on sigma_zerocap's authority-tuned",
+        "`ZeroCapConfig` and `record_grant` stamps the value into the grant,",
+        "which a later retune never moves. `initialize_config` must have run on",
+        "the cluster first; otherwise `ZeroCapAccountsMissing`.",
+        "",
+        "The fee split is Gold's — 130 bps, 60 Sigma / 20 LP / 50 creator leg",
+        "across the three free sliders — and trades route by the split record:",
+        "a Zero Capital market IS a split market on every other path — except",
+        "one: like a Bagwork market it carries the native-SOL quote lock, so",
+        "`init_quote_config` can never re-denominate it (the `quote_lock` slot",
+        "says why: the grant's unlock is a lamport figure)."
+      ],
+      "discriminator": [
+        142,
+        88,
+        58,
+        104,
+        160,
+        22,
+        85,
+        181
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "docs": [
+            "The Token-2022 mint the client initialized in this transaction with the",
+            "composite (sigma_gold) hook; authority = the market PDA, revoked in the",
+            "handler after the mint. Not `init`: Anchor cannot express the extension."
+          ],
+          "writable": true
+        },
+        {
+          "name": "vault_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "big_red_state",
+          "docs": [
+            "Big Red config + latch, created for every launch — see CreateLaunch.",
+            "Armed later only when the split gives the dev a share (O3)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  105,
+                  103,
+                  114,
+                  101,
+                  100,
+                  95,
+                  115,
+                  116,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "gold_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                128,
+                148,
+                220,
+                35,
+                24,
+                183,
+                168,
+                131,
+                107,
+                32,
+                129,
+                71,
+                44,
+                97,
+                11,
+                87,
+                196,
+                129,
+                32,
+                177,
+                165,
+                150,
+                176,
+                148,
+                114,
+                126,
+                75,
+                32,
+                210,
+                199,
+                78,
+                127
+              ]
+            }
+          }
+        },
+        {
+          "name": "gold_vault",
+          "docs": [
+            "system-owned PDA the CPI makes rent-exempt."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  111,
+                  108,
+                  100,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                128,
+                148,
+                220,
+                35,
+                24,
+                183,
+                168,
+                131,
+                107,
+                32,
+                129,
+                71,
+                44,
+                97,
+                11,
+                87,
+                196,
+                129,
+                32,
+                177,
+                165,
+                150,
+                176,
+                148,
+                114,
+                126,
+                75,
+                32,
+                210,
+                199,
+                78,
+                127
+              ]
+            }
+          }
+        },
+        {
+          "name": "extra_account_meta_list",
+          "docs": [
+            "hook's validation account, created by the CPI."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  116,
+                  114,
+                  97,
+                  45,
+                  97,
+                  99,
+                  99,
+                  111,
+                  117,
+                  110,
+                  116,
+                  45,
+                  109,
+                  101,
+                  116,
+                  97,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                128,
+                148,
+                220,
+                35,
+                24,
+                183,
+                168,
+                131,
+                107,
+                32,
+                129,
+                71,
+                44,
+                97,
+                11,
+                87,
+                196,
+                129,
+                32,
+                177,
+                165,
+                150,
+                176,
+                148,
+                114,
+                126,
+                75,
+                32,
+                210,
+                199,
+                78,
+                127
+              ]
+            }
+          }
+        },
+        {
+          "name": "launch_split",
+          "docs": [
+            "The locked division of the creator leg."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  112,
+                  108,
+                  105,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketing_allocation",
+          "docs": [
+            "The marketing ledger — present exactly when `marketing_bps > 0`."
+          ],
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  99,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "marketing_vault",
+          "docs": [
+            "The airdrop bucket — authority = the MARKET PDA, which signs every",
+            "claim transfer and the settle burn. Present exactly when the ledger is."
+          ],
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116,
+                  105,
+                  110,
+                  103,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "gold_program",
+          "address": "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "rent",
+          "address": "SysvarRent111111111111111111111111111111111"
+        },
+        {
+          "name": "zerocap_config",
+          "docs": [
+            "unlock, read by the `record_grant` CPI and stamped into the grant. Must",
+            "already exist (`initialize_config`); refused `ZeroCapAccountsMissing`",
+            "when it does not."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                55,
+                190,
+                54,
+                55,
+                173,
+                23,
+                2,
+                206,
+                202,
+                43,
+                15,
+                141,
+                137,
+                130,
+                41,
+                59,
+                72,
+                34,
+                107,
+                29,
+                26,
+                129,
+                227,
+                143,
+                11,
+                28,
+                217,
+                75,
+                193,
+                240,
+                101,
+                171
+              ]
+            }
+          }
+        },
+        {
+          "name": "zerocap_grant",
+          "docs": [
+            "the CPI (mint, creator, amount, the stamped unlock, timestamps)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                55,
+                190,
+                54,
+                55,
+                173,
+                23,
+                2,
+                206,
+                202,
+                43,
+                15,
+                141,
+                137,
+                130,
+                41,
+                59,
+                72,
+                34,
+                107,
+                29,
+                26,
+                129,
+                227,
+                143,
+                11,
+                28,
+                217,
+                75,
+                193,
+                240,
+                101,
+                171
+              ]
+            }
+          }
+        },
+        {
+          "name": "zerocap_vault",
+          "docs": [
+            "account the CPI creates with the grant PDA as authority and this",
+            "handler then mints the grant into. Only `claim` can sign it out."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  122,
+                  101,
+                  114,
+                  111,
+                  99,
+                  97,
+                  112,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                55,
+                190,
+                54,
+                55,
+                173,
+                23,
+                2,
+                206,
+                202,
+                43,
+                15,
+                141,
+                137,
+                130,
+                41,
+                59,
+                72,
+                34,
+                107,
+                29,
+                26,
+                129,
+                227,
+                143,
+                11,
+                28,
+                217,
+                75,
+                193,
+                240,
+                101,
+                171
+              ]
+            }
+          }
+        },
+        {
+          "name": "zerocap_program",
+          "address": "4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2"
+        },
+        {
+          "name": "quote_lock",
+          "docs": [
+            "THE NATIVE-SOL QUOTE LOCK, as `create_launch_bagwork` carries it — a",
+            "squat on [\"quote_vault\", mint], the address `InitQuoteConfig.quote_vault`",
+            "is `init` on, so `init_quote_config` fails in the system program's",
+            "`allocate` for the rest of this market's life (`NativeQuoteLock`'s",
+            "docblock in state.rs has the mechanism; the Bagwork slot's docblock has",
+            "why it is this seed and not [\"quote\", mint]).",
+            "",
+            "WHY A ZERO CAPITAL LAUNCH NEEDS IT. sigma_zerocap's `claim` reads",
+            "`virtual_sol` as LAMPORTS and compares the FDV it computes against an",
+            "unlock stamped in lamports. `init_quote_config` is creator-gated and",
+            "admits a split market whose `holders_bps` is 0 — a split the free",
+            "sliders (F1) allow — after which `virtual_sol` counts a 9-decimal",
+            "quote asset's base units instead. A quote worth a fraction of SOL (or",
+            "one the creator minted) then carries the \"FDV\" past the unlock at a",
+            "market cap of cents, and the F2 freeze is void. The spec is SOL-only",
+            "for v1, so the denomination is locked at create rather than policed",
+            "at claim: the refusal is the runtime account model, which no caller",
+            "can skip and no omitted account can soften. APPENDED after the four",
+            "zerocap slots so the IDL's list only grows."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  113,
+                  117,
+                  111,
+                  116,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": {
+            "defined": {
+              "name": "LaunchMode"
+            }
+          }
+        },
+        {
+          "name": "whitelist_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "delay_seconds",
+          "type": "u32"
+        },
+        {
+          "name": "hour_utc",
+          "type": "u8"
+        },
+        {
+          "name": "team_wallet",
+          "type": "pubkey"
+        },
+        {
+          "name": "team_bps",
+          "type": "u16"
+        },
+        {
+          "name": "dev_bps",
+          "type": "u16"
+        },
+        {
+          "name": "holders_bps",
+          "type": "u16"
+        },
+        {
+          "name": "marketing_bps",
+          "type": "u16"
+        },
+        {
+          "name": "marketing_window_seconds",
+          "type": "u32"
+        },
+        {
+          "name": "marketing_mode",
+          "type": "u8"
+        }
+      ]
+    },
+    {
       "name": "execute_big_red",
       "docs": [
         "Fire Big Red. Spends up to a depth-capped slice of the vault on:",
@@ -6484,6 +7301,8 @@
         "(SystemError::AccountAlreadyInUse, 0x0)",
         "```",
         "",
+        "(fenced as `text` because rustdoc reads an indented block as a Rust",
+        "doctest and `cargo test` compiled this log line as code and failed)",
         "during `try_accounts`, BEFORE the handler body runs. There is no",
         "`LaunchpadError` for it and there deliberately cannot be: the refusal is",
         "the runtime account model rather than a branch in this program, which is",
@@ -10588,6 +11407,11 @@
       "code": 6114,
       "name": "MinTokensOutZero",
       "msg": "min_tokens_out must be greater than zero: a zero floor lets a bad fill settle silently"
+    },
+    {
+      "code": 6115,
+      "name": "ZeroCapAccountsMissing",
+      "msg": "a Zero Capital launch needs the zerocap config, grant and vault accounts on the wire"
     }
   ],
   "types": [

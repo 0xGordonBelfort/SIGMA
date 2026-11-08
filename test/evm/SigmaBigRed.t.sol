@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Test, Vm} from "forge-std/Test.sol";
-import {SigmaBondingCurve} from "../../contracts/evm/SigmaBondingCurve.sol";
+import {Vm} from "forge-std/Test.sol";
+import {MarketTestBase} from "./MarketTestBase.sol";
+import {SigmaLaunchFactory} from "../../contracts/evm/SigmaLaunchFactory.sol";
+import {SigmaMarket} from "../../contracts/evm/SigmaMarket.sol";
+import {SigmaMarketLens} from "../../contracts/evm/SigmaMarketLens.sol";
 import {SigmaBigRed} from "../../contracts/evm/SigmaBigRed.sol";
 import {SigmaBigRedFactory} from "../../contracts/evm/SigmaBigRedFactory.sol";
 import {SigmaPool} from "../../contracts/evm/SigmaPool.sol";
@@ -28,8 +31,17 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// zero — and the vault's budget clamps to nothing. That is the clamp working, not
 /// a bug; `_seed` rolls one block so the tests measure the clamp against a real
 /// depth.
-contract SigmaBigRedTest is Test {
-    SigmaBondingCurve internal curve;
+///
+/// ── THE PER-TOKEN VENUE ──
+/// Ported from the shared SigmaBondingCurve: creates go through
+/// SigmaLaunchFactory (`launchpad`), every trade / claim / graduation through
+/// the token's own SigmaMarket (`_m(token)`), quotes through SigmaMarketLens.
+/// The vault is created by the MARKET's constructor, so its `curve` is the
+/// market and `pull()` sweeps that market's `claimable`. Balances are per
+/// market: a payee's accrual on one market is not visible on another.
+contract SigmaBigRedTest is MarketTestBase {
+    SigmaLaunchFactory internal launchpad;
+    SigmaMarketLens internal lens;
     SigmaBigRedFactory internal factory;
     SigmaPoolFactory internal poolFactory;
 
@@ -54,9 +66,10 @@ contract SigmaBigRedTest is Test {
     function setUp() public {
         factory = new SigmaBigRedFactory();
         poolFactory = new SigmaPoolFactory();
-        curve = new SigmaBondingCurve(
+        launchpad = _newFactory(
             AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(factory), address(poolFactory)
         );
+        lens = _lens(launchpad);
         vm.deal(CREATOR, 100 ether);
         vm.deal(BUYER, 100 ether);
         vm.deal(STRANGER, 100 ether);
@@ -65,12 +78,21 @@ contract SigmaBigRedTest is Test {
 
     /* ── fixtures ────────────────────────────────────────────────────────── */
 
-    /// `markets` is public; its 18-element tuple's slot 11 is `bigRed`. Exact
-    /// arity on purpose — see FeeSplit.t.sol.
+    /// Each launch's market, recorded at create so `_m` makes no external
+    /// call: a `vm.prank` placed before `_m(token).buy(...)` must reach the
+    /// trade, not a `marketOf` lookup.
+    mapping(address => SigmaMarket) internal marketFor;
+
+    /// The token's own market (registered by the factory at create).
+    function _m(address token) internal view returns (SigmaMarket m) {
+        m = marketFor[token];
+        if (address(m) == address(0)) m = _mkt(launchpad, token);
+    }
+
+    /// `markets(token)`'s slot 11 is `bigRed` (read by name through
+    /// MarketTestBase._view, which keeps the exact 18-element arity).
     function _vaultOf(address token) internal view returns (SigmaBigRed vault) {
-        address bigRed;
-        ( , , , , , , , , , , , bigRed, , , , , , ) = curve.markets(token);
-        vault = SigmaBigRed(payable(bigRed));
+        vault = SigmaBigRed(payable(_view(_m(token)).bigRed));
     }
 
     function _launch(uint16 buybackBps, uint256 trigger) internal returns (address token, SigmaBigRed vault) {
@@ -85,9 +107,10 @@ contract SigmaBigRedTest is Test {
         returns (address token, SigmaBigRed vault)
     {
         vm.prank(creator);
-        token = curve.createLaunchSplit(
+        token = launchpad.createLaunchSplit(
             "BigRed", "BRED", 0, 255, address(0), 0, 70, 0, buybackBps, trigger
         );
+        marketFor[token] = _mkt(launchpad, token);
         vault = _vaultOf(token);
         vm.warp(vm.getBlockTimestamp() + 10); // past the snipe window
     }
@@ -100,7 +123,8 @@ contract SigmaBigRedTest is Test {
         returns (address token, SigmaBigRed vault)
     {
         vm.prank(creator);
-        token = curve.createLaunchSplit("BigRed", "BRED", 0, 255, PARTNER, 10, 60, 0, buybackBps, 0);
+        token = launchpad.createLaunchSplit("BigRed", "BRED", 0, 255, PARTNER, 10, 60, 0, buybackBps, 0);
+        marketFor[token] = _mkt(launchpad, token);
         vault = _vaultOf(token);
         vm.warp(vm.getBlockTimestamp() + 10);
     }
@@ -108,7 +132,7 @@ contract SigmaBigRedTest is Test {
     /// Slot 8 of the same 18-element tuple: `protocolFeeReserve`, Sigma's leg,
     /// held rather than credited during bonding. Exact arity, as above.
     function _protoReserve(address token) internal view returns (uint256 protoRes) {
-        ( , , , , , , , , protoRes, , , , , , , , , ) = curve.markets(token);
+        protoRes = _view(_m(token)).protocolFeeReserve;
     }
 
     /* ── the legs, derived from the curve's own constants ────────────────── */
@@ -123,18 +147,18 @@ contract SigmaBigRedTest is Test {
 
     function _fee(uint256 amount) internal view returns (uint256) {
         // Rounded UP, as the curve's feeCut does since review fix EVM-10.
-        return curve.feeCut(amount, curve.TRADE_FEE_BPS());
+        return _feeCut(amount, launchpad.TRADE_FEE_BPS());
     }
 
     /// The whole creator leg, 70 bps of the fee — what the vault takes on an
     /// all-dev market.
     function _wholeLeg(uint256 fee) internal view returns (uint256) {
-        return (fee * curve.CREATOR_FEE_BPS()) / curve.TRADE_FEE_BPS();
+        return (fee * launchpad.CREATOR_FEE_BPS()) / launchpad.TRADE_FEE_BPS();
     }
 
     /// `bps` of the leg — a team or holders share.
     function _share(uint256 fee, uint16 bps) internal view returns (uint256) {
-        return (_wholeLeg(fee) * bps) / curve.CREATOR_FEE_BPS();
+        return (_wholeLeg(fee) * bps) / launchpad.CREATOR_FEE_BPS();
     }
 
     /// The dev share of a 10 / 60 / 0 market: the leg less the team's 10.
@@ -143,7 +167,7 @@ contract SigmaBigRedTest is Test {
     }
 
     function _lp(uint256 fee) internal view returns (uint256) {
-        return (fee * curve.LP_FEE_BPS()) / curve.TRADE_FEE_BPS();
+        return (fee * launchpad.LP_FEE_BPS()) / launchpad.TRADE_FEE_BPS();
     }
 
     /// Sigma's leg as the REMAINDER `_routeFee` actually books.
@@ -155,10 +179,10 @@ contract SigmaBigRedTest is Test {
     /// and roll a block so the pre-block depth is populated.
     function _seed(address token, SigmaBigRed vault) internal returns (SigmaPool pool) {
         vm.prank(BUYER);
-        curve.buy{value: 10 ether}(token, 1, address(0), type(uint256).max); // clamps to the curve's remaining supply
-        curve.graduate(token);
+        _m(token).buy{value: 10 ether}(token, 1, address(0), type(uint256).max); // clamps to the curve's remaining supply
+        _m(token).graduate(token);
         vm.prank(AUTHORITY);
-        pool = SigmaPool(payable(curve.migrate(token)));
+        pool = SigmaPool(payable(_m(token).migrate(token)));
         vm.prank(CREATOR);
         vault.setPool(address(pool));
         vm.roll(block.number + 1);
@@ -193,7 +217,7 @@ contract SigmaBigRedTest is Test {
         assertTrue(address(vault) != address(0), "createLaunchSplit with a buyback split must attach a vault");
         assertEq(vault.creator(), CREATOR);
         assertEq(vault.token(), token);
-        assertEq(vault.curve(), address(curve));
+        assertEq(vault.curve(), address(_m(token)), "the vault reports to the token's own market");
         assertEq(uint256(vault.buybackBps()), 5000);
         assertEq(vault.autoTriggerMarketCap(), 1 ether);
         assertEq(vault.pool(), address(0), "no pool before graduation");
@@ -203,22 +227,24 @@ contract SigmaBigRedTest is Test {
 
     function test_CreateWithoutSplit_AttachesNoVault() public {
         vm.prank(CREATOR);
-        address token = curve.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
+        address token = launchpad.createLaunchSplit("Plain", "PLN", 0, 255, address(0), 0, 70, 0, 0, 0);
+        marketFor[token] = _mkt(launchpad, token);
         assertEq(address(_vaultOf(token)), address(0), "0 bps is the request for no Big Red");
     }
 
     function test_CreateRefusesSplitAboveDenominator() public {
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.FeeTooHigh.selector);
-        curve.createLaunchSplit("X", "X", 0, 255, address(0), 0, 70, 0, 10_001, 0);
+        // Raised by the market's constructor, bubbled through the deployer.
+        vm.expectRevert(SigmaMarket.FeeTooHigh.selector);
+        launchpad.createLaunchSplit("X", "X", 0, 255, address(0), 0, 70, 0, 10_001, 0);
     }
 
     function test_CreateRefusesWhenFactoryUnset() public {
-        SigmaBondingCurve bare = new SigmaBondingCurve(
+        SigmaLaunchFactory bare = _newFactory(
             AUTHORITY, TREASURY, INIT_VQ, MIN_BUY, 0, false, address(0), address(new SigmaPoolFactory())
         );
         vm.prank(CREATOR);
-        vm.expectRevert(SigmaBondingCurve.ZeroAddress.selector);
+        vm.expectRevert(SigmaMarket.ZeroAddress.selector);
         bare.createLaunchSplit("X", "X", 0, 255, address(0), 0, 70, 0, 5000, 0);
     }
 
@@ -238,16 +264,16 @@ contract SigmaBigRedTest is Test {
         // mobile type (uint64) and 1.3e20 overflows it before the division.
         uint256 spend = 1 ether;
         vm.prank(BUYER);
-        curve.buy{value: spend}(token, 1, address(0), type(uint256).max);
+        _m(token).buy{value: spend}(token, 1, address(0), type(uint256).max);
         uint256 fee = _fee(spend);
         uint256 leg = _wholeLeg(fee);
-        assertEq(curve.claimable(address(vault)), leg, "the vault holds the creator leg");
-        assertEq(curve.claimable(CREATOR), 0, "the creator is not paid directly");
+        assertEq(_m(token).claimable(address(vault)), leg, "the vault holds the creator leg");
+        assertEq(_m(token).claimable(CREATOR), 0, "the creator is not paid directly");
 
         vm.prank(STRANGER);
         vault.pull();
         assertEq(address(vault).balance, leg, "pull() moved the leg in, to the wei");
-        assertEq(curve.claimable(address(vault)), 0);
+        assertEq(_m(token).claimable(address(vault)), 0);
 
         vm.expectRevert(SigmaBigRed.NothingToClaim.selector);
         vault.pull();
@@ -299,23 +325,23 @@ contract SigmaBigRedTest is Test {
 
         uint256 spend = 1 ether; // typed, not a bare literal — see the twin above
         vm.prank(BUYER);
-        curve.buy{value: spend}(token, 1, address(0), type(uint256).max);
+        _m(token).buy{value: spend}(token, 1, address(0), type(uint256).max);
         uint256 fee = _fee(spend);
 
         assertEq(
-            curve.claimable(address(vault)),
+            _m(token).claimable(address(vault)),
             _devOf10_60(fee),
             "the vault takes the DEV share of the leg"
         );
-        assertEq(curve.claimable(PARTNER), _share(fee, 10), "the team wallet takes its own share");
-        assertEq(curve.claimable(CREATOR), 0, "the creator is paid directly on neither leg");
+        assertEq(_m(token).claimable(PARTNER), _share(fee, 10), "the team wallet takes its own share");
+        assertEq(_m(token).claimable(CREATOR), 0, "the creator is paid directly on neither leg");
         assertEq(_protoReserve(token), _sigmaLeg(fee), "and Sigma's leg is not involved");
 
         // CONSERVATION: the two payees together are the same gross creator leg
         // the unreferred vault above took alone. This is the assertion that
         // would fail if the slice were ever charged "on top" of the leg.
         assertEq(
-            curve.claimable(address(vault)) + curve.claimable(PARTNER),
+            _m(token).claimable(address(vault)) + _m(token).claimable(PARTNER),
             _wholeLeg(fee),
             "vault + partner == the gross creator leg, to the wei"
         );
@@ -327,12 +353,12 @@ contract SigmaBigRedTest is Test {
         vm.prank(STRANGER);
         vault.pull();
         assertEq(address(vault).balance, _devOf10_60(fee), "pull() moved the vault's 60 in");
-        assertEq(curve.claimable(address(vault)), 0, "and cleared the vault's balance");
+        assertEq(_m(token).claimable(address(vault)), 0, "and cleared the vault's balance");
 
         vm.prank(PARTNER);
-        curve.claim();
+        _m(token).claim();
         assertEq(PARTNER.balance, _share(fee, 10), "the partner claimed its 10, to the wei");
-        assertEq(curve.claimable(PARTNER), 0, "and its balance is cleared");
+        assertEq(_m(token).claimable(PARTNER), 0, "and its balance is cleared");
     }
 
     /// PROPERTY 1 ON A VAULT MARKET: Sigma's leg is a function of the fee alone.
@@ -348,9 +374,9 @@ contract SigmaBigRedTest is Test {
 
         uint256 spend = 1 ether;
         vm.prank(BUYER);
-        curve.buy{value: spend}(referred, 1, address(0), type(uint256).max);
+        _m(referred).buy{value: spend}(referred, 1, address(0), type(uint256).max);
         vm.prank(BUYER);
-        curve.buy{value: spend}(control, 1, address(0), type(uint256).max);
+        _m(control).buy{value: spend}(control, 1, address(0), type(uint256).max);
 
         assertGt(_protoReserve(referred), 0, "fixture: the buys actually accrued");
         assertEq(
@@ -358,18 +384,20 @@ contract SigmaBigRedTest is Test {
         );
 
         // The LP leg too, read off the same tuple's slot 7.
-        ( , , , , , , , uint256 lpReferred, , , , , , , , , , ) = curve.markets(referred);
-        ( , , , , , , , uint256 lpControl, , , , , , , , , , ) = curve.markets(control);
+        uint256 lpReferred = _view(_m(referred)).lpFeeReserve;
+        uint256 lpControl = _view(_m(control)).lpFeeReserve;
         assertEq(lpReferred, lpControl, "nor must the LP's");
 
         // And the leg is conserved across the two vaults: the referred market's
         // vault plus its partner equals what the control's vault took alone.
+        // (Per market: each vault's and the partner's balance is on its own
+        // market's contract.)
         assertEq(
-            curve.claimable(address(referredVault)) + curve.claimable(PARTNER),
-            curve.claimable(address(controlVault)),
+            _m(referred).claimable(address(referredVault)) + _m(referred).claimable(PARTNER),
+            _m(control).claimable(address(controlVault)),
             "referred vault + partner == the unreferred vault's whole leg"
         );
-        assertGt(curve.claimable(PARTNER), 0, "fixture: the partner was actually paid");
+        assertGt(_m(referred).claimable(PARTNER), 0, "fixture: the partner was actually paid");
     }
 
     /// The sell path routes through the same `_routeFee`, so the rule must
@@ -380,9 +408,9 @@ contract SigmaBigRedTest is Test {
         (address token, SigmaBigRed vault) = _launchWithTeam(CREATOR, 5000);
 
         vm.prank(BUYER);
-        curve.buy{value: 1 ether}(token, 1, address(0), type(uint256).max);
-        uint256 vaultBefore = curve.claimable(address(vault));
-        uint256 partnerBefore = curve.claimable(PARTNER);
+        _m(token).buy{value: 1 ether}(token, 1, address(0), type(uint256).max);
+        uint256 vaultBefore = _m(token).claimable(address(vault));
+        uint256 partnerBefore = _m(token).claimable(PARTNER);
 
         // Half, so sell()'s clamp to realQuoteReserves stays out of the
         // comparison — a sole holder's 100% sell is owed one wei more than the
@@ -390,31 +418,31 @@ contract SigmaBigRedTest is Test {
         uint256 half = IERC20(token).balanceOf(BUYER) / 2;
         // From the contract's own view: sellQuoteOut inverts the curve, and an
         // expectation written here would be a second implementation of it.
-        ( , uint256 sellFee) = curve.quoteSell(token, half);
+        ( , uint256 sellFee) = lens.quoteSell(token, half);
         assertGt(sellFee, 0, "fixture: the sell charges a fee");
         vm.prank(BUYER);
-        IERC20(token).approve(address(curve), half);
+        IERC20(token).approve(address(_m(token)), half);
         vm.prank(BUYER);
-        curve.sell(token, half, 0, address(0), type(uint256).max);
+        _m(token).sell(token, half, 0, address(0), type(uint256).max);
 
         assertEq(
-            curve.claimable(address(vault)) - vaultBefore,
+            _m(token).claimable(address(vault)) - vaultBefore,
             _devOf10_60(sellFee),
             "the sell's dev share went to the vault"
         );
         assertEq(
-            curve.claimable(PARTNER) - partnerBefore,
+            _m(token).claimable(PARTNER) - partnerBefore,
             _share(sellFee, 10),
             "and the sell's team share to the partner"
         );
-        assertEq(curve.claimable(CREATOR), 0, "the creator still takes nothing directly");
+        assertEq(_m(token).claimable(CREATOR), 0, "the creator still takes nothing directly");
     }
 
     /* ── 3. setPool ──────────────────────────────────────────────────────── */
 
     function test_SetPool_Guards() public {
         (address token, SigmaBigRed vault) = _launch(5000, 0);
-        SigmaPool unseeded = new SigmaPool(address(curve), token, CREATOR, TREASURY);
+        SigmaPool unseeded = new SigmaPool(address(_m(token)), token, CREATOR, TREASURY, address(0));
 
         vm.prank(STRANGER);
         vm.expectRevert(SigmaBigRed.NotCreator.selector);
@@ -424,12 +452,12 @@ contract SigmaBigRedTest is Test {
         vm.expectRevert(SigmaBigRed.PoolNotSeeded.selector);
         vault.setPool(address(unseeded));
 
-        SigmaPool wrongToken = new SigmaPool(address(curve), address(0xDEAD), CREATOR, TREASURY);
+        SigmaPool wrongToken = new SigmaPool(address(_m(token)), address(0xDEAD), CREATOR, TREASURY, address(0));
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBigRed.WrongPoolToken.selector);
         vault.setPool(address(wrongToken));
 
-        SigmaPool wrongPad = new SigmaPool(address(0xDEAD), token, CREATOR, TREASURY);
+        SigmaPool wrongPad = new SigmaPool(address(0xDEAD), token, CREATOR, TREASURY, address(0));
         vm.prank(CREATOR);
         vm.expectRevert(SigmaBigRed.WrongPoolLaunchpad.selector);
         vault.setPool(address(wrongPad));
