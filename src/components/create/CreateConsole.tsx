@@ -38,7 +38,7 @@
 // printing a plausible one. A create surface that invents its own economics is
 // how a creator finds out the real terms after they have launched.
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Coins,
@@ -77,6 +77,15 @@ import {
 } from "@/lib/solana/launchSplit";
 import { goldHourTradeFeeLabelFor, tradeFeeLabelFor } from "@/lib/launchpad/fees";
 import { GoldHourPicker, defaultGoldHourUtc } from "@/components/launchpad/GoldHourPicker";
+// The liquidity pair (docs/pre-launch-marketing-2026-10-17.md §3.7) — the SAME
+// picker the Terminal composer's step 4 renders, fed the SAME derivation
+// (availabilityForPair, with the split as context), so the console cannot offer
+// a pair the composer would refuse. The picker owns no policy; the submit
+// re-asks the derivation rather than trusting a disabled button.
+import { PairPicker } from "@/components/launchpad/PairPicker";
+import { pairRowsFor, type PairRow } from "@/lib/launchpad/pairTabs";
+import { availabilityForPair, HOLDERS_ON_PAIR_SENTENCE } from "@/lib/launchpad/pairAvailability";
+import { isPairMarket } from "@/lib/solana/launchSplit";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 // Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
 // read from constants so this door states the grant the chain mints and
@@ -292,6 +301,13 @@ export function CreateConsole({
   const [bigRed, setBigRed] = useState<BigRedDraft>({ mode: "MANUAL", targetMcap: "", buybackBps: 5000 });
   // The optional opening buy, bundled into the create (t35u); "" = none.
   const [firstBuySol, setFirstBuySol] = useState("");
+  /** The liquidity pair — a quoteAssets.ts registry key. The chain's own coin
+   *  by default; a pair pick is permanent, so it is recorded on the launch
+   *  (`quoteAssetKey`) and re-checked at submit. */
+  const [quoteAssetKey, setQuoteAssetKey] = useState("solana:sol");
+  /** Why the pair moved without the creator touching it (a holders share
+   *  reset it to the native coin) — shown under the picker. */
+  const [pairNotice, setPairNotice] = useState<string | null>(null);
   const [launchStep, setLaunchStep] = useState<LaunchPipelineStep | null>(null);
   const sigma = useSigma();
   // Warms the shared SOL/USD cache a Big Red TARGET_MCAP conversion reads
@@ -446,7 +462,26 @@ export function CreateConsole({
     if (!chain || chain === "ETHEREUM" || (kind !== "coins" && kind !== "presale")) return;
     setSplit({ dev: creatorLegBps(chain), team: 0, holders: 0 });
     setContract(null);
+    // A chain switch re-prices the market in the new chain's coin: a Solana
+    // pair key means nothing to the Robinhood curve.
+    setQuoteAssetKey(chain === "ROBINHOOD" ? "robinhood:native" : "solana:sol");
+    setPairNotice(null);
   }, [chain, kind]);
+
+  /* O6: a holders share cannot ride on a pair market (the holders vault is
+     native-coin-denominated). The PAIR gives way, never the split (§3.7) — a
+     holders share added after a pair was picked resets the pair to the
+     chain's coin with a note, so a Gold Standard pick is never silently
+     turned into a dev-only launch. Same rule as the Terminal composer. */
+  useEffect(() => {
+    if (!chain || chain === "ETHEREUM") return;
+    const nativeKey = chain === "ROBINHOOD" ? "robinhood:native" : "solana:sol";
+    if (split.holders === 0 || quoteAssetKey === nativeKey) return;
+    const current = pairRowsFor(chain === "ROBINHOOD" ? "robinhood" : "solana").find((p) => p.key === quoteAssetKey);
+    if (!current || availabilityForPair(current, { holdersShare: true }).selectable) return;
+    setQuoteAssetKey(nativeKey);
+    setPairNotice(`${current.symbol} was reset to the chain's coin: ${HOLDERS_ON_PAIR_SENTENCE}`);
+  }, [chain, split.holders, quoteAssetKey]);
 
   /* The team wallet's live verdict — GET /api/launchpad/referral/check is the
      ONE implementation of the badge rule (D9), the same function the metadata
@@ -708,13 +743,28 @@ export function CreateConsole({
     const marketing: MarketingInput | null = marketingOn
       ? { bps: mktPct * 100, windowSeconds: win.hours * 3600, mode: "OPEN", hashtag: hashtag.trim(), slices: null }
       : null;
+    // The pair must be one the program can hold. The picker greys what it
+    // cannot, but `disabled` is a DOM affordance, not a gate — ask the same
+    // derivation again here, with the same context (a holders share).
+    const pickedPair = pairRowsFor("solana").find((p) => p.key === quoteAssetKey);
+    if (!pickedPair) {
+      setError(`Unknown quote asset "${quoteAssetKey}". Pick a pair to continue.`);
+      return;
+    }
+    const pairAvail = availabilityForPair(pickedPair, { holdersShare: split.holders > 0 });
+    if (!pairAvail.selectable) {
+      setError(
+        `${pickedPair.symbol} can't be the pair: ${pairAvail.reasons.map((r) => r.replace(/\.\s*$/, "")).join("; ")}.`
+      );
+      return;
+    }
     const refusal = validateLaunchSplit({
       chain: "solana",
       split: splitInput,
       teamWallet: team,
       creatorWallet: sigma.walletAddress,
       hourUtc,
-      pairMarket: false,
+      pairMarket: isPairMarket(quoteAssetKey),
       presaleFixed: false,
       marketing,
     });
@@ -756,7 +806,9 @@ export function CreateConsole({
           firstBuySol: buy,
           kind: "FAIR_LAUNCH",
           degenMode: false,
-          features: { tokenizedAgent: false, pairUsdc: false, whitelistBondingCurve: false },
+          // `pairUsdc` is a legacy column, DERIVED from the real pick (never a
+          // creator-toggled claim — docs/custom-pairs.md §3).
+          features: { tokenizedAgent: false, pairUsdc: quoteAssetKey === "solana:usdc", whitelistBondingCurve: false },
           split: splitInput,
           teamWallet: team,
           hourUtc,
@@ -766,7 +818,7 @@ export function CreateConsole({
           chatEnabled: true,
           gated: false,
           launchTimerHours: launchHours > 0 ? launchHours : undefined,
-          quoteAssetKey: "solana:sol",
+          quoteAssetKey,
         },
         sigma,
         setLaunchStep
@@ -1060,6 +1112,12 @@ export function CreateConsole({
                 firstBuySol={firstBuySol}
                 setFirstBuySol={setFirstBuySol}
                 marketingBps={marketingOn ? mktPct * 100 : 0}
+                quoteAssetKey={quoteAssetKey}
+                setQuoteAssetKey={(key) => {
+                  setQuoteAssetKey(key);
+                  setPairNotice(null);
+                }}
+                pairNotice={pairNotice}
               />
               <MarketingBoltOn
                 on={marketingOn}
@@ -2473,6 +2531,9 @@ function ContractStep({
   firstBuySol,
   setFirstBuySol,
   marketingBps,
+  quoteAssetKey,
+  setQuoteAssetKey,
+  pairNotice,
 }: {
   kind: CreateKind;
   chain: Chain;
@@ -2492,6 +2553,11 @@ function ContractStep({
   /** The marketing bolt-on's bps (0 when off) — Zero Capital's share of the
    *  final supply moves with it. */
   marketingBps: number;
+  /** The liquidity pair (a quoteAssets.ts registry key) and the note shown
+   *  when a holders share moved it back to the chain's coin. */
+  quoteAssetKey: string;
+  setQuoteAssetKey: (key: string) => void;
+  pairNotice: string | null;
 }) {
   const leg = creatorLegBps(chain);
   const steps = leg / SPLIT_STEP_BPS;
@@ -2522,6 +2588,12 @@ function ContractStep({
   }
 
   const splitLaunch = picked === "gold" || picked === "bigred" || picked === "zerocap";
+  /** Selectability, DERIVED (pairAvailability.ts) with the split as context:
+   *  a holders share greys every pair it cannot ride on, with the reason. */
+  const pairAvailabilityFor = useCallback(
+    (p: PairRow) => availabilityForPair(p, { holdersShare: split.holders > 0 }),
+    [split.holders]
+  );
 
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
@@ -2828,6 +2900,32 @@ function ContractStep({
           <p className="mt-1 text-[12px] leading-snug text-[#6f776f]">
             Your first buy rides in the same transaction as the create — it pays the normal trade fee and lands before anyone else can trade. Leave empty to skip.
           </p>
+        </div>
+      ) : null}
+
+      {/* ── The liquidity pair — on every door that launches a market ──
+          What the coin is priced and traded against: the chain's own coin,
+          a stock, a crypto or a stable. Every listed pair is shown and only
+          what the chain admits today can be picked; the grey rows say why in
+          the registry's own words. Not for Bagwork, which cannot launch from
+          here (BAGWORK_NOT_WIRED). */}
+      {splitLaunch ? (
+        <div className="mt-3">
+          <PairPicker
+            value={quoteAssetKey}
+            onChange={setQuoteAssetKey}
+            availabilityFor={pairAvailabilityFor}
+            chain={feeChain}
+          />
+          {pairNotice ? (
+            <p
+              role="status"
+              className="mt-2 flex items-start gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/[0.07] px-3 py-2 text-[12px] leading-snug text-amber-100"
+            >
+              <AlertTriangle size={12} className="mt-0.5 shrink-0 text-amber-300" />
+              <span>{pairNotice}</span>
+            </p>
+          ) : null}
         </div>
       ) : null}
 
