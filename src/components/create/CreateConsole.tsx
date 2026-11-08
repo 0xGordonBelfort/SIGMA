@@ -46,6 +46,7 @@ import { cn } from "@/lib/utils";
 import { FEE_TIERS, BPS_DENOMINATOR } from "@/lib/launchpad/fees";
 import { PAPER_HANDS_TAX_DISCLOSURE } from "@/lib/marketing/client/disclosure";
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
+import { EthereumChainLogo } from "@/components/wallet/ChainLogos";
 // ── THE SOLANA COIN PATH (2026-11-07) ──────────────────────────────────────
 // The console used to send coins to the Terminal composer; it now signs the
 // Solana launch itself through the SAME pipeline that composer runs
@@ -118,18 +119,50 @@ const CHAIN_LABEL: Record<Chain, string> = {
 
 const CHAIN_ORDER: Chain[] = ["SOLANA", "ROBINHOOD", "ETHEREUM", "BASE", "BNB"];
 
+/** Each chip's logo (founder 2026-11-08: "put each chain's logo next to its
+ *  name in the selector"). The founder-uploaded plates under public/chains —
+ *  the same files the DEX rows and the filter modal wear (dexScreenerData
+ *  DEX_CHAIN_META) — and Ethereum's inline mark, which has no uploaded plate.
+ *  Always a SQUARE tile (rounded-[4px]), never a circle: the house rule
+ *  scripts/verify-square-branding.ts enforces. */
+const CHAIN_LOGO_SRC: Partial<Record<Chain, string>> = {
+  SOLANA: "/chains/solana.jpg",
+  ROBINHOOD: "/chains/robinhood.jpg",
+  BASE: "/chains/base.png",
+  BNB: "/chains/bnb.jpg",
+};
+
+function ChainChipLogo({ chain, size = 16 }: { chain: Chain; size?: number }) {
+  const src = CHAIN_LOGO_SRC[chain];
+  return (
+    <span
+      aria-hidden
+      className="inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[4px] bg-[#0e100e]"
+      style={{ width: size, height: size }}
+    >
+      {src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={src} alt="" width={size} height={size} className="h-full w-full object-cover" />
+      ) : chain === "ETHEREUM" ? (
+        <EthereumChainLogo size={size - 4} />
+      ) : null}
+    </span>
+  );
+}
+
 /** The chain the console opens on, already selected (founder 2026-11-08:
- *  "default the chain selector to Solana selected, not grayed out"). Every
- *  other chip is listed and greyed until its flow unlocks; when one does, it
- *  inherits this whole form — the banner-plus-graphic header, the switch,
- *  the timer and the inline hashtag picker are shared components with no
- *  chain branch in them, so unlocking a chain is a matrix flip, not a
- *  redesign. */
+ *  "default the chain selector to Solana selected, not grayed out", and the
+ *  same day's correction: "Robinhood is live and must stay selectable
+ *  alongside Solana"). Ethereum, Base and BNB are listed and greyed until
+ *  their flows unlock; when one does, it inherits this whole form — the
+ *  banner-plus-graphic header, the switch, the timer and the inline hashtag
+ *  picker are shared components with no chain branch in them, so unlocking
+ *  a chain is a matrix flip, not a redesign. */
 const DEFAULT_CHAIN: Chain = "SOLANA";
 
-/** Which chains each tab offers (founder 2026-11-08): Solana on every tab;
- *  Robinhood, Ethereum, Base and BNB listed, greyed, unavailable until their
- *  create flows unlock.
+/** Which chains each tab offers (founder 2026-11-08, corrected the same
+ *  day): Solana (the default) and Robinhood on every tab; Ethereum, Base
+ *  and BNB listed, greyed, unavailable until their create flows unlock.
  *
  *  ⚠️ THIS IS THE AVAILABILITY MATRIX, NOT A READINESS CHECK, and the two are
  *  different things that must not be confused. A chain being OFFERED here is a
@@ -138,20 +171,20 @@ const DEFAULT_CHAIN: Chain = "SOLANA";
  *  `deployNote` below, which surfaces that truth beside the picker rather than
  *  silently overriding this matrix. */
 const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
-  coins: { SOLANA: true, ROBINHOOD: false, ETHEREUM: false, BASE: false, BNB: false },
+  coins: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false, BASE: false, BNB: false },
   // Same composer, same chains as a fair launch.
-  presale: { SOLANA: true, ROBINHOOD: false, ETHEREUM: false, BASE: false, BNB: false },
-  nfts: { SOLANA: true, ROBINHOOD: false, ETHEREUM: false, BASE: false, BNB: false },
-  hybrids: { SOLANA: true, ROBINHOOD: false, ETHEREUM: false, BASE: false, BNB: false },
+  presale: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false, BASE: false, BNB: false },
+  nfts: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false, BASE: false, BNB: false },
+  hybrids: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false, BASE: false, BNB: false },
 };
 
 /** Why a chip is greyed. One sentence, specific — "Coming soon" tells a
  *  creator nothing about whether to wait or pick another chain. */
 const UNAVAILABLE_REASON: Record<CreateKind, string> = {
-  coins: "Only Solana launches are open right now — Robinhood, Ethereum, Base and BNB unlock later and use this same form.",
-  presale: "Only Solana pre-sales are open right now — Robinhood, Ethereum, Base and BNB unlock later and use this same form.",
-  nfts: "Only Solana collections are open right now — Robinhood, Ethereum, Base and BNB unlock later and use this same form.",
-  hybrids: "Only Solana hybrids are open right now — Robinhood, Ethereum, Base and BNB unlock later and use this same form.",
+  coins: "Solana and Robinhood launches are open — Ethereum, Base and BNB unlock later and use this same form.",
+  presale: "Solana and Robinhood pre-sales are open — Ethereum, Base and BNB unlock later and use this same form.",
+  nfts: "Solana and Robinhood collections are open — Ethereum, Base and BNB unlock later and use this same form.",
+  hybrids: "Solana and Robinhood hybrids are open — Ethereum, Base and BNB unlock later and use this same form.",
 };
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -847,24 +880,14 @@ export function CreateConsole({
                         : "border-[#232723] bg-[#151815] text-[#8a938a] hover:-translate-y-0.5 hover:text-white"
                   )}
                 >
-                  {/* The green dot — the same marker the marketplace and swap
-                      surfaces use for a live selection. Hollow when the chain
-                      is offered but unpicked, solid green when it is picked. */}
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "h-2 w-2 shrink-0 rounded-full",
-                      // Hollow when offered-but-unpicked, filled white when
-                      // picked. White rather than green: the chip now speaks
-                      // the tab strip's language, where selection is a tone
-                      // change and not an accent.
-                      !offered
-                        ? "border border-[#343a34]"
-                        : selected
-                          ? "bg-white"
-                          : "border border-[#4e554e]"
-                    )}
-                  />
+                  {/* The chain's logo, then its name. No selection dot
+                      (founder 2026-11-08: "a status indicator that doesn't
+                      belong in the create flow") — the chip's tone and
+                      aria-pressed carry the selection, as on the tab strip.
+                      A greyed chip dims the logo with the rest of it. */}
+                  <span className={cn("inline-flex", !offered && "opacity-40")}>
+                    <ChainChipLogo chain={c} />
+                  </span>
                   {CHAIN_LABEL[c]}
                 </button>
               );
