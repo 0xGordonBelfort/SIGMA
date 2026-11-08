@@ -127,11 +127,19 @@ const DEPLOYED_COMMIT = "0468e7e3dbb9b0b9d8336defe397d506e0d8281a";
  *  4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2 (slot 519816463, sha256
  *  75ce5c5d…, 410_576 B, upgrade authority the deploy wallet) and joins
  *  parity from its first deploy. Gold and NFT royalty NOT redeployed. */
+/** Gold followed later on 2026-11-07: the build at bbf13f50 (Gold source
+ *  identical since 452ce498 — the paper-hands outflow refactor + tests, IDL
+ *  and account layouts unchanged, so the DEX's fixed-offset GoldConfig reads
+ *  and the launchpad's CPI are untouched) one-shot deployed by its upgrade
+ *  authority, the deploy wallet, into the existing 434_568 B programdata
+ *  (slot 519865480, sha256 a36b92c4…, 342_584 B, dumped back and matched byte
+ *  for byte). Named as 13b42ee2 because that is the commit whose program
+ *  sources it carries. NFT royalty remains the 0468e7e3 build. */
 const DEPLOYED: Record<string, string> = {
   sigma_launchpad: "13b42ee262c754e0aa38db708624ee8940f12791",
   sigma_dex: "13b42ee262c754e0aa38db708624ee8940f12791",
   sigma_zerocap: "13b42ee262c754e0aa38db708624ee8940f12791",
-  sigma_gold: DEPLOYED_COMMIT,
+  sigma_gold: "13b42ee262c754e0aa38db708624ee8940f12791",
   sigma_nft_royalty: DEPLOYED_COMMIT,
 };
 

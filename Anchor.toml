@@ -96,8 +96,9 @@ sigma_nft_royalty = "EytkXB53nia6bqRTyEXAa8XpZENeR8BPYdQCkJKqUP3V"
 # LAUNCHPAD_PROGRAM_ID cross-pin is gated by scripts/verify-launchpad-id-parity.ts
 # like gold's. Keypair generated 2026-11-06 and kept in ~/.sigma-keys/ and
 # ~/Desktop/sigma-keypairs-private/ beside the others (the repo's rule, as for
-# nft_royalty above — target/deploy is git-ignored and `cargo clean` empties it,
-# so a copy there alone is a copy that can vanish before the first deploy).
+# nft_royalty above — target/deploy/*.so are force-tracked since 452ce498 but
+# `cargo clean` still empties the directory, so a copy there alone is a copy
+# that can vanish before the first deploy).
 # NOT deployed anywhere yet, so the id is still free to change until the first
 # devnet deploy — after that, moving it orphans the program.
 sigma_zerocap = "4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2"

@@ -66,6 +66,8 @@ requires `mint.mint_authority == market` under `LAUNCHPAD_PROGRAM_ID`, so only
 the launchpad's CPI can record a grant. Grant = 1e15×300/9,700 floored;
 2.512562814 % at 2,000 bps (pinned by `zerocap_grant_share_tests`). Marketing
 claims read no `trading_starts_at`; exercised before the open on localnet.
+Only `trading_starts_at` gates trading; the marketing window (`claim_end`) gates
+snapshots, claims and settle, never a swap (devnet 2026-11-07).
 Big Red is never part of a create; the client refuses zerocap+BigRed
 (`launchPipeline.ts:360-366`); on chain nothing forbids enabling it later with
 `dev_bps > 0`. Bagwork is exclusive by construction on both chains (Solana: the
@@ -198,6 +200,10 @@ paperhands.rs, +58 in math.rs; §C reports 341,624 → 342,584 B. Non-wire, so �
 is silent. Decide: redeploy Gold (devnet programdata 434,568 B, fits; signed by
 the deploy wallet) in the same window, or record that devnet runs the old hook
 behaviour while localnet certified the new one.
+**Resolved 2026-11-07: redeployed.** One-shot deploy by the deploy wallet into the
+existing 434,568 B programdata, slot 519865480, sig `4LfCBWWD…`, sha256
+`a36b92c4…` (342,584 B) matched byte for byte against the chain dump;
+`--record=sigma_gold` re-pinned, `DEPLOYED.sigma_gold` → 13b42ee2.
 
 **3.6 EVM `setPool` is never wired at migration; e081a04c fixed it in the UI
 only, and only for shared-curve vaults. 3/3.** `SigmaBigRed.setPool` is
@@ -306,8 +312,11 @@ accepted in writing (SigmaLaunchFactory.sol:579-584); recoverable by pre-funding
 the predictable pool address.
 
 **3.18 Devnet operational state (read live).** `marketing_authority`
-`BKj4Jqq2…` is ABSENT (decision 18 open: `set_marketing_authority` by
-`Config.authority`); every upgrade authority is one hot key (decision 19).
+`BKj4Jqq2…` was ABSENT (decision 18); **set 2026-11-07** to a fresh dedicated key
+`6ByQd7Uc4TUb2oRqW5vA58WtwDyuzgxFK95ALv5k2Jwx` (`~/.sigma-keys/marketing-authority-devnet.json`,
+1 SOL, `MARKETING_AUTHORITY_SECRET_KEY` locally; NOT yet on Vercel) by
+`scripts/set-marketing-authority.ts` signed by `Config.authority`, slot 519865560,
+sig `2MVY74tq…`. Every upgrade authority is still one hot key (decision 19).
 
 ### INFO
 
@@ -385,11 +394,12 @@ the predictable pool address.
 7. Upgrade the launchpad (`78YMDp…` signs). No extend needed for this build
    (8,504 B spare); if you want margin for the next append, extend by the
    loader minimum 10,240 B first.
-8. Gold per step 3.
+8. Gold per step 3. **Done 2026-11-07** (slot 519865480).
 9. `verify-deployed-idl-parity` §A–§D against chain dumps, then `--record` the
    launchpad, DEX (and Gold if moved); add `sigma_zerocap` to the PROGRAMDATA
    table; re-stamp localnet.
-10. `set_marketing_authority` (decision 18) — pick the key first.
+10. `set_marketing_authority` (decision 18). **Done 2026-11-07** — fresh key
+    `6ByQd7Uc…`, `scripts/set-marketing-authority.ts`, slot 519865560.
 11. Env vars last (`NEXT_PUBLIC_SIGMA_ZEROCAP_PROGRAM_ID`, `_MAINNET`,
     `SIGMA_ZEROCAP_PROGRAM_ID`); fund `ZEROCAP_CRANK_KEYPAIR`, set the sweep.
 

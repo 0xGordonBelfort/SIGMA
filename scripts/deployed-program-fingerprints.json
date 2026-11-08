@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-11-07T23:07:41.663Z",
+  "recordedAt": "2026-11-08T02:12:47.889Z",
   "programs": {
     "sigma_launchpad": {
       "so": {
@@ -51,8 +51,8 @@
     },
     "sigma_gold": {
       "so": {
-        "bytes": 341624,
-        "sha256": "3c4a4a5a031f59ec2875a8fe42013be8ebca8b08ab40d4315cd13a0de465d681"
+        "bytes": 342584,
+        "sha256": "a36b92c4fd33361c446e062ca4d1413a62932b0e30c8f173b4d6b5f230b428fd"
       },
       "idl": {
         "bytes": 40794,
@@ -62,8 +62,8 @@
         "bytes": 40794,
         "sha256": "db660b951f2298226a206da0d91c56d6e3672b4514771005b09b7d84f47681f8"
       },
-      "deployedCommit": "0468e7e3dbb9b0b9d8336defe397d506e0d8281a",
-      "recordedAt": "2026-10-18T17:30:17.359Z"
+      "deployedCommit": "13b42ee262c754e0aa38db708624ee8940f12791",
+      "recordedAt": "2026-11-08T02:12:47.889Z"
     },
     "sigma_nft_royalty": {
       "so": {

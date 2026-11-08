@@ -41,6 +41,7 @@ The chain stays the universal split. Nothing on chain enforces the exclusivity; 
 - **Open ↔ Whitelist** is the sibling account's mode, flipped by the founder's signature from the dashboard; the allocation itself never changes.
 - **Founder-curated** = the founder's slices are the leaves, published by the founder's own signature. "No threshold" cannot be served by the deployed program: `threshold_wallets` is derived from the bps at creation, so a creation-time mode sets it to 0 and lifts `wallet_cap_bps` to 10 000 (a slice is paid in full instead of being capped at 5 %). It is not switchable, exactly as the directive says.
 - The paper-hands tax (33 % over 20 % / 24 h during the window) is the hook on the mint and keys on enrolled claimants; it is unchanged by the mode.
+- **The marketing window never gates trading.** `claim_end` gates snapshots, claims and settle only; the one pre-open gate on every swap is `Market.trading_starts_at` (the launch timer, `TradingNotOpen` in `buy`/`sell`/`buy_v2`/`sell_v2`), and the Golden Hour gates nothing — it waives the holders cut. A token trades throughout its window (confirmed on devnet 2026-11-07).
 
 ### 2.3 The hashtag is a prerequisite of Open mode
 
