@@ -880,22 +880,11 @@ export function CreateConsole({
                         : "border-[#232723] bg-[#151815] text-[#8a938a] hover:-translate-y-0.5 hover:text-white"
                   )}
                 >
-                  {/* The selection dot — hollow when offered-but-unpicked,
-                      filled white when picked (the tab strip's language:
-                      selection is a tone change, not an accent) — then the
-                      chain's logo, then its name. A greyed chip dims the
-                      logo with the rest of it. */}
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "h-2 w-2 shrink-0 rounded-full",
-                      !offered
-                        ? "border border-[#343a34]"
-                        : selected
-                          ? "bg-white"
-                          : "border border-[#4e554e]"
-                    )}
-                  />
+                  {/* The chain's logo, then its name. No selection dot
+                      (founder 2026-11-08: "a status indicator that doesn't
+                      belong in the create flow") — the chip's tone and
+                      aria-pressed carry the selection, as on the tab strip.
+                      A greyed chip dims the logo with the rest of it. */}
                   <span className={cn("inline-flex", !offered && "opacity-40")}>
                     <ChainChipLogo chain={c} />
                   </span>
