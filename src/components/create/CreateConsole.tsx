@@ -93,7 +93,7 @@ import {
    ══════════════════════════════════════════════════════════════════════ */
 
 export type CreateKind = "coins" | "presale" | "nfts" | "hybrids";
-type Chain = "SOLANA" | "ROBINHOOD" | "ETHEREUM";
+type Chain = "SOLANA" | "ROBINHOOD" | "ETHEREUM" | "BASE" | "BNB";
 
 const TABS: { key: CreateKind; label: string; icon: typeof Coins }[] = [
   { key: "coins", label: "Coins", icon: Coins },
@@ -112,12 +112,24 @@ const CHAIN_LABEL: Record<Chain, string> = {
   SOLANA: "Solana",
   ROBINHOOD: "Robinhood",
   ETHEREUM: "Ethereum",
+  BASE: "Base",
+  BNB: "BNB",
 };
 
-const CHAIN_ORDER: Chain[] = ["SOLANA", "ROBINHOOD", "ETHEREUM"];
+const CHAIN_ORDER: Chain[] = ["SOLANA", "ROBINHOOD", "ETHEREUM", "BASE", "BNB"];
 
-/** Which chains each tab offers, exactly as the founder specified them:
- *  Coins → Ethereum greyed; NFTs → all three live; Hybrids → Ethereum greyed.
+/** The chain the console opens on, already selected (founder 2026-11-08:
+ *  "default the chain selector to Solana selected, not grayed out"). Every
+ *  other chip is listed and greyed until its flow unlocks; when one does, it
+ *  inherits this whole form — the banner-plus-graphic header, the switch,
+ *  the timer and the inline hashtag picker are shared components with no
+ *  chain branch in them, so unlocking a chain is a matrix flip, not a
+ *  redesign. */
+const DEFAULT_CHAIN: Chain = "SOLANA";
+
+/** Which chains each tab offers (founder 2026-11-08): Solana on every tab;
+ *  Robinhood, Ethereum, Base and BNB listed, greyed, unavailable until their
+ *  create flows unlock.
  *
  *  ⚠️ THIS IS THE AVAILABILITY MATRIX, NOT A READINESS CHECK, and the two are
  *  different things that must not be confused. A chain being OFFERED here is a
@@ -126,20 +138,20 @@ const CHAIN_ORDER: Chain[] = ["SOLANA", "ROBINHOOD", "ETHEREUM"];
  *  `deployNote` below, which surfaces that truth beside the picker rather than
  *  silently overriding this matrix. */
 const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
-  coins: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false },
+  coins: { SOLANA: true, ROBINHOOD: false, ETHEREUM: false, BASE: false, BNB: false },
   // Same composer, same chains as a fair launch.
-  presale: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false },
-  nfts: { SOLANA: true, ROBINHOOD: true, ETHEREUM: true },
-  hybrids: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false },
+  presale: { SOLANA: true, ROBINHOOD: false, ETHEREUM: false, BASE: false, BNB: false },
+  nfts: { SOLANA: true, ROBINHOOD: false, ETHEREUM: false, BASE: false, BNB: false },
+  hybrids: { SOLANA: true, ROBINHOOD: false, ETHEREUM: false, BASE: false, BNB: false },
 };
 
 /** Why a chip is greyed. One sentence, specific — "Coming soon" tells a
  *  creator nothing about whether to wait or pick another chain. */
 const UNAVAILABLE_REASON: Record<CreateKind, string> = {
-  coins: "Ethereum mainnet launches aren't open yet — Solana and Robinhood are.",
-  presale: "Ethereum mainnet launches aren't open yet — Solana and Robinhood are.",
-  nfts: "",
-  hybrids: "Ethereum mainnet hybrids aren't open yet — Solana and Robinhood are.",
+  coins: "Only Solana launches are open right now — Robinhood, Ethereum, Base and BNB unlock later and use this same form.",
+  presale: "Only Solana pre-sales are open right now — Robinhood, Ethereum, Base and BNB unlock later and use this same form.",
+  nfts: "Only Solana collections are open right now — Robinhood, Ethereum, Base and BNB unlock later and use this same form.",
+  hybrids: "Only Solana hybrids are open right now — Robinhood, Ethereum, Base and BNB unlock later and use this same form.",
 };
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -182,7 +194,7 @@ export function CreateConsole({
   embedded?: boolean;
 }) {
   const [kind, setKind] = useState<CreateKind>("coins");
-  const [chain, setChain] = useState<Chain | null>(null);
+  const [chain, setChain] = useState<Chain | null>(DEFAULT_CHAIN);
 
   // Shared fields — "the contracts are close enough that the fields are the
   // same for the most part" (founder). These four are every tab's.
@@ -223,8 +235,10 @@ export function CreateConsole({
     kind: "idle",
     message: "3–20 characters, letters, numbers and underscores.",
   });
-  // Every launch gets one. 24h is the default (founder 2026-10-13).
-  const [launchHours, setLaunchHours] = useState(24);
+  // The launch timer, in hours. Opens on 0 (founder 2026-11-08: "default the
+  // launch timer to zero hours"); its range follows the marketing switch —
+  // see LaunchTimer and the clamp effect below.
+  const [launchHours, setLaunchHours] = useState(LAUNCH_TIMER_DEFAULT_HOURS);
   const [split, setSplit] = useState({ dev: 0, team: 0, holders: 0 });
   // ── The Solana coin path's own inputs (the Terminal composer's, basic) ──
   // The team wallet (pivot F5) — required the moment the team slider is above
@@ -378,7 +392,7 @@ export function CreateConsole({
   function pickKind(next: CreateKind) {
     if (next === kind) return;
     setKind(next);
-    setChain(null);
+    setChain(DEFAULT_CHAIN);
     setContract(null);
     setSplit({ dev: 0, team: 0, holders: 0 });
     setError(null);
@@ -447,6 +461,14 @@ export function CreateConsole({
     };
   }, [teamWallet, split.team]);
 
+  /* The timer's range follows the marketing switch (founder 2026-11-08):
+     0–24 h without an allocation, 24 h–21 d with one. Flipping the switch
+     moves a value that fell outside the new range to its nearest bound. */
+  useEffect(() => {
+    const [lo, hi] = launchTimerRange(marketingOn);
+    setLaunchHours((h) => Math.min(hi, Math.max(lo, h)));
+  }, [marketingOn]);
+
   const available = CHAIN_AVAILABILITY[kind];
   const locked = chain === null;
 
@@ -485,6 +507,12 @@ export function CreateConsole({
     contract !== "bigred" ||
     bigRed.mode === "MANUAL" ||
     (Number.isFinite(Number(bigRed.targetMcap)) && Number(bigRed.targetMcap) > 0);
+  // ⚠️ THE CHAIN CAPS THE TIMER AT 24 HOURS TODAY (sigma_launchpad
+  // MAX_LAUNCH_DELAY_SECONDS = 86_400, DelayTooLong; the metadata route
+  // refuses launchTimerHours > 24 too). The marketing range above goes to 21
+  // days by the founder's instruction; a value the program would refuse is
+  // stopped HERE, before a grinded mint is claimed, never sent and failed.
+  const timerOk = !solanaCoin || launchHours <= LAUNCH_TIMER_CHAIN_MAX_HOURS;
 
   const fieldsReady =
     name.trim().length > 0 &&
@@ -499,7 +527,8 @@ export function CreateConsole({
     teamWalletOk &&
     marketingOk &&
     firstBuyOk &&
-    bigRedOk;
+    bigRedOk &&
+    timerOk;
 
   /* ⚠️ WHAT EACH TAB CAN ACTUALLY CREATE TODAY, AND WHY.
 
@@ -697,7 +726,7 @@ export function CreateConsole({
           contractPick,
           chatEnabled: true,
           gated: false,
-          launchTimerHours: launchHours,
+          launchTimerHours: launchHours > 0 ? launchHours : undefined,
           quoteAssetKey: "solana:sol",
         },
         sigma,
@@ -929,48 +958,10 @@ export function CreateConsole({
             handleState={handleState}
           />
 
-          {/* ── THE GRIND HASHTAG ────────────────────────────────────────
-              ONE TAG FORMAT FOR BOTH SIDES, and it replaces the ticker as the
-              thing we search X on (founder 2026-10-13).
-
-              Why not the ticker, which tokens already have: TICKERS COLLIDE ON
-              X. A cashtag pulls up charts and duplicate tickers are common, so
-              searching one returns other people's launches and a wall of
-              trading chatter. A hashtag is unique, native to the platform, and
-              carries no token connotation — which is also why the NFT side can
-              use the identical mechanism instead of needing a special case it
-              has no ticker for.
-
-              The same string drives both grinds: a token's airdrop leaderboard
-              and a collection's whitelist leaderboard. See the X-qualification
-              note on the marketing card, and the whitelist block on the NFT
-              tab. */}
-          <div className="mt-3.5">
-            <Field label="Grind hashtag" htmlFor="create-hashtag">
-              <div className="relative">
-                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
-                  #
-                </span>
-                <input
-                  id="create-hashtag"
-                  value={hashtag}
-                  // X hashtag rules: letters, digits and underscores only. A
-                  // leading # is stripped rather than rejected — people type it.
-                  onChange={(e) =>
-                    setHashtag(
-                      e.target.value.replace(/^#+/, "").replace(/[^A-Za-z0-9_]/g, "")
-                    )
-                  }
-                  placeholder={symbol.trim() || "PEPE"}
-                  className={cn(INPUT, "pl-7")}
-                />
-              </div>
-              <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
-                What people tag on X to grind. Unique to you — unlike a ticker,
-                which collides with other launches and pulls up charts.
-              </p>
-            </Field>
-          </div>
+          {/* The grind hashtag now lives INSIDE "How the grind is scored"
+              (GrindScoring) — the one section that needs it — and that
+              section shows only where a grind exists: with the marketing
+              switch on, or on the NFT / pre-sale whitelist grinds. */}
 
           <div className="mt-3.5">
             <Field label="Description" htmlFor="create-desc">
@@ -1012,7 +1003,7 @@ export function CreateConsole({
                 setCurated={setWlCurated}
                 hashtag={hashtag.trim()}
               />
-              <GrindScoring hashtag={hashtag.trim()} />
+              <GrindScoring hashtag={hashtag} setHashtag={setHashtag} placeholder={symbol.trim() || "PUMPS"} />
               <NftNotYet />
             </>
           ) : null}
@@ -1050,7 +1041,9 @@ export function CreateConsole({
                 setWindowIdx={setMktWindow}
                 ticker={hashtag.trim()}
               />
-              {marketingOn ? <GrindScoring hashtag={hashtag.trim()} /> : null}
+              {marketingOn ? (
+                <GrindScoring hashtag={hashtag} setHashtag={setHashtag} placeholder={symbol.trim() || "PEPE"} />
+              ) : null}
             </>
           ) : null}
 
@@ -1073,7 +1066,7 @@ export function CreateConsole({
                 setCurated={setWlCurated}
                 hashtag={hashtag.trim()}
               />
-              <GrindScoring hashtag={hashtag.trim()} />
+              <GrindScoring hashtag={hashtag} setHashtag={setHashtag} placeholder={symbol.trim() || "PEPE"} />
             </>
           ) : null}
 
@@ -1089,13 +1082,16 @@ export function CreateConsole({
                 setWindowIdx={setMktWindow}
                 ticker={hashtag.trim()}
               />
-              {marketingOn ? <GrindScoring hashtag={hashtag.trim()} /> : null}
+              {marketingOn ? (
+                <GrindScoring hashtag={hashtag} setHashtag={setHashtag} placeholder={symbol.trim() || "PEPE"} />
+              ) : null}
             </>
           ) : null}
 
-          {/* Every launch gets a timer, pre-launch marketing or not. */}
+          {/* Every launch gets a timer, pre-launch marketing or not; its
+              range follows the marketing switch. */}
           {kind !== "nfts" ? (
-            <LaunchTimer hours={launchHours} setHours={setLaunchHours} />
+            <LaunchTimer hours={launchHours} setHours={setLaunchHours} marketingOn={marketingOn} />
           ) : null}
 
           {/* ── Mechanics and fees for the picked chain ── */}
@@ -1163,7 +1159,9 @@ export function CreateConsole({
                           ? "Enter Big Red's target market cap, or switch it to Manual."
                           : solanaCoin && !firstBuyOk
                             ? "The opening buy must be a SOL amount, or left empty."
-                            : `Name, ${kind === "coins" ? "ticker" : "symbol"}, both graphics and an available @handle are required.`}
+                            : solanaCoin && !timerOk
+                              ? `The program accepts a launch timer of up to ${LAUNCH_TIMER_CHAIN_MAX_HOURS} hours today — bring it down to launch, or wait for the longer window to ship on chain.`
+                              : `Name, ${kind === "coins" ? "ticker" : "symbol"}, both graphics and an available @handle are required.`}
               </span>
             ) : null}
           </div>
@@ -1603,14 +1601,48 @@ const SCORE_TIERS: { label: string; note: string }[] = [
   { label: "Likes", note: "least — the easiest to farm" },
 ];
 
-function GrindScoring({ hashtag }: { hashtag: string }) {
+/** The grind section: the hashtag picker (grinding needs a hashtag, so it
+ *  lives here and nowhere else — founder 2026-11-08) above the scoring
+ *  ordering. ONE TAG FORMAT FOR BOTH SIDES, and it replaces the ticker as the
+ *  thing we search X on (founder 2026-10-13): TICKERS COLLIDE ON X — a
+ *  cashtag pulls up charts and duplicate tickers are common — while a hashtag
+ *  is unique, native to the platform, and carries no token connotation, which
+ *  is also why the NFT whitelist grind uses the identical control. X hashtag
+ *  rules: letters, digits and underscores; a typed leading # is stripped. */
+function GrindScoring({
+  hashtag,
+  setHashtag,
+  placeholder,
+}: {
+  hashtag: string;
+  setHashtag: (v: string) => void;
+  placeholder: string;
+}) {
+  const tag = hashtag.trim();
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <Field label="Grind hashtag" htmlFor="create-hashtag">
+        <div className="relative">
+          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+            #
+          </span>
+          <input
+            id="create-hashtag"
+            value={hashtag}
+            onChange={(e) =>
+              setHashtag(e.target.value.replace(/^#+/, "").replace(/[^A-Za-z0-9_]/g, ""))
+            }
+            placeholder={placeholder}
+            className={cn(INPUT, "pl-7")}
+          />
+        </div>
+        <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
+          What people tag on X to grind. Unique to you — unlike a ticker, which
+          collides with other launches and pulls up charts.
+        </p>
+      </Field>
+      <div className="mt-3 border-t border-[#232723] pt-2.5">
         <FieldLabel>How the grind is scored</FieldLabel>
-        <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
-          Coming
-        </span>
       </div>
       <ol className="grid gap-1.5">
         {SCORE_TIERS.map((t, i) => (
@@ -1634,7 +1666,7 @@ function GrindScoring({ hashtag }: { hashtag: string }) {
         hashtags halve them, three divide them in thirds — so tagging everything
         at once earns no more than tagging one thing well. Ranked on{" "}
         <span className="font-bold text-[#c7cec7]">
-          {hashtag ? `#${hashtag}` : "your hashtag"}
+          {tag ? `#${tag}` : "your hashtag"}
         </span>
         , refreshed every 24 hours.
       </p>
@@ -1992,23 +2024,36 @@ function AccountSetup({
         </p>
       </div>
 
-      <div className="grid gap-3.5 sm:grid-cols-2">
-        <div>
-          <FieldLabel>Main graphic</FieldLabel>
+      {/* PROFILE LAYOUT (founder 2026-11-08): the banner is the wide field
+          and the square main graphic sits on it, bottom-left, exactly where
+          the profile page draws the avatar on the banner — not two equal
+          squares side by side. Both are the same ImageDropzone; the avatar
+          one is `compact` (icon only) because a 96px square cannot hold the
+          hint text. Shared by every tab and chain. */}
+      <div className="relative">
+        <ImageDropzone
+          value={bannerUrl}
+          onChange={setBannerUrl}
+          label="Add a banner"
+          className="[&>button]:aspect-[3/1] [&>button]:min-h-0 sm:[&>button]:aspect-[4/1]"
+        />
+        <div className="absolute -bottom-7 left-4 h-24 w-24 rounded-2xl border-4 border-[#131613] bg-[#131613] sm:-bottom-8 sm:h-28 sm:w-28">
           <ImageDropzone
+            compact
             value={artUrl}
             onChange={setArtUrl}
             label="Add the main graphic"
+            className="h-full [&>button]:h-full [&>button]:min-h-0 [&>button]:rounded-xl"
           />
         </div>
-        <div>
-          <FieldLabel>Banner</FieldLabel>
-          <ImageDropzone
-            value={bannerUrl}
-            onChange={setBannerUrl}
-            label="Add a banner"
-          />
-        </div>
+      </div>
+      <div className="mt-9 flex items-baseline justify-between gap-3 pl-1 sm:mt-10">
+        <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+          Main graphic <span className="font-normal normal-case tracking-normal text-[#6f776f]">· square, your profile picture</span>
+        </span>
+        <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+          Banner <span className="font-normal normal-case tracking-normal text-[#6f776f]">· wide</span>
+        </span>
       </div>
 
       <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
@@ -2146,30 +2191,49 @@ type HandleState = {
  *  "app-layer policy, the program has no time logic", which stopped being true
  *  when the open gate landed): the create carries delay_seconds and the program enforces it — every buy, sell, buy_v2 and sell_v2 refuses with TradingNotOpen before Market.trading_starts_at (programs/sigma-launchpad/src/lib.rs).
  *
- *  1–24 hours, default 24 (founder 2026-10-13: "every launch gets a timer
- *  regardless of whether the marketing mechanic is on"). That differs from the
- *  Terminal composer, whose field is a <select> defaulting to 0 — i.e. trading
- *  opens immediately. A minimum of one hour means "no timer" is no longer
- *  expressible here, which is the point of "every launch gets one". */
+ *  Founder 2026-11-08: opens on 0 ("trading opens immediately"), and the
+ *  range follows the marketing switch — 0–24 hours without an allocation,
+ *  24 hours–21 days with one (the grind needs the window before trading
+ *  opens). ⚠️ The program's MAX_LAUNCH_DELAY_SECONDS is still 24 hours, so a
+ *  value above it is refused at the submit row (timerOk) rather than sent;
+ *  the longer window needs the program cap moved. No chain branch here:
+ *  every chain's create flow gets this control as is. */
+const LAUNCH_TIMER_DEFAULT_HOURS = 0;
+/** What the deployed program admits (constants.rs MAX_LAUNCH_DELAY_SECONDS). */
+const LAUNCH_TIMER_CHAIN_MAX_HOURS = 24;
+/** [min, max] in hours for the switch's state. */
+function launchTimerRange(marketingOn: boolean): [number, number] {
+  return marketingOn ? [24, 21 * 24] : [0, 24];
+}
+function launchTimerLabel(hours: number): string {
+  if (hours === 0) return "Immediately";
+  if (hours < 48) return `${hours}h`;
+  const d = Math.floor(hours / 24);
+  const h = hours % 24;
+  return h === 0 ? `${d}d` : `${d}d ${h}h`;
+}
 function LaunchTimer({
   hours,
   setHours,
+  marketingOn,
 }: {
   hours: number;
   setHours: (v: number) => void;
+  marketingOn: boolean;
 }) {
+  const [lo, hi] = launchTimerRange(marketingOn);
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
         <FieldLabel>Launch timer</FieldLabel>
         <span className="text-[12.5px] font-bold tabular-nums text-white">
-          {hours}h
+          {launchTimerLabel(hours)}
         </span>
       </div>
       <input
         type="range"
-        min={1}
-        max={24}
+        min={lo}
+        max={hi}
         step={1}
         value={hours}
         onChange={(e) => setHours(Number(e.target.value))}
@@ -2177,7 +2241,13 @@ function LaunchTimer({
         className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
       />
       <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
-        Trading opens {hours} hour{hours === 1 ? "" : "s"} after launch.
+        {hours === 0
+          ? "Trading opens the moment the launch lands."
+          : `Trading opens ${launchTimerLabel(hours)} after launch.`}
+        {" "}
+        {marketingOn
+          ? "With a marketing allocation the timer runs 24 hours to 21 days, so the grind has its window."
+          : "Without a marketing allocation the timer runs 0 to 24 hours."}
       </p>
     </div>
   );
@@ -2848,30 +2918,39 @@ function MarketingBoltOn({
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <FieldLabel>Pre-launch marketing</FieldLabel>
 
-      <button
-        type="button"
-        role="switch"
-        aria-checked={on}
-        onClick={() => setOn(!on)}
-        className="mt-1 inline-flex items-center gap-2.5"
-      >
-        <span
+      {/* The switch IS the track (fixed 36×20), the knob is placed by `left`
+          rather than a transform, and the label is a sibling with its own
+          gap — so toggling moves the knob inside the track and nothing else
+          (founder 2026-11-08: it used to shift right and overlap the label). */}
+      <div className="mt-1 flex items-center gap-2.5">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label="Airdrop allocation"
+          onClick={() => setOn(!on)}
           className={cn(
-            "relative h-5 w-9 shrink-0 rounded-full transition-colors",
+            "relative box-border h-[20px] w-[36px] shrink-0 rounded-full transition-colors",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
             on ? "bg-green-500" : "bg-[#2b302b]"
           )}
         >
           <span
+            aria-hidden
             className={cn(
-              "absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform",
-              on ? "translate-x-[18px]" : "translate-x-0.5"
+              "absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white transition-[left] duration-150",
+              on ? "left-[18px]" : "left-[2px]"
             )}
           />
-        </span>
-        <span className="text-[12.5px] font-semibold text-[#c7cec7]">
+        </button>
+        <button
+          type="button"
+          onClick={() => setOn(!on)}
+          className="text-[12.5px] font-semibold text-[#c7cec7]"
+        >
           Airdrop allocation
-        </span>
-      </button>
+        </button>
+      </div>
 
       <p className="mt-2 text-[11.5px] leading-snug text-[#6f776f]">
         {MARKETING_TOGGLE_COPY}
