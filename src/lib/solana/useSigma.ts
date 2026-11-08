@@ -90,6 +90,7 @@ import {
   buildZerocapClaimInstruction,
   appendZerocapClaimHookAccounts,
   readLaunchSplit,
+  readBigRedEnabled,
   appendBigRedSplitKeys,
   // ── The marketing bolt-on (pivot §6.2) and its pre-launch modes (2026-10-17) ──
   buildClaimMarketingV2Instruction,
@@ -1958,7 +1959,7 @@ export function useSigma(): UseSigmaApi {
         // bug in one branch, not a precondition for trading.
       }
 
-      const [treasury, marketCreator, referralWallet, split] = await Promise.all([
+      const [treasury, marketCreator, referralWallet, split, bigRedEnabled] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
         // The LEGACY referral partner (spec §1.6), cached per market in
@@ -1973,6 +1974,13 @@ export function useSigma(): UseSigmaApi {
         // A split market sent without them is REFUSED (TeamWalletMissing /
         // GoldAccountsMissing), so it is never left to chance here.
         readLaunchSplit(connection, mint),
+        // Big Red ON/OFF for this market (2026-11-07). The builder encodes the
+        // optional `big_red_vault` slot from this flag; sent as None on an
+        // enabled market the program refuses the trade (BigRedVaultMissing),
+        // which is exactly what every app buy and sell on a Big Red market
+        // did before this read existed. Fresh each trade — the creator can
+        // flip it with configure_big_red.
+        readBigRedEnabled(connection, mint),
       ]);
       // Which program owns the mint decides the ATA address and the
       // token_program slot; whether it is hooked decides the extra accounts.
@@ -2008,6 +2016,8 @@ export function useSigma(): UseSigmaApi {
         referralWallet,
         // The split's keys, after the referral pair (pivot §6.2).
         split,
+        // The Big Red vault rides iff the creator enabled it (see the read).
+        bigRedEnabled,
       });
       // A buy moves tokens vault_token → user_token, signed by the vault
       // authority PDA — that PDA is the source OWNER the hook keys its row
@@ -2053,7 +2063,7 @@ export function useSigma(): UseSigmaApi {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
       const user = new PublicKey(wallet.address);
-      const [treasury, marketCreator, referralWallet, split] = await Promise.all([
+      const [treasury, marketCreator, referralWallet, split, bigRedEnabled] = await Promise.all([
         requireTreasury(connection),
         requireCreator(connection, mint),
         // See `buy` — the same cached per-market read, so a sell pays the
@@ -2063,6 +2073,9 @@ export function useSigma(): UseSigmaApi {
         // seller inside the hour, and the team wallet is paid; both need the
         // keys on the wire.
         readLaunchSplit(connection, mint),
+        // See `buy` — the sell path has the same optional vault slot and the
+        // same BigRedVaultMissing refusal without it.
+        readBigRedEnabled(connection, mint),
       ]);
       const mintInfo = await readMintInfoOrLegacy(connection, mint);
       requireKnownHook(mintInfo, mint);
@@ -2078,6 +2091,7 @@ export function useSigma(): UseSigmaApi {
         tokenProgram: mintInfo.tokenProgram,
         referralWallet,
         split,
+        bigRedEnabled,
       });
       const instructions: TransactionInstruction[] = [];
       let paperHandsTax: SigmaTxResult["paperHandsTax"];

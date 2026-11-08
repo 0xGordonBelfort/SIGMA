@@ -3142,6 +3142,31 @@ export function decodeBigRedStateAccount(data: Buffer | Uint8Array): BigRedState
   };
 }
 
+/** Whether the creator has Big Red ON for this market — the one fact a trade
+ *  needs before it is built. `buildBuyInstruction` / `buildSellInstruction`
+ *  encode the optional `big_red_vault` slot from `bigRedEnabled`
+ *  (bigRedVaultKeys): None when false, and the program then REFUSES every
+ *  trade on an enabled market with BigRedVaultMissing (lib.rs, the split
+ *  path and the sell path alike). The trade paths in useSigma used to omit
+ *  the flag entirely, so no Big Red market could be bought or sold from the
+ *  app at all (found on devnet 2026-11-07, mint GgwAgQzp…).
+ *
+ *  Read FRESH on every trade, never cached: `configure_big_red` can flip
+ *  `enabled` at any time, unlike the split record. An unreadable or
+ *  undecodable state reads as false — the program then fails the trade
+ *  cleanly (BigRedVaultMissing) rather than this client guessing a vault. */
+export async function readBigRedEnabled(connection: Connection, mint: PublicKey): Promise<boolean> {
+  try {
+    const [state] = deriveBigRedState(mint);
+    const account = await connection.getAccountInfo(state, "confirmed");
+    if (!account || !account.owner.equals(SIGMA_PROGRAM_ID)) return false;
+    const decoded = decodeBigRedStateAccount(account.data);
+    return decoded !== null && decoded.mint === mint.toBase58() && decoded.enabled;
+  } catch {
+    return false;
+  }
+}
+
 /** Decode of the `QuoteConfig` sibling PDA (8 + 100 bytes): mint, quote_mint,
  *  quote_decimals, quote_token_program, vault_bump, big_red_vault_bump, bump.
  *  Its ABSENCE means a SOL market; a decode failure on a present account is a

@@ -115,9 +115,22 @@ const DEPLOYED_COMMIT = "0468e7e3dbb9b0b9d8336defe397d506e0d8281a";
  *  founder's go after a 10_240 B extend (the loader's minimum), its .so
  *  (sha256 0ddce2af…, 1_811_064 B) dumped back from the chain and matched byte
  *  for byte. DEX, Gold and NFT royalty unchanged. */
+/** 2026-11-07: the launchpad AND the DEX moved to the build committed at
+ *  13b42ee2 (claude/pre-mainnet-fixes; program sources unchanged since
+ *  272a99fb) — the launchpad's 38th instruction `create_launch_zerocap` and
+ *  error 6115, the DEX's `init_if_needed` pool ATA + recipient fee vaults
+ *  (`claim_fee_vault`, errors 6026–6030). Each signed by its own upgrade
+ *  authority (78YMDp… / ECPSLx…), fee paid by the deploy wallet, both .so
+ *  dumped back from the chain and matched byte for byte (launchpad slot
+ *  519819589, sha256 402e44e5…, 1_805_864 B; DEX slot 519819183, sha256
+ *  89106467…, 596_232 B). sigma_zerocap first deployed the same day at
+ *  4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2 (slot 519816463, sha256
+ *  75ce5c5d…, 410_576 B, upgrade authority the deploy wallet) and joins
+ *  parity from its first deploy. Gold and NFT royalty NOT redeployed. */
 const DEPLOYED: Record<string, string> = {
-  sigma_launchpad: "db12bb06a39d656abbf9113c34bb1f3fa891e97f",
-  sigma_dex: DEPLOYED_COMMIT,
+  sigma_launchpad: "13b42ee262c754e0aa38db708624ee8940f12791",
+  sigma_dex: "13b42ee262c754e0aa38db708624ee8940f12791",
+  sigma_zerocap: "13b42ee262c754e0aa38db708624ee8940f12791",
   sigma_gold: DEPLOYED_COMMIT,
   sigma_nft_royalty: DEPLOYED_COMMIT,
 };
@@ -148,6 +161,12 @@ const PROGRAMDATA: Record<string, number> = {
   // headroom.
   sigma_launchpad: 1_814_368,
   sigma_dex: 759_344,
+  // First deployed 2026-11-07 at exactly its .so (programdata
+  // CqWPBws6UqnfSfTpQp9HoxjXhzF95ekHVdMFTuVExV3i, upgrade authority the deploy
+  // wallet). ZERO HEADROOM, like every first deploy: the next build that grows
+  // by one byte needs `solana program extend 4kbeZgRkSaBf8oksHTC366SYzH531SSQcwd6VNVb6jr2 <bytes>`
+  // first; raise this figure when that happens, never before.
+  sigma_zerocap: 410_576,
   // Raised 2026-10-06 via `solana program extend … 131072`, up from 363_144 —
   // which was its .so size exactly. 363_504 B live leaves 130_712 B headroom.
   // programdata 2fcvGoU91HqcsVjwmy3pT9iQR1giERYHBc8z79CTf1Ex (account 494_261 B).
@@ -193,7 +212,9 @@ const PROGRAMDATA: Record<string, number> = {
  *  and the fee-split pivot appends to it, so its pre-existing wire is pinned. */
 /** sigma_nft_royalty joined 2026-10-18 with its first deploy: a baseline exists
  *  at DEPLOYED_COMMIT, so its wire is pinned from the start. */
-const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_gold", "sigma_nft_royalty"];
+/** sigma_zerocap joined 2026-11-07 with its first deploy: a baseline exists at
+ *  13b42ee2, so its wire is pinned from the start. */
+const PROGRAMS = ["sigma_launchpad", "sigma_dex", "sigma_zerocap", "sigma_gold", "sigma_nft_royalty"];
 
 /** Deployed and capacity-checked but outside wire parity: everything in
  *  PROGRAMDATA that PROGRAMS does not cover. DERIVED, so a program added to the

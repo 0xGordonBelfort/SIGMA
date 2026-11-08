@@ -88,6 +88,8 @@ import {
   LAMPORTS_PER_SOL,
   ComputeBudgetProgram,
   SYSVAR_RENT_PUBKEY,
+  Transaction,
+  sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import {
   TOKEN_PROGRAM_ID,
@@ -95,6 +97,7 @@ import {
   getAssociatedTokenAddressSync,
   getAccount,
   createAssociatedTokenAccountIdempotent,
+  createAssociatedTokenAccountIdempotentInstruction,
   createMint,
   mintTo,
   transfer,
@@ -3937,5 +3940,178 @@ firingDescribe("the DEX's unreferred split IS the default model — creator 50 /
     );
     const after = await dexAccount.pool.fetch(pool);
     assert.equal(big(after.solReserves), 0n, "and the pool is still empty afterwards");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// CLIENT PATH — the APP'S OWN builders on a Big Red market (regression,
+// 2026-11-07). Every suite above drives the program through Anchor's generated
+// client and passes `bigRedVault` by hand, so none of them could see what the
+// web app actually sent. What it sent was wrong: src/lib/solana/useSigma.ts
+// built every buy and sell WITHOUT `bigRedEnabled`, so programs.ts
+// `bigRedVaultKeys` encoded the optional vault slot as Anchor None, and the
+// program refused every trade on an enabled market with BigRedVaultMissing
+// (6028) — reproduced on devnet against mint GgwAgQzp…. The fix reads
+// BigRedState before each trade (`readBigRedEnabled`) and passes the flag.
+// These specs pin the whole client path: the read, the key on the wire, and
+// the trade landing — not merely that the builders accept the flag.
+// ═══════════════════════════════════════════════════════════════════════════
+describe("CLIENT PATH — src/lib/solana/programs.ts builders on a Big Red market", () => {
+  // The app's module reads its program ids from NEXT_PUBLIC_* at import time
+  // (a missing id resolves to the System Program sentinel and every builder
+  // would target that), so the env is pinned to THIS validator's ids first and
+  // the module is imported afterwards. Same pattern as scripts/verify-client-ordinals.ts.
+  //
+  // Imported through a NON-LITERAL specifier on purpose: tsconfig.test.json is
+  // the loose CommonJS config for these suites (no `@/` alias, no DOM lib,
+  // strict off) and a literal import would pull the whole app module graph
+  // into its type-check and fail on the app's own strict-mode narrowing. The
+  // runner (tsx/cjs) resolves the alias from the root tsconfig at runtime, so
+  // only the typing is hand-declared here — the four names this suite uses.
+  // (eslint: a bare require is deliberate here, see the before hook.)
+  type AppClient = {
+    SIGMA_PROGRAM_ID: PublicKey;
+    readBigRedEnabled: (connection: anchor.web3.Connection, mint: PublicKey) => Promise<boolean>;
+    buildBuyInstruction: (args: Record<string, unknown>) => anchor.web3.TransactionInstruction;
+    buildSellInstruction: (args: Record<string, unknown>) => anchor.web3.TransactionInstruction;
+  };
+  const APP_CLIENT_MODULE = "../src/lib/solana/programs";
+  let app: AppClient;
+  const creator = Keypair.generate();
+  const buyer = Keypair.generate();
+  let mintOn: PublicKey; // Big Red configured ON
+  let mintOff: PublicKey; // never configured — the control
+
+  before(async () => {
+    process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID = launchpad.programId.toBase58();
+    process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID = dex.programId.toBase58();
+    process.env.NEXT_PUBLIC_PLATFORM_TREASURY = treasury.toBase58();
+    process.env.NEXT_PUBLIC_PREDICTION_ADMIN = provider.wallet.publicKey.toBase58();
+    // `require`, not `import()`: the runner is tsx/cjs, and a dynamic import()
+    // of a non-literal path is handed to Node's own ESM resolver, which does
+    // not know .ts files (ERR_MODULE_NOT_FOUND). require goes through tsx.
+    app = require(APP_CLIENT_MODULE) as AppClient;
+    assert.isTrue(
+      app.SIGMA_PROGRAM_ID.equals(launchpad.programId),
+      "the app client must target the validator's launchpad id, or every assertion below is about the wrong program"
+    );
+    await airdrop(creator.publicKey, 5);
+    await airdrop(buyer.publicKey, 10);
+    mintOn = await createLaunch(creator);
+    await configureBigRed(creator, mintOn, true, 5_000, new BN(0));
+    mintOff = await createLaunch(creator);
+  });
+
+  /** Build exactly what useSigma.buy builds once it knows the flag. */
+  async function appBuy(mint: PublicKey, solIn: bigint, bigRedEnabled: boolean) {
+    const userToken = getAssociatedTokenAddressSync(mint, buyer.publicKey);
+    const { creator: marketCreator } = await lpAccount.market.fetch(marketPda(mint));
+    return {
+      userToken,
+      ix: app.buildBuyInstruction({
+        mint,
+        user: buyer.publicKey,
+        userToken,
+        treasury,
+        creator: marketCreator,
+        solIn,
+        minTokensOut: 1n,
+        proof: [],
+        tokenProgram: TOKEN_PROGRAM_ID,
+        referralWallet: null,
+        split: null,
+        bigRedEnabled,
+      }),
+    };
+  }
+  async function appSell(mint: PublicKey, tokensIn: bigint, bigRedEnabled: boolean) {
+    const userToken = getAssociatedTokenAddressSync(mint, buyer.publicKey);
+    const { creator: marketCreator } = await lpAccount.market.fetch(marketPda(mint));
+    return app.buildSellInstruction({
+      mint,
+      user: buyer.publicKey,
+      userToken,
+      treasury,
+      creator: marketCreator,
+      tokensIn,
+      minSolOut: 0n,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      referralWallet: null,
+      split: null,
+      bigRedEnabled,
+    });
+  }
+  const hasKey = (ix: { keys: { pubkey: PublicKey; isWritable: boolean }[] }, key: PublicKey) =>
+    ix.keys.find((k) => k.pubkey.equals(key));
+  const send = (ixs: anchor.web3.TransactionInstruction[]) =>
+    sendAndConfirmTransaction(connection, new Transaction().add(...ixs), [buyer], { commitment: "confirmed" });
+
+  it("readBigRedEnabled: TRUE on the configured market, FALSE on the control and on a mint with no state", async () => {
+    assert.isTrue(await app.readBigRedEnabled(connection, mintOn), "configured ON must read true");
+    assert.isFalse(await app.readBigRedEnabled(connection, mintOff), "never configured must read false");
+    assert.isFalse(await app.readBigRedEnabled(connection, Keypair.generate().publicKey), "no state account at all must read false, not throw");
+  });
+
+  it("BUY: the app's builder puts the Big Red VAULT on the wire when the read says enabled — and the trade lands, accruing the dev share", async () => {
+    const vault = bigRedVaultPda(mintOn);
+    const enabled = await app.readBigRedEnabled(connection, mintOn);
+    const { ix, userToken } = await appBuy(mintOn, 1_000_000_000n, enabled);
+    const slot = hasKey(ix, vault);
+    assert.isOk(slot, "the ['bigred', mint] vault pubkey must appear in the buy's account keys");
+    assert.isTrue(slot!.isWritable, "and it must be writable — the dev share is transferred into it");
+    assert.isOk(hasKey(ix, bigRedStatePda(mintOn)), "big_red_state rides alongside (it is never optional)");
+    // PAST THE SNIPE WINDOW, like the file's first accrual spec: the buyer is
+    // not the creator, and inside SNIPE_FEE_WINDOW_SECONDS (3) S1 taxes the
+    // gross BEFORE the trade fee, so the literal below would not hold.
+    await new Promise((r) => setTimeout(r, 4200));
+    const before = await connection.getBalance(vault);
+    const setup = createAssociatedTokenAccountIdempotentInstruction(buyer.publicKey, userToken, buyer.publicKey, mintOn);
+    await send([setup, ix]);
+    const after = await connection.getBalance(vault);
+    // 1 SOL buy: fee = ceil(1e9 × 130 / 10_000) = 13_000_000; the creator leg
+    // is 50 of those 130 bps. This is a v1 `create_launch` market with no
+    // LaunchSplit, so the LEGACY branch redirects the whole creator cut to the
+    // vault: floor(13_000_000 × 50 / 130) = 5_000_000.
+    assert.equal(after - before, 5_000_000, "the creator cut landed in the vault — the trade went through the Big Red path");
+  });
+
+  it("SELL: the same vault key is on the wire and the sell lands", async () => {
+    const vault = bigRedVaultPda(mintOn);
+    const userToken = getAssociatedTokenAddressSync(mintOn, buyer.publicKey);
+    const held = (await getAccount(connection, userToken)).amount;
+    assert.isTrue(held > 0n, "the buy above left tokens to sell");
+    const ix = await appSell(mintOn, held / 2n, await app.readBigRedEnabled(connection, mintOn));
+    const slot = hasKey(ix, vault);
+    assert.isOk(slot, "the vault pubkey must appear in the sell's account keys");
+    assert.isTrue(slot!.isWritable, "writable, as on the buy");
+    const before = await connection.getBalance(vault);
+    await send([ix]);
+    assert.isTrue((await connection.getBalance(vault)) > before, "the sell's dev share accrued into the vault too");
+  });
+
+  it("THE REGRESSION: the same buy built WITHOUT the flag carries no vault and the program refuses it — BigRedVaultMissing (6028)", async () => {
+    const vault = bigRedVaultPda(mintOn);
+    const { ix } = await appBuy(mintOn, 100_000_000n, false);
+    assert.isNotOk(hasKey(ix, vault), "with bigRedEnabled false the vault slot is the program id placeholder (Anchor None)");
+    assert.isOk(hasKey(ix, launchpad.programId), "…which is what useSigma used to send on every trade");
+    let logs = "";
+    try {
+      await send([ix]);
+      assert.fail("a vault-less buy on an enabled market must not land");
+    } catch (e: unknown) {
+      logs = JSON.stringify((e as { logs?: string[] }).logs ?? (e as Error).message);
+    }
+    assert.include(logs, "BigRedVaultMissing", `the program names the refusal; got: ${logs.slice(0, 300)}`);
+  });
+
+  it("CONTROL: a market with Big Red OFF reads false, carries no vault, and trades", async () => {
+    const vault = bigRedVaultPda(mintOff);
+    const enabled = await app.readBigRedEnabled(connection, mintOff);
+    assert.isFalse(enabled);
+    const { ix, userToken } = await appBuy(mintOff, 100_000_000n, enabled);
+    assert.isNotOk(hasKey(ix, vault), "no vault on an OFF market");
+    const setup = createAssociatedTokenAccountIdempotentInstruction(buyer.publicKey, userToken, buyer.publicKey, mintOff);
+    await send([setup, ix]);
+    assert.isTrue((await getAccount(connection, userToken)).amount > 0n, "the OFF-market buy landed through the same builder");
   });
 });
