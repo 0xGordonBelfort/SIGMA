@@ -2344,7 +2344,7 @@ const CONTRACTS: {
     line: "Holder rewards — split your fee leg across dev, team and holders, waived one Golden Hour a day.",
   },
   // Zero Capital — the line is built from src/lib/zerocap/constants.ts so the
-  // figures it states (30,927,835 tokens, "3% of supply", $10K) are the chain's.
+  // figures it states (30,927,835 tokens, "3% of supply", $30K) are the chain's.
   { id: "zerocap", name: "Zero Capital", line: ZEROCAP_CARD_LINE },
   {
     id: "bagwork",

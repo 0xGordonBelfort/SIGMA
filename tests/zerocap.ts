@@ -56,7 +56,7 @@
  *     `real_token_reserves` rises by exactly the tokens the vault received.
  *
  * ── THE RULE THIS FILE STAMPS ───────────────────────────────────────────────
- * There is no SOL/USD rate on localnet, so the ≈$10K figure is meaningless
+ * There is no SOL/USD rate on localnet, so the ≈$30K figure is meaningless
  * here; what matters is a threshold ABOVE the launch FDV that a few buys can
  * cross. It is derived by mirroring the curve (`buy_tokens_out`'s floor) over
  * the buys this file actually sends — three 1 SOL buys — and stamped via

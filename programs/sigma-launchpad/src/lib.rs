@@ -1926,7 +1926,7 @@ pub mod sigma_launchpad {
     /// with a marketing bucket), computed by its
     /// `math::grant_amount` — one constant, overruled in one place, never
     /// mis-sent by a hand-built create. The unlock (the FDV in lamports at
-    /// which `claim` opens, ≈ $10K) is likewise not an argument: there is no
+    /// which `claim` opens, ≈ $30K) is likewise not an argument: there is no
     /// SOL/USD rate on chain, so it sits on sigma_zerocap's authority-tuned
     /// `ZeroCapConfig` and `record_grant` stamps the value into the grant,
     /// which a later retune never moves. `initialize_config` must have run on

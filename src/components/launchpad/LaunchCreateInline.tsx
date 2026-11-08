@@ -425,7 +425,7 @@ const CONTRACT_OPTIONS: readonly ContractOption[] = [
     selectable: true,
   },
   // Zero Capital — the line is built from src/lib/zerocap/constants.ts so the
-  // figures it states (30,927,835 tokens, "3% of supply", $10K) are the chain's.
+  // figures it states (30,927,835 tokens, "3% of supply", $30K) are the chain's.
   { pick: "zerocap", name: "Zero Capital", line: ZEROCAP_CARD_LINE, selectable: true },
   { key: "bagwork", name: "Bagwork", line: "Coming soon — its fee split isn't live yet.", selectable: false },
 ];
@@ -3098,7 +3098,7 @@ export function LaunchCreateInline({
                     curve's billion (one constant; a marketing bucket dilutes
                     both), minted into a sigma-zerocap vault for the
                     creator and claimable once the curve's FDV has HELD the
-                    unlock stamped at create for the stamped window (≈ $10K;
+                    unlock stamped at create for the stamped window (≈ $30K;
                     the chain's figure is lamports from the zerocap config).
                     The sliders above are FREE (F1): any of team / dev /
                     holders may be zero, and the hour is asked only while

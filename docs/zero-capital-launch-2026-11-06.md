@@ -424,7 +424,16 @@ The founder's spec, pinned, and the four things it changes:
   holders minimum in `validateLaunchSplit`
   (`src/lib/solana/launchSplit.ts:230-313`); `LaunchCreateInline.tsx`
   gates only the hour picker on `holdersBps > 0`.
-- **F2 The grant is FROZEN until a $10K market cap, then liquid.** A launch
+- **F2 The grant is FROZEN until a $30K market cap, then liquid.** (Raised
+  from $10K by the founder on 2026-11-08: `UNLOCK_MCAP_USD` is 30,000 and
+  every surface says $30K; the chain's lamport threshold moves only when the
+  authority sends `set_unlock` on each cluster — grants stamped before a
+  retune keep their stamped unlock. Devnet retuned the same day with
+  `scripts/set-zerocap-unlock.ts --usd 30000 --sol-usd 88 --execute`:
+  ZeroCapConfig 6CfRibWW… 112,107,623,318 → 340,909,090,909 lamports
+  (340.909 SOL ≈ $30K at $88), window 3,600 s and band 1,000 bps unchanged,
+  sig cs85DvZm…, slot 520,162,302. Mainnet gets its own `initialize_config`
+  at launch.) A launch
   opens around $3K FDV (1.03e9 tokens × 30 / 1.073e9 SOL ≈ 28.8 SOL). So the
   grant cannot land in the creator's ATA at create — a Token-2022 mint with
   no freeze authority has nothing that can hold it there. It lands in a
@@ -437,7 +446,7 @@ The founder's spec, pinned, and the four things it changes:
   TARGET_MCAP converts client-side and would let a hand-built create stamp a
   1-lamport unlock). So `sigma_zerocap` carries `ZeroCapConfig
   ["zerocap_config"] { authority, unlock_fdv_lamports, bump }`, set by Sigma's
-  authority (`initialize_config`, `set_unlock`) and kept at ≈$10K as SOL
+  authority (`initialize_config`, `set_unlock`) and kept at ≈$30K as SOL
   moves — the same authority-tuned-parameter shape as the launchpad's
   `Config`. `record_grant` reads it and **stamps the value into the grant**,
   so a later retune never moves an existing launch's unlock. The create keeps
@@ -455,7 +464,7 @@ The founder's spec, pinned, and the four things it changes:
   holding ≈30.9M liquid tokens for ≈1.3% of the round-trip volume in fees. A
   reserve floor does not change that (reserves are read mid-round-trip too)
   and a two-slot arm/claim only moves the round trip across a slot. So
-  "frozen until $10K, then liquid" is a **fee on an early claim, not a lock
+  "frozen until $30K, then liquid" is a **fee on an early claim, not a lock
   against one**. Built as §8.1 states it; a stronger rule (sustained FDV over
   N slots, a cliff, a drip) is an append to `claim` — nothing on the create
   moves. **Founder's call** whether the fee is enough (§7.6). *Closed by
@@ -925,7 +934,7 @@ environment (connection refused), so the launchpad programdata's current
    sized from the buffer.
 3. **`initialize_config`** on sigma_zerocap, signed by the program's UPGRADE
    AUTHORITY (the gate is `ProgramData.upgrade_authority_address`, §8 F2b):
-   `unlock_fdv_lamports` = the ≈$10K FDV in lamports at the day's SOL/USD rate
+   `unlock_fdv_lamports` = the ≈$30K FDV in lamports at the day's SOL/USD rate
    (the localnet fixture used the post-3-buys figure; retune with `set_unlock`),
    `unlock_window_seconds` = 3_600, `challenge_band_bps` = 1_000 (§8 F2c).
    `create_launch_zerocap` refuses `ZeroCapAccountsMissing` until this exists.
