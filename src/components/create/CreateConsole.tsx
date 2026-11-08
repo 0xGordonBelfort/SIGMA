@@ -19,6 +19,11 @@
 //                           receipt). The steps are gone by instruction: one
 //                           page, one gate, no confirmation screen.
 //
+// TYPE SCALE (founder 2026-11-08: "bump the body font size a hair"): body
+// copy runs 12–14.5px here, one step above the rest of the app's 11–13.5,
+// applied uniformly so the layout's proportions held. Badges (9px) and the
+// headings (17–22px) did not move.
+//
 // ⚠️ LITERAL HEX, NOT ink-* CLASSES. TwoToneTheme rewrites the ink scale with
 // !important on every (app) route but is NOT mounted on /create-preview, where
 // this surface is design-reviewed. Hex renders identically on both. Greens are
@@ -793,7 +798,7 @@ export function CreateConsole({
           <h1 className="text-[22px] font-black tracking-[0.04em] text-white">
             Create
           </h1>
-          <p className="mt-1 text-[13px] text-[#8a938a]">
+          <p className="mt-1 text-[14px] text-[#8a938a]">
             Pick what you&rsquo;re launching, then the chain it launches on.
           </p>
         </div>
@@ -835,11 +840,11 @@ export function CreateConsole({
             Above the form, and the only gate in front of it. */}
         <div className="mb-4 rounded-2xl border border-[#232723] bg-[#151815] p-3.5">
           <div className="mb-2.5 flex items-center gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#8a938a]">
+            <span className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#8a938a]">
               Chain
             </span>
             {locked ? (
-              <span className="text-[11.5px] text-[#6f776f]">
+              <span className="text-[12.5px] text-[#6f776f]">
                 Pick one to unlock the form
               </span>
             ) : null}
@@ -865,7 +870,7 @@ export function CreateConsole({
                   }
                   onClick={() => setChain(c)}
                   className={cn(
-                    "inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-[13px] font-bold transition-all duration-150 ease-out",
+                    "inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-[14px] font-bold transition-all duration-150 ease-out",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
                     // Selected reads CHARCOAL, exactly like the active tab
                     // above it (founder 2026-10-13: "drop the green glow and
@@ -897,7 +902,7 @@ export function CreateConsole({
           {/* The greyed chip explains itself in place rather than on hover
               alone — a tooltip is not available to a touch viewer. */}
           {UNAVAILABLE_REASON[kind] ? (
-            <p className="mt-2.5 text-[11.5px] text-[#6f776f]">
+            <p className="mt-2.5 text-[12.5px] text-[#6f776f]">
               {UNAVAILABLE_REASON[kind]}
             </p>
           ) : null}
@@ -1062,11 +1067,11 @@ export function CreateConsole({
                 setPct={setMktPct}
                 windowIdx={mktWindow}
                 setWindowIdx={setMktWindow}
-                ticker={hashtag.trim()}
+                ticker={hashtag}
+                setHashtag={setHashtag}
+                hashtagPlaceholder={symbol.trim() || "PEPE"}
               />
-              {marketingOn ? (
-                <GrindScoring hashtag={hashtag} setHashtag={setHashtag} placeholder={symbol.trim() || "PEPE"} />
-              ) : null}
+              {marketingOn ? <GrindScoring hashtag={hashtag} /> : null}
             </>
           ) : null}
 
@@ -1103,11 +1108,11 @@ export function CreateConsole({
                 setPct={setMktPct}
                 windowIdx={mktWindow}
                 setWindowIdx={setMktWindow}
-                ticker={hashtag.trim()}
+                ticker={hashtag}
+                setHashtag={setHashtag}
+                hashtagPlaceholder={symbol.trim() || "PEPE"}
               />
-              {marketingOn ? (
-                <GrindScoring hashtag={hashtag} setHashtag={setHashtag} placeholder={symbol.trim() || "PEPE"} />
-              ) : null}
+              {marketingOn ? <GrindScoring hashtag={hashtag} /> : null}
             </>
           ) : null}
 
@@ -1154,7 +1159,7 @@ export function CreateConsole({
                 in — telling someone to fill in a form that cannot submit is
                 the more useless of the two messages. */}
             {!locked && !submitState.enabled ? (
-              <span className="text-[11.5px] leading-snug text-[#6f776f]">
+              <span className="text-[12.5px] leading-snug text-[#6f776f]">
                 {submitState.reason}
                 {submitState.href ? (
                   <>
@@ -1169,7 +1174,7 @@ export function CreateConsole({
                 ) : null}
               </span>
             ) : !locked && !fieldsReady ? (
-              <span className="text-[11.5px] text-[#6f776f]">
+              <span className="text-[12.5px] text-[#6f776f]">
                 {solanaCoin && !coinFieldsOk
                   ? "Name 2–32 characters, ticker 3–6 letters or digits, description up to 400 characters."
                   : solanaCoin && !splitBalanced
@@ -1192,7 +1197,7 @@ export function CreateConsole({
           {error ? (
             <p
               role="alert"
-              className="mt-2.5 flex items-start gap-1.5 text-[11.5px] leading-snug text-rose-300"
+              className="mt-2.5 flex items-start gap-1.5 text-[12.5px] leading-snug text-rose-300"
             >
               <AlertTriangle size={12} className="mt-px shrink-0" />
               {error}
@@ -1229,7 +1234,7 @@ function MechanicsPanel({
   if (!chain) {
     return (
       <div className="rounded-xl border border-dashed border-[#2b302b] bg-[#131613] p-3.5">
-        <p className="text-[12px] text-[#6f776f]">
+        <p className="text-[13px] text-[#6f776f]">
           Mechanics and the fee split for the chain you pick appear here.
         </p>
       </div>
@@ -1240,7 +1245,7 @@ function MechanicsPanel({
     <div className="rounded-xl border border-[#232723] bg-[#131613] p-3.5">
       <div className="mb-2.5 flex items-center gap-2">
         <span className="h-2 w-2 shrink-0 rounded-full bg-green-400" />
-        <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#8a938a]">
+        <span className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#8a938a]">
           {CHAIN_LABEL[chain]} · mechanics &amp; fees
         </span>
       </div>
@@ -1274,7 +1279,7 @@ function CoinMechanics({
   if (chain === "ETHEREUM") return null;
   if (!info) {
     return (
-      <p className="text-[12px] text-[#6f776f]">
+      <p className="text-[13px] text-[#6f776f]">
         Reading {CHAIN_LABEL[chain]}&rsquo;s fee schedule…
       </p>
     );
@@ -1298,20 +1303,20 @@ function CoinMechanics({
         <span className="text-[20px] font-extrabold tabular-nums text-white">
           {info.fees.total}
         </span>
-        <span className="text-[11.5px] text-[#8a938a]">total trade fee</span>
+        <span className="text-[12.5px] text-[#8a938a]">total trade fee</span>
       </div>
       <dl className="grid gap-1.5">
         {rows.map((r) => (
           <div key={r.label} className="flex items-baseline justify-between gap-3">
-            <dt className="text-[12px] text-[#c7cec7]">
+            <dt className="text-[13px] text-[#c7cec7]">
               {r.label}
               {r.note ? (
-                <span className="ml-1.5 text-[11px] text-[#6f776f]">
+                <span className="ml-1.5 text-[12px] text-[#6f776f]">
                   {r.note}
                 </span>
               ) : null}
             </dt>
-            <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
+            <dd className="shrink-0 text-[13.5px] font-bold tabular-nums text-white">
               {r.value}
             </dd>
           </div>
@@ -1320,7 +1325,7 @@ function CoinMechanics({
       {/* The server's own words when a chain cannot be launched on. It is the
           one thing a creator can act on, so it is not hidden on hover. */}
       {!info.available && info.reason ? (
-        <p className="mt-2.5 flex items-start gap-1.5 text-[11px] leading-snug text-amber-200/80">
+        <p className="mt-2.5 flex items-start gap-1.5 text-[12px] leading-snug text-amber-200/80">
           <AlertTriangle size={12} className="mt-px shrink-0 text-amber-400" />
           {info.reason}
         </p>
@@ -1362,7 +1367,7 @@ function NftMechanics({
         <span className="text-[20px] font-extrabold tabular-nums text-white">
           {NFT_MARKET_FEE_LABEL}
         </span>
-        <span className="text-[11.5px] text-[#8a938a]">
+        <span className="text-[12.5px] text-[#8a938a]">
           trade fee on the NFT marketplace
         </span>
       </div>
@@ -1391,7 +1396,7 @@ function NftMechanics({
         <Mech label="Secondary trading" value="Any aggregator" />
       </ul>
 
-      <p className="mt-2.5 flex items-start gap-1.5 text-[11px] leading-snug text-[#6f776f]">
+      <p className="mt-2.5 flex items-start gap-1.5 text-[12px] leading-snug text-[#6f776f]">
         <AlertTriangle size={12} className="mt-px shrink-0 text-amber-400/80" />
         <span>
           The royalty isn&rsquo;t settable yet — collections carry no royalty
@@ -1497,9 +1502,9 @@ function NftFields({
       <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
         <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
           <FieldLabel>Creator royalty</FieldLabel>
-          <span className="text-[12.5px] font-bold tabular-nums text-white">
+          <span className="text-[13.5px] font-bold tabular-nums text-white">
             {(royaltyBps / 100).toFixed(2)}%
-            <span className="ml-1.5 text-[11px] font-bold text-[#6f776f]">
+            <span className="ml-1.5 text-[12px] font-bold text-[#6f776f]">
               {royaltyBps} bps
             </span>
           </span>
@@ -1514,7 +1519,7 @@ function NftFields({
           aria-label="Creator royalty, basis points"
           className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
         />
-        <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
+        <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
           Charged on secondary sales, capped at 5%. Set once at creation.
           <span className="text-amber-200/70">
             {" "}
@@ -1542,7 +1547,7 @@ function NftFields({
                 onClick={() => setArtwork(k)}
                 aria-pressed={on}
                 className={cn(
-                  "inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-[12.5px] font-bold transition-colors",
+                  "inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-[13.5px] font-bold transition-colors",
                   on
                     ? "border-[#2b302b] bg-[#1e221e] text-white"
                     : "border-[#232723] bg-[#151815] text-[#8a938a] hover:text-white"
@@ -1560,12 +1565,12 @@ function NftFields({
             );
           })}
         </div>
-        <p className="mt-2 text-[11.5px] leading-snug text-[#6f776f]">
+        <p className="mt-2 text-[12.5px] leading-snug text-[#6f776f]">
           {artwork === "generative"
             ? "Upload one layer per trait type — background, body, accessory — with a weight on each value. Heavier values appear more often, and the rarity percentage is worked out across the layer, so you can add a value later without restating the rest."
             : "Upload one image per item."}
         </p>
-        <p className="mt-2 border-t border-[#232723] pt-2 text-[11px] leading-snug text-[#6f776f]">
+        <p className="mt-2 border-t border-[#232723] pt-2 text-[12px] leading-snug text-[#6f776f]">
           Layers and traits are set on the collection once it exists — create
           it here, upload the layers, then generate. Generating assigns traits
           and ranks rarity instantly; compositing the images is a separate
@@ -1632,51 +1637,78 @@ const SCORE_TIERS: { label: string; note: string }[] = [
  *  is unique, native to the platform, and carries no token connotation, which
  *  is also why the NFT whitelist grind uses the identical control. X hashtag
  *  rules: letters, digits and underscores; a typed leading # is stripped. */
+/** The one hashtag control. On coins and hybrids it sits inside the
+ *  marketing card (the switch on); on the NFT and pre-sale grinds, which
+ *  have no switch, it sits at the top of the scoring section. */
+function HashtagField({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+}) {
+  return (
+    <Field label="Grind hashtag" htmlFor="create-hashtag">
+      <div className="relative">
+        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
+          #
+        </span>
+        <input
+          id="create-hashtag"
+          value={value}
+          // X hashtag rules: letters, digits and underscores only; a typed
+          // leading # is stripped rather than rejected.
+          onChange={(e) => onChange(e.target.value.replace(/^#+/, "").replace(/[^A-Za-z0-9_]/g, ""))}
+          onClick={(e) => e.stopPropagation()}
+          placeholder={placeholder}
+          className={cn(INPUT, "pl-7")}
+        />
+      </div>
+      <p className="mt-1 text-[12px] leading-snug text-[#6f776f]">
+        What people tag on X to grind. Unique to you — unlike a ticker, which
+        collides with other launches and pulls up charts.
+      </p>
+    </Field>
+  );
+}
+
 function GrindScoring({
   hashtag,
   setHashtag,
   placeholder,
 }: {
   hashtag: string;
-  setHashtag: (v: string) => void;
-  placeholder: string;
+  /** Present on the NFT and pre-sale grinds, which have no marketing switch
+   *  to hold the picker; absent on coins and hybrids, where the marketing
+   *  card already holds it. */
+  setHashtag?: (v: string) => void;
+  placeholder?: string;
 }) {
   const tag = hashtag.trim();
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
-      <Field label="Grind hashtag" htmlFor="create-hashtag">
-        <div className="relative">
-          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
-            #
-          </span>
-          <input
-            id="create-hashtag"
-            value={hashtag}
-            onChange={(e) =>
-              setHashtag(e.target.value.replace(/^#+/, "").replace(/[^A-Za-z0-9_]/g, ""))
-            }
-            placeholder={placeholder}
-            className={cn(INPUT, "pl-7")}
-          />
-        </div>
-        <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
-          What people tag on X to grind. Unique to you — unlike a ticker, which
-          collides with other launches and pulls up charts.
-        </p>
-      </Field>
-      <div className="mt-3 border-t border-[#232723] pt-2.5">
+      {setHashtag ? (
+        <>
+          <HashtagField value={hashtag} onChange={setHashtag} placeholder={placeholder ?? "PEPE"} />
+          <div className="mt-3 border-t border-[#232723] pt-2.5">
+            <FieldLabel>How the grind is scored</FieldLabel>
+          </div>
+        </>
+      ) : (
         <FieldLabel>How the grind is scored</FieldLabel>
-      </div>
+      )}
       <ol className="grid gap-1.5">
         {SCORE_TIERS.map((t, i) => (
           <li key={t.label} className="flex items-baseline gap-2">
-            <span className="w-4 shrink-0 text-[11.5px] tabular-nums text-[#6f776f]">
+            <span className="w-4 shrink-0 text-[12.5px] tabular-nums text-[#6f776f]">
               {i + 1}
             </span>
-            <span className="text-[12px] text-[#c7cec7]">
+            <span className="text-[13px] text-[#c7cec7]">
               {t.label}
               {t.note ? (
-                <span className="ml-1.5 text-[11px] text-[#6f776f]">
+                <span className="ml-1.5 text-[12px] text-[#6f776f]">
                   {t.note}
                 </span>
               ) : null}
@@ -1684,7 +1716,7 @@ function GrindScoring({
           </li>
         ))}
       </ol>
-      <p className="mt-2 border-t border-[#232723] pt-2 text-[11px] leading-snug text-[#6f776f]">
+      <p className="mt-2 border-t border-[#232723] pt-2 text-[12px] leading-snug text-[#6f776f]">
         A post tagging more than one project splits its points evenly — two
         hashtags halve them, three divide them in thirds — so tagging everything
         at once earns no more than tagging one thing well. Ranked on{" "}
@@ -1748,7 +1780,7 @@ function PresaleFields({
             <span className="text-[17px] font-extrabold tabular-nums text-white">
               1,000 SOL
             </span>
-            <span className="text-[11.5px] text-[#6f776f]">
+            <span className="text-[12.5px] text-[#6f776f]">
               fixed cap — not a choice
             </span>
           </div>
@@ -1759,7 +1791,7 @@ function PresaleFields({
             <span className="text-[17px] font-extrabold tabular-nums text-white">
               3 SOL
             </span>
-            <span className="text-[11.5px] text-[#6f776f]">non-refundable</span>
+            <span className="text-[12.5px] text-[#6f776f]">non-refundable</span>
           </div>
         </div>
       </div>
@@ -1767,7 +1799,7 @@ function PresaleFields({
       <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
         <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
           <FieldLabel>Deadline</FieldLabel>
-          <span className="text-[12.5px] font-bold tabular-nums text-white">
+          <span className="text-[13.5px] font-bold tabular-nums text-white">
             {deadlineDays}d
           </span>
         </div>
@@ -1781,7 +1813,7 @@ function PresaleFields({
           aria-label="Days until the raise closes"
           className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
         />
-        <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
+        <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
           Closes when the cap is hit or after {deadlineDays} day
           {deadlineDays === 1 ? "" : "s"}, whichever comes first.
         </p>
@@ -1799,10 +1831,10 @@ function PresaleFields({
             "That seeds a Sigma DEX pool and the token is live.",
           ].map((line, i) => (
             <li key={line} className="flex items-baseline gap-2">
-              <span className="w-4 shrink-0 text-[11.5px] tabular-nums text-[#6f776f]">
+              <span className="w-4 shrink-0 text-[12.5px] tabular-nums text-[#6f776f]">
                 {i + 1}
               </span>
-              <span className="text-[12px] leading-snug text-[#c7cec7]">
+              <span className="text-[13px] leading-snug text-[#c7cec7]">
                 {line}
               </span>
             </li>
@@ -1819,7 +1851,7 @@ function PresaleFields({
           onChange={(e) => setAck(e.target.checked)}
           className="mt-0.5 h-4 w-4 shrink-0 accent-green-400"
         />
-        <span className="text-[11.5px] leading-snug text-amber-200/90">
+        <span className="text-[12.5px] leading-snug text-amber-200/90">
           I understand the 3 SOL creation fee is non-refundable, whether or not
           the raise reaches its 1,000 SOL cap.
         </span>
@@ -1897,7 +1929,7 @@ function WhitelistFields({
         <Field label="Add a curated handle" htmlFor="create-wl-add">
           <div className="flex gap-2">
             <div className="relative flex-1">
-              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
                 @
               </span>
               <input
@@ -1919,7 +1951,7 @@ function WhitelistFields({
             <button
               type="button"
               onClick={addHandle}
-              className="shrink-0 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 text-[12.5px] font-bold text-white hover:border-[#3a413a]"
+              className="shrink-0 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 text-[13.5px] font-bold text-white hover:border-[#3a413a]"
             >
               Add
             </button>
@@ -1935,7 +1967,7 @@ function WhitelistFields({
               type="button"
               onClick={() => setCurated(curated.filter((x) => x !== h))}
               aria-label={`Remove @${h}`}
-              className="inline-flex items-center gap-1 rounded-full border border-[#2b302b] bg-[#1e221e] px-2 py-0.5 text-[11.5px] font-semibold text-[#c7cec7] hover:text-white"
+              className="inline-flex items-center gap-1 rounded-full border border-[#2b302b] bg-[#1e221e] px-2 py-0.5 text-[12.5px] font-semibold text-[#c7cec7] hover:text-white"
             >
               @{h}
               <span aria-hidden className="text-[#6f776f]">
@@ -1951,16 +1983,16 @@ function WhitelistFields({
           subtract. */}
       {total > 0 ? (
         <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2 border-t border-[#232723] pt-2.5">
-          <span className="text-[12px] text-[#c7cec7]">
+          <span className="text-[13px] text-[#c7cec7]">
             {curated.length} curated · {grindSpots} from the leaderboard
           </span>
-          <span className="text-[12px] font-bold tabular-nums text-white">
+          <span className="text-[13px] font-bold tabular-nums text-white">
             {total} spots
           </span>
         </div>
       ) : null}
 
-      <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
+      <p className="mt-2 text-[12px] leading-snug text-[#6f776f]">
         Handles you add are in regardless of how they rank — manual picks
         override the leaderboard. Whatever is left fills top-down from everyone
         who tagged{" "}
@@ -1983,7 +2015,7 @@ function NftNotYet() {
           Coming
         </span>
       </div>
-      <p className="-mt-0.5 text-[11.5px] leading-snug text-[#6f776f]">
+      <p className="-mt-0.5 text-[12.5px] leading-snug text-[#6f776f]">
         A collection has one mint window and a fixed supply today, so open
         editions, allowlists, presales and Dutch auctions aren&rsquo;t settable
         — nor is a hidden-art reveal.
@@ -2041,7 +2073,7 @@ function AccountSetup({
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <div className="mb-2.5">
         <FieldLabel>Your Sigma page</FieldLabel>
-        <p className="-mt-0.5 text-[11.5px] text-[#6f776f]">
+        <p className="-mt-0.5 text-[12.5px] text-[#6f776f]">
           Set up alongside the launch. The main graphic is also your profile
           picture.
         </p>
@@ -2071,10 +2103,10 @@ function AccountSetup({
         </div>
       </div>
       <div className="mt-9 flex items-baseline justify-between gap-3 pl-1 sm:mt-10">
-        <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+        <span className="text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
           Main graphic <span className="font-normal normal-case tracking-normal text-[#6f776f]">· square, your profile picture</span>
         </span>
-        <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+        <span className="text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
           Banner <span className="font-normal normal-case tracking-normal text-[#6f776f]">· wide</span>
         </span>
       </div>
@@ -2082,7 +2114,7 @@ function AccountSetup({
       <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
         <Field label="@handle" htmlFor="create-handle">
           <div className="relative">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
               @
             </span>
             <input
@@ -2105,7 +2137,7 @@ function AccountSetup({
           <p
             id="create-handle-state"
             className={cn(
-              "mt-1 text-[11px] leading-snug",
+              "mt-1 text-[12px] leading-snug",
               handleState.kind === "ok"
                 ? "text-green-400"
                 : handleState.kind === "bad"
@@ -2147,7 +2179,7 @@ function AccountSetup({
         <div className="grid gap-3.5 sm:grid-cols-3">
           <Field label="X" htmlFor="create-x">
             <div className="relative">
-              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
                 @
               </span>
               <input
@@ -2174,7 +2206,7 @@ function AccountSetup({
           </Field>
           <Field label="TikTok" htmlFor="create-tiktok">
             <div className="relative">
-              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13.5px] text-[#5c635c]">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
                 @
               </span>
               <input
@@ -2249,7 +2281,7 @@ function LaunchTimer({
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
       <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
         <FieldLabel>Launch timer</FieldLabel>
-        <span className="text-[12.5px] font-bold tabular-nums text-white">
+        <span className="text-[13.5px] font-bold tabular-nums text-white">
           {launchTimerLabel(hours)}
         </span>
       </div>
@@ -2263,7 +2295,7 @@ function LaunchTimer({
         aria-label="Hours until trading opens"
         className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
       />
-      <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
+      <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
         {hours === 0
           ? "Trading opens the moment the launch lands."
           : `Trading opens ${launchTimerLabel(hours)} after launch.`}
@@ -2468,8 +2500,6 @@ function ContractStep({
 }) {
   const leg = creatorLegBps(chain);
   const steps = leg / SPLIT_STEP_BPS;
-  const used = (split.dev + split.team + split.holders) / SPLIT_STEP_BPS;
-  const balanced = used === steps;
   const feeChain = chain === "ROBINHOOD" ? "robinhood" : "solana";
   const splitBps = { teamBps: split.team, devBps: split.dev, holdersBps: split.holders };
 
@@ -2517,13 +2547,17 @@ function ContractStep({
                 // flex-col stacks each card's content from the top so the
                 // titles share an eye line whatever each card happens to hold
                 // (a <button> centres its content vertically by default).
-                "flex flex-col rounded-xl border p-2.5 text-left transition-colors",
+                // A 2px border, a lift on hover and a green ring when picked
+                // (founder 2026-11-08: "read as selectable options instead
+                // of flat tiles"). Greens stay green-* classes, per the
+                // file header.
+                "flex flex-col rounded-xl border-2 p-3 text-left transition-all duration-150 ease-out will-change-transform",
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
                 why !== null
                   ? "cursor-not-allowed border-[#232723] bg-[#151815] opacity-50"
                   : on
-                    ? "border-[#2b302b] bg-[#1e221e]"
-                    : "border-[#232723] bg-[#151815] hover:border-[#2b302b]"
+                    ? "-translate-y-0.5 border-green-400/70 bg-[#1e221e] shadow-[0_0_0_1px_rgba(74,222,128,0.25),0_10px_24px_rgba(0,0,0,0.4)]"
+                    : "border-[#343a34] bg-[#181b18] hover:-translate-y-0.5 hover:border-[#4e554e] hover:bg-[#1b1f1b] hover:shadow-[0_10px_24px_rgba(0,0,0,0.4)]"
               )}
             >
               <div className="flex items-center gap-1.5">
@@ -2534,15 +2568,15 @@ function ContractStep({
                     on ? "bg-white" : "border border-[#4e554e]"
                   )}
                 />
-                <span className="text-[13px] font-bold text-white">
+                <span className="text-[14px] font-bold text-white">
                   {c.name}
                 </span>
               </div>
-              <p className="mt-1 text-[11px] leading-snug text-[#8a938a]">
+              <p className="mt-1 text-[12px] leading-snug text-[#8a938a]">
                 {c.line}
               </p>
               {why ? (
-                <p className="mt-1.5 text-[10.5px] leading-snug text-[#6f776f]">{why}</p>
+                <p className="mt-1.5 text-[11.5px] leading-snug text-[#6f776f]">{why}</p>
               ) : null}
             </button>
           );
@@ -2553,18 +2587,18 @@ function ContractStep({
       {splitLaunch ? (
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
           <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+            <span className="text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
               Your fee leg · {(leg / 100).toFixed(2)}%
             </span>
-            <span
-              className={cn(
-                "text-[11.5px] font-bold tabular-nums",
-                balanced ? "text-green-400" : "text-amber-300"
-              )}
-            >
-              {used}/{steps} allocated
+            <span className="text-[12.5px] font-bold tabular-nums text-green-400">
+              always {(leg / 100).toFixed(2)}% in total
             </span>
           </div>
+          {/* LINKED (founder 2026-11-08): the dev share is the REMAINDER of
+              the leg. Team and holders are the sliders; whatever they take,
+              the dev gives up by the same amount, so the three can never
+              exceed the leg and never fall short of it. Dev opens at the
+              whole leg with team and holders at 0. */}
           {(
             [
               ["dev", "Dev wallet"],
@@ -2572,41 +2606,54 @@ function ContractStep({
               ["holders", "Holders"],
             ] as const
           ).map(([k, label]) => {
-            // Big Red: holders stay 0 (O3). Gold: the pick put a step there
-            // and the sum rule keeps it honest; the slider itself stays free.
+            const derived = k === "dev";
+            // Big Red: holders stay 0 (O3), and the dev must keep at least one
+            // step (it is the share Big Red redirects — O3 again).
             const frozen = k === "holders" && picked === "bigred";
+            const minDev = picked === "bigred" ? SPLIT_STEP_BPS : 0;
+            const other = k === "team" ? split.holders : split.team;
+            const max = Math.max(0, leg - other - minDev);
             return (
               <div key={k} className="mb-2 last:mb-0">
                 <div className="mb-1 flex items-baseline justify-between gap-2">
-                  <span className="text-[12px] text-[#c7cec7]">
+                  <span className="text-[13px] text-[#c7cec7]">
                     {label}
-                    {frozen ? (
-                      <span className="ml-1.5 text-[11px] text-[#6f776f]">Big Red redirects the dev share — holders stay at 0</span>
+                    {derived ? (
+                      <span className="ml-1.5 text-[12px] text-[#6f776f]">the rest of the leg — moves as you move the other two</span>
+                    ) : frozen ? (
+                      <span className="ml-1.5 text-[12px] text-[#6f776f]">Big Red redirects the dev share — holders stay at 0</span>
                     ) : null}
                   </span>
-                  <span className="text-[12px] font-bold tabular-nums text-white">
+                  <span className="text-[13px] font-bold tabular-nums text-white">
                     {(split[k] / 100).toFixed(2)}%
                   </span>
                 </div>
                 <input
                   type="range"
                   min={0}
-                  max={leg}
+                  max={derived ? leg : max}
                   // The grid IS the control: a range that can only land on
                   // multiples of 10 bps cannot express 1.2 steps.
                   step={SPLIT_STEP_BPS}
                   value={split[k]}
-                  disabled={frozen}
-                  onChange={(e) =>
-                    setSplit({ ...split, [k]: Number(e.target.value) })
-                  }
-                  className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400 disabled:cursor-not-allowed disabled:opacity-40"
+                  disabled={derived || frozen}
+                  aria-readonly={derived || undefined}
+                  onChange={(e) => {
+                    if (derived) return;
+                    const v = Math.min(max, Math.max(0, Number(e.target.value)));
+                    const next = k === "team" ? { team: v, holders: split.holders } : { team: split.team, holders: v };
+                    setSplit({ ...next, dev: leg - next.team - next.holders });
+                  }}
+                  className={cn(
+                    "h-1 w-full appearance-none rounded-full bg-[#2b302b] accent-green-400",
+                    derived ? "cursor-default opacity-70" : "cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                  )}
                 />
               </div>
             );
           })}
-          <p className="mt-1.5 text-[11px] leading-snug text-[#6f776f]">
-            The three must add up to your whole leg — {steps} steps of 0.10%.
+          <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
+            Move the team or holders slider and the dev share gives up the same amount — {steps} steps of 0.10%, always {(leg / 100).toFixed(2)}% in total.
             Locked at creation; there is no setter afterwards.
             {picked === "gold" && split.holders === 0 ? " Gold Standard needs a holders share above 0." : ""}
           </p>
@@ -2622,12 +2669,12 @@ function ContractStep({
                   onChange={(e) => setTeamWallet(e.target.value.trim())}
                   placeholder="Solana address — not your own"
                   spellCheck={false}
-                  className={cn(INPUT, "font-mono text-[12.5px]")}
+                  className={cn(INPUT, "font-mono text-[13.5px]")}
                 />
               </Field>
               <p
                 className={cn(
-                  "mt-1 text-[11px] leading-snug",
+                  "mt-1 text-[12px] leading-snug",
                   teamCheck?.status === "ok"
                     ? "text-green-400"
                     : teamCheck?.status === "refused"
@@ -2661,7 +2708,7 @@ function ContractStep({
       {/* ── Big Red: its arming config (spec §1.3) ── */}
       {picked === "bigred" ? (
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
-          <p className="text-[11.5px] leading-snug text-[#6f776f]">
+          <p className="text-[12.5px] leading-snug text-[#6f776f]">
             Big Red routes your dev share into a buyback that fires at a target
             you set. On chain it is a buyback share plus that target; it must
             work on every pool, including stock-paired ones. Armed in a second
@@ -2680,7 +2727,7 @@ function ContractStep({
                 aria-pressed={bigRed.mode === mode}
                 onClick={() => setBigRed({ ...bigRed, mode })}
                 className={cn(
-                  "rounded-lg border px-2.5 py-1.5 text-[12px] font-bold transition-colors",
+                  "rounded-lg border px-2.5 py-1.5 text-[13px] font-bold transition-colors",
                   bigRed.mode === mode
                     ? "border-[#2b302b] bg-[#1e221e] text-white"
                     : "border-[#232723] bg-[#151815] text-[#8a938a] hover:text-white"
@@ -2702,15 +2749,15 @@ function ContractStep({
                   className={INPUT}
                 />
               </Field>
-              <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
+              <p className="mt-1 text-[12px] leading-snug text-[#6f776f]">
                 Converted to pool reserves at the live SOL rate when you sign; refused if the rate is down.
               </p>
             </div>
           ) : null}
           <div className="mt-3 border-t border-[#232723] pt-2.5">
             <div className="mb-1 flex items-baseline justify-between gap-2">
-              <span className="text-[12px] text-[#c7cec7]">Buyback share</span>
-              <span className="text-[12px] font-bold tabular-nums text-white">
+              <span className="text-[13px] text-[#c7cec7]">Buyback share</span>
+              <span className="text-[13px] font-bold tabular-nums text-white">
                 {bigRed.buybackBps / 100}% buyback · {100 - bigRed.buybackBps / 100}% liquidity
               </span>
             </div>
@@ -2732,39 +2779,39 @@ function ContractStep({
       {picked === "zerocap" ? (
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+            <span className="text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
               Your grant
             </span>
-            <span className="text-[12.5px] font-bold tabular-nums text-white">
+            <span className="text-[13.5px] font-bold tabular-nums text-white">
               {GRANT_TOKENS_DISPLAY} tokens · {GRANT_SHARE_COPY}
             </span>
           </div>
           <dl className="mt-2 grid gap-1.5">
             <div className="flex items-baseline justify-between gap-3">
-              <dt className="text-[12px] text-[#c7cec7]">
+              <dt className="text-[13px] text-[#c7cec7]">
                 Share of final supply
-                <span className="ml-1.5 text-[11px] text-[#6f776f]">
+                <span className="ml-1.5 text-[12px] text-[#6f776f]">
                   {marketingBps > 0 ? `with your ${marketingBps / 100}% marketing bucket` : "no marketing bucket"}
                 </span>
               </dt>
-              <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
+              <dd className="shrink-0 text-[13.5px] font-bold tabular-nums text-white">
                 {zerocapShareOfSupplyPct(marketingBps)}%
               </dd>
             </div>
             <div className="flex items-baseline justify-between gap-3">
-              <dt className="text-[12px] text-[#c7cec7]">Unlocks at</dt>
-              <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
+              <dt className="text-[13px] text-[#c7cec7]">Unlocks at</dt>
+              <dd className="shrink-0 text-[13.5px] font-bold tabular-nums text-white">
                 ≈ ${(UNLOCK_MCAP_USD / 1000).toFixed(0)}K market cap, held
               </dd>
             </div>
           </dl>
-          <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">
+          <p className="mt-2 text-[12px] leading-snug text-[#6f776f]">
             {marketingBps > 0
               ? `The marketing bucket mints ${marketingBps / 100}% more on top of the curve's billion; the grant doesn't move, so it is ${zerocapShareOfSupplyPct(marketingBps)}% of what exists.`
               : ZEROCAP_SUPPLY_LINE}
           </p>
-          <p className="mt-2 text-[11px] leading-snug text-[#6f776f]">{ZEROCAP_HOLD_COPY}</p>
-          <p className="mt-2 border-t border-[#232723] pt-2 text-[11px] leading-snug text-[#6f776f]">
+          <p className="mt-2 text-[12px] leading-snug text-[#6f776f]">{ZEROCAP_HOLD_COPY}</p>
+          <p className="mt-2 border-t border-[#232723] pt-2 text-[12px] leading-snug text-[#6f776f]">
             {ZEROCAP_NO_OPENING_BUY_COPY} The fee split is the one above — the three sliders are yours to set.
           </p>
         </div>
@@ -2783,7 +2830,7 @@ function ContractStep({
               className={INPUT}
             />
           </Field>
-          <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
+          <p className="mt-1 text-[12px] leading-snug text-[#6f776f]">
             Your first buy rides in the same transaction as the create — it pays the normal trade fee and lands before anyone else can trade. Leave empty to skip.
           </p>
         </div>
@@ -2792,13 +2839,13 @@ function ContractStep({
       {/* ── Bagwork: its real mechanic, and why it cannot launch from here ── */}
       {picked === "bagwork" ? (
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
-          <p className="text-[11.5px] leading-snug text-[#6f776f]">
+          <p className="text-[12.5px] leading-snug text-[#6f776f]">
             Bagwork taxes every movement and throttles every movement out — the
             rules follow the wallet rather than the pool, so they bind on the
             curve and the AMM alike. Set the tax to zero and reflections stop; the
             throttle stays on.
           </p>
-          <p className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-snug text-amber-200/90">
+          <p className="mt-2 flex items-start gap-1.5 text-[12.5px] leading-snug text-amber-200/90">
             <AlertTriangle size={12} className="mt-px shrink-0 text-amber-400" />
             {BAGWORK_NOT_WIRED}
           </p>
@@ -2832,7 +2879,7 @@ function HybridFields() {
           <span className="text-[17px] font-extrabold tabular-nums text-white">
             {FIXED_404_SUPPLY}
           </span>
-          <span className="text-[11.5px] text-[#6f776f]">
+          <span className="text-[12.5px] text-[#6f776f]">
             fixed by the contract — not a choice
           </span>
         </div>
@@ -2846,7 +2893,7 @@ function HybridFields() {
         <FieldLabel>Contract</FieldLabel>
         <div className="inline-flex items-center gap-2 rounded-xl border border-[#2b302b] bg-[#1e221e] px-3 py-2">
           <span className="h-2 w-2 shrink-0 rounded-full bg-white" />
-          <span className="text-[13px] font-bold text-white">
+          <span className="text-[14px] font-bold text-white">
             404 · blind auction
           </span>
         </div>
@@ -2855,7 +2902,7 @@ function HybridFields() {
             — Config PDA ["s404", mint], holding the mint, the swap authority
             that may credit it, and the vault ATA, three addresses fixed at
             creation. Nothing can be swapped or metered until it exists. */}
-        <p className="mt-2 text-[11.5px] leading-snug text-[#6f776f]">
+        <p className="mt-2 text-[12.5px] leading-snug text-[#6f776f]">
           A 404 opens a project account when it launches — it holds the mint,
           the vault and the one authority allowed to credit it. Nothing can
           trade through the contract until that account exists, so it is part
@@ -2921,6 +2968,8 @@ function MarketingBoltOn({
   windowIdx,
   setWindowIdx,
   ticker,
+  setHashtag,
+  hashtagPlaceholder,
 }: {
   on: boolean;
   setOn: (v: boolean) => void;
@@ -2929,9 +2978,12 @@ function MarketingBoltOn({
   windowIdx: number;
   setWindowIdx: (v: number) => void;
   /** The launch's grind HASHTAG — what holders must tag on X for their posts
-   *  to count. Not the ticker: tickers collide on X and pull up charts. Shown
-   *  so the creator can see it is the same string they picked above. */
+   *  to count. Not the ticker: tickers collide on X and pull up charts. The
+   *  picker lives HERE, inline, the moment the switch is on (founder
+   *  2026-11-08: "grinding requires one"). */
   ticker: string;
+  setHashtag: (v: string) => void;
+  hashtagPlaceholder: string;
 }) {
   const tokens = pct * TOKENS_PER_PERCENT;
   const wallets = pct * WALLETS_PER_PERCENT;
@@ -2939,52 +2991,57 @@ function MarketingBoltOn({
 
   return (
     <div className="mt-3.5 rounded-xl border border-[#232723] bg-[#131613] p-3">
-      <FieldLabel>Pre-launch marketing</FieldLabel>
-
-      {/* The switch IS the track (fixed 36×20), the knob is placed by `left`
-          rather than a transform, and the label is a sibling with its own
-          gap — so toggling moves the knob inside the track and nothing else
-          (founder 2026-11-08: it used to shift right and overlap the label). */}
-      <div className="mt-1 flex items-center gap-2.5">
+      {/* THE SWITCH ROW (founder 2026-11-08: "a cleaner switch treatment
+          with the label properly spaced"): the label block on the left —
+          section label, the switch's name, one line of what it does — and
+          the switch itself on the right, 46×26 with a 20px knob placed by
+          `left`, so toggling moves the knob inside its track and nothing
+          else. The whole row toggles. */}
+      <div
+        role="presentation"
+        onClick={() => setOn(!on)}
+        className="flex cursor-pointer items-start justify-between gap-4"
+      >
+        <div className="min-w-0">
+          <FieldLabel>Pre-launch marketing</FieldLabel>
+          <div className="-mt-0.5 text-[14.5px] font-semibold text-white">Airdrop allocation</div>
+          <p className="mt-1 text-[12.5px] leading-snug text-[#6f776f]">{MARKETING_TOGGLE_COPY}</p>
+        </div>
         <button
           type="button"
           role="switch"
           aria-checked={on}
           aria-label="Airdrop allocation"
-          onClick={() => setOn(!on)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOn(!on);
+          }}
           className={cn(
-            "relative box-border h-[20px] w-[36px] shrink-0 rounded-full transition-colors",
+            "relative mt-1 box-border h-[26px] w-[46px] shrink-0 rounded-full border transition-colors duration-150",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white",
-            on ? "bg-green-500" : "bg-[#2b302b]"
+            on ? "border-green-400 bg-green-500" : "border-[#343a34] bg-[#1e221e]"
           )}
         >
           <span
             aria-hidden
             className={cn(
-              "absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white transition-[left] duration-150",
-              on ? "left-[18px]" : "left-[2px]"
+              "absolute top-[2px] h-[20px] w-[20px] rounded-full shadow-[0_1px_2px_rgba(0,0,0,0.5)] transition-[left,background-color] duration-150",
+              on ? "left-[22px] bg-black" : "left-[2px] bg-[#8a938a]"
             )}
           />
         </button>
-        <button
-          type="button"
-          onClick={() => setOn(!on)}
-          className="text-[12.5px] font-semibold text-[#c7cec7]"
-        >
-          Airdrop allocation
-        </button>
       </div>
-
-      <p className="mt-2 text-[11.5px] leading-snug text-[#6f776f]">
-        {MARKETING_TOGGLE_COPY}
-      </p>
 
       {on ? (
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
+          {/* ── The grind hashtag, first: nothing below works without it ── */}
+          <HashtagField value={ticker} onChange={setHashtag} placeholder={hashtagPlaceholder} />
+          <div className="my-3 border-t border-[#232723]" />
+
           {/* ── Allocation ── */}
           <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
-            <span className="text-[12px] text-[#c7cec7]">Allocation</span>
-            <span className="text-[12.5px] font-bold tabular-nums text-white">
+            <span className="text-[13px] text-[#c7cec7]">Allocation</span>
+            <span className="text-[13.5px] font-bold tabular-nums text-white">
               {pct}% · {tokens.toLocaleString("en-US")} tokens
             </span>
           </div>
@@ -2998,19 +3055,19 @@ function MarketingBoltOn({
             aria-label="Airdrop allocation, percent of supply"
             className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
           />
-          <p className="mt-1 text-[11px] text-[#6f776f]">
+          <p className="mt-1 text-[12px] text-[#6f776f]">
             Extra supply minted on top of the billion — ten million per percent.
           </p>
 
           {/* ── Threshold, derived not chosen ── */}
           <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-[#232723] pt-2.5">
-            <span className="text-[12px] text-[#c7cec7]">
+            <span className="text-[13px] text-[#c7cec7]">
               Wallet threshold
-              <span className="ml-1.5 text-[11px] text-[#6f776f]">
+              <span className="ml-1.5 text-[12px] text-[#6f776f]">
                 five per percent
               </span>
             </span>
-            <span className="text-[12.5px] font-bold tabular-nums text-white">
+            <span className="text-[13.5px] font-bold tabular-nums text-white">
               {wallets} wallets
             </span>
           </div>
@@ -3018,8 +3075,8 @@ function MarketingBoltOn({
           {/* ── Window ── */}
           <div className="mt-3 border-t border-[#232723] pt-2.5">
             <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
-              <span className="text-[12px] text-[#c7cec7]">Window</span>
-              <span className="text-[12.5px] font-bold tabular-nums text-white">
+              <span className="text-[13px] text-[#c7cec7]">Window</span>
+              <span className="text-[13.5px] font-bold tabular-nums text-white">
                 {win.label}
               </span>
             </div>
@@ -3038,7 +3095,7 @@ function MarketingBoltOn({
           {/* ── The two disclosures that must not be softened ── */}
           <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.06] p-2.5">
             <AlertTriangle size={13} className="mt-px shrink-0 text-amber-400" />
-            <p className="text-[11.5px] leading-snug text-amber-200/90">
+            <p className="text-[12.5px] leading-snug text-amber-200/90">
               Reach {wallets} wallets within {win.label} or the whole{" "}
               {tokens.toLocaleString("en-US")} burns — automatically, with no
               refund and no extension.
@@ -3061,10 +3118,10 @@ function MarketingBoltOn({
               earn it — and the scoring block below still carries its own
               Coming marker, so nothing here implies the X pipeline is live. */}
           <div className="mt-3 border-t border-[#232723] pt-2.5">
-            <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+            <div className="text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
               How holders qualify
             </div>
-            <p className="mt-1 text-[11px] leading-snug text-[#6f776f]">
+            <p className="mt-1 text-[12px] leading-snug text-[#6f776f]">
               The grind runs on X and on Sigma, and the scoring reads X only. A
               holder has to authorise Sigma to pull their X activity from the
               button on their profile, then tag{" "}
@@ -3083,7 +3140,7 @@ function MarketingBoltOn({
               string). This used to be a local paraphrase ("paid back to you
               through your launch-time split") that drifted from the founder's
               "paid back to the creator", outside every copy gate. */}
-          <p className="mt-2.5 border-t border-[#232723] pt-2.5 text-[11px] leading-snug text-[#6f776f]">
+          <p className="mt-2.5 border-t border-[#232723] pt-2.5 text-[12px] leading-snug text-[#6f776f]">
             {PAPER_HANDS_TAX_DISCLOSURE} Holders see this when the allocation
             lands, not only here.
           </p>
@@ -3139,25 +3196,25 @@ function HybridMechanics({
           misprice half the product. */}
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         <div className="rounded-lg border border-[#232723] bg-[#151815] p-2.5">
-          <div className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+          <div className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
             NFT side
           </div>
           <div className="mt-1 text-[17px] font-extrabold tabular-nums text-white">
             {HYBRID_NFT_FEE_LABEL}
           </div>
-          <div className="mt-0.5 text-[11px] leading-snug text-[#6f776f]">
+          <div className="mt-0.5 text-[12px] leading-snug text-[#6f776f]">
             Buying or selling the NFT itself.
           </div>
         </div>
 
         <div className="rounded-lg border border-[#232723] bg-[#151815] p-2.5">
-          <div className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+          <div className="text-[11.5px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
             Into the pool
           </div>
           <div className="mt-1 text-[17px] font-extrabold tabular-nums text-white">
             {info ? info.fees.total : "\u2014"}
           </div>
-          <div className="mt-0.5 text-[11px] leading-snug text-[#6f776f]">
+          <div className="mt-0.5 text-[12px] leading-snug text-[#6f776f]">
             {CHAIN_LABEL[chain]}&rsquo;s trade fee, inherited.
           </div>
         </div>
@@ -3176,7 +3233,7 @@ function HybridMechanics({
 
       <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.06] p-2.5">
         <AlertTriangle size={13} className="mt-px shrink-0 text-amber-400" />
-        <p className="text-[11.5px] leading-snug text-amber-200/90">
+        <p className="text-[12.5px] leading-snug text-amber-200/90">
           <span className="font-bold">Not launchable yet.</span> The 404
           contract is specified but not deployed, and the token&#8644;collection
           peg has no home in the data model — so nothing here can be created
@@ -3190,8 +3247,8 @@ function HybridMechanics({
 function SplitRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-3">
-      <dt className="text-[12px] text-[#c7cec7]">{label}</dt>
-      <dd className="shrink-0 text-[12.5px] font-bold tabular-nums text-white">
+      <dt className="text-[13px] text-[#c7cec7]">{label}</dt>
+      <dd className="shrink-0 text-[13.5px] font-bold tabular-nums text-white">
         {value}
       </dd>
     </div>
@@ -3203,11 +3260,11 @@ function SplitRow({ label, value }: { label: string; value: string }) {
    ══════════════════════════════════════════════════════════════════════ */
 
 const INPUT =
-  "w-full rounded-xl border border-[#232723] bg-[#1e221e] px-3 py-2.5 text-[13.5px] text-white placeholder:text-[#5c635c] focus:border-green-400/50 focus:outline-none disabled:cursor-not-allowed";
+  "w-full rounded-xl border border-[#232723] bg-[#1e221e] px-3 py-2.5 text-[14.5px] text-white placeholder:text-[#5c635c] focus:border-green-400/50 focus:outline-none disabled:cursor-not-allowed";
 
 function FieldLabel({ children }: { children: React.ReactNode }) {
   return (
-    <div className="mb-1.5 text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
+    <div className="mb-1.5 text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]">
       {children}
     </div>
   );
@@ -3226,7 +3283,7 @@ function Field({
     <div className="min-w-0">
       <label
         htmlFor={htmlFor}
-        className="mb-1.5 block text-[11px] font-bold uppercase tracking-[0.12em] text-[#8a938a]"
+        className="mb-1.5 block text-[12px] font-bold uppercase tracking-[0.12em] text-[#8a938a]"
       >
         {label}
       </label>
@@ -3246,10 +3303,10 @@ function Mech({
 }) {
   return (
     <li className="flex items-baseline justify-between gap-3">
-      <span className="text-[12px] text-[#c7cec7]">{label}</span>
+      <span className="text-[13px] text-[#c7cec7]">{label}</span>
       <span
         className={cn(
-          "shrink-0 text-right text-[12px] font-semibold",
+          "shrink-0 text-right text-[13px] font-semibold",
           muted ? "text-[#6f776f]" : "text-white"
         )}
       >
