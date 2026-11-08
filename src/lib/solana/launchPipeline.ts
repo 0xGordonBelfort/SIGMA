@@ -97,6 +97,14 @@ export interface LaunchPipelineInput {
    *  Image, GIF, or short MP4. Uploaded via the same media route as the
    *  image; null when the creator didn't add one. */
   banner: File | null;
+  /** ALREADY-UPLOADED media, for a surface that uploaded as the creator
+   *  dropped the file (the /create console's ImageDropzone posts to
+   *  /api/upload/*, the same S3 bucket /api/launchpad/upload writes to).
+   *  Read only when the matching File above is null; a File always wins.
+   *  Still images only — the dropzone accepts nothing else, so the metadata
+   *  row is stamped "image". */
+  imageUrl?: string | null;
+  bannerUrl?: string | null;
   socials: {
     twitter?: string;
     telegram?: string;
@@ -495,6 +503,10 @@ export async function runFairLaunchPipeline(
     const up = await uploadMedia(input.image, "uploading-image");
     imageUrl = up.url;
     imageMediaType = up.mediaType;
+  } else if (input.imageUrl) {
+    // Uploaded before the pipeline ran (the /create console) — nothing to send.
+    imageUrl = input.imageUrl;
+    imageMediaType = "image";
   }
   let bannerUrl: string | null = null;
   let bannerMediaType: LaunchMediaType | null = null;
@@ -503,6 +515,9 @@ export async function runFairLaunchPipeline(
     const up = await uploadMedia(input.banner, "uploading-banner");
     bannerUrl = up.url;
     bannerMediaType = up.mediaType;
+  } else if (input.bannerUrl) {
+    bannerUrl = input.bannerUrl;
+    bannerMediaType = "image";
   }
 
   // ── Step 3: sign + send on-chain create ───────────────────

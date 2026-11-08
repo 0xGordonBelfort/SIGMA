@@ -1502,11 +1502,29 @@ function main() {
         pickType ? `ContractPick = ${pickType[1].trim()}` : "type ContractPick not found in the composer"
       );
     }
+    // RE-PINNED 2026-11-07, BY DESIGN (founder: "remove every coming-soon
+    // badge from those four doors so all are selectable"). The /create
+    // console's Bagwork door OPENS now — its `built: false` flag and the
+    // "Coming" badge are gone — but the console signs its Solana launches
+    // through runFairLaunchPipeline, whose `contractPick` is the pipeline's
+    // LaunchContractPick (no Bagwork member), so the console must refuse a
+    // picked Bagwork at the submit row with ONE named sentence and never hand
+    // it to the pipeline. The pin moves to exactly that shape: the door
+    // exists, the refusal sentence exists, and `submitState` routes the pick
+    // to it. The four NO_BAGWORK_SURFACE files and the composer's shape above
+    // are unchanged.
     const consoleSrc = readFileSync(join(ROOT, "src/components/create/CreateConsole.tsx"), "utf8");
     check(
-      /id: "bagwork",\s*name: "Bagwork",\s*line: "[^"]*",\s*built: false,/.test(consoleSrc),
-      "§4d the /create console's Bagwork chip stays `built: false`",
-      "the console's CONTRACTS entry for bagwork is missing or no longer `built: false`"
+      /id: "bagwork",\s*name: "Bagwork",\s*line: "[^"]*",\s*\}/.test(consoleSrc),
+      "§4d the /create console lists a Bagwork door (no `built` flag, no badge — founder 2026-11-07)",
+      "the console's CONTRACTS entry for bagwork is missing or has grown fields"
+    );
+    check(
+      /const BAGWORK_NOT_WIRED =\s*"Bagwork's create path isn't wired yet — its fee split isn't on chain, so nothing can sign a Bagwork launch today\. Pick another contract\.";/.test(consoleSrc) &&
+        /contract === "bagwork"\s*\?\s*\{ enabled: false, reason: BAGWORK_NOT_WIRED \}/.test(consoleSrc) &&
+        /if \(!solanaCoin \|\| contract === null \|\| contract === "bagwork"\) return;/.test(consoleSrc),
+      "§4d the console refuses a picked Bagwork at the submit row (BAGWORK_NOT_WIRED) and submitCoin returns before the pipeline sees it",
+      "the console's Bagwork refusal (BAGWORK_NOT_WIRED in submitState and the submitCoin guard) is missing or reworded"
     );
 
     // ── Solana launchpad: the record, the ratio, the team wallet, the four sites ──
