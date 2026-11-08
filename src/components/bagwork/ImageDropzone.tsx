@@ -11,12 +11,16 @@ export function ImageDropzone({
   value,
   onChange,
   className,
+  compact = false,
   endpoint = "/api/upload/bounty-graphic",
   label = "Add a cue-card graphic",
 }: {
   value: string | null;
   onChange: (url: string | null) => void;
   className?: string;
+  /** Icon-only empty state for a small square slot (the create console's
+   *  profile graphic on its banner); the label becomes the tooltip. */
+  compact?: boolean;
   /** Upload route (defaults to the Bag Work bounty graphic endpoint —
    *  other features pass their own, e.g. /api/upload/syndicate-graphic). */
   endpoint?: string;
@@ -70,7 +74,8 @@ export function ImageDropzone({
           if (f) upload(f);
         }}
         className={cn(
-          "group relative flex min-h-[132px] w-full items-center justify-center overflow-hidden rounded-xl border-2 border-dashed transition",
+          "group relative flex w-full items-center justify-center overflow-hidden rounded-xl border-2 border-dashed transition",
+          compact ? "h-full min-h-0" : "min-h-[132px]",
           dragging
             ? "border-green-400/60 bg-green-400/5"
             : value
@@ -100,6 +105,10 @@ export function ImageDropzone({
         ) : busy ? (
           <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-ink-300">
             <Loader2 size={16} className="animate-spin" /> Uploading…
+          </span>
+        ) : compact ? (
+          <span title={label} aria-label={label} className="grid h-9 w-9 place-items-center rounded-xl border border-ink-700/80 bg-ink-800/80 text-ink-300 transition group-hover:text-white">
+            <ImagePlus size={16} />
           </span>
         ) : (
           <div className="flex flex-col items-center gap-2 px-6 py-6 text-center">
