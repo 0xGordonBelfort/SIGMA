@@ -1697,7 +1697,7 @@ function prepareCreateLaunchSplit(args: CreateLaunchSplitInstructionArgs): {
  * curve's billion the launchpad mints exactly 3% of the FINAL supply —
  * 30,927,835.05… tokens (founder change 3) — into a vault owned by
  * sigma-zerocap, and the creator claims it once the curve's FDV has HELD the
- * unlock stamped into the grant for the stamped window (≈ $10K; the chain's
+ * unlock stamped into the grant for the stamped window (≈ $30K; the chain's
  * figure is lamports from ZeroCapConfig; founder change 2: an `arm` starts
  * the window, a `challenge` resets it on a dip). No SOL up front, no opening
  * buy: the creator is paid in tokens. Curve math, fee split, hook and DEX

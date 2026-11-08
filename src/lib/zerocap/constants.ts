@@ -85,8 +85,14 @@ export const GRANT_SHARE_COPY = "3% of supply";
  *  which Sigma's authority keeps near this figure as SOL moves (F3). A
  *  launch opens near $3K FDV (28.823704614 SOL for the shipped curve
  *  constants and the 3%-of-final grant), so the grant is frozen first and
- *  unlocks later. */
-export const UNLOCK_MCAP_USD = 10_000;
+ *  unlocks later.
+ *
+ *  RAISED 2026-11-08 by the founder from 10,000 to 30,000. Changing this
+ *  number changes what the surfaces SAY; the threshold the chain ENFORCES
+ *  moves only when the authority sends `set_unlock` with the matching
+ *  lamport figure on each cluster (devnet today, mainnet at launch). Grants
+ *  stamped before a retune keep their stamped unlock. */
+export const UNLOCK_MCAP_USD = 30_000;
 
 /** The sustained-FDV rule (founder change 2), in two sentences for the cards:
  *  reaching the unlock is not enough — the level has to be held for the

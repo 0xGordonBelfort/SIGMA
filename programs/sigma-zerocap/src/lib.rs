@@ -12,7 +12,8 @@
 //! rule for when it is liquid.
 //!
 //! ── WHY THE GRANT IS NOT MINTED TO THE CREATOR'S WALLET ──
-//!   The founder's rule: frozen until a $10K market cap, then liquid. A launch
+//!   The founder's rule: frozen until a $30K market cap (raised from $10K on
+//!   2026-11-08), then liquid. A launch
 //!   opens near $3K FDV, and a Token-2022 mint with no freeze authority has
 //!   nothing that can hold tokens still in someone's ATA. So the launchpad
 //!   mints the grant into `["zerocap_vault", mint]`, whose authority is the
@@ -565,10 +566,10 @@ mod tests {
 
     #[test]
     fn challenge_level_is_the_unlock_less_the_band() {
-        let unlock = 67_000_000_000; // ≈ the $10K FDV at $150 SOL
+        let unlock = 200_000_000_000; // ≈ the $30K FDV at $150 SOL (founder 2026-11-08; was $10K ≈ 67e9)
         assert_eq!(math::challenge_level(unlock, 0), Some(unlock));
-        assert_eq!(math::challenge_level(unlock, 1_000), Some(60_300_000_000));
-        assert_eq!(math::challenge_level(unlock, MAX_CHALLENGE_BAND_BPS), Some(33_500_000_000));
+        assert_eq!(math::challenge_level(unlock, 1_000), Some(180_000_000_000));
+        assert_eq!(math::challenge_level(unlock, MAX_CHALLENGE_BAND_BPS), Some(100_000_000_000));
         assert_eq!(math::challenge_level(1, 1), Some(0)); // floored
         assert_eq!(math::challenge_level(u64::MAX, 0), Some(u64::MAX)); // u128 inside
     }

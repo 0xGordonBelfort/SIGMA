@@ -1,7 +1,8 @@
 use anchor_lang::prelude::*;
 
 /// PDA ["zerocap_config"]. The unlock threshold, in lamports of FDV, kept at
-/// about $10K by Sigma's authority as SOL moves (F3), and the sustained-FDV
+/// about $30K (founder 2026-11-08; was $10K) by Sigma's authority as SOL
+/// moves (F3), and the sustained-FDV
 /// rule beside it (F2c). There is no SOL/USD rate on chain, and a
 /// creator-supplied threshold would let a hand-built create stamp a
 /// 1-lamport unlock — so the numbers are program facts tuned by the same
