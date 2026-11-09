@@ -192,9 +192,19 @@ export function PairPicker({
                 type="button"
                 aria-expanded={showAdvanced}
                 aria-controls={`${uid}-advanced`}
+                // While the pick lives in the list the list cannot close (it
+                // would hide the selected row), so the toggle is inert rather
+                // than a dead click that flips hidden state — pick the chain's
+                // coin again to collapse it.
+                disabled={pickedInList}
+                title={pickedInList ? `${picked?.row.symbol} is picked from this list — pick ${pinned[0]?.row.symbol ?? "the chain's coin"} to collapse it.` : undefined}
                 onClick={() => setAdvancedOpen((v) => !v)}
                 className={`flex w-full items-center gap-2.5 rounded-avatar border px-2.5 py-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${
-                  showAdvanced ? "border-ink-500 bg-ink-900" : "border-ink-600 bg-ink-900 hover:border-ink-500"
+                  pickedInList
+                    ? "cursor-default border-ink-500 bg-ink-900"
+                    : showAdvanced
+                      ? "border-ink-500 bg-ink-900"
+                      : "border-ink-600 bg-ink-900 hover:border-ink-500"
                 }`}
               >
                 <span
@@ -209,7 +219,7 @@ export function PairPicker({
                     {PAIR_TABS.map((t) => t.label).join(" · ")} — {scored.length - pinned.length} listed
                   </span>
                 </span>
-                <span className="font-mono text-[10px] text-ink-500">{showAdvanced ? "Hide" : "Open"}</span>
+                <span className="font-mono text-[10px] text-ink-500">{pickedInList ? "Picked" : showAdvanced ? "Hide" : "Open"}</span>
               </button>
             </div>
           ) : (
