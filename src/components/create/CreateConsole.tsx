@@ -682,7 +682,10 @@ export function CreateConsole({
           symbol: symbol.trim(),
           description: description.trim() || null,
           avatarUrl: artUrl,
-          bannerUrl: artUrl,
+          // The wide banner upload, not the square main graphic (fixed
+          // 2026-11-09: every console-created collection page had shown the
+          // avatar as its banner). fieldsReady requires both uploads.
+          bannerUrl,
           glyph: "\u25c6",
           tier: null,
           currency: "SOL",
