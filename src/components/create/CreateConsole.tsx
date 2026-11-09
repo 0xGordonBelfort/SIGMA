@@ -1500,6 +1500,18 @@ function NftMechanics({
  *  (a collection has ONE mint window), reveal, and the royalty — GAP_ROYALTY
  *  records that Collection has no royalty field at all. They are named rather
  *  than rendered as controls that would silently drop what a creator typed. */
+/** The live SOL equivalent of a USD mint price, or why there is none. The
+ *  rate is withheld (null) until the oracle has answered and while it is
+ *  down, so the line says so rather than showing a stale figure. */
+function solEquivalentLine(priceUsd: string, solUsd: number | null): string {
+  const usd = Number(priceUsd);
+  if (!priceUsd || !Number.isFinite(usd) || usd <= 0) return "Buyers pay in SOL at the live rate when they mint.";
+  if (solUsd === null || solUsd <= 0) return "SOL equivalent unavailable \u2014 the price feed hasn't answered.";
+  const sol = usd / solUsd;
+  const shown = sol >= 1 ? sol.toFixed(2) : sol >= 0.01 ? sol.toFixed(3) : sol.toFixed(4);
+  return `\u2248 ${shown} SOL at $${solUsd.toFixed(2)} per SOL \u00b7 live`;
+}
+
 function NftFields({
   supply,
   setSupply,
@@ -1519,6 +1531,8 @@ function NftFields({
   royaltyBps: number;
   setRoyaltyBps: (v: number) => void;
 }) {
+  const { price: solUsd } = useSolUsd();
+  const priceSolEquivalent = solEquivalentLine(price, solUsd);
   return (
     <>
       <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
@@ -1532,18 +1546,32 @@ function NftFields({
             className={cn(INPUT, "tabular-nums")}
           />
         </Field>
-        {/* SOL, and only SOL. CollectionCurrency also has DIAMONDS and the
-            modal this replaces offers it — but diamonds are Sigma's own reward
-            unit and are never the price of somebody else's project. */}
-        <Field label="Mint price (SOL)" htmlFor="create-price">
-          <input
-            id="create-price"
-            value={price}
-            onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
-            inputMode="decimal"
-            placeholder="0.75"
-            className={cn(INPUT, "tabular-nums")}
-          />
+        {/* USD — the figure is stored as `priceUsd` (POST /api/collections)
+            and /api/mint/quote prices from it, so the label says what the
+            number IS (this read "Mint price (SOL)" until 2026-11-09, which
+            stored a 0.75-SOL intent as $0.75). The SOL equivalent underneath
+            is the live rate, display only: it is never sent. Currency stays
+            SOL-only — CollectionCurrency also has DIAMONDS, but diamonds are
+            Sigma's own reward unit and never the price of somebody else's
+            project. */}
+        <Field label="Mint price (USD)" htmlFor="create-price">
+          <div className="relative">
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[14.5px] text-[#5c635c]">
+              $
+            </span>
+            <input
+              id="create-price"
+              value={price}
+              onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
+              inputMode="decimal"
+              placeholder="25"
+              className={cn(INPUT, "pl-7 tabular-nums")}
+              aria-describedby="create-price-sol"
+            />
+          </div>
+          <p id="create-price-sol" className="mt-1 text-[12px] leading-snug tabular-nums text-[#6f776f]">
+            {priceSolEquivalent}
+          </p>
         </Field>
       </div>
 
