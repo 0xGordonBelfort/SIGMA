@@ -841,8 +841,13 @@ export function CreateConsole({
     <div
       className={cn(
         // `-mx-4 px-4` cancels <main>'s px-4 so the ground reaches the column
-        // edges, the same way the merged Dashboard does it.
-        embedded ? "" : "-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4"
+        // edges, the same way the merged Dashboard does it. /create is a
+        // FIXED-PANE route (dock/constants.ts): at lg+ <main> never scrolls,
+        // so this root is the scroll region — the shell bar and the nav stay
+        // put and only the console moves. Below lg the page flows as before.
+        embedded
+          ? ""
+          : "-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
       )}
     >
       <div className="mx-auto max-w-[920px]">
@@ -2919,6 +2924,7 @@ function ContractStep({
             onChange={setQuoteAssetKey}
             availabilityFor={pairAvailabilityFor}
             chain={feeChain}
+            collapsibleAdvanced
           />
           {pairNotice ? (
             <p

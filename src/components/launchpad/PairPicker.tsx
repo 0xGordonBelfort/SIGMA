@@ -55,6 +55,7 @@ export function PairPicker({
   onChange,
   availabilityFor,
   chain,
+  collapsibleAdvanced = false,
 }: {
   value: string;
   onChange: (key: string) => void;
@@ -66,9 +67,17 @@ export function PairPicker({
   /** Which chain's pairs to list. Required: before it existed, a Robinhood
    *  launch was shown 155 Solana mints and its pick was silently ignored. */
   chain: QuoteChain;
+  /** The create console's shape (founder 2026-11-08): the chain's coin and,
+   *  beside it, an "Advanced liquidity options" bubble of the same size,
+   *  collapsed by default. Opening it reveals the search and the class tabs
+   *  — nothing about WHAT can be picked changes, only how much of the page
+   *  the list takes before someone asks for it. The composer keeps the
+   *  always-open layout. */
+  collapsibleAdvanced?: boolean;
 }) {
   const uid = React.useId();
   const [q, setQ] = React.useState("");
+  const [advancedOpen, setAdvancedOpen] = React.useState(false);
   // Remembered per chain, so switching chains and back keeps the creator's tab.
   const [tabByChain, setTabByChain] = React.useState<Partial<Record<QuoteChain, PairTabId>>>({});
   const tabRefs = React.useRef<Partial<Record<PairTabId, HTMLButtonElement | null>>>({});
@@ -106,6 +115,10 @@ export function PairPicker({
     : [];
 
   const picked = scored.find((s) => s.row.key === value) ?? null;
+  // A non-native pick lives in the list, so the list stays open while it is
+  // the pick — collapsing it would hide the selected row.
+  const pickedInList = picked !== null && pairPlacementOf(picked.row.class) !== "pinned";
+  const showAdvanced = !collapsibleAdvanced || advancedOpen || pickedInList;
 
   const selectTab = (id: PairTabId) => setTabByChain((m) => ({ ...m, [chain]: id }));
   const onTabKey = (e: React.KeyboardEvent<HTMLButtonElement>, i: number) => {
@@ -168,10 +181,54 @@ export function PairPicker({
       {pinned.length > 0 ? (
         <div className="mb-3">
           <p className="mb-1.5 text-[11px] font-medium text-ink-500">{CHAIN_NAME[chain]}&apos;s own coin</p>
-          {renderRows(pinned, false)}
+          {collapsibleAdvanced ? (
+            // The SOL bubble as-is, and the Advanced bubble beside it in the
+            // same grid cell size (the two-column grid renderRows uses).
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              {pinned.map(({ row, a }) => (
+                <PairRowButton key={row.key} row={row} a={a} selected={value === row.key} onPick={onChange} tabLabel={null} />
+              ))}
+              <button
+                type="button"
+                aria-expanded={showAdvanced}
+                aria-controls={`${uid}-advanced`}
+                // While the pick lives in the list the list cannot close (it
+                // would hide the selected row), so the toggle is inert rather
+                // than a dead click that flips hidden state — pick the chain's
+                // coin again to collapse it.
+                disabled={pickedInList}
+                title={pickedInList ? `${picked?.row.symbol} is picked from this list — pick ${pinned[0]?.row.symbol ?? "the chain's coin"} to collapse it.` : undefined}
+                onClick={() => setAdvancedOpen((v) => !v)}
+                className={`flex w-full items-center gap-2.5 rounded-avatar border px-2.5 py-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${
+                  pickedInList
+                    ? "cursor-default border-ink-500 bg-ink-900"
+                    : showAdvanced
+                      ? "border-ink-500 bg-ink-900"
+                      : "border-ink-600 bg-ink-900 hover:border-ink-500"
+                }`}
+              >
+                <span
+                  aria-hidden
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-avatar border border-ink-600 bg-ink-800 font-mono text-[11px] font-semibold text-ink-300"
+                >
+                  {showAdvanced ? "−" : "+"}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-white">Advanced liquidity options</span>
+                  <span className="block truncate text-[11px] text-ink-500">
+                    {PAIR_TABS.map((t) => t.label).join(" · ")} — {scored.length - pinned.length} listed
+                  </span>
+                </span>
+                <span className="font-mono text-[10px] text-ink-500">{pickedInList ? "Picked" : showAdvanced ? "Hide" : "Open"}</span>
+              </button>
+            </div>
+          ) : (
+            renderRows(pinned, false)
+          )}
         </div>
       ) : null}
 
+      <div id={`${uid}-advanced`} hidden={!showAdvanced}>
       <div className="mb-3 flex gap-2">
         <input
           value={q}
@@ -268,6 +325,8 @@ export function PairPicker({
           </div>
         </>
       )}
+
+      </div>
 
       <p className="mt-3 text-[11px] leading-relaxed text-ink-500">
         {chain === "solana" ? (

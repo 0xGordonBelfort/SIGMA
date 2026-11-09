@@ -10,7 +10,11 @@
 // Pure presentational JSX, no client JS — ships in the initial chunk.
 export default function CreateLoading() {
   return (
-    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4">
+    // The SAME lg+ chain as CreateConsole's root: /create is a fixed pane
+    // (dock/constants.ts), so <main> is lg:overflow-hidden and a fallback
+    // without lg:min-h-0 / flex-1 / overflow-y-auto is clipped at the fold
+    // (the trap src/app/(app)/diamonds/loading.tsx documents).
+    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
       <div className="mx-auto max-w-[920px] animate-pulse">
         {/* Header */}
         <div className="mb-4">

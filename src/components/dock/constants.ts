@@ -89,7 +89,7 @@ export function isDockPath(pathname: string): boolean {
  *  shell bar, the trending carousel and the dock column are all pinned,
  *  and only the middle content region below the carousel scrolls (its
  *  own internal overflow-y region; the page itself never scrolls at
- *  lg+). Must be a subset of DOCK_PAGE_PREFIXES — AppShell's height
+ *  lg+). A subset of DOCK_PAGE_PREFIXES except /create (below) — AppShell's height
  *  plumbing runs through MainColumn's dock-page wrapper. */
 export const FIXED_PANE_PREFIXES = [
   "/feed",
@@ -105,6 +105,12 @@ export const FIXED_PANE_PREFIXES = [
   // (404 in production). MUST stay in lockstep with DOCK_PAGE_PREFIXES
   // above — this list is a subset of it.
   "/preview",
+  // /create JOINED 2026-11-08 (founder: "only the content area should
+  // scroll; the header stays pinned"). The ONE fixed pane that is NOT a dock
+  // page: <main> still becomes the height-constrained lg:overflow-hidden
+  // column, and CreateConsole's root is the lg:overflow-y-auto region inside
+  // it (no dock column, so MainColumn renders the content directly).
+  "/create",
 ] as const;
 
 /** Fixed-pane routes whose CHILDREN are ordinary scrolling pages.
