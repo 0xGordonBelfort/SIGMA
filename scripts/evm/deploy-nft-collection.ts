@@ -101,7 +101,7 @@ async function main() {
   console.log(`  mint price         $${priceUsd}  (${formatEther(mintPriceWei)} ETH at $${ethUsd.toLocaleString()}/ETH)`);
   console.log(`  max per wallet     ${maxPerWallet === 0n ? "unlimited" : maxPerWallet}`);
   console.log(`  creator            ${creator}`);
-  console.log(`  treasury           ${treasury}  (5.00% of mint proceeds)`);
+  console.log(`  treasury           ${treasury}  (1.00% of mint proceeds)`);
   console.log(`  baseURI            ${baseUri}`);
   console.log(`  metadata           mutable until freezeMetadata() — one-way`);
 

@@ -1032,7 +1032,7 @@ console.log("\n── 8. A rendered fee rate is DERIVED, never typed ──");
       // PLATFORM_MINT_FEE_BPS in contracts/evm/SigmaNFTCollection.sol. An
       // allowlisted rate that is gated NOWHERE is just a hole with a comment on
       // it, so the pin below holds this printed figure to that constant.
-      text: "(5.00% of mint proceeds)",
+      text: "(1.00% of mint proceeds)",
       why: "NFT mint fee — pinned below against SigmaNFTCollection.PLATFORM_MINT_FEE_BPS",
     },
   ];

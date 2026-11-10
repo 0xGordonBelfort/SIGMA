@@ -93,12 +93,14 @@ contract SigmaBasicNFT is ERC721, ERC2981 {
     ///         0–500 in the creation flow; it stacks ON TOP of the 1%.
     uint16 public constant MAX_ROYALTY_BPS = 500; // 5.00%
 
-    /// @notice Platform share of MINT proceeds, in bps — carried over from
-    ///         `SigmaNFTCollection.PLATFORM_MINT_FEE_BPS` unchanged.
-    ///         ⚠️ This is the mint event, which is a different thing from the
-    ///         1% trade layer, and the 2026-10-10 fee decision spoke only to
-    ///         the trade layer. Preserved at the in-tree value by decision.
-    uint16 public constant PLATFORM_MINT_FEE_BPS = 500; // 5.00%
+    /// @notice Platform share of MINT proceeds, in bps — the same figure as
+    ///         `SigmaNFTCollection.PLATFORM_MINT_FEE_BPS`.
+    ///         1% flat on both chains (founder, 2026-11-10), matching the
+    ///         Solana mint leg's SIGMA_NFT_MINT_FEE_BPS. It was 500 (5%) until
+    ///         then, preserved from the in-tree value because the 2026-10-10
+    ///         decision spoke only to the trade layer. The 0–5% MAX_ROYALTY_BPS
+    ///         above is the creator's resale royalty, not Sigma's fee.
+    uint16 public constant PLATFORM_MINT_FEE_BPS = 100; // 1.00%
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
 

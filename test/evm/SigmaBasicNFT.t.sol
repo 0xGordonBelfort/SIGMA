@@ -75,7 +75,7 @@ contract SigmaBasicNFTTest is Test {
     function test_Constants_ArePinned() public view {
         assertEq(uint256(zero.SIGMA_TRADE_FEE_BPS()), 100, "NFT-side trade fee is 1%, not the 404's 130");
         assertEq(uint256(zero.MAX_ROYALTY_BPS()), 500, "creator ceiling is 5%");
-        assertEq(uint256(zero.PLATFORM_MINT_FEE_BPS()), 500, "mint fee preserved at the in-tree 500");
+        assertEq(uint256(zero.PLATFORM_MINT_FEE_BPS()), 100, "mint fee is 1% flat on both chains (founder 2026-11-10)");
         assertEq(uint256(zero.BPS_DENOMINATOR()), 10_000);
     }
 
@@ -141,7 +141,7 @@ contract SigmaBasicNFTTest is Test {
         assertEq(zero.mintedBy(MINTER), 2);
 
         uint256 due = PRICE * 2;
-        uint256 platform = due * 500 / BPS;
+        uint256 platform = due * 100 / BPS;
         assertEq(zero.claimable(TREASURY), platform, "treasury takes PLATFORM_MINT_FEE_BPS of mint proceeds");
         assertEq(zero.claimable(CREATOR), due - platform, "creator takes the remainder, nothing stranded");
         assertEq(zero.claimable(TREASURY) + zero.claimable(CREATOR), due, "mint proceeds fully attributed");
