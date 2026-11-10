@@ -681,7 +681,10 @@ export function CreateConsole({
         body: JSON.stringify({
           name: name.trim(),
           symbol: symbol.trim(),
-          description: description.trim() || null,
+          // Optional fields go out ABSENT, never null — the route's zod schema
+          // is `.optional()`, and a null here was INVALID_BODY for every
+          // collection without a description or a price (2026-11-10).
+          description: description.trim() || undefined,
           avatarUrl: artUrl,
           // The wide banner upload, not the square main graphic (fixed
           // 2026-11-09: every console-created collection page had shown the
@@ -699,7 +702,7 @@ export function CreateConsole({
           chain: chain === "SOLANA" && readWindowSigner() ? "SOLANA" : undefined,
           currency: "SOL",
           mintPrice: 0,
-          priceUsd: price ? Number(price) : null,
+          priceUsd: price ? Number(price) : undefined,
           supply: supply ? Number(supply) : 0,
           compressed: false,
           startsInMins: 0,
@@ -1644,12 +1647,9 @@ function NftFields({
           className="h-1 w-full cursor-pointer appearance-none rounded-full bg-[#2b302b] accent-green-400"
         />
         <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
-          Charged on secondary sales, capped at 5%. Set once at creation.
-          <span className="text-amber-200/70">
-            {" "}
-            Collections have no royalty column yet, so this isn&rsquo;t saved
-            with the drop — it needs one field before it binds.
-          </span>
+          Charged on secondary sales, capped at 5%. Set once at creation and
+          saved with the drop; on Solana it is signed into Sigma&rsquo;s royalty
+          splitter when the collection goes on chain, and can never be changed.
         </p>
       </div>
 

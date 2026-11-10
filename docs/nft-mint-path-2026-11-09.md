@@ -45,6 +45,27 @@ umi builds the mpl-core instructions with no-op signers; they are converted to w
 | mint tx | `5CF1BraCRJ9UdHiZKsw2X5gF1axQXcVHAYMGZpBUFrzTuYChrN3SxhtDruoipEUaEJLiwXuKHMou1AdKktKnNMCh` |
 | asset read-back | owner = deploy wallet, update authority = the collection |
 
+## First run on beta, 2026-11-10 — the product path, end to end
+
+Created from the NFT tab on https://sigma-beta-sigmasocial.vercel.app with the founder's Sigma wallet (`Bzqm…3n8c`), 2.5% royalty, supply 5, $1:
+
+| | |
+|---|---|
+| collection row | `cmwa1igyo00011233p8fxptsq` · `/collections/sigma-mint-path-test` |
+| collection | `8qUJ4gY2jtixEk1ccTkAUxkwKFhBP5ahSbrxdrvuBSB7` |
+| create tx | `5LRPYYMLs2AKKgEAtW65SDSNyUFzd1VccGQzegV8HC4dPvdJsnhqzFdY7WyrqiZKeqrLSRcb1VXvCFVyiVHGbye9` |
+| plugin | 350 bps · sole creator the RoyaltyConfig PDA `7SLSdKFF…` at 100% |
+| RoyaltyConfig | `royalty_bps=250` · creator `Bzqm…3n8c` · treasury `3ZjdGtXA…` (the launchpad Config's) |
+| asset #0 | `9rSgrDPaWMsZPpAifrDBSpBjioe8RaB3GE29sLAY4RcZ` · owner `Bzqm…3n8c` · Mint row `itemIndex 0`, `CONFIRMED`, price 0 |
+| mint tx | `3LtVXoGLVr2Vwo7d69tJBB7rJ8YMS6xp7ciZvY1Md3jmJgunzobpizi88CnxkSjpzvtRh6ffjjYA1zZSGkAyXBjH` |
+
+Both routes verified the chain before writing; `minted` moved 0 → 1 inside the record transaction.
+
+Two things the run taught:
+
+- **The public devnet RPC is load-balanced** and answered "Blockhash not found" in preflight on 3 of 5 sends for blockhashes that were valid cluster-wide (a direct probe showed every fresh hash valid on the next call). The client now rebuilds and re-signs on that error, skipping preflight on the retry (PR 52).
+- **`NEXT_PUBLIC_APP_URL` on the beta deployment still holds `http://localhost:3000`**, so this collection's on-chain uris begin with that origin, permanently (mpl-core metadata is only ever fetched by marketplaces, so the app's own pages are unaffected). The origin helper now ignores a non-https or localhost value (PR 52); the deployment's variable should be set to the real origin, not deleted.
+
 ## What this deliberately does not do yet
 
 - **Public minting.** Only the collection's update authority can mint into an mpl-core collection, so the creator mints today. Opening it to buyers needs either an `UpdateDelegate` plugin on the collection granted to a Sigma-held authority that co-signs buyer mints, or a PDA authority; either is a design decision about who pays and who signs. The `/mints` route is written so a buyer-signed path can open it (owner is already read from the chain, not the body).
