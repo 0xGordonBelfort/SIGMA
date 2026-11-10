@@ -23,7 +23,6 @@
 
 ALTER TABLE "Collection" ADD COLUMN IF NOT EXISTS "royaltyBps" INTEGER NOT NULL DEFAULT 0;
 
-ALTER TABLE "Collection" DROP CONSTRAINT IF EXISTS "Collection_royaltyBps_range_ck";
 ALTER TABLE "Collection" ADD CONSTRAINT "Collection_royaltyBps_range_ck"
   CHECK ("royaltyBps" >= 0 AND "royaltyBps" <= 500);
 
