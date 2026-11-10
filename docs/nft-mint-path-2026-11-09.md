@@ -86,7 +86,7 @@ Two things the run taught:
 
 Balances read before and after matched exactly. The devnet treasury held 0 lamports and had to be funded to rent-exemption first; the quote route now refuses a destination that would fall below it.
 
-**A divergence to decide.** This leg charges one percent of the mint price, as instructed. The EVM contracts charge `PLATFORM_MINT_FEE_BPS = 500`, five percent, pinned by a Foundry test and `verify-usd-surfaces`. Neither is changed here.
+**Fee decision (founder, 2026-11-10).** Sigma's NFT mint fee is **1% flat on both Solana and EVM**. The 0–5% figure is the creator-set resale royalty, separate and not Sigma's call. This leg implements the 1% on Solana. The EVM contracts still declare `PLATFORM_MINT_FEE_BPS = 500`, pinned by a Foundry test and `verify-usd-surfaces`; bringing them to 100 is a separate contract PR.
 
 ## What this deliberately does not do yet
 

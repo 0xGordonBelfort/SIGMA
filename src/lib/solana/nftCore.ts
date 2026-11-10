@@ -94,9 +94,10 @@ export const ROYALTY_SEED = Buffer.from("royalty");
 /** Sigma's fee on a PRIMARY NFT mint, in bps of the mint price (founder,
  *  2026-11-10: one percent, the same figure as the NFT secondary leg). Paid
  *  as a SystemProgram transfer to Sigma's on-chain platform treasury inside
- *  the buyer's transaction. ⚠️ The EVM SigmaNFTCollection still charges
- *  PLATFORM_MINT_FEE_BPS = 500 on ITS mints — a known divergence, recorded in
- *  docs/nft-mint-path-2026-11-09.md, not harmonised here. */
+ *  the buyer's transaction. Founder 2026-11-10: 1% flat on BOTH chains — the
+ *  0–5% figure is the creator's resale royalty, not Sigma's fee. ⚠️ The EVM
+ *  SigmaNFTCollection / SigmaBasicNFT still declare PLATFORM_MINT_FEE_BPS =
+ *  500; bringing them to 100 is a separate contract change. */
 export const SIGMA_NFT_MINT_FEE_BPS = 100;
 
 export function mintFeeLamports(priceLamports: bigint): bigint {
