@@ -22,12 +22,14 @@
 //
 // Nothing here is trusted by the server: both routes re-read the chain.
 
-import { Connection, PublicKey, type Keypair, type Transaction } from "@solana/web3.js";
+import { Connection, PublicKey, Transaction, type Keypair } from "@solana/web3.js";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { PLATFORM_TREASURY, deriveSigmaConfig } from "@/lib/solana/programs";
 import { decodeConfigAccount } from "@/lib/solana/marketDecode";
 import { readWindowSigner } from "@/lib/solana/useSigma";
 import { buildCreateCollectionTx, buildMintAssetTx } from "@/lib/solana/nftCore";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class NftPathError extends Error {
   code: string;
@@ -79,30 +81,63 @@ async function requireTreasury(connection: Connection): Promise<PublicKey> {
   return PLATFORM_TREASURY;
 }
 
-async function signSendConfirm(connection: Connection, tx: Transaction, coSigners: Keypair[]): Promise<string> {
-  const signer = requireSigner();
-  const bh = await connection.getLatestBlockhash("confirmed");
-  tx.recentBlockhash = bh.blockhash;
-  tx.feePayer = new PublicKey(signer.address);
-  // Co-signers first; the wallet's signature is applied last so it covers
-  // the final message (the same order useSigma uses for the mint keypair).
-  if (coSigners.length) tx.partialSign(...coSigners);
-  let signed: Transaction;
-  try {
-    signed = await signer.signTransaction(tx);
-  } catch (e) {
-    throw new NftPathError("SIGN_REJECTED", `Wallet refused to sign: ${(e as Error).message}`);
-  }
-  const sig = await connection.sendRawTransaction(signed.serialize(), { skipPreflight: false, maxRetries: 3 });
-  const conf = await connection.confirmTransaction(
-    { signature: sig, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight },
-    "confirmed"
-  );
-  if (conf.value.err) throw new NftPathError("TX_FAILED", `Transaction ${sig} failed on chain.`);
-  return sig;
+/** Is this send failure the public RPC's "Blockhash not found" (or the
+ *  blockhash expiring under a slow wallet prompt)? Either means: rebuild with
+ *  a fresh blockhash and ask the wallet again — the message itself is fine. */
+function isStaleBlockhash(e: unknown): boolean {
+  const m = (e as Error)?.message ?? "";
+  return /Blockhash not found|block height exceeded|has expired/i.test(m);
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function signSendConfirm(connection: Connection, tx: Transaction, coSigners: Keypair[]): Promise<string> {
+  const signer = requireSigner();
+  const feePayer = new PublicKey(signer.address);
+  // The instructions are the transaction; a fresh Transaction is assembled
+  // per attempt so a retry never re-sends a message built on a blockhash the
+  // cluster has already dropped (the public devnet RPC answers "Blockhash not
+  // found" in simulation for that, and a wallet prompt can outlive one).
+  const instructions = [...tx.instructions];
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const fresh = new Transaction();
+    for (const ix of instructions) fresh.add(ix);
+    const bh = await connection.getLatestBlockhash("confirmed");
+    fresh.recentBlockhash = bh.blockhash;
+    fresh.feePayer = feePayer;
+    // Co-signers first; the wallet's signature is applied last so it covers
+    // the final message (the same order useSigma uses for the mint keypair).
+    if (coSigners.length) fresh.partialSign(...coSigners);
+    let signed: Transaction;
+    try {
+      signed = await signer.signTransaction(fresh);
+    } catch (e) {
+      throw new NftPathError("SIGN_REJECTED", `Wallet refused to sign: ${(e as Error).message}`);
+    }
+    let sig: string;
+    try {
+      sig = await connection.sendRawTransaction(signed.serialize(), {
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+        maxRetries: 3,
+      });
+    } catch (e) {
+      lastErr = e;
+      if (isStaleBlockhash(e) && attempt < 2) {
+        await sleep(1500);
+        continue;
+      }
+      throw new NftPathError("SEND_FAILED", `Send failed: ${(e as Error).message}`);
+    }
+    const conf = await connection.confirmTransaction(
+      { signature: sig, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight },
+      "confirmed"
+    );
+    if (conf.value.err) throw new NftPathError("TX_FAILED", `Transaction ${sig} failed on chain.`);
+    return sig;
+  }
+  throw new NftPathError("SEND_FAILED", `Send failed: ${(lastErr as Error)?.message ?? "stale blockhash"}`);
+}
+
 
 /** POST, retrying TX_NOT_FOUND (the server's node has not seen the tx yet)
  *  a few times before surfacing it. Every other refusal is immediate. */
