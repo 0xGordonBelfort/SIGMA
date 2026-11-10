@@ -24,8 +24,11 @@ export async function quoteMintLamports(priceMicroUsd: bigint): Promise<MintQuot
   if (priceMicroUsd === 0n) return { priceMicroUsd, priceLamports: 0n, feeLamports: 0n, feeMicroUsd: 0n, solUsd: 0 };
   const solUsd = await fetchSolUsd(); // throws when the oracle is down: fail closed
   const usdMicrosPerSol = BigInt(Math.round(solUsd * 1_000_000));
-  // micro-USD → lamports: (microUsd * 1e9) / usdMicrosPerSol, division last.
-  const priceLamports = (priceMicroUsd * 1_000_000_000n) / usdMicrosPerSol;
+  // micro-USD → lamports: (microUsd * 1e9) / usdMicrosPerSol, division last,
+  // rounded UP — the creator must never receive less than the USD price
+  // because of integer truncation (the buyer overpays by at most 1 lamport).
+  const num = priceMicroUsd * 1_000_000_000n;
+  const priceLamports = (num + usdMicrosPerSol - 1n) / usdMicrosPerSol;
   const feeLamports = mintFeeLamports(priceLamports);
   const feeMicroUsd = (feeLamports * usdMicrosPerSol) / 1_000_000_000n;
   return { priceMicroUsd, priceLamports, feeLamports, feeMicroUsd, solUsd };

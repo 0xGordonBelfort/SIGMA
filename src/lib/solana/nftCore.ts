@@ -35,12 +35,12 @@
 // MINT AUTHORITY (a server-held key, NFT_MINT_AUTHORITY_SECRET_KEY) that the
 // creator named as an additional delegate on the collection. The buyer signs
 // first (fee payer, owner, and the two SystemProgram transfers that pay the
-// creator and Sigma's 1%); the server verifies every instruction, co-signs
+// creator and Sigma's mint fee); the server verifies every instruction, co-signs
 // and sends (/api/collections/[id]/mint/submit). ONE wallet prompt for the
 // buyer; no new program. The fee cannot ride the royalty program: `split`
 // divides by 100/(100+royalty_bps), the SECONDARY ratio, so a mint payment
 // sent to the RoyaltyConfig PDA would hand Sigma 28.6% at a 2.5% royalty
-// instead of 1% — the plain transfers below are the honest leg.
+// instead of the mint fee — the plain transfers below are the honest leg.
 
 import {
   Connection,
@@ -91,10 +91,12 @@ export const MAX_NFT_ROYALTY_BPS = 500;
 
 export const ROYALTY_SEED = Buffer.from("royalty");
 
-/** Sigma's platform fee on a PRIMARY mint, in bps of the mint price. The same
- *  1% as the secondary leg and the EVM SigmaNFTCollection's mint fee —
- *  one figure, both chains. Paid as a SystemProgram transfer to the
- *  launchpad's on-chain platform treasury inside the buyer's transaction. */
+/** Sigma's fee on a PRIMARY NFT mint, in bps of the mint price (founder,
+ *  2026-11-10: one percent, the same figure as the NFT secondary leg). Paid
+ *  as a SystemProgram transfer to Sigma's on-chain platform treasury inside
+ *  the buyer's transaction. ⚠️ The EVM SigmaNFTCollection still charges
+ *  PLATFORM_MINT_FEE_BPS = 500 on ITS mints — a known divergence, recorded in
+ *  docs/nft-mint-path-2026-11-09.md, not harmonised here. */
 export const SIGMA_NFT_MINT_FEE_BPS = 100;
 
 export function mintFeeLamports(priceLamports: bigint): bigint {

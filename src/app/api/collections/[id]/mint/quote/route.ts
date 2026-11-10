@@ -14,8 +14,8 @@ import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
  * to build the paid mint, priced NOW.
  *
  * The price is USD (Collection.mintPriceMicroUsd); the buyer pays SOL at the
- * live rate, locked into the transaction they sign. The 1% platform fee is
- * computed from that SOL figure. Both destinations are read from the chain:
+ * live rate, locked into the transaction they sign. Sigma's mint fee
+ * (SIGMA_NFT_MINT_FEE_BPS) is computed from that SOL figure. Both destinations are read from the chain:
  * the creator from the RoyaltyConfig the collection was initialised with, the
  * treasury from the launchpad Config. Nothing here is persisted — /submit
  * re-prices and tolerates a 3% move, so the quote is advice, not a reservation.

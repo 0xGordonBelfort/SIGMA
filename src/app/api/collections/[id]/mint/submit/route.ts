@@ -21,7 +21,8 @@ import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
  *   • price → the collection's RoyaltyConfig.creator, within 3% of the live
  *     USD→SOL conversion of Collection.mintPriceMicroUsd (the buyer locked the
  *     rate at build time; SOL may have moved a little since)
- *   • fee → the launchpad's platform treasury, exactly 1% of the price paid
+ *   • fee → Sigma's platform treasury: SIGMA_NFT_MINT_FEE_BPS of the mint
+ *     price paid (the NFT mint fee; the token venues are unrelated)
  *   • createV1: collection = this collection's address, authority = this
  *     server's mint authority, payer = owner = the fee payer, uri names
  *     /api/collections/<this id>/items/<next index>/metadata.json
