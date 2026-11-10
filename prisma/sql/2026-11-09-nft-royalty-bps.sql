@@ -1,8 +1,10 @@
 -- 2026-11-09-nft-royalty-bps.sql — the two values the NFT royalty program
 -- needs that the app did not store (docs/nft-hybrid-create-audit-2026-11-09.md).
 --
--- ⚠️ NOT APPLIED BY ANY BUILD. Hand-written, applied only on the founder's go
--- (no `prisma db push`, no `migrate`, no DROP — additive only).
+-- APPLIED 2026-11-10 by hand on the founder's go (columns, CHECK and partial index
+-- verified from information_schema / pg_constraint / pg_indexes). Hand-written,
+-- never `prisma db push`, never `migrate`, no DROP — additive only. Kept as the
+-- record of what ran.
 --
 --   npx prisma db execute --file ./prisma/sql/2026-11-09-nft-royalty-bps.sql --schema ./prisma/schema.prisma
 --   npx prisma generate
