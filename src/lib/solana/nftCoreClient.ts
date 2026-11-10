@@ -121,7 +121,14 @@ async function signSendConfirm(connection: Connection, tx: Transaction, coSigner
     let sig: string;
     try {
       sig = await connection.sendRawTransaction(signed.serialize(), {
-        skipPreflight: false,
+        // The public devnet RPC is load-balanced: the node that simulates
+        // may not have the blockhash the node that issued it has, and
+        // answers "Blockhash not found" for a hash that is valid cluster-wide
+        // (observed 2 of 3 sends on beta, 2026-11-10). The first attempt keeps
+        // preflight so a doomed transaction fails here; a retry of THAT error
+        // skips it and lets the cluster judge — confirmTransaction below still
+        // surfaces a real failure.
+        skipPreflight: attempt > 0,
         preflightCommitment: "confirmed",
         maxRetries: 3,
       });
