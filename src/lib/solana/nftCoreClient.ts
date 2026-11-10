@@ -27,7 +27,7 @@ import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { PLATFORM_TREASURY, deriveSigmaConfig } from "@/lib/solana/programs";
 import { decodeConfigAccount } from "@/lib/solana/marketDecode";
 import { readWindowSigner } from "@/lib/solana/useSigma";
-import { buildCreateCollectionTx, buildMintAssetTx } from "@/lib/solana/nftCore";
+import { buildCreateCollectionTx, buildEnablePublicMintTx, buildMintAssetTx, buildPaidMintTx } from "@/lib/solana/nftCore";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -301,4 +301,157 @@ export async function mintNextAsset(args: {
   );
   clearPending(mintKey(args.collectionId));
   return { asset, txSig, itemIndex: rec.itemIndex, minted: rec.minted, supply: rec.supply };
+}
+
+/* ── public (buyer-paid) minting ─────────────────────────────────────── */
+
+async function mintAuthorityAddress(): Promise<PublicKey> {
+  const res = await fetch("/api/nft/mint-authority", { cache: "no-store", credentials: "same-origin" });
+  const data = (await res.json().catch(() => null)) as { address?: string | null } | null;
+  if (!data?.address) throw new NftPathError("PUBLIC_MINT_UNAVAILABLE", "Public minting is not configured on this deployment.");
+  return new PublicKey(data.address);
+}
+
+/** The creator's one signature that opens the collection to buyers: Sigma's
+ *  mint authority becomes an UpdateDelegate additional delegate, then the
+ *  server verifies it on chain and records it. */
+export async function enablePublicMint(args: { collectionId: string; collectionMint: string }): Promise<{ mintDelegate: string }> {
+  const signer = requireSigner();
+  const connection = new Connection(SOLANA_RPC_URL, "confirmed");
+  const creator = new PublicKey(signer.address);
+  const delegate = await mintAuthorityAddress();
+  const built = await buildEnablePublicMintTx({
+    connection,
+    creator,
+    collection: new PublicKey(args.collectionMint),
+    mintDelegate: delegate,
+  });
+  await signSendConfirm(connection, built.tx, []);
+  const rec = await postRecorded<{ ok: true; mintDelegate: string }>(`/api/collections/${args.collectionId}/public-mint/confirm`, {});
+  return { mintDelegate: rec.mintDelegate };
+}
+
+export type MintQuoteView = {
+  priceMicroUsd: bigint;
+  priceLamports: bigint;
+  feeLamports: bigint;
+  feeMicroUsd: bigint;
+  solUsd: number;
+  itemIndex: number;
+};
+
+/** Price a buyer's mint now — what the Mint button shows before the prompt. */
+export async function quoteBuyMint(collectionId: string): Promise<MintQuoteView> {
+  const q = await postRecorded<{
+    ok: true;
+    priceMicroUsd: string;
+    priceLamports: string;
+    feeLamports: string;
+    feeMicroUsd: string;
+    solUsd: number;
+    itemIndex: number;
+  }>(`/api/collections/${collectionId}/mint/quote`, {});
+  return {
+    priceMicroUsd: BigInt(q.priceMicroUsd),
+    priceLamports: BigInt(q.priceLamports),
+    feeLamports: BigInt(q.feeLamports),
+    feeMicroUsd: BigInt(q.feeMicroUsd),
+    solUsd: q.solUsd,
+    itemIndex: q.itemIndex,
+  };
+}
+
+export type BuyMintResult = { asset: string; txSig: string; itemIndex: number; minted: number; supply: number; paidLamports: bigint; feeLamports: bigint };
+
+const buyKey = (id: string) => `sigma:nft:pending-buy:${id}`;
+
+/**
+ * The buyer's mint, one wallet prompt: quote → build (price → creator, 1% →
+ * treasury, createV1 with Sigma's mint authority as authority) → the buyer
+ * signs → the server verifies every instruction, co-signs and sends.
+ *
+ * The signed bytes are remembered until the server has answered, so a failed
+ * POST re-posts the SAME transaction (idempotent on its id) rather than
+ * asking the buyer to pay again.
+ */
+export async function buyMint(args: { collectionId: string; name: string }): Promise<BuyMintResult> {
+  const signer = requireSigner();
+  const connection = new Connection(SOLANA_RPC_URL, "confirmed");
+  const buyer = new PublicKey(signer.address);
+
+  const pending = readPending<{ tx: string }>(buyKey(args.collectionId));
+  if (pending) {
+    try {
+      const r = await submitBuy(args.collectionId, pending.tx);
+      clearPending(buyKey(args.collectionId));
+      return r;
+    } catch (e) {
+      // A transaction the server will never accept (index taken, price moved,
+      // blockhash expired) is dropped so the buyer can build a fresh one;
+      // anything else surfaces.
+      if (e instanceof NftPathError && /INDEX_STALE|PRICE_MOVED|SEND_FAILED|TX_SHAPE|UNSIGNED/.test(e.code)) {
+        clearPending(buyKey(args.collectionId));
+      } else throw e;
+    }
+  }
+
+  const q = await postRecorded<{
+    ok: true;
+    collectionMint: string;
+    creator: string;
+    treasury: string;
+    mintDelegate: string;
+    itemIndex: number;
+    priceLamports: string;
+  }>(`/api/collections/${args.collectionId}/mint/quote`, {});
+  const uri = `${canonicalOrigin()}/api/collections/${args.collectionId}/items/${q.itemIndex}/metadata.json`;
+  const built = await buildPaidMintTx({
+    connection,
+    buyer,
+    creator: new PublicKey(q.creator),
+    treasury: new PublicKey(q.treasury),
+    mintDelegate: new PublicKey(q.mintDelegate),
+    collection: new PublicKey(q.collectionMint),
+    priceLamports: BigInt(q.priceLamports),
+    name: `${args.name} #${q.itemIndex}`,
+    uri,
+  });
+  const bh = await connection.getLatestBlockhash("confirmed");
+  built.tx.recentBlockhash = bh.blockhash;
+  built.tx.feePayer = buyer;
+  built.tx.partialSign(built.assetKeypair);
+  let signed: Transaction;
+  try {
+    signed = await signer.signTransaction(built.tx);
+  } catch (e) {
+    throw new NftPathError("SIGN_REJECTED", `Wallet refused to sign: ${(e as Error).message}`);
+  }
+  // Partial: the mint authority's slot is the server's to fill.
+  const bytes = Buffer.from(signed.serialize({ requireAllSignatures: false, verifySignatures: false })).toString("base64");
+  writePending(buyKey(args.collectionId), { tx: bytes });
+  const r = await submitBuy(args.collectionId, bytes);
+  clearPending(buyKey(args.collectionId));
+  return r;
+}
+
+async function submitBuy(collectionId: string, txBase64: string): Promise<BuyMintResult> {
+  const r = await postRecorded<{
+    ok: true;
+    asset: string;
+    txSig: string;
+    itemIndex: number;
+    minted: number;
+    supply: number;
+    paidLamports?: string;
+    feeLamports?: string;
+  }>(`/api/collections/${collectionId}/mint/submit`, { tx: txBase64 });
+  return {
+    asset: r.asset,
+    txSig: r.txSig,
+    itemIndex: r.itemIndex,
+    minted: r.minted,
+    supply: r.supply,
+    paidLamports: BigInt(r.paidLamports ?? "0"),
+    feeLamports: BigInt(r.feeLamports ?? "0"),
+  };
 }

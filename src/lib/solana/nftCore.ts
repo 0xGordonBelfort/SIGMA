@@ -27,11 +27,26 @@
 // ⚠️ THE PLUGIN'S u8 PERCENTAGE IS WHY THE PDA IS THE ONLY CREATOR. See the
 // program header's table: a two-creator split misprices 495 of 501 royalty
 // choices. Never add a second creator here.
+//
+// ── PUBLIC (BUYER-PAID) MINTING, 2026-11-10 ──
+// mpl-core lets only the collection's update authority — or an UpdateDelegate
+// / additional delegate on the collection — create assets into it. So a buyer
+// cannot mint alone; their transaction carries a signature slot for Sigma's
+// MINT AUTHORITY (a server-held key, NFT_MINT_AUTHORITY_SECRET_KEY) that the
+// creator named as an additional delegate on the collection. The buyer signs
+// first (fee payer, owner, and the two SystemProgram transfers that pay the
+// creator and Sigma's 1%); the server verifies every instruction, co-signs
+// and sends (/api/collections/[id]/mint/submit). ONE wallet prompt for the
+// buyer; no new program. The fee cannot ride the royalty program: `split`
+// divides by 100/(100+royalty_bps), the SECONDARY ratio, so a mint payment
+// sent to the RoyaltyConfig PDA would hand Sigma 28.6% at a 2.5% royalty
+// instead of 1% — the plain transfers below are the honest leg.
 
 import {
   Connection,
   Keypair,
   PublicKey,
+  SystemInstruction,
   SystemProgram,
   Transaction,
   TransactionInstruction,
@@ -44,10 +59,13 @@ import {
   signerIdentity,
 } from "@metaplex-foundation/umi";
 import {
+  addCollectionPluginV1,
   createCollectionV1,
+  createPlugin,
   createV1,
   fetchAssetV1,
   fetchCollectionV1,
+  getCreateV1InstructionDataSerializer,
   mplCore,
   MPL_CORE_PROGRAM_ID,
   pluginAuthorityPair,
@@ -72,6 +90,16 @@ export const SIGMA_NFT_TRADE_FEE_BPS = 100;
 export const MAX_NFT_ROYALTY_BPS = 500;
 
 export const ROYALTY_SEED = Buffer.from("royalty");
+
+/** Sigma's platform fee on a PRIMARY mint, in bps of the mint price. The same
+ *  1% as the secondary leg and the EVM SigmaNFTCollection's mint fee —
+ *  one figure, both chains. Paid as a SystemProgram transfer to the
+ *  launchpad's on-chain platform treasury inside the buyer's transaction. */
+export const SIGMA_NFT_MINT_FEE_BPS = 100;
+
+export function mintFeeLamports(priceLamports: bigint): bigint {
+  return (priceLamports * BigInt(SIGMA_NFT_MINT_FEE_BPS)) / 10_000n;
+}
 
 export function royaltyConfigPda(collection: PublicKey): PublicKey {
   return PublicKey.findProgramAddressSync(
@@ -189,6 +217,9 @@ export async function buildCreateCollectionTx(args: {
   uri: string;
   royaltyBps: number;
   treasury: PublicKey;
+  /** Sigma's mint authority, named as an UpdateDelegate additional delegate so
+   *  buyers can mint with the server co-signing. Omitted ⇒ creator-only. */
+  mintDelegate?: PublicKey | null;
 }): Promise<CreateCollectionBuild> {
   const totalBps = totalRoyaltyBps(args.royaltyBps);
   const umi = umiFor(args.connection, args.creator);
@@ -212,6 +243,14 @@ export async function buildCreateCollectionTx(args: {
           ruleSet: { __kind: "None" },
         },
       }),
+      ...(args.mintDelegate
+        ? [
+            pluginAuthorityPair({
+              type: "UpdateDelegate",
+              data: { additionalDelegates: [umiPublicKey(args.mintDelegate.toBase58())] },
+            }),
+          ]
+        : []),
     ],
   })
     .getInstructions()
@@ -271,6 +310,154 @@ export async function buildMintAssetTx(args: {
   return { tx, assetKeypair, asset: assetKeypair.publicKey };
 }
 
+/**
+ * Name Sigma's mint authority as an additional UpdateDelegate on an EXISTING
+ * collection — the creator's one signature that opens public minting. The
+ * plugin's own authority stays the collection's update authority (the
+ * creator), so the creator can remove it later.
+ */
+export async function buildEnablePublicMintTx(args: {
+  connection: Connection;
+  creator: PublicKey;
+  collection: PublicKey;
+  mintDelegate: PublicKey;
+}): Promise<{ tx: Transaction }> {
+  const umi = umiFor(args.connection, args.creator);
+  const ixs = addCollectionPluginV1(umi, {
+    collection: umiPublicKey(args.collection.toBase58()),
+    authority: createNoopSigner(umiPublicKey(args.creator.toBase58())),
+    payer: createNoopSigner(umiPublicKey(args.creator.toBase58())),
+    plugin: createPlugin({
+      type: "UpdateDelegate",
+      data: { additionalDelegates: [umiPublicKey(args.mintDelegate.toBase58())] },
+    }),
+  })
+    .getInstructions()
+    .map(toWeb3JsInstruction);
+  const tx = new Transaction();
+  for (const ix of ixs) tx.add(ix);
+  tx.feePayer = args.creator;
+  return { tx };
+}
+
+export type PaidMintBuild = {
+  tx: Transaction;
+  assetKeypair: Keypair;
+  asset: PublicKey;
+  priceLamports: bigint;
+  feeLamports: bigint;
+};
+
+/**
+ * The buyer's mint: pay the creator the price, pay Sigma's 1% to the platform
+ * treasury, and create the asset into the collection with Sigma's mint
+ * authority as the mpl-core `authority`. The buyer is fee payer and owner and
+ * signs; the asset keypair co-signs; the mint authority's slot is left for the
+ * server (/mint/submit) to fill after it has verified every instruction.
+ * A free mint (price 0) carries no transfers.
+ */
+export async function buildPaidMintTx(args: {
+  connection: Connection;
+  buyer: PublicKey;
+  creator: PublicKey;
+  treasury: PublicKey;
+  mintDelegate: PublicKey;
+  collection: PublicKey;
+  priceLamports: bigint;
+  name: string;
+  uri: string;
+}): Promise<PaidMintBuild> {
+  const feeLamports = mintFeeLamports(args.priceLamports);
+  const umi = umiFor(args.connection, args.buyer);
+  const assetSigner = generateSigner(umi);
+  const assetKeypair = toWeb3JsKeypair(assetSigner);
+  const tx = new Transaction();
+  if (args.priceLamports > 0n) {
+    tx.add(SystemProgram.transfer({ fromPubkey: args.buyer, toPubkey: args.creator, lamports: args.priceLamports }));
+    if (feeLamports > 0n) {
+      tx.add(SystemProgram.transfer({ fromPubkey: args.buyer, toPubkey: args.treasury, lamports: feeLamports }));
+    }
+  }
+  const ixs = createV1(umi, {
+    asset: assetSigner,
+    collection: umiPublicKey(args.collection.toBase58()),
+    authority: createNoopSigner(umiPublicKey(args.mintDelegate.toBase58())),
+    payer: createNoopSigner(umiPublicKey(args.buyer.toBase58())),
+    owner: umiPublicKey(args.buyer.toBase58()),
+    name: args.name,
+    uri: args.uri,
+  })
+    .getInstructions()
+    .map(toWeb3JsInstruction);
+  for (const ix of ixs) tx.add(ix);
+  tx.feePayer = args.buyer;
+  return { tx, assetKeypair, asset: assetKeypair.publicKey, priceLamports: args.priceLamports, feeLamports };
+}
+
+export type DecodedPaidMint = {
+  feePayer: PublicKey;
+  transfers: { from: PublicKey; to: PublicKey; lamports: bigint }[];
+  create: {
+    asset: PublicKey;
+    collection: PublicKey;
+    authority: PublicKey;
+    payer: PublicKey;
+    owner: PublicKey;
+    name: string;
+    uri: string;
+  };
+  /** Anything that is not a SystemProgram transfer or the one mpl-core create. */
+  foreign: number;
+};
+
+/**
+ * What a buyer-signed mint transaction actually does — read from its
+ * instructions, never from a body field. The server co-signs only a
+ * transaction that is exactly: ≤2 SystemProgram transfers from the fee payer,
+ * then one mpl-core createV1 whose accounts (asset · collection · authority ·
+ * payer · owner, the program's order) it can check one by one.
+ */
+export function decodePaidMintTx(tx: Transaction): DecodedPaidMint | null {
+  if (!tx.feePayer) return null;
+  const transfers: DecodedPaidMint["transfers"] = [];
+  let create: DecodedPaidMint["create"] | null = null;
+  let foreign = 0;
+  for (const ix of tx.instructions) {
+    if (ix.programId.equals(SystemProgram.programId)) {
+      try {
+        const t = SystemInstruction.decodeTransfer(ix);
+        transfers.push({ from: t.fromPubkey, to: t.toPubkey, lamports: BigInt(t.lamports.toString()) });
+      } catch {
+        foreign++;
+      }
+      continue;
+    }
+    if (ix.programId.equals(MPL_CORE_PROGRAM_PUBKEY) && ix.data[0] === 0 && !create) {
+      let data: { name: string; uri: string };
+      try {
+        [data] = getCreateV1InstructionDataSerializer().deserialize(ix.data);
+      } catch {
+        return null;
+      }
+      const k = ix.keys;
+      if (k.length < 5) return null;
+      create = {
+        asset: k[0].pubkey,
+        collection: k[1].pubkey,
+        authority: k[2].pubkey,
+        payer: k[3].pubkey,
+        owner: k[4].pubkey,
+        name: data.name,
+        uri: data.uri,
+      };
+      continue;
+    }
+    foreign++;
+  }
+  if (!create) return null;
+  return { feePayer: tx.feePayer, transfers, create, foreign };
+}
+
 /* ── Read-back, used by the confirm/record routes and the e2e proof ──── */
 
 export type CollectionOnChain = {
@@ -279,6 +466,8 @@ export type CollectionOnChain = {
   name: string;
   uri: string;
   royalties: { basisPoints: number; creators: { address: PublicKey; percentage: number }[] } | null;
+  /** UpdateDelegate additional delegates — the keys that may mint into it. */
+  mintDelegates: PublicKey[];
 };
 
 export async function fetchCoreCollection(
@@ -297,11 +486,13 @@ export async function fetchCoreCollection(
     return null;
   }
   const r = c.royalties ?? null;
+  const ud = (c as { updateDelegate?: { additionalDelegates?: { toString(): string }[] } }).updateDelegate;
   return {
     address: collection,
     updateAuthority: c.updateAuthority ? new PublicKey(c.updateAuthority.toString()) : null,
     name: c.name,
     uri: c.uri,
+    mintDelegates: (ud?.additionalDelegates ?? []).map((d) => new PublicKey(d.toString())),
     royalties: r
       ? {
           basisPoints: r.basisPoints,

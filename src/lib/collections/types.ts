@@ -62,6 +62,9 @@ export interface CollectionVM {
   collectionMint?: string | null;
   chain?: "SOLANA" | "ETHEREUM" | "ROBINHOOD" | null;
   royaltyBps?: number;
+  /** Buyers may mint (the creator named Sigma's mint authority as a
+   *  delegate on the collection and the server verified it). */
+  publicMint?: boolean;
   /** Sample rows: celebrate locally, never write, never link. */
   demo?: boolean;
 }

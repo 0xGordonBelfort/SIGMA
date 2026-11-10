@@ -24,6 +24,7 @@ import { CollectionCommunity } from "@/components/collections/CollectionCommunit
 import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
 import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
 import { CollectionChainPanel } from "@/components/collections/CollectionChainPanel";
+import { PublicMintButton } from "@/components/collections/PublicMintButton";
 
 export const dynamic = "force-dynamic";
 
@@ -122,8 +123,17 @@ export default async function CollectionProfilePage({
             chain={c.chain ?? null}
             minted={c.minted}
             supply={c.supply}
+            publicMint={!!c.publicMint}
           />
           <CollectionRenderPanel collectionId={c.id} />
+        </div>
+      ) : null}
+
+      {/* Buyers: the paid mint, when the creator opened the collection and
+          the viewer is signed in. The creator mints free from the panel. */}
+      {!c.viewerIsCreator && viewer && c.publicMint && c.chain === "SOLANA" ? (
+        <div className="mt-6 px-4 sm:px-6">
+          <PublicMintButton collectionId={c.id} name={c.name} minted={c.minted} supply={c.supply} />
         </div>
       ) : null}
 
