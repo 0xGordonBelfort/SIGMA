@@ -113,11 +113,13 @@ export const GAP_ROYALTY = (mocked = false) =>
     {
       field: "royaltyPct",
       reason:
-        "Collection has no royalty column. The creator's resale royalty is shown on the " +
-        "collection page and is a term of every fill, so it cannot be inferred.",
+        "Collection.royaltyBps exists since 2026-11-09 (the creator's 0-500 bps, written at " +
+        "create and signed into sigma-nft-royalty's initialize on Solana) and the loader now " +
+        "reads it, but no fill path collects or routes it yet, so the figure shown is a " +
+        "declaration — the term of a sale nothing enforces.",
       needs:
-        "Collection.royaltyBps Int plus the recipient (creator wallet or a split " +
-        "account), enforced on-chain at fill time rather than trusted at display time.",
+        "Route the royalty to the RoyaltyConfig PDA at fill time (Solana) / ERC-2981 (EVM) " +
+        "rather than trusting it at display time; the display side is done.",
     },
     mocked
   );
@@ -129,7 +131,10 @@ export const GAP_ITEM_MINT_LINK = (mocked = false) =>
       reason:
         "NOTHING LINKS A MINT TO THE ITEM IT MINTED. Mint has (collectionId, chain, tokenId, " +
         "mintAddress, ownerWallet) and GeneratedItem has (collectionId, index) — there is no " +
-        "generatedItemId, no itemIndex, and no relation between the two. So the catalog knows " +
+        "generatedItemId and, until 2026-11-09, no itemIndex. Mint.itemIndex now exists and " +
+        "/api/collections/[id]/mints writes it for Solana mints (read from the asset's on-chain " +
+        "uri), but the loaders below still join on the EVM tokenId convention and pre-existing " +
+        "rows carry NULL. So the catalog knows " +
         "that a wallet minted SOMETHING from a collection, but not WHICH piece. On EVM, " +
         "Mint.tokenId is the ERC-721 token id and conventionally equals the item index, so the " +
         "loaders use it as a best-effort join; on Solana, mintAddress has no derivable relation " +
@@ -277,9 +282,9 @@ export const GAP_NFT_CHAT_ROOM = (mocked = false) =>
         "collection page already uses. Note the open-door caveat the route documents for m-/p- " +
         "applies here too — `col-<anything>` 404s only when the collection row is absent, and " +
         "rows accumulate until a reaper runs. A holder gate is the natural rule and is NOT " +
-        "possible yet: it would read the Mint catalog, which is empty for every collection " +
-        "while no mint adapter is wired, and would therefore refuse every user including the " +
-        "creator.",
+        "possible yet for EVM and off-chain rows: their Mint catalog is empty (no mint path), so " +
+        "a gate would refuse every user including the creator. Solana collections record " +
+        "mints since 2026-11-09 (/api/collections/[id]/mints), so a gate is buildable there.",
     },
     mocked
   );

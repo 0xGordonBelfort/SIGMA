@@ -55,6 +55,13 @@ export interface CollectionVM {
     badges: UserBadge[];
   };
   viewerIsCreator: boolean;
+  /** The chain leg (2026-11-09): the mpl-core collection address once the
+   *  creator signed it and /confirm verified it, and the royalty the program
+   *  was initialised with. Absent on demo rows. */
+  onChain?: boolean;
+  collectionMint?: string | null;
+  chain?: "SOLANA" | "ETHEREUM" | "ROBINHOOD" | null;
+  royaltyBps?: number;
   /** Sample rows: celebrate locally, never write, never link. */
   demo?: boolean;
 }

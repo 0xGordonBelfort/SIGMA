@@ -70,8 +70,23 @@ check(
     (rh.deploy as { reason: string }).reason.includes("deploy:evm:nft"),
   "the deploy refusal names the command that fixes it"
 );
+// 2026-11-09: Solana collections are created and minted CLIENT-SIDE through
+// mpl-core (src/lib/solana/nftCore.ts) and verified by the server over
+// SOLANA_RPC_URL, so the adapter reports deploy READY exactly when that RPC
+// is configured — and refused, naming the RPC, when it is not. The old
+// "no creator-drop tree" refusal is gone with the Bubblegum design.
 const sol = adapterFor("SOLANA").capabilities();
-check(!sol.deploy.ready, "SOLANA deploy is refused (no creator-drop tree provisioned)");
+const solRpc = !!process.env.SOLANA_RPC_URL?.trim();
+check(
+  sol.deploy.ready === solRpc,
+  solRpc
+    ? "SOLANA deploy is READY (client-signed mpl-core; SOLANA_RPC_URL set for the server's read-back)"
+    : "SOLANA deploy is refused while SOLANA_RPC_URL is unset (the server could not verify a collection)"
+);
+check(
+  solRpc || (sol.deploy as { reason?: string }).reason?.includes("SOLANA_RPC_URL") === true,
+  "and the refusal, when there is one, names SOLANA_RPC_URL"
+);
 
 console.log("\n── 3. adapterReadiness() has a consumer ──");
 const rows = adapterReadiness();

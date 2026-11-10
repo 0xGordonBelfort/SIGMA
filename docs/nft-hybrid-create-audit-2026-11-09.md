@@ -1,5 +1,7 @@
 # NFT and Hybrid (404) creation flows — audit, 2026-11-09
 
+> **Superseded in part the same day.** The Solana mint path was built after this audit: mpl-core collection + sigma-nft-royalty initialize, creator mint, `/api/collections/[id]/confirm` and `/mints`, `Collection.royaltyBps`, `Mint.itemIndex` — see `docs/nft-mint-path-2026-11-09.md`. Statements below about the missing mint path, the missing confirm route, the unpersisted royalty and the unreferenced royalty program describe the state **before** that build; the gaps (trait entry, whitelist, non-SOL pairs, EVM, hybrid) still stand.
+
 Read-only audit of `main` at 74e8381f. Four readers (hybrid trait entry, whitelist, non-SOL pairs, plain-mint end to end) with every claim sent to an independent refuter; only confirmed claims appear below. The 404 "spec" is `SELL_RATE_LIMITER_SPEC.md` on the unmerged branch `spec/404-contract` (design only, revision 8, zero code).
 
 ## Headline

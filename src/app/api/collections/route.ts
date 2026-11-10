@@ -8,7 +8,6 @@ import {
   toRawUnits,
   COLLECTIONS_PAGE_SIZE,
 } from "@/lib/collections/getCollections";
-import { COLLECTIONS_ONCHAIN } from "@/lib/collections/onchainConfig";
 import { getDemoMode } from "@/lib/demoModeServer";
 import type { MintChain } from "@/lib/mint/chains";
 import { adapterFor } from "@/lib/mint/adapter";
@@ -78,6 +77,10 @@ const CreateSchema = z.object({
   // an explicit "" would sail through and store an empty glyph — which is the
   // card's fallback art when there is no banner.
   glyph: z.string().trim().min(1).max(8).default("◆"),
+  // The creator\'s royalty in whole bps, 0..500 — programs/sigma-nft-royalty
+  // MAX_ROYALTY_BPS. Persisted so the chain leg (/confirm) can check that what
+  // the creator signed `initialize(royalty_bps)` with is what they saw.
+  royaltyBps: z.number().int().min(0).max(500).default(0),
   tier: z.enum(["gold", "blue", "green"]).nullable().default(null),
   currency: z.enum(["SOL", "DIAMONDS"]),
   mintPrice: z.number().nonnegative().finite().max(MAX_AMOUNT),
@@ -168,20 +171,26 @@ export async function POST(req: Request) {
   }
 
   // A chain we cannot act on is refused at CREATE rather than discovered at
-  // mint time. The create flow should not offer one either (it reads the same
-  // readiness), but a direct API caller can still ask, and letting the row
-  // through would produce a collection whose mint button can never work.
-  //
-  // NOTE this is why every chained create currently 409s: no adapter is wired
-  // (no contract source, no funded deployer). Omit `chain` for a DB-only
-  // collection, which is unaffected.
-  if (body.chain) {
-    const ready = adapterFor(body.chain as MintChain).readiness();
+  // mint time (EVM: no deployer key, no built mint path). Solana is the
+  // exception by design: its collection is created CLIENT-SIDE through
+  // mpl-core and the server only needs an RPC to verify it (/confirm), so a
+  // deployment without SOLANA_RPC_URL still saves the row — as a DB-only
+  // collection, with `onchain.status: "OFF"` and the reason, instead of
+  // killing every NFT create on that deployment.
+  let chainToStore: MintChain | null = (body.chain as MintChain | undefined) ?? null;
+  let solanaOffReason: string | null = null;
+  if (chainToStore) {
+    const ready = adapterFor(chainToStore).readiness();
     if (!ready.ready) {
-      return NextResponse.json(
-        { error: "CHAIN_NOT_READY", chain: body.chain, message: ready.reason },
-        { status: 409 }
-      );
+      if (chainToStore === "SOLANA") {
+        solanaOffReason = ready.reason;
+        chainToStore = null;
+      } else {
+        return NextResponse.json(
+          { error: "CHAIN_NOT_READY", chain: body.chain, message: ready.reason },
+          { status: 409 }
+        );
+      }
     }
   }
 
@@ -216,6 +225,7 @@ export async function POST(req: Request) {
           avatarUrl: body.avatarUrl,
           glyph: body.glyph,
           tier: body.tier,
+          royaltyBps: body.royaltyBps,
           currency,
           mintPrice: mintPriceRaw,
           // Whole USD → micro-USD. Authoritative when present; the lamports
@@ -224,7 +234,7 @@ export async function POST(req: Request) {
             body.priceUsd != null
               ? BigInt(Math.round(body.priceUsd * 1_000_000))
               : null,
-          chain: (body.chain as MintChain | undefined) ?? null,
+          chain: chainToStore,
           supply: body.supply,
           minted: 0,
           status,
@@ -269,13 +279,17 @@ export async function POST(req: Request) {
     ok: true,
     collectionId: created.id,
     slug: created.slug,
-    // The client uses this to decide whether to walk the wallet through a
-    // create-collection signature or land straight on the done pane. It is
-    // read from the server flag so the client cannot opt itself into a chain
-    // leg the deployment has not enabled.
+    // The chain leg, as the SERVER decided it: a Solana row answers
+    // SIGNATURE_REQUIRED and the client runs createCollectionOnChain
+    // (mpl-core collection + royalty initialize, one signature, recorded by
+    // /confirm). Anything else is a DB-only row. Read from what was STORED,
+    // so the client cannot opt itself into a chain leg this deployment
+    // could not verify. (COLLECTIONS_ONCHAIN, the old Bubblegum flag, no
+    // longer gates this — see onchainConfig.ts.)
     onchain: {
-      enabled: COLLECTIONS_ONCHAIN,
-      status: COLLECTIONS_ONCHAIN ? "SIGNATURE_REQUIRED" : "OFF",
+      enabled: chainToStore === "SOLANA",
+      status: chainToStore === "SOLANA" ? "SIGNATURE_REQUIRED" : "OFF",
+      ...(solanaOffReason ? { reason: solanaOffReason } : {}),
     },
   });
 }

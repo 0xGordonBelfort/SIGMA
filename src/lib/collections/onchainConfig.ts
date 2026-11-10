@@ -1,5 +1,12 @@
 // Collections — on-chain feature flag and config.
 //
+// ⚠️ SUPERSEDED FOR SOLANA, 2026-11-09. The chain leg no longer reads this
+// flag: a Solana collection is created client-side through mpl-core
+// (src/lib/solana/nftCore.ts) and verified by /api/collections/[id]/confirm,
+// which is what flips `Collection.onChain` — see docs/nft-mint-path-2026-11-09.md.
+// Everything below describes the earlier Bubblegum-tree design; the three
+// env reads stay for the readers that still import them and gate nothing.
+//
 // Shape mirrors src/lib/diamonds/onchain/config.ts: OFF by default, opted in
 // with an explicit "1", devnet-safe defaults.
 //

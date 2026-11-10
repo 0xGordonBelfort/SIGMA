@@ -23,6 +23,7 @@ import { getCollectionBySlug } from "@/lib/collections/getCollections";
 import { CollectionCommunity } from "@/components/collections/CollectionCommunity";
 import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
 import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
+import { CollectionChainPanel } from "@/components/collections/CollectionChainPanel";
 
 export const dynamic = "force-dynamic";
 
@@ -109,7 +110,19 @@ export default async function CollectionProfilePage({
       {/* Render controls — creator only. Enqueues and polls; the button
           never waits for the job. */}
       {c.viewerIsCreator ? (
-        <div className="mt-6 px-4 sm:px-6">
+        <div className="mt-6 space-y-4 px-4 sm:px-6">
+          {/* The chain leg and the mint — creator-only, Solana. Every figure
+              it shows comes back from the server after a chain read. */}
+          <CollectionChainPanel
+            collectionId={c.id}
+            name={c.name}
+            royaltyBps={c.royaltyBps ?? 0}
+            onChain={!!c.onChain}
+            collectionMint={c.collectionMint ?? null}
+            chain={c.chain ?? null}
+            minted={c.minted}
+            supply={c.supply}
+          />
           <CollectionRenderPanel collectionId={c.id} />
         </div>
       ) : null}

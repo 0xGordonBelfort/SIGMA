@@ -111,6 +111,7 @@ const SELECT = {
   glyph: true,
   tier: true,
   mintPriceMicroUsd: true,
+  royaltyBps: true,
   supply: true,
   minted: true,
   mintStartsAt: true,
@@ -261,8 +262,10 @@ export async function getMarketCollection(
     status,
     createdIso: row.createdAt.toISOString(),
     clockIso: collectionClockFor(row, status),
-    // No royalty column exists.
-    royaltyPct: null,
+    // Collection.royaltyBps since 2026-11-09 — the creator's declared rate,
+    // shown as a percent. Still a declaration: GAP_ROYALTY stays until a fill
+    // path collects it.
+    royaltyPct: row.royaltyBps / 100,
     // Only call a collection on-chain when `onChain` says so — a non-null
     // collectionMint is not proof (schema: read `onChain`, not the presence
     // of the mint).
