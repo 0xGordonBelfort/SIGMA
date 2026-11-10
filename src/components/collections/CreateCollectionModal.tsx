@@ -28,6 +28,7 @@
 //   claiming a mint that did not happen. Nothing here fabricates a signature.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createCollectionOnChain } from "@/lib/solana/nftCoreClient";
 import {
   X,
   Loader2,
@@ -302,6 +303,9 @@ export function CreateCollectionModal({
           tier,
           currency,
           chain: chain ?? undefined,
+          // This modal has no royalty control; the console does. 0 bps is
+          // what the chain leg below signs, and what /confirm checks.
+          royaltyBps: 0,
           // THE price, in whole USD — chain-agnostic and authoritative.
           // Under the USD-denominated rule the price is not a native amount
           // that happens to be shown in dollars; it IS dollars, and the chain
@@ -326,6 +330,19 @@ export function CreateCollectionModal({
         return;
       }
       createdRef.current = true;
+      // The same chain leg the create console runs: the server answered
+      // SIGNATURE_REQUIRED for a Solana row, so create the mpl-core collection
+      // + royalty config now, verified and recorded by /confirm. A failure
+      // leaves a saved off-chain row the creator finishes from its page.
+      if (data?.onchain?.status === "SIGNATURE_REQUIRED" && typeof data?.collectionId === "string") {
+        try {
+          await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps: 0 });
+        } catch (e) {
+          setError(
+            `Saved, but the on-chain step didn't land: ${e instanceof Error ? e.message : "unknown error"}. Finish it from the collection page.`
+          );
+        }
+      }
       setDoneSlug(typeof data?.slug === "string" ? data.slug : null);
       setDoneOnchain(Boolean(data?.onchain?.enabled));
       setPhase("done");

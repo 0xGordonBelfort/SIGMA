@@ -4,6 +4,9 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { resolveAllWallets } from "@/lib/wallets/resolve";
+import { deriveSigmaConfig, PLATFORM_TREASURY } from "@/lib/solana/programs";
+import { decodeConfigAccount } from "@/lib/solana/marketDecode";
 import { MAX_NFT_ROYALTY_BPS, royaltyConfigPda, verifyCollectionRoyaltyWiring } from "@/lib/solana/nftCore";
 
 /**
@@ -16,17 +19,26 @@ import { MAX_NFT_ROYALTY_BPS, royaltyConfigPda, verifyCollectionRoyaltyWiring } 
  * Solana: the creator signed `buildCreateCollectionTx` (mpl-core collection +
  * sigma-nft-royalty initialize) in the browser and posts the result here.
  *
- * ⚠️ THE CLIENT'S CLAIM IS NOT THE RECORD. The body names a collection address
- * and a signature; the route re-reads the chain and believes only what it
- * finds: the account is an mpl-core collection, its Royalties plugin names the
- * RoyaltyConfig PDA as the sole creator at 100% with `100 + royaltyBps` basis
- * points, and the program's config carries the same `royaltyBps` with THIS
- * creator's wallet as `creator`. A mismatch is refused, not recorded.
+ * ⚠️ THE CLIENT'S CLAIM IS NOT THE RECORD, AND A VALID COLLECTION IS NOT
+ * ENOUGH EITHER. Every check below re-reads the chain, and four of them bind
+ * what was found to THIS user and THIS row — without them any signed-in user
+ * could post another creator's public collection and lock that creator out
+ * (collectionMint is unique), or point Sigma's royalty leg at themselves:
  *
- * Writes the two values the royalty program needs that the app did not store
- * (the audit's headline): `royaltyBps` and the collection address
- * (`collectionMint`), plus onChain / chain / deployStatus / mintAuthority /
- * createTxSig. Idempotent on the same collection address.
+ *   1. the collection's on-chain `uri` names this row —
+ *      `/api/collections/<this id>/metadata.json` (the client bakes it in);
+ *   2. `RoyaltyConfig.creator` is a wallet that belongs to the signed-in user
+ *      (the Wallet table, not the body);
+ *   3. the collection's update authority IS that creator — a collection whose
+ *      authority is another key could never be minted into by the creator;
+ *   4. `RoyaltyConfig.treasury` is Sigma's treasury as THE SERVER knows it
+ *      (the launchpad Config's platform_treasury on chain, env fallback) and
+ *      not the creator — `initialize` records it forever, with no setter.
+ *
+ * Plus the wiring the program's design requires: an mpl-core collection, the
+ * Royalties plugin at 100 + royaltyBps naming the RoyaltyConfig PDA as the
+ * sole creator at 100%, and the config's royalty_bps equal to the row's.
+ * A mismatch is refused, not recorded. Idempotent on the same address.
  */
 export const dynamic = "force-dynamic";
 
@@ -37,13 +49,27 @@ const BodySchema = z.object({
   collectionMint: z.string().regex(BASE58),
   createTxSig: z.string().regex(SIGNATURE),
   royaltyBps: z.number().int().min(0).max(MAX_NFT_ROYALTY_BPS),
-  /** The wallet that signed — must be the creator the program recorded. */
-  creatorWallet: z.string().regex(BASE58),
 });
 
 function serverRpc(): Connection | null {
   const url = process.env.SOLANA_RPC_URL?.trim();
   return url ? new Connection(url, "confirmed") : null;
+}
+
+/** Sigma's treasury as the server knows it — never the body's. */
+async function expectedTreasury(connection: Connection): Promise<PublicKey | null> {
+  try {
+    const [configPda] = deriveSigmaConfig();
+    const info = await connection.getAccountInfo(configPda, "confirmed");
+    const cfg = info ? decodeConfigAccount(info.data) : null;
+    if (cfg?.platformTreasury) {
+      const pk = new PublicKey(cfg.platformTreasury);
+      if (!pk.equals(PublicKey.default)) return pk;
+    }
+  } catch {
+    /* fall through */
+  }
+  return PLATFORM_TREASURY.equals(PublicKey.default) ? null : PLATFORM_TREASURY;
 }
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -73,7 +99,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (c.chain && c.chain !== "SOLANA") {
     return NextResponse.json({ error: "WRONG_CHAIN", message: "This collection is not a Solana collection." }, { status: 409 });
   }
-  if (c.onChain && c.collectionMint && c.collectionMint !== body.collectionMint) {
+  if (c.onChain && c.collectionMint) {
+    if (c.collectionMint === body.collectionMint) {
+      return NextResponse.json({ ok: true, collectionMint: c.collectionMint, alreadyRecorded: true });
+    }
     return NextResponse.json(
       { error: "ALREADY_ON_CHAIN", message: "This collection already has an on-chain address." },
       { status: 409 }
@@ -89,39 +118,69 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const connection = serverRpc();
-  if (!connection) {
-    return NextResponse.json({ error: "RPC_NOT_CONFIGURED" }, { status: 503 });
-  }
+  if (!connection) return NextResponse.json({ error: "RPC_NOT_CONFIGURED" }, { status: 503 });
 
   const collection = new PublicKey(body.collectionMint);
-  const tx = await connection.getTransaction(body.createTxSig, {
-    commitment: "confirmed",
-    maxSupportedTransactionVersion: 0,
-  });
+  const tx = await connection.getTransaction(body.createTxSig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
   if (!tx) {
     return NextResponse.json(
       { error: "TX_NOT_FOUND", message: "That transaction is not confirmed yet. Try again in a moment." },
       { status: 409 }
     );
   }
-  if (tx.meta?.err) {
-    return NextResponse.json({ error: "TX_FAILED", message: "That transaction failed on chain." }, { status: 409 });
-  }
+  if (tx.meta?.err) return NextResponse.json({ error: "TX_FAILED", message: "That transaction failed on chain." }, { status: 409 });
   const keys = tx.transaction.message.getAccountKeys({ accountKeysFromLookups: tx.meta?.loadedAddresses }).staticAccountKeys;
   if (!keys.some((k) => k.equals(collection))) {
+    return NextResponse.json({ error: "TX_MISMATCH", message: "That transaction does not touch the collection address given." }, { status: 409 });
+  }
+
+  const wiring = await verifyCollectionRoyaltyWiring(connection, collection, body.royaltyBps);
+  if (!wiring.ok || !wiring.onChain || !wiring.config) {
+    return NextResponse.json({ error: "WIRING_MISMATCH", reasons: wiring.reasons }, { status: 409 });
+  }
+
+  // 1. The on-chain uri names THIS row. Any origin (the metadata is hosted on
+  //    Sigma's), but exactly this path — the one thing another creator's
+  //    collection can never carry.
+  const uriPath = (() => {
+    try {
+      return new URL(wiring.onChain.uri).pathname;
+    } catch {
+      return "";
+    }
+  })();
+  if (uriPath !== `/api/collections/${id}/metadata.json`) {
     return NextResponse.json(
-      { error: "TX_MISMATCH", message: "That transaction does not touch the collection address given." },
+      { error: "URI_MISMATCH", message: "That collection's metadata uri does not name this collection." },
       { status: 409 }
     );
   }
 
-  const wiring = await verifyCollectionRoyaltyWiring(connection, collection, body.royaltyBps);
-  if (!wiring.ok) {
-    return NextResponse.json({ error: "WIRING_MISMATCH", reasons: wiring.reasons }, { status: 409 });
-  }
-  if (!wiring.config!.creator.equals(new PublicKey(body.creatorWallet))) {
+  // 2. The recorded creator is one of THIS user's wallets.
+  const creator = wiring.config.creator;
+  const wallets = await resolveAllWallets(user.id);
+  if (!wallets.some((w) => w.chain === "solana" && w.address === creator.toBase58())) {
     return NextResponse.json(
-      { error: "CREATOR_MISMATCH", message: "The royalty config names a different creator wallet." },
+      { error: "CREATOR_MISMATCH", message: "The royalty config names a wallet that is not yours." },
+      { status: 409 }
+    );
+  }
+
+  // 3. The collection's update authority is that creator, or nothing can ever
+  //    be minted into it by them.
+  if (!wiring.onChain.updateAuthority || !wiring.onChain.updateAuthority.equals(creator)) {
+    return NextResponse.json(
+      { error: "AUTHORITY_MISMATCH", message: "The collection's update authority is not the royalty creator." },
+      { status: 409 }
+    );
+  }
+
+  // 4. The treasury is Sigma's, as the server knows it — never the creator.
+  const treasury = await expectedTreasury(connection);
+  if (!treasury) return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED" }, { status: 503 });
+  if (!wiring.config.treasury.equals(treasury) || wiring.config.treasury.equals(creator)) {
+    return NextResponse.json(
+      { error: "TREASURY_MISMATCH", message: "The royalty config does not name Sigma's treasury." },
       { status: 409 }
     );
   }
@@ -135,7 +194,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         createTxSig: body.createTxSig,
         chain: "SOLANA",
         deployStatus: "DEPLOYED",
-        mintAuthority: body.creatorWallet,
+        // From the chain, not the body.
+        mintAuthority: wiring.onChain.updateAuthority.toBase58(),
         compressed: false,
       },
     });
@@ -154,6 +214,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     ok: true,
     collectionMint: body.collectionMint,
     royaltyConfig: royaltyConfigPda(collection).toBase58(),
-    totalBps: wiring.onChain!.royalties!.basisPoints,
+    totalBps: wiring.onChain.royalties!.basisPoints,
   });
 }

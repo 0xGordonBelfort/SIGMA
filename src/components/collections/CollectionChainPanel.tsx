@@ -38,9 +38,11 @@ export function CollectionChainPanel({
   const [error, setError] = useState<string | null>(null);
   const [last, setLast] = useState<string | null>(null);
 
-  // A Robinhood/Ethereum collection has no Solana leg; a DB-only row with no
-  // chain can still be put on Solana from here.
-  if (chain && chain !== "SOLANA") return null;
+  // Solana rows only. A row with no chain was created for another chain (the
+  // console sends `chain` only for a Solana pick) or before the chain leg
+  // existed; offering it a Solana create would stamp a chain the creator
+  // never chose.
+  if (chain !== "SOLANA") return null;
 
   const live = onChain && !!collectionMint;
   const soldOut = minted >= supply;

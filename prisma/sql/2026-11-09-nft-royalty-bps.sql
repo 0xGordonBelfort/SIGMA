@@ -14,7 +14,9 @@
 --                            existing row stays valid; CHECK mirrors the
 --                            program's MAX_ROYALTY_BPS.
 -- "Mint"."itemIndex"         which GeneratedItem (by index) the asset was
---                            minted as; NULL when none.
+--                            minted as; NULL when none. Read by /mints from
+--                            the asset's on-chain uri, never from the body;
+--                            unique per collection (partial index below).
 --
 -- The collection ADDRESS already has a column ("Collection"."collectionMint",
 -- unique) — the confirm route now writes it.
@@ -26,3 +28,9 @@ ALTER TABLE "Collection" ADD CONSTRAINT "Collection_royaltyBps_range_ck"
   CHECK ("royaltyBps" >= 0 AND "royaltyBps" <= 500);
 
 ALTER TABLE "Mint" ADD COLUMN IF NOT EXISTS "itemIndex" INTEGER;
+
+-- One asset per generated piece: a recorded mint names its item index once.
+-- Partial, so legacy rows (NULL) stay valid. Prisma cannot express a partial
+-- unique index, which is why it lives here and not in schema.prisma.
+CREATE UNIQUE INDEX IF NOT EXISTS "Mint_collectionId_itemIndex_key"
+  ON "Mint" ("collectionId", "itemIndex") WHERE "itemIndex" IS NOT NULL;

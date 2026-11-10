@@ -17,14 +17,18 @@ import { fetchCoreAsset } from "@/lib/solana/nftCore";
  *
  * ⚠️ RE-READ, NOT TRUSTED. The route fetches the asset from the chain and
  * records it only if it is an mpl-core asset whose update authority is THIS
- * collection's recorded address. The owner is read from the asset, never from
- * the body. Price-at-mint is the collection's USD price (micro-USD), 0 when
- * free. Row insert and counter increment are one transaction, leaning on the
- * DB CHECK (minted <= supply).
+ * collection's recorded address. The owner AND the item index come from the
+ * asset — the index is parsed from its on-chain uri,
+ * `/api/collections/<this id>/items/<n>/metadata.json`, which the mint baked
+ * in — never from the body. The index must be below supply and unused (the
+ * partial unique index in prisma/sql/2026-11-09-nft-royalty-bps.sql). Row
+ * insert and counter increment are one transaction under the DB CHECK
+ * (minted <= supply); a race past the pre-check comes back as SOLD_OUT, not
+ * as a server fault, because the asset is already real on chain.
  *
- * Who may post: today the creator — the collection's update authority is the
- * only key that can mint into it (nftCore.ts header), so a buyer-signed mint
- * is a follow-up and this route will open with it.
+ * Price-at-mint is 0: today only the creator mints (the collection's update
+ * authority is the only key that can), and a self-mint pays nothing. A
+ * buyer-paid path records what was actually paid when it exists.
  */
 export const dynamic = "force-dynamic";
 
@@ -34,8 +38,15 @@ const SIGNATURE = /^[1-9A-HJ-NP-Za-km-z]{64,90}$/;
 const BodySchema = z.object({
   mintAddress: z.string().regex(BASE58),
   txSig: z.string().regex(SIGNATURE),
+  /** Advisory only — must agree with the index the asset's uri names. */
   itemIndex: z.number().int().min(0).max(1_000_000).nullable().optional(),
 });
+
+/** Postgres CHECK violation (23514) through Prisma's unknown-request error. */
+function isCheckViolation(err: unknown): boolean {
+  const e = err as { code?: string; message?: string };
+  return e?.code === "P2010" || /23514|_ck\b/.test(e?.message ?? "");
+}
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   let user;
@@ -57,24 +68,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
   const c = await prisma.collection.findUnique({
     where: { id },
-    select: {
-      id: true,
-      createdById: true,
-      onChain: true,
-      chain: true,
-      collectionMint: true,
-      supply: true,
-      minted: true,
-      mintPriceMicroUsd: true,
-    },
+    select: { id: true, createdById: true, onChain: true, chain: true, collectionMint: true, supply: true, minted: true },
   });
   if (!c) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (c.createdById !== user.id) return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   if (!c.onChain || c.chain !== "SOLANA" || !c.collectionMint) {
-    return NextResponse.json(
-      { error: "NOT_ON_CHAIN", message: "Confirm the collection on chain before recording mints." },
-      { status: 409 }
-    );
+    return NextResponse.json({ error: "NOT_ON_CHAIN", message: "Confirm the collection on chain before recording mints." }, { status: 409 });
   }
   if (c.minted >= c.supply) {
     return NextResponse.json({ error: "SOLD_OUT", message: "Every item in this drop is minted." }, { status: 409 });
@@ -86,10 +85,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
   const tx = await connection.getTransaction(body.txSig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
   if (!tx) {
-    return NextResponse.json(
-      { error: "TX_NOT_FOUND", message: "That transaction is not confirmed yet. Try again in a moment." },
-      { status: 409 }
-    );
+    return NextResponse.json({ error: "TX_NOT_FOUND", message: "That transaction is not confirmed yet. Try again in a moment." }, { status: 409 });
   }
   if (tx.meta?.err) return NextResponse.json({ error: "TX_FAILED" }, { status: 409 });
   const assetKey = new PublicKey(body.mintAddress);
@@ -101,10 +97,29 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const asset = await fetchCoreAsset(connection, assetKey);
   if (!asset) return NextResponse.json({ error: "NOT_AN_ASSET", message: "That address is not an mpl-core asset." }, { status: 409 });
   if (!asset.collection || asset.collection.toBase58() !== c.collectionMint) {
-    return NextResponse.json(
-      { error: "WRONG_COLLECTION", message: "That asset does not belong to this collection." },
-      { status: 409 }
-    );
+    return NextResponse.json({ error: "WRONG_COLLECTION", message: "That asset does not belong to this collection." }, { status: 409 });
+  }
+
+  // The item index, from the asset's own uri — bound to THIS collection id.
+  let itemIndex: number;
+  {
+    let path = "";
+    try {
+      path = new URL(asset.uri).pathname;
+    } catch {
+      /* not a url */
+    }
+    const m = /^\/api\/collections\/([^/]+)\/items\/(\d{1,7})\/metadata\.json$/.exec(path);
+    if (!m || m[1] !== id) {
+      return NextResponse.json({ error: "URI_MISMATCH", message: "That asset's metadata uri does not name an item of this collection." }, { status: 409 });
+    }
+    itemIndex = Number(m[2]);
+    if (itemIndex >= c.supply) {
+      return NextResponse.json({ error: "INDEX_BEYOND_SUPPLY", message: `Item #${itemIndex} is beyond this drop's supply of ${c.supply}.` }, { status: 409 });
+    }
+    if (body.itemIndex != null && body.itemIndex !== itemIndex) {
+      return NextResponse.json({ error: "INDEX_MISMATCH", message: `The asset names item #${itemIndex}, not #${body.itemIndex}.` }, { status: 409 });
+    }
   }
 
   try {
@@ -114,16 +129,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           collectionId: c.id,
           chain: "SOLANA",
           mintAddress: body.mintAddress,
-          itemIndex: body.itemIndex ?? null,
+          itemIndex,
           ownerWallet: asset.owner.toBase58(),
-          priceMicroUsdAtMint: c.mintPriceMicroUsd ?? 0n,
+          // A creator self-mint pays nothing; see the header.
+          priceMicroUsdAtMint: 0n,
           status: "CONFIRMED",
           txHash: body.txSig,
         },
         select: { id: true },
       });
-      // The CHECK (minted <= supply) is the last word; a race past the
-      // pre-check above fails here and rolls the row back with it.
       const updated = await db.collection.update({
         where: { id: c.id },
         data: { minted: { increment: 1 } },
@@ -131,17 +145,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       });
       return { id: row.id, minted: updated.minted, supply: updated.supply };
     });
-    return NextResponse.json({
-      ok: true,
-      mintId: mint.id,
-      minted: mint.minted,
-      supply: mint.supply,
-      ownerWallet: asset.owner.toBase58(),
-    });
+    return NextResponse.json({ ok: true, mintId: mint.id, itemIndex, minted: mint.minted, supply: mint.supply, ownerWallet: asset.owner.toBase58() });
   } catch (err) {
     const code = (err as { code?: string })?.code;
     if (code === "P2002") {
-      return NextResponse.json({ error: "ALREADY_RECORDED", message: "That mint is already recorded." }, { status: 409 });
+      return NextResponse.json(
+        { error: "ALREADY_RECORDED", message: "That mint — or that item index — is already recorded for this collection." },
+        { status: 409 }
+      );
+    }
+    if (isCheckViolation(err)) {
+      // Two mints raced past the pre-check; the row rolled back with the
+      // increment. The asset is real on chain — the drop is simply full.
+      return NextResponse.json({ error: "SOLD_OUT", message: "Every item in this drop is minted." }, { status: 409 });
     }
     console.error("[collections/mints] record failed:", err instanceof Error ? err.message : err);
     return NextResponse.json({ error: "RECORD_FAILED" }, { status: 500 });

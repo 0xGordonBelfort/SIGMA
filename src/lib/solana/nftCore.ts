@@ -288,7 +288,14 @@ export async function fetchCoreCollection(
   const info = await connection.getAccountInfo(collection, "confirmed");
   if (!info || !info.owner.equals(MPL_CORE_PROGRAM_PUBKEY)) return null;
   const umi = createUmi(connection.rpcEndpoint).use(mplCore());
-  const c = await fetchCollectionV1(umi, umiPublicKey(collection.toBase58()));
+  // An mpl-core ASSET handed in as a collection throws here ("Expected an
+  // Collection account"); that is "not a collection", not a server fault.
+  let c;
+  try {
+    c = await fetchCollectionV1(umi, umiPublicKey(collection.toBase58()));
+  } catch {
+    return null;
+  }
   const r = c.royalties ?? null;
   return {
     address: collection,
@@ -317,7 +324,12 @@ export async function fetchCoreAsset(connection: Connection, asset: PublicKey): 
   const info = await connection.getAccountInfo(asset, "confirmed");
   if (!info || !info.owner.equals(MPL_CORE_PROGRAM_PUBKEY)) return null;
   const umi = createUmi(connection.rpcEndpoint).use(mplCore());
-  const a = await fetchAssetV1(umi, umiPublicKey(asset.toBase58()));
+  let a;
+  try {
+    a = await fetchAssetV1(umi, umiPublicKey(asset.toBase58()));
+  } catch {
+    return null; // a collection account, or not an asset at all
+  }
   const ua = a.updateAuthority as { type?: string; address?: { toString(): string } } | undefined;
   return {
     address: asset,

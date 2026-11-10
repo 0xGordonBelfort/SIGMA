@@ -19,14 +19,16 @@ umi builds the mpl-core instructions with no-op signers; they are converted to w
 | Route | Does |
 |---|---|
 | `POST /api/collections` | now accepts and persists `royaltyBps` (0..500) |
-| `POST /api/collections/[id]/confirm` | creator-only; re-reads the chain (tx confirmed, touches the address, collection is mpl-core, plugin wiring exact, config `royalty_bps` and `creator` match); writes `onChain`, `collectionMint`, `createTxSig`, `chain`, `deployStatus`, `mintAuthority` |
-| `POST /api/collections/[id]/mints` | creator-only; re-reads the asset (mpl-core, update authority is this collection), owner read from chain; inserts the `Mint` row and increments `minted` in one transaction under the existing CHECK |
+| `POST /api/collections/[id]/confirm` | creator-only; re-reads the chain (tx confirmed and touching the address, collection is mpl-core, plugin wiring exact, config `royalty_bps` equal to the row's) and **binds** it: the on-chain `uri` path names this row, `RoyaltyConfig.creator` is one of the signed-in user's wallets, the collection's update authority is that creator, and `RoyaltyConfig.treasury` is Sigma's treasury as the server reads it (launchpad Config `platform_treasury`, env fallback) and not the creator; writes `onChain`, `collectionMint`, `createTxSig`, `chain`, `deployStatus`, `mintAuthority` (from chain) |
+| `POST /api/collections/[id]/mints` | creator-only; re-reads the asset (mpl-core, update authority is this collection); owner **and item index** read from chain (the index parsed from the asset's `uri`, bound to this collection id, below supply, unique per collection); inserts the `Mint` row and increments `minted` in one transaction under the existing CHECK; a race past the pre-check answers SOLD_OUT, not a server fault; price-at-mint is 0 for a creator self-mint |
 | `GET /api/collections/[id]/metadata.json` | the collection `uri` |
 | `GET /api/collections/[id]/items/[index]/metadata.json` | each asset's `uri`: traits as attributes and the rendered image when generated, the collection's art otherwise |
 
-**Surfaces** — the create console's NFT tab sends `royaltyBps` and `chain: "SOLANA"` when the Sigma wallet is connected and runs the chain leg right after the row is saved; a failure leaves a saved off-chain row and says so. The collection page shows the creator a chain panel: **Create on chain** when off-chain, **Mint #n** when on chain. Every figure it shows comes back from the server after a chain read.
+**Surfaces** — the create console's NFT tab sends `royaltyBps` and `chain: "SOLANA"` when the Sigma wallet is connected; the server answers `onchain.status: "SIGNATURE_REQUIRED"` for a Solana row (or saves a DB-only row with `OFF` and the reason when it has no RPC to verify with) and the chain leg runs right after. The older `CreateCollectionModal` (still mounted on /diamonds) runs the same leg at 0 bps. A failure leaves a saved off-chain row and says so. The collection page shows the creator a chain panel on Solana rows: **Create on chain** when off-chain, **Mint #n** when on chain. Every figure it shows comes back from the server after a chain read.
 
-**Schema, additive** — `prisma/sql/2026-11-09-nft-royalty-bps.sql`: `Collection.royaltyBps INTEGER NOT NULL DEFAULT 0` with a 0..500 CHECK, `Mint.itemIndex INTEGER NULL`. Hand-applied only.
+**Idempotent client steps** — a transaction can land on chain before the server's node sees it. Each landed-but-unrecorded step is remembered in `localStorage` and the next attempt re-posts it instead of signing again, so a retry never creates a second collection or a second asset at the same index; `TX_NOT_FOUND` is retried with a pause first. Metadata uris use `NEXT_PUBLIC_APP_URL` when configured so a preview or localhost origin is never baked on chain.
+
+**Schema, additive** — `prisma/sql/2026-11-09-nft-royalty-bps.sql`: `Collection.royaltyBps INTEGER NOT NULL DEFAULT 0` with a 0..500 CHECK, `Mint.itemIndex INTEGER NULL`, and a partial unique index on `(collectionId, itemIndex)`. Hand-applied only.
 
 ## Proof
 
@@ -46,9 +48,10 @@ umi builds the mpl-core instructions with no-op signers; they are converted to w
 ## What this deliberately does not do yet
 
 - **Public minting.** Only the collection's update authority can mint into an mpl-core collection, so the creator mints today. Opening it to buyers needs either an `UpdateDelegate` plugin on the collection granted to a Sigma-held authority that co-signs buyer mints, or a PDA authority; either is a design decision about who pays and who signs. The `/mints` route is written so a buyer-signed path can open it (owner is already read from the chain, not the body).
-- **Payment.** The mint takes no payment leg. `priceMicroUsdAtMint` records the collection's price; nothing collects it.
+- **Payment.** The mint takes no payment leg; a creator self-mint records `priceMicroUsdAtMint = 0`. A buyer-paid path records what was paid when it exists.
 - **Metadata pinning.** URIs are served from Sigma's origin, not pinned. A writer that fills `GeneratedItem.metadataUrl` from S3 can replace the hosted route later without touching the chain.
 - **Rule set.** `None`, so the royalty is advisory, as ERC-2981 is. `ProgramAllowList` would make it enforceable and narrows where holders can trade; that is a product decision the program header leaves to creation time.
+- **Marketplace attribution.** `Mint.itemIndex` is written for Solana mints, but the marketplace loaders still join on the EVM `tokenId` convention; per-item Solana owners stay unattributed until they read it. The marketplace collection loader now shows `royaltyPct` from `royaltyBps` (a declaration; no fill path collects it).
 - **EVM and the hybrid tab.** Untouched, per the brief.
 
 ## Operator notes

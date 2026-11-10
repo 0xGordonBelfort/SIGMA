@@ -11,6 +11,15 @@
 //   mintNextAsset            — one asset into the collection, then POST
 //                              /api/collections/[id]/mints
 //
+// ── IDEMPOTENT, BECAUSE THE CHAIN LANDS BEFORE THE SERVER HEARS OF IT ──
+// A transaction that confirmed through the browser's RPC may not be visible
+// yet to the server's node (TX_NOT_FOUND), or the POST may simply fail. If
+// the retry rebuilt the transaction it would create a SECOND collection (rent
+// paid, config initialised, no row) or a second asset at the same index. So
+// every landed-but-unrecorded step is remembered in localStorage and the next
+// call re-posts it instead of signing again; TX_NOT_FOUND is retried with a
+// pause before anything is given up on.
+//
 // Nothing here is trusted by the server: both routes re-read the chain.
 
 import { Connection, PublicKey, type Keypair, type Transaction } from "@solana/web3.js";
@@ -28,6 +37,15 @@ export class NftPathError extends Error {
   }
 }
 
+/** The origin baked into on-chain metadata uris — permanent, so never the
+ *  host the creator happened to be on (a preview URL, localhost). The app's
+ *  canonical URL when configured, the current origin otherwise. The server
+ *  binds on the PATH only, so a non-canonical origin is still recorded. */
+function canonicalOrigin(): string {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "");
+  return configured || window.location.origin;
+}
+
 function requireSigner() {
   const signer = readWindowSigner();
   if (!signer) throw new NftPathError("NO_WALLET", "Connect your Sigma wallet to sign this.");
@@ -36,11 +54,10 @@ function requireSigner() {
 
 /** Sigma's treasury — the destination of the royalty's 1% leg, RECORDED by
  *  `initialize` forever. Read from the launchpad's on-chain Config
- *  (`platform_treasury`), the same source every buy/sell is constrained to,
- *  so the NFT leg and the token leg can never name two treasuries. The env
- *  value is only a fallback for a cluster without the launchpad Config; the
- *  System Program's address (the env default when unset) is refused — a
- *  config naming it could never pay Sigma out. */
+ *  (`platform_treasury`), the same source every buy/sell is constrained to
+ *  and the same one /confirm checks against. Env fallback for a cluster with
+ *  no launchpad Config; the System Program's address (the env default) is
+ *  refused. */
 async function requireTreasury(connection: Connection): Promise<PublicKey> {
   try {
     const [configPda] = deriveSigmaConfig();
@@ -85,25 +102,67 @@ async function signSendConfirm(connection: Connection, tx: Transaction, coSigner
   return sig;
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    credentials: "same-origin",
-    body: JSON.stringify(body),
-  });
-  const data = (await res.json().catch(() => null)) as (T & { error?: string; message?: string; reasons?: string[] }) | null;
-  if (!res.ok || !data) {
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** POST, retrying TX_NOT_FOUND (the server's node has not seen the tx yet)
+ *  a few times before surfacing it. Every other refusal is immediate. */
+async function postRecorded<T>(url: string, body: unknown): Promise<T> {
+  let lastErr: NftPathError | null = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => null)) as (T & { error?: string; message?: string; reasons?: string[] }) | null;
+    if (res.ok && data) return data;
     const why = data?.message ?? (data?.reasons ? data.reasons.join("; ") : data?.error) ?? `HTTP ${res.status}`;
-    throw new NftPathError(data?.error ?? "SERVER", why);
+    lastErr = new NftPathError(data?.error ?? "SERVER", why);
+    if (lastErr.code !== "TX_NOT_FOUND") throw lastErr;
+    await sleep(2000 + attempt * 1000);
   }
-  return data;
+  throw lastErr ?? new NftPathError("SERVER", "The server could not confirm the transaction.");
 }
+
+/* ── pending-step memory ─────────────────────────────────────────────── */
+
+type PendingCreate = { collectionMint: string; createTxSig: string; royaltyBps: number };
+type PendingMint = { asset: string; txSig: string; itemIndex: number };
+
+const createKey = (id: string) => `sigma:nft:pending-create:${id}`;
+const mintKey = (id: string) => `sigma:nft:pending-mint:${id}`;
+
+function readPending<T>(key: string): T | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+function writePending(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage unavailable: the step is simply not resumable */
+  }
+}
+function clearPending(key: string) {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    /* ignore */
+  }
+}
+
+/* ── step 1 ──────────────────────────────────────────────────────────── */
 
 export type CreateOnChainResult = { collectionMint: string; createTxSig: string; royaltyConfig: string; totalBps: number };
 
-/** Step 1. The creator signs the collection create + royalty initialize and
- *  the server records the verified result on the Collection row. */
+/** The creator signs the collection create + royalty initialize and the
+ *  server records the verified result on the Collection row. Resumes a
+ *  landed-but-unrecorded create instead of signing a second one. */
 export async function createCollectionOnChain(args: {
   collectionId: string;
   name: string;
@@ -111,30 +170,51 @@ export async function createCollectionOnChain(args: {
 }): Promise<CreateOnChainResult> {
   const signer = requireSigner();
   const connection = new Connection(SOLANA_RPC_URL, "confirmed");
-  const treasury = await requireTreasury(connection);
   const creator = new PublicKey(signer.address);
-  const uri = `${window.location.origin}/api/collections/${args.collectionId}/metadata.json`;
-  const built = await buildCreateCollectionTx({
-    connection,
-    creator,
-    name: args.name.slice(0, 32),
-    uri,
-    royaltyBps: args.royaltyBps,
-    treasury,
-  });
-  const createTxSig = await signSendConfirm(connection, built.tx, [built.collectionKeypair]);
-  const confirmed = await postJson<{ ok: true; collectionMint: string; royaltyConfig: string; totalBps: number }>(
+
+  const pending = readPending<PendingCreate>(createKey(args.collectionId));
+  let collectionMint: string;
+  let createTxSig: string;
+  if (pending && pending.royaltyBps === args.royaltyBps) {
+    ({ collectionMint, createTxSig } = pending);
+  } else {
+    const treasury = await requireTreasury(connection);
+    const uri = `${canonicalOrigin()}/api/collections/${args.collectionId}/metadata.json`;
+    const built = await buildCreateCollectionTx({
+      connection,
+      creator,
+      name: args.name,
+      uri,
+      royaltyBps: args.royaltyBps,
+      treasury,
+    });
+    createTxSig = await signSendConfirm(connection, built.tx, [built.collectionKeypair]);
+    collectionMint = built.collection.toBase58();
+    // Landed. From here on a failure to record must NOT rebuild.
+    writePending(createKey(args.collectionId), { collectionMint, createTxSig, royaltyBps: args.royaltyBps } satisfies PendingCreate);
+  }
+
+  const confirmed = await postRecorded<{ ok: true; collectionMint: string; royaltyConfig?: string; totalBps?: number }>(
     `/api/collections/${args.collectionId}/confirm`,
-    { collectionMint: built.collection.toBase58(), createTxSig, royaltyBps: args.royaltyBps, creatorWallet: creator.toBase58() }
+    { collectionMint, createTxSig, royaltyBps: args.royaltyBps }
   );
-  return { collectionMint: confirmed.collectionMint, createTxSig, royaltyConfig: confirmed.royaltyConfig, totalBps: confirmed.totalBps };
+  clearPending(createKey(args.collectionId));
+  return {
+    collectionMint: confirmed.collectionMint,
+    createTxSig,
+    royaltyConfig: confirmed.royaltyConfig ?? "",
+    totalBps: confirmed.totalBps ?? 100 + args.royaltyBps,
+  };
 }
 
-export type MintResult = { asset: string; txSig: string; minted: number; supply: number };
+/* ── step 2 ──────────────────────────────────────────────────────────── */
 
-/** Step 2. One asset into the collection, owned by the signer (the creator —
- *  the collection's update authority is the only key that can mint into it
- *  today), then recorded. `itemIndex` names the piece's metadata. */
+export type MintResult = { asset: string; txSig: string; itemIndex: number; minted: number; supply: number };
+
+/** One asset into the collection, owned by the signer (the creator — the
+ *  collection's update authority is the only key that can mint into it
+ *  today), then recorded. A landed-but-unrecorded asset is recorded first,
+ *  and returned, before any new one is signed. */
 export async function mintNextAsset(args: {
   collectionId: string;
   collectionMint: string;
@@ -144,20 +224,34 @@ export async function mintNextAsset(args: {
   const signer = requireSigner();
   const connection = new Connection(SOLANA_RPC_URL, "confirmed");
   const authority = new PublicKey(signer.address);
-  const uri = `${window.location.origin}/api/collections/${args.collectionId}/items/${args.itemIndex}/metadata.json`;
+
+  const pending = readPending<PendingMint>(mintKey(args.collectionId));
+  if (pending) {
+    const rec = await postRecorded<{ ok: true; itemIndex: number; minted: number; supply: number }>(
+      `/api/collections/${args.collectionId}/mints`,
+      { mintAddress: pending.asset, txSig: pending.txSig, itemIndex: pending.itemIndex }
+    );
+    clearPending(mintKey(args.collectionId));
+    return { asset: pending.asset, txSig: pending.txSig, itemIndex: rec.itemIndex, minted: rec.minted, supply: rec.supply };
+  }
+
+  const uri = `${canonicalOrigin()}/api/collections/${args.collectionId}/items/${args.itemIndex}/metadata.json`;
   const built = await buildMintAssetTx({
     connection,
     authority,
     owner: authority,
     collection: new PublicKey(args.collectionMint),
-    name: `${args.name} #${args.itemIndex}`.slice(0, 32),
+    name: `${args.name} #${args.itemIndex}`,
     uri,
   });
   const txSig = await signSendConfirm(connection, built.tx, [built.assetKeypair]);
-  const rec = await postJson<{ ok: true; minted: number; supply: number }>(`/api/collections/${args.collectionId}/mints`, {
-    mintAddress: built.asset.toBase58(),
-    txSig,
-    itemIndex: args.itemIndex,
-  });
-  return { asset: built.asset.toBase58(), txSig, minted: rec.minted, supply: rec.supply };
+  const asset = built.asset.toBase58();
+  writePending(mintKey(args.collectionId), { asset, txSig, itemIndex: args.itemIndex } satisfies PendingMint);
+
+  const rec = await postRecorded<{ ok: true; itemIndex: number; minted: number; supply: number }>(
+    `/api/collections/${args.collectionId}/mints`,
+    { mintAddress: asset, txSig, itemIndex: args.itemIndex }
+  );
+  clearPending(mintKey(args.collectionId));
+  return { asset, txSig, itemIndex: rec.itemIndex, minted: rec.minted, supply: rec.supply };
 }

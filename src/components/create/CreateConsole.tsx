@@ -549,7 +549,8 @@ export function CreateConsole({
 
   /* ⚠️ THE DEPLOY NOTE IS ABOUT COLLECTIONS, SO IT ONLY APPLIES WHERE A
      COLLECTION IS BEING CREATED. /api/mint/chains reports the MINT adapter's
-     readiness — Bubblegum trees on Solana, a funded ERC-721 deployer on EVM.
+     readiness — a server RPC for the mpl-core read-back on Solana, a funded
+     ERC-721 deployer on EVM.
      A bonding-curve coin touches none of that, and showing "Solana minting
      needs a creator-drop Bubblegum tree" on the Coins tab tells a creator
      something true about a subsystem their launch never reaches. Caught in
@@ -660,17 +661,16 @@ export function CreateConsole({
     return "Create hybrid";
   }, [kind]);
 
-  /** The ONE live create path. Mirrors the body POST /api/collections already
-   *  accepts from the modal this console replaced — same endpoint, same
-   *  fields, no new server surface.
+  /** The ONE live create path. POST /api/collections writes the row; for a
+   *  Solana pick with a connected Sigma wallet the route answers
+   *  `onchain.status: "SIGNATURE_REQUIRED"` and the chain leg runs right
+   *  after (createCollectionOnChain — mpl-core collection + the royalty
+   *  program's initialize, one signature, verified and recorded by
+   *  /confirm). Other chains stay DB-only rows: their mint paths are not
+   *  built, and the route says so with CHAIN_NOT_READY if asked.
    *
-   *  ⚠️ `chain` IS DELIBERATELY NOT SENT. The route validates it against the
-   *  mint adapter and 400s with CHAIN_NOT_READY for every chain today (no
-   *  Bubblegum tree on Solana, no funded deployer key on EVM), so sending the
-   *  creator's pick would fail every single create. The pick still does its
-   *  job here — it gates the form and selects the mechanics shown — and the
-   *  chip carries the adapter's own reason. When a chain can actually be
-   *  deployed to, send it. */
+   *  (This used to say `chain` was deliberately not sent because every chain
+   *  409'd — the Bubblegum-tree readiness story. Solana is mpl-core now.) */
   async function submitCollection() {
     setBusy(true);
     setError(null);
@@ -707,7 +707,13 @@ export function CreateConsole({
         }),
       });
       const data = (await res.json().catch(() => null)) as
-        | { slug?: string; collectionId?: string; error?: string; message?: string }
+        | {
+            slug?: string;
+            collectionId?: string;
+            onchain?: { enabled: boolean; status: "SIGNATURE_REQUIRED" | "OFF"; reason?: string };
+            error?: string;
+            message?: string;
+          }
         | null;
       if (!res.ok) {
         // The route's own words where it has them — a generic "failed" hides
@@ -721,7 +727,7 @@ export function CreateConsole({
       // here leaves a saved, off-chain row the creator finishes from its
       // page (CollectionChainPanel) — so the error says where to go rather
       // than pretending nothing was created.
-      if (chain === "SOLANA" && readWindowSigner() && data?.collectionId) {
+      if (data?.onchain?.status === "SIGNATURE_REQUIRED" && readWindowSigner() && data?.collectionId) {
         try {
           await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps });
         } catch (e) {
@@ -1480,7 +1486,7 @@ function NftMechanics({
           // refuses `compressed` on any chain but Solana with
           // COMPRESSION_UNSUPPORTED, and a DB CHECK backs it. Robinhood and
           // Ethereum mint standard NFTs.
-          value={chain === "SOLANA" ? "Yes — Bubblegum" : "Standard NFTs on this chain"}
+          value={chain === "SOLANA" ? "Standard — mpl-core assets" : "Standard NFTs on this chain"}
           muted={chain !== "SOLANA"}
         />
         <Mech label="Secondary trading" value="Any aggregator" />
