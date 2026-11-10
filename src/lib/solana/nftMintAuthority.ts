@@ -1,6 +1,7 @@
 import "server-only";
 import { Keypair } from "@solana/web3.js";
 import { parseSecretKey } from "@/lib/marketing/onchain/solana";
+import { diagnoseSecretKey, formatDiagnosis, nearMissEnvNames } from "@/lib/solana/secretKeyDiagnostics";
 
 // Sigma's NFT MINT AUTHORITY — the server-held key a creator names as an
 // UpdateDelegate additional delegate on their mpl-core collection so BUYERS
@@ -21,18 +22,6 @@ let cachedStatus: NftMintAuthorityStatus = "unset";
 /** Why the key is (or is not) usable. Never carries any part of the value. */
 export type NftMintAuthorityStatus = "ok" | "unset" | "invalid";
 
-/** Why a set value failed, in words safe to log: the parser's own message
- *  with anything that looks like key material removed, plus the shape of the
- *  value (length, whether it is quoted or prefixed) — never the value. */
-function describeBadValue(raw: string, err: unknown): string {
-  const msg = (err instanceof Error ? err.message : String(err)).replace(/[1-9A-HJ-NP-Za-km-z]{20,}/g, "<redacted>");
-  const hints: string[] = [`length ${raw.length}`];
-  if (/^["']|["']$/.test(raw)) hints.push("wrapped in quotes");
-  if (raw.includes("=")) hints.push("contains '=' (was NAME=value pasted?)");
-  if (/\s/.test(raw)) hints.push("contains whitespace");
-  return `${msg} (${hints.join(", ")})`;
-}
-
 /**
  * The mint authority, or null when public minting is OFF on this deployment:
  * the variable is unset, or it is set to something that is not a key.
@@ -47,8 +36,15 @@ function describeBadValue(raw: string, err: unknown): string {
  */
 export function nftMintAuthority(): Keypair | null {
   if (cached !== undefined) return cached;
-  const raw = process.env[ENV]?.trim();
+  const rawUntrimmed = process.env[ENV];
+  const raw = rawUntrimmed?.trim();
+  const build = `deployment=${process.env.VERCEL_DEPLOYMENT_ID ?? process.env.VERCEL_URL ?? "local"} commit=${(process.env.VERCEL_GIT_COMMIT_SHA ?? "?").slice(0, 7)}`;
   if (!raw) {
+    const near = nearMissEnvNames(ENV);
+    console.warn(
+      `[nft] ${ENV} is ${rawUntrimmed === undefined ? "not set" : "set but blank"} — public minting is OFF. ${build}` +
+        (near.length ? ` Similar env names present (typo?): ${near.join(", ")}` : " No similarly named variable is present."),
+    );
     cachedStatus = "unset";
     cached = null;
     return cached;
@@ -56,8 +52,16 @@ export function nftMintAuthority(): Keypair | null {
   try {
     cached = parseSecretKey(raw);
     cachedStatus = "ok";
+    console.info(`[nft] ${ENV} loaded — mint authority ${cached.publicKey.toBase58()}. ${build}`);
   } catch (err) {
-    console.error(`[nft] ${ENV} is set but is not a usable key — public minting is OFF: ${describeBadValue(raw, err)}`);
+    // Shape-only diagnosis (secretKeyDiagnostics.ts): length, form, the index
+    // and code point of every non-base58 character, decoded byte count, and —
+    // when it decodes — the PUBLIC address it derives to. Never the value.
+    const errName = err instanceof Error ? err.constructor.name : "error";
+    console.error(
+      `[nft] ${ENV} is set but is not a usable key — public minting is OFF. ${build} parser=${errName} ` +
+        formatDiagnosis(diagnoseSecretKey(rawUntrimmed)),
+    );
     cachedStatus = "invalid";
     cached = null;
   }
