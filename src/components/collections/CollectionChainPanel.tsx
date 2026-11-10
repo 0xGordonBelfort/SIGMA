@@ -12,7 +12,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { createCollectionOnChain, mintNextAsset, NftPathError } from "@/lib/solana/nftCoreClient";
+import { createCollectionOnChain, enablePublicMint, mintNextAsset, NftPathError } from "@/lib/solana/nftCoreClient";
 
 export function CollectionChainPanel({
   collectionId,
@@ -23,6 +23,7 @@ export function CollectionChainPanel({
   chain,
   minted,
   supply,
+  publicMint,
 }: {
   collectionId: string;
   name: string;
@@ -32,9 +33,11 @@ export function CollectionChainPanel({
   chain: string | null;
   minted: number;
   supply: number;
+  /** Buyers may mint — the creator named Sigma's mint authority as a delegate. */
+  publicMint: boolean;
 }) {
   const router = useRouter();
-  const [busy, setBusy] = useState<"create" | "mint" | null>(null);
+  const [busy, setBusy] = useState<"create" | "mint" | "enable" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [last, setLast] = useState<string | null>(null);
 
@@ -56,6 +59,21 @@ export function CollectionChainPanel({
       router.refresh();
     } catch (e) {
       setError(e instanceof NftPathError ? e.message : e instanceof Error ? e.message : "The chain step failed.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openToBuyers() {
+    if (!collectionMint) return;
+    setBusy("enable");
+    setError(null);
+    try {
+      const r = await enablePublicMint({ collectionId, collectionMint });
+      setLast(`Public minting on · Sigma mint authority ${r.mintDelegate.slice(0, 6)}… named as delegate`);
+      router.refresh();
+    } catch (e) {
+      setError(e instanceof NftPathError ? e.message : e instanceof Error ? e.message : "Enabling public minting failed.");
     } finally {
       setBusy(null);
     }
@@ -111,6 +129,29 @@ export function CollectionChainPanel({
             Mint the next piece (#{minted}) into the collection. It lands in your wallet; the server re-reads the
             chain before the counter moves.
           </p>
+          {!publicMint ? (
+            <div className="mt-3 rounded-xl border border-ink-700 bg-ink-900/60 p-3">
+              <p className="text-[12.5px] leading-snug text-ink-300">
+                Only you can mint today. One signature names Sigma&apos;s mint authority as a delegate on the
+                collection so buyers can mint themselves — paying your price in SOL at the live rate plus
+                Sigma&apos;s 1% — with Sigma co-signing each mint.
+              </p>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={openToBuyers}
+                className={cn(
+                  "mt-2 inline-flex items-center gap-2 rounded-xl border border-green-500/60 px-3 py-1.5 text-[12.5px] font-bold text-green-300 transition",
+                  busy ? "opacity-60" : "hover:bg-green-500/10"
+                )}
+              >
+                {busy === "enable" ? <Loader2 size={13} className="animate-spin" /> : null}
+                Open to buyers
+              </button>
+            </div>
+          ) : (
+            <p className="mt-2 font-mono text-[11.5px] text-green-300/80">public minting on</p>
+          )}
           <button
             type="button"
             disabled={busy !== null || soldOut}

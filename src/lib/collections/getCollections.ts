@@ -43,6 +43,7 @@ const COLLECTION_SELECT = {
   collectionMint: true,
   chain: true,
   royaltyBps: true,
+  mintDelegate: true,
   compressed: true,
   createdById: true,
   createdBy: {
@@ -75,6 +76,7 @@ type Row = {
   collectionMint: string | null;
   chain: string | null;
   royaltyBps: number;
+  mintDelegate: string | null;
   compressed: boolean;
   createdById: string;
   createdBy: {
@@ -183,6 +185,7 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
     collectionMint: r.collectionMint,
     chain: (r.chain as CollectionVM["chain"]) ?? null,
     royaltyBps: r.royaltyBps,
+    publicMint: !!r.mintDelegate,
     // Real rows are never `demo`. useCollectionHeart short-circuits its write
     // on demo:true, so mislabelling here would silently stop hearts persisting.
     demo: false,

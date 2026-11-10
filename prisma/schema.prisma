@@ -4022,6 +4022,12 @@ model Collection {
   /// prisma/sql/2026-11-09-nft-royalty-bps.sql.
   royaltyBps Int @default(0)
 
+  /// Sigma's mint authority, once the creator named it as an UpdateDelegate
+  /// additional delegate on the mpl-core collection (verified on chain by
+  /// /api/collections/[id]/public-mint/confirm). Null = creator-only minting.
+  /// Additive column, prisma/sql/2026-11-10-nft-mint-delegate.sql.
+  mintDelegate String?
+
   createdById String
   createdBy   User   @relation("CollectionCreator", fields: [createdById], references: [id], onDelete: Cascade)
 

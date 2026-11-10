@@ -66,9 +66,31 @@ Two things the run taught:
 - **The public devnet RPC is load-balanced** and answered "Blockhash not found" in preflight on 3 of 5 sends for blockhashes that were valid cluster-wide (a direct probe showed every fresh hash valid on the next call). The client now rebuilds and re-signs on that error, skipping preflight on the retry (PR 52).
 - **`NEXT_PUBLIC_APP_URL` on the beta deployment still holds `http://localhost:3000`**, so this collection's on-chain uris begin with that origin, permanently (mpl-core metadata is only ever fetched by marketplaces, so the app's own pages are unaffected). The origin helper now ignores a non-https or localhost value (PR 52); the deployment's variable should be set to the real origin, not deleted.
 
+## Payment leg — buyer-paid public minting, 2026-11-10
+
+**Can the royalty program carry the mint fee? No.** `split` divides whatever lands on the RoyaltyConfig PDA by `100 / (100 + royalty_bps)`, the secondary ratio, and takes no fee argument. A mint payment sent there would give Sigma 100% at 0 bps, 28.6% at 250 bps, 16.7% at 500 bps. A one-percent take would need `royalty_bps = 9,900`. So the fee is a plain `SystemProgram.transfer` in the buyer's transaction, to the same treasury the royalty config records. No new program.
+
+**Who may mint.** mpl-core lets only the collection's update authority, or an `UpdateDelegate` plugin's additional delegates, create assets into a collection. The devnet log confirms it (`update_delegate.rs … Approve`). The creator names Sigma's mint authority, a server-held key (`NFT_MINT_AUTHORITY_SECRET_KEY`), as an additional delegate: at creation, or later with one signature ("Open to buyers"), recorded by `/api/collections/[id]/public-mint/confirm` after a chain read. `Collection.mintDelegate` (additive SQL `prisma/sql/2026-11-10-nft-mint-delegate.sql`) records it. The key signs only the buyer's `createV1`; it never pays or holds funds.
+
+**The buyer's one signature.** `/mint/quote` prices `mintPriceMicroUsd` at the live oracle rate, rounded up to the lamport, and returns creator, treasury, delegate and next index, all read server-side. The buyer signs: price to creator, fee to treasury, `createV1` with the mint authority as `authority` and the buyer as payer and owner. Gas is theirs as fee payer. `/mint/submit` decodes the transaction and checks every instruction: buyer signature valid, all transfers from the buyer, price within 3% of the live quote, fee exactly `SIGMA_NFT_MINT_FEE_BPS` of the price paid, nothing paid elsewhere, the create targets this collection with this authority, the uri names the next item, the window is open. It reserves the index (PENDING `Mint` row plus `minted` increment, one DB transaction), co-signs, sends, reads the asset back, marks CONFIRMED. A failed send releases the reservation and clears its index. Re-posting the same signed transaction is idempotent.
+
+**Devnet proof**, `scripts/nft-paid-mint-e2e-devnet.ts`, real lamports:
+
+| | |
+|---|---|
+| collection (with delegate) | `67ZxxHo3eNVx61eXZFxUkgg81cqAB5EBh6MLfPJm2BW9` |
+| buyer | `D6R9dK5Me9rGChWRFMprL3UGqiLwgtLM8xFaLpV4vn1b` |
+| paid | 10,000,000 lamports to creator, 100,000 to treasury `3ZjdGtXA…` |
+| asset | `GcmZLPuuzcpg2K7SbQ4xRgLpUGoRigPVNWi5dskr64Rc`, owned by the buyer, in the collection |
+| mint tx | `wWNhPzsXrE5EzeuUVKRbCPm6R3ciEdbDkmqm88WXaH8Wivh4TuTSBmKWr2ddJQdbbHD4bhKCMRDvHQXq6ht9UaL` |
+
+Balances read before and after matched exactly. The devnet treasury held 0 lamports and had to be funded to rent-exemption first; the quote route now refuses a destination that would fall below it.
+
+**Fee decision (founder, 2026-11-10).** Sigma's NFT mint fee is **1% flat on both Solana and EVM**. The 0–5% figure is the creator-set resale royalty, separate and not Sigma's call. This leg implements the 1% on Solana. The EVM contracts still declare `PLATFORM_MINT_FEE_BPS = 500`, pinned by a Foundry test and `verify-usd-surfaces`; bringing them to 100 is a separate contract PR.
+
 ## What this deliberately does not do yet
 
-- **Public minting.** Only the collection's update authority can mint into an mpl-core collection, so the creator mints today. Opening it to buyers needs either an `UpdateDelegate` plugin on the collection granted to a Sigma-held authority that co-signs buyer mints, or a PDA authority; either is a design decision about who pays and who signs. The `/mints` route is written so a buyer-signed path can open it (owner is already read from the chain, not the body).
+- **Public minting.** Done 2026-11-10, see the payment leg above. (Previously: only the collection's update authority could mint, so the creator minted.) Opening it to buyers needs either an `UpdateDelegate` plugin on the collection granted to a Sigma-held authority that co-signs buyer mints, or a PDA authority; either is a design decision about who pays and who signs. The `/mints` route is written so a buyer-signed path can open it (owner is already read from the chain, not the body).
 - **Payment.** The mint takes no payment leg; a creator self-mint records `priceMicroUsdAtMint = 0`. A buyer-paid path records what was paid when it exists.
 - **Metadata pinning.** URIs are served from Sigma's origin, not pinned. A writer that fills `GeneratedItem.metadataUrl` from S3 can replace the hosted route later without touching the chain.
 - **Rule set.** `None`, so the royalty is advisory, as ERC-2981 is. `ProgramAllowList` would make it enforceable and narrows where holders can trade; that is a product decision the program header leaves to creation time.

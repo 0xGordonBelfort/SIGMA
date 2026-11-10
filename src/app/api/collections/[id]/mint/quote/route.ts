@@ -1,0 +1,109 @@
+import { NextResponse } from "next/server";
+import { PublicKey } from "@solana/web3.js";
+import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { effectiveCollectionStatus } from "@/lib/collections/getCollections";
+import { fetchRoyaltyConfig } from "@/lib/solana/nftCore";
+import { nftMintAuthorityAddress } from "@/lib/solana/nftMintAuthority";
+import { quoteMintLamports } from "@/lib/solana/nftMintQuote";
+import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
+
+/**
+ * POST /api/collections/[id]/mint/quote — everything a buyer's wallet needs
+ * to build the paid mint, priced NOW.
+ *
+ * The price is USD (Collection.mintPriceMicroUsd); the buyer pays SOL at the
+ * live rate, locked into the transaction they sign. Sigma's mint fee
+ * (SIGMA_NFT_MINT_FEE_BPS) is computed from that SOL figure. Both destinations are read from the chain:
+ * the creator from the RoyaltyConfig the collection was initialised with, the
+ * treasury from the launchpad Config. Nothing here is persisted — /submit
+ * re-prices and tolerates a 3% move, so the quote is advice, not a reservation.
+ *
+ * Refuses when it cannot be done: not on chain, public minting not enabled
+ * for the collection (no mint delegate), window closed, sold out, oracle down,
+ * or a destination account that would sit below rent-exemption after the
+ * transfer (a buyer must never sign a transaction that will fail).
+ */
+export const dynamic = "force-dynamic";
+
+export async function POST(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  let user;
+  try {
+    user = await requireUser();
+  } catch {
+    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+  }
+  const { id } = await params;
+  const limit = rateLimit(`collections:mint-quote:${user.id}`, { max: 120, windowMs: 10 * 60 * 1000 });
+  if (!limit.ok) return rateLimited(limit.retryAfterMs);
+
+  const c = await prisma.collection.findUnique({
+    where: { id },
+    select: {
+      id: true, name: true, onChain: true, chain: true, collectionMint: true, mintDelegate: true,
+      supply: true, minted: true, mintPriceMicroUsd: true, mintStartsAt: true, mintEndsAt: true, status: true,
+    },
+  });
+  if (!c) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
+  if (!c.onChain || c.chain !== "SOLANA" || !c.collectionMint) {
+    return NextResponse.json({ error: "NOT_ON_CHAIN", message: "This collection is not on chain yet." }, { status: 409 });
+  }
+  const authority = nftMintAuthorityAddress();
+  if (!authority) return NextResponse.json({ error: "PUBLIC_MINT_UNAVAILABLE", message: "Public minting is not configured on this deployment." }, { status: 503 });
+  if (c.mintDelegate !== authority) {
+    return NextResponse.json({ error: "PUBLIC_MINT_OFF", message: "The creator has not opened this collection to public minting." }, { status: 409 });
+  }
+  const status = effectiveCollectionStatus(c);
+  if (status !== "LIVE") {
+    return NextResponse.json({ error: status === "SOLD_OUT" ? "SOLD_OUT" : "NOT_LIVE", message: status === "SOLD_OUT" ? "Every item in this drop is minted." : "This drop is not open right now." }, { status: 409 });
+  }
+
+  const connection = serverConnection();
+  if (!connection) return NextResponse.json({ error: "RPC_NOT_CONFIGURED" }, { status: 503 });
+  const collection = new PublicKey(c.collectionMint);
+  const [config, treasury] = await Promise.all([fetchRoyaltyConfig(connection, collection), expectedTreasury(connection)]);
+  if (!config) return NextResponse.json({ error: "ROYALTY_CONFIG_MISSING" }, { status: 409 });
+  if (!treasury) return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED" }, { status: 503 });
+
+  let q;
+  try {
+    q = await quoteMintLamports(c.mintPriceMicroUsd ?? 0n);
+  } catch {
+    return NextResponse.json({ error: "QUOTE_UNAVAILABLE", message: "Live pricing is unavailable — try again in a moment." }, { status: 503 });
+  }
+
+  // A transfer that leaves its destination below rent-exemption fails the
+  // whole transaction. Check both destinations now rather than after the
+  // buyer has signed.
+  if (q.priceLamports > 0n) {
+    const rent = BigInt(await connection.getMinimumBalanceForRentExemption(0));
+    const [creatorBal, treasuryBal] = await Promise.all([
+      connection.getBalance(config.creator, "confirmed"),
+      connection.getBalance(treasury, "confirmed"),
+    ]);
+    if (BigInt(creatorBal) + q.priceLamports < rent) {
+      return NextResponse.json({ error: "CREATOR_UNFUNDED", message: "The creator's wallet cannot receive this payment yet." }, { status: 409 });
+    }
+    if (BigInt(treasuryBal) + q.feeLamports < rent) {
+      return NextResponse.json({ error: "TREASURY_UNFUNDED", message: "Sigma's treasury on this cluster cannot receive the fee yet." }, { status: 503 });
+    }
+  }
+
+  return NextResponse.json({
+    ok: true,
+    collectionMint: c.collectionMint,
+    creator: config.creator.toBase58(),
+    treasury: treasury.toBase58(),
+    mintDelegate: authority,
+    itemIndex: c.minted,
+    name: c.name,
+    priceMicroUsd: q.priceMicroUsd.toString(),
+    priceLamports: q.priceLamports.toString(),
+    feeLamports: q.feeLamports.toString(),
+    feeMicroUsd: q.feeMicroUsd.toString(),
+    solUsd: q.solUsd,
+    /** Advisory: /submit re-prices and tolerates MINT_PRICE_TOLERANCE_BPS. */
+    validForSeconds: 90,
+  });
+}
