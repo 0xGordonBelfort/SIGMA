@@ -5,6 +5,7 @@ import { PublicKey, Transaction } from "@solana/web3.js";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { effectiveCollectionStatus } from "@/lib/collections/getCollections";
 import { decodePaidMintTx, fetchCoreAsset, fetchRoyaltyConfig, mintFeeLamports } from "@/lib/solana/nftCore";
 import { nftMintAuthority } from "@/lib/solana/nftMintAuthority";
 import { quoteMintLamports, withinTolerance } from "@/lib/solana/nftMintQuote";
@@ -44,8 +45,11 @@ export const dynamic = "force-dynamic";
 const BodySchema = z.object({ tx: z.string().min(100).max(8000) });
 
 async function releaseReservation(mintId: string, collectionId: string) {
+  // itemIndex goes back to NULL with the counter: the partial unique index on
+  // (collectionId, itemIndex) would otherwise hold the piece for a FAILED row
+  // forever, and every later mint of that index would be refused.
   await prisma.$transaction([
-    prisma.mint.update({ where: { id: mintId }, data: { status: "FAILED" } }),
+    prisma.mint.update({ where: { id: mintId }, data: { status: "FAILED", itemIndex: null } }),
     prisma.collection.update({ where: { id: collectionId }, data: { minted: { decrement: 1 } } }),
   ]);
 }
@@ -94,15 +98,26 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
   const c = await prisma.collection.findUnique({
     where: { id },
-    select: { id: true, onChain: true, chain: true, collectionMint: true, mintDelegate: true, supply: true, minted: true, mintPriceMicroUsd: true },
+    select: {
+      id: true, onChain: true, chain: true, collectionMint: true, mintDelegate: true,
+      supply: true, minted: true, mintPriceMicroUsd: true, mintStartsAt: true, mintEndsAt: true,
+    },
   });
   if (!c) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   if (!c.onChain || c.chain !== "SOLANA" || !c.collectionMint) return NextResponse.json({ error: "NOT_ON_CHAIN" }, { status: 409 });
   if (c.mintDelegate !== authority.publicKey.toBase58()) return NextResponse.json({ error: "PUBLIC_MINT_OFF" }, { status: 409 });
+  // The mint window, checked here too — the quote is advice, not a gate.
+  if (effectiveCollectionStatus(c) === "UPCOMING") {
+    return NextResponse.json({ error: "NOT_LIVE", message: "This drop is not open right now." }, { status: 409 });
+  }
 
   // Idempotent re-post of a transaction already seen.
   const seen = await prisma.mint.findUnique({ where: { txHash: txId }, select: { id: true, status: true, itemIndex: true, mintAddress: true, collectionId: true } });
   if (seen && seen.collectionId !== c.id) return NextResponse.json({ error: "TX_MISMATCH" }, { status: 409 });
+  if (seen?.status === "FAILED") {
+    // Its reservation was released; the signed blockhash is likely stale too.
+    return NextResponse.json({ error: "SEND_FAILED", message: "This mint did not land. Build a fresh one." }, { status: 409 });
+  }
   if (seen?.status === "CONFIRMED") {
     return NextResponse.json({ ok: true, alreadyRecorded: true, asset: seen.mintAddress, txSig: txId, itemIndex: seen.itemIndex });
   }
