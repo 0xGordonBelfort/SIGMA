@@ -44,8 +44,13 @@ export class NftPathError extends Error {
  *  canonical URL when configured, the current origin otherwise. The server
  *  binds on the PATH only, so a non-canonical origin is still recorded. */
 function canonicalOrigin(): string {
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "");
-  return configured || window.location.origin;
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, "") ?? "";
+  // Only a real public https origin may override the page's own. The first
+  // beta collection (2026-11-10) was created from a deployment whose
+  // NEXT_PUBLIC_APP_URL still read http://localhost:3000, and that is now its
+  // permanent on-chain uri — a dev value must never win over a real origin.
+  const usable = /^https:\/\/[^/]+$/.test(configured) && !/localhost|127\.0\.0\.1|\[::1\]/.test(configured);
+  return usable ? configured : window.location.origin;
 }
 
 function requireSigner() {
