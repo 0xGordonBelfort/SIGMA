@@ -66,7 +66,11 @@ contract SigmaNFTCollection is ERC721 {
     ///         creator's. Immutable per collection so a creator cannot be
     ///         re-priced after launch, and visible on chain rather than implied
     ///         by an off-chain agreement.
-    uint16 public constant PLATFORM_MINT_FEE_BPS = 500; // 5.00%
+    ///         1% flat on both chains (founder, 2026-11-10); it was 500 (5%)
+    ///         until then. The 0–5% figure elsewhere is the CREATOR's resale
+    ///         royalty, which is separate and not Sigma's fee. Collections
+    ///         already deployed keep the constant they were compiled with.
+    uint16 public constant PLATFORM_MINT_FEE_BPS = 100; // 1.00%
     uint16 public constant BPS_DENOMINATOR = 10_000;
 
     address public immutable creator;
