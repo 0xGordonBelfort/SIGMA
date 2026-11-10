@@ -78,6 +78,10 @@ const CreateSchema = z.object({
   // an explicit "" would sail through and store an empty glyph — which is the
   // card's fallback art when there is no banner.
   glyph: z.string().trim().min(1).max(8).default("◆"),
+  // The creator\'s royalty in whole bps, 0..500 — programs/sigma-nft-royalty
+  // MAX_ROYALTY_BPS. Persisted so the chain leg (/confirm) can check that what
+  // the creator signed `initialize(royalty_bps)` with is what they saw.
+  royaltyBps: z.number().int().min(0).max(500).default(0),
   tier: z.enum(["gold", "blue", "green"]).nullable().default(null),
   currency: z.enum(["SOL", "DIAMONDS"]),
   mintPrice: z.number().nonnegative().finite().max(MAX_AMOUNT),
@@ -216,6 +220,7 @@ export async function POST(req: Request) {
           avatarUrl: body.avatarUrl,
           glyph: body.glyph,
           tier: body.tier,
+          royaltyBps: body.royaltyBps,
           currency,
           mintPrice: mintPriceRaw,
           // Whole USD → micro-USD. Authoritative when present; the lamports

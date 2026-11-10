@@ -59,7 +59,8 @@ import { EthereumChainLogo } from "@/components/wallet/ChainLogos";
 // so the two surfaces cannot drift on what a launch is. Nothing here builds
 // an instruction; the pipeline validates with the one split rule
 // (validateLaunchSplit) and routes on `contractPick`.
-import { useSigma } from "@/lib/solana/useSigma";
+import { useSigma, readWindowSigner } from "@/lib/solana/useSigma";
+import { createCollectionOnChain } from "@/lib/solana/nftCoreClient";
 import {
   BIG_RED_BUYBACK_BPS_MAX,
   BIG_RED_BUYBACK_BPS_MIN,
@@ -688,6 +689,14 @@ export function CreateConsole({
           bannerUrl,
           glyph: "\u25c6",
           tier: null,
+          // The royalty the slider collected — persisted now (it was the
+          // one creation-time value the royalty program needs that the app
+          // did not store), and checked by /confirm against what is signed.
+          royaltyBps,
+          // A Solana collection is created on chain right after the row,
+          // signed by the connected Sigma wallet. Other chains stay DB-only
+          // rows (their mint paths are not built).
+          chain: chain === "SOLANA" && readWindowSigner() ? "SOLANA" : undefined,
           currency: "SOL",
           mintPrice: 0,
           priceUsd: price ? Number(price) : null,
@@ -698,7 +707,7 @@ export function CreateConsole({
         }),
       });
       const data = (await res.json().catch(() => null)) as
-        | { slug?: string; error?: string; message?: string }
+        | { slug?: string; collectionId?: string; error?: string; message?: string }
         | null;
       if (!res.ok) {
         // The route's own words where it has them — a generic "failed" hides
@@ -706,9 +715,23 @@ export function CreateConsole({
         setError(data?.message ?? data?.error ?? "Couldn't create that.");
         return;
       }
-      window.location.href = data?.slug
-        ? `/collections/${data.slug}`
-        : "/diamonds?tab=collections";
+      const target = data?.slug ? `/collections/${data.slug}` : "/diamonds?tab=collections";
+      // The chain leg: mpl-core collection + sigma-nft-royalty initialize,
+      // one wallet signature, verified and recorded by /confirm. A failure
+      // here leaves a saved, off-chain row the creator finishes from its
+      // page (CollectionChainPanel) — so the error says where to go rather
+      // than pretending nothing was created.
+      if (chain === "SOLANA" && readWindowSigner() && data?.collectionId) {
+        try {
+          await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps });
+        } catch (e) {
+          setError(
+            `Saved, but the on-chain step didn't land: ${e instanceof Error ? e.message : "unknown error"}. Finish it from the collection page: ${target}`
+          );
+          return;
+        }
+      }
+      window.location.href = target;
     } catch {
       setError("Couldn't reach the server.");
     } finally {

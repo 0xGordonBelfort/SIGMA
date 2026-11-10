@@ -4016,6 +4016,12 @@ model Collection {
   /// than status precisely so the two can never be confused at a call site.
   deployStatus    CollectionDeployStatus @default(NOT_DEPLOYED)
 
+  /// The creator\'s royalty, whole bps 0..500 (programs/sigma-nft-royalty
+  /// MAX_ROYALTY_BPS), fixed at creation: what `initialize(royalty_bps)` was
+  /// signed with; the plugin declares 100 + this. Additive column,
+  /// prisma/sql/2026-11-09-nft-royalty-bps.sql.
+  royaltyBps Int @default(0)
+
   createdById String
   createdBy   User   @relation("CollectionCreator", fields: [createdById], references: [id], onDelete: Cascade)
 
@@ -4163,6 +4169,9 @@ model Mint {
   /// Exactly one of tokenId / mintAddress is set — enforced by a CHECK in
   /// prisma/sql, keyed on `chain`, because Prisma cannot express it.
   mintAddress String?
+  /// Which GeneratedItem (by index) the asset was minted as; null when the
+  /// mint carried no generated piece. Additive, 2026-11-09.
+  itemIndex   Int?
 
   /// The wallet that received the item. A raw address, not a User relation:
   /// a mint can land in a wallet we have never seen, and refusing to record

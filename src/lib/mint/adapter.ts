@@ -103,14 +103,18 @@ export interface MintAdapter {
  * Each names the ONE missing thing and where to get it, because these strings
  * reach an operator surface and "not ready" alone has never helped anyone. */
 
-const SOLANA_DEPLOY_REASON =
-  "Solana minting needs a creator-drop Bubblegum tree and collection. The " +
-  "cNFT substrate exists (src/lib/diamonds/onchain) but no tree is " +
-  "provisioned for creator drops, and NEXT_PUBLIC_DIAMONDS_* points at the " +
-  "diamond cohort's tree, which creator NFTs must not be minted into.";
+// Solana collections are created and minted CLIENT-SIDE through mpl-core
+// (src/lib/solana/nftCore.ts): the creator signs in the browser, the server
+// re-reads the chain (/api/collections/[id]/confirm, /mints) and records it.
+// So "deploy" and "mint" are READY as capabilities of the product, while the
+// server-side deployCollection()/mint() below stay refused — a server never
+// holds the key that signs them, and that is the design, not a gap.
+const SOLANA_SERVER_SIGN_REASON =
+  "Solana collections and mints are signed by the creator's wallet in the " +
+  "browser (mpl-core via src/lib/solana/nftCore.ts) and recorded through " +
+  "/api/collections/[id]/confirm and /mints. The server holds no key for it.";
 
-const SOLANA_MINT_REASON =
-  "No creator-drop tree is provisioned, so there is nothing to mint into.";
+const SOLANA_RPC_REASON = "SOLANA_RPC_URL is not configured, so the server cannot verify a Solana collection.";
 
 const EVM_DEPLOY_REASON =
   "Deploying an ERC-721 needs a funded key on this chain, which this process " +
@@ -250,18 +254,17 @@ function evmAdapter(chain: MintChain): MintAdapter {
 }
 
 function solanaAdapter(chain: MintChain): MintAdapter {
+  const rpc = !!process.env.SOLANA_RPC_URL?.trim();
+  const ready: AdapterReadiness = rpc ? { ready: true } : { ready: false, reason: SOLANA_RPC_REASON };
   return {
     chain,
-    readiness: () => ({ ready: false, reason: SOLANA_DEPLOY_REASON }),
+    readiness: () => ready,
     capabilities: () => ({
-      // Reads are refused rather than half-built: without a provisioned
-      // creator-drop tree there is no collection to read, so a `true` here
-      // would be a claim about infrastructure that does not exist.
-      read: { ready: false, reason: SOLANA_DEPLOY_REASON },
-      deploy: { ready: false, reason: SOLANA_DEPLOY_REASON },
-      mint: { ready: false, reason: SOLANA_MINT_REASON },
+      read: ready,
+      deploy: ready,
+      mint: ready,
     }),
-    ...refuse(SOLANA_DEPLOY_REASON, SOLANA_MINT_REASON),
+    ...refuse(SOLANA_SERVER_SIGN_REASON, SOLANA_SERVER_SIGN_REASON),
     getMintedCount: async () => null,
     getMetadata: async () => null,
   };
