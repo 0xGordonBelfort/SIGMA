@@ -1,7 +1,7 @@
 -- 2026-11-10-nft-mint-delegate.sql — public (buyer-paid) NFT minting
 -- (docs/nft-mint-path-2026-11-09.md, "Payment leg").
 --
--- NOT APPLIED BY ANY BUILD. Hand-written, applied only on the founder's go
+-- APPLIED 2026-11-10 by hand on the founder's go (column verified in information_schema).
 -- (no `prisma db push`, no `migrate`, no DROP — additive only).
 --
 --   npx prisma db execute --file ./prisma/sql/2026-11-10-nft-mint-delegate.sql --schema ./prisma/schema.prisma
