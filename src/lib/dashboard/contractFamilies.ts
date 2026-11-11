@@ -266,9 +266,16 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     title: "NFT Drops",
     subtitle:
       "Your own ERC-721 collection: fixed supply, your mint price, minted straight to collectors.",
+    // ⚠️ 2026-11-10 — the app now deploys contracts/evm/SigmaBasicNFT.sol
+    // (ERC-721 + ERC-2981), not SigmaNFTCollection.sol: the creator deploys
+    // it from the create console with their own embedded wallet, per
+    // collection, so there is no single address to show here and the state
+    // stays "code" (no Sigma-owned deployment exists). The fee line was 5%;
+    // both contracts take 1% (PLATFORM_MINT_FEE_BPS = 100, founder
+    // 2026-11-10). docs/evm-nft-mint-2026-11-10.md.
     evm: {
       state: "code",
-      label: "Written, not deployed",
+      label: "Creator-deployed per collection",
       ref: null,
       unverified: false,
     },
@@ -279,8 +286,8 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
       kind: "facts",
       lines: [
         "Fixed max supply, set once at deploy",
-        "5% platform fee on each mint",
-        "Robinhood Chain (4663) — Ethereum uses the same contract",
+        "1% platform fee on each mint, out of the price",
+        "Robinhood Chain and Ethereum — one contract (SigmaBasicNFT)",
       ],
     },
     // ⚠️ THIS CARD MUST NOT SHOW A MINTED COUNT, FLOOR, VOLUME OR REVENUE.
@@ -288,7 +295,7 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     // unset so every on-chain Collection column is null by construction, and
     // the marketplace figures on beta are DEMO_MODE fixtures. "0 minted" would
     // be indistinguishable from a deployed collection nobody bought.
-    note: "No collection deployed yet, and the app has read-only access — mint, claim and freeze have no caller.",
+    note: "Creators deploy and buyers mint from the app (create console, collection page); claim is on the creator's panel. Freeze and setBaseURI have no caller yet.",
   },
   {
     key: "nft3",

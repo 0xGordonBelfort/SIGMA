@@ -28,6 +28,8 @@ import { CollectionRenderPanel } from "@/components/collections/CollectionRender
 import { CollectionTraitsPanel } from "@/components/collections/CollectionTraitsPanel";
 import { CollectionChainPanel } from "@/components/collections/CollectionChainPanel";
 import { PublicMintButton } from "@/components/collections/PublicMintButton";
+import { EvmCollectionChainPanel } from "@/components/collections/EvmCollectionChainPanel";
+import { EvmPublicMintButton } from "@/components/collections/EvmPublicMintButton";
 
 export const dynamic = "force-dynamic";
 
@@ -138,6 +140,16 @@ export default async function CollectionProfilePage({
             supply={c.supply}
             publicMint={!!c.publicMint}
           />
+          {/* The EVM twin (Robinhood / Ethereum): deploy from the creator's
+              embedded wallet, then proceeds and claim. Renders nothing on a
+              Solana row, as the Solana panel renders nothing on an EVM one. */}
+          <EvmCollectionChainPanel
+            collectionId={c.id}
+            chain={c.chain ?? null}
+            royaltyBps={c.royaltyBps ?? 0}
+            onChain={!!c.onChain}
+            contractAddress={c.contractAddress ?? null}
+          />
           {/* Generative pieces: layers → generate (audit F010). The render
               panel below appears once a pool exists. A sample row has no
               real id to write against. */}
@@ -151,6 +163,22 @@ export default async function CollectionProfilePage({
       {!c.viewerIsCreator && viewer && c.publicMint && c.chain === "SOLANA" ? (
         <div className="mt-6 px-4 sm:px-6">
           <PublicMintButton collectionId={c.id} name={c.name} minted={c.minted} supply={c.supply} />
+        </div>
+      ) : null}
+
+      {/* EVM buyers (and the creator — on EVM anyone may mint, paying the
+          contract's price): shown once the deploy is recorded and the viewer
+          is signed in. Every figure is read from the contract. */}
+      {viewer && !c.demo && (c.chain === "ROBINHOOD" || c.chain === "ETHEREUM") && c.onChain && c.contractAddress ? (
+        <div className="mt-6 px-4 sm:px-6">
+          <EvmPublicMintButton
+            collectionId={c.id}
+            chain={c.chain}
+            contractAddress={c.contractAddress}
+            priceUsd={c.mintPriceUsd ?? null}
+            minted={c.minted}
+            supply={c.supply}
+          />
         </div>
       ) : null}
 

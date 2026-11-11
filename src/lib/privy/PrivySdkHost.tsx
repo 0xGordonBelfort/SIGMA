@@ -63,6 +63,8 @@ import { paymasterContext } from "@/lib/gas/policy";
 // "hyperliquid". Verified: viem/chains.hyperEvm.id === 999.
 import { base, bsc, mainnet, hyperEvm } from "viem/chains";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import { ethereumChain } from "@/lib/wallets/evmChains";
+import { ETHEREUM_IS_TESTNET } from "@/lib/wallets/chains";
 import { SOLANA_NETWORK, SOLANA_RPC_URL, SOLANA_WS_URL } from "@/lib/solanaConfig";
 import { createClient } from "@/lib/supabase/client";
 import type {
@@ -235,7 +237,13 @@ const PRIVY_CONFIG = {
   // The on-ramp caveat above applies here too: do NOT call fundWallet for
   // robinhood until Privy confirms on-ramp support for 4663, or it may take the
   // same silent mainnet fallback documented for bsc.
-  supportedChains: [base, bsc, mainnet, hyperEvm, robinhoodChain],
+  //
+  // SEPOLIA (2026-11-10, the EVM NFT mint): declared ONLY when the registry's
+  // `ethereum` slug points at it (NEXT_PUBLIC_ETHEREUM_NETWORK=sepolia,
+  // src/lib/wallets/chains.ts), so a Preview can sign the Ethereum NFT path
+  // on worthless ETH. Mainnet stays declared either way — production's list is
+  // exactly what it was when the variable is unset.
+  supportedChains: [base, bsc, mainnet, hyperEvm, robinhoodChain, ...(ETHEREUM_IS_TESTNET ? [ethereumChain] : [])],
   defaultChain: base,
 
   // ── SOLANA RPC — REQUIRED BEFORE ANYTHING CAN BE SIGNED ──
@@ -537,7 +545,10 @@ function SnapshotPublisher({
       // are not what the server built.
       const { hash } = await signRef.current.sendEvmTx(
         {
-          to,
+          // ABSENT, not undefined-valued, for a contract creation: Privy's
+          // send treats a missing `to` as CREATE (the EVM NFT deploy,
+          // useEvmNftCollection.ts). Every pre-existing caller passes one.
+          ...(to ? { to } : {}),
           data,
           value: `0x${value.toString(16)}`,
           chainId: evmChainId,

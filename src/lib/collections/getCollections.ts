@@ -43,6 +43,7 @@ const COLLECTION_SELECT = {
   onChain: true,
   collectionMint: true,
   chain: true,
+  contractAddress: true,
   royaltyBps: true,
   mintDelegate: true,
   compressed: true,
@@ -76,6 +77,7 @@ type Row = {
   onChain: boolean;
   collectionMint: string | null;
   chain: string | null;
+  contractAddress: string | null;
   royaltyBps: number;
   mintDelegate: string | null;
   compressed: boolean;
@@ -185,6 +187,7 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
     onChain: r.onChain,
     collectionMint: r.collectionMint,
     chain: (r.chain as CollectionVM["chain"]) ?? null,
+    contractAddress: r.contractAddress,
     royaltyBps: r.royaltyBps,
     publicMint: !!r.mintDelegate,
     // Real rows are never `demo`. useCollectionHeart short-circuits its write
