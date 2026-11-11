@@ -114,7 +114,12 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  if (isAuthRoute && user && !wantsSwitch) {
+  // The dev preview session counts as signed in here too (founder
+  // 2026-11-11): locally the login form talks to the placeholder Supabase
+  // host and can only ever fail with "Failed to fetch", while the server
+  // already treats the viewer as the preview account. Dead code on beta for
+  // the same NODE_ENV reason as above, so the real sign-in flow is untouched.
+  if (isAuthRoute && (user || devPreviewSession) && !wantsSwitch) {
     // Honor the deep link a signed-in user arrived with: /login?next=/x
     // reaches here whenever the session already exists (a re-clicked
     // magic link, a shared login URL, back-button). The old bounce sent
