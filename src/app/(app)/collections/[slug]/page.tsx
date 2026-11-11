@@ -26,6 +26,7 @@ import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid"
 import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
 import { CollectionChainPanel } from "@/components/collections/CollectionChainPanel";
 import { PublicMintButton } from "@/components/collections/PublicMintButton";
+import { profileHref } from "@/lib/marketplace/identity";
 
 export const dynamic = "force-dynamic";
 
@@ -82,7 +83,12 @@ export default async function CollectionProfilePage({
               // A sample's creator is a stand-in handle, not an account.
               <span className="text-ink-300">@{c.creator.username}</span>
             ) : (
-              <Link href={`/${c.creator.username}`} className="text-blue-400 hover:underline">
+              <Link
+                // Was `/${username}` — a route that does not exist (404).
+                // profileHref spells the marketplace's one profile URL.
+                href={profileHref(c.creator.username) ?? "/feed"}
+                className="text-blue-400 hover:underline"
+              >
                 @{c.creator.username}
               </Link>
             )}
