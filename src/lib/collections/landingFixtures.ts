@@ -33,7 +33,23 @@ export const HERO_ONLY_FIXTURE_ROWS: CollectionCardish[] = [
   { id: "vault", slug: "vault-diamonds", name: "Vault Diamonds", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: "gold", items: 4444, minted: 4444, chain: "Solana", category: "404", floorUsd: 3610.73, change24hPct: null, vol24hUsd: null, art: { ground: "#140E22", wash: ["#2A1B4D", "#5A32A8"], disc: "#8257E0" } },
 ];
 
-const ALL = [...LANDING_FIXTURE_ROWS, ...HERO_ONLY_FIXTURE_ROWS];
+/** Featured Artists (founder 2026-11-10: "wire both to the same /collections/
+ *  slug routing the dock uses"). An artist card opens that artist's sample
+ *  collection; the slug is the artist's handle and the id is the card's own
+ *  id with an "artist-" prefix. Name, item count and floor match the card.
+ *  Never shown in the dock list. */
+export const ARTIST_FIXTURE_ROWS: CollectionCardish[] = [
+  { id: "artist-a1", slug: "tobimakes", name: "Tobi Makes", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 1_204, minted: 1_204, chain: "Solana", category: "Art", floorUsd: 42.80, change24hPct: null, vol24hUsd: null, art: { ground: "#1A1030", wash: ["#2E1B55", "#4B2C86"], disc: "#8257E0" } },
+  { id: "artist-a2", slug: "halcy", name: "Halcy", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 444, minted: 444, chain: "Solana", category: "Art", floorUsd: 118.00, change24hPct: null, vol24hUsd: null, art: { ground: "#07211C", wash: ["#0D3A2F", "#145A48"], disc: "#2E6B5E" } },
+  { id: "artist-a3", slug: "nebl", name: "Nebula", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 6_000, minted: 6_000, chain: "Solana", category: "Art", floorUsd: 9.40, change24hPct: null, vol24hUsd: null, art: { ground: "#0A1628", wash: ["#122A49", "#1C4472"], disc: "#3A63A8" } },
+  { id: "artist-a4", slug: "pyr", name: "Pyre", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 888, minted: 888, chain: "Solana", category: "Art", floorUsd: 77.30, change24hPct: null, vol24hUsd: null, art: { ground: "#280D0A", wash: ["#481713", "#6E241D"], disc: "#C0392B" } },
+  { id: "artist-a5", slug: "giltworks", name: "Gilt", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 320, minted: 320, chain: "Solana", category: "Art", floorUsd: 214.90, change24hPct: null, vol24hUsd: null, art: { ground: "#241A06", wash: ["#3E2E0C", "#634814"], disc: "#EDD79A" } },
+  { id: "artist-a6", slug: "monocell", name: "Mono", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 10_000, minted: 10_000, chain: "Solana", category: "Art", floorUsd: 5.60, change24hPct: null, vol24hUsd: null, art: { ground: "#131316", wash: ["#1F1F24", "#32323A"], disc: "#8B98A5" } },
+  { id: "artist-a7", slug: "vesper", name: "Vesper", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 2_048, minted: 2_048, chain: "Solana", category: "Art", floorUsd: 33.15, change24hPct: null, vol24hUsd: null, art: { ground: "#1F0A22", wash: ["#38123D", "#5A1E62"], disc: "#E0A6EE" } },
+  { id: "artist-a8", slug: "kiteflies", name: "Kite", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 777, minted: 777, chain: "Solana", category: "Art", floorUsd: 61.05, change24hPct: null, vol24hUsd: null, art: { ground: "#07191F", wash: ["#0D2B35", "#14434F"], disc: "#38BDF8" } },
+];
+
+const ALL = [...LANDING_FIXTURE_ROWS, ...HERO_ONLY_FIXTURE_ROWS, ...ARTIST_FIXTURE_ROWS];
 
 /** The sample row a landing card's fixture id names (the hero, the 404 grid
  *  and the dock list all share these ids), or undefined. */

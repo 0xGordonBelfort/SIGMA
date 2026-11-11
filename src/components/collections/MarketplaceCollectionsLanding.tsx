@@ -615,6 +615,13 @@ function HeroCarousel({
   const selfScrolling = useRef(false);
   /** Bumped by any manual interaction to restart the auto-advance clock. */
   const [clock, setClock] = useState(0);
+  /** HELD while the pointer or keyboard focus is on the rail (founder
+   *  2026-11-10: "hero slides still don't click through"). The slides are
+   *  links, but the rail kept advancing under the pointer: a click whose
+   *  press and release land on DIFFERENT slides fires on the scroller, not
+   *  the link, so nothing opens — and a click mid-advance opens the NEXT
+   *  slide. Featured Artists below already holds on hover; same rule. */
+  const [held, setHeld] = useState(false);
   const [measureRef, trackWidth] = useMeasuredWidth();
 
   // Two-up is the DOCK's call, but it yields to the SCREEN when two would be
@@ -660,6 +667,7 @@ function HeroCarousel({
   }, [maxIndex]);
 
   useEffect(() => {
+    if (held) return;
     const id = window.setInterval(() => {
       setIndex((i) => {
         const next = i >= maxIndex ? 0 : i + 1;
@@ -682,7 +690,7 @@ function HeroCarousel({
       });
     }, HERO_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [maxIndex, clock]);
+  }, [maxIndex, clock, held]);
 
   // Manual scroll → read the index back off the rail and restart the clock,
   // so a flick doesn't get yanked onward a quarter second later.
@@ -701,6 +709,10 @@ function HeroCarousel({
       <div
         ref={trackRef}
         onScroll={onScroll}
+        onMouseEnter={() => setHeld(true)}
+        onMouseLeave={() => setHeld(false)}
+        onFocusCapture={() => setHeld(true)}
+        onBlurCapture={() => setHeld(false)}
         data-testid="hero-carousel"
         className="no-scrollbar flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain"
         style={{ gap: HERO_GAP_PX, scrollbarWidth: "none" }}
@@ -834,12 +846,17 @@ function ArtistCard({
     { label: "Items", value: a.items },
     { label: "Volume", value: a.volume },
   ];
+  // THE WAY IN (founder 2026-11-10): the card IS the link, to the artist's
+  // sample collection (lib/collections/landingFixtures.ts, id "artist-<id>").
+  // It was a focusable <article> with no handler — a card you could tab to
+  // and hover, and nothing happened on click.
+  const slug = landingFixtureById(`artist-${a.id}`)?.slug ?? a.handle;
   return (
-    <article
-      tabIndex={0}
-      className="group relative shrink-0 snap-start overflow-hidden border border-ink-700 outline-none focus-visible:ring-2 focus-visible:ring-white"
+    <Link
+      href={collectionHref(slug)}
+      className="group relative block shrink-0 snap-start overflow-hidden border border-ink-700 outline-none focus-visible:ring-2 focus-visible:ring-white"
       style={{ width, height: px(ARTIST_CARD_H), borderRadius: px(8) }}
-      aria-label={`${a.name}, @${a.handle}`}
+      aria-label={`Open ${a.name}'s collection, @${a.handle}`}
     >
       <ArtistArt a={a} />
 
@@ -884,7 +901,7 @@ function ArtistCard({
           ))}
         </div>
       </div>
-    </article>
+    </Link>
   );
 }
 
