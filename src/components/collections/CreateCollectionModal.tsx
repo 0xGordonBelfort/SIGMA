@@ -97,6 +97,11 @@ const CHAIN_LABEL: Record<"ETHEREUM" | "ROBINHOOD" | "SOLANA", string> = {
   ROBINHOOD: "Robinhood",
 };
 
+/** EVM chains this modal never offers — see the note at deployableChains. */
+const MODAL_EVM_CHAINS: ReadonlySet<string> = new Set(["ETHEREUM", "ROBINHOOD"]);
+const MODAL_EVM_REASON =
+  "Ethereum and Robinhood collections are created from the create console (Create → NFTs), which deploys the contract from your Sigma wallet.";
+
 /** One row of GET /api/mint/chains. Mirrors adapterReadiness()'s return. */
 type MintChainInfo = {
   chain: "ETHEREUM" | "ROBINHOOD" | "SOLANA";
@@ -214,8 +219,21 @@ export function CreateCollectionModal({
     };
   }, []);
 
+  /* ⚠️ EVM CHAINS ARE NOT OFFERED FROM THIS MODAL (review 2026-11-11).
+     Since the EVM NFT mint (2026-11-10) the adapter reports Robinhood and
+     Ethereum `deploy` ready wherever Sigma's EVM treasury is configured. This
+     modal has no EVM leg — no embedded-wallet deploy, no USD price for a
+     non-SOL currency (a diamonds-priced EVM row would be offered a FREE,
+     immutable mint) — and its chain leg is Solana's mpl-core create. So it
+     keeps its EVM chips disabled with a pointer to the create console, which
+     runs the EVM deploy end to end (CreateConsole → useEvmNftCollection). */
   const deployableChains = useMemo(
-    () => new Set((chainInfo ?? []).filter((c) => c.capabilities.deploy).map((c) => c.chain)),
+    () =>
+      new Set(
+        (chainInfo ?? [])
+          .filter((c) => c.capabilities.deploy && !MODAL_EVM_CHAINS.has(c.chain))
+          .map((c) => c.chain)
+      ),
     [chainInfo]
   );
   /** The adapter's reason a chain is unavailable, or null when it IS available.
@@ -223,6 +241,7 @@ export function CreateCollectionModal({
    *  working selection was still being checked, forever. */
   const reasonFor = useCallback(
     (c: "ETHEREUM" | "ROBINHOOD" | "SOLANA"): string | null => {
+      if (MODAL_EVM_CHAINS.has(c)) return MODAL_EVM_REASON;
       if (!chainInfo) return "Checking availability…";
       const row = chainInfo.find((x) => x.chain === c);
       if (!row) return "Unavailable.";
@@ -348,7 +367,10 @@ export function CreateCollectionModal({
         state: "off",
         reason: typeof data?.onchain?.reason === "string" ? data.onchain.reason : null,
       };
-      if (data?.onchain?.status === "SIGNATURE_REQUIRED" && typeof data?.collectionId === "string") {
+      // `!kind` — an `evm-deploy` offer is NEVER Solana's to sign (the EVM
+      // chips are disabled above; this guards a direct state or a future
+      // re-enable from paying mpl-core rent for an EVM row).
+      if (data?.onchain?.status === "SIGNATURE_REQUIRED" && !data?.onchain?.kind && typeof data?.collectionId === "string") {
         try {
           await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps: 0 });
           onchainResult = { state: "recorded" };

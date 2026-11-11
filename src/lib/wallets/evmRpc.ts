@@ -19,14 +19,17 @@
 // Probe eth_getLogs, not just eth_chainId. BSC dataseed nodes as a family
 // disable getLogs while looking healthy on every other method.
 
-import { ROBINHOOD_IS_TESTNET, type SigmaChain } from "@/lib/wallets/chains";
+import { ETHEREUM_IS_TESTNET, ROBINHOOD_IS_TESTNET, type SigmaChain } from "@/lib/wallets/chains";
 
 /** Operator overrides. Set these in production — the fallbacks are public. */
 const ENV_RPC: Partial<Record<SigmaChain, string | undefined>> = {
   base: process.env.BASE_RPC_URL,
   bsc: process.env.BSC_RPC_URL,
   robinhood: process.env.ROBINHOOD_RPC_URL,
-  ethereum: process.env.ETHEREUM_RPC_URL,
+  // Follows NEXT_PUBLIC_ETHEREUM_NETWORK (chains.ts). A mainnet
+  // ETHEREUM_RPC_URL must never serve a Sepolia-pointed registry (or the
+  // reverse), so each network reads its OWN variable.
+  ethereum: ETHEREUM_IS_TESTNET ? process.env.ETHEREUM_SEPOLIA_RPC_URL : process.env.ETHEREUM_RPC_URL,
   hyperevm: process.env.HYPEREVM_RPC_URL,
 };
 
@@ -82,7 +85,12 @@ const DEFAULT_RPC: Partial<Record<SigmaChain, string>> = {
   // That is result-set size, not an endpoint defect — mainnet USDC is the
   // busiest contract there is. The watcher scans narrow windows, and a narrow
   // window is what was probed.
-  ethereum: "https://eth.drpc.org",
+  //
+  // Sepolia (NEXT_PUBLIC_ETHEREUM_NETWORK=sepolia): publicnode, the same
+  // fallback scripts/evm/chainTargets.ts uses for its `sepolia` target. It is
+  // used for NFT deploy/mint reads only — no deposit watcher runs on Sepolia
+  // (depositsWatched false), so the getLogs archive trap above does not apply.
+  ethereum: ETHEREUM_IS_TESTNET ? "https://ethereum-sepolia-rpc.publicnode.com" : "https://eth.drpc.org",
   // ⚠️⚠️ NOT PRODUCTION-GRADE — SET HYPEREVM_RPC_URL BEFORE ENABLING DEPOSITS.
   //
   // This public endpoint caps filtered eth_getLogs at 1,000 blocks

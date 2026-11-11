@@ -1338,6 +1338,9 @@ export function LaunchCreateInline({
   const [success, setSuccess] = useState<{
     mint: string;
     signature: string;
+    /** Set on a Robinhood coin (submitRobinhood): the pane then offers the
+     *  NFT collection door on the same chain (2026-11-10, the EVM NFT mint). */
+    evmChain?: "ROBINHOOD";
     metadataFailed?: string | null;
     /** The record route's verdict on the marketing campaign (spec §8.7/8.8).
      *  null/undefined = unknown (no 200 body was read); the pane then says
@@ -2218,6 +2221,7 @@ export function LaunchCreateInline({
     setSuccess({
       mint: token,
       signature: txHash,
+      evmChain: "ROBINHOOD",
       marketing: recorded?.marketing ?? null,
       // Mirrors the hardcoded `marketingAllocationBps: 0` in the body.
       marketingRequested: false,
@@ -4351,6 +4355,17 @@ export function LaunchCreateInline({
             <div className="text-[10.5px] font-mono text-white/80 break-all">
               tx: {success.signature}
             </div>
+            {/* The token-creation path's door to the EVM NFT mint: the
+                create console's NFTs tab, Robinhood preselected
+                (CreateConsole reads ?tab=&chain=). */}
+            {success.evmChain === "ROBINHOOD" && (
+              <a
+                href="/create?tab=nfts&chain=ROBINHOOD"
+                className="inline-block pt-1 text-[11.5px] font-bold text-green-200 hover:underline"
+              >
+                Launch an NFT collection on Robinhood →
+              </a>
+            )}
           </div>
         )}
 

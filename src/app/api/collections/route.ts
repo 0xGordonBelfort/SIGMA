@@ -13,6 +13,12 @@ import { getDemoMode } from "@/lib/demoModeServer";
 import type { MintChain } from "@/lib/mint/chains";
 import { adapterFor, logReadinessRefusal } from "@/lib/mint/adapter";
 import type { CollectionCurrency } from "@/lib/collections/types";
+import {
+  buildEvmDeployOffer,
+  priceWeiFromMicroUsd,
+  resolveEvmCreator,
+  type EvmDeployOffer,
+} from "@/lib/evm/nft/evmNftServer";
 
 export const dynamic = "force-dynamic";
 
@@ -91,6 +97,10 @@ const CreateSchema = z.object({
    *  a DB-only collection, which is what every collection was before
    *  multi-chain minting and remains a valid thing to create. */
   chain: z.enum(["ETHEREUM", "ROBINHOOD", "SOLANA"]).optional(),
+  /** EVM only: which of the caller's Privy EMBEDDED EVM wallets deploys the
+   *  contract and becomes its immutable `creator`. Checked against the Wallet
+   *  table; omitted = the user's only embedded EVM wallet. Ignored on Solana. */
+  creatorAddress: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
   /** THE price, in whole USD. Chain-agnostic and authoritative — stored as
    *  micro-USD. When present, `currency`/`mintPrice` are not used for pricing.
    *
@@ -214,6 +224,46 @@ export async function POST(req: Request) {
     }
   }
 
+  // ── EVM (Robinhood / Ethereum): the creator's wallet and the price ──
+  // Both resolved BEFORE the row is written, so a refusal leaves nothing
+  // behind. The creator must be one of the caller's own Privy embedded EVM
+  // wallets (the contract pins it immutably, and the app signs from it); the
+  // price must be convertible at the live ETH/USD rate (fail closed — an
+  // immutable mint price cannot be invented when the oracle is down).
+  const usdMicro = body.priceUsd != null ? BigInt(Math.round(body.priceUsd * 1_000_000)) : null;
+  let evmCreator: `0x${string}` | null = null;
+  if (chainToStore === "ROBINHOOD" || chainToStore === "ETHEREUM") {
+    // The USD price is the ONLY price an EVM collection has (the contract's
+    // wei is computed from it and can never be changed), so it must be SAID.
+    // A missing one used to be read as 0 and offered as an immutable free
+    // mint; an explicit 0 is still a free mint, because that is a choice.
+    if (usdMicro === null) {
+      return NextResponse.json(
+        { error: "PRICE_REQUIRED", message: "Set a mint price in USD for this collection — enter 0 for a free mint." },
+        { status: 400 }
+      );
+    }
+    evmCreator = await resolveEvmCreator(user.id, body.creatorAddress ?? null);
+    if (!evmCreator) {
+      return NextResponse.json(
+        {
+          error: "EVM_WALLET_REQUIRED",
+          message:
+            "An EVM collection is deployed from your Sigma embedded wallet, and none of your linked embedded EVM wallets matches. Sign in again so your Sigma wallet is linked.",
+        },
+        { status: 409 }
+      );
+    }
+    try {
+      await priceWeiFromMicroUsd(usdMicro);
+    } catch {
+      return NextResponse.json(
+        { error: "PRICE_UNAVAILABLE", message: "The ETH price feed isn't answering, so the mint price can't be set. Try again in a minute." },
+        { status: 503 }
+      );
+    }
+  }
+
   const limit = rateLimit(`collections:create:${user.id}`, {
     max: 10,
     windowMs: 10 * 60 * 1000,
@@ -250,10 +300,7 @@ export async function POST(req: Request) {
           mintPrice: mintPriceRaw,
           // Whole USD → micro-USD. Authoritative when present; the lamports
           // column above stays for legacy readers.
-          mintPriceMicroUsd:
-            body.priceUsd != null
-              ? BigInt(Math.round(body.priceUsd * 1_000_000))
-              : null,
+          mintPriceMicroUsd: usdMicro,
           chain: chainToStore,
           supply: body.supply,
           minted: 0,
@@ -271,6 +318,9 @@ export async function POST(req: Request) {
         },
         select: { id: true, slug: true },
       });
+      // EVM rows keep deployStatus at its default, NOT_DEPLOYED, until
+      // /api/collections/[id]/evm/confirm verifies the creator's deploy.
+      // (The enum has no PENDING; NOT_DEPLOYED + chain set IS "pending".)
       break;
     } catch (err) {
       lastErr = err;
@@ -294,6 +344,46 @@ export async function POST(req: Request) {
       { error: "SLUG_COLLISION", message: "Couldn't find a free URL for that name. Try a different one." },
       { status: 409 }
     );
+  }
+
+  // The EVM chain leg: the exact constructor arguments, computed HERE (the
+  // treasury, the oracle price, the supply, the royalty, the metadata root)
+  // for the creator's wallet to sign as a contract creation. /evm/confirm
+  // re-reads every one of them from the chain. If the offer cannot be built
+  // now (the oracle dropped between the check above and here), the row is
+  // saved and the collection page's "Deploy" retry asks /evm/deploy-args.
+  let evmOffer: EvmDeployOffer | null = null;
+  let evmOfferError: string | null = null;
+  if (evmCreator && (chainToStore === "ROBINHOOD" || chainToStore === "ETHEREUM")) {
+    try {
+      evmOffer = await buildEvmDeployOffer(
+        {
+          id: created.id,
+          name: body.name,
+          symbol: body.symbol,
+          supply: body.supply,
+          royaltyBps: body.royaltyBps,
+          mintPriceMicroUsd: usdMicro,
+        },
+        chainToStore,
+        evmCreator
+      );
+    } catch (e) {
+      // Logged, not returned: the oracle/RPC error text can carry an operator
+      // URL with an API key in it (review 2026-11-11).
+      console.error("[collections] EVM deploy offer failed:", e instanceof Error ? e.message : e);
+      evmOfferError = "the ETH price feed or the chain didn't answer";
+    }
+  }
+  if (evmOffer || evmOfferError) {
+    return NextResponse.json({
+      ok: true,
+      collectionId: created.id,
+      slug: created.slug,
+      onchain: evmOffer
+        ? { enabled: true, ...evmOffer }
+        : { enabled: true, status: "OFF", reason: `Saved; deploy it from the collection page (${evmOfferError}).` },
+    });
   }
 
   return NextResponse.json({

@@ -28,6 +28,14 @@ import type { MintChain } from "@/lib/mint/chains";
 import { isEvmMintChain, mintChainLabel, toSigmaChain } from "@/lib/mint/chains";
 import { CHAINS } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
+import {
+  EVM_APP_URL_ENV,
+  EVM_NFT_ORIGIN_REASON,
+  EVM_NFT_RPC_REASON,
+  EVM_NFT_TREASURY_REASON,
+  EVM_TREASURY_ENV,
+  evmNftReady,
+} from "@/lib/evm/nft/evmNftReadiness";
 
 export type AdapterReadiness =
   | { ready: true }
@@ -125,17 +133,23 @@ const SOLANA_SERVER_SIGN_REASON = "Solana collections and mints are signed in yo
 // cannot verify a Solana collection."
 const SOLANA_RPC_REASON = "Putting collections on Solana isn't available right now — try again shortly.";
 
-// Old developer wording: "Deploying an ERC-721 needs a funded key on this
-// chain, which this process does not hold and should not. The contract exists
-// (contracts/evm/SigmaNFTCollection.sol); deploy it with
-// `npm run deploy:evm:nft -- --execute` and record the address on the
-// Collection row."
-const EVM_DEPLOY_REASON = "Creating collections on this chain isn't available yet.";
+// ⚠️ 2026-11-10 — EVM DEPLOY IS NO LONGER AN OPERATOR STEP. The creator
+// deploys contracts/evm/SigmaBasicNFT.sol from their own Privy embedded wallet
+// (the create console / the collection page, useEvmNftCollection.ts) with
+// constructor arguments the SERVER computed (src/lib/evm/nft/evmNftServer.ts),
+// and /api/collections/[id]/evm/confirm re-reads the chain before recording.
+// So deploy readiness is a real per-deployment answer — evmNftReady(): Sigma's
+// EVM treasury configured, a permanent public app origin to write into the
+// contract's metadata root (2026-11-15: never the request's own host), and an
+// RPC for the chain — instead of the hardcoded refusal this used to be. Its refusal reasons are VIEWER COPY (founder
+// 2026-11-12: no raw internals reach the client); what is actually missing is
+// named in the server log by logReadinessRefusal() below.
 
 // Old developer wording: "On EVM the BUYER signs and pays for their own mint,
-// in their own wallet. That is a browser action through Privy (chain 4663 is
-// now declared in supportedChains), not something a server-only adapter can
-// or should do. This is a structural boundary, not a missing configuration."
+// in their own wallet. That is a browser action through Privy
+// (useEvmNftCollection.ts mint(), recorded by /api/collections/[id]/evm/mints),
+// not something a server-only adapter can or should do. This is a structural
+// boundary, not a missing configuration."
 const EVM_MINT_REASON = "On this chain you mint from your own wallet.";
 
 // Old developer wording: "No RPC configured." / "No RPC configured: <the
@@ -144,10 +158,17 @@ const READ_UNAVAILABLE_REASON = "Reading this chain isn't available right now �
 
 /** Machine codes for a refusal, so the server can log what is actually
  *  missing while the client only ever sees the viewer copy above. */
-type RefusalCode = "SOLANA_RPC_MISSING" | "EVM_DEPLOYER_ABSENT" | "RPC_MISSING" | "NO_ADAPTER";
+type RefusalCode =
+  | "SOLANA_RPC_MISSING"
+  | "EVM_TREASURY_MISSING"
+  | "EVM_APP_ORIGIN_UNUSABLE"
+  | "EVM_RPC_MISSING"
+  | "NO_ADAPTER";
 const REFUSAL_CODE = new Map<string, RefusalCode>([
   [SOLANA_RPC_REASON, "SOLANA_RPC_MISSING"],
-  [EVM_DEPLOY_REASON, "EVM_DEPLOYER_ABSENT"],
+  [EVM_NFT_TREASURY_REASON, "EVM_TREASURY_MISSING"],
+  [EVM_NFT_ORIGIN_REASON, "EVM_APP_ORIGIN_UNUSABLE"],
+  [EVM_NFT_RPC_REASON, "EVM_RPC_MISSING"],
 ]);
 
 /** Server log for a readiness refusal: the operator detail the viewer copy
@@ -157,11 +178,22 @@ export function logReadinessRefusal(where: string, chain: MintChain, r: AdapterR
   const code = REFUSAL_CODE.get(r.reason) ?? "NO_ADAPTER";
   if (code === "SOLANA_RPC_MISSING") {
     console.warn(`[${where}] ${chain}: SOLANA_RPC_URL is not configured, so the server cannot verify a Solana collection; saving it DB-only.`);
-  } else if (code === "EVM_DEPLOYER_ABSENT") {
+  } else if (code === "EVM_TREASURY_MISSING") {
     console.warn(
-      `[${where}] ${chain}: deploying an ERC-721 needs a funded key this process does not hold. ` +
-        "The contract is contracts/evm/SigmaNFTCollection.sol; deploy with `npm run deploy:evm:nft -- --execute` and record the address on the Collection row."
+      `[${where}] ${chain}: ${EVM_TREASURY_ENV} is not set, so this deployment has no EVM treasury to write into a collection ` +
+        "(the 1% mint fee and Sigma's royalty leg are paid to it, immutably). Set it to Sigma's EVM treasury address. " +
+        "The contract needs no operator deploy: the creator deploys contracts/evm/SigmaBasicNFT.sol from the create console."
     );
+  } else if (code === "EVM_APP_ORIGIN_UNUSABLE") {
+    // The value itself is not logged: it is public, but naming the variable
+    // and the rule is what the operator needs.
+    console.warn(
+      `[${where}] ${chain}: ${EVM_APP_URL_ENV} is not a usable public https origin (unset, not https, a localhost / .local value, ` +
+        "or this deployment's own per-deployment or per-branch host), so there is no permanent address to write into a collection's " +
+        "metadata root. The root is fixed in the contract at deploy and is never taken from the request. Set it to the app's stable public URL."
+    );
+  } else if (code === "EVM_RPC_MISSING") {
+    console.warn(`[${where}] ${chain}: no RPC is configured for this chain, so the server could not re-read a deploy.`);
   } else {
     console.warn(`[${where}] ${chain}: no mint adapter handles this chain.`);
   }
@@ -226,17 +258,27 @@ async function evmPublicClient(chain: MintChain) {
   });
 }
 
+/** The server-side deployCollection() stays refused: the creator signs the
+ *  deploy in their browser, never this process. */
+// Old developer wording: "EVM collections are deployed by the CREATOR's Privy
+// embedded wallet in the browser (SigmaBasicNFT via useEvmNftCollection.ts)
+// with arguments the server computed, and recorded through
+// /api/collections/[id]/evm/confirm. The server holds no key for it."
+const EVM_SERVER_DEPLOY_REASON = "On this chain you create the collection from your own wallet.";
+
 function evmAdapter(chain: MintChain): MintAdapter {
   const read = rpcReadiness(chain);
+  const evmChain = chain === "ROBINHOOD" ? "ROBINHOOD" : "ETHEREUM";
   return {
     chain,
-    readiness: () => ({ ready: false, reason: EVM_DEPLOY_REASON }),
+    // Read per call, not captured: the treasury env is what flips it.
+    readiness: () => evmNftReady(evmChain),
     capabilities: () => ({
       read,
-      deploy: { ready: false, reason: EVM_DEPLOY_REASON },
+      deploy: evmNftReady(evmChain),
       mint: { ready: false, reason: EVM_MINT_REASON },
     }),
-    ...refuse(EVM_DEPLOY_REASON, EVM_MINT_REASON),
+    ...refuse(EVM_SERVER_DEPLOY_REASON, EVM_MINT_REASON),
 
     async getMintedCount(contractAddress: string): Promise<number | null> {
       if (!read.ready) return null;
