@@ -19,7 +19,8 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentUser } from "@/lib/auth";
-import { getCollectionBySlug } from "@/lib/collections/getCollections";
+import { demoCollectionBySlug, getCollectionBySlug } from "@/lib/collections/getCollections";
+import { getDemoMode } from "@/lib/demoModeServer";
 import { CollectionCommunity } from "@/components/collections/CollectionCommunity";
 import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
 import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
@@ -35,7 +36,12 @@ export default async function CollectionProfilePage({
 }) {
   const { slug } = await params;
   const viewer = await getCurrentUser();
-  const c = await getCollectionBySlug(slug, viewer?.id ?? null);
+  // Real rows first; a marketplace SAMPLE card's slug resolves only for a
+  // viewer whose demo switch is on (founder 2026-11-10: mock collections
+  // route through like real ones). Off, a sample slug is a 404 as before.
+  const c =
+    (await getCollectionBySlug(slug, viewer?.id ?? null)) ??
+    demoCollectionBySlug(slug, await getDemoMode());
   if (!c) notFound();
 
   const minted = c.supply > 0 ? Math.round((c.minted / c.supply) * 100) : 0;
@@ -72,9 +78,14 @@ export default async function CollectionProfilePage({
           </h1>
           <p className="truncate text-[12.5px] text-ink-400">
             {c.symbol ? `${c.symbol} · ` : ""}by{" "}
-            <Link href={`/${c.creator.username}`} className="text-blue-400 hover:underline">
-              @{c.creator.username}
-            </Link>
+            {c.demo ? (
+              // A sample's creator is a stand-in handle, not an account.
+              <span className="text-ink-300">@{c.creator.username}</span>
+            ) : (
+              <Link href={`/${c.creator.username}`} className="text-blue-400 hover:underline">
+                @{c.creator.username}
+              </Link>
+            )}
           </p>
         </div>
       </div>
@@ -140,11 +151,22 @@ export default async function CollectionProfilePage({
       {/* Items — paginated and lazy-loaded from the first render. A
           10,000-piece collection must open as fast as a 40-piece one, so this
           never asks for "all items". */}
-      <CollectionItemGrid collectionId={c.id} glyph={c.glyph} />
+      {/* A SAMPLE has no items and no community behind it: both read and
+          write by collection id, and a demo id names no row. Say so instead
+          of rendering two panels that would fail on their first fetch. */}
+      {c.demo ? (
+        <p className="mt-8 px-4 text-[13px] text-ink-400 sm:px-6">
+          Sample collection, shown with demo data on. Items and community open on real drops.
+        </p>
+      ) : (
+        <>
+          <CollectionItemGrid collectionId={c.id} glyph={c.glyph} />
 
-      <div className="mt-8 px-4 sm:px-6">
-        <CollectionCommunity collectionId={c.id} name={c.name} />
-      </div>
+          <div className="mt-8 px-4 sm:px-6">
+            <CollectionCommunity collectionId={c.id} name={c.name} />
+          </div>
+        </>
+      )}
     </div>
   );
 }

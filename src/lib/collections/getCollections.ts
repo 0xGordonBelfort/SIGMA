@@ -14,6 +14,7 @@ import { demoCohortCollections } from "@/lib/diamonds/demoCohort";
 import type { CollectionVM, CollectionCurrency } from "./types";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import { getBadgesForUsers } from "@/lib/badges";
+import { landingFixtureBySlug } from "./landingFixtures";
 
 import { toDisplay, toRawUnits } from "./clientUnits";
 export { toDisplay, toRawUnits };
@@ -279,4 +280,49 @@ export async function getCollectionBySlug(
     /* decoration only */
   }
   return toVM(row, badgeMap, viewerId);
+}
+
+/**
+ * The page for a SAMPLE collection — the marketplace's mock cards open
+ * /collections/[slug] like real ones (founder 2026-11-10), so the slugs they
+ * carry have to resolve to something other than a 404.
+ *
+ * Only for a viewer whose demo switch is on (`demo`, read by the page and
+ * passed in) — the same gate the cards themselves sit behind — and only
+ * AFTER the real lookup missed, so a sample can never shadow a real
+ * collection that takes its slug. The demo cohort (the Diamonds-tab board)
+ * is searched first, then the Collections tab's landing fixtures.
+ *
+ * Marked `demo: true`: the page renders no chain panel, no mint, no item
+ * grid and no community for it, because nothing sits behind it to read or
+ * write. Money it cannot know stays absent (mintPriceUsd undefined → "—").
+ */
+export function demoCollectionBySlug(slug: string, demo: boolean): CollectionVM | null {
+  if (!demo) return null;
+  const cohort = demoCohortCollections(demo).find((c) => c.slug === slug);
+  if (cohort) return cohort;
+  const f = landingFixtureBySlug(slug);
+  if (!f) return null;
+  return {
+    id: `demo-landing-${f.id}`,
+    slug: f.slug,
+    name: f.name,
+    description: "Sample collection — demo data, not a live drop.",
+    bannerUrl: f.bannerUrl,
+    avatarUrl: f.avatarUrl,
+    glyph: f.glyph,
+    tier: f.tier,
+    currency: "SOL",
+    mintPrice: 0,
+    supply: f.items,
+    minted: f.minted,
+    status: f.minted >= f.items ? "SOLD_OUT" : "LIVE",
+    clockIso: null,
+    hearts: 0,
+    diamonds: 0,
+    verified: f.verified,
+    creator: { username: "sigma", avatarUrl: null, badges: [] },
+    viewerIsCreator: false,
+    demo: true,
+  };
 }

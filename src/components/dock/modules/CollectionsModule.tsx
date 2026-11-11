@@ -88,6 +88,7 @@ import {
 } from "@/lib/marketplace/client";
 import { money, count as fmtCount, WITHHELD } from "@/lib/marketplace/money";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { LANDING_FIXTURE_ROWS, collectionHref } from "@/lib/collections/landingFixtures";
 
 /** The pill row (founder 2026-10-08). Two deliberate absences: Photography,
  *  dropped for now, and DIAMONDS — those have their own tab and their own
@@ -131,21 +132,10 @@ const MAX_TAKE = 96;
    the fixture may stand in for the SHAPE of the list, never for numbers
    nobody can produce. The floors are kept because a floor column with twelve
    em dashes is not a reviewable design; the banner above the rows says they
-   are samples, and no row is clickable while they are showing. */
-const FIXTURE_ROWS: CollectionCardish[] = [
-  { id: "netizens", slug: "netizens", name: "Netizens", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◇", tier: "blue", items: 2494, minted: 2494, chain: "Solana", category: "PFPs", floorUsd: 35.1, change24hPct: null, vol24hUsd: null, art: { ground: "#0B1526", wash: ["#12294A", "#1C4472"], disc: "#3A63A8" } },
-  { id: "paper", slug: "paper-hands", name: "Paper Hands", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◈", tier: null, items: 888, minted: 888, chain: "Ethereum", category: "PFPs", floorUsd: 92.63, change24hPct: null, vol24hUsd: null, art: { ground: "#140B16", wash: ["#2A1130", "#441C4E"], disc: "#9A3AA8" } },
-  { id: "candle", slug: "green-candle-club", name: "Green Candle Club", symbol: null, verified: false, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: "green", items: 5000, minted: 4120, chain: "Solana", category: "Art", floorUsd: 1.49, change24hPct: null, vol24hUsd: null, art: { ground: "#0B1612", wash: ["#122A22", "#1C4435"], disc: "#3AA87E" } },
-  { id: "golden", slug: "golden-hour", name: "Golden Hour", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◉", tier: "gold", items: 1200, minted: 1200, chain: "Solana", category: "404", floorUsd: 32.31, change24hPct: null, vol24hUsd: null, art: { ground: "#10100B", wash: ["#2A2411", "#4A3D1C"], disc: "#A8873A" } },
-  { id: "trench", slug: "trenchers", name: "Trenchers", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◈", tier: null, items: 3333, minted: 2890, chain: "Robinhood", category: "Gaming", floorUsd: 5.2, change24hPct: null, vol24hUsd: null, art: { ground: "#0B0F16", wash: ["#111A30", "#1C284E"], disc: "#3A4FA8" } },
-  { id: "bigred", slug: "big-red-originals", name: "Big Red Originals", symbol: null, verified: false, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 444, minted: 444, chain: "Ethereum", category: "Gaming", floorUsd: 110.96, change24hPct: null, vol24hUsd: null, art: { ground: "#160B0B", wash: ["#301112", "#4E1C1E"], disc: "#A83A3F" } },
-  { id: "cue", slug: "cue-cards", name: "Cue Cards", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◇", tier: "blue", items: 10000, minted: 7400, chain: "Solana", category: "TCG", floorUsd: 0.61, change24hPct: null, vol24hUsd: null, art: { ground: "#0B1612", wash: ["#122A22", "#1C4435"], disc: "#3AA87E" } },
-  { id: "scans", slug: "vault-scans", name: "Vault Scans", symbol: null, verified: false, avatarUrl: null, bannerUrl: null, glyph: "◈", tier: null, items: 2100, minted: 980, chain: "Solana", category: "404", floorUsd: 27.61, change24hPct: null, vol24hUsd: null, art: { ground: "#0B1526", wash: ["#12294A", "#1C4472"], disc: "#3A63A8" } },
-  { id: "tickets", slug: "golden-tickets", name: "Golden Tickets", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◉", tier: "gold", items: 777, minted: 777, chain: "Ethereum", category: "TCG", floorUsd: 441.2, change24hPct: null, vol24hUsd: null, art: { ground: "#140B16", wash: ["#2A1130", "#441C4E"], disc: "#9A3AA8" } },
-  { id: "delta", slug: "delta-seats", name: "Delta Seats", symbol: null, verified: false, avatarUrl: null, bannerUrl: null, glyph: "◆", tier: null, items: 1024, minted: 512, chain: "Robinhood", category: "TCG", floorUsd: 9.99, change24hPct: null, vol24hUsd: null, art: { ground: "#0B1612", wash: ["#122A22", "#1C4435"], disc: "#3AA87E" } },
-  { id: "halving", slug: "halving-club", name: "Halving Club", symbol: null, verified: true, avatarUrl: null, bannerUrl: null, glyph: "◈", tier: null, items: 2100, minted: 2100, chain: "Solana", category: "404", floorUsd: 84.9, change24hPct: null, vol24hUsd: null, art: { ground: "#10100B", wash: ["#2A2411", "#4A3D1C"], disc: "#A8873A" } },
-  { id: "tape", slug: "ticker-tape", name: "Ticker Tape", symbol: null, verified: false, avatarUrl: null, bannerUrl: null, glyph: "◇", tier: null, items: 640, minted: 300, chain: "Robinhood", category: "Art", floorUsd: 18.6, change24hPct: null, vol24hUsd: null, art: { ground: "#0B0F16", wash: ["#111A30", "#1C284E"], disc: "#3A4FA8" } },
-];
+   are samples. The rows now live in lib/collections/landingFixtures.ts and
+   open /collections/[slug] like real rows (founder 2026-11-10), where the page
+   resolves them for a viewer whose demo switch is on. */
+const FIXTURE_ROWS = LANDING_FIXTURE_ROWS;
 
 const COLS = "grid grid-cols-[minmax(0,1fr)_125px] items-center gap-x-3";
 
@@ -555,8 +545,9 @@ export function CollectionsModule() {
             // and it CARRIES THE COLLECTION. The slug, not the id: it is the
             // readable key and resolveCollectionKey() accepts either.
             //
-            // Dev mount, so it lands on the /preview replica of that layer.
-            const href = `/preview?view=collection&collection=${encodeURIComponent(r.slug)}`;
+            // The real collection page, not the /preview replica it used to
+            // open (founder 2026-11-10: every card goes to /collections/).
+            const href = collectionHref(r.slug);
             const body = (
               <>
                 <span className="flex min-w-0 items-center gap-3">
@@ -594,20 +585,12 @@ export function CollectionsModule() {
               </>
             );
 
-            // A SAMPLE ROW REFUSES OUT LOUD INSTEAD OF NAVIGATING. There is no
-            // collection behind it, so a click would open the page's fallback
-            // under this row's name — which is worse than a click that
-            // doesn't happen and says why.
-            return isSample ? (
-              <div
-                key={r.id}
-                aria-disabled="true"
-                title="Sample row — there is no collection behind it to open."
-                className={cn(COLS, "w-full cursor-not-allowed px-4 py-[10px] text-left opacity-60")}
-              >
-                {body}
-              </div>
-            ) : (
+            // SAMPLE ROWS NAVIGATE TOO (founder 2026-11-10: "mock collections
+            // route through like real ones will"). They used to refuse,
+            // because no page sat behind them; /collections/[slug] now
+            // resolves a sample slug for a viewer whose demo switch is on,
+            // and that switch is the only way these rows are ever showing.
+            return (
               <button
                 key={r.id}
                 type="button"
