@@ -57,7 +57,7 @@ export default async function CollectionProfilePage({
       </div>
 
       {/* ── Identity row: the GRAPHIC, not the banner ── */}
-      <div className="-mt-10 flex items-end gap-4 px-4 sm:px-6">
+      <div className="relative z-10 -mt-10 flex items-end gap-4 px-4 sm:px-6">
         <div className="h-20 w-20 shrink-0 overflow-hidden rounded-2xl border-2 border-ink-900 bg-ink-800 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.9)]">
           {c.avatarUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
