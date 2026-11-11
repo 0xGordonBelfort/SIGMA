@@ -41,6 +41,7 @@
 // that is not there.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { collectionHref, landingFixtureById } from "@/lib/collections/landingFixtures";
 import { Palette } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
@@ -170,6 +171,9 @@ function BleedColumn({
 
 interface HeroCollection {
   id: string;
+  /** Where the slide opens: /collections/[slug]. A real row's own slug; a
+   *  fixture slide's comes from lib/collections/landingFixtures.ts. */
+  slug?: string;
   /** ⚠️ REAL UPLOADED ARTWORK, WHEN THERE IS ANY. Absent on every fixture
    *  slide — those are drawn from the `art` palette below. A real
    *  collection that HAS a banner should show it rather than a procedural
@@ -543,6 +547,18 @@ function HeroSlide({
           </svg>
         ))}
       </div>
+      {/* THE WAY IN (founder 2026-11-10). A stretched link LAST, so it sits
+          above the two full-cover scrims — a link inside the text block
+          would be under them and take no clicks. Nothing else on the slide
+          is interactive, so covering it all costs nothing. */}
+      {c.slug ? (
+        <Link
+          href={collectionHref(c.slug)}
+          aria-label={`Open ${c.name}`}
+          className="absolute inset-0 z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white"
+          style={{ borderRadius: px(10) }}
+        />
+      ) : null}
     </article>
   );
 }
@@ -971,9 +987,12 @@ const TRENDING: TrendRow[] = [
  *  height all move together. */
 function Card404({ t, scale }: { t: TrendRow; scale: number }) {
   const px = (n: number) => `${(n * scale).toFixed(2)}px`;
+  const slug = landingFixtureById(t.id)?.slug;
   return (
-    <div
-      className="flex items-center border border-ink-700 bg-ink-800"
+    <Link
+      href={collectionHref(slug ?? t.id)}
+      aria-label={`Open ${t.name}`}
+      className="flex items-center border border-ink-700 bg-ink-800 transition-colors hover:border-ink-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
       style={{
         height: px(110),
         gap: px(16),
@@ -1031,7 +1050,7 @@ function Card404({ t, scale }: { t: TrendRow; scale: number }) {
           strokeLinejoin="round"
         />
       </svg>
-    </div>
+    </Link>
   );
 }
 
@@ -1057,6 +1076,7 @@ function realToHero(c: CollectionCard, demo: boolean): HeroCollection {
         : `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
   return {
     id: c.id,
+    slug: c.slug,
     bannerUrl: c.bannerUrl,
     name: c.name,
     creator: demo ? c.symbol ?? c.chain ?? "sigma" : null,
@@ -1139,7 +1159,7 @@ export function MarketplaceCollectionsLanding() {
       rows && rows.length > 0
         ? rows.slice(0, 6).map((c) => realToHero(c, demo))
         : demo
-          ? COLLECTIONS
+          ? COLLECTIONS.map((c) => ({ ...c, slug: landingFixtureById(c.id)?.slug }))
           : [],
     [rows, demo]
   );
