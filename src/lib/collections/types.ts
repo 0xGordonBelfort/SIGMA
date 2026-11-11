@@ -23,6 +23,9 @@ export interface CollectionVM {
   /** Banner art; glyph fallback on the tier tone when null. */
   bannerUrl: string | null;
   avatarUrl: string | null;
+  /** COVER — unrevealed art (image, GIF or video), shown until reveal
+   *  (revealed = minted out). Null/absent: the avatar stands in. */
+  coverUrl?: string | null;
   glyph: string;
   /** Media tone — "gold" | "blue" | "green" | null (violet mystery tone). */
   tier: "gold" | "blue" | "green" | null;

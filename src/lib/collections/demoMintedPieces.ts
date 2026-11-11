@@ -45,3 +45,33 @@ export function demoMintedPieces(
     };
   });
 }
+
+export type DemoFloorListing = {
+  id: string;
+  index: null;
+  imageUrl: string;
+  priceUsd: number;
+  mock: true;
+};
+
+/** DEMO-ONLY sample FLOOR LISTINGS for a revealed (minted-out) collection's
+ *  Buy rail: seeded art, asks climbing gently from the collection's floor,
+ *  cheapest first. Same rules as demoMintedPieces — never written anywhere,
+ *  [] with the demo switch off, and they open no ticket. */
+export function demoFloorListings(
+  collectionKey: string,
+  count: number,
+  floorUsd: number | null,
+  demo: boolean
+): DemoFloorListing[] {
+  if (!demo || count <= 0) return [];
+  const floor = floorUsd != null && floorUsd > 0 ? floorUsd : 25;
+  return Array.from({ length: count }, (_, i) => ({
+    id: `demo-listing-${collectionKey}-${i}`,
+    index: null,
+    imageUrl: `https://picsum.photos/seed/${encodeURIComponent(collectionKey)}-listing-${i}/416/416`,
+    // +2.5% per step, rounded to cents — a believable ladder off the floor.
+    priceUsd: Math.round(floor * (1 + i * 0.025) * 100) / 100,
+    mock: true as const,
+  }));
+}

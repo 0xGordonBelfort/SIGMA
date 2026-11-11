@@ -1,111 +1,193 @@
 "use client";
 
-// CollectionMintedRail — the brand page's minted-pieces carousel, below the
-// bio and FULL WIDTH of the main column (founder 2026-11-11 pivot), styled
-// as the Terminal's Trending Now rail (TrendingCueRail + TrendingRailCard):
+// CollectionMintedRail — the brand page's carousel, below the bio, FULL
+// WIDTH of the main column, in the Terminal's Trending Now rail grammar
+// (TrendingCueRail + TrendingRailCard): the bordered-icon header, art cards
+// that zoom slightly on hover, and the -50% marquee on a linear loop, paused
+// while hovered and run only when one copy of the set overflows the rail.
+// Cards are 208×208 squares — the size the carousel had on the banner
+// (founder 2026-11-11: "don't shrink it to fit the new spot").
 //
-//   • the same section header — a bordered rounded icon tile + an uppercase
-//     black-weight label in the accent colour;
-//   • the same card grammar — full-bleed art that zooms slightly on hover,
-//     the always-on legibility gradient, the identity bottom-left — but at
-//     the size the carousel had on the banner, 208×208 squares (founder
-//     2026-11-11: "don't shrink it to fit the new spot"), not Trending's
-//     212×132;
-//   • the same marquee: the set doubled and translated -50% on a 48s linear
-//     loop, paused while hovered, clipped on X only. It only runs when one
-//     copy of the set is WIDER than the rail — a short set sits still
-//     instead of chasing its own tail across an empty track.
+// TWO STATES (founder 2026-11-11). Reveal = minted out (the founder's
+// pick — no reveal column; the page derives it from status/minted/supply).
 //
-// HOVER (or keyboard focus) on a card reveals a longer rounded rectangle
-// across its bottom holding the mint price and the Mint button. The button
-// goes to the mint surface, where the real mint lives; a click anywhere
-// else on the card opens that piece's semi-expanded NFT ticket (the
-// platform's "semi first, then expand" rule).
+//   MINTING — pre-reveal. Header "Minting". One card per minted piece, every
+//     one showing the collection's COVER graphic (Collection.coverUrl — an
+//     image, GIF or looping video; the main graphic stands in when there is
+//     none), with its number. Hover: a long rounded bar with the mint price
+//     and a "Mint" button to the mint surface.
+//
+//   BUY — revealed (minted out). Header "Buy". The TOP 20 FLOOR LISTINGS —
+//     the 20 lowest asks, cheapest first (items route, status=listed,
+//     sort=price-asc). Just art: no numbers, no labels. Hover: the bar with
+//     that listing's price under "Floor" and a "Buy" button, which opens the
+//     piece's semi-expanded NFT ticket — where the buy flow lives.
+//
+// DEMO TOP-UP (lib/collections/demoMintedPieces.ts): behind the viewer's
+// demo switch either state pads to DEMO_RAIL_TARGET with sample art so the
+// row reads full. Nothing is written anywhere; demo off shows real data
+// only; sample cards open no ticket.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Images } from "lucide-react";
+import { ShoppingBag, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useOpenNftSemi } from "@/components/dock/useOpenNftSemi";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
-import { DEMO_RAIL_TARGET, demoMintedPieces } from "@/lib/collections/demoMintedPieces";
+import {
+  DEMO_RAIL_TARGET,
+  demoFloorListings,
+  demoMintedPieces,
+} from "@/lib/collections/demoMintedPieces";
+import { CoverMedia } from "./CoverMedia";
 
-type Piece = {
-  id: string;
-  itemIndex: number | null;
-  imageUrl: string | null;
-  /** Display number override (demo pieces). */
-  label?: string;
-  /** A demo fixture — no row behind it, so it opens no NFT ticket. */
-  mock?: boolean;
-};
-
-/** How many recent minted pieces the rail shows. */
-const RAIL_TAKE = 24;
+/** The live rail's depth: the top twenty floor listings. */
+const BUY_TAKE = 20;
+/** How many recent minted pieces the minting rail shows. */
+const MINT_TAKE = 24;
 
 const HOVER_REVEAL =
   "opacity-0 transition-opacity duration-200 group-hover/cue:opacity-100 group-focus-within/cue:opacity-100";
 
+/** One card's content, whichever state produced it. */
+type Card = {
+  id: string;
+  /** Art for a BUY card (the piece's own); MINTING cards all show the cover. */
+  imageUrl: string | null;
+  /** 0-based item index — what the NFT ticket opens. Null = no ticket. */
+  index: number | null;
+  /** MINTING only: the number shown ("#3"). */
+  label: string | null;
+  /** BUY only: the ask, whole USD. */
+  priceUsd: number | null;
+  mock: boolean;
+};
+
+function usd(n: number): string {
+  return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+const ACTION_CLASS =
+  "inline-flex h-7 shrink-0 items-center rounded-full bg-green-400 px-3.5 text-[11px] font-extrabold uppercase tracking-wide text-black transition-colors hover:bg-green-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white";
+
 export function CollectionMintedRail({
+  mode,
   collectionId,
   collectionKey,
   collectionName,
   mintHref,
-  mintLabel,
   priceLabel,
-  priceCaption,
+  floorUsd,
+  coverUrl,
   avatarUrl,
   glyph,
 }: {
-  /** Null for a demo SAMPLE — no row, nothing minted. */
+  /** "minting" pre-reveal, "buy" once revealed (minted out). */
+  mode: "minting" | "buy";
+  /** Null for a demo SAMPLE — no row behind it. */
   collectionId: string | null;
-  /** Slug — what the NFT ticket resolves the collection by. */
+  /** Slug — what the NFT ticket and the items route resolve by. */
   collectionKey: string;
   collectionName: string;
   mintHref: string;
-  /** The button's word: "Mint", "Sold out", "View". */
-  mintLabel: string;
-  /** "$1", "Free", "—". */
+  /** MINTING: the mint price ("$1", "Free", "—"). */
   priceLabel: string;
-  /** "Mint" while minting, "Floor" once minted out. */
-  priceCaption: string;
+  /** BUY: the collection floor, seeding the demo listing ladder. */
+  floorUsd: number | null;
+  coverUrl: string | null;
   avatarUrl: string | null;
   glyph: string;
 }) {
-  const [real, setPieces] = useState<Piece[] | null>(collectionId ? null : []);
-  const { openNftSemi, portal } = useOpenNftSemi();
-  // DEMO TOP-UP: with the viewer's demo switch on, sample pieces fill the
-  // rail to DEMO_RAIL_TARGET so it reads as a full row (lib/collections/
-  // demoMintedPieces.ts). Off, real mints only. Real pieces always lead.
   const demo = useDemoMode();
-  const pieces: Piece[] | null =
-    real === null
-      ? null
-      : [
-          ...real,
-          ...demoMintedPieces(collectionKey, DEMO_RAIL_TARGET - real.length, real.length + 1, demo),
-        ];
-  const hasMock = pieces?.some((p) => p.mock) ?? false;
+  const { openNftSemi, portal } = useOpenNftSemi();
+  const [real, setReal] = useState<Card[] | null>(null);
 
   useEffect(() => {
-    if (!collectionId) return;
     let cancelled = false;
-    fetch(`/api/collections/${encodeURIComponent(collectionId)}/minted?take=${RAIL_TAKE}`, {
-      cache: "no-store",
-    })
-      .then((r) => (r.ok ? r.json() : { items: [] }))
-      .then((b: { items?: Piece[] }) => {
-        if (!cancelled) setPieces(Array.isArray(b.items) ? b.items : []);
-      })
-      .catch(() => {
-        if (!cancelled) setPieces([]);
-      });
+    setReal(null);
+    const done = (cards: Card[]) => {
+      if (!cancelled) setReal(cards);
+    };
+    if (mode === "minting") {
+      if (!collectionId) {
+        done([]);
+      } else {
+        fetch(`/api/collections/${encodeURIComponent(collectionId)}/minted?take=${MINT_TAKE}`, {
+          cache: "no-store",
+        })
+          .then((r) => (r.ok ? r.json() : { items: [] }))
+          .then((b: { items?: { id: string; itemIndex: number | null }[] }) =>
+            done(
+              (b.items ?? []).map((m) => ({
+                id: m.id,
+                imageUrl: null,
+                index: m.itemIndex,
+                label: m.itemIndex != null ? `#${m.itemIndex + 1}` : null,
+                priceUsd: null,
+                mock: false,
+              }))
+            )
+          )
+          .catch(() => done([]));
+      }
+    } else {
+      // A sample slug has no row, so the items route 404s; the empty result
+      // falls through to the demo ladder below.
+      fetch(
+        `/api/marketplace/collections/${encodeURIComponent(collectionKey)}/items?status=listed&sort=price-asc&take=${BUY_TAKE}`,
+        { cache: "no-store" }
+      )
+        .then((r) => (r.ok ? r.json() : { items: [] }))
+        .then(
+          (b: {
+            items?: { id: string; index: number; imageUrl: string | null; priceUsd: number | null; listed: boolean }[];
+          }) =>
+            done(
+              (b.items ?? [])
+                .filter((i) => i.listed && i.priceUsd != null)
+                .slice(0, BUY_TAKE)
+                .map((i) => ({
+                  id: i.id,
+                  imageUrl: i.imageUrl,
+                  index: i.index,
+                  label: null,
+                  priceUsd: i.priceUsd,
+                  mock: false,
+                }))
+            )
+        )
+        .catch(() => done([]));
+    }
     return () => {
       cancelled = true;
     };
-  }, [collectionId]);
+  }, [mode, collectionId, collectionKey]);
 
-  // Marquee only when one copy overflows the viewport (see header).
+  // Real data leads; the demo switch tops the row up.
+  const cards: Card[] | null =
+    real === null
+      ? null
+      : mode === "minting"
+        ? [
+            ...real,
+            ...demoMintedPieces(collectionKey, DEMO_RAIL_TARGET - real.length, real.length + 1, demo).map(
+              (p): Card => ({ id: p.id, imageUrl: null, index: null, label: p.label, priceUsd: null, mock: true })
+            ),
+          ]
+        : [
+            ...real,
+            ...demoFloorListings(
+              collectionKey,
+              DEMO_RAIL_TARGET - real.length,
+              real[real.length - 1]?.priceUsd ?? floorUsd,
+              demo
+            ).map(
+              (l): Card => ({ id: l.id, imageUrl: l.imageUrl, index: null, label: null, priceUsd: l.priceUsd, mock: true })
+            ),
+          ];
+  const hasMock = cards?.some((c) => c.mock) ?? false;
+
+  // Marquee only when one copy overflows the viewport.
   const viewportRef = useRef<HTMLDivElement>(null);
   const setRef = useRef<HTMLDivElement>(null);
   const [overflowing, setOverflowing] = useState(false);
@@ -117,6 +199,7 @@ export function CollectionMintedRail({
     mq.addEventListener("change", on);
     return () => mq.removeEventListener("change", on);
   }, []);
+  const count = cards?.length ?? 0;
   useLayoutEffect(() => {
     const vp = viewportRef.current;
     const set = setRef.current;
@@ -127,51 +210,48 @@ export function CollectionMintedRail({
     ro.observe(vp);
     ro.observe(set);
     return () => ro.disconnect();
-  }, [pieces?.length]);
+  }, [count]);
   const animate = overflowing && !reducedMotion;
 
-  const n = pieces?.length ?? 0;
+  const cover = coverUrl ?? avatarUrl;
   const renderSet = (copy: number) =>
-    n > 0 && pieces ? (
-      pieces.map((p) => (
+    count > 0 && cards ? (
+      cards.map((c) => (
         <RailCard
-          key={`${p.id}-${copy}`}
-          piece={p}
-          collectionName={collectionName}
-          avatarUrl={avatarUrl}
+          key={`${c.id}-${copy}`}
+          mode={mode}
+          card={c}
+          cover={cover}
           glyph={glyph}
+          collectionName={collectionName}
           mintHref={mintHref}
-          mintLabel={mintLabel}
           priceLabel={priceLabel}
-          priceCaption={priceCaption}
           tabbable={copy === 0}
           onOpen={
-            p.itemIndex != null && !p.mock
-              ? () => openNftSemi({ collectionKey, itemIndex: p.itemIndex as number })
+            c.index != null && !c.mock
+              ? () => openNftSemi({ collectionKey, itemIndex: c.index as number })
               : undefined
           }
         />
       ))
     ) : (
-      // Nothing minted (or a sample, or loading): one card fronted by the
-      // collection graphic — the mint bar still works, it is the way in.
       <RailCard
         key={`empty-${copy}`}
-        piece={null}
-        loading={pieces === null}
-        collectionName={collectionName}
-        avatarUrl={avatarUrl}
+        mode={mode}
+        card={null}
+        loading={cards === null}
+        cover={cover}
         glyph={glyph}
+        collectionName={collectionName}
         mintHref={mintHref}
-        mintLabel={mintLabel}
         priceLabel={priceLabel}
-          priceCaption={priceCaption}
         tabbable={copy === 0}
       />
     );
 
+  const HeaderIcon = mode === "minting" ? Sparkles : ShoppingBag;
   return (
-    <section data-testid="collection-minted-rail" className="relative mt-6 pb-1 pt-1.5">
+    <section data-testid="collection-minted-rail" data-mode={mode} className="relative mt-6 pb-1 pt-1.5">
       <style>{`
         @keyframes sigma-minted-marquee {
           from { transform: translateX(0); }
@@ -182,12 +262,14 @@ export function CollectionMintedRail({
       {/* Header — Trending Now's grammar: bordered icon tile + label. */}
       <div className="mb-1.5 flex items-center gap-2 px-4 text-[13px] font-black uppercase tracking-wider text-green-400 sm:px-6">
         <span className="inline-flex h-5 w-5 items-center justify-center rounded-md border border-green-400/50 bg-green-400/10 text-green-400">
-          <Images size={12} />
+          <HeaderIcon size={12} />
         </span>
-        Minted
-        {/* The count is the REAL mint count; hidden while demo pieces pad
-            the row, so a fixture never inflates a figure. */}
-        {n > 0 && !hasMock ? <span className="text-[11px] font-bold tabular-nums text-ink-500">{n}</span> : null}
+        <span data-testid="collection-rail-label">{mode === "minting" ? "Minting" : "Buy"}</span>
+        {/* The count is REAL; hidden while demo cards pad the row, so a
+            fixture never inflates a figure. */}
+        {count > 0 && !hasMock ? (
+          <span className="text-[11px] font-bold tabular-nums text-ink-500">{count}</span>
+        ) : null}
       </div>
 
       <div ref={viewportRef} className="group/marquee relative overflow-x-clip overflow-y-visible px-4 sm:px-6">
@@ -199,7 +281,7 @@ export function CollectionMintedRail({
             animate
               ? {
                   animationName: "sigma-minted-marquee",
-                  animationDuration: `${Math.max(24, n * 4)}s`,
+                  animationDuration: `${Math.max(24, count * 4)}s`,
                   animationTimingFunction: "linear",
                   animationIterationCount: "infinite",
                 }
@@ -209,8 +291,6 @@ export function CollectionMintedRail({
           <div ref={setRef} className="flex gap-2">
             {renderSet(0)}
           </div>
-          {/* The second copy exists only while looping — it is what makes
-              the -50% translate seamless. */}
           {animate ? (
             <div className="flex gap-2" aria-hidden>
               {renderSet(1)}
@@ -224,32 +304,58 @@ export function CollectionMintedRail({
 }
 
 function RailCard({
-  piece,
+  mode,
+  card,
   loading = false,
-  collectionName,
-  avatarUrl,
+  cover,
   glyph,
+  collectionName,
   mintHref,
-  mintLabel,
   priceLabel,
-  priceCaption,
   tabbable,
   onOpen,
 }: {
-  piece: Piece | null;
+  mode: "minting" | "buy";
+  card: Card | null;
   loading?: boolean;
-  collectionName: string;
-  avatarUrl: string | null;
+  cover: string | null;
   glyph: string;
+  collectionName: string;
   mintHref: string;
-  mintLabel: string;
   priceLabel: string;
-  /** "Mint" while minting, "Floor" once minted out. */
-  priceCaption: string;
   tabbable: boolean;
   onOpen?: () => void;
 }) {
-  const src = piece?.imageUrl ?? avatarUrl;
+  const buy = mode === "buy";
+  // MINTING: every piece is unrevealed, so every card shows the cover.
+  // BUY: the piece's own art; the cover/graphic only stands in when the
+  // piece has no composited art yet.
+  const art = buy ? card?.imageUrl ?? cover : cover;
+
+  // BUY on a real listing opens the ticket (the buy flow lives there); a
+  // sample listing has no row, so its Buy goes to the mint surface instead
+  // of a ticket that would 404. MINT always goes to the mint surface.
+  const action =
+    buy && onOpen ? (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen();
+        }}
+        tabIndex={tabbable ? 0 : -1}
+        className={ACTION_CLASS}
+      >
+        Buy
+      </button>
+    ) : (
+      <Link href={mintHref} onClick={(e) => e.stopPropagation()} tabIndex={tabbable ? 0 : -1} className={ACTION_CLASS}>
+        {buy ? "Buy" : "Mint"}
+      </Link>
+    );
+
+  const price = buy ? (card?.priceUsd != null ? usd(card.priceUsd) : "—") : priceLabel;
+
   return (
     <div
       role={onOpen ? "button" : undefined}
@@ -271,18 +377,8 @@ function RailCard({
       <div className="relative h-[208px] overflow-hidden rounded-xl border border-white/10 bg-ink-900 transition-colors duration-150 group-hover/cue:border-white/30">
         {/* Full-bleed art — zooms slightly on hover. */}
         <div className="absolute inset-0 transition-transform duration-300 ease-out group-hover/cue:scale-[1.06]">
-          {src ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={src}
-              alt=""
-              aria-hidden
-              loading="lazy"
-              decoding="async"
-              // A piece without composited art shows the collection
-              // graphic, dimmed so it does not read as the piece's own art.
-              className={cn("absolute inset-0 h-full w-full object-cover", !piece?.imageUrl && "opacity-75")}
-            />
+          {art ? (
+            <CoverMedia url={art} className="absolute inset-0" />
           ) : (
             <span aria-hidden className="absolute inset-0 flex items-center justify-center text-[58px] leading-none text-white/40">
               {glyph}
@@ -290,37 +386,38 @@ function RailCard({
           )}
         </div>
 
-        {/* Legibility gradient — always on so the resting identity reads. */}
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-[58%] bg-gradient-to-t from-black/85 via-black/35 to-transparent"
-        />
-
-        {/* REST identity, bottom-left — gives way to the mint bar on hover. */}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2 transition-opacity duration-200 group-hover/cue:opacity-0 group-focus-within/cue:opacity-0">
-          <span
-            className="block truncate text-[11.5px] font-extrabold tracking-tight text-white"
-            style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
-          >
-            {collectionName}
+        {!buy ? (
+          <>
+            {/* Legibility gradient + identity — MINTING only. The BUY rail
+                is just art (founder: "no numbers, no labels"). */}
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-[58%] bg-gradient-to-t from-black/85 via-black/35 to-transparent"
+            />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2 transition-opacity duration-200 group-hover/cue:opacity-0 group-focus-within/cue:opacity-0">
+              <span
+                className="block truncate text-[11.5px] font-extrabold tracking-tight text-white"
+                style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
+              >
+                {collectionName}
+              </span>
+              <span
+                className="mt-0.5 block text-[17px] font-extrabold tabular-nums leading-none text-white"
+                style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
+              >
+                {card ? card.label ?? "Minted" : loading ? "Loading…" : "Nothing minted yet"}
+              </span>
+            </div>
+          </>
+        ) : !card ? (
+          // BUY with nothing listed: one line so the row is never a blank
+          // tile. Not a label on a listing — there is no listing here.
+          <span className="absolute inset-x-0 bottom-2 text-center text-[11px] font-bold uppercase tracking-wider text-white/80 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] transition-opacity duration-200 group-hover/cue:opacity-0">
+            {loading ? "Loading…" : "No listings yet"}
           </span>
-          <span
-            className="mt-0.5 block text-[17px] font-extrabold tabular-nums leading-none text-white"
-            style={{ textShadow: "0 1px 5px rgba(0,0,0,0.9)" }}
-          >
-            {piece
-              ? piece.label
-                ? piece.label
-                : piece.itemIndex != null
-                ? `#${piece.itemIndex + 1}`
-                : "Minted"
-              : loading
-                ? "Loading…"
-                : "Nothing minted yet"}
-          </span>
-        </div>
+        ) : null}
 
-        {/* HOVER — the longer rounded rectangle: price, then the button. */}
+        {/* HOVER — the long rounded bar: price, then the action. */}
         <div
           data-testid="minted-rail-mint-bar"
           className={cn(
@@ -329,17 +426,12 @@ function RailCard({
           )}
         >
           <span className="flex min-w-0 items-baseline gap-1">
-            <span className="text-[9.5px] font-bold uppercase tracking-wider text-white/55">{priceCaption}</span>
-            <span className="truncate text-[13px] font-extrabold tabular-nums text-white">{priceLabel}</span>
+            <span className="text-[9.5px] font-bold uppercase tracking-wider text-white/55">
+              {buy ? "Floor" : "Mint"}
+            </span>
+            <span className="truncate text-[13px] font-extrabold tabular-nums text-white">{price}</span>
           </span>
-          <Link
-            href={mintHref}
-            onClick={(e) => e.stopPropagation()}
-            tabIndex={tabbable ? 0 : -1}
-            className="inline-flex h-7 shrink-0 items-center rounded-full bg-green-400 px-3.5 text-[11px] font-extrabold uppercase tracking-wide text-black transition-colors hover:bg-green-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-          >
-            {mintLabel}
-          </Link>
+          {action}
         </div>
       </div>
     </div>

@@ -56,10 +56,10 @@ export default async function CollectionProfilePage({
         ? `$${c.mintPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
         : "Free"
       : "—";
-  // The rail's hover button. It says what the mint surface will offer,
-  // never more: only a LIVE drop with supply left reads "Mint".
+  // REVEALED = MINTED OUT (founder 2026-11-11). It decides the carousel's
+  // state ("Minting" covers vs "Buy" floor listings) and flips the banner's
+  // price figure to the floor.
   const soldOut = c.status === "SOLD_OUT" || (c.supply > 0 && c.minted >= c.supply);
-  const mintLabel = soldOut ? "Sold out" : c.status === "LIVE" ? "Mint" : "View";
 
   // MINTED OUT → the price figure becomes the FLOOR (founder 2026-11-11):
   // a mint price means nothing once there is nothing left to mint. The floor
@@ -152,18 +152,21 @@ export default async function CollectionProfilePage({
         </p>
       ) : null}
 
-      {/* ── The minted pieces, FULL WIDTH of the main column (breaking out
-             of this page's 900px measure), in the Trending Now rail's
-             style. Hover a card for the mint bar: price + Mint. ── */}
+      {/* ── The carousel, FULL WIDTH of the main column (breaking out of
+             this page's 900px measure), in the Trending Now rail's style.
+             Splits on reveal (= minted out, founder 2026-11-11):
+             "Minting" — cover-graphic cards, hover Mint + mint price;
+             "Buy" — the top 20 floor listings, art only, hover Buy + price. ── */}
       <FullMainBleed>
         <CollectionMintedRail
+          mode={soldOut ? "buy" : "minting"}
           collectionId={c.demo ? null : c.id}
           collectionKey={c.slug}
           collectionName={c.name}
           mintHref={collectionHref(c.slug)}
-          mintLabel={mintLabel}
-          priceCaption={soldOut ? "Floor" : "Mint"}
-          priceLabel={priceStat.value}
+          priceLabel={priceLabel}
+          floorUsd={floorUsd}
+          coverUrl={c.coverUrl ?? null}
           avatarUrl={c.avatarUrl ?? null}
           glyph={c.glyph}
         />

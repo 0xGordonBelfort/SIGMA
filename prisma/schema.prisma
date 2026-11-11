@@ -3920,6 +3920,10 @@ model Collection {
   /// Banner art (S3). Glyph on the tier tone is the fallback when null.
   bannerUrl   String?
   avatarUrl   String?
+  /// COVER art — the unrevealed image, GIF or video shown before reveal
+  /// (revealed = minted out). Kind read off the extension. NULL = none;
+  /// surfaces fall back to avatarUrl. prisma/sql/2026-11-11-collection-cover.sql.
+  coverUrl    String?
   glyph       String  @default("◆")
   /// Media tone — "gold" | "blue" | "green" | null (violet mystery tone).
   /// Same convention as Auction.tier; NOT a DiamondTier enum, because null

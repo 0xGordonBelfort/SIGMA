@@ -27,6 +27,7 @@ const COLLECTION_SELECT = {
   description: true,
   bannerUrl: true,
   avatarUrl: true,
+  coverUrl: true,
   glyph: true,
   tier: true,
   currency: true,
@@ -60,6 +61,7 @@ type Row = {
   description: string | null;
   bannerUrl: string | null;
   avatarUrl: string | null;
+  coverUrl: string | null;
   glyph: string;
   tier: string | null;
   currency: string;
@@ -158,6 +160,7 @@ function toVM(r: Row, badges: Map<string, UserBadge[]>, viewerId: string | null)
     description: r.description,
     bannerUrl: r.bannerUrl,
     avatarUrl: r.avatarUrl,
+    coverUrl: r.coverUrl,
     glyph: r.glyph,
     tier: (r.tier as CollectionVM["tier"]) ?? null,
     currency,

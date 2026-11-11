@@ -45,6 +45,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { CoverDropzone } from "@/components/collections/CoverDropzone";
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
 import type { CollectionCurrency } from "@/lib/collections/types";
 
@@ -127,6 +128,9 @@ export function CreateCollectionModal({
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
   /** The marketplace-front graphic. Distinct from the banner and REQUIRED. */
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  // The COVER — unrevealed art (image, GIF or video) shown until reveal
+  // (revealed = minted out). Optional; surfaces fall back to the graphic.
+  const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [glyph, setGlyph] = useState("◆");
   const [tier, setTier] = useState<"gold" | "blue" | "green" | null>(null);
 
@@ -299,6 +303,7 @@ export function CreateCollectionModal({
           description: description.trim() || undefined,
           bannerUrl: bannerUrl ?? undefined,
           avatarUrl: avatarUrl ?? undefined,
+          coverUrl: coverUrl ?? undefined,
           glyph,
           tier,
           currency,
@@ -357,7 +362,7 @@ export function CreateCollectionModal({
     // and swapped only the main graphic sent the OLD one — silently, with the
     // create succeeding and the replaced image fronting the collection
     // everywhere. Same class of bug for chain.
-    name, symbol, description, bannerUrl, avatarUrl, glyph, tier, currency,
+    name, symbol, description, bannerUrl, avatarUrl, coverUrl, glyph, tier, currency,
     chain, nativePrice, supplyNum, compressed, startsInMins, durationMins,
     onCreated,
   ]);
@@ -470,6 +475,13 @@ export function CreateCollectionModal({
                 />
                 <p className="mt-1 text-[11px] text-ink-500">
                   The wide hero on your collection&apos;s page.
+                </p>
+              </div>
+              <div>
+                <label className={LABEL}>Cover graphic</label>
+                <CoverDropzone value={coverUrl} onChange={setCoverUrl} />
+                <p className="mt-1 text-[11px] text-ink-500">
+                  Optional. The unrevealed art — image, GIF or video — shown on every piece until the drop mints out.
                 </p>
               </div>
               <div>

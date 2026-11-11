@@ -88,6 +88,7 @@ import { pairRowsFor, type PairRow } from "@/lib/launchpad/pairTabs";
 import { availabilityForPair, HOLDERS_ON_PAIR_SENTENCE } from "@/lib/launchpad/pairAvailability";
 import { isPairMarket } from "@/lib/solana/launchSplit";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { CoverDropzone } from "@/components/collections/CoverDropzone";
 // Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
 // read from constants so this door states the grant the chain mints and
 // nothing else. Dependency-free (no web3.js).
@@ -272,6 +273,10 @@ export function CreateConsole({
   // Account setup — every flow. The banner is a SECOND, required slot; the
   // main graphic doubles as the account's profile picture.
   const [bannerUrl, setBannerUrl] = useState<string | null>(null);
+  // NFTs only: the COVER — unrevealed art (image, GIF or video) shown until
+  // reveal (revealed = minted out). Optional; surfaces fall back to the
+  // main graphic.
+  const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [handle, setHandle] = useState("");
   const [bio, setBio] = useState("");
   const [socials, setSocials] = useState<Socials>({
@@ -690,6 +695,8 @@ export function CreateConsole({
           // 2026-11-09: every console-created collection page had shown the
           // avatar as its banner). fieldsReady requires both uploads.
           bannerUrl,
+          // Absent, never null, when unset — the route's zod is .optional().
+          coverUrl: coverUrl ?? undefined,
           glyph: "\u25c6",
           tier: null,
           // The royalty the slider collected — persisted now (it was the
@@ -1117,6 +1124,18 @@ export function CreateConsole({
                 royaltyBps={royaltyBps}
                 setRoyaltyBps={setRoyaltyBps}
               />
+              <Field label="Cover graphic" htmlFor="create-cover">
+                <div className="flex items-start gap-4">
+                  <CoverDropzone value={coverUrl} onChange={setCoverUrl} className="w-[160px] shrink-0" />
+                  <p className="pt-1 text-[12.5px] leading-relaxed text-[#6f776f]">
+                    The unrevealed art — a still image, a GIF or a short video.
+                    It fronts every piece on your collection page while minting
+                    is open, and gives way to the real art once the drop is
+                    minted out. Optional: without one, your main graphic stands
+                    in.
+                  </p>
+                </div>
+              </Field>
               <WhitelistFields
                 spots={wlSpots}
                 setSpots={setWlSpots}

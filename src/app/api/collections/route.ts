@@ -73,6 +73,9 @@ const CreateSchema = z.object({
   // that exist with no page to send anyone to.
   bannerUrl: z.string().url().max(600),
   avatarUrl: z.string().url().max(600),
+  // The COVER — unrevealed art (image, GIF or video) shown until reveal
+  // (revealed = minted out). Optional: surfaces fall back to avatarUrl.
+  coverUrl: z.string().url().max(600).optional(),
   // .min(1) matters: a zod .default() only fires when the key is UNDEFINED, so
   // an explicit "" would sail through and store an empty glyph — which is the
   // card's fallback art when there is no banner.
@@ -223,6 +226,7 @@ export async function POST(req: Request) {
           description: body.description ?? null,
           bannerUrl: body.bannerUrl,
           avatarUrl: body.avatarUrl,
+          coverUrl: body.coverUrl ?? null,
           glyph: body.glyph,
           tier: body.tier,
           royaltyBps: body.royaltyBps,
