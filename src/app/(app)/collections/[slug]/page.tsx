@@ -25,9 +25,12 @@ import { CollectionCommunity } from "@/components/collections/CollectionCommunit
 import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
 import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
 import { CollectionBrandHero } from "@/components/collections/CollectionBrandHero";
+import { CollectionMintedRail } from "@/components/collections/CollectionMintedRail";
+import { FullMainBleed } from "@/components/feed/FeedTabs";
 import { PublicMintButton } from "@/components/collections/PublicMintButton";
 import { profileHref } from "@/lib/marketplace/identity";
-import { collectionHref } from "@/lib/collections/landingFixtures";
+import { collectionHref, landingFixtureBySlug } from "@/lib/collections/landingFixtures";
+import { listingSource } from "@/lib/marketplace/listings";
 
 export const dynamic = "force-dynamic";
 
@@ -53,37 +56,50 @@ export default async function CollectionProfilePage({
         ? `$${c.mintPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
         : "Free"
       : "—";
-  // The carousel's hover button. It says what the mint surface will offer,
+  // The rail's hover button. It says what the mint surface will offer,
   // never more: only a LIVE drop with supply left reads "Mint".
   const soldOut = c.status === "SOLD_OUT" || (c.supply > 0 && c.minted >= c.supply);
-  const mintLabel = soldOut
-    ? "Sold out · view pieces"
-    : c.status === "LIVE"
-      ? c.mintPriceUsd != null
-        ? `Mint · ${priceLabel}`
-        : "Mint"
-      : "View pieces";
+  const mintLabel = soldOut ? "Sold out" : c.status === "LIVE" ? "Mint" : "View";
+
+  // MINTED OUT → the price figure becomes the FLOOR (founder 2026-11-11):
+  // a mint price means nothing once there is nothing left to mint. The floor
+  // is the same listing summary the marketplace cards and the collection
+  // header read — listings are synthesized for a demo viewer only, so off
+  // demo a real collection's floor is "—" rather than an invented number.
+  // A demo SAMPLE has no row; its fixture carries its floor.
+  let floorUsd: number | null = null;
+  if (soldOut) {
+    floorUsd = c.demo
+      ? landingFixtureBySlug(c.slug)?.floorUsd ?? null
+      : (await listingSource(async () => c.supply, await getDemoMode()).summary(c.id)).floorUsd;
+  }
+  const priceStat = soldOut
+    ? {
+        label: "Floor price",
+        value:
+          floorUsd != null
+            ? `$${floorUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+            : "—",
+      }
+    : // mintPriceUsd IS dollars. `mintPrice` is NATIVE (SOL/diamonds), so
+      // prefixing it with "$" would print a SOL figure as a price. Withheld
+      // when absent rather than converted (no live rate here).
+      { label: "Mint price", value: priceLabel };
 
   return (
     <div className="mx-auto w-full max-w-[900px] pb-16">
-      {/* ── Banner hero (2026-11-11, the Diamond tab's pattern): blurred
-             banner, the figures on the left, a square cycling the minted
-             pieces on the right. It replaced both the plain banner and the
-             stat grid + on-chain mint panel that sat below the identity row. ── */}
+      {/* ── Banner hero: the art, clean (no blur — founder 2026-11-11
+             pivot), with the figures low on the left in a see-through box.
+             The minted carousel lives below the bio as a full-width rail. ── */}
       <CollectionBrandHero
-        collectionId={c.demo ? null : c.id}
-        mintHref={collectionHref(c.slug)}
-        mintLabel={mintLabel}
         bannerUrl={c.bannerUrl ?? null}
         avatarUrl={c.avatarUrl ?? null}
-        glyph={c.glyph}
         stats={[
           { label: "Items", value: c.supply.toLocaleString() },
-          { label: "Minted", value: `${c.minted.toLocaleString()} · ${minted}%` },
-          // mintPriceUsd IS dollars. `mintPrice` is NATIVE (SOL/diamonds),
-          // so prefixing it with "$" would print a SOL figure as a price.
-          // Withheld when absent rather than converted (no live rate here).
-          { label: "Mint price", value: priceLabel },
+          // Percent only — the "minted / supply" count range was dropped
+          // (founder 2026-11-11); Items already states the supply.
+          { label: "Minted", value: `${minted}%` },
+          priceStat,
           { label: "Status", value: c.status.replace("_", " ") },
         ]}
       />
@@ -135,6 +151,23 @@ export default async function CollectionProfilePage({
           {c.description}
         </p>
       ) : null}
+
+      {/* ── The minted pieces, FULL WIDTH of the main column (breaking out
+             of this page's 900px measure), in the Trending Now rail's
+             style. Hover a card for the mint bar: price + Mint. ── */}
+      <FullMainBleed>
+        <CollectionMintedRail
+          collectionId={c.demo ? null : c.id}
+          collectionKey={c.slug}
+          collectionName={c.name}
+          mintHref={collectionHref(c.slug)}
+          mintLabel={mintLabel}
+          priceCaption={soldOut ? "Floor" : "Mint"}
+          priceLabel={priceStat.value}
+          avatarUrl={c.avatarUrl ?? null}
+          glyph={c.glyph}
+        />
+      </FullMainBleed>
 
       {/* Render controls — creator only. Enqueues and polls; the button
           never waits for the job. The stat grid and the on-chain mint panel
