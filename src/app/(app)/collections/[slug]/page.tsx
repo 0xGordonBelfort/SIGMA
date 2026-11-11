@@ -24,9 +24,10 @@ import { getDemoMode } from "@/lib/demoModeServer";
 import { CollectionCommunity } from "@/components/collections/CollectionCommunity";
 import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
 import { CollectionRenderPanel } from "@/components/collections/CollectionRenderPanel";
-import { CollectionChainPanel } from "@/components/collections/CollectionChainPanel";
+import { CollectionBrandHero } from "@/components/collections/CollectionBrandHero";
 import { PublicMintButton } from "@/components/collections/PublicMintButton";
 import { profileHref } from "@/lib/marketplace/identity";
+import { collectionHref } from "@/lib/collections/landingFixtures";
 
 export const dynamic = "force-dynamic";
 
@@ -49,19 +50,34 @@ export default async function CollectionProfilePage({
 
   return (
     <div className="mx-auto w-full max-w-[900px] pb-16">
-      {/* ── Banner hero ── */}
-      <div className="relative h-[180px] w-full overflow-hidden rounded-2xl border border-ink-700 bg-ink-800 sm:h-[220px]">
-        {c.bannerUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={c.bannerUrl}
-            alt=""
-            aria-hidden
-            className="absolute inset-0 h-full w-full object-cover"
-          />
-        ) : null}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-      </div>
+      {/* ── Banner hero (2026-11-11, the Diamond tab's pattern): blurred
+             banner, the figures on the left, a square cycling the minted
+             pieces on the right. It replaced both the plain banner and the
+             stat grid + on-chain mint panel that sat below the identity row. ── */}
+      <CollectionBrandHero
+        collectionId={c.demo ? null : c.id}
+        mintHref={collectionHref(c.slug)}
+        bannerUrl={c.bannerUrl ?? null}
+        avatarUrl={c.avatarUrl ?? null}
+        glyph={c.glyph}
+        stats={[
+          { label: "Items", value: c.supply.toLocaleString() },
+          { label: "Minted", value: `${c.minted.toLocaleString()} · ${minted}%` },
+          {
+            label: "Mint price",
+            // mintPriceUsd IS dollars. `mintPrice` is NATIVE (SOL/diamonds),
+            // so prefixing it with "$" would print a SOL figure as a price.
+            // Withheld when absent rather than converted (no live rate here).
+            value:
+              c.mintPriceUsd != null
+                ? c.mintPriceUsd > 0
+                  ? `$${c.mintPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+                  : "Free"
+                : "—",
+          },
+          { label: "Status", value: c.status.replace("_", " ") },
+        ]}
+      />
 
       {/* ── Identity row: the GRAPHIC, not the banner ── */}
       <div className="relative z-10 -mt-10 flex items-end gap-4 px-4 sm:px-6">
@@ -94,6 +110,15 @@ export default async function CollectionProfilePage({
             )}
           </p>
         </div>
+        {/* The mint surface — where marketplace cards land (2026-11-11);
+            the brand page links back to it. */}
+        <Link
+          href={collectionHref(c.slug)}
+          data-testid="collection-mint-link"
+          className="mb-1 shrink-0 rounded-xl border border-ink-600 bg-ink-900/80 px-3 py-1.5 text-[12px] font-bold text-white transition-colors hover:border-ink-400"
+        >
+          Mint &amp; minted pieces
+        </Link>
       </div>
 
       {c.description ? (
@@ -102,46 +127,13 @@ export default async function CollectionProfilePage({
         </p>
       ) : null}
 
-      {/* ── Stats. USD only: mintPrice is already display-USD from the
-             serializer, and no native unit appears anywhere on this page. ── */}
-      <div className="mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-ink-700 bg-ink-700 px-0 sm:grid-cols-4">
-        <Stat label="Items" value={c.supply.toLocaleString()} />
-        <Stat label="Minted" value={`${c.minted.toLocaleString()} · ${minted}%`} />
-        <Stat
-          label="Mint price"
-          // mintPriceUsd IS dollars. `mintPrice` is NATIVE (SOL/diamonds), so
-          // prefixing it with "$" would print a SOL figure as a price — the
-          // exact unit lie the USD rule exists to stop. Withheld when absent
-          // rather than converted here: this is a server component with no
-          // live rate, and inventing one is worse than an em-dash.
-          value={
-            c.mintPriceUsd != null
-              ? c.mintPriceUsd > 0
-                ? `$${c.mintPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
-                : "Free"
-              : "—"
-          }
-        />
-        <Stat label="Status" value={c.status.replace("_", " ")} />
-      </div>
-
       {/* Render controls — creator only. Enqueues and polls; the button
-          never waits for the job. */}
+          never waits for the job. The stat grid and the on-chain mint panel
+          that sat here were removed 2026-11-11: the figures moved into the
+          banner, and the creator's chain panel lives on the mint surface
+          (/collections/[slug]/mint) beside the minted pieces. */}
       {c.viewerIsCreator ? (
-        <div className="mt-6 space-y-4 px-4 sm:px-6">
-          {/* The chain leg and the mint — creator-only, Solana. Every figure
-              it shows comes back from the server after a chain read. */}
-          <CollectionChainPanel
-            collectionId={c.id}
-            name={c.name}
-            royaltyBps={c.royaltyBps ?? 0}
-            onChain={!!c.onChain}
-            collectionMint={c.collectionMint ?? null}
-            chain={c.chain ?? null}
-            minted={c.minted}
-            supply={c.supply}
-            publicMint={!!c.publicMint}
-          />
+        <div className="mt-6 px-4 sm:px-6">
           <CollectionRenderPanel collectionId={c.id} />
         </div>
       ) : null}
@@ -173,17 +165,6 @@ export default async function CollectionProfilePage({
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="bg-ink-900 px-4 py-3">
-      <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-ink-500">
-        {label}
-      </div>
-      <div className="mt-0.5 text-[15px] font-bold tabular-nums text-white">{value}</div>
     </div>
   );
 }
