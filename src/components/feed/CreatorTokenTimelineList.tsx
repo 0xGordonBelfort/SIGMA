@@ -603,6 +603,7 @@ export function CreatorTokenTimelineList({
             releaseDock();
             setDockedMint(null);
           }}
+          surface={{ kind: "token", id: launch.mint }}
         >
           <DockTokenSemiView
             token={token}

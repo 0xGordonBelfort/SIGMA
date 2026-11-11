@@ -79,6 +79,8 @@ import { useDockUx, useWideDesktop } from "./DockUxContext";
 import { isDockPath } from "./constants";
 import { PortalRootProvider } from "@/components/nav/PortalRootContext";
 import { useOptionalLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { DockSurfaceRail } from "./surfaces/DockSurfaceRail";
+import type { DockSurfaceRef } from "./surfaces/context";
 
 export interface DockOrModalSurface {
   /** True when a Docking Station column can exist here (the orb is
@@ -265,12 +267,22 @@ export function DockTakeoverFrame({
    * takeover (and the pre-sale ticket) keeps the shipped double chrome.
    */
   seamless = false,
+  /**
+   * Makes this takeover a CYCLABLE dock surface (design note
+   * docs/dock-marketplace-pass-2026-11-10.md §1.3): the frame draws the
+   * surface rail as its first row and registers `surface` + `onClose` with
+   * the DockSurfaceDriver. Omit for shell panels (Max, Go Live, Boosts…),
+   * which are not in the ring. Outside the driver (the sub-1200px modal
+   * branch, preview catalogues) the rail renders nothing.
+   */
+  surface,
 }: {
   label: string;
   onClose: () => void;
   children: ReactNode;
   bare?: boolean;
   seamless?: boolean;
+  surface?: DockSurfaceRef;
 }) {
   return (
     <div
@@ -281,6 +293,9 @@ export function DockTakeoverFrame({
           : "rounded-2xl border border-ink-700 bg-ink-950"
       )}
     >
+      {surface && (
+        <DockSurfaceRail surface={surface} onClose={onClose} variant="frame" />
+      )}
       {!bare && (
         <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
           <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">

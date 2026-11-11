@@ -98,7 +98,13 @@ export function TokensModule() {
     releaseDock();
     setDockedMint(launch.mint);
     openInDock(
-      <DockTakeoverFrame label="Creator token" bare seamless onClose={clear}>
+      <DockTakeoverFrame
+        label="Creator token"
+        bare
+        seamless
+        onClose={clear}
+        surface={{ kind: "token", id: launch.mint }}
+      >
         <DockTokenSemiView
           token={entryToTv2Token(terminalEntryFromLaunch(launch, demo))}
           presale={false}

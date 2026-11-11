@@ -55,6 +55,11 @@ import {
 import { preloadMaxSurfaces } from "@/components/nav/LeftSidebar";
 import { preloadBadgesStorefront } from "@/components/dock/BadgesDockView";
 import { preloadDiamondLeaderboard } from "@/components/dock/DiamondLeaderboardDockView";
+// The surface cycler's owner (design note docs/dock-marketplace-pass-
+// 2026-11-10.md §1.3). Static: a thin provider whose openers dynamic-import
+// their tickets at click time; it must wrap the override slot from first
+// paint so a docked ticket's rail can reach it.
+import { DockSurfaceDriver } from "@/components/dock/surfaces/DockSurfaceDriver";
 import { cn } from "@/lib/utils";
 import type { PostCardData } from "@/components/post/PostCard";
 import type { UserBadge } from "@/components/org/BadgeIcon";
@@ -767,6 +772,7 @@ export function DockColumn({
                 in-dock ticket) replaces the module stack while set. The
                 stack stays MOUNTED (CSS-hidden) so its module scroll /
                 config state survives selecting + deselecting cards. */}
+            <DockSurfaceDriver>
             <div className={dockOverride != null ? "hidden" : undefined}>
               <DockStation />
             </div>
@@ -779,6 +785,7 @@ export function DockColumn({
                 {dockOverride}
               </div>
             )}
+            </DockSurfaceDriver>
           </div>
         </div>
       )}

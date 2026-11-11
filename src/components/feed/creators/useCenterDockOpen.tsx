@@ -143,7 +143,13 @@ export function useCenterDockOpen(): {
       releaseDock();
       setDockedKey(token.key);
       openInDock(
-        <DockTakeoverFrame label="Token" bare seamless onClose={drop}>
+        <DockTakeoverFrame
+          label="Token"
+          bare
+          seamless
+          onClose={drop}
+          surface={{ kind: "token", id: launch.mint }}
+        >
           <DockTokenSemiView
             /* ⚠️ FAVOURITES AND TRADING USE DIFFERENT IDENTITIES HERE, and
                that is deliberate. `toLaunch()` passes the BARE address as

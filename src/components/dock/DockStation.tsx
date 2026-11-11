@@ -36,6 +36,7 @@ import type { DockModuleDef, DockModuleId } from "@/components/dock/modules";
 import { DockDensityContext } from "@/components/dock/modules/DockCueBands";
 import { useDockUx } from "@/components/dock/DockUxContext";
 import { DockStripControlsProvider } from "@/components/dock/DockStripControlsContext";
+import { DockSurfaceRail } from "@/components/dock/surfaces/DockSurfaceRail";
 // Re-exported from the registry as a next/dynamic wrapper — see the note
 // there. Importing the real module here instead would have pulled the whole
 // clip reel (105 KB) back into every dock page's bundle for a takeover that
@@ -214,6 +215,11 @@ export function DockStation() {
     <DockDensityContext.Provider value={{ moduleCount: 1 }}>
       <DockStripControlsProvider value={setStripControls}>
         <div className="flex flex-col gap-2">
+          {/* THE SURFACE RAIL (2026-11-10, design note
+              docs/dock-marketplace-pass-2026-11-10.md §1.3): summons any
+              docked trading surface — token, thesis market, NFT — from a
+              cold session. Renders nothing outside the DockSurfaceDriver. */}
+          <DockSurfaceRail surface={null} variant="station" />
           {/* THE STRIP — the view name, and on the SAME EYE LINE whatever
               control the current view publishes (founder 2026-10-06: the
               swaps filter belongs up here, not in the panel).

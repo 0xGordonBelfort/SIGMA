@@ -120,7 +120,13 @@ export function useOpenTokenSemi(): {
           // Always seamless now — pre-sales flipped to the redesigned
           // full-bleed variant 2026-08-24, same frame recipe as tokens.
           openInDock(
-            <DockTakeoverFrame label="Creator token" bare seamless onClose={dismiss}>
+            <DockTakeoverFrame
+              label="Creator token"
+              bare
+              seamless
+              onClose={dismiss}
+              surface={{ kind: presale ? "presale" : "token", id: launch.mint }}
+            >
               <Semi
                 token={token}
                 presale={presale}

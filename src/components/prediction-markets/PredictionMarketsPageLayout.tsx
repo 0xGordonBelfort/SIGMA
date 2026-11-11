@@ -377,6 +377,7 @@ export function PredictionMarketsPageLayout({
         bare
         seamless
         onClose={() => setDockSemiId(null)}
+        surface={{ kind: "market", id: dockSemiMarket.id }}
       >
         <DockMarketSemiRedesign
           market={dockSemiMarket}

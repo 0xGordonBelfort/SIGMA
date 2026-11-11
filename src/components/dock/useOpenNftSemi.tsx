@@ -157,7 +157,18 @@ export function useOpenNftSemi(): {
           // session, so an override set behind a collapsed aside reads as a
           // dead click (item 12's lesson).
           openInDock(
-            <DockTakeoverFrame label="NFT" bare seamless onClose={dismiss}>
+            <DockTakeoverFrame
+              label="NFT"
+              bare
+              seamless
+              onClose={dismiss}
+              surface={{
+                kind: "nft",
+                id: `${args.collectionKey}#${args.itemIndex}`,
+                collectionKey: args.collectionKey,
+                itemIndex: args.itemIndex,
+              }}
+            >
               <Semi
                 collectionKey={args.collectionKey}
                 itemIndex={args.itemIndex}

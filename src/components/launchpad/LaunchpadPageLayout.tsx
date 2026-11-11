@@ -62,7 +62,10 @@ import {
   useDockUx,
   useWideDesktop,
 } from "@/components/dock/DockUxContext";
-import { TakeoverModalShell } from "@/components/dock/useDockOrModal";
+import {
+  DockTakeoverFrame,
+  TakeoverModalShell,
+} from "@/components/dock/useDockOrModal";
 import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useTerminalMode } from "@/components/nav/TerminalModeContext";
@@ -1018,11 +1021,24 @@ export function LaunchpadPageLayout({
       return;
     }
     const entry = terminalEntryFromLaunch(semiLaunch, demo);
+    const deselect = () =>
+      setSelectedByTab((prev) => ({ ...prev, [railKey]: null }));
     setDockOverride(
-      // The redesigned layout is full-bleed: escape the dock shell's px-3
-      // the same way the seamless DockTakeoverFrame does. Pre-sales flipped
-      // to the redesign 2026-08-24, so they escape too.
-      <div className="h-full min-h-0 -mx-3">
+      // The redesigned layout is full-bleed: the seamless DockTakeoverFrame
+      // escapes the dock shell's px-3 (this was a raw `-mx-3` div until the
+      // surface cycler, 2026-11-10 — wrapped so the ticket wears the rail
+      // like every other docked ticket). Same height: the frame is the
+      // shell's content box with an override mounted (py-0, 1px border).
+      <DockTakeoverFrame
+        label={isPresaleTab ? "Pre-sale" : "Creator token"}
+        bare
+        seamless
+        onClose={deselect}
+        surface={{
+          kind: isPresaleTab ? "presale" : "token",
+          id: semiLaunch.mint,
+        }}
+      >
         <DockTokenSemiView
           token={entryToTv2Token(entry)}
           presale={isPresaleTab}
@@ -1031,11 +1047,9 @@ export function LaunchpadPageLayout({
         // directly: the override is derived from `semiLaunch` by the effect
         // above, so clearing it here would be undone on the next render.
         // Deselecting is also what returns the dock to its module stack.
-          onClose={() =>
-            setSelectedByTab((prev) => ({ ...prev, [railKey]: null }))
-          }
+          onClose={deselect}
         />
-      </div>
+      </DockTakeoverFrame>
     );
     return () => setDockOverride(null);
   }, [semiLaunch, isPresaleTab, openTokenV2, setDockOverride, railKey, demo]);

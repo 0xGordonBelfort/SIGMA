@@ -182,6 +182,27 @@ Scores: history-stack 32, kind-switcher 27, unified-open-api 23. History-stack i
 
 **Later, optional:** `GET /api/thesis-markets/[id]`, a descriptor back-stack, a room kind via `openRoom`, mobile ‹ ›, and a Vault kind (P-23).
 
+
+### 1.5 Phase 1 as built (2026-11-11, branch `claude/dock-marketplace-pass`)
+
+Built: `src/components/dock/surfaces/{context.ts,DockSurfaceRail.tsx,DockSurfaceDriver.tsx}` and `src/components/dock/useOpenMarketSemi.tsx`. `DockTakeoverFrame` gained `surface?`, and the driver wraps the dock column in `AppShell`. The rail sits on the module view and on every token, pre-sale, market and NFT frame: `useOpenTokenSemi`, `useOpenNftSemi`, `TokensModule`, `useCenterDockOpen`, `CreatorTokenTimelineList`, the thesis board, and the Terminal Q-tab ticket, which is now wrapped in a seamless frame. The pre-sales chip is gated on `PRESALES_SURFACED` and pinned in `scripts/verify-presale-surface.ts`.
+
+The build departs from §1.3 in four ways:
+- **Registration goes through the frame.** A mounted rail registers `{ref, close}` with the driver, so `openInDock` kept its signature and no node-identity tag was needed. ▦ Dock and Esc call the surface's *own* close, so page owners deselect the way their ✕ does.
+- **Stepping closes first, then opens.** Stepping away from a surface calls its close and opens the next one only once the slot is empty (300ms fallback). Without this, the cleanup effects on the Terminal and the thesis board (`return () => setDockOverride(null)`) would evict the new surface on the next commit. With it, stepping over page-owned surfaces is verified safe.
+- **The key guard ignores off-screen dialogs.** It skips only dialogs that are visible on screen. The mobile nav drawer is an `aside[role=dialog]` that stays mounted off-canvas on every (app) page, and a bare `querySelector` disabled the keys everywhere.
+- **NFT items are probed when the list loads.** Candidates are checked in parallel batches of 12 when the list loads, and the first openable item opens right away. A collection card's `items` is its supply, and the item route 404s until art is generated. Locally only 1 of 5 collections had an item 0. The probes log 404s in the console, which is expected.
+
+Verified in the worktree dev server at 1440×900:
+- Tokens, Markets (empty card) and NFTs can each be summoned cold from `/feed`.
+- `}` `{` `]` `[` and Esc work.
+- On `/launchpad?tab=creator`, the Q-tab ticket carries the rail, and stepping to Markets and back causes no eviction.
+- The engagement bar stays fully visible under the 28px rail.
+
+A cold NFT summon took 20–35s locally, because `.env.development.local` pins `connection_limit=1` and every item route queued behind it (~6s each). Production uses the pooler without that cap.
+
+Not built (Phases 2–3): module rows opening semis, `onReplaced`, owner-guarded clears, and collapsing the hand-rolled token copies.
+
 ---
 
 ## 2. Diamond Marketplace map

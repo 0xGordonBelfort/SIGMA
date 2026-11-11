@@ -78,6 +78,7 @@ section("§B  Every user-facing entry point reads it");
   site("src/components/create/CreateConsole.tsx", "create console: the Pre-sale tab", /\.\.\.\(PRESALES_SURFACED \? \[\{ key: "presale" as const, label: "Pre-sale", icon: Flame \}\] : \[\]\),/);
   site("src/components/dock/modules/index.ts", "dock: the Pre-Sales module", /\.\.\.\(PRESALES_SURFACED\s*\? \[\{ id: "presales" as const, title: "Pre-Sales"/);
   site("src/components/dock/constants.ts", "dock: the default stack", /\.\.\.\(PRESALES_SURFACED \? \(\["presales"\] as DockModuleId\[\]\) : \[\]\),/);
+  site("src/components/dock/surfaces/DockSurfaceDriver.tsx", "dock surface cycler: no Pre-sales chip", /\.\.\.\(PRESALES_SURFACED \? \(\["presale"\] as DockSurfaceKind\[\]\) : \[\]\),/);
   site("src/components/search/UserSearch.tsx", "search: pre-sale rows filtered out, the Presale pill gated", /tokens\.filter\(\(t\) => PRESALES_SURFACED \|\| t\.phase !== "presale"\)\.map/, /\{PRESALES_SURFACED && t\.phase === "presale" && \(/);
   site("src/components/dashboard/ManagedListsSection.tsx", "dashboard: the Pre-sales tab (tooling beneath untouched)", /\.\.\.\(PRESALES_SURFACED \? \(\[\["presale", "Pre-sales"\]\] as const\) : \[\]\),/, /GrindListTab|prelaunch/);
   site("src/components/max/MaxAIModal.tsx", "Max: the Presales quick prompt", /\.\.\.\(PRESALES_SURFACED\s*\? \[\s*\{\s*icon: Rocket,\s*label: "Presales",/);
