@@ -47,6 +47,22 @@ export default async function CollectionProfilePage({
   if (!c) notFound();
 
   const minted = c.supply > 0 ? Math.round((c.minted / c.supply) * 100) : 0;
+  const priceLabel =
+    c.mintPriceUsd != null
+      ? c.mintPriceUsd > 0
+        ? `$${c.mintPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
+        : "Free"
+      : "—";
+  // The carousel's hover button. It says what the mint surface will offer,
+  // never more: only a LIVE drop with supply left reads "Mint".
+  const soldOut = c.status === "SOLD_OUT" || (c.supply > 0 && c.minted >= c.supply);
+  const mintLabel = soldOut
+    ? "Sold out · view pieces"
+    : c.status === "LIVE"
+      ? c.mintPriceUsd != null
+        ? `Mint · ${priceLabel}`
+        : "Mint"
+      : "View pieces";
 
   return (
     <div className="mx-auto w-full max-w-[900px] pb-16">
@@ -57,24 +73,17 @@ export default async function CollectionProfilePage({
       <CollectionBrandHero
         collectionId={c.demo ? null : c.id}
         mintHref={collectionHref(c.slug)}
+        mintLabel={mintLabel}
         bannerUrl={c.bannerUrl ?? null}
         avatarUrl={c.avatarUrl ?? null}
         glyph={c.glyph}
         stats={[
           { label: "Items", value: c.supply.toLocaleString() },
           { label: "Minted", value: `${c.minted.toLocaleString()} · ${minted}%` },
-          {
-            label: "Mint price",
-            // mintPriceUsd IS dollars. `mintPrice` is NATIVE (SOL/diamonds),
-            // so prefixing it with "$" would print a SOL figure as a price.
-            // Withheld when absent rather than converted (no live rate here).
-            value:
-              c.mintPriceUsd != null
-                ? c.mintPriceUsd > 0
-                  ? `$${c.mintPriceUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })}`
-                  : "Free"
-                : "—",
-          },
+          // mintPriceUsd IS dollars. `mintPrice` is NATIVE (SOL/diamonds),
+          // so prefixing it with "$" would print a SOL figure as a price.
+          // Withheld when absent rather than converted (no live rate here).
+          { label: "Mint price", value: priceLabel },
           { label: "Status", value: c.status.replace("_", " ") },
         ]}
       />
