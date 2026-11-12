@@ -85,6 +85,9 @@ export const ROUTE_MESSAGES = {
   /** items/route.ts — SORT_UNAVAILABLE, per blocked sort. */
   sortLastSaleUnavailable: "Sorting by last sale isn't available yet.",
   sortTransferredUnavailable: "Sorting by transfers isn't available yet.",
+  /** items/route.ts — SORT_UNAVAILABLE, a rank sort on a collection with no
+   *  rarity ranks (minted with no generated pool). */
+  sortRarityUnavailable: "This collection has no rarity ranks, so it can't be sorted by rarity.",
   /** offers/route.ts — DELETE on an offer that is gone. */
   offerNotFound: "That offer no longer exists.",
   /** buy/route.ts — a quote batch that could not be priced. */
