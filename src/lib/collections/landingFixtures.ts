@@ -67,9 +67,16 @@ export function landingFixtureBySlug(slug: string): CollectionCardish | undefine
  *  Buy floor (founder 2026-11-12; replaces PR 61's /collections/[slug]/mint).
  *  Every marketplace collection card (hero slide, featured artists, 404
  *  cards, the browse grid's CollectionCard, the dock's Collections rows)
- *  reads this. */
+ *  reads this.
+ *
+ *  /preview resolves DATABASE collections only, so a sample slug opened
+ *  there errors with NOT FOUND. Sample collections open their brand page
+ *  (/collections/[slug]), which does resolve them (founder 2026-11-12). */
 export function collectionHref(slug: string): string {
-  return `/preview?view=collection&collection=${encodeURIComponent(slug)}`;
+  const s = encodeURIComponent(slug);
+  return landingFixtureBySlug(slug)
+    ? `/collections/${s}`
+    : `/preview?view=collection&collection=${s}`;
 }
 
 /** The collection's public BRAND page (banner, story, community). No longer
