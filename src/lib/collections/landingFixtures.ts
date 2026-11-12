@@ -63,20 +63,20 @@ export function landingFixtureBySlug(slug: string): CollectionCardish | undefine
 }
 
 /** The one place a collection card's destination is spelled: the
- *  OpenSea-style collection view on /preview — items grid, Buy/Sell bar,
- *  Buy floor (founder 2026-11-12; replaces PR 61's /collections/[slug]/mint).
+ *  collection's market page, /diamonds/collection/[slug] — banner, stats,
+ *  Explore/Items/Traits, the items grid, the Buy/Sell bar — inside the real
+ *  app shell as the signed-in viewer (founder 2026-11-12; replaces PR 62's
+ *  /preview?view=collection, which rendered in the dev preview shell).
  *  Every marketplace collection card (hero slide, featured artists, 404
  *  cards, the browse grid's CollectionCard, the dock's Collections rows)
  *  reads this.
  *
- *  /preview resolves DATABASE collections only, so a sample slug opened
- *  there errors with NOT FOUND. Sample collections open their brand page
- *  (/collections/[slug]), which does resolve them (founder 2026-11-12). */
+ *  The market page resolves DATABASE collections only, so a sample slug
+ *  opens its brand page (/collections/[slug]) instead, which does resolve
+ *  samples with the viewer's demo switch on (founder 2026-11-12). */
 export function collectionHref(slug: string): string {
   const s = encodeURIComponent(slug);
-  return landingFixtureBySlug(slug)
-    ? `/collections/${s}`
-    : `/preview?view=collection&collection=${s}`;
+  return landingFixtureBySlug(slug) ? `/collections/${s}` : `/diamonds/collection/${s}`;
 }
 
 /** The collection's public BRAND page (banner, story, community). No longer

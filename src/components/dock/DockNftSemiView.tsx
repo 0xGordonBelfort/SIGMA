@@ -1485,7 +1485,8 @@ export interface DockNftSemiViewProps {
   lister?: string | null;
   sigmaLaunched?: boolean;
   currency?: Currency;
-  onExpand: () => void;
+  /** Absent = no expand control (see useOpenNftSemi's expandOffered). */
+  onExpand?: () => void;
   onClose: () => void;
 }
 
@@ -2079,9 +2080,19 @@ export function DockNftSemiView({
             const url =
               typeof window === "undefined"
                 ? ""
-                : `${window.location.origin}/preview?view=nft&collection=${encodeURIComponent(
-                    collection.slug || collection.id
-                  )}&index=${itemIndex}`;
+                : window.location.pathname === "/preview"
+                  ? `${window.location.origin}/preview?view=nft&collection=${encodeURIComponent(
+                      collection.slug || collection.id
+                    )}&index=${itemIndex}`
+                  : // Off /preview the link is the production collection page,
+                    // which reopens this item from `?item=` (CollectionBody).
+                    // Keyed by the KEY THIS SEMI WAS OPENED WITH, not the
+                    // rendered collection: while the read is loading or after
+                    // it failed, `collection` is the fixture, whose slug the
+                    // production route cannot resolve.
+                    `${window.location.origin}/diamonds/collection/${encodeURIComponent(
+                      colIsFixture ? collectionKey : collection.slug || collection.id
+                    )}?item=${itemIndex}`;
             // A real copy, with the real link — not a toast about a copy.
             void navigator?.clipboard
               ?.writeText(url)
@@ -2146,7 +2157,7 @@ export function DockNftSemiView({
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <ExpandButton onExpand={onExpand} />
+              {onExpand && <ExpandButton onExpand={onExpand} />}
               <button type="button" onClick={onClose} aria-label="Close" title="Close" className={SEMI_CTRL}>
                 <X size={14} />
               </button>

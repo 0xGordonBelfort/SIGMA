@@ -68,7 +68,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Images } from "lucide-react";
 import {
   useDockOrModal,
@@ -95,6 +95,16 @@ export interface OpenNftSemiArgs {
  *  in the shape the rest of this pass uses (`collection` + `index`) so that
  *  page has one place to read them from when it is rewired — and so the
  *  expand control is never a link that goes nowhere. */
+/** Whether the ⤢ expand control is offered. The only full item view today is
+ *  /preview?view=nft — the dev preview shell with a FIXTURE item — so it is
+ *  offered on /preview only. Anywhere else (the production collection page,
+ *  the mint surface) it would drop a signed-in viewer into the "Degen"
+ *  preview shell on the wrong item (founder 2026-11-12), so the semi shows
+ *  no expand control until a real (app) item page exists. */
+function expandOffered(pathname: string | null): boolean {
+  return pathname === "/preview";
+}
+
 export function nftDetailHref(collectionKey: string, itemIndex: number): string {
   return `/preview?view=nft&collection=${encodeURIComponent(
     collectionKey
@@ -107,6 +117,7 @@ export function useOpenNftSemi(): {
   portal: ReactNode;
 } {
   const router = useRouter();
+  const canExpand = expandOffered(usePathname());
   const { dockAvailable, openInDock, close, modalOpen, openModal } =
     useDockOrModal();
   const [modalTicket, setModalTicket] = useState<OpenNftSemiArgs | null>(null);
@@ -164,7 +175,7 @@ export function useOpenNftSemi(): {
                 lister={args.lister}
                 sigmaLaunched={args.sigmaLaunched}
                 onClose={dismiss}
-                onExpand={expand}
+                onExpand={canExpand ? expand : undefined}
               />
             </DockTakeoverFrame>
           );
@@ -174,7 +185,7 @@ export function useOpenNftSemi(): {
         }
       })();
     },
-    [dockAvailable, openInDock, openModal, close, dismiss, router]
+    [dockAvailable, openInDock, openModal, close, dismiss, router, canExpand]
   );
 
   const portal =
@@ -191,13 +202,17 @@ export function useOpenNftSemi(): {
           lister={modalTicket.lister}
           sigmaLaunched={modalTicket.sigmaLaunched}
           onClose={dismiss}
-          onExpand={() => {
-            dismiss();
-            router.push(
-              nftDetailHref(modalTicket.collectionKey, modalTicket.itemIndex),
-              { scroll: false }
-            );
-          }}
+          onExpand={
+            canExpand
+              ? () => {
+                  dismiss();
+                  router.push(
+                    nftDetailHref(modalTicket.collectionKey, modalTicket.itemIndex),
+                    { scroll: false }
+                  );
+                }
+              : undefined
+          }
         />
       </TakeoverModalShell>
     ) : null;
