@@ -2648,6 +2648,7 @@ function ItemGrid({
   onOpen,
   display,
   loading,
+  filtered,
   sample,
   sampleSource,
   sampleGaps,
@@ -2664,6 +2665,8 @@ function ItemGrid({
   onOpen: (item: MarketItem) => void;
   display: DisplaySettings;
   loading: boolean;
+  /** Any filter, search or non-All status applied — decides the empty copy. */
+  filtered: boolean;
   sample: boolean;
   sampleSource: DataSource | null;
   sampleGaps: MarketGap[] | undefined;
@@ -2721,10 +2724,14 @@ function ItemGrid({
       </div>
       {loading && items.length === 0 && <SkeletonCards count={effCols * 2} cols={effCols} />}
       {!loading && items.length === 0 && (
-        <EmptyState
-          title="No items match this filter."
-          reason="Clear a trait, widen the price range, or switch the status back to All."
-        />
+        filtered ? (
+          <EmptyState
+            title="No items match this filter."
+            reason="Clear a trait, widen the price range, or switch the status back to All."
+          />
+        ) : (
+          <EmptyState title="No items yet" />
+        )
       )}
       {canLoadMore && (
         <div className="flex justify-center pb-8 pt-1">
@@ -2912,9 +2919,13 @@ function ExploreRail({
         </div>
       </div>
       {rail.items.length === 0 ? (
+        // Viewer copy only (founder 2026-11-12). The rail's gap reason is a
+        // note about the server's data model ("There is no Listing model…")
+        // and stays in the payload for the sample chip's tooltip, never here.
         <EmptyState
-          title={`Nothing to show on ${rail.title}.`}
-          reason={gapReason(rail.gaps, "listings") ?? rail.subtitle}
+          title={
+            rail.key === "best-deals" || rail.key === "rarest" ? "Nothing listed yet" : "No sales yet"
+          }
         />
       ) : (
         <div
@@ -6514,12 +6525,14 @@ function ItemTable({
   currency,
   onOpen,
   loading,
+  filtered,
 }: {
   items: MarketItem[];
   total: number;
   currency: Currency;
   onOpen: (item: MarketItem) => void;
   loading: boolean;
+  filtered: boolean;
 }) {
   const COLS = "grid grid-cols-[minmax(0,1fr)_74px_92px_84px_minmax(0,120px)_58px] items-center gap-x-3";
   return (
@@ -6574,7 +6587,11 @@ function ItemTable({
           </div>
         ))}
         {!loading && items.length === 0 && (
-          <EmptyState title="No items match this filter." reason="Clear a trait or widen the range." />
+          filtered ? (
+            <EmptyState title="No items match this filter." reason="Clear a trait or widen the range." />
+          ) : (
+            <EmptyState title="No items yet" />
+          )
         )}
       </div>
     </div>
@@ -6961,6 +6978,10 @@ export function CollectionBody({
   }, [status, traitFilter, price, sortKey, debouncedQuery]);
 
   const servedItems = itemsRes.data;
+  /** Whether the viewer narrowed the grid — the empty grid then says "no
+   *  match"; otherwise the collection simply has no items yet. */
+  const itemsFiltered =
+    status !== "All" || traitFilter.length > 0 || price != null || debouncedQuery.trim() !== "";
   const itemsFixtureMode =
     demo &&
     (collectionKey == null ||
@@ -7315,6 +7336,7 @@ export function CollectionBody({
                         currency={currency}
                         onOpen={openNft}
                         loading={itemsRes.loading}
+                        filtered={itemsFiltered}
                       />
                     ) : (
                       <ItemGrid
@@ -7325,6 +7347,7 @@ export function CollectionBody({
                         onOpen={openNft}
                         display={display}
                         loading={itemsRes.loading}
+                        filtered={itemsFiltered}
                         sample={demo && !isReal(itemsSource)}
                         sampleSource={itemsSource}
                         sampleGaps={itemsGaps}
