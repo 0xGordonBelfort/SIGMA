@@ -27,6 +27,7 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { DigitalClock } from "@/components/bagwork/DigitalClock";
 import { formatCompactAmount } from "@/lib/bagwork/format";
 import type { CollectionVM } from "@/lib/collections/types";
+import { collectionHref } from "@/lib/collections/landingFixtures";
 import { useCollectionHeart } from "./useCollectionHeart";
 import { CollectionShareMenu } from "./CollectionShareMenu";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
@@ -184,7 +185,7 @@ export function CollectionCard({
             <h3 className="min-w-0 flex-1 truncate text-[15px] font-extrabold leading-snug text-white">{c.name}</h3>
           ) : (
             <Link
-              href={`/collections/${c.slug}`}
+              href={collectionHref(c.slug)}
               className="min-w-0 flex-1 truncate text-[15px] font-extrabold leading-snug text-white hover:underline"
             >
               {c.name}

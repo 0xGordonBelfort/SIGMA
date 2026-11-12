@@ -62,7 +62,18 @@ export function landingFixtureBySlug(slug: string): CollectionCardish | undefine
   return ALL.find((r) => r.slug === slug);
 }
 
-/** The one place a collection card's destination is spelled. */
+/** The one place a collection card's destination is spelled: the MINT
+ *  SURFACE — the item grid with every minted piece (founder 2026-11-11:
+ *  cards open the mint surface, not the brand page). Every marketplace
+ *  collection card (hero slide, featured artists, 404 cards, the browse
+ *  grid's CollectionCard, the dock's Collections rows) reads this. */
 export function collectionHref(slug: string): string {
+  return `/collections/${encodeURIComponent(slug)}/mint`;
+}
+
+/** The collection's public BRAND page (banner, story, community). No longer
+ *  a card's destination; reached from the mint surface's "Collection page"
+ *  link. */
+export function collectionBrandHref(slug: string): string {
   return `/collections/${encodeURIComponent(slug)}`;
 }
