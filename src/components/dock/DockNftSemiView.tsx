@@ -2023,7 +2023,14 @@ export function DockNftSemiView({
      modal says what actually happened — still loading, failed (with a
      retry), or not found — and never draws the sample collection. Placed
      after every hook so the hook order never changes. */
-  if (!demo && (colIsFixture || itemIsFixture)) {
+  //
+  // AND, WHATEVER THE SWITCH: the fixture ITEM never renders under a REAL
+  // collection. fallbackItemFor() is a piece of the fixture collection
+  // ("Netizens #N"); drawn beneath a collection the read DID return, it put
+  // another collection's piece under that collection's name (founder
+  // 2026-11-12, "Sigma Mint Path Test"). A real collection with no such item
+  // says so — loading, failed, or not available — like the switch-off view.
+  if ((!demo && (colIsFixture || itemIsFixture)) || (!colIsFixture && itemIsFixture)) {
     const failedRes =
       colIsFixture && colRes.failed ? colRes : itemIsFixture && itemRes.failed ? itemRes : null;
     const pending = (colIsFixture && !colRes.loaded) || (itemIsFixture && !itemRes.loaded);

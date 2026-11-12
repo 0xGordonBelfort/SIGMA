@@ -14,7 +14,7 @@
 // Public and read-only, like the generate GET: a browse surface never 401s.
 // Same 48 default / 200 ceiling as that route, for the same reason.
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { readMintedPieces } from "@/lib/marketplace/items";
 
 export const dynamic = "force-dynamic";
 
@@ -27,53 +27,24 @@ export async function GET(
   const take = Math.min(Math.max(Number(searchParams.get("take") ?? 48) || 48, 1), 200);
   const skip = Math.max(Number(searchParams.get("skip") ?? 0) || 0, 0);
 
-  const where = { collectionId: id, status: "CONFIRMED" as const };
-  const [total, mints] = await Promise.all([
-    prisma.mint.count({ where }),
-    prisma.mint.findMany({
-      where,
-      orderBy: [{ mintedAt: "desc" }, { id: "desc" }],
-      skip,
-      take,
-      select: {
-        id: true,
-        chain: true,
-        itemIndex: true,
-        mintAddress: true,
-        tokenId: true,
-        ownerWallet: true,
-        mintedAt: true,
-      },
-    }),
-  ]);
-
-  const indices = mints
-    .map((m) => m.itemIndex)
-    .filter((i): i is number => i != null);
-  const art = indices.length
-    ? await prisma.generatedItem.findMany({
-        where: { collectionId: id, index: { in: indices } },
-        select: { index: true, imageUrl: true, rarityRank: true },
-      })
-    : [];
-  const byIndex = new Map(art.map((a) => [a.index, a]));
+  // The ONE minted read — the marketplace Items grid of a collection with no
+  // generated pool reads through the same function, so both surfaces agree
+  // on what this collection has minted.
+  const { total, pieces } = await readMintedPieces(id, { skip, take, order: "newest" });
 
   return NextResponse.json({
     total,
     skip,
     take,
-    items: mints.map((m) => {
-      const a = m.itemIndex != null ? byIndex.get(m.itemIndex) : undefined;
-      return {
-        id: m.id,
-        chain: m.chain,
-        itemIndex: m.itemIndex,
-        assetId: m.mintAddress ?? m.tokenId,
-        ownerWallet: m.ownerWallet,
-        mintedAt: m.mintedAt.toISOString(),
-        imageUrl: a?.imageUrl ?? null,
-        rarityRank: a?.rarityRank ?? null,
-      };
-    }),
+    items: pieces.map((m) => ({
+      id: m.id,
+      chain: m.chain,
+      itemIndex: m.itemIndex,
+      assetId: m.mintAddress ?? m.tokenId,
+      ownerWallet: m.ownerWallet,
+      mintedAt: m.mintedAt.toISOString(),
+      imageUrl: m.imageUrl,
+      rarityRank: m.rarityRank,
+    })),
   });
 }

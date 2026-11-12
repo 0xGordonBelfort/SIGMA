@@ -48,6 +48,11 @@
 //       they go through viewerError.ts (executed: a code-only body and a raw
 //       Error both come out as viewer copy); every NftPathError message is a
 //       denylist-clean literal
+//   §J  executed: getMarketItems against an in-memory prisma — a collection
+//       with no GeneratedItem rows and N confirmed Mint rows answers N items,
+//       source "db", named "<its name> #…" (not the empty answer that let the
+//       page show another collection's fixture grid under its header); the
+//       GeneratedItem path is unchanged when rows exist (founder 2026-11-12)
 //   §F  self-test: the denylist catches the OLD copy, and passes plain words
 //       like "USD", "NFT", "404", "@handles" — so it can neither silently pass
 //       everything nor block the copy it is meant to allow
@@ -330,6 +335,9 @@ const FIELD_CODES: Record<string, string> = {
   GAP_FLOOR: "floorUsd",
   GAP_ROYALTY: "royaltyPct",
   GAP_ITEM_MINT_LINK: "itemOwnership",
+  // Added 2026-11-12 on purpose: a minted-only collection has no rarity, and
+  // the items page says so (the client disables the rarity sorts by it).
+  GAP_RARITY: "rarity",
   GAP_404_PEG: "peggedToken",
   GAP_404_ESCROW: "escrow404",
   GAP_TOKEN_FDV: "fdvUsd",
@@ -999,6 +1007,267 @@ async function sectionI() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// §J runs BEFORE §G, and cleans up after itself: it loads the REAL items
+// loader against an in-memory prisma, then drops every module it put in the
+// require cache, so §G's stubs resolve exactly as they did without it.
+//
+// WHY (founder 2026-11-12): "Sigma Mint Path Test's card opens another
+// collection's grid". A collection minted through the mpl-core path has Mint
+// rows and no GeneratedItem rows; getMarketItems read only GeneratedItem, so
+// it answered `source: "empty"` and the page filled the grid with the demo
+// fixture (Demo on) or "No items yet" (Demo off) under a header that named a
+// collection with a real minted piece. The loader now serves those Mint rows.
+async function sectionJ() {
+  section("§J  The items loader, executed: a minted-only collection's grid is its own Mint rows");
+  const before = new Set(Object.keys(require.cache));
+  try {
+    type Row = Record<string, unknown>;
+    type OrderSpec = "asc" | "desc" | { sort: "asc" | "desc"; nulls?: "first" | "last" };
+    const T: Record<"collection" | "generatedItem" | "mint", Row[]> = { collection: [], generatedItem: [], mint: [] };
+    const calls: { model: string; op: string; where: Row; orderBy: unknown }[] = [];
+    const matches = (r: Row, where: Row = {}): boolean =>
+      Object.entries(where).every(([k, v]) => {
+        if (k === "OR") return (v as Row[]).some((w) => matches(r, w));
+        if (v === null) return r[k] == null;
+        if (typeof v === "object" && !(v instanceof Date)) {
+          const c = v as { in?: unknown[]; not?: unknown };
+          if ("in" in c) return (c.in ?? []).includes(r[k]);
+          if ("not" in c) return c.not === null ? r[k] != null : r[k] !== c.not;
+          throw new Error(`stub prisma: unsupported where on ${k}: ${JSON.stringify(v)}`);
+        }
+        return r[k] === v;
+      });
+    const cmp = (x: unknown, y: unknown) => {
+      const n = (v: unknown) => (v instanceof Date ? v.getTime() : typeof v === "bigint" ? Number(v) : v) as number | string;
+      return n(x) < n(y) ? -1 : n(x) > n(y) ? 1 : 0;
+    };
+    // Postgres semantics: NULLS LAST ascending, NULLS FIRST descending, unless
+    // the spec says otherwise.
+    const ordered = (rows: Row[], orderBy: unknown) => {
+      const keys = ([orderBy].flat().filter(Boolean) as Record<string, OrderSpec>[]).map((o) => {
+        const [k, spec] = Object.entries(o)[0];
+        const dir = typeof spec === "string" ? spec : spec.sort;
+        const nulls = (typeof spec === "object" && spec.nulls) || (dir === "asc" ? "last" : "first");
+        return { k, dir, nulls };
+      });
+      return [...rows].sort((a, b) => {
+        for (const { k, dir, nulls } of keys) {
+          const x = a[k];
+          const y = b[k];
+          if (x == null && y == null) continue;
+          if (x == null || y == null) return (x == null) === (nulls === "first") ? -1 : 1;
+          const c = cmp(x, y) * (dir === "desc" ? -1 : 1);
+          if (c !== 0) return c;
+        }
+        return 0;
+      });
+    };
+    const model = (name: keyof typeof T) => {
+      const pick = (op: string, a: { where?: Row; orderBy?: unknown } = {}) => {
+        calls.push({ model: name, op, where: a.where ?? {}, orderBy: a.orderBy });
+        return ordered(T[name].filter((r) => matches(r, a.where)), a.orderBy);
+      };
+      return {
+        findMany: async (a: { where?: Row; orderBy?: unknown; skip?: number; take?: number } = {}) => {
+          const rows = pick("findMany", a);
+          const skip = a.skip ?? 0;
+          return rows.slice(skip, a.take == null ? undefined : skip + a.take);
+        },
+        count: async (a: { where?: Row } = {}) => pick("count", a).length,
+        findFirst: async (a: { where?: Row; orderBy?: unknown } = {}) => pick("findFirst", a)[0] ?? null,
+        findUnique: async (a: { where?: Row } = {}) => {
+          // The only compound key items.ts reads: GeneratedItem (collectionId, index).
+          const w = (a.where ?? {}) as { collectionId_index?: Row };
+          return pick("findUnique", { where: w.collectionId_index ?? w })[0] ?? null;
+        },
+      };
+    };
+    const prisma = {
+      collection: model("collection"),
+      generatedItem: model("generatedItem"),
+      mint: model("mint"),
+      // traitCounts' aggregate. No trait data is needed for these scenarios.
+      $queryRaw: async () => [],
+    };
+    const stub = (rel: string, exports: Record<string, unknown>) => {
+      const p = require.resolve(join(ROOT, "src", rel));
+      require.cache[p] = { id: p, filename: p, loaded: true, exports } as unknown as NodeJS.Module;
+    };
+    const so = require.resolve("server-only");
+    require.cache[so] = { id: so, filename: so, loaded: true, exports: {} } as unknown as NodeJS.Module;
+    stub("lib/prisma", { prisma });
+    const OWNER = "GateOwnerWa11et1111111111111111111111111111";
+    stub("lib/marketplace/identity", {
+      identitiesForWallets: async (ws: (string | null | undefined)[]) =>
+        new Map(ws.filter((w): w is string => w === OWNER).map((w) => [w, { handle: "gate", wallet: w }])),
+    });
+    const items = await import("../src/lib/marketplace/items");
+
+    const at = (min: number) => new Date(Date.UTC(2026, 10, 10, 0, min));
+    // A — the founder's case: no GeneratedItem rows, N confirmed Mint rows
+    // (recorded out of index order), and one PENDING row that must not show.
+    const A = {
+      id: "gate-col-minted",
+      slug: "gate-minted",
+      name: "Gate Minted Path",
+      supply: 5,
+      avatarUrl: "https://gate.example/avatar.png",
+    };
+    // B — a generated collection that ALSO has a (Solana) mint: its grid must
+    // still be the GeneratedItem path, untouched.
+    const B = { id: "gate-col-generated", slug: "gate-generated", name: "Gate Generated", supply: 4 };
+    // C — nothing at all: still the genuinely-empty answer.
+    const C = { id: "gate-col-empty", slug: "gate-empty", name: "Gate Empty", supply: 10 };
+    // D — an EVM collection with no generated pool, MORE than the loader's
+    // 2000-row window of recorded mints, and one legacy row written before
+    // Mint.itemIndex existed (placed by its tokenId, past the window).
+    const D = { id: "gate-col-evm", slug: "gate-evm", name: "Gate Evm", supply: 3000, avatarUrl: null };
+    T.collection.push(A, B, C, D);
+    const mint = (collectionId: string, itemIndex: number | null, status: string, n: number) => ({
+      id: `${collectionId}-mint-${n}`,
+      collectionId,
+      chain: "SOLANA",
+      status,
+      itemIndex,
+      mintAddress: `GateAsset${n}`,
+      tokenId: null,
+      ownerWallet: OWNER,
+      mintedAt: at(n),
+      priceMicroUsdAtMint: BigInt(2_500_000),
+    });
+    T.mint.push(
+      mint(A.id, 2, "CONFIRMED", 1),
+      mint(A.id, 0, "CONFIRMED", 2),
+      mint(A.id, 1, "CONFIRMED", 3),
+      mint(A.id, 3, "PENDING", 4),
+      mint(B.id, 0, "CONFIRMED", 5)
+    );
+    for (let k = 0; k <= 2000; k++) {
+      T.mint.push({ ...mint(D.id, k, "CONFIRMED", 100 + k), chain: "ROBINHOOD", mintAddress: null, tokenId: String(k + 1) });
+    }
+    T.mint.push({ ...mint(D.id, null, "CONFIRMED", 9000), chain: "ROBINHOOD", mintAddress: null, tokenId: "2501" });
+    const genRanks = [3, 1, 4, 2];
+    genRanks.forEach((rank, index) =>
+      T.generatedItem.push({
+        id: `gate-gen-${index}`,
+        collectionId: B.id,
+        index,
+        traits: {},
+        rarityScore: 10 - rank,
+        rarityRank: rank,
+        imageUrl: null,
+        createdAt: at(index),
+      })
+    );
+    const N = 3;
+
+    for (const demo of [false, true]) {
+      const page = await items.getMarketItems(A.slug, { demo });
+      const names = page?.items.map((i) => i.name) ?? [];
+      check(
+        `Demo ${demo ? "on" : "off"}: a collection with 0 GeneratedItem and ${N} confirmed Mint rows → ${N} items, source "db", named "${A.name} #…"`,
+        page != null &&
+          page.items.length === N &&
+          page.total === N &&
+          page.source === "db" &&
+          JSON.stringify(names) === JSON.stringify([1, 2, 3].map((k) => `${A.name} #${k}`)) &&
+          page.items.every((i, k) => i.index === k && i.num === k + 1 && i.id === `${A.id}:${k}` && i.minted === true),
+        JSON.stringify(page && { total: page.total, source: page.source, items: page.items.map((i) => [i.id, i.name, i.minted]) })
+      );
+    }
+    {
+      const page = await items.getMarketItems(A.slug, { demo: false });
+      const it0 = page?.items[0];
+      check(
+        "…each item is ITS OWN Mint row: asset, chain, owner, mint time and price — and Demo off lists nothing",
+        it0?.assetId === "GateAsset2" &&
+          it0.chain === "Solana" &&
+          it0.owner?.handle === "gate" &&
+          it0.mintedIso === at(2).toISOString() &&
+          it0.mintPriceUsd === 2.5 &&
+          (page?.items ?? []).every((i) => !i.listed && i.priceUsd == null),
+        JSON.stringify(it0)
+      );
+      const one = await items.getMarketItem(A.slug, 1, false);
+      check(
+        "…and the single-item read opens the same piece",
+        one?.name === `${A.name} #2` && one.assetId === "GateAsset3",
+        JSON.stringify(one)
+      );
+      check(
+        "…drawn with the image the asset itself carries (the collection avatar, as its metadata says), never a placeholder the real piece lacks",
+        (page?.items ?? []).every((i) => i.imageUrl === A.avatarUrl) && one?.imageUrl === A.avatarUrl,
+        JSON.stringify(page?.items.map((i) => i.imageUrl))
+      );
+      check(
+        "…and its page says it has no rarity (the \"rarity\" gap the client disables the rank sorts by)",
+        (page?.gaps ?? []).some((g) => g.field === "rarity"),
+        JSON.stringify(page?.gaps.map((g) => g.field))
+      );
+      let refused = 0;
+      for (const sort of ["rank-asc", "rank-desc"] as const) {
+        try {
+          await items.getMarketItems(A.slug, { demo: false, sort, refuseUnservableSort: true });
+        } catch (e) {
+          if (e instanceof items.ItemsSortRefusedError && e.sort === sort) refused++;
+        }
+      }
+      const internal = await items.getMarketItems(A.slug, { demo: false, sort: "rank-asc" });
+      check(
+        "…a rarity sort the viewer chose is REFUSED (ItemsSortRefusedError → the route's SORT_UNAVAILABLE), never served as mint order; internal callers keep index order",
+        refused === 2 && JSON.stringify(internal?.items.map((i) => i.index)) === "[0,1,2]",
+        `refused ${refused}; internal ${JSON.stringify(internal?.items.map((i) => i.index))}`
+      );
+    }
+    {
+      const legacy = await items.getMarketItem(D.slug, 2500, false);
+      const recorded = await items.getMarketItem(D.slug, 2000, false);
+      const missing = await items.getMarketItem(D.slug, 2999, false);
+      check(
+        "The single-item read finds a legacy EVM piece the grid placed by its tokenId, past the 2000-row window — and nothing at an index no piece holds",
+        legacy?.index === 2500 &&
+          legacy.assetId === "2501" &&
+          legacy.name === `${D.name} #2501` &&
+          recorded?.index === 2000 &&
+          recorded.assetId === "2001" &&
+          missing === null,
+        JSON.stringify({ legacy: legacy && [legacy.index, legacy.assetId], recorded: recorded && [recorded.index, recorded.assetId], missing })
+      );
+    }
+    {
+      calls.length = 0;
+      const page = await items.getMarketItems(B.slug, { demo: false });
+      const byRank = [...genRanks.keys()].sort((x, y) => genRanks[x] - genRanks[y]);
+      const mintReads = calls.filter((c) => c.model === "mint");
+      check(
+        "With GeneratedItem rows the GeneratedItem path is unchanged: source \"derived\", ids and order off GeneratedItem by rank, the Solana mint not joined",
+        page != null &&
+          page.source === "derived" &&
+          page.total === genRanks.length &&
+          JSON.stringify(page.items.map((i) => i.id)) === JSON.stringify(byRank.map((i) => `gate-gen-${i}`)) &&
+          page.items.every((i) => i.name === `${B.name} #${i.index + 1}` && i.minted === false && i.rank === genRanks[i.index]),
+        JSON.stringify(page && { source: page.source, total: page.total, items: page.items.map((i) => [i.id, i.name, i.minted]) })
+      );
+      check(
+        "…and it never consults the minted read (its only Mint query is the EVM tokenId join)",
+        mintReads.length > 0 && mintReads.every((c) => "tokenId" in c.where),
+        JSON.stringify(mintReads)
+      );
+    }
+    {
+      const page = await items.getMarketItems(C.slug, { demo: true });
+      check(
+        "A collection with neither generated items nor mints still answers empty (source \"empty\", total 0)",
+        page != null && page.source === "empty" && page.total === 0 && page.items.length === 0,
+        JSON.stringify(page)
+      );
+    }
+  } finally {
+    for (const k of Object.keys(require.cache)) if (!before.has(k)) delete require.cache[k];
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // §G runs LAST: it stubs the offers route's I/O modules in the require cache,
 // and nothing after it may load the real ones.
 async function sectionG() {
@@ -1098,6 +1367,7 @@ void (async () => {
     ["§E", async () => sectionE()],
     ["§H", sectionH],
     ["§I", sectionI],
+    ["§J", sectionJ],
     ["§G", sectionG],
   ] as const) {
     try {

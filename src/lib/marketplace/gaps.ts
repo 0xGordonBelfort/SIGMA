@@ -206,6 +206,30 @@ export const GAP_ITEM_MINT_LINK = (mocked = false) =>
     mocked
   );
 
+/** RARITY, for one collection.
+ *
+ *  Why: A collection minted through the mpl-core path writes Mint rows and
+ *  no GeneratedItem rows, so it has no trait assignment and no rarityRank.
+ *  Its Items grid is served off Mint (items.ts getMintedMarketItems), and
+ *  the rank sorts have nothing to order by. The items route REFUSES them for
+ *  such a collection (SORT_UNAVAILABLE) rather than quietly ordering by mint
+ *  number; this gap rides on its items page so the client disables the
+ *  rarity controls with this reason (CollectionPreviewClient sortRefusal).
+ *
+ *  Not in ALL_GAPS: it is a fact about ONE collection, not a capability the
+ *  marketplace is missing — the blockers report lists what is left to build.
+ *
+ *  Needs: Nothing, unless such collections should get rarity — that would
+ *  need their traits recorded at mint. */
+export const GAP_RARITY = (mocked = false) =>
+  gap(
+    {
+      field: "rarity",
+      live: "This collection has no rarity ranks, so it can't be sorted by rarity.",
+    },
+    mocked
+  );
+
 /* ────────────────────────────────────────────────────────────────────
    THE 404 HYBRID
    ──────────────────────────────────────────────────────────────────── */

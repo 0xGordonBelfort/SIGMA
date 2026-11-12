@@ -25,6 +25,7 @@ import { getDemoMode } from "@/lib/demoModeServer";
 import { resolveCollectionKey } from "@/lib/marketplace/collection";
 import {
   getMarketItems,
+  ItemsSortRefusedError,
   ITEMS_MAX_TAKE,
   ITEMS_PAGE_SIZE,
   SUPPORTED_SORTS,
@@ -129,6 +130,9 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
         q: searchParams.get("q") ?? undefined,
       },
       demo,
+      // The viewer CHOSE this sort, so one this collection cannot serve is
+      // refused below rather than quietly served in another order.
+      refuseUnservableSort: sortParam != null && sortParam !== "",
     });
     if (!page) {
       return NextResponse.json(
@@ -142,6 +146,19 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
     // query it describes.
     return NextResponse.json(page);
   } catch (err) {
+    if (err instanceof ItemsSortRefusedError) {
+      // Dev: a rank sort on a collection minted with no generated pool — it
+      // has no rarity ranks (GAP_RARITY rides on its items page, so the
+      // client disables these controls before it gets here).
+      return NextResponse.json(
+        {
+          error: "SORT_UNAVAILABLE",
+          sort: err.sort,
+          message: ROUTE_MESSAGES.sortRarityUnavailable,
+        },
+        { status: 400 }
+      );
+    }
     console.error("[marketplace/items] load failed:", err);
     return NextResponse.json({
       items: [],

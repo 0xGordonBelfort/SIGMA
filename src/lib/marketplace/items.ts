@@ -27,6 +27,13 @@
 // with GAP_ITEM_MINT_LINK attached. It is never guessed: handing an item a
 // wallet picked from the collection's minters would put a real person's
 // profile link on a piece they may not own.
+//
+// UPDATE 2026-11-09/12: Mint.itemIndex now exists and the Solana mint paths
+// write it. A collection minted through the mpl-core path has Mint rows and
+// NO GeneratedItem rows at all; for that case getMarketItems serves the Mint
+// rows themselves as the grid (getMintedMarketItems, through the same
+// readMintedPieces read as /api/collections/[id]/minted), each placed at its
+// recorded index. The generated path below is unchanged.
 
 import "server-only";
 
@@ -37,6 +44,7 @@ import { listingSource, type Listing } from "./listings";
 import { chainToDisplay } from "./collection";
 import {
   GAP_ITEM_MINT_LINK,
+  GAP_RARITY,
   GAP_LISTINGS,
   GAP_SECONDARY_SALES,
   GAP_TRANSFERS,
@@ -253,6 +261,136 @@ async function mintsByItemIndex(
   return out;
 }
 
+/* ════════════════════════════════════════════════════════════════════
+   MINTED PIECES — the ONE read of a collection's minted catalog
+   ════════════════════════════════════════════════════════════════════ */
+
+/** One CONFIRMED Mint row, with its art joined through Mint.itemIndex →
+ *  GeneratedItem.index when such a row exists. */
+export interface MintedPiece {
+  id: string;
+  chain: string;
+  itemIndex: number | null;
+  mintAddress: string | null;
+  tokenId: string | null;
+  ownerWallet: string;
+  mintedAt: Date;
+  priceMicroUsdAtMint: bigint;
+  imageUrl: string | null;
+  rarityRank: number | null;
+}
+
+/** Orderings a minted read can ask Postgres for. */
+export type MintedOrder = "newest" | "index-asc" | "index-desc";
+
+/**
+ * The minted pieces of a collection — CONFIRMED rows only (a PENDING row has
+ * no receipt yet), paged, with each row's art joined by itemIndex.
+ *
+ * ⚠️ SHARED BY TWO READERS ON PURPOSE. GET /api/collections/[id]/minted (the
+ * mint surface's grid) and getMarketItems' minted fallback (the marketplace
+ * Items grid of a collection that minted with no generated pool) both read
+ * through here, so "what has this collection minted" has one answer. A mint
+ * that carried no generated piece (itemIndex null) is still returned: whether
+ * to list it without art or leave it out is the caller's decision.
+ */
+export async function readMintedPieces(
+  collectionId: string,
+  opts: {
+    skip: number;
+    take: number;
+    order: MintedOrder;
+    /** Narrow to the one piece minted as this item index: the row that
+     *  RECORDED it, or — an older EVM row written before Mint.itemIndex
+     *  existed — the row whose tokenId names it by the ERC-721 convention
+     *  (indexForMintedPiece places those the same way in the grid). Pass with
+     *  `order: "index-asc"` so a recorded row sorts ahead of a tokenId one. */
+    itemIndex?: number;
+  }
+): Promise<{ total: number; pieces: MintedPiece[] }> {
+  const where = {
+    collectionId,
+    status: "CONFIRMED" as const,
+    ...(opts.itemIndex != null
+      ? {
+          OR: [
+            { itemIndex: opts.itemIndex },
+            {
+              itemIndex: null,
+              tokenId: String(opts.itemIndex + EVM_TOKEN_ID_BASE),
+              chain: { in: ["ETHEREUM" as const, "ROBINHOOD" as const] },
+            },
+          ],
+        }
+      : {}),
+  };
+  const orderBy =
+    opts.order === "newest"
+      ? [{ mintedAt: "desc" as const }, { id: "desc" as const }]
+      : [
+          // Indexed pieces first in both directions; an unindexed mint has no
+          // place in an index ordering, so it trails.
+          { itemIndex: { sort: opts.order === "index-desc" ? ("desc" as const) : ("asc" as const), nulls: "last" as const } },
+          { mintedAt: "asc" as const },
+          { id: "asc" as const },
+        ];
+  const [total, mints] = await Promise.all([
+    prisma.mint.count({ where }),
+    prisma.mint.findMany({
+      where,
+      orderBy,
+      skip: opts.skip,
+      take: opts.take,
+      select: {
+        id: true,
+        chain: true,
+        itemIndex: true,
+        mintAddress: true,
+        tokenId: true,
+        ownerWallet: true,
+        mintedAt: true,
+        priceMicroUsdAtMint: true,
+      },
+    }),
+  ]);
+
+  const indices = mints
+    .map((m) => m.itemIndex)
+    .filter((i): i is number => i != null);
+  const art = indices.length
+    ? await prisma.generatedItem.findMany({
+        where: { collectionId, index: { in: indices } },
+        select: { index: true, imageUrl: true, rarityRank: true },
+      })
+    : [];
+  const byIndex = new Map(art.map((a) => [a.index, a]));
+
+  return {
+    total,
+    pieces: mints.map((m) => {
+      const a = m.itemIndex != null ? byIndex.get(m.itemIndex) : undefined;
+      return {
+        ...m,
+        imageUrl: a?.imageUrl ?? null,
+        rarityRank: a?.rarityRank ?? null,
+      };
+    }),
+  };
+}
+
+/** The item index a minted piece stands for: the recorded Mint.itemIndex
+ *  (0-based, the same index the asset's metadata uri names), else — for an
+ *  older EVM row written before that column existed — the ERC-721 tokenId
+ *  convention the rest of this loader uses. Null when neither applies: the
+ *  piece is real but cannot be placed. */
+function indexForMintedPiece(p: MintedPiece, supply: number): number | null {
+  if (p.itemIndex != null) return p.itemIndex;
+  if (p.chain === "ETHEREUM" || p.chain === "ROBINHOOD") {
+    return itemIndexForTokenId(p.tokenId, supply);
+  }
+  return null;
+}
+
 interface BuildCtx {
   collectionId: string;
   collectionKey: string;
@@ -320,6 +458,255 @@ function buildItem(
   };
 }
 
+/** What buildMintedItem needs: the generated path's context minus the
+ *  generated-only joins, plus the collection's avatar (the minted asset's own
+ *  image when no generated piece backs it). */
+type MintedBuildCtx = Omit<BuildCtx, "counts" | "traitTotal" | "mints"> & {
+  avatarUrl: string | null;
+};
+
+/** The items route's refusal of a sort this collection cannot serve — thrown
+ *  by getMarketItems only when the caller asks for refusals
+ *  (`refuseUnservableSort`, the route); every internal caller keeps its
+ *  default ordering. */
+export class ItemsSortRefusedError extends Error {
+  constructor(readonly sort: MarketItemSort) {
+    super(`sort ${sort} cannot be served for this collection`);
+    this.name = "ItemsSortRefusedError";
+  }
+}
+
+/** A minted piece as a MarketItem — the grid's item when a collection minted
+ *  with no generated pool behind it (the mpl-core mint path writes Mint rows
+ *  only). Everything here comes off the Mint row itself; nothing is borrowed
+ *  from another collection or invented:
+ *    • no traits and no rarity — there is no generated assignment to read;
+ *    • art is the joined GeneratedItem image if one exists, else the
+ *      COLLECTION'S AVATAR — the image the asset itself carries, since its
+ *      metadata.json route answers `item?.imageUrl ?? c.avatarUrl` — and the
+ *      deterministic placeholder only when the collection has no avatar
+ *      either. A placeholder where the asset has a real picture would show
+ *      art the real piece does not have;
+ *    • the owner IS known per piece here (the row names its item), so it is
+ *      resolved directly rather than through the EVM tokenId join;
+ *    • listing fields come from the request's listing source, exactly as for
+ *      a generated item. */
+function buildMintedItem(
+  p: MintedPiece,
+  index: number,
+  ctx: MintedBuildCtx
+): MarketItem {
+  const listing = ctx.listings.get(index);
+  return {
+    // The type's contract for an item with no GeneratedItem row.
+    id: `${ctx.collectionId}:${index}`,
+    index,
+    // Same 1-based display as buildItem: Mint.itemIndex is 0-based.
+    num: index + 1,
+    name: `${ctx.collectionName} #${index + 1}`,
+    imageUrl: p.imageUrl ?? ctx.avatarUrl ?? null,
+    art: deriveItemArt(ctx.collectionKey, index, []),
+    rank: p.rarityRank,
+    rarityScore: null,
+    traits: [],
+
+    owner: ctx.identities.get(p.ownerWallet) ?? null,
+    minted: true,
+    mintedIso: p.mintedAt.toISOString(),
+    mintPriceUsd: Number(p.priceMicroUsdAtMint) / 1_000_000,
+    chain: chainToDisplay(p.chain),
+    assetId: p.mintAddress ?? p.tokenId ?? null,
+
+    listed: !!listing,
+    priceUsd: listing?.priceUsd ?? null,
+    lastSaleUsd: null,
+    topOfferUsd: null,
+    listedAgoMin: listing ? agoMin(listing.listedAt, ctx.now) : null,
+    lastSaleAgoMin: null,
+    transferredAgoMin: null,
+    // A minted-only piece came into existence at its mint.
+    createdAgoMin: agoMin(p.mintedAt, ctx.now),
+  };
+}
+
+/** The Node-side filters, shared by the generated and the minted paths so a
+ *  filter means the same thing on both. */
+function filterItemsInNode(items: MarketItem[], filter: ItemFilter): MarketItem[] {
+  if (filter.traits?.length) {
+    const want = new Set(filter.traits);
+    items = items.filter((it) => {
+      const have = new Set(it.traits.map((t) => `${t.label}:${t.value}`));
+      // ALL, not ANY: picking two traits narrows, it does not widen. The
+      // sidebar's checkboxes read as an intersection and must behave as one.
+      for (const w of want) if (!have.has(w)) return false;
+      return true;
+    });
+  }
+  if (filter.q) {
+    const q = filter.q.replace(/^#/, "").trim();
+    if (q) items = items.filter((it) => String(it.num).includes(q));
+  }
+  if (filter.status === "listed") items = items.filter((it) => it.listed);
+  if (filter.status === "unlisted") items = items.filter((it) => !it.listed);
+  if (filter.minPriceUsd != null) {
+    items = items.filter((it) => it.priceUsd != null && it.priceUsd >= filter.minPriceUsd!);
+  }
+  if (filter.maxPriceUsd != null) {
+    items = items.filter((it) => it.priceUsd != null && it.priceUsd <= filter.maxPriceUsd!);
+  }
+  return items;
+}
+
+/** Node-side ordering for the listing keys no column holds. In place. */
+function sortByListingInNode(items: MarketItem[], sort: MarketItemSort): void {
+  if (SUPPORTED_SORTS[sort] !== "listing") return;
+  const unpriced = (it: MarketItem) => it.priceUsd == null;
+  items.sort((a, b) => {
+    // Unlisted items sort LAST in both directions. They have no price, so
+    // they belong at the end of a price ordering rather than at the cheap
+    // end (where null would land) — the grid's first screen must be things
+    // a buyer can actually buy.
+    if (unpriced(a) !== unpriced(b)) return unpriced(a) ? 1 : -1;
+    if (unpriced(a)) return a.index - b.index;
+    if (sort === "price-asc") return a.priceUsd! - b.priceUsd!;
+    if (sort === "price-desc") return b.priceUsd! - a.priceUsd!;
+    // recent-listed
+    return (a.listedAgoMin ?? 1e9) - (b.listedAgoMin ?? 1e9);
+  });
+}
+
+/**
+ * The Items grid of a collection with NO generated pool but real mints.
+ *
+ * ⚠️ WHY THIS EXISTS. A collection minted through the mpl-core path writes
+ * Mint rows and never GeneratedItem rows. The generated read then answered
+ * "empty", and the collection page — correctly, for a truly empty collection —
+ * filled the grid with the demo fixture, so a real collection's header sat
+ * over another collection's pieces (and, demo off, "No items yet" over a
+ * collection with a minted piece). Its pieces live in Mint, so the grid reads
+ * them there — through readMintedPieces, the same read the mint surface uses.
+ *
+ * Returns null when the collection has no confirmed mints either, so the
+ * caller's genuinely-empty answer stands.
+ *
+ * Sorts: there is no rarity without a generated pool. A rank sort the VIEWER
+ * asked for (`refuseUnservableSort`, set by the items route) is refused with
+ * ItemsSortRefusedError — the route answers SORT_UNAVAILABLE, per
+ * SUPPORTED_SORTS' rule that an unservable sort is refused, not ignored —
+ * and every page carries GAP_RARITY so the client disables the rarity
+ * controls first. The DEFAULT ordering (no sort asked for; internal callers'
+ * rank-asc) is item index; "recent-created" orders by mint time; the listing
+ * sorts order in Node exactly as on the generated path.
+ *
+ * Unplaceable mints (no itemIndex and no usable tokenId) cannot be shown as a
+ * numbered piece. They are left out of the grid and GAP_ITEM_MINT_LINK is
+ * attached — that gap is precisely "some mints can't be matched to a specific
+ * piece yet" — and only then.
+ */
+async function getMintedMarketItems(
+  col: { id: string; slug: string; name: string; supply: number; avatarUrl: string | null },
+  opts: {
+    skip: number;
+    take: number;
+    sort: MarketItemSort;
+    filter: ItemFilter;
+    inNode: boolean;
+    window: number;
+    demo: boolean;
+    refuseUnservableSort: boolean;
+  }
+): Promise<MarketItemsPage | null> {
+  const { skip, take, sort, filter } = opts;
+  const order: MintedOrder =
+    sort === "recent-created" ? "newest" : sort === "rank-desc" ? "index-desc" : "index-asc";
+
+  // Unindexed rows force the Node path: they are dropped (or re-derived from
+  // a tokenId) in Node, so a DB page could come back short and a DB count
+  // would include pieces the grid cannot show.
+  const unindexed = await prisma.mint
+    .count({ where: { collectionId: col.id, status: "CONFIRMED", itemIndex: null } })
+    .catch(() => 0);
+  const inNode = opts.inNode || unindexed > 0;
+
+  const read = await readMintedPieces(col.id, {
+    skip: inNode ? 0 : skip,
+    take: inNode ? opts.window : take,
+    order,
+  }).catch(() => null);
+  if (!read || read.total === 0) return null;
+
+  // No rarity ranks here: a rank sort the viewer chose is refused, never
+  // served as mint-number order under a "Rarest first" label.
+  if (opts.refuseUnservableSort && (sort === "rank-asc" || sort === "rank-desc")) {
+    throw new ItemsSortRefusedError(sort);
+  }
+
+  // Place each piece; the partial unique index on (collectionId, itemIndex)
+  // already rules out two rows naming one index, but a tokenId-derived index
+  // could collide with a recorded one — the first (recorded first in index
+  // order, oldest mint on a tie) keeps it.
+  let unplaced = 0;
+  const seen = new Set<number>();
+  const placed: { p: MintedPiece; index: number }[] = [];
+  for (const p of read.pieces) {
+    const index = indexForMintedPiece(p, col.supply);
+    if (index == null || seen.has(index)) {
+      unplaced++;
+      continue;
+    }
+    seen.add(index);
+    placed.push({ p, index });
+  }
+  // A tokenId-derived index arrives in mint order, not index order; restore
+  // the requested index ordering (a no-op when every row was recorded).
+  if (order === "index-asc") placed.sort((a, b) => a.index - b.index);
+  if (order === "index-desc") placed.sort((a, b) => b.index - a.index);
+
+  const indexes = placed.map((x) => x.index);
+  const listingsSrc = listingSource(async () => col.supply, opts.demo);
+  const listingMap = await listingsSrc.forItems(col.id, indexes);
+  const identities = await identitiesForWallets(placed.map((x) => x.p.ownerWallet));
+
+  const ctx: MintedBuildCtx = {
+    collectionId: col.id,
+    collectionKey: col.slug,
+    collectionName: col.name,
+    now: Date.now(),
+    listings: listingMap,
+    identities,
+    avatarUrl: col.avatarUrl ?? null,
+  };
+  let items = placed.map(({ p, index }) => buildMintedItem(p, index, ctx));
+
+  items = filterItemsInNode(items, filter);
+  sortByListingInNode(items, sort);
+
+  // The DB path's count is exact at any size; the Node path counts what it
+  // placed and filtered inside its window — the same bound the generated
+  // path's Node mode has.
+  const total = inNode ? items.length : read.total;
+  const page = inNode ? items.slice(skip, skip + take) : items;
+
+  return {
+    items: page,
+    total,
+    skip,
+    take,
+    nextSkip: skip + take < total ? skip + take : null,
+    // Read straight off Mint rows: real.
+    source: "db",
+    gaps: mergeGaps(listingsSrc.gaps, [
+      ...(unplaced > 0 ? [GAP_ITEM_MINT_LINK()] : []),
+      // No generated pool, so no rarity: the client disables the rank sorts.
+      GAP_RARITY(),
+      GAP_LISTINGS(opts.demo),
+      GAP_SECONDARY_SALES(),
+      GAP_TRANSFERS(),
+      GAP_OFFERS(),
+    ]),
+  };
+}
+
 /** Which sorts can be served, given that nine of the twelve the design offers
  *  depend on a listing or a sale. A sort whose key is unavailable is REFUSED
  *  by the route rather than silently ignored — a control that appears to work
@@ -346,6 +733,11 @@ export interface GetItemsOpts {
    *  off, nothing is listed, every price is null and GAP_LISTINGS is not
    *  stamped mocked. */
   demo: boolean;
+  /** The items route sets this when the VIEWER chose `sort`: a sort this
+   *  collection cannot serve (a rank sort with no rarity ranks) then throws
+   *  ItemsSortRefusedError instead of quietly ordering another way. Internal
+   *  callers leave it off and keep their default ordering. */
+  refuseUnservableSort?: boolean;
 }
 
 /**
@@ -365,7 +757,7 @@ export async function getMarketItems(
   const col = await prisma.collection
     .findFirst({
       where: { OR: [{ id: collectionKey }, { slug: collectionKey.toLowerCase() }] },
-      select: { id: true, slug: true, name: true, supply: true },
+      select: { id: true, slug: true, name: true, supply: true, avatarUrl: true },
     })
     .catch(() => null);
   if (!col) return null;
@@ -420,6 +812,24 @@ export async function getMarketItems(
     .count({ where: { collectionId: col.id } })
     .catch(() => 0);
 
+  // No generated pool at all: the collection's pieces, if it has any, are its
+  // Mint rows (the mpl-core mint path writes no GeneratedItem). Serve those
+  // rather than answering "empty" — an "empty" here is what put the demo
+  // fixture's pieces under a real collection's header.
+  if (totalGenerated === 0) {
+    const minted = await getMintedMarketItems(col, {
+      skip,
+      take,
+      sort,
+      filter,
+      inNode,
+      window: WINDOW,
+      demo: opts.demo,
+      refuseUnservableSort: opts.refuseUnservableSort ?? false,
+    });
+    if (minted) return minted;
+  }
+
   // A collection that has not been generated yet is EMPTY, not broken, and
   // not an occasion for fixtures: the page shows its own empty state.
   if (rows.length === 0) {
@@ -461,45 +871,10 @@ export async function getMarketItems(
   let items = rows.map((r) => buildItem(r, ctx));
 
   // ── Node-side filtering ──
-  if (filter.traits?.length) {
-    const want = new Set(filter.traits);
-    items = items.filter((it) => {
-      const have = new Set(it.traits.map((t) => `${t.label}:${t.value}`));
-      // ALL, not ANY: picking two traits narrows, it does not widen. The
-      // sidebar's checkboxes read as an intersection and must behave as one.
-      for (const w of want) if (!have.has(w)) return false;
-      return true;
-    });
-  }
-  if (filter.q) {
-    const q = filter.q.replace(/^#/, "").trim();
-    if (q) items = items.filter((it) => String(it.num).includes(q));
-  }
-  if (filter.status === "listed") items = items.filter((it) => it.listed);
-  if (filter.status === "unlisted") items = items.filter((it) => !it.listed);
-  if (filter.minPriceUsd != null) {
-    items = items.filter((it) => it.priceUsd != null && it.priceUsd >= filter.minPriceUsd!);
-  }
-  if (filter.maxPriceUsd != null) {
-    items = items.filter((it) => it.priceUsd != null && it.priceUsd <= filter.maxPriceUsd!);
-  }
+  items = filterItemsInNode(items, filter);
 
   // ── Node-side ordering, for the keys no column holds ──
-  if (SUPPORTED_SORTS[sort] === "listing") {
-    const unpriced = (it: MarketItem) => it.priceUsd == null;
-    items.sort((a, b) => {
-      // Unlisted items sort LAST in both directions. They have no price, so
-      // they belong at the end of a price ordering rather than at the cheap
-      // end (where null would land) — the grid's first screen must be things
-      // a buyer can actually buy.
-      if (unpriced(a) !== unpriced(b)) return unpriced(a) ? 1 : -1;
-      if (unpriced(a)) return a.index - b.index;
-      if (sort === "price-asc") return a.priceUsd! - b.priceUsd!;
-      if (sort === "price-desc") return b.priceUsd! - a.priceUsd!;
-      // recent-listed
-      return (a.listedAgoMin ?? 1e9) - (b.listedAgoMin ?? 1e9);
-    });
-  }
+  sortByListingInNode(items, sort);
 
   const total = inNode ? items.length : totalGenerated;
   const page = inNode ? items.slice(skip, skip + take) : items;
@@ -545,7 +920,7 @@ export async function getMarketItem(
   const col = await prisma.collection
     .findFirst({
       where: { OR: [{ id: collectionKey }, { slug: collectionKey.toLowerCase() }] },
-      select: { id: true, slug: true, name: true, supply: true },
+      select: { id: true, slug: true, name: true, supply: true, avatarUrl: true },
     })
     .catch(() => null);
   if (!col) return null;
@@ -564,7 +939,39 @@ export async function getMarketItem(
       },
     })
     .catch(() => null);
-  if (!row) return null;
+  if (!row) {
+    // A collection with no generated pool keeps its pieces in Mint (see
+    // getMintedMarketItems). The windowed q read above covers its first
+    // window; past it, look the piece up directly — by its recorded index,
+    // or for an older EVM row with no recorded index by the tokenId the grid
+    // placed it through (readMintedPieces' itemIndex match covers both;
+    // index-asc puts a recorded row first, as the grid's placement does).
+    const generated = await prisma.generatedItem
+      .count({ where: { collectionId: col.id } })
+      .catch(() => 0);
+    if (generated > 0) return null;
+    const read = await readMintedPieces(col.id, {
+      skip: 0,
+      take: 1,
+      order: "index-asc",
+      itemIndex: index,
+    }).catch(() => null);
+    const piece = read?.pieces[0];
+    // The grid's own placement rule decides: a piece it would not put at
+    // this index (a tokenId past the supply) is not this item.
+    if (!piece || indexForMintedPiece(piece, col.supply) !== index) return null;
+    const listingMap = await listingSource(async () => col.supply, demo).forItems(col.id, [index]);
+    const identities = await identitiesForWallets([piece.ownerWallet]);
+    return buildMintedItem(piece, index, {
+      collectionId: col.id,
+      collectionKey: col.slug,
+      collectionName: col.name,
+      now: Date.now(),
+      listings: listingMap,
+      identities,
+      avatarUrl: col.avatarUrl ?? null,
+    });
+  }
 
   const listingsSrc = listingSource(async () => col.supply, demo);
   const [{ counts, total: traitTotal }, listingMap, mints] = await Promise.all([

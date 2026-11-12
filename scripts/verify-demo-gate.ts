@@ -320,12 +320,79 @@ section("§B3  The collection page on its production route follows the switch");
     "a `? FIXTURE_…` branch with no `demo` in its condition renders a fixture with the switch off"
   );
   check(
-    "Insights / Pro (all DEMO_* data) only exist with the switch on",
-    /if \(!demo \|\| !insights \|\| insightsExpanded\)/.test(body) &&
-      /\{demo && insights && insightsExpanded \?/.test(body) &&
-      /\{demo && pro && !insights &&/.test(body) &&
-      /insightsAvailable=\{demo\}/.test(body)
+    "Insights / Pro (all DEMO_* data) exist only on the fixture collection with the switch on — never under a real collection",
+    /const samplePanels = demo && collectionKey == null;/.test(body) &&
+      /if \(!samplePanels \|\| !insights \|\| insightsExpanded\)/.test(body) &&
+      /\{samplePanels && insights && insightsExpanded \?/.test(body) &&
+      /\{samplePanels && pro && !insights &&/.test(body) &&
+      /insightsAvailable=\{samplePanels\}/.test(body)
   );
+  check(
+    "Offers and Analytics fall back to their fixture only with no real collection (founder 2026-11-12: samples on the demo collection only)",
+    /demo && collectionKey == null \? FIXTURE_OFFERS : served;/.test(body) &&
+      /demo && collectionKey == null \? \{ \.\.\.FIXTURE_ANALYTICS, rangeDays \} : served;/.test(body) &&
+      (body.match(/\bFIXTURE_OFFERS\b(?!\.gaps)/g) ?? []).length === 2 &&
+      (body.match(/\.\.\.FIXTURE_ANALYTICS\b/g) ?? []).length === 1
+  );
+
+  // SAMPLE PIECES RENDER ONLY UNDER THE FIXTURE COLLECTION (founder
+  // 2026-11-12: "Sigma Mint Path Test's card opens another collection's
+  // grid"). With the switch on, a real collection whose items / traits /
+  // holders / activity / explore read answered empty used to fill the block
+  // with the fixture collection's pieces under the real header. Renaming
+  // those pieces for the real collection was tried and refused: it dressed
+  // borrowed pieces as the collection's own, and a sample card opened the
+  // dock by (real key, fixture index) — nothing, or one of its REAL pieces.
+  // So each piece-bearing block falls back to its fixture ONLY when no real
+  // collection is resolved (`collectionKey == null`), and the rename helper
+  // is gone.
+  check(
+    "the items grid's fixture mode is the fixture collection only (`demo && collectionKey == null`), never a real-but-empty read",
+    /const itemsFixtureMode =\s*demo &&\s*collectionKey == null;/.test(body)
+  );
+  check(
+    "Traits, Holders and Activity fall back to their fixture only with no real collection",
+    /const traits: MarketTraits \| null = demo && collectionKey == null \? FIXTURE_TRAITS : servedTraits;/.test(body) &&
+      /const payload: MarketHolders \| null = demo && collectionKey == null \? FIXTURE_HOLDERS : served;/.test(body) &&
+      /const payload: MarketActivity \| null = demo && collectionKey == null \? FIXTURE_ACTIVITY : served;/.test(body)
+  );
+  {
+    // Every READ of a piece-bearing fixture past the fixture definitions is
+    // one of the pinned fixture-collection-only sites (or the Pro / Insights
+    // panels, which only exist with the switch on — pinned above).
+    const defsEnd = body.indexOf("\n}", body.indexOf("const FIXTURE_EXPLORE"));
+    const reads = [...body.matchAll(/^.*\bFIXTURE_(?:TRAITS|EXPLORE|HOLDERS|ACTIVITY)\b.*$/gm)]
+      .filter((m) => defsEnd > 0 && (m.index ?? 0) > defsEnd)
+      .map((m) => m[0].trim());
+    const allowed = [
+      /^const traits: MarketTraits \| null = demo && collectionKey == null \? FIXTURE_TRAITS : servedTraits;$/,
+      /^const payload: MarketHolders \| null = demo && collectionKey == null \? FIXTURE_HOLDERS : served;$/,
+      /^const payload: MarketActivity \| null = demo && collectionKey == null \? FIXTURE_ACTIVITY : served;$/,
+      /^collectionKey == null \? \(demo \? FIXTURE_EXPLORE : null\) : \(res\.data\?\.explore \?\? null\);$/,
+    ];
+    const stray = reads.filter((l) => !allowed.some((re) => re.test(l)));
+    check(
+      "no piece-bearing fixture (Traits samples, Holders' pieces, Activity rows, Explore rails) is read anywhere else — Explore has no per-rail twin fallback",
+      reads.length === allowed.length && stray.length === 0 && !/FIXTURE_EXPLORE\.rails/.test(body),
+      `reads: ${JSON.stringify(reads)}`
+    );
+  }
+  check(
+    "the rename helper is gone: sample pieces keep the fixture collection's own name and stay under its header",
+    !/\bnameFixture\b|\buseNamedFixture\b|\bCollectionNameCtx\b|\bfixtureName\b/.test(body) &&
+      /name: `\$\{DEMO_COLLECTION\.name\} #\$\{n\.num\}`,/.test(body)
+  );
+  check(
+    "an EMPTY real block renders as it came, unmarked (the sample chip hides on source \"empty\")",
+    /if \(!demo \|\| isReal\(source\)\) return null;\s*(?:\/\/[^\n]*\n\s*)*if \(source === "empty"\) return null;/.test(body)
+  );
+  {
+    const dock = read("src/components/dock/DockNftSemiView.tsx");
+    check(
+      "the dock never draws the fixture item under a REAL collection (switch on or off)",
+      /if \(\(!demo && \(colIsFixture \|\| itemIsFixture\)\) \|\| \(!colIsFixture && itemIsFixture\)\) \{/.test(dock)
+    );
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────

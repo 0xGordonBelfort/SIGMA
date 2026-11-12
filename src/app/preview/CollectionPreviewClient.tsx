@@ -38,7 +38,10 @@
 // ZERO TokenLaunch rows in the live database, so Holders, Activity, Analytics
 // and per-item ownership are correct code with nothing to show. Per block,
 // those fall back to this file's DEMO_* fixture so the design stays reviewable
-// and the block is MARKED with the sample chip.
+// and the block is MARKED with the sample chip — but for the Items grid,
+// Traits, Holders, Activity and Explore ONLY under the fixture collection
+// itself: a real collection never shows another collection's pieces under
+// its header (founder 2026-11-12, see CollectionBody's itemsFixtureMode).
 //
 // MOCK (source "mock") — every listing/price/floor figure, the offer book and
 // the 404 peg are synthesized by the loaders and stamped as such. Rendered,
@@ -238,15 +241,14 @@ function SampleChip({
 }) {
   const demo = useCollectionDemo();
   if (!demo || isReal(source)) return null;
+  // A real collection's EMPTY block renders as it came — its own empty state,
+  // exactly what the switch-off view shows — so there is nothing on screen
+  // to mark as sample (it no longer borrows the fixture; founder 2026-11-12).
+  if (source === "empty") return null;
   // Viewer copy only: the machine `field` code never reaches the hover, and
   // two gaps sharing a reason show it once.
   const long = gaps?.length ? [...new Set(gaps.map((g) => g.reason))].join("\n\n") : undefined;
-  const label =
-    source === "empty"
-      ? "Sample data"
-      : source === "mock"
-        ? "Not real data"
-        : "Sample data";
+  const label = source === "mock" ? "Not real data" : "Sample data";
   return (
     <span
       title={note ? `${note}${long ? `\n\n${long}` : ""}` : long}
@@ -1747,7 +1749,19 @@ const SORT_BLOCKED: Partial<Record<Sort, { field: string; fallback: string }>> =
   },
 };
 
+/** Sorts that work for SOME collections and are refused only when the items
+ *  payload says so. Rarity: a collection minted with no generated pool has
+ *  no rarity ranks, the items route refuses the rank sorts for it, and its
+ *  page carries the "rarity" gap — so the controls say why instead of
+ *  quietly ordering by mint number. */
+const SORT_REFUSED_BY_GAP: Partial<Record<Sort, string>> = {
+  "Most rare": "rarity",
+  "Least rare": "rarity",
+};
+
 function sortRefusal(label: Sort, gaps: MarketGap[] | undefined): string | null {
+  const byGap = SORT_REFUSED_BY_GAP[label];
+  if (byGap) return gapReason(gaps, byGap);
   const blocked = SORT_BLOCKED[label];
   if (!blocked) return null;
   return gapReason(gaps, blocked.field) ?? blocked.fallback;
@@ -2185,6 +2199,7 @@ function FilterSidebar({
   priceActive,
   priceNote,
   listingsNote,
+  sortGaps,
 }: {
   status: Status;
   onStatus: (s: Status) => void;
@@ -2201,8 +2216,12 @@ function FilterSidebar({
   priceActive: boolean;
   priceNote: string | null;
   listingsNote: string | null;
+  /** The items payload's gaps — the Rarity section is refused by them the
+   *  same way the sort menu is (see sortRefusal). */
+  sortGaps: MarketGap[] | undefined;
 }) {
   const demo = useCollectionDemo();
+  const rarityRefusal = sortRefusal("Most rare", sortGaps);
   const byCategory = useMemo(() => {
     const map = new Map<string, MarketTraitCard[]>();
     for (const card of traits?.cards ?? []) {
@@ -2258,11 +2277,19 @@ function FilterSidebar({
               <button
                 key={s}
                 type="button"
+                // Refused when the items payload carries the rarity gap (a
+                // collection with no ranks): the route would refuse the sort.
+                disabled={rarityRefusal != null}
+                title={rarityRefusal ?? undefined}
                 onClick={() => onSort(s)}
                 aria-pressed={sort === s}
                 className={cn(
                   "inline-flex h-7 items-center rounded-lg px-3 text-[12px] font-bold transition",
-                  sort === s ? "bg-ink-700 text-white" : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
+                  rarityRefusal != null
+                    ? "cursor-not-allowed text-ink-600"
+                    : sort === s
+                      ? "bg-ink-700 text-white"
+                      : "text-ink-400 hover:bg-ink-800/40 hover:text-white"
                 )}
               >
                 {s === "Most rare" ? "Rarest first" : "Most common first"}
@@ -2272,8 +2299,8 @@ function FilterSidebar({
                 parameter on the items route, which does not exist — so this
                 orders rather than filters. */}
             <p className="m-0 pt-1 text-[10.5px] leading-relaxed text-ink-500">
-              Rarity ranks are real. Filtering by a rank range isn't available
-              yet, so this sorts instead.
+              {rarityRefusal ??
+                "Rarity ranks are real. Filtering by a rank range isn't available yet, so this sorts instead."}
             </p>
           </div>
         </Section>
@@ -3040,15 +3067,14 @@ function ExploreTab({
     );
   }
 
-  // PER RAIL, not per tab: an empty rail falls back to its fixture twin and
-  // is marked; a populated one renders as it came.
-  const rails = payload.rails.map((rail) => {
-    if (rail.items.length > 0) return rail;
-    const twin = FIXTURE_EXPLORE.rails.find((r) => r.key === rail.key);
-    // Demo switch OFF: an empty rail stays empty and shows its empty state.
-    if (!demo || !twin || rail.source !== "empty") return rail;
-    return { ...twin, title: rail.title, subtitle: rail.subtitle, gaps: [...rail.gaps, ...twin.gaps] };
-  });
+  // A REAL collection's rails render as they came, an empty rail with its
+  // own empty state, whatever the demo switch says. They used to fall back,
+  // per rail, to the fixture collection's twin: sample cards of ANOTHER
+  // collection under this collection's header, opening (by index, under this
+  // collection's key) either nothing or one of this collection's real pieces
+  // (founder 2026-11-12, "Sigma Mint Path Test" — SAMPLE PIECES RENDER ONLY
+  // UNDER THE FIXTURE COLLECTION, see CollectionBody's itemsFixtureMode).
+  const rails = payload.rails;
 
   return (
     <div className="min-w-0 flex-1 pt-5">
@@ -3978,11 +4004,9 @@ function OffersTab({
 
   const served = res.data?.offers ?? null;
   const payload: MarketOffers | null =
-    demo && collectionKey == null
-      ? FIXTURE_OFFERS
-      : demo && served && served.book.length === 0 && served.source === "empty"
-        ? FIXTURE_OFFERS
-        : served;
+    // Samples belong on the demo collection only (founder 2026-11-12): a real
+    // collection's empty book is its real empty state, Demo on or off.
+    demo && collectionKey == null ? FIXTURE_OFFERS : served;
 
   const traits = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -4302,15 +4326,10 @@ function HoldersTab({
   const [filtersHidden, setFiltersHidden] = useState(false);
 
   const served = res.data?.holders ?? null;
-  const payload: MarketHolders | null =
-    demo && collectionKey == null
-      ? FIXTURE_HOLDERS
-      : demo &&
-          served &&
-          served.holders.length === 0 &&
-          (served.source === "empty" || served.source === "mock")
-        ? FIXTURE_HOLDERS
-        : served;
+  // Sample holders only under the fixture collection: their rows carry the
+  // fixture's pieces, and a real collection's empty board is its own empty
+  // state (founder 2026-11-12 — see CollectionBody's itemsFixtureMode).
+  const payload: MarketHolders | null = demo && collectionKey == null ? FIXTURE_HOLDERS : served;
 
   const floorUsd = collection.floorUsd;
   const rows = useMemo(() => {
@@ -5025,16 +5044,10 @@ function ActivityTab({
   }, []);
 
   const served = res.data?.activity ?? null;
-  const payload: MarketActivity | null =
-    demo && collectionKey == null
-      ? FIXTURE_ACTIVITY
-      : demo && served && served.rows.length === 0 && served.source === "empty" && events.length === 0
-        ? {
-            ...FIXTURE_ACTIVITY,
-            availableEvents: served.availableEvents,
-            unavailableEvents: served.unavailableEvents,
-          }
-        : served;
+  // Sample rows only under the fixture collection: each row names one of the
+  // fixture's pieces, and a real collection's empty feed is its own empty
+  // state (founder 2026-11-12 — see CollectionBody's itemsFixtureMode).
+  const payload: MarketActivity | null = demo && collectionKey == null ? FIXTURE_ACTIVITY : served;
 
   const toggle = (e: MarketActivityEvent) =>
     setEvents((s) => (s.includes(e) ? s.filter((x) => x !== e) : [...s, e]));
@@ -5514,13 +5527,9 @@ function AnalyticsTab({
   const demo = useCollectionDemo();
 
   const served = res.data?.analytics ?? null;
-  const allEmpty = !!served && served.series.every((s) => s.points.length === 0);
   const payload: MarketAnalytics | null =
-    demo && collectionKey == null
-      ? { ...FIXTURE_ANALYTICS, rangeDays }
-      : demo && served && allEmpty && served.source === "empty"
-        ? { ...FIXTURE_ANALYTICS, rangeDays }
-        : served;
+    // Demo collection only — see OffersTab.
+    demo && collectionKey == null ? { ...FIXTURE_ANALYTICS, rangeDays } : served;
 
   if (!payload && (res.failed || res.loaded)) {
     return (
@@ -7086,10 +7095,27 @@ export function CollectionBody({
    *  match"; otherwise the collection simply has no items yet. */
   const itemsFiltered =
     status !== "All" || traitFilter.length > 0 || price != null || debouncedQuery.trim() !== "";
+  /** ⚠️ SAMPLE PIECES RENDER ONLY UNDER THE FIXTURE COLLECTION — never under
+   *  a real collection's header, whatever the demo switch says (founder
+   *  2026-11-12: "Sigma Mint Path Test's card opens another collection's
+   *  grid"). The link and the header named the real collection; the grid
+   *  read GeneratedItem, which an mpl-core-minted collection never has, so
+   *  the items read answered "empty" and the switch put the fixture
+   *  collection's pieces under the real header. items.ts now serves such a
+   *  collection's Mint rows; this rule is what keeps ANY real-but-empty
+   *  block from borrowing pieces again. Renaming the samples for the real
+   *  collection was tried and is wrong twice: it dresses borrowed pieces as
+   *  the collection's own, and a sample card opens the dock by (real key,
+   *  fixture index) — nothing, or one of the collection's REAL pieces. The
+   *  same rule holds for Traits, Holders, Activity and Explore below. */
   const itemsFixtureMode =
     demo &&
-    (collectionKey == null ||
-      (servedItems != null && servedItems.total === 0 && servedItems.source === "empty"));
+    collectionKey == null;
+  /** Insights and the Pro panel are ALL sample data (DEMO_* series), so they
+   *  exist on the demo collection only — never under a real collection, Demo
+   *  on or off (founder 2026-11-12: "samples belong on the demo collection
+   *  only — otherwise every empty real collection looks fake"). */
+  const samplePanels = demo && collectionKey == null;
   const fixtureItems = useMemo(
     () =>
       filterFixtureItems({
@@ -7139,12 +7165,9 @@ export function CollectionBody({
      payload (the client caches by URL, so this is one request). */
   const traitsRes = useTraits(collectionKey);
   const servedTraits = traitsRes.data?.traits ?? null;
-  const traits: MarketTraits | null =
-    demo && collectionKey == null
-      ? FIXTURE_TRAITS
-      : demo && servedTraits && servedTraits.cards.length === 0 && servedTraits.source === "empty"
-        ? FIXTURE_TRAITS
-        : servedTraits;
+  // Sample traits only under the fixture collection: each card's samples are
+  // the fixture's pieces (see itemsFixtureMode above).
+  const traits: MarketTraits | null = demo && collectionKey == null ? FIXTURE_TRAITS : servedTraits;
 
   // The offer sheet needs the offers payload's own gap text, and only while
   // it is open — a closed sheet must not fetch the book.
@@ -7224,7 +7247,7 @@ export function CollectionBody({
   useEffect(() => {
     // Every Insights / Pro figure is a DEMO_* fixture, so with the demo
     // switch OFF the panel does not exist (its button is hidden too).
-    if (!demo || !insights || insightsExpanded) {
+    if (!samplePanels || !insights || insightsExpanded) {
       releaseDockIfMine();
       return;
     }
@@ -7242,7 +7265,7 @@ export function CollectionBody({
     myDockNode.current = node;
     setDockOverride(node);
     return () => releaseDockIfMine();
-  }, [demo, insights, insightsExpanded, releaseDockIfMine, setDockExtended, setDockOverride]);
+  }, [demo, samplePanels, insights, insightsExpanded, releaseDockIfMine, setDockExtended, setDockOverride]);
 
   const colOffset = VIEWS.find((v) => v.id === view)?.cols ?? 0;
 
@@ -7393,6 +7416,7 @@ export function CollectionBody({
                   priceActive={price != null}
                   priceNote={listingsNote}
                   listingsNote={listingsNote}
+                  sortGaps={itemsGaps}
                 />
               )}
               <div className="flex min-w-0 flex-1 flex-col">
@@ -7408,11 +7432,11 @@ export function CollectionBody({
                   onView={setView}
                   insights={insights}
                   onInsights={setInsights}
-                  insightsAvailable={demo}
+                  insightsAvailable={samplePanels}
                   display={display}
                   onDisplay={setDisplay}
                 />
-                {demo && insights && insightsExpanded ? (
+                {samplePanels && insights && insightsExpanded ? (
                   // The expanded state: the panel takes the middle column,
                   // same three tabs, taller charts.
                   <div className="flex min-h-[560px] min-w-0 flex-1 flex-col pb-6">
@@ -7463,7 +7487,7 @@ export function CollectionBody({
                       />
                     )}
                     {/* Pro keeps its own inline panel; Insights is in the dock. */}
-                    {demo && pro && !insights && (
+                    {samplePanels && pro && !insights && (
                       <ProPanel currency={currency} floorUsd={DEMO_COLLECTION.floorUsd} />
                     )}
                   </div>
