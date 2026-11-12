@@ -545,6 +545,63 @@ async function sectionE() {
     );
   }
   {
+    // THE OFFER BOOK (2026-11-12). With the switch off the collection page's
+    // offers payload said `source: "mock"` and carried GAP_OFFERS(true), so a
+    // Demo-off viewer was told "Offers are a preview" over a book with no
+    // sample in it. The source and the gaps now both follow the switch.
+    // (server-only is already stubbed by the listings block above.)
+    const of = await import("../src/lib/marketplace/offers");
+    const floor = async () => 35;
+    const offersGap = (gs: readonly { field: string; mocked: boolean; reason: string }[]) =>
+      gs.find((g) => g.field === "offers");
+    const offSrc = of.offerSource(floor, false);
+    const onSrc = of.offerSource(floor, true);
+    const offBook = await offSrc.list("gate-offers");
+    const onBook = await onSrc.list("gate-offers");
+    check(
+      "Offers: off → the book is not stamped \"mock\" and holds no seeded level; on → \"mock\" with the seeded book",
+      offSrc.source !== "mock" && offBook.length === 0 && onSrc.source === "mock" && onBook.length > 0,
+      `off source=${offSrc.source} rows=${offBook.length}; on source=${onSrc.source} rows=${onBook.length}`
+    );
+    const offGaps = [...offSrc.gaps, ...of.offerGaps(false)];
+    const onGaps = [...onSrc.gaps, ...of.offerGaps(true)];
+    const sampleCopy = offersGap(of.offerGaps(true))?.reason;
+    check(
+      "…GAP_OFFERS is mocked=false with the live copy off, mocked=true with the sample copy on",
+      offGaps.filter((g) => g.field === "offers").every((g) => g.mocked === false && g.reason !== sampleCopy) &&
+        onGaps.filter((g) => g.field === "offers").every((g) => g.mocked === true && g.reason === sampleCopy) &&
+        offersGap(of.offerGaps(false)) != null &&
+        offersGap(of.offerGaps(true)) != null &&
+        of.offerGaps(false).some((g) => g.field === "nftSettlement"),
+      `off=${JSON.stringify(offGaps)} on=${JSON.stringify(onGaps)}`
+    );
+
+    const route = read("src/app/api/marketplace/collections/[key]/offers/route.ts");
+    const gapSites = [...route.matchAll(/\bgaps\s*:\s*([^,\n}]+)/g)].map((m) => m[1].trim());
+    check(
+      "…the offers route builds every `gaps` from the request's switch (GET and POST), never a constant",
+      gapSites.length === 2 &&
+        gapSites.every((g) => /^offerGaps\((?:demo|await getDemoMode\(\))\)$/.test(g)) &&
+        !/\bOFFER_GAPS\b|GAP_OFFERS\(\s*true\s*\)/.test(route),
+      `gaps sites: ${JSON.stringify(gapSites)}`
+    );
+    const sampled = SRC
+      .filter((f) => f !== "src/lib/marketplace/gaps.ts")
+      .filter((f) => /\bOFFER_GAPS\b|GAP_OFFERS\(\s*true\s*\)/.test(read(f)));
+    check(
+      "…and nothing under src/ hard-codes the sample offers gap",
+      sampled.length === 0,
+      sampled.join(", ")
+    );
+    const client = read("src/app/preview/CollectionPreviewClient.tsx");
+    const fallbacks = [...client.matchAll(/offersGapReason\s*\?\?\s*(\(?\s*\w*)/g)].map((m) => m[1].replace(/\s/g, ""));
+    check(
+      "…the offer sheet's own fallback says \"preview\" to a demo viewer only",
+      fallbacks.length === 2 && fallbacks.every((f) => f === "(demo"),
+      `fallbacks: ${JSON.stringify(fallbacks)}`
+    );
+  }
+  {
     const s = read("src/app/api/callouts/cron/resolve/route.ts");
     check(
       "Callouts cron: the simulated curve prices ONLY fixture subjects without a real launch row",

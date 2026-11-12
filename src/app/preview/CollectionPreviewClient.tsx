@@ -180,6 +180,7 @@ import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PERSONAS } from "@/lib/mock-content";
+import { GAP_OFFERS } from "@/lib/marketplace/gaps";
 import { cn } from "@/lib/utils";
 
 /* ════════════════════════════════════════════════════════════════════
@@ -5943,6 +5944,10 @@ function CollectionOfferSheet({
   const eligible = traitCard ? traitCard.count : c.items;
   const total = n * qty;
   const durationDays = OFFER_DURATIONS.find((d) => d.label === duration)?.days ?? 30;
+  // Before the book loads (or if it fails) the sheet falls back to its own
+  // line — the sample framing for a demo viewer only, the live copy for
+  // everyone else, so Demo off never hears "preview".
+  const demo = useCollectionDemo();
   const offersGapReason = gapReason(offersGaps, "offers");
 
   const sign = useCallback(async () => {
@@ -6011,7 +6016,9 @@ function CollectionOfferSheet({
                 {/* Dev: held in the server's process memory — no Offer model, no
                     escrow; the book resets when the server restarts. */}
                 {offersGapReason ??
-                  "⚠️ Offers are a preview: nothing was signed, none of your balance is reserved, and the offer may disappear."}
+                  (demo
+                    ? "⚠️ Offers are a preview: nothing was signed, none of your balance is reserved, and the offer may disappear."
+                    : GAP_OFFERS(false).reason)}
               </p>
             </div>
           ) : review ? (
@@ -6146,7 +6153,9 @@ function CollectionOfferSheet({
                 {/* Dev: no Offer model and no escrow — this writes to the
                     server's process memory. */}
                 {offersGapReason ??
-                  "Offers are a preview: this signs nothing on a chain, reserves none of your balance, and the offer may disappear."}
+                  (demo
+                    ? "Offers are a preview: this signs nothing on a chain, reserves none of your balance, and the offer may disappear."
+                    : GAP_OFFERS(false).reason)}
               </p>
             </div>
           )}

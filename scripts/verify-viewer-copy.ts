@@ -29,6 +29,10 @@
 //   §E  static: no gap is built outside gaps.ts, nothing reads or writes
 //       `needs`, the SampleChip hover never prints `g.field`, and the client's
 //       sample-mode hover copy passes the denylist
+//   §G  executed: the offers route's GET and POST with Demo off carry no
+//       "Offers are a preview", no mocked=true, no source "mock", and the
+//       offers gap reads "Offers aren't live yet."; with Demo on the sample
+//       treatment is unchanged (founder 2026-11-12)
 //   §F  self-test: the denylist catches the OLD copy, and passes plain words
 //       like "USD", "NFT", "404", "@handles" — so it can neither silently pass
 //       everything nor block the copy it is meant to allow
@@ -593,12 +597,106 @@ function sectionE() {
   }
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────
+// §G runs LAST: it stubs the offers route's I/O modules in the require cache,
+// and nothing after it may load the real ones.
+async function sectionG() {
+  section("§G  The offers route, executed: Demo off never says \"preview\"");
+  // The route's real GET and POST handlers run; only their I/O is stubbed —
+  // the DB, the session, the demo cookie, the key lookup, the trait counts
+  // and the bidder identities. The switch is read per request from `demo`.
+  let demo = false;
+  const stub = (rel: string, exports: Record<string, unknown>) => {
+    const p = require.resolve(join(ROOT, "src", rel));
+    require.cache[p] = { id: p, filename: p, loaded: true, exports } as unknown as NodeJS.Module;
+  };
+  const so = require.resolve("server-only");
+  require.cache[so] = { id: so, filename: so, loaded: true, exports: {} } as unknown as NodeJS.Module;
+  stub("lib/prisma", { prisma: { collection: { findUnique: async () => ({ supply: 1000 }) } } });
+  stub("lib/auth", {
+    getCurrentUser: async () => ({ id: "gate-viewer" }),
+    requireUser: async () => ({ id: "gate-viewer" }),
+  });
+  stub("lib/demoModeServer", { getDemoMode: async () => demo });
+  stub("lib/marketplace/collection", { resolveCollectionKey: async () => ({ id: "gate-offers-collection" }) });
+  stub("lib/marketplace/items", { traitCounts: async () => ({ counts: new Map(), total: 0 }) });
+  stub("lib/marketplace/identity", {
+    identitiesForUsers: async () => new Map(),
+    anonymousIdentity: () => ({ handle: null }),
+  });
+  const route = await import("../src/app/api/marketplace/collections/[key]/offers/route");
+  const ctx = () => ({ params: Promise.resolve({ key: "gat-robinhood-usd" }) });
+  const get = async (d: boolean) => {
+    demo = d;
+    return JSON.stringify(await (await route.GET(new Request("http://gate/offers"), ctx())).json());
+  };
+  const post = async (d: boolean) => {
+    demo = d;
+    const req = new Request("http://gate/offers", {
+      method: "POST",
+      body: JSON.stringify({ scope: "collection", priceUsd: 10, durationDays: 7 }),
+    });
+    return JSON.stringify(await (await route.POST(req, ctx())).json());
+  };
+  const PREVIEW = "Offers are a preview";
+  const LIVE = "Offers aren't live yet.";
+  const leaks = (body: string) =>
+    [
+      body.includes(PREVIEW) && `"${PREVIEW}"`,
+      /"mocked":true/.test(body) && "mocked=true",
+      /"source":"mock"/.test(body) && 'source "mock"',
+    ].filter(Boolean);
+  const offersReason = (body: string, at: string[]) => {
+    let o = JSON.parse(body) as Record<string, unknown>;
+    for (const k of at) o = (o?.[k] ?? null) as Record<string, unknown>;
+    const gaps = (o as unknown as { field: string; reason: string; mocked: boolean }[] | null) ?? [];
+    return gaps.find((g) => g.field === "offers");
+  };
+
+  const offGet = await get(false);
+  const offGap = offersReason(offGet, ["offers", "gaps"]);
+  check(
+    `GET, Demo off: no "${PREVIEW}", no mocked=true, no source "mock" anywhere in the payload`,
+    leaks(offGet).length === 0 && JSON.parse(offGet).offers != null,
+    `${leaks(offGet).join(", ")} in ${offGet.slice(0, 400)}`
+  );
+  check(
+    `…and its offers gap reads exactly "${LIVE}" with mocked=false`,
+    offGap?.reason === LIVE && offGap?.mocked === false,
+    JSON.stringify(offGap)
+  );
+  const onGet = await get(true);
+  const onGap = offersReason(onGet, ["offers", "gaps"]);
+  check(
+    "GET, Demo on: still the sample treatment — the preview line, mocked=true, source \"mock\", a seeded book",
+    onGap?.reason.startsWith(PREVIEW) === true &&
+      onGap?.mocked === true &&
+      /"source":"mock"/.test(onGet) &&
+      (JSON.parse(onGet).offers?.book?.length ?? 0) > 0,
+    onGet.slice(0, 400)
+  );
+  const offPost = await post(false);
+  check(
+    `POST, Demo off: the write response carries no "${PREVIEW}" / mocked=true either`,
+    leaks(offPost).length === 0 && JSON.parse(offPost).ok === true && offersReason(offPost, ["gaps"])?.reason === LIVE,
+    offPost
+  );
+  const onPost = await post(true);
+  check(
+    "POST, Demo on: the write response keeps the preview line",
+    offersReason(onPost, ["gaps"])?.reason.startsWith(PREVIEW) === true,
+    onPost
+  );
+}
+
 void (async () => {
   for (const [name, run] of [
     ["§B", sectionB],
     ["§C", sectionC],
     ["§D", sectionD],
     ["§E", async () => sectionE()],
+    ["§G", sectionG],
   ] as const) {
     try {
       await run();

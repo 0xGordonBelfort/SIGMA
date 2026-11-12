@@ -219,7 +219,11 @@ export function memoryOfferSource(
   demo: boolean
 ): OfferSource {
   return {
-    source: "mock",
+    // Stamped from the viewer's switch, the way listings.ts stamps its own:
+    // only a demo viewer is shown the seeded levels, so only a demo viewer's
+    // book is "mock". Off, the book is the offers users placed and nothing
+    // else — no sample in it, so nothing may label it one.
+    source: demo ? "mock" : "empty",
     gaps: [GAP_OFFERS(demo)],
 
     async list(collectionId) {
@@ -301,8 +305,14 @@ export function memoryOfferSource(
   };
 }
 
-/** Gaps every offer surface should report, whether or not it wrote anything. */
-export const OFFER_GAPS: MarketGap[] = [GAP_OFFERS(true), GAP_NFT_SETTLEMENT()];
+/** Gaps every offer surface should report, whether or not it wrote anything.
+ *  `demo` is the viewer's switch (REQUIRED): GAP_OFFERS carries the sample
+ *  copy only for a demo viewer. This was a constant built with
+ *  GAP_OFFERS(true), so a viewer with Demo content off was told the book was
+ *  a preview sample — a function, so no caller can reach that again. */
+export function offerGaps(demo: boolean): MarketGap[] {
+  return [GAP_OFFERS(demo), GAP_NFT_SETTLEMENT()];
+}
 
 /** The ONE place a caller resolves an offer backend. `demo` is the caller's
  *  per-request getDemoMode() — REQUIRED, so a missed caller fails to compile. */
