@@ -10,7 +10,7 @@ import {
 } from "@/lib/collections/getCollections";
 import { getDemoMode } from "@/lib/demoModeServer";
 import type { MintChain } from "@/lib/mint/chains";
-import { adapterFor } from "@/lib/mint/adapter";
+import { adapterFor, logReadinessRefusal } from "@/lib/mint/adapter";
 import type { CollectionCurrency } from "@/lib/collections/types";
 
 export const dynamic = "force-dynamic";
@@ -182,6 +182,9 @@ export async function POST(req: Request) {
   if (chainToStore) {
     const ready = adapterFor(chainToStore).readiness();
     if (!ready.ready) {
+      // `ready.reason` is viewer copy (adapter.ts); the operator detail — which
+      // env var or deployer key is missing — goes to the server log only.
+      logReadinessRefusal("collections", chainToStore, ready);
       if (chainToStore === "SOLANA") {
         solanaOffReason = ready.reason;
         chainToStore = null;
@@ -260,8 +263,9 @@ export async function POST(req: Request) {
         "[collections] create failed:",
         err instanceof Error ? err.message : err
       );
+      // Old wording: "Collections aren't provisioned yet." The code stays.
       return NextResponse.json(
-        { error: "DB_NOT_READY", message: "Collections aren't provisioned yet." },
+        { error: "DB_NOT_READY", message: "Couldn't create the collection right now — try again shortly." },
         { status: 503 }
       );
     }

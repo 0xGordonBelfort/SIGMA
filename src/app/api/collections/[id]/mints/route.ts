@@ -80,7 +80,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const url = process.env.SOLANA_RPC_URL?.trim();
-  if (!url) return NextResponse.json({ error: "RPC_NOT_CONFIGURED" }, { status: 503 });
+  if (!url) {
+    // Code-only before: the client printed "RPC_NOT_CONFIGURED" as the error.
+    console.error("[collections/mints] no Solana RPC configured");
+    return NextResponse.json({ error: "RPC_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
+  }
   const connection = new Connection(url, "confirmed");
 
   const tx = await connection.getTransaction(body.txSig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
@@ -95,7 +99,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const asset = await fetchCoreAsset(connection, assetKey);
-  if (!asset) return NextResponse.json({ error: "NOT_AN_ASSET", message: "That address is not an mpl-core asset." }, { status: 409 });
+  // Old wording: "That address is not an mpl-core asset."
+  if (!asset) return NextResponse.json({ error: "NOT_AN_ASSET", message: "That address isn't an NFT." }, { status: 409 });
   if (!asset.collection || asset.collection.toBase58() !== c.collectionMint) {
     return NextResponse.json({ error: "WRONG_COLLECTION", message: "That asset does not belong to this collection." }, { status: 409 });
   }
@@ -111,7 +116,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
     const m = /^\/api\/collections\/([^/]+)\/items\/(\d{1,7})\/metadata\.json$/.exec(path);
     if (!m || m[1] !== id) {
-      return NextResponse.json({ error: "URI_MISMATCH", message: "That asset's metadata uri does not name an item of this collection." }, { status: 409 });
+      // Old wording: "That asset's metadata uri does not name an item of this collection."
+      return NextResponse.json({ error: "URI_MISMATCH", message: "That NFT doesn't point to an item in this collection." }, { status: 409 });
     }
     itemIndex = Number(m[2]);
     if (itemIndex >= c.supply) {

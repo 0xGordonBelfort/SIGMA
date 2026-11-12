@@ -30,7 +30,11 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   const authority = nftMintAuthorityAddress();
-  if (!authority) return NextResponse.json({ error: "PUBLIC_MINT_UNAVAILABLE", message: "Public minting is not configured on this deployment." }, { status: 503 });
+  // Old wording: "Public minting is not configured on this deployment."
+  if (!authority) {
+    console.error("[collections/public-mint/confirm] no NFT mint authority key on this deployment");
+    return NextResponse.json({ error: "PUBLIC_MINT_UNAVAILABLE", message: "Public minting isn't available right now — try again shortly." }, { status: 503 });
+  }
 
   const c = await prisma.collection.findUnique({
     where: { id },
@@ -44,12 +48,18 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   if (c.mintDelegate === authority) return NextResponse.json({ ok: true, mintDelegate: authority, alreadyRecorded: true });
 
   const connection = serverConnection();
-  if (!connection) return NextResponse.json({ error: "RPC_NOT_CONFIGURED" }, { status: 503 });
+  if (!connection) {
+    // Code-only before: the client printed "RPC_NOT_CONFIGURED" as the error.
+    console.error("[collections/public-mint/confirm] no Solana RPC configured");
+    return NextResponse.json({ error: "RPC_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
+  }
   const onChain = await fetchCoreCollection(connection, new PublicKey(c.collectionMint));
-  if (!onChain) return NextResponse.json({ error: "NOT_A_COLLECTION" }, { status: 409 });
+  if (!onChain) return NextResponse.json({ error: "NOT_A_COLLECTION", message: "That address isn't a collection on chain." }, { status: 409 });
   if (!onChain.mintDelegates.some((d) => d.toBase58() === authority)) {
+    // Old wording: "The collection does not name Sigma's mint authority as a
+    // delegate yet. Try again in a moment if you just signed."
     return NextResponse.json(
-      { error: "DELEGATE_MISSING", message: "The collection does not name Sigma's mint authority as a delegate yet. Try again in a moment if you just signed." },
+      { error: "DELEGATE_MISSING", message: "Public minting isn't switched on for this collection yet. Try again in a moment if you just signed." },
       { status: 409 }
     );
   }

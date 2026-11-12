@@ -33,6 +33,14 @@
 //       "Offers are a preview", no mocked=true, no source "mock", and the
 //       offers gap reads "Offers aren't live yet."; with Demo on the sample
 //       treatment is unchanged (founder 2026-11-12)
+//   §H  the collection create / mint / render routes (founder 2026-11-12,
+//       the routes PR 65 left out): every prose literal under
+//       src/app/api/collections + the mint adapter passes the denylist; no
+//       response carries raw exception text (`.message`, `msg`, `.reasons`,
+//       `.stack`); executed: the adapter's readiness reasons, POST
+//       /api/collections (CHAIN_NOT_READY, Solana-off, DB failure), and the
+//       render route's POST failure and GET `lastError` — each sends viewer
+//       copy while the server log keeps the internal detail
 //   §F  self-test: the denylist catches the OLD copy, and passes plain words
 //       like "USD", "NFT", "404", "@handles" — so it can neither silently pass
 //       everything nor block the copy it is meant to allow
@@ -97,10 +105,17 @@ function walk(rel: string, out: string[] = []): string[] {
 // SHAPES: `GAP_` registry names, file names (`.ts` / `.tsx`), backticks
 // (code formatting), `Model.camelField` paths, bare camelCase identifiers, and
 // all-caps shouting of 5+ letters (the old notes' "NOTHING LINKS A MINT…").
+//
+// §H added the deploy / chain-plumbing vocabulary the collection routes used
+// to send: npm, rpc, mpl-core, uri, plugin, delegate, cluster, provisioned,
+// configured, deployer, update authority, royalty config; env-var shapes
+// (`SOLANA_RPC_URL`), repo paths (`contracts/evm/…`, `src/…`, `/api/…`,
+// `.sol`) and raw exception markers (`Error:`, `P2002`, "Unique constraint",
+// "Blockhash", "does not exist" from Postgres, "ENOENT"/"ECONNREFUSED").
 const DENY_WORDS =
-  /\b(model|schema|column|table|prisma|postgres|generateditem|traitlayer|traitvalue|tokenlaunch|markettoken|mint rows?|route|env|indexer|registry|aggregate|synthesi[sz]ed|fixture|adapter|usdc|helius|das|pda|erc-\d+|seaport|claude|founder|phase[- ]\d)\b/i;
+  /\b(model|schema|column|table|prisma|postgres|generateditem|traitlayer|traitvalue|tokenlaunch|markettoken|mint rows?|route|env|indexer|registry|aggregate|synthesi[sz]ed|fixture|adapter|usdc|helius|das|pda|erc-\d+|seaport|claude|founder|phase[- ]\d|npm|rpc|mpl-core|bubblegum|uri|plugin|delegate|cluster|provisioned|configured|deployer|update authority|royalty config|unique constraint|blockhash|relation|enoent|econnrefused|undefined|null)\b/i;
 const DENY_SHAPES =
-  /GAP_|\.tsx?\b|`|\b[A-Z][a-z]+[A-Z]?\w*\.[a-z]\w*[A-Z]\w*\b|\b[a-z]+[A-Z][A-Za-z]*\b|\b[A-Z]{5,}\b/;
+  /GAP_|\.tsx?\b|\.sol\b|`|\b[A-Z][a-z]+[A-Z]?\w*\.[a-z]\w*[A-Z]\w*\b|\b[a-z]+[A-Z][A-Za-z]*\b|\b[A-Z]{5,}\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b|\b(?:src|contracts|programs|scripts)\/|\/api\/|\b\w*Error:|\bP\d{4}\b/;
 
 /** The old `quote.refusal` shape was "CODE: prose"; the code is a machine
  *  value and the client already has it as `refusalCode` where it needs it. */
@@ -231,6 +246,21 @@ section("§F  Self-test: the denylist bites, and lets plain copy through");
     "Ranked by GeneratedItem.rarityRank, lowest first.",
     "Wallets that minted, from Mint.ownerWallet.",
     "The peg is computed in src/lib/marketplace/peg.ts",
+    // §H: the collection create / mint copy as it stood at a5ee5025.
+    "SOLANA_RPC_URL is not configured, so the server cannot verify a Solana collection.",
+    "The contract exists (contracts/evm/SigmaNFTCollection.sol); deploy it with",
+    "deploy it with `npm run deploy:evm:nft -- --execute` and record the address",
+    "Deploying an ERC-721 needs a funded key on this chain",
+    "No mint adapter for Polygon.",
+    "Collections aren't provisioned yet.",
+    "That address is not an mpl-core asset.",
+    "The royalty config does not name Sigma's treasury.",
+    "Public minting is not configured on this deployment.",
+    "the plugin's creators are not exactly the RoyaltyConfig PDA at 100%",
+    "Unique constraint failed on the fields: (`slug`)",
+    "Error: failed to send transaction: Transaction simulation failed: Blockhash not found",
+    "Invalid prisma.renderJob.create() invocation: relation does not exist",
+    "RPC_NOT_CONFIGURED",
   ];
   const leaked = OLD.filter((s) => denied(s) === null);
   check(
@@ -245,6 +275,12 @@ section("§F  Self-test: the denylist bites, and lets plain copy through");
     "Ethereum and Robinhood holders show as wallet addresses, not @handles, for now.",
     "Couldn't load mint volume right now — this isn't $0. Try again shortly.",
     "Price history beyond 24 hours isn't available yet.",
+    // §H's new copy, so the extended denylist cannot block it.
+    "Creating collections on this chain isn't available yet.",
+    "Minting isn't available right now — try again shortly.",
+    "This mint couldn't be confirmed — try again shortly.",
+    "Couldn't start the render — try again shortly.",
+    "That collection's royalties go to a wallet that isn't yours.",
   ];
   check(
     "the refusal-prefix pattern catches the OLD `CODE: prose` shape",
@@ -599,6 +635,262 @@ function sectionE() {
 
 
 // ─────────────────────────────────────────────────────────────────────────
+// §H: the collection create / mint / render routes. Runs before §G; its
+// require-cache stubs are replaced by §G's own before the offers route loads.
+const COLLECTION_FILES = () => [
+  ...walk("src/app/api/collections"),
+  "src/app/api/mint/chains/route.ts",
+  "src/lib/mint/adapter.ts",
+  "src/lib/mint/viewerCopy.ts",
+  "src/lib/mint/traits/generate.ts",
+];
+
+async function sectionH() {
+  section("§H  Collection create / mint / render routes: viewer copy only");
+  const isSql = (s: string) => /^\s*(?:SELECT|WITH|INSERT|UPDATE)\b/.test(s);
+
+  // ── static: prose literals, and no raw exception text in a response ──
+  for (const r of COLLECTION_FILES()) {
+    const src = read(r);
+    const prose = stringLiterals(withoutCalls(src, /\bconsole\.\w+\(/g))
+      .filter(isProse)
+      .filter((x) => !isSql(x));
+    if (prose.length === 0) check(`${r}: string literals (none are prose)`, true);
+    else checkCopy(`${r}: prose literals pass the denylist`, prose);
+  }
+  {
+    const RAW = /\.message\b|\bmsg\b|\.reasons\b|\.stack\b|String\(\s*(?:e|err|error)\s*\)|\bdetail\s*:\s*(?:e|err)\b/;
+    const hits: string[] = [];
+    for (const r of walk("src/app/api/collections")) {
+      const src = read(r);
+      for (const m of src.matchAll(/\bNextResponse\.json\(/g)) {
+        const args = callArgs(src, m.index! + m[0].length - 1);
+        // generate/route.ts passes the trait engine's `result.detail`, which
+        // generate.ts writes for the creator (its literals are scanned above).
+        if (RAW.test(args)) hits.push(`${r}: ${args.replace(/\s+/g, " ").slice(0, 160)}`);
+      }
+    }
+    check(
+      "no collection route response carries raw exception text (.message / msg / .reasons / .stack / String(err))",
+      hits.length === 0,
+      hits.join("\n      ")
+    );
+    const submit = read("src/app/api/collections/[id]/mint/submit/route.ts");
+    check(
+      "mint/submit: a failed send is logged with its raw text and answers SEND_FAILED with fixed copy",
+      /console\.error\("\[collections\/mint\/submit\] send failed:", msg\)/.test(submit) &&
+        /\{ error: "SEND_FAILED", message: "This mint couldn't be confirmed — try again shortly\." \}/.test(submit),
+      "expected the console.error of `msg` and the fixed SEND_FAILED message"
+    );
+    const codeOnly: string[] = [];
+    for (const r of walk("src/app/api/collections")) {
+      for (const m of read(r).matchAll(/\{\s*error:\s*"((?:RPC|TREASURY)_NOT_CONFIGURED|NOT_A_COLLECTION|WIRING_MISMATCH)"\s*\}/g)) {
+        codeOnly.push(`${r}: ${m[1]}`);
+      }
+    }
+    // nftCoreClient prints `data.message ?? data.reasons ?? data.error`, so a
+    // code with no message reaches the screen as "RPC_NOT_CONFIGURED".
+    check("no config-shaped refusal is code-only (the client would print the code)", codeOnly.length === 0, codeOnly.join("\n      "));
+  }
+
+  // ── executed: stubs for the routes' I/O ──
+  const stub = (rel: string, exports: Record<string, unknown>) => {
+    const p = require.resolve(join(ROOT, "src", rel));
+    require.cache[p] = { id: p, filename: p, loaded: true, exports } as unknown as NodeJS.Module;
+  };
+  const so = require.resolve("server-only");
+  require.cache[so] = { id: so, filename: so, loaded: true, exports: {} } as unknown as NodeJS.Module;
+  const db: Record<string, Record<string, (...a: unknown[]) => unknown>> = {};
+  stub("lib/prisma", { prisma: new Proxy({}, { get: (_t, k: string) => db[k] ?? {} }) });
+  stub("lib/auth", {
+    getCurrentUser: async () => ({ id: "gate-viewer" }),
+    requireUser: async () => ({ id: "gate-viewer" }),
+  });
+  stub("lib/demoModeServer", { getDemoMode: async () => false });
+
+  // Capture the server log: the internal detail must land THERE.
+  const logged: string[] = [];
+  const quiet = <T,>(fn: () => Promise<T>) => async () => {
+    const w = console.warn;
+    const e = console.error;
+    console.warn = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+    console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
+    try {
+      return await fn();
+    } finally {
+      console.warn = w;
+      console.error = e;
+    }
+  };
+
+  const savedRpc = process.env.SOLANA_RPC_URL;
+  try {
+    // ── the adapter ──
+    const A = await import("../src/lib/mint/adapter");
+    const reasons: string[] = [];
+    const collect = async () => {
+      for (const row of A.adapterReadiness()) if (row.reason) reasons.push(row.reason);
+      for (const c of ["ETHEREUM", "ROBINHOOD", "SOLANA"] as const) {
+        const a = A.adapterFor(c);
+        const caps = a.capabilities();
+        for (const r of [a.readiness(), caps.read, caps.deploy, caps.mint]) if (!r.ready) reasons.push(r.reason);
+        const d = await a.deployCollection({ name: "x", symbol: "X", supply: 1, metadataUri: "https://x", authority: "x" });
+        const m = await a.mint({ to: "x", quantity: 1, contractAddress: "x" });
+        if (!d.ok) reasons.push(d.reason);
+        if (!m.ok) reasons.push(m.reason);
+      }
+    };
+    delete process.env.SOLANA_RPC_URL;
+    await quiet(collect)();
+    process.env.SOLANA_RPC_URL = "http://127.0.0.1:8899";
+    await quiet(collect)();
+    checkCopy("every mint adapter reason (readiness, capabilities, deploy / mint refusals; RPC set and unset) passes the denylist", reasons);
+    const rows = A.adapterReadiness();
+    check(
+      "GET /api/mint/chains' rows keep their shape: { chain, ready, reason?, capabilities: { read, deploy, mint } }",
+      rows.length === 3 &&
+        rows.every(
+          (r) =>
+            Object.keys(r).filter((k) => k !== "reason").sort().join(",") === "capabilities,chain,ready" &&
+            Object.keys(r.capabilities).sort().join(",") === "deploy,mint,read"
+        ),
+      JSON.stringify(rows)
+    );
+
+    // ── POST /api/collections ──
+    const create = await import("../src/app/api/collections/route");
+    const body = (chain?: string) =>
+      new Request("http://gate/api/collections", {
+        method: "POST",
+        body: JSON.stringify({
+          name: "Gate Copy",
+          symbol: "GATE",
+          bannerUrl: "https://example.com/b.png",
+          avatarUrl: "https://example.com/a.png",
+          currency: "SOL",
+          mintPrice: 0,
+          supply: 10,
+          compressed: false,
+          ...(chain ? { chain } : {}),
+        }),
+      });
+    let createCalls = 0;
+    let createFails = false;
+    db.collection = {
+      create: async () => {
+        createCalls++;
+        if (createFails) throw new Error('Invalid `prisma.collection.create()` invocation: relation "Collection" does not exist');
+        return { id: "gate-col", slug: "gate-copy" };
+      },
+    };
+
+    logged.length = 0;
+    const evm = await quiet(async () => create.POST(body("ETHEREUM")))();
+    const evmBody = (await evm.json()) as { error?: string; message?: string };
+    check(
+      "POST, Ethereum: still 409 CHAIN_NOT_READY (the code the client branches on), nothing written",
+      evm.status === 409 && evmBody.error === "CHAIN_NOT_READY" && createCalls === 0,
+      JSON.stringify(evmBody)
+    );
+    checkCopy("…its message is viewer copy", [evmBody.message ?? ""]);
+    check(
+      "…and the deploy detail (the npm command, the contract path) went to the server log",
+      logged.some((l) => l.includes("npm run deploy:evm:nft") && l.includes("contracts/evm/SigmaNFTCollection.sol")),
+      logged.join(" | ") || "nothing logged"
+    );
+
+    delete process.env.SOLANA_RPC_URL;
+    logged.length = 0;
+    const sol = await quiet(async () => create.POST(body("SOLANA")))();
+    const solBody = (await sol.json()) as { ok?: boolean; onchain?: { status?: string; reason?: string } };
+    check(
+      "POST, Solana with no RPC: still saves DB-only (onchain OFF), with a reason",
+      sol.status === 200 && solBody.ok === true && solBody.onchain?.status === "OFF" && !!solBody.onchain?.reason,
+      JSON.stringify(solBody)
+    );
+    checkCopy("…`onchain.reason` is viewer copy", [solBody.onchain?.reason ?? ""]);
+    check("…and SOLANA_RPC_URL is named in the server log only", logged.some((l) => l.includes("SOLANA_RPC_URL")), logged.join(" | "));
+
+    createFails = true;
+    logged.length = 0;
+    const dbErr = await quiet(async () => create.POST(body()))();
+    const dbBody = JSON.stringify(await dbErr.json());
+    check(
+      "POST, database failure: 503 DB_NOT_READY with viewer copy, no raw exception text",
+      dbErr.status === 503 && JSON.parse(dbBody).error === "DB_NOT_READY" && !/prisma|relation|Collection"/i.test(dbBody),
+      dbBody
+    );
+    checkCopy("…its message is viewer copy", [JSON.parse(dbBody).message ?? ""]);
+    check("…and the raw text is in the server log", logged.some((l) => l.includes('relation "Collection" does not exist')), logged.join(" | "));
+
+    // ── /api/collections/[id]/render ──
+    const render = await import("../src/app/api/collections/[id]/render/route");
+    const ctx = () => ({ params: Promise.resolve({ id: "gate-col" }) });
+    const RAW_ENQUEUE = 'Invalid `prisma.renderJob.create()` invocation: relation "RenderJob" does not exist';
+    let jobRow: Record<string, unknown> | null = null;
+    db.collection = {
+      findUnique: async () => ({ id: "gate-col", createdById: "gate-viewer", supply: 10, imagesRendered: false }),
+    };
+    db.generatedItem = { count: async () => 10 };
+    db.renderJob = {
+      findFirst: async () => jobRow,
+      create: async () => {
+        throw new Error(RAW_ENQUEUE);
+      },
+    };
+    logged.length = 0;
+    const enq = await quiet(async () =>
+      render.POST(new Request("http://gate/render", { method: "POST", body: "{}" }), ctx())
+    )();
+    const enqBody = JSON.stringify(await enq.json());
+    check(
+      "render POST, enqueue failure: 500 ENQUEUE_FAILED, no raw exception text",
+      enq.status === 500 && JSON.parse(enqBody).error === "ENQUEUE_FAILED" && !enqBody.includes("prisma") && !enqBody.includes("RenderJob"),
+      enqBody
+    );
+    checkCopy("…its message is viewer copy", [JSON.parse(enqBody).message ?? ""]);
+    check("…and the raw text is in the server log", logged.some((l) => l.includes(RAW_ENQUEUE)), logged.join(" | "));
+
+    const V = await import("../src/lib/mint/viewerCopy");
+    const job = (lastError: string | null) => ({
+      id: "gate-job",
+      status: "FAILED",
+      totalPieces: 10,
+      renderedPieces: 3,
+      pageSize: 50,
+      lastError,
+      attempts: 3,
+      startedAt: null,
+      finishedAt: null,
+    });
+    const getErr = async (lastError: string | null) => {
+      jobRow = job(lastError);
+      const res = await render.GET(new Request("http://gate/render"), ctx());
+      return ((await res.json()) as { job: { lastError: string | null } }).job.lastError;
+    };
+    const RAW_RENDER = "fetch failed: ENOENT /var/task/.next/server/chunks/sharp-linux-x64.node";
+    check(
+      "render GET: a raw worker exception on the job is served as RENDER_FAILED_COPY",
+      (await getErr(RAW_RENDER)) === V.RENDER_FAILED_COPY,
+      `got ${JSON.stringify(await getErr(RAW_RENDER))}`
+    );
+    check(
+      "…the worker's own creator copy passes through, and no error stays null",
+      (await getErr("This collection has no trait layers to render from.")) === "This collection has no trait layers to render from." &&
+        (await getErr(null)) === null
+    );
+    checkCopy("…RENDER_FAILED_COPY and the pass-through set are viewer copy", [
+      V.RENDER_FAILED_COPY,
+      "Collection no longer exists.",
+      "This collection has no trait layers to render from.",
+    ]);
+  } finally {
+    if (savedRpc === undefined) delete process.env.SOLANA_RPC_URL;
+    else process.env.SOLANA_RPC_URL = savedRpc;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // §G runs LAST: it stubs the offers route's I/O modules in the require cache,
 // and nothing after it may load the real ones.
 async function sectionG() {
@@ -696,6 +988,7 @@ void (async () => {
     ["§C", sectionC],
     ["§D", sectionD],
     ["§E", async () => sectionE()],
+    ["§H", sectionH],
     ["§G", sectionG],
   ] as const) {
     try {
