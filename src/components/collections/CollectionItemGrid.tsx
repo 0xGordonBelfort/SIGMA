@@ -22,6 +22,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { thrownErrorCopy } from "@/lib/mint/viewerError";
 
 /** 48 per page. Large enough that scrolling feels continuous, small enough
  *  that the first paint of a 10,000-piece collection is 48 rows and 48
@@ -79,7 +80,8 @@ export function CollectionItemGrid({
         `/api/collections/${collectionId}/generate?skip=${loadedRef.current}&take=${PAGE_SIZE}`,
         { cache: "no-store" }
       );
-      if (!res.ok) throw new Error(`Items unavailable (${res.status}).`);
+      // Old: `Items unavailable (${status}).` — a status number on screen.
+      if (!res.ok) throw new Error(`items read ${res.status}`);
       const data = (await res.json()) as { total: number; items: Item[] };
       setTotal(data.total);
       let addedFresh = 0;
@@ -105,7 +107,7 @@ export function CollectionItemGrid({
       }
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Items unavailable.");
+      setError(thrownErrorCopy(e, "Items unavailable — try again shortly."));
     } finally {
       loadingRef.current = false;
       setLoading(false);

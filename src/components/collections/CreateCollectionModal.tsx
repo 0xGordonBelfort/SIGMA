@@ -47,6 +47,7 @@ import { cn } from "@/lib/utils";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { ImageDropzone } from "@/components/bagwork/ImageDropzone";
 import type { CollectionCurrency } from "@/lib/collections/types";
+import { responseErrorCopy, thrownErrorCopy } from "@/lib/mint/viewerError";
 
 const FIELD =
   "h-11 w-full rounded-xl border border-ink-700 bg-ink-900 px-3.5 text-sm text-white placeholder:text-ink-500 transition-colors focus:border-green-400/50 focus:outline-none";
@@ -322,9 +323,7 @@ export function CreateCollectionModal({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(
-          typeof data?.message === "string"
-            ? data.message
-            : "Couldn't create the collection."
+          responseErrorCopy(data, "Couldn't create the collection.")
         );
         setPhase("review");
         return;
@@ -339,7 +338,7 @@ export function CreateCollectionModal({
           await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps: 0 });
         } catch (e) {
           setError(
-            `Saved, but the on-chain step didn't land: ${e instanceof Error ? e.message : "unknown error"}. Finish it from the collection page.`
+            ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
           );
         }
       }

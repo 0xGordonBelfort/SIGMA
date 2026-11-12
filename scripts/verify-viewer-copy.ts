@@ -41,6 +41,13 @@
 //       /api/collections (CHAIN_NOT_READY, Solana-off, DB failure), and the
 //       render route's POST failure and GET `lastError` — each sends viewer
 //       copy while the server log keeps the internal detail
+//   §I  the client side of the same routes: the /create console,
+//       CreateCollectionModal, CollectionChainPanel, PublicMintButton,
+//       MintedItemGrid, CollectionItemGrid, CollectionRenderPanel and
+//       nftCoreClient never print an `error` code or a raw thrown message —
+//       they go through viewerError.ts (executed: a code-only body and a raw
+//       Error both come out as viewer copy); every NftPathError message is a
+//       denylist-clean literal
 //   §F  self-test: the denylist catches the OLD copy, and passes plain words
 //       like "USD", "NFT", "404", "@handles" — so it can neither silently pass
 //       everything nor block the copy it is meant to allow
@@ -891,6 +898,107 @@ async function sectionH() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+const CLIENT_FILES = [
+  "src/components/create/CreateConsole.tsx",
+  "src/components/collections/CreateCollectionModal.tsx",
+  "src/components/collections/CollectionChainPanel.tsx",
+  "src/components/collections/PublicMintButton.tsx",
+  "src/components/collections/MintedItemGrid.tsx",
+  "src/components/collections/CollectionItemGrid.tsx",
+  "src/components/collections/CollectionRenderPanel.tsx",
+];
+
+async function sectionI() {
+  section("§I  Collection error display on the client: no codes, no raw messages");
+  {
+    // A setError / setQuoteErr argument may not read a thrown error's message
+    // or a response's code directly; it goes through viewerError.ts.
+    const RAW = /\be\.message\b|\berr\.message\b|\.error\b|\bString\(\s*e\s*\)/;
+    const hits: string[] = [];
+    for (const f of CLIENT_FILES) {
+      const src = read(f);
+      // CreateConsole's token-launch path (PipelineError) is a separate surface.
+      const scoped = f.endsWith("CreateConsole.tsx")
+        ? src.slice(src.indexOf('fetch("/api/collections"'), src.indexOf('fetch("/api/collections"') + 4000)
+        : src;
+      for (const m of scoped.matchAll(/\bset(?:Error|QuoteErr)\(/g)) {
+        const args = callArgs(scoped, m.index! + m[0].length - 1);
+        if (RAW.test(args)) hits.push(`${f}: ${args.replace(/\s+/g, " ").slice(0, 140)}`);
+      }
+      for (const m of scoped.matchAll(/\bthrow new (?:Error|ViewerError)\(/g)) {
+        const args = callArgs(scoped, m.index! + m[0].length - 1);
+        if (/\.error\b|\.message\b/.test(args) && !/^\s*responseErrorCopy\(/.test(args)) hits.push(`${f}: throw ${args.slice(0, 140)}`);
+      }
+    }
+    check(
+      "no collection error display prints a raw thrown message or a response's `error` code",
+      hits.length === 0,
+      hits.join("\n      ")
+    );
+    const missingImport = CLIENT_FILES.filter((f) => !/from "@\/lib\/mint\/viewerError";/.test(read(f)));
+    check("…every one of them takes its error copy from viewerError.ts", missingImport.length === 0, missingImport.join(", "));
+  }
+  {
+    const client = read("src/lib/solana/nftCoreClient.ts");
+    check(
+      "nftCoreClient: NftPathError extends ViewerError (its message is viewer copy by construction)",
+      /export class NftPathError extends ViewerError\b/.test(client)
+    );
+    const msgs: string[] = [];
+    const dynamic: string[] = [];
+    for (const m of client.matchAll(/\bnew NftPathError\(/g)) {
+      const args = callArgs(client, m.index! + m[0].length - 1);
+      const lits = stringLiterals(args);
+      if (/^\s*[^,]+,\s*why\s*$/.test(args)) continue; // postRecorded: responseErrorCopy, pinned below
+      if (lits.length < 2 || /\$\{|`/.test(args.slice(args.indexOf(",")))) dynamic.push(args.replace(/\s+/g, " ").slice(0, 120));
+      else msgs.push(lits[1]);
+    }
+    check("every NftPathError message is a fixed literal (no interpolated exception text)", dynamic.length === 0, dynamic.join("\n      "));
+    checkCopy("…and every one passes the denylist", msgs);
+    check(
+      "postRecorded builds its message with responseErrorCopy (never the code, `reasons` or the HTTP status)",
+      /const why = responseErrorCopy\(data, "[^"]+"\);/.test(client) && !/data\??\.reasons/.test(client)
+    );
+  }
+  {
+    const V = await import("../src/lib/mint/viewerError");
+    const err = console.error;
+    console.error = () => undefined;
+    try {
+      const shown = [
+        V.responseErrorCopy({ error: "RPC_NOT_CONFIGURED" }, "Fallback copy for the gate."),
+        V.responseErrorCopy({ error: "SOLD_OUT" }, "x"),
+        V.responseErrorCopy(null, "Fallback copy for the gate."),
+        V.thrownErrorCopy(new Error("Send failed: failed to send transaction: Blockhash not found"), "Fallback copy for the gate."),
+        V.thrownErrorCopy("raw", "Fallback copy for the gate."),
+      ];
+      check(
+        "executed: a code-only body never shows the code, and a raw Error never shows its text",
+        !shown.some((x) => /RPC_NOT_CONFIGURED|Blockhash|Send failed|raw/.test(x)) &&
+          shown[0] === "Fallback copy for the gate." &&
+          shown[3] === "Fallback copy for the gate.",
+        JSON.stringify(shown)
+      );
+      checkCopy("…and every copy viewerError.ts can produce passes the denylist", [
+        ...shown,
+        V.TRY_AGAIN_COPY,
+        ...["UNAUTHORIZED", "FORBIDDEN", "NOT_YOURS", "NOT_FOUND", "RATE_LIMITED", "INVALID_BODY"].map((c) =>
+          V.responseErrorCopy({ error: c }, "Fallback copy for the gate.")
+        ),
+      ]);
+      check(
+        "…a ViewerError's own message IS shown, and a route `message` wins over the code",
+        V.thrownErrorCopy(new V.ViewerError("Your wallet didn't sign, so nothing was sent."), "f") ===
+          "Your wallet didn't sign, so nothing was sent." &&
+          V.responseErrorCopy({ error: "X_Y", message: "Every item in this drop is minted." }, "f") === "Every item in this drop is minted."
+      );
+    } finally {
+      console.error = err;
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // §G runs LAST: it stubs the offers route's I/O modules in the require cache,
 // and nothing after it may load the real ones.
 async function sectionG() {
@@ -989,6 +1097,7 @@ void (async () => {
     ["§D", sectionD],
     ["§E", async () => sectionE()],
     ["§H", sectionH],
+    ["§I", sectionI],
     ["§G", sectionG],
   ] as const) {
     try {

@@ -88,6 +88,7 @@ import { pairRowsFor, type PairRow } from "@/lib/launchpad/pairTabs";
 import { availabilityForPair, HOLDERS_ON_PAIR_SENTENCE } from "@/lib/launchpad/pairAvailability";
 import { isPairMarket } from "@/lib/solana/launchSplit";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { responseErrorCopy, thrownErrorCopy } from "@/lib/mint/viewerError";
 // Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
 // read from constants so this door states the grant the chain mints and
 // nothing else. Dependency-free (no web3.js).
@@ -721,7 +722,8 @@ export function CreateConsole({
       if (!res.ok) {
         // The route's own words where it has them — a generic "failed" hides
         // the one thing the creator could act on.
-        setError(data?.message ?? data?.error ?? "Couldn't create that.");
+        // Old: `data.message ?? data.error` — the bare code showed when no message.
+        setError(responseErrorCopy(data, "Couldn't create that."));
         return;
       }
       const target = data?.slug ? `/collections/${data.slug}` : "/diamonds?tab=collections";
@@ -735,7 +737,7 @@ export function CreateConsole({
           await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps });
         } catch (e) {
           setError(
-            `Saved, but the on-chain step didn't land: ${e instanceof Error ? e.message : "unknown error"}. Finish it from the collection page: ${target}`
+            ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), `Finish it from the collection page: ${target}`].filter(Boolean).join(" ")
           );
           return;
         }
@@ -765,7 +767,8 @@ export function CreateConsole({
       try {
         await sigma.connect();
       } catch (err) {
-        setError(err instanceof Error ? `Wallet connect failed: ${err.message}` : "Wallet connect failed.");
+        // Old: `Wallet connect failed: ${raw}` — the wallet's raw text.
+        setError(thrownErrorCopy(err, "Wallet connect failed — try again."));
       }
       return;
     }
