@@ -62,13 +62,14 @@ export function landingFixtureBySlug(slug: string): CollectionCardish | undefine
   return ALL.find((r) => r.slug === slug);
 }
 
-/** The one place a collection card's destination is spelled: the MINT
- *  SURFACE — the item grid with every minted piece (founder 2026-11-11:
- *  cards open the mint surface, not the brand page). Every marketplace
- *  collection card (hero slide, featured artists, 404 cards, the browse
- *  grid's CollectionCard, the dock's Collections rows) reads this. */
+/** The one place a collection card's destination is spelled: the
+ *  OpenSea-style collection view on /preview — items grid, Buy/Sell bar,
+ *  Buy floor (founder 2026-11-12; replaces PR 61's /collections/[slug]/mint).
+ *  Every marketplace collection card (hero slide, featured artists, 404
+ *  cards, the browse grid's CollectionCard, the dock's Collections rows)
+ *  reads this. */
 export function collectionHref(slug: string): string {
-  return `/collections/${encodeURIComponent(slug)}/mint`;
+  return `/preview?view=collection&collection=${encodeURIComponent(slug)}`;
 }
 
 /** The collection's public BRAND page (banner, story, community). No longer
