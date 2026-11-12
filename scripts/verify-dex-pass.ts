@@ -313,7 +313,10 @@ section("§I  Founder 2026-11-03 — the second nav: two-line rows by default, f
   {
     // The NFT list may read the real feed and nothing else: its whole import
     // set is pinned, so no demo or fixture module can reach that tab.
-    const allowed = new Set(["react", "next/link", "lucide-react", "@/lib/utils", "@/lib/marketplace/client", "@/lib/marketplace/money"]);
+    // @/lib/collections/href (founder 2026-11-12: every collection link goes
+    // through collectionHref) holds no rows — it only tests a slug against
+    // the sample set to pick the market page or the brand page.
+    const allowed = new Set(["react", "next/link", "lucide-react", "@/lib/utils", "@/lib/marketplace/client", "@/lib/marketplace/money", "@/lib/collections/href"]);
     const imports = [...nft.matchAll(/from "([^"]+)"/g)].map((m) => m[1]);
     check(
       "the NFT list imports only the real collections client, its formatter and UI basics — no demo or fixture source",

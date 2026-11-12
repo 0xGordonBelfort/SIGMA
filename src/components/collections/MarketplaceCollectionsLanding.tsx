@@ -41,7 +41,8 @@
 // that is not there.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { collectionHref, landingFixtureById } from "@/lib/collections/landingFixtures";
+import { landingFixtureById } from "@/lib/collections/landingFixtures";
+import { collectionHref } from "@/lib/collections/href";
 import { Palette } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";

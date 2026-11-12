@@ -25,7 +25,7 @@ import { ArrowUpRight } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth";
 import { demoCollectionBySlug, getCollectionBySlug } from "@/lib/collections/getCollections";
 import { getDemoMode } from "@/lib/demoModeServer";
-import { collectionBrandHref } from "@/lib/collections/landingFixtures";
+import { collectionBrandHref } from "@/lib/collections/href";
 import { profileHref } from "@/lib/marketplace/identity";
 import { CollectionChainPanel } from "@/components/collections/CollectionChainPanel";
 import { PublicMintButton } from "@/components/collections/PublicMintButton";

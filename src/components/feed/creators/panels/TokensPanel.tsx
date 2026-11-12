@@ -78,6 +78,7 @@ import { seedHash } from "@/lib/marketplace/art";
 // The viewer's demo switch (beta header toggle) — the Stocks sample prices and
 // the NFT board's seeded 24h move follow it.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { collectionHref } from "@/lib/collections/href";
 
 /* ═══════════════════════════════════════════════════════════════════════
    SHARED FURNITURE
@@ -841,7 +842,7 @@ export function NftsPanel({ chip }: { chip: string }) {
           <button
             key={row.id}
             type="button"
-            onClick={() => router.push(`/collections/${row.slug}`)}
+            onClick={() => router.push(collectionHref(row.slug))}
             aria-label={`Open ${row.name}`}
             className={cn(
               "group flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors",
