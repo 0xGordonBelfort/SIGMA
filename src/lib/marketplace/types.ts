@@ -51,19 +51,22 @@ export type DataSource = "db" | "chain" | "derived" | "mock" | "empty";
 
 /** One missing capability, named at the point it bites.
  *
- *  `needs` is deliberately specific enough to be actionable — "a Listing
- *  model with (collectionId, itemIndex, sellerWallet, priceMicroUsd,
- *  expiresAt, status)" rather than "listings". The blockers report is
- *  assembled from these, so vagueness here becomes vagueness in the only
- *  document anyone reads before building the missing piece. */
+ *  ⚠️ EVERYTHING HERE GOES TO THE BROWSER. `reason` is viewer copy — shown in
+ *  the "Not real data" hover and the listings note — so it is short plain
+ *  English with no model, table, column, route or env names (founder
+ *  2026-11-12: no raw internals reaching the client). The developer handover
+ *  — why the capability is missing and what has to exist for it to become
+ *  real — lives as a comment above each builder in `gaps.ts`, which is the
+ *  only place a MarketGap is constructed. There used to be a `needs` field
+ *  carrying that handover over the wire; it was removed for that reason. */
 export interface MarketGap {
-  /** The field or mechanic that is unavailable, e.g. "floorUsd". */
+  /** Machine code for the field or mechanic that is unavailable, e.g.
+   *  "floorUsd". Branched on by routes and looked up by the client; never
+   *  shown as text. */
   field: string;
-  /** Why it cannot be served today. */
+  /** Viewer copy, shown in the UI: what isn't live, in plain words. */
   reason: string;
-  /** What has to exist for it to become real. */
-  needs: string;
-  /** True when the loader served fixture data in its place. */
+  /** True when the loader served sample data in its place. */
   mocked: boolean;
 }
 

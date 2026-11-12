@@ -65,10 +65,17 @@ import "server-only";
 
 import { prisma } from "@/lib/prisma";
 import { resolveCollectionKey } from "./collection";
-import { GAP_FLOOR, GAP_LISTINGS, GAP_TRANSFERS, GAP_ITEM_MINT_LINK, mergeGaps } from "./gaps";
+import {
+  GAP_ANALYTICS_READ,
+  GAP_FLOOR,
+  GAP_LISTINGS,
+  GAP_TRANSFERS,
+  GAP_ITEM_MINT_LINK,
+  mergeGaps,
+} from "./gaps";
+import { ANALYTICS_SUBTITLES } from "./copy";
 import type {
   MarketAnalytics,
-  MarketGap,
   MarketSeries,
   MarketSeriesPoint,
 } from "./types";
@@ -154,9 +161,10 @@ function cutoffIsoFor(rangeDays: number, now: Date): string {
 
 /** A transient Postgres failure, reported in the one channel this payload has.
  *
- *  Constructed locally rather than added to ./gaps.ts on purpose: that file is
- *  a registry of MISSING CAPABILITIES — things someone has to go build — and a
- *  failed read is not one of those. It is a liveness event.
+ *  Not a MISSING CAPABILITY — things someone has to go build — but a liveness
+ *  event, so it is kept out of ALL_GAPS. Its builder is GAP_ANALYTICS_READ in
+ *  ./gaps.ts (moved there 2026-11-12 so that file is the single writer of
+ *  viewer copy).
  *
  *  ⚠️ THIS IS A WORKAROUND, AND THE SHAPE IS THE PROBLEM. `Provenanced` has
  *  `source` and `gaps` and no `error` channel, while DataSource's only
@@ -168,22 +176,9 @@ function cutoffIsoFor(rangeDays: number, now: Date): string {
  *  an `error` string next to empty data so the client can tell 'failed' from
  *  'zero'"). So: `points` stays empty, this gap is attached so a client can
  *  branch on it machine-side, and the SUBTITLE — the string that is actually
- *  rendered on the chart — says the read failed in words. See `newGaps` in
- *  this task's report: Provenanced wants an `error: string | null`. */
-function readFailureGap(what: string): MarketGap {
-  return {
-    field: `analyticsRead:${what}`,
-    reason:
-      `The ${what} aggregate could not be read from Postgres on this request. The ` +
-      "series is empty because the read FAILED, not because the collection has no " +
-      "mints — those are different facts and only one of them is about the collection.",
-    needs:
-      "Nothing to build. If it persists, it is a DB health problem. Note that " +
-      "MarketAnalytics has no `error` field, so this gap is the only machine-readable " +
-      "signal a caller gets; Provenanced should grow `error: string | null`.",
-    mocked: false,
-  };
-}
+ *  rendered on the chart — says the read failed in words. The subtitles
+ *  come from ./copy.ts; the developer meaning of each is kept beside it as a
+ *  comment. */
 
 /* ════════════════════════════════════════════════════════════════════
    THE MINT AGGREGATE  (volume + sales, in one DB-side pass)
@@ -367,11 +362,12 @@ function volumeSeries(
     return {
       key: "volume",
       title: "Primary mint volume",
-      subtitle: "Unavailable — the mint catalog could not be read. This is not $0.",
+      // Dev: the mint catalog could not be read. This is not $0.
+      subtitle: ANALYTICS_SUBTITLES.volumeFailed,
       unit: "usd",
       points: [],
       source: "derived",
-      gaps: [readFailureGap("mint volume")],
+      gaps: [GAP_ANALYTICS_READ("mint volume")],
     };
   }
   const points = bucketed(days, rangeDays, now, (r) =>
@@ -383,10 +379,9 @@ function volumeSeries(
   return {
     key: "volume",
     title: "Primary mint volume",
-    // The whole point of this file, in one rendered string.
-    subtitle:
-      "USD paid to mint from this drop, per day. Primary sales only — there is no " +
-      "secondary marketplace volume to show yet.",
+    // The whole point of this file, in one rendered string. Dev: primary sales
+    // only — there is no secondary marketplace volume to show yet.
+    subtitle: ANALYTICS_SUBTITLES.volume,
     unit: "usd",
     points,
     // Genuinely empty (the collection has no confirmed mints in the window) vs
@@ -406,11 +401,12 @@ function mintsSeries(
     return {
       key: "sales",
       title: "Mints per day",
-      subtitle: "Unavailable — the mint catalog could not be read. This is not zero mints.",
+      // Dev: the mint catalog could not be read. This is not zero mints.
+      subtitle: ANALYTICS_SUBTITLES.mintsFailed,
       unit: "count",
       points: [],
       source: "derived",
-      gaps: [readFailureGap("mint count")],
+      gaps: [GAP_ANALYTICS_READ("mint count")],
     };
   }
   const points = bucketed(days, rangeDays, now, (r) => r.mints);
@@ -420,9 +416,9 @@ function mintsSeries(
     // is the member that exists. The TITLE is what a human reads, and these
     // bars are mints. Do not "fix" the title to match the key.
     title: "Mints per day",
-    subtitle:
-      "Confirmed primary mints per day. These are mints from the drop, NOT resales — " +
-      "nothing in this schema records a sale between two holders.",
+    // Dev: confirmed primary mints per day. These are mints from the drop, NOT
+    // resales — nothing in this schema records a sale between two holders.
+    subtitle: ANALYTICS_SUBTITLES.mints,
     unit: "count",
     points,
     source: points.some((p) => p.v > 0) ? "db" : "empty",
@@ -449,20 +445,21 @@ function ownersSeries(owners: number | null, now: Date): MarketSeries {
     return {
       key: "owners",
       title: "Owners (now)",
-      subtitle: "Unavailable — the mint catalog could not be read.",
+      // Dev: the mint catalog could not be read.
+      subtitle: ANALYTICS_SUBTITLES.ownersFailed,
       unit: "count",
       points: [],
       source: "derived",
-      gaps: [readFailureGap("owner count")],
+      gaps: [GAP_ANALYTICS_READ("owner count")],
     };
   }
   return {
     key: "owners",
     title: "Owners (now)",
-    subtitle:
-      "Distinct wallets holding a confirmed mint, right now — a snapshot, not a " +
-      "history. Owner counts over time are not recorded, and this counts the wallet " +
-      "that RECEIVED each mint, so it is stale after any transfer.",
+    // Dev: distinct wallets holding a confirmed mint, right now — a snapshot,
+    // not a history. Owner counts over time are not recorded, and this counts
+    // the wallet that RECEIVED each mint, so it is stale after any transfer.
+    subtitle: ANALYTICS_SUBTITLES.owners,
     unit: "count",
     points: [{ t: now.toISOString(), v: owners }],
     source: "db",
@@ -507,10 +504,10 @@ function floorSeries(): MarketSeries {
   return {
     key: "floor",
     title: "Floor price",
-    subtitle:
-      "No data. A floor is the cheapest active listing, and this product has no " +
-      "listings yet — so there is no floor to chart, past or present. It will " +
-      "populate when the listing model ships.",
+    // Dev: no data. A floor is the cheapest active listing, and this product
+    // has no listings yet — so there is no floor to chart, past or present. It
+    // will populate when the listing model ships.
+    subtitle: ANALYTICS_SUBTITLES.floor,
     unit: "usd",
     points: [],
     source: "empty",

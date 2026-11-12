@@ -29,6 +29,7 @@ import {
   ITEMS_PAGE_SIZE,
   SUPPORTED_SORTS,
 } from "@/lib/marketplace/items";
+import { ROUTE_MESSAGES } from "@/lib/marketplace/copy";
 import type { MarketItemSort } from "@/lib/marketplace/types";
 
 export const dynamic = "force-dynamic";
@@ -79,10 +80,13 @@ export async function GET(req: Request, ctx: { params: Promise<{ key: string }> 
         {
           error: "SORT_UNAVAILABLE",
           sort: sortParam,
+          // Dev: last-sale sort needs a secondary-sale table, and transfer sort
+          // needs a transfer index; neither exists yet (GAP_SECONDARY_SALES,
+          // GAP_TRANSFERS).
           message:
             sortParam === "recent-sale"
-              ? "Sorting by last sale needs a secondary-sale table, which does not exist yet."
-              : "Sorting by transfer needs a transfer index, which does not exist yet.",
+              ? ROUTE_MESSAGES.sortLastSaleUnavailable
+              : ROUTE_MESSAGES.sortTransferredUnavailable,
         },
         { status: 400 }
       );

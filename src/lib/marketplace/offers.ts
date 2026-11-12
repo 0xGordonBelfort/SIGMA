@@ -32,6 +32,7 @@ import "server-only";
 
 import { seedHash } from "./art";
 import { GAP_OFFERS, GAP_NFT_SETTLEMENT } from "./gaps";
+import { ROUTE_MESSAGES } from "./copy";
 import type { DataSource, MarketGap } from "./types";
 
 /** Server-side offer record. Mirrors MarketOffer minus the resolved bidder
@@ -287,13 +288,14 @@ export function memoryOfferSource(
       // never escrowed, through a settlement path that does not exist. The
       // honest failure is to say so; a cheerful success here would be the
       // worst bug in the marketplace.
+      //
+      // Dev: offers cannot be accepted yet — there is no USDC escrow behind an
+      // offer and no NFT settlement path to transfer the item. See GAP_OFFERS
+      // and GAP_NFT_SETTLEMENT. The message itself is viewer copy.
       return {
         ok: false,
         error: "NO_ESCROW",
-        message:
-          "Offers cannot be accepted yet: there is no USDC escrow behind an offer " +
-          "and no NFT settlement path to transfer the item. See GAP_OFFERS and " +
-          "GAP_NFT_SETTLEMENT.",
+        message: ROUTE_MESSAGES.offerFillUnavailable,
       };
     },
   };

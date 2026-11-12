@@ -62,6 +62,7 @@ import {
   GAP_SECONDARY_SALES,
   mergeGaps,
 } from "./gaps";
+import { EXPLORE_SUBTITLES, exploreAttributionNote } from "./copy";
 import type {
   DataSource,
   MarketExplore,
@@ -283,11 +284,9 @@ export async function getMarketExplore(
   const bestDeals = rail(
     "best-deals",
     "Best deals",
-    listingsMocked
-      ? "Listed furthest below the price their rarity rank implies. The rarity is real; " +
-          "the asking prices are synthesized, so the ordering is a preview of the mechanic, " +
-          "not a market signal."
-      : "Listed furthest below the price their rarity rank implies.",
+    // Dev (sample case): the rarity is real; the asking prices are synthesized,
+    // so the ordering is a preview of the mechanic, not a market signal.
+    listingsMocked ? EXPLORE_SUBTITLES.bestDealsSample : EXPLORE_SUBTITLES.bestDeals,
     deals,
     deals.length === 0 && windowItems.length === 0 ? "empty" : listingBackedSource,
     mergeGaps(listingGaps, [GAP_SECONDARY_SALES()])
@@ -305,10 +304,9 @@ export async function getMarketExplore(
   const rarest = rail(
     "rarest",
     "Rarest items for sale",
-    listingsMocked
-      ? "Ranked by rarity rank, lowest first — the ranks are real (GeneratedItem.rarityRank). " +
-          "Which items count as “for sale” is synthesized: there is no listing model yet."
-      : "Ranked by rarity rank, lowest first.",
+    // Dev (sample case): the ranks are real (GeneratedItem.rarityRank). Which
+    // items count as "for sale" is synthesized: there is no listing model yet.
+    listingsMocked ? EXPLORE_SUBTITLES.rarestSample : EXPLORE_SUBTITLES.rarest,
     rarestItems,
     rarestItems.length === 0 && windowItems.length === 0 ? "empty" : listingBackedSource,
     listingGaps
@@ -415,12 +413,11 @@ export async function getMarketExplore(
   const mintGaps = mergeGaps([GAP_SECONDARY_SALES(), GAP_ITEM_MINT_LINK()]);
 
   /** "N of M mints this week could be attributed to a piece" — appended only
-   *  when something was lost, so the common case reads clean. */
+   *  when something was lost, so the common case reads clean. Dev: the rest
+   *  cannot be attributed because there is no link between a mint and the
+   *  item it minted (GAP_ITEM_MINT_LINK). */
   const attributionNote =
-    weekTotal > top.attributed
-      ? ` Showing ${top.attributed} of ${weekTotal} mints this week — the rest cannot be ` +
-        "attributed to a specific piece (no link between a mint and the item it minted)."
-      : "";
+    weekTotal > top.attributed ? exploreAttributionNote(top.attributed, weekTotal) : "";
 
   /* ── RAIL 3 ──
      RENAMED. The founder's label was "Top Sales This Past Week". The only
@@ -432,10 +429,10 @@ export async function getMarketExplore(
   const topSales = rail(
     "top-sales-7d",
     "Biggest mints this week",
-    "Largest primary mints this week, by what the minter was charged " +
-      "(Mint.priceMicroUsdAtMint). These are PRIMARY sales, not resales — no secondary " +
-      "sale is recorded anywhere in this schema." +
-      attributionNote,
+    // Dev: largest primary mints this week, by what the minter was charged
+    // (Mint.priceMicroUsdAtMint). These are PRIMARY sales, not resales — no
+    // secondary sale is recorded anywhere in this schema.
+    EXPLORE_SUBTITLES.topSales7d + attributionNote,
     top.items,
     mintSource(top.items),
     mintGaps
@@ -449,8 +446,10 @@ export async function getMarketExplore(
   const recentSales = rail(
     "recent-sales",
     "Recent mints",
-    "Most recent mints, newest first (Mint.mintedAt). Primary mints only — a resale or " +
-      "a transfer would not appear here because neither is recorded.",
+    // Dev: most recent mints, newest first (Mint.mintedAt). Primary mints only
+    // — a resale or a transfer would not appear here because neither is
+    // recorded.
+    EXPLORE_SUBTITLES.recentSales,
     recent.items,
     mintSource(recent.items),
     mintGaps

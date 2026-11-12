@@ -57,20 +57,20 @@ export function Hybrid404sModule() {
         left="404 hybrid"
         right="Token"
         asterisk
-        rightTitle="No peg exists between a collection and a token yet — see src/lib/marketplace/peg.ts."
+        // Dev: no peg exists between a collection and a token yet — see
+        // src/lib/marketplace/peg.ts.
+        rightTitle="No collection is paired with a token yet."
       />
       <DockEmptyState
         title="No 404 hybrids to list yet"
         body={
           <>
-            A 404 pairs a collection with one token, and nothing in the
-            database records that pairing — no column, no join table. Until
-            the peg lands in{" "}
-            <span className="font-mono text-[11px] text-ink-400">
-              lib/marketplace/peg.ts
-            </span>
-            , there is no truthful list to show here, so this view shows none
-            rather than guessing which collections are hybrids.
+            {/* Dev: nothing in the database records the pairing — no column,
+                no join table. Until the peg lands in lib/marketplace/peg.ts
+                there is no truthful list to show. */}
+            A 404 pairs a collection with one token. Pairing isn&apos;t live
+            yet, so this view shows none rather than guessing which
+            collections are hybrids.
           </>
         }
       >

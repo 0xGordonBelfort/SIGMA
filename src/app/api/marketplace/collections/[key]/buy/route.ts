@@ -27,8 +27,9 @@
 // quote comes back with renderable figures AND a `refusal` string, and execute
 // answers with a machine code plus one human sentence naming the ONE missing
 // thing. ⚠️ A client must disable its Buy / Sweep confirm whenever
-// `quote.refusal !== null` — which is EVERY quote today — and surface the
-// prose after the colon. Shipping an enabled button that posts `execute` would
+// `quote.refusal !== null` — which is EVERY quote today — and show
+// `quote.refusal` as-is: it is the user-facing sentence itself (no `CODE:`
+// prefix; branch on the machine code, not on this text). Shipping an enabled button that posts `execute` would
 // show a user a failure after they committed, which is strictly worse than a
 // disabled button that explains itself beforehand.
 //
@@ -97,6 +98,7 @@ import {
   MAX_SWEEP_ITEMS,
   type BuyRefusalCode,
 } from "@/lib/marketplace/purchase";
+import { ROUTE_MESSAGES } from "@/lib/marketplace/copy";
 import type { MarketBuyQuote } from "@/lib/marketplace/types";
 
 export const dynamic = "force-dynamic";
@@ -180,7 +182,9 @@ function codeForIssue(err: z.ZodError): {
     if (issue?.code === "invalid_type" && issue.path.length === 1) {
       return {
         code: "MISSING_ITEMS",
-        message: "Send an itemIndexes array of the items to price.",
+        // Dev: send an `itemIndexes` array of the items to price. The message
+        // is viewer copy, so it names no request field.
+        message: "The items to price were missing from the request.",
       };
     }
     if (issue?.code === "too_big" && issue.path.length === 1) {
@@ -484,9 +488,8 @@ function failedQuote(collectionId: string, requested: number, cause: unknown) {
     quotes: [],
     requested,
     error: "QUOTE_UNAVAILABLE",
-    message:
-      "Could not price these items right now. This is a read failure, not a " +
-      "statement that they are unavailable — try again.",
+    // Dev: a read failure, not a statement that the items are unavailable.
+    message: ROUTE_MESSAGES.quoteFailed,
     fetchedAt: new Date().toISOString(),
   };
   // 200, per degrade-never-500: the client needs to tell this apart from "no

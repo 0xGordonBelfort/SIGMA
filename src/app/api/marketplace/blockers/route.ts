@@ -18,6 +18,11 @@
 // error at every site that claimed it. That is the reminder you want.
 //
 // Public, unauthenticated, and cheap: ALL_GAPS is a constant.
+//
+// ⚠️ VIEWER COPY ONLY (founder 2026-11-12). Every gap's `reason` and every
+// blurb below is plain-English copy; the developer handover that used to ride
+// along as `needs` now lives as comments in gaps.ts and never leaves the
+// server. Nothing here names a model, table, column, route or env.
 
 import { NextResponse } from "next/server";
 import { ALL_GAPS } from "@/lib/marketplace/gaps";
@@ -33,8 +38,12 @@ export const dynamic = "force-dynamic";
 const THEMES: { title: string; blurb: string; fields: string[] }[] = [
   {
     title: "The secondary market",
+    // Dev: the schema models MINTING. Nothing records that an owner offered a
+    // piece for sale, that it changed hands, or what anyone bid — so every
+    // price, floor, listed count and sale figure in the marketplace is
+    // downstream of these.
     blurb:
-      "The schema models MINTING. Nothing records that an owner offered a piece for sale, that it changed hands, or what anyone bid — so every price, floor, listed count and sale figure in the marketplace is downstream of these.",
+      "Trading between collectors — listings, offers and resales — is on the way.",
     fields: [
       "listings",
       "secondarySales",
@@ -50,20 +59,24 @@ const THEMES: { title: string; blurb: string; fields: string[] }[] = [
   },
   {
     title: "The 404 hybrid",
+    // Dev: the peg does not exist in the data model, and the escrow leg that
+    // makes a swap possible does not exist on chain.
     blurb:
-      "A 404 is a token pegged to an NFT collection. The peg does not exist in the data model, and the escrow leg that makes a swap possible does not exist on chain.",
-    fields: ["peggedToken", "escrow404", "fdvUsd"],
+      "A 404 pairs a token with an NFT collection. Pairing and swaps are on the way.",
+    fields: ["peggedToken", "escrow404", "fdvUsd", "change7dPct", "peggedTokenVerified"],
   },
   {
     title: "Settlement and money",
-    blurb:
-      "What it would take to move an NFT for money, and to price that move honestly.",
+    // Dev: what it would take to move an NFT for money, and to price that move
+    // honestly.
+    blurb: "Buying, selling and fees for NFTs are on the way.",
     fields: ["nftSettlement", "nftFeeModel"],
   },
   {
     title: "Identity, privacy and classification",
-    blurb:
-      "Smaller gaps, each of which currently costs a column or a navigation link.",
+    // Dev: smaller gaps, each of which currently costs a column or a
+    // navigation link.
+    blurb: "Smaller improvements on the way.",
     fields: [
       "category",
       "socials",
@@ -91,7 +104,8 @@ export async function GET() {
   if (ungrouped.length > 0) {
     groups.push({
       title: "Ungrouped",
-      blurb: "In the registry but not yet placed in a theme.",
+      // Dev: in the registry but not yet placed in a theme.
+      blurb: "Other improvements on the way.",
       blockers: ungrouped,
     });
   }

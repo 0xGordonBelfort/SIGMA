@@ -62,6 +62,7 @@ import {
   GAP_LISTINGS,
   GAP_SECONDARY_SALES,
   GAP_OFFERS,
+  GAP_HOLDERS_READ,
   mergeGaps,
 } from "./gaps";
 import type {
@@ -379,28 +380,14 @@ function stripItem(row: GenRow, mint: StripMint, owner: MarketIdentity, ctx: Str
    FAILURE SIGNALLING
    ════════════════════════════════════════════════════════════════════ */
 
-/** A read failure, carried in `gaps` because `Provenanced` has no error channel.
- *
- *  NOT a capability gap, which is why it is inline rather than in gaps.ts (the
- *  registry is for things the data model cannot express; a dropped connection
- *  is not one). It exists so the route can tell "this collection has no
- *  minters" apart from "we failed to count them" and emit the `error` string
- *  the degrade rule requires — an empty table rendered as a confident zero is
- *  the failure mode this guards. */
-function readFailureGap(): MarketGap {
-  return {
-    field: "holdersRead",
-    reason:
-      "The cap-table aggregate (groupBy over Mint.ownerWallet) failed, and the " +
-      "collection has CONFIRMED mints — so this empty table is a READ FAILURE, " +
-      "not a collection with no minters. The route must surface it as an error " +
-      "rather than render zero holders.",
-    needs:
-      "Nothing in the data model. Retry the read; if it persists, the Mint index " +
-      "(collectionId, status) or the connection pool is the place to look.",
-    mocked: false,
-  };
-}
+// The read-failure gap (field "holdersRead", which the route branches on) is
+// built by GAP_HOLDERS_READ in ./gaps.ts — moved there 2026-11-12 so that file
+// is the single writer of viewer copy. Developer note, kept from the local
+// builder: NOT a capability gap (the registry is for things the data model
+// cannot express; a dropped connection is not one). It exists so the route can
+// tell "this collection has no minters" apart from "we failed to count them"
+// and emit the `error` string the degrade rule requires — an empty table
+// rendered as a confident zero is the failure mode this guards.
 
 /** The gaps every holders payload carries. See the header for why each bites.
  *
@@ -498,7 +485,7 @@ export async function getMarketHolders(
       // broke and the client must not print a confident zero.
       source: failed ? "derived" : "empty",
       gaps: failed
-        ? mergeGaps(holdersGaps(listings.gaps, opts.demo), [readFailureGap()])
+        ? mergeGaps(holdersGaps(listings.gaps, opts.demo), [GAP_HOLDERS_READ()])
         : holdersGaps(listings.gaps, opts.demo),
     };
   }

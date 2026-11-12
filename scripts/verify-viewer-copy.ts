@@ -1,0 +1,616 @@
+// verify-viewer-copy — no raw internals reach the client in marketplace copy.
+//
+// ── WHAT THIS IS ──
+// Founder 2026-11-12: "strip the schema text from the server response so it
+// can't surface in the Not real data hover with Demo content on — no raw
+// internals reaching the client." Every marketplace payload carries `gaps`,
+// and each gap's `reason` used to be a developer note (model names, column
+// paths, file names, "founder 2026-10-08") with a second developer note,
+// `needs`, riding along. Both went to the browser: the SampleChip hover
+// printed `field: reason`, and GET /api/marketplace/blockers served the lot
+// to anyone. gaps.ts is also imported by a client component, so the strings
+// shipped in the JS bundle whatever the routes sent.
+//
+// The fix is at CONSTRUCTION, the one place every route path goes through:
+// `MarketGap` is now `{ field, reason, mocked }`, `reason` is viewer copy
+// chosen when the gap is built (gaps.ts `gap()` is the only constructor), and
+// the developer prose lives on as source comments, which never ship.
+//
+// ── WHAT THIS GATE PINS ──
+//   §A  the wire type: MarketGap has no `needs`
+//   §B  executed: every GAP_* builder, live and sample, returns exactly
+//       {field, reason, mocked}, every reason passes the denylist, the field
+//       machine codes are unchanged, and the live listings / floor / offers
+//       copy never claims "sample"
+//   §C  executed: GET /api/marketplace/blockers serves no `needs` and every
+//       string in its body passes the denylist
+//   §D  the other server prose: buy refusals (prose only, no `CODE:` prefix),
+//       explore and analytics subtitles, route messages
+//   §E  static: no gap is built outside gaps.ts, nothing reads or writes
+//       `needs`, the SampleChip hover never prints `g.field`, and the client's
+//       sample-mode hover copy passes the denylist
+//   §F  self-test: the denylist catches the OLD copy, and passes plain words
+//       like "USD", "NFT", "404", "@handles" — so it can neither silently pass
+//       everything nor block the copy it is meant to allow
+//
+// Static checks read comment-stripped source, so a comment can never satisfy
+// a check — and the developer notes that moved INTO comments are, correctly,
+// invisible to the denylist. A deliberate change to any pinned shape makes
+// this gate fail by design and needs updating here on purpose.
+//
+//   npm run verify:viewer-copy
+
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { stripComments } from "./lib/strip-comments.mjs";
+
+const ROOT = join(__dirname, "..");
+
+let failures = 0;
+let passes = 0;
+function check(name: string, ok: boolean, detail = "") {
+  if (ok) {
+    passes += 1;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failures += 1;
+    console.log(`  ✗ ${name}${detail ? `\n      ${detail}` : ""}`);
+  }
+}
+function section(title: string) {
+  console.log(`\n${title}`);
+}
+
+const missing = new Set<string>();
+function read(rel: string): string {
+  const abs = join(ROOT, rel);
+  if (!existsSync(abs)) {
+    missing.add(rel);
+    return "";
+  }
+  return stripComments(readFileSync(abs, "utf8"), rel);
+}
+function walk(rel: string, out: string[] = []): string[] {
+  if (!existsSync(join(ROOT, rel))) {
+    missing.add(rel);
+    return out;
+  }
+  for (const name of readdirSync(join(ROOT, rel))) {
+    const r = `${rel}/${name}`;
+    if (statSync(join(ROOT, r)).isDirectory()) walk(r, out);
+    else if (/\.(tsx?|mjs|js)$/.test(name)) out.push(r);
+  }
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// THE DENYLIST
+//
+// WORDS: data-model, infrastructure and process vocabulary a viewer has no use
+// for. "usdc" is banned on purpose: the display fiction is USD, and the hidden
+// USD→USDC leg must never be named. "env" / "das" / "pda" are whole words only.
+//
+// SHAPES: `GAP_` registry names, file names (`.ts` / `.tsx`), backticks
+// (code formatting), `Model.camelField` paths, bare camelCase identifiers, and
+// all-caps shouting of 5+ letters (the old notes' "NOTHING LINKS A MINT…").
+const DENY_WORDS =
+  /\b(model|schema|column|table|prisma|postgres|generateditem|traitlayer|traitvalue|tokenlaunch|markettoken|mint rows?|route|env|indexer|registry|aggregate|synthesi[sz]ed|fixture|adapter|usdc|helius|das|pda|erc-\d+|seaport|claude|founder|phase[- ]\d)\b/i;
+const DENY_SHAPES =
+  /GAP_|\.tsx?\b|`|\b[A-Z][a-z]+[A-Z]?\w*\.[a-z]\w*[A-Z]\w*\b|\b[a-z]+[A-Z][A-Za-z]*\b|\b[A-Z]{5,}\b/;
+
+/** The old `quote.refusal` shape was "CODE: prose"; the code is a machine
+ *  value and the client already has it as `refusalCode` where it needs it. */
+const REFUSAL_PREFIX = /^[A-Z0-9_]{3,}:/;
+
+/** The first denylist hit in `s`, or null when it is clean viewer copy. */
+function denied(s: string): string | null {
+  const w = DENY_WORDS.exec(s);
+  if (w) return w[0];
+  const p = DENY_SHAPES.exec(s);
+  if (p) return p[0];
+  return null;
+}
+
+/** Check a batch of strings; one line per batch, every offender listed. */
+function checkCopy(name: string, strings: Iterable<string>) {
+  const list = [...new Set(strings)];
+  const bad = list
+    .map((s) => ({ s, hit: denied(s) }))
+    .filter((x) => x.hit !== null)
+    .map((x) => `[${x.hit}] ${JSON.stringify(x.s)}`);
+  check(`${name} (${list.length} strings)`, list.length > 0 && bad.length === 0, bad.length ? bad.join("\n      ") : "no strings found");
+}
+
+/** Every string literal in comment-stripped source, in order. Template
+ *  literals contribute their static text with each `${…}` replaced by "0". */
+function stringLiterals(src: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      let s = "";
+      while (j < src.length && src[j] !== c && src[j] !== "\n") {
+        if (src[j] === "\\") {
+          s += src[j + 1] ?? "";
+          j += 2;
+        } else s += src[j++];
+      }
+      out.push(s);
+      i = j + 1;
+    } else if (c === "`") {
+      let j = i + 1;
+      let s = "";
+      while (j < src.length && src[j] !== "`") {
+        if (src[j] === "\\") {
+          s += src[j + 1] ?? "";
+          j += 2;
+        } else if (src[j] === "$" && src[j + 1] === "{") {
+          let depth = 1;
+          j += 2;
+          while (j < src.length && depth > 0) {
+            if (src[j] === "{") depth++;
+            else if (src[j] === "}") depth--;
+            j++;
+          }
+          s += "0";
+        } else s += src[j++];
+      }
+      out.push(s);
+      i = j + 1;
+    } else i++;
+  }
+  return out;
+}
+
+/** Prose, as opposed to codes, keys, class names and import paths. */
+const isProse = (s: string) => /[a-z]/.test(s) && (s.match(/ /g) ?? []).length >= 2 && !/^[\w@./-]+$/.test(s);
+
+/** The text of the balanced (…) call starting at `open` (the index of "("). */
+function callArgs(src: string, open: number): string {
+  let depth = 0;
+  for (let j = open; j < src.length; j++) {
+    if (src[j] === "(") depth++;
+    else if (src[j] === ")" && --depth === 0) return src.slice(open + 1, j);
+  }
+  return src.slice(open + 1);
+}
+
+/** `src` with the argument text of every call matching `callee` (a global
+ *  regex ending in "(") blanked out. */
+function withoutCalls(src: string, callee: RegExp): string {
+  let out = "";
+  let last = 0;
+  for (const m of src.matchAll(callee)) {
+    if (m.index! < last) continue;
+    const open = m.index! + m[0].length - 1;
+    const args = callArgs(src, open);
+    out += src.slice(last, open + 1);
+    last = open + 1 + args.length;
+  }
+  return out + src.slice(last);
+}
+
+/** Every string value in a JSON-shaped value, recursively. */
+function jsonStrings(v: unknown, out: string[] = []): string[] {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) v.forEach((x) => jsonStrings(x, out));
+  else if (v && typeof v === "object") Object.values(v).forEach((x) => jsonStrings(x, out));
+  return out;
+}
+
+/** Every key in a JSON-shaped value, recursively. */
+function jsonKeys(v: unknown, out: string[] = []): string[] {
+  if (Array.isArray(v)) v.forEach((x) => jsonKeys(x, out));
+  else if (v && typeof v === "object")
+    for (const [k, x] of Object.entries(v)) {
+      out.push(k);
+      jsonKeys(x, out);
+    }
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§F  Self-test: the denylist bites, and lets plain copy through");
+{
+  const OLD = [
+    // GAP_LISTINGS reason as it stood at b6c62f01.
+    "There is no Listing model. The NFT schema is a MINTING schema",
+    "A floor price is the cheapest ACTIVE listing. With no Listing model",
+    "Collection.royaltyBps exists since 2026-11-09",
+    "The 404 swap leg is ESCROW-BASED (founder 2026-10-08)",
+    "resolveWalletIdentities gates its input on a base58 regex",
+    "See GAP_OFFERS and GAP_NFT_SETTLEMENT.",
+    "Offers cannot be accepted yet: there is no USDC escrow behind an offer",
+    "Sorting by last sale needs a secondary-sale table, which does not exist yet.",
+    "Ranked by GeneratedItem.rarityRank, lowest first.",
+    "Wallets that minted, from Mint.ownerWallet.",
+    "The peg is computed in src/lib/marketplace/peg.ts",
+  ];
+  const leaked = OLD.filter((s) => denied(s) === null);
+  check(
+    "the OLD copy (GAP_LISTINGS \"There is no Listing model. The NFT schema is a MINTING schema\" and 10 more) is caught",
+    leaked.length === 0,
+    `not caught: ${leaked.map((s) => JSON.stringify(s)).join(", ")}`
+  );
+  const OK = [
+    "USD paid to mint from this drop, per day.",
+    "NFT marketplace fees haven't been announced yet.",
+    "This collection isn't paired with a 404 token yet.",
+    "Ethereum and Robinhood holders show as wallet addresses, not @handles, for now.",
+    "Couldn't load mint volume right now — this isn't $0. Try again shortly.",
+    "Price history beyond 24 hours isn't available yet.",
+  ];
+  check(
+    "the refusal-prefix pattern catches the OLD `CODE: prose` shape",
+    REFUSAL_PREFIX.test("LISTINGS_UNAVAILABLE: Could not check whether this item is listed.") &&
+      !REFUSAL_PREFIX.test("NFT buying isn't live yet. Nothing was charged.")
+  );
+  const blocked = OK.map((s) => ({ s, hit: denied(s) })).filter((x) => x.hit !== null);
+  check(
+    "plain viewer copy (USD, NFT, 404, @handles, Robinhood, $0, 24 hours) passes",
+    blocked.length === 0,
+    blocked.map((x) => `[${x.hit}] ${JSON.stringify(x.s)}`).join("\n      ")
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§A  The wire type carries no developer notes");
+{
+  const types = read("src/lib/marketplace/types.ts");
+  const m = /export interface MarketGap\s*\{([\s\S]*?)\n\}/.exec(types);
+  const body = m?.[1] ?? "";
+  check("MarketGap is declared in types.ts", !!m, "expected `export interface MarketGap { … }`");
+  check("MarketGap has no `needs`", !!m && !/\bneeds\??\s*:/.test(body), body.trim());
+  const keys = [...body.matchAll(/^\s*(\w+)\??\s*:/gm)].map((k) => k[1]).sort();
+  check(
+    "MarketGap is exactly { field, reason, mocked }",
+    keys.join(",") === "field,mocked,reason",
+    `keys: ${keys.join(", ")}`
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+/** The field machine codes as they stood before the copy change. Routes branch
+ *  on some of these (holders/route.ts on "holdersRead") and the client looks
+ *  gaps up by field, so renaming one is a behaviour change, not a copy change. */
+const FIELD_CODES: Record<string, string> = {
+  GAP_LISTINGS: "listings",
+  GAP_SECONDARY_SALES: "secondarySales",
+  GAP_OFFERS: "offers",
+  GAP_TRANSFERS: "transfers",
+  GAP_FLOOR: "floorUsd",
+  GAP_ROYALTY: "royaltyPct",
+  GAP_ITEM_MINT_LINK: "itemOwnership",
+  GAP_404_PEG: "peggedToken",
+  GAP_404_ESCROW: "escrow404",
+  GAP_TOKEN_FDV: "fdvUsd",
+  GAP_TOKEN_CHANGE_7D: "change7dPct",
+  GAP_TOKEN_VERIFIED: "peggedTokenVerified",
+  GAP_NFT_SETTLEMENT: "nftSettlement",
+  GAP_CATEGORY: "category",
+  GAP_COLLECTION_SOCIALS: "socials",
+  GAP_PORTFOLIO_BREADTH: "portfolioBreadth",
+  GAP_NFT_CHAT_ROOM: "collectionChatRoom",
+  GAP_AUCTION_COLLECTION_LINK: "auctionCollectionLink",
+  GAP_AIRDROP_DISTINCTION: "activityAirdrop",
+  GAP_NFT_FEE_MODEL: "nftFeeModel",
+  GAP_PRICE_SNAPSHOTS: "priceHistory",
+  GAP_EVM_WALLET_IDENTITY: "evmWalletIdentity",
+  GAP_HOLDERS_READ: "holdersRead",
+  GAP_HOLDINGS_DEGRADED_READ: "holdingsReadDegraded",
+};
+
+async function sectionB() {
+  section("§B  Every gap builder, executed: viewer copy only");
+  const G = (await import("../src/lib/marketplace/gaps")) as unknown as Record<string, unknown> & {
+    ALL_GAPS: { field: string; reason: string; mocked: boolean }[];
+  };
+  type Gap = { field: string; reason: string; mocked: boolean };
+  const builders = Object.entries(G).filter(
+    ([k, v]) => k.startsWith("GAP_") && typeof v === "function"
+  ) as [string, (a?: unknown) => Gap][];
+  const all: { name: string; g: Gap }[] = [];
+  for (const [k, f] of builders) {
+    if (k === "GAP_ANALYTICS_READ") all.push({ name: `${k}("mint volume")`, g: f("mint volume") });
+    else for (const m of [false, true]) all.push({ name: `${k}(${m})`, g: f(m) });
+  }
+  G.ALL_GAPS.forEach((g, i) => all.push({ name: `ALL_GAPS[${i}]`, g }));
+
+  check(
+    `gaps.ts exports the GAP_* builders (${builders.length})`,
+    builders.length >= Object.keys(FIELD_CODES).length + 1
+  );
+  const unexpected = builders
+    .map(([k]) => k)
+    .filter((k) => k !== "GAP_ANALYTICS_READ" && !(k in FIELD_CODES));
+  check(
+    "every exported builder has a pinned field code (a new one is added here on purpose)",
+    unexpected.length === 0,
+    `unpinned: ${unexpected.join(", ")}`
+  );
+
+  const badKeys = all.filter(({ g }) => Object.keys(g).sort().join(",") !== "field,mocked,reason");
+  check(
+    `every gap is exactly { field, reason, mocked } (${all.length} built)`,
+    badKeys.length === 0,
+    badKeys.map(({ name, g }) => `${name}: ${Object.keys(g).join(", ")}`).join("\n      ")
+  );
+
+  const renamed: string[] = [];
+  for (const [k, f] of builders) {
+    const want = k === "GAP_ANALYTICS_READ" ? "analyticsRead:mint volume" : FIELD_CODES[k];
+    if (!want) continue;
+    const got = (k === "GAP_ANALYTICS_READ" ? f("mint volume") : f(false)).field;
+    if (got !== want) renamed.push(`${k}: "${got}" (was "${want}")`);
+  }
+  check("field machine codes are unchanged", renamed.length === 0, renamed.join("\n      "));
+
+  const mockedWrong = builders
+    .filter(([k]) => k !== "GAP_ANALYTICS_READ")
+    .filter(([, f]) => f(false).mocked !== false || f(true).mocked !== true)
+    .map(([k]) => k);
+  check("`mocked` follows the argument", mockedWrong.length === 0, mockedWrong.join(", "));
+
+  checkCopy("every gap reason passes the denylist", all.map(({ g }) => g.reason));
+
+  const liveSample = ["GAP_LISTINGS", "GAP_FLOOR", "GAP_OFFERS"].filter((k) => {
+    const f = G[k] as ((m: boolean) => Gap) | undefined;
+    return !f || /sample/i.test(f(false).reason);
+  });
+  check(
+    "with Demo OFF, the listings / floor / offers copy never claims \"sample\"",
+    liveSample.length === 0,
+    liveSample.map((k) => `${k}(false): ${JSON.stringify((G[k] as (m: boolean) => Gap)?.(false).reason)}`).join("\n      ")
+  );
+  const sampleOnly = ["GAP_LISTINGS", "GAP_FLOOR", "GAP_OFFERS", "GAP_404_PEG"].filter((k) => {
+    const f = G[k] as ((m: boolean) => Gap) | undefined;
+    return !f || f(true).reason === f(false).reason;
+  });
+  check(
+    "…and with Demo ON (mocked) they say what is a sample, in their own words",
+    sampleOnly.length === 0,
+    `same copy live and sample: ${sampleOnly.join(", ")}`
+  );
+
+  const allFields = new Set(G.ALL_GAPS.map((g) => g.field));
+  const readFailures = ["holdersRead", "holdingsReadDegraded"].filter((f) => allFields.has(f));
+  check(
+    "ALL_GAPS lists capabilities, not read failures",
+    readFailures.length === 0 && ![...allFields].some((f) => f.startsWith("analyticsRead:")),
+    readFailures.join(", ")
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+async function sectionC() {
+  section("§C  GET /api/marketplace/blockers, executed");
+  const route = await import("../src/app/api/marketplace/blockers/route");
+  const res = await route.GET();
+  check("the route answers 200", res.status === 200, `status ${res.status}`);
+  const body = (await res.json()) as {
+    blockers?: unknown[];
+    groups?: { title: string; blurb: string; blockers: unknown[] }[];
+  };
+  const keys = new Set(jsonKeys(body));
+  check("the body has no `needs` key anywhere", !keys.has("needs"), [...keys].join(", "));
+  check(
+    "it still serves the registry and its themes",
+    Array.isArray(body.blockers) && body.blockers.length > 0 && Array.isArray(body.groups) && body.groups.length > 0
+  );
+  // `field` is a machine code (camelCase by design, never shown), so it is the
+  // one string value the denylist does not read.
+  const withoutFields = JSON.parse(JSON.stringify(body), (k, v) => (k === "field" ? undefined : v));
+  checkCopy("every string in the body (field codes aside) passes the denylist", jsonStrings(withoutFields));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+async function sectionD() {
+  section("§D  Other server prose: refusals, subtitles, route messages");
+  const C = await import("../src/lib/marketplace/copy");
+  const refusals = Object.values(C.REFUSAL_PROSE);
+  checkCopy("buy refusals pass the denylist", refusals);
+  const prefixed = refusals.filter((s) => REFUSAL_PREFIX.test(s));
+  check("no refusal carries a `CODE:` prefix", prefixed.length === 0, prefixed.join("\n      "));
+  checkCopy("explore rail subtitles pass the denylist", [
+    ...Object.values(C.EXPLORE_SUBTITLES),
+    C.exploreAttributionNote(3, 9),
+  ]);
+  checkCopy("analytics series subtitles pass the denylist", Object.values(C.ANALYTICS_SUBTITLES));
+  checkCopy("route and loader messages pass the denylist", Object.values(C.ROUTE_MESSAGES));
+
+  const purchase = read("src/lib/marketplace/purchase.ts");
+  check(
+    "purchase.ts sends refusals as prose: refusalText returns REFUSAL_PROSE[code] alone",
+    /function refusalText\(code: BuyRefusalCode\): string \{\s*return REFUSAL_PROSE\[code\];\s*\}/.test(purchase) &&
+      !/\$\{code\}\s*:/.test(purchase),
+    "expected `function refusalText(code: BuyRefusalCode): string { return REFUSAL_PROSE[code]; }`"
+  );
+  check(
+    "purchase.ts takes REFUSAL_PROSE from copy.ts (no second copy of the prose)",
+    /import \{ REFUSAL_PROSE \} from "\.\/copy";/.test(purchase) && !/REFUSAL_PROSE\s*[:=][^=]/.test(purchase.replace(/import[^;]*;/g, ""))
+  );
+
+  // explore.ts and analytics.ts put rail / series subtitles on the wire: a
+  // developer string written back into either (say "…the ranks are real
+  // (GeneratedItem.rarityRank).") must fail here, not ship. (A scan of EVERY
+  // file under src/lib/marketplace + src/app/api/marketplace was tried; it
+  // also reads the request-validation 400 messages of the activity / analytics
+  // / explore / holders / holdings routes, which are a separate pass.)
+  const ROUTES = [
+    "src/app/api/marketplace/collections/[key]/items/route.ts",
+    "src/app/api/marketplace/collections/[key]/offers/route.ts",
+    "src/app/api/marketplace/collections/[key]/buy/route.ts",
+    "src/lib/marketplace/offers.ts",
+    "src/lib/marketplace/explore.ts",
+    "src/lib/marketplace/analytics.ts",
+  ];
+  // Raw SQL text is sent to Postgres, never to the client.
+  const isSql = (s: string) => /^\s*(?:SELECT|WITH|INSERT|UPDATE)\b/.test(s);
+  for (const r of ROUTES) {
+    // Arguments to console.* and to buy/route.ts failedQuote() are server-log
+    // text: failedQuote logs its `cause` and never serialises it (pinned
+    // below), so those literals are not viewer copy.
+    const prose = stringLiterals(withoutCalls(read(r), /\b(?:console\.\w+|failedQuote)\(/g))
+      .filter(isProse)
+      .filter((s) => !isSql(s));
+    if (prose.length === 0) check(`${r}: string literals (none are prose)`, true);
+    else checkCopy(`${r}: prose literals pass the denylist`, prose);
+  }
+  {
+    const buy = read("src/app/api/marketplace/collections/[key]/buy/route.ts");
+    const fq = /function failedQuote\([^)]*\)\s*\{([\s\S]*?)\n\}/.exec(buy)?.[1] ?? "";
+    const payload = /const payload: QuotePayload = \{([\s\S]*?)\};/.exec(fq)?.[1] ?? "";
+    check(
+      "buy route: failedQuote logs its cause and sends ROUTE_MESSAGES.quoteFailed, never the cause",
+      /console\.error\([^)]*\bcause\)/.test(fq) &&
+        /message: ROUTE_MESSAGES\.quoteFailed,/.test(payload) &&
+        !/\bcause\b/.test(payload),
+      "expected failedQuote's payload to carry ROUTE_MESSAGES.quoteFailed and no `cause`"
+    );
+  }
+  {
+    // The subtitles must COME from copy.ts (which §D checks above), so a
+    // template literal or concatenation that slips past the literal scan
+    // still cannot carry a fresh developer string.
+    const explore = read("src/lib/marketplace/explore.ts");
+    const usedKeys = new Set([...explore.matchAll(/EXPLORE_SUBTITLES\.(\w+)/g)].map((m) => m[1]));
+    const missingKeys = Object.keys(C.EXPLORE_SUBTITLES).filter((k) => !usedKeys.has(k));
+    check(
+      "explore.ts takes every rail subtitle from EXPLORE_SUBTITLES / exploreAttributionNote (copy.ts)",
+      /import \{[^}]*\bEXPLORE_SUBTITLES\b[^}]*\bexploreAttributionNote\b[^}]*\} from "\.\/copy";/.test(explore) &&
+        /exploreAttributionNote\(/.test(explore.replace(/import[^;]*;/g, "")) &&
+        missingKeys.length === 0,
+      missingKeys.length ? `unused keys: ${missingKeys.join(", ")}` : "expected the copy.ts import"
+    );
+    const analytics = read("src/lib/marketplace/analytics.ts");
+    const subtitles = [...analytics.matchAll(/\bsubtitle\s*:\s*([^,\n]+)/g)].map((m) => m[1].trim());
+    const stray = subtitles.filter((v) => !/^ANALYTICS_SUBTITLES\.\w+$/.test(v));
+    check(
+      `analytics.ts takes every series subtitle from ANALYTICS_SUBTITLES (${subtitles.length})`,
+      /import \{ ANALYTICS_SUBTITLES \} from "\.\/copy";/.test(analytics) &&
+        subtitles.length >= Object.keys(C.ANALYTICS_SUBTITLES).length &&
+        stray.length === 0,
+      stray.length ? `stray subtitles: ${stray.join(" | ")}` : "expected the copy.ts import"
+    );
+  }
+  const items = read("src/app/api/marketplace/collections/[key]/items/route.ts");
+  check(
+    "items route: SORT_UNAVAILABLE messages come from ROUTE_MESSAGES",
+    /ROUTE_MESSAGES\.sortLastSaleUnavailable/.test(items) && /ROUTE_MESSAGES\.sortTransferredUnavailable/.test(items)
+  );
+  check(
+    "offers route: the DELETE not-found message comes from ROUTE_MESSAGES",
+    /ROUTE_MESSAGES\.offerNotFound/.test(read("src/app/api/marketplace/collections/[key]/offers/route.ts"))
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+function sectionE() {
+  section("§E  Static: one constructor, no `needs`, a clean hover");
+  {
+    const files = [...walk("src/lib/marketplace"), ...walk("src/app/api/marketplace")].filter(
+      (f) => f !== "src/lib/marketplace/gaps.ts"
+    );
+    const hits: string[] = [];
+    for (const f of files) {
+      read(f)
+        .split("\n")
+        .forEach((l, i) => {
+          // The interface's own `reason: string;` declares, it does not build.
+          if (f === "src/lib/marketplace/types.ts" && /^\s*reason: string;\s*$/.test(l)) return;
+          if (/\breason\s*:/.test(l)) hits.push(`${f}:${i + 1}  ${l.trim()}`);
+        });
+    }
+    check(
+      "no `reason:` is written under src/lib/marketplace or src/app/api/marketplace outside gaps.ts",
+      hits.length === 0,
+      hits.join("\n      ")
+    );
+    const gaps = read("src/lib/marketplace/gaps.ts");
+    check(
+      "gaps.ts writes `reason:` once, inside gap()",
+      (gaps.match(/\breason\s*:/g) ?? []).length === 1 &&
+        /export function gap\([\s\S]*?\{\s*field: g\.field,\s*reason: mocked && g\.sample \? g\.sample : g\.live,\s*mocked,\s*\};\s*\}/.test(gaps),
+      "expected the single `reason: mocked && g.sample ? g.sample : g.live` in gap()"
+    );
+  }
+  {
+    const files = [
+      ...walk("src/lib/marketplace"),
+      ...walk("src/app/preview"),
+      ...walk("src/components/dock"),
+      ...walk("src/app/api/marketplace"),
+    ];
+    const hits: string[] = [];
+    for (const f of files) {
+      read(f)
+        .split("\n")
+        .forEach((l, i) => {
+          if (/\.needs\b|\bneeds\s*:/.test(l)) hits.push(`${f}:${i + 1}  ${l.trim()}`);
+        });
+    }
+    check("nothing reads or writes a gap's `needs`", hits.length === 0, hits.join("\n      "));
+  }
+  const client = read("src/app/preview/CollectionPreviewClient.tsx");
+  {
+    const start = client.indexOf("function SampleChip(");
+    const next = client.indexOf("\nfunction ", start + 1);
+    const body = start >= 0 ? client.slice(start, next > start ? next : undefined) : "";
+    check("SampleChip is found", body.length > 0);
+    check("the SampleChip hover never prints `g.field`", body.length > 0 && !/\.field\b/.test(body), "SampleChip reads a gap's field");
+    check(
+      "…and builds it from the gaps' viewer copy alone",
+      /\[\.\.\.new Set\(gaps\.map\(\(g\) => g\.reason\)\)\]\.join\("\\n\\n"\)/.test(body)
+    );
+  }
+  {
+    const reasons: string[] = [];
+    const fields: string[] = [];
+    for (const m of client.matchAll(/\bFIXTURE_GAP\(/g)) {
+      const args = callArgs(client, m.index! + "FIXTURE_GAP".length);
+      if (/^\s*field\s*:/.test(args) || /^\s*field: string/.test(args)) continue;
+      const lits = stringLiterals(args);
+      if (lits.length < 2) continue;
+      fields.push(lits[0]);
+      reasons.push(lits.slice(1).join(""));
+    }
+    check(`the client's sample gaps are found (${reasons.length})`, reasons.length >= 5);
+    checkCopy("the client's sample gap reasons (FIXTURE_GAP) pass the denylist", reasons);
+    const notes = [
+      ...[...client.matchAll(/<SampleChip\b[^>]*?\bnote="([^"]*)"/g)].map((m) => m[1]),
+      ...stringLiterals(/const PRO_CHART_NOTE =([\s\S]*?);/.exec(client)?.[1] ?? ""),
+    ];
+    checkCopy("the SampleChip literal notes and PRO_CHART_NOTE pass the denylist", notes);
+  }
+  {
+    const dock = read("src/components/dock/DockNftSemiView.tsx");
+    const reasons = [...dock.matchAll(/\breason\s*:\s*((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)/g)].map((m) =>
+      stringLiterals(m[1]).join("")
+    );
+    checkCopy("DockNftSemiView's sample gap reasons pass the denylist", reasons);
+  }
+}
+
+void (async () => {
+  for (const [name, run] of [
+    ["§B", sectionB],
+    ["§C", sectionC],
+    ["§D", sectionD],
+    ["§E", async () => sectionE()],
+  ] as const) {
+    try {
+      await run();
+    } catch (e) {
+      check(`${name} ran without throwing`, false, e instanceof Error ? (e.stack ?? e.message) : String(e));
+    }
+  }
+})().finally(() => {
+  if (missing.size > 0) {
+    console.log(`\nnot found: ${[...missing].join(", ")}`);
+    failures += 1;
+  }
+  console.log(`\n${passes} passed, ${failures} failed`);
+  if (failures > 0) process.exit(1);
+});
