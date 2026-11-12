@@ -22,6 +22,7 @@
 //
 // Nothing here is trusted by the server: both routes re-read the chain.
 
+import { ViewerError, responseErrorCopy } from "@/lib/mint/viewerError";
 import { Connection, PublicKey, Transaction, type Keypair } from "@solana/web3.js";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { PLATFORM_TREASURY, deriveSigmaConfig } from "@/lib/solana/programs";
@@ -31,7 +32,10 @@ import { buildCreateCollectionTx, buildEnablePublicMintTx, buildMintAssetTx, bui
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export class NftPathError extends Error {
+/** `message` is VIEWER COPY at every construction site (components print it
+ *  through thrownErrorCopy); `code` is the machine value branched on, never
+ *  shown. Raw exception text goes to the console, not into the message. */
+export class NftPathError extends ViewerError {
   code: string;
   constructor(code: string, message: string) {
     super(message);
@@ -78,10 +82,10 @@ async function requireTreasury(connection: Connection): Promise<PublicKey> {
     // fall through to the env value
   }
   if (PLATFORM_TREASURY.equals(PublicKey.default)) {
-    throw new NftPathError(
-      "TREASURY_NOT_CONFIGURED",
-      "Sigma's treasury isn't readable on this cluster (no launchpad Config and no NEXT_PUBLIC_PLATFORM_TREASURY)."
-    );
+    // Old wording: "Sigma's treasury isn't readable on this cluster (no
+    // launchpad Config and no NEXT_PUBLIC_PLATFORM_TREASURY)."
+    console.error("[nftCoreClient] treasury unreadable: no launchpad Config and no NEXT_PUBLIC_PLATFORM_TREASURY");
+    throw new NftPathError("TREASURY_NOT_CONFIGURED", "Minting isn't available right now — try again shortly.");
   }
   return PLATFORM_TREASURY;
 }
@@ -116,7 +120,9 @@ async function signSendConfirm(connection: Connection, tx: Transaction, coSigner
     try {
       signed = await signer.signTransaction(fresh);
     } catch (e) {
-      throw new NftPathError("SIGN_REJECTED", `Wallet refused to sign: ${(e as Error).message}`);
+      // Old: `Wallet refused to sign: ${raw}` — the wallet's raw text.
+      console.warn("[nftCoreClient] wallet refused to sign:", e);
+      throw new NftPathError("SIGN_REJECTED", "Your wallet didn't sign, so nothing was sent.");
     }
     let sig: string;
     try {
@@ -138,16 +144,24 @@ async function signSendConfirm(connection: Connection, tx: Transaction, coSigner
         await sleep(1500);
         continue;
       }
-      throw new NftPathError("SEND_FAILED", `Send failed: ${(e as Error).message}`);
+      // Old: `Send failed: ${raw}` — the RPC's raw text.
+      console.error("[nftCoreClient] send failed:", e);
+      throw new NftPathError("SEND_FAILED", "This transaction couldn't be sent — try again shortly.");
     }
     const conf = await connection.confirmTransaction(
       { signature: sig, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight },
       "confirmed"
     );
-    if (conf.value.err) throw new NftPathError("TX_FAILED", `Transaction ${sig} failed on chain.`);
+    if (conf.value.err) {
+      // Old: `Transaction ${sig} failed on chain.`
+      console.error("[nftCoreClient] transaction failed on chain:", sig, conf.value.err);
+      throw new NftPathError("TX_FAILED", "That transaction failed on chain. Nothing was recorded — try again.");
+    }
     return sig;
   }
-  throw new NftPathError("SEND_FAILED", `Send failed: ${(lastErr as Error)?.message ?? "stale blockhash"}`);
+  // Old: `Send failed: ${raw ?? "stale blockhash"}`
+  console.error("[nftCoreClient] send failed after retries:", lastErr ?? "stale blockhash");
+  throw new NftPathError("SEND_FAILED", "This transaction couldn't be sent — try again shortly.");
 }
 
 
@@ -162,14 +176,17 @@ async function postRecorded<T>(url: string, body: unknown): Promise<T> {
       credentials: "same-origin",
       body: JSON.stringify(body),
     });
-    const data = (await res.json().catch(() => null)) as (T & { error?: string; message?: string; reasons?: string[] }) | null;
+    const data = (await res.json().catch(() => null)) as (T & { error?: string; message?: string }) | null;
     if (res.ok && data) return data;
-    const why = data?.message ?? (data?.reasons ? data.reasons.join("; ") : data?.error) ?? `HTTP ${res.status}`;
+    // Old: `data.message ?? data.reasons.join("; ") ?? data.error ?? "HTTP <status>"`
+    // — printed bare codes, the developer `reasons` list and status numbers.
+    const why = responseErrorCopy(data, "The server couldn't confirm that — try again shortly.");
+    if (!data?.message) console.error("[nftCoreClient]", url, res.status, data?.error ?? "");
     lastErr = new NftPathError(data?.error ?? "SERVER", why);
     if (lastErr.code !== "TX_NOT_FOUND") throw lastErr;
     await sleep(2000 + attempt * 1000);
   }
-  throw lastErr ?? new NftPathError("SERVER", "The server could not confirm the transaction.");
+  throw lastErr ?? new NftPathError("SERVER", "The server couldn't confirm that — try again shortly.");
 }
 
 /* ── pending-step memory ─────────────────────────────────────────────── */
@@ -308,7 +325,8 @@ export async function mintNextAsset(args: {
 async function mintAuthorityAddress(): Promise<PublicKey> {
   const res = await fetch("/api/nft/mint-authority", { cache: "no-store", credentials: "same-origin" });
   const data = (await res.json().catch(() => null)) as { address?: string | null } | null;
-  if (!data?.address) throw new NftPathError("PUBLIC_MINT_UNAVAILABLE", "Public minting is not configured on this deployment.");
+  // Old wording: "Public minting is not configured on this deployment."
+  if (!data?.address) throw new NftPathError("PUBLIC_MINT_UNAVAILABLE", "Public minting isn't available right now — try again shortly.");
   return new PublicKey(data.address);
 }
 
@@ -424,7 +442,9 @@ export async function buyMint(args: { collectionId: string; name: string }): Pro
   try {
     signed = await signer.signTransaction(built.tx);
   } catch (e) {
-    throw new NftPathError("SIGN_REJECTED", `Wallet refused to sign: ${(e as Error).message}`);
+    // Old: `Wallet refused to sign: ${raw}` — the wallet's raw text.
+    console.warn("[nftCoreClient] wallet refused to sign:", e);
+    throw new NftPathError("SIGN_REJECTED", "Your wallet didn't sign, so nothing was sent.");
   }
   // Partial: the mint authority's slot is the server's to fill.
   const bytes = Buffer.from(signed.serialize({ requireAllSignatures: false, verifySignatures: false })).toString("base64");

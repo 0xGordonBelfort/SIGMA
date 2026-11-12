@@ -118,7 +118,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const connection = serverRpc();
-  if (!connection) return NextResponse.json({ error: "RPC_NOT_CONFIGURED" }, { status: 503 });
+  if (!connection) {
+    // Code-only before: the client printed "RPC_NOT_CONFIGURED" as the error.
+    console.error("[collections/confirm] no Solana RPC configured");
+    return NextResponse.json({ error: "RPC_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
+  }
 
   const collection = new PublicKey(body.collectionMint);
   const tx = await connection.getTransaction(body.createTxSig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
@@ -136,7 +140,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
   const wiring = await verifyCollectionRoyaltyWiring(connection, collection, body.royaltyBps);
   if (!wiring.ok || !wiring.onChain || !wiring.config) {
-    return NextResponse.json({ error: "WIRING_MISMATCH", reasons: wiring.reasons }, { status: 409 });
+    // Old: `reasons: wiring.reasons` — developer strings naming mpl-core,
+    // the RoyaltyConfig PDA and `royalty_bps` went to the creator (and
+    // nftCoreClient printed them joined). Logged here instead.
+    console.error("[collections/confirm] royalty wiring mismatch:", wiring.reasons.join("; "));
+    return NextResponse.json(
+      { error: "WIRING_MISMATCH", message: "This collection's royalty setup on chain doesn't match, so it wasn't recorded. Try putting it on chain again." },
+      { status: 409 }
+    );
   }
 
   // 1. The on-chain uri names THIS row. Any origin (the metadata is hosted on
@@ -150,8 +161,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
   })();
   if (uriPath !== `/api/collections/${id}/metadata.json`) {
+    // Old wording: "That collection's metadata uri does not name this collection."
     return NextResponse.json(
-      { error: "URI_MISMATCH", message: "That collection's metadata uri does not name this collection." },
+      { error: "URI_MISMATCH", message: "That collection on chain doesn't point back to this collection." },
       { status: 409 }
     );
   }
@@ -160,8 +172,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const creator = wiring.config.creator;
   const wallets = await resolveAllWallets(user.id);
   if (!wallets.some((w) => w.chain === "solana" && w.address === creator.toBase58())) {
+    // Old wording: "The royalty config names a wallet that is not yours."
     return NextResponse.json(
-      { error: "CREATOR_MISMATCH", message: "The royalty config names a wallet that is not yours." },
+      { error: "CREATOR_MISMATCH", message: "That collection's royalties go to a wallet that isn't yours." },
       { status: 409 }
     );
   }
@@ -169,18 +182,24 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   // 3. The collection's update authority is that creator, or nothing can ever
   //    be minted into it by them.
   if (!wiring.onChain.updateAuthority || !wiring.onChain.updateAuthority.equals(creator)) {
+    // Old wording: "The collection's update authority is not the royalty creator."
     return NextResponse.json(
-      { error: "AUTHORITY_MISMATCH", message: "The collection's update authority is not the royalty creator." },
+      { error: "AUTHORITY_MISMATCH", message: "That collection isn't controlled by the wallet its royalties go to." },
       { status: 409 }
     );
   }
 
   // 4. The treasury is Sigma's, as the server knows it — never the creator.
   const treasury = await expectedTreasury(connection);
-  if (!treasury) return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED" }, { status: 503 });
+  if (!treasury) {
+    // Code-only before: the client printed "TREASURY_NOT_CONFIGURED" as the error.
+    console.error("[collections/confirm] Sigma treasury is not configured on this cluster");
+    return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
+  }
   if (!wiring.config.treasury.equals(treasury) || wiring.config.treasury.equals(creator)) {
+    // Old wording: "The royalty config does not name Sigma's treasury."
     return NextResponse.json(
-      { error: "TREASURY_MISMATCH", message: "The royalty config does not name Sigma's treasury." },
+      { error: "TREASURY_MISMATCH", message: "That collection's royalty setup doesn't include Sigma's fee." },
       { status: 409 }
     );
   }

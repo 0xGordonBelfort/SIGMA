@@ -123,11 +123,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const connection = serverConnection();
-  if (!connection) return NextResponse.json({ error: "RPC_NOT_CONFIGURED" }, { status: 503 });
+  if (!connection) {
+    // Code-only before: the client printed "RPC_NOT_CONFIGURED" as the error.
+    console.error("[collections/mint/submit] no Solana RPC configured");
+    return NextResponse.json({ error: "RPC_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
+  }
   const collection = new PublicKey(c.collectionMint);
   const [config, treasury] = await Promise.all([fetchRoyaltyConfig(connection, collection), expectedTreasury(connection)]);
   if (!config) return NextResponse.json({ error: "ROYALTY_CONFIG_MISSING" }, { status: 409 });
-  if (!treasury) return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED" }, { status: 503 });
+  if (!treasury) {
+    // Code-only before: the client printed "TREASURY_NOT_CONFIGURED" as the error.
+    console.error("[collections/mint/submit] Sigma treasury is not configured on this cluster");
+    return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
+  }
 
   // ── the create ──
   const cr = decoded.create;
@@ -240,6 +248,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const landed = /already been processed|AlreadyProcessed/i.test(msg);
     if (!landed) await releaseReservation(mintId, c.id).catch(() => undefined);
     console.error("[collections/mint/submit] send failed:", msg);
-    return NextResponse.json({ error: "SEND_FAILED", message: msg.slice(0, 300) }, { status: 409 });
+    // Old: `message: msg.slice(0, 300)` — the raw RPC / exception text went to
+    // the buyer. It is logged above; the buyer gets fixed copy. The code
+    // SEND_FAILED stays: nftCoreClient drops the pending tx on it.
+    return NextResponse.json({ error: "SEND_FAILED", message: "This mint couldn't be confirmed — try again shortly." }, { status: 409 });
   }
 }

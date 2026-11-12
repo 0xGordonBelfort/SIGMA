@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ImageIcon, Loader2, AlertTriangle, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { responseErrorCopy, thrownErrorCopy, ViewerError } from "@/lib/mint/viewerError";
 
 type Progress = {
   imagesRendered: boolean;
@@ -82,10 +83,10 @@ export function CollectionRenderPanel({
     try {
       const res = await fetch(`/api/collections/${collectionId}/render`, { method: "DELETE" });
       const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
-      if (!res.ok) throw new Error(body.message ?? body.error ?? "Could not stop the render.");
+      if (!res.ok) throw new ViewerError(responseErrorCopy(body, "Could not stop the render."));
       await poll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not stop the render.");
+      setError(thrownErrorCopy(e, "Could not stop the render."));
     } finally {
       setBusy(false);
     }
@@ -102,11 +103,11 @@ export function CollectionRenderPanel({
         body: JSON.stringify({}),
       });
       const body = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
-      if (!res.ok) throw new Error(body.message ?? body.error ?? "Could not start the render.");
+      if (!res.ok) throw new ViewerError(responseErrorCopy(body, "Could not start the render."));
       // Straight into polling — the enqueue returned, the work has not.
       await poll();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not start the render.");
+      setError(thrownErrorCopy(e, "Could not start the render."));
     } finally {
       setBusy(false);
     }

@@ -100,8 +100,13 @@ export interface MintAdapter {
 }
 
 /* ── Reasons ──────────────────────────────────────────────────────────────
- * Each names the ONE missing thing and where to get it, because these strings
- * reach an operator surface and "not ready" alone has never helped anyone. */
+ * VIEWER COPY. Every `reason` here reaches the browser: GET /api/mint/chains
+ * serves the deploy reason to the /create console and CreateCollectionModal,
+ * and POST /api/collections answers CHAIN_NOT_READY / `onchain.reason` with
+ * it. Founder 2026-11-12: no raw internals reach the client — no env var, file
+ * path, npm command, contract or library name. The operator detail each one
+ * used to carry is logged by `logReadinessRefusal()` below and kept here as a
+ * comment. Pinned by scripts/verify-viewer-copy.ts §H. */
 
 // Solana collections are created and minted CLIENT-SIDE through mpl-core
 // (src/lib/solana/nftCore.ts): the creator signs in the browser, the server
@@ -109,32 +114,67 @@ export interface MintAdapter {
 // So "deploy" and "mint" are READY as capabilities of the product, while the
 // server-side deployCollection()/mint() below stay refused — a server never
 // holds the key that signs them, and that is the design, not a gap.
-const SOLANA_SERVER_SIGN_REASON =
-  "Solana collections and mints are signed by the creator's wallet in the " +
-  "browser (mpl-core via src/lib/solana/nftCore.ts) and recorded through " +
-  "/api/collections/[id]/confirm and /mints. The server holds no key for it.";
+//
+// Old developer wording: "Solana collections and mints are signed by the
+// creator's wallet in the browser (mpl-core via src/lib/solana/nftCore.ts) and
+// recorded through /api/collections/[id]/confirm and /mints. The server holds
+// no key for it."
+const SOLANA_SERVER_SIGN_REASON = "Solana collections and mints are signed in your own wallet.";
 
-const SOLANA_RPC_REASON = "SOLANA_RPC_URL is not configured, so the server cannot verify a Solana collection.";
+// Old developer wording: "SOLANA_RPC_URL is not configured, so the server
+// cannot verify a Solana collection."
+const SOLANA_RPC_REASON = "Putting collections on Solana isn't available right now — try again shortly.";
 
-const EVM_DEPLOY_REASON =
-  "Deploying an ERC-721 needs a funded key on this chain, which this process " +
-  "does not hold and should not. The contract exists " +
-  "(contracts/evm/SigmaNFTCollection.sol); deploy it with " +
-  "`npm run deploy:evm:nft -- --execute` and record the address on the " +
-  "Collection row.";
+// Old developer wording: "Deploying an ERC-721 needs a funded key on this
+// chain, which this process does not hold and should not. The contract exists
+// (contracts/evm/SigmaNFTCollection.sol); deploy it with
+// `npm run deploy:evm:nft -- --execute` and record the address on the
+// Collection row."
+const EVM_DEPLOY_REASON = "Creating collections on this chain isn't available yet.";
 
-const EVM_MINT_REASON =
-  "On EVM the BUYER signs and pays for their own mint, in their own wallet. " +
-  "That is a browser action through Privy (chain 4663 is now declared in " +
-  "supportedChains), not something a server-only adapter can or should do. " +
-  "This is a structural boundary, not a missing configuration.";
+// Old developer wording: "On EVM the BUYER signs and pays for their own mint,
+// in their own wallet. That is a browser action through Privy (chain 4663 is
+// now declared in supportedChains), not something a server-only adapter can
+// or should do. This is a structural boundary, not a missing configuration."
+const EVM_MINT_REASON = "On this chain you mint from your own wallet.";
+
+// Old developer wording: "No RPC configured." / "No RPC configured: <the
+// thrown message>".
+const READ_UNAVAILABLE_REASON = "Reading this chain isn't available right now — try again shortly.";
+
+/** Machine codes for a refusal, so the server can log what is actually
+ *  missing while the client only ever sees the viewer copy above. */
+type RefusalCode = "SOLANA_RPC_MISSING" | "EVM_DEPLOYER_ABSENT" | "RPC_MISSING" | "NO_ADAPTER";
+const REFUSAL_CODE = new Map<string, RefusalCode>([
+  [SOLANA_RPC_REASON, "SOLANA_RPC_MISSING"],
+  [EVM_DEPLOY_REASON, "EVM_DEPLOYER_ABSENT"],
+]);
+
+/** Server log for a readiness refusal: the operator detail the viewer copy
+ *  no longer carries. Call it wherever a refusal is turned into a response. */
+export function logReadinessRefusal(where: string, chain: MintChain, r: AdapterReadiness): void {
+  if (r.ready) return;
+  const code = REFUSAL_CODE.get(r.reason) ?? "NO_ADAPTER";
+  if (code === "SOLANA_RPC_MISSING") {
+    console.warn(`[${where}] ${chain}: SOLANA_RPC_URL is not configured, so the server cannot verify a Solana collection; saving it DB-only.`);
+  } else if (code === "EVM_DEPLOYER_ABSENT") {
+    console.warn(
+      `[${where}] ${chain}: deploying an ERC-721 needs a funded key this process does not hold. ` +
+        "The contract is contracts/evm/SigmaNFTCollection.sol; deploy with `npm run deploy:evm:nft -- --execute` and record the address on the Collection row."
+    );
+  } else {
+    console.warn(`[${where}] ${chain}: no mint adapter handles this chain.`);
+  }
+}
 
 function rpcReadiness(chain: MintChain): AdapterReadiness {
   try {
     const url = evmRpcUrl(toSigmaChain(chain));
-    return url ? { ready: true } : { ready: false, reason: "No RPC configured." };
+    if (!url) console.warn(`[mint/adapter] ${chain}: no RPC configured.`);
+    return url ? { ready: true } : { ready: false, reason: READ_UNAVAILABLE_REASON };
   } catch (e) {
-    return { ready: false, reason: `No RPC configured: ${(e as Error).message}` };
+    console.warn(`[mint/adapter] ${chain}: no RPC configured:`, (e as Error).message);
+    return { ready: false, reason: READ_UNAVAILABLE_REASON };
   }
 }
 
@@ -273,7 +313,8 @@ function solanaAdapter(chain: MintChain): MintAdapter {
 export function adapterFor(chain: MintChain): MintAdapter {
   if (chain === "SOLANA") return solanaAdapter(chain);
   if (isEvmMintChain(chain)) return evmAdapter(chain);
-  const reason = `No mint adapter for ${mintChainLabel(chain)}.`;
+  // Old developer wording: `No mint adapter for ${label}.`
+  const reason = `Collections on ${mintChainLabel(chain)} aren't supported yet.`;
   return {
     chain,
     readiness: () => ({ ready: false, reason }),

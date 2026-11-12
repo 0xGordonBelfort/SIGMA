@@ -15,6 +15,7 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { RENDER_PAGE_SIZE } from "@/lib/mint/traits/render";
+import { renderErrorCopy } from "@/lib/mint/viewerCopy";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -110,7 +111,13 @@ export async function POST(
       });
       return NextResponse.json({ ok: true, job: existing, alreadyRunning: true });
     }
-    return NextResponse.json({ error: "ENQUEUE_FAILED", message: msg || "unknown" }, { status: 500 });
+    // Old: `message: msg || "unknown"` — the raw Prisma / Postgres text went
+    // to the creator. Logged here; the creator gets fixed copy.
+    console.error("[collections/render] enqueue failed:", msg || e);
+    return NextResponse.json(
+      { error: "ENQUEUE_FAILED", message: "Couldn't start the render — try again shortly." },
+      { status: 500 }
+    );
   }
 }
 
@@ -208,6 +215,8 @@ export async function GET(
         : withImages >= total
           ? `All ${total.toLocaleString()} pieces rendered`
           : `Rendering ${withImages.toLocaleString()} of ${total.toLocaleString()}…`,
-    job,
+    // `lastError` on the row is the worker's raw exception text, an operator
+    // note; the wire carries viewer copy (renderErrorCopy, viewerCopy.ts).
+    job: job ? { ...job, lastError: renderErrorCopy(job.lastError) } : null,
   });
 }

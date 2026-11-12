@@ -10,7 +10,8 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { buyMint, NftPathError, quoteBuyMint, type MintQuoteView } from "@/lib/solana/nftCoreClient";
+import { buyMint, quoteBuyMint, type MintQuoteView } from "@/lib/solana/nftCoreClient";
+import { thrownErrorCopy } from "@/lib/mint/viewerError";
 
 const sol = (l: bigint) => (Number(l) / 1e9).toFixed(Number(l) >= 1e9 ? 2 : 4);
 const usd = (m: bigint) => (Number(m) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -28,7 +29,7 @@ export function PublicMintButton({ collectionId, name, minted, supply }: { colle
     const load = () =>
       quoteBuyMint(collectionId)
         .then((q) => alive && (setQuote(q), setQuoteErr(null)))
-        .catch((e) => alive && setQuoteErr(e instanceof Error ? e.message : "Pricing unavailable."));
+        .catch((e) => alive && setQuoteErr(thrownErrorCopy(e, "Pricing unavailable — try again shortly.")));
     load();
     const t = window.setInterval(load, 30_000);
     return () => {
@@ -45,7 +46,7 @@ export function PublicMintButton({ collectionId, name, minted, supply }: { colle
       setLast(`Minted #${r.itemIndex} → ${r.asset.slice(0, 6)}… · paid ${sol(r.paidLamports)} SOL + ${sol(r.feeLamports)} SOL fee · ${r.minted}/${r.supply}`);
       router.refresh();
     } catch (e) {
-      setError(e instanceof NftPathError ? e.message : e instanceof Error ? e.message : "The mint failed.");
+      setError(thrownErrorCopy(e, "The mint failed — try again shortly."));
     } finally {
       setBusy(false);
     }

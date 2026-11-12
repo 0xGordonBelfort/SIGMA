@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { useOpenNftSemi } from "@/components/dock/useOpenNftSemi";
+import { thrownErrorCopy } from "@/lib/mint/viewerError";
 
 const PAGE_SIZE = 48;
 
@@ -67,7 +68,8 @@ export function MintedItemGrid({
         `/api/collections/${encodeURIComponent(collectionId)}/minted?skip=${loadedRef.current}&take=${PAGE_SIZE}`,
         { cache: "no-store" }
       );
-      if (!res.ok) throw new Error(`Minted pieces unavailable (${res.status}).`);
+      // Old: `Minted pieces unavailable (${status}).` — a status number on screen.
+      if (!res.ok) throw new Error(`minted read ${res.status}`);
       const data = (await res.json()) as { total: number; items: MintedItem[] };
       setTotal(data.total);
       setItems((prev) => {
@@ -78,7 +80,7 @@ export function MintedItemGrid({
         return [...prev, ...fresh];
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Minted pieces unavailable.");
+      setError(thrownErrorCopy(e, "Minted pieces unavailable — try again shortly."));
     } finally {
       loadingRef.current = false;
       setLoading(false);

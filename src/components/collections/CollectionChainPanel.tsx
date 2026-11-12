@@ -12,7 +12,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { createCollectionOnChain, enablePublicMint, mintNextAsset, NftPathError } from "@/lib/solana/nftCoreClient";
+import { createCollectionOnChain, enablePublicMint, mintNextAsset } from "@/lib/solana/nftCoreClient";
+import { thrownErrorCopy } from "@/lib/mint/viewerError";
 
 export function CollectionChainPanel({
   collectionId,
@@ -58,7 +59,7 @@ export function CollectionChainPanel({
       setLast(`On chain: ${r.collectionMint.slice(0, 6)}… · plugin ${r.totalBps} bps · tx ${r.createTxSig.slice(0, 8)}…`);
       router.refresh();
     } catch (e) {
-      setError(e instanceof NftPathError ? e.message : e instanceof Error ? e.message : "The chain step failed.");
+      setError(thrownErrorCopy(e, "The chain step failed — try again shortly."));
     } finally {
       setBusy(null);
     }
@@ -73,7 +74,7 @@ export function CollectionChainPanel({
       setLast(`Public minting on · Sigma mint authority ${r.mintDelegate.slice(0, 6)}… named as delegate`);
       router.refresh();
     } catch (e) {
-      setError(e instanceof NftPathError ? e.message : e instanceof Error ? e.message : "Enabling public minting failed.");
+      setError(thrownErrorCopy(e, "Enabling public minting failed — try again shortly."));
     } finally {
       setBusy(null);
     }
@@ -88,7 +89,7 @@ export function CollectionChainPanel({
       setLast(`Minted #${minted}: ${r.asset.slice(0, 6)}… · ${r.minted}/${r.supply} · tx ${r.txSig.slice(0, 8)}…`);
       router.refresh();
     } catch (e) {
-      setError(e instanceof NftPathError ? e.message : e instanceof Error ? e.message : "The mint failed.");
+      setError(thrownErrorCopy(e, "The mint failed — try again shortly."));
     } finally {
       setBusy(null);
     }

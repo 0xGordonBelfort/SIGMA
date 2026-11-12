@@ -50,7 +50,11 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     return NextResponse.json({ error: "NOT_ON_CHAIN", message: "This collection is not on chain yet." }, { status: 409 });
   }
   const authority = nftMintAuthorityAddress();
-  if (!authority) return NextResponse.json({ error: "PUBLIC_MINT_UNAVAILABLE", message: "Public minting is not configured on this deployment." }, { status: 503 });
+  // Old wording: "Public minting is not configured on this deployment."
+  if (!authority) {
+    console.error("[collections/mint/quote] no NFT mint authority key on this deployment");
+    return NextResponse.json({ error: "PUBLIC_MINT_UNAVAILABLE", message: "Public minting isn't available right now — try again shortly." }, { status: 503 });
+  }
   if (c.mintDelegate !== authority) {
     return NextResponse.json({ error: "PUBLIC_MINT_OFF", message: "The creator has not opened this collection to public minting." }, { status: 409 });
   }
@@ -60,11 +64,19 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   }
 
   const connection = serverConnection();
-  if (!connection) return NextResponse.json({ error: "RPC_NOT_CONFIGURED" }, { status: 503 });
+  if (!connection) {
+    // Code-only before: the client printed "RPC_NOT_CONFIGURED" as the error.
+    console.error("[collections/mint/quote] no Solana RPC configured");
+    return NextResponse.json({ error: "RPC_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
+  }
   const collection = new PublicKey(c.collectionMint);
   const [config, treasury] = await Promise.all([fetchRoyaltyConfig(connection, collection), expectedTreasury(connection)]);
   if (!config) return NextResponse.json({ error: "ROYALTY_CONFIG_MISSING" }, { status: 409 });
-  if (!treasury) return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED" }, { status: 503 });
+  if (!treasury) {
+    // Code-only before: the client printed "TREASURY_NOT_CONFIGURED" as the error.
+    console.error("[collections/mint/quote] Sigma treasury is not configured on this cluster");
+    return NextResponse.json({ error: "TREASURY_NOT_CONFIGURED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
+  }
 
   let q;
   try {
@@ -86,7 +98,9 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
       return NextResponse.json({ error: "CREATOR_UNFUNDED", message: "The creator's wallet cannot receive this payment yet." }, { status: 409 });
     }
     if (BigInt(treasuryBal) + q.feeLamports < rent) {
-      return NextResponse.json({ error: "TREASURY_UNFUNDED", message: "Sigma's treasury on this cluster cannot receive the fee yet." }, { status: 503 });
+      // Old wording: "Sigma's treasury on this cluster cannot receive the fee yet."
+      console.error("[collections/mint/quote] treasury below rent on this cluster");
+      return NextResponse.json({ error: "TREASURY_UNFUNDED", message: "Minting isn't available right now — try again shortly." }, { status: 503 });
     }
   }
 

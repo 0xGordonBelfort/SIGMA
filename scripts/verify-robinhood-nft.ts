@@ -26,7 +26,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { adapterFor, adapterReadiness } from "../src/lib/mint/adapter";
+import { adapterFor, adapterReadiness, logReadinessRefusal } from "../src/lib/mint/adapter";
 import {
   isEvmMintChain,
   MINT_CHAINS,
@@ -65,10 +65,27 @@ const rh = adapterFor("ROBINHOOD").capabilities();
 check(rh.read.ready, "ROBINHOOD reads are LIVE (an RPC is configured)");
 check(!rh.deploy.ready, "ROBINHOOD deploy is refused (needs a funded operator key)");
 check(!rh.mint.ready, "ROBINHOOD server-side mint is refused (the buyer signs, in their browser)");
+// 2026-11-12, founder: no raw internals reach the client. `reason` is served
+// to the browser (GET /api/mint/chains, POST /api/collections), so it is now
+// viewer copy; the command that fixes the refusal is named in the SERVER LOG
+// by logReadinessRefusal(). This used to pin `reason.includes("deploy:evm:nft")`.
+// verify-viewer-copy §H pins the viewer side.
+function loggedFor(chain: "ROBINHOOD" | "SOLANA", r: Parameters<typeof logReadinessRefusal>[2]): string {
+  const lines: string[] = [];
+  const warn = console.warn;
+  console.warn = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  try {
+    logReadinessRefusal("verify-robinhood-nft", chain, r);
+  } finally {
+    console.warn = warn;
+  }
+  return lines.join("\n");
+}
 check(
   !rh.deploy.ready && typeof (rh.deploy as { reason: string }).reason === "string" &&
-    (rh.deploy as { reason: string }).reason.includes("deploy:evm:nft"),
-  "the deploy refusal names the command that fixes it"
+    loggedFor("ROBINHOOD", rh.deploy).includes("deploy:evm:nft") &&
+    !(rh.deploy as { reason: string }).reason.includes("deploy:evm:nft"),
+  "the deploy refusal's server log names the command that fixes it (the viewer reason does not)"
 );
 // 2026-11-09: Solana collections are created and minted CLIENT-SIDE through
 // mpl-core (src/lib/solana/nftCore.ts) and verified by the server over
@@ -84,8 +101,10 @@ check(
     : "SOLANA deploy is refused while SOLANA_RPC_URL is unset (the server could not verify a collection)"
 );
 check(
-  solRpc || (sol.deploy as { reason?: string }).reason?.includes("SOLANA_RPC_URL") === true,
-  "and the refusal, when there is one, names SOLANA_RPC_URL"
+  solRpc ||
+    (loggedFor("SOLANA", sol.deploy).includes("SOLANA_RPC_URL") &&
+      (sol.deploy as { reason?: string }).reason?.includes("SOLANA_RPC_URL") === false),
+  "and the refusal, when there is one, names SOLANA_RPC_URL in the server log (not in the viewer reason)"
 );
 
 console.log("\n── 3. adapterReadiness() has a consumer ──");
